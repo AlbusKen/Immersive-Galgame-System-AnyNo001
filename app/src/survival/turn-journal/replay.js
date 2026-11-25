@@ -34,6 +34,12 @@ import {
     applyExpeditionDepart,
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
+import {
+    applyEdictOp,
+    applyRaidCombatReport,
+    applyRaidRespondOp,
+    createInitialRaidsState,
+} from '../edict-raid-engine.js';
 
 const SURV_TAG_RE = /\[surv:(time|res|favor)\|([^\]]+)\]/gi;
 
@@ -156,6 +162,20 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'edict') {
+            const res = applyEdictOp(state.camp, op);
+            if (!res.ok) return res;
+            recomputeCampDerived(state.camp, config, campCtx);
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'raid-respond') {
+            const res = applyRaidRespondOp(state, config, op, { sessionId });
+            if (!res.ok) return res;
+            recomputeCampDerived(state.camp, config, campCtx);
+            state.raids.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
         if (op.op === 'expedition-depart') {
             const res = applyExpeditionDepart(state, config, op, ctx);
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
@@ -168,6 +188,11 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'combat-report') {
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
+            const raidRes = applyRaidCombatReport(state, config, op);
+            if (raidRes.matchedRaid) {
+                recomputeCampDerived(state.camp, config, campCtx);
+                return { ok: true };
+            }
             const res = applyCombatReportOp(state, config, op, ctx);
             recomputeCampDerived(state.camp, config, campCtx);
             return res;
@@ -186,6 +211,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 });
                 state.camp = settled.state.camp;
                 state.survivors = settled.state.survivors;
+                state.raids = settled.state.raids || state.raids;
                 state.timelineTriggered = settled.state.timelineTriggered;
                 state.pendingBriefLines = settled.state.pendingBriefLines;
                 state.dayReports.push(settled.report);
@@ -196,13 +222,15 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
     }
 
-    // 其余领域骨架归类（第 8、13、15 步各自消费）
+    // 其余领域骨架归类（第 8、13、15、19 步各自消费）
     if (op.op === 'combat-report') {
         state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
     } else if (op.op === 'combat-panel') {
         state.combatLedger.panelEntries.push({ ...op, turnId, ordinal, batchId });
-    } else if (op.op.startsWith('build-') || op.op === 'trade') {
+    } else if (op.op.startsWith('build-') || op.op === 'trade' || op.op === 'edict') {
         state.camp.ops.push({ ...op, turnId, ordinal });
+    } else if (op.op === 'raid-respond') {
+        state.raids.ops.push({ ...op, turnId, ordinal });
     } else if (['assign', 'unassign', 'survivor-meet', 'recruit', 'expel', 'attack', 'recipe-edit'].includes(op.op)) {
         state.survivors.ops.push({ ...op, turnId, ordinal });
     } else if (op.op.startsWith('expedition-')) {
@@ -229,6 +257,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             ? createInitialCampState(config)
             : { lots: {}, resources: {}, morale: 60, ops: [] },
         survivors: createInitialSurvivorsState(),
+        raids: createInitialRaidsState(),
         expeditions: { byId: {}, ops: [] },
         combatLedger: { reports: [], panelEntries: [] },
         statsLedger: { entries: [] },
@@ -361,6 +390,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     });
                     state.camp = settled.state.camp;
                     state.survivors = settled.state.survivors;
+                    state.raids = settled.state.raids || state.raids;
                     state.timelineTriggered = settled.state.timelineTriggered;
                     state.pendingBriefLines = settled.state.pendingBriefLines;
                     state.dayReports.push(settled.report);

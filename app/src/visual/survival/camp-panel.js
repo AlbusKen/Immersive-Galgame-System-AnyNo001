@@ -13,6 +13,7 @@ import {
     getResourceDefsMap,
 } from '../../survival/camp-engine.js';
 import { TIME_SLOTS } from '../../survival/clock.js';
+import { CAMP_EDICTS, getEdictDef, listPendingRaids } from '../../survival/edict-raid-engine.js';
 import { buildingArtImg, resourceArtImg, tileArtImg, uiArtImg } from './camp-panel-icons.js';
 import { renderRingMapHtml } from './camp-panel-map.js';
 import { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID, CAMP_PANEL_STYLE_ID } from './camp-panel-style.js';
@@ -146,6 +147,12 @@ export function formatPendingOpLabel(op, config) {
             return `推进时段 +${op.advance}${op.reason ? `（${op.reason}）` : ''}`;
         case 'trade':
             return `交易 · ${op.give} → ${op.take}`;
+        case 'edict':
+            return `法令 · ${getEdictDef(op.edictId).name}`;
+        case 'raid-respond':
+            return op.mode === 'fight-in-person'
+                ? `袭击 · 亲自迎战（${op.raidId}）`
+                : `袭击 · 防线迎击（${op.raidId}）`;
         default:
             return `${op.op}`;
     }
@@ -185,6 +192,7 @@ export function createCampPanel({
     replayCampWithDrafts = null,
     getAbilityScore = null,
     onOpenReader = null,
+    onStartRaidCombat = null,
 } = {}) {
     let root = null;
     let launcher = null;
@@ -311,7 +319,37 @@ export function createCampPanel({
         }
         if (action === 'build-upgrade') {
             const lotId = target.getAttribute('data-lot-id');
-            await enqueueCampOp({ v: 1, op: 'build-upgrade', lotId }, '已开始升级');
+            const buildingId = target.getAttribute('data-building-id')
+                || lastView?.preview?.camp?.lots?.[lotId]?.building?.buildingId;
+            const nextLevel = Number(target.getAttribute('data-next-level'))
+                || ((lastView?.preview?.camp?.lots?.[lotId]?.building?.level || 1) + 1);
+            await enqueueCampOp({ v: 1, op: 'build-upgrade', lotId, buildingId, level: nextLevel }, '已开始升级');
+            return;
+        }
+        if (action === 'set-edict') {
+            const edictId = target.getAttribute('data-edict-id') || 'none';
+            const edict = getEdictDef(edictId);
+            await enqueueCampOp({ v: 1, op: 'edict', edictId: edict.id }, `已切换法令：${edict.name}`);
+            return;
+        }
+        if (action === 'raid-auto') {
+            const raidId = target.getAttribute('data-raid-id');
+            if (!raidId) return;
+            await enqueueCampOp({ v: 1, op: 'raid-respond', raidId, mode: 'defend-auto' }, '已下达防线迎击指令');
+            return;
+        }
+        if (action === 'raid-fight') {
+            const raidId = target.getAttribute('data-raid-id');
+            const combatId = target.getAttribute('data-combat-id') || undefined;
+            if (!raidId) return;
+            const res = await enqueueCampOp(
+                { v: 1, op: 'raid-respond', raidId, mode: 'fight-in-person', ...(combatId ? { combatId } : {}) },
+                '已进入亲自迎战部署',
+            );
+            if (res.ok && typeof onStartRaidCombat === 'function') {
+                const raid = lastView?.preview?.raids?.byId?.[raidId] || null;
+                await onStartRaidCombat({ raidId, combatId: raid?.combatId || combatId, encounter: raid?.encounter || null });
+            }
             return;
         }
         if (action === 'build-cancel') {
@@ -524,14 +562,19 @@ export function createCampPanel({
 
             let upgradeSection = '';
             if (nextLvDef && !lot.project) {
-                const probe = applyBuildUpgrade(cloneCampForProbe(camp), config, { v: 1, op: 'build-upgrade', lotId: lot.id }, { day: clock.day });
+                const probe = applyBuildUpgrade(
+                    cloneCampForProbe(camp),
+                    config,
+                    { v: 1, op: 'build-upgrade', lotId: lot.id, buildingId: lot.building.buildingId, level: nextLvDef.level },
+                    { day: clock.day },
+                );
                 const nextEffects = summarizeEffects(nextLvDef, resDefs);
                 upgradeSection = `
                   <div class="igs-camp-build-card" data-disabled="${probe.ok ? '0' : '1'}">
                     <div class="igs-camp-build-card-body">
                       <div class="igs-camp-build-top">
                         <span class="igs-camp-build-name">▲ 升级至 Lv.${nextLvDef.level} <span class="igs-camp-tag">${nextLvDef.buildDays} 天</span></span>
-                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="build-upgrade" data-lot-id="${escapeHtml(lot.id)}" ${probe.ok ? '' : 'disabled'}>开工升级</button>
+                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="build-upgrade" data-lot-id="${escapeHtml(lot.id)}" data-building-id="${escapeHtml(lot.building.buildingId)}" data-next-level="${nextLvDef.level}" ${probe.ok ? '' : 'disabled'}>开工升级</button>
                       </div>
                       <div class="igs-camp-kv-row">${renderCostPills(nextLvDef.cost, camp.resources, resDefs)}</div>
                       <div class="igs-camp-kv-row">${nextEffects.map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}</div>
@@ -610,6 +653,50 @@ export function createCampPanel({
         }
 
         return blocks.join('');
+    }
+
+    function renderEdictAndRaidHtml(view) {
+        const camp = view.preview.camp;
+        const activeEdict = getEdictDef(camp.activeEdict);
+        const pendingRaids = listPendingRaids(view.preview);
+
+        const raidBlock = pendingRaids.length
+            ? pendingRaids.map((raid) => `
+              <div class="igs-camp-section" data-camp-raid-id="${escapeHtml(raid.id)}">
+                <div class="igs-camp-section-head">
+                  <div class="igs-camp-section-title">
+                    ${uiArtImg('shield', 22, 'igs-camp-head-art')}
+                    <span>袭击警报 · ${escapeHtml(raid.title)}</span>
+                  </div>
+                  <span class="igs-camp-tag" data-tone="bad">威胁 ${raid.effectiveStrength} vs 防御 ${formatNumber(camp.defense)}</span>
+                </div>
+                <div class="igs-camp-reason">${escapeHtml(raid.brief || '武装袭击迫近外围，请选择亲自迎战或依托防线迎击。')}</div>
+                <div class="igs-camp-kv-row">
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="raid-fight" data-raid-id="${escapeHtml(raid.id)}" data-combat-id="${escapeHtml(raid.combatId)}">亲自迎战</button>
+                  <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="raid-auto" data-raid-id="${escapeHtml(raid.id)}">依托防线迎击</button>
+                </div>
+              </div>
+            `).join('')
+            : '';
+
+        const edictButtons = Object.values(CAMP_EDICTS).map((ed) => {
+            const active = ed.id === activeEdict.id;
+            return `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="${active ? 'primary' : ''}" data-camp-action="set-edict" data-edict-id="${escapeHtml(ed.id)}" ${active ? 'aria-pressed="true"' : ''}>${escapeHtml(ed.shortLabel)}</button>`;
+        }).join('');
+
+        return `
+          ${raidBlock}
+          <div class="igs-camp-section" data-camp-edict-section="1" data-active-edict="${escapeHtml(activeEdict.id)}">
+            <div class="igs-camp-section-head">
+              <div class="igs-camp-section-title">
+                ${uiArtImg('morale', 20, 'igs-camp-head-art')}
+                <span>营地法令 · ${escapeHtml(activeEdict.name)}</span>
+              </div>
+              <div class="igs-camp-kv-row">${edictButtons}</div>
+            </div>
+            <div class="igs-camp-reason">${escapeHtml(activeEdict.description)}</div>
+          </div>
+        `;
     }
 
     function renderPendingDrawerHtml(view) {
@@ -730,6 +817,7 @@ export function createCampPanel({
               </div>
               <div class="igs-camp-side-pane">
                 <div class="igs-camp-detail-scroll">
+                  ${renderEdictAndRaidHtml(lastView)}
                   ${renderLotDetailHtml(lastView)}
                 </div>
                 ${renderPendingDrawerHtml(lastView)}

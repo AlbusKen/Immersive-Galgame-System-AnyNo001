@@ -199,6 +199,22 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    edict: {
+        allowed: ['v', 'op', 'edictId'],
+        validate(raw) {
+            if (!['none', 'overtime', 'rest_ration'].includes(raw.edictId)) return 'edictId';
+            return null;
+        },
+    },
+    'raid-respond': {
+        allowed: ['v', 'op', 'raidId', 'mode', 'combatId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.raidId, 64)) return 'raidId';
+            if (!['defend-auto', 'fight-in-person'].includes(raw.mode)) return 'mode';
+            if (raw.combatId !== undefined && !isNonEmptyString(raw.combatId, 128)) return 'combatId';
+            return null;
+        },
+    },
 });
 
 export const SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));

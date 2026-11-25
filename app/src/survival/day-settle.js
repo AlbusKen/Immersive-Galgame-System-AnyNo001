@@ -180,6 +180,7 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
 function defaultSettleInjury(state, config, bDefs, shortages, rng) {
     const healed = [];
     const worsened = [];
+    const deaths = [];
     let healPower = 0;
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
@@ -190,6 +191,11 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
 
     const members = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member');
     const hasSevereShortage = shortages.some((s) => s.resource === 'food' || s.resource === 'water');
+    if (hasSevereShortage) {
+        state.camp.consecutiveStarvationDays = (Number(state.camp.consecutiveStarvationDays) || 0) + 1;
+    } else {
+        state.camp.consecutiveStarvationDays = 0;
+    }
 
     for (const member of members) {
         const wound = Number(member.injury || 0);
@@ -198,15 +204,32 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
             member.injury = Math.max(0, wound - recover);
             healed.push({ survivorId: member.id, recovered: recover, remaining: member.injury });
         } else if (hasSevereShortage && rng.next() < 0.35) {
-            member.injury = Math.min(100, wound + 10);
-            worsened.push({ survivorId: member.id, added: 10, total: member.injury, reason: 'shortage' });
+            const added = (Number(state.camp.consecutiveStarvationDays) || 0) >= 3 ? 18 : 10;
+            member.injury = Math.min(100, wound + added);
+            worsened.push({ survivorId: member.id, added, total: member.injury, reason: 'shortage' });
+            if (member.injury >= 100) {
+                member.status = 'dead';
+                if (state.camp?.assignments) delete state.camp.assignments[member.id];
+                state.camp.deaths = (Number(state.camp.deaths) || 0) + 1;
+                state.camp.memberCount = Math.max(0, (Number(state.camp.memberCount) || 1) - 1);
+                deaths.push({ survivorId: member.id, name: member.name || member.id, reason: 'shortage' });
+            }
         }
     }
-    return { healPower, healed, worsened };
+
+    if (members.length === 0 && (Number(state.camp.consecutiveStarvationDays) || 0) >= 4 && (Number(state.camp.memberCount) || 0) > 0) {
+        if (rng.next() < 0.3) {
+            state.camp.deaths = (Number(state.camp.deaths) || 0) + 1;
+            state.camp.memberCount = Math.max(0, (Number(state.camp.memberCount) || 1) - 1);
+            deaths.push({ survivorId: 'camp_member', name: '营地成员', reason: 'starvation' });
+        }
+    }
+
+    return { healPower, healed, worsened, deaths };
 }
 
 function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport, rng) {
-    let delta = Number(diff?.moraleShift) || 0;
+    let delta = (Number(diff?.moraleShift) || 0) + (Number(state.camp?.edictMoraleDelta) || 0);
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
@@ -215,6 +238,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
     }
     if (shortages.length > 0) delta -= shortages.length * 6;
     if ((injuryReport?.worsened?.length || 0) > 0) delta -= injuryReport.worsened.length * 4;
+    if ((injuryReport?.deaths?.length || 0) > 0) delta -= injuryReport.deaths.length * 10;
 
     const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 60;
     let after = clamp(Math.round(before + delta), 0, 100);
@@ -222,10 +246,11 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
 
     const triggeredEvents = [];
     let maxWorkPenalty = 0;
-    const thresholds = Array.isArray(config?.rules?.moraleThresholds) ? config.rules.moraleThresholds : [];
+    const rawThresholds = Array.isArray(config?.rules?.moraleThresholds) ? config.rules.moraleThresholds : [];
+    const thresholds = rawThresholds.slice().sort((a, b) => Number(a.below) - Number(b.below));
     for (const th of thresholds) {
         if (after < th.below) {
-            // 低于阈值时由程序确定性触发（取最严重或按种子掷定额外士气波动）
+            // 低于阈值时由程序确定性触发（升序扫描命中最低/最严重一档）
             const roll = rng.next();
             if (th.moralePenalty > 0) {
                 after = clamp(after - th.moralePenalty, 0, 100);
@@ -240,7 +265,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
                 brief: th.brief,
                 roll,
             });
-            break; // 阈值按升序排列，命中最低（最严重）一档
+            break;
         }
     }
     state.camp.workPenalty = maxWorkPenalty;

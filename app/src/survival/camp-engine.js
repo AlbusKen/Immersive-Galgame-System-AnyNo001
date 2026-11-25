@@ -2,6 +2,12 @@
 // 严禁导入 visual、host、core；全部状态转换均为纯函数，结果完全由回合日志重放得出。
 
 import { formatDaySettleBrief, settleDay } from './day-settle.js';
+import {
+    getEdictDef,
+    listPendingRaids,
+    registerTimelineRaids,
+    settleOverdueRaidsAuto,
+} from './edict-raid-engine.js';
 
 export const DEFAULT_ABILITY_SCORE = 10;
 
@@ -119,6 +125,10 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
         assignments: {}, // survivorId -> post ('lot-1a' 或 'build:lot-1a')
         morale: scenario?.startingMorale ?? diff?.startingMorale ?? 60,
         workPenalty: 0,
+        activeEdict: 'none',
+        edictMoraleDelta: 0,
+        deaths: 0,
+        consecutiveStarvationDays: 0,
         memberCount: Number.isInteger(scenario?.startingMembers) ? scenario.startingMembers : 2,
         beds: 0,
         defense: 0,
@@ -157,6 +167,12 @@ export function recomputeCampDerived(camp, config, context = {}) {
     let moraleBonus = 0;
     let wallLevel = 0;
 
+    const edict = getEdictDef(camp.activeEdict);
+    camp.activeEdict = edict.id;
+    camp.edictMoraleDelta = edict.dailyMoraleDelta;
+    const edictWorkMult = Math.max(0.25, 1 + (Number(edict.workEffDelta) || 0));
+    const edictBuildBonus = Number(edict.buildPowerBonus) || 0;
+
     // 汇总每个 post 的在岗工人列表
     const workersByPost = new Map();
     for (const [survId, post] of Object.entries(camp.assignments || {})) {
@@ -184,10 +200,10 @@ export function recomputeCampDerived(camp, config, context = {}) {
                 healPower += Number(eff.heal) || 0;
                 moraleBonus += Number(eff.morale) || 0;
 
-                // 岗位效率 = 基础 × 六维倍率（按槽位占比汇总）
+                // 岗位效率 = 基础 × 六维倍率 × 法令修正（按槽位占比汇总）
                 const slots = Number(lvDef.workerSlots) || 0;
                 if (slots <= 0) {
-                    lot.efficiencyMult = 1;
+                    lot.efficiencyMult = round2(1 * edictWorkMult);
                 } else if (prodWorkers.length === 0) {
                     lot.efficiencyMult = 0;
                 } else {
@@ -197,7 +213,7 @@ export function recomputeCampDerived(camp, config, context = {}) {
                         const score = getWorkerAbilityScore(wId, bDef.ability || 'str', context);
                         sumMult += abilityEfficiencyMultiplier(score);
                     }
-                    lot.efficiencyMult = round2(sumMult / slots);
+                    lot.efficiencyMult = round2((sumMult / slots) * edictWorkMult);
                 }
             } else {
                 lot.efficiencyMult = 1;
@@ -213,7 +229,7 @@ export function recomputeCampDerived(camp, config, context = {}) {
             let totalPower = 0;
             for (const wId of activeBuildWorkers) {
                 const strScore = getWorkerAbilityScore(wId, 'str', context);
-                totalPower += baseBuildPower * abilityEfficiencyMultiplier(strScore);
+                totalPower += baseBuildPower * abilityEfficiencyMultiplier(strScore) + edictBuildBonus;
             }
             lot.project.buildPower = round2(totalPower);
         }
@@ -542,9 +558,11 @@ export function applyBodyResourceTags(camp, config, tags = []) {
     return { ok: true, applied, diagnostics };
 }
 
-// 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放与派生指标重算）
+// 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放、袭击节点挂起/逾期自动结算与派生指标重算）
 export function settleCampDay(state, config, { sessionId = 'default-session', settledDay = 1, nextDay = settledDay + 1, difficultyId = null, getAbilityScore = null } = {}) {
     recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
+    // 若上一日存在未亲自迎战也未手动回应的挂起袭击，跨日时自动以当前营地防御值结算
+    settleOverdueRaidsAuto(state, config, { sessionId, currentDay: nextDay });
     const result = settleDay(state, config, {
         sessionId,
         settledDay,
@@ -556,6 +574,20 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
         releaseProjectWorkers(result.state.camp, done.lotId);
     }
     recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, getAbilityScore });
+    // 挂起当日到期的时间线袭击节点，供玩家选择「亲自迎战」或「依托防线迎击」
+    const newRaids = registerTimelineRaids(result.state, config, result.report.timeline?.dueNodes || [], {
+        sessionId,
+        difficultyId: difficultyId || result.state.startConfig?.difficulty || null,
+    });
+    if (newRaids.length) {
+        result.report.raidsTriggered = newRaids.map((r) => ({
+            id: r.id,
+            day: r.day,
+            title: r.title,
+            effectiveStrength: r.effectiveStrength,
+            combatId: r.combatId,
+        }));
+    }
     return result;
 }
 
@@ -570,7 +602,9 @@ export function formatCampBrief(state, config, maxLen = 600) {
             .map((r) => `${r.name}${state.camp.resources?.[r.id] ?? 0}`)
             .join('、');
         if (resSummary) parts.push(`营地物资：${resSummary}`);
-        parts.push(`士气 ${state.camp.morale ?? 60}，防御 ${state.camp.defense ?? 0}，床位 ${state.camp.beds ?? 0}`);
+        const edict = getEdictDef(state.camp.activeEdict);
+        const edictText = edict.id !== 'none' ? `，法令：${edict.name}` : '';
+        parts.push(`士气 ${state.camp.morale ?? 60}，防御 ${state.camp.defense ?? 0}，床位 ${state.camp.beds ?? 0}${edictText}`);
         const buildingNames = [];
         const bDefs = getBuildingDefsMap(config);
         for (const lot of Object.values(state.camp.lots || {})) {
@@ -580,6 +614,11 @@ export function formatCampBrief(state, config, maxLen = 600) {
             }
         }
         if (buildingNames.length) parts.push(`在建：${buildingNames.join('、')}`);
+    }
+
+    const activeRaids = listPendingRaids(state);
+    if (activeRaids.length) {
+        parts.push(`待应对袭击：${activeRaids.map((r) => `${r.title}(威胁${r.effectiveStrength})`).join('、')}`);
     }
 
     const dayBrief = formatDaySettleBrief(state?.dayReports?.slice(-2) || [], 260);

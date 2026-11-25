@@ -170,11 +170,13 @@ test('ops-schema.js: validates all 17 v1 ops and rejects unknown fields, unknown
         { v: 1, op: 'combat-panel', kind: 'floor-note', note: '使用了绷带', messageId: 3 },
         { v: 1, op: 'recipe-edit', survivorId: 's2', recipe: sampleRecipe },
         { v: 1, op: 'trade', give: { food: 2 }, take: { water: 3 }, partner: 's2' },
+        { v: 1, op: 'edict', edictId: 'overtime' },
+        { v: 1, op: 'raid-respond', raidId: 'tl_first_raid', mode: 'fight-in-person', combatId: 'raid_1' },
     ];
     assert.equal(allValid.length, SUPPORTED_OPS.length);
     const batchRes = validateOps(allValid);
     assert.equal(batchRes.ok, true);
-    assert.equal(batchRes.valid.length, 17);
+    assert.equal(batchRes.valid.length, 19);
 
     // 未知字段一律拒收
     const extraField = validateOp({ v: 1, op: 'recruit', survivorId: 's2', cheatGold: 9999 });

@@ -78,6 +78,7 @@ const { loadSurvivalConfig } = require("src/survival/config/load.js");
 const { collectPendingDraftsForSnapshot, createTurnComposer } = require("src/survival/turn-composer.js");
 const { createCampNpcInteraction } = require("src/survival/camp-npc-interaction.js");
 const { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
+const { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { createSpriteCache } = require("src/survival/sprite/cache.js");
 const { createSurvivalSpriteProvider } = require("src/survival/sprite/provider.js");
 const { buildTuku1TransitionKit, buildWastelandV1Kit } = require("src/survival/sprite/kits.js");
@@ -376,6 +377,18 @@ function bootstrapIGS(options = {}) {
             return publicApi && typeof publicApi.openLatestAvailable === 'function'
                 ? publicApi.openLatestAvailable()
                 : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
+        },
+        onStartRaidCombat: async ({ raidId, combatId, encounter }) => {
+            if (combatId && combatOutbox && typeof combatOutbox.write === 'function') {
+                const scope = await resolveCurrentDraftScope();
+                await combatOutbox.write(
+                    { combatId, turnId: scope?.headTurnId || 'root' },
+                    'igsCombat',
+                    { kind: 'raid', raidId, combatId, status: 'active', encounter: encounter || null },
+                );
+            }
+            events.emit('igs:raid-combat-requested', { raidId, combatId, encounter: encounter || null });
+            return { ok: true, raidId, combatId, encounter };
         },
     });
     const combatOutbox = options.combatOutbox || createCombatOutbox({
@@ -829,6 +842,19 @@ function bootstrapIGS(options = {}) {
     publicApi.expeditionPanel = expeditionPanel;
     publicApi.openExpeditionPanel = (opts = {}) => expeditionPanel.open(opts);
     publicApi.buildSurvivorSkillCharacter = (survivor) => buildSurvivorSkillCharacter(survivor);
+    publicApi.campEdicts = CAMP_EDICTS;
+    publicApi.getPendingRaids = async () => {
+        const view = await publicApi.replayCampWithDrafts();
+        if (!view || !view.ok) return { ok: false, reason: view?.reason || 'replay-failed', raids: [] };
+        return { ok: true, raids: listPendingRaids(view.preview) };
+    };
+    publicApi.buildRaidEncounter = async (raidId) => {
+        const view = await publicApi.replayCampWithDrafts();
+        if (!view || !view.ok) return { ok: false, reason: view?.reason || 'replay-failed', encounter: null };
+        const raid = view.preview?.raids?.byId?.[raidId] || null;
+        if (!raid) return { ok: false, reason: 'raid-not-found', encounter: null };
+        return { ok: true, raid, encounter: buildRaidCombatEncounter(view.preview, raid, view.config) };
+    };
     publicApi.joinSurvivorNarrative = async (survivorsStateOverride = null) => {
         const api = globalObject && globalObject.AutoCardUpdaterAPI;
         const readTableFn = () => {
@@ -96221,6 +96247,22 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    edict: {
+        allowed: ['v', 'op', 'edictId'],
+        validate(raw) {
+            if (!['none', 'overtime', 'rest_ration'].includes(raw.edictId)) return 'edictId';
+            return null;
+        },
+    },
+    'raid-respond': {
+        allowed: ['v', 'op', 'raidId', 'mode', 'combatId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.raidId, 64)) return 'raidId';
+            if (!['defend-auto', 'fight-in-person'].includes(raw.mode)) return 'mode';
+            if (raw.combatId !== undefined && !isNonEmptyString(raw.combatId, 128)) return 'combatId';
+            return null;
+        },
+    },
 });
 const SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
 function validateOp(raw) {
@@ -96314,6 +96356,7 @@ const { applyBodyTimeTags, applyClockOp, createInitialClock } = require("src/sur
 const { applyBodyResourceTags, applyBuildCancel, applyBuildStart, applyBuildUpgrade, applyCampAssign, applyCampTrade, applyCampUnassign, createInitialCampState, formatCampBrief, recomputeCampDerived, settleCampDay } = require("src/survival/camp-engine.js");
 const { applyBodyFavorTags, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, canAssignSurvivorToCamp, createInitialSurvivorsState } = require("src/survival/survivor-engine.js");
 const { applyCombatReportOp, applyExpeditionChoice, applyExpeditionDepart, settleDueDelegatedExpeditions } = require("src/survival/expedition-planner.js");
+const { applyEdictOp, applyRaidCombatReport, applyRaidRespondOp, createInitialRaidsState } = require("src/survival/edict-raid-engine.js");
 const SURV_TAG_RE = /\[surv:(time|res|favor)\|([^\]]+)\]/gi;
 function parseBodySurvivalTags(body) {
     const text = String(body ?? '');
@@ -96434,6 +96477,20 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'edict') {
+            const res = applyEdictOp(state.camp, op);
+            if (!res.ok) return res;
+            recomputeCampDerived(state.camp, config, campCtx);
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'raid-respond') {
+            const res = applyRaidRespondOp(state, config, op, { sessionId });
+            if (!res.ok) return res;
+            recomputeCampDerived(state.camp, config, campCtx);
+            state.raids.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
         if (op.op === 'expedition-depart') {
             const res = applyExpeditionDepart(state, config, op, ctx);
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
@@ -96446,6 +96503,11 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'combat-report') {
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
+            const raidRes = applyRaidCombatReport(state, config, op);
+            if (raidRes.matchedRaid) {
+                recomputeCampDerived(state.camp, config, campCtx);
+                return { ok: true };
+            }
             const res = applyCombatReportOp(state, config, op, ctx);
             recomputeCampDerived(state.camp, config, campCtx);
             return res;
@@ -96464,6 +96526,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 });
                 state.camp = settled.state.camp;
                 state.survivors = settled.state.survivors;
+                state.raids = settled.state.raids || state.raids;
                 state.timelineTriggered = settled.state.timelineTriggered;
                 state.pendingBriefLines = settled.state.pendingBriefLines;
                 state.dayReports.push(settled.report);
@@ -96474,13 +96537,15 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
     }
 
-    // 其余领域骨架归类（第 8、13、15 步各自消费）
+    // 其余领域骨架归类（第 8、13、15、19 步各自消费）
     if (op.op === 'combat-report') {
         state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
     } else if (op.op === 'combat-panel') {
         state.combatLedger.panelEntries.push({ ...op, turnId, ordinal, batchId });
-    } else if (op.op.startsWith('build-') || op.op === 'trade') {
+    } else if (op.op.startsWith('build-') || op.op === 'trade' || op.op === 'edict') {
         state.camp.ops.push({ ...op, turnId, ordinal });
+    } else if (op.op === 'raid-respond') {
+        state.raids.ops.push({ ...op, turnId, ordinal });
     } else if (['assign', 'unassign', 'survivor-meet', 'recruit', 'expel', 'attack', 'recipe-edit'].includes(op.op)) {
         state.survivors.ops.push({ ...op, turnId, ordinal });
     } else if (op.op.startsWith('expedition-')) {
@@ -96506,6 +96571,7 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             ? createInitialCampState(config)
             : { lots: {}, resources: {}, morale: 60, ops: [] },
         survivors: createInitialSurvivorsState(),
+        raids: createInitialRaidsState(),
         expeditions: { byId: {}, ops: [] },
         combatLedger: { reports: [], panelEntries: [] },
         statsLedger: { entries: [] },
@@ -96638,6 +96704,7 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     });
                     state.camp = settled.state.camp;
                     state.survivors = settled.state.survivors;
+                    state.raids = settled.state.raids || state.raids;
                     state.timelineTriggered = settled.state.timelineTriggered;
                     state.pendingBriefLines = settled.state.pendingBriefLines;
                     state.dayReports.push(settled.report);
@@ -97067,6 +97134,7 @@ __igsRegister("src/survival/camp-engine.js", function(module, exports, require) 
 // 生存版营地纯函数引擎（设计第 9 节 / 计划第 11 节）。
 // 严禁导入 visual、host、core；全部状态转换均为纯函数，结果完全由回合日志重放得出。
 const { formatDaySettleBrief, settleDay } = require("src/survival/day-settle.js");
+const { getEdictDef, listPendingRaids, registerTimelineRaids, settleOverdueRaidsAuto } = require("src/survival/edict-raid-engine.js");
 const DEFAULT_ABILITY_SCORE = 10;
 
 function clamp(v, lo, hi) {
@@ -97177,6 +97245,10 @@ function createInitialCampState(config, { scenarioId = null, difficultyId = null
         assignments: {}, // survivorId -> post ('lot-1a' 或 'build:lot-1a')
         morale: scenario?.startingMorale ?? diff?.startingMorale ?? 60,
         workPenalty: 0,
+        activeEdict: 'none',
+        edictMoraleDelta: 0,
+        deaths: 0,
+        consecutiveStarvationDays: 0,
         memberCount: Number.isInteger(scenario?.startingMembers) ? scenario.startingMembers : 2,
         beds: 0,
         defense: 0,
@@ -97215,6 +97287,12 @@ function recomputeCampDerived(camp, config, context = {}) {
     let moraleBonus = 0;
     let wallLevel = 0;
 
+    const edict = getEdictDef(camp.activeEdict);
+    camp.activeEdict = edict.id;
+    camp.edictMoraleDelta = edict.dailyMoraleDelta;
+    const edictWorkMult = Math.max(0.25, 1 + (Number(edict.workEffDelta) || 0));
+    const edictBuildBonus = Number(edict.buildPowerBonus) || 0;
+
     // 汇总每个 post 的在岗工人列表
     const workersByPost = new Map();
     for (const [survId, post] of Object.entries(camp.assignments || {})) {
@@ -97242,10 +97320,10 @@ function recomputeCampDerived(camp, config, context = {}) {
                 healPower += Number(eff.heal) || 0;
                 moraleBonus += Number(eff.morale) || 0;
 
-                // 岗位效率 = 基础 × 六维倍率（按槽位占比汇总）
+                // 岗位效率 = 基础 × 六维倍率 × 法令修正（按槽位占比汇总）
                 const slots = Number(lvDef.workerSlots) || 0;
                 if (slots <= 0) {
-                    lot.efficiencyMult = 1;
+                    lot.efficiencyMult = round2(1 * edictWorkMult);
                 } else if (prodWorkers.length === 0) {
                     lot.efficiencyMult = 0;
                 } else {
@@ -97255,7 +97333,7 @@ function recomputeCampDerived(camp, config, context = {}) {
                         const score = getWorkerAbilityScore(wId, bDef.ability || 'str', context);
                         sumMult += abilityEfficiencyMultiplier(score);
                     }
-                    lot.efficiencyMult = round2(sumMult / slots);
+                    lot.efficiencyMult = round2((sumMult / slots) * edictWorkMult);
                 }
             } else {
                 lot.efficiencyMult = 1;
@@ -97271,7 +97349,7 @@ function recomputeCampDerived(camp, config, context = {}) {
             let totalPower = 0;
             for (const wId of activeBuildWorkers) {
                 const strScore = getWorkerAbilityScore(wId, 'str', context);
-                totalPower += baseBuildPower * abilityEfficiencyMultiplier(strScore);
+                totalPower += baseBuildPower * abilityEfficiencyMultiplier(strScore) + edictBuildBonus;
             }
             lot.project.buildPower = round2(totalPower);
         }
@@ -97594,9 +97672,11 @@ function applyBodyResourceTags(camp, config, tags = []) {
     return { ok: true, applied, diagnostics };
 }
 
-// 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放与派生指标重算）
+// 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放、袭击节点挂起/逾期自动结算与派生指标重算）
 function settleCampDay(state, config, { sessionId = 'default-session', settledDay = 1, nextDay = settledDay + 1, difficultyId = null, getAbilityScore = null } = {}) {
     recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
+    // 若上一日存在未亲自迎战也未手动回应的挂起袭击，跨日时自动以当前营地防御值结算
+    settleOverdueRaidsAuto(state, config, { sessionId, currentDay: nextDay });
     const result = settleDay(state, config, {
         sessionId,
         settledDay,
@@ -97608,6 +97688,20 @@ function settleCampDay(state, config, { sessionId = 'default-session', settledDa
         releaseProjectWorkers(result.state.camp, done.lotId);
     }
     recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, getAbilityScore });
+    // 挂起当日到期的时间线袭击节点，供玩家选择「亲自迎战」或「依托防线迎击」
+    const newRaids = registerTimelineRaids(result.state, config, result.report.timeline?.dueNodes || [], {
+        sessionId,
+        difficultyId: difficultyId || result.state.startConfig?.difficulty || null,
+    });
+    if (newRaids.length) {
+        result.report.raidsTriggered = newRaids.map((r) => ({
+            id: r.id,
+            day: r.day,
+            title: r.title,
+            effectiveStrength: r.effectiveStrength,
+            combatId: r.combatId,
+        }));
+    }
     return result;
 }
 function formatCampBrief(state, config, maxLen = 600) {
@@ -97621,7 +97715,9 @@ function formatCampBrief(state, config, maxLen = 600) {
             .map((r) => `${r.name}${state.camp.resources?.[r.id] ?? 0}`)
             .join('、');
         if (resSummary) parts.push(`营地物资：${resSummary}`);
-        parts.push(`士气 ${state.camp.morale ?? 60}，防御 ${state.camp.defense ?? 0}，床位 ${state.camp.beds ?? 0}`);
+        const edict = getEdictDef(state.camp.activeEdict);
+        const edictText = edict.id !== 'none' ? `，法令：${edict.name}` : '';
+        parts.push(`士气 ${state.camp.morale ?? 60}，防御 ${state.camp.defense ?? 0}，床位 ${state.camp.beds ?? 0}${edictText}`);
         const buildingNames = [];
         const bDefs = getBuildingDefsMap(config);
         for (const lot of Object.values(state.camp.lots || {})) {
@@ -97631,6 +97727,11 @@ function formatCampBrief(state, config, maxLen = 600) {
             }
         }
         if (buildingNames.length) parts.push(`在建：${buildingNames.join('、')}`);
+    }
+
+    const activeRaids = listPendingRaids(state);
+    if (activeRaids.length) {
+        parts.push(`待应对袭击：${activeRaids.map((r) => `${r.title}(威胁${r.effectiveStrength})`).join('、')}`);
     }
 
     const dayBrief = formatDaySettleBrief(state?.dayReports?.slice(-2) || [], 260);
@@ -97840,6 +97941,7 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
 function defaultSettleInjury(state, config, bDefs, shortages, rng) {
     const healed = [];
     const worsened = [];
+    const deaths = [];
     let healPower = 0;
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
@@ -97850,6 +97952,11 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
 
     const members = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member');
     const hasSevereShortage = shortages.some((s) => s.resource === 'food' || s.resource === 'water');
+    if (hasSevereShortage) {
+        state.camp.consecutiveStarvationDays = (Number(state.camp.consecutiveStarvationDays) || 0) + 1;
+    } else {
+        state.camp.consecutiveStarvationDays = 0;
+    }
 
     for (const member of members) {
         const wound = Number(member.injury || 0);
@@ -97858,15 +97965,32 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
             member.injury = Math.max(0, wound - recover);
             healed.push({ survivorId: member.id, recovered: recover, remaining: member.injury });
         } else if (hasSevereShortage && rng.next() < 0.35) {
-            member.injury = Math.min(100, wound + 10);
-            worsened.push({ survivorId: member.id, added: 10, total: member.injury, reason: 'shortage' });
+            const added = (Number(state.camp.consecutiveStarvationDays) || 0) >= 3 ? 18 : 10;
+            member.injury = Math.min(100, wound + added);
+            worsened.push({ survivorId: member.id, added, total: member.injury, reason: 'shortage' });
+            if (member.injury >= 100) {
+                member.status = 'dead';
+                if (state.camp?.assignments) delete state.camp.assignments[member.id];
+                state.camp.deaths = (Number(state.camp.deaths) || 0) + 1;
+                state.camp.memberCount = Math.max(0, (Number(state.camp.memberCount) || 1) - 1);
+                deaths.push({ survivorId: member.id, name: member.name || member.id, reason: 'shortage' });
+            }
         }
     }
-    return { healPower, healed, worsened };
+
+    if (members.length === 0 && (Number(state.camp.consecutiveStarvationDays) || 0) >= 4 && (Number(state.camp.memberCount) || 0) > 0) {
+        if (rng.next() < 0.3) {
+            state.camp.deaths = (Number(state.camp.deaths) || 0) + 1;
+            state.camp.memberCount = Math.max(0, (Number(state.camp.memberCount) || 1) - 1);
+            deaths.push({ survivorId: 'camp_member', name: '营地成员', reason: 'starvation' });
+        }
+    }
+
+    return { healPower, healed, worsened, deaths };
 }
 
 function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport, rng) {
-    let delta = Number(diff?.moraleShift) || 0;
+    let delta = (Number(diff?.moraleShift) || 0) + (Number(state.camp?.edictMoraleDelta) || 0);
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
@@ -97875,6 +97999,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
     }
     if (shortages.length > 0) delta -= shortages.length * 6;
     if ((injuryReport?.worsened?.length || 0) > 0) delta -= injuryReport.worsened.length * 4;
+    if ((injuryReport?.deaths?.length || 0) > 0) delta -= injuryReport.deaths.length * 10;
 
     const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 60;
     let after = clamp(Math.round(before + delta), 0, 100);
@@ -97882,10 +98007,11 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
 
     const triggeredEvents = [];
     let maxWorkPenalty = 0;
-    const thresholds = Array.isArray(config?.rules?.moraleThresholds) ? config.rules.moraleThresholds : [];
+    const rawThresholds = Array.isArray(config?.rules?.moraleThresholds) ? config.rules.moraleThresholds : [];
+    const thresholds = rawThresholds.slice().sort((a, b) => Number(a.below) - Number(b.below));
     for (const th of thresholds) {
         if (after < th.below) {
-            // 低于阈值时由程序确定性触发（取最严重或按种子掷定额外士气波动）
+            // 低于阈值时由程序确定性触发（升序扫描命中最低/最严重一档）
             const roll = rng.next();
             if (th.moralePenalty > 0) {
                 after = clamp(after - th.moralePenalty, 0, 100);
@@ -97900,7 +98026,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
                 brief: th.brief,
                 roll,
             });
-            break; // 阈值按升序排列，命中最低（最严重）一档
+            break;
         }
     }
     state.camp.workPenalty = maxWorkPenalty;
@@ -98094,6 +98220,411 @@ __igsDefine(exports, "createSeededRng", () => createSeededRng);
 __igsDefine(exports, "settleDay", () => settleDay);
 __igsDefine(exports, "formatDaySettleBrief", () => formatDaySettleBrief);
 __igsDefine(exports, "DAY_SETTLE_ORDER", () => DAY_SETTLE_ORDER);
+});
+__igsRegister("src/survival/edict-raid-engine.js", function(module, exports, require) {
+// 生存版法令与袭击引擎（计划第 19 节 P5，纯函数）：
+// - 法令（二选一，以士气换效率）：战时加班令（工效 +25%、建造力 +0.35/人、每日士气 -3） vs 休整配给令（每日士气 +3、工效 -10%）；
+// - 袭击结算：时间线到期 raid 节点挂起，支持「亲自迎战」（生成确定性 combatId 与营地助战队列，经 combat-report 回写）或「依托防线自动迎击」。
+// 严禁导入 visual、host、core。
+const { createSeededRng, hashSeed32 } = require("src/survival/day-settle.js");
+const { buildSurvivorSkillCharacter } = require("src/survival/survivor-engine.js");
+const CAMP_EDICTS = Object.freeze({
+    none: Object.freeze({
+        id: 'none',
+        name: '常规作息',
+        shortLabel: '常规',
+        description: '维持常规排班，无士气与工效修正。',
+        workEffDelta: 0,
+        buildPowerBonus: 0,
+        dailyMoraleDelta: 0,
+    }),
+    overtime: Object.freeze({
+        id: 'overtime',
+        name: '战时加班令',
+        shortLabel: '加班令',
+        description: '以士气换效率：生产效率 +25%，施工建造力 +0.35/人，每日士气 -3。',
+        workEffDelta: 0.25,
+        buildPowerBonus: 0.35,
+        dailyMoraleDelta: -3,
+    }),
+    rest_ration: Object.freeze({
+        id: 'rest_ration',
+        name: '休整配给令',
+        shortLabel: '休整令',
+        description: '以效率换士气：每日士气 +3，生产效率 -10%。',
+        workEffDelta: -0.1,
+        buildPowerBonus: 0,
+        dailyMoraleDelta: 3,
+    }),
+});
+const SUPPORTED_EDICT_IDS = Object.freeze(Object.keys(CAMP_EDICTS));
+
+function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+}
+
+function round2(v) {
+    return Math.round(v * 100) / 100;
+}
+function getEdictDef(edictId) {
+    const key = String(edictId || 'none').trim();
+    return Object.prototype.hasOwnProperty.call(CAMP_EDICTS, key) ? CAMP_EDICTS[key] : CAMP_EDICTS.none;
+}
+function createInitialRaidsState() {
+    return {
+        byId: {},
+        history: [],
+        ops: [],
+    };
+}
+function makeRaidCombatId(sessionId, day, raidId) {
+    const hash = hashSeed32(`${String(sessionId || 'session')}|raid|${Number(day) || 1}|${String(raidId || 'raid')}`).toString(36);
+    return `raid_${hash}`;
+}
+function applyEdictOp(camp, op) {
+    if (!camp || typeof camp !== 'object') {
+        return { ok: false, reason: 'camp-missing', message: '营地状态未初始化' };
+    }
+    const edictId = String(op?.edictId || '').trim();
+    if (!Object.prototype.hasOwnProperty.call(CAMP_EDICTS, edictId)) {
+        return { ok: false, reason: 'unknown-edict', message: `未知法令：${edictId || '(空)'}` };
+    }
+    const prev = camp.activeEdict || 'none';
+    camp.activeEdict = edictId;
+    return {
+        ok: true,
+        previousEdict: prev,
+        edictId,
+        edict: CAMP_EDICTS[edictId],
+    };
+}
+
+function applyResourceLoss(camp, config, deltas) {
+    const applied = {};
+    const defs = new Map((config?.resources || []).map((r) => [r.id, r]));
+    for (const [resId, delta] of Object.entries(deltas || {})) {
+        if (!Object.prototype.hasOwnProperty.call(camp.resources || {}, resId)) continue;
+        const def = defs.get(resId);
+        const min = def ? (def.allowNegative ? def.min : Math.max(0, def.min ?? 0)) : 0;
+        const max = def && Number.isFinite(def.max) ? def.max : Infinity;
+        const before = Number(camp.resources[resId]) || 0;
+        const after = round2(clamp(before + Number(delta || 0), min, max));
+        camp.resources[resId] = after;
+        const actual = round2(after - before);
+        if (actual !== 0) applied[resId] = actual;
+    }
+    return applied;
+}
+
+function releaseDeadMemberAssignments(camp, survivorId) {
+    if (camp?.assignments && Object.prototype.hasOwnProperty.call(camp.assignments, survivorId)) {
+        delete camp.assignments[survivorId];
+    }
+}
+function applyWoundToMember(state, survivorId, amount, reason = 'raid') {
+    const surv = state?.survivors?.byId?.[survivorId];
+    if (!surv || surv.status !== 'member') return null;
+    const add = Math.max(0, Math.round(Number(amount) || 0));
+    if (add <= 0) return null;
+    surv.injury = Math.min(100, (Number(surv.injury) || 0) + add);
+    const died = surv.injury >= 100;
+    if (died) {
+        surv.status = 'dead';
+        releaseDeadMemberAssignments(state.camp, survivorId);
+        state.camp.deaths = (Number(state.camp.deaths) || 0) + 1;
+        state.camp.memberCount = Math.max(0, (Number(state.camp.memberCount) || 1) - 1);
+    }
+    return {
+        survivorId,
+        name: surv.name || survivorId,
+        added: add,
+        total: surv.injury,
+        died,
+        reason,
+    };
+}
+function registerTimelineRaids(state, config, dueNodes = [], { sessionId = 'default-session', difficultyId = null } = {}) {
+    if (!state.raids || typeof state.raids !== 'object') {
+        state.raids = createInitialRaidsState();
+    }
+    const diffKey = difficultyId || state.startConfig?.difficulty || Object.keys(config?.difficulty || {})[0];
+    const diff = config?.difficulty?.[diffKey] || {};
+    const dangerMult = Number.isFinite(Number(diff.dangerMult)) ? Number(diff.dangerMult) : 1;
+    const registered = [];
+
+    for (const node of Array.isArray(dueNodes) ? dueNodes : []) {
+        if (!node || node.kind !== 'raid') continue;
+        if (state.raids.byId[node.id]) continue;
+        const baseStrength = Math.max(1, Number(node.raidStrength) || 18);
+        const effectiveStrength = Math.max(1, Math.round(baseStrength * dangerMult));
+        const record = {
+            id: node.id,
+            day: Number(node.day) || Number(state.clock?.day) || 1,
+            title: node.title || '武装袭击',
+            brief: node.brief || '',
+            baseStrength,
+            effectiveStrength,
+            combatId: makeRaidCombatId(sessionId, node.day, node.id),
+            status: 'pending', // 'pending' | 'in-combat' | 'resolved'
+            mode: null,
+            outcome: null,
+            defenseAtResolve: null,
+            resourceDeltas: {},
+            moraleDelta: 0,
+            wounds: [],
+            deaths: [],
+            encounter: null,
+        };
+        state.raids.byId[node.id] = record;
+        registered.push(record);
+    }
+    return registered;
+}
+function buildRaidCombatEncounter(state, raid, config) {
+    const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const allies = [];
+    for (const m of members) {
+        const built = buildSurvivorSkillCharacter(m);
+        if (built && built.ok && built.profile) {
+            allies.push({
+                survivorId: m.id,
+                name: m.name,
+                profile: built.profile,
+            });
+        }
+    }
+    const campDefense = Number(state?.camp?.defense) || 0;
+    const effectiveStrength = Number(raid?.effectiveStrength) || 20;
+    const enemyTier = effectiveStrength >= 36 ? 'raider_siege' : (effectiveStrength >= 24 ? 'raider_squad' : 'raider_probe');
+    return {
+        combatId: raid.combatId,
+        raidId: raid.id,
+        day: raid.day,
+        title: raid.title,
+        enemyTier,
+        effectiveStrength,
+        campDefense,
+        defenseBonusRatio: round2(Math.min(0.45, campDefense / Math.max(1, effectiveStrength * 2))),
+        allies,
+        brief: `亲自迎战「${raid.title}」（威胁 ${effectiveStrength}，营地防线 ${campDefense}，可参战助战成员 ${allies.length} 名）。`,
+    };
+}
+function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'default-session' } = {}) {
+    const raid = state?.raids?.byId?.[raidId];
+    if (!raid) return { ok: false, reason: 'raid-not-found', message: `未找到袭击事件：${raidId}` };
+    if (raid.status === 'resolved') return { ok: true, alreadyResolved: true, raid };
+
+    const defense = Math.max(0, Number(state.camp?.defense) || 0);
+    const strength = Math.max(1, Number(raid.effectiveStrength) || 18);
+    const rng = createSeededRng(`${sessionId}|raid-settle|${raid.day}|${raid.id}`);
+    const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+
+    let outcome;
+    let moraleDelta = 0;
+    let deltaPlan = {};
+    const wounds = [];
+    const deaths = [];
+
+    if (defense >= strength) {
+        outcome = 'repelled';
+        moraleDelta = 5;
+        deltaPlan = { scrap: 4, food: 2 };
+    } else if (defense >= Math.round(strength * 0.65)) {
+        outcome = 'contested';
+        moraleDelta = -4;
+        deltaPlan = { wood: -4, scrap: -3 };
+        if (members.length > 0) {
+            const victim = members[rng.int(0, members.length - 1)];
+            const w = applyWoundToMember(state, victim.id, 14, `raid:${raid.id}`);
+            if (w) {
+                wounds.push(w);
+                if (w.died) deaths.push(w.survivorId);
+            }
+        }
+    } else {
+        outcome = 'breached';
+        moraleDelta = -10;
+        const gap = Math.max(1, strength - defense);
+        deltaPlan = {
+            food: -Math.min(10, Math.ceil(gap * 0.35)),
+            water: -Math.min(8, Math.ceil(gap * 0.25)),
+            wood: -Math.min(8, Math.ceil(gap * 0.25)),
+            scrap: -Math.min(8, Math.ceil(gap * 0.25)),
+        };
+        if (members.length > 0) {
+            const hitCount = Math.min(members.length, gap >= 20 ? 2 : 1);
+            const shuffled = members.slice();
+            for (let i = 0; i < hitCount && shuffled.length > 0; i += 1) {
+                const idx = rng.int(0, shuffled.length - 1);
+                const victim = shuffled.splice(idx, 1)[0];
+                const dmg = rng.int(22, 34);
+                const w = applyWoundToMember(state, victim.id, dmg, `raid:${raid.id}`);
+                if (w) {
+                    wounds.push(w);
+                    if (w.died) deaths.push(w.survivorId);
+                }
+            }
+        } else if (defense === 0 && gap >= 26 && rng.next() < 0.35) {
+            state.camp.deaths = (Number(state.camp.deaths) || 0) + 1;
+            state.camp.memberCount = Math.max(1, (Number(state.camp.memberCount) || 2) - 1);
+            deaths.push(`anonymous_day_${raid.day}`);
+        }
+    }
+
+    const resourceDeltas = applyResourceLoss(state.camp, config, deltaPlan);
+    state.camp.morale = clamp(Math.round((Number(state.camp.morale) || 60) + moraleDelta), 0, 100);
+
+    raid.status = 'resolved';
+    raid.mode = raid.mode || 'defend-auto';
+    raid.outcome = outcome;
+    raid.defenseAtResolve = defense;
+    raid.resourceDeltas = resourceDeltas;
+    raid.moraleDelta = moraleDelta;
+    raid.wounds = wounds;
+    raid.deaths = deaths;
+
+    const outcomeLabel = outcome === 'repelled' ? '击退来袭' : (outcome === 'contested' ? '险守防线' : '防线被破');
+    const summaryLine = `第 ${raid.day} 天袭击「${raid.title}」防线结算：${outcomeLabel}（防御 ${defense} vs 威胁 ${strength}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
+    state.raids.history.push({
+        raidId: raid.id,
+        day: raid.day,
+        title: raid.title,
+        mode: raid.mode,
+        outcome,
+        defense,
+        strength,
+        deaths: deaths.slice(),
+        summary: summaryLine,
+    });
+    if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+    state.pendingBriefLines.push(summaryLine);
+
+    return { ok: true, raid, summaryLine };
+}
+function settleOverdueRaidsAuto(state, config, { sessionId = 'default-session', currentDay = 1 } = {}) {
+    const settled = [];
+    for (const raid of Object.values(state?.raids?.byId || {})) {
+        if (raid && raid.status === 'pending' && Number(raid.day) < Number(currentDay)) {
+            const res = resolveRaidAutoDefense(state, config, raid.id, { sessionId });
+            if (res.ok) settled.push(res.raid);
+        }
+    }
+    return settled;
+}
+function applyRaidRespondOp(state, config, op, { sessionId = 'default-session' } = {}) {
+    if (!state.raids || typeof state.raids !== 'object') {
+        state.raids = createInitialRaidsState();
+    }
+    const raid = state.raids.byId?.[op.raidId];
+    if (!raid) {
+        return { ok: false, reason: 'raid-not-found', message: `袭击不存在：${op.raidId}` };
+    }
+    if (raid.status === 'resolved') {
+        return { ok: false, reason: 'raid-already-resolved', message: `袭击 ${raid.title} 已结算` };
+    }
+    if (op.mode === 'defend-auto') {
+        return resolveRaidAutoDefense(state, config, raid.id, { sessionId });
+    }
+    if (op.mode === 'fight-in-person') {
+        raid.status = 'in-combat';
+        raid.mode = 'fight-in-person';
+        if (op.combatId) raid.combatId = String(op.combatId);
+        raid.encounter = buildRaidCombatEncounter(state, raid, config);
+        return { ok: true, raid, encounter: raid.encounter };
+    }
+    return { ok: false, reason: 'invalid-raid-mode', message: `不支持的迎战模式：${op.mode}` };
+}
+function applyRaidCombatReport(state, config, op) {
+    const combatId = String(op?.combatId || '').trim();
+    if (!combatId || !state?.raids?.byId) return { ok: true, matchedRaid: false };
+
+    const raid = Object.values(state.raids.byId).find((r) => r && r.combatId === combatId && r.status !== 'resolved');
+    if (!raid) return { ok: true, matchedRaid: false };
+
+    const outcomeRaw = op.outcome;
+    let outcome;
+    let moraleDelta = 0;
+    let deltaPlan = {};
+    if (outcomeRaw === 'victory') {
+        outcome = 'repelled';
+        moraleDelta = 8;
+        deltaPlan = { scrap: 6, food: 3 };
+    } else if (outcomeRaw === 'draw' || outcomeRaw === 'flee' || outcomeRaw === 'cancelled') {
+        outcome = 'contested';
+        moraleDelta = -4;
+        deltaPlan = { wood: -3, scrap: -2 };
+    } else {
+        outcome = 'breached';
+        moraleDelta = -10;
+        deltaPlan = { food: -6, water: -4, scrap: -5 };
+    }
+
+    const wounds = [];
+    const deaths = [];
+    const rawWounds = Array.isArray(op.wounds)
+        ? op.wounds
+        : (op.wounds && typeof op.wounds === 'object'
+            ? Object.entries(op.wounds).map(([survivorId, amount]) => ({ survivorId, amount }))
+            : []);
+    for (const item of rawWounds) {
+        const sId = String(item?.survivorId || item?.id || '').trim();
+        const amt = Number(item?.amount ?? item?.damage ?? item?.injury ?? 0);
+        if (!sId || amt <= 0) continue;
+        const w = applyWoundToMember(state, sId, amt, `raid-combat:${raid.id}`);
+        if (w) {
+            wounds.push(w);
+            if (w.died) deaths.push(w.survivorId);
+        }
+    }
+
+    const resourceDeltas = applyResourceLoss(state.camp, config, deltaPlan);
+    state.camp.morale = clamp(Math.round((Number(state.camp.morale) || 60) + moraleDelta), 0, 100);
+
+    raid.status = 'resolved';
+    raid.mode = 'fight-in-person';
+    raid.outcome = outcome;
+    raid.defenseAtResolve = Number(state.camp?.defense) || 0;
+    raid.resourceDeltas = resourceDeltas;
+    raid.moraleDelta = moraleDelta;
+    raid.wounds = wounds;
+    raid.deaths = deaths;
+    raid.encounter = null;
+
+    const outcomeLabel = outcome === 'repelled' ? '亲战击退' : (outcome === 'contested' ? '苦战稳住' : '亲战失利防线受损');
+    const summaryLine = `袭击「${raid.title}」亲自迎战战报：${outcomeLabel}（士气 ${moraleDelta >= 0 ? '+' : ''}${moraleDelta}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
+    state.raids.history.push({
+        raidId: raid.id,
+        day: raid.day,
+        title: raid.title,
+        mode: 'fight-in-person',
+        outcome,
+        combatId,
+        deaths: deaths.slice(),
+        summary: summaryLine,
+    });
+    if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+    state.pendingBriefLines.push(summaryLine);
+
+    return { ok: true, matchedRaid: true, raid, summaryLine };
+}
+function listPendingRaids(state) {
+    return Object.values(state?.raids?.byId || {}).filter((r) => r && r.status !== 'resolved');
+}
+
+__igsDefine(exports, "getEdictDef", () => getEdictDef);
+__igsDefine(exports, "createInitialRaidsState", () => createInitialRaidsState);
+__igsDefine(exports, "makeRaidCombatId", () => makeRaidCombatId);
+__igsDefine(exports, "applyEdictOp", () => applyEdictOp);
+__igsDefine(exports, "applyWoundToMember", () => applyWoundToMember);
+__igsDefine(exports, "registerTimelineRaids", () => registerTimelineRaids);
+__igsDefine(exports, "buildRaidCombatEncounter", () => buildRaidCombatEncounter);
+__igsDefine(exports, "resolveRaidAutoDefense", () => resolveRaidAutoDefense);
+__igsDefine(exports, "settleOverdueRaidsAuto", () => settleOverdueRaidsAuto);
+__igsDefine(exports, "applyRaidRespondOp", () => applyRaidRespondOp);
+__igsDefine(exports, "applyRaidCombatReport", () => applyRaidCombatReport);
+__igsDefine(exports, "listPendingRaids", () => listPendingRaids);
+__igsDefine(exports, "CAMP_EDICTS", () => CAMP_EDICTS);
+__igsDefine(exports, "SUPPORTED_EDICT_IDS", () => SUPPORTED_EDICT_IDS);
 });
 __igsRegister("src/survival/survivor-engine.js", function(module, exports, require) {
 // 生存版幸存者系统纯函数引擎（设计第 10 节 / 计划第 13 节）。
@@ -103677,6 +104208,7 @@ __igsRegister("src/visual/survival/camp-panel.js", function(module, exports, req
 //   不触发酒馆 AI、绝不被探索 busy 阻塞；下次派遣探索时自动打包进 <surv-turn> 归档。
 const { abilityEfficiencyMultiplier, applyBuildStart, applyBuildUpgrade, getBuildingDefsMap, getResourceDefsMap } = require("src/survival/camp-engine.js");
 const { TIME_SLOTS } = require("src/survival/clock.js");
+const { CAMP_EDICTS, getEdictDef, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { buildingArtImg, resourceArtImg, tileArtImg, uiArtImg } = require("src/visual/survival/camp-panel-icons.js");
 const { renderRingMapHtml } = require("src/visual/survival/camp-panel-map.js");
 const { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID, CAMP_PANEL_STYLE_ID } = require("src/visual/survival/camp-panel-style.js");
@@ -103809,6 +104341,12 @@ function formatPendingOpLabel(op, config) {
             return `推进时段 +${op.advance}${op.reason ? `（${op.reason}）` : ''}`;
         case 'trade':
             return `交易 · ${op.give} → ${op.take}`;
+        case 'edict':
+            return `法令 · ${getEdictDef(op.edictId).name}`;
+        case 'raid-respond':
+            return op.mode === 'fight-in-person'
+                ? `袭击 · 亲自迎战（${op.raidId}）`
+                : `袭击 · 防线迎击（${op.raidId}）`;
         default:
             return `${op.op}`;
     }
@@ -103847,6 +104385,7 @@ function createCampPanel({
     replayCampWithDrafts = null,
     getAbilityScore = null,
     onOpenReader = null,
+    onStartRaidCombat = null,
 } = {}) {
     let root = null;
     let launcher = null;
@@ -103973,7 +104512,37 @@ function createCampPanel({
         }
         if (action === 'build-upgrade') {
             const lotId = target.getAttribute('data-lot-id');
-            await enqueueCampOp({ v: 1, op: 'build-upgrade', lotId }, '已开始升级');
+            const buildingId = target.getAttribute('data-building-id')
+                || lastView?.preview?.camp?.lots?.[lotId]?.building?.buildingId;
+            const nextLevel = Number(target.getAttribute('data-next-level'))
+                || ((lastView?.preview?.camp?.lots?.[lotId]?.building?.level || 1) + 1);
+            await enqueueCampOp({ v: 1, op: 'build-upgrade', lotId, buildingId, level: nextLevel }, '已开始升级');
+            return;
+        }
+        if (action === 'set-edict') {
+            const edictId = target.getAttribute('data-edict-id') || 'none';
+            const edict = getEdictDef(edictId);
+            await enqueueCampOp({ v: 1, op: 'edict', edictId: edict.id }, `已切换法令：${edict.name}`);
+            return;
+        }
+        if (action === 'raid-auto') {
+            const raidId = target.getAttribute('data-raid-id');
+            if (!raidId) return;
+            await enqueueCampOp({ v: 1, op: 'raid-respond', raidId, mode: 'defend-auto' }, '已下达防线迎击指令');
+            return;
+        }
+        if (action === 'raid-fight') {
+            const raidId = target.getAttribute('data-raid-id');
+            const combatId = target.getAttribute('data-combat-id') || undefined;
+            if (!raidId) return;
+            const res = await enqueueCampOp(
+                { v: 1, op: 'raid-respond', raidId, mode: 'fight-in-person', ...(combatId ? { combatId } : {}) },
+                '已进入亲自迎战部署',
+            );
+            if (res.ok && typeof onStartRaidCombat === 'function') {
+                const raid = lastView?.preview?.raids?.byId?.[raidId] || null;
+                await onStartRaidCombat({ raidId, combatId: raid?.combatId || combatId, encounter: raid?.encounter || null });
+            }
             return;
         }
         if (action === 'build-cancel') {
@@ -104186,14 +104755,19 @@ function createCampPanel({
 
             let upgradeSection = '';
             if (nextLvDef && !lot.project) {
-                const probe = applyBuildUpgrade(cloneCampForProbe(camp), config, { v: 1, op: 'build-upgrade', lotId: lot.id }, { day: clock.day });
+                const probe = applyBuildUpgrade(
+                    cloneCampForProbe(camp),
+                    config,
+                    { v: 1, op: 'build-upgrade', lotId: lot.id, buildingId: lot.building.buildingId, level: nextLvDef.level },
+                    { day: clock.day },
+                );
                 const nextEffects = summarizeEffects(nextLvDef, resDefs);
                 upgradeSection = `
                   <div class="igs-camp-build-card" data-disabled="${probe.ok ? '0' : '1'}">
                     <div class="igs-camp-build-card-body">
                       <div class="igs-camp-build-top">
                         <span class="igs-camp-build-name">▲ 升级至 Lv.${nextLvDef.level} <span class="igs-camp-tag">${nextLvDef.buildDays} 天</span></span>
-                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="build-upgrade" data-lot-id="${escapeHtml(lot.id)}" ${probe.ok ? '' : 'disabled'}>开工升级</button>
+                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="build-upgrade" data-lot-id="${escapeHtml(lot.id)}" data-building-id="${escapeHtml(lot.building.buildingId)}" data-next-level="${nextLvDef.level}" ${probe.ok ? '' : 'disabled'}>开工升级</button>
                       </div>
                       <div class="igs-camp-kv-row">${renderCostPills(nextLvDef.cost, camp.resources, resDefs)}</div>
                       <div class="igs-camp-kv-row">${nextEffects.map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}</div>
@@ -104272,6 +104846,50 @@ function createCampPanel({
         }
 
         return blocks.join('');
+    }
+
+    function renderEdictAndRaidHtml(view) {
+        const camp = view.preview.camp;
+        const activeEdict = getEdictDef(camp.activeEdict);
+        const pendingRaids = listPendingRaids(view.preview);
+
+        const raidBlock = pendingRaids.length
+            ? pendingRaids.map((raid) => `
+              <div class="igs-camp-section" data-camp-raid-id="${escapeHtml(raid.id)}">
+                <div class="igs-camp-section-head">
+                  <div class="igs-camp-section-title">
+                    ${uiArtImg('shield', 22, 'igs-camp-head-art')}
+                    <span>袭击警报 · ${escapeHtml(raid.title)}</span>
+                  </div>
+                  <span class="igs-camp-tag" data-tone="bad">威胁 ${raid.effectiveStrength} vs 防御 ${formatNumber(camp.defense)}</span>
+                </div>
+                <div class="igs-camp-reason">${escapeHtml(raid.brief || '武装袭击迫近外围，请选择亲自迎战或依托防线迎击。')}</div>
+                <div class="igs-camp-kv-row">
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="raid-fight" data-raid-id="${escapeHtml(raid.id)}" data-combat-id="${escapeHtml(raid.combatId)}">亲自迎战</button>
+                  <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="raid-auto" data-raid-id="${escapeHtml(raid.id)}">依托防线迎击</button>
+                </div>
+              </div>
+            `).join('')
+            : '';
+
+        const edictButtons = Object.values(CAMP_EDICTS).map((ed) => {
+            const active = ed.id === activeEdict.id;
+            return `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="${active ? 'primary' : ''}" data-camp-action="set-edict" data-edict-id="${escapeHtml(ed.id)}" ${active ? 'aria-pressed="true"' : ''}>${escapeHtml(ed.shortLabel)}</button>`;
+        }).join('');
+
+        return `
+          ${raidBlock}
+          <div class="igs-camp-section" data-camp-edict-section="1" data-active-edict="${escapeHtml(activeEdict.id)}">
+            <div class="igs-camp-section-head">
+              <div class="igs-camp-section-title">
+                ${uiArtImg('morale', 20, 'igs-camp-head-art')}
+                <span>营地法令 · ${escapeHtml(activeEdict.name)}</span>
+              </div>
+              <div class="igs-camp-kv-row">${edictButtons}</div>
+            </div>
+            <div class="igs-camp-reason">${escapeHtml(activeEdict.description)}</div>
+          </div>
+        `;
     }
 
     function renderPendingDrawerHtml(view) {
@@ -104392,6 +105010,7 @@ function createCampPanel({
               </div>
               <div class="igs-camp-side-pane">
                 <div class="igs-camp-detail-scroll">
+                  ${renderEdictAndRaidHtml(lastView)}
                   ${renderLotDetailHtml(lastView)}
                 </div>
                 ${renderPendingDrawerHtml(lastView)}

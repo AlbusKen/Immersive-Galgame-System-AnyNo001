@@ -22,6 +22,7 @@ import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
+import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
 import { buildTuku1TransitionKit, buildWastelandV1Kit } from '../survival/sprite/kits.js';
@@ -335,6 +336,18 @@ export function bootstrapIGS(options = {}) {
             return publicApi && typeof publicApi.openLatestAvailable === 'function'
                 ? publicApi.openLatestAvailable()
                 : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
+        },
+        onStartRaidCombat: async ({ raidId, combatId, encounter }) => {
+            if (combatId && combatOutbox && typeof combatOutbox.write === 'function') {
+                const scope = await resolveCurrentDraftScope();
+                await combatOutbox.write(
+                    { combatId, turnId: scope?.headTurnId || 'root' },
+                    'igsCombat',
+                    { kind: 'raid', raidId, combatId, status: 'active', encounter: encounter || null },
+                );
+            }
+            events.emit('igs:raid-combat-requested', { raidId, combatId, encounter: encounter || null });
+            return { ok: true, raidId, combatId, encounter };
         },
     });
     const combatOutbox = options.combatOutbox || createCombatOutbox({
@@ -788,6 +801,19 @@ export function bootstrapIGS(options = {}) {
     publicApi.expeditionPanel = expeditionPanel;
     publicApi.openExpeditionPanel = (opts = {}) => expeditionPanel.open(opts);
     publicApi.buildSurvivorSkillCharacter = (survivor) => buildSurvivorSkillCharacter(survivor);
+    publicApi.campEdicts = CAMP_EDICTS;
+    publicApi.getPendingRaids = async () => {
+        const view = await publicApi.replayCampWithDrafts();
+        if (!view || !view.ok) return { ok: false, reason: view?.reason || 'replay-failed', raids: [] };
+        return { ok: true, raids: listPendingRaids(view.preview) };
+    };
+    publicApi.buildRaidEncounter = async (raidId) => {
+        const view = await publicApi.replayCampWithDrafts();
+        if (!view || !view.ok) return { ok: false, reason: view?.reason || 'replay-failed', encounter: null };
+        const raid = view.preview?.raids?.byId?.[raidId] || null;
+        if (!raid) return { ok: false, reason: 'raid-not-found', encounter: null };
+        return { ok: true, raid, encounter: buildRaidCombatEncounter(view.preview, raid, view.config) };
+    };
     publicApi.joinSurvivorNarrative = async (survivorsStateOverride = null) => {
         const api = globalObject && globalObject.AutoCardUpdaterAPI;
         const readTableFn = () => {
