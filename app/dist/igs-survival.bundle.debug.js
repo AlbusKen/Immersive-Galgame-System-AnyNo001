@@ -21,7 +21,7 @@ const __igsReExportSource1 = require("src/core/bootstrap-survival.js");
 __igsReExport(exports, __igsReExportSource1, [["bootstrapIGS","bootstrapIGS"],["bootstrapSurvivalIGS","bootstrapSurvivalIGS"],["destroyIGS","destroyIGS"]]);
 const __igsReExportSource2 = require("src/api/public-api.js");
 __igsReExport(exports, __igsReExportSource2, [["createPublicApi","createPublicApi"],["attachPublicApi","attachPublicApi"]]);
-const __igsReExportSource3 = require("src/host/tavern-helper-adapter.js");
+const __igsReExportSource3 = require("src/survival/tavern-helper-adapter-survival.js");
 __igsReExport(exports, __igsReExportSource3, [["createTavernHelperAdapter","createTavernHelperAdapter"]]);
 const __igsReExportSource4 = require("src/host/magic-wand-entry.js");
 __igsReExport(exports, __igsReExportSource4, [["createMagicWandEntry","createMagicWandEntry"]]);
@@ -64,7 +64,13 @@ __igsRegister("src/core/bootstrap-survival.js", function(module, exports, requir
 const { normalizePromptEntries, resolveEntryPlacement } = require("src/scene/prompt-entries.js");
 const { createMediaRuntime } = require("src/media/media-runtime.js");
 const { createPublicApi, attachPublicApi, detachPublicApi } = require("src/api/public-api.js");
-const { createTavernHelperAdapter, getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
+const { createLogicalChatSource } = require("src/survival/logical-chat-source.js");
+const { createZeroLayerDiagnostics, registerZeroLayerRuntime, unregisterZeroLayerRuntime } = require("src/survival/zero-layer-guard.js");
+const { createZeroLayerHostAdapter } = require("src/survival/zero-layer-host-adapter.js");
+const { createZeroLayerMessageHost } = require("src/survival/zero-layer-message-host.js");
+const { createCombatChatRecord } = require("src/survival/combat-outbox-adapter.js");
+const { createPointsFloorRecord } = require("src/survival/points-floor-record-survival.js");
 const { sceneAssetsForContext } = require("src/scene/asset-scope.js");
 const { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } = require("src/scene/creature-profile.js");
 const { localImageCacheFor } = require("src/media/tavern-image-cache.js");
@@ -109,7 +115,6 @@ const { buildInitialState } = require("src/scene/stats/stat-build.js");
 const { createTraitCodexStore } = require("src/core/stats-trait-runtime.js");
 const { writeCheckedStorage } = require("src/storage/checked-storage-write.js");
 const { isBackgroundGenerationActive } = require("src/host/background-generation.js");
-const { createIllustrationMessageHost } = require("src/host/illustration-message-host.js");
 const { createSecondaryLlmCallLog, createShujukuSecondaryLlm } = require("src/host/shujuku-secondary-llm.js");
 const { createModelRouteIdentity } = require("src/host/model-route-identity.js");
 const { createImageWorldInfoSource } = require("src/host/image-world-info.js");
@@ -122,8 +127,6 @@ const { collectPromptContext } = require("src/host/prompt-context.js");
 const { createCombatServices } = require("src/core/combat-services.js");
 const { createIgsChatStore } = require("src/data/shujuku/igs-chat-store.js");
 const { readIgsChatEvidence } = require("src/storage/igs-chat-evidence.js");
-const { createCombatChatRecord } = require("src/host/combat-chat-record.js");
-const { createPointsFloorRecord } = require("src/host/points-floor-record.js");
 const { createCombatGenerationMaterials } = require("src/host/combat-generation-materials.js");
 const { createCombatStoryContext } = require("src/host/combat-story-context.js");
 const { createStatsSheetContext } = require("src/host/stats-sheet-context.js");
@@ -197,18 +200,15 @@ function bootstrapIGS(options = {}) {
     let destroying = null;
     let unifiedCache = null;
 
-    const hostAdapter = options.hostAdapter || createTavernHelperAdapter(globalObject);
     const storageLike = options.storage || getStorageLike(globalObject);
     const legacyIgs = options.legacyIgsSettings || readLegacyIgsSettings(storageLike);
     syncCreatureSystem(legacyIgs);
     const presetStore = options.presetStore || createPresetStore(storageLike);
     const presetRegistry = options.presetRegistry || createPresetRegistry({ store: presetStore });
-    const inputChannel = createInputChannel(hostAdapter);
     const layerController = options.layerController || createLayerController(options.layers || {});
     const renderer = options.renderer || createStageRenderer(layerController);
     const promptInjector = options.promptInjector || createPromptInjector(globalObject);
     const readWorldInfoExclude = () => (peekBridge().imageApi || {}).worldInfoExclude;
-    const illustrationMessageHost = options.illustrationMessageHost || createIllustrationMessageHost(globalObject, { readWorldInfoExclude });
     const peekBridge = () => ({ ...(state.legacyIgs && state.legacyIgs.bridge || {}), ...(state.config || {}) });
 
     const readSecondaryPresetName = () => {
@@ -217,6 +217,38 @@ function bootstrapIGS(options = {}) {
             ? bridge.survival.secondaryPresetName : '';
         return typeof raw === 'string' ? raw.trim() : '';
     };
+
+    // 零层运行态：逻辑聊天源、诊断器、副 API 与可插拔队列/发件箱统一登记，
+    // 在所有子模块装配之前生效，确保任意物理写路径均被拦截为 zero-layer-write-forbidden。
+    const zeroLayerDiagnostics = options.zeroLayerDiagnostics || createZeroLayerDiagnostics();
+    const logicalSource = options.logicalSource || createLogicalChatSource(() => globalObject.AutoCardUpdaterAPI);
+    const llmCallLog = options.llmCallLog || createSecondaryLlmCallLog();
+    const secondaryLlm = options.secondaryLlm || createShujukuSecondaryLlm(globalObject, {
+        getPresetName: readSecondaryPresetName,
+        log: llmCallLog,
+    });
+    const zeroLayerRuntime = {
+        logicalSource,
+        secondaryLlm,
+        diagnostics: zeroLayerDiagnostics,
+        pendingFloorNoteQueue: options.pendingFloorNoteQueue || null,
+        combatOutbox: options.combatOutbox || null,
+        submitTurnHandler: options.submitTurnHandler || null,
+    };
+    registerZeroLayerRuntime(globalObject, zeroLayerRuntime);
+
+    const hostAdapter = options.hostAdapter || createZeroLayerHostAdapter(globalObject, {
+        logicalSource,
+        secondaryLlm,
+        diagnostics: zeroLayerDiagnostics,
+        submitTurnHandler: options.submitTurnHandler || null,
+    });
+    const inputChannel = createInputChannel(hostAdapter);
+    const illustrationMessageHost = options.illustrationMessageHost || createZeroLayerMessageHost(globalObject, {
+        readWorldInfoExclude,
+        logicalSource,
+        diagnostics: zeroLayerDiagnostics,
+    });
 
     // 禁用模块全部走 fail-closed 桩：不探测宿主、不启动轮询或写入禁用 IDB。
     const readerImageService = options.readerImageService || createReaderImageService();
@@ -227,11 +259,6 @@ function bootstrapIGS(options = {}) {
     const alphaMatte = options.alphaMatte || createAlphaMatte();
     const itemCg = createItemAndCgServices();
     const imageJobLog = options.imageJobLog || createImageJobLog();
-    const llmCallLog = options.llmCallLog || createSecondaryLlmCallLog();
-    const secondaryLlm = options.secondaryLlm || createShujukuSecondaryLlm(globalObject, {
-        getPresetName: readSecondaryPresetName,
-        log: llmCallLog,
-    });
     const media = createMediaRuntime(globalObject, { generatedAssetStore });
 
     const state = {
@@ -312,12 +339,19 @@ function bootstrapIGS(options = {}) {
         chat: () => resolveTavernContext()?.chat || [],
         evidence: chatId => readIgsChatEvidence({ context: resolveTavernContext(), chatId, storage: storageLike }),
     });
-    const pointsFloorRecord = createPointsFloorRecord(globalObject);
+    const pointsFloorRecord = createPointsFloorRecord(globalObject, {
+        logicalSource,
+        diagnostics: zeroLayerDiagnostics,
+    });
+    const combatChatRecord = createCombatChatRecord(globalObject, {
+        outbox: options.combatOutbox || null,
+        diagnostics: zeroLayerDiagnostics,
+    });
     const combatServices = options.combatServices || createCombatServices({
         global: globalObject,
         chatStore,
         storage: storageLike,
-        chatRecord: createCombatChatRecord(globalObject),
+        chatRecord: combatChatRecord,
         pointsFloorRecord,
         send: (text, sendOptions) => typeAndSend(text, sendOptions),
         request: (prompt, llm) => secondaryLlm.request(prompt, {
@@ -598,6 +632,27 @@ function bootstrapIGS(options = {}) {
     publicApi.runtimeMode = 'survival';
     publicApi.secondaryLlm = secondaryLlm;
     publicApi.llmCallLog = llmCallLog;
+    publicApi.logicalSource = logicalSource;
+    publicApi.zeroLayerDiagnostics = zeroLayerDiagnostics;
+    publicApi.hostAdapter = hostAdapter;
+    publicApi.messageHost = illustrationMessageHost;
+    publicApi.combatChatRecord = combatChatRecord;
+    publicApi.setPendingFloorNoteQueue = (queue) => {
+        zeroLayerRuntime.pendingFloorNoteQueue = queue && typeof queue.enqueue === 'function' ? queue : null;
+    };
+    publicApi.setCombatOutbox = (outbox) => {
+        zeroLayerRuntime.combatOutbox = outbox || null;
+        combatChatRecord.setOutbox(outbox || null);
+    };
+    publicApi.setTurnSubmitHandler = (handler) => {
+        zeroLayerRuntime.submitTurnHandler = typeof handler === 'function' ? handler : null;
+        if (typeof hostAdapter.setSubmitTurnHandler === 'function') hostAdapter.setSubmitTurnHandler(handler);
+    };
+
+    const offLogicalSource = logicalSource.subscribe((ev) => {
+        if (!state.destroyed) events.emit('igs:logical-source-updated', ev);
+    });
+    void logicalSource.read().catch(() => {});
     const openLatestAny = publicApi.openLatestAvailable;
     const openLatestQuiet = (...args) => (noChatOpen(globalObject)
         ? (notifyOpenFailure(globalObject, 'no-chat'), Promise.resolve({ ok: false, reason: 'no-chat', notified: true }))
@@ -1291,14 +1346,10 @@ function bootstrapIGS(options = {}) {
 
     function resolveTavernContext() {
         try {
-            const candidates = [globalObject, globalThis, typeof window !== 'undefined' ? window : null];
-            for (const root of candidates) {
-                if (root && root.SillyTavern && typeof root.SillyTavern.getContext === 'function') {
-                    return root.SillyTavern.getContext();
-                }
-            }
-        } catch { /* */ }
-        return null;
+            return getSillyTavernContext(globalObject) || null;
+        } catch {
+            return null;
+        }
     }
 
     function attachChatChangedReinjection() {
@@ -1415,6 +1466,9 @@ function bootstrapIGS(options = {}) {
         close(() => promptInjector.clear());
         close(offMediaClear);
         close(offRecoveryWake);
+        close(offLogicalSource);
+        close(() => logicalSource.destroy?.());
+        close(() => unregisterZeroLayerRuntime(globalObject, zeroLayerRuntime));
         close(() => readerImageService.destroy?.());
         close(() => app.igsUi?.destroy?.());
         close(() => app.magicWandEntry?.destroy?.());
@@ -29150,7 +29204,7 @@ __igsDefine(exports, "MEDIA_BACKUP_FILES", () => MEDIA_BACKUP_FILES);
 });
 __igsRegister("src/media/tavern-media-http.js", function(module, exports, require) {
 const { recoverOperation, linkRecoverySignals } = require("src/storage/automatic-recovery.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const owners = new WeakMap();
 function requestOwner(global) {
     if (!owners.has(global)) owners.set(global, { stopped: false, controller: new AbortController() });
@@ -29309,6 +29363,228 @@ __igsDefine(exports, "recoverMediaOperation", () => recoverMediaOperation);
 __igsDefine(exports, "tavernHeaders", () => tavernHeaders);
 __igsDefine(exports, "mediaRequest", () => mediaRequest);
 __igsDefine(exports, "utf8Base64", () => utf8Base64);
+});
+__igsRegister("src/survival/tavern-helper-adapter-survival.js", function(module, exports, require) {
+// 生存版 host/tavern-helper-adapter.js 替换包装：
+// 当 globalObject 已注册零层生存版运行时：
+// 1. getSillyTavernContext(globalObject) 返回只读逻辑代理：.chat 投影自 logicalSource（同 revision 保持引用稳定），
+//    并拦截 saveChat / updateMessageBlock / sendMessageAsUser / generate / generateRaw / 写斜杠命令，统一返回 zero-layer-write-forbidden；
+// 2. getTavernHelper(globalObject) 返回受保护代理：getChatMessages 读逻辑源，setChatMessages / typeAndSend / generate / generateRaw / 禁令斜杠命令全部受控；
+// 3. createTavernHelperAdapter 直接返回 createZeroLayerHostAdapter；
+// 4. ensureMessageImagePlaceholders / removeMessageImagePlaceholders 返回 zero-layer-write-forbidden。
+// 不修改 window.SillyTavern 或 window.TavernHelper 本体，不影响数据库插件与零层原生管线。
+const { chatMessageFlags, createTavernHelperAdapter: createBaseTavernHelperAdapter, getCandidateDocuments, getChatFromContext: getBaseChatFromContext, getMessageScopedRoots, getSillyTavernContext: getBaseSillyTavernContext, getTavernHelper: getBaseTavernHelper, isReadableTurn, isTurnCandidate } = require("src/host/tavern-helper-adapter.js");
+const { toLogicalChatList, toLogicalTurnMessages } = require("src/survival/logical-message-view.js");
+const { createZeroLayerHostAdapter } = require("src/survival/zero-layer-host-adapter.js");
+const { getZeroLayerRuntime, isForbiddenSlashCommand, zeroLayerForbiddenError, zeroLayerWriteForbidden } = require("src/survival/zero-layer-guard.js");
+__igsDefine(exports, "chatMessageFlags", () => chatMessageFlags);
+__igsDefine(exports, "getCandidateDocuments", () => getCandidateDocuments);
+__igsDefine(exports, "getMessageScopedRoots", () => getMessageScopedRoots);
+__igsDefine(exports, "isReadableTurn", () => isReadableTurn);
+__igsDefine(exports, "isTurnCandidate", () => isTurnCandidate);
+const EMPTY_FROZEN_CHAT = Object.freeze([]);
+const CONTEXT_PROXY_CACHE = new WeakMap();
+const HELPER_PROXY_CACHE = new WeakMap();
+
+function readStableLogicalChat(runtime) {
+    const source = runtime && runtime.logicalSource;
+    if (!source || typeof source.getCached !== 'function') return EMPTY_FROZEN_CHAT;
+    const snap = source.getCached();
+    if (!snap || snap.ok !== true) return EMPTY_FROZEN_CHAT;
+    const sig = `${snap.sessionId}|${snap.branchId}|${snap.revision}|${snap.headTurnId ?? ''}|${snap.turns.length}`;
+    if (runtime._logicalChatCache && runtime._logicalChatCache.sig === sig) {
+        return runtime._logicalChatCache.chat;
+    }
+    const projected = toLogicalChatList(snap);
+    const chat = projected.ok && Array.isArray(projected.chat)
+        ? Object.freeze(projected.chat)
+        : EMPTY_FROZEN_CHAT;
+    runtime._logicalChatCache = { sig, chat };
+    return chat;
+}
+
+function createContextProxy(rawCtx, runtime) {
+    const diag = () => runtime.diagnostics || null;
+    const forbiddenSaveChat = async () => zeroLayerWriteForbidden('context.saveChat', '零层模式禁止直接调用 saveChat。', diag());
+    const forbiddenSaveChatConditional = async () => zeroLayerWriteForbidden('context.saveChatConditional', '零层模式禁止直接调用 saveChatConditional。', diag());
+    const forbiddenUpdateMessageBlock = (messageId) => zeroLayerWriteForbidden('context.updateMessageBlock', '零层模式禁止调用 updateMessageBlock 改写物理楼层。', diag(), { messageId: messageId ?? null });
+    const forbiddenSendMessageAsUser = async () => zeroLayerWriteForbidden('context.sendMessageAsUser', '零层模式禁止调用 sendMessageAsUser 发送物理用户楼。', diag());
+    const forbiddenGenerate = async () => { throw zeroLayerForbiddenError('context.generate', '零层模式禁止调用 context.generate。', diag()); };
+    const forbiddenGenerateQuiet = async () => { throw zeroLayerForbiddenError('context.generateQuietPrompt', '零层模式禁止调用 context.generateQuietPrompt；副请求请走 shujuku-secondary-llm。', diag()); };
+    const routedGenerateRaw = async (params) => {
+        if (runtime.secondaryLlm && typeof runtime.secondaryLlm.request === 'function' && params && typeof params === 'object') {
+            if (typeof params.prompt === 'string' || typeof params.systemPrompt === 'string') {
+                return runtime.secondaryLlm.request(
+                    { system: String(params.systemPrompt || ''), user: String(params.prompt || '') },
+                    { leaseKey: 'ctx-generate-raw' },
+                );
+            }
+        }
+        throw zeroLayerForbiddenError('context.generateRaw', '零层模式禁止直接调用 context.generateRaw。', diag());
+    };
+    const guardedSlash = (origName) => async function guardedExecSlash(command, ...rest) {
+        if (isForbiddenSlashCommand(command)) {
+            const res = zeroLayerWriteForbidden(`context.${origName}`, `零层模式禁止执行物理写入/生成命令：${String(command || '').slice(0, 40)}`, diag());
+            return { isError: true, isAborted: true, pipe: '', ...res };
+        }
+        if (typeof rawCtx[origName] === 'function') {
+            return rawCtx[origName].call(rawCtx, command, ...rest);
+        }
+        return { isError: true, pipe: '' };
+    };
+    const guardedExec = guardedSlash('executeSlashCommands');
+    const guardedExecOpts = guardedSlash('executeSlashCommandsWithOptions');
+
+    return new Proxy(rawCtx, {
+        get(target, prop, receiver) {
+            if (prop === 'chat') return readStableLogicalChat(runtime);
+            if (prop === 'saveChat') return forbiddenSaveChat;
+            if (prop === 'saveChatConditional') return forbiddenSaveChatConditional;
+            if (prop === 'updateMessageBlock') return forbiddenUpdateMessageBlock;
+            if (prop === 'sendMessageAsUser') return forbiddenSendMessageAsUser;
+            if (prop === 'generate') return forbiddenGenerate;
+            if (prop === 'generateRaw') return routedGenerateRaw;
+            if (prop === 'generateQuietPrompt') return forbiddenGenerateQuiet;
+            if (prop === 'executeSlashCommands') return guardedExec;
+            if (prop === 'executeSlashCommandsWithOptions') return guardedExecOpts;
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+        },
+    });
+}
+
+function createHelperProxy(rawHelper, runtime) {
+    const diag = () => runtime.diagnostics || null;
+    const forbiddenSetChatMessages = async () => zeroLayerWriteForbidden('TavernHelper.setChatMessages', '零层模式禁止调用 setChatMessages 改写物理楼层。', diag());
+    const forbiddenCreateChatMessages = async () => zeroLayerWriteForbidden('TavernHelper.createChatMessages', '零层模式禁止新增物理楼层。', diag());
+    const forbiddenDeleteChatMessages = async () => zeroLayerWriteForbidden('TavernHelper.deleteChatMessages', '零层模式禁止删除物理楼层。', diag());
+    const forbiddenTypeAndSend = async () => zeroLayerWriteForbidden('TavernHelper.typeAndSend', '零层模式禁止经 TavernHelper.typeAndSend 发送物理用户楼。', diag());
+    const forbiddenGenerate = async () => { throw zeroLayerForbiddenError('TavernHelper.generate', '零层模式禁止调用 TavernHelper.generate。', diag()); };
+    const routedGenerateRaw = async (params) => {
+        if (runtime.secondaryLlm && typeof runtime.secondaryLlm.request === 'function' && params && typeof params === 'object') {
+            if (Array.isArray(params.ordered_prompts)) {
+                return runtime.secondaryLlm.request({ messages: params.ordered_prompts }, { leaseKey: 'helper-generate-raw' });
+            }
+            if (typeof params.prompt === 'string' || typeof params.systemPrompt === 'string') {
+                return runtime.secondaryLlm.request(
+                    { system: String(params.systemPrompt || ''), user: String(params.prompt || '') },
+                    { leaseKey: 'helper-generate-raw' },
+                );
+            }
+        }
+        throw zeroLayerForbiddenError('TavernHelper.generateRaw', '零层模式禁止直接调用 TavernHelper.generateRaw。', diag());
+    };
+    const guardedTriggerSlash = async (command, ...rest) => {
+        if (isForbiddenSlashCommand(command)) {
+            return zeroLayerWriteForbidden('TavernHelper.triggerSlash', `零层模式禁止执行物理写入/生成命令：${String(command || '').slice(0, 40)}`, diag());
+        }
+        if (typeof rawHelper.triggerSlash === 'function') {
+            return rawHelper.triggerSlash.call(rawHelper, command, ...rest);
+        }
+        return { ok: false, reason: 'missing-trigger-slash' };
+    };
+    const logicalGetChatMessages = () => {
+        const snap = runtime.logicalSource?.getCached?.();
+        const projected = toLogicalTurnMessages(snap);
+        if (!projected.ok) return [];
+        return projected.messages.map((m) => ({
+            message_id: m.ordinal,
+            turnId: m.turnId,
+            role: 'assistant',
+            is_user: false,
+            is_hidden: false,
+            message: m.body,
+            mes: m.body,
+            input: m.input,
+            isLogical: true,
+        }));
+    };
+
+    return new Proxy(rawHelper, {
+        get(target, prop, receiver) {
+            if (prop === 'setChatMessages') return forbiddenSetChatMessages;
+            if (prop === 'createChatMessages') return forbiddenCreateChatMessages;
+            if (prop === 'deleteChatMessages') return forbiddenDeleteChatMessages;
+            if (prop === 'typeAndSend') return forbiddenTypeAndSend;
+            if (prop === 'generate') return forbiddenGenerate;
+            if (prop === 'generateRaw') return routedGenerateRaw;
+            if (prop === 'triggerSlash') return guardedTriggerSlash;
+            if (prop === 'getChatMessages') return logicalGetChatMessages;
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+        },
+    });
+}
+function getSillyTavernContext(globalObject = globalThis.window || globalThis) {
+    const raw = getBaseSillyTavernContext(globalObject);
+    if (!raw || typeof raw !== 'object') return raw;
+    const runtime = getZeroLayerRuntime(globalObject);
+    if (!runtime) return raw;
+    let byCtx = CONTEXT_PROXY_CACHE.get(runtime);
+    if (!byCtx) {
+        byCtx = new WeakMap();
+        CONTEXT_PROXY_CACHE.set(runtime, byCtx);
+    }
+    let proxy = byCtx.get(raw);
+    if (!proxy) {
+        proxy = createContextProxy(raw, runtime);
+        byCtx.set(raw, proxy);
+    }
+    return proxy;
+}
+function getTavernHelper(globalObject = globalThis.window || globalThis) {
+    const raw = getBaseTavernHelper(globalObject);
+    if (!raw || typeof raw !== 'object') return raw;
+    const runtime = getZeroLayerRuntime(globalObject);
+    if (!runtime) return raw;
+    let byHelper = HELPER_PROXY_CACHE.get(runtime);
+    if (!byHelper) {
+        byHelper = new WeakMap();
+        HELPER_PROXY_CACHE.set(runtime, byHelper);
+    }
+    let proxy = byHelper.get(raw);
+    if (!proxy) {
+        proxy = createHelperProxy(raw, runtime);
+        byHelper.set(raw, proxy);
+    }
+    return proxy;
+}
+function getChatFromContext(globalObject = globalThis.window || globalThis) {
+    const runtime = getZeroLayerRuntime(globalObject);
+    if (runtime) return readStableLogicalChat(runtime);
+    return getBaseChatFromContext(globalObject);
+}
+function createTavernHelperAdapter(globalObject = globalThis.window || globalThis, deps = {}) {
+    if (getZeroLayerRuntime(globalObject) || deps.zeroLayer !== false) {
+        return createZeroLayerHostAdapter(globalObject, deps);
+    }
+    return createBaseTavernHelperAdapter(globalObject);
+}
+function ensureMessageImagePlaceholders(message) {
+    const runtime = getZeroLayerRuntime(globalThis.window || globalThis);
+    return zeroLayerWriteForbidden(
+        'ensureMessageImagePlaceholders',
+        '零层模式禁止改写物理楼层 DOM 插入图片占位符。',
+        runtime?.diagnostics || null,
+        { messageId: message?.id ?? null },
+    );
+}
+function removeMessageImagePlaceholders(message) {
+    const runtime = getZeroLayerRuntime(globalThis.window || globalThis);
+    return zeroLayerWriteForbidden(
+        'removeMessageImagePlaceholders',
+        '零层模式禁止改写物理楼层 DOM 移除图片占位符。',
+        runtime?.diagnostics || null,
+        { messageId: message?.id ?? null },
+    );
+}
+
+__igsDefine(exports, "getSillyTavernContext", () => getSillyTavernContext);
+__igsDefine(exports, "getTavernHelper", () => getTavernHelper);
+__igsDefine(exports, "getChatFromContext", () => getChatFromContext);
+__igsDefine(exports, "createTavernHelperAdapter", () => createTavernHelperAdapter);
+__igsDefine(exports, "ensureMessageImagePlaceholders", () => ensureMessageImagePlaceholders);
+__igsDefine(exports, "removeMessageImagePlaceholders", () => removeMessageImagePlaceholders);
 });
 __igsRegister("src/host/tavern-helper-adapter.js", function(module, exports, require) {
 const { recoverOperation } = require("src/storage/automatic-recovery.js");
@@ -30613,6 +30889,678 @@ __igsDefine(exports, "PROMPT_KINDS", () => PROMPT_KINDS);
 __igsDefine(exports, "BUILTIN_PROMPTS", () => BUILTIN_PROMPTS);
 __igsDefine(exports, "SCENE_DICTIONARY", () => SCENE_DICTIONARY);
 __igsDefine(exports, "onImageActivity", () => onImageActivity);
+});
+__igsRegister("src/survival/logical-message-view.js", function(module, exports, require) {
+// 生存版逻辑消息视图：把零层逻辑回合（LogicalTurn）投影成 IGS 阅读器、标签扫描器与聊天列表消费的消息视图。
+// 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
+function toLogicalMessageView(turn) {
+    if (!turn || typeof turn !== 'object' || typeof turn.turnId !== 'string' || !turn.turnId.trim()) {
+        return null;
+    }
+    const ordinal = Number(turn.ordinal);
+    if (!Number.isInteger(ordinal) || ordinal < 1) return null;
+    const input = String(turn.input ?? '');
+    const body = String(turn.body ?? '');
+    return Object.freeze({
+        ordinal,
+        turnId: turn.turnId,
+        parentTurnId: turn.parentTurnId == null || turn.parentTurnId === '' ? null : String(turn.parentTurnId),
+        input,
+        body,
+        // IGS 阅读器与消息源兼容字段
+        id: ordinal,
+        text: body,
+        rawHtml: body,
+        visibleText: body,
+        isUser: false,
+        isSystem: false,
+        isHidden: false,
+        isLogical: true,
+        swipeId: 0,
+        publicState: turn.publicState && typeof turn.publicState === 'object'
+            ? turn.publicState
+            : Object.freeze({ availability: 'unavailable', value: null }),
+        settlement: Array.isArray(turn.settlement) ? turn.settlement.map((s) => ({ ...s })) : [],
+    });
+}
+
+// 零层刚启用、0 个已发布回合时的开场白视图（ordinal = 0，turnId = null）
+function toOpeningSeedView(snapshot) {
+    if (!snapshot || snapshot.ok !== true) return null;
+    const body = String(snapshot.currentBody ?? '');
+    if (!body) return null;
+    return Object.freeze({
+        ordinal: 0,
+        turnId: null,
+        parentTurnId: null,
+        input: '',
+        body,
+        id: 0,
+        text: body,
+        rawHtml: body,
+        visibleText: body,
+        isUser: false,
+        isSystem: false,
+        isHidden: false,
+        isLogical: true,
+        isOpeningSeed: true,
+        swipeId: 0,
+        publicState: snapshot.currentPublicState && typeof snapshot.currentPublicState === 'object'
+            ? snapshot.currentPublicState
+            : Object.freeze({ availability: 'unavailable', value: null }),
+        settlement: Object.freeze([]),
+    });
+}
+
+// 把逻辑聊天源的 read() 结果投影成有序消息视图列表；失败态透传错误，绝不返回空数组。
+function toLogicalTurnMessages(snapshot) {
+    if (!snapshot || snapshot.ok !== true || !Array.isArray(snapshot.turns)) {
+        return {
+            ok: false,
+            state: (snapshot && snapshot.state) || 'read-failed',
+            reason: (snapshot && snapshot.reason) || 'logical-source-unavailable',
+            message: (snapshot && snapshot.message) || '逻辑聊天源不可用。',
+            messages: null,
+        };
+    }
+    const messages = [];
+    for (const turn of snapshot.turns) {
+        const view = toLogicalMessageView(turn);
+        if (!view) {
+            return {
+                ok: false,
+                state: 'read-failed',
+                reason: 'corrupt-data',
+                message: '逻辑回合投影失败：存在无效 turnId 或 ordinal。',
+                messages: null,
+            };
+        }
+        messages.push(view);
+    }
+    return {
+        ok: true,
+        state: 'ready',
+        sessionId: snapshot.sessionId,
+        branchId: snapshot.branchId,
+        revision: snapshot.revision,
+        headTurnId: snapshot.headTurnId,
+        status: snapshot.status,
+        currentBody: String(snapshot.currentBody ?? ''),
+        messages,
+    };
+}
+
+// 阅读器当前显示回合视图：有已发布回合时以 currentBody 渲染末回合，0 回合时渲染开场白 seedBody。
+function toCurrentReaderMessage(snapshot) {
+    const projected = toLogicalTurnMessages(snapshot);
+    if (!projected.ok) return projected;
+    if (projected.messages.length === 0) {
+        const seed = toOpeningSeedView(snapshot);
+        return {
+            ok: true,
+            state: 'ready',
+            message: seed,
+            messages: seed ? [seed] : [],
+        };
+    }
+    const last = projected.messages[projected.messages.length - 1];
+    const currentBody = projected.currentBody;
+    const message = currentBody && currentBody !== last.body
+        ? Object.freeze({ ...last, body: currentBody, text: currentBody, rawHtml: currentBody, visibleText: currentBody })
+        : last;
+    return {
+        ok: true,
+        state: 'ready',
+        message,
+        messages: projected.messages,
+    };
+}
+
+// 投影为类 SillyTavern.chat 交错列表（每回合展开为 [user(input), assistant(body)]），供标签扫描与上下文提取消费。
+function toLogicalChatList(snapshot) {
+    const projected = toLogicalTurnMessages(snapshot);
+    if (!projected.ok) {
+        return {
+            ok: false,
+            state: projected.state,
+            reason: projected.reason,
+            message: projected.message,
+            chat: null,
+        };
+    }
+    const chat = [];
+    if (projected.messages.length === 0) {
+        const seed = toOpeningSeedView(snapshot);
+        if (seed) {
+            chat.push(Object.freeze({
+                ordinal: 0,
+                turnId: null,
+                is_user: false,
+                is_system: false,
+                isUser: false,
+                isSystem: false,
+                isHidden: false,
+                isLogical: true,
+                isOpeningSeed: true,
+                swipe_id: 0,
+                mes: seed.body,
+                input: '',
+                body: seed.body,
+            }));
+        }
+    } else {
+        for (const msg of projected.messages) {
+            chat.push(Object.freeze({
+                ordinal: msg.ordinal,
+                turnId: msg.turnId,
+                is_user: true,
+                is_system: false,
+                isUser: true,
+                isSystem: false,
+                isHidden: false,
+                isLogical: true,
+                swipe_id: 0,
+                mes: msg.input,
+                input: msg.input,
+                body: msg.body,
+            }));
+            chat.push(Object.freeze({
+                ordinal: msg.ordinal,
+                turnId: msg.turnId,
+                is_user: false,
+                is_system: false,
+                isUser: false,
+                isSystem: false,
+                isHidden: false,
+                isLogical: true,
+                swipe_id: 0,
+                mes: msg.body,
+                input: msg.input,
+                body: msg.body,
+            }));
+        }
+    }
+    return {
+        ok: true,
+        state: 'ready',
+        sessionId: projected.sessionId,
+        branchId: projected.branchId,
+        revision: projected.revision,
+        headTurnId: projected.headTurnId,
+        status: projected.status,
+        chat,
+    };
+}
+function findLogicalTurnById(views, turnId) {
+    if (!Array.isArray(views) || typeof turnId !== 'string' || !turnId.trim()) return null;
+    return views.find((item) => item && item.turnId === turnId) || null;
+}
+function findLogicalTurnByOrdinal(views, ordinal) {
+    const target = Number(ordinal);
+    if (!Array.isArray(views) || !Number.isInteger(target)) return null;
+    return views.find((item) => item && item.ordinal === target) || null;
+}
+function getAdjacentLogicalMessage(views, currentIdOrTurnId, delta = 1) {
+    if (!Array.isArray(views) || !views.length) return null;
+    const step = Number(delta) < 0 ? -1 : 1;
+    let index = -1;
+    if (typeof currentIdOrTurnId === 'string') {
+        index = views.findIndex((item) => item && item.turnId === currentIdOrTurnId);
+    }
+    if (index < 0) {
+        const numeric = Number(currentIdOrTurnId);
+        if (Number.isInteger(numeric)) {
+            index = views.findIndex((item) => item && item.ordinal === numeric);
+        }
+    }
+    if (index < 0) return null;
+    return views[index + step] || null;
+}
+
+__igsDefine(exports, "toLogicalMessageView", () => toLogicalMessageView);
+__igsDefine(exports, "toOpeningSeedView", () => toOpeningSeedView);
+__igsDefine(exports, "toLogicalTurnMessages", () => toLogicalTurnMessages);
+__igsDefine(exports, "toCurrentReaderMessage", () => toCurrentReaderMessage);
+__igsDefine(exports, "toLogicalChatList", () => toLogicalChatList);
+__igsDefine(exports, "findLogicalTurnById", () => findLogicalTurnById);
+__igsDefine(exports, "findLogicalTurnByOrdinal", () => findLogicalTurnByOrdinal);
+__igsDefine(exports, "getAdjacentLogicalMessage", () => getAdjacentLogicalMessage);
+});
+__igsRegister("src/survival/zero-layer-host-adapter.js", function(module, exports, require) {
+// 生存版零层宿主适配器：
+// 1. 全部聊天/楼层读取改走逻辑聊天源（logical-chat-source + logical-message-view），绝不读取物理 SillyTavern.chat 或楼层 DOM；
+// 2. 全部物理写入与物理发送路径（用户楼发送、/send、sendMessageAsUser、resumeReply、updateMessageBlock、editFloor、
+//    setChatMessages、saveChat、楼层 DOM 占位符改写）在零层下统一返回 zero-layer-write-forbidden 并记录诊断；
+// 3. 副请求（generate / generateRaw 携带副请求提示词）路由到 s04 的 shujuku-secondary-llm 适配器，不碰宿主 generateRaw。
+const { appendInputDraft } = require("src/host/input-channel.js");
+const { findLogicalTurnById, findLogicalTurnByOrdinal, getAdjacentLogicalMessage, toCurrentReaderMessage, toLogicalTurnMessages, toOpeningSeedView } = require("src/survival/logical-message-view.js");
+const { getZeroLayerRuntime, isForbiddenSlashCommand, zeroLayerWriteForbidden } = require("src/survival/zero-layer-guard.js");
+function safeCandidateDocs(globalObject) {
+    const docs = [];
+    const add = (doc) => { if (doc && typeof doc.querySelector === 'function' && !docs.includes(doc)) docs.push(doc); };
+    try { add(globalObject && globalObject.document); } catch { /* ignore */ }
+    try { add(globalObject && globalObject.top && globalObject.top.document); } catch { /* ignore */ }
+    if (typeof document !== 'undefined') add(document);
+    return docs;
+}
+
+function setTextareaValue(globalObject, text, onlyIfEmpty = false, focus = true) {
+    const value = String(text == null ? '' : text);
+    for (const doc of safeCandidateDocs(globalObject)) {
+        let textarea = null;
+        try { textarea = doc.querySelector('#send_textarea'); } catch { textarea = null; }
+        if (!textarea) continue;
+        try {
+            if (onlyIfEmpty && String(textarea.value ?? '') !== '') return { ok: false, reason: 'draft-not-empty' };
+            const view = doc.defaultView || globalThis.window || globalThis;
+            const proto = view && view.HTMLTextAreaElement && view.HTMLTextAreaElement.prototype;
+            const desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+            if (desc && typeof desc.set === 'function') desc.set.call(textarea, value);
+            else textarea.value = value;
+            if (typeof textarea.dispatchEvent === 'function' && typeof view?.Event === 'function') {
+                textarea.dispatchEvent(new view.Event('input', { bubbles: true }));
+                textarea.dispatchEvent(new view.Event('change', { bubbles: true }));
+            }
+            if (focus && typeof textarea.focus === 'function') textarea.focus();
+            return { ok: true, reason: 'host-dom-fill' };
+        } catch {
+            return { ok: false, reason: 'host-dom-fill-failed' };
+        }
+    }
+    return { ok: false, reason: 'missing-host-input' };
+}
+
+function toSecondaryPrompt(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (Array.isArray(raw.ordered_prompts)) {
+        const messages = raw.ordered_prompts
+            .filter((item) => item && typeof item === 'object' && typeof item.role === 'string' && typeof item.content === 'string')
+            .map((item) => ({ role: item.role, content: item.content }));
+        return messages.length ? { messages } : null;
+    }
+    if (Array.isArray(raw.messages)) {
+        return { messages: raw.messages };
+    }
+    if (typeof raw.systemPrompt === 'string' || typeof raw.prompt === 'string') {
+        return { system: String(raw.systemPrompt || ''), user: String(raw.prompt || '') };
+    }
+    if (typeof raw.system === 'string' || typeof raw.user === 'string') {
+        return { system: String(raw.system || ''), user: String(raw.user || '') };
+    }
+    return null;
+}
+function createZeroLayerHostAdapter(globalObject = globalThis.window || globalThis, deps = {}) {
+    let lastReadResult = null;
+    let submitTurnHandler = typeof deps.submitTurnHandler === 'function' ? deps.submitTurnHandler : null;
+
+    const getRuntime = () => getZeroLayerRuntime(globalObject);
+    const getLogicalSource = () => deps.logicalSource || getRuntime()?.logicalSource || null;
+    const getSecondaryLlm = () => deps.secondaryLlm || getRuntime()?.secondaryLlm || null;
+    const getDiagnostics = () => deps.diagnostics || getRuntime()?.diagnostics || null;
+    const getSubmitHandler = () => submitTurnHandler || getRuntime()?.submitTurnHandler || null;
+
+    async function readSnapshot() {
+        const source = getLogicalSource();
+        if (!source || typeof source.read !== 'function') {
+            lastReadResult = {
+                ok: false,
+                state: 'waiting',
+                reason: 'not-ready',
+                message: '逻辑聊天源尚未就绪。',
+                turns: null,
+            };
+            return lastReadResult;
+        }
+        const result = await source.read();
+        lastReadResult = result;
+        return result;
+    }
+
+    async function readProjectedViews() {
+        const snap = await readSnapshot();
+        const projected = toLogicalTurnMessages(snap);
+        if (!projected.ok) return { ok: false, snapshot: snap, projected, views: [] };
+        if (projected.messages.length > 0) {
+            return { ok: true, snapshot: snap, projected, views: projected.messages };
+        }
+        const seed = toOpeningSeedView(snap);
+        return { ok: true, snapshot: snap, projected, views: seed ? [seed] : [] };
+    }
+
+    function setSubmitTurnHandler(handler) {
+        submitTurnHandler = typeof handler === 'function' ? handler : null;
+    }
+
+    return {
+        isZeroLayerMode: true,
+        setSubmitTurnHandler,
+        getLastReadState() {
+            return lastReadResult ? { ...lastReadResult } : null;
+        },
+
+        async getLastMessageId() {
+            const { ok, views } = await readProjectedViews();
+            if (!ok || !views.length) return null;
+            return views[views.length - 1].ordinal;
+        },
+
+        async getCurrentMessage() {
+            const snap = await readSnapshot();
+            const current = toCurrentReaderMessage(snap);
+            if (!current.ok) return null;
+            return current.message || null;
+        },
+
+        async getMessageById(messageId) {
+            if (messageId == null) return null;
+            const { ok, views } = await readProjectedViews();
+            if (!ok || !views.length) return null;
+            if (typeof messageId === 'string' && !/^\d+$/.test(messageId.trim())) {
+                return findLogicalTurnById(views, messageId);
+            }
+            const num = Number(messageId);
+            if (!Number.isInteger(num) || num < 0) return null;
+            return findLogicalTurnByOrdinal(views, num);
+        },
+
+        async listMessages() {
+            const { ok, views } = await readProjectedViews();
+            return ok ? views.slice() : [];
+        },
+
+        async listTurns() {
+            const { ok, views } = await readProjectedViews();
+            return ok ? views.slice() : [];
+        },
+
+        async getAdjacentMessage(messageId, delta = 1) {
+            if (messageId == null) return null;
+            const { ok, views } = await readProjectedViews();
+            if (!ok || !views.length) return null;
+            return getAdjacentLogicalMessage(views, messageId, delta);
+        },
+
+        isUserFloor() {
+            // 逻辑回合消息视图代表完整逻辑回合正文，不含独立物理用户楼
+            return false;
+        },
+
+        async jumpToMessage(messageId) {
+            const found = await this.getMessageById(messageId);
+            if (!found) return { ok: false, reason: 'message-not-found', messageId };
+            return { ok: true, logical: true, messageId: found.ordinal, turnId: found.turnId };
+        },
+
+        async findRegenerateButton() {
+            return null;
+        },
+
+        // ---- 以下全部为物理写入 / 物理发送 / 物理生成禁令路径 ----
+
+        async resumeReply() {
+            return zeroLayerWriteForbidden(
+                'resumeReply',
+                '零层模式不支持 continue/regenerate/trigger，请通过回合编排器提交下一回合。',
+                getDiagnostics(),
+            );
+        },
+
+        async typeAndSend(text, sendOptions = {}) {
+            const submit = getSubmitHandler();
+            if (typeof submit === 'function') {
+                return submit(text, sendOptions);
+            }
+            return zeroLayerWriteForbidden(
+                'typeAndSend',
+                '零层模式禁止直接发送物理用户楼；回合编排器接入前拒绝物理发送。',
+                getDiagnostics(),
+                { chars: String(text ?? '').length },
+            );
+        },
+
+        async sendMessageAsUser(text) {
+            return zeroLayerWriteForbidden(
+                'sendMessageAsUser',
+                '零层模式禁止调用 sendMessageAsUser 新增物理用户楼。',
+                getDiagnostics(),
+                { chars: String(text ?? '').length },
+            );
+        },
+
+        async triggerSlash(command) {
+            const cmd = String(command ?? '').trim();
+            if (isForbiddenSlashCommand(cmd)) {
+                return zeroLayerWriteForbidden(
+                    'triggerSlash',
+                    `零层模式禁止执行物理写入/生成斜杠命令：${cmd.slice(0, 40)}`,
+                    getDiagnostics(),
+                    { command: cmd.slice(0, 80) },
+                );
+            }
+            return zeroLayerWriteForbidden(
+                'triggerSlash',
+                `零层宿主适配器不执行未授权斜杠命令：${cmd.slice(0, 40)}`,
+                getDiagnostics(),
+                { command: cmd.slice(0, 80) },
+            );
+        },
+
+        async generate(request, llmOptions = {}) {
+            return zeroLayerWriteForbidden(
+                'generate',
+                '零层模式禁止调用宿主 TavernHelper.generate / context.generate；副请求请走 shujuku-secondary-llm。',
+                getDiagnostics(),
+                { hasRequest: Boolean(request), leaseKey: llmOptions?.leaseKey || null },
+            );
+        },
+
+        async generateRaw(request, llmOptions = {}) {
+            const secondaryLlm = getSecondaryLlm();
+            const prompt = toSecondaryPrompt(request);
+            if (secondaryLlm && typeof secondaryLlm.request === 'function' && prompt) {
+                return secondaryLlm.request(prompt, {
+                    ...(llmOptions && typeof llmOptions === 'object' ? llmOptions : {}),
+                    leaseKey: (llmOptions && llmOptions.leaseKey) || 'host-generate-raw',
+                });
+            }
+            return zeroLayerWriteForbidden(
+                'generateRaw',
+                '零层模式禁止调用宿主 generateRaw；请通过 shujuku-secondary-llm（AutoCardUpdaterAPI.callAI）发起副请求。',
+                getDiagnostics(),
+            );
+        },
+
+        async updateMessageBlock(messageId) {
+            return zeroLayerWriteForbidden(
+                'updateMessageBlock',
+                '零层模式禁止调用 updateMessageBlock 改写物理楼层。',
+                getDiagnostics(),
+                { messageId: messageId ?? null },
+            );
+        },
+
+        async editFloor(messageId) {
+            return zeroLayerWriteForbidden(
+                'editFloor',
+                '零层模式禁止编辑物理楼层。',
+                getDiagnostics(),
+                { messageId: messageId ?? null },
+            );
+        },
+
+        async setChatMessages() {
+            return zeroLayerWriteForbidden(
+                'setChatMessages',
+                '零层模式禁止调用 setChatMessages 改写物理聊天楼层。',
+                getDiagnostics(),
+            );
+        },
+
+        async saveChat() {
+            return zeroLayerWriteForbidden(
+                'saveChat',
+                '零层模式禁止生存版直接调用 saveChat 与零层载体并发落盘。',
+                getDiagnostics(),
+            );
+        },
+
+        async ensureMessageImagePlaceholders(messageId) {
+            return zeroLayerWriteForbidden(
+                'ensureMessageImagePlaceholders',
+                '零层模式禁止向物理楼层 DOM 注入占位符。',
+                getDiagnostics(),
+                { messageId: messageId ?? null },
+            );
+        },
+
+        async removeMessageImagePlaceholders(messageId) {
+            return zeroLayerWriteForbidden(
+                'removeMessageImagePlaceholders',
+                '零层模式禁止修改物理楼层 DOM 占位符。',
+                getDiagnostics(),
+                { messageId: messageId ?? null },
+            );
+        },
+
+        // Z3 保留宿主输入框草稿填充（只写草稿不发送）
+        async setInputText(text) {
+            return setTextareaValue(globalObject, text, false, true);
+        },
+
+        async fillEmptyInputText(text, { append = false, replace = '', focus = true } = {}) {
+            for (const doc of safeCandidateDocs(globalObject)) {
+                const input = doc.querySelector('#send_textarea');
+                if (!input) continue;
+                if (append) {
+                    return setTextareaValue(globalObject, appendInputDraft(input.value, text, replace), false, focus);
+                }
+                if (String(input.value ?? '') !== '') return { ok: false, reason: 'draft-not-empty' };
+                return setTextareaValue(globalObject, text, true, focus);
+            }
+            return { ok: false, reason: 'missing-readable-input' };
+        },
+    };
+}
+
+__igsDefine(exports, "createZeroLayerHostAdapter", () => createZeroLayerHostAdapter);
+});
+__igsRegister("src/survival/zero-layer-guard.js", function(module, exports, require) {
+// 生存版零层物理写入禁令与运行时登记表。
+// 所有被拦截的物理楼层写操作、物理发送、物理生成都统一返回 zero-layer-write-forbidden，
+// 并把诊断写入共享诊断器，绝不静默吞掉。
+const ZERO_LAYER_WRITE_FORBIDDEN = 'zero-layer-write-forbidden';
+
+const DEFAULT_MAX_DIAGNOSTICS = 100;
+const RUNTIME_BY_GLOBAL = new WeakMap();
+
+// 会触发物理楼层变更、物理发送、物理正文生成或物理分支创建的斜杠命令
+const FORBIDDEN_SLASH_RE = /^\s*\/(?:send|sendas|sys|comment|generate|gen|genraw|trigger|continue|impersonate|branch-create|cut|del|delete|hide|unhide|swipes-del|chat-jump)\b/i;
+function isForbiddenSlashCommand(command) {
+    const text = String(command ?? '').trim();
+    if (!text) return false;
+    // 支持以 | 分隔的管道斜杠命令，只要任一段命中即拒绝
+    return text.split('|').some((segment) => FORBIDDEN_SLASH_RE.test(segment));
+}
+function createZeroLayerDiagnostics(options = {}) {
+    const maxEntries = Number.isInteger(options.maxEntries) && options.maxEntries > 0
+        ? options.maxEntries
+        : DEFAULT_MAX_DIAGNOSTICS;
+    const entries = [];
+    const listeners = new Set();
+
+    function record(entry) {
+        const normalized = Object.freeze({
+            at: Date.now(),
+            code: String(entry?.code || ZERO_LAYER_WRITE_FORBIDDEN),
+            operation: String(entry?.operation || 'unknown'),
+            detail: String(entry?.detail || ''),
+            ...(entry?.meta && typeof entry.meta === 'object' ? { meta: { ...entry.meta } } : {}),
+        });
+        entries.unshift(normalized);
+        if (entries.length > maxEntries) entries.length = maxEntries;
+        for (const fn of [...listeners]) {
+            try { fn(normalized); } catch { /* 诊断回调异常不阻断主流程 */ }
+        }
+        return normalized;
+    }
+
+    return {
+        record,
+        list() {
+            return entries.slice();
+        },
+        count() {
+            return entries.length;
+        },
+        clear() {
+            entries.length = 0;
+        },
+        subscribe(fn) {
+            if (typeof fn !== 'function') return () => {};
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+        },
+    };
+}
+function zeroLayerWriteForbidden(operation, detail = '', diagnostics = null, meta = null) {
+    const op = String(operation || 'physical-write');
+    const detailText = String(detail || '');
+    const entry = diagnostics && typeof diagnostics.record === 'function'
+        ? diagnostics.record({
+            code: ZERO_LAYER_WRITE_FORBIDDEN,
+            operation: op,
+            detail: detailText,
+            ...(meta ? { meta } : {}),
+        })
+        : Object.freeze({
+            at: Date.now(),
+            code: ZERO_LAYER_WRITE_FORBIDDEN,
+            operation: op,
+            detail: detailText,
+            ...(meta ? { meta } : {}),
+        });
+    return {
+        ok: false,
+        reason: ZERO_LAYER_WRITE_FORBIDDEN,
+        operation: op,
+        message: detailText
+            ? `零层模式下禁止物理写入（${op}：${detailText}）。`
+            : `零层模式下禁止物理写入（${op}）。`,
+        diagnostic: entry,
+    };
+}
+function zeroLayerForbiddenError(operation, detail = '', diagnostics = null, meta = null) {
+    const result = zeroLayerWriteForbidden(operation, detail, diagnostics, meta);
+    const error = new Error(result.message);
+    error.reason = ZERO_LAYER_WRITE_FORBIDDEN;
+    error.code = ZERO_LAYER_WRITE_FORBIDDEN;
+    error.operation = result.operation;
+    error.diagnostic = result.diagnostic;
+    return error;
+}
+function registerZeroLayerRuntime(globalObject, runtime) {
+    if (!globalObject || (typeof globalObject !== 'object' && typeof globalObject !== 'function')) return;
+    RUNTIME_BY_GLOBAL.set(globalObject, runtime);
+}
+function unregisterZeroLayerRuntime(globalObject, runtime = null) {
+    if (!globalObject || (typeof globalObject !== 'object' && typeof globalObject !== 'function')) return;
+    if (!runtime || RUNTIME_BY_GLOBAL.get(globalObject) === runtime) {
+        RUNTIME_BY_GLOBAL.delete(globalObject);
+    }
+}
+function getZeroLayerRuntime(globalObject = globalThis.window || globalThis) {
+    if (!globalObject || (typeof globalObject !== 'object' && typeof globalObject !== 'function')) return null;
+    return RUNTIME_BY_GLOBAL.get(globalObject) || null;
+}
+
+__igsDefine(exports, "isForbiddenSlashCommand", () => isForbiddenSlashCommand);
+__igsDefine(exports, "createZeroLayerDiagnostics", () => createZeroLayerDiagnostics);
+__igsDefine(exports, "zeroLayerWriteForbidden", () => zeroLayerWriteForbidden);
+__igsDefine(exports, "zeroLayerForbiddenError", () => zeroLayerForbiddenError);
+__igsDefine(exports, "registerZeroLayerRuntime", () => registerZeroLayerRuntime);
+__igsDefine(exports, "unregisterZeroLayerRuntime", () => unregisterZeroLayerRuntime);
+__igsDefine(exports, "getZeroLayerRuntime", () => getZeroLayerRuntime);
+__igsDefine(exports, "ZERO_LAYER_WRITE_FORBIDDEN", () => ZERO_LAYER_WRITE_FORBIDDEN);
 });
 __igsRegister("src/api/public-api.js", function(module, exports, require) {
 const { createPresetGroup, createPresetRegistry } = require("src/presets/preset-registry.js");
@@ -32367,7 +33315,7 @@ const { parseSceneText } = require("src/scene/text-parser.js");
 const { findLastDreadLevel } = require("src/scene/horror.js");
 const { resolveWorldview } = require("src/scene/worldview.js");
 const { sceneAssetsForContext } = require("src/scene/asset-scope.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { buildIgsTextPayload, getMessagePrimaryText } = require("src/scene/message-source.js");
 const { extractSceneDirectives, resolveLatestSceneDirective } = require("src/scene/scene-directives.js");
 const { BATTLE_CHAIN_MAX_FLOORS, createBattleHistoryScanner } = require("src/scene/battle-context.js");
@@ -37319,7 +38267,7 @@ __igsDefine(exports, "normalizeSpriteEnhance", () => normalizeSpriteEnhance);
 __igsDefine(exports, "spriteEnhanceFilter", () => spriteEnhanceFilter);
 });
 __igsRegister("src/host/world-info-filter.js", function(module, exports, require) {
-const { getSillyTavernContext, getTavernHelper } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext, getTavernHelper } = require("src/survival/tavern-helper-adapter-survival.js");
 // 生图写词的世界书排除名单：books 整本不参与，entries[书名] 是该书里不参与的条目编号。只影响写词，不影响主聊天。
 const CARD_BOOK = '@card';
 function normalizeWorldInfoExclude(value) {
@@ -91437,7 +92385,7 @@ const { resolveCharacterDna } = require("src/scene/character-dna.js");
 const { collectLatestOutfits, createOutfitResolver, normalizeCharacterOutfits, outfitsOfCharacter, resolveSpriteOutfit } = require("src/scene/character-outfits.js");
 const { classifySceneKey, extractSceneDirectives, resolveLatestSceneDirective } = require("src/scene/scene-directives.js");
 const { getMessagePrimaryText } = require("src/scene/message-source.js");
-const { chatMessageFlags, isReadableTurn, isTurnCandidate } = require("src/host/tavern-helper-adapter.js");
+const { chatMessageFlags, isReadableTurn, isTurnCandidate } = require("src/survival/tavern-helper-adapter-survival.js");
 const CHARACTER_API_VERSION = 2;
 
 // 与阅读器一致：场景最多向前追溯 3 个 AI 楼。
@@ -92541,6 +93489,1234 @@ __igsDefine(exports, "createGamePointsRound", () => createGamePointsRound);
 __igsDefine(exports, "createMahjongPointsRound", () => createMahjongPointsRound);
 __igsDefine(exports, "WAIT_STAGE_STYLE_TEXT", () => WAIT_STAGE_STYLE_TEXT);
 });
+__igsRegister("src/survival/logical-chat-source.js", function(module, exports, require) {
+// 生存版逻辑聊天源：封装 AutoCardUpdaterAPI.zeroLayer 只读历史接口。
+// 约束：
+// 1. 以 getSnapshot({ version: 1 }) 取得 snapshotToken，经 readHistory 分页回溯（每页最多 100 条）拼出当前分支血统；
+// 2. 订阅 subscribe 的 changed / scope-invalidated 事件，同分支优先增量拼接，作用域失效或切分支立刻清缓存；
+// 3. 失败分三态：waiting（loading / not-ready）、read-failed（storage-read-failed / corrupt-data / history-unavailable 等）、
+//    scope-invalidated（snapshot-stale / scope-changed / scope-invalidated，自动清缓存重读）；
+// 4. 读取失败绝不当作空历史；并发/过期读取的迟到结果一律丢弃，不得回写缓存。
+const ZERO_LAYER_PROTOCOL_VERSION = 1;
+const LOGICAL_HISTORY_MAX_PAGE_LIMIT = 100;
+const DEFAULT_MAX_RELOAD_ATTEMPTS = 3;
+
+const WAITING_ERROR_CODES = new Set(['loading', 'not-ready']);
+const SCOPE_INVALIDATED_ERROR_CODES = new Set(['snapshot-stale', 'scope-changed', 'scope-invalidated']);
+function classifyZeroLayerError(code) {
+    const normalized = String(code || '').trim();
+    if (WAITING_ERROR_CODES.has(normalized)) return 'waiting';
+    if (SCOPE_INVALIDATED_ERROR_CODES.has(normalized)) return 'scope-invalidated';
+    return 'read-failed';
+}
+
+function resolveZeroLayerApi(apiOrGetter) {
+    let raw = null;
+    try {
+        raw = typeof apiOrGetter === 'function' ? apiOrGetter() : apiOrGetter;
+    } catch {
+        return null;
+    }
+    if (!raw || typeof raw !== 'object') return null;
+    const zl = raw.zeroLayer && typeof raw.zeroLayer === 'object' ? raw.zeroLayer : raw;
+    if (typeof zl.getSnapshot !== 'function' || typeof zl.readHistory !== 'function') return null;
+    return zl;
+}
+
+function makeFailure(code, message, extra = {}) {
+    const reason = String(code || 'unknown');
+    const state = extra.state || classifyZeroLayerError(reason);
+    return {
+        ok: false,
+        state,
+        reason,
+        message: String(message || reason),
+        retryable: Boolean(extra.retryable ?? (state === 'waiting' || state === 'scope-invalidated')),
+        recoveryAction: String(extra.recoveryAction || ''),
+        turns: null,
+        ...(reason === 'mode-disabled' ? { modeDisabled: true } : {}),
+    };
+}
+
+function failureFromApiError(errorObj, fallbackCode = 'storage-read-failed') {
+    if (errorObj && typeof errorObj === 'object') {
+        const code = typeof errorObj.code === 'string' && errorObj.code.trim()
+            ? errorObj.code.trim()
+            : fallbackCode;
+        return makeFailure(code, errorObj.message || code, {
+            retryable: errorObj.retryable,
+            recoveryAction: errorObj.recoveryAction,
+        });
+    }
+    return makeFailure(fallbackCode, String(errorObj || fallbackCode));
+}
+
+function failureFromThrown(error, fallbackCode = 'storage-read-failed') {
+    if (error && typeof error === 'object') {
+        const code = typeof error.code === 'string' && error.code.trim()
+            ? error.code.trim()
+            : typeof error.reason === 'string' && error.reason.trim()
+                ? error.reason.trim()
+                : fallbackCode;
+        return makeFailure(code, error.message || code, {
+            retryable: error.retryable,
+            recoveryAction: error.recoveryAction,
+        });
+    }
+    return makeFailure(fallbackCode, String(error || fallbackCode));
+}
+
+function normalizeTurnItem(raw, ordinal) {
+    return Object.freeze({
+        turnId: String(raw.turnId),
+        parentTurnId: raw.parentTurnId == null || raw.parentTurnId === '' ? null : String(raw.parentTurnId),
+        ordinal,
+        input: String(raw.input ?? ''),
+        body: String(raw.body ?? ''),
+        publicState: raw.publicState && typeof raw.publicState === 'object'
+            ? raw.publicState
+            : Object.freeze({ availability: 'unavailable', value: null }),
+        settlement: Array.isArray(raw.settlement) ? raw.settlement.map((s) => ({ ...s })) : [],
+    });
+}
+
+// 校验并按血统链（根 -> headTurnId）归一化全部原始历史项。
+// 防御三类坏数据：重复 turnId、断链、与 headTurnId 不一致。
+function normalizeLineage(rawItems, headTurnId) {
+    if (headTurnId == null || headTurnId === '') {
+        if (rawItems.length === 0) return { ok: true, turns: [] };
+        return { ok: false, reason: 'corrupt-data', message: '零层快照 headTurnId 为空，但历史分页非空。' };
+    }
+
+    const byId = new Map();
+    for (const item of rawItems) {
+        if (!item || typeof item !== 'object' || typeof item.turnId !== 'string' || !item.turnId.trim()) {
+            return { ok: false, reason: 'corrupt-data', message: '历史项缺少有效 turnId。' };
+        }
+        if (byId.has(item.turnId)) {
+            return { ok: false, reason: 'corrupt-data', message: `历史血统存在重复 turnId：${item.turnId}` };
+        }
+        byId.set(item.turnId, item);
+    }
+
+    if (!byId.has(headTurnId)) {
+        return { ok: false, reason: 'corrupt-data', message: `历史血统未包含快照头回合：${headTurnId}` };
+    }
+
+    // 从 headTurnId 沿 parentTurnId 严格回溯到根，既防环又保证顺序永远为 根 -> head
+    const reversed = [];
+    const visited = new Set();
+    let cursorId = headTurnId;
+    while (cursorId != null) {
+        if (visited.has(cursorId)) {
+            return { ok: false, reason: 'corrupt-data', message: `历史血统存在环：${cursorId}` };
+        }
+        const node = byId.get(cursorId);
+        if (!node) {
+            return { ok: false, reason: 'corrupt-data', message: `历史血统在父回合 ${cursorId} 处断裂。` };
+        }
+        visited.add(cursorId);
+        reversed.push(node);
+        cursorId = node.parentTurnId == null || node.parentTurnId === '' ? null : String(node.parentTurnId);
+    }
+
+    if (reversed.length !== byId.size) {
+        return { ok: false, reason: 'corrupt-data', message: '历史分页包含不属于当前分支血统的孤立回合。' };
+    }
+
+    reversed.reverse();
+    const turns = reversed.map((item, idx) => normalizeTurnItem(item, idx + 1));
+    return { ok: true, turns };
+}
+
+function cloneSnapshotResult(snap) {
+    if (!snap) return null;
+    return {
+        ok: true,
+        state: 'ready',
+        sessionId: snap.sessionId,
+        branchId: snap.branchId,
+        revision: snap.revision,
+        headTurnId: snap.headTurnId,
+        status: snap.status,
+        currentBody: snap.currentBody,
+        currentPublicState: snap.currentPublicState,
+        snapshotToken: snap.snapshotToken,
+        turns: snap.turns.slice(),
+    };
+}
+function createLogicalChatSource(apiOrGetter, options = {}) {
+    const rawLimit = Number(options.pageLimit);
+    const pageLimit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= LOGICAL_HISTORY_MAX_PAGE_LIMIT
+        ? rawLimit
+        : LOGICAL_HISTORY_MAX_PAGE_LIMIT;
+    const rawAttempts = Number(options.maxReloadAttempts);
+    const maxReloadAttempts = Number.isInteger(rawAttempts) && rawAttempts >= 1 ? rawAttempts : DEFAULT_MAX_RELOAD_ATTEMPTS;
+
+    let cached = null;
+    let scopeEpoch = 0;
+    let nextReadSeq = 0;
+    let latestCommittedSeq = 0;
+    let destroyed = false;
+
+    const listeners = new Set();
+    let upstreamUnsub = null;
+    let upstreamApi = null;
+    let pendingRefresh = null;
+    let refreshQueued = false;
+
+    function emit(event) {
+        for (const fn of [...listeners]) {
+            try { fn(event); } catch { /* 订阅回调异常不得破坏聊天源状态 */ }
+        }
+    }
+
+    function clearCacheAndBumpEpoch() {
+        cached = null;
+        scopeEpoch += 1;
+    }
+
+    function detachUpstream() {
+        const unsub = upstreamUnsub;
+        upstreamUnsub = null;
+        upstreamApi = null;
+        if (typeof unsub === 'function') {
+            try { unsub(); } catch { /* ignore */ }
+        }
+    }
+
+    function scheduleSubscriptionRefresh(triggerKind) {
+        if (destroyed || listeners.size === 0) return;
+        if (pendingRefresh) {
+            refreshQueued = true;
+            return;
+        }
+        pendingRefresh = Promise.resolve()
+            .then(() => read())
+            .then((result) => {
+                if (destroyed || listeners.size === 0) return;
+                if (result.ok) {
+                    emit({ kind: triggerKind === 'snapshot' ? 'snapshot' : 'changed', ...result });
+                } else if (result.reason !== 'request-stale') {
+                    emit({ kind: 'error', ...result });
+                }
+            })
+            .finally(() => {
+                pendingRefresh = null;
+                if (refreshQueued && !destroyed && listeners.size > 0) {
+                    refreshQueued = false;
+                    scheduleSubscriptionRefresh('changed');
+                }
+            });
+    }
+
+    function ensureUpstreamSubscription() {
+        if (destroyed || listeners.size === 0) return;
+        const zl = resolveZeroLayerApi(apiOrGetter);
+        if (!zl || typeof zl.subscribe !== 'function') return;
+        if (upstreamUnsub && upstreamApi === zl) return;
+        detachUpstream();
+        try {
+            upstreamApi = zl;
+            upstreamUnsub = zl.subscribe((change) => {
+                if (destroyed) return;
+                const kind = change && typeof change === 'object' ? change.kind : 'changed';
+                if (kind === 'scope-invalidated') {
+                    clearCacheAndBumpEpoch();
+                    detachUpstream();
+                    emit({
+                        kind: 'scope-invalidated',
+                        ok: false,
+                        state: 'scope-invalidated',
+                        reason: 'scope-invalidated',
+                        message: '零层作用域已失效，缓存已清空。',
+                        retryable: true,
+                        recoveryAction: 'reload',
+                        turns: null,
+                        change: change ? { ...change } : null,
+                    });
+                    // 异步重新拉取并尝试重新挂接订阅（例如切分支后作用域已稳定到新分支）
+                    Promise.resolve().then(() => {
+                        if (destroyed || listeners.size === 0) return;
+                        ensureUpstreamSubscription();
+                        scheduleSubscriptionRefresh('changed');
+                    });
+                    return;
+                }
+                if (kind === 'changed' || kind === 'snapshot') {
+                    // 检测会话或分支变更：即使没走 scope-invalidated，也要立刻清缓存
+                    if (cached && change && (
+                        (change.sessionId && change.sessionId !== cached.sessionId)
+                        || (change.branchId && change.branchId !== cached.branchId)
+                    )) {
+                        clearCacheAndBumpEpoch();
+                    }
+                    scheduleSubscriptionRefresh(kind);
+                }
+            });
+        } catch (error) {
+            upstreamApi = null;
+            upstreamUnsub = null;
+            const fail = failureFromThrown(error, 'history-unavailable');
+            if (fail.reason === 'mode-disabled' || fail.state === 'scope-invalidated') {
+                clearCacheAndBumpEpoch();
+            }
+            emit({ kind: 'error', ...fail });
+        }
+    }
+
+    async function read(readOptions = {}) {
+        if (destroyed) {
+            return makeFailure('source-destroyed', '逻辑聊天源已销毁。', { state: 'read-failed', retryable: false });
+        }
+        const force = readOptions && readOptions.force === true;
+        const signal = readOptions && readOptions.signal ? readOptions.signal : null;
+        const reqSeq = ++nextReadSeq;
+        let boundEpoch = scopeEpoch;
+
+        const isStale = () => destroyed || Boolean(signal?.aborted) || boundEpoch !== scopeEpoch || reqSeq < latestCommittedSeq;
+        const staleFailure = () => makeFailure('request-stale', '读取已过期，迟到结果已丢弃。', {
+            state: 'scope-invalidated',
+            retryable: true,
+        });
+
+        if (isStale()) return staleFailure();
+
+        const zl = resolveZeroLayerApi(apiOrGetter);
+        if (!zl) {
+            return makeFailure('not-ready', '零层只读历史接口尚未就绪。', { state: 'waiting', retryable: true });
+        }
+
+        let lastReloadFailure = null;
+        for (let attempt = 0; attempt < maxReloadAttempts; attempt += 1) {
+            if (isStale()) return staleFailure();
+
+            let snapRes;
+            try {
+                snapRes = await zl.getSnapshot({ version: ZERO_LAYER_PROTOCOL_VERSION });
+            } catch (error) {
+                if (isStale()) return staleFailure();
+                return failureFromThrown(error, 'storage-read-failed');
+            }
+            if (isStale()) return staleFailure();
+
+            if (!snapRes || snapRes.ok !== true || !snapRes.value) {
+                const fail = failureFromApiError(snapRes && snapRes.error, 'storage-read-failed');
+                if (fail.state === 'scope-invalidated') {
+                    clearCacheAndBumpEpoch();
+                    boundEpoch = scopeEpoch;
+                    lastReloadFailure = fail;
+                    continue;
+                }
+                if (fail.reason === 'mode-disabled') {
+                    clearCacheAndBumpEpoch();
+                }
+                return fail;
+            }
+
+            const snap = snapRes.value;
+            const sessionId = String(snap.sessionId || '');
+            const branchId = String(snap.branchId || '');
+            const revision = Number(snap.revision);
+            const headTurnId = snap.headTurnId == null || snap.headTurnId === '' ? null : String(snap.headTurnId);
+            const status = String(snap.status || 'published');
+            const currentBody = String(snap.currentBody ?? '');
+            const currentPublicState = snap.currentPublicState && typeof snap.currentPublicState === 'object'
+                ? snap.currentPublicState
+                : Object.freeze({ availability: 'unavailable', value: null });
+            const snapshotToken = String(snap.snapshotToken || '');
+
+            if (!sessionId || !branchId || !Number.isFinite(revision)) {
+                return makeFailure('corrupt-data', '零层快照缺少必要元数据（sessionId/branchId/revision）。', {
+                    state: 'read-failed',
+                    retryable: false,
+                });
+            }
+
+            const sameScope = Boolean(cached && cached.sessionId === sessionId && cached.branchId === branchId);
+            const baseCache = sameScope && !force ? cached : null;
+            if (cached && !sameScope) {
+                // 会话或分支已变化，丢弃旧分支缓存
+                cached = null;
+            }
+
+            // 快照无变化或仅状态/revision 前进但已发布 head 未变，直接复用缓存血统
+            if (baseCache && baseCache.headTurnId === headTurnId && revision >= baseCache.revision) {
+                if (isStale()) return staleFailure();
+                cached = {
+                    sessionId,
+                    branchId,
+                    revision,
+                    headTurnId,
+                    status,
+                    currentBody,
+                    currentPublicState,
+                    snapshotToken,
+                    turns: baseCache.turns,
+                };
+                latestCommittedSeq = Math.max(latestCommittedSeq, reqSeq);
+                if (listeners.size > 0) ensureUpstreamSubscription();
+                return cloneSnapshotResult(cached);
+            }
+
+            // 0 个已发布回合（开局尚未提交任何逻辑回合）
+            if (headTurnId === null) {
+                if (isStale()) return staleFailure();
+                cached = {
+                    sessionId,
+                    branchId,
+                    revision,
+                    headTurnId: null,
+                    status,
+                    currentBody,
+                    currentPublicState,
+                    snapshotToken,
+                    turns: [],
+                };
+                latestCommittedSeq = Math.max(latestCommittedSeq, reqSeq);
+                if (listeners.size > 0) ensureUpstreamSubscription();
+                return cloneSnapshotResult(cached);
+            }
+
+            // 以 snapshotToken 经 readHistory 分页回溯（每页最多 100 条），同分支命中旧 head 时重叠增量合并
+            const collectedPages = [];
+            const seenCursors = new Set();
+            let cursor = null;
+            let incrementalPrefix = null;
+            let needsReload = false;
+            let pageFailure = null;
+            const prevHead = baseCache && baseCache.turns.length > 0
+                ? baseCache.turns[baseCache.turns.length - 1]
+                : null;
+
+            while (true) {
+                if (isStale()) return staleFailure();
+                const query = {
+                    version: ZERO_LAYER_PROTOCOL_VERSION,
+                    ...(snapshotToken ? { snapshotToken } : {}),
+                    direction: 'older',
+                    limit: pageLimit,
+                    ...(cursor ? { cursor } : {}),
+                };
+                let pageRes;
+                try {
+                    pageRes = await zl.readHistory(query);
+                } catch (error) {
+                    if (isStale()) return staleFailure();
+                    return failureFromThrown(error, 'storage-read-failed');
+                }
+                if (isStale()) return staleFailure();
+
+                if (!pageRes || pageRes.ok !== true || !pageRes.value) {
+                    const fail = failureFromApiError(pageRes && pageRes.error, 'storage-read-failed');
+                    if (fail.state === 'scope-invalidated') {
+                        if (fail.reason === 'scope-changed' || fail.reason === 'scope-invalidated') {
+                            clearCacheAndBumpEpoch();
+                            boundEpoch = scopeEpoch;
+                        }
+                        lastReloadFailure = fail;
+                        needsReload = true;
+                        break;
+                    }
+                    pageFailure = fail;
+                    break;
+                }
+
+                const page = pageRes.value;
+                if (!Array.isArray(page.items)) {
+                    pageFailure = makeFailure('corrupt-data', 'readHistory 返回的 items 不是数组。', { state: 'read-failed' });
+                    break;
+                }
+
+                // 检查是否与缓存的旧 head 重叠（同分支增量刷新，跳过更老历史页）
+                if (prevHead && page.items.length > 0) {
+                    const overlapIdx = page.items.findIndex((item) => item
+                        && item.turnId === prevHead.turnId
+                        && (item.parentTurnId ?? null) === prevHead.parentTurnId);
+                    if (overlapIdx >= 0) {
+                        const tailSlice = page.items.slice(overlapIdx + 1);
+                        if (tailSlice.length > 0) collectedPages.unshift(tailSlice);
+                        incrementalPrefix = baseCache.turns;
+                        break;
+                    }
+                }
+
+                collectedPages.unshift(page.items);
+
+                if (!page.hasMore) break;
+                const nextCursor = typeof page.nextCursor === 'string' && page.nextCursor.trim()
+                    ? page.nextCursor.trim()
+                    : null;
+                if (!nextCursor || seenCursors.has(nextCursor)) {
+                    pageFailure = makeFailure('corrupt-data', 'readHistory 分页游标缺失或循环。', { state: 'read-failed' });
+                    break;
+                }
+                seenCursors.add(nextCursor);
+                cursor = nextCursor;
+            }
+
+            if (isStale()) return staleFailure();
+            if (needsReload) continue;
+            if (pageFailure) return pageFailure;
+
+            const mergedRaw = incrementalPrefix
+                ? [...incrementalPrefix, ...collectedPages.flat()]
+                : collectedPages.flat();
+            const normalized = normalizeLineage(mergedRaw, headTurnId);
+            if (!normalized.ok) {
+                // 若是增量拼接发现血统异常，清除缓存后退回全量重读一次
+                if (incrementalPrefix) {
+                    clearCacheAndBumpEpoch();
+                    boundEpoch = scopeEpoch;
+                    lastReloadFailure = makeFailure(normalized.reason, normalized.message, { state: 'read-failed' });
+                    continue;
+                }
+                return makeFailure(normalized.reason, normalized.message, { state: 'read-failed', retryable: false });
+            }
+
+            if (isStale()) return staleFailure();
+            cached = {
+                sessionId,
+                branchId,
+                revision,
+                headTurnId,
+                status,
+                currentBody,
+                currentPublicState,
+                snapshotToken,
+                turns: normalized.turns,
+            };
+            latestCommittedSeq = Math.max(latestCommittedSeq, reqSeq);
+            if (listeners.size > 0) ensureUpstreamSubscription();
+            return cloneSnapshotResult(cached);
+        }
+
+        return lastReloadFailure || makeFailure('snapshot-stale', '快照连续失效，重读次数已达上限。', {
+            state: 'scope-invalidated',
+            retryable: true,
+        });
+    }
+
+    function subscribe(listener) {
+        if (typeof listener !== 'function') {
+            throw new TypeError('subscribe listener must be a function');
+        }
+        if (destroyed) return () => {};
+        listeners.add(listener);
+        ensureUpstreamSubscription();
+        return () => {
+            listeners.delete(listener);
+            if (listeners.size === 0) detachUpstream();
+        };
+    }
+
+    function getCached() {
+        return cloneSnapshotResult(cached);
+    }
+
+    function invalidate() {
+        clearCacheAndBumpEpoch();
+        detachUpstream();
+    }
+
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        clearCacheAndBumpEpoch();
+        detachUpstream();
+        listeners.clear();
+    }
+
+    return {
+        read,
+        subscribe,
+        getCached,
+        invalidate,
+        destroy,
+    };
+}
+
+__igsDefine(exports, "classifyZeroLayerError", () => classifyZeroLayerError);
+__igsDefine(exports, "createLogicalChatSource", () => createLogicalChatSource);
+__igsDefine(exports, "ZERO_LAYER_PROTOCOL_VERSION", () => ZERO_LAYER_PROTOCOL_VERSION);
+__igsDefine(exports, "LOGICAL_HISTORY_MAX_PAGE_LIMIT", () => LOGICAL_HISTORY_MAX_PAGE_LIMIT);
+});
+__igsRegister("src/survival/zero-layer-message-host.js", function(module, exports, require) {
+// 生存版零层消息宿主（包装 host/illustration-message-host.js）：
+// 1. 保留只读元数据方法（getChatId、getUserName、readCharacterLore、readCardWorldbook、on）；
+// 2. readFloor / readPreviousAiTexts 全部迁至逻辑聊天源，不再读取物理 SillyTavern.chat；
+// 3. writeFloor 硬禁止，返回 zero-layer-write-forbidden 并记录诊断（不调用 setChatMessages / updateMessageBlock / saveChat）；
+// 4. onImageFloorReady 改为订阅 logicalSource，在新逻辑回合发布时触发。
+const { createIllustrationMessageHost } = require("src/host/illustration-message-host.js");
+const { getZeroLayerRuntime, zeroLayerWriteForbidden } = require("src/survival/zero-layer-guard.js");
+const { toOpeningSeedView } = require("src/survival/logical-message-view.js");
+function createZeroLayerMessageHost(globalObject = globalThis, options = {}) {
+    const base = createIllustrationMessageHost(globalObject, options);
+
+    const getRuntime = () => getZeroLayerRuntime(globalObject);
+    const getLogicalSource = () => options.logicalSource || getRuntime()?.logicalSource || null;
+    const getDiagnostics = () => options.diagnostics || getRuntime()?.diagnostics || null;
+
+    function readFloor(messageId) {
+        const source = getLogicalSource();
+        const snap = source && typeof source.getCached === 'function' ? source.getCached() : null;
+        if (!snap || snap.ok !== true) return null;
+
+        const chatId = base.getChatId();
+        const turns = Array.isArray(snap.turns) ? snap.turns : [];
+        if (turns.length === 0) {
+            const seed = toOpeningSeedView(snap);
+            if (!seed) return null;
+            if (messageId != null && Number(messageId) !== 0) return null;
+            return {
+                chatId,
+                messageId: 0,
+                turnId: null,
+                ordinal: 0,
+                swipeId: 0,
+                isAi: true,
+                isLatest: true,
+                isLogical: true,
+                text: seed.body,
+            };
+        }
+
+        const matched = typeof messageId === 'string' && !/^\d+$/.test(messageId.trim())
+            ? turns.find((t) => t.turnId === messageId)
+            : turns.find((t) => t.ordinal === Number(messageId));
+        if (!matched) return null;
+        const latest = turns[turns.length - 1];
+        return {
+            chatId,
+            messageId: matched.ordinal,
+            turnId: matched.turnId,
+            ordinal: matched.ordinal,
+            swipeId: 0,
+            isAi: true,
+            isLatest: matched.turnId === latest.turnId,
+            isLogical: true,
+            text: matched.body,
+        };
+    }
+
+    function readPreviousAiTexts(messageId, count = 3) {
+        const source = getLogicalSource();
+        const snap = source && typeof source.getCached === 'function' ? source.getCached() : null;
+        if (!snap || snap.ok !== true || !Array.isArray(snap.turns) || !snap.turns.length) return [];
+        const limit = Math.max(0, Number(count) || 0);
+        if (!limit) return [];
+        const targetOrdinal = typeof messageId === 'string' && !/^\d+$/.test(messageId.trim())
+            ? (snap.turns.find((t) => t.turnId === messageId)?.ordinal ?? snap.turns.length + 1)
+            : Number(messageId);
+        return snap.turns
+            .filter((t) => t.ordinal < targetOrdinal)
+            .slice(-limit)
+            .map((t) => t.body);
+    }
+
+    async function writeFloor(messageId) {
+        return zeroLayerWriteForbidden(
+            'messageHost.writeFloor',
+            '零层模式禁止通过 writeFloor 改写物理楼层（setChatMessages/updateMessageBlock/saveChat）。',
+            getDiagnostics(),
+            { messageId: messageId ?? null },
+        );
+    }
+
+    function onImageFloorReady(handler) {
+        if (typeof handler !== 'function') return () => {};
+        const source = getLogicalSource();
+        if (!source || typeof source.subscribe !== 'function') return () => {};
+        let lastHeadTurnId = source.getCached()?.headTurnId ?? null;
+        return source.subscribe((event) => {
+            if (!event || event.ok !== true) return;
+            if (event.headTurnId && event.headTurnId !== lastHeadTurnId) {
+                lastHeadTurnId = event.headTurnId;
+                const headOrdinal = Array.isArray(event.turns) ? event.turns.length : 0;
+                if (headOrdinal > 0) {
+                    try { handler(headOrdinal); } catch { /* ignore */ }
+                }
+            }
+        });
+    }
+
+    return {
+        ...base,
+        readFloor,
+        readPreviousAiTexts,
+        writeFloor,
+        onImageFloorReady,
+        attachPromptStrip: () => () => {},
+        ensureMarkerRegexes: async () => ({ ok: true, skipped: 'zero-layer' }),
+    };
+}
+__igsDefine(exports, "createIllustrationMessageHost", () => createZeroLayerMessageHost);
+__igsDefine(exports, "createZeroLayerMessageHost", () => createZeroLayerMessageHost);
+});
+__igsRegister("src/host/illustration-message-host.js", function(module, exports, require) {
+const { getTavernHelper, getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
+const { IGS_IMG_MARKER_SOURCE, stripIllustrationMarkers } = require("src/scene/scene-directives.js");
+const { isBackgroundGenerationActive } = require("src/host/background-generation.js");
+const { CARD_BOOK, isWorldInfoExcluded, normalizeWorldInfoExclude } = require("src/host/world-info-filter.js");
+const REGEX_ID_DISPLAY = 'igs-illustration-marker-display';
+const REGEX_ID_PROMPT = 'igs-illustration-marker-prompt';
+function createIllustrationMessageHost(globalObject = globalThis, options = {}) {
+    const cleanups = [];
+    const context = () => getSillyTavernContext(globalObject);
+    const pendingBindings = new Set();
+    let bindingTimer = null, bindingDelay = 100, destroyed = false;
+    const clearBindingTimer = () => {
+        if (bindingTimer !== null) (globalObject.clearTimeout || clearTimeout)(bindingTimer);
+        bindingTimer = null;
+    };
+
+    function getChatId() {
+        const ctx = context();
+        if (!ctx) return '';
+        if (typeof ctx.getCurrentChatId === 'function') return String(ctx.getCurrentChatId() || '');
+        return String(ctx.chatId || '');
+    }
+
+    // 「最新楼」= 后面还没有用户发言。平行事件、状态栏这类插件会在 AI 楼后面再插一条（常是隐藏的系统消息），
+    // 按「最后一条」判断会让这楼的立绘、场景、CG 全部不生成。
+    function isLatestTurn(chat, messageId) {
+        for (let i = messageId + 1; i < chat.length; i += 1) {
+            if (chat[i] && chat[i].is_user) return false;
+        }
+        return true;
+    }
+
+    function readFloor(messageId) {
+        const ctx = context();
+        const msg = ctx && Array.isArray(ctx.chat) ? ctx.chat[messageId] : null;
+        if (!msg) return null;
+        return {
+            chatId: getChatId(),
+            messageId: Number(messageId),
+            swipeId: Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0,
+            isAi: !msg.is_user && !msg.is_system,
+            isLatest: isLatestTurn(ctx.chat, Number(messageId)),
+            text: typeof msg.mes === 'string' ? msg.mes : '',
+        };
+    }
+
+    function getUserName() {
+        const ctx = context();
+        return ctx && typeof ctx.name1 === 'string' ? ctx.name1 : '';
+    }
+
+    // 用户人设与角色卡参考；内置写词通过 includeWorldInfo:false 将世界书交给原生触发扫描。
+    // 只收集本轮角色的完整参考，不按字符数丢弃角色或截断设定。
+    async function readCharacterLore(names = [], options = {}) {
+        const ctx = context();
+        if (!ctx) return [];
+        const flat = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+        const characters = Array.isArray(ctx.characters) ? ctx.characters : [];
+        const entries = options.includeWorldInfo === false ? [] : await readWorldInfoEntries(ctx, characters);
+        const out = [];
+        for (const name of new Set(names.map((n) => String(n || '').trim()).filter(Boolean))) {
+            const parts = [];
+            if (name === ctx.name1) {
+                const persona = flat(ctx.powerUserSettings && ctx.powerUserSettings.persona_description);
+                if (persona) parts.push(`用户人设：${persona}`);
+            }
+            const card = characters.find((c) => c && c.name === name);
+            const description = flat(card && (card.description || (card.data && card.data.description)));
+            if (description) parts.push(`角色卡：${description}`);
+            for (const entry of entries) {
+                if (entryMentions(entry, name)) parts.push(`世界书：${flat(entry.content)}`);
+            }
+            const text = [...new Set(parts)].join('\n');
+            if (!text) continue;
+            out.push({ name, text });
+        }
+        return out;
+    }
+
+    async function readWorldInfoEntries(ctx, characters) {
+        const books = new Set();
+        const add = (name) => { if (typeof name === 'string' && name.trim()) books.add(name.trim()); };
+        add(ctx.chatMetadata && ctx.chatMetadata.world_info);
+        const card = ctx.characterId != null ? characters[ctx.characterId] : null;
+        add(card && card.data && card.data.extensions && card.data.extensions.world);
+        const helper = getTavernHelper(globalObject);
+        try {
+            const globals = helper && typeof helper.getGlobalWorldbookNames === 'function'
+                ? helper.getGlobalWorldbookNames()
+                : (helper && typeof helper.getLorebookSettings === 'function' ? (helper.getLorebookSettings() || {}).selected_global_lorebooks : []);
+            (Array.isArray(globals) ? globals : []).forEach(add);
+        } catch (error) { /* 读不到全局世界书就只用聊天与角色绑定的 */ }
+        const exclude = normalizeWorldInfoExclude(typeof options.readWorldInfoExclude === 'function' ? options.readWorldInfoExclude() : null);
+        const entries = [];
+        const embedded = card && card.data && card.data.character_book && card.data.character_book.entries;
+        if (Array.isArray(embedded)) entries.push(...embedded.map((e, index) => ({ key: e.keys, keysecondary: e.secondary_keys, comment: e.comment || e.name, content: e.content, disable: e.enabled === false,
+            book: CARD_BOOK, uid: e.id != null ? e.id : index })));
+        if (typeof ctx.loadWorldInfo === 'function') {
+            for (const book of books) {
+                if (exclude.books.includes(book)) continue;
+                try {
+                    const data = await ctx.loadWorldInfo(book);
+                    if (data && data.entries) entries.push(...Object.entries(data.entries).map(([key, e]) => ({ ...e, book, uid: e && e.uid != null ? e.uid : key })));
+                } catch (error) { /* 单本读取失败跳过 */ }
+            }
+        }
+        return entries.filter((e) => e && !e.disable && String(e.content || '').trim() && !isWorldInfoExcluded(exclude, e.book, e.uid));
+    }
+
+    // 只读当前角色卡绑定的世界书（主世界书、附加世界书、卡内嵌世界书），不含聊天与全局世界书。
+    // 每个名字只收开着的、条目名或关键字命中这个名字的条目。
+    async function readCardWorldbook(names = []) {
+        const ctx = context();
+        const wanted = [...new Set(names.map((n) => String(n || '').trim()).filter(Boolean))];
+        if (!ctx || !wanted.length) return [];
+        const characters = Array.isArray(ctx.characters) ? ctx.characters : [];
+        const card = ctx.characterId != null ? characters[ctx.characterId] : null;
+        if (!card) return wanted.map((name) => ({ name, entries: [] }));
+        const books = new Set();
+        const add = (book) => { if (typeof book === 'string' && book.trim()) books.add(book.trim()); };
+        add(card.data && card.data.extensions && card.data.extensions.world);
+        const helper = getTavernHelper(globalObject);
+        try {
+            const bound = helper && typeof helper.getCharWorldbookNames === 'function' ? helper.getCharWorldbookNames('current') : null;
+            if (bound) {
+                add(bound.primary);
+                (Array.isArray(bound.additional) ? bound.additional : []).forEach(add);
+            }
+        } catch (error) { /* 读不到附加世界书就只用主世界书 */ }
+        const entries = [];
+        if (typeof ctx.loadWorldInfo === 'function') {
+            for (const book of books) {
+                try {
+                    const data = await ctx.loadWorldInfo(book);
+                    if (data && data.entries) entries.push(...Object.values(data.entries));
+                } catch (error) { /* 单本读取失败跳过 */ }
+            }
+        }
+        // 卡内嵌的世界书导入后通常就是主世界书；没绑主世界书时才读内嵌的那份。
+        const embedded = !books.size && card.data && card.data.character_book && card.data.character_book.entries;
+        if (Array.isArray(embedded)) entries.push(...embedded.map((e) => ({ key: e.keys, keysecondary: e.secondary_keys, comment: e.comment || e.name, content: e.content, disable: e.enabled === false })));
+        const open = entries.filter((e) => e && !e.disable && String(e.content || '').trim());
+        return wanted.map((name) => ({
+            name,
+            entries: open.filter((entry) => entryMentions(entry, name))
+                .map((entry) => ({ title: String(entry.comment || '').trim(), content: String(entry.content || '').trim() })),
+        }));
+    }
+
+    function entryMentions(entry, name) {
+        const keys = [].concat(entry.key || [], entry.keysecondary || []).map((k) => String(k || '').trim()).filter((k) => k.length >= 2 || k === name);
+        if (keys.some((k) => k === name || k.includes(name) || name.includes(k))) return true;
+        return String(entry.comment || '').includes(name);
+    }
+
+    function readPreviousAiTexts(messageId, count) {
+        const ctx = context();
+        const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+        const out = [];
+        for (let i = Number(messageId) - 1; i >= 0 && out.length < count; i -= 1) {
+            const msg = chat[i];
+            if (msg && !msg.is_user && !msg.is_system && typeof msg.mes === 'string') out.unshift(msg.mes);
+        }
+        return out;
+    }
+
+    function matchesExpectedFloor(messageId, expected, options = {}) {
+        if (!expected) return true;
+        const requireLatest = !options || options.requireLatest !== false;
+        const current = readFloor(messageId);
+        return current && current.chatId === expected.chatId
+            && current.messageId === expected.messageId
+            && current.swipeId === expected.swipeId
+            && current.isAi
+            && (!requireLatest || current.isLatest)
+            && current.text === expected.text;
+    }
+
+    async function writeFloor(messageId, text, expectedFloor = null, options = null) {
+        const matchOptions = options && typeof options === 'object' ? options : {};
+        const helper = getTavernHelper(globalObject);
+        if (!matchesExpectedFloor(messageId, expectedFloor, matchOptions)) return { ok: false, reason: 'stale' };
+        if (helper && typeof helper.setChatMessages === 'function') {
+            await helper.setChatMessages([{ message_id: Number(messageId), message: text }], { refresh: 'affected' });
+            return { ok: true };
+        }
+        const ctx = context();
+        const msg = ctx && Array.isArray(ctx.chat) ? ctx.chat[messageId] : null;
+        if (!msg) return { ok: false, reason: 'message-not-found' };
+        if (!matchesExpectedFloor(messageId, expectedFloor, matchOptions)) return { ok: false, reason: 'stale' };
+        msg.mes = text;
+        if (Array.isArray(msg.swipes) && Number.isInteger(msg.swipe_id)) msg.swipes[msg.swipe_id] = text;
+        if (typeof ctx.updateMessageBlock === 'function') ctx.updateMessageBlock(Number(messageId), msg, { rerenderMessage: true });
+        if (typeof ctx.saveChat === 'function') await ctx.saveChat();
+        return { ok: true };
+    }
+
+    function reportListenerFailure(eventKey) {
+        try { globalObject.console?.warn?.('[IGS] 宿主事件的内部处理失败', { eventKey }); }
+        catch { /* 诊断失败不影响宿主派发。 */ }
+    }
+
+    function invokeListener(eventKey, handler, args) {
+        try {
+            const result = handler(...args);
+            if (result && typeof result.then === 'function') {
+                void Promise.resolve(result).catch(() => reportListenerFailure(eventKey));
+            }
+        } catch { reportListenerFailure(eventKey); }
+    }
+
+    // 只在宿主事件端口尚未出现时探测绑定；就绪后停表，不扫描正文或补跑历史楼层。
+    function scheduleBindings() {
+        if (destroyed || bindingTimer !== null || !pendingBindings.size) return;
+        bindingTimer = (globalObject.setTimeout || setTimeout)(() => {
+            bindingTimer = null;
+            for (const bind of [...pendingBindings]) bind();
+            bindingDelay = Math.min(2000, bindingDelay * 2);
+            scheduleBindings();
+        }, bindingDelay);
+        bindingTimer?.unref?.();
+    }
+
+    function on(eventKey, handler) {
+        if (destroyed) return () => {};
+        let source = null, name = '', alive = true;
+        // 直接接收并返回；内部 Promise 和异常不进入宿主派发链。
+        const listener = (...args) => {
+            if (alive && !destroyed) invokeListener(eventKey, handler, args);
+        };
+        const bind = () => {
+            if (!alive || destroyed || source) return;
+            const ctx = context();
+            const nextSource = ctx?.eventSource;
+            const types = ctx && (ctx.event_types || ctx.eventTypes);
+            if (!nextSource || typeof nextSource.on !== 'function' || !types) return;
+            // 已就绪但未提供的可选事件不持续重试。
+            const nextName = types[eventKey];
+            if (nextName) {
+                nextSource.on(nextName, listener);
+                source = nextSource;
+                name = nextName;
+            }
+            pendingBindings.delete(bind);
+            if (!pendingBindings.size) { clearBindingTimer(); bindingDelay = 100; }
+        };
+        const off = () => {
+            if (!alive) return;
+            alive = false;
+            pendingBindings.delete(bind);
+            if (!pendingBindings.size) clearBindingTimer();
+            if (typeof source?.removeListener === 'function') source.removeListener(name, listener);
+            else if (typeof source?.off === 'function') source.off(name, listener);
+        };
+        pendingBindings.add(bind);
+        bind();
+        scheduleBindings();
+        cleanups.push(off);
+        return off;
+    }
+
+    function hashFloorText(text) {
+        let h = 2166136261;
+        const s = String(text || '');
+        for (let i = 0; i < s.length; i += 1) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return `${s.length}:${(h >>> 0).toString(36)}`;
+    }
+
+    // 正文最终落地派发：GENERATION_ENDED 不直接假定流式最终正文已落库，结合消息更新/渲染确认最终正文；
+    // 按 (chatId, messageId, swipeId, 内容修订) 去重合并 ENDED/RENDERED/UPDATED，支持编辑/继续生成/新 swipe 重算，
+    // 跳过后台静默生成事件防止递归。
+    function onImageFloorReady(handler) {
+        let active = false, blocked = false, turnChat = '', epoch = 0, ignoredDepth = 0, alive = true;
+        let awaitingLatestAfterEnd = false;
+        const pending = new Set();
+        const awaitingFinal = new Set();
+        const delivered = new Map(); // `${chatId}:${messageId}` -> `${swipeId}:${hash}`
+        const validId = (id) => {
+            const number = Number(id);
+            return id != null && Number.isSafeInteger(number) && number >= 0 ? number : -1;
+        };
+        const latestAiFloorId = (chat) => {
+            if (!Array.isArray(chat)) return -1;
+            for (let i = chat.length - 1; i >= 0; i -= 1) {
+                if (chat[i]?.is_user) break;
+                if (chat[i] && !chat[i].is_system) return i;
+            }
+            return -1;
+        };
+        const isAiSlot = (chat, index) => Array.isArray(chat) && index >= 0 && index < chat.length
+            && Boolean(chat[index]) && !chat[index].is_user && !chat[index].is_system;
+        const deliver = (id, eventKey = 'CHARACTER_MESSAGE_RENDERED', { requireChat = '' } = {}) => {
+            if (!alive || blocked) return false;
+            const number = validId(id);
+            if (number < 0) return false;
+            const floor = readFloor(number);
+            if (!floor?.isAi || !floor.isLatest) return false;
+            if (requireChat && floor.chatId !== requireChat) return false;
+            if (!String(floor.text || '').trim()) return false;
+            const floorKey = `${floor.chatId}:${floor.messageId}`;
+            const revision = `${floor.swipeId}:${hashFloorText(floor.text)}`;
+            if (delivered.get(floorKey) === revision) return false;
+            delivered.set(floorKey, revision);
+            awaitingFinal.delete(number);
+            awaitingLatestAfterEnd = false;
+            invokeListener(eventKey, handler, [number, { ...floor, revision, eventKey }]);
+            return true;
+        };
+        const onFloorEvent = (eventKey) => (id) => {
+            if (!alive || blocked || ignoredDepth || isBackgroundGenerationActive()) return;
+            const number = validId(id);
+            if (number < 0) return;
+            if (active) {
+                pending.add(number);
+                return;
+            }
+            const expectedChat = (awaitingFinal.has(number) || awaitingLatestAfterEnd) ? turnChat : getChatId();
+            if (!expectedChat) return;
+            deliver(number, eventKey, { requireChat: expectedChat });
+        };
+        const offs = [
+            on('GENERATION_STARTED', (type, params, dryRun) => {
+                if (dryRun === true) return;
+                if ((type === 'quiet' && !params?.quietToLoud) || type === 'impersonate' || isBackgroundGenerationActive()) {
+                    ignoredDepth++;
+                    return;
+                }
+                epoch++; blocked = false;
+                active = true; awaitingLatestAfterEnd = false; turnChat = getChatId(); pending.clear(); awaitingFinal.clear();
+            }),
+            on('MESSAGE_RECEIVED', onFloorEvent('MESSAGE_RECEIVED')),
+            on('CHARACTER_MESSAGE_RENDERED', onFloorEvent('CHARACTER_MESSAGE_RENDERED')),
+            on('MESSAGE_UPDATED', onFloorEvent('MESSAGE_UPDATED')),
+            on('MESSAGE_EDITED', onFloorEvent('MESSAGE_EDITED')),
+            on('MESSAGE_SWIPED', onFloorEvent('MESSAGE_SWIPED')),
+            on('GENERATION_ENDED', id => {
+                if (ignoredDepth) { ignoredDepth--; return; }
+                if (!active) return;
+                active = false;
+                if (getChatId() !== turnChat) { pending.clear(); awaitingFinal.clear(); awaitingLatestAfterEnd = false; return; }
+                const chat = context()?.chat || [];
+                const number = validId(id);
+                // 酒馆 GENERATION_ENDED 常传入 chat.length（越界 1 位）而非最新楼号；仅当下标确实指向当前聊天中的 AI 楼时才采纳。
+                if (number >= 0 && isAiSlot(chat, number)) pending.add(number);
+                // 若本轮收到的候选里没有有效 AI 楼下标，从当前聊天末尾定位最新 AI 楼并仍校验非空正文。
+                if (![...pending].some((candidate) => isAiSlot(chat, candidate))) {
+                    const latest = latestAiFloorId(chat);
+                    if (latest >= 0) pending.add(latest);
+                    else awaitingLatestAfterEnd = true;
+                }
+                const candidates = [...pending].filter((candidate) => isAiSlot(chat, candidate));
+                pending.clear();
+                const endedEpoch = epoch;
+                const endedChat = turnChat;
+                for (const candidate of candidates) awaitingFinal.add(candidate);
+                queueMicrotask(() => {
+                    if (!alive || active || blocked || epoch !== endedEpoch || getChatId() !== endedChat) return;
+                    const currentChat = context()?.chat || [];
+                    const list = candidates.length ? candidates : (() => {
+                        const latest = latestAiFloorId(currentChat);
+                        if (latest >= 0) { awaitingFinal.add(latest); return [latest]; }
+                        return [];
+                    })();
+                    for (const candidate of list) {
+                        if (!awaitingFinal.has(candidate)) continue;
+                        deliver(candidate, 'GENERATION_ENDED', { requireChat: endedChat });
+                    }
+                });
+            }),
+            on('GENERATION_STOPPED', () => { epoch++; active = false; blocked = true; awaitingLatestAfterEnd = false; ignoredDepth = 0; pending.clear(); awaitingFinal.clear(); }),
+            on('CHAT_CHANGED', () => { epoch++; active = false; blocked = false; awaitingLatestAfterEnd = false; ignoredDepth = 0; pending.clear(); awaitingFinal.clear(); delivered.clear(); turnChat = getChatId(); }),
+        ];
+        return () => { alive = false; pending.clear(); awaitingFinal.clear(); delivered.clear(); offs.forEach(off => off()); };
+    }
+
+    function attachPromptStrip() {
+        on('CHAT_COMPLETION_PROMPT_READY', (eventData) => {
+            const chat = eventData && Array.isArray(eventData.chat) ? eventData.chat : [];
+            for (const item of chat) {
+                if (item && typeof item.content === 'string' && /(?:\[igs-img:|<IMG>)/i.test(item.content)) {
+                    item.content = stripIllustrationMarkers(item.content);
+                }
+            }
+        });
+    }
+
+    async function ensureMarkerRegexes() {
+        const helper = getTavernHelper(globalObject);
+        if (!helper || typeof helper.getTavernRegexes !== 'function' || typeof helper.replaceTavernRegexes !== 'function') {
+            return { ok: false, reason: 'regex-api-missing' };
+        }
+        const find = `/${IGS_IMG_MARKER_SOURCE}\\n?/gi`;
+        const make = (id, name, destination) => ({
+            id,
+            script_name: name,
+            enabled: true,
+            run_on_edit: true,
+            scope: 'global',
+            find_regex: find,
+            replace_string: '',
+            source: { user_input: false, ai_output: true, slash_command: false, world_info: false },
+            destination,
+            min_depth: null,
+            max_depth: null,
+        });
+        const wanted = [
+            make(REGEX_ID_DISPLAY, 'IGS 自动插图：界面隐藏标记', { display: true, prompt: false }),
+            make(REGEX_ID_PROMPT, 'IGS 自动插图：发送时隐藏标记', { display: false, prompt: true }),
+        ];
+        const current = helper.getTavernRegexes({ scope: 'global' }) || [];
+        const others = current.filter((r) => r && r.id !== REGEX_ID_DISPLAY && r.id !== REGEX_ID_PROMPT);
+        await helper.replaceTavernRegexes([...others, ...wanted], { scope: 'global' });
+        return { ok: true };
+    }
+
+    return {
+        getChatId, getUserName, readCharacterLore, readCardWorldbook, readFloor, readPreviousAiTexts, writeFloor, on, onImageFloorReady, attachPromptStrip, ensureMarkerRegexes,
+        destroy() {
+            destroyed = true;
+            clearBindingTimer();
+            while (cleanups.length) cleanups.pop()();
+        },
+    };
+}
+
+__igsDefine(exports, "createIllustrationMessageHost", () => createIllustrationMessageHost);
+});
+__igsRegister("src/host/background-generation.js", function(module, exports, require) {
+// 插件自身经酒馆 generateRaw 发起的后台请求会触发全局生成事件，
+// 楼层内嵌流式观察器据此判断是否要忽略，避免把副 LLM 请求当成正文流式。
+let depth = 0;
+async function runBackgroundGeneration(job) {
+    depth += 1;
+    try {
+        return await job();
+    } finally {
+        depth = Math.max(0, depth - 1);
+    }
+}
+function isBackgroundGenerationActive() {
+    return depth > 0;
+}
+
+__igsDefine(exports, "runBackgroundGeneration", () => runBackgroundGeneration);
+__igsDefine(exports, "isBackgroundGenerationActive", () => isBackgroundGenerationActive);
+});
+__igsRegister("src/survival/combat-outbox-adapter.js", function(module, exports, require) {
+// 生存版战斗记录发件箱适配器（替换 host/combat-chat-record.js）：
+// 零层模式下禁止往开战楼写 extra.igsCombat 并调用 saveChat()；
+// 读写改由战斗发件箱接口承载（第 15 步实现 IndexedDB surv-combat-outbox，本步先注入接口并 fail-closed）。
+const { getZeroLayerRuntime, zeroLayerWriteForbidden } = require("src/survival/zero-layer-guard.js");
+const COMBAT_CHAT_RECORD_KEY = 'igsCombat';
+function createCombatChatRecord(host = globalThis, deps = {}) {
+    let attachedOutbox = deps.outbox || null;
+
+    function resolveOutbox() {
+        if (attachedOutbox) return attachedOutbox;
+        const runtime = getZeroLayerRuntime(host);
+        return runtime && runtime.combatOutbox ? runtime.combatOutbox : null;
+    }
+
+    function resolveDiagnostics() {
+        if (deps.diagnostics) return deps.diagnostics;
+        return getZeroLayerRuntime(host)?.diagnostics || null;
+    }
+
+    function setOutbox(outbox) {
+        attachedOutbox = outbox && typeof outbox.read === 'function' && typeof outbox.write === 'function'
+            ? outbox
+            : null;
+    }
+
+    function read(anchor, key) {
+        const outbox = resolveOutbox();
+        if (!outbox || typeof outbox.read !== 'function') {
+            return { ok: true, value: null };
+        }
+        try {
+            return outbox.read(anchor, key);
+        } catch (error) {
+            return { ok: false, reason: error?.reason || 'combat-outbox-read-failed' };
+        }
+    }
+
+    async function write(anchor, key, patch, options = {}) {
+        const outbox = resolveOutbox();
+        if (!outbox || typeof outbox.write !== 'function') {
+            return zeroLayerWriteForbidden(
+                'combat-chat-record.write',
+                '战斗发件箱尚未接入，零层模式禁止写入楼层 extra.igsCombat 或调用 saveChat。',
+                resolveDiagnostics(),
+                { key: String(key || ''), anchor: anchor ? { messageId: anchor.messageId ?? null, turnId: anchor.turnId ?? null } : null },
+            );
+        }
+        try {
+            return await outbox.write(anchor, key, patch, options);
+        } catch (error) {
+            return { ok: false, reason: error?.reason || 'combat-outbox-write-failed' };
+        }
+    }
+
+    return { read, write, setOutbox };
+}
+
+__igsDefine(exports, "createCombatChatRecord", () => createCombatChatRecord);
+__igsDefine(exports, "COMBAT_CHAT_RECORD_KEY", () => COMBAT_CHAT_RECORD_KEY);
+});
+__igsRegister("src/survival/points-floor-record-survival.js", function(module, exports, require) {
+// 生存版积分楼层锚点替代模块（替换 host/points-floor-record.js）：
+// 零层模式下绝不向物理楼层写 extra.igs_points_uid 或调用 saveChat()；
+// 仅在逻辑聊天源已有合法逻辑回合时只读投影逻辑锚点，否则 fail-closed 返回 zero-layer-write-forbidden。
+const { getZeroLayerRuntime, zeroLayerWriteForbidden } = require("src/survival/zero-layer-guard.js");
+function createPointsFloorRecord(host = globalThis, deps = {}) {
+    function resolveRuntime() {
+        return getZeroLayerRuntime(host);
+    }
+
+    async function ensure(messageId) {
+        const runtime = resolveRuntime();
+        const diagnostics = deps.diagnostics || runtime?.diagnostics || null;
+        const source = deps.logicalSource || runtime?.logicalSource || null;
+        if (!source || typeof source.getCached !== 'function') {
+            return zeroLayerWriteForbidden(
+                'points-floor-record.ensure',
+                '零层模式禁止写入物理楼层 extra.igs_points_uid，且逻辑聊天源尚未就绪。',
+                diagnostics,
+            );
+        }
+
+        let snap = source.getCached();
+        if (!snap && typeof source.read === 'function') {
+            const fresh = await source.read();
+            if (fresh && fresh.ok === true) snap = fresh;
+        }
+        if (!snap || snap.ok !== true || !Array.isArray(snap.turns) || !snap.turns.length) {
+            return zeroLayerWriteForbidden(
+                'points-floor-record.ensure',
+                '零层模式禁止写入物理楼层 extra.igs_points_uid，当前无可用逻辑回合锚点。',
+                diagnostics,
+            );
+        }
+
+        const turn = messageId === undefined
+            ? snap.turns[snap.turns.length - 1]
+            : snap.turns.find((item) => item.turnId === messageId || item.ordinal === Number(messageId));
+        if (!turn) {
+            return { ok: false, reason: 'points-floor-missing' };
+        }
+        return {
+            ok: true,
+            anchor: { floorId: turn.turnId, turnId: turn.turnId, ordinal: turn.ordinal, swipeId: 0 },
+            logical: true,
+        };
+    }
+
+    return { ensure };
+}
+
+__igsDefine(exports, "createPointsFloorRecord", () => createPointsFloorRecord);
+});
 __igsRegister("src/scene/scene-state.js", function(module, exports, require) {
 const EMPTY_SCENE_STATE = Object.freeze({
     messageId: null,
@@ -93109,7 +95285,7 @@ const { normalizeBridgeConfig, normalizeReaderSettings } = require("src/visual/i
 const { extractSceneDirectives, resolveLatestSceneDirective, resolveSceneAtSourceOffset, resolveIllustrationForPage, resolveHeldSourceOffsets, locateNarrativeOffset, stripIllustrationMarkers, classifySceneKey, resolveCharacterKey, setCharacterNameFallback, lookupAssetValue } = require("src/scene/scene-directives.js");const { recordOutfitReview, dropConfirmedOutfitReview, removeOutfitReview, storyOutfitSourceHash } = require("src/scene/outfit-review-store.js");
 const { assetOwnerKey, draftAssetLibrary, draftEffectiveAssets, effectiveSceneAssets, ensureCardLibrary, relocateLegacyCard, rememberAssetScope, resolveAssetScope, sceneAssetsForContext } = require("src/scene/asset-scope.js");
 const { createStoryOutfitService } = require("src/stubs/generated-images.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { secondaryLlmText } = require("src/host/secondary-llm-result.js");const { isMarkerDirectiveLine, stripMarkerDirectives } = require("src/scene/directive-tags.js");
 const { composeStatsHud, dropUserFavor, isUserName } = require("src/scene/stats/stat-metrics.js");
 const { PROTAGONIST } = require("src/scene/stats/stat-engine.js");
@@ -93117,7 +95293,7 @@ const { readStoryNow, resolveDuePromises } = require("src/scene/promise-reminder
 const { normalizeItemImageSettings } = require("src/stubs/generated-images.js");
 const { createCgGalleryPanel } = require("src/stubs/cg-gallery.js");
 const { closeItemImageViewer } = require("src/stubs/cg-gallery.js");
-const { createRewindController, REWIND_NOTICE } = require("src/visual/igs-ui/rewind.js");
+const { createRewindController, REWIND_NOTICE } = require("src/survival/rewind-survival.js");
 const { createReadingProgress, resolvePositionFloor, resolvePositionPage, segmentText, textHash, textHead, READING_METADATA_KEY } = require("src/visual/igs-ui/reading-progress.js");
 const { createTurnIndexPanel, positionLabel } = require("src/visual/igs-ui/turn-index-panel.js");
 const { createGenerationStrip } = require("src/visual/igs-ui/generation-strip.js");
@@ -100826,7 +103002,7 @@ const { applyTtsVoiceSearch, restoreTtsVoiceSearch } = require("src/visual/igs-u
 const { withCharacterDnaDraftSync } = require("src/stubs/cg-gallery.js");
 const { draftAssetLibrary, effectiveSceneAssets, rememberAssetScope, sceneAssetsForContext } = require("src/scene/asset-scope.js");
 const { resolveWorldview } = require("src/scene/worldview.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { placeRowMenu } = require("src/visual/igs-ui/settings-outfit-fields.js");
 const { splitMigrationWords } = require("src/scene/outfit-migration.js");
 const { cgReasonText } = require("src/stubs/media-disabled.js");
@@ -153675,7 +155851,7 @@ __igsRegister("src/visual/igs-ui/sprite-edit.js", function(module, exports, requ
 const { applySpriteDisplayScale, normalizeSpriteDefaultScale, resolveSpriteLayout } = require("src/visual/igs-ui/settings-normalize.js");
 const { spriteIdentity } = require("src/scene/character-outfits.js");
 const { sceneAssetsForContext } = require("src/scene/asset-scope.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { igsDebug } = require("src/visual/igs-ui/reader-value-utils.js");
 const { peekSpriteHead, probeSpriteHead, resolveSpriteHead, spriteBackgroundSize, spriteDrawRect, spriteHeadKey } = require("src/visual/igs-ui/fx-anchor.js");
 const { startHeadEdit } = require("src/visual/igs-ui/sprite-head-edit.js");
@@ -157842,7 +160018,7 @@ const { DEFAULT_MOOD_GROUPS, MOOD_PRESET, moodPresetEntry, moodTierLabels, norma
 const { collectAssetZipEntries } = require("src/scene/asset-zip.js");
 const { assetOwnerKey, draftAssetLibrary, draftEffectiveAssets, effectiveSceneAssets, ensureCardLibrary, libraryHasContent, moveLibraryEntry, rememberAssetScope, resolveAssetScope } = require("src/scene/asset-scope.js");
 const { mergeLabelGroups, parseCharacterCardPack, parsePresetArchive, parseSettingsArchive, spriteEntriesForNames } = require("src/scene/card-pack.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { collectPromptContext } = require("src/host/prompt-context.js");
 const { localImageCacheFor } = require("src/media/tavern-image-cache.js");
 const { buildPageDiagnostic } = require("src/visual/igs-ui/page-diagnostic.js");
@@ -166270,7 +168446,7 @@ __igsDefine(exports, "removeDefaultBgm", () => removeDefaultBgm);
 __igsRegister("src/media/tavern-audio-files.js", function(module, exports, require) {
 // 用户上传的背景音乐存进酒馆本地 user/files/igs-bgm-*（/api/files/upload），设置里只记路径，不把音频塞进浏览器存储。
 // 与酒馆同源，播放不受跨域限制。
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const BGM_UPLOAD_MAX_BYTES = 30 * 1024 * 1024;
 const EXTENSIONS = Object.freeze(['mp3', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'wav', 'flac', 'webm']);
 const PATH_RE = /^\/?user\/files\/igs-bgm-[\w.-]+$/;
@@ -167608,7 +169784,7 @@ __igsDefine(exports, "handleModelProfileAction", () => handleModelProfileAction)
 });
 __igsRegister("src/storage/model-profiles-file.js", function(module, exports, require) {
 const { mediaRequest } = require("src/media/tavern-media-http.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 // 模型预设存酒馆本地 user/files/igs-model-profiles.json（/api/files/upload），不进浏览器存储。
 // 格式：{ version:1, profiles:[{ id, name, kind:'image'|'llm', savedAt, values }] }。
 const MODEL_PROFILES_FILE_NAME = 'igs-model-profiles.json';
@@ -168990,7 +171166,7 @@ const { DIALOG_SKIN_MERMAID, MERMAID_TONES, normalizeMermaidAccent, normalizeMer
 const { buildIgsTextPayload, normalizeSourceFilter, normalizeVirtualRegex } = require("src/scene/message-source.js");
 const { dropConfirmedOutfitReview, loadOutfitReview } = require("src/scene/outfit-review-store.js");
 const { assetOwnerKey, assetShadowsGlobal, draftEffectiveAssets, effectiveSceneAssets, rememberAssetScope } = require("src/scene/asset-scope.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { menuItem, renderMigrateEntry, renderOutfitReviewList, renderRowMenu, renderWardrobe } = require("src/visual/igs-ui/settings-outfit-fields.js");
 const { normalizeItemImageSettings } = require("src/stubs/generated-images.js");
 const { createCgLibraryView } = require("src/stubs/cg-gallery.js");
@@ -188965,124 +191141,29 @@ __igsDefine(exports, "heroBonusKey", () => heroBonusKey);
 __igsDefine(exports, "grownValue", () => grownValue);
 __igsDefine(exports, "KEY_EVENT_SKILLS", () => KEY_EVENT_SKILLS);
 });
-__igsRegister("src/visual/igs-ui/rewind.js", function(module, exports, require) {
-// 存档重来：以存档楼为终点，用酒馆原生「分支」建新聊天并切过去，原聊天原样保留，不删任何消息。
-// 酒馆前端上下文没有直接导出分支函数：默认走斜杠命令 /branch-create <楼号>（建分支并自动打开，按该楼当前版本复制）；
-// 存档时的版本与现在不同，则尝试动态载入酒馆 bookmarks.js 的 branchChat(楼号, { swipeId })，新版才有该参数，没有就让用户改用当前版本。
-// 切换前先把「截到存档楼的阅读进度 + 目标位置」写进 localStorage 待办；新聊天里阅读器打开时取走待办，导入进度并定位到存档页。
-// 数据库插件的表格数据存在每楼消息里（TavernDB_ACU_IsolatedData），随分支快照自然回退，这里不处理。
-const { truncateReadingData } = require("src/visual/igs-ui/reading-progress.js");
+__igsRegister("src/survival/rewind-survival.js", function(module, exports, require) {
+// 生存版存档重来替代模块（替换 visual/igs-ui/rewind.js）：
+// 零层模式下禁止执行 /branch-create 或 branchChat 物理分支命令，回退通过数据库零层分支面板完成。
+const { getZeroLayerRuntime, zeroLayerWriteForbidden } = require("src/survival/zero-layer-guard.js");
 const REWIND_PENDING_KEY = 'igs-rewind-pending';
 const REWIND_PENDING_TTL_MS = 10 * 60 * 1000;
-const REWIND_NOTICE = '已从此处开始新分支，原剧情保留在原聊天';
+const REWIND_NOTICE = '零层模式下请在数据库面板切换或分叉逻辑分支';
 const REWIND_FAIL_TEXT = {
-    'no-context': '读不到酒馆环境，没有做任何修改',
-    'no-chat': '当前没有打开聊天，没有做任何修改',
-    'branch-unsupported': '当前酒馆版本不支持分支，没有做任何修改',
-    'floor-missing': '这一楼已不存在，没有做任何修改',
-    'swipe-changed': '存档之后这一楼换过版本，酒馆无法按旧版本建分支。可以改用现在的版本重来，没有做任何修改',
-    'branch-failed': '分支没有建成，没有做任何修改',
+    'zero-layer-write-forbidden': '零层模式下禁止物理建分支，请在数据库零层面板切换或分叉分支。',
 };
 function createRewindController(options = {}) {
-    const getContext = () => { try { return options.getContext?.() || null; } catch (_) { return null; } };
-    const getChatId = () => { try { return String(options.getChatId?.() || ''); } catch (_) { return ''; } };
-    const storage = () => { try { return options.storage?.() || null; } catch (_) { return null; } };
-    const now = () => (typeof options.now === 'function' ? options.now() : Date.now());
-    const progress = options.progress;
-    // 酒馆的分支模块（bookmarks.js）：能按指定版本建分支的新版才有 swipeId 参数，读不到就走斜杠命令。
-    const loadBranchApi = async () => { try { return (await options.loadBranchApi?.()) || null; } catch (_) { return null; } };
-    const sameChat = (a, b) => String(a || '').replace(/\.jsonl$/i, '') === String(b || '').replace(/\.jsonl$/i, '');
-
-    function clearPending() {
-        try { storage()?.removeItem(REWIND_PENDING_KEY); } catch (_) { /* 没有存储时无待办可清 */ }
-    }
-
-    // pos：{ id, page, head, hash, swipe? }。失败一律不改动：先全部检查，再写待办，再建分支。
-    async function rewind(pos) {
-        const fail = (reason) => ({ ok: false, reason, text: REWIND_FAIL_TEXT[reason] || REWIND_FAIL_TEXT['branch-failed'] });
-        const ctx = getContext();
-        if (!ctx || !Array.isArray(ctx.chat)) return fail('no-context');
-        const run = typeof ctx.executeSlashCommandsWithOptions === 'function' ? ctx.executeSlashCommandsWithOptions
-            : typeof ctx.executeSlashCommands === 'function' ? ctx.executeSlashCommands : null;
-        if (!run) return fail('branch-unsupported');
-        const chatId = getChatId();
-        const store = storage();
-        if (!chatId || !store) return fail('no-chat');
-        const id = Number(pos && pos.id);
-        const message = Number.isInteger(id) && id >= 0 ? ctx.chat[id] : null;
-        if (!message) return fail('floor-missing');
-        const wantSwipe = pos.swipe != null && pos.swipe !== '' ? Number(pos.swipe) : null;
-        const haveSwipe = Number.isInteger(Number(message.swipe_id)) && message.swipe_id != null ? Number(message.swipe_id) : null;
-        const swipeDiffers = wantSwipe != null && haveSwipe != null && wantSwipe !== haveSwipe;
-        // 存档时的版本和现在不同：优先让酒馆按旧版本建分支（不动原聊天当前显示）；做不到再让用户选「用现在的版本」。
-        let branchApi = null;
-        let usedCurrent = false;
-        if (swipeDiffers) {
-            if (pos.useCurrentSwipe === true) {
-                usedCurrent = true;
-            } else {
-                const api = await loadBranchApi();
-                const supported = api && typeof api.branchChat === 'function' && String(api.branchChat).includes('swipeId');
-                const exists = Array.isArray(message.swipes) && wantSwipe >= 0 && wantSwipe < message.swipes.length;
-                if (!supported || !exists) return { ...fail('swipe-changed'), canUseCurrent: true };
-                branchApi = api;
-            }
-        }
-
-        // 用现在的版本重来时，存档页的文字对不上，只按楼定位到第一页。
-        const target = usedCurrent
-            ? { id, page: 0, head: '', hash: '', at: now() }
-            : { id, page: Math.max(0, Number(pos.page) || 0), head: pos.head || '', hash: pos.hash || '', at: now() };
-        try {
-            const seed = truncateReadingData(progress.exportData(), id, target);
-            store.setItem(REWIND_PENDING_KEY, JSON.stringify({ from: chatId, pos: target, seed, at: now() }));
-        } catch (_) {
-            clearPending();
-            return fail('no-chat');
-        }
-        let result = null;
-        try {
-            if (branchApi) {
-                const name = await branchApi.branchChat(id, { swipeId: wantSwipe });
-                result = { pipe: name == null ? '' : name };
-            } else {
-                result = await run.call(ctx, `/branch-create ${id}`, { showOutput: false });
-            }
-        } catch (_) {
-            result = null;
-        }
-        const branch = result && !result.isError && !result.isAborted ? String(result.pipe ?? '').trim() : '';
-        if (!branch) {
-            clearPending();
-            return fail('branch-failed');
-        }
-        // 记下分支名：新聊天打开时只在名字对得上的聊天里取走待办。
-        try {
-            const saved = JSON.parse(store.getItem(REWIND_PENDING_KEY) || 'null');
-            if (saved && typeof saved === 'object') store.setItem(REWIND_PENDING_KEY, JSON.stringify({ ...saved, branch }));
-        } catch (_) { /* 记不上分支名时退回只比较聊天是否已换 */ }
-        return { ok: true, branch, id };
-    }
-
-    // 新聊天里阅读器打开时调用：有待办且聊天已换，就导入进度并返回要定位的位置；否则返回 null。
-    function consumePending() {
-        const store = storage();
-        if (!store) return null;
-        let pending = null;
-        try { pending = JSON.parse(store.getItem(REWIND_PENDING_KEY) || 'null'); } catch (_) { pending = null; }
-        if (!pending || typeof pending !== 'object') return null;
-        if (now() - (Number(pending.at) || 0) > REWIND_PENDING_TTL_MS) { clearPending(); return null; }
-        const chatId = getChatId();
-        if (!chatId || sameChat(chatId, pending.from)) return null;
-        // 已知分支名就只认那个聊天；用户在切换途中又进了别的聊天，不误取，等超时作废。
-        if (pending.branch && !sameChat(chatId, pending.branch)) return null;
-        clearPending();
-        // 酒馆会把原聊天的元数据整份带进分支（含存档楼之后的阅读进度），所以用截断后的进度整体替换，而不是合并。
-        try { progress.replaceData(pending.seed); } catch (_) { /* 进度导不进也要定位 */ }
-        return pending.pos || null;
-    }
-
-    return { rewind, consumePending };
+    return {
+        async rewind(pos) {
+            const diagnostics = options.diagnostics || getZeroLayerRuntime(options.global)?.diagnostics || null;
+            return {
+                ...zeroLayerWriteForbidden('rewind.branch-create', '零层模式禁止 /branch-create 物理分支写入。', diagnostics, { pos: pos ?? null }),
+                text: REWIND_FAIL_TEXT['zero-layer-write-forbidden'],
+            };
+        },
+        consumePending() {
+            return null;
+        },
+    };
 }
 
 __igsDefine(exports, "createRewindController", () => createRewindController);
@@ -190575,7 +192656,7 @@ function collectFloorAssetUrls({
 __igsDefine(exports, "collectFloorAssetUrls", () => collectFloorAssetUrls);
 });
 __igsRegister("src/host/chat-stream-observer.js", function(module, exports, require) {
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { isBackgroundGenerationActive } = require("src/host/background-generation.js");
 // 五种阅读器模式共用流式生命周期。
 // 官方生成事件负责起止，#chat mutation 只在生成期间同步活动，不做解析。
@@ -190970,25 +193051,6 @@ __igsDefine(exports, "DEFAULT_STABLE_MS", () => DEFAULT_STABLE_MS);
 __igsDefine(exports, "DEFAULT_HARD_TIMEOUT_MS", () => DEFAULT_HARD_TIMEOUT_MS);
 __igsDefine(exports, "DEFAULT_IDLE_MS", () => DEFAULT_IDLE_MS);
 __igsDefine(exports, "DEFAULT_ACTIVITY_THROTTLE_MS", () => DEFAULT_ACTIVITY_THROTTLE_MS);
-});
-__igsRegister("src/host/background-generation.js", function(module, exports, require) {
-// 插件自身经酒馆 generateRaw 发起的后台请求会触发全局生成事件，
-// 楼层内嵌流式观察器据此判断是否要忽略，避免把副 LLM 请求当成正文流式。
-let depth = 0;
-async function runBackgroundGeneration(job) {
-    depth += 1;
-    try {
-        return await job();
-    } finally {
-        depth = Math.max(0, depth - 1);
-    }
-}
-function isBackgroundGenerationActive() {
-    return depth > 0;
-}
-
-__igsDefine(exports, "runBackgroundGeneration", () => runBackgroundGeneration);
-__igsDefine(exports, "isBackgroundGenerationActive", () => isBackgroundGenerationActive);
 });
 __igsRegister("src/visual/igs-ui/reader-image-state.js", function(module, exports, require) {
 const { cloneData, firstDefined, normalizeFiniteIndex, normalizeNullableNumber } = require("src/visual/igs-ui/reader-value-utils.js");
@@ -191764,7 +193826,7 @@ const { resolveStatusHudPicks } = require("src/data/shujuku/status-hud-model.js"
 const { dropUserFavor, isUserName, preferStatsLookup } = require("src/scene/stats/stat-metrics.js");
 const { relationLabel, stageLabel } = require("src/scene/stats/stat-relation-label.js");
 const { characterDnaGender } = require("src/visual/igs-ui/voice-bark.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { applyTransparentGlassMaterial } = require("src/styles/glass-material.js");
 const { INVENTORY_GROUP_ORDER, RECORD_ICONS, inventoryGroupLabel, inventoryIconKey } = require("src/visual/igs-ui/record-icons.js");
 const { recordPageHeadHtml, watchRecordPageLayout } = require("src/visual/igs-ui/record-page-shell.js");
@@ -209640,437 +211702,6 @@ __igsDefine(exports, "stageShifts", () => stageShifts);
 __igsDefine(exports, "statsFxOf", () => statsFxOf);
 __igsDefine(exports, "statsNoticeLines", () => statsNoticeLines);
 });
-__igsRegister("src/host/illustration-message-host.js", function(module, exports, require) {
-const { getTavernHelper, getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
-const { IGS_IMG_MARKER_SOURCE, stripIllustrationMarkers } = require("src/scene/scene-directives.js");
-const { isBackgroundGenerationActive } = require("src/host/background-generation.js");
-const { CARD_BOOK, isWorldInfoExcluded, normalizeWorldInfoExclude } = require("src/host/world-info-filter.js");
-const REGEX_ID_DISPLAY = 'igs-illustration-marker-display';
-const REGEX_ID_PROMPT = 'igs-illustration-marker-prompt';
-function createIllustrationMessageHost(globalObject = globalThis, options = {}) {
-    const cleanups = [];
-    const context = () => getSillyTavernContext(globalObject);
-    const pendingBindings = new Set();
-    let bindingTimer = null, bindingDelay = 100, destroyed = false;
-    const clearBindingTimer = () => {
-        if (bindingTimer !== null) (globalObject.clearTimeout || clearTimeout)(bindingTimer);
-        bindingTimer = null;
-    };
-
-    function getChatId() {
-        const ctx = context();
-        if (!ctx) return '';
-        if (typeof ctx.getCurrentChatId === 'function') return String(ctx.getCurrentChatId() || '');
-        return String(ctx.chatId || '');
-    }
-
-    // 「最新楼」= 后面还没有用户发言。平行事件、状态栏这类插件会在 AI 楼后面再插一条（常是隐藏的系统消息），
-    // 按「最后一条」判断会让这楼的立绘、场景、CG 全部不生成。
-    function isLatestTurn(chat, messageId) {
-        for (let i = messageId + 1; i < chat.length; i += 1) {
-            if (chat[i] && chat[i].is_user) return false;
-        }
-        return true;
-    }
-
-    function readFloor(messageId) {
-        const ctx = context();
-        const msg = ctx && Array.isArray(ctx.chat) ? ctx.chat[messageId] : null;
-        if (!msg) return null;
-        return {
-            chatId: getChatId(),
-            messageId: Number(messageId),
-            swipeId: Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0,
-            isAi: !msg.is_user && !msg.is_system,
-            isLatest: isLatestTurn(ctx.chat, Number(messageId)),
-            text: typeof msg.mes === 'string' ? msg.mes : '',
-        };
-    }
-
-    function getUserName() {
-        const ctx = context();
-        return ctx && typeof ctx.name1 === 'string' ? ctx.name1 : '';
-    }
-
-    // 用户人设与角色卡参考；内置写词通过 includeWorldInfo:false 将世界书交给原生触发扫描。
-    // 只收集本轮角色的完整参考，不按字符数丢弃角色或截断设定。
-    async function readCharacterLore(names = [], options = {}) {
-        const ctx = context();
-        if (!ctx) return [];
-        const flat = (text) => String(text || '').replace(/\s+/g, ' ').trim();
-        const characters = Array.isArray(ctx.characters) ? ctx.characters : [];
-        const entries = options.includeWorldInfo === false ? [] : await readWorldInfoEntries(ctx, characters);
-        const out = [];
-        for (const name of new Set(names.map((n) => String(n || '').trim()).filter(Boolean))) {
-            const parts = [];
-            if (name === ctx.name1) {
-                const persona = flat(ctx.powerUserSettings && ctx.powerUserSettings.persona_description);
-                if (persona) parts.push(`用户人设：${persona}`);
-            }
-            const card = characters.find((c) => c && c.name === name);
-            const description = flat(card && (card.description || (card.data && card.data.description)));
-            if (description) parts.push(`角色卡：${description}`);
-            for (const entry of entries) {
-                if (entryMentions(entry, name)) parts.push(`世界书：${flat(entry.content)}`);
-            }
-            const text = [...new Set(parts)].join('\n');
-            if (!text) continue;
-            out.push({ name, text });
-        }
-        return out;
-    }
-
-    async function readWorldInfoEntries(ctx, characters) {
-        const books = new Set();
-        const add = (name) => { if (typeof name === 'string' && name.trim()) books.add(name.trim()); };
-        add(ctx.chatMetadata && ctx.chatMetadata.world_info);
-        const card = ctx.characterId != null ? characters[ctx.characterId] : null;
-        add(card && card.data && card.data.extensions && card.data.extensions.world);
-        const helper = getTavernHelper(globalObject);
-        try {
-            const globals = helper && typeof helper.getGlobalWorldbookNames === 'function'
-                ? helper.getGlobalWorldbookNames()
-                : (helper && typeof helper.getLorebookSettings === 'function' ? (helper.getLorebookSettings() || {}).selected_global_lorebooks : []);
-            (Array.isArray(globals) ? globals : []).forEach(add);
-        } catch (error) { /* 读不到全局世界书就只用聊天与角色绑定的 */ }
-        const exclude = normalizeWorldInfoExclude(typeof options.readWorldInfoExclude === 'function' ? options.readWorldInfoExclude() : null);
-        const entries = [];
-        const embedded = card && card.data && card.data.character_book && card.data.character_book.entries;
-        if (Array.isArray(embedded)) entries.push(...embedded.map((e, index) => ({ key: e.keys, keysecondary: e.secondary_keys, comment: e.comment || e.name, content: e.content, disable: e.enabled === false,
-            book: CARD_BOOK, uid: e.id != null ? e.id : index })));
-        if (typeof ctx.loadWorldInfo === 'function') {
-            for (const book of books) {
-                if (exclude.books.includes(book)) continue;
-                try {
-                    const data = await ctx.loadWorldInfo(book);
-                    if (data && data.entries) entries.push(...Object.entries(data.entries).map(([key, e]) => ({ ...e, book, uid: e && e.uid != null ? e.uid : key })));
-                } catch (error) { /* 单本读取失败跳过 */ }
-            }
-        }
-        return entries.filter((e) => e && !e.disable && String(e.content || '').trim() && !isWorldInfoExcluded(exclude, e.book, e.uid));
-    }
-
-    // 只读当前角色卡绑定的世界书（主世界书、附加世界书、卡内嵌世界书），不含聊天与全局世界书。
-    // 每个名字只收开着的、条目名或关键字命中这个名字的条目。
-    async function readCardWorldbook(names = []) {
-        const ctx = context();
-        const wanted = [...new Set(names.map((n) => String(n || '').trim()).filter(Boolean))];
-        if (!ctx || !wanted.length) return [];
-        const characters = Array.isArray(ctx.characters) ? ctx.characters : [];
-        const card = ctx.characterId != null ? characters[ctx.characterId] : null;
-        if (!card) return wanted.map((name) => ({ name, entries: [] }));
-        const books = new Set();
-        const add = (book) => { if (typeof book === 'string' && book.trim()) books.add(book.trim()); };
-        add(card.data && card.data.extensions && card.data.extensions.world);
-        const helper = getTavernHelper(globalObject);
-        try {
-            const bound = helper && typeof helper.getCharWorldbookNames === 'function' ? helper.getCharWorldbookNames('current') : null;
-            if (bound) {
-                add(bound.primary);
-                (Array.isArray(bound.additional) ? bound.additional : []).forEach(add);
-            }
-        } catch (error) { /* 读不到附加世界书就只用主世界书 */ }
-        const entries = [];
-        if (typeof ctx.loadWorldInfo === 'function') {
-            for (const book of books) {
-                try {
-                    const data = await ctx.loadWorldInfo(book);
-                    if (data && data.entries) entries.push(...Object.values(data.entries));
-                } catch (error) { /* 单本读取失败跳过 */ }
-            }
-        }
-        // 卡内嵌的世界书导入后通常就是主世界书；没绑主世界书时才读内嵌的那份。
-        const embedded = !books.size && card.data && card.data.character_book && card.data.character_book.entries;
-        if (Array.isArray(embedded)) entries.push(...embedded.map((e) => ({ key: e.keys, keysecondary: e.secondary_keys, comment: e.comment || e.name, content: e.content, disable: e.enabled === false })));
-        const open = entries.filter((e) => e && !e.disable && String(e.content || '').trim());
-        return wanted.map((name) => ({
-            name,
-            entries: open.filter((entry) => entryMentions(entry, name))
-                .map((entry) => ({ title: String(entry.comment || '').trim(), content: String(entry.content || '').trim() })),
-        }));
-    }
-
-    function entryMentions(entry, name) {
-        const keys = [].concat(entry.key || [], entry.keysecondary || []).map((k) => String(k || '').trim()).filter((k) => k.length >= 2 || k === name);
-        if (keys.some((k) => k === name || k.includes(name) || name.includes(k))) return true;
-        return String(entry.comment || '').includes(name);
-    }
-
-    function readPreviousAiTexts(messageId, count) {
-        const ctx = context();
-        const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
-        const out = [];
-        for (let i = Number(messageId) - 1; i >= 0 && out.length < count; i -= 1) {
-            const msg = chat[i];
-            if (msg && !msg.is_user && !msg.is_system && typeof msg.mes === 'string') out.unshift(msg.mes);
-        }
-        return out;
-    }
-
-    function matchesExpectedFloor(messageId, expected, options = {}) {
-        if (!expected) return true;
-        const requireLatest = !options || options.requireLatest !== false;
-        const current = readFloor(messageId);
-        return current && current.chatId === expected.chatId
-            && current.messageId === expected.messageId
-            && current.swipeId === expected.swipeId
-            && current.isAi
-            && (!requireLatest || current.isLatest)
-            && current.text === expected.text;
-    }
-
-    async function writeFloor(messageId, text, expectedFloor = null, options = null) {
-        const matchOptions = options && typeof options === 'object' ? options : {};
-        const helper = getTavernHelper(globalObject);
-        if (!matchesExpectedFloor(messageId, expectedFloor, matchOptions)) return { ok: false, reason: 'stale' };
-        if (helper && typeof helper.setChatMessages === 'function') {
-            await helper.setChatMessages([{ message_id: Number(messageId), message: text }], { refresh: 'affected' });
-            return { ok: true };
-        }
-        const ctx = context();
-        const msg = ctx && Array.isArray(ctx.chat) ? ctx.chat[messageId] : null;
-        if (!msg) return { ok: false, reason: 'message-not-found' };
-        if (!matchesExpectedFloor(messageId, expectedFloor, matchOptions)) return { ok: false, reason: 'stale' };
-        msg.mes = text;
-        if (Array.isArray(msg.swipes) && Number.isInteger(msg.swipe_id)) msg.swipes[msg.swipe_id] = text;
-        if (typeof ctx.updateMessageBlock === 'function') ctx.updateMessageBlock(Number(messageId), msg, { rerenderMessage: true });
-        if (typeof ctx.saveChat === 'function') await ctx.saveChat();
-        return { ok: true };
-    }
-
-    function reportListenerFailure(eventKey) {
-        try { globalObject.console?.warn?.('[IGS] 宿主事件的内部处理失败', { eventKey }); }
-        catch { /* 诊断失败不影响宿主派发。 */ }
-    }
-
-    function invokeListener(eventKey, handler, args) {
-        try {
-            const result = handler(...args);
-            if (result && typeof result.then === 'function') {
-                void Promise.resolve(result).catch(() => reportListenerFailure(eventKey));
-            }
-        } catch { reportListenerFailure(eventKey); }
-    }
-
-    // 只在宿主事件端口尚未出现时探测绑定；就绪后停表，不扫描正文或补跑历史楼层。
-    function scheduleBindings() {
-        if (destroyed || bindingTimer !== null || !pendingBindings.size) return;
-        bindingTimer = (globalObject.setTimeout || setTimeout)(() => {
-            bindingTimer = null;
-            for (const bind of [...pendingBindings]) bind();
-            bindingDelay = Math.min(2000, bindingDelay * 2);
-            scheduleBindings();
-        }, bindingDelay);
-        bindingTimer?.unref?.();
-    }
-
-    function on(eventKey, handler) {
-        if (destroyed) return () => {};
-        let source = null, name = '', alive = true;
-        // 直接接收并返回；内部 Promise 和异常不进入宿主派发链。
-        const listener = (...args) => {
-            if (alive && !destroyed) invokeListener(eventKey, handler, args);
-        };
-        const bind = () => {
-            if (!alive || destroyed || source) return;
-            const ctx = context();
-            const nextSource = ctx?.eventSource;
-            const types = ctx && (ctx.event_types || ctx.eventTypes);
-            if (!nextSource || typeof nextSource.on !== 'function' || !types) return;
-            // 已就绪但未提供的可选事件不持续重试。
-            const nextName = types[eventKey];
-            if (nextName) {
-                nextSource.on(nextName, listener);
-                source = nextSource;
-                name = nextName;
-            }
-            pendingBindings.delete(bind);
-            if (!pendingBindings.size) { clearBindingTimer(); bindingDelay = 100; }
-        };
-        const off = () => {
-            if (!alive) return;
-            alive = false;
-            pendingBindings.delete(bind);
-            if (!pendingBindings.size) clearBindingTimer();
-            if (typeof source?.removeListener === 'function') source.removeListener(name, listener);
-            else if (typeof source?.off === 'function') source.off(name, listener);
-        };
-        pendingBindings.add(bind);
-        bind();
-        scheduleBindings();
-        cleanups.push(off);
-        return off;
-    }
-
-    function hashFloorText(text) {
-        let h = 2166136261;
-        const s = String(text || '');
-        for (let i = 0; i < s.length; i += 1) {
-            h ^= s.charCodeAt(i);
-            h = Math.imul(h, 16777619);
-        }
-        return `${s.length}:${(h >>> 0).toString(36)}`;
-    }
-
-    // 正文最终落地派发：GENERATION_ENDED 不直接假定流式最终正文已落库，结合消息更新/渲染确认最终正文；
-    // 按 (chatId, messageId, swipeId, 内容修订) 去重合并 ENDED/RENDERED/UPDATED，支持编辑/继续生成/新 swipe 重算，
-    // 跳过后台静默生成事件防止递归。
-    function onImageFloorReady(handler) {
-        let active = false, blocked = false, turnChat = '', epoch = 0, ignoredDepth = 0, alive = true;
-        let awaitingLatestAfterEnd = false;
-        const pending = new Set();
-        const awaitingFinal = new Set();
-        const delivered = new Map(); // `${chatId}:${messageId}` -> `${swipeId}:${hash}`
-        const validId = (id) => {
-            const number = Number(id);
-            return id != null && Number.isSafeInteger(number) && number >= 0 ? number : -1;
-        };
-        const latestAiFloorId = (chat) => {
-            if (!Array.isArray(chat)) return -1;
-            for (let i = chat.length - 1; i >= 0; i -= 1) {
-                if (chat[i]?.is_user) break;
-                if (chat[i] && !chat[i].is_system) return i;
-            }
-            return -1;
-        };
-        const isAiSlot = (chat, index) => Array.isArray(chat) && index >= 0 && index < chat.length
-            && Boolean(chat[index]) && !chat[index].is_user && !chat[index].is_system;
-        const deliver = (id, eventKey = 'CHARACTER_MESSAGE_RENDERED', { requireChat = '' } = {}) => {
-            if (!alive || blocked) return false;
-            const number = validId(id);
-            if (number < 0) return false;
-            const floor = readFloor(number);
-            if (!floor?.isAi || !floor.isLatest) return false;
-            if (requireChat && floor.chatId !== requireChat) return false;
-            if (!String(floor.text || '').trim()) return false;
-            const floorKey = `${floor.chatId}:${floor.messageId}`;
-            const revision = `${floor.swipeId}:${hashFloorText(floor.text)}`;
-            if (delivered.get(floorKey) === revision) return false;
-            delivered.set(floorKey, revision);
-            awaitingFinal.delete(number);
-            awaitingLatestAfterEnd = false;
-            invokeListener(eventKey, handler, [number, { ...floor, revision, eventKey }]);
-            return true;
-        };
-        const onFloorEvent = (eventKey) => (id) => {
-            if (!alive || blocked || ignoredDepth || isBackgroundGenerationActive()) return;
-            const number = validId(id);
-            if (number < 0) return;
-            if (active) {
-                pending.add(number);
-                return;
-            }
-            const expectedChat = (awaitingFinal.has(number) || awaitingLatestAfterEnd) ? turnChat : getChatId();
-            if (!expectedChat) return;
-            deliver(number, eventKey, { requireChat: expectedChat });
-        };
-        const offs = [
-            on('GENERATION_STARTED', (type, params, dryRun) => {
-                if (dryRun === true) return;
-                if ((type === 'quiet' && !params?.quietToLoud) || type === 'impersonate' || isBackgroundGenerationActive()) {
-                    ignoredDepth++;
-                    return;
-                }
-                epoch++; blocked = false;
-                active = true; awaitingLatestAfterEnd = false; turnChat = getChatId(); pending.clear(); awaitingFinal.clear();
-            }),
-            on('MESSAGE_RECEIVED', onFloorEvent('MESSAGE_RECEIVED')),
-            on('CHARACTER_MESSAGE_RENDERED', onFloorEvent('CHARACTER_MESSAGE_RENDERED')),
-            on('MESSAGE_UPDATED', onFloorEvent('MESSAGE_UPDATED')),
-            on('MESSAGE_EDITED', onFloorEvent('MESSAGE_EDITED')),
-            on('MESSAGE_SWIPED', onFloorEvent('MESSAGE_SWIPED')),
-            on('GENERATION_ENDED', id => {
-                if (ignoredDepth) { ignoredDepth--; return; }
-                if (!active) return;
-                active = false;
-                if (getChatId() !== turnChat) { pending.clear(); awaitingFinal.clear(); awaitingLatestAfterEnd = false; return; }
-                const chat = context()?.chat || [];
-                const number = validId(id);
-                // 酒馆 GENERATION_ENDED 常传入 chat.length（越界 1 位）而非最新楼号；仅当下标确实指向当前聊天中的 AI 楼时才采纳。
-                if (number >= 0 && isAiSlot(chat, number)) pending.add(number);
-                // 若本轮收到的候选里没有有效 AI 楼下标，从当前聊天末尾定位最新 AI 楼并仍校验非空正文。
-                if (![...pending].some((candidate) => isAiSlot(chat, candidate))) {
-                    const latest = latestAiFloorId(chat);
-                    if (latest >= 0) pending.add(latest);
-                    else awaitingLatestAfterEnd = true;
-                }
-                const candidates = [...pending].filter((candidate) => isAiSlot(chat, candidate));
-                pending.clear();
-                const endedEpoch = epoch;
-                const endedChat = turnChat;
-                for (const candidate of candidates) awaitingFinal.add(candidate);
-                queueMicrotask(() => {
-                    if (!alive || active || blocked || epoch !== endedEpoch || getChatId() !== endedChat) return;
-                    const currentChat = context()?.chat || [];
-                    const list = candidates.length ? candidates : (() => {
-                        const latest = latestAiFloorId(currentChat);
-                        if (latest >= 0) { awaitingFinal.add(latest); return [latest]; }
-                        return [];
-                    })();
-                    for (const candidate of list) {
-                        if (!awaitingFinal.has(candidate)) continue;
-                        deliver(candidate, 'GENERATION_ENDED', { requireChat: endedChat });
-                    }
-                });
-            }),
-            on('GENERATION_STOPPED', () => { epoch++; active = false; blocked = true; awaitingLatestAfterEnd = false; ignoredDepth = 0; pending.clear(); awaitingFinal.clear(); }),
-            on('CHAT_CHANGED', () => { epoch++; active = false; blocked = false; awaitingLatestAfterEnd = false; ignoredDepth = 0; pending.clear(); awaitingFinal.clear(); delivered.clear(); turnChat = getChatId(); }),
-        ];
-        return () => { alive = false; pending.clear(); awaitingFinal.clear(); delivered.clear(); offs.forEach(off => off()); };
-    }
-
-    function attachPromptStrip() {
-        on('CHAT_COMPLETION_PROMPT_READY', (eventData) => {
-            const chat = eventData && Array.isArray(eventData.chat) ? eventData.chat : [];
-            for (const item of chat) {
-                if (item && typeof item.content === 'string' && /(?:\[igs-img:|<IMG>)/i.test(item.content)) {
-                    item.content = stripIllustrationMarkers(item.content);
-                }
-            }
-        });
-    }
-
-    async function ensureMarkerRegexes() {
-        const helper = getTavernHelper(globalObject);
-        if (!helper || typeof helper.getTavernRegexes !== 'function' || typeof helper.replaceTavernRegexes !== 'function') {
-            return { ok: false, reason: 'regex-api-missing' };
-        }
-        const find = `/${IGS_IMG_MARKER_SOURCE}\\n?/gi`;
-        const make = (id, name, destination) => ({
-            id,
-            script_name: name,
-            enabled: true,
-            run_on_edit: true,
-            scope: 'global',
-            find_regex: find,
-            replace_string: '',
-            source: { user_input: false, ai_output: true, slash_command: false, world_info: false },
-            destination,
-            min_depth: null,
-            max_depth: null,
-        });
-        const wanted = [
-            make(REGEX_ID_DISPLAY, 'IGS 自动插图：界面隐藏标记', { display: true, prompt: false }),
-            make(REGEX_ID_PROMPT, 'IGS 自动插图：发送时隐藏标记', { display: false, prompt: true }),
-        ];
-        const current = helper.getTavernRegexes({ scope: 'global' }) || [];
-        const others = current.filter((r) => r && r.id !== REGEX_ID_DISPLAY && r.id !== REGEX_ID_PROMPT);
-        await helper.replaceTavernRegexes([...others, ...wanted], { scope: 'global' });
-        return { ok: true };
-    }
-
-    return {
-        getChatId, getUserName, readCharacterLore, readCardWorldbook, readFloor, readPreviousAiTexts, writeFloor, on, onImageFloorReady, attachPromptStrip, ensureMarkerRegexes,
-        destroy() {
-            destroyed = true;
-            clearBindingTimer();
-            while (cleanups.length) cleanups.pop()();
-        },
-    };
-}
-
-__igsDefine(exports, "createIllustrationMessageHost", () => createIllustrationMessageHost);
-});
 __igsRegister("src/host/shujuku-secondary-llm.js", function(module, exports, require) {
 // 生存版副 API 数据库适配器：统一经 AutoCardUpdaterAPI.callAI 发起副请求。
 // 约束：
@@ -210493,7 +212124,7 @@ function createModelRouteIdentity({ getContext, readConfig, owner = () => null }
 __igsDefine(exports, "createModelRouteIdentity", () => createModelRouteIdentity);
 });
 __igsRegister("src/host/image-world-info.js", function(module, exports, require) {
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { stripIllustrationMarkers } = require("src/scene/scene-directives.js");
 const { countWorldInfoExclude, isWorldInfoExcluded, normalizeWorldInfoExclude } = require("src/host/world-info-filter.js");
 const NOTE_KEY = '2_floating_prompt';
@@ -210700,7 +212331,7 @@ const { PROTAGONIST_ALIASES, abilitiesForName, createCombatLedger, grantGenerate
 const { createCombatSession, locateCombatStart, partyStatus } = require("src/combat/session.js");
 const { combatBodyText } = require("src/scene/combat-directives.js");
 const { hasVisibleIgsTagOnLatestFloor } = require("src/scene/message-source.js");
-const { withFloorNote } = require("src/combat/floor-note.js");
+const { withFloorNote } = require("src/survival/floor-note-survival.js");
 const { checkCorrections, checkRollPairsFor, floorCheckOrdinal, floorCheckSwipe, floorIndexOfOrdinal, replayChecks, upcomingCheckOrdinal, upcomingCheckSwipe } = require("src/scene/check-rolls.js");
 const { classTierEntity, deckProfileEntities, drawCardEntity, generationWrites, growthEntity, planStarterTemplateDeck, profileGearEntity, profileRecord, resolveCombatLlm, respecClassEntity, starterDeckNamingEntity, traitEntity, withCharacterLore, withStoryContext } = require("src/combat/generation.js");
 const { generateWithRetry } = require("src/combat/generation-retry.js");
@@ -210721,7 +212352,7 @@ const { chatForCooldown, floorsSinceCombatStart } = require("src/scene/combat-pr
 const { combatBattleOn, dailyChallengeOn, normalizeCombatExpansionSettings } = require("src/visual/igs-ui/combat-settings.js");
 const { INTIMATE_FOUGHT_KEY, fallbackMechanic, getIntimateGate, intimateOn, readFoughtKeys, resolveIntimateGate } = require("src/scene/intimate-duel.js");
 const { normalizeAutoIllustrationSettings } = require("src/stubs/generated-images.js");
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { isBackgroundGenerationActive } = require("src/host/background-generation.js");
 const { floorTextWithoutIllustrationMarkers } = require("src/scene/scene-directives.js");
 const { createCombatTraitSeed } = require("src/host/combat-trait-seed.js");
@@ -214485,126 +216116,114 @@ __igsDefine(exports, "INVENTORY_FIELDS", () => INVENTORY_FIELDS);
 __igsDefine(exports, "INVENTORY_ADDED_COLUMNS", () => INVENTORY_ADDED_COLUMNS);
 __igsDefine(exports, "GEAR_TABLE", () => GEAR_TABLE);
 });
-__igsRegister("src/combat/floor-note.js", function(module, exports, require) {
-// 楼层备注：战斗中使用物品等动作，需要在最新 AI 楼层正文里留一行备注。
-// insertFloorNote 负责把备注插到战斗标签之前（或正文最后一行之后）并校验战斗起点未被破坏；
-// withFloorNote 在写楼层、执行动作、失败回滚之间做编排。
-const { combatBodyText, extractCombatStart, scanCombatTags } = require("src/scene/combat-directives.js");
-// 备注清洗：去掉方括号与换行，压缩空白，最长 120 字。
-const sanitizeFloorNote = (note) => String(note ?? '').replace(/[[\]\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+__igsRegister("src/survival/floor-note-survival.js", function(module, exports, require) {
+// 生存版楼层备注替代模块（替换 combat/floor-note.js）：
+// 零层模式下禁止修改物理开场白楼层 mes；操作改为写入待提交队列接口。
+// 第 6 步先注入接口并默认 fail-closed（zero-layer-write-forbidden），第 7 步接入回合编排器草稿队列。
+const { getZeroLayerRuntime, zeroLayerWriteForbidden } = require("src/survival/zero-layer-guard.js");
+const sanitizeFloorNote = (note) => String(note ?? '')
+    .replace(/[[\]\r\n]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
 
-// 标签的定位键：tagHash#出现序号
-const anchorKey = (anchor) => (anchor ? `${anchor.tagHash}#${anchor.occurrence}` : '');
-// 两个战斗起点是否一致（含 awaken 前置标签）
-const sameStart = (a, b) => anchorKey(a) === anchorKey(b) && anchorKey(a?.awaken) === anchorKey(b?.awaken);
+const actionSucceeded = (result) => result?.ok === true && !(result.stock || []).some((entry) => entry.ok === false);
+const actionFailureReason = (result) => result?.reason
+    || (result?.stock || []).find((entry) => entry.ok === false)?.reason
+    || 'combat-action-failed';
 
-const UNSAFE = { ok: false, reason: 'floor-note-unsafe' };
-
-// 取文本最后一个非空行（已 trim），没有则返回空串
-function lastNonEmptyLine(text) {
-    const lines = String(text || '').split('\n');
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-        if (lines[i].trim()) return lines[i].trim();
+let defaultPendingQueue = null;
+function setPendingFloorNoteQueue(queue) {
+    defaultPendingQueue = queue && typeof queue.enqueue === 'function' ? queue : null;
+}
+function getPendingFloorNoteQueue(globalObject = null) {
+    const runtime = getZeroLayerRuntime(globalObject || globalThis.window || globalThis);
+    if (runtime && runtime.pendingFloorNoteQueue && typeof runtime.pendingFloorNoteQueue.enqueue === 'function') {
+        return runtime.pendingFloorNoteQueue;
     }
-    return '';
+    return defaultPendingQueue;
 }
 
-// 没有战斗起点标签：把备注追加到正文最后一行之后
-function appendAfterBody(text, note, options) {
-    const last = lastNonEmptyLine(combatBodyText(text, options));
-    const at = last ? text.lastIndexOf(last) : -1;
-    if (at >= 0) {
-        const lineBreak = text.indexOf('\n', at + last.length);
-        const end = lineBreak < 0 ? text.length : lineBreak;
-        return `${text.slice(0, end)}\n${note}${text.slice(end)}`;
-    }
-    const trimmed = text.replace(/\s+$/, '');
-    return `${trimmed}${trimmed ? '\n' : ''}${note}${text.slice(trimmed.length)}`;
-}
-
-// 有战斗起点标签：把备注插到起点标签所在行之前；定位失败返回 null
-function insertBeforeStart(text, note, start, options) {
-    const tags = scanCombatTags(combatBodyText(text, options));
-    const findTag = (anchor) => tags.find((tag) => tag.tagHash === anchor.tagHash && tag.occurrence === anchor.occurrence);
-    const startTag = findTag(start);
-    let position = startTag ? text.lastIndexOf(startTag.raw) : -1;
-    if (position < 0) return null;
-    // 有 awaken 前置标签时，备注要放在它之前
-    if (start.awaken) {
-        const awakenTag = findTag(start.awaken);
-        position = awakenTag && position > 0 ? text.lastIndexOf(awakenTag.raw, position - 1) : -1;
-        if (position < 0) return null;
-    }
-    const lineStart = position > 0 ? text.lastIndexOf('\n', position - 1) + 1 : 0;
-    return `${text.slice(0, lineStart)}${note}\n${text.slice(lineStart)}`;
-}
-
-// 向楼层文本插入一行备注。插入后必须仍能解析出同一个战斗起点，且备注落在可见正文里，
-// 否则返回 floor-note-unsafe。
-function insertFloorNote(floorText, note, options = {}) {
-    const text = String(floorText ?? '');
+// 零层模式下禁止直接向物理楼层文本插写备注
+function insertFloorNote(_floorText, note, options = {}) {
+    const diagnostics = options.diagnostics || getZeroLayerRuntime(options.global)?.diagnostics || null;
     const line = sanitizeFloorNote(note);
     if (!line) return { ok: false, reason: 'floor-note-empty' };
-    const start = extractCombatStart(text, options).start;
-    const next = start ? insertBeforeStart(text, line, start, options) : appendAfterBody(text, line, options);
-    if (next === null) return UNSAFE;
-    const nextStart = extractCombatStart(next, options).start;
-    if (!sameStart(start, nextStart) || !combatBodyText(next, options).includes(line)) return UNSAFE;
-    return { ok: true, text: next, line };
+    return zeroLayerWriteForbidden('insertFloorNote', '零层模式禁止直接改写物理楼层正文，请改用待提交队列。', diagnostics, { note: line });
 }
 
-// 动作是否成功：整体 ok 且没有失败的库存条目
-const actionSucceeded = (result) => result?.ok === true && !(result.stock || []).some((entry) => entry.ok === false);
-// 动作失败原因：优先整体 reason，其次第一个失败库存条目的 reason
-const actionFailureReason = (result) => result?.reason || (result?.stock || []).find((entry) => entry.ok === false)?.reason || 'combat-action-failed';
-// 楼层快照是否仍指向同一聊天/楼层/滑页
-const sameFloor = (a, b) => !!(a && b) && a.chatId === b.chatId && a.messageId === b.messageId && a.swipeId === b.swipeId;
+// 零层模式下不调用 writeFloor：把备注操作写入待提交队列接口，未接入队列时 fail-closed 返回 zero-layer-write-forbidden。
+async function withFloorNote({ messageId, note, sourceFilter, action, global = null, pendingQueue = null, diagnostics = null } = {}) {
+    const runtime = getZeroLayerRuntime(global || globalThis.window || globalThis);
+    const diag = diagnostics || runtime?.diagnostics || null;
+    const line = sanitizeFloorNote(note);
+    if (!line) return { ok: false, reason: 'floor-note-empty' };
 
-// 先把备注写入最新 AI 楼层，再执行动作 action；动作失败或写入无法核实时，把楼层回滚到原文。
-// 返回值里 floorRollback 为 done/failed，失败时附带 rollbackReason。
-async function withFloorNote({ readFloor, writeFloor, messageId, note, sourceFilter, action }) {
-    const floor = readFloor(messageId);
-    if (!floor || !floor.isAi || !floor.isLatest) return { ok: false, reason: 'combat-use-no-floor' };
-    const inserted = insertFloorNote(floor.text, note, { sourceFilter });
-    if (!inserted.ok) return inserted;
+    const queue = pendingQueue && typeof pendingQueue.enqueue === 'function'
+        ? pendingQueue
+        : getPendingFloorNoteQueue(global);
 
-    let written;
+    if (!queue) {
+        return zeroLayerWriteForbidden(
+            'withFloorNote',
+            '待提交队列尚未接入，拒绝向物理楼层写入备注。',
+            diag,
+            { messageId: messageId ?? null, note: line },
+        );
+    }
+
+    let queued;
     try {
-        written = await writeFloor(messageId, inserted.text, floor);
-    } catch {
-        written = { ok: false, reason: 'floor-write-failed' };
+        queued = await queue.enqueue({
+            kind: 'floor-note',
+            messageId: messageId ?? null,
+            note: line,
+            sourceFilter: sourceFilter ?? null,
+        });
+    } catch (error) {
+        return {
+            ok: false,
+            reason: error?.reason || 'pending-queue-enqueue-failed',
+            message: String(error?.message || error || '待提交队列入队失败。'),
+        };
     }
-    if (written?.ok !== true) {
-        return { ok: false, reason: written?.reason === 'stale' ? 'combat-floor-stale' : written?.reason || 'floor-write-failed' };
-    }
-
-    // 写完回读一次，用于核实与后续回滚
-    const after = readFloor(messageId);
-    const rollback = async () => {
-        if (!sameFloor(after, floor)) return { floorRollback: 'failed', rollbackReason: 'stale' };
-        let restored;
-        try {
-            restored = await writeFloor(messageId, floor.text, after);
-        } catch {
-            restored = { ok: false, reason: 'floor-write-failed' };
-        }
-        return restored?.ok === true ? { floorRollback: 'done' } : { floorRollback: 'failed', rollbackReason: restored?.reason || 'floor-write-failed' };
-    };
-
-    if (!sameFloor(after, floor) || after.text !== inserted.text) {
-        return { ok: false, reason: 'combat-floor-unverified', ...(await rollback()) };
+    if (!queued || queued.ok !== true) {
+        return {
+            ok: false,
+            reason: queued?.reason || 'pending-queue-rejected',
+            ...(queued?.diagnostic ? { diagnostic: queued.diagnostic } : {}),
+        };
     }
 
     let result;
     try {
-        result = await action();
+        result = typeof action === 'function' ? await action() : { ok: true };
     } catch {
         result = { ok: false, reason: 'combat-action-threw' };
     }
-    if (actionSucceeded(result)) return { ...result, ok: true, note: inserted.line };
-    return { ...result, ok: false, reason: actionFailureReason(result), ...(await rollback()) };
+    if (actionSucceeded(result)) {
+        return { ...result, ok: true, note: line, pendingOpId: queued.id ?? null };
+    }
+
+    let rollbackStatus = 'skipped';
+    if (typeof queue.rollback === 'function' && queued.id != null) {
+        try {
+            const rolled = await queue.rollback(queued.id);
+            rollbackStatus = rolled?.ok === true ? 'done' : 'failed';
+        } catch {
+            rollbackStatus = 'failed';
+        }
+    }
+    return {
+        ...result,
+        ok: false,
+        reason: actionFailureReason(result),
+        queueRollback: rollbackStatus,
+    };
 }
 
+__igsDefine(exports, "setPendingFloorNoteQueue", () => setPendingFloorNoteQueue);
+__igsDefine(exports, "getPendingFloorNoteQueue", () => getPendingFloorNoteQueue);
 __igsDefine(exports, "insertFloorNote", () => insertFloorNote);
 __igsDefine(exports, "withFloorNote", () => withFloorNote);
 __igsDefine(exports, "sanitizeFloorNote", () => sanitizeFloorNote);
@@ -214821,7 +216440,7 @@ __igsDefine(exports, "TRAIT_CONDITIONS", () => TRAIT_CONDITIONS);
 __igsRegister("src/host/combat-report-regex.js", function(module, exports, require) {
 // 战报折叠显示的酒馆正则：把正文里的 <igs-combat-report> 块（及其后的经验/战利品标记行）
 // 在显示层折叠成 <details>，不影响发给模型的提示词。
-const { getTavernHelper } = require("src/host/tavern-helper-adapter.js");
+const { getTavernHelper } = require("src/survival/tavern-helper-adapter-survival.js");
 const COMBAT_REPORT_REGEX_ID = 'igs-combat-report-display';
 // 匹配战报块及其后紧跟的 [igs-combat:exp|...] / [igs-combat:loot|...] / [igs-combat:purge|...] / [igs-combat:card-upgrade|...] 行
 const COMBAT_REPORT_FIND = '/<igs-combat-report\\b[^>]*>[\\s\\S]*?<\\/igs-combat-report>(?:\\n\\[igs-combat:(?:exp|loot|purge|card-upgrade)\\|[^\\]\\n]*\\])*/gi';
@@ -214918,7 +216537,7 @@ __igsDefine(exports, "CHALLENGE_REPORT_FIND", () => CHALLENGE_REPORT_FIND);
 __igsDefine(exports, "CHALLENGE_REPORT_REPLACE", () => CHALLENGE_REPORT_REPLACE);
 });
 __igsRegister("src/host/combat-trait-seed.js", function(module, exports, require) {
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const COMBAT_TRAIT_SEED_KEY = 'igsCombatTraitSeed';
 const pending = new WeakMap();
 const validSeed = (value) => typeof value === 'string' && value.length > 0 && value.length <= 128;
@@ -215583,156 +217202,8 @@ function readIgsChatEvidence({ context, chatId, storage }) {
 
 __igsDefine(exports, "readIgsChatEvidence", () => readIgsChatEvidence);
 });
-__igsRegister("src/host/combat-chat-record.js", function(module, exports, require) {
-// 战斗记录的聊天存档读写。
-// 记录挂在 AI 楼层（及其当前滑页）的 extra.igsCombat[key] 下；
-// 读取时要求楼层存在、非用户楼且滑页号一致，写入后回读校验，保存失败则恢复原 extra。
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
-const { floorTextWithoutIllustrationMarkers } = require("src/scene/scene-directives.js");
-const COMBAT_CHAT_RECORD_KEY = 'igsCombat';
-const EXTRA_KEY = COMBAT_CHAT_RECORD_KEY;
-
-const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const deepClone = (value) => JSON.parse(JSON.stringify(value));
-const swipeOf = (message) => (Number.isInteger(message?.swipe_id) ? message.swipe_id : 0);
-
-// 创建聊天记录读写器。host 默认取全局对象，测试可注入。
-function createCombatChatRecord(host = globalThis) {
-    const context = () => getSillyTavernContext(host);
-
-    // 按锚点（messageId + swipeId）找到对应的 AI 楼层消息，找不到返回 null
-    const findMessage = (anchor, ctx = context()) => {
-        const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : null;
-        const message = chat && Number.isInteger(anchor?.messageId) ? chat[anchor.messageId] : null;
-        return isPlainObject(message) && message.is_user !== true && swipeOf(message) === anchor.swipeId ? message : null;
-    };
-
-    // 从消息 extra 里取出 key 对应的记录副本；结构异常返回 corrupt
-    const readFromMessage = (message, key) => {
-        const box = isPlainObject(message.extra) ? message.extra[EXTRA_KEY] : undefined;
-        if (box === undefined) return { ok: true, value: null };
-        if (!isPlainObject(box)) return { ok: false, reason: 'combat-record-corrupt' };
-        const record = box[key];
-        if (record === undefined) return { ok: true, value: null };
-        return isPlainObject(record) ? { ok: true, value: deepClone(record) } : { ok: false, reason: 'combat-record-corrupt' };
-    };
-
-    function read(anchor, key) {
-        try {
-            const message = findMessage(anchor);
-            return message ? readFromMessage(message, key) : { ok: true, value: null };
-        } catch {
-            return { ok: false, reason: 'combat-record-read-failed' };
-        }
-    }
-
-    // saveChat 一旦发出不能撤回。迟到回执不确认新楼层；回滚只处理本次仍占有的记录。
-    async function write(anchor, key, patch, { shouldStart = () => true } = {}) {
-        const ctx = context();
-        if (!ctx || typeof ctx.saveChat !== 'function') return { ok: false, reason: 'combat-record-unsupported' };
-        const chat = ctx.chat, message = findMessage(anchor, ctx), text = floorTextWithoutIllustrationMarkers(message?.mes);
-        const stale = () => ({ ok: false, reason: 'combat-record-stale' });
-        const sameFloor = () => {
-            const current = context();
-            return !!message && current?.chat === chat && findMessage(anchor, current) === message
-                && floorTextWithoutIllustrationMarkers(message.mes) === text;
-        };
-        const active = () => {
-            try { return sameFloor() && shouldStart() === true; }
-            catch { return false; }
-        };
-        if (!active()) return stale();
-        const existing = readFromMessage(message, key);
-        if (!existing.ok) return existing;
-        const merged = { ...(existing.value || {}), ...deepClone(patch) };
-
-        // 消息本体与当前滑页（swipe_info）都要写，以便切换滑页后记录不丢
-        const swipeInfo = Array.isArray(message.swipe_info) ? message.swipe_info[anchor.swipeId] : null;
-        const backups = [];
-        for (const target of isPlainObject(swipeInfo) ? [message, swipeInfo] : [message]) {
-            const extra = isPlainObject(target.extra) ? target.extra : {};
-            backups.push({
-                target,
-                hadExtra: Object.hasOwn(target, 'extra'),
-                extra: target.extra,
-                hadBox: Object.hasOwn(extra, EXTRA_KEY),
-                box: extra[EXTRA_KEY],
-            });
-            extra[EXTRA_KEY] = { ...(isPlainObject(extra[EXTRA_KEY]) ? extra[EXTRA_KEY] : {}), [key]: deepClone(merged) };
-            backups[backups.length - 1].written = extra[EXTRA_KEY][key];
-            target.extra = extra;
-        }
-        try {
-            await ctx.saveChat();
-        } catch {
-            if (!sameFloor()) return stale();
-            for (const backup of backups.reverse()) {
-                if (backup.target === swipeInfo && message.swipe_info?.[anchor.swipeId] !== swipeInfo) continue;
-                const extra = backup.target.extra, box = extra?.[EXTRA_KEY];
-                if (box?.[key] !== backup.written) continue;
-                if (Object.hasOwn(backup.box || {}, key)) box[key] = backup.box[key];
-                else delete box[key];
-                if (!Object.keys(box).length && !backup.hadBox) delete extra[EXTRA_KEY];
-                if (!Object.keys(extra).length && !backup.hadExtra) delete backup.target.extra;
-            }
-            return active() ? { ok: false, reason: 'combat-record-save-failed' } : stale();
-        }
-        if (!active()) return stale();
-        const verified = readFromMessage(message, key);
-        return verified.ok && verified.value && JSON.stringify(verified.value) === JSON.stringify(merged)
-            ? { ok: true, value: verified.value }
-            : { ok: false, reason: 'combat-record-unverified' };
-    }
-
-    return { read, write };
-}
-
-__igsDefine(exports, "createCombatChatRecord", () => createCombatChatRecord);
-__igsDefine(exports, "COMBAT_CHAT_RECORD_KEY", () => COMBAT_CHAT_RECORD_KEY);
-});
-__igsRegister("src/host/points-floor-record.js", function(module, exports, require) {
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
-const { newPointsId, POINTS_FLOOR_KEY, pointFloors, pointsFloorId, pointsSwipe } = require("src/scene/points/points-policy.js");
-const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
-function createPointsFloorRecord(host = globalThis) {
-    async function ensure(messageId) {
-        const ctx = getSillyTavernContext(host);
-        const chat = ctx?.chat;
-        const floors = pointFloors(chat);
-        const floor = messageId === undefined ? floors.at(-1) : floors.find(f => f.messageId === messageId);
-        const message = floor && chat[floor.messageId];
-        if (!message) return { ok: false, reason: 'points-floor-missing' };
-        const swipeId = pointsSwipe(message);
-        const targets = [message, ...(Array.isArray(message.swipe_info) ? message.swipe_info.filter(object) : [])];
-        const values = targets.map(t => t.extra?.[POINTS_FLOOR_KEY]).filter(v => v !== undefined);
-        if (values.length && !pointsFloorId(message)) return { ok: false, reason: 'points-floor-conflict' };
-        const floorId = pointsFloorId(message) || newPointsId();
-        if (floors.some(f => f.messageId !== floor.messageId && f.floorId === floorId)) return { ok: false, reason: 'points-floor-conflict' };
-        const anchor = { floorId, swipeId };
-        if (targets.every(t => t.extra?.[POINTS_FLOOR_KEY] === floorId)) return { ok: true, anchor };
-        if (typeof ctx.saveChat !== 'function') return { ok: false, reason: 'points-floor-unsupported' };
-        const backups = targets.map(target => ({ target, had: Object.hasOwn(target, 'extra'), extra: target.extra }));
-        for (const target of targets) target.extra = { ...(object(target.extra) ? target.extra : {}), [POINTS_FLOOR_KEY]: floorId };
-        try {
-            if (await ctx.saveChat() === false) throw new Error('save-failed');
-        } catch {
-            for (const b of backups) {
-                if (b.target.extra?.[POINTS_FLOOR_KEY] !== floorId) continue;
-                if (b.had) b.target.extra = b.extra; else delete b.target.extra;
-            }
-            return { ok: false, reason: 'points-floor-save-failed' };
-        }
-        const current = getSillyTavernContext(host);
-        return current?.chat === chat && chat.includes(message) && pointsSwipe(message) === swipeId && pointsFloorId(message) === floorId
-            ? { ok: true, anchor } : { ok: false, reason: 'request-stale' };
-    }
-    return { ensure };
-}
-
-__igsDefine(exports, "createPointsFloorRecord", () => createPointsFloorRecord);
-});
 __igsRegister("src/host/combat-generation-materials.js", function(module, exports, require) {
-const { getSillyTavernContext, getTavernHelper } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext, getTavernHelper } = require("src/survival/tavern-helper-adapter-survival.js");
 const { createShujukuClient } = require("src/data/shujuku/client.js");
 const { collectCombatSkillMaterials } = require("src/data/shujuku/combat-skill-materials.js");
 const { discoverMvuMaterials, materialActorNames } = require("src/combat/generation-materials.js");
@@ -215826,7 +217297,7 @@ __igsDefine(exports, "collectCombatSkillMaterials", () => collectCombatSkillMate
 });
 __igsRegister("src/host/combat-story-context.js", function(module, exports, require) {
 // 战斗生成用的剧情上下文：最近几轮对话（含用户输入与 AI 楼层正文）、原生触发世界书与用户人设。
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { stripIllustrationMarkers } = require("src/scene/scene-directives.js");
 const COMBAT_STORY_FLOORS = 3;
 
@@ -215902,7 +217373,7 @@ __igsDefine(exports, "createCombatStoryContext", () => createCombatStoryContext)
 __igsDefine(exports, "COMBAT_STORY_FLOORS", () => COMBAT_STORY_FLOORS);
 });
 __igsRegister("src/host/stats-sheet-context.js", function(module, exports, require) {
-const { getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { collectPromptContext } = require("src/host/prompt-context.js");
 const { sheetHistoryContext } = require("src/scene/stats/stat-sheets.js");
 const text = value => String(value ?? '').trim();

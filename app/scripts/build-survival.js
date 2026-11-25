@@ -20,6 +20,8 @@ const WRAPPER_PASSTHROUGH = new Map([
     ['survival/settings-host-render-survival.js', 'visual/igs-ui/settings-host-render.js'],
     ['survival/settings-search-survival.js', 'visual/igs-ui/settings-search.js'],
     ['survival/original-reader-source-survival.js', 'visual/igs-ui/original-reader-source.js'],
+    ['survival/tavern-helper-adapter-survival.js', 'host/tavern-helper-adapter.js'],
+    ['survival/zero-layer-message-host.js', 'host/illustration-message-host.js'],
 ]);
 
 const SURVIVAL_UI_ALIASES = new Map([
@@ -28,6 +30,14 @@ const SURVIVAL_UI_ALIASES = new Map([
     ['visual/igs-ui/settings-host-render.js', 'survival/settings-host-render-survival.js'],
     ['visual/igs-ui/settings-search.js', 'survival/settings-search-survival.js'],
     ['visual/igs-ui/original-reader-source.js', 'survival/original-reader-source-survival.js'],
+    // s06 零层物理写入禁令与逻辑源替代
+    ['combat/floor-note.js', 'survival/floor-note-survival.js'],
+    ['host/combat-chat-record.js', 'survival/combat-outbox-adapter.js'],
+    ['host/points-floor-record.js', 'survival/points-floor-record-survival.js'],
+    ['host/tavern-helper-adapter.js', 'survival/tavern-helper-adapter-survival.js'],
+    ['host/illustration-message-host.js', 'survival/zero-layer-message-host.js'],
+    ['host/secondary-llm.js', 'survival/secondary-llm-survival.js'],
+    ['visual/igs-ui/rewind.js', 'survival/rewind-survival.js'],
 ]);
 
 const DISABLED_STUB_RULES = [

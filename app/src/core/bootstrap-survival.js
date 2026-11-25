@@ -4,7 +4,17 @@
 import { normalizePromptEntries, resolveEntryPlacement } from '../scene/prompt-entries.js';
 import { createMediaRuntime } from '../media/media-runtime.js';
 import { createPublicApi, attachPublicApi, detachPublicApi } from '../api/public-api.js';
-import { createTavernHelperAdapter, getSillyTavernContext } from '../host/tavern-helper-adapter.js';
+import { getSillyTavernContext } from '../survival/tavern-helper-adapter-survival.js';
+import { createLogicalChatSource } from '../survival/logical-chat-source.js';
+import {
+    createZeroLayerDiagnostics,
+    registerZeroLayerRuntime,
+    unregisterZeroLayerRuntime,
+} from '../survival/zero-layer-guard.js';
+import { createZeroLayerHostAdapter } from '../survival/zero-layer-host-adapter.js';
+import { createZeroLayerMessageHost } from '../survival/zero-layer-message-host.js';
+import { createCombatChatRecord } from '../survival/combat-outbox-adapter.js';
+import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
 import { sceneAssetsForContext } from '../scene/asset-scope.js';
 import { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } from '../scene/creature-profile.js';
 import { localImageCacheFor } from '../media/tavern-image-cache.js';
@@ -49,7 +59,6 @@ import { buildInitialState } from '../scene/stats/stat-build.js';
 import { createTraitCodexStore } from './stats-trait-runtime.js';
 import { writeCheckedStorage } from '../storage/checked-storage-write.js';
 import { isBackgroundGenerationActive } from '../host/background-generation.js';
-import { createIllustrationMessageHost } from '../host/illustration-message-host.js';
 import { createSecondaryLlmCallLog, createShujukuSecondaryLlm } from '../host/shujuku-secondary-llm.js';
 import { createModelRouteIdentity } from '../host/model-route-identity.js';
 import { createImageWorldInfoSource } from '../host/image-world-info.js';
@@ -62,8 +71,6 @@ import { collectPromptContext } from '../host/prompt-context.js';
 import { createCombatServices } from './combat-services.js';
 import { createIgsChatStore } from '../data/shujuku/igs-chat-store.js';
 import { readIgsChatEvidence } from '../storage/igs-chat-evidence.js';
-import { createCombatChatRecord } from '../host/combat-chat-record.js';
-import { createPointsFloorRecord } from '../host/points-floor-record.js';
 import { createCombatGenerationMaterials } from '../host/combat-generation-materials.js';
 import { createCombatStoryContext } from '../host/combat-story-context.js';
 import { createStatsSheetContext } from '../host/stats-sheet-context.js';
@@ -152,18 +159,15 @@ export function bootstrapIGS(options = {}) {
     let destroying = null;
     let unifiedCache = null;
 
-    const hostAdapter = options.hostAdapter || createTavernHelperAdapter(globalObject);
     const storageLike = options.storage || getStorageLike(globalObject);
     const legacyIgs = options.legacyIgsSettings || readLegacyIgsSettings(storageLike);
     syncCreatureSystem(legacyIgs);
     const presetStore = options.presetStore || createPresetStore(storageLike);
     const presetRegistry = options.presetRegistry || createPresetRegistry({ store: presetStore });
-    const inputChannel = createInputChannel(hostAdapter);
     const layerController = options.layerController || createLayerController(options.layers || {});
     const renderer = options.renderer || createStageRenderer(layerController);
     const promptInjector = options.promptInjector || createPromptInjector(globalObject);
     const readWorldInfoExclude = () => (peekBridge().imageApi || {}).worldInfoExclude;
-    const illustrationMessageHost = options.illustrationMessageHost || createIllustrationMessageHost(globalObject, { readWorldInfoExclude });
     const peekBridge = () => ({ ...(state.legacyIgs && state.legacyIgs.bridge || {}), ...(state.config || {}) });
 
     const readSecondaryPresetName = () => {
@@ -172,6 +176,38 @@ export function bootstrapIGS(options = {}) {
             ? bridge.survival.secondaryPresetName : '';
         return typeof raw === 'string' ? raw.trim() : '';
     };
+
+    // 零层运行态：逻辑聊天源、诊断器、副 API 与可插拔队列/发件箱统一登记，
+    // 在所有子模块装配之前生效，确保任意物理写路径均被拦截为 zero-layer-write-forbidden。
+    const zeroLayerDiagnostics = options.zeroLayerDiagnostics || createZeroLayerDiagnostics();
+    const logicalSource = options.logicalSource || createLogicalChatSource(() => globalObject.AutoCardUpdaterAPI);
+    const llmCallLog = options.llmCallLog || createSecondaryLlmCallLog();
+    const secondaryLlm = options.secondaryLlm || createShujukuSecondaryLlm(globalObject, {
+        getPresetName: readSecondaryPresetName,
+        log: llmCallLog,
+    });
+    const zeroLayerRuntime = {
+        logicalSource,
+        secondaryLlm,
+        diagnostics: zeroLayerDiagnostics,
+        pendingFloorNoteQueue: options.pendingFloorNoteQueue || null,
+        combatOutbox: options.combatOutbox || null,
+        submitTurnHandler: options.submitTurnHandler || null,
+    };
+    registerZeroLayerRuntime(globalObject, zeroLayerRuntime);
+
+    const hostAdapter = options.hostAdapter || createZeroLayerHostAdapter(globalObject, {
+        logicalSource,
+        secondaryLlm,
+        diagnostics: zeroLayerDiagnostics,
+        submitTurnHandler: options.submitTurnHandler || null,
+    });
+    const inputChannel = createInputChannel(hostAdapter);
+    const illustrationMessageHost = options.illustrationMessageHost || createZeroLayerMessageHost(globalObject, {
+        readWorldInfoExclude,
+        logicalSource,
+        diagnostics: zeroLayerDiagnostics,
+    });
 
     // 禁用模块全部走 fail-closed 桩：不探测宿主、不启动轮询或写入禁用 IDB。
     const readerImageService = options.readerImageService || createReaderImageService();
@@ -182,11 +218,6 @@ export function bootstrapIGS(options = {}) {
     const alphaMatte = options.alphaMatte || createAlphaMatte();
     const itemCg = createItemAndCgServices();
     const imageJobLog = options.imageJobLog || createImageJobLog();
-    const llmCallLog = options.llmCallLog || createSecondaryLlmCallLog();
-    const secondaryLlm = options.secondaryLlm || createShujukuSecondaryLlm(globalObject, {
-        getPresetName: readSecondaryPresetName,
-        log: llmCallLog,
-    });
     const media = createMediaRuntime(globalObject, { generatedAssetStore });
 
     const state = {
@@ -267,12 +298,19 @@ export function bootstrapIGS(options = {}) {
         chat: () => resolveTavernContext()?.chat || [],
         evidence: chatId => readIgsChatEvidence({ context: resolveTavernContext(), chatId, storage: storageLike }),
     });
-    const pointsFloorRecord = createPointsFloorRecord(globalObject);
+    const pointsFloorRecord = createPointsFloorRecord(globalObject, {
+        logicalSource,
+        diagnostics: zeroLayerDiagnostics,
+    });
+    const combatChatRecord = createCombatChatRecord(globalObject, {
+        outbox: options.combatOutbox || null,
+        diagnostics: zeroLayerDiagnostics,
+    });
     const combatServices = options.combatServices || createCombatServices({
         global: globalObject,
         chatStore,
         storage: storageLike,
-        chatRecord: createCombatChatRecord(globalObject),
+        chatRecord: combatChatRecord,
         pointsFloorRecord,
         send: (text, sendOptions) => typeAndSend(text, sendOptions),
         request: (prompt, llm) => secondaryLlm.request(prompt, {
@@ -553,6 +591,27 @@ export function bootstrapIGS(options = {}) {
     publicApi.runtimeMode = 'survival';
     publicApi.secondaryLlm = secondaryLlm;
     publicApi.llmCallLog = llmCallLog;
+    publicApi.logicalSource = logicalSource;
+    publicApi.zeroLayerDiagnostics = zeroLayerDiagnostics;
+    publicApi.hostAdapter = hostAdapter;
+    publicApi.messageHost = illustrationMessageHost;
+    publicApi.combatChatRecord = combatChatRecord;
+    publicApi.setPendingFloorNoteQueue = (queue) => {
+        zeroLayerRuntime.pendingFloorNoteQueue = queue && typeof queue.enqueue === 'function' ? queue : null;
+    };
+    publicApi.setCombatOutbox = (outbox) => {
+        zeroLayerRuntime.combatOutbox = outbox || null;
+        combatChatRecord.setOutbox(outbox || null);
+    };
+    publicApi.setTurnSubmitHandler = (handler) => {
+        zeroLayerRuntime.submitTurnHandler = typeof handler === 'function' ? handler : null;
+        if (typeof hostAdapter.setSubmitTurnHandler === 'function') hostAdapter.setSubmitTurnHandler(handler);
+    };
+
+    const offLogicalSource = logicalSource.subscribe((ev) => {
+        if (!state.destroyed) events.emit('igs:logical-source-updated', ev);
+    });
+    void logicalSource.read().catch(() => {});
     const openLatestAny = publicApi.openLatestAvailable;
     const openLatestQuiet = (...args) => (noChatOpen(globalObject)
         ? (notifyOpenFailure(globalObject, 'no-chat'), Promise.resolve({ ok: false, reason: 'no-chat', notified: true }))
@@ -1246,14 +1305,10 @@ export function bootstrapIGS(options = {}) {
 
     function resolveTavernContext() {
         try {
-            const candidates = [globalObject, globalThis, typeof window !== 'undefined' ? window : null];
-            for (const root of candidates) {
-                if (root && root.SillyTavern && typeof root.SillyTavern.getContext === 'function') {
-                    return root.SillyTavern.getContext();
-                }
-            }
-        } catch { /* */ }
-        return null;
+            return getSillyTavernContext(globalObject) || null;
+        } catch {
+            return null;
+        }
     }
 
     function attachChatChangedReinjection() {
@@ -1370,6 +1425,9 @@ export function bootstrapIGS(options = {}) {
         close(() => promptInjector.clear());
         close(offMediaClear);
         close(offRecoveryWake);
+        close(offLogicalSource);
+        close(() => logicalSource.destroy?.());
+        close(() => unregisterZeroLayerRuntime(globalObject, zeroLayerRuntime));
         close(() => readerImageService.destroy?.());
         close(() => app.igsUi?.destroy?.());
         close(() => app.magicWandEntry?.destroy?.());
