@@ -22,6 +22,7 @@ import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
 import { createZeroLayerSlotGuard } from '../visual/survival/zero-layer-slot-guard.js';
 import { createExplorationStatusPill } from '../visual/survival/exploration-status-pill.js';
+import { createCampPanel } from '../visual/survival/camp-panel.js';
 import { DIALOG_SKIN_WASTELAND_RUST } from '../visual/igs-ui/dialog-theme-wasteland.js';
 import { sceneAssetsForContext } from '../scene/asset-scope.js';
 import { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } from '../scene/creature-profile.js';
@@ -266,6 +267,21 @@ export function bootstrapIGS(options = {}) {
         onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable()
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+    });
+    const campPanel = options.campPanel || createCampPanel({
+        global: globalObject,
+        logicalSource,
+        draftsStore,
+        replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? publicApi.replayCampWithDrafts(opts)
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+        getAbilityScore: readSurvivalAbilityScore,
+        onOpenReader: () => {
+            campPanel.close();
+            return publicApi && typeof publicApi.openLatestAvailable === 'function'
+                ? publicApi.openLatestAvailable()
+                : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
+        },
     });
     const zeroLayerRuntime = {
         logicalSource,
@@ -688,6 +704,10 @@ export function bootstrapIGS(options = {}) {
     publicApi.turnInputBar = turnInputBar;
     publicApi.slotGuard = slotGuard;
     publicApi.explorationStatus = explorationStatus;
+    publicApi.campPanel = campPanel;
+    publicApi.openCampPanel = (opts = {}) => campPanel.open(opts);
+    publicApi.closeCampPanel = () => campPanel.close();
+    publicApi.toggleCampPanel = (opts = {}) => campPanel.toggle(opts);
     publicApi.reportRuntimeFault = (reason) => slotGuard.markFault(reason);
     publicApi.clearRuntimeFault = () => slotGuard.clearFault();
     publicApi.loadSurvivalConfig = (cardOverride = null) => resolveActiveSurvivalConfig(cardOverride);
@@ -772,6 +792,9 @@ export function bootstrapIGS(options = {}) {
     void logicalSource.read().catch(() => {});
     if (options.autoAttachExplorationPill !== false && globalObject?.document?.body) {
         explorationStatus.mount();
+    }
+    if (options.autoAttachCampLauncher !== false && globalObject?.document?.body) {
+        campPanel.mountLauncher();
     }
     const openLatestAny = publicApi.openLatestAvailable;
     const openLatestQuiet = (...args) => (noChatOpen(globalObject)
@@ -1603,6 +1626,7 @@ export function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => campPanel.destroy?.());
         close(() => explorationStatus.destroy?.());
         close(() => slotGuard.destroy?.());
         close(() => turnInputBar.destroy?.());

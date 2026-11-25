@@ -78,6 +78,7 @@ const { collectPendingDraftsForSnapshot, createTurnComposer } = require("src/sur
 const { createTurnInputBar } = require("src/visual/survival/turn-input-bar.js");
 const { createZeroLayerSlotGuard } = require("src/visual/survival/zero-layer-slot-guard.js");
 const { createExplorationStatusPill } = require("src/visual/survival/exploration-status-pill.js");
+const { createCampPanel } = require("src/visual/survival/camp-panel.js");
 const { DIALOG_SKIN_WASTELAND_RUST } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
 const { sceneAssetsForContext } = require("src/scene/asset-scope.js");
 const { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } = require("src/scene/creature-profile.js");
@@ -307,6 +308,21 @@ function bootstrapIGS(options = {}) {
         onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable()
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+    });
+    const campPanel = options.campPanel || createCampPanel({
+        global: globalObject,
+        logicalSource,
+        draftsStore,
+        replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? publicApi.replayCampWithDrafts(opts)
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+        getAbilityScore: readSurvivalAbilityScore,
+        onOpenReader: () => {
+            campPanel.close();
+            return publicApi && typeof publicApi.openLatestAvailable === 'function'
+                ? publicApi.openLatestAvailable()
+                : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
+        },
     });
     const zeroLayerRuntime = {
         logicalSource,
@@ -729,6 +745,10 @@ function bootstrapIGS(options = {}) {
     publicApi.turnInputBar = turnInputBar;
     publicApi.slotGuard = slotGuard;
     publicApi.explorationStatus = explorationStatus;
+    publicApi.campPanel = campPanel;
+    publicApi.openCampPanel = (opts = {}) => campPanel.open(opts);
+    publicApi.closeCampPanel = () => campPanel.close();
+    publicApi.toggleCampPanel = (opts = {}) => campPanel.toggle(opts);
     publicApi.reportRuntimeFault = (reason) => slotGuard.markFault(reason);
     publicApi.clearRuntimeFault = () => slotGuard.clearFault();
     publicApi.loadSurvivalConfig = (cardOverride = null) => resolveActiveSurvivalConfig(cardOverride);
@@ -813,6 +833,9 @@ function bootstrapIGS(options = {}) {
     void logicalSource.read().catch(() => {});
     if (options.autoAttachExplorationPill !== false && globalObject?.document?.body) {
         explorationStatus.mount();
+    }
+    if (options.autoAttachCampLauncher !== false && globalObject?.document?.body) {
+        campPanel.mountLauncher();
     }
     const openLatestAny = publicApi.openLatestAvailable;
     const openLatestQuiet = (...args) => (noChatOpen(globalObject)
@@ -1644,6 +1667,7 @@ function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => campPanel.destroy?.());
         close(() => explorationStatus.destroy?.());
         close(() => slotGuard.destroy?.());
         close(() => turnInputBar.destroy?.());
@@ -99878,6 +99902,1999 @@ function createExplorationStatusPill({
 __igsDefine(exports, "createExplorationStatusPill", () => createExplorationStatusPill);
 __igsDefine(exports, "EXPLORATION_PILL_STYLE_ID", () => EXPLORATION_PILL_STYLE_ID);
 __igsDefine(exports, "EXPLORATION_PILL_ROOT_ID", () => EXPLORATION_PILL_ROOT_ID);
+});
+__igsRegister("src/visual/survival/camp-panel.js", function(module, exports, require) {
+// 生存版营地面板 UI（计划第 12 节）：
+// - 俯视环形地形底图 + 建筑厚涂立牌 + 地块详情（建造/升级/取消/派工） + 资源与士气 HUD + 待提交操作列表；
+// - 全部采用正规 WebP 游戏美术素材，零 SVG 简笔画；
+// - 遵循纯程序即时部署原则（2026-11-25 助手裁决）：
+//   面板基于「已发布血统 + surv-drafts 本地草稿」叠加态实时渲染，所有操作写草稿即刻重算生效，
+//   不触发酒馆 AI、绝不被探索 busy 阻塞；下次派遣探索时自动打包进 <surv-turn> 归档。
+const { abilityEfficiencyMultiplier, applyBuildStart, applyBuildUpgrade, getBuildingDefsMap, getResourceDefsMap } = require("src/survival/camp-engine.js");
+const { TIME_SLOTS } = require("src/survival/clock.js");
+const { buildingArtImg, resourceArtImg, tileArtImg, uiArtImg } = require("src/visual/survival/camp-panel-icons.js");
+const { renderRingMapHtml } = require("src/visual/survival/camp-panel-map.js");
+const { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID, CAMP_PANEL_STYLE_ID } = require("src/visual/survival/camp-panel-style.js");
+const ABILITY_LABEL = Object.freeze({
+    str: '力量 STR',
+    dex: '敏捷 DEX',
+    con: '体质 CON',
+    int: '智力 INT',
+    wis: '感知 WIS',
+    cha: '魅力 CHA',
+});
+
+function escapeHtml(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function round1(n) {
+    return Math.round(Number(n || 0) * 10) / 10;
+}
+
+function formatNumber(n) {
+    const num = Number(n || 0);
+    return Number.isInteger(num) ? String(num) : String(round1(num));
+}
+
+function cloneCampForProbe(camp) {
+    return JSON.parse(JSON.stringify(camp));
+}
+
+// 估算当前配置下各资源的每日净产出/消耗（仅用于 HUD 速览）
+function estimateDailyNet(camp, config, difficultyId = null) {
+    const net = {};
+    for (const r of config?.resources || []) net[r.id] = 0;
+    const diff = difficultyId ? config?.difficulty?.[difficultyId] : Object.values(config?.difficulty || {})[0];
+    const resMult = Number(diff?.resourceMult) || 1;
+    const consumeMult = Number(diff?.consumeMult) || 1;
+    const workFactor = Math.max(0.25, 1 - (Number(camp?.workPenalty) || 0));
+    const bDefs = getBuildingDefsMap(config);
+
+    for (const lot of Object.values(camp?.lots || {})) {
+        if (!lot.building) continue;
+        const bDef = bDefs.get(lot.building.buildingId);
+        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        if (!lvDef) continue;
+        const mult = (Number(lot.efficiencyMult) || 0) * resMult * workFactor;
+        for (const [resId, amt] of Object.entries(lvDef.effects?.produce || {})) {
+            if (Object.prototype.hasOwnProperty.call(net, resId)) {
+                net[resId] += (Number(amt) || 0) * mult;
+            }
+        }
+        for (const [resId, amt] of Object.entries(lvDef.upkeep || {})) {
+            if (Object.prototype.hasOwnProperty.call(net, resId)) {
+                net[resId] -= Number(amt) || 0;
+            }
+        }
+    }
+
+    const members = Math.max(1, Number(camp?.memberCount) || 1);
+    for (const r of config?.resources || []) {
+        if (r.dailyConsumePerMember > 0) {
+            net[r.id] -= r.dailyConsumePerMember * members * consumeMult;
+        }
+    }
+
+    for (const k of Object.keys(net)) net[k] = round1(net[k]);
+    return net;
+}
+
+// 解析当前营地可用于派工的成员名单（s13 幸存者系统接入前自动生成默认成员占位）
+function resolveCampRoster(state, getAbilityScore) {
+    const out = [];
+    const seen = new Set();
+    const byId = state?.survivors?.byId || {};
+    for (const [id, surv] of Object.entries(byId)) {
+        if (surv && surv.status && surv.status !== 'member') continue;
+        seen.add(id);
+        out.push({ id, name: surv?.name || id });
+    }
+    for (const survId of Object.keys(state?.camp?.assignments || {})) {
+        if (seen.has(survId)) continue;
+        seen.add(survId);
+        out.push({ id: survId, name: survId === 'lead' ? '营长（主角）' : `成员 ${survId}` });
+    }
+    const targetCount = Math.max(1, Number(state?.camp?.memberCount) || 2);
+    for (let idx = 1; out.length < targetCount; idx += 1) {
+        const id = idx === 1 && !seen.has('lead') ? 'lead' : `m${idx}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, name: id === 'lead' ? '营长（主角）' : `幸存者 #${idx}` });
+    }
+    return out.map((m) => ({
+        ...m,
+        abilityScore: (key) => {
+            if (typeof getAbilityScore === 'function') {
+                const v = getAbilityScore(m.id, key);
+                if (Number.isFinite(v)) return v;
+            }
+            const s = byId[m.id]?.abilities?.[key];
+            return Number.isFinite(s) ? s : 10;
+        },
+    }));
+}
+
+// 格式化单条待提交 op 的简洁中文标签
+function formatPendingOpLabel(op, config) {
+    const bDefs = getBuildingDefsMap(config);
+    const lotLabel = (lotId) => config?.lots?.find((l) => l.id === lotId)?.label || lotId;
+    const bName = (bId) => bDefs.get(bId)?.name || bId;
+    if (!op || typeof op !== 'object') return '未知操作';
+    switch (op.op) {
+        case 'build-start':
+            return `开工 · ${bName(op.buildingId)}（${lotLabel(op.lotId)}）`;
+        case 'build-upgrade':
+            return `升级 · ${lotLabel(op.lotId)}`;
+        case 'build-cancel':
+            return `取消施工 · ${lotLabel(op.lotId)}`;
+        case 'assign': {
+            const isBuild = String(op.post || '').startsWith('build:');
+            const target = isBuild ? `施工 ${lotLabel(op.post.slice(6))}` : `值守 ${lotLabel(op.post)}`;
+            return `派工 · ${op.survivorId} → ${target}`;
+        }
+        case 'unassign':
+            return `撤回 · ${op.survivorId}`;
+        case 'clock':
+            return `推进时段 +${op.advance}${op.reason ? `（${op.reason}）` : ''}`;
+        case 'trade':
+            return `交易 · ${op.give} → ${op.take}`;
+        default:
+            return `${op.op}`;
+    }
+}
+
+function summarizeEffects(lvDef, resDefs) {
+    const eff = lvDef?.effects || {};
+    const tags = [];
+    if (eff.capacity?.beds) tags.push(`床位 +${eff.capacity.beds}`);
+    if (eff.defense) tags.push(`防御 +${eff.defense}`);
+    if (eff.heal) tags.push(`医疗 +${eff.heal}`);
+    if (eff.morale) tags.push(`士气 ${eff.morale > 0 ? '+' : ''}${eff.morale}`);
+    if (Number.isInteger(eff.unlock?.ring)) tags.push(`解锁 R${eff.unlock.ring}`);
+    for (const [resId, amt] of Object.entries(eff.produce || {})) {
+        const rName = resDefs.get(resId)?.name || resId;
+        tags.push(`日产 ${rName}+${amt}`);
+    }
+    if (lvDef?.workerSlots > 0) tags.push(`工位 ${lvDef.workerSlots}`);
+    return tags;
+}
+
+function renderCostPills(cost, currentResources, resDefs) {
+    const entries = Object.entries(cost || {}).filter(([, v]) => Number(v) > 0);
+    if (!entries.length) return '<span class="igs-camp-kv-pill">免费</span>';
+    return entries.map(([resId, amt]) => {
+        const def = resDefs.get(resId);
+        const have = Number(currentResources?.[resId]) || 0;
+        const lack = have + 1e-9 < Number(amt);
+        return `<span class="igs-camp-kv-pill" data-lack="${lack ? '1' : '0'}">${resourceArtImg(def?.icon || resId, 16, 'igs-camp-mini-art')} ${escapeHtml(def?.name || resId)} ${formatNumber(amt)}</span>`;
+    }).join('');
+}
+function createCampPanel({
+    global = globalThis.window || globalThis,
+    logicalSource = null,
+    draftsStore = null,
+    replayCampWithDrafts = null,
+    getAbilityScore = null,
+    onOpenReader = null,
+} = {}) {
+    let root = null;
+    let launcher = null;
+    let isOpen = false;
+    let destroyed = false;
+    let selectedLotId = null;
+    let lastView = null;
+    let stickyReplayOptions = {};
+    let toastTimer = null;
+    let offSource = null;
+    let offDrafts = null;
+    let refreshSeq = 0;
+
+    function doc() {
+        try { return global && global.document ? global.document : null; }
+        catch { return null; }
+    }
+
+    function ensureStyle(d) {
+        if (!d || !d.head || d.getElementById(CAMP_PANEL_STYLE_ID)) return;
+        const style = d.createElement('style');
+        style.id = CAMP_PANEL_STYLE_ID;
+        style.textContent = CAMP_PANEL_CSS;
+        d.head.appendChild(style);
+    }
+
+    function showToast(message, tone = 'info') {
+        if (!root) return;
+        const el = root.querySelector('[data-camp-toast]');
+        if (!el) return;
+        el.textContent = String(message || '');
+        el.setAttribute('data-tone', tone);
+        el.setAttribute('data-show', '1');
+        if (toastTimer != null) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+            toastTimer = null;
+            if (el) el.setAttribute('data-show', '0');
+        }, 2400);
+        toastTimer?.unref?.();
+    }
+
+    function ensureMounted() {
+        if (destroyed) return null;
+        const d = doc();
+        if (!d || !d.body) return null;
+        ensureStyle(d);
+        if (!root) {
+            root = d.createElement('div');
+            root.id = CAMP_PANEL_ROOT_ID;
+            root.setAttribute('role', 'dialog');
+            root.setAttribute('aria-label', '营地建设面板');
+            root.setAttribute('data-open', '0');
+            root.addEventListener('click', handleClick);
+            d.body.appendChild(root);
+        }
+        return root;
+    }
+
+    async function enqueueCampOp(op, successText) {
+        if (!lastView || !lastView.ok || !lastView.scope) {
+            showToast('营地快照尚未就绪', 'bad');
+            return { ok: false, reason: 'camp-view-not-ready' };
+        }
+        if (!draftsStore || typeof draftsStore.enqueueOp !== 'function') {
+            showToast('草稿存储不可用', 'bad');
+            return { ok: false, reason: 'drafts-store-unavailable' };
+        }
+        const res = await draftsStore.enqueueOp(lastView.scope, op, { source: 'camp-panel' });
+        if (!res.ok) {
+            showToast(res.message || res.reason || '操作入队失败', 'bad');
+            return res;
+        }
+        await refresh();
+        if (lastView?.pendingRejected?.length) {
+            const lastRej = lastView.pendingRejected[lastView.pendingRejected.length - 1];
+            if (lastRej && lastRej.op?.op === op.op) {
+                if (res.id) await draftsStore.removeOp(lastView.scope, res.id);
+                await refresh();
+                showToast(lastRej.message || lastRej.reason || '操作被规则拒收', 'bad');
+                return { ok: false, reason: lastRej.reason, message: lastRej.message };
+            }
+        }
+        if (successText) showToast(successText, 'info');
+        return { ok: true, id: res.id };
+    }
+
+    async function handleClick(event) {
+        const target = event.target?.closest?.('[data-camp-action], [data-camp-select-lot]');
+        if (!target) {
+            if (event.target === root) close();
+            return;
+        }
+
+        const selectLot = target.getAttribute('data-camp-select-lot');
+        if (selectLot) {
+            selectedLotId = selectLot;
+            renderCurrentView();
+            return;
+        }
+
+        const action = target.getAttribute('data-camp-action');
+        if (!action) return;
+
+        if (action === 'close') {
+            close();
+            return;
+        }
+        if (action === 'open-reader') {
+            if (typeof onOpenReader === 'function') await onOpenReader();
+            return;
+        }
+        if (action === 'clock-advance') {
+            const steps = Math.max(1, Math.min(4, Number(target.getAttribute('data-steps')) || 1));
+            const reason = target.getAttribute('data-reason') || (steps === 1 ? '营地休整' : '结束今日');
+            await enqueueCampOp({ v: 1, op: 'clock', advance: steps, reason }, `${reason}（+${steps} 段）`);
+            return;
+        }
+        if (action === 'build-start') {
+            const lotId = target.getAttribute('data-lot-id');
+            const buildingId = target.getAttribute('data-building-id');
+            const name = target.getAttribute('data-building-name') || buildingId;
+            await enqueueCampOp({ v: 1, op: 'build-start', lotId, buildingId }, `已开工：${name}`);
+            return;
+        }
+        if (action === 'build-upgrade') {
+            const lotId = target.getAttribute('data-lot-id');
+            await enqueueCampOp({ v: 1, op: 'build-upgrade', lotId }, '已开始升级');
+            return;
+        }
+        if (action === 'build-cancel') {
+            const lotId = target.getAttribute('data-lot-id');
+            await enqueueCampOp({ v: 1, op: 'build-cancel', lotId }, '已取消施工并退还资源');
+            return;
+        }
+        if (action === 'assign-worker') {
+            const post = target.getAttribute('data-post');
+            const select = root?.querySelector(`[data-camp-assign-select="${post}"]`);
+            const survivorId = select ? String(select.value || '').trim() : '';
+            if (!survivorId) {
+                showToast('请先选择可指派的成员', 'bad');
+                return;
+            }
+            await enqueueCampOp({ v: 1, op: 'assign', survivorId, post }, `已指派 ${survivorId}`);
+            return;
+        }
+        if (action === 'unassign-worker') {
+            const survivorId = target.getAttribute('data-survivor-id');
+            if (!survivorId) return;
+            await enqueueCampOp({ v: 1, op: 'unassign', survivorId }, `已撤回 ${survivorId}`);
+            return;
+        }
+        if (action === 'remove-draft') {
+            const itemId = target.getAttribute('data-draft-id');
+            if (!itemId || !lastView?.scope || !draftsStore) return;
+            await draftsStore.removeOp(lastView.scope, itemId);
+            await refresh();
+            showToast('已撤销该待提交操作', 'info');
+        }
+    }
+
+    function renderLotDetailHtml(view) {
+        const { config, preview } = view;
+        const camp = preview.camp;
+        const clock = preview.clock;
+        const lotIds = Object.keys(camp.lots || {});
+        if (!selectedLotId || !camp.lots[selectedLotId]) {
+            selectedLotId = lotIds.find((id) => camp.lots[id].ring === 1 && !camp.lots[id].building)
+                || lotIds[0]
+                || null;
+        }
+        const lot = selectedLotId ? camp.lots[selectedLotId] : null;
+        if (!lot) {
+            return '<div class="igs-camp-section"><div class="igs-camp-section-title">暂无可选地块</div></div>';
+        }
+
+        const bDefs = getBuildingDefsMap(config);
+        const resDefs = getResourceDefsMap(config);
+        const roster = resolveCampRoster(preview, getAbilityScore);
+        const assignments = camp.assignments || {};
+
+        let headThumbHtml;
+        if (!lot.unlocked) {
+            headThumbHtml = tileArtImg('locked', 24, 'igs-camp-head-art');
+        } else if (lot.building) {
+            const bDef = bDefs.get(lot.building.buildingId);
+            headThumbHtml = buildingArtImg(lot.building.buildingId, bDef?.category, 24, 'igs-camp-head-art');
+        } else if (lot.project) {
+            const pDef = bDefs.get(lot.project.buildingId);
+            headThumbHtml = buildingArtImg(lot.project.buildingId, pDef?.category, 24, 'igs-camp-head-art');
+        } else {
+            headThumbHtml = tileArtImg('empty', 24, 'igs-camp-head-art');
+        }
+
+        const lotHeader = `
+          <div class="igs-camp-section-head">
+            <div class="igs-camp-section-title">
+              ${headThumbHtml}
+              <span>${escapeHtml(lot.label || lot.id)}</span>
+            </div>
+            <span class="igs-camp-tag" data-tone="${lot.unlocked ? 'accent' : 'bad'}">R${lot.ring} · ${lot.unlocked ? '已解锁' : '未解锁'}</span>
+          </div>
+        `;
+
+        // 1. 未解锁外环
+        if (!lot.unlocked) {
+            return `
+              <div class="igs-camp-section">
+                ${lotHeader}
+                <div class="igs-camp-feature-banner">
+                  ${tileArtImg('locked', 56, 'igs-camp-card-art')}
+                  <div class="igs-camp-feature-info">
+                    <span class="igs-camp-tag" data-tone="bad">封锁区域 · R${lot.ring}</span>
+                    <div class="igs-camp-reason">需升级围墙解锁至第 ${lot.ring} 环（当前已解锁 R${camp.unlockedRing}）</div>
+                  </div>
+                </div>
+              </div>
+            `;
+        }
+
+        const blocks = [];
+
+        // 2. 在建 / 升级中项目
+        if (lot.project && lot.project.status === 'building') {
+            const proj = lot.project;
+            const pDef = bDefs.get(proj.buildingId);
+            const buildPost = `build:${lot.id}`;
+            const activeWorkers = Array.isArray(proj.workers) ? proj.workers : [];
+            const refundRate = proj.progress === 0 ? '100%' : '50%';
+            const candidates = roster.filter((m) => assignments[m.id] !== buildPost);
+
+            const workerRows = activeWorkers.length
+                ? activeWorkers.map((wId) => {
+                    const m = roster.find((x) => x.id === wId) || { id: wId, name: wId, abilityScore: () => 10 };
+                    const score = m.abilityScore('str');
+                    const mult = abilityEfficiencyMultiplier(score);
+                    return `
+                      <div class="igs-camp-worker-row">
+                        <span class="igs-camp-worker-info">${uiArtImg('hammer', 22, 'igs-camp-mini-art')} <strong>${escapeHtml(m.name)}</strong> <span class="igs-camp-tag">STR ${score} · ×${mult.toFixed(2)}</span></span>
+                        <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="unassign-worker" data-survivor-id="${escapeHtml(wId)}">撤回</button>
+                      </div>
+                    `;
+                }).join('')
+                : '<div class="igs-camp-reason">当前无人施工，跨日将顺延（保留已有进度）</div>';
+
+            const assignBar = candidates.length
+                ? `
+                  <div class="igs-camp-assign-bar">
+                    <select class="igs-camp-select" data-camp-assign-select="${escapeHtml(buildPost)}">
+                      ${candidates.map((m) => {
+                          const score = m.abilityScore('str');
+                          const mult = abilityEfficiencyMultiplier(score);
+                          const cur = assignments[m.id] ? `（原：${assignments[m.id]}）` : '（闲置）';
+                          return `<option value="${escapeHtml(m.id)}">${escapeHtml(`${m.name} · STR ${score} ×${mult.toFixed(2)} ${cur}`)}</option>`;
+                      }).join('')}
+                    </select>
+                    <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="assign-worker" data-post="${escapeHtml(buildPost)}">指派施工</button>
+                  </div>
+                `
+                : '';
+
+            blocks.push(`
+              <div class="igs-camp-section">
+                ${lotHeader}
+                <div class="igs-camp-feature-banner">
+                  ${buildingArtImg(proj.buildingId, pDef?.category, 56, 'igs-camp-card-art')}
+                  <div class="igs-camp-feature-info">
+                    <div class="igs-camp-kv-row">
+                      <span class="igs-camp-tag" data-tone="accent">${proj.kind === 'upgrade' ? '升级施工中' : '新建施工中'}：${escapeHtml(pDef?.name || proj.buildingId)} Lv.${proj.targetLevel}</span>
+                      <span class="igs-camp-tag">进度 ${proj.progress}/${proj.buildDays} 天</span>
+                      <span class="igs-camp-tag">日建造力 ${formatNumber(proj.buildPower)}</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="igs-camp-worker-list">${workerRows}</div>
+                ${assignBar}
+                <div>
+                  <button type="button" class="igs-camp-btn" data-variant="danger" data-camp-action="build-cancel" data-lot-id="${escapeHtml(lot.id)}">取消施工（退还 ${refundRate}）</button>
+                </div>
+              </div>
+            `);
+        }
+
+        // 3. 已建成建筑详情 + 生产岗派工 + 升级入口
+        if (lot.building) {
+            const bDef = bDefs.get(lot.building.buildingId);
+            const curLv = lot.building.level || 1;
+            const lvDef = bDef?.levels?.[curLv - 1];
+            const nextLvDef = bDef?.levels?.[curLv] || null;
+            const slots = Number(lvDef?.workerSlots) || 0;
+            const abKey = bDef?.ability || 'str';
+            const effectTags = summarizeEffects(lvDef, resDefs);
+
+            let workerSection = '';
+            if (slots > 0) {
+                const post = lot.id;
+                const activeWorkers = Array.isArray(lot.workers) ? lot.workers : [];
+                const candidates = roster.filter((m) => assignments[m.id] !== post);
+                const rows = activeWorkers.length
+                    ? activeWorkers.map((wId) => {
+                        const m = roster.find((x) => x.id === wId) || { id: wId, name: wId, abilityScore: () => 10 };
+                        const score = m.abilityScore(abKey);
+                        const mult = abilityEfficiencyMultiplier(score);
+                        return `
+                          <div class="igs-camp-worker-row">
+                            <span class="igs-camp-worker-info">${uiArtImg('people', 22, 'igs-camp-mini-art')} <strong>${escapeHtml(m.name)}</strong> <span class="igs-camp-tag">${ABILITY_LABEL[abKey] || abKey} ${score} · ×${mult.toFixed(2)}</span></span>
+                            <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="unassign-worker" data-survivor-id="${escapeHtml(wId)}">撤回</button>
+                          </div>
+                        `;
+                    }).join('')
+                    : '<div class="igs-camp-reason">暂无值守人员（当前效率 ×0.00）</div>';
+
+                const assignBar = activeWorkers.length < slots && candidates.length
+                    ? `
+                      <div class="igs-camp-assign-bar">
+                        <select class="igs-camp-select" data-camp-assign-select="${escapeHtml(post)}">
+                          ${candidates.map((m) => {
+                              const score = m.abilityScore(abKey);
+                              const mult = abilityEfficiencyMultiplier(score);
+                              const cur = assignments[m.id] ? `（原：${assignments[m.id]}）` : '（闲置）';
+                              return `<option value="${escapeHtml(m.id)}">${escapeHtml(`${m.name} · ${abKey.toUpperCase()} ${score} ×${mult.toFixed(2)} ${cur}`)}</option>`;
+                          }).join('')}
+                        </select>
+                        <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="assign-worker" data-post="${escapeHtml(post)}">派工值守</button>
+                      </div>
+                    `
+                    : '';
+
+                workerSection = `
+                  <div class="igs-camp-kv-row">
+                    <span class="igs-camp-tag" data-tone="${lot.efficiencyMult > 0 ? 'good' : 'bad'}">岗位 ${activeWorkers.length}/${slots} · 效率 ×${Number(lot.efficiencyMult || 0).toFixed(2)}</span>
+                    <span class="igs-camp-tag">关联属性：${ABILITY_LABEL[abKey] || abKey}</span>
+                  </div>
+                  <div class="igs-camp-worker-list">${rows}</div>
+                  ${assignBar}
+                `;
+            }
+
+            let upgradeSection = '';
+            if (nextLvDef && !lot.project) {
+                const probe = applyBuildUpgrade(cloneCampForProbe(camp), config, { v: 1, op: 'build-upgrade', lotId: lot.id }, { day: clock.day });
+                const nextEffects = summarizeEffects(nextLvDef, resDefs);
+                upgradeSection = `
+                  <div class="igs-camp-build-card" data-disabled="${probe.ok ? '0' : '1'}">
+                    <div class="igs-camp-build-card-body">
+                      <div class="igs-camp-build-top">
+                        <span class="igs-camp-build-name">▲ 升级至 Lv.${nextLvDef.level} <span class="igs-camp-tag">${nextLvDef.buildDays} 天</span></span>
+                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="build-upgrade" data-lot-id="${escapeHtml(lot.id)}" ${probe.ok ? '' : 'disabled'}>开工升级</button>
+                      </div>
+                      <div class="igs-camp-kv-row">${renderCostPills(nextLvDef.cost, camp.resources, resDefs)}</div>
+                      <div class="igs-camp-kv-row">${nextEffects.map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}</div>
+                      ${probe.ok ? '' : `<div class="igs-camp-reason">${escapeHtml(probe.message || probe.reason)}</div>`}
+                    </div>
+                  </div>
+                `;
+            }
+
+            blocks.push(`
+              <div class="igs-camp-section">
+                ${lot.project ? '' : lotHeader}
+                <div class="igs-camp-feature-banner">
+                  ${buildingArtImg(lot.building.buildingId, bDef?.category, 56, 'igs-camp-card-art')}
+                  <div class="igs-camp-feature-info">
+                    <div class="igs-camp-kv-row">
+                      <span class="igs-camp-tag" data-tone="accent">${escapeHtml(bDef?.name || lot.building.buildingId)} Lv.${curLv}</span>
+                      ${effectTags.map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}
+                    </div>
+                  </div>
+                </div>
+                ${workerSection}
+                ${upgradeSection}
+              </div>
+            `);
+        }
+
+        // 4. 空地块：列出本环可建造建筑目录（带 60×60 建筑厚涂原画缩略图）
+        if (!lot.building && !lot.project) {
+            const buildCards = (config.buildings || [])
+                .filter((bDef) => bDef.ring == null || bDef.ring === lot.ring)
+                .map((bDef) => {
+                    const lv1 = bDef.levels?.[0];
+                    if (!lv1) return '';
+                    const probe = applyBuildStart(
+                        cloneCampForProbe(camp),
+                        config,
+                        { v: 1, op: 'build-start', lotId: lot.id, buildingId: bDef.id },
+                        { day: clock.day },
+                    );
+                    const effects = summarizeEffects(lv1, resDefs);
+                    return `
+                      <div class="igs-camp-build-card" data-disabled="${probe.ok ? '0' : '1'}" data-camp-build-option="${escapeHtml(bDef.id)}">
+                        ${buildingArtImg(bDef.id, bDef.category, 60, 'igs-camp-card-art')}
+                        <div class="igs-camp-build-card-body">
+                          <div class="igs-camp-build-top">
+                            <span class="igs-camp-build-name">${escapeHtml(bDef.name)} <span class="igs-camp-tag">${lv1.buildDays === 0 ? '即时' : `${lv1.buildDays}天`}</span></span>
+                            <button
+                              type="button"
+                              class="igs-camp-btn"
+                              data-variant="primary"
+                              data-size="sm"
+                              data-camp-action="build-start"
+                              data-lot-id="${escapeHtml(lot.id)}"
+                              data-building-id="${escapeHtml(bDef.id)}"
+                              data-building-name="${escapeHtml(bDef.name)}"
+                              ${probe.ok ? '' : 'disabled'}
+                            >建造</button>
+                          </div>
+                          <div class="igs-camp-kv-row">${renderCostPills(lv1.cost, camp.resources, resDefs)}</div>
+                          <div class="igs-camp-kv-row">${effects.map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}</div>
+                          ${probe.ok ? '' : `<div class="igs-camp-reason">${escapeHtml(probe.message || probe.reason)}</div>`}
+                        </div>
+                      </div>
+                    `;
+                }).join('');
+
+            blocks.push(`
+              <div class="igs-camp-section">
+                ${lotHeader}
+                <div class="igs-camp-build-list">
+                  ${buildCards || '<div class="igs-camp-reason">该环暂无可建建筑</div>'}
+                </div>
+              </div>
+            `);
+        }
+
+        return blocks.join('');
+    }
+
+    function renderPendingDrawerHtml(view) {
+        const items = Array.isArray(view.pendingItems) ? view.pendingItems : [];
+        const rows = items.length
+            ? items.map((item) => `
+              <div class="igs-camp-pending-item" data-camp-pending-id="${escapeHtml(item.id)}">
+                <span>${escapeHtml(formatPendingOpLabel(item.op, view.config))}</span>
+                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="remove-draft" data-draft-id="${escapeHtml(item.id)}">撤销</button>
+              </div>
+            `).join('')
+            : '<div class="igs-camp-kv-row"><span class="igs-camp-tag">暂无待归档草稿 · 所有建设部署已即时生效</span></div>';
+
+        return `
+          <div class="igs-camp-pending-drawer" data-camp-pending-count="${items.length}">
+            <div class="igs-camp-pending-head">
+              <span class="igs-camp-section-title">待归档操作（${items.length}）</span>
+              <span class="igs-camp-tag">下次探索自动随回合归档</span>
+            </div>
+            <div class="igs-camp-pending-list">${rows}</div>
+          </div>
+        `;
+    }
+
+    function renderCurrentView() {
+        const el = ensureMounted();
+        if (!el) return;
+        if (!lastView || !lastView.ok) {
+            const msg = lastView?.errors?.[0]?.message || lastView?.reason || '未检测到有效的 survival_config 卡片配置。';
+            el.innerHTML = `
+              <div class="igs-camp-shell">
+                <div class="igs-camp-header">
+                  <div class="igs-camp-title-row">
+                    <span class="igs-camp-hazard-bar"></span>
+                    <h2 class="igs-camp-title">营地部署</h2>
+                  </div>
+                  <button type="button" class="igs-camp-btn" data-camp-action="close">× 关闭</button>
+                </div>
+                <div class="igs-camp-detail-scroll">
+                  <div class="igs-camp-section">
+                    <div class="igs-camp-reason">${escapeHtml(msg)}</div>
+                  </div>
+                </div>
+                <div class="igs-camp-toast" data-camp-toast data-show="0"></div>
+              </div>
+            `;
+            return;
+        }
+
+        const { config, preview, snapshot } = lastView;
+        const camp = preview.camp;
+        const clock = preview.clock;
+        const slotName = TIME_SLOTS[clock.slotIndex] || clock.slotName || '清晨';
+        const remainingSlotsToday = Math.max(1, TIME_SLOTS.length - (clock.slotIndex || 0));
+        const dailyNet = estimateDailyNet(camp, config, preview.startConfig?.difficulty);
+        const morale = Math.max(0, Math.min(100, Math.round(Number(camp.morale) || 0)));
+        const moraleTier = morale >= 55 ? 'good' : (morale >= 30 ? 'warn' : 'bad');
+        const isExploreBusy = snapshot?.status === 'busy' || snapshot?.status === 'preparing';
+
+        const resourceChips = (config.resources || []).map((r) => {
+            const val = Number(camp.resources?.[r.id]) || 0;
+            const delta = Number(dailyNet[r.id]) || 0;
+            const sign = delta > 0 ? 'pos' : (delta < 0 ? 'neg' : 'zero');
+            const deltaText = delta === 0 ? '±0/日' : `${delta > 0 ? '+' : ''}${formatNumber(delta)}/日`;
+            return `
+              <div class="igs-camp-chip" data-camp-res="${escapeHtml(r.id)}">
+                ${resourceArtImg(r.icon || r.id, 18, 'igs-camp-hud-art')}
+                <span class="igs-chip-label">${escapeHtml(r.name)}</span>
+                <span class="igs-chip-val">${formatNumber(val)}</span>
+                <span class="igs-chip-delta" data-sign="${sign}">${deltaText}</span>
+              </div>
+            `;
+        }).join('');
+
+        el.innerHTML = `
+          <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}">
+            <div class="igs-camp-header">
+              <div class="igs-camp-title-row">
+                <span class="igs-camp-hazard-bar"></span>
+                <h2 class="igs-camp-title">营地部署</h2>
+                <span class="igs-camp-clock-badge">第 ${clock.day} 天 · ${escapeHtml(slotName)}</span>
+                <span class="igs-camp-explore-tag" data-busy="${isExploreBusy ? '1' : '0'}"><span class="igs-camp-status-dot"></span>${isExploreBusy ? '探索生成中 · 建设可用' : '纯程序即时生效'}</span>
+              </div>
+              <div class="igs-camp-header-actions">
+                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="clock-advance" data-steps="1" data-reason="营地休整">休整 +1 段</button>
+                <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日">结束今日 (+${remainingSlotsToday})</button>
+                ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-reader">阅读正文</button>' : ''}
+                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close">× 关闭</button>
+              </div>
+            </div>
+
+            <div class="igs-camp-hud">
+              <div class="igs-camp-metrics">
+                <div class="igs-camp-chip" data-camp-metric="morale">
+                  ${uiArtImg('morale', 18, 'igs-camp-hud-art')}
+                  <span class="igs-chip-label">士气</span>
+                  <span class="igs-chip-val">${morale}</span>
+                  <span class="igs-camp-morale-bar"><span class="igs-camp-morale-fill" data-tier="${moraleTier}" style="width:${morale}%"></span></span>
+                </div>
+                <div class="igs-camp-chip" data-camp-metric="defense">
+                  ${uiArtImg('shield', 18, 'igs-camp-hud-art')}
+                  <span class="igs-chip-label">防御</span>
+                  <span class="igs-chip-val">${formatNumber(camp.defense)}</span>
+                </div>
+                <div class="igs-camp-chip" data-camp-metric="beds">
+                  ${uiArtImg('bed', 18, 'igs-camp-hud-art')}
+                  <span class="igs-chip-label">床位</span>
+                  <span class="igs-chip-val">${camp.memberCount}/${camp.beds}</span>
+                </div>
+              </div>
+              <div class="igs-camp-resources">${resourceChips}</div>
+            </div>
+
+            <div class="igs-camp-body">
+              <div class="igs-camp-map-pane">
+                ${renderRingMapHtml({ camp, config, selectedLotId })}
+              </div>
+              <div class="igs-camp-side-pane">
+                <div class="igs-camp-detail-scroll">
+                  ${renderLotDetailHtml(lastView)}
+                </div>
+                ${renderPendingDrawerHtml(lastView)}
+              </div>
+            </div>
+
+            <div class="igs-camp-toast" data-camp-toast data-show="0"></div>
+          </div>
+        `;
+    }
+
+    function updateLauncherBadge() {
+        if (!launcher) return;
+        const badge = launcher.querySelector('[data-camp-launcher-badge]');
+        if (!badge) return;
+        const count = lastView?.pendingItems?.length || 0;
+        if (count > 0) {
+            badge.textContent = `${count}`;
+            badge.style.display = '';
+        } else {
+            badge.textContent = '';
+            badge.style.display = 'none';
+        }
+    }
+
+    function mountLauncher(container = null) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        const d = doc();
+        if (!d) return { ok: false, reason: 'no-document' };
+        ensureStyle(d);
+        const host = container || d.body;
+        if (!host) return { ok: false, reason: 'no-mount-target' };
+        if (launcher && launcher.parentNode) launcher.parentNode.removeChild(launcher);
+        launcher = d.createElement('button');
+        launcher.type = 'button';
+        launcher.id = CAMP_LAUNCHER_ID;
+        launcher.setAttribute('data-survival-camp-launcher', '1');
+        launcher.innerHTML = `${uiArtImg('camp', 18, 'igs-camp-hud-art')}<span>营地部署</span><span class="igs-camp-launcher-badge" data-camp-launcher-badge style="display:none"></span>`;
+        launcher.addEventListener('click', () => { void toggle(); });
+        host.appendChild(launcher);
+        updateLauncherBadge();
+        return { ok: true, element: launcher };
+    }
+
+    async function refresh(refreshOptions = {}) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        const seq = ++refreshSeq;
+        if (typeof replayCampWithDrafts !== 'function') {
+            lastView = { ok: false, reason: 'replay-provider-missing' };
+            if (isOpen) renderCurrentView();
+            updateLauncherBadge();
+            return lastView;
+        }
+        const mergedOpts = { ...stickyReplayOptions, ...(refreshOptions && typeof refreshOptions === 'object' ? refreshOptions : {}) };
+        const view = await replayCampWithDrafts(mergedOpts);
+        if (destroyed || seq !== refreshSeq) return view;
+        lastView = view;
+        if (isOpen) renderCurrentView();
+        updateLauncherBadge();
+        return view;
+    }
+
+    async function open(openOptions = {}) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        const el = ensureMounted();
+        if (!el) return { ok: false, reason: 'document-unavailable' };
+        if (openOptions.lotId) selectedLotId = String(openOptions.lotId);
+        if (openOptions && typeof openOptions === 'object') {
+            stickyReplayOptions = {};
+            if (openOptions.config) stickyReplayOptions.config = openOptions.config;
+            if (openOptions.cardOverride) stickyReplayOptions.cardOverride = openOptions.cardOverride;
+            if (openOptions.handlers) stickyReplayOptions.handlers = openOptions.handlers;
+        }
+        isOpen = true;
+        el.setAttribute('data-open', '1');
+        return refresh(openOptions);
+    }
+
+    function close() {
+        isOpen = false;
+        if (root) root.setAttribute('data-open', '0');
+        return { ok: true };
+    }
+
+    async function toggle(openOptions = {}) {
+        return isOpen ? close() : open(openOptions);
+    }
+
+    function getState() {
+        return {
+            open: isOpen,
+            selectedLotId,
+            pendingCount: lastView?.pendingItems?.length || 0,
+            day: lastView?.preview?.clock?.day ?? null,
+            slotIndex: lastView?.preview?.clock?.slotIndex ?? null,
+            morale: lastView?.preview?.camp?.morale ?? null,
+        };
+    }
+
+    if (logicalSource && typeof logicalSource.subscribe === 'function') {
+        offSource = logicalSource.subscribe(() => {
+            if (isOpen && !destroyed) void refresh();
+        });
+    }
+    if (draftsStore && typeof draftsStore.subscribe === 'function') {
+        offDrafts = draftsStore.subscribe(() => {
+            if (isOpen && !destroyed) void refresh();
+        });
+    }
+
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        isOpen = false;
+        if (toastTimer != null) clearTimeout(toastTimer);
+        if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } }
+        if (typeof offDrafts === 'function') { try { offDrafts(); } catch { /* ignore */ } }
+        if (root) {
+            root.removeEventListener('click', handleClick);
+            root.remove();
+            root = null;
+        }
+        if (launcher) {
+            launcher.remove();
+            launcher = null;
+        }
+    }
+
+    return {
+        open,
+        close,
+        toggle,
+        refresh,
+        mountLauncher,
+        getState,
+        destroy,
+    };
+}
+
+__igsDefine(exports, "estimateDailyNet", () => estimateDailyNet);
+__igsDefine(exports, "resolveCampRoster", () => resolveCampRoster);
+__igsDefine(exports, "formatPendingOpLabel", () => formatPendingOpLabel);
+__igsDefine(exports, "createCampPanel", () => createCampPanel);
+});
+__igsRegister("src/visual/survival/camp-panel-icons.js", function(module, exports, require) {
+// 营地面板正规游戏美术素材表（WebP 厚涂废土写实风格，零 SVG 简笔画）。
+// 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
+
+const CAMP_ART_FILES = Object.freeze({
+    terrain: new URL('./survival-camp/terrain-map.webp', import.meta.url).href,
+    // 建筑插画
+    core: new URL('./survival-camp/b-core.webp', import.meta.url).href,
+    shelter: new URL('./survival-camp/b-shelter.webp', import.meta.url).href,
+    well: new URL('./survival-camp/b-well.webp', import.meta.url).href,
+    garden: new URL('./survival-camp/b-garden.webp', import.meta.url).href,
+    medical: new URL('./survival-camp/b-medical.webp', import.meta.url).href,
+    wall: new URL('./survival-camp/b-wall.webp', import.meta.url).href,
+    defense: new URL('./survival-camp/b-defense.webp', import.meta.url).href,
+    facility: new URL('./survival-camp/b-facility.webp', import.meta.url).href,
+    // 资源道具图标
+    food: new URL('./survival-camp/res-food.webp', import.meta.url).href,
+    water: new URL('./survival-camp/res-water.webp', import.meta.url).href,
+    wood: new URL('./survival-camp/res-wood.webp', import.meta.url).href,
+    scrap: new URL('./survival-camp/res-scrap.webp', import.meta.url).href,
+    medicine: new URL('./survival-camp/res-medicine.webp', import.meta.url).href,
+    power: new URL('./survival-camp/res-power.webp', import.meta.url).href,
+    // HUD 指标与地块状态
+    morale: new URL('./survival-camp/ui-morale.webp', import.meta.url).href,
+    shield: new URL('./survival-camp/ui-defense.webp', import.meta.url).href,
+    bed: new URL('./survival-camp/ui-beds.webp', import.meta.url).href,
+    empty: new URL('./survival-camp/tile-empty.webp', import.meta.url).href,
+    lock: new URL('./survival-camp/tile-locked.webp', import.meta.url).href,
+    hammer: new URL('./survival-camp/ui-build.webp', import.meta.url).href,
+    people: new URL('./survival-camp/ui-worker.webp', import.meta.url).href,
+});
+
+function escapeAttr(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+function getTerrainMapUrl() {
+    return CAMP_ART_FILES.terrain;
+}
+
+// 优先按具体建筑 ID 精确匹配，其次按建筑分类兜底
+function getBuildingArtUrl(buildingId, category = 'facility') {
+    const id = String(buildingId || '').toLowerCase();
+    const cat = String(category || 'facility').toLowerCase();
+    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return CAMP_ART_FILES.core;
+    if (id.includes('well') || id.includes('water') || id.includes('pump')) return CAMP_ART_FILES.well;
+    if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return CAMP_ART_FILES.garden;
+    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return CAMP_ART_FILES.medical;
+    if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return CAMP_ART_FILES.wall;
+    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return CAMP_ART_FILES.defense;
+    if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return CAMP_ART_FILES.shelter;
+    if (cat === 'production') return CAMP_ART_FILES.facility;
+    return CAMP_ART_FILES.facility;
+}
+function getResourceArtUrl(iconOrId) {
+    const key = String(iconOrId || '').toLowerCase();
+    if (key.includes('food') || key.includes('ration') || key.includes('meal')) return CAMP_ART_FILES.food;
+    if (key.includes('water') || key.includes('aqua')) return CAMP_ART_FILES.water;
+    if (key.includes('wood') || key.includes('lumber') || key.includes('timber')) return CAMP_ART_FILES.wood;
+    if (key.includes('scrap') || key.includes('iron') || key.includes('metal') || key.includes('steel')) return CAMP_ART_FILES.scrap;
+    if (key.includes('med') || key.includes('drug') || key.includes('herb')) return CAMP_ART_FILES.medicine;
+    if (key.includes('power') || key.includes('elec') || key.includes('energy') || key.includes('fuel') || key.includes('battery')) return CAMP_ART_FILES.power;
+    return CAMP_ART_FILES.scrap;
+}
+function getUiArtUrl(kind) {
+    const key = String(kind || '').toLowerCase();
+    if (key === 'camp') return CAMP_ART_FILES.core;
+    if (CAMP_ART_FILES[key]) return CAMP_ART_FILES[key];
+    return CAMP_ART_FILES.facility;
+}
+
+function renderArtImg(src, size, cls = '', alt = '') {
+    const clsAttr = cls ? ` class="igs-camp-art-img ${escapeAttr(cls)}"` : ' class="igs-camp-art-img"';
+    return `<img${clsAttr} src="${escapeAttr(src)}" width="${size}" height="${size}" alt="${escapeAttr(alt)}" decoding="async" draggable="false">`;
+}
+function buildingArtImg(buildingId, category, size = 48, cls = '') {
+    return renderArtImg(getBuildingArtUrl(buildingId, category), size, cls);
+}
+function tileArtImg(kind, size = 48, cls = '') {
+    const src = kind === 'locked' ? CAMP_ART_FILES.lock : CAMP_ART_FILES.empty;
+    return renderArtImg(src, size, cls);
+}
+function resourceArtImg(iconOrId, size = 18, cls = '') {
+    return renderArtImg(getResourceArtUrl(iconOrId), size, cls);
+}
+function uiArtImg(name, size = 18, cls = '') {
+    return renderArtImg(getUiArtUrl(name), size, cls);
+}
+
+__igsDefine(exports, "getTerrainMapUrl", () => getTerrainMapUrl);
+__igsDefine(exports, "getBuildingArtUrl", () => getBuildingArtUrl);
+__igsDefine(exports, "getResourceArtUrl", () => getResourceArtUrl);
+__igsDefine(exports, "getUiArtUrl", () => getUiArtUrl);
+__igsDefine(exports, "buildingArtImg", () => buildingArtImg);
+__igsDefine(exports, "tileArtImg", () => tileArtImg);
+__igsDefine(exports, "resourceArtImg", () => resourceArtImg);
+__igsDefine(exports, "uiArtImg", () => uiArtImg);
+});
+__igsRegister("src/visual/survival/camp-panel-map.js", function(module, exports, require) {
+// 营地环形地块视图渲染器：采用俯视同心环废土基地原画底图 + 高清建筑厚涂缩略图节点（零 SVG 简笔画）。
+const { getBuildingDefsMap } = require("src/survival/camp-engine.js");
+const { buildingArtImg, getTerrainMapUrl, tileArtImg, uiArtImg } = require("src/visual/survival/camp-panel-icons.js");
+function escapeHtml(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+// 计算每个环的归一化半径（百分比，精准对应 terrain-map.webp：R0 中心 0%、R1 内环灯道 25%、R2 铁丝网外环 41%）
+function computeRingLayout(lots) {
+    const list = Object.values(lots || {});
+    const maxRing = list.reduce((acc, l) => Math.max(acc, Number(l?.ring) || 0), 0);
+    const radiusByRing = new Map([[0, 0]]);
+    if (maxRing === 1) {
+        radiusByRing.set(1, 27);
+    } else if (maxRing === 2) {
+        radiusByRing.set(1, 25);
+        radiusByRing.set(2, 41);
+    } else if (maxRing >= 3) {
+        for (let r = 1; r <= maxRing; r += 1) {
+            radiusByRing.set(r, 17 + ((r - 1) / (maxRing - 1)) * 25);
+        }
+    }
+
+    const byRing = new Map();
+    for (const lot of list) {
+        const r = Number(lot?.ring) || 0;
+        if (!byRing.has(r)) byRing.set(r, []);
+        byRing.get(r).push(lot);
+    }
+
+    const placed = [];
+    for (const [ring, group] of byRing.entries()) {
+        group.sort((a, b) => {
+            const aa = Number.isFinite(a.angle) ? a.angle : 9999;
+            const ba = Number.isFinite(b.angle) ? b.angle : 9999;
+            return aa - ba || String(a.id).localeCompare(String(b.id));
+        });
+        const radiusPct = radiusByRing.get(ring) ?? 39;
+        for (let i = 0; i < group.length; i += 1) {
+            const lot = group[i];
+            if (ring === 0) {
+                placed.push({ lot, xPct: 50, yPct: 50, angleDeg: 0, radiusPct: 0 });
+                continue;
+            }
+            // 屏幕极坐标：0° 正东（右）、90° 正南（下）、180° 正西（左）、270° 正北（上）
+            const angleDeg = Number.isFinite(lot.angle)
+                ? lot.angle
+                : i * (360 / group.length);
+            const rad = (angleDeg * Math.PI) / 180;
+            const xPct = 50 + Math.cos(rad) * radiusPct;
+            const yPct = 50 + Math.sin(rad) * radiusPct;
+            placed.push({ lot, xPct, yPct, angleDeg, radiusPct });
+        }
+    }
+
+    return { maxRing, radiusByRing, placed };
+}
+function renderRingMapHtml({ camp, config, selectedLotId = null } = {}) {
+    const bDefs = getBuildingDefsMap(config);
+    const layout = computeRingLayout(camp?.lots || {});
+    const unlockedRing = Number.isInteger(camp?.unlockedRing) ? camp.unlockedRing : 1;
+    const terrainUrl = getTerrainMapUrl();
+
+    // 若存在未解锁外环，仅用一层极淡的 CSS 环形封锁暗罩提示边界（非 SVG）
+    const outerLockedOverlay = layout.maxRing > unlockedRing
+        ? '<div class="igs-camp-ring-lock-band" aria-hidden="true"><span class="igs-camp-ring-lock-tag">外环 R2 · 未解锁</span></div>'
+        : '';
+
+    const nodes = layout.placed.map(({ lot, xPct, yPct }) => {
+        const isSelected = lot.id === selectedLotId;
+        const isLocked = !lot.unlocked;
+        const proj = lot.project && lot.project.status === 'building' ? lot.project : null;
+        const bDef = lot.building ? bDefs.get(lot.building.buildingId) : null;
+        const pDef = proj ? bDefs.get(proj.buildingId) : null;
+        const isEmpty = !lot.building && !proj;
+        const thumbSize = lot.ring === 0 ? 52 : 44;
+
+        let artHtml;
+        let cornerBadge = '';
+        let nameText;
+        let metaText;
+        let progressHtml = '';
+
+        if (isLocked) {
+            artHtml = tileArtImg('locked', thumbSize, 'igs-lot-thumb-img');
+            nameText = lot.label || lot.id;
+            metaText = `R${lot.ring} 封锁`;
+        } else if (proj) {
+            artHtml = buildingArtImg(proj.buildingId, pDef?.category || 'facility', thumbSize, 'igs-lot-thumb-img');
+            cornerBadge = `<span class="igs-lot-badge-icon">${uiArtImg('hammer', 16)}</span>`;
+            nameText = pDef?.name || proj.buildingId;
+            const workers = Array.isArray(proj.workers) ? proj.workers.length : 0;
+            const pct = proj.buildDays > 0 ? Math.min(100, Math.round((proj.progress / proj.buildDays) * 100)) : 100;
+            metaText = `${proj.kind === 'upgrade' ? '升' : '建'} ${proj.progress}/${proj.buildDays}天 · ${workers}人`;
+            progressHtml = `<div class="igs-lot-progress"><div class="igs-lot-progress-bar" style="width:${pct}%"></div></div>`;
+        } else if (lot.building) {
+            artHtml = buildingArtImg(lot.building.buildingId, bDef?.category || 'facility', thumbSize, 'igs-lot-thumb-img');
+            cornerBadge = `<span class="igs-lot-lv-badge">Lv.${lot.building.level}</span>`;
+            nameText = bDef?.name || lot.building.buildingId;
+            const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+            const slots = Number(lvDef?.workerSlots) || 0;
+            const workers = Array.isArray(lot.workers) ? lot.workers.length : 0;
+            metaText = slots > 0 ? `${workers}/${slots}人值守` : (lot.ring === 0 ? '营地核心' : '运行中');
+        } else {
+            artHtml = tileArtImg('empty', thumbSize, 'igs-lot-thumb-img');
+            nameText = lot.label || lot.id;
+            metaText = `空地 · R${lot.ring}`;
+        }
+
+        return `
+          <button
+            type="button"
+            class="igs-camp-lot-node"
+            data-camp-select-lot="${escapeHtml(lot.id)}"
+            data-ring="${lot.ring}"
+            data-selected="${isSelected ? '1' : '0'}"
+            data-locked="${isLocked ? '1' : '0'}"
+            data-empty="${isEmpty ? '1' : '0'}"
+            data-building-project="${proj ? '1' : '0'}"
+            style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;"
+            title="${escapeHtml(`${lot.label || lot.id}（${metaText}）`)}"
+          >
+            <span class="igs-lot-art-frame">
+              ${artHtml}
+              ${cornerBadge}
+            </span>
+            <span class="igs-lot-name">${escapeHtml(nameText)}</span>
+            <span class="igs-lot-meta">${escapeHtml(metaText)}</span>
+            ${progressHtml}
+          </button>
+        `;
+    }).join('');
+
+    return `
+      <div class="igs-camp-map-legend">
+        <span>已解锁 R0–R${unlockedRing}</span>
+        <span>围墙 Lv.${camp?.wallLevel || 0}</span>
+      </div>
+      <div class="igs-camp-ring-stage" data-camp-ring-stage>
+        <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="async" draggable="false">
+        ${outerLockedOverlay}
+        ${nodes}
+      </div>
+    `;
+}
+
+__igsDefine(exports, "computeRingLayout", () => computeRingLayout);
+__igsDefine(exports, "renderRingMapHtml", () => renderRingMapHtml);
+});
+__igsRegister("src/visual/survival/camp-panel-style.js", function(module, exports, require) {
+// 营地面板样式：复用 IGS 废土锈铁（wasteland-rust）视觉语言，搭配正规 WebP 游戏厚涂素材，兼容横屏与竖屏。
+const { WASTELAND_HAZARD, wastelandRust, wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
+const CAMP_PANEL_STYLE_ID = 'igs-survival-camp-panel-style';
+const CAMP_PANEL_ROOT_ID = 'igs-survival-camp-panel';
+const CAMP_LAUNCHER_ID = 'igs-survival-camp-launcher';
+
+const SOOT = '#161411';
+const PANEL_BG = '#221f1a';
+const CARD_BG = '#2b2721';
+const CARD_HOVER = '#353028';
+const BORDER = '#4a4236';
+const INK = '#ece3cf';
+const MUTED = '#b5a88f';
+const GOOD = '#67d387';
+const WARN = '#e3ae2f';
+const BAD = '#df6a54';
+const CAMP_PANEL_CSS = `
+/* 营地悬浮快捷入口（位于探索状态胶囊正上方，绝不被探索 busy 阻断） */
+#${CAMP_LAUNCHER_ID} {
+  position: fixed;
+  right: 14px;
+  bottom: 124px;
+  z-index: 2147482900;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border: 1px solid rgba(186, 134, 62, 0.56);
+  border-radius: 3px;
+  background: linear-gradient(180deg, rgba(59, 55, 47, 0.96), rgba(34, 31, 26, 0.97));
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 232, 194, 0.1);
+  color: ${INK};
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+}
+#${CAMP_LAUNCHER_ID}:hover {
+  border-color: ${WASTELAND_HAZARD};
+  color: #ffe2a6;
+}
+#${CAMP_LAUNCHER_ID} .igs-camp-launcher-badge {
+  padding: 1px 5px;
+  border: 1px solid rgba(227, 174, 47, 0.45);
+  border-radius: 2px;
+  background: rgba(20, 18, 15, 0.72);
+  color: ${WASTELAND_HAZARD};
+  font-size: 10.5px;
+}
+#${CAMP_LAUNCHER_ID} .igs-camp-hud-art {
+  width: 18px;
+  height: 18px;
+  border-radius: 2px;
+  object-fit: cover;
+  border: 1px solid rgba(227, 174, 47, 0.35);
+}
+@media (max-width: 640px) {
+  #${CAMP_LAUNCHER_ID} {
+    right: 10px;
+    bottom: 108px;
+    padding: 5px 9px;
+    font-size: 11.5px;
+  }
+}
+
+#${CAMP_PANEL_ROOT_ID} {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  z-index: 2147482950;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(11, 10, 8, 0.8);
+  box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: ${INK};
+}
+#${CAMP_PANEL_ROOT_ID}[data-open="1"] {
+  display: flex;
+}
+#${CAMP_PANEL_ROOT_ID} * {
+  box-sizing: border-box;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-art-img {
+  display: block;
+  object-fit: cover;
+  flex: 0 0 auto;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-hud-art {
+  width: 19px;
+  height: 19px;
+  border-radius: 2px;
+  border: 1px solid rgba(214, 198, 160, 0.22);
+  background: #191713;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mini-art {
+  width: 16px;
+  height: 16px;
+  border-radius: 2px;
+  border: 1px solid rgba(214, 198, 160, 0.2);
+  background: #191713;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-head-art {
+  width: 24px;
+  height: 24px;
+  border-radius: 2px;
+  border: 1px solid rgba(227, 174, 47, 0.35);
+  background: #171512;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-card-art {
+  width: 60px;
+  height: 60px;
+  border-radius: 2px;
+  border: 1.5px solid #14120f;
+  box-shadow: inset 0 0 0 1px rgba(255, 232, 190, 0.12), 0 2px 6px rgba(0, 0, 0, 0.45);
+  background: #171512;
+}
+
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell {
+  position: relative;
+  width: min(1160px, 100%);
+  height: min(770px, calc(100vh - 28px));
+  display: flex;
+  flex-direction: column;
+  border: 2px solid ${SOOT};
+  border-radius: 3px;
+  background:
+    radial-gradient(ellipse 32% 45% at 100% 100%, ${wastelandRust('.3')}, transparent 70%),
+    radial-gradient(ellipse 22% 38% at 0% 0%, ${wastelandRust('.22')}, transparent 70%),
+    linear-gradient(180deg, #302c25 0%, ${PANEL_BG} 36%, #1a1814 100%);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 236, 200, 0.08);
+  overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1px dashed rgba(214, 190, 150, 0.13);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+/* 顶部标题 + 时钟 + 核心状态 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid ${BORDER};
+  background: rgba(18, 16, 13, 0.78);
+  position: relative;
+  z-index: 2;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-hazard-bar {
+  width: 18px;
+  height: 10px;
+  background: ${wastelandStripes(4)};
+  flex: 0 0 auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: ${INK};
+  white-space: nowrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-clock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid rgba(227, 174, 47, 0.45);
+  border-radius: 2px;
+  background: rgba(227, 174, 47, 0.1);
+  color: ${WASTELAND_HAZARD};
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-explore-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid rgba(103, 211, 135, 0.45);
+  border-radius: 2px;
+  background: rgba(103, 211, 135, 0.1);
+  color: ${GOOD};
+  font-size: 11px;
+  white-space: nowrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-explore-tag[data-busy="1"] {
+  border-color: rgba(227, 174, 47, 0.65);
+  background: rgba(227, 174, 47, 0.12);
+  color: ${WARN};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* HUD 指标 + 资源带 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid ${BORDER};
+  background: rgba(26, 23, 19, 0.88);
+  position: relative;
+  z-index: 2;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-metrics,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-resources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 5px;
+  border: 1px solid ${BORDER};
+  border-radius: 2px;
+  background: ${CARD_BG};
+  font-size: 12px;
+  line-height: 1.2;
+  color: ${INK};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-label {
+  color: ${MUTED};
+  font-size: 11px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-val {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: ${MUTED};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta[data-sign="pos"] { color: ${GOOD}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta[data-sign="neg"] { color: ${BAD}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-morale-bar {
+  display: inline-block;
+  width: 48px;
+  height: 6px;
+  background: #14120f;
+  border: 1px solid ${SOOT};
+  overflow: hidden;
+  vertical-align: middle;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-morale-fill {
+  display: block;
+  height: 100%;
+  background: ${GOOD};
+  transition: width 0.2s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-morale-fill[data-tier="warn"] { background: ${WARN}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-morale-fill[data-tier="bad"] { background: ${BAD}; }
+
+/* 主体双栏（横屏左图右详情；竖屏上下） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(350px, 0.88fr);
+  position: relative;
+  z-index: 2;
+  overflow: hidden;
+}
+
+/* 左侧环形基地地形图容器 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border-right: 1px solid ${BORDER};
+  background: #161411;
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-legend {
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  z-index: 6;
+  display: flex;
+  gap: 8px;
+  padding: 2px 8px;
+  border: 1px solid rgba(74, 66, 54, 0.72);
+  border-radius: 2px;
+  background: rgba(18, 16, 13, 0.78);
+  font-size: 11px;
+  color: ${MUTED};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage {
+  position: relative;
+  width: min(510px, 100%, calc(100vh - 210px));
+  aspect-ratio: 1 / 1;
+  max-height: 100%;
+  border-radius: 50%;
+  overflow: visible;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-terrain-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  border: 2px solid rgba(74, 66, 54, 0.55);
+  box-shadow: inset 0 0 36px rgba(0, 0, 0, 0.65), 0 0 28px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  user-select: none;
+  filter: brightness(0.92) contrast(1.04);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-lock-band {
+  position: absolute;
+  inset: 2.5%;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(227, 174, 47, 0.28);
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-lock-tag {
+  padding: 1px 7px;
+  border: 1px solid rgba(74, 66, 54, 0.78);
+  border-radius: 2px;
+  background: rgba(18, 16, 13, 0.86);
+  color: #a89b84;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+/* 环形地块厚涂立牌节点 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 82px;
+  padding: 4px 4px 5px;
+  border: 1.5px solid #53493b;
+  border-radius: 3px;
+  background: linear-gradient(180deg, rgba(44, 39, 32, 0.94), rgba(24, 21, 17, 0.96));
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 232, 190, 0.12);
+  color: ${INK};
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  text-align: center;
+  z-index: 3;
+  transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node:hover {
+  border-color: rgba(227, 174, 47, 0.9);
+  transform: translate(-50%, -52%);
+  z-index: 6;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-selected="1"] {
+  border-color: ${WASTELAND_HAZARD};
+  box-shadow: 0 0 0 2px rgba(227, 174, 47, 0.55), 0 8px 18px rgba(0, 0, 0, 0.8);
+  z-index: 7;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] {
+  width: 90px;
+  border-color: rgba(227, 174, 47, 0.72);
+  background: linear-gradient(180deg, rgba(64, 48, 32, 0.95), rgba(28, 22, 17, 0.97));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-locked="1"] {
+  border-style: dashed;
+  border-color: rgba(104, 94, 78, 0.72);
+  background: rgba(22, 20, 17, 0.88);
+  color: #9e917d;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-locked="1"] .igs-lot-thumb-img {
+  filter: saturate(0.65) brightness(0.82);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-building-project="1"] {
+  border-color: rgba(227, 174, 47, 0.82);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-art-frame {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 2px;
+  overflow: hidden;
+  border: 1px solid rgba(18, 16, 13, 0.95);
+  box-shadow: inset 0 0 0 1px rgba(255, 232, 190, 0.14);
+  background: #171512;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] .igs-lot-art-frame {
+  width: 54px;
+  height: 54px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-lv-badge {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  padding: 0 3px;
+  border-radius: 1px;
+  background: rgba(16, 14, 11, 0.88);
+  border: 1px solid rgba(227, 174, 47, 0.55);
+  color: ${WASTELAND_HAZARD};
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-badge-icon {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 18px;
+  height: 18px;
+  border-radius: 2px;
+  overflow: hidden;
+  border: 1px solid rgba(227, 174, 47, 0.72);
+  background: #161411;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-badge-icon img {
+  width: 100%;
+  height: 100%;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-name {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.15;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-meta {
+  font-size: 9.5px;
+  color: ${MUTED};
+  line-height: 1.1;
+  white-space: nowrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-progress {
+  width: 100%;
+  height: 4px;
+  margin-top: 1px;
+  background: #14120f;
+  border: 1px solid ${SOOT};
+  overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-progress-bar {
+  height: 100%;
+  background: ${WASTELAND_HAZARD};
+}
+
+/* 右侧详情与待提交区 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-detail-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-section {
+  border: 1px solid ${BORDER};
+  border-radius: 2px;
+  background: rgba(24, 21, 17, 0.76);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(74, 66, 54, 0.6);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  color: ${INK};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-feature-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px;
+  border: 1px solid rgba(74, 66, 54, 0.65);
+  border-radius: 2px;
+  background: rgba(18, 16, 13, 0.62);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-feature-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tag {
+  padding: 1px 6px;
+  border: 1px solid ${BORDER};
+  border-radius: 2px;
+  font-size: 11px;
+  color: ${MUTED};
+  background: rgba(0, 0, 0, 0.3);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tag[data-tone="accent"] {
+  border-color: rgba(227, 174, 47, 0.55);
+  color: ${WASTELAND_HAZARD};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tag[data-tone="bad"] {
+  border-color: rgba(223, 106, 84, 0.55);
+  color: ${BAD};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tag[data-tone="good"] {
+  border-color: rgba(103, 211, 135, 0.55);
+  color: ${GOOD};
+}
+
+/* 可建建筑卡片（左原画缩略图 + 右参数与建造按钮） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card {
+  display: flex;
+  align-items: stretch;
+  gap: 9px;
+  padding: 7px 8px;
+  border: 1px solid ${BORDER};
+  border-radius: 2px;
+  background: ${CARD_BG};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card[data-disabled="1"] {
+  opacity: 0.62;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: ${INK};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-kv-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: ${MUTED};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-kv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px 1px 3px;
+  border: 1px solid rgba(74, 66, 54, 0.75);
+  border-radius: 2px;
+  background: rgba(16, 14, 12, 0.62);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-kv-pill[data-lack="1"] {
+  border-color: rgba(223, 106, 84, 0.6);
+  color: ${BAD};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-reason {
+  font-size: 11px;
+  color: ${BAD};
+}
+
+/* 工人指派行 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-worker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-worker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid rgba(74, 66, 54, 0.75);
+  border-radius: 2px;
+  background: ${CARD_BG};
+  font-size: 12px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-worker-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-assign-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid ${BORDER};
+  border-radius: 2px;
+  background: #1a1814;
+  color: ${INK};
+  font-size: 12px;
+}
+
+/* 按钮 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid ${BORDER};
+  border-radius: 2px;
+  background: ${CARD_BG};
+  color: ${INK};
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn:hover:not(:disabled) {
+  border-color: ${WASTELAND_HAZARD};
+  background: ${CARD_HOVER};
+  color: #ffe2a6;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"] {
+  border-color: rgba(227, 174, 47, 0.72);
+  background: rgba(150, 72, 30, 0.44);
+  color: #ffe8b5;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
+  background: rgba(176, 86, 36, 0.65);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="danger"] {
+  border-color: rgba(223, 106, 84, 0.55);
+  color: #f3b2a5;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-size="sm"] {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+/* 底部待提交草稿栏 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pending-drawer {
+  border-top: 1px solid ${BORDER};
+  background: rgba(19, 17, 14, 0.94);
+  padding: 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 158px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pending-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  max-height: 98px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pending-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid rgba(74, 66, 54, 0.65);
+  border-radius: 2px;
+  background: rgba(44, 40, 34, 0.75);
+  font-size: 11.5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border: 1px solid ${WASTELAND_HAZARD};
+  border-radius: 2px;
+  background: rgba(26, 23, 19, 0.96);
+  color: ${INK};
+  font-size: 12px;
+  z-index: 20;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-show="1"] { opacity: 1; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-tone="bad"] {
+  border-color: ${BAD};
+  color: #f6c9be;
+}
+
+/* 竖屏 / 小屏自适配 */
+@media (max-width: 780px) {
+  #${CAMP_PANEL_ROOT_ID} {
+    padding: 0;
+    align-items: stretch;
+    justify-content: flex-start;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell {
+    width: 100%;
+    height: 100%;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: 0;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-header {
+    padding: 8px 10px;
+    flex: 0 0 auto;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-hud {
+    padding: 6px 10px;
+    gap: 5px;
+    flex: 0 0 auto;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane {
+    flex: 0 0 auto;
+    border-right: 0;
+    border-bottom: 1px solid ${BORDER};
+    padding: 34px 8px 14px;
+    overflow: visible;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage {
+    width: min(338px, calc(100vw - 24px));
+    max-height: none;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node {
+    width: 68px;
+    padding: 3px 3px 4px;
+    gap: 2px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] {
+    width: 76px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-lot-art-frame {
+    width: 38px;
+    height: 38px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] .igs-lot-art-frame {
+    width: 44px;
+    height: 44px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-lot-name { font-size: 9.5px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-lot-meta { font-size: 9px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-card-art {
+    width: 52px;
+    height: 52px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-detail-scroll {
+    flex: 0 0 auto;
+    overflow: visible;
+    padding: 10px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-pending-drawer {
+    flex: 0 0 auto;
+    max-height: none;
+    padding: 8px 10px 14px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-pending-list {
+    max-height: none;
+    overflow: visible;
+  }
+}
+`.trim();
+
+__igsDefine(exports, "CAMP_PANEL_STYLE_ID", () => CAMP_PANEL_STYLE_ID);
+__igsDefine(exports, "CAMP_PANEL_ROOT_ID", () => CAMP_PANEL_ROOT_ID);
+__igsDefine(exports, "CAMP_LAUNCHER_ID", () => CAMP_LAUNCHER_ID);
+__igsDefine(exports, "CAMP_PANEL_CSS", () => CAMP_PANEL_CSS);
 });
 __igsRegister("src/scene/scene-state.js", function(module, exports, require) {
 const EMPTY_SCENE_STATE = Object.freeze({

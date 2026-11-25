@@ -112,7 +112,20 @@ const withCombatVfx = withEnemyAtlas.replace(COMBAT_VFX_ASSET_RE, (_match, rel) 
 const STICKER_ASSET_RE = /(?:\.\.?\/)+assets\/stickers\/(daimao|nga)\//g;
 const withStickers = withCombatVfx.replace(STICKER_ASSET_RE, (_match, dir) => `./stickers/${dir}/`);
 
-const skinAssets = await externalizeSkinAssets(withStickers, { srcRoot, distRoot, cache: stamps });
+const SURVIVAL_CAMP_ASSET_RE = /(?:\.\.?\/)+assets\/survival-camp\/([\w.-]+\.webp)/g;
+const withSurvivalCamp = withStickers.replace(SURVIVAL_CAMP_ASSET_RE, (_match, file) => `./survival-camp/${file}`);
+
+const survivalCampSrcDir = path.join(appRoot, 'assets', 'survival-camp');
+const survivalCampDistDir = path.join(distRoot, 'survival-camp');
+if (fs.existsSync(survivalCampSrcDir)) {
+    fs.mkdirSync(survivalCampDistDir, { recursive: true });
+    for (const entry of fs.readdirSync(survivalCampSrcDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.webp')) continue;
+        fs.copyFileSync(path.join(survivalCampSrcDir, entry.name), path.join(survivalCampDistDir, entry.name));
+    }
+}
+
+const skinAssets = await externalizeSkinAssets(withSurvivalCamp, { srcRoot, distRoot, cache: stamps });
 const bundle = inlineTypewriterAudio(skinAssets.bundle);
 
 // 生存版 CSS：复用字体声明和舞台基础布局规则。
