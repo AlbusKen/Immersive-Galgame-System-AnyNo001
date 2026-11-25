@@ -220,6 +220,10 @@ const SURVIVAL_API_TEMPLATE = `
     </div>
     <div class="igs-source-filter-note">{{survivalApiNote}}</div>
   </div>
+  <div class="igs-source-filter">
+    <div class="igs-source-filter-title">副 API 请求日志</div>
+    <div class="igs-image-log-list" data-survival-llm-log>{{survivalLlmLogList}}</div>
+  </div>
 </div>
 `.trim();
 

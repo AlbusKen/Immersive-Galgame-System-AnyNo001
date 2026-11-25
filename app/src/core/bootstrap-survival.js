@@ -50,7 +50,7 @@ import { createTraitCodexStore } from './stats-trait-runtime.js';
 import { writeCheckedStorage } from '../storage/checked-storage-write.js';
 import { isBackgroundGenerationActive } from '../host/background-generation.js';
 import { createIllustrationMessageHost } from '../host/illustration-message-host.js';
-import { createSecondaryLlm } from '../host/secondary-llm.js';
+import { createSecondaryLlmCallLog, createShujukuSecondaryLlm } from '../host/shujuku-secondary-llm.js';
 import { createModelRouteIdentity } from '../host/model-route-identity.js';
 import { createImageWorldInfoSource } from '../host/image-world-info.js';
 import { readWorldInfoByNames } from '../host/world-info-filter.js';
@@ -77,12 +77,10 @@ import {
     createImageBackend,
     createImageJobLog,
     createReaderImageService,
-    describeLlmReady,
     GENERATED_ASSET_UPDATED_EVENT,
     ILLUSTRATION_PROGRESS_EVENT,
     ILLUSTRATION_UPDATED_EVENT,
     IMAGE_ACTIVITY_EVENT,
-    LLM_CALL_LOG_STORAGE_KEY,
     normalizeAutoIllustrationSettings,
 } from '../stubs/generated-images.js';
 import { createAlphaMatte, createIndexedDbGeneratedAssetStore } from '../stubs/media-disabled.js';
@@ -168,6 +166,13 @@ export function bootstrapIGS(options = {}) {
     const illustrationMessageHost = options.illustrationMessageHost || createIllustrationMessageHost(globalObject, { readWorldInfoExclude });
     const peekBridge = () => ({ ...(state.legacyIgs && state.legacyIgs.bridge || {}), ...(state.config || {}) });
 
+    const readSecondaryPresetName = () => {
+        const bridge = peekBridge();
+        const raw = bridge && bridge.survival && typeof bridge.survival === 'object'
+            ? bridge.survival.secondaryPresetName : '';
+        return typeof raw === 'string' ? raw.trim() : '';
+    };
+
     // 禁用模块全部走 fail-closed 桩：不探测宿主、不启动轮询或写入禁用 IDB。
     const readerImageService = options.readerImageService || createReaderImageService();
     const imageBackend = options.imageBackend || createImageBackend();
@@ -177,11 +182,11 @@ export function bootstrapIGS(options = {}) {
     const alphaMatte = options.alphaMatte || createAlphaMatte();
     const itemCg = createItemAndCgServices();
     const imageJobLog = options.imageJobLog || createImageJobLog();
-    const llmCallLog = options.llmCallLog || createImageJobLog({
-        storage: storageLike,
-        storageKey: LLM_CALL_LOG_STORAGE_KEY,
+    const llmCallLog = options.llmCallLog || createSecondaryLlmCallLog();
+    const secondaryLlm = options.secondaryLlm || createShujukuSecondaryLlm(globalObject, {
+        getPresetName: readSecondaryPresetName,
+        log: llmCallLog,
     });
-    const secondaryLlm = options.secondaryLlm || createSecondaryLlm(globalObject, { fetch: options.fetch, log: llmCallLog });
     const media = createMediaRuntime(globalObject, { generatedAssetStore });
 
     const state = {
@@ -222,6 +227,7 @@ export function bootstrapIGS(options = {}) {
         generatedAssets: assetGenerationService,
         imageJobLog,
         llmCallLog,
+        secondaryLlm,
         hostAdapter,
         itemImages: itemCg.itemImages,
         cgGallery: itemCg.cgGallery,
@@ -269,11 +275,17 @@ export function bootstrapIGS(options = {}) {
         chatRecord: createCombatChatRecord(globalObject),
         pointsFloorRecord,
         send: (text, sendOptions) => typeAndSend(text, sendOptions),
-        request: (prompt, llm) => secondaryLlm.request(prompt, llm),
+        request: (prompt, llm) => secondaryLlm.request(prompt, {
+            ...(llm && typeof llm === 'object' ? llm : {}),
+            presetName: readSecondaryPresetName(),
+            leaseKey: (llm && llm.leaseKey) || 'combat',
+        }),
         retryDelays: [],
-        generationMaxRounds: 0,
         getReaderSettings: () => (getUnifiedSettingsSnapshot() || {}).readerSettings || {},
-        getAutoIllustration: () => normalizeAutoIllustrationSettings(peekBridge().autoIllustration),
+        getAutoIllustration: () => ({
+            ...normalizeAutoIllustrationSettings(peekBridge().autoIllustration),
+            llm: { source: 'tavern', presetName: readSecondaryPresetName() },
+        }),
         getSourceFilter: () => peekBridge().sourceFilter,
         getChatId: () => (typeof illustrationMessageHost.getChatId === 'function' ? illustrationMessageHost.getChatId() : ''),
         getUserName: () => (typeof illustrationMessageHost.getUserName === 'function' ? illustrationMessageHost.getUserName() : ''),
@@ -427,10 +439,18 @@ export function bootstrapIGS(options = {}) {
         onItemImageUpdated: itemCg.onItemImageUpdated,
         itemLedger: itemCg.itemLedger,
         requestMoodClassification({ system, user }, llmSettings) {
-            return secondaryLlm.request({ system, user }, llmSettings);
+            return secondaryLlm.request({ system, user }, {
+                ...(llmSettings && typeof llmSettings === 'object' ? llmSettings : {}),
+                presetName: readSecondaryPresetName(),
+                leaseKey: 'mood',
+            });
         },
         requestSecondaryText({ system, user }, llmSettings) {
-            return secondaryLlm.request({ system, user }, llmSettings);
+            return secondaryLlm.request({ system, user }, {
+                ...(llmSettings && typeof llmSettings === 'object' ? llmSettings : {}),
+                presetName: readSecondaryPresetName(),
+                leaseKey: 'reader',
+            });
         },
         readCardWorldbook: (names) => (typeof illustrationMessageHost.readCardWorldbook === 'function'
             ? illustrationMessageHost.readCardWorldbook(names) : []),
@@ -531,6 +551,8 @@ export function bootstrapIGS(options = {}) {
 
     publicApi = createPublicApi(app);
     publicApi.runtimeMode = 'survival';
+    publicApi.secondaryLlm = secondaryLlm;
+    publicApi.llmCallLog = llmCallLog;
     const openLatestAny = publicApi.openLatestAvailable;
     const openLatestQuiet = (...args) => (noChatOpen(globalObject)
         ? (notifyOpenFailure(globalObject, 'no-chat'), Promise.resolve({ ok: false, reason: 'no-chat', notified: true }))
@@ -722,9 +744,10 @@ export function bootstrapIGS(options = {}) {
         });
     };
 
-    const readStatsLlm = () => normalizeAutoIllustrationSettings({
-        llm: getUnifiedSettingsSnapshot()?.bridge?.autoIllustration?.llm,
-    }).llm;
+    const readStatsLlm = () => ({
+        source: 'openai',
+        presetName: readSecondaryPresetName(),
+    });
     const statsModelRoute = createModelRouteIdentity({
         getContext: resolveTavernContext,
         readConfig: () => ({ llm: readStatsLlm() }),
@@ -744,17 +767,15 @@ export function bootstrapIGS(options = {}) {
         isBackground: () => isBackgroundGenerationActive(),
         generationIdentity: () => chatStore.get(),
         generationRoute: statsModelRoute.get,
-        getBackgroundRequest: () => {
-            const llm = readStatsLlm();
-            if (!describeLlmReady(llm).ok) return null;
-            return (prompt, task = {}) => secondaryLlm.request({ system: prompt.system, user: prompt.user }, {
-                ...llm,
-                ...(task.signal && { signal: task.signal }),
-                ...(typeof task.shouldStart === 'function' && { shouldStart: task.shouldStart }),
-                ...(typeof task.onSlow === 'function' && { onSlow: task.onSlow }),
-                ...(typeof task.onRetry === 'function' && { onRetry: task.onRetry }),
-            });
-        },
+        getBackgroundRequest: () => (prompt, task = {}) => secondaryLlm.request(prompt, {
+            presetName: readSecondaryPresetName(),
+            leaseKey: task.leaseKey || 'stats',
+            ...(task.max_tokens ? { max_tokens: task.max_tokens } : {}),
+            ...(task.signal && { signal: task.signal }),
+            ...(typeof task.shouldStart === 'function' && { shouldStart: task.shouldStart }),
+            ...(typeof task.onSlow === 'function' && { onSlow: task.onSlow }),
+            ...(typeof task.onRetry === 'function' && { onRetry: task.onRetry }),
+        }),
         describePeople: describeStatsPeople,
         readSheetContext: createStatsSheetContext(globalObject, { resolveWorldInfo: statsWorldInfo, aliasesOf: aliasGroupOf }),
         plotSetting: () => '',

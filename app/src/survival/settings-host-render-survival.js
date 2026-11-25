@@ -35,6 +35,17 @@ export function createSettingsRenderer(deps) {
         }
         if (page === 'secondary-api') {
             const presetName = typeof survival.secondaryPresetName === 'string' ? survival.secondaryPresetName : '';
+            const logs = options && options.llmCallLog && typeof options.llmCallLog.list === 'function'
+                ? options.llmCallLog.list() : [];
+            const logHtml = logs.length
+                ? logs.map((e) => {
+                    const t = new Date(e.at || Date.now());
+                    const hh = String(t.getHours()).padStart(2, '0');
+                    const mm = String(t.getMinutes()).padStart(2, '0');
+                    const ss = String(t.getSeconds()).padStart(2, '0');
+                    return `<div class="igs-image-log-item is-${esc(e.level)}"><span class="igs-image-log-time">${hh}:${mm}:${ss}</span><span class="igs-image-log-msg">${esc(e.message)}</span></div>`;
+                }).join('')
+                : '<div class="igs-image-log-empty">暂无副 API 请求记录。</div>';
             return renderTemplate(getPageTemplate('secondary-api'), {
                 survivalSecondaryPresetField: field(
                     'bridge.survival.secondaryPresetName',
@@ -43,6 +54,7 @@ export function createSettingsRenderer(deps) {
                     '填写数据库 API 页已配置的 custom 预设名，用于数值与战斗等副请求（不读取或存储密钥）',
                 ),
                 survivalApiNote: '副请求统一经 AutoCardUpdaterAPI.callAI 调用，仅在零层快照 published 时放行。',
+                survivalLlmLogList: logHtml,
             });
         }
         return '';

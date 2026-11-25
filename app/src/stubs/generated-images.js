@@ -53,6 +53,7 @@ export function normalizeAutoIllustrationSettings(value) {
         },
         llm: {
             source: llm.source === 'openai' ? 'openai' : 'tavern',
+            presetName: str(llm.presetName),
             endpoint: str(llm.endpoint),
             apiKey: str(llm.apiKey),
             model: str(llm.model),

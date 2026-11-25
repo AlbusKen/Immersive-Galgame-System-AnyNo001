@@ -110,7 +110,7 @@ const { createTraitCodexStore } = require("src/core/stats-trait-runtime.js");
 const { writeCheckedStorage } = require("src/storage/checked-storage-write.js");
 const { isBackgroundGenerationActive } = require("src/host/background-generation.js");
 const { createIllustrationMessageHost } = require("src/host/illustration-message-host.js");
-const { createSecondaryLlm } = require("src/host/secondary-llm.js");
+const { createSecondaryLlmCallLog, createShujukuSecondaryLlm } = require("src/host/shujuku-secondary-llm.js");
 const { createModelRouteIdentity } = require("src/host/model-route-identity.js");
 const { createImageWorldInfoSource } = require("src/host/image-world-info.js");
 const { readWorldInfoByNames } = require("src/host/world-info-filter.js");
@@ -129,7 +129,7 @@ const { createCombatStoryContext } = require("src/host/combat-story-context.js")
 const { createStatsSheetContext } = require("src/host/stats-sheet-context.js");
 const { applyCombatRuleModifiers, combatExpansionEnabled, combatCooldownFloorsOf, combatGrammarEnabled, findPendingCombatReport, resolveChallengePromptSegment, resolveCombatNarrationSegment, resolveCombatPartySegment, resolveCombatPromptRule } = require("src/scene/combat-prompt.js");
 const { mergeCheckInputs, resolveCheckRollsSegment } = require("src/scene/check-rolls.js");const { featureDisabledAsync } = require("src/stubs/feature-disabled.js");
-const { createAssetGenerationService, createAutoIllustrationService, createImageBackend, createImageJobLog, createReaderImageService, describeLlmReady, GENERATED_ASSET_UPDATED_EVENT, ILLUSTRATION_PROGRESS_EVENT, ILLUSTRATION_UPDATED_EVENT, IMAGE_ACTIVITY_EVENT, LLM_CALL_LOG_STORAGE_KEY, normalizeAutoIllustrationSettings } = require("src/stubs/generated-images.js");
+const { createAssetGenerationService, createAutoIllustrationService, createImageBackend, createImageJobLog, createReaderImageService, GENERATED_ASSET_UPDATED_EVENT, ILLUSTRATION_PROGRESS_EVENT, ILLUSTRATION_UPDATED_EVENT, IMAGE_ACTIVITY_EVENT, normalizeAutoIllustrationSettings } = require("src/stubs/generated-images.js");
 const { createAlphaMatte, createIndexedDbGeneratedAssetStore } = require("src/stubs/media-disabled.js");
 const { createItemAndCgServices } = require("src/stubs/cg-gallery.js");
 const IGS_SURVIVAL_VERSION = '0.41.41-survival';
@@ -211,6 +211,13 @@ function bootstrapIGS(options = {}) {
     const illustrationMessageHost = options.illustrationMessageHost || createIllustrationMessageHost(globalObject, { readWorldInfoExclude });
     const peekBridge = () => ({ ...(state.legacyIgs && state.legacyIgs.bridge || {}), ...(state.config || {}) });
 
+    const readSecondaryPresetName = () => {
+        const bridge = peekBridge();
+        const raw = bridge && bridge.survival && typeof bridge.survival === 'object'
+            ? bridge.survival.secondaryPresetName : '';
+        return typeof raw === 'string' ? raw.trim() : '';
+    };
+
     // 禁用模块全部走 fail-closed 桩：不探测宿主、不启动轮询或写入禁用 IDB。
     const readerImageService = options.readerImageService || createReaderImageService();
     const imageBackend = options.imageBackend || createImageBackend();
@@ -220,11 +227,11 @@ function bootstrapIGS(options = {}) {
     const alphaMatte = options.alphaMatte || createAlphaMatte();
     const itemCg = createItemAndCgServices();
     const imageJobLog = options.imageJobLog || createImageJobLog();
-    const llmCallLog = options.llmCallLog || createImageJobLog({
-        storage: storageLike,
-        storageKey: LLM_CALL_LOG_STORAGE_KEY,
+    const llmCallLog = options.llmCallLog || createSecondaryLlmCallLog();
+    const secondaryLlm = options.secondaryLlm || createShujukuSecondaryLlm(globalObject, {
+        getPresetName: readSecondaryPresetName,
+        log: llmCallLog,
     });
-    const secondaryLlm = options.secondaryLlm || createSecondaryLlm(globalObject, { fetch: options.fetch, log: llmCallLog });
     const media = createMediaRuntime(globalObject, { generatedAssetStore });
 
     const state = {
@@ -265,6 +272,7 @@ function bootstrapIGS(options = {}) {
         generatedAssets: assetGenerationService,
         imageJobLog,
         llmCallLog,
+        secondaryLlm,
         hostAdapter,
         itemImages: itemCg.itemImages,
         cgGallery: itemCg.cgGallery,
@@ -312,11 +320,17 @@ function bootstrapIGS(options = {}) {
         chatRecord: createCombatChatRecord(globalObject),
         pointsFloorRecord,
         send: (text, sendOptions) => typeAndSend(text, sendOptions),
-        request: (prompt, llm) => secondaryLlm.request(prompt, llm),
+        request: (prompt, llm) => secondaryLlm.request(prompt, {
+            ...(llm && typeof llm === 'object' ? llm : {}),
+            presetName: readSecondaryPresetName(),
+            leaseKey: (llm && llm.leaseKey) || 'combat',
+        }),
         retryDelays: [],
-        generationMaxRounds: 0,
         getReaderSettings: () => (getUnifiedSettingsSnapshot() || {}).readerSettings || {},
-        getAutoIllustration: () => normalizeAutoIllustrationSettings(peekBridge().autoIllustration),
+        getAutoIllustration: () => ({
+            ...normalizeAutoIllustrationSettings(peekBridge().autoIllustration),
+            llm: { source: 'tavern', presetName: readSecondaryPresetName() },
+        }),
         getSourceFilter: () => peekBridge().sourceFilter,
         getChatId: () => (typeof illustrationMessageHost.getChatId === 'function' ? illustrationMessageHost.getChatId() : ''),
         getUserName: () => (typeof illustrationMessageHost.getUserName === 'function' ? illustrationMessageHost.getUserName() : ''),
@@ -470,10 +484,18 @@ function bootstrapIGS(options = {}) {
         onItemImageUpdated: itemCg.onItemImageUpdated,
         itemLedger: itemCg.itemLedger,
         requestMoodClassification({ system, user }, llmSettings) {
-            return secondaryLlm.request({ system, user }, llmSettings);
+            return secondaryLlm.request({ system, user }, {
+                ...(llmSettings && typeof llmSettings === 'object' ? llmSettings : {}),
+                presetName: readSecondaryPresetName(),
+                leaseKey: 'mood',
+            });
         },
         requestSecondaryText({ system, user }, llmSettings) {
-            return secondaryLlm.request({ system, user }, llmSettings);
+            return secondaryLlm.request({ system, user }, {
+                ...(llmSettings && typeof llmSettings === 'object' ? llmSettings : {}),
+                presetName: readSecondaryPresetName(),
+                leaseKey: 'reader',
+            });
         },
         readCardWorldbook: (names) => (typeof illustrationMessageHost.readCardWorldbook === 'function'
             ? illustrationMessageHost.readCardWorldbook(names) : []),
@@ -574,6 +596,8 @@ function bootstrapIGS(options = {}) {
 
     publicApi = createPublicApi(app);
     publicApi.runtimeMode = 'survival';
+    publicApi.secondaryLlm = secondaryLlm;
+    publicApi.llmCallLog = llmCallLog;
     const openLatestAny = publicApi.openLatestAvailable;
     const openLatestQuiet = (...args) => (noChatOpen(globalObject)
         ? (notifyOpenFailure(globalObject, 'no-chat'), Promise.resolve({ ok: false, reason: 'no-chat', notified: true }))
@@ -765,9 +789,10 @@ function bootstrapIGS(options = {}) {
         });
     };
 
-    const readStatsLlm = () => normalizeAutoIllustrationSettings({
-        llm: getUnifiedSettingsSnapshot()?.bridge?.autoIllustration?.llm,
-    }).llm;
+    const readStatsLlm = () => ({
+        source: 'openai',
+        presetName: readSecondaryPresetName(),
+    });
     const statsModelRoute = createModelRouteIdentity({
         getContext: resolveTavernContext,
         readConfig: () => ({ llm: readStatsLlm() }),
@@ -787,17 +812,15 @@ function bootstrapIGS(options = {}) {
         isBackground: () => isBackgroundGenerationActive(),
         generationIdentity: () => chatStore.get(),
         generationRoute: statsModelRoute.get,
-        getBackgroundRequest: () => {
-            const llm = readStatsLlm();
-            if (!describeLlmReady(llm).ok) return null;
-            return (prompt, task = {}) => secondaryLlm.request({ system: prompt.system, user: prompt.user }, {
-                ...llm,
-                ...(task.signal && { signal: task.signal }),
-                ...(typeof task.shouldStart === 'function' && { shouldStart: task.shouldStart }),
-                ...(typeof task.onSlow === 'function' && { onSlow: task.onSlow }),
-                ...(typeof task.onRetry === 'function' && { onRetry: task.onRetry }),
-            });
-        },
+        getBackgroundRequest: () => (prompt, task = {}) => secondaryLlm.request(prompt, {
+            presetName: readSecondaryPresetName(),
+            leaseKey: task.leaseKey || 'stats',
+            ...(task.max_tokens ? { max_tokens: task.max_tokens } : {}),
+            ...(task.signal && { signal: task.signal }),
+            ...(typeof task.shouldStart === 'function' && { shouldStart: task.shouldStart }),
+            ...(typeof task.onSlow === 'function' && { onSlow: task.onSlow }),
+            ...(typeof task.onRetry === 'function' && { onRetry: task.onRetry }),
+        }),
         describePeople: describeStatsPeople,
         readSheetContext: createStatsSheetContext(globalObject, { resolveWorldInfo: statsWorldInfo, aliasesOf: aliasGroupOf }),
         plotSetting: () => '',
@@ -30326,6 +30349,7 @@ function normalizeAutoIllustrationSettings(value) {
         },
         llm: {
             source: llm.source === 'openai' ? 'openai' : 'tavern',
+            presetName: str(llm.presetName),
             endpoint: str(llm.endpoint),
             apiKey: str(llm.apiKey),
             model: str(llm.model),
@@ -168865,6 +168889,17 @@ function createSettingsRenderer(deps) {
         }
         if (page === 'secondary-api') {
             const presetName = typeof survival.secondaryPresetName === 'string' ? survival.secondaryPresetName : '';
+            const logs = options && options.llmCallLog && typeof options.llmCallLog.list === 'function'
+                ? options.llmCallLog.list() : [];
+            const logHtml = logs.length
+                ? logs.map((e) => {
+                    const t = new Date(e.at || Date.now());
+                    const hh = String(t.getHours()).padStart(2, '0');
+                    const mm = String(t.getMinutes()).padStart(2, '0');
+                    const ss = String(t.getSeconds()).padStart(2, '0');
+                    return `<div class="igs-image-log-item is-${esc(e.level)}"><span class="igs-image-log-time">${hh}:${mm}:${ss}</span><span class="igs-image-log-msg">${esc(e.message)}</span></div>`;
+                }).join('')
+                : '<div class="igs-image-log-empty">暂无副 API 请求记录。</div>';
             return renderTemplate(getPageTemplate('secondary-api'), {
                 survivalSecondaryPresetField: field(
                     'bridge.survival.secondaryPresetName',
@@ -168873,6 +168908,7 @@ function createSettingsRenderer(deps) {
                     '填写数据库 API 页已配置的 custom 预设名，用于数值与战斗等副请求（不读取或存储密钥）',
                 ),
                 survivalApiNote: '副请求统一经 AutoCardUpdaterAPI.callAI 调用，仅在零层快照 published 时放行。',
+                survivalLlmLogList: logHtml,
             });
         }
         return '';
@@ -170994,6 +171030,10 @@ const SURVIVAL_API_TEMPLATE = `
       {{survivalSecondaryPresetField}}
     </div>
     <div class="igs-source-filter-note">{{survivalApiNote}}</div>
+  </div>
+  <div class="igs-source-filter">
+    <div class="igs-source-filter-title">副 API 请求日志</div>
+    <div class="igs-image-log-list" data-survival-llm-log>{{survivalLlmLogList}}</div>
   </div>
 </div>
 `.trim();
@@ -210031,298 +210071,321 @@ function createIllustrationMessageHost(globalObject = globalThis, options = {}) 
 
 __igsDefine(exports, "createIllustrationMessageHost", () => createIllustrationMessageHost);
 });
-__igsRegister("src/host/secondary-llm.js", function(module, exports, require) {
-const { getTavernHelper, getSillyTavernContext } = require("src/host/tavern-helper-adapter.js");
-const { runBackgroundGeneration } = require("src/host/background-generation.js");
+__igsRegister("src/host/shujuku-secondary-llm.js", function(module, exports, require) {
+// 生存版副 API 数据库适配器：统一经 AutoCardUpdaterAPI.callAI 发起副请求。
+// 约束：
+// 1. 预设名必填，缺失时报 secondary-preset-missing，不回退主 API；
+// 2. callAI 返回 null/空时归一为 secondary-llm-empty，不自动重发；
+// 3. options 严格只保留 presetName 和 max_tokens 白名单字段；
+// 4. 发出后不可取消：调用方 signal 中止或 shouldStart 失效时立即拒收迟到结果，
+//    原租约保留到 callAI Promise 真正结束，期间同任务重复调用直接拒绝；
+// 5. 仅在零层快照 status === 'published' 时放行。
 const { secondaryLlmMessages } = require("src/host/secondary-llm-messages.js");
-const { customRequestExtras, requestCustomLlm } = require("src/host/secondary-llm-custom.js");
-const { secondaryLlmBackendError, secondaryLlmHttpError, secondaryLlmText } = require("src/host/secondary-llm-result.js");
-const DEFAULT_SECONDARY_LLM_RETRIES = 3;
-const DEFAULT_SECONDARY_LLM_RETRY_DELAY_MS = 3000;
-const NON_RETRYABLE_STATUSES = new Set([400, 401, 402, 403, 404, 405, 422]);
-const NON_RETRYABLE_REASONS = new Set(['request-stale', 'invalid-llm-messages', 'ordered-messages-unsupported']);
-function isRetryableSecondaryLlmError(error) {
-    if (!error) return false;
-    if (error.name === 'AbortError' || NON_RETRYABLE_REASONS.has(error.reason)) return false;
-    if (Number.isInteger(error.status)) return !NON_RETRYABLE_STATUSES.has(error.status);
-    if (error.reason === 'secondary-llm-http-failed') return true;
-    if (error.reason === 'secondary-llm-transport-failed' || error.reason === 'secondary-llm-backend-unreachable') return true;
-    const msg = String(error.message || '');
-    if (/请先填写副 LLM 地址|副 LLM 地址无效|当前环境无法发起网络请求|无法获取酒馆请求头|当前酒馆不支持 generateRaw/.test(msg)) return false;
-    return true;
+const { SecondaryLlmError, secondaryLlmText } = require("src/host/secondary-llm-result.js");
+const DEFAULT_LOG_MAX_ENTRIES = 50;
+
+function clip(value, max) {
+    const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+    return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-function waitRetryDelay(ms, signal) {
-    if (signal?.aborted) return Promise.resolve(false);
-    if (!(ms > 0)) return Promise.resolve(true);
-    return new Promise((resolve) => {
-        const onAbort = () => {
-            clearTimeout(timer);
-            resolve(false);
-        };
-        const timer = setTimeout(() => {
-            signal?.removeEventListener?.('abort', onAbort);
-            resolve(true);
-        }, ms);
-        signal?.addEventListener?.('abort', onAbort, { once: true });
-    });
-}
-
-function apiBaseUrl(endpoint) {
-    const base = String(endpoint || '').trim().replace(/\/+$/, '');
-    if (!base) throw new Error('请先填写副 LLM 地址');
-    let parsed;
-    try { parsed = new URL(base); } catch { throw new Error('副 LLM 地址无效，请填写 HTTP/HTTPS 接口地址'); }
-    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.search || parsed.hash) {
-        throw new Error('副 LLM 地址无效，请填写不含查询参数的 HTTP/HTTPS 接口地址');
+function describeRequest(req) {
+    if (req && Array.isArray(req.messages)) {
+        let chars = 0;
+        let first = '';
+        for (const item of req.messages) {
+            const text = String(item?.content ?? '');
+            chars += text.length;
+            if (!first && text.trim()) first = text;
+        }
+        return { purpose: clip(first, 24), chars };
     }
-    const root = base.replace(/\/(?:chat\/completions|models)$/i, '');
-    return /\/v\d+$/i.test(root) ? root : `${root}/v1`;
+    const sys = String(req?.system ?? '');
+    const usr = String(req?.user ?? '');
+    return { purpose: clip(sys || usr, 24), chars: sys.length + usr.length };
 }
 
-function withTimeout(promise, ms, onTimeout = () => {}) {
-    let timer = null;
-    return Promise.race([
-        promise,
-        new Promise((_, reject) => { timer = setTimeout(() => { reject(new Error('副 LLM 请求超时')); onTimeout(); }, ms); }),
-    ]).finally(() => clearTimeout(timer));
+function staleError() {
+    return Object.assign(new Error('副 API 请求已过期或被取消，迟到结果已丢弃。'), { reason: 'request-stale' });
 }
-function readSseContent(body) {
-    let text = '';
-    for (const line of String(body || '').split(/\r?\n/)) {
-        const payload = line.replace(/^\s*data:\s*/, '');
-        if (payload === line || !payload || payload === '[DONE]') continue;
-        try {
-            const choice = JSON.parse(payload).choices?.[0];
-            text += String(choice?.delta?.content ?? choice?.message?.content ?? choice?.text ?? '');
-        } catch (error) { /* 心跳或非 JSON 行 */ }
+function buildCallAiOptions(presetName, llm = {}) {
+    const cleanPreset = String(presetName || '').trim();
+    if (!cleanPreset) {
+        throw new SecondaryLlmError('secondary-preset-missing', '未配置副 API 数据库预设名，请在设置 → 副 API 中填写。');
     }
-    return text;
+    const options = { presetName: cleanPreset };
+    const rawMaxTokens = llm && typeof llm === 'object' ? llm.max_tokens : undefined;
+    if (rawMaxTokens !== undefined && rawMaxTokens !== null && rawMaxTokens !== '') {
+        const parsed = Math.floor(Number(rawMaxTokens));
+        if (Number.isFinite(parsed) && parsed > 0) {
+            options.max_tokens = parsed;
+        }
+    }
+    return options;
 }
-
-function customConnection(llm) {
+function createSecondaryLlmCallLog(options = {}) {
+    const maxEntries = Number.isInteger(options.maxEntries) && options.maxEntries > 0
+        ? options.maxEntries : DEFAULT_LOG_MAX_ENTRIES;
+    const entries = [];
     return {
-        chat_completion_source: 'custom',
-        custom_url: apiBaseUrl(llm.endpoint),
-        ...customRequestExtras(llm),
+        add(level, message, meta = null) {
+            entries.unshift({
+                at: Date.now(),
+                level: String(level || 'info'),
+                message: String(message || ''),
+                ...(meta && typeof meta === 'object' ? { meta: { ...meta } } : {}),
+            });
+            if (entries.length > maxEntries) entries.length = maxEntries;
+        },
+        list() {
+            return entries.map((item) => ({ ...item, ...(item.meta ? { meta: { ...item.meta } } : {}) }));
+        },
+        clear() {
+            entries.length = 0;
+            return { ok: true };
+        },
+        prune() {
+            if (entries.length > maxEntries) entries.length = maxEntries;
+        },
     };
 }
+function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) {
+    const getApi = typeof deps.getApi === 'function'
+        ? deps.getApi
+        : () => (globalObject && globalObject.AutoCardUpdaterAPI) || null;
+    const getPresetName = typeof deps.getPresetName === 'function'
+        ? deps.getPresetName
+        : () => '';
+    const log = deps.log || null;
+    const defaultLeaseKey = String(deps.defaultLeaseKey || 'default');
+    const activeLeases = new Map();
 
-function safeDetail(value, apiKey) {
-    let text = String(value || '');
-    const key = String(apiKey || '').trim();
-    if (key) text = text.split(key).join('[已隐藏]');
-    return text.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
-}
-function createSecondaryLlm(globalObject = globalThis, deps = {}) {
-    const fetchImpl = deps.fetch || (typeof globalObject.fetch === 'function' ? globalObject.fetch.bind(globalObject) : null);
-    const createAbort = () => new (globalObject.AbortController || globalThis.AbortController)();
+    function addLog(level, message, meta) {
+        if (!log || typeof log.add !== 'function') return;
+        try { log.add(level, message, meta); } catch { /* 日志异常不得阻断请求 */ }
+    }
 
-    async function postToTavern(route, body, llm, signal, label) {
-        if (!fetchImpl) throw new Error('当前环境无法发起网络请求');
-        const context = getSillyTavernContext(globalObject);
-        if (!context || typeof context.getRequestHeaders !== 'function') {
-            throw new Error('无法获取酒馆请求头，请确认脚本在酒馆页面内加载');
+    async function assertZeroLayerPublished(api) {
+        const zeroLayer = api && api.zeroLayer;
+        if (!zeroLayer || typeof zeroLayer.getSnapshot !== 'function') {
+            throw new SecondaryLlmError('zero-layer-not-ready', '零层快照接口不可用，拒绝发起副 API 请求。');
         }
-        let response;
+        let snap;
         try {
-            response = await fetchImpl(`/api/backends/chat-completions/${route}`, {
-                method: 'POST', credentials: 'same-origin', cache: 'no-cache', signal,
-                headers: { ...context.getRequestHeaders(), 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
+            snap = await zeroLayer.getSnapshot({ version: 1 });
+        } catch (error) {
+            throw new SecondaryLlmError('zero-layer-not-ready', '读取零层快照异常，拒绝发起副 API 请求。', {
+                detail: clip(error?.message || error, 120),
             });
-        } catch {
-            if (route === 'generate') throw secondaryLlmHttpError(null, 'st-backend');
-            throw new Error(`${label}：无法连接酒馆后端，请检查酒馆连接`);
         }
-        let text = '', data = null;
-        if (typeof response.text === 'function') {
-            text = String(await response.text());
-            try { data = JSON.parse(text); } catch { /* 下方兼容 SSE 或报告无效响应 */ }
-        } else data = await response.json();
-        if (!response.ok || data?.error) {
-            if (route === 'generate') {
-                const rejected = secondaryLlmBackendError(data?.error?.message, response.ok ? null : response.status, data);
-                if (response.ok) rejected.diagnostic.rejected = true;
-                throw rejected;
-            }
-            const detail = safeDetail(data?.error?.message || (typeof data?.error === 'string' ? data.error : '')
-                || data?.message || (!response.ok ? text : '酒馆未返回可用结果，请核对接口地址和密钥'), llm.apiKey);
-            throw new Error(`${label}${!response.ok ? `（HTTP ${response.status}）` : ''}${detail ? `：${detail}` : ''}`);
+        if (!snap || snap.ok !== true) {
+            throw new SecondaryLlmError('zero-layer-not-ready', '零层快照不可读，拒绝发起副 API 请求。', {
+                zeroLayerError: snap?.error?.code || 'unknown',
+            });
         }
-        if (data == null) {
-            if (route === 'generate' && /^\s*data:/.test(text)) return { choices: [{ message: { content: readSseContent(text) } }] };
-            throw new Error(`${label}：返回的不是 JSON${text ? `：${safeDetail(text, llm.apiKey)}` : ''}`);
+        const status = snap.value && snap.value.status;
+        if (status !== 'published') {
+            throw new SecondaryLlmError(
+                'zero-layer-not-published',
+                `零层当前状态为 ${String(status || 'unknown')}，仅在 published 空闲期允许发起副 API 请求。`,
+                { status: String(status || 'unknown') },
+            );
         }
-        return data;
-    }
-
-    async function viaTavern(messages, shouldStop = () => false) {
-        const helper = getTavernHelper(globalObject);
-        if (helper && typeof helper.generateRaw === 'function') {
-            // should_silence：后台请求不显示停止按钮、不广播生成事件，避免被当成正文流式。
-            return String(await helper.generateRaw({
-                should_stream: false,
-                should_silence: true,
-                ordered_prompts: messages,
-            }) || '');
-        }
-        const ctx = getSillyTavernContext(globalObject);
-        if (ctx && typeof ctx.generateRaw === 'function') {
-            if (messages.length !== 2 || messages[0].role !== 'system' || messages[1].role !== 'user') {
-                const error = new Error('当前酒馆接口不支持有序多角色提示词，请启用酒馆助手或改用独立 API');
-                error.reason = 'ordered-messages-unsupported';
-                throw error;
-            }
-            if (shouldStop()) throw Object.assign(new Error('副 LLM 任务已取消；上游可能仍在执行'), { reason: 'request-stale' });
-            return String(await ctx.generateRaw({ systemPrompt: messages[0].content, prompt: messages[1].content }) || '');
-        }
-        throw new Error('当前酒馆不支持 generateRaw，请在设置中改用独立 API');
-    }
-
-    async function viaOpenAi(messages, llm) {
-        const base = apiBaseUrl(llm.endpoint);
-        const Service = getSillyTavernContext(globalObject)?.ChatCompletionService;
-        if (typeof Service?.sendRequest === 'function') return requestCustomLlm(Service, messages, llm, `${base}/chat/completions`);
-        const data = await postToTavern('generate', { ...customConnection(llm),
-            model: llm.model, stream: false, use_sysprompt: true, messages,
-        }, llm, llm.signal, '副 LLM 请求失败');
-        return secondaryLlmText(data?.choices?.[0]?.message?.content);
-    }
-
-    async function fetchModels(llm = {}) {
-        const controller = createAbort();
-        return withTimeout((async () => {
-            const data = await postToTavern('status', customConnection(llm), llm, controller.signal, '副 LLM 模型拉取失败');
-            const entries = Array.isArray(data && data.data) ? data.data : data && data.models;
-            const models = [...new Set((Array.isArray(entries) ? entries : [])
-                .map((item) => typeof item === 'string' ? item : item && (item.id || item.name))
-                .filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim()))];
-            if (!models.length) throw new Error('副 LLM 接口未返回可用模型');
-            return { ok: true, models, message: `已拉取 ${models.length} 个副 LLM 模型` };
-        })(), 30000, () => controller.abort());
-    }
-
-    async function execute(request, llm = {}) {
-            const timeoutMs = Number(llm.timeoutMs) || 90000;
-            const rawRetries = llm.retries ?? deps.retries ?? DEFAULT_SECONDARY_LLM_RETRIES;
-            const maxRetries = Number.isInteger(rawRetries) && rawRetries >= 0 ? rawRetries : DEFAULT_SECONDARY_LLM_RETRIES;
-            const rawDelay = llm.retryDelayMs ?? deps.retryDelayMs ?? DEFAULT_SECONDARY_LLM_RETRY_DELAY_MS;
-            const retryDelayMs = Number.isFinite(Number(rawDelay)) && Number(rawDelay) >= 0 ? Number(rawDelay) : DEFAULT_SECONDARY_LLM_RETRY_DELAY_MS;
-            const messages = secondaryLlmMessages(request, llm);
-            const cancelled = () => Object.assign(new Error('副 LLM 任务已取消；上游可能仍在执行'), { reason: 'request-stale' });
-            const shouldStop = () => Boolean(llm.signal?.aborted || (typeof llm.shouldStart === 'function' && llm.shouldStart() === false));
-
-            const runOnce = async () => {
-                const controller = new AbortController();
-                let rejectStop, timer;
-                const stopped = new Promise((_, reject) => { rejectStop = reject; });
-                const abort = () => { controller.abort(); rejectStop(cancelled()); };
-                llm.signal?.addEventListener('abort', abort, { once: true });
-                try {
-                    if (shouldStop()) throw cancelled();
-                    timer = setTimeout(() => {
-                        try { llm.onSlow?.(); } catch { /* 原请求继续接收同一回复。 */ }
-                    }, timeoutMs);
-                    const job = llm.source === 'openai'
-                        ? viaOpenAi(messages, { ...llm, signal: controller.signal })
-                        : runBackgroundGeneration(() => {
-                            if (controller.signal.aborted || shouldStop()) throw cancelled();
-                            return viaTavern(messages, () => controller.signal.aborted || shouldStop());
-                        });
-                    const result = await Promise.race([job, stopped]);
-                    if (controller.signal.aborted || shouldStop()) throw cancelled();
-                    return result;
-                } finally { clearTimeout(timer); llm.signal?.removeEventListener('abort', abort); }
-            };
-
-            let attempt = 0;
-            while (true) {
-                if (shouldStop()) throw cancelled();
-                try {
-                    return await runOnce();
-                } catch (error) {
-                    if (shouldStop() || error?.reason === 'request-stale') throw cancelled();
-                    if (attempt >= maxRetries || !isRetryableSecondaryLlmError(error)) {
-                        if (attempt > 0 && error && typeof error === 'object') {
-                            if (error.diagnostic && typeof error.diagnostic === 'object') error.diagnostic.retries = attempt;
-                            if (typeof error.message === 'string' && error.message.includes('未自动补发')) {
-                                error.message = error.message.replace('未自动补发', `已自动重试 ${attempt} 次仍失败`);
-                            }
-                        }
-                        throw error;
-                    }
-                    attempt += 1;
-                    try {
-                        llm.onRetry?.({ attempt, maxRetries, delayMs: retryDelayMs, reason: error?.reason || '', status: error?.status });
-                    } catch { /* 回调异常不中断重试 */ }
-                    try {
-                        console.info(`[IGS 副模型] API 调用失败，${Math.round(retryDelayMs / 1000)} 秒后第 ${attempt}/${maxRetries} 次重试`, error?.reason || error?.status || '');
-                    } catch { /* */ }
-                    const waited = await waitRetryDelay(retryDelayMs, llm.signal);
-                    if (!waited || shouldStop()) throw cancelled();
-                }
-            }
-    }
-
-    function clip(value, max) {
-        const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
-        return text.length > max ? `${text.slice(0, max)}…` : text;
-    }
-
-    function describeRequest(req) {
-        if (req && Array.isArray(req.messages)) {
-            let chars = 0;
-            let first = '';
-            for (const item of req.messages) {
-                const text = String(item?.content ?? '');
-                chars += text.length;
-                if (!first && text.trim()) first = text;
-            }
-            const task = req.messages.length >= 2 && req.messages[1]?.role === 'system' && String(req.messages[1].content || '').trim()
-                ? req.messages[1].content
-                : first;
-            return { purpose: clip(task, 24), chars };
-        }
-        const sys = String(req?.system ?? '');
-        const usr = String(req?.user ?? '');
-        return { purpose: clip(sys || usr, 24), chars: sys.length + usr.length };
+        return snap.value;
     }
 
     async function request(req, llm = {}) {
-        const log = deps.log;
-        if (!log || typeof log.add !== 'function') return execute(req, llm);
-        const startedAt = Date.now();
-        const model = llm.source === 'openai' ? (String(llm.model || '').trim() || '未填模型') : '酒馆当前连接';
+        const opts = llm && typeof llm === 'object' ? llm : {};
+        const shouldStop = () => Boolean(
+            opts.signal?.aborted || (typeof opts.shouldStart === 'function' && opts.shouldStart() === false),
+        );
+        const leaseKey = String(opts.leaseKey || opts.taskKey || defaultLeaseKey);
         const { purpose, chars } = describeRequest(req);
-        const head = `${model} · ${purpose || '未命名请求'}`;
-        const sizes = `发送${chars}字`;
-        try { log.add('info', `${head} · 已发出 · ${sizes}`); } catch { /* 日志不影响请求 */ }
-        const traced = { ...llm, onRetry: (info) => {
-            try { log.add('warn', `${head} · 第${info.attempt}/${info.maxRetries}次重试${info.status ? `（HTTP ${info.status}）` : ''}${info.reason ? ` ${info.reason}` : ''}`); } catch { /* 日志不影响请求 */ }
-            llm.onRetry?.(info);
-        } };
+        const startedAt = Date.now();
+
+        if (shouldStop()) {
+            throw staleError();
+        }
+
+        // 1. 预设名必填（不回退主 API）与 options 白名单构造
+        const rawPresetName = Object.prototype.hasOwnProperty.call(opts, 'presetName')
+            ? opts.presetName
+            : getPresetName();
+        let callOptions;
         try {
-            const out = await execute(req, traced);
-            try { log.add('success', `${head} · ${Date.now() - startedAt}ms · ${sizes} · 返回${String(out == null ? '' : out).length}字\n返回：${clip(out, 120) || '（空）'}`); } catch { /* */ }
-            return out;
+            callOptions = buildCallAiOptions(rawPresetName, opts);
         } catch (error) {
-            try {
-                const cancelledOne = error?.reason === 'request-stale';
-                log.add(cancelledOne ? 'info' : 'error', `${head} · ${Date.now() - startedAt}ms · ${sizes} · ${cancelledOne ? '已取消' : `失败：${safeDetail(error?.message || error, llm.apiKey) || '未知错误'}`}`);
-            } catch { /* */ }
+            addLog('error', `未配置预设 · ${purpose || '副请求'} · 拒绝：${error.reason}`, { reason: error.reason });
             throw error;
+        }
+        const head = `${callOptions.presetName} · ${purpose || '副请求'}`;
+
+        // 2. 校验消息数组（不追加旧生图附加词）
+        const messages = secondaryLlmMessages(req, {});
+
+        // 3. 在途租约检查：同任务在途（含调用方已取消但底层 callAI 尚未结束的租约）一律拒绝重复发起
+        if (activeLeases.has(leaseKey)) {
+            const busyError = new SecondaryLlmError(
+                'secondary-llm-busy',
+                `副 API 任务（${leaseKey}）已有请求在途，禁止重复发起。`,
+                { leaseKey },
+            );
+            addLog('warn', `${head} · 拒绝：同任务已有请求在途 (${leaseKey})`, { reason: busyError.reason, leaseKey });
+            throw busyError;
+        }
+
+        // 4. 校验数据库 API 与零层快照门禁（先占位防并发 await getSnapshot 竞态）
+        let releaseLease = () => {};
+        const leasePromise = new Promise((resolve) => { releaseLease = resolve; });
+        activeLeases.set(leaseKey, leasePromise);
+
+        let released = false;
+        const finishLease = () => {
+            if (released) return;
+            released = true;
+            if (activeLeases.get(leaseKey) === leasePromise) activeLeases.delete(leaseKey);
+            releaseLease();
+        };
+
+        let api;
+        try {
+            api = getApi();
+            if (!api || typeof api.callAI !== 'function') {
+                throw new SecondaryLlmError('shujuku-api-unavailable', '数据库插件 AutoCardUpdaterAPI.callAI 不可用。');
+            }
+            await assertZeroLayerPublished(api);
+            if (shouldStop()) throw staleError();
+        } catch (error) {
+            finishLease();
+            const isStale = error?.reason === 'request-stale';
+            addLog(isStale ? 'info' : 'error', `${head} · ${isStale ? '已取消' : `门禁拒绝：${error?.reason || error?.message}`}`, {
+                reason: error?.reason || 'gate-failed',
+            });
+            throw error;
+        }
+
+        // 5. 发起不可取消的 callAI 请求；租约保留到底层 Promise 真正 settle
+        addLog('info', `${head} · 已发出 · 发送${chars}字`, { presetName: callOptions.presetName, chars, leaseKey });
+
+        let rawPromise;
+        try {
+            rawPromise = Promise.resolve(api.callAI(messages, callOptions));
+        } catch (syncError) {
+            finishLease();
+            const wrapped = new SecondaryLlmError('secondary-llm-call-failed', clip(syncError?.message || syncError, 160) || 'callAI 调用异常。');
+            addLog('error', `${head} · ${Date.now() - startedAt}ms · 同步异常：${wrapped.message}`, { reason: wrapped.reason });
+            throw wrapped;
+        }
+
+        // 无论调用方是否提前中止，底层租约都在 rawPromise 结束后才释放，且不会产生 unhandledRejection
+        const settledLease = rawPromise.then(
+            (val) => ({ ok: true, value: val }),
+            (err) => ({ ok: false, error: err }),
+        );
+        settledLease.finally(() => finishLease());
+
+        // 监听调用方取消信号与慢请求提示
+        let onAbort = null;
+        let slowTimer = null;
+        const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
+        if (timeoutMs > 0 && typeof opts.onSlow === 'function') {
+            slowTimer = setTimeout(() => {
+                if (!shouldStop()) {
+                    try { opts.onSlow(); } catch { /* 慢提示异常不影响请求 */ }
+                }
+            }, timeoutMs);
+            slowTimer?.unref?.();
+        }
+
+        let abortedBeforeSettle = false;
+        const abortPromise = opts.signal
+            ? new Promise((_, reject) => {
+                if (opts.signal.aborted) {
+                    abortedBeforeSettle = true;
+                    reject(staleError());
+                    return;
+                }
+                onAbort = () => {
+                    abortedBeforeSettle = true;
+                    reject(staleError());
+                };
+                opts.signal.addEventListener('abort', onAbort, { once: true });
+            })
+            : null;
+
+        try {
+            const outcome = abortPromise
+                ? await Promise.race([settledLease, abortPromise])
+                : await settledLease;
+
+            if (shouldStop()) {
+                addLog('info', `${head} · ${Date.now() - startedAt}ms · 迟到结果已丢弃`, { reason: 'request-stale', leaseKey });
+                throw staleError();
+            }
+
+            if (!outcome.ok) {
+                const cause = outcome.error;
+                const wrapped = cause instanceof SecondaryLlmError
+                    ? cause
+                    : new SecondaryLlmError('secondary-llm-call-failed', clip(cause?.message || cause, 160) || '副 API callAI 调用失败。');
+                addLog('error', `${head} · ${Date.now() - startedAt}ms · 失败：${wrapped.message}`, { reason: wrapped.reason, leaseKey });
+                throw wrapped;
+            }
+
+            const raw = outcome.value;
+            if (raw === null || raw === undefined) {
+                const emptyError = new SecondaryLlmError('secondary-llm-empty', '副 API callAI 返回空结果（null），未自动补发。');
+                addLog('error', `${head} · ${Date.now() - startedAt}ms · 返回空（secondary-llm-empty）`, { reason: emptyError.reason, leaseKey });
+                throw emptyError;
+            }
+
+            const text = secondaryLlmText(raw);
+            if (!String(text || '').trim()) {
+                const emptyError = new SecondaryLlmError('secondary-llm-empty', '副 API callAI 返回内容为空，未自动补发。');
+                addLog('error', `${head} · ${Date.now() - startedAt}ms · 返回空文本（secondary-llm-empty）`, { reason: emptyError.reason, leaseKey });
+                throw emptyError;
+            }
+
+            addLog('success', `${head} · ${Date.now() - startedAt}ms · 发送${chars}字 · 返回${text.length}字\n返回：${clip(text, 120)}`, {
+                presetName: callOptions.presetName,
+                durationMs: Date.now() - startedAt,
+                chars,
+                replyChars: text.length,
+                leaseKey,
+            });
+            return text;
+        } catch (error) {
+            if (abortedBeforeSettle && error?.reason === 'request-stale') {
+                // 调用方提前取消后，后台仍保留租约到 rawPromise 结束并只记录一次迟到丢弃
+                settledLease.then(() => {
+                    addLog('info', `${head} · ${Date.now() - startedAt}ms · 底层完成，迟到结果已丢弃`, { reason: 'request-stale', leaseKey });
+                });
+            }
+            throw error;
+        } finally {
+            if (slowTimer != null) clearTimeout(slowTimer);
+            if (opts.signal && onAbort) opts.signal.removeEventListener('abort', onAbort);
         }
     }
 
-    return { fetchModels, request };
+    async function fetchModels() {
+        return { ok: false, reason: 'feature-disabled', models: [] };
+    }
+
+    function hasInFlight(leaseKey = defaultLeaseKey) {
+        return activeLeases.has(String(leaseKey || defaultLeaseKey));
+    }
+
+    function getActiveLeases() {
+        return Array.from(activeLeases.keys());
+    }
+
+    return { fetchModels, request, hasInFlight, getActiveLeases };
 }
 
-__igsDefine(exports, "isRetryableSecondaryLlmError", () => isRetryableSecondaryLlmError);
-__igsDefine(exports, "readSseContent", () => readSseContent);
-__igsDefine(exports, "createSecondaryLlm", () => createSecondaryLlm);
-__igsDefine(exports, "DEFAULT_SECONDARY_LLM_RETRIES", () => DEFAULT_SECONDARY_LLM_RETRIES);
-__igsDefine(exports, "DEFAULT_SECONDARY_LLM_RETRY_DELAY_MS", () => DEFAULT_SECONDARY_LLM_RETRY_DELAY_MS);
+__igsDefine(exports, "buildCallAiOptions", () => buildCallAiOptions);
+__igsDefine(exports, "createSecondaryLlmCallLog", () => createSecondaryLlmCallLog);
+__igsDefine(exports, "createShujukuSecondaryLlm", () => createShujukuSecondaryLlm);
 });
 __igsRegister("src/host/secondary-llm-messages.js", function(module, exports, require) {
 // 双字段调用保持历史形状；显式消息不压平、不修改调用方快照。
@@ -210359,56 +210422,6 @@ function secondaryLlmMessages(request, settings = {}) {
 }
 
 __igsDefine(exports, "secondaryLlmMessages", () => secondaryLlmMessages);
-});
-__igsRegister("src/host/secondary-llm-custom.js", function(module, exports, require) {
-const { secondaryLlmBackendError, secondaryLlmText } = require("src/host/secondary-llm-result.js");
-// 酒馆按 YAML 解析这三项；JSON 是有效 YAML。显式写 Authorization，空 Key 也不借用主连接的密钥。
-function customRequestExtras(settings) {
-    const key = String(settings.apiKey || '').trim();
-    const auth = { Authorization: key ? `Bearer ${key}` : '' };
-    const headers = String(settings.includeHeaders || '').trim();
-    let includeHeaders = JSON.stringify(auth);
-    if (headers) {
-        let parsed = null;
-        try { parsed = JSON.parse(headers); } catch { /* 按 YAML 透传 */ }
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) includeHeaders = JSON.stringify({ ...auth, ...parsed });
-        else includeHeaders = /^\s*["']?Authorization["']?\s*:/im.test(headers) ? headers : `Authorization: ${JSON.stringify(auth.Authorization)}\n${headers}`;
-    }
-    const extras = { custom_include_headers: includeHeaders };
-    const body = String(settings.includeBody || '').trim();
-    const exclude = String(settings.excludeBody || '').trim();
-    if (body) extras.custom_include_body = body;
-    if (exclude) extras.custom_exclude_body = exclude;
-    return extras;
-}
-function customLlmPayload(messages, settings, completionsUrl) {
-    return { stream: false, messages: messages.map(message => ({ ...message })),
-        model: settings.model, chat_completion_source: 'custom',
-        custom_url: completionsUrl.replace(/\/chat\/completions$/i, ''), use_sysprompt: true,
-        ...customRequestExtras(settings) };
-}
-
-// 与 DBG 使用同一宿主通道；不读写酒馆主模型设置或 DBG 配置。
-async function requestCustomLlm(Service, messages, settings, completionsUrl) {
-    const payload = customLlmPayload(messages, settings, completionsUrl);
-    try {
-        const data = typeof Service.createRequestData === 'function'
-            ? Service.createRequestData(payload) : { ...payload };
-        // 锁住本次私有配置与消息，避免宿主默认值替换请求身份。
-        Object.assign(data, payload);
-        const result = await Service.sendRequest(data, true, settings.signal);
-        return secondaryLlmText(result?.content);
-    } catch (cause) {
-        if (settings.signal?.aborted || cause?.name === 'AbortError') {
-            throw Object.assign(new Error('副 LLM 任务已取消；未继续绘图'), { reason: 'request-stale' });
-        }
-        throw secondaryLlmBackendError(cause?.message, Number(cause?.status ?? cause?.statusCode));
-    }
-}
-
-__igsDefine(exports, "customRequestExtras", () => customRequestExtras);
-__igsDefine(exports, "customLlmPayload", () => customLlmPayload);
-__igsDefine(exports, "requestCustomLlm", () => requestCustomLlm);
 });
 __igsRegister("src/host/model-route-identity.js", function(module, exports, require) {
 const canonical = value => Array.isArray(value) ? value.map(canonical)
