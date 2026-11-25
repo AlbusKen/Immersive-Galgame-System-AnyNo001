@@ -176,7 +176,24 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
     let pendingRefresh = null;
     let refreshQueued = false;
 
+    let lastEmittedSig = '';
+
+    function resultSignature(res) {
+        if (!res || typeof res !== 'object') return '';
+        if (res.ok === true) {
+            return `ok|${res.sessionId || ''}|${res.branchId || ''}|${res.revision}|${res.headTurnId ?? 'null'}|${res.status || ''}|${res.currentBody?.length ?? 0}`;
+        }
+        return `err|${res.state || ''}|${res.reason || ''}`;
+    }
+
     function emit(event) {
+        if (event && typeof event === 'object') {
+            if (event.kind === 'scope-invalidated') {
+                lastEmittedSig = 'scope-invalidated';
+            } else {
+                lastEmittedSig = resultSignature(event);
+            }
+        }
         for (const fn of [...listeners]) {
             try { fn(event); } catch { /* 订阅回调异常不得破坏聊天源状态 */ }
         }
@@ -203,10 +220,18 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
             return;
         }
         pendingRefresh = Promise.resolve()
-            .then(() => read())
+            .then(() => read({ _fromSubscription: true }))
             .then((result) => {
                 if (destroyed || listeners.size === 0) return;
                 if (result.ok) {
+                    // 防止较早启动的订阅刷新覆盖已提交的更新快照（例如状态已切回 published）
+                    if (cached && (
+                        cached.sessionId !== result.sessionId
+                        || cached.branchId !== result.branchId
+                        || cached.revision > result.revision
+                    )) {
+                        return;
+                    }
                     emit({ kind: triggerKind === 'snapshot' ? 'snapshot' : 'changed', ...result });
                 } else if (result.reason !== 'request-stale') {
                     emit({ kind: 'error', ...result });
@@ -277,6 +302,24 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
     }
 
     async function read(readOptions = {}) {
+        const result = await readCore(readOptions);
+        if (!destroyed && !readOptions?._fromSubscription && listeners.size > 0) {
+            if (result && result.ok === true) {
+                const sig = resultSignature(result);
+                if (sig !== lastEmittedSig) {
+                    emit({ kind: 'changed', ...result });
+                }
+            } else if (result && result.reason !== 'request-stale') {
+                const sig = resultSignature(result);
+                if (sig !== lastEmittedSig) {
+                    emit({ kind: 'error', ...result });
+                }
+            }
+        }
+        return result;
+    }
+
+    async function readCore(readOptions = {}) {
         if (destroyed) {
             return makeFailure('source-destroyed', '逻辑聊天源已销毁。', { state: 'read-failed', retryable: false });
         }

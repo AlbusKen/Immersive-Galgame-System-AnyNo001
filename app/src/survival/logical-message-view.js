@@ -1,6 +1,17 @@
 // 生存版逻辑消息视图：把零层逻辑回合（LogicalTurn）投影成 IGS 阅读器、标签扫描器与聊天列表消费的消息视图。
 // 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
 
+const THINK_BLOCK_RE = /<(?:think|thinking)\b[^>]*>[\s\S]*?<\/(?:think|thinking)\s*>/gi;
+
+// 阅读器展示文本剥离成对的 <think>/<thinking> 思考块；保留原始 body 给标签与账本扫描。
+// 若剥离后无任何正文（模型全段写在思考块里），回退保留原文避免误报 no-readable-text。
+export function stripThinkBlocksForReader(raw) {
+    const source = String(raw ?? '');
+    if (!source) return '';
+    const stripped = source.replace(THINK_BLOCK_RE, '').trim();
+    return stripped || source;
+}
+
 export function toLogicalMessageView(turn) {
     if (!turn || typeof turn !== 'object' || typeof turn.turnId !== 'string' || !turn.turnId.trim()) {
         return null;
@@ -9,6 +20,7 @@ export function toLogicalMessageView(turn) {
     if (!Number.isInteger(ordinal) || ordinal < 1) return null;
     const input = String(turn.input ?? '');
     const body = String(turn.body ?? '');
+    const displayBody = stripThinkBlocksForReader(body);
     return Object.freeze({
         ordinal,
         turnId: turn.turnId,
@@ -17,9 +29,9 @@ export function toLogicalMessageView(turn) {
         body,
         // IGS 阅读器与消息源兼容字段
         id: ordinal,
-        text: body,
-        rawHtml: body,
-        visibleText: body,
+        text: displayBody,
+        rawHtml: displayBody,
+        visibleText: displayBody,
         isUser: false,
         isSystem: false,
         isHidden: false,
@@ -37,6 +49,7 @@ export function toOpeningSeedView(snapshot) {
     if (!snapshot || snapshot.ok !== true) return null;
     const body = String(snapshot.currentBody ?? '');
     if (!body) return null;
+    const displayBody = stripThinkBlocksForReader(body);
     return Object.freeze({
         ordinal: 0,
         turnId: null,
@@ -44,9 +57,9 @@ export function toOpeningSeedView(snapshot) {
         input: '',
         body,
         id: 0,
-        text: body,
-        rawHtml: body,
-        visibleText: body,
+        text: displayBody,
+        rawHtml: displayBody,
+        visibleText: displayBody,
         isUser: false,
         isSystem: false,
         isHidden: false,
@@ -113,8 +126,9 @@ export function toCurrentReaderMessage(snapshot) {
     }
     const last = projected.messages[projected.messages.length - 1];
     const currentBody = projected.currentBody;
+    const displayCurrent = stripThinkBlocksForReader(currentBody);
     const message = currentBody && currentBody !== last.body
-        ? Object.freeze({ ...last, body: currentBody, text: currentBody, rawHtml: currentBody, visibleText: currentBody })
+        ? Object.freeze({ ...last, body: currentBody, text: displayCurrent, rawHtml: displayCurrent, visibleText: displayCurrent })
         : last;
     return {
         ok: true,

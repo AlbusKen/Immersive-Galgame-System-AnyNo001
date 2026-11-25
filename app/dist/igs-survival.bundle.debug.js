@@ -75,6 +75,9 @@ const { createDraftsStore, createPendingFloorNoteQueue } = require("src/survival
 const { replayJournal } = require("src/survival/turn-journal/replay.js");
 const { createTurnComposer } = require("src/survival/turn-composer.js");
 const { createTurnInputBar } = require("src/visual/survival/turn-input-bar.js");
+const { createZeroLayerSlotGuard } = require("src/visual/survival/zero-layer-slot-guard.js");
+const { createExplorationStatusPill } = require("src/visual/survival/exploration-status-pill.js");
+const { DIALOG_SKIN_WASTELAND_RUST } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
 const { sceneAssetsForContext } = require("src/scene/asset-scope.js");
 const { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } = require("src/scene/creature-profile.js");
 const { localImageCacheFor } = require("src/media/tavern-image-cache.js");
@@ -257,6 +260,19 @@ function bootstrapIGS(options = {}) {
         turnComposer,
         logicalSource,
         draftsStore,
+    });
+    const slotGuard = options.slotGuard || createZeroLayerSlotGuard({
+        global: globalObject,
+        logicalSource,
+    });
+    const explorationStatus = options.explorationStatus || createExplorationStatusPill({
+        global: globalObject,
+        logicalSource,
+        turnComposer,
+        draftsStore,
+        onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
+            ? publicApi.openLatestAvailable()
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
     });
     const zeroLayerRuntime = {
         logicalSource,
@@ -677,6 +693,10 @@ function bootstrapIGS(options = {}) {
     publicApi.pendingFloorNoteQueue = pendingFloorNoteQueue;
     publicApi.turnComposer = turnComposer;
     publicApi.turnInputBar = turnInputBar;
+    publicApi.slotGuard = slotGuard;
+    publicApi.explorationStatus = explorationStatus;
+    publicApi.reportRuntimeFault = (reason) => slotGuard.markFault(reason);
+    publicApi.clearRuntimeFault = () => slotGuard.clearFault();
     publicApi.replayJournal = (config = {}, handlers = {}) => {
         const snap = logicalSource.getCached();
         if (!snap || snap.ok !== true) return { ok: false, reason: snap?.reason || 'logical-source-not-ready' };
@@ -698,6 +718,9 @@ function bootstrapIGS(options = {}) {
         if (!state.destroyed) events.emit('igs:logical-source-updated', ev);
     });
     void logicalSource.read().catch(() => {});
+    if (options.autoAttachExplorationPill !== false && globalObject?.document?.body) {
+        explorationStatus.mount();
+    }
     const openLatestAny = publicApi.openLatestAvailable;
     const openLatestQuiet = (...args) => (noChatOpen(globalObject)
         ? (notifyOpenFailure(globalObject, 'no-chat'), Promise.resolve({ ok: false, reason: 'no-chat', notified: true }))
@@ -705,9 +728,17 @@ function bootstrapIGS(options = {}) {
     publicApi.openLatestAvailable = (...args) => Promise.resolve()
         .then(() => openLatestQuiet(...args))
         .then((result) => {
-            if (result && result.ok === false && !result.notified) notifyOpenFailure(globalObject, result.reason);
+            if (result && result.ok === false) {
+                if (!result.notified) notifyOpenFailure(globalObject, result.reason);
+            } else {
+                const cached = logicalSource.getCached();
+                if (cached && cached.ok === true && cached.headTurnId) {
+                    explorationStatus.markRead(cached.headTurnId);
+                }
+            }
             return result;
         }, (error) => {
+            slotGuard.markFault(error && error.message || String(error));
             notifyOpenFailure(globalObject, error && error.message || String(error));
             throw error;
         });
@@ -1025,9 +1056,13 @@ function bootstrapIGS(options = {}) {
             textFormatPreset: resolvePresetInput(context, 'textFormatPreset', 'text-format-preset', state.config.textFormatPreset),
             sceneRegexPreset: resolvePresetInput(context, 'sceneRegexPreset', 'scene-regex-preset', state.config.sceneRegexPreset),
         });
+        const sameTurn = Boolean(state.currentScene && message && state.currentScene.messageId === message.id);
+        const previousScene = sameTurn
+            ? state.currentScene
+            : (state.currentScene ? { ...state.currentScene, speaker: '', dialogue: '', text: '' } : undefined);
         const scene = resolveScene({
             ...context,
-            previousScene: state.currentScene,
+            previousScene,
             textScene,
         });
         const visualMode = resolveVisualMode(scene, context.visualSettings || state.config.visual || {});
@@ -1129,6 +1164,10 @@ function bootstrapIGS(options = {}) {
         const mergedHiddenEntries = Array.from(new Set([...prevHiddenEntries, ...SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES]));
         const resolvedReaderSettings = {
             ...baseReaderSettings,
+            // 计划第 9 节：生存版默认对话皮肤设为 wasteland-rust（废土锈铁），用户显式改过则尊重已存值。
+            dialogSkin: (typeof baseReaderSettings.dialogSkin === 'string' && baseReaderSettings.dialogSkin.trim())
+                ? baseReaderSettings.dialogSkin
+                : DIALOG_SKIN_WASTELAND_RUST,
             statusHud: {
                 ...(baseReaderSettings.statusHud && typeof baseReaderSettings.statusHud === 'object' ? baseReaderSettings.statusHud : {}),
                 hiddenEntries: mergedHiddenEntries,
@@ -1512,6 +1551,8 @@ function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => explorationStatus.destroy?.());
+        close(() => slotGuard.destroy?.());
         close(() => turnInputBar.destroy?.());
         close(() => logicalSource.destroy?.());
         close(() => unregisterZeroLayerRuntime(globalObject, zeroLayerRuntime));
@@ -30790,25 +30831,103 @@ function createAutoIllustrationService() {
     return {
         start: () => featureDisabled(),
         stop: () => featureDisabled(),
+        clearCache: noop,
+        processMessage: () => featureDisabledAsync(),
+        standaloneCgStatus: () => ({ status: 'disabled', url: '' }),
+        paintStandaloneCg: () => featureDisabledAsync(),
+        floorCgStatus: () => ({ status: 'disabled', slots: [] }),
+        whenFloorSettled: () => Promise.resolve({ ok: false, reason: 'feature-disabled' }),
         getIllustrationUrl: () => featureDisabledAsync({ url: '' }),
         clearIllustration: () => featureDisabledAsync(),
+        clearFloorIllustrations: () => featureDisabledAsync(),
         generateForFloor: () => featureDisabledAsync(),
         rerollSlot: () => featureDisabledAsync(),
+        rerollFloor: () => featureDisabledAsync(),
+        preflightConsistency: () => featureDisabledAsync(),
+        redrawConsistency: () => featureDisabledAsync(),
+        acceptConsistency: () => featureDisabledAsync(),
+        cancelConsistency: () => featureDisabled(),
+        describeConsistency: () => null,
     };
 }
 function createAssetGenerationService() {
     return {
         start: () => featureDisabled(),
         stop: () => featureDisabled(),
-        generateMissing: () => featureDisabledAsync(),
+        clearCache: noop,
+        usesCharacterTemplates: () => false,
+        processMessage: () => featureDisabledAsync(),
+        resolveUrl: () => '',
+        resolveThumbUrl: () => '',
+        thumbSourceId: () => '',
+        isMissingImage: () => false,
+        hasMissingImages: () => false,
+        isUnavailableImage: () => false,
+        hasUnavailableImages: () => false,
+        tempBackground: () => null,
+        tempSceneTime: () => null,
+        tempSprite: () => null,
+        tempSpriteTags: () => [],
+        tempSpriteForOutfit: () => null,
+        listReview: () => [],
+        reviewPage: () => ({ items: [], total: 0, page: 1, pages: 1 }),
+        listTemp: () => [],
+        tempPage: () => ({ items: [], total: 0, page: 1, pages: 1 }),
+        changeTempPage: () => featureDisabled(),
+        retryMetadata: () => featureDisabledAsync(),
+        readRecord: () => null,
+        getRecord: () => null,
+        setStatus: () => featureDisabledAsync(),
+        deleteImages: () => featureDisabledAsync(),
+        getImageDataUrl: () => featureDisabledAsync({ dataUrl: '' }),
         getImagePrompt: () => featureDisabledAsync({ prompt: '' }),
+        saveImagePrompt: () => featureDisabledAsync(),
+        readStoredImage: () => featureDisabledAsync({ dataUrl: '' }),
+        readStoredImageRecord: () => featureDisabledAsync({ record: null }),
+        writeStoredImage: () => featureDisabledAsync(),
+        importAssetImage: () => featureDisabledAsync(),
+        prepareExternalSpriteDna: () => featureDisabledAsync(),
+        generateMissing: () => featureDisabledAsync(),
+        generateExpressionSet: () => featureDisabledAsync(),
+        generateExpressionImage: () => featureDisabledAsync(),
+        paintDirectorExpressions: () => featureDisabledAsync(),
+        supportsDirectorExpressions: () => false,
+        directorExpressionStatus: () => ({ status: 'disabled' }),
+        paintFaceExpressions: () => featureDisabledAsync(),
+        faceExpressionStatus: () => ({ status: 'disabled' }),
+        paintExpressionCaptions: () => featureDisabledAsync(),
+        generateCharacterSprite: () => featureDisabledAsync(),
+        generateCharacterAvatar: () => featureDisabledAsync(),
+        generateSceneVariants: () => featureDisabledAsync(),
+        writeWardrobePrompt: () => featureDisabledAsync(),
+        paintWardrobeReference: () => featureDisabledAsync(),
+        getEditableImage: () => featureDisabledAsync(),
+        saveMatteEdit: () => featureDisabledAsync(),
+        imageAvailability: () => ({ ok: false, reason: 'feature-disabled' }),
+        retryImageRead: () => featureDisabledAsync(),
+        clearImageReadFailures: noop,
+        waitForFloor: () => Promise.resolve(),
+        prewarmCombatFloor: () => featureDisabledAsync(),
     };
 }
 function createStoryOutfitService() {
     return {
         start: () => featureDisabled(),
         stop: () => featureDisabled(),
+        dispose: noop,
+        clearCache: noop,
+        subscribe: noopUnsubscribe,
+        list: () => [],
+        prepareFloorDirectives: () => null,
+        observe: () => ({ ok: false, reason: 'feature-disabled' }),
+        autoGenerate: () => featureDisabledAsync(),
+        defer: () => featureDisabled(),
+        retry: () => featureDisabledAsync(),
+        alias: () => featureDisabledAsync(),
+        adopt: () => featureDisabledAsync(),
         generate: () => featureDisabledAsync(),
+        resolve: () => null,
+        processMessage: () => featureDisabledAsync(),
     };
 }
 function createInpaintTransaction() {
@@ -30939,6 +31058,17 @@ __igsDefine(exports, "onImageActivity", () => onImageActivity);
 __igsRegister("src/survival/logical-message-view.js", function(module, exports, require) {
 // 生存版逻辑消息视图：把零层逻辑回合（LogicalTurn）投影成 IGS 阅读器、标签扫描器与聊天列表消费的消息视图。
 // 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
+
+const THINK_BLOCK_RE = /<(?:think|thinking)\b[^>]*>[\s\S]*?<\/(?:think|thinking)\s*>/gi;
+
+// 阅读器展示文本剥离成对的 <think>/<thinking> 思考块；保留原始 body 给标签与账本扫描。
+// 若剥离后无任何正文（模型全段写在思考块里），回退保留原文避免误报 no-readable-text。
+function stripThinkBlocksForReader(raw) {
+    const source = String(raw ?? '');
+    if (!source) return '';
+    const stripped = source.replace(THINK_BLOCK_RE, '').trim();
+    return stripped || source;
+}
 function toLogicalMessageView(turn) {
     if (!turn || typeof turn !== 'object' || typeof turn.turnId !== 'string' || !turn.turnId.trim()) {
         return null;
@@ -30947,6 +31077,7 @@ function toLogicalMessageView(turn) {
     if (!Number.isInteger(ordinal) || ordinal < 1) return null;
     const input = String(turn.input ?? '');
     const body = String(turn.body ?? '');
+    const displayBody = stripThinkBlocksForReader(body);
     return Object.freeze({
         ordinal,
         turnId: turn.turnId,
@@ -30955,9 +31086,9 @@ function toLogicalMessageView(turn) {
         body,
         // IGS 阅读器与消息源兼容字段
         id: ordinal,
-        text: body,
-        rawHtml: body,
-        visibleText: body,
+        text: displayBody,
+        rawHtml: displayBody,
+        visibleText: displayBody,
         isUser: false,
         isSystem: false,
         isHidden: false,
@@ -30975,6 +31106,7 @@ function toOpeningSeedView(snapshot) {
     if (!snapshot || snapshot.ok !== true) return null;
     const body = String(snapshot.currentBody ?? '');
     if (!body) return null;
+    const displayBody = stripThinkBlocksForReader(body);
     return Object.freeze({
         ordinal: 0,
         turnId: null,
@@ -30982,9 +31114,9 @@ function toOpeningSeedView(snapshot) {
         input: '',
         body,
         id: 0,
-        text: body,
-        rawHtml: body,
-        visibleText: body,
+        text: displayBody,
+        rawHtml: displayBody,
+        visibleText: displayBody,
         isUser: false,
         isSystem: false,
         isHidden: false,
@@ -31051,8 +31183,9 @@ function toCurrentReaderMessage(snapshot) {
     }
     const last = projected.messages[projected.messages.length - 1];
     const currentBody = projected.currentBody;
+    const displayCurrent = stripThinkBlocksForReader(currentBody);
     const message = currentBody && currentBody !== last.body
-        ? Object.freeze({ ...last, body: currentBody, text: currentBody, rawHtml: currentBody, visibleText: currentBody })
+        ? Object.freeze({ ...last, body: currentBody, text: displayCurrent, rawHtml: displayCurrent, visibleText: displayCurrent })
         : last;
     return {
         ok: true,
@@ -31163,6 +31296,7 @@ function getAdjacentLogicalMessage(views, currentIdOrTurnId, delta = 1) {
     return views[index + step] || null;
 }
 
+__igsDefine(exports, "stripThinkBlocksForReader", () => stripThinkBlocksForReader);
 __igsDefine(exports, "toLogicalMessageView", () => toLogicalMessageView);
 __igsDefine(exports, "toOpeningSeedView", () => toOpeningSeedView);
 __igsDefine(exports, "toLogicalTurnMessages", () => toLogicalTurnMessages);
@@ -93747,7 +93881,24 @@ function createLogicalChatSource(apiOrGetter, options = {}) {
     let pendingRefresh = null;
     let refreshQueued = false;
 
+    let lastEmittedSig = '';
+
+    function resultSignature(res) {
+        if (!res || typeof res !== 'object') return '';
+        if (res.ok === true) {
+            return `ok|${res.sessionId || ''}|${res.branchId || ''}|${res.revision}|${res.headTurnId ?? 'null'}|${res.status || ''}|${res.currentBody?.length ?? 0}`;
+        }
+        return `err|${res.state || ''}|${res.reason || ''}`;
+    }
+
     function emit(event) {
+        if (event && typeof event === 'object') {
+            if (event.kind === 'scope-invalidated') {
+                lastEmittedSig = 'scope-invalidated';
+            } else {
+                lastEmittedSig = resultSignature(event);
+            }
+        }
         for (const fn of [...listeners]) {
             try { fn(event); } catch { /* 订阅回调异常不得破坏聊天源状态 */ }
         }
@@ -93774,10 +93925,18 @@ function createLogicalChatSource(apiOrGetter, options = {}) {
             return;
         }
         pendingRefresh = Promise.resolve()
-            .then(() => read())
+            .then(() => read({ _fromSubscription: true }))
             .then((result) => {
                 if (destroyed || listeners.size === 0) return;
                 if (result.ok) {
+                    // 防止较早启动的订阅刷新覆盖已提交的更新快照（例如状态已切回 published）
+                    if (cached && (
+                        cached.sessionId !== result.sessionId
+                        || cached.branchId !== result.branchId
+                        || cached.revision > result.revision
+                    )) {
+                        return;
+                    }
                     emit({ kind: triggerKind === 'snapshot' ? 'snapshot' : 'changed', ...result });
                 } else if (result.reason !== 'request-stale') {
                     emit({ kind: 'error', ...result });
@@ -93848,6 +94007,24 @@ function createLogicalChatSource(apiOrGetter, options = {}) {
     }
 
     async function read(readOptions = {}) {
+        const result = await readCore(readOptions);
+        if (!destroyed && !readOptions?._fromSubscription && listeners.size > 0) {
+            if (result && result.ok === true) {
+                const sig = resultSignature(result);
+                if (sig !== lastEmittedSig) {
+                    emit({ kind: 'changed', ...result });
+                }
+            } else if (result && result.reason !== 'request-stale') {
+                const sig = resultSignature(result);
+                if (sig !== lastEmittedSig) {
+                    emit({ kind: 'error', ...result });
+                }
+            }
+        }
+        return result;
+    }
+
+    async function readCore(readOptions = {}) {
         if (destroyed) {
             return makeFailure('source-destroyed', '逻辑聊天源已销毁。', { state: 'read-failed', retryable: false });
         }
@@ -96572,6 +96749,605 @@ function createTurnInputBar({
 }
 
 __igsDefine(exports, "createTurnInputBar", () => createTurnInputBar);
+});
+__igsRegister("src/visual/survival/zero-layer-slot-guard.js", function(module, exports, require) {
+// 零层自有文本槽（.acu-zero-layer-body）条件隐藏与故障自动恢复守卫（计划第 9 节 / G5）。
+// 原则：
+// 1. 不修改、不删除、不移动 .acu-zero-layer-body DOM 节点本身（避免触发 ZeroLayerStableView_ACU.assertSlot 的 view-out-of-sync）；
+// 2. 仅通过 document.documentElement[data-igs-survival-slot-hidden="1"] 条件 CSS 隐藏；
+// 3. 只有“生存版已挂载 + 未销毁 + 逻辑快照可读且非 recovery-required + 无运行故障”全部满足时才隐藏；
+// 4. 快照读取失败、未启用零层、运行时异常、或销毁时立即摘除属性，文本槽自动恢复显示。
+const SLOT_GUARD_STYLE_ID = 'igs-survival-slot-guard-style';
+const SLOT_HIDDEN_ATTR = 'data-igs-survival-slot-hidden';
+
+const SLOT_GUARD_CSS = `
+html[${SLOT_HIDDEN_ATTR}="1"] .acu-zero-layer-body {
+  display: none !important;
+}
+`.trim();
+
+function resolveDocs(globalObject) {
+    const docs = [];
+    const add = (doc) => {
+        if (doc && doc.documentElement && !docs.includes(doc)) docs.push(doc);
+    };
+    try { add(globalObject && globalObject.document); } catch { /* ignore */ }
+    try { add(globalObject && globalObject.top && globalObject.top.document); } catch { /* ignore */ }
+    return docs;
+}
+
+function isRuntimeErrorFromSurvival(event) {
+    const msg = String(event?.message || event?.error?.message || '');
+    const file = String(event?.filename || event?.error?.stack || '');
+    return /igs-survival|bootstrap-survival|survival|igs-overlay|igsUi|logicalSource/i.test(`${msg} ${file}`);
+}
+function createZeroLayerSlotGuard({
+    global = globalThis.window || globalThis,
+    logicalSource = null,
+    attachErrorListener = true,
+} = {}) {
+    let snapshotReadable = false;
+    let faultReason = null;
+    let hidden = false;
+    let destroyed = false;
+    let offSource = null;
+    let onWindowError = null;
+    const listeners = new Set();
+
+    function notify() {
+        const snapshot = getState();
+        for (const fn of [...listeners]) {
+            try { fn(snapshot); } catch { /* ignore */ }
+        }
+    }
+
+    function ensureStyle(doc) {
+        if (!doc || !doc.head) return;
+        if (doc.getElementById(SLOT_GUARD_STYLE_ID)) return;
+        const style = doc.createElement('style');
+        style.id = SLOT_GUARD_STYLE_ID;
+        style.textContent = SLOT_GUARD_CSS;
+        doc.head.appendChild(style);
+    }
+
+    function applyDom() {
+        const nextHidden = !destroyed && snapshotReadable && !faultReason;
+        const docs = resolveDocs(global);
+        for (const doc of docs) {
+            if (!destroyed) ensureStyle(doc);
+            const root = doc.documentElement;
+            if (!root) continue;
+            if (nextHidden) {
+                if (root.getAttribute(SLOT_HIDDEN_ATTR) !== '1') {
+                    root.setAttribute(SLOT_HIDDEN_ATTR, '1');
+                }
+            } else if (root.hasAttribute(SLOT_HIDDEN_ATTR)) {
+                root.removeAttribute(SLOT_HIDDEN_ATTR);
+            }
+        }
+        const changed = nextHidden !== hidden;
+        hidden = nextHidden;
+        if (changed) notify();
+        return hidden;
+    }
+
+    function evaluateSnapshot(snap) {
+        const readable = Boolean(
+            snap
+            && snap.ok === true
+            && snap.modeDisabled !== true
+            && snap.status !== 'recovery-required',
+        );
+        const prev = snapshotReadable;
+        snapshotReadable = readable;
+        applyDom();
+        if (prev !== readable) notify();
+        return getState();
+    }
+
+    function markFault(reason = 'runtime-error') {
+        const next = String(reason || 'runtime-error');
+        const changed = faultReason !== next;
+        faultReason = next;
+        applyDom();
+        if (changed) notify();
+        return getState();
+    }
+
+    function clearFault() {
+        if (!faultReason) return getState();
+        faultReason = null;
+        applyDom();
+        notify();
+        return getState();
+    }
+
+    function getState() {
+        return {
+            hidden,
+            snapshotReadable,
+            faultReason,
+            destroyed,
+        };
+    }
+
+    function subscribe(listener) {
+        if (typeof listener !== 'function') return () => {};
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+    }
+
+    function syncFromCache() {
+        if (destroyed) return getState();
+        const cached = logicalSource && typeof logicalSource.getCached === 'function'
+            ? logicalSource.getCached()
+            : null;
+        return evaluateSnapshot(cached);
+    }
+
+    if (logicalSource && typeof logicalSource.subscribe === 'function') {
+        offSource = logicalSource.subscribe((ev) => {
+            if (destroyed) return;
+            evaluateSnapshot(ev);
+        });
+    }
+
+    if (attachErrorListener && global && typeof global.addEventListener === 'function') {
+        onWindowError = (event) => {
+            if (destroyed) return;
+            if (isRuntimeErrorFromSurvival(event)) {
+                markFault(event?.message || 'survival-runtime-error');
+            }
+        };
+        try {
+            global.addEventListener('error', onWindowError);
+        } catch {
+            onWindowError = null;
+        }
+    }
+
+    syncFromCache();
+
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        snapshotReadable = false;
+        if (typeof offSource === 'function') {
+            try { offSource(); } catch { /* ignore */ }
+        }
+        offSource = null;
+        if (onWindowError && global && typeof global.removeEventListener === 'function') {
+            try { global.removeEventListener('error', onWindowError); } catch { /* ignore */ }
+        }
+        onWindowError = null;
+        applyDom();
+        for (const doc of resolveDocs(global)) {
+            const style = doc.getElementById(SLOT_GUARD_STYLE_ID);
+            if (style && style.parentNode) style.parentNode.removeChild(style);
+        }
+        listeners.clear();
+    }
+
+    return {
+        evaluateSnapshot,
+        syncFromCache,
+        markFault,
+        clearFault,
+        getState,
+        subscribe,
+        destroy,
+    };
+}
+
+__igsDefine(exports, "createZeroLayerSlotGuard", () => createZeroLayerSlotGuard);
+__igsDefine(exports, "SLOT_GUARD_STYLE_ID", () => SLOT_GUARD_STYLE_ID);
+__igsDefine(exports, "SLOT_HIDDEN_ATTR", () => SLOT_HIDDEN_ATTR);
+});
+__igsRegister("src/visual/survival/exploration-status-pill.js", function(module, exports, require) {
+// 异步探索正文状态入口（2026-11-25 助手裁决）：
+// - 酒馆零层正在生成探索正文时（status = preparing/busy 或提交在途）：显示「正在探索…」，不阻塞建设与角色互动；
+// - 生成完毕且新回合落地后：切换为「探索完成 · 点击调阅」，点击即调用 IGS 废土锈铁阅读器查看本次正文；
+// - 已阅或初始态：显示低调的「阅读正文」胶囊，随时可打开回看，并附带待提交草稿计数提示；
+// - 异常或未启用零层：展示简明引导状态。
+const EXPLORATION_PILL_STYLE_ID = 'igs-survival-explore-pill-style';
+const EXPLORATION_PILL_ROOT_ID = 'igs-survival-explore-pill';
+
+const EXPLORATION_PILL_CSS = `
+#${EXPLORATION_PILL_ROOT_ID} {
+  position: fixed;
+  right: 14px;
+  bottom: 84px;
+  z-index: 2147482900;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 7px 12px;
+  border: 1px solid rgba(186, 134, 62, 0.52);
+  border-radius: 3px;
+  background: linear-gradient(180deg, rgba(59, 55, 47, 0.95), rgba(34, 31, 26, 0.96));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 232, 194, 0.1);
+  color: #ece3cf;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+  box-sizing: border-box;
+  transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+#${EXPLORATION_PILL_ROOT_ID}:hover {
+  border-color: #e3ae2f;
+  transform: translateY(-1px);
+}
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] {
+  border-color: rgba(227, 174, 47, 0.85);
+}
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="ready-unread"] {
+  border-color: #e3ae2f;
+  box-shadow: 0 0 0 1px rgba(227, 174, 47, 0.4), 0 6px 18px rgba(0, 0, 0, 0.5);
+  background: linear-gradient(180deg, rgba(84, 64, 34, 0.97), rgba(45, 36, 23, 0.97));
+}
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="attention"] {
+  border-color: rgba(214, 96, 74, 0.85);
+  color: #f6c9be;
+}
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: #8f826c;
+}
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] .igs-surv-pill-dot {
+  background: #e3ae2f;
+  box-shadow: 0 0 8px rgba(227, 174, 47, 0.85);
+  animation: igs-surv-pill-pulse 1.15s ease-in-out infinite;
+}
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="ready-unread"] .igs-surv-pill-dot {
+  background: #67d387;
+  box-shadow: 0 0 8px rgba(103, 211, 135, 0.85);
+}
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="attention"] .igs-surv-pill-dot {
+  background: #df6a54;
+}
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-label {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-sub {
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid rgba(227, 174, 47, 0.35);
+  background: rgba(20, 18, 15, 0.65);
+  color: #e3ae2f;
+  font-size: 11px;
+  white-space: nowrap;
+}
+@keyframes igs-surv-pill-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.78); }
+}
+@media (max-width: 640px) {
+  #${EXPLORATION_PILL_ROOT_ID} {
+    right: 10px;
+    bottom: 72px;
+    padding: 6px 10px;
+    font-size: 11.5px;
+  }
+}
+`.trim();
+function createExplorationStatusPill({
+    global = globalThis.window || globalThis,
+    logicalSource = null,
+    turnComposer = null,
+    draftsStore = null,
+    onOpenReader = null,
+} = {}) {
+    let root = null;
+    let mounted = false;
+    let destroyed = false;
+    let offSource = null;
+    let offDrafts = null;
+    let sawExploring = false;
+    let lastKnownHeadId = null;
+    let lastScopeKey = '';
+    let readHeadId = null;
+    let pendingCount = 0;
+
+    let state = {
+        phase: 'idle', // 'idle' | 'exploring' | 'ready-unread' | 'attention'
+        label: '阅读正文',
+        subLabel: '',
+        turnCount: 0,
+        headTurnId: null,
+        status: 'waiting',
+        pendingCount: 0,
+        unread: false,
+    };
+
+    const listeners = new Set();
+
+    function notify() {
+        const snap = getState();
+        for (const fn of [...listeners]) {
+            try { fn(snap); } catch { /* ignore */ }
+        }
+    }
+
+    function doc() {
+        try { return global && global.document ? global.document : null; }
+        catch { return null; }
+    }
+
+    function ensureStyle(d) {
+        if (!d || !d.head || d.getElementById(EXPLORATION_PILL_STYLE_ID)) return;
+        const style = d.createElement('style');
+        style.id = EXPLORATION_PILL_STYLE_ID;
+        style.textContent = EXPLORATION_PILL_CSS;
+        d.head.appendChild(style);
+    }
+
+    function renderDom() {
+        if (!root) return;
+        root.setAttribute('data-explore-phase', state.phase);
+        root.setAttribute('data-explore-unread', state.unread ? '1' : '0');
+        root.setAttribute('data-pending-count', String(state.pendingCount));
+        const labelEl = root.querySelector('[data-explore-pill-label]');
+        const subEl = root.querySelector('[data-explore-pill-sub]');
+        if (labelEl) labelEl.textContent = state.label;
+        if (subEl) {
+            if (state.subLabel) {
+                subEl.textContent = state.subLabel;
+                subEl.style.display = '';
+            } else {
+                subEl.textContent = '';
+                subEl.style.display = 'none';
+            }
+        }
+    }
+
+    function recompute(snap) {
+        const submitting = Boolean(turnComposer && typeof turnComposer.isSubmitting === 'function' && turnComposer.isSubmitting());
+        if (!snap || snap.ok !== true) {
+            const isDisabled = Boolean(snap && snap.modeDisabled);
+            const isWaiting = !snap || snap.state === 'waiting';
+            state = {
+                phase: isWaiting ? 'idle' : 'attention',
+                label: isDisabled ? '零层未启用' : (isWaiting ? '连接零层…' : '零层读取异常'),
+                subLabel: pendingCount > 0 ? `${pendingCount} 项待同步` : '',
+                turnCount: 0,
+                headTurnId: null,
+                status: snap?.status || snap?.state || 'waiting',
+                pendingCount,
+                unread: false,
+            };
+            renderDom();
+            notify();
+            return getState();
+        }
+
+        const scopeKey = `${snap.sessionId || ''}|${snap.branchId || ''}`;
+        const headTurnId = snap.headTurnId ?? null;
+        const turnCount = Array.isArray(snap.turns) ? snap.turns.length : 0;
+
+        // 切换会话或分支时重置已阅基线（把当前分支 head 视为初始基线，避免一进入就误报“刚探索完成”）
+        if (scopeKey !== lastScopeKey) {
+            lastScopeKey = scopeKey;
+            lastKnownHeadId = headTurnId;
+            readHeadId = headTurnId;
+            sawExploring = false;
+        }
+
+        const isBusy = submitting || snap.status === 'preparing' || snap.status === 'busy';
+        if (isBusy) {
+            sawExploring = true;
+            state = {
+                phase: 'exploring',
+                label: '正在探索…',
+                subLabel: pendingCount > 0 ? `${pendingCount} 项待同步` : '可继续建设',
+                turnCount,
+                headTurnId,
+                status: snap.status,
+                pendingCount,
+                unread: false,
+            };
+            renderDom();
+            notify();
+            return getState();
+        }
+
+        if (snap.status === 'recovery-required') {
+            sawExploring = false;
+            state = {
+                phase: 'attention',
+                label: '零层待恢复',
+                subLabel: '请到数据库面板确认',
+                turnCount,
+                headTurnId,
+                status: snap.status,
+                pendingCount,
+                unread: false,
+            };
+            renderDom();
+            notify();
+            return getState();
+        }
+
+        // 回到 published：检测是否产生了新的未读探索回合
+        const headAdvanced = Boolean(headTurnId && headTurnId !== lastKnownHeadId);
+        if (headAdvanced) {
+            lastKnownHeadId = headTurnId;
+        }
+        const hasUnread = Boolean(headTurnId && headTurnId !== readHeadId && (sawExploring || headAdvanced));
+        if (hasUnread) {
+            sawExploring = false;
+            state = {
+                phase: 'ready-unread',
+                label: '探索完成 · 点击调阅',
+                subLabel: turnCount > 0 ? `#${turnCount}` : '新正文',
+                turnCount,
+                headTurnId,
+                status: snap.status,
+                pendingCount,
+                unread: true,
+            };
+        } else {
+            sawExploring = false;
+            const baseLabel = turnCount > 0 ? `阅读正文 · #${turnCount}` : '阅读开场白';
+            state = {
+                phase: 'idle',
+                label: baseLabel,
+                subLabel: pendingCount > 0 ? `${pendingCount} 项待同步` : '',
+                turnCount,
+                headTurnId,
+                status: snap.status,
+                pendingCount,
+                unread: false,
+            };
+        }
+        renderDom();
+        notify();
+        return getState();
+    }
+
+    async function refreshPendingCount(snapOverride = null) {
+        if (destroyed) return;
+        const snap = snapOverride || (logicalSource && typeof logicalSource.getCached === 'function' ? logicalSource.getCached() : null);
+        if (turnComposer && typeof turnComposer.getPendingSummary === 'function' && snap && snap.ok === true) {
+            try {
+                const summary = await turnComposer.getPendingSummary(snap);
+                if (!destroyed && summary && summary.ok) {
+                    pendingCount = Number(summary.count) || 0;
+                }
+            } catch { /* ignore */ }
+        }
+        if (!destroyed) recompute(snap);
+    }
+
+    function markRead(turnId = null) {
+        const target = turnId || state.headTurnId || lastKnownHeadId;
+        if (target) {
+            readHeadId = target;
+            lastKnownHeadId = target;
+        }
+        sawExploring = false;
+        const cached = logicalSource && typeof logicalSource.getCached === 'function' ? logicalSource.getCached() : null;
+        return recompute(cached);
+    }
+
+    function setSubmitting(active) {
+        if (active) sawExploring = true;
+        const cached = logicalSource && typeof logicalSource.getCached === 'function' ? logicalSource.getCached() : null;
+        return recompute(cached);
+    }
+
+    async function handleClick() {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        if (state.phase === 'attention') {
+            return { ok: false, reason: state.status || 'attention' };
+        }
+        if (typeof onOpenReader !== 'function') {
+            return { ok: false, reason: 'reader-opener-missing' };
+        }
+        const res = await onOpenReader();
+        if (res && res.ok !== false && state.headTurnId) {
+            markRead(state.headTurnId);
+        }
+        return res;
+    }
+
+    function mount(container = null) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        const d = doc();
+        if (!d) return { ok: false, reason: 'no-document' };
+        ensureStyle(d);
+        const host = container || d.body;
+        if (!host) return { ok: false, reason: 'no-mount-target' };
+        if (root && root.parentNode) root.parentNode.removeChild(root);
+
+        root = d.createElement('button');
+        root.type = 'button';
+        root.id = EXPLORATION_PILL_ROOT_ID;
+        root.setAttribute('data-survival-explore-pill', '1');
+        root.innerHTML = [
+            '<span class="igs-surv-pill-dot" aria-hidden="true"></span>',
+            '<span class="igs-surv-pill-label" data-explore-pill-label></span>',
+            '<span class="igs-surv-pill-sub" data-explore-pill-sub style="display:none"></span>',
+        ].join('');
+        root.addEventListener('click', () => { void handleClick(); });
+
+        host.appendChild(root);
+        mounted = true;
+        renderDom();
+        return { ok: true, element: root };
+    }
+
+    function unmount() {
+        if (root && root.parentNode) root.parentNode.removeChild(root);
+        root = null;
+        mounted = false;
+    }
+
+    function getState() {
+        return { ...state, mounted, destroyed };
+    }
+
+    function subscribe(listener) {
+        if (typeof listener !== 'function') return () => {};
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+    }
+
+    if (logicalSource && typeof logicalSource.subscribe === 'function') {
+        offSource = logicalSource.subscribe((ev) => {
+            if (destroyed) return;
+            recompute(ev);
+            void refreshPendingCount(ev);
+        });
+    }
+    if (draftsStore && typeof draftsStore.subscribe === 'function') {
+        offDrafts = draftsStore.subscribe(() => {
+            if (destroyed) return;
+            void refreshPendingCount();
+        });
+    }
+
+    const initialCached = logicalSource && typeof logicalSource.getCached === 'function' ? logicalSource.getCached() : null;
+    recompute(initialCached);
+
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } }
+        if (typeof offDrafts === 'function') { try { offDrafts(); } catch { /* ignore */ } }
+        offSource = null;
+        offDrafts = null;
+        unmount();
+        const d = doc();
+        const style = d && d.getElementById(EXPLORATION_PILL_STYLE_ID);
+        if (style && style.parentNode) style.parentNode.removeChild(style);
+        listeners.clear();
+    }
+
+    return {
+        mount,
+        unmount,
+        markRead,
+        setSubmitting,
+        click: handleClick,
+        refresh: () => refreshPendingCount(),
+        getState,
+        subscribe,
+        destroy,
+    };
+}
+
+__igsDefine(exports, "createExplorationStatusPill", () => createExplorationStatusPill);
+__igsDefine(exports, "EXPLORATION_PILL_STYLE_ID", () => EXPLORATION_PILL_STYLE_ID);
+__igsDefine(exports, "EXPLORATION_PILL_ROOT_ID", () => EXPLORATION_PILL_ROOT_ID);
 });
 __igsRegister("src/scene/scene-state.js", function(module, exports, require) {
 const EMPTY_SCENE_STATE = Object.freeze({

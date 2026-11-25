@@ -19,6 +19,9 @@ import { createDraftsStore, createPendingFloorNoteQueue } from '../survival/turn
 import { replayJournal } from '../survival/turn-journal/replay.js';
 import { createTurnComposer } from '../survival/turn-composer.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
+import { createZeroLayerSlotGuard } from '../visual/survival/zero-layer-slot-guard.js';
+import { createExplorationStatusPill } from '../visual/survival/exploration-status-pill.js';
+import { DIALOG_SKIN_WASTELAND_RUST } from '../visual/igs-ui/dialog-theme-wasteland.js';
 import { sceneAssetsForContext } from '../scene/asset-scope.js';
 import { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } from '../scene/creature-profile.js';
 import { localImageCacheFor } from '../media/tavern-image-cache.js';
@@ -216,6 +219,19 @@ export function bootstrapIGS(options = {}) {
         turnComposer,
         logicalSource,
         draftsStore,
+    });
+    const slotGuard = options.slotGuard || createZeroLayerSlotGuard({
+        global: globalObject,
+        logicalSource,
+    });
+    const explorationStatus = options.explorationStatus || createExplorationStatusPill({
+        global: globalObject,
+        logicalSource,
+        turnComposer,
+        draftsStore,
+        onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
+            ? publicApi.openLatestAvailable()
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
     });
     const zeroLayerRuntime = {
         logicalSource,
@@ -636,6 +652,10 @@ export function bootstrapIGS(options = {}) {
     publicApi.pendingFloorNoteQueue = pendingFloorNoteQueue;
     publicApi.turnComposer = turnComposer;
     publicApi.turnInputBar = turnInputBar;
+    publicApi.slotGuard = slotGuard;
+    publicApi.explorationStatus = explorationStatus;
+    publicApi.reportRuntimeFault = (reason) => slotGuard.markFault(reason);
+    publicApi.clearRuntimeFault = () => slotGuard.clearFault();
     publicApi.replayJournal = (config = {}, handlers = {}) => {
         const snap = logicalSource.getCached();
         if (!snap || snap.ok !== true) return { ok: false, reason: snap?.reason || 'logical-source-not-ready' };
@@ -657,6 +677,9 @@ export function bootstrapIGS(options = {}) {
         if (!state.destroyed) events.emit('igs:logical-source-updated', ev);
     });
     void logicalSource.read().catch(() => {});
+    if (options.autoAttachExplorationPill !== false && globalObject?.document?.body) {
+        explorationStatus.mount();
+    }
     const openLatestAny = publicApi.openLatestAvailable;
     const openLatestQuiet = (...args) => (noChatOpen(globalObject)
         ? (notifyOpenFailure(globalObject, 'no-chat'), Promise.resolve({ ok: false, reason: 'no-chat', notified: true }))
@@ -664,9 +687,17 @@ export function bootstrapIGS(options = {}) {
     publicApi.openLatestAvailable = (...args) => Promise.resolve()
         .then(() => openLatestQuiet(...args))
         .then((result) => {
-            if (result && result.ok === false && !result.notified) notifyOpenFailure(globalObject, result.reason);
+            if (result && result.ok === false) {
+                if (!result.notified) notifyOpenFailure(globalObject, result.reason);
+            } else {
+                const cached = logicalSource.getCached();
+                if (cached && cached.ok === true && cached.headTurnId) {
+                    explorationStatus.markRead(cached.headTurnId);
+                }
+            }
             return result;
         }, (error) => {
+            slotGuard.markFault(error && error.message || String(error));
             notifyOpenFailure(globalObject, error && error.message || String(error));
             throw error;
         });
@@ -984,9 +1015,13 @@ export function bootstrapIGS(options = {}) {
             textFormatPreset: resolvePresetInput(context, 'textFormatPreset', 'text-format-preset', state.config.textFormatPreset),
             sceneRegexPreset: resolvePresetInput(context, 'sceneRegexPreset', 'scene-regex-preset', state.config.sceneRegexPreset),
         });
+        const sameTurn = Boolean(state.currentScene && message && state.currentScene.messageId === message.id);
+        const previousScene = sameTurn
+            ? state.currentScene
+            : (state.currentScene ? { ...state.currentScene, speaker: '', dialogue: '', text: '' } : undefined);
         const scene = resolveScene({
             ...context,
-            previousScene: state.currentScene,
+            previousScene,
             textScene,
         });
         const visualMode = resolveVisualMode(scene, context.visualSettings || state.config.visual || {});
@@ -1088,6 +1123,10 @@ export function bootstrapIGS(options = {}) {
         const mergedHiddenEntries = Array.from(new Set([...prevHiddenEntries, ...SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES]));
         const resolvedReaderSettings = {
             ...baseReaderSettings,
+            // 计划第 9 节：生存版默认对话皮肤设为 wasteland-rust（废土锈铁），用户显式改过则尊重已存值。
+            dialogSkin: (typeof baseReaderSettings.dialogSkin === 'string' && baseReaderSettings.dialogSkin.trim())
+                ? baseReaderSettings.dialogSkin
+                : DIALOG_SKIN_WASTELAND_RUST,
             statusHud: {
                 ...(baseReaderSettings.statusHud && typeof baseReaderSettings.statusHud === 'object' ? baseReaderSettings.statusHud : {}),
                 hiddenEntries: mergedHiddenEntries,
@@ -1471,6 +1510,8 @@ export function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => explorationStatus.destroy?.());
+        close(() => slotGuard.destroy?.());
         close(() => turnInputBar.destroy?.());
         close(() => logicalSource.destroy?.());
         close(() => unregisterZeroLayerRuntime(globalObject, zeroLayerRuntime));
