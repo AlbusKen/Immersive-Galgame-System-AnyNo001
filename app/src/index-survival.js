@@ -1,0 +1,21 @@
+// 生存版打包入口：对应 app/dist/igs-survival.bundle.js。原 app/src/index.js 保持不变。
+export { bootstrapIGS, bootstrapSurvivalIGS, destroyIGS } from './core/bootstrap-survival.js';
+export { createPublicApi, attachPublicApi } from './api/public-api.js';
+export { createTavernHelperAdapter } from './host/tavern-helper-adapter.js';
+export { createMagicWandEntry } from './host/magic-wand-entry.js';
+export { parseSceneText } from './scene/text-parser.js';
+export { resolveScene } from './scene/scene-resolver.js';
+export { createStageRenderer } from './visual/stage-renderer.js';
+export { createLayerController } from './visual/layer-controller.js';
+export { createReaderState } from './visual/reader-state.js';
+export { createStageModel } from './visual/stage-model.js';
+export { resolveVisualMode, VISUAL_MODES } from './visual/visual-mode.js';
+export { createIgsReaderHost } from './visual/igs-ui/reader-host.js';
+export { createGenerationQueue } from './stubs/generated-images.js';
+export { createPromptAdapter } from './prompts/adapters/prompt-adapter.js';
+export { createPresetGroup, createPresetRegistry, importPresetBundle } from './presets/preset-registry.js';
+export { createShujukuClient } from './data/shujuku/client.js';
+export { createResourceCache } from './media/resource-cache.js';
+export { dispatchImportBundle } from './registry/import-dispatcher.js';
+export { createMemoryStorage, createPresetStore, PRESET_STORE_KEY } from './storage/preset-store.js';
+export { writeLegacyIgsSettings } from './storage/legacy-igs.js';

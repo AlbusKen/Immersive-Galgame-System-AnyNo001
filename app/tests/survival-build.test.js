@@ -1,0 +1,187 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { JSDOM } from 'jsdom';
+
+import { FEATURE_DISABLED_REASON, featureDisabled } from '../src/stubs/feature-disabled.js';
+import * as generatedImagesStub from '../src/stubs/generated-images.js';
+import * as mediaDisabledStub from '../src/stubs/media-disabled.js';
+import * as live2dStub from '../src/stubs/live2d.js';
+import * as cgGalleryStub from '../src/stubs/cg-gallery.js';
+import * as mapPanelStub from '../src/stubs/map-panel.js';
+import * as phoneStub from '../src/stubs/phone.js';
+import * as feedStub from '../src/stubs/feed.js';
+import * as danmakuStub from '../src/stubs/danmaku.js';
+import * as romanceStub from '../src/stubs/romance.js';
+import * as waitStageStub from '../src/stubs/wait-stage.js';
+import * as originStub from '../src/stubs/origin.js';
+import * as forumStub from '../src/stubs/forum.js';
+import * as dlcModsStub from '../src/stubs/dlc-mods.js';
+
+import { SETTINGS_CATEGORIES, SETTINGS_PAGES, DEFAULT_SETTINGS_PAGE, resolveSettingsPage } from '../src/survival/settings-pages.js';
+import { ORIGINAL_READER_TOOLBAR_BUTTONS, SURVIVAL_REMOVED_TOOLBAR_IDS, getOriginalReaderHtml } from '../src/survival/original-reader-source-survival.js';
+import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
+
+const appRoot = path.resolve(import.meta.dirname, '..');
+const survivalBundlePath = path.join(appRoot, 'dist', 'igs-survival.bundle.js');
+const survivalCssPath = path.join(appRoot, 'dist', 'igs-survival.bundle.css');
+
+test('survival stubs: all disabled features fail-closed with feature-disabled without host probing', async () => {
+    assert.deepEqual(featureDisabled(), { ok: false, reason: FEATURE_DISABLED_REASON });
+
+    assert.deepEqual(await generatedImagesStub.createNaiOfficialClient().generate(), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(await generatedImagesStub.createImageBackend().generateForReader(), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(await generatedImagesStub.createReaderImageService().generate(), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(await generatedImagesStub.createGenerationQueue().enqueue(), { ok: false, reason: 'feature-disabled' });
+
+    assert.deepEqual(await mediaDisabledStub.createIndexedDbCgIndexStore().get('k'), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(await mediaDisabledStub.createIndexedDbIllustrationStore().put('k', {}), { ok: false, reason: 'feature-disabled' });
+    assert.equal(mediaDisabledStub.isMatteUnlocked(), false);
+
+    assert.deepEqual(live2dStub.syncLive2dStage(), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(await live2dStub.openLive2dPanel(), { ok: false, reason: 'feature-disabled' });
+    assert.equal(live2dStub.resolveCharacterLive2dBinding(), null);
+
+    assert.deepEqual(cgGalleryStub.createCgGalleryPanel().open(), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(mapPanelStub.createMapPanelController().open(), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(phoneStub.applyPhoneLook(), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(feedStub.createFeedsApi().parse(), { ok: false, reason: 'feature-disabled', posts: [] });
+    assert.equal(feedStub.parseFeedBody('test'), undefined);
+    assert.deepEqual(danmakuStub.applyDanmakuToDom(), { ok: false, reason: 'feature-disabled' });
+    assert.ok(danmakuStub.LIVE_ICONS.close.includes('<svg'));
+    assert.deepEqual(romanceStub.applyRomanceToDom(), { ok: false, reason: 'feature-disabled' });
+    assert.equal(waitStageStub.getWaitStageGamePack(), null);
+    assert.deepEqual(waitStageStub.createWaitGamesApi().open(), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(originStub.createOriginRuntime().open(), { ok: false, reason: 'feature-disabled' });
+    assert.equal(originStub.resolveOriginBinding(), null);
+    assert.equal(originStub.isOriginRecord({ type: 'origin' }), false);
+    assert.deepEqual(forumStub.syncForumReader(), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(dlcModsStub.createUiSkinsApi().register({ id: 'x' }), { ok: false, reason: 'feature-disabled' });
+    assert.deepEqual(dlcModsStub.loadMods(), { ok: false, reason: 'feature-disabled', mods: [] });
+});
+
+test('survival settings pages: only keeps the 6 approved categories', () => {
+    const ids = SETTINGS_CATEGORIES.map(([id]) => id);
+    assert.deepEqual(ids, ['style', 'stats', 'combat', 'camp', 'sprite', 'secondary-api']);
+    assert.equal(DEFAULT_SETTINGS_PAGE, 'style');
+    assert.equal(resolveSettingsPage({ tab: 'origin' }), 'style');
+    assert.equal(resolveSettingsPage({ tab: 'source' }), 'style');
+    assert.equal(resolveSettingsPage({ tab: 'llm' }), 'secondary-api');
+    assert.equal(resolveSettingsPage({ tab: 'camp' }), 'camp');
+    assert.equal(resolveSettingsPage({ tab: 'sprite' }), 'sprite');
+    assert.ok(SETTINGS_PAGES.every(([, , cat]) => ids.includes(cat)));
+});
+
+test('survival toolbar: strips disabled feature buttons from both list and HTML', () => {
+    const keptIds = new Set(ORIGINAL_READER_TOOLBAR_BUTTONS.map((b) => b.id));
+    for (const removed of SURVIVAL_REMOVED_TOOLBAR_IDS) {
+        assert.equal(keptIds.has(removed), false, `toolbar button should be removed: ${removed}`);
+    }
+    const html = getOriginalReaderHtml();
+    for (const removed of SURVIVAL_REMOVED_TOOLBAR_IDS) {
+        assert.equal(html.includes(`id="igs-btn-${removed}"`), false, `HTML button should be removed: ${removed}`);
+    }
+    assert.equal(keptIds.has('combat-status'), true);
+    assert.equal(keptIds.has('settings'), true);
+});
+
+test('survival bundle artifacts exist and contain no forbidden stubbed feature signatures', () => {
+    assert.ok(fs.existsSync(survivalBundlePath), 'igs-survival.bundle.js missing');
+    assert.ok(fs.existsSync(survivalCssPath), 'igs-survival.bundle.css missing');
+    const code = fs.readFileSync(survivalBundlePath, 'utf8');
+    assert.ok(code.includes('bootstrapSurvivalIGS'));
+    const forbidden = [
+        'nai-official-client',
+        'igs-cg-index',
+        'live2d-model-store',
+        'wait-stage-mahjong',
+        'scmj/xzdd-factory',
+        'forum-reader-layer',
+        'origin-economy',
+        'map-panel-style',
+        'my-phone-fields',
+        'cg-gallery-panel',
+        'danmaku-audience',
+        'romance-intimate-runtime',
+    ];
+    for (const sig of forbidden) {
+        assert.equal(code.includes(sig), false, `forbidden signature found in survival bundle: ${sig}`);
+    }
+});
+
+test('bootstrapSurvivalIGS boots cleanly in jsdom, disables image generation, and shuts down', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="extensionsMenu"></div><div id="extensions_settings2"></div></body></html>', {
+        url: 'http://127.0.0.1:8000/',
+    });
+    const win = dom.window;
+    const api = bootstrapSurvivalIGS({
+        global: win,
+        startupDelayMs: 0,
+        autoAttachMagicWand: false,
+    });
+    try {
+        assert.equal(api.runtimeMode, 'survival');
+        assert.equal(api.getState().runtimeMode, 'survival');
+        const gen = await api.generateImage('test');
+        assert.deepEqual(gen, { ok: false, reason: 'feature-disabled' });
+    } finally {
+        const res = await api.shutdown();
+        assert.equal(res.ok, true);
+        dom.window.close();
+    }
+});
+
+test('bundled igs-survival.bundle.js runs end-to-end in jsdom with exactly 6 settings tabs', async () => {
+    const dom = new JSDOM('<!doctype html><html><head></head><body><div id="extensionsMenu"></div><div id="extensions_settings2"></div></body></html>', {
+        url: 'http://127.0.0.1:8000/',
+    });
+    const prevAuto = globalThis.IGS_AUTO_BOOTSTRAP;
+    globalThis.IGS_AUTO_BOOTSTRAP = false;
+    let api = null;
+    try {
+        const mod = await import(`../dist/igs-survival.bundle.js?t=${Date.now()}`);
+        api = mod.bootstrapIGS({
+            global: dom.window,
+            startupDelayMs: 0,
+            autoAttachMagicWand: false,
+        });
+        assert.equal(api.runtimeMode, 'survival');
+        const opened = api.openSettings({});
+        assert.equal(opened.ok, true, 'openSettings should succeed');
+        assert.ok(opened.snapshot && opened.snapshot.tabs, 'openSettings should return snapshot with tabs');
+        assert.deepEqual(
+            opened.snapshot.tabs.map((t) => t.id),
+            ['style', 'stats', 'combat', 'camp', 'sprite', 'secondary-api'],
+        );
+        const navIds = Array.from(dom.window.document.querySelectorAll('.igs-settings-nav-item')).map((el) => el.getAttribute('data-cat'));
+        assert.deepEqual(navIds, ['style', 'stats', 'combat', 'camp', 'sprite', 'secondary-api']);
+        for (const tabId of ['style', 'stats', 'combat', 'camp', 'sprite', 'secondary-api']) {
+            const pageRes = api.openSettings({ tab: tabId });
+            assert.equal(pageRes.ok, true, `switching to tab ${tabId} should succeed`);
+            assert.equal(pageRes.snapshot.category, tabId, `switching to tab ${tabId} should stay on ${tabId}`);
+            assert.ok(pageRes.snapshot.html.includes('igs-settings-shell'));
+        }
+        const closeBtn = dom.window.document.querySelector('#igs-unified-settings [data-action="close"]');
+        assert.ok(closeBtn, 'close button should exist');
+        closeBtn.click();
+        assert.equal(dom.window.document.getElementById('igs-unified-settings'), null, 'settings panel should close on click');
+
+        const reopened = api.openSettings({ tab: 'combat' });
+        assert.equal(reopened.ok, true);
+        const settingsEl = dom.window.document.getElementById('igs-unified-settings');
+        assert.ok(settingsEl, 'settings panel should be mounted');
+        settingsEl.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        assert.equal(dom.window.document.getElementById('igs-unified-settings'), null, 'settings panel should close on Escape');
+    } finally {
+        if (api) {
+            const shut = await api.shutdown();
+            assert.equal(shut.ok, true);
+            assert.equal(dom.window.document.getElementById('igs-unified-settings'), null);
+            assert.equal(dom.window.document.getElementById('igs-overlay'), null);
+        }
+        if (prevAuto === undefined) delete globalThis.IGS_AUTO_BOOTSTRAP;
+        else globalThis.IGS_AUTO_BOOTSTRAP = prevAuto;
+        dom.window.close();
+    }
+});

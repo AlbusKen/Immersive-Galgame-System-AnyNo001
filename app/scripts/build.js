@@ -4,6 +4,11 @@ import { contentHash, findTruncatedFontTables, fontSliceName, JSDELIVR_FILE_LIMI
 import { externalizeSkinAssets, verifySkinAssets } from './skin-assets.js';
 import { bundleWaitStageGames, verifyWaitGamesBundle } from './wait-games-bundle.js';
 
+if (process.argv.includes('--target=survival')) {
+    await import('./build-survival.js');
+    process.exit(0);
+}
+
 const appRoot = path.resolve(import.meta.dirname, '..');
 const srcRoot = path.join(appRoot, 'src');
 const distRoot = path.join(appRoot, 'dist');

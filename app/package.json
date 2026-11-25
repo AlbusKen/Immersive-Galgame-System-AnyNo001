@@ -6,6 +6,7 @@
   "scripts": {
     "preview:records": "node scripts/record-pages-preview.mjs",
     "build": "node scripts/build.js",
+    "build:survival": "node scripts/build-survival.js",
     "build:fonts": "node scripts/split-fonts.js",
     "build:loader": "node scripts/build-loader.js",
     "build:local": "npm run build && npm run build:loader && node scripts/build-local-package.js",

@@ -1,0 +1,6 @@
+{
+  "name": "Immersive Galgame System (Survival)",
+  "version": "0.41.41-survival",
+  "entry": "igs-survival.bundle.js",
+  "style": "igs-survival.bundle.css"
+}
