@@ -15,6 +15,10 @@ import { createZeroLayerHostAdapter } from '../survival/zero-layer-host-adapter.
 import { createZeroLayerMessageHost } from '../survival/zero-layer-message-host.js';
 import { createCombatChatRecord } from '../survival/combat-outbox-adapter.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
+import { createDraftsStore, createPendingFloorNoteQueue } from '../survival/turn-journal/drafts-store.js';
+import { replayJournal } from '../survival/turn-journal/replay.js';
+import { createTurnComposer } from '../survival/turn-composer.js';
+import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
 import { sceneAssetsForContext } from '../scene/asset-scope.js';
 import { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } from '../scene/creature-profile.js';
 import { localImageCacheFor } from '../media/tavern-image-cache.js';
@@ -186,11 +190,41 @@ export function bootstrapIGS(options = {}) {
         getPresetName: readSecondaryPresetName,
         log: llmCallLog,
     });
+    const draftsStore = options.draftsStore || createDraftsStore({
+        indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
+    });
+    const resolveCurrentDraftScope = async () => {
+        const cached = logicalSource.getCached();
+        const snap = cached && cached.ok === true ? cached : await logicalSource.read();
+        if (!snap || snap.ok !== true) return null;
+        return { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
+    };
+    const pendingFloorNoteQueue = options.pendingFloorNoteQueue || createPendingFloorNoteQueue(draftsStore, resolveCurrentDraftScope);
+    const turnComposer = options.turnComposer || createTurnComposer({
+        logicalSource,
+        draftsStore,
+        submitZeroLayerInput: (input) => {
+            const api = globalObject && globalObject.AutoCardUpdaterAPI;
+            if (!api || typeof api.submitZeroLayerInput !== 'function') {
+                return Promise.resolve({ ok: false, reason: 'submit-api-unavailable' });
+            }
+            return api.submitZeroLayerInput(input);
+        },
+        ...(typeof options.getTurnBrief === 'function' ? { getBrief: options.getTurnBrief } : {}),
+    });
+    const turnInputBar = options.turnInputBar || createTurnInputBar({
+        global: globalObject,
+        turnComposer,
+        logicalSource,
+        draftsStore,
+    });
     const zeroLayerRuntime = {
         logicalSource,
         secondaryLlm,
         diagnostics: zeroLayerDiagnostics,
-        pendingFloorNoteQueue: options.pendingFloorNoteQueue || null,
+        draftsStore,
+        turnComposer,
+        pendingFloorNoteQueue,
         combatOutbox: options.combatOutbox || null,
         submitTurnHandler: options.submitTurnHandler || null,
     };
@@ -596,6 +630,15 @@ export function bootstrapIGS(options = {}) {
     publicApi.hostAdapter = hostAdapter;
     publicApi.messageHost = illustrationMessageHost;
     publicApi.combatChatRecord = combatChatRecord;
+    publicApi.draftsStore = draftsStore;
+    publicApi.pendingFloorNoteQueue = pendingFloorNoteQueue;
+    publicApi.turnComposer = turnComposer;
+    publicApi.turnInputBar = turnInputBar;
+    publicApi.replayJournal = (config = {}, handlers = {}) => {
+        const snap = logicalSource.getCached();
+        if (!snap || snap.ok !== true) return { ok: false, reason: snap?.reason || 'logical-source-not-ready' };
+        return { ok: true, state: replayJournal(snap.turns, config, handlers) };
+    };
     publicApi.setPendingFloorNoteQueue = (queue) => {
         zeroLayerRuntime.pendingFloorNoteQueue = queue && typeof queue.enqueue === 'function' ? queue : null;
     };
@@ -1426,6 +1469,7 @@ export function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => turnInputBar.destroy?.());
         close(() => logicalSource.destroy?.());
         close(() => unregisterZeroLayerRuntime(globalObject, zeroLayerRuntime));
         close(() => readerImageService.destroy?.());

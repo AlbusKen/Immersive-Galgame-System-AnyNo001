@@ -71,6 +71,10 @@ const { createZeroLayerHostAdapter } = require("src/survival/zero-layer-host-ada
 const { createZeroLayerMessageHost } = require("src/survival/zero-layer-message-host.js");
 const { createCombatChatRecord } = require("src/survival/combat-outbox-adapter.js");
 const { createPointsFloorRecord } = require("src/survival/points-floor-record-survival.js");
+const { createDraftsStore, createPendingFloorNoteQueue } = require("src/survival/turn-journal/drafts-store.js");
+const { replayJournal } = require("src/survival/turn-journal/replay.js");
+const { createTurnComposer } = require("src/survival/turn-composer.js");
+const { createTurnInputBar } = require("src/visual/survival/turn-input-bar.js");
 const { sceneAssetsForContext } = require("src/scene/asset-scope.js");
 const { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } = require("src/scene/creature-profile.js");
 const { localImageCacheFor } = require("src/media/tavern-image-cache.js");
@@ -227,11 +231,41 @@ function bootstrapIGS(options = {}) {
         getPresetName: readSecondaryPresetName,
         log: llmCallLog,
     });
+    const draftsStore = options.draftsStore || createDraftsStore({
+        indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
+    });
+    const resolveCurrentDraftScope = async () => {
+        const cached = logicalSource.getCached();
+        const snap = cached && cached.ok === true ? cached : await logicalSource.read();
+        if (!snap || snap.ok !== true) return null;
+        return { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
+    };
+    const pendingFloorNoteQueue = options.pendingFloorNoteQueue || createPendingFloorNoteQueue(draftsStore, resolveCurrentDraftScope);
+    const turnComposer = options.turnComposer || createTurnComposer({
+        logicalSource,
+        draftsStore,
+        submitZeroLayerInput: (input) => {
+            const api = globalObject && globalObject.AutoCardUpdaterAPI;
+            if (!api || typeof api.submitZeroLayerInput !== 'function') {
+                return Promise.resolve({ ok: false, reason: 'submit-api-unavailable' });
+            }
+            return api.submitZeroLayerInput(input);
+        },
+        ...(typeof options.getTurnBrief === 'function' ? { getBrief: options.getTurnBrief } : {}),
+    });
+    const turnInputBar = options.turnInputBar || createTurnInputBar({
+        global: globalObject,
+        turnComposer,
+        logicalSource,
+        draftsStore,
+    });
     const zeroLayerRuntime = {
         logicalSource,
         secondaryLlm,
         diagnostics: zeroLayerDiagnostics,
-        pendingFloorNoteQueue: options.pendingFloorNoteQueue || null,
+        draftsStore,
+        turnComposer,
+        pendingFloorNoteQueue,
         combatOutbox: options.combatOutbox || null,
         submitTurnHandler: options.submitTurnHandler || null,
     };
@@ -637,6 +671,15 @@ function bootstrapIGS(options = {}) {
     publicApi.hostAdapter = hostAdapter;
     publicApi.messageHost = illustrationMessageHost;
     publicApi.combatChatRecord = combatChatRecord;
+    publicApi.draftsStore = draftsStore;
+    publicApi.pendingFloorNoteQueue = pendingFloorNoteQueue;
+    publicApi.turnComposer = turnComposer;
+    publicApi.turnInputBar = turnInputBar;
+    publicApi.replayJournal = (config = {}, handlers = {}) => {
+        const snap = logicalSource.getCached();
+        if (!snap || snap.ok !== true) return { ok: false, reason: snap?.reason || 'logical-source-not-ready' };
+        return { ok: true, state: replayJournal(snap.turns, config, handlers) };
+    };
     publicApi.setPendingFloorNoteQueue = (queue) => {
         zeroLayerRuntime.pendingFloorNoteQueue = queue && typeof queue.enqueue === 'function' ? queue : null;
     };
@@ -1467,6 +1510,7 @@ function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => turnInputBar.destroy?.());
         close(() => logicalSource.destroy?.());
         close(() => unregisterZeroLayerRuntime(globalObject, zeroLayerRuntime));
         close(() => readerImageService.destroy?.());
@@ -94716,6 +94760,1780 @@ function createPointsFloorRecord(host = globalThis, deps = {}) {
 }
 
 __igsDefine(exports, "createPointsFloorRecord", () => createPointsFloorRecord);
+});
+__igsRegister("src/survival/turn-journal/drafts-store.js", function(module, exports, require) {
+// 本地草稿存储（IndexedDB surv-drafts）：
+// 键严格为 `${sessionId}|${branchId}|${headTurnId || 'root'}`，分支切换后自动隔离、绝不迁移旧分支草稿。
+// 浏览器环境使用 IndexedDB；测试或无 IDB 环境支持注入自定义存储或安全回退内存存储。
+const { validateOp } = require("src/survival/turn-journal/ops-schema.js");
+const { generateBatchId } = require("src/survival/turn-journal/block.js");
+const SURV_DRAFTS_DB_NAME = 'surv-drafts';
+const SURV_DRAFTS_STORE_NAME = 'drafts';
+const SURV_DRAFTS_DB_VERSION = 1;
+function draftScopeKey(scope) {
+    if (!scope || typeof scope !== 'object') return '';
+    const sessionId = String(scope.sessionId || '').trim();
+    const branchId = String(scope.branchId || '').trim();
+    if (!sessionId || !branchId) return '';
+    const head = scope.headTurnId == null || String(scope.headTurnId).trim() === ''
+        ? 'root'
+        : String(scope.headTurnId).trim();
+    return `${sessionId}|${branchId}|${head}`;
+}
+
+function emptyDraft(key, scope) {
+    return {
+        key,
+        sessionId: String(scope.sessionId),
+        branchId: String(scope.branchId),
+        headTurnId: scope.headTurnId == null || scope.headTurnId === '' ? null : String(scope.headTurnId),
+        batchId: null,
+        items: [],
+        updatedAt: Date.now(),
+    };
+}
+
+function createMemoryBackend() {
+    const map = new Map();
+    return {
+        kind: 'memory',
+        async get(key) {
+            const val = map.get(key);
+            return val ? structuredClone(val) : null;
+        },
+        async put(key, record) {
+            map.set(key, structuredClone(record));
+        },
+        async delete(key) {
+            map.delete(key);
+        },
+        async keys() {
+            return Array.from(map.keys());
+        },
+    };
+}
+
+function createIndexedDbBackend(idb) {
+    let dbPromise = null;
+    const openDb = () => {
+        if (dbPromise) return dbPromise;
+        dbPromise = new Promise((resolve, reject) => {
+            try {
+                const req = idb.open(SURV_DRAFTS_DB_NAME, SURV_DRAFTS_DB_VERSION);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains(SURV_DRAFTS_STORE_NAME)) {
+                        db.createObjectStore(SURV_DRAFTS_STORE_NAME, { keyPath: 'key' });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => {
+                    dbPromise = null;
+                    reject(req.error || new Error('indexeddb-open-failed'));
+                };
+            } catch (error) {
+                dbPromise = null;
+                reject(error);
+            }
+        });
+        return dbPromise;
+    };
+
+    const runTx = (mode, fn) => openDb().then((db) => new Promise((resolve, reject) => {
+        try {
+            const tx = db.transaction(SURV_DRAFTS_STORE_NAME, mode);
+            const store = tx.objectStore(SURV_DRAFTS_STORE_NAME);
+            const req = fn(store);
+            let result;
+            if (req && typeof req === 'object' && 'onsuccess' in req) {
+                req.onsuccess = () => { result = req.result; };
+                req.onerror = () => reject(req.error || new Error('indexeddb-req-failed'));
+            }
+            tx.oncomplete = () => resolve(result);
+            tx.onerror = () => reject(tx.error || new Error('indexeddb-tx-failed'));
+            tx.onabort = () => reject(tx.error || new Error('indexeddb-tx-aborted'));
+        } catch (error) {
+            reject(error);
+        }
+    }));
+
+    return {
+        kind: 'indexeddb',
+        async get(key) {
+            const rec = await runTx('readonly', (store) => store.get(key));
+            return rec ? structuredClone(rec) : null;
+        },
+        async put(key, record) {
+            await runTx('readwrite', (store) => store.put({ ...structuredClone(record), key }));
+        },
+        async delete(key) {
+            await runTx('readwrite', (store) => store.delete(key));
+        },
+        async keys() {
+            const keys = await runTx('readonly', (store) => store.getAllKeys());
+            return Array.isArray(keys) ? keys.map(String) : [];
+        },
+    };
+}
+function createDraftsStore(options = {}) {
+    const idb = options.indexedDB !== undefined
+        ? options.indexedDB
+        : (typeof globalThis !== 'undefined' && globalThis.indexedDB ? globalThis.indexedDB : null);
+    const backend = options.backend || (idb && typeof idb.open === 'function' ? createIndexedDbBackend(idb) : createMemoryBackend());
+    const listeners = new Set();
+    let itemSeq = 0;
+
+    function notify(event) {
+        for (const fn of [...listeners]) {
+            try { fn(event); } catch { /* ignore */ }
+        }
+    }
+
+    async function load(scope) {
+        const key = draftScopeKey(scope);
+        if (!key) return { ok: false, reason: 'invalid-draft-scope', draft: null };
+        try {
+            const found = await backend.get(key);
+            return {
+                ok: true,
+                key,
+                draft: found || emptyDraft(key, scope),
+            };
+        } catch (error) {
+            return { ok: false, reason: 'draft-read-failed', message: String(error?.message || error), draft: null };
+        }
+    }
+
+    async function enqueueOp(scope, rawOp, meta = null) {
+        const key = draftScopeKey(scope);
+        if (!key) return { ok: false, reason: 'invalid-draft-scope' };
+        const checked = validateOp(rawOp);
+        if (!checked.ok) return checked;
+
+        const loaded = await load(scope);
+        if (!loaded.ok) return loaded;
+        const draft = loaded.draft;
+        const id = `d_${Date.now().toString(36)}_${++itemSeq}`;
+        draft.items.push({
+            id,
+            op: checked.value,
+            addedAt: Date.now(),
+            ...(meta && typeof meta === 'object' ? { meta: structuredClone(meta) } : {}),
+        });
+        draft.updatedAt = Date.now();
+        try {
+            await backend.put(key, draft);
+        } catch (error) {
+            return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
+        }
+        notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
+        return { ok: true, id, key, count: draft.items.length, draft: structuredClone(draft) };
+    }
+
+    async function removeOp(scope, opId) {
+        const key = draftScopeKey(scope);
+        if (!key) return { ok: false, reason: 'invalid-draft-scope' };
+        const loaded = await load(scope);
+        if (!loaded.ok) return loaded;
+        const draft = loaded.draft;
+        const before = draft.items.length;
+        draft.items = draft.items.filter((item) => item.id !== opId);
+        if (draft.items.length === before) return { ok: true, removed: false, count: before };
+        draft.updatedAt = Date.now();
+        try {
+            if (draft.items.length === 0 && !draft.batchId) {
+                await backend.delete(key);
+            } else {
+                await backend.put(key, draft);
+            }
+        } catch (error) {
+            return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
+        }
+        notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
+        return { ok: true, removed: true, count: draft.items.length };
+    }
+
+    async function ensureBatchId(scope, explicitBatchId = null) {
+        const key = draftScopeKey(scope);
+        if (!key) return { ok: false, reason: 'invalid-draft-scope' };
+        const loaded = await load(scope);
+        if (!loaded.ok) return loaded;
+        const draft = loaded.draft;
+        const batchId = explicitBatchId || draft.batchId || generateBatchId();
+        draft.batchId = batchId;
+        draft.updatedAt = Date.now();
+        try {
+            await backend.put(key, draft);
+        } catch (error) {
+            return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
+        }
+        notify({ kind: 'batch-assigned', key, batchId, count: draft.items.length, draft: structuredClone(draft) });
+        return { ok: true, key, batchId, draft: structuredClone(draft) };
+    }
+
+    async function clear(scope) {
+        const key = draftScopeKey(scope);
+        if (!key) return { ok: false, reason: 'invalid-draft-scope' };
+        try {
+            await backend.delete(key);
+        } catch (error) {
+            return { ok: false, reason: 'draft-delete-failed', message: String(error?.message || error) };
+        }
+        notify({ kind: 'cleared', key, count: 0 });
+        return { ok: true, key };
+    }
+
+    async function listScopes() {
+        try {
+            return await backend.keys();
+        } catch {
+            return [];
+        }
+    }
+
+    function subscribe(fn) {
+        if (typeof fn !== 'function') return () => {};
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+    }
+
+    return {
+        backendKind: backend.kind,
+        load,
+        enqueueOp,
+        removeOp,
+        ensureBatchId,
+        clear,
+        listScopes,
+        subscribe,
+    };
+}
+
+// 落地第 6 步 floor-note-survival.js 的待提交队列接口
+function createPendingFloorNoteQueue(draftsStore, getScope) {
+    const scopeOf = async () => {
+        const raw = typeof getScope === 'function' ? await getScope() : null;
+        return raw && raw.sessionId && raw.branchId ? raw : null;
+    };
+    const itemScopes = new Map();
+
+    return {
+        async enqueue({ kind = 'floor-note', messageId = null, note = '' } = {}) {
+            const scope = await scopeOf();
+            if (!scope) return { ok: false, reason: 'zero-layer-scope-unavailable' };
+            const op = {
+                v: 1,
+                op: 'combat-panel',
+                kind: String(kind || 'floor-note'),
+                note: String(note || '').trim(),
+                ...(messageId != null ? { messageId } : {}),
+            };
+            const res = await draftsStore.enqueueOp(scope, op, { source: 'floor-note' });
+            if (res.ok && res.id) itemScopes.set(res.id, scope);
+            return res;
+        },
+        async rollback(id) {
+            const scope = itemScopes.get(id) || await scopeOf();
+            itemScopes.delete(id);
+            if (!scope) return { ok: false, reason: 'zero-layer-scope-unavailable' };
+            return draftsStore.removeOp(scope, id);
+        },
+    };
+}
+
+__igsDefine(exports, "draftScopeKey", () => draftScopeKey);
+__igsDefine(exports, "createDraftsStore", () => createDraftsStore);
+__igsDefine(exports, "createPendingFloorNoteQueue", () => createPendingFloorNoteQueue);
+__igsDefine(exports, "SURV_DRAFTS_DB_NAME", () => SURV_DRAFTS_DB_NAME);
+__igsDefine(exports, "SURV_DRAFTS_STORE_NAME", () => SURV_DRAFTS_STORE_NAME);
+});
+__igsRegister("src/survival/turn-journal/ops-schema.js", function(module, exports, require) {
+// 回合日志 ops v1 判别联合 schema 校验。
+// 覆盖设计 7.2 节全部 op；严格校验 v === 1，未知高版本 fail-closed，未知字段一律拒收。
+const OP_SCHEMA_VERSION = 1;
+
+function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonEmptyString(value, maxLen = 256) {
+    return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= maxLen;
+}
+
+function isOptionalString(value, maxLen = 512) {
+    return value === undefined || (typeof value === 'string' && value.length <= maxLen);
+}
+
+function isPosInt(value, min = 1, max = Number.MAX_SAFE_INTEGER) {
+    return Number.isInteger(value) && value >= min && value <= max;
+}
+
+function isStringArray(value, { min = 0, max = 64 } = {}) {
+    return Array.isArray(value)
+        && value.length >= min
+        && value.length <= max
+        && value.every((item) => isNonEmptyString(item, 128));
+}
+
+function isRecipeShape(value) {
+    if (!isPlainObject(value)) return false;
+    const allowed = new Set(['kitId', 'kitVersion', 'seed', 'picks', 'palette']);
+    for (const k of Object.keys(value)) {
+        if (!allowed.has(k)) return false;
+    }
+    if (!isNonEmptyString(value.kitId, 64)) return false;
+    if (value.kitVersion !== undefined && !isNonEmptyString(String(value.kitVersion), 32)) return false;
+    if (value.seed !== undefined && !isNonEmptyString(String(value.seed), 128)) return false;
+    if (!isPlainObject(value.picks)) return false;
+    if (value.palette !== undefined && !isPlainObject(value.palette)) return false;
+    return true;
+}
+
+function isResourceMap(value) {
+    if (!isPlainObject(value)) return false;
+    const entries = Object.entries(value);
+    if (!entries.length) return false;
+    return entries.every(([k, v]) => isNonEmptyString(k, 64) && typeof v === 'number' && Number.isFinite(v) && v > 0);
+}
+
+const OP_SPECS = Object.freeze({
+    start: {
+        allowed: ['v', 'op', 'scenario', 'difficulty', 'seed'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.scenario, 64)) return 'scenario';
+            if (!isNonEmptyString(raw.difficulty, 64)) return 'difficulty';
+            if (!isNonEmptyString(String(raw.seed ?? ''), 128)) return 'seed';
+            return null;
+        },
+    },
+    clock: {
+        allowed: ['v', 'op', 'advance', 'reason'],
+        validate(raw) {
+            if (!isPosInt(raw.advance, 1, 4)) return 'advance';
+            if (!isOptionalString(raw.reason, 120)) return 'reason';
+            return null;
+        },
+    },
+    'build-start': {
+        allowed: ['v', 'op', 'lotId', 'buildingId', 'level'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (!isNonEmptyString(raw.buildingId, 64)) return 'buildingId';
+            if (raw.level !== undefined && !isPosInt(raw.level, 1, 10)) return 'level';
+            return null;
+        },
+    },
+    'build-cancel': {
+        allowed: ['v', 'op', 'lotId', 'buildingId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (raw.buildingId !== undefined && !isNonEmptyString(raw.buildingId, 64)) return 'buildingId';
+            return null;
+        },
+    },
+    'build-upgrade': {
+        allowed: ['v', 'op', 'lotId', 'buildingId', 'level'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (!isNonEmptyString(raw.buildingId, 64)) return 'buildingId';
+            if (!isPosInt(raw.level, 2, 10)) return 'level';
+            return null;
+        },
+    },
+    assign: {
+        allowed: ['v', 'op', 'survivorId', 'post'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
+            if (!isNonEmptyString(raw.post, 64)) return 'post';
+            return null;
+        },
+    },
+    unassign: {
+        allowed: ['v', 'op', 'survivorId', 'post'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
+            if (raw.post !== undefined && !isNonEmptyString(raw.post, 64)) return 'post';
+            return null;
+        },
+    },
+    'survivor-meet': {
+        allowed: ['v', 'op', 'survivorId', 'name', 'recipe'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
+            if (!isNonEmptyString(raw.name, 64)) return 'name';
+            if (!isRecipeShape(raw.recipe)) return 'recipe';
+            return null;
+        },
+    },
+    recruit: {
+        allowed: ['v', 'op', 'survivorId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
+            return null;
+        },
+    },
+    expel: {
+        allowed: ['v', 'op', 'survivorId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
+            return null;
+        },
+    },
+    attack: {
+        allowed: ['v', 'op', 'survivorId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
+            return null;
+        },
+    },
+    'expedition-depart': {
+        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (!isNonEmptyString(raw.leader, 64)) return 'leader';
+            if (!isStringArray(raw.squad, { min: 0, max: 12 })) return 'squad';
+            if (!isNonEmptyString(raw.destId, 64)) return 'destId';
+            return null;
+        },
+    },
+    'expedition-choice': {
+        allowed: ['v', 'op', 'expId', 'index', 'choice'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (!Number.isInteger(raw.index) || raw.index < 0 || raw.index > 64) return 'index';
+            if (!isNonEmptyString(raw.choice, 64)) return 'choice';
+            return null;
+        },
+    },
+    'combat-report': {
+        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.combatId, 128)) return 'combatId';
+            if (!isNonEmptyString(raw.reportId, 128)) return 'reportId';
+            if (!['victory', 'defeat', 'flee', 'draw', 'cancelled'].includes(raw.outcome)) return 'outcome';
+            if (raw.used !== undefined && !Array.isArray(raw.used)) return 'used';
+            if (raw.wounds !== undefined && !Array.isArray(raw.wounds) && !isPlainObject(raw.wounds)) return 'wounds';
+            if (raw.growth !== undefined && !Array.isArray(raw.growth) && !isPlainObject(raw.growth)) return 'growth';
+            return null;
+        },
+    },
+    'combat-panel': {
+        allowed: ['v', 'op', 'kind', 'table', 'entry', 'entries', 'note', 'messageId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.kind, 64)) return 'kind';
+            if (raw.table !== undefined && !isNonEmptyString(raw.table, 64)) return 'table';
+            if (raw.entry !== undefined && !isPlainObject(raw.entry)) return 'entry';
+            if (raw.entries !== undefined && (!Array.isArray(raw.entries) || !raw.entries.every(isPlainObject))) return 'entries';
+            if (raw.note !== undefined && !isNonEmptyString(raw.note, 160)) return 'note';
+            if (raw.messageId !== undefined && raw.messageId !== null && !Number.isInteger(raw.messageId) && !isNonEmptyString(String(raw.messageId), 64)) {
+                return 'messageId';
+            }
+            return null;
+        },
+    },
+    'recipe-edit': {
+        allowed: ['v', 'op', 'survivorId', 'recipe'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
+            if (!isRecipeShape(raw.recipe)) return 'recipe';
+            return null;
+        },
+    },
+    trade: {
+        allowed: ['v', 'op', 'give', 'take', 'partner'],
+        validate(raw) {
+            if (!isResourceMap(raw.give)) return 'give';
+            if (!isResourceMap(raw.take)) return 'take';
+            if (!isNonEmptyString(raw.partner, 64)) return 'partner';
+            return null;
+        },
+    },
+});
+const SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
+function validateOp(raw) {
+    if (!isPlainObject(raw)) {
+        return { ok: false, reason: 'invalid-op-object', message: 'op 必须为普通对象。' };
+    }
+    const version = raw.v;
+    if (!Number.isInteger(version) || version < 1) {
+        return { ok: false, reason: 'invalid-op-version', message: `op 版本无效：${String(version)}` };
+    }
+    if (version > OP_SCHEMA_VERSION) {
+        return {
+            ok: false,
+            reason: 'unsupported-op-version',
+            version,
+            message: `遇到未知高版本 op（v=${version}），仅支持 v=${OP_SCHEMA_VERSION}。`,
+        };
+    }
+
+    const opName = typeof raw.op === 'string' ? raw.op.trim() : '';
+    const spec = Object.prototype.hasOwnProperty.call(OP_SPECS, opName) ? OP_SPECS[opName] : null;
+    if (!spec) {
+        return { ok: false, reason: 'unknown-op', op: opName, message: `未知的 op 类型：${opName || '(空)'}` };
+    }
+
+    const allowedSet = new Set(spec.allowed);
+    for (const key of Object.keys(raw)) {
+        if (!allowedSet.has(key)) {
+            return {
+                ok: false,
+                reason: 'unknown-field',
+                op: opName,
+                field: key,
+                message: `op(${opName}) 包含未授权未知字段：${key}`,
+            };
+        }
+    }
+
+    const badField = spec.validate(raw);
+    if (badField) {
+        return {
+            ok: false,
+            reason: 'invalid-field-value',
+            op: opName,
+            field: badField,
+            message: `op(${opName}) 字段 ${badField} 取值非法。`,
+        };
+    }
+
+    return {
+        ok: true,
+        value: structuredClone(raw),
+    };
+}
+function validateOps(ops) {
+    if (!Array.isArray(ops)) {
+        return { ok: false, valid: [], rejected: [{ index: -1, reason: 'invalid-ops-list', message: 'ops 必须为数组。' }], hasUnsupportedVersion: false };
+    }
+    const valid = [];
+    const rejected = [];
+    let hasUnsupportedVersion = false;
+    ops.forEach((raw, index) => {
+        const res = validateOp(raw);
+        if (res.ok) {
+            valid.push(res.value);
+        } else {
+            if (res.reason === 'unsupported-op-version') hasUnsupportedVersion = true;
+            rejected.push({ index, raw, ...res });
+        }
+    });
+    return {
+        ok: rejected.length === 0,
+        valid,
+        rejected,
+        hasUnsupportedVersion,
+    };
+}
+
+__igsDefine(exports, "validateOp", () => validateOp);
+__igsDefine(exports, "validateOps", () => validateOps);
+__igsDefine(exports, "OP_SCHEMA_VERSION", () => OP_SCHEMA_VERSION);
+__igsDefine(exports, "SUPPORTED_OPS", () => SUPPORTED_OPS);
+});
+__igsRegister("src/survival/turn-journal/block.js", function(module, exports, require) {
+// 回合日志块解析与生成：<surv-turn v="1" batch="b_xxx">{"ops":[...],"brief":"…"}</surv-turn>
+// 约束：
+// 1. 玩家文本中的任何 <surv-turn / </surv-turn 字样一律清除，防伪造注入；
+// 2. 遇到未知高版本（v > 1）、多块注入、未闭合块或 JSON 损坏一律 fail-closed；
+// 3. brief 上限 600 字；块体 JSON 仅允许 ops 与 brief 两个顶层键。
+const SURV_TURN_BLOCK_VERSION = 1;
+const BRIEF_MAX_CHARS = 600;
+
+const BATCH_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
+const FULL_BLOCK_RE = /<surv-turn\b([^>]*)>([\s\S]*?)<\/surv-turn\s*>/gi;
+const ANY_TAG_OPEN_RE = /<surv-turn\b[^>]*>?/gi;
+const ANY_TAG_CLOSE_RE = /<\/surv-turn\s*>/gi;
+const ATTR_RE = /\b([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+
+function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// 彻底剥离玩家输入里的任何 <surv-turn> 完整块、半截开标签或闭标签
+function stripSurvTurnTags(text) {
+    let cleaned = String(text ?? '');
+    // 先剥完整成对块，再剥残留开/闭标签与零散 <surv-turn 字样
+    cleaned = cleaned.replace(FULL_BLOCK_RE, '');
+    cleaned = cleaned.replace(ANY_TAG_OPEN_RE, '');
+    cleaned = cleaned.replace(ANY_TAG_CLOSE_RE, '');
+    cleaned = cleaned.replace(/<\/?\s*surv-turn\b/gi, '');
+    return cleaned.replace(/\n{3,}/g, '\n\n').trim();
+}
+function clampBrief(brief, maxChars = BRIEF_MAX_CHARS) {
+    const clean = stripSurvTurnTags(String(brief ?? '')).replace(/\r\n?/g, '\n').trim();
+    if (clean.length <= maxChars) return { text: clean, truncated: false };
+    return { text: clean.slice(0, maxChars), truncated: true };
+}
+function generateBatchId(now = Date.now(), rand = Math.random) {
+    const ts = Math.max(0, Math.floor(Number(now) || Date.now())).toString(36);
+    const r = Math.floor((typeof rand === 'function' ? rand() : Math.random()) * 0xffffffff)
+        .toString(36)
+        .padStart(6, '0');
+    return `b_${ts}_${r}`;
+}
+function formatTurnBlock({ version = SURV_TURN_BLOCK_VERSION, batchId, ops = [], brief = '' } = {}) {
+    if (!Number.isInteger(version) || version !== SURV_TURN_BLOCK_VERSION) {
+        return {
+            ok: false,
+            reason: version > SURV_TURN_BLOCK_VERSION ? 'unsupported-block-version' : 'invalid-block-version',
+            version,
+        };
+    }
+    const cleanBatch = String(batchId || '').trim();
+    if (!BATCH_ID_RE.test(cleanBatch)) {
+        return { ok: false, reason: 'invalid-batch-id', batchId: cleanBatch };
+    }
+    if (!Array.isArray(ops)) {
+        return { ok: false, reason: 'invalid-ops-list' };
+    }
+    const briefRes = clampBrief(brief);
+    const payload = { ops, brief: briefRes.text };
+    // 防闭合标签注入：将 JSON 字符串内的 "</" 转义为 "<\/"（完全符合 RFC 8259 JSON）
+    const json = JSON.stringify(payload).replace(/<\//g, '<\\/');
+    return {
+        ok: true,
+        version: SURV_TURN_BLOCK_VERSION,
+        batchId: cleanBatch,
+        briefTruncated: briefRes.truncated,
+        brief: briefRes.text,
+        block: `<surv-turn v="${SURV_TURN_BLOCK_VERSION}" batch="${cleanBatch}">${json}</surv-turn>`,
+    };
+}
+
+function parseAttributes(attrText) {
+    const attrs = {};
+    let match;
+    ATTR_RE.lastIndex = 0;
+    while ((match = ATTR_RE.exec(String(attrText || '')))) {
+        const key = match[1].toLowerCase();
+        attrs[key] = match[2] ?? match[3] ?? match[4] ?? '';
+    }
+    return attrs;
+}
+function parseTurnBlock(input) {
+    const source = String(input ?? '');
+    FULL_BLOCK_RE.lastIndex = 0;
+    const matches = [...source.matchAll(FULL_BLOCK_RE)];
+
+    if (matches.length === 0) {
+        if (/<\/?\s*surv-turn\b/i.test(source)) {
+            return {
+                ok: false,
+                reason: 'malformed-turn-block',
+                message: '发现未闭合或格式损坏的 <surv-turn> 块。',
+                playerText: stripSurvTurnTags(source),
+            };
+        }
+        return {
+            ok: true,
+            hasBlock: false,
+            version: null,
+            batchId: null,
+            ops: [],
+            brief: '',
+            playerText: source.trim(),
+            rawBlock: '',
+        };
+    }
+
+    if (matches.length > 1) {
+        return {
+            ok: false,
+            reason: 'multiple-turn-blocks',
+            message: `单回合输入中出现 ${matches.length} 个 <surv-turn> 块，已拒收。`,
+            playerText: stripSurvTurnTags(source),
+        };
+    }
+
+    const match = matches[0];
+    const rawBlock = match[0];
+    const attrs = parseAttributes(match[1]);
+    const bodyText = String(match[2] || '').trim();
+    const withoutBlock = `${source.slice(0, match.index)}${source.slice(match.index + rawBlock.length)}`;
+
+    // 移除唯一合法块后，如果还残留任何 <surv-turn 标签碎片，属于损坏/注入，fail-closed
+    if (/<\/?\s*surv-turn\b/i.test(withoutBlock)) {
+        return {
+            ok: false,
+            reason: 'malformed-turn-block',
+            message: '输入中存在多余或未闭合的 <surv-turn> 标签碎片。',
+            playerText: stripSurvTurnTags(withoutBlock),
+        };
+    }
+
+    const rawVersion = attrs.v;
+    const version = rawVersion != null && /^\d+$/.test(rawVersion) ? Number(rawVersion) : NaN;
+    if (!Number.isInteger(version) || version < 1) {
+        return {
+            ok: false,
+            reason: 'invalid-block-version',
+            message: `无效的程序块版本：${String(rawVersion ?? '')}`,
+            playerText: withoutBlock.trim(),
+        };
+    }
+    if (version > SURV_TURN_BLOCK_VERSION) {
+        return {
+            ok: false,
+            reason: 'unsupported-block-version',
+            version,
+            message: `遇到未知高版本程序块 v="${version}"（仅支持 v="${SURV_TURN_BLOCK_VERSION}"），已停写。`,
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    const batchId = String(attrs.batch || '').trim();
+    if (!BATCH_ID_RE.test(batchId)) {
+        return {
+            ok: false,
+            reason: 'invalid-batch-id',
+            message: '程序块缺少有效 batch 属性。',
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    let parsed;
+    try {
+        parsed = JSON.parse(bodyText);
+    } catch {
+        return {
+            ok: false,
+            reason: 'corrupt-block-json',
+            message: '程序块 JSON 解析失败。',
+            batchId,
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    if (!isPlainObject(parsed)) {
+        return {
+            ok: false,
+            reason: 'invalid-block-shape',
+            message: '程序块内容必须为 JSON 对象。',
+            batchId,
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    const allowedTopKeys = new Set(['ops', 'brief']);
+    for (const key of Object.keys(parsed)) {
+        if (!allowedTopKeys.has(key)) {
+            return {
+                ok: false,
+                reason: 'invalid-block-shape',
+                field: key,
+                message: `程序块包含未知顶层字段：${key}`,
+                batchId,
+                playerText: withoutBlock.trim(),
+            };
+        }
+    }
+
+    if (!Array.isArray(parsed.ops)) {
+        return {
+            ok: false,
+            reason: 'invalid-block-shape',
+            field: 'ops',
+            message: '程序块 ops 必须为数组。',
+            batchId,
+            playerText: withoutBlock.trim(),
+        };
+    }
+    if (parsed.brief !== undefined && typeof parsed.brief !== 'string') {
+        return {
+            ok: false,
+            reason: 'invalid-block-shape',
+            field: 'brief',
+            message: '程序块 brief 必须为字符串。',
+            batchId,
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    return {
+        ok: true,
+        hasBlock: true,
+        version,
+        batchId,
+        ops: parsed.ops,
+        brief: String(parsed.brief ?? ''),
+        playerText: withoutBlock.trim(),
+        rawBlock,
+    };
+}
+
+__igsDefine(exports, "stripSurvTurnTags", () => stripSurvTurnTags);
+__igsDefine(exports, "clampBrief", () => clampBrief);
+__igsDefine(exports, "generateBatchId", () => generateBatchId);
+__igsDefine(exports, "formatTurnBlock", () => formatTurnBlock);
+__igsDefine(exports, "parseTurnBlock", () => parseTurnBlock);
+__igsDefine(exports, "SURV_TURN_BLOCK_VERSION", () => SURV_TURN_BLOCK_VERSION);
+__igsDefine(exports, "BRIEF_MAX_CHARS", () => BRIEF_MAX_CHARS);
+});
+__igsRegister("src/survival/turn-journal/replay.js", function(module, exports, require) {
+// 回合日志重放骨架：纯函数 replayJournal(lineage, config, handlers)。
+// 严格顺序：按血统每回合先处理 input ops，再处理 body 标签；
+// 被拒条目带结构化诊断，不影响同回合其余合法条目；遇到未知高版本标记 haltsWrite = true（fail-closed）。
+const { extractJournalLineage } = require("src/survival/turn-journal/lineage.js");
+const SURV_TAG_RE = /\[surv:(time|res|favor)\|([^\]]+)\]/gi;
+function parseBodySurvivalTags(body) {
+    const text = String(body ?? '');
+    const tags = [];
+    let match;
+    SURV_TAG_RE.lastIndex = 0;
+    let index = 0;
+    while ((match = SURV_TAG_RE.exec(text))) {
+        const kind = match[1].toLowerCase();
+        const parts = match[2].split('|').map((s) => s.trim());
+        tags.push({
+            index: index++,
+            kind,
+            raw: match[0],
+            parts,
+        });
+    }
+    return tags;
+}
+function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
+    const lineage = lineageOrTurns && !Array.isArray(lineageOrTurns) && Array.isArray(lineageOrTurns.entries)
+        ? lineageOrTurns
+        : extractJournalLineage(lineageOrTurns);
+
+    const state = {
+        version: 1,
+        started: false,
+        startConfig: null,
+        clock: { day: 1, slot: 0 },
+        camp: { lots: {}, resources: {}, morale: 60, ops: [] },
+        survivors: { byId: {}, ops: [] },
+        expeditions: { byId: {}, ops: [] },
+        combatLedger: { reports: [], panelEntries: [] },
+        statsLedger: { entries: [] },
+        acceptedOps: [],
+        rejectedOps: [],
+        bodyTags: [],
+        diagnostics: [...(lineage.diagnostics || [])],
+        haltsWrite: Boolean(lineage.hasUnsupportedVersion),
+        headTurnId: lineage.headTurnId || null,
+        turnCount: lineage.entries.length,
+    };
+
+    const onOp = typeof handlers.onOp === 'function' ? handlers.onOp : null;
+    const onBodyTag = typeof handlers.onBodyTag === 'function' ? handlers.onBodyTag : null;
+
+    for (const entry of lineage.entries) {
+        const ctx = {
+            turnId: entry.turnId,
+            parentTurnId: entry.parentTurnId,
+            ordinal: entry.ordinal,
+            batchId: entry.batchId,
+            config,
+        };
+
+        // 1. 先处理本回合 input 中的合法 ops
+        for (let opIndex = 0; opIndex < entry.validOps.length; opIndex += 1) {
+            const op = entry.validOps[opIndex];
+
+            // 设计 7.2：start 只能出现在第一回合，且不能重复
+            if (op.op === 'start') {
+                if (entry.ordinal !== 1 || state.started) {
+                    const reason = state.started ? 'start-already-executed' : 'start-must-be-first-turn';
+                    const rejected = { turnId: entry.turnId, ordinal: entry.ordinal, batchId: entry.batchId, opIndex, op, reason };
+                    state.rejectedOps.push(rejected);
+                    state.diagnostics.push({
+                        code: reason,
+                        turnId: entry.turnId,
+                        ordinal: entry.ordinal,
+                        batchId: entry.batchId,
+                        message: state.started ? 'start op 重复出现，已拒收。' : 'start op 只能出现在第一回合，已拒收。',
+                    });
+                    continue;
+                }
+                state.started = true;
+                state.startConfig = { scenario: op.scenario, difficulty: op.difficulty, seed: String(op.seed) };
+            }
+
+            if (onOp) {
+                const handled = onOp(state, op, ctx);
+                if (handled && handled.ok === false) {
+                    const reason = handled.reason || 'op-rejected';
+                    state.rejectedOps.push({ turnId: entry.turnId, ordinal: entry.ordinal, batchId: entry.batchId, opIndex, op, reason });
+                    state.diagnostics.push({
+                        code: reason,
+                        turnId: entry.turnId,
+                        ordinal: entry.ordinal,
+                        batchId: entry.batchId,
+                        op: op.op,
+                        message: handled.message || reason,
+                    });
+                    continue;
+                }
+            } else {
+                // 默认骨架归类（第 8、10、11、13、15 步接入各自领域 reducer）
+                if (op.op === 'combat-report') {
+                    state.combatLedger.reports.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal, batchId: entry.batchId });
+                } else if (op.op === 'combat-panel') {
+                    state.combatLedger.panelEntries.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal, batchId: entry.batchId });
+                } else if (op.op.startsWith('build-') || op.op === 'trade') {
+                    state.camp.ops.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal });
+                } else if (['assign', 'unassign', 'survivor-meet', 'recruit', 'expel', 'attack', 'recipe-edit'].includes(op.op)) {
+                    state.survivors.ops.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal });
+                } else if (op.op.startsWith('expedition-')) {
+                    state.expeditions.ops.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal });
+                }
+            }
+
+            state.acceptedOps.push({
+                turnId: entry.turnId,
+                ordinal: entry.ordinal,
+                batchId: entry.batchId,
+                phase: 'input-op',
+                op,
+            });
+        }
+
+        // 记录解析期被拒收的非法 ops
+        for (const bad of entry.rejectedOps || []) {
+            state.rejectedOps.push({
+                turnId: entry.turnId,
+                ordinal: entry.ordinal,
+                batchId: entry.batchId,
+                opIndex: bad.index,
+                op: bad.raw,
+                reason: bad.reason,
+            });
+        }
+
+        // 2. 再处理本回合 body 中的模型标签
+        const tags = parseBodySurvivalTags(entry.body);
+        for (const tag of tags) {
+            const record = { ...tag, turnId: entry.turnId, ordinal: entry.ordinal, phase: 'body-tag' };
+            if (onBodyTag) {
+                const tagRes = onBodyTag(state, record, ctx);
+                if (tagRes && tagRes.ok === false) {
+                    state.diagnostics.push({
+                        code: tagRes.reason || 'body-tag-rejected',
+                        turnId: entry.turnId,
+                        ordinal: entry.ordinal,
+                        tag: tag.raw,
+                        message: tagRes.message || tagRes.reason || 'body tag rejected',
+                    });
+                    continue;
+                }
+            }
+            state.bodyTags.push(record);
+        }
+    }
+
+    return state;
+}
+
+__igsDefine(exports, "parseBodySurvivalTags", () => parseBodySurvivalTags);
+__igsDefine(exports, "replayJournal", () => replayJournal);
+});
+__igsRegister("src/survival/turn-journal/lineage.js", function(module, exports, require) {
+// 回合日志血统解析与按 batchId 去重。
+// 按根 -> head 血统顺序解析每回合 input 中的 <surv-turn> 块，
+// 同一 batchId 在血统上二次出现时整批去重跳过并记录诊断。
+const { parseTurnBlock } = require("src/survival/turn-journal/block.js");
+const { validateOps } = require("src/survival/turn-journal/ops-schema.js");
+function extractJournalLineage(turns = []) {
+    const list = Array.isArray(turns) ? turns : [];
+    const seenBatches = new Set();
+    const entries = [];
+    const diagnostics = [];
+    let hasUnsupportedVersion = false;
+
+    for (let i = 0; i < list.length; i += 1) {
+        const turn = list[i];
+        if (!turn || typeof turn !== 'object') continue;
+        const ordinal = Number.isInteger(turn.ordinal) && turn.ordinal >= 1 ? turn.ordinal : i + 1;
+        const turnId = String(turn.turnId || `ordinal-${ordinal}`);
+        const parentTurnId = turn.parentTurnId == null || turn.parentTurnId === '' ? null : String(turn.parentTurnId);
+        const input = String(turn.input ?? '');
+        const body = String(turn.body ?? '');
+
+        const parsed = parseTurnBlock(input);
+        if (!parsed.ok) {
+            if (parsed.reason === 'unsupported-block-version') hasUnsupportedVersion = true;
+            diagnostics.push({
+                code: parsed.reason,
+                turnId,
+                ordinal,
+                message: parsed.message || parsed.reason,
+                ...(parsed.version ? { version: parsed.version } : {}),
+            });
+            entries.push({
+                turnId,
+                parentTurnId,
+                ordinal,
+                playerText: parsed.playerText || '',
+                body,
+                hasBlock: false,
+                batchId: parsed.batchId || null,
+                duplicateBatch: false,
+                brief: '',
+                validOps: [],
+                rejectedOps: [],
+                blockError: parsed,
+            });
+            continue;
+        }
+
+        if (!parsed.hasBlock) {
+            entries.push({
+                turnId,
+                parentTurnId,
+                ordinal,
+                playerText: parsed.playerText,
+                body,
+                hasBlock: false,
+                batchId: null,
+                duplicateBatch: false,
+                brief: '',
+                validOps: [],
+                rejectedOps: [],
+                blockError: null,
+            });
+            continue;
+        }
+
+        if (seenBatches.has(parsed.batchId)) {
+            diagnostics.push({
+                code: 'duplicate-batch-skipped',
+                turnId,
+                ordinal,
+                batchId: parsed.batchId,
+                message: `批次 ${parsed.batchId} 已在更早的祖先回合执行，本回合重复块已跳过。`,
+            });
+            entries.push({
+                turnId,
+                parentTurnId,
+                ordinal,
+                playerText: parsed.playerText,
+                body,
+                hasBlock: true,
+                batchId: parsed.batchId,
+                duplicateBatch: true,
+                brief: parsed.brief,
+                validOps: [],
+                rejectedOps: [],
+                blockError: null,
+            });
+            continue;
+        }
+
+        seenBatches.add(parsed.batchId);
+        const checked = validateOps(parsed.ops);
+        if (checked.hasUnsupportedVersion) hasUnsupportedVersion = true;
+        for (const rej of checked.rejected) {
+            diagnostics.push({
+                code: rej.reason,
+                turnId,
+                ordinal,
+                batchId: parsed.batchId,
+                opIndex: rej.index,
+                op: rej.op || null,
+                field: rej.field || null,
+                message: rej.message || rej.reason,
+            });
+        }
+
+        entries.push({
+            turnId,
+            parentTurnId,
+            ordinal,
+            playerText: parsed.playerText,
+            body,
+            hasBlock: true,
+            batchId: parsed.batchId,
+            duplicateBatch: false,
+            brief: parsed.brief,
+            validOps: checked.valid,
+            rejectedOps: checked.rejected,
+            blockError: null,
+        });
+    }
+
+    return {
+        entries,
+        seenBatches: Array.from(seenBatches),
+        diagnostics,
+        hasUnsupportedVersion,
+        headTurnId: entries.length ? entries[entries.length - 1].turnId : null,
+    };
+}
+function hasBatchInTurns(turns, batchId) {
+    const clean = String(batchId || '').trim();
+    if (!clean || !Array.isArray(turns)) return false;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+        const parsed = parseTurnBlock(turns[i]?.input ?? '');
+        if (parsed.ok && parsed.hasBlock && parsed.batchId === clean) return true;
+    }
+    return false;
+}
+
+__igsDefine(exports, "extractJournalLineage", () => extractJournalLineage);
+__igsDefine(exports, "hasBatchInTurns", () => hasBatchInTurns);
+});
+__igsRegister("src/survival/turn-composer.js", function(module, exports, require) {
+// 回合编排器（turn-composer）：
+// 1. composeTurnInput：清洗玩家文本中的 <surv-turn> 注入、校验 ops、裁剪 brief <= 600 字、拼装程序块；
+// 2. submitTurn：检查零层快照状态门禁（preparing / busy / recovery-required 一律禁止并给引导），
+//    调用 AutoCardUpdaterAPI.submitZeroLayerInput，等待新 head 的 input 中出现同一 batchId 后才清除草稿；
+//    取消、失败、切分支时保留草稿；同分支宿主 Enter 发送推进 head 时保留并顺延祖先未发布草稿。
+const { BRIEF_MAX_CHARS, clampBrief, formatTurnBlock, generateBatchId, parseTurnBlock, stripSurvTurnTags } = require("src/survival/turn-journal/block.js");
+const { validateOps } = require("src/survival/turn-journal/ops-schema.js");
+const { extractJournalLineage, hasBatchInTurns } = require("src/survival/turn-journal/lineage.js");
+const { draftScopeKey } = require("src/survival/turn-journal/drafts-store.js");
+__igsDefine(exports, "BRIEF_MAX_CHARS", () => BRIEF_MAX_CHARS);
+const ZERO_LAYER_SUBMIT_GUIDANCE = Object.freeze({
+    preparing: '零层会话正在准备中，请稍候就绪后再提交。',
+    busy: '当前已有回合正在生成，零层不排队，请等待本回合发布后再提交。',
+    'recovery-required': '存在未保存的异常回合，请打开数据库面板点击「确认放弃未保存回合」后再继续。',
+});
+function composeTurnInput({ playerText = '', ops = [], brief = '', batchId = null } = {}) {
+    const cleanPlayer = stripSurvTurnTags(playerText);
+    const checked = validateOps(ops);
+    if (!checked.ok) {
+        return {
+            ok: false,
+            reason: checked.rejected[0]?.reason || 'invalid-ops',
+            rejected: checked.rejected,
+            message: checked.rejected[0]?.message || '存在非法 op，已拒绝拼装。',
+        };
+    }
+
+    const briefInfo = clampBrief(brief, BRIEF_MAX_CHARS);
+    const hasProgramPayload = checked.valid.length > 0 || briefInfo.text.length > 0;
+    if (!cleanPlayer && !hasProgramPayload) {
+        return {
+            ok: false,
+            reason: 'empty-turn-input',
+            message: '玩家输入与待提交操作均为空。',
+        };
+    }
+
+    if (!hasProgramPayload) {
+        return {
+            ok: true,
+            input: cleanPlayer,
+            playerText: cleanPlayer,
+            batchId: null,
+            ops: [],
+            brief: '',
+            briefTruncated: false,
+            hasBlock: false,
+        };
+    }
+
+    const finalBatchId = String(batchId || '').trim() || generateBatchId();
+    const formatted = formatTurnBlock({
+        batchId: finalBatchId,
+        ops: checked.valid,
+        brief: briefInfo.text,
+    });
+    if (!formatted.ok) return formatted;
+
+    const input = cleanPlayer ? `${cleanPlayer}\n${formatted.block}` : formatted.block;
+    return {
+        ok: true,
+        input,
+        playerText: cleanPlayer,
+        batchId: formatted.batchId,
+        ops: checked.valid,
+        brief: formatted.brief,
+        briefTruncated: Boolean(briefInfo.truncated || formatted.briefTruncated),
+        hasBlock: true,
+        block: formatted.block,
+    };
+}
+
+// 收集同会话同分支下尚未发布到血统中的所有草稿（兼容宿主 Enter 顺延，严格隔离其他分支）
+async function collectPendingDraftsForSnapshot(draftsStore, snapshot) {
+    if (!draftsStore || !snapshot || snapshot.ok !== true) {
+        return { ok: false, reason: 'snapshot-unavailable', scopes: [], items: [], batchId: null };
+    }
+    const { sessionId, branchId, headTurnId, turns = [] } = snapshot;
+    const ancestorIds = new Set(['root']);
+    for (const t of turns) {
+        if (t && t.turnId) ancestorIds.add(String(t.turnId));
+    }
+
+    const prefix = `${sessionId}|${branchId}|`;
+    const allKeys = await draftsStore.listScopes();
+    const matchedScopes = [];
+    const items = [];
+    let reusableBatchId = null;
+
+    for (const key of allKeys) {
+        if (!key.startsWith(prefix)) continue;
+        const rawHead = key.slice(prefix.length);
+        // 只收当前 head 或同分支祖先链上的未发布草稿，绝不跨分支迁移
+        if (!ancestorIds.has(rawHead)) continue;
+        const scope = { sessionId, branchId, headTurnId: rawHead === 'root' ? null : rawHead };
+        const loaded = await draftsStore.load(scope);
+        if (!loaded.ok || !loaded.draft) continue;
+        const draft = loaded.draft;
+        // 如果该草稿批次已被发布到血统里，说明是残留草稿，忽略（并可顺便清理）
+        if (draft.batchId && hasBatchInTurns(turns, draft.batchId)) {
+            continue;
+        }
+        if (draft.items.length === 0 && !draft.batchId) continue;
+        matchedScopes.push(scope);
+        if (!reusableBatchId && draft.batchId) reusableBatchId = draft.batchId;
+        for (const item of draft.items) {
+            items.push(item);
+        }
+    }
+
+    return {
+        ok: true,
+        currentScope: { sessionId, branchId, headTurnId: headTurnId ?? null },
+        currentKey: draftScopeKey({ sessionId, branchId, headTurnId: headTurnId ?? null }),
+        scopes: matchedScopes,
+        items,
+        batchId: reusableBatchId,
+    };
+}
+function createTurnComposer({
+    logicalSource,
+    draftsStore,
+    submitZeroLayerInput,
+    getBrief = null,
+    pollIntervalMs = 500,
+    defaultTimeoutMs = 120000,
+} = {}) {
+    let submitting = false;
+
+    async function readGateSnapshot() {
+        if (!logicalSource || typeof logicalSource.read !== 'function') {
+            return { ok: false, reason: 'logical-source-unavailable', guidance: '逻辑聊天源尚未就绪。', draftPreserved: true };
+        }
+        const snap = await logicalSource.read({ force: true });
+        if (!snap || snap.ok !== true) {
+            return {
+                ok: false,
+                reason: snap?.reason || 'logical-source-read-failed',
+                state: snap?.state || 'read-failed',
+                guidance: snap?.modeDisabled
+                    ? '当前聊天尚未启用零层模式，请先在数据库面板启用零层。'
+                    : `无法读取零层快照（${snap?.reason || 'unknown'}），草稿已保留。`,
+                draftPreserved: true,
+            };
+        }
+        if (snap.status === 'preparing' || snap.status === 'busy' || snap.status === 'recovery-required') {
+            return {
+                ok: false,
+                reason: `zero-layer-${snap.status}`,
+                status: snap.status,
+                guidance: ZERO_LAYER_SUBMIT_GUIDANCE[snap.status],
+                draftPreserved: true,
+            };
+        }
+        if (snap.status !== 'published') {
+            return {
+                ok: false,
+                reason: 'zero-layer-not-published',
+                status: snap.status,
+                guidance: `当前零层状态为 ${snap.status}，暂不可提交。`,
+                draftPreserved: true,
+            };
+        }
+        const lineage = extractJournalLineage(snap.turns || []);
+        if (lineage.hasUnsupportedVersion) {
+            return {
+                ok: false,
+                reason: 'unsupported-journal-version',
+                guidance: '当前血统包含高于本版本支持的回合日志块/操作，已停写以防损坏。',
+                draftPreserved: true,
+            };
+        }
+        return { ok: true, snapshot: snap };
+    }
+
+    async function getPendingSummary(snapshotOverride = null) {
+        const snap = snapshotOverride || (logicalSource?.getCached?.() || await logicalSource?.read?.());
+        if (!snap || snap.ok !== true) {
+            return { ok: false, count: 0, items: [], status: snap?.status || 'unavailable', reason: snap?.reason || 'not-ready' };
+        }
+        const collected = await collectPendingDraftsForSnapshot(draftsStore, snap);
+        return {
+            ok: true,
+            count: collected.items.length,
+            items: collected.items,
+            batchId: collected.batchId,
+            status: snap.status,
+            sessionId: snap.sessionId,
+            branchId: snap.branchId,
+            headTurnId: snap.headTurnId,
+            guidance: ZERO_LAYER_SUBMIT_GUIDANCE[snap.status] || '',
+        };
+    }
+
+    async function waitForBatchPublish({ scope, batchId, hasBlock, timeoutMs }) {
+        const deadline = Date.now() + Math.max(100, Number(timeoutMs) || defaultTimeoutMs);
+        let sawBusy = false;
+        let sawNonPublished = false;
+        let resolved = false;
+
+        return new Promise((resolve) => {
+            let timer = null;
+            let unsub = null;
+
+            const finish = (outcome) => {
+                if (resolved) return;
+                resolved = true;
+                if (timer != null) clearTimeout(timer);
+                if (typeof unsub === 'function') {
+                    try { unsub(); } catch { /* ignore */ }
+                }
+                resolve(outcome);
+            };
+
+            const checkOnce = async () => {
+                if (resolved) return;
+                const latest = await logicalSource.read({ force: true });
+                if (resolved) return;
+
+                if (latest && latest.ok === true) {
+                    if (latest.sessionId !== scope.sessionId || latest.branchId !== scope.branchId) {
+                        finish({ ok: false, reason: 'scope-changed', draftPreserved: true });
+                        return;
+                    }
+                    if (latest.status === 'busy' || latest.status === 'preparing') {
+                        sawBusy = true;
+                        sawNonPublished = true;
+                    } else if (latest.status === 'recovery-required') {
+                        finish({
+                            ok: false,
+                            reason: 'zero-layer-recovery-required',
+                            guidance: ZERO_LAYER_SUBMIT_GUIDANCE['recovery-required'],
+                            draftPreserved: true,
+                        });
+                        return;
+                    }
+
+                    // 检测新 head 是否已出现
+                    if (latest.headTurnId && latest.headTurnId !== scope.headTurnId) {
+                        const headTurn = latest.turns.find((t) => t.turnId === latest.headTurnId)
+                            || latest.turns[latest.turns.length - 1];
+                        if (!hasBlock) {
+                            finish({
+                                ok: true,
+                                batchId: null,
+                                headTurnId: latest.headTurnId,
+                                revision: latest.revision,
+                                snapshot: latest,
+                            });
+                            return;
+                        }
+                        const parsed = parseTurnBlock(headTurn?.input ?? '');
+                        if ((parsed.ok && parsed.hasBlock && parsed.batchId === batchId) || hasBatchInTurns(latest.turns, batchId)) {
+                            finish({
+                                ok: true,
+                                batchId,
+                                headTurnId: latest.headTurnId,
+                                revision: latest.revision,
+                                snapshot: latest,
+                            });
+                            return;
+                        }
+                        if (latest.status === 'published') {
+                            finish({ ok: false, reason: 'turn-not-published', draftPreserved: true });
+                            return;
+                        }
+                    } else if (sawBusy && latest.status === 'published') {
+                        // 从 busy 回到 published 但 head 未推进 -> 被取消或失败
+                        finish({ ok: false, reason: 'turn-cancelled-or-failed', draftPreserved: true });
+                        return;
+                    }
+                } else if (latest && latest.state === 'scope-invalidated') {
+                    // 等待重读稳定或超时
+                    sawNonPublished = true;
+                }
+
+                if (Date.now() >= deadline) {
+                    finish({
+                        ok: false,
+                        reason: sawNonPublished ? 'publish-timeout' : 'submit-no-progress-timeout',
+                        draftPreserved: true,
+                    });
+                    return;
+                }
+                timer = setTimeout(checkOnce, Math.max(5, Number(pollIntervalMs) || 500));
+                timer?.unref?.();
+            };
+
+            if (typeof logicalSource.subscribe === 'function') {
+                unsub = logicalSource.subscribe((ev) => {
+                    if (resolved) return;
+                    if (ev && ev.kind === 'scope-invalidated') {
+                        finish({ ok: false, reason: 'scope-invalidated', draftPreserved: true });
+                        return;
+                    }
+                    void checkOnce();
+                });
+            }
+            timer = setTimeout(checkOnce, Math.max(5, Math.min(50, Number(pollIntervalMs) || 500)));
+            timer?.unref?.();
+        });
+    }
+
+    async function submitTurn({ playerText = '', brief = '', extraOps = [], timeoutMs = defaultTimeoutMs } = {}) {
+        if (submitting) {
+            return {
+                ok: false,
+                reason: 'turn-submit-in-flight',
+                guidance: '上一条提交正在处理中，请稍候。',
+                draftPreserved: true,
+            };
+        }
+        if (typeof submitZeroLayerInput !== 'function') {
+            return {
+                ok: false,
+                reason: 'submit-api-unavailable',
+                guidance: '数据库 submitZeroLayerInput 接口不可用。',
+                draftPreserved: true,
+            };
+        }
+
+        submitting = true;
+        try {
+            const gate = await readGateSnapshot();
+            if (!gate.ok) return gate;
+
+            const snap = gate.snapshot;
+            const scope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
+            const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
+            const draftOps = pending.ok ? pending.items.map((item) => item.op) : [];
+            const allOps = [...draftOps, ...(Array.isArray(extraOps) ? extraOps : [])];
+
+            const resolvedBrief = brief || (typeof getBrief === 'function' ? String(await getBrief(snap, allOps) || '') : '');
+            const hasProgramPayload = allOps.length > 0 || Boolean(String(resolvedBrief || '').trim());
+
+            // 只要存在程序块内容，先在草稿库持久化固定 batchId（保证失败/取消重发同 batchId 幂等）
+            let batchId = null;
+            if (hasProgramPayload) {
+                batchId = pending.batchId || generateBatchId();
+                if (draftsStore && typeof draftsStore.ensureBatchId === 'function') {
+                    const savedBatch = await draftsStore.ensureBatchId(scope, batchId);
+                    if (!savedBatch.ok) return { ...savedBatch, draftPreserved: true };
+                    batchId = savedBatch.batchId;
+                }
+            }
+
+            const composed = composeTurnInput({
+                playerText,
+                ops: allOps,
+                brief: resolvedBrief,
+                batchId,
+            });
+            if (!composed.ok) return { ...composed, draftPreserved: true };
+
+            // 调用数据库 submitZeroLayerInput(inputString)
+            let submitRes;
+            try {
+                submitRes = await submitZeroLayerInput(composed.input);
+            } catch (error) {
+                return {
+                    ok: false,
+                    reason: error?.code || error?.reason || 'submit-failed',
+                    message: String(error?.message || error || 'submitZeroLayerInput 调用失败。'),
+                    draftPreserved: true,
+                };
+            }
+            if (submitRes && submitRes.ok === false) {
+                return {
+                    ok: false,
+                    reason: submitRes.error?.code || submitRes.reason || 'submit-rejected',
+                    message: String(submitRes.error?.message || submitRes.message || '零层拒绝了本轮提交。'),
+                    draftPreserved: true,
+                };
+            }
+
+            // 等待订阅/轮询确认新 head 的 input 中出现同一 batchId 后，才清除草稿！
+            const waited = await waitForBatchPublish({
+                scope,
+                batchId: composed.batchId,
+                hasBlock: composed.hasBlock,
+                timeoutMs,
+            });
+            if (!waited.ok) {
+                return waited;
+            }
+
+            // 确认已发布后，清除当前作用域及同分支已并入的祖先待提交草稿
+            if (draftsStore && typeof draftsStore.clear === 'function') {
+                const scopesToClear = new Map();
+                scopesToClear.set(draftScopeKey(scope), scope);
+                for (const s of pending.scopes || []) {
+                    scopesToClear.set(draftScopeKey(s), s);
+                }
+                for (const s of scopesToClear.values()) {
+                    await draftsStore.clear(s);
+                }
+            }
+
+            return {
+                ok: true,
+                batchId: composed.batchId,
+                headTurnId: waited.headTurnId,
+                revision: waited.revision,
+                opsCount: allOps.length,
+                briefTruncated: composed.briefTruncated,
+                clearedDraft: true,
+            };
+        } finally {
+            submitting = false;
+        }
+    }
+
+    return {
+        composeTurnInput,
+        getPendingSummary,
+        submitTurn,
+        isSubmitting: () => submitting,
+    };
+}
+
+__igsDefine(exports, "composeTurnInput", () => composeTurnInput);
+__igsDefine(exports, "collectPendingDraftsForSnapshot", () => collectPendingDraftsForSnapshot);
+__igsDefine(exports, "createTurnComposer", () => createTurnComposer);
+__igsDefine(exports, "ZERO_LAYER_SUBMIT_GUIDANCE", () => ZERO_LAYER_SUBMIT_GUIDANCE);
+});
+__igsRegister("src/visual/survival/turn-input-bar.js", function(module, exports, require) {
+// 生存版最小可用输入框（显示“N 项待提交”与零层状态门禁提示）。
+// 严格遵守 Z3：不拦截、不隐藏宿主 #send_textarea 的 Enter；宿主 Enter 发送后待提交草稿保留，面板持续提示“N 项待提交”。
+
+const STYLE_ID = 'igs-survival-turn-bar-style';
+const ROOT_ID = 'igs-survival-turn-bar';
+
+const TURN_BAR_CSS = `
+#${ROOT_ID} {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid rgba(180, 155, 118, 0.35);
+  border-radius: 6px;
+  background: rgba(20, 19, 17, 0.92);
+  color: #e8dfd2;
+  font-size: 13px;
+  box-sizing: border-box;
+}
+#${ROOT_ID} .igs-surv-turn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+#${ROOT_ID} .igs-surv-pending-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(196, 132, 58, 0.2);
+  border: 1px solid rgba(196, 132, 58, 0.55);
+  color: #f3c98b;
+  font-weight: 600;
+}
+#${ROOT_ID} .igs-surv-status-note {
+  color: #d6a27a;
+  font-size: 12px;
+}
+#${ROOT_ID} .igs-surv-turn-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+#${ROOT_ID} textarea[data-survival-turn-input] {
+  flex: 1;
+  min-height: 44px;
+  max-height: 120px;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid rgba(180, 155, 118, 0.3);
+  border-radius: 4px;
+  background: rgba(12, 11, 10, 0.85);
+  color: #f2ece2;
+  font: inherit;
+  box-sizing: border-box;
+}
+#${ROOT_ID} button[data-survival-turn-submit] {
+  padding: 8px 14px;
+  border: 1px solid rgba(196, 132, 58, 0.7);
+  border-radius: 4px;
+  background: rgba(168, 104, 42, 0.88);
+  color: #fff8ee;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#${ROOT_ID} button[data-survival-turn-submit]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+`.trim();
+function createTurnInputBar({
+    global = globalThis.window || globalThis,
+    turnComposer,
+    logicalSource,
+    draftsStore,
+} = {}) {
+    let root = null;
+    let mounted = false;
+    let destroyed = false;
+    let offLogical = null;
+    let offDrafts = null;
+    let lastState = { count: 0, status: 'published', guidance: '', submitting: false, lastMessage: '' };
+
+    function doc() {
+        return global && global.document ? global.document : null;
+    }
+
+    function ensureStyle(d) {
+        if (!d || !d.head || d.getElementById(STYLE_ID)) return;
+        const style = d.createElement('style');
+        style.id = STYLE_ID;
+        style.textContent = TURN_BAR_CSS;
+        d.head.appendChild(style);
+    }
+
+    function applyStateToDom() {
+        if (!root) return;
+        const badge = root.querySelector('[data-survival-pending-badge]');
+        const note = root.querySelector('[data-survival-status-note]');
+        const btn = root.querySelector('[data-survival-turn-submit]');
+        if (badge) {
+            badge.textContent = `${lastState.count} 项待提交`;
+            badge.setAttribute('data-pending-count', String(lastState.count));
+        }
+        const blocked = lastState.status !== 'published' || lastState.submitting;
+        if (note) {
+            note.textContent = lastState.submitting
+                ? '正在提交零层回合…'
+                : (lastState.guidance || lastState.lastMessage || '');
+        }
+        if (btn) {
+            btn.disabled = blocked;
+            btn.textContent = lastState.submitting ? '提交中…' : '提交回合';
+        }
+    }
+
+    async function refresh() {
+        if (destroyed || !turnComposer || typeof turnComposer.getPendingSummary !== 'function') return lastState;
+        const summary = await turnComposer.getPendingSummary();
+        if (destroyed) return lastState;
+        lastState = {
+            ...lastState,
+            count: summary.ok ? summary.count : lastState.count,
+            status: summary.status || 'unavailable',
+            guidance: summary.guidance || (summary.ok ? '' : `暂不可提交（${summary.reason || 'not-ready'}）`),
+            submitting: Boolean(turnComposer.isSubmitting?.()),
+        };
+        applyStateToDom();
+        return { ...lastState };
+    }
+
+    async function handleSubmit() {
+        if (destroyed || !turnComposer) return { ok: false, reason: 'composer-missing' };
+        const inputEl = root?.querySelector('[data-survival-turn-input]');
+        const playerText = inputEl ? String(inputEl.value || '') : '';
+        lastState.submitting = true;
+        lastState.lastMessage = '';
+        applyStateToDom();
+        try {
+            const res = await turnComposer.submitTurn({ playerText });
+            if (res.ok) {
+                if (inputEl) inputEl.value = '';
+                lastState.lastMessage = '回合已发布';
+            } else {
+                lastState.lastMessage = res.guidance || res.message || `提交未完成（${res.reason || 'unknown'}）`;
+            }
+            return res;
+        } finally {
+            lastState.submitting = false;
+            await refresh();
+        }
+    }
+
+    function mount(container = null) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        const d = doc();
+        if (!d) return { ok: false, reason: 'no-document' };
+        ensureStyle(d);
+        const host = container || d.body;
+        if (!host) return { ok: false, reason: 'no-mount-target' };
+        if (root && root.parentNode) root.parentNode.removeChild(root);
+
+        root = d.createElement('div');
+        root.id = ROOT_ID;
+        root.setAttribute('data-survival-turn-bar', '1');
+        root.innerHTML = [
+            '<div class="igs-surv-turn-head">',
+            '  <span class="igs-surv-pending-badge" data-survival-pending-badge data-pending-count="0">0 项待提交</span>',
+            '  <span class="igs-surv-status-note" data-survival-status-note></span>',
+            '</div>',
+            '<div class="igs-surv-turn-row">',
+            '  <textarea data-survival-turn-input placeholder="输入本轮行动（将附带待提交操作一并提交至零层）"></textarea>',
+            '  <button type="button" data-survival-turn-submit>提交回合</button>',
+            '</div>',
+        ].join('');
+
+        const btn = root.querySelector('[data-survival-turn-submit]');
+        const inputEl = root.querySelector('[data-survival-turn-input]');
+        btn?.addEventListener('click', () => { void handleSubmit(); });
+        inputEl?.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+                ev.preventDefault();
+                void handleSubmit();
+            }
+        });
+
+        host.appendChild(root);
+        mounted = true;
+
+        if (!offLogical && logicalSource && typeof logicalSource.subscribe === 'function') {
+            offLogical = logicalSource.subscribe(() => { void refresh(); });
+        }
+        if (!offDrafts && draftsStore && typeof draftsStore.subscribe === 'function') {
+            offDrafts = draftsStore.subscribe(() => { void refresh(); });
+        }
+
+        void refresh();
+        return { ok: true, element: root };
+    }
+
+    function unmount() {
+        if (root && root.parentNode) root.parentNode.removeChild(root);
+        root = null;
+        mounted = false;
+    }
+
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        if (typeof offLogical === 'function') { try { offLogical(); } catch { /* ignore */ } }
+        if (typeof offDrafts === 'function') { try { offDrafts(); } catch { /* ignore */ } }
+        offLogical = null;
+        offDrafts = null;
+        unmount();
+    }
+
+    return {
+        mount,
+        unmount,
+        refresh,
+        submit: handleSubmit,
+        getState: () => ({ ...lastState, mounted }),
+        destroy,
+    };
+}
+
+__igsDefine(exports, "createTurnInputBar", () => createTurnInputBar);
 });
 __igsRegister("src/scene/scene-state.js", function(module, exports, require) {
 const EMPTY_SCENE_STATE = Object.freeze({

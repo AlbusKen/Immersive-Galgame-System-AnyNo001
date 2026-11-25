@@ -1,0 +1,431 @@
+// 回合编排器（turn-composer）：
+// 1. composeTurnInput：清洗玩家文本中的 <surv-turn> 注入、校验 ops、裁剪 brief <= 600 字、拼装程序块；
+// 2. submitTurn：检查零层快照状态门禁（preparing / busy / recovery-required 一律禁止并给引导），
+//    调用 AutoCardUpdaterAPI.submitZeroLayerInput，等待新 head 的 input 中出现同一 batchId 后才清除草稿；
+//    取消、失败、切分支时保留草稿；同分支宿主 Enter 发送推进 head 时保留并顺延祖先未发布草稿。
+
+import {
+    BRIEF_MAX_CHARS,
+    clampBrief,
+    formatTurnBlock,
+    generateBatchId,
+    parseTurnBlock,
+    stripSurvTurnTags,
+} from './turn-journal/block.js';
+import { validateOps } from './turn-journal/ops-schema.js';
+import { extractJournalLineage, hasBatchInTurns } from './turn-journal/lineage.js';
+import { draftScopeKey } from './turn-journal/drafts-store.js';
+
+export { BRIEF_MAX_CHARS };
+
+export const ZERO_LAYER_SUBMIT_GUIDANCE = Object.freeze({
+    preparing: '零层会话正在准备中，请稍候就绪后再提交。',
+    busy: '当前已有回合正在生成，零层不排队，请等待本回合发布后再提交。',
+    'recovery-required': '存在未保存的异常回合，请打开数据库面板点击「确认放弃未保存回合」后再继续。',
+});
+
+export function composeTurnInput({ playerText = '', ops = [], brief = '', batchId = null } = {}) {
+    const cleanPlayer = stripSurvTurnTags(playerText);
+    const checked = validateOps(ops);
+    if (!checked.ok) {
+        return {
+            ok: false,
+            reason: checked.rejected[0]?.reason || 'invalid-ops',
+            rejected: checked.rejected,
+            message: checked.rejected[0]?.message || '存在非法 op，已拒绝拼装。',
+        };
+    }
+
+    const briefInfo = clampBrief(brief, BRIEF_MAX_CHARS);
+    const hasProgramPayload = checked.valid.length > 0 || briefInfo.text.length > 0;
+    if (!cleanPlayer && !hasProgramPayload) {
+        return {
+            ok: false,
+            reason: 'empty-turn-input',
+            message: '玩家输入与待提交操作均为空。',
+        };
+    }
+
+    if (!hasProgramPayload) {
+        return {
+            ok: true,
+            input: cleanPlayer,
+            playerText: cleanPlayer,
+            batchId: null,
+            ops: [],
+            brief: '',
+            briefTruncated: false,
+            hasBlock: false,
+        };
+    }
+
+    const finalBatchId = String(batchId || '').trim() || generateBatchId();
+    const formatted = formatTurnBlock({
+        batchId: finalBatchId,
+        ops: checked.valid,
+        brief: briefInfo.text,
+    });
+    if (!formatted.ok) return formatted;
+
+    const input = cleanPlayer ? `${cleanPlayer}\n${formatted.block}` : formatted.block;
+    return {
+        ok: true,
+        input,
+        playerText: cleanPlayer,
+        batchId: formatted.batchId,
+        ops: checked.valid,
+        brief: formatted.brief,
+        briefTruncated: Boolean(briefInfo.truncated || formatted.briefTruncated),
+        hasBlock: true,
+        block: formatted.block,
+    };
+}
+
+// 收集同会话同分支下尚未发布到血统中的所有草稿（兼容宿主 Enter 顺延，严格隔离其他分支）
+export async function collectPendingDraftsForSnapshot(draftsStore, snapshot) {
+    if (!draftsStore || !snapshot || snapshot.ok !== true) {
+        return { ok: false, reason: 'snapshot-unavailable', scopes: [], items: [], batchId: null };
+    }
+    const { sessionId, branchId, headTurnId, turns = [] } = snapshot;
+    const ancestorIds = new Set(['root']);
+    for (const t of turns) {
+        if (t && t.turnId) ancestorIds.add(String(t.turnId));
+    }
+
+    const prefix = `${sessionId}|${branchId}|`;
+    const allKeys = await draftsStore.listScopes();
+    const matchedScopes = [];
+    const items = [];
+    let reusableBatchId = null;
+
+    for (const key of allKeys) {
+        if (!key.startsWith(prefix)) continue;
+        const rawHead = key.slice(prefix.length);
+        // 只收当前 head 或同分支祖先链上的未发布草稿，绝不跨分支迁移
+        if (!ancestorIds.has(rawHead)) continue;
+        const scope = { sessionId, branchId, headTurnId: rawHead === 'root' ? null : rawHead };
+        const loaded = await draftsStore.load(scope);
+        if (!loaded.ok || !loaded.draft) continue;
+        const draft = loaded.draft;
+        // 如果该草稿批次已被发布到血统里，说明是残留草稿，忽略（并可顺便清理）
+        if (draft.batchId && hasBatchInTurns(turns, draft.batchId)) {
+            continue;
+        }
+        if (draft.items.length === 0 && !draft.batchId) continue;
+        matchedScopes.push(scope);
+        if (!reusableBatchId && draft.batchId) reusableBatchId = draft.batchId;
+        for (const item of draft.items) {
+            items.push(item);
+        }
+    }
+
+    return {
+        ok: true,
+        currentScope: { sessionId, branchId, headTurnId: headTurnId ?? null },
+        currentKey: draftScopeKey({ sessionId, branchId, headTurnId: headTurnId ?? null }),
+        scopes: matchedScopes,
+        items,
+        batchId: reusableBatchId,
+    };
+}
+
+export function createTurnComposer({
+    logicalSource,
+    draftsStore,
+    submitZeroLayerInput,
+    getBrief = null,
+    pollIntervalMs = 500,
+    defaultTimeoutMs = 120000,
+} = {}) {
+    let submitting = false;
+
+    async function readGateSnapshot() {
+        if (!logicalSource || typeof logicalSource.read !== 'function') {
+            return { ok: false, reason: 'logical-source-unavailable', guidance: '逻辑聊天源尚未就绪。', draftPreserved: true };
+        }
+        const snap = await logicalSource.read({ force: true });
+        if (!snap || snap.ok !== true) {
+            return {
+                ok: false,
+                reason: snap?.reason || 'logical-source-read-failed',
+                state: snap?.state || 'read-failed',
+                guidance: snap?.modeDisabled
+                    ? '当前聊天尚未启用零层模式，请先在数据库面板启用零层。'
+                    : `无法读取零层快照（${snap?.reason || 'unknown'}），草稿已保留。`,
+                draftPreserved: true,
+            };
+        }
+        if (snap.status === 'preparing' || snap.status === 'busy' || snap.status === 'recovery-required') {
+            return {
+                ok: false,
+                reason: `zero-layer-${snap.status}`,
+                status: snap.status,
+                guidance: ZERO_LAYER_SUBMIT_GUIDANCE[snap.status],
+                draftPreserved: true,
+            };
+        }
+        if (snap.status !== 'published') {
+            return {
+                ok: false,
+                reason: 'zero-layer-not-published',
+                status: snap.status,
+                guidance: `当前零层状态为 ${snap.status}，暂不可提交。`,
+                draftPreserved: true,
+            };
+        }
+        const lineage = extractJournalLineage(snap.turns || []);
+        if (lineage.hasUnsupportedVersion) {
+            return {
+                ok: false,
+                reason: 'unsupported-journal-version',
+                guidance: '当前血统包含高于本版本支持的回合日志块/操作，已停写以防损坏。',
+                draftPreserved: true,
+            };
+        }
+        return { ok: true, snapshot: snap };
+    }
+
+    async function getPendingSummary(snapshotOverride = null) {
+        const snap = snapshotOverride || (logicalSource?.getCached?.() || await logicalSource?.read?.());
+        if (!snap || snap.ok !== true) {
+            return { ok: false, count: 0, items: [], status: snap?.status || 'unavailable', reason: snap?.reason || 'not-ready' };
+        }
+        const collected = await collectPendingDraftsForSnapshot(draftsStore, snap);
+        return {
+            ok: true,
+            count: collected.items.length,
+            items: collected.items,
+            batchId: collected.batchId,
+            status: snap.status,
+            sessionId: snap.sessionId,
+            branchId: snap.branchId,
+            headTurnId: snap.headTurnId,
+            guidance: ZERO_LAYER_SUBMIT_GUIDANCE[snap.status] || '',
+        };
+    }
+
+    async function waitForBatchPublish({ scope, batchId, hasBlock, timeoutMs }) {
+        const deadline = Date.now() + Math.max(100, Number(timeoutMs) || defaultTimeoutMs);
+        let sawBusy = false;
+        let sawNonPublished = false;
+        let resolved = false;
+
+        return new Promise((resolve) => {
+            let timer = null;
+            let unsub = null;
+
+            const finish = (outcome) => {
+                if (resolved) return;
+                resolved = true;
+                if (timer != null) clearTimeout(timer);
+                if (typeof unsub === 'function') {
+                    try { unsub(); } catch { /* ignore */ }
+                }
+                resolve(outcome);
+            };
+
+            const checkOnce = async () => {
+                if (resolved) return;
+                const latest = await logicalSource.read({ force: true });
+                if (resolved) return;
+
+                if (latest && latest.ok === true) {
+                    if (latest.sessionId !== scope.sessionId || latest.branchId !== scope.branchId) {
+                        finish({ ok: false, reason: 'scope-changed', draftPreserved: true });
+                        return;
+                    }
+                    if (latest.status === 'busy' || latest.status === 'preparing') {
+                        sawBusy = true;
+                        sawNonPublished = true;
+                    } else if (latest.status === 'recovery-required') {
+                        finish({
+                            ok: false,
+                            reason: 'zero-layer-recovery-required',
+                            guidance: ZERO_LAYER_SUBMIT_GUIDANCE['recovery-required'],
+                            draftPreserved: true,
+                        });
+                        return;
+                    }
+
+                    // 检测新 head 是否已出现
+                    if (latest.headTurnId && latest.headTurnId !== scope.headTurnId) {
+                        const headTurn = latest.turns.find((t) => t.turnId === latest.headTurnId)
+                            || latest.turns[latest.turns.length - 1];
+                        if (!hasBlock) {
+                            finish({
+                                ok: true,
+                                batchId: null,
+                                headTurnId: latest.headTurnId,
+                                revision: latest.revision,
+                                snapshot: latest,
+                            });
+                            return;
+                        }
+                        const parsed = parseTurnBlock(headTurn?.input ?? '');
+                        if ((parsed.ok && parsed.hasBlock && parsed.batchId === batchId) || hasBatchInTurns(latest.turns, batchId)) {
+                            finish({
+                                ok: true,
+                                batchId,
+                                headTurnId: latest.headTurnId,
+                                revision: latest.revision,
+                                snapshot: latest,
+                            });
+                            return;
+                        }
+                        if (latest.status === 'published') {
+                            finish({ ok: false, reason: 'turn-not-published', draftPreserved: true });
+                            return;
+                        }
+                    } else if (sawBusy && latest.status === 'published') {
+                        // 从 busy 回到 published 但 head 未推进 -> 被取消或失败
+                        finish({ ok: false, reason: 'turn-cancelled-or-failed', draftPreserved: true });
+                        return;
+                    }
+                } else if (latest && latest.state === 'scope-invalidated') {
+                    // 等待重读稳定或超时
+                    sawNonPublished = true;
+                }
+
+                if (Date.now() >= deadline) {
+                    finish({
+                        ok: false,
+                        reason: sawNonPublished ? 'publish-timeout' : 'submit-no-progress-timeout',
+                        draftPreserved: true,
+                    });
+                    return;
+                }
+                timer = setTimeout(checkOnce, Math.max(5, Number(pollIntervalMs) || 500));
+                timer?.unref?.();
+            };
+
+            if (typeof logicalSource.subscribe === 'function') {
+                unsub = logicalSource.subscribe((ev) => {
+                    if (resolved) return;
+                    if (ev && ev.kind === 'scope-invalidated') {
+                        finish({ ok: false, reason: 'scope-invalidated', draftPreserved: true });
+                        return;
+                    }
+                    void checkOnce();
+                });
+            }
+            timer = setTimeout(checkOnce, Math.max(5, Math.min(50, Number(pollIntervalMs) || 500)));
+            timer?.unref?.();
+        });
+    }
+
+    async function submitTurn({ playerText = '', brief = '', extraOps = [], timeoutMs = defaultTimeoutMs } = {}) {
+        if (submitting) {
+            return {
+                ok: false,
+                reason: 'turn-submit-in-flight',
+                guidance: '上一条提交正在处理中，请稍候。',
+                draftPreserved: true,
+            };
+        }
+        if (typeof submitZeroLayerInput !== 'function') {
+            return {
+                ok: false,
+                reason: 'submit-api-unavailable',
+                guidance: '数据库 submitZeroLayerInput 接口不可用。',
+                draftPreserved: true,
+            };
+        }
+
+        submitting = true;
+        try {
+            const gate = await readGateSnapshot();
+            if (!gate.ok) return gate;
+
+            const snap = gate.snapshot;
+            const scope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
+            const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
+            const draftOps = pending.ok ? pending.items.map((item) => item.op) : [];
+            const allOps = [...draftOps, ...(Array.isArray(extraOps) ? extraOps : [])];
+
+            const resolvedBrief = brief || (typeof getBrief === 'function' ? String(await getBrief(snap, allOps) || '') : '');
+            const hasProgramPayload = allOps.length > 0 || Boolean(String(resolvedBrief || '').trim());
+
+            // 只要存在程序块内容，先在草稿库持久化固定 batchId（保证失败/取消重发同 batchId 幂等）
+            let batchId = null;
+            if (hasProgramPayload) {
+                batchId = pending.batchId || generateBatchId();
+                if (draftsStore && typeof draftsStore.ensureBatchId === 'function') {
+                    const savedBatch = await draftsStore.ensureBatchId(scope, batchId);
+                    if (!savedBatch.ok) return { ...savedBatch, draftPreserved: true };
+                    batchId = savedBatch.batchId;
+                }
+            }
+
+            const composed = composeTurnInput({
+                playerText,
+                ops: allOps,
+                brief: resolvedBrief,
+                batchId,
+            });
+            if (!composed.ok) return { ...composed, draftPreserved: true };
+
+            // 调用数据库 submitZeroLayerInput(inputString)
+            let submitRes;
+            try {
+                submitRes = await submitZeroLayerInput(composed.input);
+            } catch (error) {
+                return {
+                    ok: false,
+                    reason: error?.code || error?.reason || 'submit-failed',
+                    message: String(error?.message || error || 'submitZeroLayerInput 调用失败。'),
+                    draftPreserved: true,
+                };
+            }
+            if (submitRes && submitRes.ok === false) {
+                return {
+                    ok: false,
+                    reason: submitRes.error?.code || submitRes.reason || 'submit-rejected',
+                    message: String(submitRes.error?.message || submitRes.message || '零层拒绝了本轮提交。'),
+                    draftPreserved: true,
+                };
+            }
+
+            // 等待订阅/轮询确认新 head 的 input 中出现同一 batchId 后，才清除草稿！
+            const waited = await waitForBatchPublish({
+                scope,
+                batchId: composed.batchId,
+                hasBlock: composed.hasBlock,
+                timeoutMs,
+            });
+            if (!waited.ok) {
+                return waited;
+            }
+
+            // 确认已发布后，清除当前作用域及同分支已并入的祖先待提交草稿
+            if (draftsStore && typeof draftsStore.clear === 'function') {
+                const scopesToClear = new Map();
+                scopesToClear.set(draftScopeKey(scope), scope);
+                for (const s of pending.scopes || []) {
+                    scopesToClear.set(draftScopeKey(s), s);
+                }
+                for (const s of scopesToClear.values()) {
+                    await draftsStore.clear(s);
+                }
+            }
+
+            return {
+                ok: true,
+                batchId: composed.batchId,
+                headTurnId: waited.headTurnId,
+                revision: waited.revision,
+                opsCount: allOps.length,
+                briefTruncated: composed.briefTruncated,
+                clearedDraft: true,
+            };
+        } finally {
+            submitting = false;
+        }
+    }
+
+    return {
+        composeTurnInput,
+        getPendingSummary,
+        submitTurn,
+        isSubmitting: () => submitting,
+    };
+}
