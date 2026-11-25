@@ -16,9 +16,9 @@ import { createZeroLayerMessageHost } from '../survival/zero-layer-message-host.
 import { createCombatChatRecord } from '../survival/combat-outbox-adapter.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
 import { createDraftsStore, createPendingFloorNoteQueue } from '../survival/turn-journal/drafts-store.js';
-import { replayJournal } from '../survival/turn-journal/replay.js';
+import { replayJournal, replayWithPendingDrafts } from '../survival/turn-journal/replay.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
-import { createTurnComposer } from '../survival/turn-composer.js';
+import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
 import { createZeroLayerSlotGuard } from '../visual/survival/zero-layer-slot-guard.js';
 import { createExplorationStatusPill } from '../visual/survival/exploration-status-pill.js';
@@ -203,6 +203,39 @@ export function bootstrapIGS(options = {}) {
         return { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
     };
     const pendingFloorNoteQueue = options.pendingFloorNoteQueue || createPendingFloorNoteQueue(draftsStore, resolveCurrentDraftScope);
+    const resolveActiveSurvivalConfig = (cardOverride = null) => {
+        if (cardOverride) return loadSurvivalConfig(cardOverride);
+        if (options.survivalConfig) return loadSurvivalConfig({ data: { extensions: { survival_config: options.survivalConfig } } });
+        return loadSurvivalConfig(resolveTavernContext());
+    };
+    const readSurvivalAbilityScore = (survivorId, abilityKey) => {
+        const key = String(abilityKey || '').trim().toUpperCase();
+        if (!key) return 10;
+        try {
+            const abilities = app && app.statsRuntime && typeof app.statsRuntime.abilitiesOf === 'function'
+                ? app.statsRuntime.abilitiesOf(survivorId)
+                : null;
+            if (abilities && typeof abilities === 'object') {
+                const candidate = abilities[key] ?? abilities[key.toLowerCase()];
+                if (Number.isFinite(Number(candidate))) return Number(candidate);
+            }
+        } catch { /* ignore */ }
+        return 10;
+    };
+    const buildAutoSurvivalBrief = (snap, allOps) => {
+        const loaded = resolveActiveSurvivalConfig();
+        if (!loaded || loaded.ok !== true || !loaded.config) return '';
+        const replayed = replayWithPendingDrafts(
+            Array.isArray(snap?.turns) ? snap.turns : [],
+            Array.isArray(allOps) ? allOps : [],
+            loaded.config,
+            {
+                sessionId: snap?.sessionId || 'session',
+                getAbilityScore: readSurvivalAbilityScore,
+            },
+        );
+        return String(replayed?.preview?.brief || '');
+    };
     const turnComposer = options.turnComposer || createTurnComposer({
         logicalSource,
         draftsStore,
@@ -213,7 +246,7 @@ export function bootstrapIGS(options = {}) {
             }
             return api.submitZeroLayerInput(input);
         },
-        ...(typeof options.getTurnBrief === 'function' ? { getBrief: options.getTurnBrief } : {}),
+        getBrief: typeof options.getTurnBrief === 'function' ? options.getTurnBrief : buildAutoSurvivalBrief,
     });
     const turnInputBar = options.turnInputBar || createTurnInputBar({
         global: globalObject,
@@ -657,11 +690,69 @@ export function bootstrapIGS(options = {}) {
     publicApi.explorationStatus = explorationStatus;
     publicApi.reportRuntimeFault = (reason) => slotGuard.markFault(reason);
     publicApi.clearRuntimeFault = () => slotGuard.clearFault();
-    publicApi.loadSurvivalConfig = (cardOverride = null) => loadSurvivalConfig(cardOverride || resolveTavernContext());
-    publicApi.replayJournal = (config = {}, handlers = {}) => {
+    publicApi.loadSurvivalConfig = (cardOverride = null) => resolveActiveSurvivalConfig(cardOverride);
+    publicApi.replayJournal = (config = null, handlers = {}) => {
         const snap = logicalSource.getCached();
         if (!snap || snap.ok !== true) return { ok: false, reason: snap?.reason || 'logical-source-not-ready' };
-        return { ok: true, state: replayJournal(snap.turns, config, handlers) };
+        const effectiveConfig = config != null
+            ? config
+            : (resolveActiveSurvivalConfig().config || {});
+        return {
+            ok: true,
+            state: replayJournal(snap.turns, effectiveConfig, {
+                sessionId: snap.sessionId || 'session',
+                getAbilityScore: readSurvivalAbilityScore,
+                ...(handlers && typeof handlers === 'object' ? handlers : {}),
+            }),
+        };
+    };
+    publicApi.replayCampWithDrafts = async ({ config = null, cardOverride = null, handlers = {}, force = false } = {}) => {
+        const cached = !force ? logicalSource.getCached() : null;
+        const snap = cached && cached.ok === true ? cached : await logicalSource.read({ force: Boolean(force) });
+        if (!snap || snap.ok !== true) {
+            return { ok: false, reason: snap?.reason || 'logical-source-not-ready', snapshot: snap || null };
+        }
+        let resolvedConfig = config;
+        let configDiagnostic = null;
+        if (!resolvedConfig) {
+            const loaded = resolveActiveSurvivalConfig(cardOverride);
+            if (!loaded.ok) {
+                return {
+                    ok: false,
+                    reason: loaded.reason || 'survival-config-unavailable',
+                    diagnostic: loaded.diagnostic || null,
+                    errors: loaded.errors || [],
+                    snapshot: snap,
+                };
+            }
+            resolvedConfig = loaded.config;
+            configDiagnostic = loaded.diagnostic || null;
+        }
+        const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
+        const pendingItems = pending.ok ? pending.items : [];
+        const pendingOps = pendingItems.map((item) => item.op);
+        const replayed = replayWithPendingDrafts(snap.turns, pendingOps, resolvedConfig, {
+            sessionId: snap.sessionId || 'session',
+            getAbilityScore: readSurvivalAbilityScore,
+            ...(handlers && typeof handlers === 'object' ? handlers : {}),
+        });
+        return {
+            ok: true,
+            config: resolvedConfig,
+            diagnostic: configDiagnostic,
+            scope: {
+                sessionId: snap.sessionId,
+                branchId: snap.branchId,
+                headTurnId: snap.headTurnId ?? null,
+            },
+            snapshot: snap,
+            pendingItems,
+            pendingOps,
+            authoritative: replayed.authoritative,
+            preview: replayed.preview,
+            pendingAccepted: replayed.pendingAccepted,
+            pendingRejected: replayed.pendingRejected,
+        };
     };
     publicApi.setPendingFloorNoteQueue = (queue) => {
         zeroLayerRuntime.pendingFloorNoteQueue = queue && typeof queue.enqueue === 'function' ? queue : null;

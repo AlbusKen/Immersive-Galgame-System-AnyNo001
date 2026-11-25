@@ -72,9 +72,9 @@ const { createZeroLayerMessageHost } = require("src/survival/zero-layer-message-
 const { createCombatChatRecord } = require("src/survival/combat-outbox-adapter.js");
 const { createPointsFloorRecord } = require("src/survival/points-floor-record-survival.js");
 const { createDraftsStore, createPendingFloorNoteQueue } = require("src/survival/turn-journal/drafts-store.js");
-const { replayJournal } = require("src/survival/turn-journal/replay.js");
+const { replayJournal, replayWithPendingDrafts } = require("src/survival/turn-journal/replay.js");
 const { loadSurvivalConfig } = require("src/survival/config/load.js");
-const { createTurnComposer } = require("src/survival/turn-composer.js");
+const { collectPendingDraftsForSnapshot, createTurnComposer } = require("src/survival/turn-composer.js");
 const { createTurnInputBar } = require("src/visual/survival/turn-input-bar.js");
 const { createZeroLayerSlotGuard } = require("src/visual/survival/zero-layer-slot-guard.js");
 const { createExplorationStatusPill } = require("src/visual/survival/exploration-status-pill.js");
@@ -244,6 +244,39 @@ function bootstrapIGS(options = {}) {
         return { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
     };
     const pendingFloorNoteQueue = options.pendingFloorNoteQueue || createPendingFloorNoteQueue(draftsStore, resolveCurrentDraftScope);
+    const resolveActiveSurvivalConfig = (cardOverride = null) => {
+        if (cardOverride) return loadSurvivalConfig(cardOverride);
+        if (options.survivalConfig) return loadSurvivalConfig({ data: { extensions: { survival_config: options.survivalConfig } } });
+        return loadSurvivalConfig(resolveTavernContext());
+    };
+    const readSurvivalAbilityScore = (survivorId, abilityKey) => {
+        const key = String(abilityKey || '').trim().toUpperCase();
+        if (!key) return 10;
+        try {
+            const abilities = app && app.statsRuntime && typeof app.statsRuntime.abilitiesOf === 'function'
+                ? app.statsRuntime.abilitiesOf(survivorId)
+                : null;
+            if (abilities && typeof abilities === 'object') {
+                const candidate = abilities[key] ?? abilities[key.toLowerCase()];
+                if (Number.isFinite(Number(candidate))) return Number(candidate);
+            }
+        } catch { /* ignore */ }
+        return 10;
+    };
+    const buildAutoSurvivalBrief = (snap, allOps) => {
+        const loaded = resolveActiveSurvivalConfig();
+        if (!loaded || loaded.ok !== true || !loaded.config) return '';
+        const replayed = replayWithPendingDrafts(
+            Array.isArray(snap?.turns) ? snap.turns : [],
+            Array.isArray(allOps) ? allOps : [],
+            loaded.config,
+            {
+                sessionId: snap?.sessionId || 'session',
+                getAbilityScore: readSurvivalAbilityScore,
+            },
+        );
+        return String(replayed?.preview?.brief || '');
+    };
     const turnComposer = options.turnComposer || createTurnComposer({
         logicalSource,
         draftsStore,
@@ -254,7 +287,7 @@ function bootstrapIGS(options = {}) {
             }
             return api.submitZeroLayerInput(input);
         },
-        ...(typeof options.getTurnBrief === 'function' ? { getBrief: options.getTurnBrief } : {}),
+        getBrief: typeof options.getTurnBrief === 'function' ? options.getTurnBrief : buildAutoSurvivalBrief,
     });
     const turnInputBar = options.turnInputBar || createTurnInputBar({
         global: globalObject,
@@ -698,11 +731,69 @@ function bootstrapIGS(options = {}) {
     publicApi.explorationStatus = explorationStatus;
     publicApi.reportRuntimeFault = (reason) => slotGuard.markFault(reason);
     publicApi.clearRuntimeFault = () => slotGuard.clearFault();
-    publicApi.loadSurvivalConfig = (cardOverride = null) => loadSurvivalConfig(cardOverride || resolveTavernContext());
-    publicApi.replayJournal = (config = {}, handlers = {}) => {
+    publicApi.loadSurvivalConfig = (cardOverride = null) => resolveActiveSurvivalConfig(cardOverride);
+    publicApi.replayJournal = (config = null, handlers = {}) => {
         const snap = logicalSource.getCached();
         if (!snap || snap.ok !== true) return { ok: false, reason: snap?.reason || 'logical-source-not-ready' };
-        return { ok: true, state: replayJournal(snap.turns, config, handlers) };
+        const effectiveConfig = config != null
+            ? config
+            : (resolveActiveSurvivalConfig().config || {});
+        return {
+            ok: true,
+            state: replayJournal(snap.turns, effectiveConfig, {
+                sessionId: snap.sessionId || 'session',
+                getAbilityScore: readSurvivalAbilityScore,
+                ...(handlers && typeof handlers === 'object' ? handlers : {}),
+            }),
+        };
+    };
+    publicApi.replayCampWithDrafts = async ({ config = null, cardOverride = null, handlers = {}, force = false } = {}) => {
+        const cached = !force ? logicalSource.getCached() : null;
+        const snap = cached && cached.ok === true ? cached : await logicalSource.read({ force: Boolean(force) });
+        if (!snap || snap.ok !== true) {
+            return { ok: false, reason: snap?.reason || 'logical-source-not-ready', snapshot: snap || null };
+        }
+        let resolvedConfig = config;
+        let configDiagnostic = null;
+        if (!resolvedConfig) {
+            const loaded = resolveActiveSurvivalConfig(cardOverride);
+            if (!loaded.ok) {
+                return {
+                    ok: false,
+                    reason: loaded.reason || 'survival-config-unavailable',
+                    diagnostic: loaded.diagnostic || null,
+                    errors: loaded.errors || [],
+                    snapshot: snap,
+                };
+            }
+            resolvedConfig = loaded.config;
+            configDiagnostic = loaded.diagnostic || null;
+        }
+        const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
+        const pendingItems = pending.ok ? pending.items : [];
+        const pendingOps = pendingItems.map((item) => item.op);
+        const replayed = replayWithPendingDrafts(snap.turns, pendingOps, resolvedConfig, {
+            sessionId: snap.sessionId || 'session',
+            getAbilityScore: readSurvivalAbilityScore,
+            ...(handlers && typeof handlers === 'object' ? handlers : {}),
+        });
+        return {
+            ok: true,
+            config: resolvedConfig,
+            diagnostic: configDiagnostic,
+            scope: {
+                sessionId: snap.sessionId,
+                branchId: snap.branchId,
+                headTurnId: snap.headTurnId ?? null,
+            },
+            snapshot: snap,
+            pendingItems,
+            pendingOps,
+            authoritative: replayed.authoritative,
+            preview: replayed.preview,
+            pendingAccepted: replayed.pendingAccepted,
+            pendingRejected: replayed.pendingRejected,
+        };
     };
     publicApi.setPendingFloorNoteQueue = (queue) => {
         zeroLayerRuntime.pendingFloorNoteQueue = queue && typeof queue.enqueue === 'function' ? queue : null;
@@ -95788,10 +95879,13 @@ __igsDefine(exports, "SURV_TURN_BLOCK_VERSION", () => SURV_TURN_BLOCK_VERSION);
 __igsDefine(exports, "BRIEF_MAX_CHARS", () => BRIEF_MAX_CHARS);
 });
 __igsRegister("src/survival/turn-journal/replay.js", function(module, exports, require) {
-// 回合日志重放骨架：纯函数 replayJournal(lineage, config, handlers)。
+// 回合日志重放核心：纯函数 replayJournal(lineageOrTurns, config, handlers)。
 // 严格顺序：按血统每回合先处理 input ops，再处理 body 标签；
-// 被拒条目带结构化诊断，不影响同回合其余合法条目；遇到未知高版本标记 haltsWrite = true（fail-closed）。
+// 当 config 包含合法 survival_config（resources/buildings/lots）时，自动驱动时钟、营地引擎与跨日 7 阶段结算，
+// 并支持 replayWithPendingDrafts 叠加本地待提交草稿供建设页纯程序即时演算部署（2026-11-25 助手裁决）。
 const { extractJournalLineage } = require("src/survival/turn-journal/lineage.js");
+const { applyBodyTimeTags, applyClockOp, createInitialClock } = require("src/survival/clock.js");
+const { applyBodyResourceTags, applyBuildCancel, applyBuildStart, applyBuildUpgrade, applyCampAssign, applyCampTrade, applyCampUnassign, createInitialCampState, formatCampBrief, recomputeCampDerived, settleCampDay } = require("src/survival/camp-engine.js");
 const SURV_TAG_RE = /\[surv:(time|res|favor)\|([^\]]+)\]/gi;
 function parseBodySurvivalTags(body) {
     const text = String(body ?? '');
@@ -95811,21 +95905,144 @@ function parseBodySurvivalTags(body) {
     }
     return tags;
 }
+
+function hasFullSurvivalConfig(config) {
+    return Boolean(
+        config
+        && typeof config === 'object'
+        && Array.isArray(config.resources)
+        && Array.isArray(config.buildings)
+        && Array.isArray(config.lots),
+    );
+}
+
+function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp }) {
+    const { turnId, ordinal, batchId, opIndex } = ctx;
+
+    // 设计 7.2：start 只能出现在第一回合，且不能重复
+    if (op.op === 'start') {
+        if (ordinal !== 1 || state.started) {
+            const reason = state.started ? 'start-already-executed' : 'start-must-be-first-turn';
+            return {
+                ok: false,
+                reason,
+                message: state.started ? 'start op 重复出现，已拒收。' : 'start op 只能出现在第一回合，已拒收。',
+            };
+        }
+        state.started = true;
+        state.startConfig = { scenario: op.scenario, difficulty: op.difficulty, seed: String(op.seed) };
+        if (fullConfig) {
+            const scen = config.scenarios?.[op.scenario];
+            state.clock = createInitialClock(scen?.startingDay ?? 1, 0);
+            state.camp = createInitialCampState(config, { scenarioId: op.scenario, difficultyId: op.difficulty });
+        }
+    }
+
+    if (onOp) {
+        const handled = onOp(state, op, ctx);
+        if (handled && handled.ok === false) return handled;
+        return { ok: true };
+    }
+
+    // 接入内置时钟与营地引擎（存在完整配置时）
+    if (fullConfig) {
+        const campCtx = { day: state.clock.day, survivors: state.survivors, getAbilityScore };
+        if (op.op === 'build-start') {
+            const res = applyBuildStart(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'build-cancel') {
+            const res = applyBuildCancel(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'build-upgrade') {
+            const res = applyBuildUpgrade(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'assign') {
+            const res = applyCampAssign(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.survivors.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'unassign') {
+            const res = applyCampUnassign(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.survivors.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'trade') {
+            const res = applyCampTrade(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'clock') {
+            const step = applyClockOp(state.clock, op);
+            if (!step.ok) return step;
+            state.clock = step.clock;
+            for (const settledDay of step.crossedDays) {
+                const settled = settleCampDay(state, config, {
+                    sessionId,
+                    settledDay,
+                    nextDay: settledDay + 1,
+                    difficultyId: state.startConfig?.difficulty || null,
+                    getAbilityScore,
+                });
+                state.camp = settled.state.camp;
+                state.survivors = settled.state.survivors;
+                state.timelineTriggered = settled.state.timelineTriggered;
+                state.pendingBriefLines = settled.state.pendingBriefLines;
+                state.dayReports.push(settled.report);
+            }
+            return { ok: true };
+        }
+    }
+
+    // 其余领域骨架归类（第 8、13、15 步各自消费）
+    if (op.op === 'combat-report') {
+        state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
+    } else if (op.op === 'combat-panel') {
+        state.combatLedger.panelEntries.push({ ...op, turnId, ordinal, batchId });
+    } else if (op.op.startsWith('build-') || op.op === 'trade') {
+        state.camp.ops.push({ ...op, turnId, ordinal });
+    } else if (['assign', 'unassign', 'survivor-meet', 'recruit', 'expel', 'attack', 'recipe-edit'].includes(op.op)) {
+        state.survivors.ops.push({ ...op, turnId, ordinal });
+    } else if (op.op.startsWith('expedition-')) {
+        state.expeditions.ops.push({ ...op, turnId, ordinal });
+    }
+    return { ok: true, opIndex };
+}
 function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
     const lineage = lineageOrTurns && !Array.isArray(lineageOrTurns) && Array.isArray(lineageOrTurns.entries)
         ? lineageOrTurns
         : extractJournalLineage(lineageOrTurns);
 
+    const fullConfig = hasFullSurvivalConfig(config);
+    const sessionId = String(handlers.sessionId || config?.sessionId || 'default-session');
+    const getAbilityScore = typeof handlers.getAbilityScore === 'function' ? handlers.getAbilityScore : null;
+
     const state = {
         version: 1,
         started: false,
         startConfig: null,
-        clock: { day: 1, slot: 0 },
-        camp: { lots: {}, resources: {}, morale: 60, ops: [] },
+        clock: createInitialClock(1, 0),
+        camp: fullConfig
+            ? createInitialCampState(config)
+            : { lots: {}, resources: {}, morale: 60, ops: [] },
         survivors: { byId: {}, ops: [] },
         expeditions: { byId: {}, ops: [] },
         combatLedger: { reports: [], panelEntries: [] },
         statsLedger: { entries: [] },
+        timelineTriggered: [],
+        dayReports: [],
+        pendingBriefLines: [],
         acceptedOps: [],
         rejectedOps: [],
         bodyTags: [],
@@ -95833,6 +96050,7 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         haltsWrite: Boolean(lineage.hasUnsupportedVersion),
         headTurnId: lineage.headTurnId || null,
         turnCount: lineage.entries.length,
+        brief: '',
     };
 
     const onOp = typeof handlers.onOp === 'function' ? handlers.onOp : null;
@@ -95850,54 +96068,25 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         // 1. 先处理本回合 input 中的合法 ops
         for (let opIndex = 0; opIndex < entry.validOps.length; opIndex += 1) {
             const op = entry.validOps[opIndex];
-
-            // 设计 7.2：start 只能出现在第一回合，且不能重复
-            if (op.op === 'start') {
-                if (entry.ordinal !== 1 || state.started) {
-                    const reason = state.started ? 'start-already-executed' : 'start-must-be-first-turn';
-                    const rejected = { turnId: entry.turnId, ordinal: entry.ordinal, batchId: entry.batchId, opIndex, op, reason };
-                    state.rejectedOps.push(rejected);
-                    state.diagnostics.push({
-                        code: reason,
-                        turnId: entry.turnId,
-                        ordinal: entry.ordinal,
-                        batchId: entry.batchId,
-                        message: state.started ? 'start op 重复出现，已拒收。' : 'start op 只能出现在第一回合，已拒收。',
-                    });
-                    continue;
-                }
-                state.started = true;
-                state.startConfig = { scenario: op.scenario, difficulty: op.difficulty, seed: String(op.seed) };
-            }
-
-            if (onOp) {
-                const handled = onOp(state, op, ctx);
-                if (handled && handled.ok === false) {
-                    const reason = handled.reason || 'op-rejected';
-                    state.rejectedOps.push({ turnId: entry.turnId, ordinal: entry.ordinal, batchId: entry.batchId, opIndex, op, reason });
-                    state.diagnostics.push({
-                        code: reason,
-                        turnId: entry.turnId,
-                        ordinal: entry.ordinal,
-                        batchId: entry.batchId,
-                        op: op.op,
-                        message: handled.message || reason,
-                    });
-                    continue;
-                }
-            } else {
-                // 默认骨架归类（第 8、10、11、13、15 步接入各自领域 reducer）
-                if (op.op === 'combat-report') {
-                    state.combatLedger.reports.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal, batchId: entry.batchId });
-                } else if (op.op === 'combat-panel') {
-                    state.combatLedger.panelEntries.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal, batchId: entry.batchId });
-                } else if (op.op.startsWith('build-') || op.op === 'trade') {
-                    state.camp.ops.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal });
-                } else if (['assign', 'unassign', 'survivor-meet', 'recruit', 'expel', 'attack', 'recipe-edit'].includes(op.op)) {
-                    state.survivors.ops.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal });
-                } else if (op.op.startsWith('expedition-')) {
-                    state.expeditions.ops.push({ ...op, turnId: entry.turnId, ordinal: entry.ordinal });
-                }
+            const res = applySingleOpToState(state, op, { ...ctx, opIndex }, {
+                config,
+                fullConfig,
+                sessionId,
+                getAbilityScore,
+                onOp,
+            });
+            if (res && res.ok === false) {
+                const reason = res.reason || 'op-rejected';
+                state.rejectedOps.push({ turnId: entry.turnId, ordinal: entry.ordinal, batchId: entry.batchId, opIndex, op, reason });
+                state.diagnostics.push({
+                    code: reason,
+                    turnId: entry.turnId,
+                    ordinal: entry.ordinal,
+                    batchId: entry.batchId,
+                    op: op.op,
+                    message: res.message || reason,
+                });
+                continue;
             }
 
             state.acceptedOps.push({
@@ -95923,6 +96112,9 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
 
         // 2. 再处理本回合 body 中的模型标签
         const tags = parseBodySurvivalTags(entry.body);
+        const turnTimeTags = [];
+        const turnResTags = [];
+
         for (const tag of tags) {
             const record = { ...tag, turnId: entry.turnId, ordinal: entry.ordinal, phase: 'body-tag' };
             if (onBodyTag) {
@@ -95937,16 +96129,98 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     });
                     continue;
                 }
+            } else if (fullConfig) {
+                if (tag.kind === 'time') turnTimeTags.push(record);
+                else if (tag.kind === 'res') turnResTags.push(record);
             }
             state.bodyTags.push(record);
         }
+
+        if (fullConfig && !onBodyTag) {
+            if (turnResTags.length) {
+                const resOutcome = applyBodyResourceTags(state.camp, config, turnResTags);
+                for (const d of resOutcome.diagnostics) {
+                    state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
+                }
+            }
+            if (turnTimeTags.length) {
+                const timeOutcome = applyBodyTimeTags(state.clock, turnTimeTags);
+                state.clock = timeOutcome.clock;
+                for (const d of timeOutcome.diagnostics) {
+                    state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
+                }
+                for (const settledDay of timeOutcome.crossedDays) {
+                    const settled = settleCampDay(state, config, {
+                        sessionId,
+                        settledDay,
+                        nextDay: settledDay + 1,
+                        difficultyId: state.startConfig?.difficulty || null,
+                        getAbilityScore,
+                    });
+                    state.camp = settled.state.camp;
+                    state.survivors = settled.state.survivors;
+                    state.timelineTriggered = settled.state.timelineTriggered;
+                    state.pendingBriefLines = settled.state.pendingBriefLines;
+                    state.dayReports.push(settled.report);
+                }
+            }
+            recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
+        }
+    }
+
+    if (fullConfig) {
+        state.brief = formatCampBrief(state, config);
     }
 
     return state;
 }
 
+// 2026-11-25 助手裁决：建设页面纯程序即时演算部署（权威血统 + 本地待提交草稿叠加），
+// 不修改 authoritative，返回即时生效的 preview 态及每条草稿的接纳/拒收结果。
+function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config = {}, handlers = {}) {
+    const authoritative = replayJournal(lineageOrTurns, config, handlers);
+    const preview = structuredClone(authoritative);
+    const fullConfig = hasFullSurvivalConfig(config);
+    const sessionId = String(handlers.sessionId || config?.sessionId || 'default-session');
+    const getAbilityScore = typeof handlers.getAbilityScore === 'function' ? handlers.getAbilityScore : null;
+    const onOp = typeof handlers.onOp === 'function' ? handlers.onOp : null;
+    const pendingAccepted = [];
+    const pendingRejected = [];
+    const nextOrdinal = (authoritative.turnCount || 0) + 1;
+
+    for (let i = 0; i < (Array.isArray(pendingOps) ? pendingOps.length : 0); i += 1) {
+        const raw = pendingOps[i];
+        const op = raw && raw.op ? raw : (raw?.op?.op ? raw.op : null);
+        if (!op) continue;
+        const res = applySingleOpToState(
+            preview,
+            op,
+            { turnId: 'pending-draft', ordinal: nextOrdinal, batchId: 'pending', opIndex: i, config },
+            { config, fullConfig, sessionId, getAbilityScore, onOp },
+        );
+        if (res && res.ok === false) {
+            pendingRejected.push({ index: i, op, reason: res.reason || 'op-rejected', message: res.message || '' });
+        } else {
+            pendingAccepted.push({ index: i, op });
+        }
+    }
+
+    if (fullConfig) {
+        recomputeCampDerived(preview.camp, config, { survivors: preview.survivors, getAbilityScore });
+        preview.brief = formatCampBrief(preview, config);
+    }
+
+    return {
+        authoritative,
+        preview,
+        pendingAccepted,
+        pendingRejected,
+    };
+}
+
 __igsDefine(exports, "parseBodySurvivalTags", () => parseBodySurvivalTags);
 __igsDefine(exports, "replayJournal", () => replayJournal);
+__igsDefine(exports, "replayWithPendingDrafts", () => replayWithPendingDrafts);
 });
 __igsRegister("src/survival/turn-journal/lineage.js", function(module, exports, require) {
 // 回合日志血统解析与按 batchId 去重。
@@ -96092,6 +96366,1254 @@ function hasBatchInTurns(turns, batchId) {
 
 __igsDefine(exports, "extractJournalLineage", () => extractJournalLineage);
 __igsDefine(exports, "hasBatchInTurns", () => hasBatchInTurns);
+});
+__igsRegister("src/survival/clock.js", function(module, exports, require) {
+// 生存版时钟模块（设计第 8 节 / 计划第 10 节，纯函数）：
+// - day（从 1 起）与 slot（0=清晨, 1=白天, 2=黄昏, 3=夜晚）；
+// - 默认每逻辑回合不推进时间；只有 clock op、外出节点耗时、[surv:time] 标签会推进；
+// - [surv:time|+N段|原因]：单回合累计最多前进 2 段，只能前进，负数/0/倒退一律拒收并记诊断。
+const TIME_SLOTS = Object.freeze(['清晨', '白天', '黄昏', '夜晚']);
+const SLOTS_PER_DAY = TIME_SLOTS.length;
+const MAX_BODY_TIME_ADVANCE = 2;
+const MAX_CLOCK_OP_ADVANCE = 4;
+function createInitialClock(day = 1, slot = 0) {
+    const safeDay = Number.isInteger(day) && day >= 1 ? day : 1;
+    const safeSlot = Number.isInteger(slot) && slot >= 0 && slot < SLOTS_PER_DAY ? slot : 0;
+    return {
+        day: safeDay,
+        slot: safeSlot,
+        slotName: TIME_SLOTS[safeSlot],
+        totalSlots: (safeDay - 1) * SLOTS_PER_DAY + safeSlot,
+    };
+}
+function formatClock(clock) {
+    const day = Number.isInteger(clock?.day) ? clock.day : 1;
+    const slot = Number.isInteger(clock?.slot) && clock.slot >= 0 && clock.slot < SLOTS_PER_DAY ? clock.slot : 0;
+    return `第 ${day} 天 · ${TIME_SLOTS[slot]}`;
+}
+function advanceClock(clock, deltaSlots, { reason = '', source = 'clock' } = {}) {
+    const base = createInitialClock(clock?.day, clock?.slot);
+    if (!Number.isInteger(deltaSlots) || deltaSlots <= 0) {
+        return {
+            ok: false,
+            reason: deltaSlots < 0 ? 'clock-backward-forbidden' : 'clock-advance-invalid',
+            clock: base,
+            crossedDays: [],
+            advanced: 0,
+            message: deltaSlots < 0 ? '时钟只能前进，禁止倒退。' : `无效的时间推进段数：${String(deltaSlots)}`,
+        };
+    }
+
+    const totalBefore = base.totalSlots;
+    const totalAfter = totalBefore + deltaSlots;
+    const nextDay = Math.floor(totalAfter / SLOTS_PER_DAY) + 1;
+    const nextSlot = totalAfter % SLOTS_PER_DAY;
+
+    // 列出每次跨过午夜（从夜晚进入次日清晨）结束的日号
+    const crossedDays = [];
+    for (let d = base.day; d < nextDay; d += 1) {
+        crossedDays.push(d);
+    }
+
+    return {
+        ok: true,
+        reason: null,
+        source,
+        note: String(reason || ''),
+        advanced: deltaSlots,
+        clock: {
+            day: nextDay,
+            slot: nextSlot,
+            slotName: TIME_SLOTS[nextSlot],
+            totalSlots: totalAfter,
+        },
+        crossedDays,
+    };
+}
+function applyClockOp(clock, op) {
+    if (!op || op.op !== 'clock') {
+        return { ok: false, reason: 'not-clock-op', clock: createInitialClock(clock?.day, clock?.slot), crossedDays: [], advanced: 0 };
+    }
+    const delta = op.advance;
+    if (!Number.isInteger(delta) || delta < 1 || delta > MAX_CLOCK_OP_ADVANCE) {
+        return {
+            ok: false,
+            reason: delta < 0 ? 'clock-backward-forbidden' : 'clock-advance-out-of-range',
+            clock: createInitialClock(clock?.day, clock?.slot),
+            crossedDays: [],
+            advanced: 0,
+            message: `clock op 推进段数必须在 1..${MAX_CLOCK_OP_ADVANCE} 之间`,
+        };
+    }
+    return advanceClock(clock, delta, { reason: op.reason || '', source: 'clock-op' });
+}
+
+// 解析单条 [surv:time|+N段|原因]（支持 +1段 / +2 / 2段，拒收负数/0/非法）
+function parseBodyTimeTag(tag) {
+    const parts = Array.isArray(tag?.parts)
+        ? tag.parts
+        : String(tag || '').replace(/^\[surv:time\|/i, '').replace(/\]$/, '').split('|').map((s) => s.trim());
+    const deltaRaw = String(parts[0] || '').trim();
+    const reason = String(parts[1] || '').trim();
+
+    // 显式捕获负号或“回退/倒退”字样
+    if (/^-/.test(deltaRaw) || /回退|倒退|之前/.test(deltaRaw)) {
+        return {
+            ok: false,
+            reason: 'time-tag-backward-forbidden',
+            raw: tag?.raw || deltaRaw,
+            delta: 0,
+            requested: 0,
+            clamped: false,
+            note: reason,
+            message: `时间标签禁止倒退：${deltaRaw}`,
+        };
+    }
+
+    const match = /^\+?\s*(\d+)\s*段?$/.exec(deltaRaw);
+    if (!match) {
+        return {
+            ok: false,
+            reason: 'time-tag-invalid',
+            raw: tag?.raw || deltaRaw,
+            delta: 0,
+            requested: 0,
+            clamped: false,
+            note: reason,
+            message: `无法解析时间标签段数：${deltaRaw}`,
+        };
+    }
+
+    const requested = Number.parseInt(match[1], 10);
+    if (!Number.isInteger(requested) || requested <= 0) {
+        return {
+            ok: false,
+            reason: 'time-tag-non-positive',
+            raw: tag?.raw || deltaRaw,
+            delta: 0,
+            requested,
+            clamped: false,
+            note: reason,
+            message: `时间标签推进段数必须为正整数：${deltaRaw}`,
+        };
+    }
+
+    const clamped = requested > MAX_BODY_TIME_ADVANCE;
+    const delta = Math.min(MAX_BODY_TIME_ADVANCE, requested);
+    return {
+        ok: true,
+        reason: clamped ? 'time-tag-clamped' : null,
+        raw: tag?.raw || deltaRaw,
+        requested,
+        delta,
+        clamped,
+        note: reason,
+    };
+}
+
+// 单回合聚合应用所有 [surv:time] 标签：整回合最多推进 2 段，禁止任何倒退，超出截断并输出诊断。
+function applyBodyTimeTags(clock, tags = []) {
+    let current = createInitialClock(clock?.day, clock?.slot);
+    let remaining = MAX_BODY_TIME_ADVANCE;
+    let totalAdvanced = 0;
+    const crossedDays = [];
+    const diagnostics = [];
+    const applied = [];
+
+    for (const tag of Array.isArray(tags) ? tags : []) {
+        if (tag && typeof tag === 'object' && tag.kind && tag.kind !== 'time') continue;
+        const parsed = parseBodyTimeTag(tag);
+        if (!parsed.ok) {
+            diagnostics.push({
+                code: parsed.reason,
+                tag: parsed.raw,
+                message: parsed.message,
+            });
+            continue;
+        }
+        if (remaining <= 0) {
+            diagnostics.push({
+                code: 'time-tag-turn-cap-reached',
+                tag: parsed.raw,
+                requested: parsed.requested,
+                applied: 0,
+                message: `本回合时间标签已达单回合上限（${MAX_BODY_TIME_ADVANCE} 段），额外标签已截断。`,
+            });
+            continue;
+        }
+        const grant = Math.min(remaining, parsed.delta);
+        const wasClamped = parsed.clamped || grant < parsed.requested;
+        if (wasClamped) {
+            diagnostics.push({
+                code: 'time-tag-clamped',
+                tag: parsed.raw,
+                requested: parsed.requested,
+                applied: grant,
+                message: `[surv:time] 请求前进 ${parsed.requested} 段，按单回合上限截断为 ${grant} 段。`,
+            });
+        }
+        const stepped = advanceClock(current, grant, { reason: parsed.note, source: 'body-time-tag' });
+        if (stepped.ok) {
+            current = stepped.clock;
+            totalAdvanced += grant;
+            remaining -= grant;
+            crossedDays.push(...stepped.crossedDays);
+            applied.push({ raw: parsed.raw, requested: parsed.requested, applied: grant, note: parsed.note });
+        }
+    }
+
+    return {
+        ok: true,
+        clock: current,
+        advanced: totalAdvanced,
+        crossedDays,
+        applied,
+        diagnostics,
+    };
+}
+
+__igsDefine(exports, "createInitialClock", () => createInitialClock);
+__igsDefine(exports, "formatClock", () => formatClock);
+__igsDefine(exports, "advanceClock", () => advanceClock);
+__igsDefine(exports, "applyClockOp", () => applyClockOp);
+__igsDefine(exports, "parseBodyTimeTag", () => parseBodyTimeTag);
+__igsDefine(exports, "applyBodyTimeTags", () => applyBodyTimeTags);
+__igsDefine(exports, "TIME_SLOTS", () => TIME_SLOTS);
+__igsDefine(exports, "SLOTS_PER_DAY", () => SLOTS_PER_DAY);
+__igsDefine(exports, "MAX_BODY_TIME_ADVANCE", () => MAX_BODY_TIME_ADVANCE);
+__igsDefine(exports, "MAX_CLOCK_OP_ADVANCE", () => MAX_CLOCK_OP_ADVANCE);
+});
+__igsRegister("src/survival/camp-engine.js", function(module, exports, require) {
+// 生存版营地纯函数引擎（设计第 9 节 / 计划第 11 节）。
+// 严禁导入 visual、host、core；全部状态转换均为纯函数，结果完全由回合日志重放得出。
+const { formatDaySettleBrief, settleDay } = require("src/survival/day-settle.js");
+const DEFAULT_ABILITY_SCORE = 10;
+
+function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+}
+
+function round2(v) {
+    return Math.round(v * 100) / 100;
+}
+
+// IGS 六维岗位效率倍率：10 分为基准 1.00，每 ±1 分 ±5%，钳制在 0.60..1.80。
+function abilityEfficiencyMultiplier(score) {
+    const num = Number(score);
+    if (!Number.isFinite(num)) return 1;
+    return round2(clamp(1 + (num - DEFAULT_ABILITY_SCORE) * 0.05, 0.6, 1.8));
+}
+function getResourceDefsMap(config) {
+    const map = new Map();
+    for (const def of config?.resources || []) {
+        map.set(def.id, def);
+    }
+    return map;
+}
+function getBuildingDefsMap(config) {
+    const map = new Map();
+    for (const def of config?.buildings || []) {
+        map.set(def.id, def);
+    }
+    return map;
+}
+
+function resolveResourceDef(config, nameOrId) {
+    const key = String(nameOrId || '').trim();
+    if (!key) return null;
+    for (const def of config?.resources || []) {
+        if (def.id === key || def.name === key) return def;
+    }
+    return null;
+}
+function applyResourceChange(camp, config, resId, delta) {
+    const resDefs = getResourceDefsMap(config);
+    const def = resDefs.get(resId);
+    const before = Number(camp.resources[resId]) || 0;
+    const rawAfter = before + delta;
+    const min = def ? (def.allowNegative ? def.min : Math.max(0, def.min ?? 0)) : 0;
+    const max = def && Number.isFinite(def.max) ? def.max : Infinity;
+    const after = round2(clamp(rawAfter, min, max));
+    const deficit = rawAfter < min ? round2(min - rawAfter) : 0;
+    camp.resources[resId] = after;
+    return { resId, before, after, delta: round2(after - before), requested: delta, deficit };
+}
+function hasEnoughResources(resources, cost) {
+    const missing = [];
+    for (const [resId, need] of Object.entries(cost || {})) {
+        const amt = Number(need) || 0;
+        if (amt <= 0) continue;
+        const have = Number(resources?.[resId]) || 0;
+        if (have + 1e-9 < amt) {
+            missing.push({ resource: resId, need: amt, have });
+        }
+    }
+    return { ok: missing.length === 0, missing };
+}
+function deductResources(camp, cost) {
+    for (const [resId, need] of Object.entries(cost || {})) {
+        const amt = Number(need) || 0;
+        if (amt <= 0) continue;
+        camp.resources[resId] = round2((Number(camp.resources[resId]) || 0) - amt);
+    }
+}
+function createInitialCampState(config, { scenarioId = null, difficultyId = null } = {}) {
+    const diffKey = difficultyId || Object.keys(config?.difficulty || {})[0] || null;
+    const diff = diffKey ? config?.difficulty?.[diffKey] : null;
+    const scenKey = scenarioId || Object.keys(config?.scenarios || {})[0] || null;
+    const scenario = scenKey ? config?.scenarios?.[scenKey] : null;
+
+    const resources = {};
+    for (const def of config?.resources || []) {
+        resources[def.id] = Number.isFinite(def.initial) ? def.initial : 0;
+    }
+    for (const [resId, amt] of Object.entries(diff?.startingResources || {})) {
+        if (Object.prototype.hasOwnProperty.call(resources, resId)) resources[resId] = amt;
+    }
+    for (const [resId, amt] of Object.entries(scenario?.startingResources || {})) {
+        if (Object.prototype.hasOwnProperty.call(resources, resId)) resources[resId] = amt;
+    }
+
+    const lots = {};
+    for (const lotDef of config?.lots || []) {
+        lots[lotDef.id] = {
+            id: lotDef.id,
+            ring: lotDef.ring,
+            label: lotDef.label || lotDef.id,
+            angle: lotDef.angle ?? null,
+            unlocked: lotDef.ring <= (scenario?.unlockedRing ?? 1),
+            building: lotDef.initialBuilding ? { buildingId: lotDef.initialBuilding.buildingId, level: lotDef.initialBuilding.level } : null,
+            project: null,
+            workers: [],
+            efficiencyMult: 1,
+        };
+    }
+
+    const camp = {
+        baseUnlockedRing: Number.isInteger(scenario?.unlockedRing) ? scenario.unlockedRing : 1,
+        unlockedRing: Number.isInteger(scenario?.unlockedRing) ? scenario.unlockedRing : 1,
+        resources,
+        lots,
+        assignments: {}, // survivorId -> post ('lot-1a' 或 'build:lot-1a')
+        morale: scenario?.startingMorale ?? diff?.startingMorale ?? 60,
+        workPenalty: 0,
+        memberCount: Number.isInteger(scenario?.startingMembers) ? scenario.startingMembers : 2,
+        beds: 0,
+        defense: 0,
+        healPower: 0,
+        moraleBonus: 0,
+        wallLevel: 0,
+        ops: [],
+    };
+    recomputeCampDerived(camp, config);
+    return camp;
+}
+
+function getWorkerAbilityScore(survivorId, abilityKey, context = {}) {
+    const key = abilityKey || 'str';
+    if (typeof context.getAbilityScore === 'function') {
+        const val = context.getAbilityScore(survivorId, key);
+        if (Number.isFinite(val)) return val;
+    }
+    const surv = context.survivors?.byId?.[survivorId];
+    if (surv?.abilities && Number.isFinite(surv.abilities[key])) {
+        return surv.abilities[key];
+    }
+    return DEFAULT_ABILITY_SCORE;
+}
+
+// 纯函数重算营地派生字段：环形解锁、围墙等级、床位/防御/医疗、每个地块的六维岗位效率与在建项目建造力。
+function recomputeCampDerived(camp, config, context = {}) {
+    const bDefs = getBuildingDefsMap(config);
+    const wallId = config?.rules?.wallBuildingId || 'wall';
+    const baseBuildPower = Number(config?.rules?.baseBuildPower) || 1;
+
+    let unlockedRing = Number.isInteger(camp.baseUnlockedRing) ? camp.baseUnlockedRing : 1;
+    let beds = 0;
+    let defense = 0;
+    let healPower = 0;
+    let moraleBonus = 0;
+    let wallLevel = 0;
+
+    // 汇总每个 post 的在岗工人列表
+    const workersByPost = new Map();
+    for (const [survId, post] of Object.entries(camp.assignments || {})) {
+        if (!post) continue;
+        if (!workersByPost.has(post)) workersByPost.set(post, []);
+        workersByPost.get(post).push(survId);
+    }
+
+    for (const lot of Object.values(camp.lots || {})) {
+        const prodWorkers = workersByPost.get(lot.id) || [];
+        const buildWorkers = workersByPost.get(`build:${lot.id}`) || [];
+        lot.workers = prodWorkers.slice();
+
+        if (lot.building) {
+            const bDef = bDefs.get(lot.building.buildingId);
+            const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+            if (bDef && lvDef) {
+                if (bDef.id === wallId) wallLevel = Math.max(wallLevel, lot.building.level);
+                const eff = lvDef.effects || {};
+                if (Number.isInteger(eff.unlock?.ring)) {
+                    unlockedRing = Math.max(unlockedRing, eff.unlock.ring);
+                }
+                beds += Number(eff.capacity?.beds) || 0;
+                defense += Number(eff.defense) || 0;
+                healPower += Number(eff.heal) || 0;
+                moraleBonus += Number(eff.morale) || 0;
+
+                // 岗位效率 = 基础 × 六维倍率（按槽位占比汇总）
+                const slots = Number(lvDef.workerSlots) || 0;
+                if (slots <= 0) {
+                    lot.efficiencyMult = 1;
+                } else if (prodWorkers.length === 0) {
+                    lot.efficiencyMult = 0;
+                } else {
+                    const activeWorkers = prodWorkers.slice(0, slots);
+                    let sumMult = 0;
+                    for (const wId of activeWorkers) {
+                        const score = getWorkerAbilityScore(wId, bDef.ability || 'str', context);
+                        sumMult += abilityEfficiencyMultiplier(score);
+                    }
+                    lot.efficiencyMult = round2(sumMult / slots);
+                }
+            } else {
+                lot.efficiencyMult = 1;
+            }
+        } else {
+            lot.efficiencyMult = 0;
+        }
+
+        if (lot.project && lot.project.status === 'building') {
+            // 施工工人优先取 build:<lotId>，也兼容直接派到该空地的工人
+            const activeBuildWorkers = buildWorkers.length > 0 ? buildWorkers : (lot.building ? [] : prodWorkers);
+            lot.project.workers = activeBuildWorkers.slice();
+            let totalPower = 0;
+            for (const wId of activeBuildWorkers) {
+                const strScore = getWorkerAbilityScore(wId, 'str', context);
+                totalPower += baseBuildPower * abilityEfficiencyMultiplier(strScore);
+            }
+            lot.project.buildPower = round2(totalPower);
+        }
+    }
+
+    camp.unlockedRing = unlockedRing;
+    camp.wallLevel = wallLevel;
+    camp.beds = beds;
+    camp.defense = defense;
+    camp.healPower = healPower;
+    camp.moraleBonus = moraleBonus;
+
+    for (const lot of Object.values(camp.lots || {})) {
+        lot.unlocked = lot.ring <= unlockedRing;
+    }
+
+    return camp;
+}
+
+function checkBuildingRequirements(camp, config, lvDef, currentDay = 1) {
+    const req = lvDef?.requires || {};
+    if (Number.isInteger(req.wallLevel) && camp.wallLevel < req.wallLevel) {
+        return { ok: false, reason: 'requires-wall-level', message: `需要围墙 Lv.${req.wallLevel}（当前 Lv.${camp.wallLevel}）` };
+    }
+    if (Number.isInteger(req.day) && currentDay < req.day) {
+        return { ok: false, reason: 'requires-day', message: `需要推进至第 ${req.day} 天` };
+    }
+    if (req.buildings && typeof req.buildings === 'object') {
+        for (const [bId, needLv] of Object.entries(req.buildings)) {
+            let maxLv = 0;
+            for (const lot of Object.values(camp.lots || {})) {
+                if (lot.building?.buildingId === bId) maxLv = Math.max(maxLv, lot.building.level);
+            }
+            if (maxLv < needLv) {
+                return { ok: false, reason: 'requires-building', message: `需要前置建筑 ${bId} Lv.${needLv}` };
+            }
+        }
+    }
+    return { ok: true };
+}
+
+function countBuildingInstances(camp, buildingId) {
+    let count = 0;
+    for (const lot of Object.values(camp.lots || {})) {
+        if (lot.building?.buildingId === buildingId || lot.project?.buildingId === buildingId) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+function releaseProjectWorkers(camp, lotId) {
+    const buildPost = `build:${lotId}`;
+    for (const [survId, post] of Object.entries(camp.assignments || {})) {
+        if (post === buildPost) delete camp.assignments[survId];
+    }
+}
+function applyBuildStart(camp, config, op, context = {}) {
+    recomputeCampDerived(camp, config, context);
+    const lot = camp.lots?.[op.lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    if (!lot.unlocked) return { ok: false, reason: 'lot-locked', message: `地块 ${op.lotId}（第 ${lot.ring} 环）尚未解锁` };
+    if (lot.building) return { ok: false, reason: 'lot-occupied', message: `地块 ${op.lotId} 已有建筑` };
+    if (lot.project) return { ok: false, reason: 'lot-already-building', message: `地块 ${op.lotId} 已有在建项目` };
+
+    const bDef = getBuildingDefsMap(config).get(op.buildingId);
+    if (!bDef) return { ok: false, reason: 'building-not-found', message: `未知建筑：${op.buildingId}` };
+    if (bDef.ring !== null && bDef.ring !== undefined && bDef.ring !== lot.ring) {
+        return { ok: false, reason: 'building-ring-mismatch', message: `${bDef.name} 只能建造在第 ${bDef.ring} 环` };
+    }
+    if (Number.isInteger(bDef.maxCount) && countBuildingInstances(camp, bDef.id) >= bDef.maxCount) {
+        return { ok: false, reason: 'building-max-count', message: `${bDef.name} 已达建造上限（${bDef.maxCount}）` };
+    }
+    const targetLevel = op.level ?? 1;
+    if (targetLevel !== 1) return { ok: false, reason: 'build-start-must-be-level-1', message: '新建建筑必须从 Lv.1 开始' };
+    const lvDef = bDef.levels[0];
+    if (!lvDef) return { ok: false, reason: 'building-level-missing', message: '建筑缺少 Lv.1 定义' };
+
+    const reqCheck = checkBuildingRequirements(camp, config, lvDef, context.day || 1);
+    if (!reqCheck.ok) return reqCheck;
+
+    const afford = hasEnoughResources(camp.resources, lvDef.cost);
+    if (!afford.ok) {
+        return {
+            ok: false,
+            reason: 'insufficient-resources',
+            missing: afford.missing,
+            message: `资源不足，无法开工建造 ${bDef.name}`,
+        };
+    }
+
+    deductResources(camp, lvDef.cost);
+    if (lvDef.buildDays === 0) {
+        lot.building = { buildingId: bDef.id, level: 1 };
+        lot.project = null;
+    } else {
+        lot.project = {
+            status: 'building',
+            kind: 'build',
+            buildingId: bDef.id,
+            targetLevel: 1,
+            buildDays: lvDef.buildDays,
+            progress: 0,
+            paidCost: { ...lvDef.cost },
+            requiredWorkers: Math.max(1, lvDef.workerSlots > 0 ? 1 : 1),
+            workers: [],
+            buildPower: 0,
+            delayedDays: 0,
+        };
+    }
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, lotId: lot.id, buildingId: bDef.id, level: 1, instant: lvDef.buildDays === 0 };
+}
+function applyBuildCancel(camp, config, op, context = {}) {
+    const lot = camp.lots?.[op.lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    if (!lot.project) return { ok: false, reason: 'no-active-project', message: `地块 ${op.lotId} 当前没有在建项目` };
+    if (op.buildingId && lot.project.buildingId !== op.buildingId) {
+        return { ok: false, reason: 'project-building-mismatch', message: '取消目标建筑与在建项目不符' };
+    }
+    const proj = lot.project;
+    // 尚未推进工期时全额退还；已动工则退还 50%
+    const refundRate = (Number(proj.progress) || 0) <= 0 ? 1 : 0.5;
+    const refunded = {};
+    for (const [resId, amt] of Object.entries(proj.paidCost || {})) {
+        const back = Math.floor((Number(amt) || 0) * refundRate);
+        if (back > 0) {
+            applyResourceChange(camp, config, resId, back);
+            refunded[resId] = back;
+        }
+    }
+    lot.project = null;
+    releaseProjectWorkers(camp, lot.id);
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, lotId: lot.id, refunded, refundRate };
+}
+function applyBuildUpgrade(camp, config, op, context = {}) {
+    recomputeCampDerived(camp, config, context);
+    const lot = camp.lots?.[op.lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    if (!lot.building) return { ok: false, reason: 'lot-empty', message: `地块 ${op.lotId} 没有可升级的建筑` };
+    if (lot.project) return { ok: false, reason: 'lot-already-building', message: `地块 ${op.lotId} 已有在建项目` };
+    if (lot.building.buildingId !== op.buildingId) {
+        return { ok: false, reason: 'building-mismatch', message: `地块 ${op.lotId} 建筑不匹配` };
+    }
+
+    const bDef = getBuildingDefsMap(config).get(op.buildingId);
+    if (!bDef) return { ok: false, reason: 'building-not-found', message: `未知建筑：${op.buildingId}` };
+    const nextLevel = lot.building.level + 1;
+    if (op.level !== nextLevel || nextLevel > bDef.levels.length) {
+        return { ok: false, reason: 'invalid-upgrade-level', message: `${bDef.name} 无法升级至 Lv.${op.level}` };
+    }
+    const lvDef = bDef.levels[nextLevel - 1];
+    const reqCheck = checkBuildingRequirements(camp, config, lvDef, context.day || 1);
+    if (!reqCheck.ok) return reqCheck;
+
+    const afford = hasEnoughResources(camp.resources, lvDef.cost);
+    if (!afford.ok) {
+        return {
+            ok: false,
+            reason: 'insufficient-resources',
+            missing: afford.missing,
+            message: `资源不足，无法升级 ${bDef.name} 至 Lv.${nextLevel}`,
+        };
+    }
+
+    deductResources(camp, lvDef.cost);
+    if (lvDef.buildDays === 0) {
+        lot.building = { buildingId: bDef.id, level: nextLevel };
+        lot.project = null;
+    } else {
+        lot.project = {
+            status: 'building',
+            kind: 'upgrade',
+            buildingId: bDef.id,
+            targetLevel: nextLevel,
+            buildDays: lvDef.buildDays,
+            progress: 0,
+            paidCost: { ...lvDef.cost },
+            requiredWorkers: 1,
+            workers: [],
+            buildPower: 0,
+            delayedDays: 0,
+        };
+    }
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, lotId: lot.id, buildingId: bDef.id, level: nextLevel, instant: lvDef.buildDays === 0 };
+}
+function applyCampAssign(camp, config, op, context = {}) {
+    const { survivorId, post } = op;
+    // 若已存在幸存者状态机表，校验成员状态
+    const surv = context.survivors?.byId?.[survivorId];
+    if (surv && surv.status !== 'member') {
+        return { ok: false, reason: 'survivor-not-member', message: `${survivorId} 当前不是营地成员，不能派工` };
+    }
+    const isBuildPost = post.startsWith('build:');
+    const lotId = isBuildPost ? post.slice(6) : post;
+    const lot = camp.lots?.[lotId];
+    if (!lot) return { ok: false, reason: 'post-lot-not-found', message: `岗位对应地块不存在：${post}` };
+
+    if (isBuildPost) {
+        if (!lot.project || lot.project.status !== 'building') {
+            return { ok: false, reason: 'no-active-project', message: `地块 ${lotId} 当前无需施工人员` };
+        }
+        const currentAssigned = Object.entries(camp.assignments || {})
+            .filter(([id, p]) => p === post && id !== survivorId);
+        if (currentAssigned.length >= 4) {
+            return { ok: false, reason: 'post-capacity-full', message: `施工岗位 ${post} 已满` };
+        }
+    } else if (lot.building) {
+        const bDef = getBuildingDefsMap(config).get(lot.building.buildingId);
+        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        const slots = Number(lvDef?.workerSlots) || 0;
+        if (slots <= 0) {
+            return { ok: false, reason: 'post-no-worker-slots', message: `${bDef?.name || lotId} 无需派驻工人` };
+        }
+        const currentAssigned = Object.entries(camp.assignments || {})
+            .filter(([id, p]) => p === post && id !== survivorId);
+        if (currentAssigned.length >= slots) {
+            return { ok: false, reason: 'post-capacity-full', message: `${bDef?.name || lotId} 岗位已满（${slots}/${slots}）` };
+        }
+    } else if (!lot.project) {
+        return { ok: false, reason: 'post-inactive', message: `地块 ${lotId} 既无建筑也无在建项目` };
+    }
+
+    camp.assignments[survivorId] = post;
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, survivorId, post };
+}
+function applyCampUnassign(camp, config, op, context = {}) {
+    const { survivorId, post } = op;
+    if (!camp.assignments?.[survivorId]) {
+        return { ok: false, reason: 'survivor-not-assigned', message: `${survivorId} 当前未分配岗位` };
+    }
+    if (post && camp.assignments[survivorId] !== post) {
+        return { ok: false, reason: 'post-mismatch', message: `${survivorId} 不在岗位 ${post}` };
+    }
+    delete camp.assignments[survivorId];
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, survivorId };
+}
+function applyCampTrade(camp, config, op, context = {}) {
+    const afford = hasEnoughResources(camp.resources, op.give);
+    if (!afford.ok) {
+        return { ok: false, reason: 'insufficient-resources', missing: afford.missing, message: '交易资源不足' };
+    }
+    const resDefs = getResourceDefsMap(config);
+    for (const resId of [...Object.keys(op.give || {}), ...Object.keys(op.take || {})]) {
+        if (!resDefs.has(resId)) {
+            return { ok: false, reason: 'unknown-resource', message: `未知资源：${resId}` };
+        }
+    }
+    deductResources(camp, op.give);
+    for (const [resId, amt] of Object.entries(op.take || {})) {
+        applyResourceChange(camp, config, resId, Number(amt) || 0);
+    }
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, partner: op.partner };
+}
+
+// 解析并应用单回合内的全部 [surv:res|资源|±N|原因] 标签，执行每回合每种资源上限截断与负值白名单检查。
+function applyBodyResourceTags(camp, config, tags = []) {
+    const defaultCap = Number(config?.rules?.defaultPerTurnResCap) || 20;
+    const usedAbsByRes = new Map();
+    const applied = [];
+    const diagnostics = [];
+
+    for (const tag of Array.isArray(tags) ? tags : []) {
+        if (tag && typeof tag === 'object' && tag.kind && tag.kind !== 'res') continue;
+        const parts = Array.isArray(tag?.parts)
+            ? tag.parts
+            : String(tag || '').replace(/^\[surv:res\|/i, '').replace(/\]$/, '').split('|').map((s) => s.trim());
+        const resDef = resolveResourceDef(config, parts[0]);
+        if (!resDef) {
+            diagnostics.push({ code: 'res-tag-unknown-resource', tag: tag?.raw || String(tag), message: `未知资源：${parts[0]}` });
+            continue;
+        }
+        const rawDelta = Number(parts[1]);
+        if (!Number.isFinite(rawDelta) || rawDelta === 0) {
+            diagnostics.push({ code: 'res-tag-invalid-amount', tag: tag?.raw || String(tag), message: `非法资源变动值：${parts[1]}` });
+            continue;
+        }
+        const cap = Number.isFinite(resDef.maxPerTurnDelta) ? resDef.maxPerTurnDelta : defaultCap;
+        const used = usedAbsByRes.get(resDef.id) || 0;
+        const remain = Math.max(0, round2(cap - used));
+        const sign = rawDelta > 0 ? 1 : -1;
+        const reqAbs = Math.abs(rawDelta);
+
+        if (remain <= 0) {
+            diagnostics.push({
+                code: 'res-tag-turn-cap-reached',
+                resource: resDef.id,
+                requested: rawDelta,
+                applied: 0,
+                cap,
+                tag: tag?.raw || '',
+                message: `资源 ${resDef.name} 本回合标签变动已达上限 ${cap}`,
+            });
+            continue;
+        }
+
+        const grantAbs = Math.min(remain, reqAbs);
+        const granted = sign * grantAbs;
+        if (grantAbs < reqAbs) {
+            diagnostics.push({
+                code: 'res-tag-clamped',
+                resource: resDef.id,
+                requested: rawDelta,
+                applied: granted,
+                cap,
+                tag: tag?.raw || '',
+                message: `[surv:res] ${resDef.name} 变动 ${rawDelta} 超过单回合上限 ${cap}，截断为 ${granted}`,
+            });
+        }
+        usedAbsByRes.set(resDef.id, round2(used + grantAbs));
+        const result = applyResourceChange(camp, config, resDef.id, granted);
+        applied.push({ ...result, note: String(parts[2] || '') });
+    }
+
+    return { ok: true, applied, diagnostics };
+}
+
+// 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放与派生指标重算）
+function settleCampDay(state, config, { sessionId = 'default-session', settledDay = 1, nextDay = settledDay + 1, difficultyId = null, getAbilityScore = null } = {}) {
+    recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
+    const result = settleDay(state, config, {
+        sessionId,
+        settledDay,
+        nextDay,
+        difficultyId,
+    });
+    // 竣工项目释放施工岗工人并重算派生字段（解锁新环、床位、防御等）
+    for (const done of result.report.build?.completed || []) {
+        releaseProjectWorkers(result.state.camp, done.lotId);
+    }
+    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, getAbilityScore });
+    return result;
+}
+function formatCampBrief(state, config, maxLen = 600) {
+    const parts = [];
+    const day = state?.clock?.day || 1;
+    const slotName = state?.clock?.slotName || '清晨';
+    parts.push(`当前时间：第 ${day} 天${slotName}`);
+
+    if (state?.camp) {
+        const resSummary = (config?.resources || [])
+            .map((r) => `${r.name}${state.camp.resources?.[r.id] ?? 0}`)
+            .join('、');
+        if (resSummary) parts.push(`营地物资：${resSummary}`);
+        parts.push(`士气 ${state.camp.morale ?? 60}，防御 ${state.camp.defense ?? 0}，床位 ${state.camp.beds ?? 0}`);
+        const buildingNames = [];
+        const bDefs = getBuildingDefsMap(config);
+        for (const lot of Object.values(state.camp.lots || {})) {
+            if (lot.project) {
+                const bn = bDefs.get(lot.project.buildingId)?.name || lot.project.buildingId;
+                buildingNames.push(`${bn}(${lot.project.progress}/${lot.project.buildDays})`);
+            }
+        }
+        if (buildingNames.length) parts.push(`在建：${buildingNames.join('、')}`);
+    }
+
+    const dayBrief = formatDaySettleBrief(state?.dayReports?.slice(-2) || [], 260);
+    if (dayBrief) parts.push(dayBrief);
+
+    const text = parts.join('；');
+    return text.length > maxLen ? text.slice(0, maxLen) : text;
+}
+
+__igsDefine(exports, "abilityEfficiencyMultiplier", () => abilityEfficiencyMultiplier);
+__igsDefine(exports, "getResourceDefsMap", () => getResourceDefsMap);
+__igsDefine(exports, "getBuildingDefsMap", () => getBuildingDefsMap);
+__igsDefine(exports, "applyResourceChange", () => applyResourceChange);
+__igsDefine(exports, "hasEnoughResources", () => hasEnoughResources);
+__igsDefine(exports, "deductResources", () => deductResources);
+__igsDefine(exports, "createInitialCampState", () => createInitialCampState);
+__igsDefine(exports, "recomputeCampDerived", () => recomputeCampDerived);
+__igsDefine(exports, "applyBuildStart", () => applyBuildStart);
+__igsDefine(exports, "applyBuildCancel", () => applyBuildCancel);
+__igsDefine(exports, "applyBuildUpgrade", () => applyBuildUpgrade);
+__igsDefine(exports, "applyCampAssign", () => applyCampAssign);
+__igsDefine(exports, "applyCampUnassign", () => applyCampUnassign);
+__igsDefine(exports, "applyCampTrade", () => applyCampTrade);
+__igsDefine(exports, "applyBodyResourceTags", () => applyBodyResourceTags);
+__igsDefine(exports, "settleCampDay", () => settleCampDay);
+__igsDefine(exports, "formatCampBrief", () => formatCampBrief);
+__igsDefine(exports, "DEFAULT_ABILITY_SCORE", () => DEFAULT_ABILITY_SCORE);
+});
+__igsRegister("src/survival/day-settle.js", function(module, exports, require) {
+// 跨日结算模块（设计第 8 节 / 计划第 10 节，纯函数）：
+// 严格按固定顺序结算：
+//   1. build（工期）
+//   2. produce（产出）
+//   3. consume（消耗）
+//   4. injury（伤病）
+//   5. morale（士气）
+//   6. timeline（时间线节点）
+//   7. random-events（随机事件）
+// 确定性种子：sessionId|day（派生各阶段子种子），结果完全由重放得出，不落库。
+const DAY_SETTLE_ORDER = Object.freeze([
+    'build',
+    'produce',
+    'consume',
+    'injury',
+    'morale',
+    'timeline',
+    'random-events',
+]);
+
+// 确定性 FNV-1a 32-bit 哈希 + Mulberry32 PRNG
+function hashSeed32(text) {
+    const str = String(text ?? '');
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i += 1) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+    }
+    return h >>> 0;
+}
+function createSeededRng(seed) {
+    let state = hashSeed32(seed);
+    return {
+        seed: String(seed),
+        next() {
+            state = (state + 0x6d2b79f5) >>> 0;
+            let t = state;
+            t = Math.imul(t ^ (t >>> 15), t | 1);
+            t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        },
+        int(min, max) {
+            const lo = Math.ceil(min);
+            const hi = Math.floor(max);
+            if (hi <= lo) return lo;
+            return lo + Math.floor(this.next() * (hi - lo + 1));
+        },
+        pickWeighted(items, weightFn = (it) => it.weight || 1) {
+            const list = Array.isArray(items) ? items : [];
+            let total = 0;
+            for (const item of list) total += Math.max(0, Number(weightFn(item)) || 0);
+            if (total <= 0) return null;
+            let roll = this.next() * total;
+            for (const item of list) {
+                const w = Math.max(0, Number(weightFn(item)) || 0);
+                roll -= w;
+                if (roll < 0) return item;
+            }
+            return list[list.length - 1] || null;
+        },
+    };
+}
+
+function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+}
+
+function resourceDefsMap(config) {
+    const map = new Map();
+    for (const def of config?.resources || []) map.set(def.id, def);
+    return map;
+}
+
+function buildingDefsMap(config) {
+    const map = new Map();
+    for (const def of config?.buildings || []) map.set(def.id, def);
+    return map;
+}
+
+function applyResourceDelta(resources, resDefs, resId, delta) {
+    const def = resDefs.get(resId);
+    const before = Number(resources[resId]) || 0;
+    const rawAfter = before + delta;
+    const min = def ? (def.allowNegative ? def.min : Math.max(0, def.min ?? 0)) : 0;
+    const max = def && Number.isFinite(def.max) ? def.max : Infinity;
+    const after = clamp(Math.round(rawAfter * 100) / 100, min, max);
+    const deficit = rawAfter < min ? Math.round((min - rawAfter) * 100) / 100 : 0;
+    resources[resId] = after;
+    return { resId, before, after, delta: after - before, requested: delta, deficit };
+}
+
+function defaultSettleBuild(state, config) {
+    const completed = [];
+    const delayed = [];
+    const basePower = Number(config?.rules?.baseBuildPower) || 1;
+    const lots = state.camp?.lots || {};
+
+    for (const [lotId, lot] of Object.entries(lots)) {
+        const proj = lot?.project;
+        if (!proj || proj.status !== 'building') continue;
+        const workers = Array.isArray(proj.workers) ? proj.workers.length : Number(proj.workerCount || 0);
+        const minWorkers = Number(proj.requiredWorkers ?? 1);
+        if (minWorkers > 0 && workers < minWorkers) {
+            // 工人不足：工期顺延，已累积进度绝不清零
+            proj.delayedDays = (Number(proj.delayedDays) || 0) + 1;
+            delayed.push({ lotId, buildingId: proj.buildingId, targetLevel: proj.targetLevel, progress: proj.progress, buildDays: proj.buildDays });
+            continue;
+        }
+        const power = Number.isFinite(proj.buildPower) ? proj.buildPower : Math.max(basePower, workers * basePower);
+        proj.progress = Math.round(((Number(proj.progress) || 0) + power) * 100) / 100;
+        if (proj.progress >= (Number(proj.buildDays) || 1)) {
+            lot.building = { buildingId: proj.buildingId, level: proj.targetLevel };
+            lot.project = null;
+            completed.push({ lotId, buildingId: proj.buildingId, level: proj.targetLevel });
+        }
+    }
+    return { completed, delayed };
+}
+
+function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
+    const produced = {};
+    const resourceMult = Number(diff?.resourceMult) || 1;
+    const moralePenalty = Number(state.camp?.workPenalty) || 0;
+    const lots = state.camp?.lots || {};
+
+    for (const lot of Object.values(lots)) {
+        if (!lot?.building) continue;
+        const bDef = bDefs.get(lot.building.buildingId);
+        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        const prod = lvDef?.effects?.produce;
+        if (!prod) continue;
+        const effMult = Number.isFinite(lot.efficiencyMult) ? lot.efficiencyMult : 1;
+        const mult = Math.max(0, effMult * resourceMult * (1 - moralePenalty));
+        for (const [resId, baseAmt] of Object.entries(prod)) {
+            const gain = Math.round(baseAmt * mult * 100) / 100;
+            if (gain <= 0) continue;
+            const res = applyResourceDelta(state.camp.resources, resDefs, resId, gain);
+            produced[resId] = Math.round(((produced[resId] || 0) + res.delta) * 100) / 100;
+        }
+    }
+    return { produced };
+}
+
+function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
+    const consumed = {};
+    const shortages = [];
+    const consumeMult = Number(diff?.consumeMult) || 1;
+    const memberCount = Number.isInteger(state.camp?.memberCount)
+        ? state.camp.memberCount
+        : Math.max(1, Object.values(state.survivors?.byId || {}).filter((s) => s?.status === 'member').length || 1);
+
+    // 1. 成员每日消耗
+    for (const def of config?.resources || []) {
+        const perMember = Number(def.dailyConsumePerMember) || 0;
+        if (perMember <= 0) continue;
+        const need = Math.round(perMember * memberCount * consumeMult * 100) / 100;
+        const res = applyResourceDelta(state.camp.resources, resDefs, def.id, -need);
+        consumed[def.id] = Math.round(((consumed[def.id] || 0) + Math.abs(res.delta)) * 100) / 100;
+        if (res.deficit > 0) shortages.push({ resource: def.id, deficit: res.deficit });
+    }
+
+    // 2. 建筑每日维护消耗
+    for (const lot of Object.values(state.camp?.lots || {})) {
+        if (!lot?.building) continue;
+        const bDef = bDefs.get(lot.building.buildingId);
+        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        const upkeep = lvDef?.upkeep;
+        if (!upkeep) continue;
+        for (const [resId, amt] of Object.entries(upkeep)) {
+            const res = applyResourceDelta(state.camp.resources, resDefs, resId, -amt);
+            consumed[resId] = Math.round(((consumed[resId] || 0) + Math.abs(res.delta)) * 100) / 100;
+            if (res.deficit > 0) shortages.push({ resource: resId, deficit: res.deficit });
+        }
+    }
+    return { consumed, shortages, memberCount };
+}
+
+function defaultSettleInjury(state, config, bDefs, shortages, rng) {
+    const healed = [];
+    const worsened = [];
+    let healPower = 0;
+    for (const lot of Object.values(state.camp?.lots || {})) {
+        if (!lot?.building) continue;
+        const bDef = bDefs.get(lot.building.buildingId);
+        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        healPower += Number(lvDef?.effects?.heal) || 0;
+    }
+
+    const members = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const hasSevereShortage = shortages.some((s) => s.resource === 'food' || s.resource === 'water');
+
+    for (const member of members) {
+        const wound = Number(member.injury || 0);
+        if (wound > 0 && healPower > 0 && !hasSevereShortage) {
+            const recover = Math.min(wound, Math.max(1, Math.round(healPower / 10)));
+            member.injury = Math.max(0, wound - recover);
+            healed.push({ survivorId: member.id, recovered: recover, remaining: member.injury });
+        } else if (hasSevereShortage && rng.next() < 0.35) {
+            member.injury = Math.min(100, wound + 10);
+            worsened.push({ survivorId: member.id, added: 10, total: member.injury, reason: 'shortage' });
+        }
+    }
+    return { healPower, healed, worsened };
+}
+
+function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport, rng) {
+    let delta = Number(diff?.moraleShift) || 0;
+    for (const lot of Object.values(state.camp?.lots || {})) {
+        if (!lot?.building) continue;
+        const bDef = bDefs.get(lot.building.buildingId);
+        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        delta += Number(lvDef?.effects?.morale) || 0;
+    }
+    if (shortages.length > 0) delta -= shortages.length * 6;
+    if ((injuryReport?.worsened?.length || 0) > 0) delta -= injuryReport.worsened.length * 4;
+
+    const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 60;
+    let after = clamp(Math.round(before + delta), 0, 100);
+    state.camp.morale = after;
+
+    const triggeredEvents = [];
+    let maxWorkPenalty = 0;
+    const thresholds = Array.isArray(config?.rules?.moraleThresholds) ? config.rules.moraleThresholds : [];
+    for (const th of thresholds) {
+        if (after < th.below) {
+            // 低于阈值时由程序确定性触发（取最严重或按种子掷定额外士气波动）
+            const roll = rng.next();
+            if (th.moralePenalty > 0) {
+                after = clamp(after - th.moralePenalty, 0, 100);
+                state.camp.morale = after;
+            }
+            maxWorkPenalty = Math.max(maxWorkPenalty, Number(th.workPenalty) || 0);
+            triggeredEvents.push({
+                id: th.id,
+                below: th.below,
+                title: th.title,
+                kind: th.kind,
+                brief: th.brief,
+                roll,
+            });
+            break; // 阈值按升序排列，命中最低（最严重）一档
+        }
+    }
+    state.camp.workPenalty = maxWorkPenalty;
+    return { before, after, delta: after - before, workPenalty: maxWorkPenalty, triggeredEvents };
+}
+
+function settleTimelineNodes(state, config, nextDay, resDefs) {
+    if (!state.timelineTriggered) state.timelineTriggered = [];
+    const already = new Set(state.timelineTriggered);
+    const dueNodes = [];
+
+    for (const node of config?.timeline || []) {
+        if (node.day <= nextDay && !already.has(node.id)) {
+            already.add(node.id);
+            state.timelineTriggered.push(node.id);
+            if (node.effects?.resources) {
+                for (const [resId, amt] of Object.entries(node.effects.resources)) {
+                    applyResourceDelta(state.camp.resources, resDefs, resId, amt);
+                }
+            }
+            if (Number.isInteger(node.effects?.morale) && node.effects.morale !== 0) {
+                state.camp.morale = clamp((Number(state.camp.morale) || 60) + node.effects.morale, 0, 100);
+            }
+            dueNodes.push({
+                id: node.id,
+                day: node.day,
+                title: node.title,
+                kind: node.kind,
+                brief: node.brief,
+                raidStrength: node.raidStrength ?? null,
+            });
+        }
+    }
+    return { dueNodes };
+}
+
+function settleRandomEvents(state, config, resDefs, rng) {
+    const pool = Array.isArray(config?.rules?.randomEvents) ? config.rules.randomEvents : [];
+    const chance = Number.isFinite(config?.rules?.randomEventChance) ? config.rules.randomEventChance : 0.35;
+    if (!pool.length || chance <= 0) return { triggered: null, roll: 1 };
+    const roll = rng.next();
+    if (roll >= chance) return { triggered: null, roll };
+
+    const picked = rng.pickWeighted(pool, (ev) => ev.weight);
+    if (!picked) return { triggered: null, roll };
+
+    const appliedResources = {};
+    if (picked.effects?.resources) {
+        for (const [resId, amt] of Object.entries(picked.effects.resources)) {
+            const r = applyResourceDelta(state.camp.resources, resDefs, resId, amt);
+            appliedResources[resId] = r.delta;
+        }
+    }
+    if (Number.isInteger(picked.effects?.morale) && picked.effects.morale !== 0) {
+        state.camp.morale = clamp((Number(state.camp.morale) || 60) + picked.effects.morale, 0, 100);
+    }
+    return {
+        roll,
+        triggered: {
+            id: picked.id,
+            title: picked.title,
+            kind: picked.kind,
+            brief: picked.brief,
+            appliedResources,
+            morale: picked.effects?.morale || 0,
+        },
+    };
+}
+function settleDay(inputState, config, {
+    sessionId = 'default-session',
+    settledDay = 1,
+    nextDay = settledDay + 1,
+    difficultyId = null,
+    callbacks = {},
+} = {}) {
+    const state = structuredClone(inputState || {});
+    if (!state.camp) state.camp = { lots: {}, resources: {}, morale: 60 };
+    if (!state.camp.resources) state.camp.resources = {};
+    if (!state.camp.lots) state.camp.lots = {};
+
+    const resDefs = resourceDefsMap(config);
+    const bDefs = buildingDefsMap(config);
+    const diffKey = difficultyId || state.startConfig?.difficulty || Object.keys(config?.difficulty || {})[0];
+    const diff = config?.difficulty?.[diffKey] || {};
+
+    const daySeed = `${sessionId}|${settledDay}`;
+    const stagesExecuted = [];
+    const briefLines = [];
+
+    // 1. 工期
+    stagesExecuted.push('build');
+    const build = typeof callbacks.build === 'function'
+        ? callbacks.build(state, config, { seed: `${daySeed}|build`, settledDay, nextDay })
+        : defaultSettleBuild(state, config);
+    for (const c of build?.completed || []) {
+        const bName = bDefs.get(c.buildingId)?.name || c.buildingId;
+        briefLines.push(`第 ${nextDay} 天：${bName}（Lv.${c.level}）已竣工。`);
+    }
+
+    // 2. 产出
+    stagesExecuted.push('produce');
+    const produce = typeof callbacks.produce === 'function'
+        ? callbacks.produce(state, config, { seed: `${daySeed}|produce`, settledDay, nextDay, diff })
+        : defaultSettleProduce(state, config, resDefs, bDefs, diff);
+
+    // 3. 消耗
+    stagesExecuted.push('consume');
+    const consume = typeof callbacks.consume === 'function'
+        ? callbacks.consume(state, config, { seed: `${daySeed}|consume`, settledDay, nextDay, diff })
+        : defaultSettleConsume(state, config, resDefs, bDefs, diff);
+    if ((consume?.shortages?.length || 0) > 0) {
+        const names = consume.shortages.map((s) => resDefs.get(s.resource)?.name || s.resource).join('、');
+        briefLines.push(`第 ${nextDay} 天：营地出现${names}短缺。`);
+    }
+
+    // 4. 伤病
+    stagesExecuted.push('injury');
+    const injuryRng = createSeededRng(`${daySeed}|injury`);
+    const injury = typeof callbacks.injury === 'function'
+        ? callbacks.injury(state, config, { rng: injuryRng, shortages: consume?.shortages || [], settledDay, nextDay })
+        : defaultSettleInjury(state, config, bDefs, consume?.shortages || [], injuryRng);
+
+    // 5. 士气
+    stagesExecuted.push('morale');
+    const moraleRng = createSeededRng(`${daySeed}|morale`);
+    const morale = typeof callbacks.morale === 'function'
+        ? callbacks.morale(state, config, { rng: moraleRng, diff, shortages: consume?.shortages || [], injury, settledDay, nextDay })
+        : defaultSettleMorale(state, config, bDefs, diff, consume?.shortages || [], injury, moraleRng);
+    for (const ev of morale?.triggeredEvents || []) {
+        briefLines.push(ev.brief);
+    }
+
+    // 6. 时间线节点
+    stagesExecuted.push('timeline');
+    const timeline = typeof callbacks.timeline === 'function'
+        ? callbacks.timeline(state, config, { settledDay, nextDay, resDefs })
+        : settleTimelineNodes(state, config, nextDay, resDefs);
+    for (const node of timeline?.dueNodes || []) {
+        briefLines.push(node.brief);
+    }
+
+    // 7. 随机事件
+    stagesExecuted.push('random-events');
+    const randomRng = createSeededRng(`${daySeed}|random-events`);
+    const randomEvents = typeof callbacks.randomEvents === 'function'
+        ? callbacks.randomEvents(state, config, { rng: randomRng, settledDay, nextDay })
+        : settleRandomEvents(state, config, resDefs, randomRng);
+    if (randomEvents?.triggered) {
+        briefLines.push(randomEvents.triggered.brief);
+    }
+
+    const report = {
+        settledDay,
+        nextDay,
+        seed: daySeed,
+        stagesExecuted,
+        build,
+        produce,
+        consume,
+        injury,
+        morale,
+        timeline,
+        randomEvents,
+        briefLines,
+    };
+
+    if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+    state.pendingBriefLines.push(...briefLines);
+
+    return {
+        ok: true,
+        state,
+        report,
+    };
+}
+function formatDaySettleBrief(reports, maxLen = 600) {
+    const lines = [];
+    for (const r of Array.isArray(reports) ? reports : [reports]) {
+        if (!r || !Array.isArray(r.briefLines)) continue;
+        for (const line of r.briefLines) {
+            const clean = String(line || '').trim();
+            if (clean && !lines.includes(clean)) lines.push(clean);
+        }
+    }
+    const text = lines.join('；');
+    return text.length > maxLen ? text.slice(0, maxLen) : text;
+}
+
+__igsDefine(exports, "hashSeed32", () => hashSeed32);
+__igsDefine(exports, "createSeededRng", () => createSeededRng);
+__igsDefine(exports, "settleDay", () => settleDay);
+__igsDefine(exports, "formatDaySettleBrief", () => formatDaySettleBrief);
+__igsDefine(exports, "DAY_SETTLE_ORDER", () => DAY_SETTLE_ORDER);
 });
 __igsRegister("src/survival/config/load.js", function(module, exports, require) {
 // survival_config 卡片加载器（计划第 10 节）：
@@ -96363,7 +97885,7 @@ function validateResources(raw, errors) {
         if (!allowNegative && min < 0) {
             addErr(errors, `${p}.min`, 'negative-disallowed', 'allowNegative 为 false 时 min 不得小于 0');
         }
-        const max = item.max === undefined
+        const max = item.max == null
             ? null
             : checkNumber(item.max, `${p}.max`, errors, { min: min, max: 1000000 });
         const initial = checkNumber(item.initial, `${p}.initial`, errors, { min, max: max ?? 1000000, optional: true, fallback: Math.max(0, min) });
@@ -96469,10 +97991,10 @@ function validateBuildings(raw, resourceIds, errors) {
         if (id && byId.has(id)) addErr(errors, `${p}.id`, 'duplicate-id', `重复的建筑 ID：${id}`);
         const name = checkText(item.name, `${p}.name`, errors, { max: 40 });
         const category = checkEnum(item.category, BUILDING_CATEGORIES, `${p}.category`, errors, { optional: true, fallback: 'facility' });
-        const ring = item.ring === undefined ? null : checkNumber(item.ring, `${p}.ring`, errors, { min: 0, max: 4, integer: true });
-        const maxCount = item.maxCount === undefined ? null : checkNumber(item.maxCount, `${p}.maxCount`, errors, { min: 1, max: 64, integer: true });
+        const ring = item.ring == null ? null : checkNumber(item.ring, `${p}.ring`, errors, { min: 0, max: 4, integer: true });
+        const maxCount = item.maxCount == null ? null : checkNumber(item.maxCount, `${p}.maxCount`, errors, { min: 1, max: 64, integer: true });
         const description = checkText(item.description, `${p}.description`, errors, { max: 200, optional: true, fallback: '' });
-        const ability = item.ability === undefined
+        const ability = item.ability == null
             ? null
             : checkEnum(item.ability, ['str', 'dex', 'con', 'int', 'wis', 'cha'], `${p}.ability`, errors);
         const levels = [];
@@ -96546,7 +98068,7 @@ function validateLots(raw, buildingById, errors) {
         }
         const ring = checkNumber(item.ring, `${p}.ring`, errors, { min: 0, max: 4, integer: true });
         const label = checkText(item.label, `${p}.label`, errors, { max: 32, optional: true, fallback: id });
-        const angle = item.angle === undefined ? null : checkNumber(item.angle, `${p}.angle`, errors, { min: 0, max: 360 });
+        const angle = item.angle == null ? null : checkNumber(item.angle, `${p}.angle`, errors, { min: 0, max: 360 });
         let initialBuilding = null;
         if (item.initialBuilding !== undefined && item.initialBuilding !== null) {
             if (!isPlainObject(item.initialBuilding)) {
@@ -96660,11 +98182,11 @@ function validateTimeline(raw, resourceIds, errors) {
         const title = checkText(item.title, `${p}.title`, errors, { max: 60 });
         const kind = checkEnum(item.kind, TIMELINE_KINDS, `${p}.kind`, errors);
         const brief = checkText(item.brief, `${p}.brief`, errors, { max: 200 });
-        const raidStrength = item.raidStrength === undefined
+        const raidStrength = item.raidStrength == null
             ? null
             : checkNumber(item.raidStrength, `${p}.raidStrength`, errors, { min: 1, max: 10000, integer: true });
         let effects = null;
-        if (item.effects !== undefined) {
+        if (item.effects != null) {
             if (!isPlainObject(item.effects)) {
                 addErr(errors, `${p}.effects`, 'expected-object', 'timeline.effects 必须为对象');
             } else {
@@ -96733,7 +98255,7 @@ function validateScenarios(raw, resourceIds, errors) {
         const description = checkText(item.description, `${p}.description`, errors, { max: 200, optional: true, fallback: '' });
         const startingResources = validateResourceMap(item.startingResources, `${p}.startingResources`, resourceIds, errors, { allowNegative: false, allowZero: true, optional: true });
         const startingMembers = checkNumber(item.startingMembers, `${p}.startingMembers`, errors, { min: 1, max: 32, integer: true, optional: true, fallback: 2 });
-        const startingMorale = item.startingMorale === undefined
+        const startingMorale = item.startingMorale == null
             ? null
             : checkNumber(item.startingMorale, `${p}.startingMorale`, errors, { min: 0, max: 100, integer: true });
         const startingDay = checkNumber(item.startingDay, `${p}.startingDay`, errors, { min: 1, max: 999, integer: true, optional: true, fallback: 1 });

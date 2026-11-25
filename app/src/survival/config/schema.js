@@ -181,7 +181,7 @@ function validateResources(raw, errors) {
         if (!allowNegative && min < 0) {
             addErr(errors, `${p}.min`, 'negative-disallowed', 'allowNegative 为 false 时 min 不得小于 0');
         }
-        const max = item.max === undefined
+        const max = item.max == null
             ? null
             : checkNumber(item.max, `${p}.max`, errors, { min: min, max: 1000000 });
         const initial = checkNumber(item.initial, `${p}.initial`, errors, { min, max: max ?? 1000000, optional: true, fallback: Math.max(0, min) });
@@ -287,10 +287,10 @@ function validateBuildings(raw, resourceIds, errors) {
         if (id && byId.has(id)) addErr(errors, `${p}.id`, 'duplicate-id', `重复的建筑 ID：${id}`);
         const name = checkText(item.name, `${p}.name`, errors, { max: 40 });
         const category = checkEnum(item.category, BUILDING_CATEGORIES, `${p}.category`, errors, { optional: true, fallback: 'facility' });
-        const ring = item.ring === undefined ? null : checkNumber(item.ring, `${p}.ring`, errors, { min: 0, max: 4, integer: true });
-        const maxCount = item.maxCount === undefined ? null : checkNumber(item.maxCount, `${p}.maxCount`, errors, { min: 1, max: 64, integer: true });
+        const ring = item.ring == null ? null : checkNumber(item.ring, `${p}.ring`, errors, { min: 0, max: 4, integer: true });
+        const maxCount = item.maxCount == null ? null : checkNumber(item.maxCount, `${p}.maxCount`, errors, { min: 1, max: 64, integer: true });
         const description = checkText(item.description, `${p}.description`, errors, { max: 200, optional: true, fallback: '' });
-        const ability = item.ability === undefined
+        const ability = item.ability == null
             ? null
             : checkEnum(item.ability, ['str', 'dex', 'con', 'int', 'wis', 'cha'], `${p}.ability`, errors);
         const levels = [];
@@ -364,7 +364,7 @@ function validateLots(raw, buildingById, errors) {
         }
         const ring = checkNumber(item.ring, `${p}.ring`, errors, { min: 0, max: 4, integer: true });
         const label = checkText(item.label, `${p}.label`, errors, { max: 32, optional: true, fallback: id });
-        const angle = item.angle === undefined ? null : checkNumber(item.angle, `${p}.angle`, errors, { min: 0, max: 360 });
+        const angle = item.angle == null ? null : checkNumber(item.angle, `${p}.angle`, errors, { min: 0, max: 360 });
         let initialBuilding = null;
         if (item.initialBuilding !== undefined && item.initialBuilding !== null) {
             if (!isPlainObject(item.initialBuilding)) {
@@ -478,11 +478,11 @@ function validateTimeline(raw, resourceIds, errors) {
         const title = checkText(item.title, `${p}.title`, errors, { max: 60 });
         const kind = checkEnum(item.kind, TIMELINE_KINDS, `${p}.kind`, errors);
         const brief = checkText(item.brief, `${p}.brief`, errors, { max: 200 });
-        const raidStrength = item.raidStrength === undefined
+        const raidStrength = item.raidStrength == null
             ? null
             : checkNumber(item.raidStrength, `${p}.raidStrength`, errors, { min: 1, max: 10000, integer: true });
         let effects = null;
-        if (item.effects !== undefined) {
+        if (item.effects != null) {
             if (!isPlainObject(item.effects)) {
                 addErr(errors, `${p}.effects`, 'expected-object', 'timeline.effects 必须为对象');
             } else {
@@ -551,7 +551,7 @@ function validateScenarios(raw, resourceIds, errors) {
         const description = checkText(item.description, `${p}.description`, errors, { max: 200, optional: true, fallback: '' });
         const startingResources = validateResourceMap(item.startingResources, `${p}.startingResources`, resourceIds, errors, { allowNegative: false, allowZero: true, optional: true });
         const startingMembers = checkNumber(item.startingMembers, `${p}.startingMembers`, errors, { min: 1, max: 32, integer: true, optional: true, fallback: 2 });
-        const startingMorale = item.startingMorale === undefined
+        const startingMorale = item.startingMorale == null
             ? null
             : checkNumber(item.startingMorale, `${p}.startingMorale`, errors, { min: 0, max: 100, integer: true });
         const startingDay = checkNumber(item.startingDay, `${p}.startingDay`, errors, { min: 1, max: 999, integer: true, optional: true, fallback: 1 });
