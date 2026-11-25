@@ -1,0 +1,229 @@
+// 生存版逻辑消息视图：把零层逻辑回合（LogicalTurn）投影成 IGS 阅读器、标签扫描器与聊天列表消费的消息视图。
+// 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
+
+export function toLogicalMessageView(turn) {
+    if (!turn || typeof turn !== 'object' || typeof turn.turnId !== 'string' || !turn.turnId.trim()) {
+        return null;
+    }
+    const ordinal = Number(turn.ordinal);
+    if (!Number.isInteger(ordinal) || ordinal < 1) return null;
+    const input = String(turn.input ?? '');
+    const body = String(turn.body ?? '');
+    return Object.freeze({
+        ordinal,
+        turnId: turn.turnId,
+        parentTurnId: turn.parentTurnId == null || turn.parentTurnId === '' ? null : String(turn.parentTurnId),
+        input,
+        body,
+        // IGS 阅读器与消息源兼容字段
+        id: ordinal,
+        text: body,
+        rawHtml: body,
+        visibleText: body,
+        isUser: false,
+        isSystem: false,
+        isHidden: false,
+        isLogical: true,
+        swipeId: 0,
+        publicState: turn.publicState && typeof turn.publicState === 'object'
+            ? turn.publicState
+            : Object.freeze({ availability: 'unavailable', value: null }),
+        settlement: Array.isArray(turn.settlement) ? turn.settlement.map((s) => ({ ...s })) : [],
+    });
+}
+
+// 零层刚启用、0 个已发布回合时的开场白视图（ordinal = 0，turnId = null）
+export function toOpeningSeedView(snapshot) {
+    if (!snapshot || snapshot.ok !== true) return null;
+    const body = String(snapshot.currentBody ?? '');
+    if (!body) return null;
+    return Object.freeze({
+        ordinal: 0,
+        turnId: null,
+        parentTurnId: null,
+        input: '',
+        body,
+        id: 0,
+        text: body,
+        rawHtml: body,
+        visibleText: body,
+        isUser: false,
+        isSystem: false,
+        isHidden: false,
+        isLogical: true,
+        isOpeningSeed: true,
+        swipeId: 0,
+        publicState: snapshot.currentPublicState && typeof snapshot.currentPublicState === 'object'
+            ? snapshot.currentPublicState
+            : Object.freeze({ availability: 'unavailable', value: null }),
+        settlement: Object.freeze([]),
+    });
+}
+
+// 把逻辑聊天源的 read() 结果投影成有序消息视图列表；失败态透传错误，绝不返回空数组。
+export function toLogicalTurnMessages(snapshot) {
+    if (!snapshot || snapshot.ok !== true || !Array.isArray(snapshot.turns)) {
+        return {
+            ok: false,
+            state: (snapshot && snapshot.state) || 'read-failed',
+            reason: (snapshot && snapshot.reason) || 'logical-source-unavailable',
+            message: (snapshot && snapshot.message) || '逻辑聊天源不可用。',
+            messages: null,
+        };
+    }
+    const messages = [];
+    for (const turn of snapshot.turns) {
+        const view = toLogicalMessageView(turn);
+        if (!view) {
+            return {
+                ok: false,
+                state: 'read-failed',
+                reason: 'corrupt-data',
+                message: '逻辑回合投影失败：存在无效 turnId 或 ordinal。',
+                messages: null,
+            };
+        }
+        messages.push(view);
+    }
+    return {
+        ok: true,
+        state: 'ready',
+        sessionId: snapshot.sessionId,
+        branchId: snapshot.branchId,
+        revision: snapshot.revision,
+        headTurnId: snapshot.headTurnId,
+        status: snapshot.status,
+        currentBody: String(snapshot.currentBody ?? ''),
+        messages,
+    };
+}
+
+// 阅读器当前显示回合视图：有已发布回合时以 currentBody 渲染末回合，0 回合时渲染开场白 seedBody。
+export function toCurrentReaderMessage(snapshot) {
+    const projected = toLogicalTurnMessages(snapshot);
+    if (!projected.ok) return projected;
+    if (projected.messages.length === 0) {
+        const seed = toOpeningSeedView(snapshot);
+        return {
+            ok: true,
+            state: 'ready',
+            message: seed,
+            messages: seed ? [seed] : [],
+        };
+    }
+    const last = projected.messages[projected.messages.length - 1];
+    const currentBody = projected.currentBody;
+    const message = currentBody && currentBody !== last.body
+        ? Object.freeze({ ...last, body: currentBody, text: currentBody, rawHtml: currentBody, visibleText: currentBody })
+        : last;
+    return {
+        ok: true,
+        state: 'ready',
+        message,
+        messages: projected.messages,
+    };
+}
+
+// 投影为类 SillyTavern.chat 交错列表（每回合展开为 [user(input), assistant(body)]），供标签扫描与上下文提取消费。
+export function toLogicalChatList(snapshot) {
+    const projected = toLogicalTurnMessages(snapshot);
+    if (!projected.ok) {
+        return {
+            ok: false,
+            state: projected.state,
+            reason: projected.reason,
+            message: projected.message,
+            chat: null,
+        };
+    }
+    const chat = [];
+    if (projected.messages.length === 0) {
+        const seed = toOpeningSeedView(snapshot);
+        if (seed) {
+            chat.push(Object.freeze({
+                ordinal: 0,
+                turnId: null,
+                is_user: false,
+                is_system: false,
+                isUser: false,
+                isSystem: false,
+                isHidden: false,
+                isLogical: true,
+                isOpeningSeed: true,
+                swipe_id: 0,
+                mes: seed.body,
+                input: '',
+                body: seed.body,
+            }));
+        }
+    } else {
+        for (const msg of projected.messages) {
+            chat.push(Object.freeze({
+                ordinal: msg.ordinal,
+                turnId: msg.turnId,
+                is_user: true,
+                is_system: false,
+                isUser: true,
+                isSystem: false,
+                isHidden: false,
+                isLogical: true,
+                swipe_id: 0,
+                mes: msg.input,
+                input: msg.input,
+                body: msg.body,
+            }));
+            chat.push(Object.freeze({
+                ordinal: msg.ordinal,
+                turnId: msg.turnId,
+                is_user: false,
+                is_system: false,
+                isUser: false,
+                isSystem: false,
+                isHidden: false,
+                isLogical: true,
+                swipe_id: 0,
+                mes: msg.body,
+                input: msg.input,
+                body: msg.body,
+            }));
+        }
+    }
+    return {
+        ok: true,
+        state: 'ready',
+        sessionId: projected.sessionId,
+        branchId: projected.branchId,
+        revision: projected.revision,
+        headTurnId: projected.headTurnId,
+        status: projected.status,
+        chat,
+    };
+}
+
+export function findLogicalTurnById(views, turnId) {
+    if (!Array.isArray(views) || typeof turnId !== 'string' || !turnId.trim()) return null;
+    return views.find((item) => item && item.turnId === turnId) || null;
+}
+
+export function findLogicalTurnByOrdinal(views, ordinal) {
+    const target = Number(ordinal);
+    if (!Array.isArray(views) || !Number.isInteger(target)) return null;
+    return views.find((item) => item && item.ordinal === target) || null;
+}
+
+export function getAdjacentLogicalMessage(views, currentIdOrTurnId, delta = 1) {
+    if (!Array.isArray(views) || !views.length) return null;
+    const step = Number(delta) < 0 ? -1 : 1;
+    let index = -1;
+    if (typeof currentIdOrTurnId === 'string') {
+        index = views.findIndex((item) => item && item.turnId === currentIdOrTurnId);
+    }
+    if (index < 0) {
+        const numeric = Number(currentIdOrTurnId);
+        if (Number.isInteger(numeric)) {
+            index = views.findIndex((item) => item && item.ordinal === numeric);
+        }
+    }
+    if (index < 0) return null;
+    return views[index + step] || null;
+}
