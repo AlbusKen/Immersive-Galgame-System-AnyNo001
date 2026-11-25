@@ -17,6 +17,7 @@ import { createCombatChatRecord } from '../survival/combat-outbox-adapter.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
 import { createDraftsStore, createPendingFloorNoteQueue } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal } from '../survival/turn-journal/replay.js';
+import { loadSurvivalConfig } from '../survival/config/load.js';
 import { createTurnComposer } from '../survival/turn-composer.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
 import { createZeroLayerSlotGuard } from '../visual/survival/zero-layer-slot-guard.js';
@@ -656,6 +657,7 @@ export function bootstrapIGS(options = {}) {
     publicApi.explorationStatus = explorationStatus;
     publicApi.reportRuntimeFault = (reason) => slotGuard.markFault(reason);
     publicApi.clearRuntimeFault = () => slotGuard.clearFault();
+    publicApi.loadSurvivalConfig = (cardOverride = null) => loadSurvivalConfig(cardOverride || resolveTavernContext());
     publicApi.replayJournal = (config = {}, handlers = {}) => {
         const snap = logicalSource.getCached();
         if (!snap || snap.ok !== true) return { ok: false, reason: snap?.reason || 'logical-source-not-ready' };
