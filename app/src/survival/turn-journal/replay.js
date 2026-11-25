@@ -18,6 +18,16 @@ import {
     recomputeCampDerived,
     settleCampDay,
 } from '../camp-engine.js';
+import {
+    applyBodyFavorTags,
+    applySurvivorAttack,
+    applySurvivorExpel,
+    applySurvivorMeet,
+    applySurvivorRecipeEdit,
+    applySurvivorRecruit,
+    canAssignSurvivorToCamp,
+    createInitialSurvivorsState,
+} from '../survivor-engine.js';
 
 const SURV_TAG_RE = /\[surv:(time|res|favor)\|([^\]]+)\]/gi;
 
@@ -100,6 +110,8 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return { ok: true };
         }
         if (op.op === 'assign') {
+            const memberCheck = canAssignSurvivorToCamp(state, op.survivorId);
+            if (!memberCheck.ok) return memberCheck;
             const res = applyCampAssign(state.camp, config, op, campCtx);
             if (!res.ok) return res;
             state.survivors.ops.push({ ...op, turnId, ordinal });
@@ -110,6 +122,27 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (!res.ok) return res;
             state.survivors.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
+        }
+        if (op.op === 'survivor-meet') {
+            return applySurvivorMeet(state, config, op, ctx);
+        }
+        if (op.op === 'recruit') {
+            const res = applySurvivorRecruit(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'expel') {
+            const res = applySurvivorExpel(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'attack') {
+            const res = applySurvivorAttack(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'recipe-edit') {
+            return applySurvivorRecipeEdit(state, op, ctx);
         }
         if (op.op === 'trade') {
             const res = applyCampTrade(state.camp, config, op, campCtx);
@@ -171,7 +204,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         camp: fullConfig
             ? createInitialCampState(config)
             : { lots: {}, resources: {}, morale: 60, ops: [] },
-        survivors: { byId: {}, ops: [] },
+        survivors: createInitialSurvivorsState(),
         expeditions: { byId: {}, ops: [] },
         combatLedger: { reports: [], panelEntries: [] },
         statsLedger: { entries: [] },
@@ -249,6 +282,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         const tags = parseBodySurvivalTags(entry.body);
         const turnTimeTags = [];
         const turnResTags = [];
+        const turnFavorTags = [];
 
         for (const tag of tags) {
             const record = { ...tag, turnId: entry.turnId, ordinal: entry.ordinal, phase: 'body-tag' };
@@ -267,6 +301,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             } else if (fullConfig) {
                 if (tag.kind === 'time') turnTimeTags.push(record);
                 else if (tag.kind === 'res') turnResTags.push(record);
+                else if (tag.kind === 'favor') turnFavorTags.push(record);
             }
             state.bodyTags.push(record);
         }
@@ -275,6 +310,14 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             if (turnResTags.length) {
                 const resOutcome = applyBodyResourceTags(state.camp, config, turnResTags);
                 for (const d of resOutcome.diagnostics) {
+                    state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
+                }
+            }
+            if (turnFavorTags.length) {
+                const favorOutcome = applyBodyFavorTags(state, config, turnFavorTags, {
+                    favorTier: handlers.favorTier || 'normal',
+                });
+                for (const d of favorOutcome.diagnostics) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
             }

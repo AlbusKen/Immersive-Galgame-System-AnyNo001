@@ -19,6 +19,8 @@ import { createDraftsStore, createPendingFloorNoteQueue } from '../survival/turn
 import { replayJournal, replayWithPendingDrafts } from '../survival/turn-journal/replay.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
+import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
+import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
 import { createZeroLayerSlotGuard } from '../visual/survival/zero-layer-slot-guard.js';
 import { createExplorationStatusPill } from '../visual/survival/exploration-status-pill.js';
@@ -267,6 +269,20 @@ export function bootstrapIGS(options = {}) {
         onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable()
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+    });
+    const survivorNpcChat = options.survivorNpcChat || createCampNpcInteraction({
+        secondaryLlm,
+        getPresetName: readSecondaryPresetName,
+        getCampSummary: () => {
+            const cached = logicalSource.getCached();
+            if (!cached || cached.ok !== true) return '';
+            const loaded = resolveActiveSurvivalConfig();
+            if (!loaded.ok || !loaded.config) return '';
+            return replayJournal(cached.turns, loaded.config, {
+                sessionId: cached.sessionId || 'session',
+                getAbilityScore: readSurvivalAbilityScore,
+            }).brief || '';
+        },
     });
     const campPanel = options.campPanel || createCampPanel({
         global: globalObject,
@@ -708,6 +724,27 @@ export function bootstrapIGS(options = {}) {
     publicApi.openCampPanel = (opts = {}) => campPanel.open(opts);
     publicApi.closeCampPanel = () => campPanel.close();
     publicApi.toggleCampPanel = (opts = {}) => campPanel.toggle(opts);
+    publicApi.survivorNpcChat = survivorNpcChat;
+    publicApi.buildSurvivorSkillCharacter = (survivor) => buildSurvivorSkillCharacter(survivor);
+    publicApi.joinSurvivorNarrative = async (survivorsStateOverride = null) => {
+        const api = globalObject && globalObject.AutoCardUpdaterAPI;
+        const readTableFn = () => {
+            if (api?.zeroLayer && typeof api.zeroLayer.readTable === 'function') {
+                return api.zeroLayer.readTable({ version: 1 });
+            }
+            if (api && typeof api.exportTableAsJson === 'function') {
+                const raw = api.exportTableAsJson();
+                return raw ? { ok: true, value: typeof raw === 'string' ? JSON.parse(raw) : raw } : { ok: true, value: {} };
+            }
+            return { ok: false, error: { code: 'read-table-api-unavailable' } };
+        };
+        let targetState = survivorsStateOverride;
+        if (!targetState) {
+            const view = await publicApi.replayCampWithDrafts();
+            targetState = view.ok ? view.preview.survivors : { byId: {} };
+        }
+        return joinSurvivorNarrativeTable(targetState, readTableFn);
+    };
     publicApi.reportRuntimeFault = (reason) => slotGuard.markFault(reason);
     publicApi.clearRuntimeFault = () => slotGuard.clearFault();
     publicApi.loadSurvivalConfig = (cardOverride = null) => resolveActiveSurvivalConfig(cardOverride);

@@ -1,0 +1,585 @@
+// 生存版幸存者系统纯函数引擎（设计第 10 节 / 计划第 13 节）。
+// 严禁导入 visual、host、core；状态完全由回合日志重放得出，分支回退天然一致。
+
+import {
+    FAVOR_DROP_DAILY_MAX,
+    favorTierLimits,
+    stageOf,
+} from '../scene/stats/stat-favor.js';
+
+export const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
+const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
+
+const FAVOR_WORD_DELTAS = Object.freeze({
+    大涨: 8,
+    大幅上升: 8,
+    明显上升: 5,
+    上升: 3,
+    微涨: 2,
+    轻微上升: 2,
+    平淡: 0,
+    微降: -2,
+    轻微下降: -2,
+    下降: -4,
+    明显下降: -8,
+    大幅下降: -15,
+    暴跌: -25,
+    仇视: -40,
+});
+
+function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+}
+
+function hashSeed(text) {
+    let h = 2166136261 >>> 0;
+    const str = String(text ?? '');
+    for (let i = 0; i < str.length; i += 1) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+}
+
+// 确定性生成幸存者默认六维（8..15），若外部 stats 系统已有档案则优先以外部为准
+export function deriveDefaultAbilities(survivorId, seed = 'default') {
+    const out = {};
+    for (const key of ABILITY_KEYS) {
+        const h = hashSeed(`${seed}|${survivorId}|${key}`);
+        out[key] = 8 + (h % 8); // 8..15
+    }
+    return out;
+}
+
+export function createInitialSurvivorsState() {
+    return {
+        byId: {},
+        ops: [],
+        favorEvents: [],
+    };
+}
+
+function getGrudgeThreshold(config) {
+    const t = Number(config?.rules?.grudgeThreshold);
+    return Number.isFinite(t) ? t : -30;
+}
+
+function getRecruitRequirements(config) {
+    const req = config?.rules?.recruitRequirements || {};
+    return {
+        minFavor: Number.isFinite(Number(req.minFavor)) ? Number(req.minFavor) : 20,
+        minMorale: Number.isFinite(Number(req.minMorale)) ? Number(req.minMorale) : 30,
+        requireBed: req.requireBed !== false,
+    };
+}
+
+function releaseCampPosts(camp, survivorId) {
+    if (!camp || !camp.assignments) return;
+    if (Object.prototype.hasOwnProperty.call(camp.assignments, survivorId)) {
+        delete camp.assignments[survivorId];
+    }
+}
+
+function syncCampMemberCount(state, delta = 0) {
+    if (!state?.camp) return;
+    const base = Number.isInteger(state.camp.memberCount) ? state.camp.memberCount : 1;
+    state.camp.memberCount = Math.max(1, base + delta);
+}
+
+function checkGrudgeTransition(state, surv, config, reason = 'grudge-threshold') {
+    if (!surv || surv.status === 'dead' || surv.status === 'hostile') return false;
+    const threshold = getGrudgeThreshold(config);
+    if (surv.dims.好感 <= threshold) {
+        const wasMember = surv.status === 'member';
+        surv.status = 'hostile';
+        surv.grudge = true;
+        surv.grudgeReason = reason;
+        if (wasMember) {
+            releaseCampPosts(state.camp, surv.id);
+            syncCampMemberCount(state, -1);
+        }
+        return true;
+    }
+    return false;
+}
+
+export function ensureSurvivorRecord(state, survivorId, defaults = {}) {
+    if (!state.survivors) state.survivors = createInitialSurvivorsState();
+    const id = String(survivorId || '').trim();
+    if (!id) return null;
+    if (!state.survivors.byId[id]) {
+        const seed = state.startConfig?.seed || 'default';
+        state.survivors.byId[id] = {
+            id,
+            name: String(defaults.name || id),
+            status: defaults.status || 'unmet',
+            recipe: defaults.recipe ? structuredClone(defaults.recipe) : null,
+            abilities: defaults.abilities ? { ...defaults.abilities } : deriveDefaultAbilities(id, seed),
+            dims: {
+                好感: Number(defaults.favor) || 0,
+                信任: Number(defaults.trust) || 0,
+                愧疚: 0,
+            },
+            daily: { day: state.clock?.day || 1, gained: {}, dropped: 0 },
+            wounds: [],
+            grudge: false,
+            grudgeReason: '',
+            metTurnId: null,
+            recruitedDay: null,
+            expelledCount: 0,
+            roleTitle: String(defaults.roleTitle || '废土幸存者'),
+        };
+    }
+    return state.survivors.byId[id];
+}
+
+// 1. survivor-meet: unmet -> wild（若已存在且活着则刷新名/配方；dead 拒收）
+export function applySurvivorMeet(state, config, op, ctx = {}) {
+    const id = String(op?.survivorId || '').trim();
+    if (!id) return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
+    const existing = state.survivors?.byId?.[id];
+    if (existing && existing.status === 'dead') {
+        return { ok: false, reason: 'survivor-dead', message: `幸存者 ${existing.name} 已死亡，无法再次遇见` };
+    }
+    const surv = ensureSurvivorRecord(state, id, {
+        name: op.name,
+        status: 'unmet',
+        recipe: op.recipe,
+    });
+    if (op.name) surv.name = String(op.name);
+    if (op.recipe) surv.recipe = structuredClone(op.recipe);
+    if (surv.status === 'unmet') {
+        surv.status = 'wild';
+        surv.metTurnId = ctx.turnId || null;
+    }
+    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, survivor: surv };
+}
+
+// 2. recruit: wild -> member，校验好感 / 士气 / 床位
+export function applySurvivorRecruit(state, config, op, ctx = {}) {
+    const id = String(op?.survivorId || '').trim();
+    const surv = state.survivors?.byId?.[id];
+    if (!surv) {
+        return { ok: false, reason: 'survivor-not-found', message: `未遇见幸存者：${id}` };
+    }
+    if (surv.status === 'dead') {
+        return { ok: false, reason: 'survivor-dead', message: `${surv.name} 已死亡，无法招募` };
+    }
+    if (surv.status === 'member') {
+        return { ok: false, reason: 'already-member', message: `${surv.name} 已是营地成员` };
+    }
+    if (surv.status === 'hostile') {
+        return { ok: false, reason: 'survivor-hostile', message: `${surv.name} 与营地敌对，无法招募` };
+    }
+    if (surv.status !== 'wild') {
+        return { ok: false, reason: 'recruit-not-wild', message: `${surv.name} 当前状态（${surv.status}）不可招募` };
+    }
+
+    const req = getRecruitRequirements(config);
+    const favor = Number(surv.dims?.好感) || 0;
+    if (favor < req.minFavor) {
+        return {
+            ok: false,
+            reason: 'recruit-favor-too-low',
+            message: `${surv.name} 好感不足（当前 ${favor}，需要 >= ${req.minFavor}）`,
+        };
+    }
+
+    const morale = Number(state.camp?.morale) || 0;
+    if (morale < req.minMorale) {
+        return {
+            ok: false,
+            reason: 'recruit-morale-too-low',
+            message: `营地士气不足（当前 ${morale}，招募需要 >= ${req.minMorale}）`,
+        };
+    }
+
+    if (req.requireBed) {
+        const beds = Number(state.camp?.beds) || 0;
+        const members = Number(state.camp?.memberCount) || 1;
+        if (members >= beds) {
+            return {
+                ok: false,
+                reason: 'recruit-no-beds',
+                message: `营地床位已满（${members}/${beds}），请先建造庇护所`,
+            };
+        }
+    }
+
+    surv.status = 'member';
+    surv.recruitedDay = state.clock?.day || 1;
+    syncCampMemberCount(state, 1);
+    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, survivor: surv };
+}
+
+// 3. expel: member -> wild（若好感跌破结仇阈值则转 hostile），扣好感并释放全部岗位
+export function applySurvivorExpel(state, config, op, ctx = {}) {
+    const id = String(op?.survivorId || '').trim();
+    const surv = state.survivors?.byId?.[id];
+    if (!surv) {
+        return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
+    }
+    if (surv.status !== 'member') {
+        return { ok: false, reason: 'expel-not-member', message: `${surv.name} 不是营地成员，无法驱逐` };
+    }
+
+    releaseCampPosts(state.camp, id);
+    syncCampMemberCount(state, -1);
+    surv.expelledCount = (surv.expelledCount || 0) + 1;
+
+    // 驱逐直接大幅打击好感与信任
+    const favorBefore = surv.dims.好感;
+    surv.dims.好感 = clamp(favorBefore - 35, -100, 100);
+    surv.dims.信任 = clamp((surv.dims.信任 || 0) - 25, -100, 100);
+    surv.status = 'wild';
+
+    const becameHostile = checkGrudgeTransition(state, surv, config, 'expelled-grudge');
+    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal, becameHostile });
+    return { ok: true, survivor: surv, favorBefore, favorAfter: surv.dims.好感, becameHostile };
+}
+
+// 4. attack: wild / member / hostile -> hostile（强制结仇、释放岗位；dead 拒收）
+export function applySurvivorAttack(state, config, op, ctx = {}) {
+    const id = String(op?.survivorId || '').trim();
+    const surv = state.survivors?.byId?.[id];
+    if (!surv) {
+        return { ok: false, reason: 'survivor-not-found', message: `目标幸存者不存在：${id}` };
+    }
+    if (surv.status === 'dead') {
+        return { ok: false, reason: 'survivor-dead', message: `${surv.name} 已死亡` };
+    }
+    if (surv.status === 'unmet') {
+        return { ok: false, reason: 'survivor-unmet', message: `尚未遇见 ${surv.name}` };
+    }
+
+    const wasMember = surv.status === 'member';
+    if (wasMember) {
+        releaseCampPosts(state.camp, id);
+        syncCampMemberCount(state, -1);
+    }
+
+    const threshold = getGrudgeThreshold(config);
+    surv.dims.好感 = clamp(Math.min(surv.dims.好感 - 50, threshold - 10), -100, 100);
+    surv.dims.信任 = clamp((surv.dims.信任 || 0) - 40, -100, 100);
+    surv.status = 'hostile';
+    surv.grudge = true;
+    surv.grudgeReason = 'attacked';
+    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, survivor: surv };
+}
+
+// 5. 阵亡与伤势回写（供 s15 战斗战报与跨日伤病调用）
+export function applySurvivorWounds(state, survivorId, wounds = [], { dead = false } = {}) {
+    const surv = state.survivors?.byId?.[survivorId];
+    if (!surv) return { ok: false, reason: 'survivor-not-found' };
+    for (const w of Array.isArray(wounds) ? wounds : []) {
+        if (w) surv.wounds.push(typeof w === 'string' ? { label: w, severity: 'minor' } : { ...w });
+    }
+    if (dead && surv.status !== 'dead') {
+        const wasMember = surv.status === 'member';
+        surv.status = 'dead';
+        if (wasMember) {
+            releaseCampPosts(state.camp, survivorId);
+            syncCampMemberCount(state, -1);
+        }
+    }
+    return { ok: true, survivor: surv };
+}
+
+// 6. recipe-edit: 更新幸存者拼装立绘配方
+export function applySurvivorRecipeEdit(state, op, ctx = {}) {
+    const id = String(op?.survivorId || '').trim();
+    const surv = state.survivors?.byId?.[id];
+    if (!surv) return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
+    surv.recipe = structuredClone(op.recipe);
+    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, survivor: surv };
+}
+
+// 7. 派工前置校验：凡登记在 survivors.byId 中的角色，仅 member 允许指派岗位
+export function canAssignSurvivorToCamp(state, survivorId) {
+    const surv = state?.survivors?.byId?.[survivorId];
+    if (!surv) return { ok: true }; // 允许营长 lead 及初始占位成员
+    if (surv.status !== 'member') {
+        return {
+            ok: false,
+            reason: 'assign-non-member',
+            message: `${surv.name} 当前状态为 ${surv.status}，非营地成员不可派工`,
+        };
+    }
+    return { ok: true };
+}
+
+function findSurvivorByRef(state, nameOrId) {
+    const key = String(nameOrId || '').trim();
+    if (!key) return null;
+    const byId = state?.survivors?.byId || {};
+    if (byId[key]) return byId[key];
+    for (const surv of Object.values(byId)) {
+        if (surv.name === key) return surv;
+    }
+    return null;
+}
+
+function parseFavorDelta(token) {
+    const raw = String(token || '').trim();
+    if (!raw) return null;
+    if (/^[+-]?\d+$/.test(raw)) return Number.parseInt(raw, 10);
+    if (Object.prototype.hasOwnProperty.call(FAVOR_WORD_DELTAS, raw)) return FAVOR_WORD_DELTAS[raw];
+    return null;
+}
+
+// 8. 解析并结算正文中的 [surv:favor|角色|变化|原因]，复用 IGS stat-favor 单楼正向与每日负向上限
+export function applyBodyFavorTags(state, config, tags, { favorTier = 'normal', strengthRev = 1 } = {}) {
+    const limits = favorTierLimits(favorTier, strengthRev);
+    const floorCap = limits.floor;
+    const dailyCap = limits.daily;
+    const currentDay = state.clock?.day || 1;
+    const floorGainedById = new Map();
+    const diagnostics = [];
+    const applied = [];
+
+    for (const tag of Array.isArray(tags) ? tags : []) {
+        if (!tag || tag.kind !== 'favor') continue;
+        const [ref, deltaToken, reason = ''] = tag.parts || [];
+        const surv = findSurvivorByRef(state, ref);
+        if (!surv) {
+            diagnostics.push({ code: 'favor-target-unknown', raw: tag.raw, message: `未知幸存者：${ref}` });
+            continue;
+        }
+        if (surv.status === 'dead') {
+            diagnostics.push({ code: 'favor-target-dead', raw: tag.raw, message: `${surv.name} 已死亡，忽略好感变化` });
+            continue;
+        }
+        const rawDelta = parseFavorDelta(deltaToken);
+        if (rawDelta == null) {
+            diagnostics.push({ code: 'favor-delta-invalid', raw: tag.raw, message: `无效好感变化值：${deltaToken}` });
+            continue;
+        }
+
+        if (!surv.daily || surv.daily.day !== currentDay) {
+            surv.daily = { day: currentDay, gained: {}, dropped: 0 };
+        }
+
+        const before = Number(surv.dims.好感) || 0;
+        let effective = rawDelta;
+        let clamped = false;
+
+        if (rawDelta > 0) {
+            const floorUsed = floorGainedById.get(surv.id) || 0;
+            const dailyUsed = surv.daily.gained.好感 || 0;
+            const room = Math.max(0, Math.min(floorCap - floorUsed, dailyCap - dailyUsed));
+            effective = Math.min(rawDelta, room);
+            clamped = effective < rawDelta;
+            floorGainedById.set(surv.id, floorUsed + effective);
+            surv.daily.gained.好感 = dailyUsed + effective;
+        } else if (rawDelta < 0) {
+            const dropRoom = Math.max(0, FAVOR_DROP_DAILY_MAX - (surv.daily.dropped || 0));
+            const absDrop = Math.min(-rawDelta, dropRoom);
+            effective = -absDrop;
+            clamped = absDrop < -rawDelta;
+            surv.daily.dropped = (surv.daily.dropped || 0) + absDrop;
+        }
+
+        const after = clamp(before + effective, -100, 100);
+        surv.dims.好感 = after;
+        const becameHostile = checkGrudgeTransition(state, surv, config, reason || 'favor-drop-grudge');
+        const stage = stageOf(after);
+        const rec = {
+            survivorId: surv.id,
+            name: surv.name,
+            before,
+            after,
+            requested: rawDelta,
+            effective,
+            clamped,
+            stage: stage?.name || '无感',
+            reason,
+            becameHostile,
+        };
+        applied.push(rec);
+        state.survivors.favorEvents.push(rec);
+        if (clamped) {
+            diagnostics.push({
+                code: 'favor-floor-cap-clamped',
+                survivorId: surv.id,
+                requested: rawDelta,
+                effective,
+                floorCap,
+                message: `${surv.name} 本回合好感变化被 stat-favor 上限截断（${rawDelta} → ${effective}）`,
+            });
+        }
+    }
+
+    return { applied, diagnostics };
+}
+
+// 9. 将营地成员转为 IGS 战斗系统兼容的 skill-character 助战档案入口（供第 15 步直接参战）
+export function buildSurvivorSkillCharacter(survivor) {
+    if (!survivor || typeof survivor !== 'object') {
+        return { ok: false, reason: 'survivor-missing' };
+    }
+    if (survivor.status !== 'member') {
+        return { ok: false, reason: 'survivor-not-member', message: '仅营地成员可生成助战档案' };
+    }
+    const ab = survivor.abilities || deriveDefaultAbilities(survivor.id);
+    const str = Number(ab.str) || 10;
+    const dex = Number(ab.dex) || 10;
+    const con = Number(ab.con) || 10;
+    const int = Number(ab.int) || 10;
+    const wis = Number(ab.wis) || 10;
+    const avg = (str + dex + con + int + wis + (Number(ab.cha) || 10)) / 6;
+    const tier = avg >= 13.5 ? 'ace' : (avg >= 10.5 ? 'peer' : 'support');
+    const hp = clamp(Math.round(40 + con * 3.5), 35, 110);
+    const speed = clamp(Math.round(70 + dex * 4), 40, 200);
+    const strikeDmg = clamp(Math.round(6 + str * 0.7), 6, 22);
+    const guardAmt = clamp(Math.round(6 + con * 0.65), 6, 20);
+    const aidAmt = clamp(Math.round(5 + wis * 0.6), 5, 18);
+
+    const safeId = `surv_${String(survivor.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const profile = {
+        kind: 'skill-character',
+        v: 1,
+        id: safeId,
+        name: String(survivor.name || survivor.id).slice(0, 20),
+        aliases: [String(survivor.id)],
+        className: String(survivor.roleTitle || '废土协战者').slice(0, 12),
+        tier,
+        base: { hp, speed },
+        skills: [
+            {
+                id: `${safeId}_strike`,
+                name: '废土突击',
+                intent: 'attack',
+                effects: [{ op: 'damage', amount: strikeDmg, target: 'enemy' }],
+            },
+            {
+                id: `${safeId}_cover`,
+                name: '掩体掩护',
+                intent: 'defend',
+                effects: [{ op: 'block', amount: guardAmt, target: 'ally' }],
+            },
+            {
+                id: `${safeId}_aid`,
+                name: '应急包扎',
+                intent: 'heal',
+                effects: [{ op: 'heal', amount: aidAmt, target: 'ally' }],
+            },
+        ],
+        passives: [
+            {
+                id: `${safeId}_grit`,
+                name: '废土韧性',
+                trigger: 'battle-start',
+                effects: [{ op: 'block', amount: Math.max(4, Math.round(guardAmt * 0.6)), target: 'self' }],
+            },
+        ],
+    };
+
+    return { ok: true, profile };
+}
+
+// 10. 只读关联数据库叙事表（按 survivorId + 姓名匹配），严格区分 read-error 与 no-data
+export async function joinSurvivorNarrativeTable(survivorsState, readTableFn) {
+    if (typeof readTableFn !== 'function') {
+        return {
+            ok: false,
+            status: 'read-error',
+            reason: 'read-table-api-unavailable',
+            message: '数据库只读叙事表读口不可用。',
+            records: {},
+        };
+    }
+
+    let raw;
+    try {
+        raw = await readTableFn();
+    } catch (error) {
+        return {
+            ok: false,
+            status: 'read-error',
+            reason: error?.code || error?.reason || 'table-read-threw',
+            message: String(error?.message || error || '读取叙事表异常'),
+            records: {},
+        };
+    }
+
+    if (!raw || raw.ok === false) {
+        return {
+            ok: false,
+            status: 'read-error',
+            reason: raw?.error?.code || raw?.reason || 'table-read-failed',
+            message: String(raw?.error?.message || raw?.message || '叙事表读取失败'),
+            records: {},
+        };
+    }
+
+    const payload = raw.value ?? raw.data ?? raw.tables ?? raw;
+    const sheets = [];
+    if (payload && typeof payload === 'object') {
+        for (const [k, v] of Object.entries(payload)) {
+            if (!v || typeof v !== 'object') continue;
+            if (Array.isArray(v.content)) {
+                sheets.push({ key: k, name: String(v.name || k), rows: v.content });
+            } else if (Array.isArray(v.rows)) {
+                sheets.push({ key: k, name: String(v.name || k), rows: v.rows });
+            }
+        }
+    }
+
+    // 查找幸存者叙事表（表名含“幸存者”或“人物”或“角色”）
+    const targetSheet = sheets.find((s) => /幸存者|survivor/i.test(s.name))
+        || sheets.find((s) => /人物|角色|档案/.test(s.name))
+        || null;
+
+    if (!targetSheet || targetSheet.rows.length <= 1) {
+        return {
+            ok: true,
+            status: 'no-data',
+            reason: targetSheet ? 'survivor-table-empty' : 'survivor-table-missing',
+            message: '当前分支叙事表中暂无幸存者条目。',
+            records: {},
+            unmatchedIds: Object.keys(survivorsState?.byId || {}),
+        };
+    }
+
+    const headers = targetSheet.rows[0].map((h) => String(h ?? '').trim());
+    const dataRows = targetSheet.rows.slice(1).map((row) => {
+        const obj = {};
+        for (let i = 0; i < headers.length; i += 1) {
+            if (headers[i]) obj[headers[i]] = String(row?.[i] ?? '').trim();
+        }
+        return obj;
+    });
+
+    const records = {};
+    const unmatchedIds = [];
+    for (const surv of Object.values(survivorsState?.byId || {})) {
+        const found = dataRows.find((r) => {
+            const idVal = r.survivorId || r['编号'] || r.ID || r.id || '';
+            const nameVal = r['姓名'] || r['名字'] || r['角色'] || r.name || '';
+            return (idVal && idVal === surv.id) || (nameVal && nameVal === surv.name);
+        });
+        if (found) {
+            records[surv.id] = {
+                survivorId: surv.id,
+                name: surv.name,
+                tableName: targetSheet.name,
+                fields: found,
+            };
+        } else {
+            unmatchedIds.push(surv.id);
+        }
+    }
+
+    return {
+        ok: true,
+        status: Object.keys(records).length > 0 ? 'ok' : 'no-data',
+        reason: Object.keys(records).length > 0 ? null : 'no-matching-rows',
+        tableName: targetSheet.name,
+        records,
+        unmatchedIds,
+    };
+}
