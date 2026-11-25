@@ -77,6 +77,11 @@ const { loadSurvivalConfig } = require("src/survival/config/load.js");
 const { collectPendingDraftsForSnapshot, createTurnComposer } = require("src/survival/turn-composer.js");
 const { createCampNpcInteraction } = require("src/survival/camp-npc-interaction.js");
 const { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
+const { createSpriteCache } = require("src/survival/sprite/cache.js");
+const { createSurvivalSpriteProvider } = require("src/survival/sprite/provider.js");
+const { buildTuku1TransitionKit, buildWastelandV1Kit } = require("src/survival/sprite/kits.js");
+const { createSpriteEditorPanel } = require("src/visual/survival/sprite-editor-panel.js");
+const { resolveSpriteAsset } = require("src/scene/asset-match.js");
 const { createTurnInputBar } = require("src/visual/survival/turn-input-bar.js");
 const { createZeroLayerSlotGuard } = require("src/visual/survival/zero-layer-slot-guard.js");
 const { createExplorationStatusPill } = require("src/visual/survival/exploration-status-pill.js");
@@ -310,6 +315,37 @@ function bootstrapIGS(options = {}) {
         onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable()
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+    });
+    const spriteCache = options.spriteCache || createSpriteCache({
+        indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
+    });
+    const builtinKits = new Map([
+        ['wasteland-v1', buildWastelandV1Kit()],
+        ['tuku1-transition', buildTuku1TransitionKit()],
+    ]);
+    const spriteProvider = options.spriteProvider || createSurvivalSpriteProvider({
+        kits: builtinKits,
+        cache: spriteCache,
+        resolveManualSprite: (character, mood, ctx, outfit) => resolveSpriteAsset(character, mood, {
+            sceneAssets: (getUnifiedSettingsSnapshot()?.bridge || {}).sceneAssets,
+            ...(ctx && typeof ctx === 'object' ? ctx : {}),
+        }, outfit),
+        getSurvivorByRef: (ref) => {
+            const cached = logicalSource.getCached();
+            const loaded = resolveActiveSurvivalConfig();
+            if (!cached || cached.ok !== true || !loaded.ok || !loaded.config) return null;
+            const rep = replayJournal(cached.turns, loaded.config, { sessionId: cached.sessionId || 'session' });
+            const key = String(ref || '').trim();
+            return rep.survivors?.byId?.[key]
+                || Object.values(rep.survivors?.byId || {}).find((s) => s.name === key)
+                || null;
+        },
+    });
+    const spriteEditor = options.spriteEditor || createSpriteEditorPanel({
+        global: globalObject,
+        spriteProvider,
+        draftsStore,
+        getScope: resolveCurrentDraftScope,
     });
     const survivorNpcChat = options.survivorNpcChat || createCampNpcInteraction({
         secondaryLlm,
@@ -766,6 +802,10 @@ function bootstrapIGS(options = {}) {
     publicApi.closeCampPanel = () => campPanel.close();
     publicApi.toggleCampPanel = (opts = {}) => campPanel.toggle(opts);
     publicApi.survivorNpcChat = survivorNpcChat;
+    publicApi.spriteCache = spriteCache;
+    publicApi.spriteProvider = spriteProvider;
+    publicApi.spriteEditor = spriteEditor;
+    publicApi.openSpriteEditor = (opts = {}) => spriteEditor.open(opts);
     publicApi.buildSurvivorSkillCharacter = (survivor) => buildSurvivorSkillCharacter(survivor);
     publicApi.joinSurvivorNarrative = async (survivorsStateOverride = null) => {
         const api = globalObject && globalObject.AutoCardUpdaterAPI;
@@ -1704,6 +1744,7 @@ function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => spriteEditor.destroy?.());
         close(() => campPanel.destroy?.());
         close(() => explorationStatus.destroy?.());
         close(() => slotGuard.destroy?.());
@@ -99939,6 +99980,1672 @@ function createCampNpcInteraction({
 }
 
 __igsDefine(exports, "createCampNpcInteraction", () => createCampNpcInteraction);
+});
+__igsRegister("src/survival/sprite/cache.js", function(module, exports, require) {
+// 拼装立绘合成缓存（计划第 14 节）：
+// IndexedDB 库名 surv-sprite-cache；缓存键严格包含 kitVersion，套件升级版本后旧缓存自动失效。
+const SPRITE_CACHE_DB_NAME = 'surv-sprite-cache';
+const STORE_NAME = 'sprites';
+
+function stableJson(obj) {
+    if (obj === null || typeof obj !== 'object') return JSON.stringify(obj);
+    if (Array.isArray(obj)) return `[${obj.map(stableJson).join(',')}]`;
+    const keys = Object.keys(obj).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(obj[k])}`).join(',')}}`;
+}
+function buildSpriteCacheKey({ kitId, kitVersion, recipe, mood = '平和', wounds = [] } = {}) {
+    const ver = String(kitVersion || recipe?.kitVersion || '0');
+    const normalizedWounds = (Array.isArray(wounds) ? wounds : [])
+        .map((w) => (typeof w === 'string' ? w : (w?.severity || w?.label || '')))
+        .filter(Boolean)
+        .sort();
+    return [
+        String(kitId || recipe?.kitId || 'unknown'),
+        `v=${ver}`,
+        `m=${String(mood || '平和')}`,
+        `p=${stableJson(recipe?.picks || {})}`,
+        `c=${stableJson(recipe?.palette || {})}`,
+        `w=${normalizedWounds.join(',')}`,
+    ].join('|');
+}
+
+function createMemoryBackend() {
+    const map = new Map();
+    return {
+        kind: 'memory',
+        async get(key) { return map.get(key) || null; },
+        async put(key, entry) { map.set(key, entry); },
+        async del(key) { map.delete(key); },
+        async listKeys() { return [...map.keys()]; },
+        async clear() { map.clear(); },
+    };
+}
+
+function createIdbBackend(idbFactory) {
+    let dbPromise = null;
+    const openDb = () => {
+        if (dbPromise) return dbPromise;
+        dbPromise = new Promise((resolve, reject) => {
+            const req = idbFactory.open(SPRITE_CACHE_DB_NAME, 1);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains(STORE_NAME)) {
+                    db.createObjectStore(STORE_NAME, { keyPath: 'key' });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error('idb-open-failed'));
+        });
+        return dbPromise;
+    };
+
+    const runTx = async (mode, fn) => {
+        const db = await openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, mode);
+            const store = tx.objectStore(STORE_NAME);
+            const req = fn(store);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error('idb-tx-failed'));
+        });
+    };
+
+    return {
+        kind: 'indexeddb',
+        async get(key) {
+            return (await runTx('readonly', (s) => s.get(key))) || null;
+        },
+        async put(key, entry) {
+            await runTx('readwrite', (s) => s.put({ ...entry, key }));
+        },
+        async del(key) {
+            await runTx('readwrite', (s) => s.delete(key));
+        },
+        async listKeys() {
+            return (await runTx('readonly', (s) => s.getAllKeys())) || [];
+        },
+        async clear() {
+            await runTx('readwrite', (s) => s.clear());
+        },
+    };
+}
+function createSpriteCache({ indexedDB = null, maxEntries = 120 } = {}) {
+    const backend = indexedDB && typeof indexedDB.open === 'function'
+        ? createIdbBackend(indexedDB)
+        : createMemoryBackend();
+    const memoryHot = new Map();
+
+    async function get(key) {
+        if (memoryHot.has(key)) return memoryHot.get(key);
+        try {
+            const found = await backend.get(key);
+            if (found) memoryHot.set(key, found);
+            return found;
+        } catch {
+            return null;
+        }
+    }
+
+    async function set(key, value) {
+        const entry = {
+            key,
+            url: String(value?.url || ''),
+            kitId: String(value?.kitId || ''),
+            kitVersion: String(value?.kitVersion || ''),
+            source: String(value?.source || 'composed'),
+            updatedAt: Date.now(),
+        };
+        memoryHot.set(key, entry);
+        if (memoryHot.size > maxEntries) {
+            const oldestKey = memoryHot.keys().next().value;
+            if (oldestKey) memoryHot.delete(oldestKey);
+        }
+        try {
+            await backend.put(key, entry);
+        } catch { /* ignore storage quota error */ }
+        return entry;
+    }
+
+    async function pruneKitVersions(kitId, activeVersion) {
+        const prefix = `${kitId}|`;
+        const keepSeg = `${kitId}|v=${String(activeVersion)}|`;
+        let removed = 0;
+        for (const k of [...memoryHot.keys()]) {
+            if (k.startsWith(prefix) && !k.startsWith(keepSeg)) {
+                memoryHot.delete(k);
+                removed += 1;
+            }
+        }
+        try {
+            const keys = await backend.listKeys();
+            for (const k of keys) {
+                if (typeof k === 'string' && k.startsWith(prefix) && !k.startsWith(keepSeg)) {
+                    await backend.del(k);
+                    removed += 1;
+                }
+            }
+        } catch { /* ignore */ }
+        return { ok: true, removed };
+    }
+
+    async function clear() {
+        memoryHot.clear();
+        try { await backend.clear(); } catch { /* ignore */ }
+        return { ok: true };
+    }
+
+    return {
+        backendKind: backend.kind,
+        buildKey: buildSpriteCacheKey,
+        get,
+        set,
+        pruneKitVersions,
+        clear,
+    };
+}
+
+__igsDefine(exports, "buildSpriteCacheKey", () => buildSpriteCacheKey);
+__igsDefine(exports, "createSpriteCache", () => createSpriteCache);
+__igsDefine(exports, "SPRITE_CACHE_DB_NAME", () => SPRITE_CACHE_DB_NAME);
+});
+__igsRegister("src/survival/sprite/provider.js", function(module, exports, require) {
+// 拼装立绘提供者链（计划第 14 节）：
+// 介入 resolveSpriteAsset 之前，严格优先级：手动立绘 > 拼装立绘（命中缓存或实时合成） > 剪影。
+const { composeSprite } = require("src/survival/sprite/composer.js");
+const { buildSpriteCacheKey } = require("src/survival/sprite/cache.js");
+const { rollRecipe } = require("src/survival/sprite/recipe.js");
+function createSurvivalSpriteProvider({
+    kits = new Map(),
+    cache = null,
+    composer = composeSprite,
+    resolveManualSprite = null,
+    getSurvivorByRef = null,
+    defaultKitId = 'wasteland-v1',
+    silhouetteUrl = '',
+} = {}) {
+    const kitMap = kits instanceof Map
+        ? kits
+        : new Map(Object.entries(kits || {}));
+    const syncMemory = new Map(); // cacheKey -> url
+
+    function registerKit(kit) {
+        if (!kit || !kit.kitId) return;
+        kitMap.set(kit.kitId, kit);
+    }
+
+    function getKit(kitId) {
+        return kitMap.get(kitId) || kitMap.get(defaultKitId) || [...kitMap.values()][0] || null;
+    }
+
+    function resolveManual(character, mood, ctx, outfit) {
+        if (typeof resolveManualSprite !== 'function') return null;
+        try {
+            const hit = resolveManualSprite(character, mood, ctx, outfit);
+            if (hit && hit.url) return { ...hit, providerSource: 'manual' };
+        } catch { /* ignore */ }
+        return null;
+    }
+
+    function resolveSurvivorRecord(character, ctx = {}) {
+        if (ctx && ctx.survivor && typeof ctx.survivor === 'object') return ctx.survivor;
+        if (typeof getSurvivorByRef === 'function') {
+            try { return getSurvivorByRef(character) || null; } catch { return null; }
+        }
+        return null;
+    }
+
+    // 异步完整解析（用于预热缓存、幸存者列表、捏脸预览与阅读器刷新）
+    async function resolveAsync(character, mood = '平和', ctx = {}, outfit = '') {
+        // 1. 最高优先级：手动立绘（用户手动上传或指定）
+        const manual = resolveManual(character, mood, ctx, outfit);
+        if (manual) {
+            return {
+                ok: true,
+                character,
+                mood,
+                url: manual.url,
+                source: 'manual',
+                hit: manual,
+                diagnostics: [],
+            };
+        }
+
+        // 2. 次优先级：拼装立绘（按幸存者 recipe 或现场确定性 rollRecipe）
+        const surv = resolveSurvivorRecord(character, ctx);
+        const kit = getKit(surv?.recipe?.kitId || ctx?.kitId || defaultKitId);
+        const fallbackSilhouette = kit?.silhouetteUrl || silhouetteUrl || '';
+
+        if (!kit) {
+            return {
+                ok: true,
+                character,
+                mood,
+                url: fallbackSilhouette,
+                source: 'silhouette',
+                diagnostics: [{ code: 'kit-not-found', message: '未加载可用立绘套件，回退剪影' }],
+            };
+        }
+
+        let recipe = surv?.recipe || ctx?.recipe || null;
+        const diagnostics = [];
+        if (!recipe || !recipe.picks) {
+            const rolled = rollRecipe(kit, {
+                seed: surv?.id || String(character || 'anon'),
+                appearanceText: ctx?.appearanceText || surv?.appearance || '',
+            });
+            recipe = rolled.recipe;
+            diagnostics.push(...(rolled.diagnostics || []));
+        }
+
+        const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
+        const cacheKey = buildSpriteCacheKey({
+            kitId: kit.kitId,
+            kitVersion: kit.kitVersion,
+            recipe,
+            mood,
+            wounds,
+        });
+
+        if (cache && typeof cache.get === 'function') {
+            const cached = await cache.get(cacheKey);
+            if (cached && cached.url) {
+                syncMemory.set(cacheKey, cached.url);
+                return {
+                    ok: true,
+                    character,
+                    mood,
+                    url: cached.url,
+                    source: cached.source || 'composed-cache',
+                    cacheHit: true,
+                    cacheKey,
+                    recipe,
+                    diagnostics,
+                };
+            }
+        }
+
+        const composed = await composer(kit, recipe, { mood, wounds });
+        diagnostics.push(...(composed.diagnostics || []));
+
+        if (composed && composed.url && !composed.fallback) {
+            syncMemory.set(cacheKey, composed.url);
+            if (cache && typeof cache.set === 'function') {
+                await cache.set(cacheKey, {
+                    url: composed.url,
+                    kitId: kit.kitId,
+                    kitVersion: kit.kitVersion,
+                    source: composed.source || 'composed',
+                });
+            }
+            return {
+                ok: true,
+                character,
+                mood,
+                url: composed.url,
+                source: composed.source || 'composed',
+                cacheHit: false,
+                cacheKey,
+                recipe,
+                diagnostics,
+            };
+        }
+
+        // 3. 兜底优先级：剪影
+        return {
+            ok: true,
+            character,
+            mood,
+            url: composed?.url || fallbackSilhouette,
+            source: 'silhouette',
+            cacheHit: false,
+            cacheKey,
+            recipe,
+            diagnostics,
+        };
+    }
+
+    // 同步读口（供 IGS 阅读器同步 resolveSpriteAsset 管线直接调用，未命中时同步触发异步预热并返回单层图或剪影）
+    function resolveSync(character, mood = '平和', ctx = {}, outfit = '') {
+        const manual = resolveManual(character, mood, ctx, outfit);
+        if (manual) return manual;
+
+        const surv = resolveSurvivorRecord(character, ctx);
+        const kit = getKit(surv?.recipe?.kitId || ctx?.kitId || defaultKitId);
+        const fallbackSilhouette = kit?.silhouetteUrl || silhouetteUrl || '';
+        if (!kit) {
+            return { url: fallbackSilhouette, character, mood, source: 'silhouette', reason: '' };
+        }
+
+        const recipe = surv?.recipe || ctx?.recipe || rollRecipe(kit, { seed: surv?.id || String(character || 'anon') }).recipe;
+        const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
+        const cacheKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood, wounds });
+
+        if (syncMemory.has(cacheKey)) {
+            return { url: syncMemory.get(cacheKey), character, mood, source: 'composed-cache', reason: '' };
+        }
+
+        // 后台预热供下次直接命中
+        void resolveAsync(character, mood, ctx, outfit).catch(() => {});
+
+        // 若是单层过渡套件或已有主图层 URL，可立即直出避免闪黑；否则返回剪影
+        const primaryLayer = kit.layers.find((l) => l.required) || kit.layers[0];
+        const partId = primaryLayer ? recipe?.picks?.[primaryLayer.id] : null;
+        const part = primaryLayer?.parts?.find((p) => p.id === partId);
+        const instantUrl = (mood && part?.moodVariants?.[mood]) || part?.src || fallbackSilhouette;
+        return {
+            url: instantUrl,
+            character,
+            mood,
+            source: instantUrl === fallbackSilhouette ? 'silhouette' : 'composed-preview',
+            reason: '',
+        };
+    }
+
+    return {
+        registerKit,
+        getKit,
+        listKits: () => [...kitMap.values()],
+        resolveAsync,
+        resolveSync,
+    };
+}
+
+__igsDefine(exports, "createSurvivalSpriteProvider", () => createSurvivalSpriteProvider);
+});
+__igsRegister("src/survival/sprite/composer.js", function(module, exports, require) {
+// 拼装立绘逐层合成器（计划第 14 节）：
+// - 使用 OffscreenCanvas（回退 HTMLCanvasElement）按 zIndex 逐层合成；
+// - 支持 mood 差分替换、tint 染色与伤势 overlay 叠加；
+// - 缺部件时跳过该层并记诊断；缺必需层时回退到剪影（silhouette）。
+
+function defaultCreateCanvas(width, height) {
+    if (typeof OffscreenCanvas === 'function') {
+        return new OffscreenCanvas(width, height);
+    }
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        const c = document.createElement('canvas');
+        c.width = width;
+        c.height = height;
+        return c;
+    }
+    return null;
+}
+
+async function defaultLoadImage(url) {
+    if (!url) return null;
+    if (typeof fetch === 'function' && typeof createImageBitmap === 'function') {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        return createImageBitmap(blob);
+    }
+    if (typeof Image === 'function') {
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error(`image-load-failed:${url}`));
+            img.src = url;
+        });
+    }
+    throw new Error('image-loader-unavailable');
+}
+
+async function exportCanvasDataUrl(canvas) {
+    if (!canvas) return '';
+    if (typeof canvas.convertToBlob === 'function') {
+        const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.9 });
+        if (typeof FileReader === 'function') {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result || ''));
+                reader.onerror = () => reject(reader.error || new Error('blob-read-failed'));
+                reader.readAsDataURL(blob);
+            });
+        }
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            return URL.createObjectURL(blob);
+        }
+    }
+    if (typeof canvas.toDataURL === 'function') {
+        return canvas.toDataURL('image/webp', 0.9);
+    }
+    return '';
+}
+
+function drawTintedLayer(ctx, img, tintColor, width, height, createCanvas) {
+    if (!tintColor) {
+        ctx.drawImage(img, 0, 0, width, height);
+        return;
+    }
+    const temp = createCanvas(width, height);
+    const tctx = temp && typeof temp.getContext === 'function' ? temp.getContext('2d') : null;
+    if (!tctx) {
+        ctx.drawImage(img, 0, 0, width, height);
+        return;
+    }
+    tctx.clearRect(0, 0, width, height);
+    tctx.drawImage(img, 0, 0, width, height);
+    tctx.globalCompositeOperation = 'source-atop';
+    tctx.fillStyle = tintColor;
+    tctx.globalAlpha = 0.28;
+    tctx.fillRect(0, 0, width, height);
+    tctx.globalAlpha = 1;
+    tctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(temp, 0, 0, width, height);
+}
+
+// 规划本帧要绘制的图层序列（纯函数，便于测试和校验必需层缺失降级）
+function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] } = {}) {
+    const diagnostics = [];
+    const steps = [];
+    const picks = recipe?.picks || {};
+    const palette = recipe?.palette || {};
+
+    if (!kit || !Array.isArray(kit.layers)) {
+        return {
+            ok: false,
+            fallbackToSilhouette: true,
+            silhouetteUrl: '',
+            steps: [],
+            diagnostics: [{ code: 'kit-missing', message: '未找到有效立绘套件' }],
+        };
+    }
+
+    const sortedLayers = [...kit.layers].sort((a, b) => a.zIndex - b.zIndex || a.id.localeCompare(b.id));
+    let missingRequired = false;
+
+    for (const layer of sortedLayers) {
+        const partId = picks[layer.id];
+        if (!partId) {
+            if (layer.required) {
+                missingRequired = true;
+                diagnostics.push({
+                    code: 'required-layer-empty',
+                    layerId: layer.id,
+                    message: `必需层 ${layer.id} 未选择部件，回退剪影`,
+                });
+            }
+            continue;
+        }
+        const part = layer.parts?.find((p) => p.id === partId);
+        if (!part) {
+            diagnostics.push({
+                code: 'part-not-found',
+                layerId: layer.id,
+                partId,
+                required: Boolean(layer.required),
+                message: `部件 ${layer.id}:${partId} 不存在`,
+            });
+            if (layer.required) missingRequired = true;
+            continue;
+        }
+        const moodSrc = mood && part.moodVariants && part.moodVariants[mood] ? part.moodVariants[mood] : '';
+        const src = moodSrc || part.src || '';
+        if (!src) {
+            diagnostics.push({
+                code: 'part-src-missing',
+                layerId: layer.id,
+                partId,
+                required: Boolean(layer.required),
+                message: `部件 ${layer.id}:${partId} 缺少图片路径`,
+            });
+            if (layer.required) missingRequired = true;
+            continue;
+        }
+        steps.push({
+            kind: 'layer',
+            layerId: layer.id,
+            partId: part.id,
+            required: Boolean(layer.required),
+            src,
+            moodMatched: Boolean(moodSrc),
+            tint: layer.tintable && palette[layer.id] ? palette[layer.id] : null,
+        });
+    }
+
+    if (missingRequired || steps.length === 0) {
+        return {
+            ok: true,
+            fallbackToSilhouette: true,
+            silhouetteUrl: kit.silhouetteUrl || '',
+            steps: [],
+            diagnostics,
+        };
+    }
+
+    // 伤势 overlay 叠层
+    for (const w of Array.isArray(wounds) ? wounds : []) {
+        const key = typeof w === 'string' ? w : (w?.severity || w?.kind || 'minor');
+        const overlayUrl = kit.woundOverlays?.[key] || kit.woundOverlays?.minor || '';
+        if (overlayUrl) {
+            steps.push({
+                kind: 'wound-overlay',
+                wound: key,
+                required: false,
+                src: overlayUrl,
+                tint: null,
+            });
+        }
+    }
+
+    return {
+        ok: true,
+        fallbackToSilhouette: false,
+        silhouetteUrl: kit.silhouetteUrl || '',
+        steps,
+        diagnostics,
+    };
+}
+async function composeSprite(kit, recipe, {
+    mood = '平和',
+    wounds = [],
+    loadImage = defaultLoadImage,
+    createCanvas = defaultCreateCanvas,
+} = {}) {
+    const plan = resolveComposePlan(kit, recipe, { mood, wounds });
+    const diagnostics = [...plan.diagnostics];
+
+    if (plan.fallbackToSilhouette) {
+        return {
+            ok: true,
+            url: plan.silhouetteUrl || '',
+            source: 'silhouette',
+            fallback: true,
+            drawnLayers: [],
+            diagnostics,
+        };
+    }
+
+    // 单层无 tint 无伤势且仅 1 步时可直接复用原图 URL（兼顾图片库1 单层过渡零额外开销）
+    if (kit.mode === 'single-layer' && plan.steps.length === 1 && !plan.steps[0].tint) {
+        return {
+            ok: true,
+            url: plan.steps[0].src,
+            source: 'composed-single-layer',
+            fallback: false,
+            drawnLayers: [plan.steps[0].layerId],
+            diagnostics,
+        };
+    }
+
+    const width = kit.width || 512;
+    const height = kit.height || 512;
+    const canvas = createCanvas(width, height);
+    const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!canvas || !ctx) {
+        // 无 Canvas 环境（如纯 Node 单测未注入模拟画布）：降级返回首个非空层或剪影
+        return {
+            ok: true,
+            url: plan.steps[0]?.src || plan.silhouetteUrl || '',
+            source: 'composed-direct-fallback',
+            fallback: false,
+            drawnLayers: plan.steps.map((s) => s.layerId || s.wound),
+            diagnostics,
+        };
+    }
+
+    ctx.clearRect(0, 0, width, height);
+    const drawnLayers = [];
+
+    for (const step of plan.steps) {
+        try {
+            const img = await loadImage(step.src);
+            if (!img) throw new Error('empty-image');
+            drawTintedLayer(ctx, img, step.tint, width, height, createCanvas);
+            drawnLayers.push(step.layerId || step.wound);
+        } catch (error) {
+            diagnostics.push({
+                code: 'layer-image-load-failed',
+                layerId: step.layerId || step.wound,
+                src: step.src,
+                required: Boolean(step.required),
+                message: String(error?.message || error),
+            });
+            if (step.required) {
+                return {
+                    ok: true,
+                    url: plan.silhouetteUrl || '',
+                    source: 'silhouette',
+                    fallback: true,
+                    drawnLayers: [],
+                    diagnostics,
+                };
+            }
+            // 可选层加载失败直接跳过该层
+        }
+    }
+
+    if (drawnLayers.length === 0) {
+        return {
+            ok: true,
+            url: plan.silhouetteUrl || '',
+            source: 'silhouette',
+            fallback: true,
+            drawnLayers: [],
+            diagnostics,
+        };
+    }
+
+    const url = await exportCanvasDataUrl(canvas);
+    return {
+        ok: true,
+        url: url || plan.steps[0]?.src || plan.silhouetteUrl || '',
+        source: 'composed',
+        fallback: false,
+        drawnLayers,
+        diagnostics,
+    };
+}
+
+__igsDefine(exports, "resolveComposePlan", () => resolveComposePlan);
+__igsDefine(exports, "composeSprite", () => composeSprite);
+});
+__igsRegister("src/survival/sprite/recipe.js", function(module, exports, require) {
+// 拼装立绘配方生成器（计划第 14 节）：
+// 支持外貌关键词匹配、确定性种子补全、requires / excludes 约束重抽（有上限，抽满上限后该层留空并记诊断）。
+
+function hashString(str) {
+    let h = 2166136261 >>> 0;
+    const text = String(str ?? '');
+    for (let i = 0; i < text.length; i += 1) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+}
+
+function createPrng(seedText) {
+    let a = hashString(seedText) || 0x9e3779b9;
+    return function next() {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+function collectSelectedTokens(picks, layerMap) {
+    const tokens = new Set();
+    for (const [layerId, partId] of Object.entries(picks || {})) {
+        if (!partId) continue;
+        tokens.add(`${layerId}:${partId}`);
+        tokens.add(partId);
+        const layer = layerMap.get(layerId);
+        const part = layer?.parts?.find((p) => p.id === partId);
+        if (part) {
+            for (const tag of part.tags || []) tokens.add(`tag:${tag}`);
+        }
+    }
+    return tokens;
+}
+
+// 双向检查候选部件与已选集合是否满足 requires / excludes 约束
+function checkPartConstraints(layerId, part, picks, layerMap) {
+    if (!part) return { ok: false, reason: 'part-missing' };
+    const existingTokens = collectSelectedTokens(picks, layerMap);
+
+    // 1. 当前部件的 requires 必须全部已在已选集合中命中
+    for (const req of part.requires || []) {
+        if (!existingTokens.has(req)) {
+            return { ok: false, reason: 'requires-unmet', ref: req };
+        }
+    }
+
+    // 2. 当前部件的 excludes 不能命中任何已选部件/标签
+    for (const exc of part.excludes || []) {
+        if (existingTokens.has(exc)) {
+            return { ok: false, reason: 'excluded-by-self', ref: exc };
+        }
+    }
+
+    // 3. 已选部件的 excludes 不能排斥当前候选部件或其标签
+    const selfTokens = new Set([`${layerId}:${part.id}`, part.id, ...(part.tags || []).map((t) => `tag:${t}`)]);
+    for (const [otherLayerId, otherPartId] of Object.entries(picks || {})) {
+        if (!otherPartId || otherLayerId === layerId) continue;
+        const otherLayer = layerMap.get(otherLayerId);
+        const otherPart = otherLayer?.parts?.find((p) => p.id === otherPartId);
+        if (!otherPart) continue;
+        for (const exc of otherPart.excludes || []) {
+            if (selfTokens.has(exc)) {
+                return { ok: false, reason: 'excluded-by-existing', ref: `${otherLayerId}:${otherPartId}` };
+            }
+        }
+    }
+
+    return { ok: true };
+}
+
+function weightedPick(parts, rand) {
+    const total = parts.reduce((sum, p) => sum + Math.max(1, Number(p.weight) || 1), 0);
+    let r = rand() * total;
+    for (const p of parts) {
+        r -= Math.max(1, Number(p.weight) || 1);
+        if (r <= 0) return p;
+    }
+    return parts[parts.length - 1] || null;
+}
+
+function matchKeywordCandidates(parts, appearanceText) {
+    const text = String(appearanceText || '').toLowerCase();
+    if (!text) return [];
+    const scored = [];
+    for (const part of parts) {
+        let hits = 0;
+        for (const kw of part.keywords || []) {
+            const k = String(kw || '').trim().toLowerCase();
+            if (k && text.includes(k)) hits += 1;
+        }
+        if (hits > 0) scored.push({ part, hits });
+    }
+    scored.sort((a, b) => b.hits - a.hits);
+    return scored.map((s) => s.part);
+}
+
+// 校验整份配方在给定套件下是否存在任何冲突
+function validateRecipeConstraints(kit, recipe) {
+    const layerMap = new Map((kit?.layers || []).map((l) => [l.id, l]));
+    const picks = recipe?.picks || {};
+    const conflicts = [];
+    for (const [layerId, partId] of Object.entries(picks)) {
+        if (!partId) continue;
+        const layer = layerMap.get(layerId);
+        const part = layer?.parts?.find((p) => p.id === partId);
+        if (!part) {
+            conflicts.push({ layerId, partId, reason: 'part-missing' });
+            continue;
+        }
+        const others = { ...picks };
+        delete others[layerId];
+        const check = checkPartConstraints(layerId, part, others, layerMap);
+        if (!check.ok) {
+            conflicts.push({ layerId, partId, reason: check.reason, ref: check.ref });
+        }
+    }
+    return { ok: conflicts.length === 0, conflicts };
+}
+function rollRecipe(kit, {
+    seed = 'default-seed',
+    appearanceText = '',
+    overrides = {},
+    paletteOverrides = {},
+    maxRetries = 12,
+} = {}) {
+    if (!kit || !Array.isArray(kit.layers)) {
+        return { ok: false, reason: 'invalid-kit', recipe: null, diagnostics: [] };
+    }
+
+    const rand = createPrng(`${kit.kitId}|${kit.kitVersion}|${seed}`);
+    const layerMap = new Map(kit.layers.map((l) => [l.id, l]));
+    const picks = {};
+    const palette = {};
+    const diagnostics = [];
+    const retryCap = Math.max(1, Math.min(64, Number(maxRetries) || 12));
+
+    for (const layer of kit.layers) {
+        const parts = Array.isArray(layer.parts) ? layer.parts : [];
+        if (parts.length === 0) continue;
+
+        // 1. 若调用方显式指定该层 override，先验证约束
+        const overrideId = overrides?.[layer.id];
+        if (overrideId !== undefined) {
+            if (overrideId === null || overrideId === '') {
+                continue;
+            }
+            const forced = parts.find((p) => p.id === overrideId);
+            if (forced && checkPartConstraints(layer.id, forced, picks, layerMap).ok) {
+                picks[layer.id] = forced.id;
+                continue;
+            }
+            diagnostics.push({
+                code: 'override-constraint-conflict',
+                layerId: layer.id,
+                partId: String(overrideId),
+                message: `指定部件 ${layer.id}:${overrideId} 不满足约束，已回退重抽`,
+            });
+        }
+
+        // 2. 关键词匹配优先候选
+        const keywordPool = matchKeywordCandidates(parts, appearanceText);
+        let chosen = null;
+        for (const kwPart of keywordPool) {
+            if (checkPartConstraints(layer.id, kwPart, picks, layerMap).ok) {
+                chosen = kwPart;
+                break;
+            }
+        }
+
+        // 3. 种子加权重抽（受 maxRetries 次数上限约束）
+        if (!chosen) {
+            for (let attempt = 0; attempt < retryCap; attempt += 1) {
+                const candidate = weightedPick(parts, rand);
+                if (candidate && checkPartConstraints(layer.id, candidate, picks, layerMap).ok) {
+                    chosen = candidate;
+                    break;
+                }
+            }
+        }
+
+        if (chosen) {
+            picks[layer.id] = chosen.id;
+        } else {
+            // 抽满上限后该层留空并记诊断，绝不死循环或输出冲突组合
+            diagnostics.push({
+                code: 'layer-roll-exhausted',
+                layerId: layer.id,
+                attempts: retryCap,
+                required: Boolean(layer.required),
+                message: `图层 ${layer.id} 连续重抽 ${retryCap} 次均命中约束冲突，已留空`,
+            });
+        }
+    }
+
+    // 调色板选择
+    for (const layer of kit.layers) {
+        if (!layer.tintable) continue;
+        const pKey = layer.paletteKey || layer.id;
+        if (paletteOverrides && typeof paletteOverrides[layer.id] === 'string' && paletteOverrides[layer.id].trim()) {
+            palette[layer.id] = paletteOverrides[layer.id].trim();
+            continue;
+        }
+        const colors = kit.palettes?.[pKey] || [];
+        if (colors.length > 0) {
+            const idx = Math.floor(rand() * colors.length) % colors.length;
+            palette[layer.id] = colors[idx];
+        }
+    }
+
+    const recipe = {
+        kitId: kit.kitId,
+        kitVersion: String(kit.kitVersion),
+        seed: String(seed),
+        picks,
+        ...(Object.keys(palette).length ? { palette } : {}),
+    };
+
+    return {
+        ok: true,
+        recipe,
+        diagnostics,
+    };
+}
+
+__igsDefine(exports, "checkPartConstraints", () => checkPartConstraints);
+__igsDefine(exports, "validateRecipeConstraints", () => validateRecipeConstraints);
+__igsDefine(exports, "rollRecipe", () => rollRecipe);
+});
+__igsRegister("src/survival/sprite/kits.js", function(module, exports, require) {
+// 内置立绘套件定义（计划第 14 节）：
+// 1. wasteland-v1：废土拼装立绘标准 v1 套件（多层规范 + 关键词 + requires/excludes 约束 + 调色盘 + 正规 WebP 过渡原画与剪影）；
+// 2. tuku1-transition：图片库1 单层过渡套件（mode: 'single-layer'，零拼装开销，支持直接承接整张角色立绘）。
+const { validateSpriteKit } = require("src/survival/sprite/kit-schema.js");
+const SPRITE_ART_ASSETS = Object.freeze({
+    medic: new URL('./survival-sprite/portrait-medic.webp', import.meta.url).href,
+    mechanic: new URL('./survival-sprite/portrait-mechanic.webp', import.meta.url).href,
+    scout: new URL('./survival-sprite/portrait-scout.webp', import.meta.url).href,
+    silhouette: new URL('./survival-sprite/portrait-silhouette.webp', import.meta.url).href,
+});
+function buildWastelandV1Kit(versionOverride = '1.0.0') {
+    const raw = {
+        version: 1,
+        kitId: 'wasteland-v1',
+        kitVersion: String(versionOverride),
+        name: '废土避难所标准套件 v1',
+        mode: 'layered',
+        width: 512,
+        height: 512,
+        silhouetteUrl: SPRITE_ART_ASSETS.silhouette,
+        palettes: {
+            outfit: ['#6e5c47', '#4a5547', '#5b4338', '#3c464f', '#756651'],
+            accent: ['#e3ae2f', '#c26536', '#8ca48d', '#9b4a42'],
+        },
+        layers: [
+            {
+                id: 'base',
+                label: '角色底版',
+                zIndex: 10,
+                required: true,
+                tintable: true,
+                paletteKey: 'outfit',
+                parts: [
+                    {
+                        id: 'medic',
+                        label: '战地医护',
+                        src: SPRITE_ART_ASSETS.medic,
+                        weight: 10,
+                        keywords: ['医生', '医护', '护士', '短发', '白衣', '冷静'],
+                        tags: ['fem', 'medic'],
+                    },
+                    {
+                        id: 'mechanic',
+                        label: '废土技师',
+                        src: SPRITE_ART_ASSETS.mechanic,
+                        weight: 10,
+                        keywords: ['技师', '机械', '护目镜', '胡茬', '夹克', '爽朗'],
+                        tags: ['masc', 'tech'],
+                    },
+                    {
+                        id: 'scout',
+                        label: '荒原斥候',
+                        src: SPRITE_ART_ASSETS.scout,
+                        weight: 10,
+                        keywords: ['斥候', '侦察', '马尾', '围巾', '冷峻', '敏锐'],
+                        tags: ['fem', 'scout'],
+                    },
+                ],
+            },
+            {
+                id: 'gear',
+                label: '随身装备',
+                zIndex: 20,
+                required: false,
+                tintable: false,
+                parts: [
+                    {
+                        id: 'medkit_strap',
+                        label: '急救挂包',
+                        src: '',
+                        weight: 10,
+                        keywords: ['急救', '医药', '听诊器'],
+                        requires: ['base:medic'],
+                    },
+                    {
+                        id: 'goggles_brass',
+                        label: '黄铜风镜',
+                        src: '',
+                        weight: 10,
+                        keywords: ['风镜', '护目镜', '焊镜'],
+                        excludes: ['base:medic'],
+                    },
+                    {
+                        id: 'tactical_scarf',
+                        label: '防尘战术巾',
+                        src: '',
+                        weight: 12,
+                        keywords: ['围巾', '面罩', '风沙'],
+                    },
+                ],
+            },
+        ],
+    };
+    const res = validateSpriteKit(raw);
+    if (!res.ok) throw new Error(`Invalid built-in wasteland-v1 kit: ${JSON.stringify(res.errors)}`);
+    return res.value;
+}
+function buildTuku1TransitionKit(entries = []) {
+    const customParts = Array.isArray(entries) && entries.length
+        ? entries.map((e, idx) => ({
+            id: String(e.id || `tuku_${idx + 1}`),
+            label: String(e.label || e.name || `过渡立绘 #${idx + 1}`),
+            src: String(e.src || e.url || ''),
+            weight: Number.isInteger(e.weight) ? e.weight : 10,
+            keywords: Array.isArray(e.keywords) ? e.keywords : [],
+            moodVariants: e.moodVariants && typeof e.moodVariants === 'object' ? e.moodVariants : {},
+        }))
+        : [
+            { id: 'tuku_medic', label: '图片库1 · 医护', src: SPRITE_ART_ASSETS.medic, weight: 10, keywords: ['医护', '短发'] },
+            { id: 'tuku_mechanic', label: '图片库1 · 技师', src: SPRITE_ART_ASSETS.mechanic, weight: 10, keywords: ['技师', '护目镜'] },
+            { id: 'tuku_scout', label: '图片库1 · 斥候', src: SPRITE_ART_ASSETS.scout, weight: 10, keywords: ['斥候', '马尾'] },
+        ];
+
+    const raw = {
+        version: 1,
+        kitId: 'tuku1-transition',
+        kitVersion: '1.0.0',
+        name: '图片库1 单层过渡套件',
+        mode: 'single-layer',
+        width: 512,
+        height: 512,
+        silhouetteUrl: SPRITE_ART_ASSETS.silhouette,
+        layers: [
+            {
+                id: 'portrait',
+                label: '整图立绘',
+                zIndex: 10,
+                required: true,
+                tintable: false,
+                parts: customParts,
+            },
+        ],
+    };
+    const res = validateSpriteKit(raw);
+    if (!res.ok) throw new Error(`Invalid tuku1-transition kit: ${JSON.stringify(res.errors)}`);
+    return res.value;
+}
+
+__igsDefine(exports, "buildWastelandV1Kit", () => buildWastelandV1Kit);
+__igsDefine(exports, "buildTuku1TransitionKit", () => buildTuku1TransitionKit);
+__igsDefine(exports, "SPRITE_ART_ASSETS", () => SPRITE_ART_ASSETS);
+});
+__igsRegister("src/survival/sprite/kit-schema.js", function(module, exports, require) {
+// 拼装立绘套件 schema 校验器（计划第 14 节）：
+// 严格校验 sprite-kit.json v1；未知字段拒收，未知高版本 fail-closed。
+const SPRITE_KIT_SCHEMA_VERSION = 1;
+
+function isPlainObject(v) {
+    return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function addErr(errors, path, code, message) {
+    errors.push({ path, code, message });
+}
+
+function checkKeys(obj, allowed, path, errors) {
+    const set = new Set(allowed);
+    for (const key of Object.keys(obj)) {
+        if (!set.has(key)) addErr(errors, `${path}.${key}`, 'unknown-field', `包含未声明字段：${key}`);
+    }
+}
+
+function checkId(v, path, errors) {
+    if (typeof v !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/.test(v.trim())) {
+        addErr(errors, path, 'invalid-id', `ID 非法：${String(v)}`);
+        return '';
+    }
+    return v.trim();
+}
+
+function checkStr(v, path, errors, { max = 120, optional = false, fallback = '' } = {}) {
+    if (v == null) {
+        if (optional) return fallback;
+        addErr(errors, path, 'required-string', '必须为非空字符串');
+        return fallback;
+    }
+    if (typeof v !== 'string') {
+        addErr(errors, path, 'expected-string', '必须为字符串');
+        return fallback;
+    }
+    const trimmed = v.trim();
+    if (!optional && !trimmed) {
+        addErr(errors, path, 'empty-string', '不能为空字符串');
+        return fallback;
+    }
+    if (trimmed.length > max) {
+        addErr(errors, path, 'string-too-long', `长度超过 ${max}`);
+    }
+    return trimmed;
+}
+
+function checkStrArray(v, path, errors, { maxItems = 64, maxLen = 64 } = {}) {
+    if (v == null) return [];
+    if (!Array.isArray(v)) {
+        addErr(errors, path, 'expected-array', '必须为字符串数组');
+        return [];
+    }
+    if (v.length > maxItems) addErr(errors, path, 'array-too-long', `数组长度超过 ${maxItems}`);
+    const out = [];
+    for (let i = 0; i < v.length; i += 1) {
+        const s = checkStr(v[i], `${path}[${i}]`, errors, { max: maxLen });
+        if (s) out.push(s);
+    }
+    return out;
+}
+
+function checkInt(v, path, errors, { min = 0, max = 10000, optional = false, fallback = 0 } = {}) {
+    if (v == null) {
+        if (optional) return fallback;
+        addErr(errors, path, 'required-number', '必须为整数');
+        return fallback;
+    }
+    if (typeof v !== 'number' || !Number.isInteger(v)) {
+        addErr(errors, path, 'expected-integer', '必须为整数');
+        return fallback;
+    }
+    if (v < min || v > max) {
+        addErr(errors, path, 'out-of-range', `整数越界（要求 ${min}..${max}）`);
+    }
+    return v;
+}
+function validateSpriteKit(raw) {
+    const errors = [];
+    if (!isPlainObject(raw)) {
+        return {
+            ok: false,
+            reason: 'invalid-root',
+            value: null,
+            errors: [{ path: '$', code: 'expected-object', message: 'sprite-kit 必须为 JSON 对象' }],
+        };
+    }
+
+    const version = raw.version;
+    if (!Number.isInteger(version) || version < 1) {
+        addErr(errors, 'version', 'invalid-version', 'version 必须为正整数');
+    } else if (version > SPRITE_KIT_SCHEMA_VERSION) {
+        return {
+            ok: false,
+            reason: 'unsupported-version',
+            value: null,
+            errors: [{ path: 'version', code: 'unsupported-version', message: `不支持高于 v${SPRITE_KIT_SCHEMA_VERSION} 的立绘套件版本（v${version}）` }],
+        };
+    }
+
+    checkKeys(raw, [
+        'version', 'kitId', 'kitVersion', 'name', 'mode', 'width', 'height',
+        'silhouetteUrl', 'woundOverlays', 'palettes', 'layers',
+    ], '$', errors);
+
+    const kitId = checkId(raw.kitId, 'kitId', errors);
+    const kitVersion = checkStr(String(raw.kitVersion ?? ''), 'kitVersion', errors, { max: 32 });
+    const name = checkStr(raw.name, 'name', errors, { max: 60 });
+    const mode = raw.mode == null ? 'layered' : checkStr(raw.mode, 'mode', errors, { max: 20 });
+    if (mode !== 'layered' && mode !== 'single-layer') {
+        addErr(errors, 'mode', 'invalid-enum', `mode 仅支持 layered 或 single-layer，实际为 ${mode}`);
+    }
+    const width = checkInt(raw.width, 'width', errors, { min: 64, max: 2048, optional: true, fallback: 512 });
+    const height = checkInt(raw.height, 'height', errors, { min: 64, max: 2048, optional: true, fallback: 512 });
+    const silhouetteUrl = checkStr(raw.silhouetteUrl, 'silhouetteUrl', errors, { max: 512, optional: true, fallback: '' });
+
+    const woundOverlays = {};
+    if (raw.woundOverlays != null) {
+        if (!isPlainObject(raw.woundOverlays)) {
+            addErr(errors, 'woundOverlays', 'expected-object', 'woundOverlays 必须为对象');
+        } else {
+            for (const [k, url] of Object.entries(raw.woundOverlays)) {
+                checkId(k, `woundOverlays.${k}`, errors);
+                woundOverlays[k] = checkStr(url, `woundOverlays.${k}`, errors, { max: 512 });
+            }
+        }
+    }
+
+    const palettes = {};
+    if (raw.palettes != null) {
+        if (!isPlainObject(raw.palettes)) {
+            addErr(errors, 'palettes', 'expected-object', 'palettes 必须为对象');
+        } else {
+            for (const [slot, colors] of Object.entries(raw.palettes)) {
+                checkId(slot, `palettes.${slot}`, errors);
+                palettes[slot] = checkStrArray(colors, `palettes.${slot}`, errors, { maxItems: 24, maxLen: 24 });
+            }
+        }
+    }
+
+    const layers = [];
+    const layerIds = new Set();
+    const allPartRefs = new Set();
+    if (!Array.isArray(raw.layers) || raw.layers.length === 0) {
+        addErr(errors, 'layers', 'required-array', 'layers 必须为非空数组');
+    } else {
+        for (let i = 0; i < raw.layers.length; i += 1) {
+            const item = raw.layers[i];
+            const lp = `layers[${i}]`;
+            if (!isPlainObject(item)) {
+                addErr(errors, lp, 'expected-object', '图层定义必须为对象');
+                continue;
+            }
+            checkKeys(item, ['id', 'label', 'zIndex', 'required', 'tintable', 'paletteKey', 'parts'], lp, errors);
+            const id = checkId(item.id, `${lp}.id`, errors);
+            if (id) {
+                if (layerIds.has(id)) addErr(errors, `${lp}.id`, 'duplicate-id', `重复图层 ID：${id}`);
+                layerIds.add(id);
+            }
+            const label = checkStr(item.label, `${lp}.label`, errors, { max: 32, optional: true, fallback: id });
+            const zIndex = checkInt(item.zIndex, `${lp}.zIndex`, errors, { min: -100, max: 1000, optional: true, fallback: i * 10 });
+            const required = item.required === true;
+            const tintable = item.tintable === true;
+            const paletteKey = checkStr(item.paletteKey, `${lp}.paletteKey`, errors, { max: 32, optional: true, fallback: '' });
+
+            const parts = [];
+            const partIds = new Set();
+            if (!Array.isArray(item.parts) || item.parts.length === 0) {
+                addErr(errors, `${lp}.parts`, 'required-array', '图层 parts 必须为非空数组');
+            } else {
+                for (let j = 0; j < item.parts.length; j += 1) {
+                    const part = item.parts[j];
+                    const pp = `${lp}.parts[${j}]`;
+                    if (!isPlainObject(part)) {
+                        addErr(errors, pp, 'expected-object', '部件定义必须为对象');
+                        continue;
+                    }
+                    checkKeys(part, ['id', 'label', 'src', 'weight', 'keywords', 'requires', 'excludes', 'moodVariants', 'tags'], pp, errors);
+                    const pId = checkId(part.id, `${pp}.id`, errors);
+                    if (pId) {
+                        if (partIds.has(pId)) addErr(errors, `${pp}.id`, 'duplicate-id', `图层 ${id} 下存在重复部件 ID：${pId}`);
+                        partIds.add(pId);
+                        allPartRefs.add(`${id}:${pId}`);
+                    }
+                    const pLabel = checkStr(part.label, `${pp}.label`, errors, { max: 40, optional: true, fallback: pId });
+                    const src = checkStr(part.src, `${pp}.src`, errors, { max: 512, optional: true, fallback: '' });
+                    const weight = checkInt(part.weight, `${pp}.weight`, errors, { min: 1, max: 1000, optional: true, fallback: 10 });
+                    const keywords = checkStrArray(part.keywords, `${pp}.keywords`, errors, { maxItems: 32, maxLen: 32 });
+                    const tags = checkStrArray(part.tags, `${pp}.tags`, errors, { maxItems: 32, maxLen: 32 });
+                    const requires = checkStrArray(part.requires, `${pp}.requires`, errors, { maxItems: 32, maxLen: 80 });
+                    const excludes = checkStrArray(part.excludes, `${pp}.excludes`, errors, { maxItems: 32, maxLen: 80 });
+                    const moodVariants = {};
+                    if (part.moodVariants != null) {
+                        if (!isPlainObject(part.moodVariants)) {
+                            addErr(errors, `${pp}.moodVariants`, 'expected-object', 'moodVariants 必须为对象');
+                        } else {
+                            for (const [mKey, mUrl] of Object.entries(part.moodVariants)) {
+                                moodVariants[mKey] = checkStr(mUrl, `${pp}.moodVariants.${mKey}`, errors, { max: 512 });
+                            }
+                        }
+                    }
+                    parts.push({
+                        id: pId,
+                        label: pLabel,
+                        src,
+                        weight,
+                        keywords,
+                        tags,
+                        requires,
+                        excludes,
+                        moodVariants,
+                    });
+                }
+            }
+            layers.push({ id, label, zIndex, required, tintable, paletteKey, parts });
+        }
+    }
+
+    layers.sort((a, b) => a.zIndex - b.zIndex || a.id.localeCompare(b.id));
+
+    if (errors.length > 0) {
+        return { ok: false, reason: 'schema-validation-failed', value: null, errors };
+    }
+
+    return {
+        ok: true,
+        reason: null,
+        value: {
+            version,
+            kitId,
+            kitVersion,
+            name,
+            mode,
+            width,
+            height,
+            silhouetteUrl,
+            woundOverlays,
+            palettes,
+            layers,
+            partRefs: [...allPartRefs],
+        },
+        errors: [],
+    };
+}
+
+__igsDefine(exports, "validateSpriteKit", () => validateSpriteKit);
+__igsDefine(exports, "SPRITE_KIT_SCHEMA_VERSION", () => SPRITE_KIT_SCHEMA_VERSION);
+});
+__igsRegister("src/visual/survival/sprite-editor-panel.js", function(module, exports, require) {
+// 幸存者立绘捏脸与外观定制面板（计划第 14 节）：
+// 支持按层重抽、切换部件、调整配色 tint、实时预览，确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
+const { rollRecipe } = require("src/survival/sprite/recipe.js");
+const { WASTELAND_HAZARD, wastelandRust, wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
+const SPRITE_EDITOR_STYLE_ID = 'igs-survival-sprite-editor-style';
+const SPRITE_EDITOR_ROOT_ID = 'igs-survival-sprite-editor';
+
+const EDITOR_CSS = `
+#${SPRITE_EDITOR_ROOT_ID} {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  z-index: 2147482960;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(10, 9, 8, 0.8);
+  box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #ece3cf;
+}
+#${SPRITE_EDITOR_ROOT_ID}[data-open="1"] { display: flex; }
+#${SPRITE_EDITOR_ROOT_ID} * { box-sizing: border-box; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-shell {
+  width: min(760px, 100%);
+  max-height: calc(100dvh - 28px);
+  display: flex;
+  flex-direction: column;
+  border: 2px solid #161411;
+  border-radius: 3px;
+  background: radial-gradient(ellipse 35% 45% at 100% 100%, ${wastelandRust('.28')}, transparent 70%), linear-gradient(180deg, #302c25, #1e1b17);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #4a4236;
+  background: rgba(18, 16, 13, 0.8);
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-title-row { display: flex; align-items: center; gap: 8px; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-hazard { width: 16px; height: 9px; background: ${wastelandStripes(4)}; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-title { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: 0.1em; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-body {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px;
+  overflow-y: auto;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-preview-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #4a4236;
+  border-radius: 2px;
+  background: #171512;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-preview-img {
+  width: 224px;
+  height: 224px;
+  object-fit: cover;
+  border: 1.5px solid #4a4236;
+  border-radius: 2px;
+  background: #12100e;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-controls { display: flex; flex-direction: column; gap: 10px; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid #4a4236;
+  border-radius: 2px;
+  background: #27231e;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-select {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid #4a4236;
+  border-radius: 2px;
+  background: #191713;
+  color: #ece3cf;
+  font-size: 12px;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 2px;
+  border: 1.5px solid #161411;
+  cursor: pointer;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-swatch[data-active="1"] { border-color: ${WASTELAND_HAZARD}; box-shadow: 0 0 0 1px ${WASTELAND_HAZARD}; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #4a4236;
+  border-radius: 2px;
+  background: #2b2721;
+  color: #ece3cf;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-btn[data-primary="1"] {
+  border-color: rgba(227, 174, 47, 0.72);
+  background: rgba(150, 72, 30, 0.45);
+  color: #ffe8b5;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid #4a4236;
+  background: rgba(18, 16, 13, 0.85);
+}
+@media (max-width: 680px) {
+  #${SPRITE_EDITOR_ROOT_ID} { padding: 0; }
+  #${SPRITE_EDITOR_ROOT_ID} .igs-se-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; border-radius: 0; }
+  #${SPRITE_EDITOR_ROOT_ID} .igs-se-body { grid-template-columns: 1fr; }
+}
+`.trim();
+
+function escapeHtml(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+function createSpriteEditorPanel({
+    global = globalThis.window || globalThis,
+    spriteProvider = null,
+    draftsStore = null,
+    getScope = null,
+} = {}) {
+    let root = null;
+    let isOpen = false;
+    let destroyed = false;
+    let currentSurvivorId = '';
+    let currentSurvivorName = '';
+    let currentKit = null;
+    let draftRecipe = null;
+    let previewUrl = '';
+    let rollCounter = 0;
+
+    function doc() {
+        try { return global && global.document ? global.document : null; } catch { return null; }
+    }
+
+    function ensureMounted() {
+        if (destroyed) return null;
+        const d = doc();
+        if (!d || !d.body) return null;
+        if (d.head && !d.getElementById(SPRITE_EDITOR_STYLE_ID)) {
+            const st = d.createElement('style');
+            st.id = SPRITE_EDITOR_STYLE_ID;
+            st.textContent = EDITOR_CSS;
+            d.head.appendChild(st);
+        }
+        if (!root) {
+            root = d.createElement('div');
+            root.id = SPRITE_EDITOR_ROOT_ID;
+            root.setAttribute('data-open', '0');
+            root.addEventListener('click', handleClick);
+            root.addEventListener('change', handleChange);
+            d.body.appendChild(root);
+        }
+        return root;
+    }
+
+    async function refreshPreview() {
+        if (!spriteProvider || !currentKit || !draftRecipe) return;
+        const res = await spriteProvider.resolveAsync(currentSurvivorName || currentSurvivorId, '平和', {
+            kitId: currentKit.kitId,
+            recipe: draftRecipe,
+        });
+        previewUrl = res?.url || currentKit.silhouetteUrl || '';
+        render();
+    }
+
+    function render() {
+        const el = ensureMounted();
+        if (!el || !currentKit || !draftRecipe) return;
+        const layerRows = currentKit.layers.map((layer) => {
+            const curPart = draftRecipe.picks?.[layer.id] || '';
+            const opts = [
+                ...(layer.required ? [] : ['<option value="">（留空）</option>']),
+                ...layer.parts.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''}>${escapeHtml(p.label)}</option>`),
+            ].join('');
+
+            let swatchHtml = '';
+            if (layer.tintable) {
+                const colors = currentKit.palettes?.[layer.paletteKey || layer.id] || [];
+                const activeColor = draftRecipe.palette?.[layer.id] || '';
+                swatchHtml = `<div class="igs-se-swatches">${colors.map((c) => (
+                    `<button type="button" class="igs-se-swatch" data-se-action="pick-color" data-layer-id="${escapeHtml(layer.id)}" data-color="${escapeHtml(c)}" data-active="${c === activeColor ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>`
+                )).join('')}</div>`;
+            }
+
+            return `
+              <div class="igs-se-layer-row">
+                <div class="igs-se-layer-top">
+                  <span>${escapeHtml(layer.label)}${layer.required ? ' *' : ''}</span>
+                  <button type="button" class="igs-se-btn" data-se-action="reroll-layer" data-layer-id="${escapeHtml(layer.id)}">重抽本层</button>
+                </div>
+                <select class="igs-se-select" data-se-layer-select="${escapeHtml(layer.id)}">${opts}</select>
+                ${swatchHtml}
+              </div>
+            `;
+        }).join('');
+
+        el.innerHTML = `
+          <div class="igs-se-shell">
+            <div class="igs-se-head">
+              <div class="igs-se-title-row">
+                <span class="igs-se-hazard"></span>
+                <h3 class="igs-se-title">立绘定制 · ${escapeHtml(currentSurvivorName || currentSurvivorId)}</h3>
+              </div>
+              <button type="button" class="igs-se-btn" data-se-action="close">× 关闭</button>
+            </div>
+            <div class="igs-se-body">
+              <div class="igs-se-preview-box">
+                <img class="igs-se-preview-img" src="${escapeHtml(previewUrl || currentKit.silhouetteUrl || '')}" alt="">
+                <button type="button" class="igs-se-btn" data-se-action="reroll-all">随机重抽外观</button>
+              </div>
+              <div class="igs-se-controls">${layerRows}</div>
+            </div>
+            <div class="igs-se-foot">
+              <button type="button" class="igs-se-btn" data-se-action="close">取消</button>
+              <button type="button" class="igs-se-btn" data-primary="1" data-se-action="save">保存配方草稿</button>
+            </div>
+          </div>
+        `;
+    }
+
+    async function handleChange(event) {
+        const select = event.target?.closest?.('[data-se-layer-select]');
+        if (!select || !draftRecipe) return;
+        const layerId = select.getAttribute('data-se-layer-select');
+        const val = String(select.value || '').trim();
+        const nextPicks = { ...(draftRecipe.picks || {}) };
+        if (val) nextPicks[layerId] = val;
+        else delete nextPicks[layerId];
+        draftRecipe = { ...draftRecipe, picks: nextPicks };
+        await refreshPreview();
+    }
+
+    async function handleClick(event) {
+        const target = event.target?.closest?.('[data-se-action]');
+        if (!target) {
+            if (event.target === root) close();
+            return;
+        }
+        const action = target.getAttribute('data-se-action');
+        if (action === 'close') {
+            close();
+            return;
+        }
+        if (action === 'reroll-all' && currentKit) {
+            rollCounter += 1;
+            const rolled = rollRecipe(currentKit, { seed: `${currentSurvivorId}|reroll|${rollCounter}` });
+            if (rolled.ok) draftRecipe = rolled.recipe;
+            await refreshPreview();
+            return;
+        }
+        if (action === 'reroll-layer' && currentKit && draftRecipe) {
+            const layerId = target.getAttribute('data-layer-id');
+            rollCounter += 1;
+            const overrides = { ...(draftRecipe.picks || {}) };
+            delete overrides[layerId];
+            const rolled = rollRecipe(currentKit, {
+                seed: `${currentSurvivorId}|layer|${layerId}|${rollCounter}`,
+                overrides,
+                paletteOverrides: draftRecipe.palette || {},
+            });
+            if (rolled.ok) draftRecipe = rolled.recipe;
+            await refreshPreview();
+            return;
+        }
+        if (action === 'pick-color' && draftRecipe) {
+            const layerId = target.getAttribute('data-layer-id');
+            const color = target.getAttribute('data-color');
+            draftRecipe = {
+                ...draftRecipe,
+                palette: { ...(draftRecipe.palette || {}), [layerId]: color },
+            };
+            await refreshPreview();
+            return;
+        }
+        if (action === 'save') {
+            await saveRecipeOp();
+        }
+    }
+
+    async function saveRecipeOp() {
+        if (!currentSurvivorId || !draftRecipe) return { ok: false, reason: 'no-recipe' };
+        if (!draftsStore || typeof draftsStore.enqueueOp !== 'function' || typeof getScope !== 'function') {
+            return { ok: false, reason: 'drafts-unavailable' };
+        }
+        const scope = await getScope();
+        if (!scope) return { ok: false, reason: 'scope-unavailable' };
+        const op = {
+            v: 1,
+            op: 'recipe-edit',
+            survivorId: currentSurvivorId,
+            recipe: {
+                kitId: draftRecipe.kitId,
+                kitVersion: String(draftRecipe.kitVersion || '1.0.0'),
+                seed: String(draftRecipe.seed || currentSurvivorId),
+                picks: { ...(draftRecipe.picks || {}) },
+                ...(draftRecipe.palette ? { palette: { ...draftRecipe.palette } } : {}),
+            },
+        };
+        const res = await draftsStore.enqueueOp(scope, op, { source: 'sprite-editor' });
+        if (res.ok) close();
+        return res;
+    }
+
+    async function open({ survivorId, survivorName = '', kitId = 'wasteland-v1', recipe = null } = {}) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        const el = ensureMounted();
+        if (!el) return { ok: false, reason: 'document-unavailable' };
+        currentSurvivorId = String(survivorId || 'lead');
+        currentSurvivorName = String(survivorName || currentSurvivorId);
+        currentKit = spriteProvider?.getKit?.(kitId) || null;
+        if (!currentKit) return { ok: false, reason: 'kit-not-found' };
+        draftRecipe = recipe && recipe.picks
+            ? structuredClone(recipe)
+            : rollRecipe(currentKit, { seed: currentSurvivorId }).recipe;
+        isOpen = true;
+        el.setAttribute('data-open', '1');
+        await refreshPreview();
+        return { ok: true, recipe: draftRecipe };
+    }
+
+    function close() {
+        isOpen = false;
+        if (root) root.setAttribute('data-open', '0');
+        return { ok: true };
+    }
+
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        isOpen = false;
+        if (root) {
+            root.removeEventListener('click', handleClick);
+            root.removeEventListener('change', handleChange);
+            root.remove();
+            root = null;
+        }
+    }
+
+    return {
+        open,
+        close,
+        saveRecipeOp,
+        getRecipe: () => (draftRecipe ? structuredClone(draftRecipe) : null),
+        destroy,
+    };
+}
+
+__igsDefine(exports, "createSpriteEditorPanel", () => createSpriteEditorPanel);
+__igsDefine(exports, "SPRITE_EDITOR_STYLE_ID", () => SPRITE_EDITOR_STYLE_ID);
+__igsDefine(exports, "SPRITE_EDITOR_ROOT_ID", () => SPRITE_EDITOR_ROOT_ID);
 });
 __igsRegister("src/visual/survival/turn-input-bar.js", function(module, exports, require) {
 // 生存版最小可用输入框（显示“N 项待提交”与零层状态门禁提示）。

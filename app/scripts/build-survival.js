@@ -115,17 +115,22 @@ const withStickers = withCombatVfx.replace(STICKER_ASSET_RE, (_match, dir) => `.
 const SURVIVAL_CAMP_ASSET_RE = /(?:\.\.?\/)+assets\/survival-camp\/([\w.-]+\.webp)/g;
 const withSurvivalCamp = withStickers.replace(SURVIVAL_CAMP_ASSET_RE, (_match, file) => `./survival-camp/${file}`);
 
-const survivalCampSrcDir = path.join(appRoot, 'assets', 'survival-camp');
-const survivalCampDistDir = path.join(distRoot, 'survival-camp');
-if (fs.existsSync(survivalCampSrcDir)) {
-    fs.mkdirSync(survivalCampDistDir, { recursive: true });
-    for (const entry of fs.readdirSync(survivalCampSrcDir, { withFileTypes: true })) {
-        if (!entry.isFile() || !entry.name.endsWith('.webp')) continue;
-        fs.copyFileSync(path.join(survivalCampSrcDir, entry.name), path.join(survivalCampDistDir, entry.name));
+const SURVIVAL_SPRITE_ASSET_RE = /(?:\.\.?\/)+assets\/survival-sprite\/([\w.-]+\.webp)/g;
+const withSurvivalSprite = withSurvivalCamp.replace(SURVIVAL_SPRITE_ASSET_RE, (_match, file) => `./survival-sprite/${file}`);
+
+for (const folder of ['survival-camp', 'survival-sprite']) {
+    const srcDir = path.join(appRoot, 'assets', folder);
+    const dstDir = path.join(distRoot, folder);
+    if (fs.existsSync(srcDir)) {
+        fs.mkdirSync(dstDir, { recursive: true });
+        for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+            if (!entry.isFile() || !entry.name.endsWith('.webp')) continue;
+            fs.copyFileSync(path.join(srcDir, entry.name), path.join(dstDir, entry.name));
+        }
     }
 }
 
-const skinAssets = await externalizeSkinAssets(withSurvivalCamp, { srcRoot, distRoot, cache: stamps });
+const skinAssets = await externalizeSkinAssets(withSurvivalSprite, { srcRoot, distRoot, cache: stamps });
 const bundle = inlineTypewriterAudio(skinAssets.bundle);
 
 // 生存版 CSS：复用字体声明和舞台基础布局规则。

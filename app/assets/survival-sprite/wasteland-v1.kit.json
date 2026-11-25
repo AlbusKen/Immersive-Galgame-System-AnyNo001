@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "kitId": "wasteland-v1",
+  "kitVersion": "1.0.0",
+  "name": "废土避难所标准套件 v1",
+  "mode": "layered",
+  "width": 512,
+  "height": 512,
+  "silhouetteUrl": "file:///D:/VS%E9%A1%B9%E7%9B%AE/%E6%BC%AB%E7%94%BB%E9%A2%84%E8%AE%BE/integrations/immersive-galgame/app/assets/survival-sprite/portrait-silhouette.webp",
+  "woundOverlays": {},
+  "palettes": {
+    "outfit": [
+      "#6e5c47",
+      "#4a5547",
+      "#5b4338",
+      "#3c464f",
+      "#756651"
+    ],
+    "accent": [
+      "#e3ae2f",
+      "#c26536",
+      "#8ca48d",
+      "#9b4a42"
+    ]
+  },
+  "layers": [
+    {
+      "id": "base",
+      "label": "角色底版",
+      "zIndex": 10,
+      "required": true,
+      "tintable": true,
+      "paletteKey": "outfit",
+      "parts": [
+        {
+          "id": "medic",
+          "label": "战地医护",
+          "src": "file:///D:/VS%E9%A1%B9%E7%9B%AE/%E6%BC%AB%E7%94%BB%E9%A2%84%E8%AE%BE/integrations/immersive-galgame/app/assets/survival-sprite/portrait-medic.webp",
+          "weight": 10,
+          "keywords": [
+            "医生",
+            "医护",
+            "护士",
+            "短发",
+            "白衣",
+            "冷静"
+          ],
+          "tags": [
+            "fem",
+            "medic"
+          ],
+          "requires": [],
+          "excludes": [],
+          "moodVariants": {}
+        },
+        {
+          "id": "mechanic",
+          "label": "废土技师",
+          "src": "file:///D:/VS%E9%A1%B9%E7%9B%AE/%E6%BC%AB%E7%94%BB%E9%A2%84%E8%AE%BE/integrations/immersive-galgame/app/assets/survival-sprite/portrait-mechanic.webp",
+          "weight": 10,
+          "keywords": [
+            "技师",
+            "机械",
+            "护目镜",
+            "胡茬",
+            "夹克",
+            "爽朗"
+          ],
+          "tags": [
+            "masc",
+            "tech"
+          ],
+          "requires": [],
+          "excludes": [],
+          "moodVariants": {}
+        },
+        {
+          "id": "scout",
+          "label": "荒原斥候",
+          "src": "file:///D:/VS%E9%A1%B9%E7%9B%AE/%E6%BC%AB%E7%94%BB%E9%A2%84%E8%AE%BE/integrations/immersive-galgame/app/assets/survival-sprite/portrait-scout.webp",
+          "weight": 10,
+          "keywords": [
+            "斥候",
+            "侦察",
+            "马尾",
+            "围巾",
+            "冷峻",
+            "敏锐"
+          ],
+          "tags": [
+            "fem",
+            "scout"
+          ],
+          "requires": [],
+          "excludes": [],
+          "moodVariants": {}
+        }
+      ]
+    },
+    {
+      "id": "gear",
+      "label": "随身装备",
+      "zIndex": 20,
+      "required": false,
+      "tintable": false,
+      "paletteKey": "",
+      "parts": [
+        {
+          "id": "medkit_strap",
+          "label": "急救挂包",
+          "src": "",
+          "weight": 10,
+          "keywords": [
+            "急救",
+            "医药",
+            "听诊器"
+          ],
+          "tags": [],
+          "requires": [
+            "base:medic"
+          ],
+          "excludes": [],
+          "moodVariants": {}
+        },
+        {
+          "id": "goggles_brass",
+          "label": "黄铜风镜",
+          "src": "",
+          "weight": 10,
+          "keywords": [
+            "风镜",
+            "护目镜",
+            "焊镜"
+          ],
+          "tags": [],
+          "requires": [],
+          "excludes": [
+            "base:medic"
+          ],
+          "moodVariants": {}
+        },
+        {
+          "id": "tactical_scarf",
+          "label": "防尘战术巾",
+          "src": "",
+          "weight": 12,
+          "keywords": [
+            "围巾",
+            "面罩",
+            "风沙"
+          ],
+          "tags": [],
+          "requires": [],
+          "excludes": [],
+          "moodVariants": {}
+        }
+      ]
+    }
+  ],
+  "partRefs": [
+    "base:medic",
+    "base:mechanic",
+    "base:scout",
+    "gear:medkit_strap",
+    "gear:goggles_brass",
+    "gear:tactical_scarf"
+  ]
+}

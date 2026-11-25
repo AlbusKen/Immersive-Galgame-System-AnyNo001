@@ -21,6 +21,11 @@ import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
+import { createSpriteCache } from '../survival/sprite/cache.js';
+import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
+import { buildTuku1TransitionKit, buildWastelandV1Kit } from '../survival/sprite/kits.js';
+import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
+import { resolveSpriteAsset } from '../scene/asset-match.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
 import { createZeroLayerSlotGuard } from '../visual/survival/zero-layer-slot-guard.js';
 import { createExplorationStatusPill } from '../visual/survival/exploration-status-pill.js';
@@ -269,6 +274,37 @@ export function bootstrapIGS(options = {}) {
         onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable()
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+    });
+    const spriteCache = options.spriteCache || createSpriteCache({
+        indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
+    });
+    const builtinKits = new Map([
+        ['wasteland-v1', buildWastelandV1Kit()],
+        ['tuku1-transition', buildTuku1TransitionKit()],
+    ]);
+    const spriteProvider = options.spriteProvider || createSurvivalSpriteProvider({
+        kits: builtinKits,
+        cache: spriteCache,
+        resolveManualSprite: (character, mood, ctx, outfit) => resolveSpriteAsset(character, mood, {
+            sceneAssets: (getUnifiedSettingsSnapshot()?.bridge || {}).sceneAssets,
+            ...(ctx && typeof ctx === 'object' ? ctx : {}),
+        }, outfit),
+        getSurvivorByRef: (ref) => {
+            const cached = logicalSource.getCached();
+            const loaded = resolveActiveSurvivalConfig();
+            if (!cached || cached.ok !== true || !loaded.ok || !loaded.config) return null;
+            const rep = replayJournal(cached.turns, loaded.config, { sessionId: cached.sessionId || 'session' });
+            const key = String(ref || '').trim();
+            return rep.survivors?.byId?.[key]
+                || Object.values(rep.survivors?.byId || {}).find((s) => s.name === key)
+                || null;
+        },
+    });
+    const spriteEditor = options.spriteEditor || createSpriteEditorPanel({
+        global: globalObject,
+        spriteProvider,
+        draftsStore,
+        getScope: resolveCurrentDraftScope,
     });
     const survivorNpcChat = options.survivorNpcChat || createCampNpcInteraction({
         secondaryLlm,
@@ -725,6 +761,10 @@ export function bootstrapIGS(options = {}) {
     publicApi.closeCampPanel = () => campPanel.close();
     publicApi.toggleCampPanel = (opts = {}) => campPanel.toggle(opts);
     publicApi.survivorNpcChat = survivorNpcChat;
+    publicApi.spriteCache = spriteCache;
+    publicApi.spriteProvider = spriteProvider;
+    publicApi.spriteEditor = spriteEditor;
+    publicApi.openSpriteEditor = (opts = {}) => spriteEditor.open(opts);
     publicApi.buildSurvivorSkillCharacter = (survivor) => buildSurvivorSkillCharacter(survivor);
     publicApi.joinSurvivorNarrative = async (survivorsStateOverride = null) => {
         const api = globalObject && globalObject.AutoCardUpdaterAPI;
@@ -1663,6 +1703,7 @@ export function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => spriteEditor.destroy?.());
         close(() => campPanel.destroy?.());
         close(() => explorationStatus.destroy?.());
         close(() => slotGuard.destroy?.());
