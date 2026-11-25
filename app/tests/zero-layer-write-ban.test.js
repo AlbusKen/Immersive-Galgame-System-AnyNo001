@@ -401,6 +401,10 @@ test('bundled igs-survival.bundle.js enforces zero-layer write bans end-to-end w
         assert.equal((await api.typeAndSend('blocked physical send')).reason, ZERO_LAYER_WRITE_FORBIDDEN);
         assert.equal((await api.hostAdapter.resumeReply()).reason, ZERO_LAYER_WRITE_FORBIDDEN);
         assert.equal((await api.messageHost.writeFloor(1, 'blocked edit')).reason, ZERO_LAYER_WRITE_FORBIDDEN);
+        // s15 默认接入 surv-combat-outbox 后，写本地发件箱成功且仍不碰物理楼；显式拔掉发件箱后仍 fail-closed
+        const outboxWrite = await api.combatChatRecord.write({ turnId: 't2' }, 'c1', { x: 1 });
+        assert.equal(outboxWrite.ok, true);
+        api.setCombatOutbox(null);
         assert.equal((await api.combatChatRecord.write({ messageId: 0, swipeId: 0 }, 'c1', { x: 1 })).reason, ZERO_LAYER_WRITE_FORBIDDEN);
 
         const cur = await api.hostAdapter.getCurrentMessage();

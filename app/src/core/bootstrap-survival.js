@@ -14,6 +14,7 @@ import {
 import { createZeroLayerHostAdapter } from '../survival/zero-layer-host-adapter.js';
 import { createZeroLayerMessageHost } from '../survival/zero-layer-message-host.js';
 import { createCombatChatRecord } from '../survival/combat-outbox-adapter.js';
+import { createCombatOutbox } from '../survival/combat-outbox.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
 import { createDraftsStore, createPendingFloorNoteQueue } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts } from '../survival/turn-journal/replay.js';
@@ -25,6 +26,7 @@ import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
 import { buildTuku1TransitionKit, buildWastelandV1Kit } from '../survival/sprite/kits.js';
 import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
+import { createExpeditionPanel } from '../visual/survival/expedition-panel.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
 import { createZeroLayerSlotGuard } from '../visual/survival/zero-layer-slot-guard.js';
@@ -335,6 +337,23 @@ export function bootstrapIGS(options = {}) {
                 : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
         },
     });
+    const combatOutbox = options.combatOutbox || createCombatOutbox({
+        indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
+        draftsStore,
+    });
+    void combatOutbox.hydrate?.().catch(() => {});
+    const expeditionPanel = options.expeditionPanel || createExpeditionPanel({
+        global: globalObject,
+        replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? publicApi.replayCampWithDrafts(opts)
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+        turnComposer,
+        draftsStore,
+        explorationStatus,
+        onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
+            ? publicApi.openLatestAvailable()
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+    });
     const zeroLayerRuntime = {
         logicalSource,
         secondaryLlm,
@@ -342,7 +361,7 @@ export function bootstrapIGS(options = {}) {
         draftsStore,
         turnComposer,
         pendingFloorNoteQueue,
-        combatOutbox: options.combatOutbox || null,
+        combatOutbox,
         submitTurnHandler: options.submitTurnHandler || null,
     };
     registerZeroLayerRuntime(globalObject, zeroLayerRuntime);
@@ -455,7 +474,7 @@ export function bootstrapIGS(options = {}) {
         diagnostics: zeroLayerDiagnostics,
     });
     const combatChatRecord = createCombatChatRecord(globalObject, {
-        outbox: options.combatOutbox || null,
+        outbox: combatOutbox,
         diagnostics: zeroLayerDiagnostics,
     });
     const combatServices = options.combatServices || createCombatServices({
@@ -765,6 +784,9 @@ export function bootstrapIGS(options = {}) {
     publicApi.spriteProvider = spriteProvider;
     publicApi.spriteEditor = spriteEditor;
     publicApi.openSpriteEditor = (opts = {}) => spriteEditor.open(opts);
+    publicApi.combatOutbox = combatOutbox;
+    publicApi.expeditionPanel = expeditionPanel;
+    publicApi.openExpeditionPanel = (opts = {}) => expeditionPanel.open(opts);
     publicApi.buildSurvivorSkillCharacter = (survivor) => buildSurvivorSkillCharacter(survivor);
     publicApi.joinSurvivorNarrative = async (survivorsStateOverride = null) => {
         const api = globalObject && globalObject.AutoCardUpdaterAPI;
@@ -864,7 +886,12 @@ export function bootstrapIGS(options = {}) {
     };
 
     const offLogicalSource = logicalSource.subscribe((ev) => {
-        if (!state.destroyed) events.emit('igs:logical-source-updated', ev);
+        if (!state.destroyed) {
+            events.emit('igs:logical-source-updated', ev);
+            if (ev?.snapshot?.ok === true && Array.isArray(ev.snapshot.turns)) {
+                void combatOutbox.acknowledgePublishedReports?.(ev.snapshot.turns).catch(() => {});
+            }
+        }
     });
     void logicalSource.read().catch(() => {});
     if (options.autoAttachExplorationPill !== false && globalObject?.document?.body) {
@@ -1703,6 +1730,7 @@ export function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => expeditionPanel.destroy?.());
         close(() => spriteEditor.destroy?.());
         close(() => campPanel.destroy?.());
         close(() => explorationStatus.destroy?.());

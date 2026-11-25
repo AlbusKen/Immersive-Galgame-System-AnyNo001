@@ -662,8 +662,9 @@ export function createCampPanel({
         const { config, preview, snapshot } = lastView;
         const camp = preview.camp;
         const clock = preview.clock;
-        const slotName = TIME_SLOTS[clock.slotIndex] || clock.slotName || '清晨';
-        const remainingSlotsToday = Math.max(1, TIME_SLOTS.length - (clock.slotIndex || 0));
+        const slotIdx = Number.isInteger(clock.slot) ? clock.slot : (Number(clock.slotIndex) || 0);
+        const slotName = TIME_SLOTS[slotIdx] || clock.slotName || '清晨';
+        const remainingSlotsToday = Math.max(1, TIME_SLOTS.length - slotIdx);
         const dailyNet = estimateDailyNet(camp, config, preview.startConfig?.difficulty);
         const morale = Math.max(0, Math.min(100, Math.round(Number(camp.morale) || 0)));
         const moraleTier = morale >= 55 ? 'good' : (morale >= 30 ? 'warn' : 'bad');

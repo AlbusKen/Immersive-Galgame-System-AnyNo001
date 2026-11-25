@@ -70,6 +70,7 @@ const { createZeroLayerDiagnostics, registerZeroLayerRuntime, unregisterZeroLaye
 const { createZeroLayerHostAdapter } = require("src/survival/zero-layer-host-adapter.js");
 const { createZeroLayerMessageHost } = require("src/survival/zero-layer-message-host.js");
 const { createCombatChatRecord } = require("src/survival/combat-outbox-adapter.js");
+const { createCombatOutbox } = require("src/survival/combat-outbox.js");
 const { createPointsFloorRecord } = require("src/survival/points-floor-record-survival.js");
 const { createDraftsStore, createPendingFloorNoteQueue } = require("src/survival/turn-journal/drafts-store.js");
 const { replayJournal, replayWithPendingDrafts } = require("src/survival/turn-journal/replay.js");
@@ -81,6 +82,7 @@ const { createSpriteCache } = require("src/survival/sprite/cache.js");
 const { createSurvivalSpriteProvider } = require("src/survival/sprite/provider.js");
 const { buildTuku1TransitionKit, buildWastelandV1Kit } = require("src/survival/sprite/kits.js");
 const { createSpriteEditorPanel } = require("src/visual/survival/sprite-editor-panel.js");
+const { createExpeditionPanel } = require("src/visual/survival/expedition-panel.js");
 const { resolveSpriteAsset } = require("src/scene/asset-match.js");
 const { createTurnInputBar } = require("src/visual/survival/turn-input-bar.js");
 const { createZeroLayerSlotGuard } = require("src/visual/survival/zero-layer-slot-guard.js");
@@ -376,6 +378,23 @@ function bootstrapIGS(options = {}) {
                 : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
         },
     });
+    const combatOutbox = options.combatOutbox || createCombatOutbox({
+        indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
+        draftsStore,
+    });
+    void combatOutbox.hydrate?.().catch(() => {});
+    const expeditionPanel = options.expeditionPanel || createExpeditionPanel({
+        global: globalObject,
+        replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? publicApi.replayCampWithDrafts(opts)
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+        turnComposer,
+        draftsStore,
+        explorationStatus,
+        onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
+            ? publicApi.openLatestAvailable()
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+    });
     const zeroLayerRuntime = {
         logicalSource,
         secondaryLlm,
@@ -383,7 +402,7 @@ function bootstrapIGS(options = {}) {
         draftsStore,
         turnComposer,
         pendingFloorNoteQueue,
-        combatOutbox: options.combatOutbox || null,
+        combatOutbox,
         submitTurnHandler: options.submitTurnHandler || null,
     };
     registerZeroLayerRuntime(globalObject, zeroLayerRuntime);
@@ -496,7 +515,7 @@ function bootstrapIGS(options = {}) {
         diagnostics: zeroLayerDiagnostics,
     });
     const combatChatRecord = createCombatChatRecord(globalObject, {
-        outbox: options.combatOutbox || null,
+        outbox: combatOutbox,
         diagnostics: zeroLayerDiagnostics,
     });
     const combatServices = options.combatServices || createCombatServices({
@@ -806,6 +825,9 @@ function bootstrapIGS(options = {}) {
     publicApi.spriteProvider = spriteProvider;
     publicApi.spriteEditor = spriteEditor;
     publicApi.openSpriteEditor = (opts = {}) => spriteEditor.open(opts);
+    publicApi.combatOutbox = combatOutbox;
+    publicApi.expeditionPanel = expeditionPanel;
+    publicApi.openExpeditionPanel = (opts = {}) => expeditionPanel.open(opts);
     publicApi.buildSurvivorSkillCharacter = (survivor) => buildSurvivorSkillCharacter(survivor);
     publicApi.joinSurvivorNarrative = async (survivorsStateOverride = null) => {
         const api = globalObject && globalObject.AutoCardUpdaterAPI;
@@ -905,7 +927,12 @@ function bootstrapIGS(options = {}) {
     };
 
     const offLogicalSource = logicalSource.subscribe((ev) => {
-        if (!state.destroyed) events.emit('igs:logical-source-updated', ev);
+        if (!state.destroyed) {
+            events.emit('igs:logical-source-updated', ev);
+            if (ev?.snapshot?.ok === true && Array.isArray(ev.snapshot.turns)) {
+                void combatOutbox.acknowledgePublishedReports?.(ev.snapshot.turns).catch(() => {});
+            }
+        }
     });
     void logicalSource.read().catch(() => {});
     if (options.autoAttachExplorationPill !== false && globalObject?.document?.body) {
@@ -1744,6 +1771,7 @@ function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => expeditionPanel.destroy?.());
         close(() => spriteEditor.destroy?.());
         close(() => campPanel.destroy?.());
         close(() => explorationStatus.destroy?.());
@@ -95118,6 +95146,541 @@ function createCombatChatRecord(host = globalThis, deps = {}) {
 __igsDefine(exports, "createCombatChatRecord", () => createCombatChatRecord);
 __igsDefine(exports, "COMBAT_CHAT_RECORD_KEY", () => COMBAT_CHAT_RECORD_KEY);
 });
+__igsRegister("src/survival/combat-outbox.js", function(module, exports, require) {
+// 生存版战斗发件箱（计划第 15 节）：
+// - 使用 IndexedDB（库名 surv-combat-outbox，无 IDB 时降级内存）替代物理楼 extra.igsCombat，
+//   彻底满足零层物理楼数恒 1 约束；
+// - 填上第 6 步 combat-outbox-adapter.js 的 read / write 接口，支持中断后续战、战报幂等重发、
+//   以及在新回合血统中确认同 reportId 已回执后自动清理。
+const { parseTurnBlock } = require("src/survival/turn-journal/block.js");
+const COMBAT_OUTBOX_DB_NAME = 'surv-combat-outbox';
+const STATE_STORE = 'combat_states';
+const REPORT_STORE = 'pending_reports';
+
+function anchorKeyOf(anchor, key) {
+    const scope = anchor && typeof anchor === 'object'
+        ? (anchor.turnId ?? anchor.messageId ?? anchor.combatId ?? 'default')
+        : String(anchor ?? 'default');
+    return `${String(scope)}|${String(key || 'igsCombat')}`;
+}
+
+function createMemoryStorage() {
+    const states = new Map();
+    const reports = new Map();
+    return {
+        kind: 'memory',
+        async getAllStates() { return [...states.values()].map((v) => structuredClone(v)); },
+        async putState(record) { states.set(record.id, structuredClone(record)); },
+        async deleteState(id) { states.delete(id); },
+        async getAllReports() { return [...reports.values()].map((v) => structuredClone(v)); },
+        async putReport(record) { reports.set(record.reportId, structuredClone(record)); },
+        async deleteReport(reportId) { reports.delete(reportId); },
+        async clearAll() { states.clear(); reports.clear(); },
+    };
+}
+
+function createIdbStorage(idbFactory) {
+    let dbPromise = null;
+    const openDb = () => {
+        if (dbPromise) return dbPromise;
+        dbPromise = new Promise((resolve, reject) => {
+            const req = idbFactory.open(COMBAT_OUTBOX_DB_NAME, 1);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains(STATE_STORE)) {
+                    db.createObjectStore(STATE_STORE, { keyPath: 'id' });
+                }
+                if (!db.objectStoreNames.contains(REPORT_STORE)) {
+                    db.createObjectStore(REPORT_STORE, { keyPath: 'reportId' });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error('combat-outbox-idb-open-failed'));
+        });
+        return dbPromise;
+    };
+
+    const runTx = async (storeName, mode, fn) => {
+        const db = await openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(storeName, mode);
+            const store = tx.objectStore(storeName);
+            const req = fn(store);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error('combat-outbox-idb-tx-failed'));
+        });
+    };
+
+    return {
+        kind: 'indexeddb',
+        async getAllStates() { return (await runTx(STATE_STORE, 'readonly', (s) => s.getAll())) || []; },
+        async putState(record) { await runTx(STATE_STORE, 'readwrite', (s) => s.put(record)); },
+        async deleteState(id) { await runTx(STATE_STORE, 'readwrite', (s) => s.delete(id)); },
+        async getAllReports() { return (await runTx(REPORT_STORE, 'readonly', (s) => s.getAll())) || []; },
+        async putReport(record) { await runTx(REPORT_STORE, 'readwrite', (s) => s.put(record)); },
+        async deleteReport(reportId) { await runTx(REPORT_STORE, 'readwrite', (s) => s.delete(reportId)); },
+        async clearAll() {
+            await runTx(STATE_STORE, 'readwrite', (s) => s.clear());
+            await runTx(REPORT_STORE, 'readwrite', (s) => s.clear());
+        },
+    };
+}
+function createCombatOutbox({
+    indexedDB = null,
+    draftsStore = null,
+} = {}) {
+    const backend = indexedDB && typeof indexedDB.open === 'function'
+        ? createIdbStorage(indexedDB)
+        : createMemoryStorage();
+
+    // 同步热缓存：让 combat-services 的同步 read() 零延迟获取进行中的战斗存档，重启经 hydrate() 自动复原
+    const stateCache = new Map(); // id -> { id, anchor, key, value, updatedAt }
+    const reportCache = new Map(); // reportId -> { reportId, combatId, op, scope, status, attempts, updatedAt }
+    let hydrated = false;
+
+    async function hydrate() {
+        try {
+            const [states, reports] = await Promise.all([
+                backend.getAllStates(),
+                backend.getAllReports(),
+            ]);
+            stateCache.clear();
+            for (const s of states) {
+                if (s && s.id) stateCache.set(s.id, s);
+            }
+            reportCache.clear();
+            for (const r of reports) {
+                if (r && r.reportId) reportCache.set(r.reportId, r);
+            }
+            hydrated = true;
+            return { ok: true, states: stateCache.size, pendingReports: reportCache.size };
+        } catch (error) {
+            return { ok: false, reason: 'combat-outbox-hydrate-failed', message: String(error?.message || error) };
+        }
+    }
+
+    // 兼容第 6 步 combat-outbox-adapter.js 的同步 read 接口
+    function read(anchor, key) {
+        const id = anchorKeyOf(anchor, key);
+        const entry = stateCache.get(id);
+        return { ok: true, value: entry ? structuredClone(entry.value) : null };
+    }
+
+    // 兼容第 6 步 combat-outbox-adapter.js 的 write 接口（绝不触碰物理楼层或 saveChat）
+    async function write(anchor, key, patch, options = {}) {
+        const id = anchorKeyOf(anchor, key);
+        const prev = stateCache.get(id)?.value;
+        const nextValue = options.replace === true
+            ? structuredClone(patch)
+            : (prev && typeof prev === 'object' && patch && typeof patch === 'object' && !Array.isArray(patch)
+                ? { ...structuredClone(prev), ...structuredClone(patch) }
+                : structuredClone(patch));
+        const record = {
+            id,
+            anchor: anchor && typeof anchor === 'object' ? { ...anchor } : { raw: anchor ?? null },
+            key: String(key || 'igsCombat'),
+            value: nextValue,
+            updatedAt: Date.now(),
+        };
+        stateCache.set(id, record);
+        try {
+            await backend.putState(record);
+        } catch (error) {
+            return { ok: false, reason: 'combat-outbox-write-failed', message: String(error?.message || error) };
+        }
+        return { ok: true, id, value: structuredClone(nextValue) };
+    }
+
+    async function clearState(anchor, key) {
+        const id = anchorKeyOf(anchor, key);
+        stateCache.delete(id);
+        try { await backend.deleteState(id); } catch { /* ignore */ }
+        return { ok: true };
+    }
+
+    function listActiveStates() {
+        return [...stateCache.values()].map((s) => structuredClone(s));
+    }
+
+    // 写入待回执战报并幂等投递 combat-report op 至 draftsStore（同 reportId 重发不产生重复草稿）
+    async function enqueueCombatReport({
+        combatId,
+        reportId,
+        outcome,
+        used = [],
+        wounds = [],
+        growth = [],
+        scope = null,
+    } = {}) {
+        const cId = String(combatId || '').trim();
+        const rId = String(reportId || `rep_${cId}`).trim();
+        if (!cId) return { ok: false, reason: 'invalid-combat-id' };
+        const op = {
+            v: 1,
+            op: 'combat-report',
+            combatId: cId,
+            reportId: rId,
+            outcome: String(outcome || 'victory'),
+            ...(Array.isArray(used) && used.length ? { used: structuredClone(used) } : {}),
+            ...(wounds && ((Array.isArray(wounds) && wounds.length) || (!Array.isArray(wounds) && Object.keys(wounds).length))
+                ? { wounds: structuredClone(wounds) }
+                : {}),
+            ...(Array.isArray(growth) && growth.length ? { growth: structuredClone(growth) } : {}),
+        };
+
+        const existing = reportCache.get(rId);
+        const record = {
+            reportId: rId,
+            combatId: cId,
+            op,
+            scope: scope ? { ...scope } : (existing?.scope || null),
+            status: 'pending',
+            attempts: (existing?.attempts || 0) + 1,
+            updatedAt: Date.now(),
+        };
+        reportCache.set(rId, record);
+        await backend.putReport(record);
+
+        const delivery = await flushReportToDrafts(record);
+        return {
+            ok: true,
+            reportId: rId,
+            combatId: cId,
+            op,
+            duplicated: Boolean(existing),
+            deliveredToDrafts: delivery.ok,
+            skippedDuplicateInDrafts: Boolean(delivery.skippedDuplicate),
+        };
+    }
+
+    async function flushReportToDrafts(record, scopeOverride = null) {
+        const targetScope = scopeOverride || record?.scope;
+        if (!draftsStore || !targetScope) return { ok: false, reason: 'drafts-or-scope-missing' };
+        const loaded = await draftsStore.load(targetScope);
+        const alreadyInDrafts = loaded.ok && loaded.draft?.items?.some(
+            (it) => it?.op?.op === 'combat-report' && it.op.reportId === record.reportId,
+        );
+        if (alreadyInDrafts) {
+            return { ok: true, skippedDuplicate: true };
+        }
+        const enq = await draftsStore.enqueueOp(targetScope, record.op, { source: 'combat-outbox' });
+        return enq;
+    }
+
+    // 幂等重发所有未回执战报到当前草稿作用域（中断重启或切回后恢复）
+    async function resendPendingReports(scope) {
+        const results = [];
+        for (const record of reportCache.values()) {
+            record.attempts = (record.attempts || 0) + 1;
+            record.updatedAt = Date.now();
+            if (scope) record.scope = { ...scope };
+            await backend.putReport(record);
+            const res = await flushReportToDrafts(record, scope);
+            results.push({ reportId: record.reportId, combatId: record.combatId, ...res });
+        }
+        return { ok: true, count: results.length, results };
+    }
+
+    // 扫描已发布的逻辑血统：凡同 reportId 已出现在任何回合的 <surv-turn> 中，即视为已回执并自动清理！
+    async function acknowledgePublishedReports(turns = []) {
+        const publishedIds = new Set();
+        for (const turn of Array.isArray(turns) ? turns : []) {
+            const parsed = parseTurnBlock(turn?.input ?? '');
+            if (!parsed.ok || !parsed.hasBlock) continue;
+            for (const op of parsed.ops || []) {
+                if (op && op.op === 'combat-report' && op.reportId) {
+                    publishedIds.add(String(op.reportId));
+                }
+            }
+        }
+
+        const cleaned = [];
+        for (const rId of [...reportCache.keys()]) {
+            if (!publishedIds.has(rId)) continue;
+            const rec = reportCache.get(rId);
+            reportCache.delete(rId);
+            await backend.deleteReport(rId);
+            // 同步清理该场战斗的进行中状态
+            for (const [sId, sRec] of [...stateCache.entries()]) {
+                if (sRec?.anchor?.combatId === rec.combatId || sRec?.value?.combatId === rec.combatId) {
+                    stateCache.delete(sId);
+                    await backend.deleteState(sId);
+                }
+            }
+            cleaned.push(rId);
+        }
+        return { ok: true, cleaned, remaining: reportCache.size };
+    }
+
+    function listPendingReports() {
+        return [...reportCache.values()].map((r) => structuredClone(r));
+    }
+
+    async function clearAll() {
+        stateCache.clear();
+        reportCache.clear();
+        await backend.clearAll();
+        return { ok: true };
+    }
+
+    return {
+        backendKind: backend.kind,
+        isHydrated: () => hydrated,
+        hydrate,
+        read,
+        write,
+        clearState,
+        listActiveStates,
+        enqueueCombatReport,
+        resendPendingReports,
+        acknowledgePublishedReports,
+        listPendingReports,
+        clearAll,
+    };
+}
+
+__igsDefine(exports, "createCombatOutbox", () => createCombatOutbox);
+__igsDefine(exports, "COMBAT_OUTBOX_DB_NAME", () => COMBAT_OUTBOX_DB_NAME);
+});
+__igsRegister("src/survival/turn-journal/block.js", function(module, exports, require) {
+// 回合日志块解析与生成：<surv-turn v="1" batch="b_xxx">{"ops":[...],"brief":"…"}</surv-turn>
+// 约束：
+// 1. 玩家文本中的任何 <surv-turn / </surv-turn 字样一律清除，防伪造注入；
+// 2. 遇到未知高版本（v > 1）、多块注入、未闭合块或 JSON 损坏一律 fail-closed；
+// 3. brief 上限 600 字；块体 JSON 仅允许 ops 与 brief 两个顶层键。
+const SURV_TURN_BLOCK_VERSION = 1;
+const BRIEF_MAX_CHARS = 600;
+
+const BATCH_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
+const FULL_BLOCK_RE = /<surv-turn\b([^>]*)>([\s\S]*?)<\/surv-turn\s*>/gi;
+const ANY_TAG_OPEN_RE = /<surv-turn\b[^>]*>?/gi;
+const ANY_TAG_CLOSE_RE = /<\/surv-turn\s*>/gi;
+const ATTR_RE = /\b([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+
+function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// 彻底剥离玩家输入里的任何 <surv-turn> 完整块、半截开标签或闭标签
+function stripSurvTurnTags(text) {
+    let cleaned = String(text ?? '');
+    // 先剥完整成对块，再剥残留开/闭标签与零散 <surv-turn 字样
+    cleaned = cleaned.replace(FULL_BLOCK_RE, '');
+    cleaned = cleaned.replace(ANY_TAG_OPEN_RE, '');
+    cleaned = cleaned.replace(ANY_TAG_CLOSE_RE, '');
+    cleaned = cleaned.replace(/<\/?\s*surv-turn\b/gi, '');
+    return cleaned.replace(/\n{3,}/g, '\n\n').trim();
+}
+function clampBrief(brief, maxChars = BRIEF_MAX_CHARS) {
+    const clean = stripSurvTurnTags(String(brief ?? '')).replace(/\r\n?/g, '\n').trim();
+    if (clean.length <= maxChars) return { text: clean, truncated: false };
+    return { text: clean.slice(0, maxChars), truncated: true };
+}
+function generateBatchId(now = Date.now(), rand = Math.random) {
+    const ts = Math.max(0, Math.floor(Number(now) || Date.now())).toString(36);
+    const r = Math.floor((typeof rand === 'function' ? rand() : Math.random()) * 0xffffffff)
+        .toString(36)
+        .padStart(6, '0');
+    return `b_${ts}_${r}`;
+}
+function formatTurnBlock({ version = SURV_TURN_BLOCK_VERSION, batchId, ops = [], brief = '' } = {}) {
+    if (!Number.isInteger(version) || version !== SURV_TURN_BLOCK_VERSION) {
+        return {
+            ok: false,
+            reason: version > SURV_TURN_BLOCK_VERSION ? 'unsupported-block-version' : 'invalid-block-version',
+            version,
+        };
+    }
+    const cleanBatch = String(batchId || '').trim();
+    if (!BATCH_ID_RE.test(cleanBatch)) {
+        return { ok: false, reason: 'invalid-batch-id', batchId: cleanBatch };
+    }
+    if (!Array.isArray(ops)) {
+        return { ok: false, reason: 'invalid-ops-list' };
+    }
+    const briefRes = clampBrief(brief);
+    const payload = { ops, brief: briefRes.text };
+    // 防闭合标签注入：将 JSON 字符串内的 "</" 转义为 "<\/"（完全符合 RFC 8259 JSON）
+    const json = JSON.stringify(payload).replace(/<\//g, '<\\/');
+    return {
+        ok: true,
+        version: SURV_TURN_BLOCK_VERSION,
+        batchId: cleanBatch,
+        briefTruncated: briefRes.truncated,
+        brief: briefRes.text,
+        block: `<surv-turn v="${SURV_TURN_BLOCK_VERSION}" batch="${cleanBatch}">${json}</surv-turn>`,
+    };
+}
+
+function parseAttributes(attrText) {
+    const attrs = {};
+    let match;
+    ATTR_RE.lastIndex = 0;
+    while ((match = ATTR_RE.exec(String(attrText || '')))) {
+        const key = match[1].toLowerCase();
+        attrs[key] = match[2] ?? match[3] ?? match[4] ?? '';
+    }
+    return attrs;
+}
+function parseTurnBlock(input) {
+    const source = String(input ?? '');
+    FULL_BLOCK_RE.lastIndex = 0;
+    const matches = [...source.matchAll(FULL_BLOCK_RE)];
+
+    if (matches.length === 0) {
+        if (/<\/?\s*surv-turn\b/i.test(source)) {
+            return {
+                ok: false,
+                reason: 'malformed-turn-block',
+                message: '发现未闭合或格式损坏的 <surv-turn> 块。',
+                playerText: stripSurvTurnTags(source),
+            };
+        }
+        return {
+            ok: true,
+            hasBlock: false,
+            version: null,
+            batchId: null,
+            ops: [],
+            brief: '',
+            playerText: source.trim(),
+            rawBlock: '',
+        };
+    }
+
+    if (matches.length > 1) {
+        return {
+            ok: false,
+            reason: 'multiple-turn-blocks',
+            message: `单回合输入中出现 ${matches.length} 个 <surv-turn> 块，已拒收。`,
+            playerText: stripSurvTurnTags(source),
+        };
+    }
+
+    const match = matches[0];
+    const rawBlock = match[0];
+    const attrs = parseAttributes(match[1]);
+    const bodyText = String(match[2] || '').trim();
+    const withoutBlock = `${source.slice(0, match.index)}${source.slice(match.index + rawBlock.length)}`;
+
+    // 移除唯一合法块后，如果还残留任何 <surv-turn 标签碎片，属于损坏/注入，fail-closed
+    if (/<\/?\s*surv-turn\b/i.test(withoutBlock)) {
+        return {
+            ok: false,
+            reason: 'malformed-turn-block',
+            message: '输入中存在多余或未闭合的 <surv-turn> 标签碎片。',
+            playerText: stripSurvTurnTags(withoutBlock),
+        };
+    }
+
+    const rawVersion = attrs.v;
+    const version = rawVersion != null && /^\d+$/.test(rawVersion) ? Number(rawVersion) : NaN;
+    if (!Number.isInteger(version) || version < 1) {
+        return {
+            ok: false,
+            reason: 'invalid-block-version',
+            message: `无效的程序块版本：${String(rawVersion ?? '')}`,
+            playerText: withoutBlock.trim(),
+        };
+    }
+    if (version > SURV_TURN_BLOCK_VERSION) {
+        return {
+            ok: false,
+            reason: 'unsupported-block-version',
+            version,
+            message: `遇到未知高版本程序块 v="${version}"（仅支持 v="${SURV_TURN_BLOCK_VERSION}"），已停写。`,
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    const batchId = String(attrs.batch || '').trim();
+    if (!BATCH_ID_RE.test(batchId)) {
+        return {
+            ok: false,
+            reason: 'invalid-batch-id',
+            message: '程序块缺少有效 batch 属性。',
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    let parsed;
+    try {
+        parsed = JSON.parse(bodyText);
+    } catch {
+        return {
+            ok: false,
+            reason: 'corrupt-block-json',
+            message: '程序块 JSON 解析失败。',
+            batchId,
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    if (!isPlainObject(parsed)) {
+        return {
+            ok: false,
+            reason: 'invalid-block-shape',
+            message: '程序块内容必须为 JSON 对象。',
+            batchId,
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    const allowedTopKeys = new Set(['ops', 'brief']);
+    for (const key of Object.keys(parsed)) {
+        if (!allowedTopKeys.has(key)) {
+            return {
+                ok: false,
+                reason: 'invalid-block-shape',
+                field: key,
+                message: `程序块包含未知顶层字段：${key}`,
+                batchId,
+                playerText: withoutBlock.trim(),
+            };
+        }
+    }
+
+    if (!Array.isArray(parsed.ops)) {
+        return {
+            ok: false,
+            reason: 'invalid-block-shape',
+            field: 'ops',
+            message: '程序块 ops 必须为数组。',
+            batchId,
+            playerText: withoutBlock.trim(),
+        };
+    }
+    if (parsed.brief !== undefined && typeof parsed.brief !== 'string') {
+        return {
+            ok: false,
+            reason: 'invalid-block-shape',
+            field: 'brief',
+            message: '程序块 brief 必须为字符串。',
+            batchId,
+            playerText: withoutBlock.trim(),
+        };
+    }
+
+    return {
+        ok: true,
+        hasBlock: true,
+        version,
+        batchId,
+        ops: parsed.ops,
+        brief: String(parsed.brief ?? ''),
+        playerText: withoutBlock.trim(),
+        rawBlock,
+    };
+}
+
+__igsDefine(exports, "stripSurvTurnTags", () => stripSurvTurnTags);
+__igsDefine(exports, "clampBrief", () => clampBrief);
+__igsDefine(exports, "generateBatchId", () => generateBatchId);
+__igsDefine(exports, "formatTurnBlock", () => formatTurnBlock);
+__igsDefine(exports, "parseTurnBlock", () => parseTurnBlock);
+__igsDefine(exports, "SURV_TURN_BLOCK_VERSION", () => SURV_TURN_BLOCK_VERSION);
+__igsDefine(exports, "BRIEF_MAX_CHARS", () => BRIEF_MAX_CHARS);
+});
 __igsRegister("src/survival/points-floor-record-survival.js", function(module, exports, require) {
 // 生存版积分楼层锚点替代模块（替换 host/points-floor-record.js）：
 // 零层模式下绝不向物理楼层写 extra.igs_points_uid 或调用 saveChat()；
@@ -95741,245 +96304,6 @@ __igsDefine(exports, "validateOps", () => validateOps);
 __igsDefine(exports, "OP_SCHEMA_VERSION", () => OP_SCHEMA_VERSION);
 __igsDefine(exports, "SUPPORTED_OPS", () => SUPPORTED_OPS);
 });
-__igsRegister("src/survival/turn-journal/block.js", function(module, exports, require) {
-// 回合日志块解析与生成：<surv-turn v="1" batch="b_xxx">{"ops":[...],"brief":"…"}</surv-turn>
-// 约束：
-// 1. 玩家文本中的任何 <surv-turn / </surv-turn 字样一律清除，防伪造注入；
-// 2. 遇到未知高版本（v > 1）、多块注入、未闭合块或 JSON 损坏一律 fail-closed；
-// 3. brief 上限 600 字；块体 JSON 仅允许 ops 与 brief 两个顶层键。
-const SURV_TURN_BLOCK_VERSION = 1;
-const BRIEF_MAX_CHARS = 600;
-
-const BATCH_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
-const FULL_BLOCK_RE = /<surv-turn\b([^>]*)>([\s\S]*?)<\/surv-turn\s*>/gi;
-const ANY_TAG_OPEN_RE = /<surv-turn\b[^>]*>?/gi;
-const ANY_TAG_CLOSE_RE = /<\/surv-turn\s*>/gi;
-const ATTR_RE = /\b([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-
-function isPlainObject(value) {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-// 彻底剥离玩家输入里的任何 <surv-turn> 完整块、半截开标签或闭标签
-function stripSurvTurnTags(text) {
-    let cleaned = String(text ?? '');
-    // 先剥完整成对块，再剥残留开/闭标签与零散 <surv-turn 字样
-    cleaned = cleaned.replace(FULL_BLOCK_RE, '');
-    cleaned = cleaned.replace(ANY_TAG_OPEN_RE, '');
-    cleaned = cleaned.replace(ANY_TAG_CLOSE_RE, '');
-    cleaned = cleaned.replace(/<\/?\s*surv-turn\b/gi, '');
-    return cleaned.replace(/\n{3,}/g, '\n\n').trim();
-}
-function clampBrief(brief, maxChars = BRIEF_MAX_CHARS) {
-    const clean = stripSurvTurnTags(String(brief ?? '')).replace(/\r\n?/g, '\n').trim();
-    if (clean.length <= maxChars) return { text: clean, truncated: false };
-    return { text: clean.slice(0, maxChars), truncated: true };
-}
-function generateBatchId(now = Date.now(), rand = Math.random) {
-    const ts = Math.max(0, Math.floor(Number(now) || Date.now())).toString(36);
-    const r = Math.floor((typeof rand === 'function' ? rand() : Math.random()) * 0xffffffff)
-        .toString(36)
-        .padStart(6, '0');
-    return `b_${ts}_${r}`;
-}
-function formatTurnBlock({ version = SURV_TURN_BLOCK_VERSION, batchId, ops = [], brief = '' } = {}) {
-    if (!Number.isInteger(version) || version !== SURV_TURN_BLOCK_VERSION) {
-        return {
-            ok: false,
-            reason: version > SURV_TURN_BLOCK_VERSION ? 'unsupported-block-version' : 'invalid-block-version',
-            version,
-        };
-    }
-    const cleanBatch = String(batchId || '').trim();
-    if (!BATCH_ID_RE.test(cleanBatch)) {
-        return { ok: false, reason: 'invalid-batch-id', batchId: cleanBatch };
-    }
-    if (!Array.isArray(ops)) {
-        return { ok: false, reason: 'invalid-ops-list' };
-    }
-    const briefRes = clampBrief(brief);
-    const payload = { ops, brief: briefRes.text };
-    // 防闭合标签注入：将 JSON 字符串内的 "</" 转义为 "<\/"（完全符合 RFC 8259 JSON）
-    const json = JSON.stringify(payload).replace(/<\//g, '<\\/');
-    return {
-        ok: true,
-        version: SURV_TURN_BLOCK_VERSION,
-        batchId: cleanBatch,
-        briefTruncated: briefRes.truncated,
-        brief: briefRes.text,
-        block: `<surv-turn v="${SURV_TURN_BLOCK_VERSION}" batch="${cleanBatch}">${json}</surv-turn>`,
-    };
-}
-
-function parseAttributes(attrText) {
-    const attrs = {};
-    let match;
-    ATTR_RE.lastIndex = 0;
-    while ((match = ATTR_RE.exec(String(attrText || '')))) {
-        const key = match[1].toLowerCase();
-        attrs[key] = match[2] ?? match[3] ?? match[4] ?? '';
-    }
-    return attrs;
-}
-function parseTurnBlock(input) {
-    const source = String(input ?? '');
-    FULL_BLOCK_RE.lastIndex = 0;
-    const matches = [...source.matchAll(FULL_BLOCK_RE)];
-
-    if (matches.length === 0) {
-        if (/<\/?\s*surv-turn\b/i.test(source)) {
-            return {
-                ok: false,
-                reason: 'malformed-turn-block',
-                message: '发现未闭合或格式损坏的 <surv-turn> 块。',
-                playerText: stripSurvTurnTags(source),
-            };
-        }
-        return {
-            ok: true,
-            hasBlock: false,
-            version: null,
-            batchId: null,
-            ops: [],
-            brief: '',
-            playerText: source.trim(),
-            rawBlock: '',
-        };
-    }
-
-    if (matches.length > 1) {
-        return {
-            ok: false,
-            reason: 'multiple-turn-blocks',
-            message: `单回合输入中出现 ${matches.length} 个 <surv-turn> 块，已拒收。`,
-            playerText: stripSurvTurnTags(source),
-        };
-    }
-
-    const match = matches[0];
-    const rawBlock = match[0];
-    const attrs = parseAttributes(match[1]);
-    const bodyText = String(match[2] || '').trim();
-    const withoutBlock = `${source.slice(0, match.index)}${source.slice(match.index + rawBlock.length)}`;
-
-    // 移除唯一合法块后，如果还残留任何 <surv-turn 标签碎片，属于损坏/注入，fail-closed
-    if (/<\/?\s*surv-turn\b/i.test(withoutBlock)) {
-        return {
-            ok: false,
-            reason: 'malformed-turn-block',
-            message: '输入中存在多余或未闭合的 <surv-turn> 标签碎片。',
-            playerText: stripSurvTurnTags(withoutBlock),
-        };
-    }
-
-    const rawVersion = attrs.v;
-    const version = rawVersion != null && /^\d+$/.test(rawVersion) ? Number(rawVersion) : NaN;
-    if (!Number.isInteger(version) || version < 1) {
-        return {
-            ok: false,
-            reason: 'invalid-block-version',
-            message: `无效的程序块版本：${String(rawVersion ?? '')}`,
-            playerText: withoutBlock.trim(),
-        };
-    }
-    if (version > SURV_TURN_BLOCK_VERSION) {
-        return {
-            ok: false,
-            reason: 'unsupported-block-version',
-            version,
-            message: `遇到未知高版本程序块 v="${version}"（仅支持 v="${SURV_TURN_BLOCK_VERSION}"），已停写。`,
-            playerText: withoutBlock.trim(),
-        };
-    }
-
-    const batchId = String(attrs.batch || '').trim();
-    if (!BATCH_ID_RE.test(batchId)) {
-        return {
-            ok: false,
-            reason: 'invalid-batch-id',
-            message: '程序块缺少有效 batch 属性。',
-            playerText: withoutBlock.trim(),
-        };
-    }
-
-    let parsed;
-    try {
-        parsed = JSON.parse(bodyText);
-    } catch {
-        return {
-            ok: false,
-            reason: 'corrupt-block-json',
-            message: '程序块 JSON 解析失败。',
-            batchId,
-            playerText: withoutBlock.trim(),
-        };
-    }
-
-    if (!isPlainObject(parsed)) {
-        return {
-            ok: false,
-            reason: 'invalid-block-shape',
-            message: '程序块内容必须为 JSON 对象。',
-            batchId,
-            playerText: withoutBlock.trim(),
-        };
-    }
-
-    const allowedTopKeys = new Set(['ops', 'brief']);
-    for (const key of Object.keys(parsed)) {
-        if (!allowedTopKeys.has(key)) {
-            return {
-                ok: false,
-                reason: 'invalid-block-shape',
-                field: key,
-                message: `程序块包含未知顶层字段：${key}`,
-                batchId,
-                playerText: withoutBlock.trim(),
-            };
-        }
-    }
-
-    if (!Array.isArray(parsed.ops)) {
-        return {
-            ok: false,
-            reason: 'invalid-block-shape',
-            field: 'ops',
-            message: '程序块 ops 必须为数组。',
-            batchId,
-            playerText: withoutBlock.trim(),
-        };
-    }
-    if (parsed.brief !== undefined && typeof parsed.brief !== 'string') {
-        return {
-            ok: false,
-            reason: 'invalid-block-shape',
-            field: 'brief',
-            message: '程序块 brief 必须为字符串。',
-            batchId,
-            playerText: withoutBlock.trim(),
-        };
-    }
-
-    return {
-        ok: true,
-        hasBlock: true,
-        version,
-        batchId,
-        ops: parsed.ops,
-        brief: String(parsed.brief ?? ''),
-        playerText: withoutBlock.trim(),
-        rawBlock,
-    };
-}
-
-__igsDefine(exports, "stripSurvTurnTags", () => stripSurvTurnTags);
-__igsDefine(exports, "clampBrief", () => clampBrief);
-__igsDefine(exports, "generateBatchId", () => generateBatchId);
-__igsDefine(exports, "formatTurnBlock", () => formatTurnBlock);
-__igsDefine(exports, "parseTurnBlock", () => parseTurnBlock);
-__igsDefine(exports, "SURV_TURN_BLOCK_VERSION", () => SURV_TURN_BLOCK_VERSION);
-__igsDefine(exports, "BRIEF_MAX_CHARS", () => BRIEF_MAX_CHARS);
-});
 __igsRegister("src/survival/turn-journal/replay.js", function(module, exports, require) {
 // 回合日志重放核心：纯函数 replayJournal(lineageOrTurns, config, handlers)。
 // 严格顺序：按血统每回合先处理 input ops，再处理 body 标签；
@@ -95989,6 +96313,7 @@ const { extractJournalLineage } = require("src/survival/turn-journal/lineage.js"
 const { applyBodyTimeTags, applyClockOp, createInitialClock } = require("src/survival/clock.js");
 const { applyBodyResourceTags, applyBuildCancel, applyBuildStart, applyBuildUpgrade, applyCampAssign, applyCampTrade, applyCampUnassign, createInitialCampState, formatCampBrief, recomputeCampDerived, settleCampDay } = require("src/survival/camp-engine.js");
 const { applyBodyFavorTags, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, canAssignSurvivorToCamp, createInitialSurvivorsState } = require("src/survival/survivor-engine.js");
+const { applyCombatReportOp, applyExpeditionChoice, applyExpeditionDepart, settleDueDelegatedExpeditions } = require("src/survival/expedition-planner.js");
 const SURV_TAG_RE = /\[surv:(time|res|favor)\|([^\]]+)\]/gi;
 function parseBodySurvivalTags(body) {
     const text = String(body ?? '');
@@ -96109,6 +96434,22 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'expedition-depart') {
+            const res = applyExpeditionDepart(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'expedition-choice') {
+            const res = applyExpeditionChoice(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'combat-report') {
+            state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
+            const res = applyCombatReportOp(state, config, op, ctx);
+            recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
         if (op.op === 'clock') {
             const step = applyClockOp(state.clock, op);
             if (!step.ok) return step;
@@ -96127,6 +96468,8 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 state.pendingBriefLines = settled.state.pendingBriefLines;
                 state.dayReports.push(settled.report);
             }
+            settleDueDelegatedExpeditions(state, config, { getAbilityScore });
+            recomputeCampDerived(state.camp, config, campCtx);
             return { ok: true };
         }
     }
@@ -96299,6 +96642,7 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.pendingBriefLines = settled.state.pendingBriefLines;
                     state.dayReports.push(settled.report);
                 }
+                settleDueDelegatedExpeditions(state, config, { getAbilityScore });
             }
             recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
         }
@@ -98344,6 +98688,1110 @@ __igsDefine(exports, "applyBodyFavorTags", () => applyBodyFavorTags);
 __igsDefine(exports, "buildSurvivorSkillCharacter", () => buildSurvivorSkillCharacter);
 __igsDefine(exports, "joinSurvivorNarrativeTable", () => joinSurvivorNarrativeTable);
 __igsDefine(exports, "SURVIVOR_STATUSES", () => SURVIVOR_STATUSES);
+});
+__igsRegister("src/survival/expedition-planner.js", function(module, exports, require) {
+// 外出规划、本地遭遇战桥接与小队代行结算引擎（设计第 11 节 / 计划第 15 节）。
+// 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
+const { applyResourceChange, getResourceDefsMap } = require("src/survival/camp-engine.js");
+const { applySurvivorMeet, applySurvivorWounds, buildSurvivorSkillCharacter, deriveDefaultAbilities } = require("src/survival/survivor-engine.js");
+const { TIME_SLOTS } = require("src/survival/clock.js");
+const { buildWastelandV1Kit } = require("src/survival/sprite/kits.js");
+const { rollRecipe } = require("src/survival/sprite/recipe.js");
+function hashFnv1a(str) {
+    let h = 2166136261 >>> 0;
+    const text = String(str ?? '');
+    for (let i = 0; i < text.length; i += 1) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+}
+
+function createPrng(seedText) {
+    let a = hashFnv1a(seedText) || 0x9e3779b9;
+    return function next() {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+function dangerToTier(danger) {
+    const d = Number(danger) || 1;
+    if (d <= 1) return 'weak';
+    if (d === 2) return 'normal';
+    if (d === 3) return 'elite';
+    return 'boss';
+}
+
+// 计划第 15 节约定：combatId = hash(turnId|expId|index)
+function computeExpeditionCombatId(turnId, expId, index) {
+    const hex = hashFnv1a(`${String(turnId || 't0')}|${String(expId || 'exp')}|${Number(index) || 0}`)
+        .toString(16)
+        .padStart(8, '0');
+    return `surv_cbt_${hex}`;
+}
+
+function weightedPick(list, rand) {
+    const total = list.reduce((s, x) => s + Math.max(1, Number(x.weight) || 1), 0);
+    let r = rand() * total;
+    for (const item of list) {
+        r -= Math.max(1, Number(item.weight) || 1);
+        if (r <= 0) return item;
+    }
+    return list[list.length - 1] || null;
+}
+
+function rollLootBundle(dest, rand, mult = 1) {
+    const out = {};
+    const table = Array.isArray(dest?.lootTable) ? dest.lootTable : [];
+    if (!table.length) return out;
+    const rolls = 1 + (rand() < 0.55 ? 1 : 0);
+    for (let i = 0; i < rolls; i += 1) {
+        const entry = weightedPick(table, rand);
+        if (!entry) continue;
+        const span = Math.max(0, entry.max - entry.min);
+        const amt = Math.max(1, Math.round((entry.min + Math.floor(rand() * (span + 1))) * mult));
+        out[entry.resource] = (out[entry.resource] || 0) + amt;
+    }
+    return out;
+}
+
+const SURVIVOR_NAME_POOL = Object.freeze(['林晚', '周野', '沈青', '老陈', '阿九', '江宁', '韩澈', '白露', '唐骁', '许禾']);
+
+// 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId)
+function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0') {
+    if (!dest || typeof dest !== 'object') {
+        return { ok: false, reason: 'destination-missing', nodes: [] };
+    }
+    const seedStr = String(seed || 't0|exp0');
+    const [turnIdPart, expIdPart] = seedStr.includes('|') ? seedStr.split('|') : ['t0', seedStr];
+    const rand = createPrng(`plan|${seedStr}|${dest.id}`);
+    const nodeCount = Math.min(4, Math.max(2, (Number(dest.travelSlots) || 1) + 1));
+    const danger = Number(dest.danger) || 1;
+    const enemyChance = Math.min(0.85, 0.25 + danger * 0.14);
+    const survChance = Number.isFinite(dest.survivorChance) ? dest.survivorChance : 0.25;
+    const nodes = [];
+
+    let hasEnemy = false;
+    let hasLoot = false;
+
+    for (let index = 0; index < nodeCount; index += 1) {
+        const roll = rand();
+        let kind;
+        if (index === nodeCount - 1 && !hasLoot) {
+            kind = 'loot';
+        } else if (index === 0 && danger >= 2 && roll < enemyChance) {
+            kind = 'enemy';
+        } else if (roll < enemyChance && !hasEnemy && Array.isArray(dest.enemyPool) && dest.enemyPool.length > 0) {
+            kind = 'enemy';
+        } else if (roll < enemyChance + survChance) {
+            kind = 'survivor';
+        } else {
+            kind = 'loot';
+        }
+
+        if (kind === 'enemy') {
+            hasEnemy = true;
+            const pool = Array.isArray(dest.enemyPool) && dest.enemyPool.length ? dest.enemyPool : ['荒原掠夺者'];
+            const enemyName = pool[Math.floor(rand() * pool.length) % pool.length];
+            const tier = dangerToTier(danger);
+            const combatId = computeExpeditionCombatId(turnIdPart, expIdPart, index);
+            const rewardLoot = rollLootBundle(dest, rand, 1.15);
+            nodes.push({
+                index,
+                kind: 'enemy',
+                title: `遭遇敌情：${enemyName}`,
+                enemyName,
+                enemyTier: tier,
+                danger,
+                combatId,
+                rewardLoot,
+                resolved: false,
+                outcome: null,
+                brief: `在${dest.name}节点#${index + 1}遭遇${enemyName}（危险档 ${tier}，战斗ID ${combatId}）。`,
+            });
+        } else if (kind === 'survivor') {
+            const sHash = hashFnv1a(`${seedStr}|surv|${index}`).toString(36).slice(0, 6);
+            const survivorId = `s_${sHash}`;
+            const name = SURVIVOR_NAME_POOL[Math.floor(rand() * SURVIVOR_NAME_POOL.length) % SURVIVOR_NAME_POOL.length];
+            const kit = buildWastelandV1Kit();
+            const recipe = rollRecipe(kit, { seed: `${seedStr}|${survivorId}` }).recipe;
+            nodes.push({
+                index,
+                kind: 'survivor',
+                title: `偶遇幸存者：${name}`,
+                survivorId,
+                survivorName: name,
+                recipe,
+                resolved: false,
+                brief: `在${dest.name}节点#${index + 1}发现幸存者「${name}」（${survivorId}），可选择接触或绕行。`,
+            });
+        } else {
+            hasLoot = true;
+            const loot = rollLootBundle(dest, rand, 1);
+            const lootText = Object.entries(loot).map(([k, v]) => `${k}+${v}`).join('、') || '零散补给';
+            nodes.push({
+                index,
+                kind: 'loot',
+                title: `搜刮点：${dest.name}补给`,
+                loot,
+                resolved: false,
+                brief: `在${dest.name}节点#${index + 1}发现可搜刮物资（${lootText}）。`,
+            });
+        }
+    }
+
+    return {
+        ok: true,
+        seed: seedStr,
+        destId: dest.id,
+        destName: dest.name,
+        danger,
+        travelSlots: Number(dest.travelSlots) || 1,
+        squad: Array.isArray(squad) ? [...squad] : [],
+        departedAt: { day: clock.day || 1, slotIndex: clock.slotIndex || 0 },
+        nodes,
+    };
+}
+
+function getSlotTotal(clock) {
+    if (Number.isInteger(clock?.totalSlots)) return clock.totalSlots;
+    const slot = Number.isInteger(clock?.slot) ? clock.slot : (Number(clock?.slotIndex) || 0);
+    return ((Number(clock?.day) || 1) - 1) * TIME_SLOTS.length + slot;
+}
+
+function computeSquadPower(state, squadIds, getAbilityScore) {
+    let total = 0;
+    for (const id of squadIds) {
+        const surv = state?.survivors?.byId?.[id];
+        const ab = surv?.abilities || deriveDefaultAbilities(id, state?.startConfig?.seed || 'default');
+        const str = (typeof getAbilityScore === 'function' ? getAbilityScore(id, 'str') : null) ?? ab.str ?? 10;
+        const dex = (typeof getAbilityScore === 'function' ? getAbilityScore(id, 'dex') : null) ?? ab.dex ?? 10;
+        const con = (typeof getAbilityScore === 'function' ? getAbilityScore(id, 'con') : null) ?? ab.con ?? 10;
+        const woundPenalty = (surv?.wounds?.length || 0) * 6;
+        total += Math.max(8, str * 1.4 + dex * 1.1 + con * 1.0 - woundPenalty);
+    }
+    return Math.round(total);
+}
+
+// 1. expedition-depart: 主角亲征（立即进入节点流）或小队代行（登记 ETA 到期程序结算）
+function applyExpeditionDepart(state, config, op, ctx = {}) {
+    if (!state.expeditions) state.expeditions = { byId: {}, ops: [] };
+    const dest = (config?.destinations || []).find((d) => d.id === op.destId);
+    if (!dest) {
+        return { ok: false, reason: 'destination-not-found', message: `未知目的地：${op.destId}` };
+    }
+    if (state.expeditions.byId[op.expId]) {
+        return { ok: false, reason: 'expedition-already-exists', message: `外出任务 ${op.expId} 已存在` };
+    }
+
+    const squad = Array.from(new Set([op.leader, ...(Array.isArray(op.squad) ? op.squad : [])].filter(Boolean)));
+    // 校验出征成员状态（非 lead 的已登记角色必须是存活 member 且未在另一支在途小队）
+    for (const mId of squad) {
+        if (mId === 'lead') continue;
+        const surv = state.survivors?.byId?.[mId];
+        if (surv && surv.status !== 'member') {
+            return { ok: false, reason: 'expedition-non-member', message: `${surv.name} 不是营地成员，无法派遣` };
+        }
+        for (const existing of Object.values(state.expeditions.byId)) {
+            if (existing.status === 'active' && existing.squad.includes(mId)) {
+                return { ok: false, reason: 'member-already-on-expedition', message: `${mId} 已在另一支外出小队中` };
+            }
+        }
+    }
+
+    // 临时解除出征人员营地岗位
+    for (const mId of squad) {
+        if (state.camp?.assignments && Object.prototype.hasOwnProperty.call(state.camp.assignments, mId)) {
+            delete state.camp.assignments[mId];
+        }
+    }
+
+    const seed = `${ctx.turnId || 't0'}|${op.expId}`;
+    const plan = planExpedition(dest, squad, state.clock, seed);
+    const isDelegated = op.leader !== 'lead';
+    const nowSlot = getSlotTotal(state.clock);
+    const etaSlot = nowSlot + Math.max(1, dest.travelSlots || 1);
+
+    const record = {
+        expId: op.expId,
+        destId: dest.id,
+        destName: dest.name,
+        leader: op.leader,
+        squad,
+        mode: isDelegated ? 'delegated' : 'led',
+        status: 'active', // 'active' | 'returned' | 'failed'
+        seed,
+        departedTurnId: ctx.turnId || 't0',
+        departedSlot: nowSlot,
+        etaSlot,
+        currentNodeIndex: 0,
+        nodes: plan.nodes,
+        collectedLoot: {},
+        pendingEncounter: null,
+        summary: '',
+    };
+
+    // 若为主角亲征且首节点是 enemy，立即准备本地遭遇战上下文（附带助战成员 skill-character）
+    if (!isDelegated && record.nodes[0]?.kind === 'enemy') {
+        record.pendingEncounter = buildEncounterContext(state, record, record.nodes[0]);
+    }
+
+    state.expeditions.byId[op.expId] = record;
+    state.expeditions.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    if (!state.pendingBriefLines) state.pendingBriefLines = [];
+    if (!isDelegated && record.nodes[0]) {
+        state.pendingBriefLines.push(record.nodes[0].brief);
+    } else if (isDelegated) {
+        state.pendingBriefLines.push(`外派小队（${squad.join('、')}）已出发前往${dest.name}，预计 ${dest.travelSlots} 段后归队。`);
+    }
+
+    return { ok: true, expedition: record };
+}
+function buildEncounterContext(state, expedition, node) {
+    const allies = [];
+    for (const mId of expedition.squad || []) {
+        if (mId === 'lead') continue;
+        const surv = state?.survivors?.byId?.[mId];
+        if (!surv || surv.status !== 'member') continue;
+        const built = buildSurvivorSkillCharacter(surv);
+        if (built.ok) allies.push(built.profile);
+    }
+    return {
+        expId: expedition.expId,
+        destId: expedition.destId,
+        destName: expedition.destName,
+        nodeIndex: node.index,
+        combatId: node.combatId,
+        enemyName: node.enemyName,
+        enemyTier: node.enemyTier,
+        danger: node.danger,
+        allies,
+        resolved: false,
+    };
+}
+
+function advanceExpeditionNode(state, expedition) {
+    expedition.pendingEncounter = null;
+    const nextIdx = expedition.currentNodeIndex + 1;
+    if (nextIdx >= expedition.nodes.length) {
+        expedition.status = 'returned';
+        expedition.summary = `完成${expedition.destName}探索并安全归队。`;
+        if (!state.pendingBriefLines) state.pendingBriefLines = [];
+        state.pendingBriefLines.push(expedition.summary);
+        return;
+    }
+    expedition.currentNodeIndex = nextIdx;
+    const nextNode = expedition.nodes[nextIdx];
+    if (nextNode?.kind === 'enemy') {
+        expedition.pendingEncounter = buildEncounterContext(state, expedition, nextNode);
+    }
+    if (nextNode?.brief) {
+        if (!state.pendingBriefLines) state.pendingBriefLines = [];
+        state.pendingBriefLines.push(nextNode.brief);
+    }
+}
+
+// 2. expedition-choice: 推进主角亲征中的节点选择（loot / survivor / enemy 绕行或迎战）
+function applyExpeditionChoice(state, config, op, ctx = {}) {
+    const exp = state.expeditions?.byId?.[op.expId];
+    if (!exp) return { ok: false, reason: 'expedition-not-found', message: `外出任务不存在：${op.expId}` };
+    if (exp.status !== 'active') return { ok: false, reason: 'expedition-not-active', message: '该探索任务已结束' };
+    if (exp.mode !== 'led') return { ok: false, reason: 'expedition-is-delegated', message: '小队代行任务到点自动结算，不支持手动节点选择' };
+    if (op.index !== exp.currentNodeIndex) {
+        return { ok: false, reason: 'expedition-node-mismatch', message: `当前节点为 #${exp.currentNodeIndex}，请求为 #${op.index}` };
+    }
+
+    const node = exp.nodes[op.index];
+    if (!node || node.resolved) return { ok: false, reason: 'node-already-resolved' };
+
+    const choice = String(op.choice || '').trim();
+    if (node.kind === 'loot') {
+        if (choice !== 'skip') {
+            for (const [resId, amt] of Object.entries(node.loot || {})) {
+                applyResourceChange(state.camp, config, resId, amt);
+                exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
+            }
+        }
+        node.resolved = true;
+        node.choice = choice;
+        advanceExpeditionNode(state, exp);
+    } else if (node.kind === 'survivor') {
+        if (choice !== 'ignore' && choice !== 'skip') {
+            applySurvivorMeet(state, config, {
+                v: 1,
+                op: 'survivor-meet',
+                survivorId: node.survivorId,
+                name: node.survivorName,
+                recipe: node.recipe,
+            }, ctx);
+        }
+        node.resolved = true;
+        node.choice = choice;
+        advanceExpeditionNode(state, exp);
+    } else if (node.kind === 'enemy') {
+        if (choice === 'flee' || choice === 'bypass') {
+            node.resolved = true;
+            node.choice = choice;
+            node.outcome = 'flee';
+            advanceExpeditionNode(state, exp);
+        } else {
+            // 迎战：保持 pendingEncounter 等待本地战斗战报 combat-report 回执
+            exp.pendingEncounter = buildEncounterContext(state, exp, node);
+            node.choice = choice;
+        }
+    }
+
+    state.expeditions.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, expedition: exp, node };
+}
+
+// 3. combat-report: 回写参战幸存者伤势，并闭环对应 enemy 节点与战利品
+function applyCombatReportOp(state, config, op, ctx = {}) {
+    // 1) 回写参战幸存者伤势（支持数组 [{ survivorId, label, severity, dead }] 或映射 { s_id: [...] }）
+    const wounds = op.wounds;
+    if (Array.isArray(wounds)) {
+        for (const item of wounds) {
+            if (item && typeof item === 'object' && item.survivorId) {
+                applySurvivorWounds(state, item.survivorId, [item.label || item.kind || '战伤'], { dead: Boolean(item.dead) });
+            }
+        }
+    } else if (wounds && typeof wounds === 'object') {
+        for (const [survId, info] of Object.entries(wounds)) {
+            if (Array.isArray(info)) {
+                applySurvivorWounds(state, survId, info, { dead: false });
+            } else if (info && typeof info === 'object') {
+                applySurvivorWounds(state, survId, info.labels || [info.label || '战伤'], { dead: Boolean(info.dead) });
+            }
+        }
+    }
+
+    // 2) 若 combatId 命中任何活跃探索的 enemy 节点，推进节点并发放战利品
+    let matchedExp = null;
+    for (const exp of Object.values(state.expeditions?.byId || {})) {
+        if (exp.status !== 'active') continue;
+        const node = exp.nodes[exp.currentNodeIndex];
+        if (!node || node.kind !== 'enemy' || node.combatId !== op.combatId) continue;
+        matchedExp = exp;
+        node.resolved = true;
+        node.outcome = op.outcome;
+        node.reportId = op.reportId;
+
+        if (op.outcome === 'victory') {
+            for (const [resId, amt] of Object.entries(node.rewardLoot || {})) {
+                applyResourceChange(state.camp, config, resId, amt);
+                exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
+            }
+            if (!state.pendingBriefLines) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(`在${exp.destName}击败${node.enemyName}（战报 ${op.reportId}），继续推进。`);
+            advanceExpeditionNode(state, exp);
+        } else if (op.outcome === 'flee') {
+            if (!state.pendingBriefLines) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(`在${exp.destName}与${node.enemyName}交锋后脱身撤离（战报 ${op.reportId}）。`);
+            advanceExpeditionNode(state, exp);
+        } else {
+            exp.status = 'failed';
+            exp.pendingEncounter = null;
+            exp.summary = `在${exp.destName}不敌${node.enemyName}，小队被迫中止探索撤回营地。`;
+            if (!state.pendingBriefLines) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(exp.summary);
+        }
+        break;
+    }
+
+    return { ok: true, matchedExpedition: matchedExp };
+}
+
+// 4. 小队代行到期结算：按战力分 × 危险档位确定性结算收获与伤亡，并在下一回合 brief 中输出归队报告
+function settleDueDelegatedExpeditions(state, config, { getAbilityScore = null } = {}) {
+    const nowSlot = getSlotTotal(state.clock);
+    const settledList = [];
+    const resDefs = getResourceDefsMap(config);
+
+    for (const exp of Object.values(state.expeditions?.byId || {})) {
+        if (exp.status !== 'active' || exp.mode !== 'delegated') continue;
+        if (nowSlot < exp.etaSlot) continue;
+
+        const dest = (config?.destinations || []).find((d) => d.id === exp.destId);
+        const danger = Number(dest?.danger) || 1;
+        const power = computeSquadPower(state, exp.squad, getAbilityScore);
+        const threshold = danger * 30;
+        const ratio = power / Math.max(1, threshold);
+        const rand = createPrng(`delegate|${exp.seed}|${exp.etaSlot}`);
+
+        const successRoll = rand();
+        const winChance = Math.min(0.95, Math.max(0.2, 0.45 + (ratio - 0.8) * 0.45));
+        const succeeded = successRoll <= winChance;
+
+        const lootMult = succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) : 0.35;
+        const loot = dest ? rollLootBundle(dest, rand, lootMult) : {};
+        for (const [resId, amt] of Object.entries(loot)) {
+            applyResourceChange(state.camp, config, resId, amt);
+            exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
+        }
+
+        // 伤亡由程序按危险度与战力比确定性掷定
+        const casualties = [];
+        const woundRisk = Math.max(0.05, Math.min(0.75, (succeeded ? 0.12 : 0.45) + (danger - ratio) * 0.1));
+        for (const mId of exp.squad) {
+            if (rand() < woundRisk) {
+                const lethal = !succeeded && danger >= 4 && rand() < 0.25;
+                applySurvivorWounds(state, mId, [lethal ? '重创身亡' : '外出负伤'], { dead: lethal });
+                casualties.push({ survivorId: mId, dead: lethal });
+            }
+        }
+
+        exp.status = 'returned';
+        const lootSummary = Object.entries(loot)
+            .map(([id, amt]) => `${resDefs.get(id)?.name || id}+${amt}`)
+            .join('、') || '无收获';
+        const casSummary = casualties.length
+            ? `，伤亡：${casualties.map((c) => `${c.survivorId}(${c.dead ? '阵亡' : '负伤'})`).join('、')}`
+            : '，全员无伤';
+        exp.summary = `外派小队从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}${casSummary}）。`;
+        if (!state.pendingBriefLines) state.pendingBriefLines = [];
+        state.pendingBriefLines.push(exp.summary);
+        settledList.push({ expId: exp.expId, succeeded, loot, casualties, summary: exp.summary });
+    }
+
+    return settledList;
+}
+
+__igsDefine(exports, "computeExpeditionCombatId", () => computeExpeditionCombatId);
+__igsDefine(exports, "planExpedition", () => planExpedition);
+__igsDefine(exports, "applyExpeditionDepart", () => applyExpeditionDepart);
+__igsDefine(exports, "buildEncounterContext", () => buildEncounterContext);
+__igsDefine(exports, "applyExpeditionChoice", () => applyExpeditionChoice);
+__igsDefine(exports, "applyCombatReportOp", () => applyCombatReportOp);
+__igsDefine(exports, "settleDueDelegatedExpeditions", () => settleDueDelegatedExpeditions);
+});
+__igsRegister("src/survival/sprite/kits.js", function(module, exports, require) {
+// 内置立绘套件定义（计划第 14 节）：
+// 1. wasteland-v1：废土拼装立绘标准 v1 套件（多层规范 + 关键词 + requires/excludes 约束 + 调色盘 + 正规 WebP 过渡原画与剪影）；
+// 2. tuku1-transition：图片库1 单层过渡套件（mode: 'single-layer'，零拼装开销，支持直接承接整张角色立绘）。
+const { validateSpriteKit } = require("src/survival/sprite/kit-schema.js");
+const SPRITE_ART_ASSETS = Object.freeze({
+    medic: new URL('./survival-sprite/portrait-medic.webp', import.meta.url).href,
+    mechanic: new URL('./survival-sprite/portrait-mechanic.webp', import.meta.url).href,
+    scout: new URL('./survival-sprite/portrait-scout.webp', import.meta.url).href,
+    silhouette: new URL('./survival-sprite/portrait-silhouette.webp', import.meta.url).href,
+});
+function buildWastelandV1Kit(versionOverride = '1.0.0') {
+    const raw = {
+        version: 1,
+        kitId: 'wasteland-v1',
+        kitVersion: String(versionOverride),
+        name: '废土避难所标准套件 v1',
+        mode: 'layered',
+        width: 512,
+        height: 512,
+        silhouetteUrl: SPRITE_ART_ASSETS.silhouette,
+        palettes: {
+            outfit: ['#6e5c47', '#4a5547', '#5b4338', '#3c464f', '#756651'],
+            accent: ['#e3ae2f', '#c26536', '#8ca48d', '#9b4a42'],
+        },
+        layers: [
+            {
+                id: 'base',
+                label: '角色底版',
+                zIndex: 10,
+                required: true,
+                tintable: true,
+                paletteKey: 'outfit',
+                parts: [
+                    {
+                        id: 'medic',
+                        label: '战地医护',
+                        src: SPRITE_ART_ASSETS.medic,
+                        weight: 10,
+                        keywords: ['医生', '医护', '护士', '短发', '白衣', '冷静'],
+                        tags: ['fem', 'medic'],
+                    },
+                    {
+                        id: 'mechanic',
+                        label: '废土技师',
+                        src: SPRITE_ART_ASSETS.mechanic,
+                        weight: 10,
+                        keywords: ['技师', '机械', '护目镜', '胡茬', '夹克', '爽朗'],
+                        tags: ['masc', 'tech'],
+                    },
+                    {
+                        id: 'scout',
+                        label: '荒原斥候',
+                        src: SPRITE_ART_ASSETS.scout,
+                        weight: 10,
+                        keywords: ['斥候', '侦察', '马尾', '围巾', '冷峻', '敏锐'],
+                        tags: ['fem', 'scout'],
+                    },
+                ],
+            },
+            {
+                id: 'gear',
+                label: '随身装备',
+                zIndex: 20,
+                required: false,
+                tintable: false,
+                parts: [
+                    {
+                        id: 'medkit_strap',
+                        label: '急救挂包',
+                        src: '',
+                        weight: 10,
+                        keywords: ['急救', '医药', '听诊器'],
+                        requires: ['base:medic'],
+                    },
+                    {
+                        id: 'goggles_brass',
+                        label: '黄铜风镜',
+                        src: '',
+                        weight: 10,
+                        keywords: ['风镜', '护目镜', '焊镜'],
+                        excludes: ['base:medic'],
+                    },
+                    {
+                        id: 'tactical_scarf',
+                        label: '防尘战术巾',
+                        src: '',
+                        weight: 12,
+                        keywords: ['围巾', '面罩', '风沙'],
+                    },
+                ],
+            },
+        ],
+    };
+    const res = validateSpriteKit(raw);
+    if (!res.ok) throw new Error(`Invalid built-in wasteland-v1 kit: ${JSON.stringify(res.errors)}`);
+    return res.value;
+}
+function buildTuku1TransitionKit(entries = []) {
+    const customParts = Array.isArray(entries) && entries.length
+        ? entries.map((e, idx) => ({
+            id: String(e.id || `tuku_${idx + 1}`),
+            label: String(e.label || e.name || `过渡立绘 #${idx + 1}`),
+            src: String(e.src || e.url || ''),
+            weight: Number.isInteger(e.weight) ? e.weight : 10,
+            keywords: Array.isArray(e.keywords) ? e.keywords : [],
+            moodVariants: e.moodVariants && typeof e.moodVariants === 'object' ? e.moodVariants : {},
+        }))
+        : [
+            { id: 'tuku_medic', label: '图片库1 · 医护', src: SPRITE_ART_ASSETS.medic, weight: 10, keywords: ['医护', '短发'] },
+            { id: 'tuku_mechanic', label: '图片库1 · 技师', src: SPRITE_ART_ASSETS.mechanic, weight: 10, keywords: ['技师', '护目镜'] },
+            { id: 'tuku_scout', label: '图片库1 · 斥候', src: SPRITE_ART_ASSETS.scout, weight: 10, keywords: ['斥候', '马尾'] },
+        ];
+
+    const raw = {
+        version: 1,
+        kitId: 'tuku1-transition',
+        kitVersion: '1.0.0',
+        name: '图片库1 单层过渡套件',
+        mode: 'single-layer',
+        width: 512,
+        height: 512,
+        silhouetteUrl: SPRITE_ART_ASSETS.silhouette,
+        layers: [
+            {
+                id: 'portrait',
+                label: '整图立绘',
+                zIndex: 10,
+                required: true,
+                tintable: false,
+                parts: customParts,
+            },
+        ],
+    };
+    const res = validateSpriteKit(raw);
+    if (!res.ok) throw new Error(`Invalid tuku1-transition kit: ${JSON.stringify(res.errors)}`);
+    return res.value;
+}
+
+__igsDefine(exports, "buildWastelandV1Kit", () => buildWastelandV1Kit);
+__igsDefine(exports, "buildTuku1TransitionKit", () => buildTuku1TransitionKit);
+__igsDefine(exports, "SPRITE_ART_ASSETS", () => SPRITE_ART_ASSETS);
+});
+__igsRegister("src/survival/sprite/kit-schema.js", function(module, exports, require) {
+// 拼装立绘套件 schema 校验器（计划第 14 节）：
+// 严格校验 sprite-kit.json v1；未知字段拒收，未知高版本 fail-closed。
+const SPRITE_KIT_SCHEMA_VERSION = 1;
+
+function isPlainObject(v) {
+    return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function addErr(errors, path, code, message) {
+    errors.push({ path, code, message });
+}
+
+function checkKeys(obj, allowed, path, errors) {
+    const set = new Set(allowed);
+    for (const key of Object.keys(obj)) {
+        if (!set.has(key)) addErr(errors, `${path}.${key}`, 'unknown-field', `包含未声明字段：${key}`);
+    }
+}
+
+function checkId(v, path, errors) {
+    if (typeof v !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/.test(v.trim())) {
+        addErr(errors, path, 'invalid-id', `ID 非法：${String(v)}`);
+        return '';
+    }
+    return v.trim();
+}
+
+function checkStr(v, path, errors, { max = 120, optional = false, fallback = '' } = {}) {
+    if (v == null) {
+        if (optional) return fallback;
+        addErr(errors, path, 'required-string', '必须为非空字符串');
+        return fallback;
+    }
+    if (typeof v !== 'string') {
+        addErr(errors, path, 'expected-string', '必须为字符串');
+        return fallback;
+    }
+    const trimmed = v.trim();
+    if (!optional && !trimmed) {
+        addErr(errors, path, 'empty-string', '不能为空字符串');
+        return fallback;
+    }
+    if (trimmed.length > max) {
+        addErr(errors, path, 'string-too-long', `长度超过 ${max}`);
+    }
+    return trimmed;
+}
+
+function checkStrArray(v, path, errors, { maxItems = 64, maxLen = 64 } = {}) {
+    if (v == null) return [];
+    if (!Array.isArray(v)) {
+        addErr(errors, path, 'expected-array', '必须为字符串数组');
+        return [];
+    }
+    if (v.length > maxItems) addErr(errors, path, 'array-too-long', `数组长度超过 ${maxItems}`);
+    const out = [];
+    for (let i = 0; i < v.length; i += 1) {
+        const s = checkStr(v[i], `${path}[${i}]`, errors, { max: maxLen });
+        if (s) out.push(s);
+    }
+    return out;
+}
+
+function checkInt(v, path, errors, { min = 0, max = 10000, optional = false, fallback = 0 } = {}) {
+    if (v == null) {
+        if (optional) return fallback;
+        addErr(errors, path, 'required-number', '必须为整数');
+        return fallback;
+    }
+    if (typeof v !== 'number' || !Number.isInteger(v)) {
+        addErr(errors, path, 'expected-integer', '必须为整数');
+        return fallback;
+    }
+    if (v < min || v > max) {
+        addErr(errors, path, 'out-of-range', `整数越界（要求 ${min}..${max}）`);
+    }
+    return v;
+}
+function validateSpriteKit(raw) {
+    const errors = [];
+    if (!isPlainObject(raw)) {
+        return {
+            ok: false,
+            reason: 'invalid-root',
+            value: null,
+            errors: [{ path: '$', code: 'expected-object', message: 'sprite-kit 必须为 JSON 对象' }],
+        };
+    }
+
+    const version = raw.version;
+    if (!Number.isInteger(version) || version < 1) {
+        addErr(errors, 'version', 'invalid-version', 'version 必须为正整数');
+    } else if (version > SPRITE_KIT_SCHEMA_VERSION) {
+        return {
+            ok: false,
+            reason: 'unsupported-version',
+            value: null,
+            errors: [{ path: 'version', code: 'unsupported-version', message: `不支持高于 v${SPRITE_KIT_SCHEMA_VERSION} 的立绘套件版本（v${version}）` }],
+        };
+    }
+
+    checkKeys(raw, [
+        'version', 'kitId', 'kitVersion', 'name', 'mode', 'width', 'height',
+        'silhouetteUrl', 'woundOverlays', 'palettes', 'layers',
+    ], '$', errors);
+
+    const kitId = checkId(raw.kitId, 'kitId', errors);
+    const kitVersion = checkStr(String(raw.kitVersion ?? ''), 'kitVersion', errors, { max: 32 });
+    const name = checkStr(raw.name, 'name', errors, { max: 60 });
+    const mode = raw.mode == null ? 'layered' : checkStr(raw.mode, 'mode', errors, { max: 20 });
+    if (mode !== 'layered' && mode !== 'single-layer') {
+        addErr(errors, 'mode', 'invalid-enum', `mode 仅支持 layered 或 single-layer，实际为 ${mode}`);
+    }
+    const width = checkInt(raw.width, 'width', errors, { min: 64, max: 2048, optional: true, fallback: 512 });
+    const height = checkInt(raw.height, 'height', errors, { min: 64, max: 2048, optional: true, fallback: 512 });
+    const silhouetteUrl = checkStr(raw.silhouetteUrl, 'silhouetteUrl', errors, { max: 512, optional: true, fallback: '' });
+
+    const woundOverlays = {};
+    if (raw.woundOverlays != null) {
+        if (!isPlainObject(raw.woundOverlays)) {
+            addErr(errors, 'woundOverlays', 'expected-object', 'woundOverlays 必须为对象');
+        } else {
+            for (const [k, url] of Object.entries(raw.woundOverlays)) {
+                checkId(k, `woundOverlays.${k}`, errors);
+                woundOverlays[k] = checkStr(url, `woundOverlays.${k}`, errors, { max: 512 });
+            }
+        }
+    }
+
+    const palettes = {};
+    if (raw.palettes != null) {
+        if (!isPlainObject(raw.palettes)) {
+            addErr(errors, 'palettes', 'expected-object', 'palettes 必须为对象');
+        } else {
+            for (const [slot, colors] of Object.entries(raw.palettes)) {
+                checkId(slot, `palettes.${slot}`, errors);
+                palettes[slot] = checkStrArray(colors, `palettes.${slot}`, errors, { maxItems: 24, maxLen: 24 });
+            }
+        }
+    }
+
+    const layers = [];
+    const layerIds = new Set();
+    const allPartRefs = new Set();
+    if (!Array.isArray(raw.layers) || raw.layers.length === 0) {
+        addErr(errors, 'layers', 'required-array', 'layers 必须为非空数组');
+    } else {
+        for (let i = 0; i < raw.layers.length; i += 1) {
+            const item = raw.layers[i];
+            const lp = `layers[${i}]`;
+            if (!isPlainObject(item)) {
+                addErr(errors, lp, 'expected-object', '图层定义必须为对象');
+                continue;
+            }
+            checkKeys(item, ['id', 'label', 'zIndex', 'required', 'tintable', 'paletteKey', 'parts'], lp, errors);
+            const id = checkId(item.id, `${lp}.id`, errors);
+            if (id) {
+                if (layerIds.has(id)) addErr(errors, `${lp}.id`, 'duplicate-id', `重复图层 ID：${id}`);
+                layerIds.add(id);
+            }
+            const label = checkStr(item.label, `${lp}.label`, errors, { max: 32, optional: true, fallback: id });
+            const zIndex = checkInt(item.zIndex, `${lp}.zIndex`, errors, { min: -100, max: 1000, optional: true, fallback: i * 10 });
+            const required = item.required === true;
+            const tintable = item.tintable === true;
+            const paletteKey = checkStr(item.paletteKey, `${lp}.paletteKey`, errors, { max: 32, optional: true, fallback: '' });
+
+            const parts = [];
+            const partIds = new Set();
+            if (!Array.isArray(item.parts) || item.parts.length === 0) {
+                addErr(errors, `${lp}.parts`, 'required-array', '图层 parts 必须为非空数组');
+            } else {
+                for (let j = 0; j < item.parts.length; j += 1) {
+                    const part = item.parts[j];
+                    const pp = `${lp}.parts[${j}]`;
+                    if (!isPlainObject(part)) {
+                        addErr(errors, pp, 'expected-object', '部件定义必须为对象');
+                        continue;
+                    }
+                    checkKeys(part, ['id', 'label', 'src', 'weight', 'keywords', 'requires', 'excludes', 'moodVariants', 'tags'], pp, errors);
+                    const pId = checkId(part.id, `${pp}.id`, errors);
+                    if (pId) {
+                        if (partIds.has(pId)) addErr(errors, `${pp}.id`, 'duplicate-id', `图层 ${id} 下存在重复部件 ID：${pId}`);
+                        partIds.add(pId);
+                        allPartRefs.add(`${id}:${pId}`);
+                    }
+                    const pLabel = checkStr(part.label, `${pp}.label`, errors, { max: 40, optional: true, fallback: pId });
+                    const src = checkStr(part.src, `${pp}.src`, errors, { max: 512, optional: true, fallback: '' });
+                    const weight = checkInt(part.weight, `${pp}.weight`, errors, { min: 1, max: 1000, optional: true, fallback: 10 });
+                    const keywords = checkStrArray(part.keywords, `${pp}.keywords`, errors, { maxItems: 32, maxLen: 32 });
+                    const tags = checkStrArray(part.tags, `${pp}.tags`, errors, { maxItems: 32, maxLen: 32 });
+                    const requires = checkStrArray(part.requires, `${pp}.requires`, errors, { maxItems: 32, maxLen: 80 });
+                    const excludes = checkStrArray(part.excludes, `${pp}.excludes`, errors, { maxItems: 32, maxLen: 80 });
+                    const moodVariants = {};
+                    if (part.moodVariants != null) {
+                        if (!isPlainObject(part.moodVariants)) {
+                            addErr(errors, `${pp}.moodVariants`, 'expected-object', 'moodVariants 必须为对象');
+                        } else {
+                            for (const [mKey, mUrl] of Object.entries(part.moodVariants)) {
+                                moodVariants[mKey] = checkStr(mUrl, `${pp}.moodVariants.${mKey}`, errors, { max: 512 });
+                            }
+                        }
+                    }
+                    parts.push({
+                        id: pId,
+                        label: pLabel,
+                        src,
+                        weight,
+                        keywords,
+                        tags,
+                        requires,
+                        excludes,
+                        moodVariants,
+                    });
+                }
+            }
+            layers.push({ id, label, zIndex, required, tintable, paletteKey, parts });
+        }
+    }
+
+    layers.sort((a, b) => a.zIndex - b.zIndex || a.id.localeCompare(b.id));
+
+    if (errors.length > 0) {
+        return { ok: false, reason: 'schema-validation-failed', value: null, errors };
+    }
+
+    return {
+        ok: true,
+        reason: null,
+        value: {
+            version,
+            kitId,
+            kitVersion,
+            name,
+            mode,
+            width,
+            height,
+            silhouetteUrl,
+            woundOverlays,
+            palettes,
+            layers,
+            partRefs: [...allPartRefs],
+        },
+        errors: [],
+    };
+}
+
+__igsDefine(exports, "validateSpriteKit", () => validateSpriteKit);
+__igsDefine(exports, "SPRITE_KIT_SCHEMA_VERSION", () => SPRITE_KIT_SCHEMA_VERSION);
+});
+__igsRegister("src/survival/sprite/recipe.js", function(module, exports, require) {
+// 拼装立绘配方生成器（计划第 14 节）：
+// 支持外貌关键词匹配、确定性种子补全、requires / excludes 约束重抽（有上限，抽满上限后该层留空并记诊断）。
+
+function hashString(str) {
+    let h = 2166136261 >>> 0;
+    const text = String(str ?? '');
+    for (let i = 0; i < text.length; i += 1) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+}
+
+function createPrng(seedText) {
+    let a = hashString(seedText) || 0x9e3779b9;
+    return function next() {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+function collectSelectedTokens(picks, layerMap) {
+    const tokens = new Set();
+    for (const [layerId, partId] of Object.entries(picks || {})) {
+        if (!partId) continue;
+        tokens.add(`${layerId}:${partId}`);
+        tokens.add(partId);
+        const layer = layerMap.get(layerId);
+        const part = layer?.parts?.find((p) => p.id === partId);
+        if (part) {
+            for (const tag of part.tags || []) tokens.add(`tag:${tag}`);
+        }
+    }
+    return tokens;
+}
+
+// 双向检查候选部件与已选集合是否满足 requires / excludes 约束
+function checkPartConstraints(layerId, part, picks, layerMap) {
+    if (!part) return { ok: false, reason: 'part-missing' };
+    const existingTokens = collectSelectedTokens(picks, layerMap);
+
+    // 1. 当前部件的 requires 必须全部已在已选集合中命中
+    for (const req of part.requires || []) {
+        if (!existingTokens.has(req)) {
+            return { ok: false, reason: 'requires-unmet', ref: req };
+        }
+    }
+
+    // 2. 当前部件的 excludes 不能命中任何已选部件/标签
+    for (const exc of part.excludes || []) {
+        if (existingTokens.has(exc)) {
+            return { ok: false, reason: 'excluded-by-self', ref: exc };
+        }
+    }
+
+    // 3. 已选部件的 excludes 不能排斥当前候选部件或其标签
+    const selfTokens = new Set([`${layerId}:${part.id}`, part.id, ...(part.tags || []).map((t) => `tag:${t}`)]);
+    for (const [otherLayerId, otherPartId] of Object.entries(picks || {})) {
+        if (!otherPartId || otherLayerId === layerId) continue;
+        const otherLayer = layerMap.get(otherLayerId);
+        const otherPart = otherLayer?.parts?.find((p) => p.id === otherPartId);
+        if (!otherPart) continue;
+        for (const exc of otherPart.excludes || []) {
+            if (selfTokens.has(exc)) {
+                return { ok: false, reason: 'excluded-by-existing', ref: `${otherLayerId}:${otherPartId}` };
+            }
+        }
+    }
+
+    return { ok: true };
+}
+
+function weightedPick(parts, rand) {
+    const total = parts.reduce((sum, p) => sum + Math.max(1, Number(p.weight) || 1), 0);
+    let r = rand() * total;
+    for (const p of parts) {
+        r -= Math.max(1, Number(p.weight) || 1);
+        if (r <= 0) return p;
+    }
+    return parts[parts.length - 1] || null;
+}
+
+function matchKeywordCandidates(parts, appearanceText) {
+    const text = String(appearanceText || '').toLowerCase();
+    if (!text) return [];
+    const scored = [];
+    for (const part of parts) {
+        let hits = 0;
+        for (const kw of part.keywords || []) {
+            const k = String(kw || '').trim().toLowerCase();
+            if (k && text.includes(k)) hits += 1;
+        }
+        if (hits > 0) scored.push({ part, hits });
+    }
+    scored.sort((a, b) => b.hits - a.hits);
+    return scored.map((s) => s.part);
+}
+
+// 校验整份配方在给定套件下是否存在任何冲突
+function validateRecipeConstraints(kit, recipe) {
+    const layerMap = new Map((kit?.layers || []).map((l) => [l.id, l]));
+    const picks = recipe?.picks || {};
+    const conflicts = [];
+    for (const [layerId, partId] of Object.entries(picks)) {
+        if (!partId) continue;
+        const layer = layerMap.get(layerId);
+        const part = layer?.parts?.find((p) => p.id === partId);
+        if (!part) {
+            conflicts.push({ layerId, partId, reason: 'part-missing' });
+            continue;
+        }
+        const others = { ...picks };
+        delete others[layerId];
+        const check = checkPartConstraints(layerId, part, others, layerMap);
+        if (!check.ok) {
+            conflicts.push({ layerId, partId, reason: check.reason, ref: check.ref });
+        }
+    }
+    return { ok: conflicts.length === 0, conflicts };
+}
+function rollRecipe(kit, {
+    seed = 'default-seed',
+    appearanceText = '',
+    overrides = {},
+    paletteOverrides = {},
+    maxRetries = 12,
+} = {}) {
+    if (!kit || !Array.isArray(kit.layers)) {
+        return { ok: false, reason: 'invalid-kit', recipe: null, diagnostics: [] };
+    }
+
+    const rand = createPrng(`${kit.kitId}|${kit.kitVersion}|${seed}`);
+    const layerMap = new Map(kit.layers.map((l) => [l.id, l]));
+    const picks = {};
+    const palette = {};
+    const diagnostics = [];
+    const retryCap = Math.max(1, Math.min(64, Number(maxRetries) || 12));
+
+    for (const layer of kit.layers) {
+        const parts = Array.isArray(layer.parts) ? layer.parts : [];
+        if (parts.length === 0) continue;
+
+        // 1. 若调用方显式指定该层 override，先验证约束
+        const overrideId = overrides?.[layer.id];
+        if (overrideId !== undefined) {
+            if (overrideId === null || overrideId === '') {
+                continue;
+            }
+            const forced = parts.find((p) => p.id === overrideId);
+            if (forced && checkPartConstraints(layer.id, forced, picks, layerMap).ok) {
+                picks[layer.id] = forced.id;
+                continue;
+            }
+            diagnostics.push({
+                code: 'override-constraint-conflict',
+                layerId: layer.id,
+                partId: String(overrideId),
+                message: `指定部件 ${layer.id}:${overrideId} 不满足约束，已回退重抽`,
+            });
+        }
+
+        // 2. 关键词匹配优先候选
+        const keywordPool = matchKeywordCandidates(parts, appearanceText);
+        let chosen = null;
+        for (const kwPart of keywordPool) {
+            if (checkPartConstraints(layer.id, kwPart, picks, layerMap).ok) {
+                chosen = kwPart;
+                break;
+            }
+        }
+
+        // 3. 种子加权重抽（受 maxRetries 次数上限约束）
+        if (!chosen) {
+            for (let attempt = 0; attempt < retryCap; attempt += 1) {
+                const candidate = weightedPick(parts, rand);
+                if (candidate && checkPartConstraints(layer.id, candidate, picks, layerMap).ok) {
+                    chosen = candidate;
+                    break;
+                }
+            }
+        }
+
+        if (chosen) {
+            picks[layer.id] = chosen.id;
+        } else {
+            // 抽满上限后该层留空并记诊断，绝不死循环或输出冲突组合
+            diagnostics.push({
+                code: 'layer-roll-exhausted',
+                layerId: layer.id,
+                attempts: retryCap,
+                required: Boolean(layer.required),
+                message: `图层 ${layer.id} 连续重抽 ${retryCap} 次均命中约束冲突，已留空`,
+            });
+        }
+    }
+
+    // 调色板选择
+    for (const layer of kit.layers) {
+        if (!layer.tintable) continue;
+        const pKey = layer.paletteKey || layer.id;
+        if (paletteOverrides && typeof paletteOverrides[layer.id] === 'string' && paletteOverrides[layer.id].trim()) {
+            palette[layer.id] = paletteOverrides[layer.id].trim();
+            continue;
+        }
+        const colors = kit.palettes?.[pKey] || [];
+        if (colors.length > 0) {
+            const idx = Math.floor(rand() * colors.length) % colors.length;
+            palette[layer.id] = colors[idx];
+        }
+    }
+
+    const recipe = {
+        kitId: kit.kitId,
+        kitVersion: String(kit.kitVersion),
+        seed: String(seed),
+        picks,
+        ...(Object.keys(palette).length ? { palette } : {}),
+    };
+
+    return {
+        ok: true,
+        recipe,
+        diagnostics,
+    };
+}
+
+__igsDefine(exports, "checkPartConstraints", () => checkPartConstraints);
+__igsDefine(exports, "validateRecipeConstraints", () => validateRecipeConstraints);
+__igsDefine(exports, "rollRecipe", () => rollRecipe);
 });
 __igsRegister("src/survival/config/load.js", function(module, exports, require) {
 // survival_config 卡片加载器（计划第 10 节）：
@@ -100641,632 +102089,6 @@ async function composeSprite(kit, recipe, {
 __igsDefine(exports, "resolveComposePlan", () => resolveComposePlan);
 __igsDefine(exports, "composeSprite", () => composeSprite);
 });
-__igsRegister("src/survival/sprite/recipe.js", function(module, exports, require) {
-// 拼装立绘配方生成器（计划第 14 节）：
-// 支持外貌关键词匹配、确定性种子补全、requires / excludes 约束重抽（有上限，抽满上限后该层留空并记诊断）。
-
-function hashString(str) {
-    let h = 2166136261 >>> 0;
-    const text = String(str ?? '');
-    for (let i = 0; i < text.length; i += 1) {
-        h ^= text.charCodeAt(i);
-        h = Math.imul(h, 16777619) >>> 0;
-    }
-    return h >>> 0;
-}
-
-function createPrng(seedText) {
-    let a = hashString(seedText) || 0x9e3779b9;
-    return function next() {
-        a = (a + 0x6d2b79f5) >>> 0;
-        let t = Math.imul(a ^ (a >>> 15), 1 | a);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-}
-
-function collectSelectedTokens(picks, layerMap) {
-    const tokens = new Set();
-    for (const [layerId, partId] of Object.entries(picks || {})) {
-        if (!partId) continue;
-        tokens.add(`${layerId}:${partId}`);
-        tokens.add(partId);
-        const layer = layerMap.get(layerId);
-        const part = layer?.parts?.find((p) => p.id === partId);
-        if (part) {
-            for (const tag of part.tags || []) tokens.add(`tag:${tag}`);
-        }
-    }
-    return tokens;
-}
-
-// 双向检查候选部件与已选集合是否满足 requires / excludes 约束
-function checkPartConstraints(layerId, part, picks, layerMap) {
-    if (!part) return { ok: false, reason: 'part-missing' };
-    const existingTokens = collectSelectedTokens(picks, layerMap);
-
-    // 1. 当前部件的 requires 必须全部已在已选集合中命中
-    for (const req of part.requires || []) {
-        if (!existingTokens.has(req)) {
-            return { ok: false, reason: 'requires-unmet', ref: req };
-        }
-    }
-
-    // 2. 当前部件的 excludes 不能命中任何已选部件/标签
-    for (const exc of part.excludes || []) {
-        if (existingTokens.has(exc)) {
-            return { ok: false, reason: 'excluded-by-self', ref: exc };
-        }
-    }
-
-    // 3. 已选部件的 excludes 不能排斥当前候选部件或其标签
-    const selfTokens = new Set([`${layerId}:${part.id}`, part.id, ...(part.tags || []).map((t) => `tag:${t}`)]);
-    for (const [otherLayerId, otherPartId] of Object.entries(picks || {})) {
-        if (!otherPartId || otherLayerId === layerId) continue;
-        const otherLayer = layerMap.get(otherLayerId);
-        const otherPart = otherLayer?.parts?.find((p) => p.id === otherPartId);
-        if (!otherPart) continue;
-        for (const exc of otherPart.excludes || []) {
-            if (selfTokens.has(exc)) {
-                return { ok: false, reason: 'excluded-by-existing', ref: `${otherLayerId}:${otherPartId}` };
-            }
-        }
-    }
-
-    return { ok: true };
-}
-
-function weightedPick(parts, rand) {
-    const total = parts.reduce((sum, p) => sum + Math.max(1, Number(p.weight) || 1), 0);
-    let r = rand() * total;
-    for (const p of parts) {
-        r -= Math.max(1, Number(p.weight) || 1);
-        if (r <= 0) return p;
-    }
-    return parts[parts.length - 1] || null;
-}
-
-function matchKeywordCandidates(parts, appearanceText) {
-    const text = String(appearanceText || '').toLowerCase();
-    if (!text) return [];
-    const scored = [];
-    for (const part of parts) {
-        let hits = 0;
-        for (const kw of part.keywords || []) {
-            const k = String(kw || '').trim().toLowerCase();
-            if (k && text.includes(k)) hits += 1;
-        }
-        if (hits > 0) scored.push({ part, hits });
-    }
-    scored.sort((a, b) => b.hits - a.hits);
-    return scored.map((s) => s.part);
-}
-
-// 校验整份配方在给定套件下是否存在任何冲突
-function validateRecipeConstraints(kit, recipe) {
-    const layerMap = new Map((kit?.layers || []).map((l) => [l.id, l]));
-    const picks = recipe?.picks || {};
-    const conflicts = [];
-    for (const [layerId, partId] of Object.entries(picks)) {
-        if (!partId) continue;
-        const layer = layerMap.get(layerId);
-        const part = layer?.parts?.find((p) => p.id === partId);
-        if (!part) {
-            conflicts.push({ layerId, partId, reason: 'part-missing' });
-            continue;
-        }
-        const others = { ...picks };
-        delete others[layerId];
-        const check = checkPartConstraints(layerId, part, others, layerMap);
-        if (!check.ok) {
-            conflicts.push({ layerId, partId, reason: check.reason, ref: check.ref });
-        }
-    }
-    return { ok: conflicts.length === 0, conflicts };
-}
-function rollRecipe(kit, {
-    seed = 'default-seed',
-    appearanceText = '',
-    overrides = {},
-    paletteOverrides = {},
-    maxRetries = 12,
-} = {}) {
-    if (!kit || !Array.isArray(kit.layers)) {
-        return { ok: false, reason: 'invalid-kit', recipe: null, diagnostics: [] };
-    }
-
-    const rand = createPrng(`${kit.kitId}|${kit.kitVersion}|${seed}`);
-    const layerMap = new Map(kit.layers.map((l) => [l.id, l]));
-    const picks = {};
-    const palette = {};
-    const diagnostics = [];
-    const retryCap = Math.max(1, Math.min(64, Number(maxRetries) || 12));
-
-    for (const layer of kit.layers) {
-        const parts = Array.isArray(layer.parts) ? layer.parts : [];
-        if (parts.length === 0) continue;
-
-        // 1. 若调用方显式指定该层 override，先验证约束
-        const overrideId = overrides?.[layer.id];
-        if (overrideId !== undefined) {
-            if (overrideId === null || overrideId === '') {
-                continue;
-            }
-            const forced = parts.find((p) => p.id === overrideId);
-            if (forced && checkPartConstraints(layer.id, forced, picks, layerMap).ok) {
-                picks[layer.id] = forced.id;
-                continue;
-            }
-            diagnostics.push({
-                code: 'override-constraint-conflict',
-                layerId: layer.id,
-                partId: String(overrideId),
-                message: `指定部件 ${layer.id}:${overrideId} 不满足约束，已回退重抽`,
-            });
-        }
-
-        // 2. 关键词匹配优先候选
-        const keywordPool = matchKeywordCandidates(parts, appearanceText);
-        let chosen = null;
-        for (const kwPart of keywordPool) {
-            if (checkPartConstraints(layer.id, kwPart, picks, layerMap).ok) {
-                chosen = kwPart;
-                break;
-            }
-        }
-
-        // 3. 种子加权重抽（受 maxRetries 次数上限约束）
-        if (!chosen) {
-            for (let attempt = 0; attempt < retryCap; attempt += 1) {
-                const candidate = weightedPick(parts, rand);
-                if (candidate && checkPartConstraints(layer.id, candidate, picks, layerMap).ok) {
-                    chosen = candidate;
-                    break;
-                }
-            }
-        }
-
-        if (chosen) {
-            picks[layer.id] = chosen.id;
-        } else {
-            // 抽满上限后该层留空并记诊断，绝不死循环或输出冲突组合
-            diagnostics.push({
-                code: 'layer-roll-exhausted',
-                layerId: layer.id,
-                attempts: retryCap,
-                required: Boolean(layer.required),
-                message: `图层 ${layer.id} 连续重抽 ${retryCap} 次均命中约束冲突，已留空`,
-            });
-        }
-    }
-
-    // 调色板选择
-    for (const layer of kit.layers) {
-        if (!layer.tintable) continue;
-        const pKey = layer.paletteKey || layer.id;
-        if (paletteOverrides && typeof paletteOverrides[layer.id] === 'string' && paletteOverrides[layer.id].trim()) {
-            palette[layer.id] = paletteOverrides[layer.id].trim();
-            continue;
-        }
-        const colors = kit.palettes?.[pKey] || [];
-        if (colors.length > 0) {
-            const idx = Math.floor(rand() * colors.length) % colors.length;
-            palette[layer.id] = colors[idx];
-        }
-    }
-
-    const recipe = {
-        kitId: kit.kitId,
-        kitVersion: String(kit.kitVersion),
-        seed: String(seed),
-        picks,
-        ...(Object.keys(palette).length ? { palette } : {}),
-    };
-
-    return {
-        ok: true,
-        recipe,
-        diagnostics,
-    };
-}
-
-__igsDefine(exports, "checkPartConstraints", () => checkPartConstraints);
-__igsDefine(exports, "validateRecipeConstraints", () => validateRecipeConstraints);
-__igsDefine(exports, "rollRecipe", () => rollRecipe);
-});
-__igsRegister("src/survival/sprite/kits.js", function(module, exports, require) {
-// 内置立绘套件定义（计划第 14 节）：
-// 1. wasteland-v1：废土拼装立绘标准 v1 套件（多层规范 + 关键词 + requires/excludes 约束 + 调色盘 + 正规 WebP 过渡原画与剪影）；
-// 2. tuku1-transition：图片库1 单层过渡套件（mode: 'single-layer'，零拼装开销，支持直接承接整张角色立绘）。
-const { validateSpriteKit } = require("src/survival/sprite/kit-schema.js");
-const SPRITE_ART_ASSETS = Object.freeze({
-    medic: new URL('./survival-sprite/portrait-medic.webp', import.meta.url).href,
-    mechanic: new URL('./survival-sprite/portrait-mechanic.webp', import.meta.url).href,
-    scout: new URL('./survival-sprite/portrait-scout.webp', import.meta.url).href,
-    silhouette: new URL('./survival-sprite/portrait-silhouette.webp', import.meta.url).href,
-});
-function buildWastelandV1Kit(versionOverride = '1.0.0') {
-    const raw = {
-        version: 1,
-        kitId: 'wasteland-v1',
-        kitVersion: String(versionOverride),
-        name: '废土避难所标准套件 v1',
-        mode: 'layered',
-        width: 512,
-        height: 512,
-        silhouetteUrl: SPRITE_ART_ASSETS.silhouette,
-        palettes: {
-            outfit: ['#6e5c47', '#4a5547', '#5b4338', '#3c464f', '#756651'],
-            accent: ['#e3ae2f', '#c26536', '#8ca48d', '#9b4a42'],
-        },
-        layers: [
-            {
-                id: 'base',
-                label: '角色底版',
-                zIndex: 10,
-                required: true,
-                tintable: true,
-                paletteKey: 'outfit',
-                parts: [
-                    {
-                        id: 'medic',
-                        label: '战地医护',
-                        src: SPRITE_ART_ASSETS.medic,
-                        weight: 10,
-                        keywords: ['医生', '医护', '护士', '短发', '白衣', '冷静'],
-                        tags: ['fem', 'medic'],
-                    },
-                    {
-                        id: 'mechanic',
-                        label: '废土技师',
-                        src: SPRITE_ART_ASSETS.mechanic,
-                        weight: 10,
-                        keywords: ['技师', '机械', '护目镜', '胡茬', '夹克', '爽朗'],
-                        tags: ['masc', 'tech'],
-                    },
-                    {
-                        id: 'scout',
-                        label: '荒原斥候',
-                        src: SPRITE_ART_ASSETS.scout,
-                        weight: 10,
-                        keywords: ['斥候', '侦察', '马尾', '围巾', '冷峻', '敏锐'],
-                        tags: ['fem', 'scout'],
-                    },
-                ],
-            },
-            {
-                id: 'gear',
-                label: '随身装备',
-                zIndex: 20,
-                required: false,
-                tintable: false,
-                parts: [
-                    {
-                        id: 'medkit_strap',
-                        label: '急救挂包',
-                        src: '',
-                        weight: 10,
-                        keywords: ['急救', '医药', '听诊器'],
-                        requires: ['base:medic'],
-                    },
-                    {
-                        id: 'goggles_brass',
-                        label: '黄铜风镜',
-                        src: '',
-                        weight: 10,
-                        keywords: ['风镜', '护目镜', '焊镜'],
-                        excludes: ['base:medic'],
-                    },
-                    {
-                        id: 'tactical_scarf',
-                        label: '防尘战术巾',
-                        src: '',
-                        weight: 12,
-                        keywords: ['围巾', '面罩', '风沙'],
-                    },
-                ],
-            },
-        ],
-    };
-    const res = validateSpriteKit(raw);
-    if (!res.ok) throw new Error(`Invalid built-in wasteland-v1 kit: ${JSON.stringify(res.errors)}`);
-    return res.value;
-}
-function buildTuku1TransitionKit(entries = []) {
-    const customParts = Array.isArray(entries) && entries.length
-        ? entries.map((e, idx) => ({
-            id: String(e.id || `tuku_${idx + 1}`),
-            label: String(e.label || e.name || `过渡立绘 #${idx + 1}`),
-            src: String(e.src || e.url || ''),
-            weight: Number.isInteger(e.weight) ? e.weight : 10,
-            keywords: Array.isArray(e.keywords) ? e.keywords : [],
-            moodVariants: e.moodVariants && typeof e.moodVariants === 'object' ? e.moodVariants : {},
-        }))
-        : [
-            { id: 'tuku_medic', label: '图片库1 · 医护', src: SPRITE_ART_ASSETS.medic, weight: 10, keywords: ['医护', '短发'] },
-            { id: 'tuku_mechanic', label: '图片库1 · 技师', src: SPRITE_ART_ASSETS.mechanic, weight: 10, keywords: ['技师', '护目镜'] },
-            { id: 'tuku_scout', label: '图片库1 · 斥候', src: SPRITE_ART_ASSETS.scout, weight: 10, keywords: ['斥候', '马尾'] },
-        ];
-
-    const raw = {
-        version: 1,
-        kitId: 'tuku1-transition',
-        kitVersion: '1.0.0',
-        name: '图片库1 单层过渡套件',
-        mode: 'single-layer',
-        width: 512,
-        height: 512,
-        silhouetteUrl: SPRITE_ART_ASSETS.silhouette,
-        layers: [
-            {
-                id: 'portrait',
-                label: '整图立绘',
-                zIndex: 10,
-                required: true,
-                tintable: false,
-                parts: customParts,
-            },
-        ],
-    };
-    const res = validateSpriteKit(raw);
-    if (!res.ok) throw new Error(`Invalid tuku1-transition kit: ${JSON.stringify(res.errors)}`);
-    return res.value;
-}
-
-__igsDefine(exports, "buildWastelandV1Kit", () => buildWastelandV1Kit);
-__igsDefine(exports, "buildTuku1TransitionKit", () => buildTuku1TransitionKit);
-__igsDefine(exports, "SPRITE_ART_ASSETS", () => SPRITE_ART_ASSETS);
-});
-__igsRegister("src/survival/sprite/kit-schema.js", function(module, exports, require) {
-// 拼装立绘套件 schema 校验器（计划第 14 节）：
-// 严格校验 sprite-kit.json v1；未知字段拒收，未知高版本 fail-closed。
-const SPRITE_KIT_SCHEMA_VERSION = 1;
-
-function isPlainObject(v) {
-    return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
-
-function addErr(errors, path, code, message) {
-    errors.push({ path, code, message });
-}
-
-function checkKeys(obj, allowed, path, errors) {
-    const set = new Set(allowed);
-    for (const key of Object.keys(obj)) {
-        if (!set.has(key)) addErr(errors, `${path}.${key}`, 'unknown-field', `包含未声明字段：${key}`);
-    }
-}
-
-function checkId(v, path, errors) {
-    if (typeof v !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/.test(v.trim())) {
-        addErr(errors, path, 'invalid-id', `ID 非法：${String(v)}`);
-        return '';
-    }
-    return v.trim();
-}
-
-function checkStr(v, path, errors, { max = 120, optional = false, fallback = '' } = {}) {
-    if (v == null) {
-        if (optional) return fallback;
-        addErr(errors, path, 'required-string', '必须为非空字符串');
-        return fallback;
-    }
-    if (typeof v !== 'string') {
-        addErr(errors, path, 'expected-string', '必须为字符串');
-        return fallback;
-    }
-    const trimmed = v.trim();
-    if (!optional && !trimmed) {
-        addErr(errors, path, 'empty-string', '不能为空字符串');
-        return fallback;
-    }
-    if (trimmed.length > max) {
-        addErr(errors, path, 'string-too-long', `长度超过 ${max}`);
-    }
-    return trimmed;
-}
-
-function checkStrArray(v, path, errors, { maxItems = 64, maxLen = 64 } = {}) {
-    if (v == null) return [];
-    if (!Array.isArray(v)) {
-        addErr(errors, path, 'expected-array', '必须为字符串数组');
-        return [];
-    }
-    if (v.length > maxItems) addErr(errors, path, 'array-too-long', `数组长度超过 ${maxItems}`);
-    const out = [];
-    for (let i = 0; i < v.length; i += 1) {
-        const s = checkStr(v[i], `${path}[${i}]`, errors, { max: maxLen });
-        if (s) out.push(s);
-    }
-    return out;
-}
-
-function checkInt(v, path, errors, { min = 0, max = 10000, optional = false, fallback = 0 } = {}) {
-    if (v == null) {
-        if (optional) return fallback;
-        addErr(errors, path, 'required-number', '必须为整数');
-        return fallback;
-    }
-    if (typeof v !== 'number' || !Number.isInteger(v)) {
-        addErr(errors, path, 'expected-integer', '必须为整数');
-        return fallback;
-    }
-    if (v < min || v > max) {
-        addErr(errors, path, 'out-of-range', `整数越界（要求 ${min}..${max}）`);
-    }
-    return v;
-}
-function validateSpriteKit(raw) {
-    const errors = [];
-    if (!isPlainObject(raw)) {
-        return {
-            ok: false,
-            reason: 'invalid-root',
-            value: null,
-            errors: [{ path: '$', code: 'expected-object', message: 'sprite-kit 必须为 JSON 对象' }],
-        };
-    }
-
-    const version = raw.version;
-    if (!Number.isInteger(version) || version < 1) {
-        addErr(errors, 'version', 'invalid-version', 'version 必须为正整数');
-    } else if (version > SPRITE_KIT_SCHEMA_VERSION) {
-        return {
-            ok: false,
-            reason: 'unsupported-version',
-            value: null,
-            errors: [{ path: 'version', code: 'unsupported-version', message: `不支持高于 v${SPRITE_KIT_SCHEMA_VERSION} 的立绘套件版本（v${version}）` }],
-        };
-    }
-
-    checkKeys(raw, [
-        'version', 'kitId', 'kitVersion', 'name', 'mode', 'width', 'height',
-        'silhouetteUrl', 'woundOverlays', 'palettes', 'layers',
-    ], '$', errors);
-
-    const kitId = checkId(raw.kitId, 'kitId', errors);
-    const kitVersion = checkStr(String(raw.kitVersion ?? ''), 'kitVersion', errors, { max: 32 });
-    const name = checkStr(raw.name, 'name', errors, { max: 60 });
-    const mode = raw.mode == null ? 'layered' : checkStr(raw.mode, 'mode', errors, { max: 20 });
-    if (mode !== 'layered' && mode !== 'single-layer') {
-        addErr(errors, 'mode', 'invalid-enum', `mode 仅支持 layered 或 single-layer，实际为 ${mode}`);
-    }
-    const width = checkInt(raw.width, 'width', errors, { min: 64, max: 2048, optional: true, fallback: 512 });
-    const height = checkInt(raw.height, 'height', errors, { min: 64, max: 2048, optional: true, fallback: 512 });
-    const silhouetteUrl = checkStr(raw.silhouetteUrl, 'silhouetteUrl', errors, { max: 512, optional: true, fallback: '' });
-
-    const woundOverlays = {};
-    if (raw.woundOverlays != null) {
-        if (!isPlainObject(raw.woundOverlays)) {
-            addErr(errors, 'woundOverlays', 'expected-object', 'woundOverlays 必须为对象');
-        } else {
-            for (const [k, url] of Object.entries(raw.woundOverlays)) {
-                checkId(k, `woundOverlays.${k}`, errors);
-                woundOverlays[k] = checkStr(url, `woundOverlays.${k}`, errors, { max: 512 });
-            }
-        }
-    }
-
-    const palettes = {};
-    if (raw.palettes != null) {
-        if (!isPlainObject(raw.palettes)) {
-            addErr(errors, 'palettes', 'expected-object', 'palettes 必须为对象');
-        } else {
-            for (const [slot, colors] of Object.entries(raw.palettes)) {
-                checkId(slot, `palettes.${slot}`, errors);
-                palettes[slot] = checkStrArray(colors, `palettes.${slot}`, errors, { maxItems: 24, maxLen: 24 });
-            }
-        }
-    }
-
-    const layers = [];
-    const layerIds = new Set();
-    const allPartRefs = new Set();
-    if (!Array.isArray(raw.layers) || raw.layers.length === 0) {
-        addErr(errors, 'layers', 'required-array', 'layers 必须为非空数组');
-    } else {
-        for (let i = 0; i < raw.layers.length; i += 1) {
-            const item = raw.layers[i];
-            const lp = `layers[${i}]`;
-            if (!isPlainObject(item)) {
-                addErr(errors, lp, 'expected-object', '图层定义必须为对象');
-                continue;
-            }
-            checkKeys(item, ['id', 'label', 'zIndex', 'required', 'tintable', 'paletteKey', 'parts'], lp, errors);
-            const id = checkId(item.id, `${lp}.id`, errors);
-            if (id) {
-                if (layerIds.has(id)) addErr(errors, `${lp}.id`, 'duplicate-id', `重复图层 ID：${id}`);
-                layerIds.add(id);
-            }
-            const label = checkStr(item.label, `${lp}.label`, errors, { max: 32, optional: true, fallback: id });
-            const zIndex = checkInt(item.zIndex, `${lp}.zIndex`, errors, { min: -100, max: 1000, optional: true, fallback: i * 10 });
-            const required = item.required === true;
-            const tintable = item.tintable === true;
-            const paletteKey = checkStr(item.paletteKey, `${lp}.paletteKey`, errors, { max: 32, optional: true, fallback: '' });
-
-            const parts = [];
-            const partIds = new Set();
-            if (!Array.isArray(item.parts) || item.parts.length === 0) {
-                addErr(errors, `${lp}.parts`, 'required-array', '图层 parts 必须为非空数组');
-            } else {
-                for (let j = 0; j < item.parts.length; j += 1) {
-                    const part = item.parts[j];
-                    const pp = `${lp}.parts[${j}]`;
-                    if (!isPlainObject(part)) {
-                        addErr(errors, pp, 'expected-object', '部件定义必须为对象');
-                        continue;
-                    }
-                    checkKeys(part, ['id', 'label', 'src', 'weight', 'keywords', 'requires', 'excludes', 'moodVariants', 'tags'], pp, errors);
-                    const pId = checkId(part.id, `${pp}.id`, errors);
-                    if (pId) {
-                        if (partIds.has(pId)) addErr(errors, `${pp}.id`, 'duplicate-id', `图层 ${id} 下存在重复部件 ID：${pId}`);
-                        partIds.add(pId);
-                        allPartRefs.add(`${id}:${pId}`);
-                    }
-                    const pLabel = checkStr(part.label, `${pp}.label`, errors, { max: 40, optional: true, fallback: pId });
-                    const src = checkStr(part.src, `${pp}.src`, errors, { max: 512, optional: true, fallback: '' });
-                    const weight = checkInt(part.weight, `${pp}.weight`, errors, { min: 1, max: 1000, optional: true, fallback: 10 });
-                    const keywords = checkStrArray(part.keywords, `${pp}.keywords`, errors, { maxItems: 32, maxLen: 32 });
-                    const tags = checkStrArray(part.tags, `${pp}.tags`, errors, { maxItems: 32, maxLen: 32 });
-                    const requires = checkStrArray(part.requires, `${pp}.requires`, errors, { maxItems: 32, maxLen: 80 });
-                    const excludes = checkStrArray(part.excludes, `${pp}.excludes`, errors, { maxItems: 32, maxLen: 80 });
-                    const moodVariants = {};
-                    if (part.moodVariants != null) {
-                        if (!isPlainObject(part.moodVariants)) {
-                            addErr(errors, `${pp}.moodVariants`, 'expected-object', 'moodVariants 必须为对象');
-                        } else {
-                            for (const [mKey, mUrl] of Object.entries(part.moodVariants)) {
-                                moodVariants[mKey] = checkStr(mUrl, `${pp}.moodVariants.${mKey}`, errors, { max: 512 });
-                            }
-                        }
-                    }
-                    parts.push({
-                        id: pId,
-                        label: pLabel,
-                        src,
-                        weight,
-                        keywords,
-                        tags,
-                        requires,
-                        excludes,
-                        moodVariants,
-                    });
-                }
-            }
-            layers.push({ id, label, zIndex, required, tintable, paletteKey, parts });
-        }
-    }
-
-    layers.sort((a, b) => a.zIndex - b.zIndex || a.id.localeCompare(b.id));
-
-    if (errors.length > 0) {
-        return { ok: false, reason: 'schema-validation-failed', value: null, errors };
-    }
-
-    return {
-        ok: true,
-        reason: null,
-        value: {
-            version,
-            kitId,
-            kitVersion,
-            name,
-            mode,
-            width,
-            height,
-            silhouetteUrl,
-            woundOverlays,
-            palettes,
-            layers,
-            partRefs: [...allPartRefs],
-        },
-        errors: [],
-    };
-}
-
-__igsDefine(exports, "validateSpriteKit", () => validateSpriteKit);
-__igsDefine(exports, "SPRITE_KIT_SCHEMA_VERSION", () => SPRITE_KIT_SCHEMA_VERSION);
-});
 __igsRegister("src/visual/survival/sprite-editor-panel.js", function(module, exports, require) {
 // 幸存者立绘捏脸与外观定制面板（计划第 14 节）：
 // 支持按层重抽、切换部件、调整配色 tint、实时预览，确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
@@ -101646,6 +102468,363 @@ function createSpriteEditorPanel({
 __igsDefine(exports, "createSpriteEditorPanel", () => createSpriteEditorPanel);
 __igsDefine(exports, "SPRITE_EDITOR_STYLE_ID", () => SPRITE_EDITOR_STYLE_ID);
 __igsDefine(exports, "SPRITE_EDITOR_ROOT_ID", () => SPRITE_EDITOR_ROOT_ID);
+});
+__igsRegister("src/visual/survival/expedition-panel.js", function(module, exports, require) {
+// 异步外出探索面板（2026-11-25 助手裁决 / 计划第 15 节）：
+// - 探索页独占酒馆零层正文并采用异步流：派遣探索时打包待提交建设 ops 与 expedition-depart op
+//   调用 turnComposer.submitTurn（submitZeroLayerInput）；
+// - 生成期间探索卡显示「正在探索…」（玩家可随时切去建设页或基地 NPC 互动，不被阻塞）；
+// - 酒馆生成完毕后切换为「探索完成 · 点击调阅」，点击即打开 IGS 阅读器调阅正文；
+// - 遇敌节点直接提供本地开战入口（combatId、敌人、助战成员）。
+const { WASTELAND_HAZARD, wastelandRust, wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
+const EXPEDITION_PANEL_STYLE_ID = 'igs-survival-expedition-panel-style';
+const EXPEDITION_PANEL_ROOT_ID = 'igs-survival-expedition-panel';
+
+const PANEL_CSS = `
+#${EXPEDITION_PANEL_ROOT_ID} {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  z-index: 2147482955;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(11, 10, 8, 0.8);
+  box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #ece3cf;
+}
+#${EXPEDITION_PANEL_ROOT_ID}[data-open="1"] { display: flex; }
+#${EXPEDITION_PANEL_ROOT_ID} * { box-sizing: border-box; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell {
+  width: min(860px, 100%);
+  max-height: calc(100dvh - 28px);
+  display: flex;
+  flex-direction: column;
+  border: 2px solid #161411;
+  border-radius: 3px;
+  background: radial-gradient(ellipse 35% 45% at 100% 100%, ${wastelandRust('.28')}, transparent 70%), linear-gradient(180deg, #302c25, #1e1b17);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #4a4236;
+  background: rgba(18, 16, 13, 0.8);
+}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-hazard { width: 16px; height: 9px; background: ${wastelandStripes(4)}; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title { margin: 0; font-size: 14.5px; font-weight: 700; letter-spacing: 0.1em; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner {
+  padding: 3px 9px;
+  border: 1px solid #4a4236;
+  border-radius: 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="exploring"] {
+  border-color: rgba(227, 174, 47, 0.8);
+  background: rgba(227, 174, 47, 0.14);
+  color: ${WASTELAND_HAZARD};
+}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="ready-unread"] {
+  border-color: rgba(103, 211, 135, 0.8);
+  background: rgba(103, 211, 135, 0.16);
+  color: #67d387;
+  cursor: pointer;
+}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-dest-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid #4a4236;
+  border-radius: 2px;
+  background: #27231e;
+}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 700; font-size: 13px; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-meta { font-size: 11.5px; color: #b5a88f; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn {
+  height: 27px;
+  padding: 0 10px;
+  border: 1px solid #4a4236;
+  border-radius: 2px;
+  background: #2b2721;
+  color: #ece3cf;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn[data-primary="1"] {
+  border-color: rgba(227, 174, 47, 0.72);
+  background: rgba(150, 72, 30, 0.44);
+  color: #ffe8b5;
+}
+@media (max-width: 680px) {
+  #${EXPEDITION_PANEL_ROOT_ID} { padding: 0; }
+  #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; border-radius: 0; }
+}
+`.trim();
+
+function escapeHtml(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+function createExpeditionPanel({
+    global = globalThis.window || globalThis,
+    replayCampWithDrafts = null,
+    turnComposer = null,
+    draftsStore = null,
+    explorationStatus = null,
+    onOpenReader = null,
+    onStartLocalCombat = null,
+} = {}) {
+    let root = null;
+    let isOpen = false;
+    let destroyed = false;
+    let lastView = null;
+    let dispatchSeq = 0;
+    let offPill = null;
+
+    function doc() {
+        try { return global && global.document ? global.document : null; } catch { return null; }
+    }
+
+    function ensureMounted() {
+        if (destroyed) return null;
+        const d = doc();
+        if (!d || !d.body) return null;
+        if (d.head && !d.getElementById(EXPEDITION_PANEL_STYLE_ID)) {
+            const st = d.createElement('style');
+            st.id = EXPEDITION_PANEL_STYLE_ID;
+            st.textContent = PANEL_CSS;
+            d.head.appendChild(st);
+        }
+        if (!root) {
+            root = d.createElement('div');
+            root.id = EXPEDITION_PANEL_ROOT_ID;
+            root.setAttribute('data-open', '0');
+            root.addEventListener('click', handleClick);
+            d.body.appendChild(root);
+        }
+        return root;
+    }
+
+    async function dispatchExpedition(destId, { mode = 'led', squad = [] } = {}) {
+        if (!lastView || !lastView.ok) return { ok: false, reason: 'view-not-ready' };
+        const dest = (lastView.config?.destinations || []).find((d) => d.id === destId);
+        if (!dest) return { ok: false, reason: 'destination-not-found' };
+
+        const expId = `exp_${Date.now().toString(36)}_${++dispatchSeq}`;
+        const op = {
+            v: 1,
+            op: 'expedition-depart',
+            expId,
+            leader: mode === 'delegated' ? (squad[0] || 'm2') : 'lead',
+            squad: mode === 'delegated' ? squad : ['lead', ...squad],
+            destId,
+        };
+
+        if (mode === 'delegated') {
+            // 小队代行走纯程序草稿队列，不占酒馆零层正文
+            if (!draftsStore || !lastView.scope) return { ok: false, reason: 'drafts-unavailable' };
+            const res = await draftsStore.enqueueOp(lastView.scope, op, { source: 'expedition-panel' });
+            await refresh();
+            return res;
+        }
+
+        // 主角亲征：打包所有待提交建设 ops + expedition-depart op 走酒馆零层异步生成流
+        if (!turnComposer || typeof turnComposer.submitTurn !== 'function') {
+            return { ok: false, reason: 'turn-composer-unavailable' };
+        }
+        explorationStatus?.setSubmitting?.(true);
+        render();
+        const submitPromise = turnComposer.submitTurn({
+            playerText: `整装出发前往「${dest.name}」展开实地探索。`,
+            extraOps: [op],
+        });
+        const res = await submitPromise;
+        explorationStatus?.setSubmitting?.(false);
+        await refresh();
+        return res;
+    }
+
+    async function handleClick(event) {
+        const btn = event.target?.closest?.('[data-exp-action]');
+        if (!btn) {
+            if (event.target === root) close();
+            return;
+        }
+        const action = btn.getAttribute('data-exp-action');
+        if (action === 'close') {
+            close();
+            return;
+        }
+        if (action === 'read-body') {
+            close();
+            if (typeof onOpenReader === 'function') await onOpenReader();
+            return;
+        }
+        if (action === 'depart-led') {
+            const destId = btn.getAttribute('data-dest-id');
+            void dispatchExpedition(destId, { mode: 'led' });
+            return;
+        }
+        if (action === 'depart-delegated') {
+            const destId = btn.getAttribute('data-dest-id');
+            void dispatchExpedition(destId, { mode: 'delegated', squad: ['m2'] });
+            return;
+        }
+        if (action === 'start-combat') {
+            const expId = btn.getAttribute('data-exp-id');
+            const exp = lastView?.preview?.expeditions?.byId?.[expId];
+            if (exp?.pendingEncounter && typeof onStartLocalCombat === 'function') {
+                await onStartLocalCombat(exp.pendingEncounter);
+            }
+        }
+    }
+
+    function render() {
+        const el = ensureMounted();
+        if (!el) return;
+        const pillState = explorationStatus?.getState?.() || { phase: 'idle', label: '空闲' };
+        const isExploring = pillState.phase === 'exploring' || Boolean(turnComposer?.isSubmitting?.());
+        const phase = isExploring ? 'exploring' : pillState.phase;
+        const bannerText = phase === 'exploring'
+            ? '正在探索…（期间可自由建设与互动）'
+            : (phase === 'ready-unread' ? '探索完成 · 点击调阅正文' : '可派遣探索');
+
+        const destinations = lastView?.ok ? (lastView.config?.destinations || []) : [];
+        const activeExps = Object.values(lastView?.preview?.expeditions?.byId || {}).filter((e) => e.status === 'active');
+
+        const activeCards = activeExps.map((exp) => `
+          <div class="igs-exp-card" data-active-exp="${escapeHtml(exp.expId)}">
+            <div class="igs-exp-card-top">
+              <span>${escapeHtml(exp.destName)}（${exp.mode === 'led' ? '营长亲征' : '小队代行'}）</span>
+              <span class="igs-exp-meta">节点 ${exp.currentNodeIndex + 1}/${exp.nodes.length}</span>
+            </div>
+            <div class="igs-exp-meta">队员：${escapeHtml(exp.squad.join('、'))}</div>
+            ${exp.pendingEncounter ? `
+              <div class="igs-exp-actions">
+                <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="start-combat" data-exp-id="${escapeHtml(exp.expId)}">本地开战 · ${escapeHtml(exp.pendingEncounter.enemyName)}</button>
+              </div>
+            ` : ''}
+          </div>
+        `).join('');
+
+        const destCards = destinations.map((d) => `
+          <div class="igs-exp-card" data-dest-card="${escapeHtml(d.id)}">
+            <div class="igs-exp-card-top">
+              <span>${escapeHtml(d.name)}</span>
+              <span class="igs-exp-meta">危险 ★${d.danger} · ${d.travelSlots}段</span>
+            </div>
+            <div class="igs-exp-meta">${escapeHtml(d.description || '荒原搜刮点')}</div>
+            <div class="igs-exp-actions">
+              <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${isExploring ? 'disabled' : ''}>亲征探索（酒馆正文）</button>
+              <button type="button" class="igs-exp-btn" data-exp-action="depart-delegated" data-dest-id="${escapeHtml(d.id)}">小队代行</button>
+            </div>
+          </div>
+        `).join('');
+
+        el.innerHTML = `
+          <div class="igs-exp-shell">
+            <div class="igs-exp-head">
+              <div class="igs-exp-title-row">
+                <span class="igs-exp-hazard"></span>
+                <h3 class="igs-exp-title">外出探索</h3>
+                <span class="igs-exp-status-banner" data-phase="${escapeHtml(phase)}" ${phase === 'ready-unread' ? 'data-exp-action="read-body"' : ''}>${escapeHtml(bannerText)}</span>
+              </div>
+              <div class="igs-exp-actions">
+                <button type="button" class="igs-exp-btn" data-exp-action="read-body">调阅正文</button>
+                <button type="button" class="igs-exp-btn" data-exp-action="close">× 关闭</button>
+              </div>
+            </div>
+            <div class="igs-exp-body">
+              ${activeCards ? `<div>${activeCards}</div>` : ''}
+              <div class="igs-exp-dest-grid">${destCards || '<div class="igs-exp-meta">未加载目的地目录</div>'}</div>
+            </div>
+          </div>
+        `;
+    }
+
+    async function refresh(opts = {}) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        if (typeof replayCampWithDrafts === 'function') {
+            lastView = await replayCampWithDrafts(opts);
+        }
+        if (isOpen) render();
+        return lastView;
+    }
+
+    async function open(opts = {}) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        const el = ensureMounted();
+        if (!el) return { ok: false, reason: 'document-unavailable' };
+        isOpen = true;
+        el.setAttribute('data-open', '1');
+        return refresh(opts);
+    }
+
+    function close() {
+        isOpen = false;
+        if (root) root.setAttribute('data-open', '0');
+        return { ok: true };
+    }
+
+    if (explorationStatus && typeof explorationStatus.subscribe === 'function') {
+        offPill = explorationStatus.subscribe(() => {
+            if (isOpen && !destroyed) render();
+        });
+    }
+
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        isOpen = false;
+        if (typeof offPill === 'function') { try { offPill(); } catch { /* ignore */ } }
+        if (root) {
+            root.removeEventListener('click', handleClick);
+            root.remove();
+            root = null;
+        }
+    }
+
+    return {
+        open,
+        close,
+        refresh,
+        dispatchExpedition,
+        destroy,
+    };
+}
+
+__igsDefine(exports, "createExpeditionPanel", () => createExpeditionPanel);
+__igsDefine(exports, "EXPEDITION_PANEL_STYLE_ID", () => EXPEDITION_PANEL_STYLE_ID);
+__igsDefine(exports, "EXPEDITION_PANEL_ROOT_ID", () => EXPEDITION_PANEL_ROOT_ID);
 });
 __igsRegister("src/visual/survival/turn-input-bar.js", function(module, exports, require) {
 // 生存版最小可用输入框（显示“N 项待提交”与零层状态门禁提示）。
@@ -103135,8 +104314,9 @@ function createCampPanel({
         const { config, preview, snapshot } = lastView;
         const camp = preview.camp;
         const clock = preview.clock;
-        const slotName = TIME_SLOTS[clock.slotIndex] || clock.slotName || '清晨';
-        const remainingSlotsToday = Math.max(1, TIME_SLOTS.length - (clock.slotIndex || 0));
+        const slotIdx = Number.isInteger(clock.slot) ? clock.slot : (Number(clock.slotIndex) || 0);
+        const slotName = TIME_SLOTS[slotIdx] || clock.slotName || '清晨';
+        const remainingSlotsToday = Math.max(1, TIME_SLOTS.length - slotIdx);
         const dailyNet = estimateDailyNet(camp, config, preview.startConfig?.difficulty);
         const morale = Math.max(0, Math.min(100, Math.round(Number(camp.morale) || 0)));
         const moraleTier = morale >= 55 ? 'good' : (morale >= 30 ? 'warn' : 'bad');

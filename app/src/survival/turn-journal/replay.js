@@ -28,6 +28,12 @@ import {
     canAssignSurvivorToCamp,
     createInitialSurvivorsState,
 } from '../survivor-engine.js';
+import {
+    applyCombatReportOp,
+    applyExpeditionChoice,
+    applyExpeditionDepart,
+    settleDueDelegatedExpeditions,
+} from '../expedition-planner.js';
 
 const SURV_TAG_RE = /\[surv:(time|res|favor)\|([^\]]+)\]/gi;
 
@@ -150,6 +156,22 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'expedition-depart') {
+            const res = applyExpeditionDepart(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'expedition-choice') {
+            const res = applyExpeditionChoice(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'combat-report') {
+            state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
+            const res = applyCombatReportOp(state, config, op, ctx);
+            recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
         if (op.op === 'clock') {
             const step = applyClockOp(state.clock, op);
             if (!step.ok) return step;
@@ -168,6 +190,8 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 state.pendingBriefLines = settled.state.pendingBriefLines;
                 state.dayReports.push(settled.report);
             }
+            settleDueDelegatedExpeditions(state, config, { getAbilityScore });
+            recomputeCampDerived(state.camp, config, campCtx);
             return { ok: true };
         }
     }
@@ -341,6 +365,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.pendingBriefLines = settled.state.pendingBriefLines;
                     state.dayReports.push(settled.report);
                 }
+                settleDueDelegatedExpeditions(state, config, { getAbilityScore });
             }
             recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
         }
