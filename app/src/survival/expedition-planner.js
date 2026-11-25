@@ -27,8 +27,18 @@ function createPrng(seedText) {
     };
 }
 
+const DANGER_LEVEL_MAP = Object.freeze({ low: 1, medium: 2, high: 3, extreme: 4 });
+
+function normalizeDangerLevel(danger) {
+    if (typeof danger === 'string' && Object.prototype.hasOwnProperty.call(DANGER_LEVEL_MAP, danger)) {
+        return DANGER_LEVEL_MAP[danger];
+    }
+    const n = Number(danger);
+    return Number.isFinite(n) && n >= 1 ? Math.round(n) : 1;
+}
+
 function dangerToTier(danger) {
-    const d = Number(danger) || 1;
+    const d = normalizeDangerLevel(danger);
     if (d <= 1) return 'weak';
     if (d === 2) return 'normal';
     if (d === 3) return 'elite';
@@ -79,7 +89,7 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
     const [turnIdPart, expIdPart] = seedStr.includes('|') ? seedStr.split('|') : ['t0', seedStr];
     const rand = createPrng(`plan|${seedStr}|${dest.id}`);
     const nodeCount = Math.min(4, Math.max(2, (Number(dest.travelSlots) || 1) + 1));
-    const danger = Number(dest.danger) || 1;
+    const danger = normalizeDangerLevel(dest.danger);
     const enemyChance = Math.min(0.85, 0.25 + danger * 0.14);
     const survChance = Number.isFinite(dest.survivorChance) ? dest.survivorChance : 0.25;
     const nodes = [];
@@ -426,7 +436,7 @@ export function settleDueDelegatedExpeditions(state, config, { getAbilityScore =
         if (nowSlot < exp.etaSlot) continue;
 
         const dest = (config?.destinations || []).find((d) => d.id === exp.destId);
-        const danger = Number(dest?.danger) || 1;
+        const danger = normalizeDangerLevel(dest?.danger);
         const power = computeSquadPower(state, exp.squad, getAbilityScore);
         const threshold = danger * 30;
         const ratio = power / Math.max(1, threshold);
