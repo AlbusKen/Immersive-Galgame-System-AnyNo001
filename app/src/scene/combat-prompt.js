@@ -150,9 +150,32 @@ export function combatCooldownFloorsOf(settings) {
 }
 
 // 从聊天末尾往前最多扫 window 层，找最近一层含开战标签的非用户楼；返回它与下一层的楼数距离，window 内没有返回 null。
+// 零层逻辑聊天（消息携带 isLogical === true 与整型 ordinal）按逻辑回合 ordinal 计数，避免单回合展开为用户+AI 两条消息导致冷却翻倍。
 export function floorsSinceCombatStart(messages, window, hasStart) {
     const list = Array.isArray(messages) ? messages : [];
-    const stop = Math.max(0, list.length - Math.max(0, Math.floor(Number(window)) || 0));
+    const limit = Math.max(0, Math.floor(Number(window)) || 0);
+    if (limit <= 0 || !list.length) return null;
+    let maxOrdinal = -1;
+    let hasLogical = false;
+    for (let i = 0; i < list.length; i += 1) {
+        const m = list[i];
+        if (m && m.isLogical === true && Number.isInteger(m.ordinal)) {
+            hasLogical = true;
+            if (m.ordinal > maxOrdinal) maxOrdinal = m.ordinal;
+        }
+    }
+    if (hasLogical && maxOrdinal >= 0) {
+        for (let index = list.length - 1; index >= 0; index -= 1) {
+            const message = list[index];
+            if (!message || message.is_user === true) continue;
+            if (message.isLogical !== true || !Number.isInteger(message.ordinal)) continue;
+            const distance = (maxOrdinal + 1) - message.ordinal;
+            if (distance > limit) break;
+            if (distance >= 1 && hasStart(message, index)) return distance;
+        }
+        return null;
+    }
+    const stop = Math.max(0, list.length - limit);
     for (let index = list.length - 1; index >= stop; index -= 1) {
         const message = list[index];
         if (message && message.is_user !== true && hasStart(message, index)) return list.length - index;

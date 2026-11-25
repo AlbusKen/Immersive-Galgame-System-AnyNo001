@@ -37,7 +37,9 @@ export const CHALLENGE_PROGRESS_WIN = 0.5;
 // 成功时剩余意志不低于此比例为圆满。
 export const CHALLENGE_WILL_FULL = 0.6;
 
-export const challengeCombatIdFor = (anchor) => ['ch', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|');
+export const challengeCombatIdFor = (anchor) => (typeof anchor?.turnId === 'string' && anchor.turnId
+    ? ['ch', anchor.turnId, anchor.tagHash, anchor.occurrence].join('|')
+    : ['ch', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|'));
 
 export function willFor(bars) {
     const { base, step, staminaLow, stressHigh } = CHALLENGE_WILL;

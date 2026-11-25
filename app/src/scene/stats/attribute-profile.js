@@ -8,7 +8,8 @@ const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 const isBase = row => row.type === 'init' || row.type === 'hero-base' || row.type === 'npc-base';
 const empty = () => ({ init: null, initId: null, heroBase: null, heroBaseId: null, heroUncapped: false, initTime: -1, rel: [], story: [], reward: [], alloc: [] });
 
-export function foldAttributes(records, actorKey, scanFloor, diagnostics) {
+export function foldAttributes(records, actorKey, scanFloor, diagnostics, options = {}) {
+    const zeroLayer = options?.zeroLayer === true;
     const fold = new Map(), inactive = [];
     const bucketFor = character => {
         const key = actorKey(character) ?? character;
@@ -43,9 +44,25 @@ export function foldAttributes(records, actorKey, scanFloor, diagnostics) {
             bucket.initTime = row.createdAt;
         }
     }
-    const events = records.filter(r => !isBase(r)).sort((a, b) => a.anchor.messageId - b.anchor.messageId
+    const anchorOrder = (row) => {
+        if (zeroLayer && typeof row.anchor?.turnId === 'string') {
+            const turn = scanFloor(row.anchor.turnId);
+            return Number.isInteger(turn?.ordinal) ? turn.ordinal : Number.MAX_SAFE_INTEGER;
+        }
+        return row.anchor.messageId;
+    };
+    const events = records.filter(r => !isBase(r)).sort((a, b) => anchorOrder(a) - anchorOrder(b)
         || order[a.type] - order[b.type] || a.anchor.occurrence - b.anchor.occurrence || byId(a, b));
     for (const row of events) {
+        if (zeroLayer && typeof row.anchor?.turnId === 'string') {
+            const { turnId, tagHash, occurrence } = row.anchor;
+            const turn = scanFloor(turnId);
+            const reason = !turn ? 'turn-not-in-lineage'
+                : row.type !== 'alloc' && !turn.keys.has(`${tagHash}#${occurrence}`) ? 'tag-missing' : null;
+            if (reason) inactive.push({ id: row.id, reason });
+            else bucketFor(row.character)[row.type].push(row);
+            continue;
+        }
         const { messageId, swipeId, tagHash, occurrence } = row.anchor;
         const floor = scanFloor(messageId);
         const reason = !floor ? 'message-missing' : floor.swipeId !== swipeId ? 'swipe-changed'

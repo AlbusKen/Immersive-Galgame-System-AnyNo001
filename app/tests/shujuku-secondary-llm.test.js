@@ -156,8 +156,8 @@ test('non-whitelist options are stripped before reaching callAI and leading thin
     assert.equal(log.list().some((e) => e.message.includes('sk-should-be-stripped')), false);
 });
 
-test('non-published zero-layer snapshot statuses and missing zeroLayer reject before callAI', async () => {
-    for (const status of ['preparing', 'busy', 'recovery-required', 'uninitialized']) {
+test('non-ready zero-layer statuses reject before callAI while busy permits parallel callAI per leaseKey', async () => {
+    for (const status of ['preparing', 'recovery-required', 'uninitialized']) {
         const fake = makeFakeApi({ status });
         const llm = createShujukuSecondaryLlm({ AutoCardUpdaterAPI: fake.api }, { getPresetName: () => 'Minimax' });
         await assert.rejects(
@@ -167,6 +167,17 @@ test('non-published zero-layer snapshot statuses and missing zeroLayer reject be
         assert.equal(fake.callAiCalls.length, 0);
         assert.equal(llm.hasInFlight(), false);
     }
+
+    // 2026-11-25 助手裁决：零层 busy（如探索正在酒馆生成正文）期间，数据库 callAI 允许按独立 leaseKey 并行
+    const busyFake = makeFakeApi({ status: 'busy', callAI: async (msgs) => `reply:${msgs[1].content}` });
+    const busyLlm = createShujukuSecondaryLlm({ AutoCardUpdaterAPI: busyFake.api }, { getPresetName: () => 'Minimax' });
+    const [r1, r2] = await Promise.all([
+        busyLlm.request({ system: 's', user: 'npc-alice' }, { leaseKey: 'npc-chat:alice' }),
+        busyLlm.request({ system: 's', user: 'npc-bob' }, { leaseKey: 'npc-chat:bob' }),
+    ]);
+    assert.equal(r1, 'reply:npc-alice');
+    assert.equal(r2, 'reply:npc-bob');
+    assert.equal(busyFake.callAiCalls.length, 2);
 
     const notEnabled = makeFakeApi({
         snapshotResult: { ok: false, error: { code: 'not-enabled', message: 'disabled' } },

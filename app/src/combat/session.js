@@ -62,11 +62,17 @@ export const outboxKeyFor = (chatId) => `igs-combat:outbox:${chatId}`;
 // 会话记录写盘的合并间隔（毫秒）
 const PERSIST_DELAY_MS = 300;
 
-// 战斗标识：楼层 + 分支 + 标签哈希 + 同哈希出现序号
-export const combatIdFor = (anchor) => ['cb', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|');
+// 战斗标识：普通模式按楼层 + 分支 + 标签哈希 + 出现序号；零层锚点（带 turnId）按 turnId 随机域隔离。
+export const combatIdFor = (anchor) => (typeof anchor?.turnId === 'string' && anchor.turnId
+    ? ['cb', anchor.turnId, anchor.tagHash, anchor.occurrence].join('|')
+    : ['cb', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|'));
 const messageText = (message) => String(message?.mes ?? message?.text ?? '');
 const swipeIdOf = (message) => (Number.isInteger(message?.swipe_id) ? message.swipe_id : 0);
-const sameAnchor = (a, b) => !!(a && b) && a.messageId === b.messageId && a.swipeId === b.swipeId && a.tagHash === b.tagHash && a.occurrence === b.occurrence;
+const sameAnchor = (a, b) => !!(a && b) && (
+    (typeof a.turnId === 'string' || typeof b.turnId === 'string')
+        ? (a.turnId === b.turnId && a.tagHash === b.tagHash && a.occurrence === b.occurrence)
+        : (a.messageId === b.messageId && a.swipeId === b.swipeId && a.tagHash === b.tagHash && a.occurrence === b.occurrence)
+);
 // 选项值可以是函数（每次取最新）
 const resolveOption = (value) => (typeof value === 'function' ? value() : value);
 
@@ -74,10 +80,14 @@ const resolveOption = (value) => (typeof value === 'function' ? value() : value)
 export function locateCombatStart(chat, messageId, sourceFilter, kinds = {}) {
     const message = Array.isArray(chat) ? chat[messageId] : null;
     if (!message || typeof message !== 'object' || message.is_user === true) return { ok: false, reason: 'combat-floor-missing' };
+    const useZeroLayerAnchor = kinds.zeroLayer === true && message.isLogical === true && typeof message.turnId === 'string' && message.turnId.length > 0;
+    const makeAnchor = (tagHash, occurrence) => (useZeroLayerAnchor
+        ? { turnId: message.turnId, tagHash, occurrence }
+        : { messageId, swipeId: swipeIdOf(message), tagHash, occurrence });
     const text = messageText(message);
     const { start } = kinds.combat === false ? { start: null } : extractCombatStart(text, { sourceFilter });
     if (start) {
-        const anchor = { messageId, swipeId: swipeIdOf(message), tagHash: start.tagHash, occurrence: start.occurrence };
+        const anchor = makeAnchor(start.tagHash, start.occurrence);
         return { ok: true, start, anchor, combatId: combatIdFor(anchor) };
     }
     const intimateOptions = typeof kinds.intimate === 'function' ? kinds.intimate(messageId) : null;
@@ -87,7 +97,7 @@ export function locateCombatStart(chat, messageId, sourceFilter, kinds = {}) {
         challenge = { event: '亲密', domain: '亲密', intimate: true, mechanic: intimateOptions.mechanic, eventKey: intimateOptions.eventKey, counterpart: intimateOptions.partner || '', tier: '普通', stake: '压力', tagHash: 'launch', occurrence: 0, launch: true };
     }
     if (!challenge) return { ok: false, reason: 'combat-start-missing' };
-    const anchor = { messageId, swipeId: swipeIdOf(message), tagHash: challenge.tagHash, occurrence: challenge.occurrence };
+    const anchor = makeAnchor(challenge.tagHash, challenge.occurrence);
     return { ok: true, challenge: true, start: challenge, anchor, combatId: challengeCombatIdFor(anchor) };
 }
 

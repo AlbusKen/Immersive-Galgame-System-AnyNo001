@@ -17,7 +17,7 @@ export function foldPointsRecords(rows, chat, chatId = '') {
     const grants = [];
     const invalid = () => ({ ok: false, reason: 'points-log-invalid' });
     if (!Array.isArray(rows)) return invalid();
-    for (const row of (rows || []).filter(isPointsRecord)) {
+    for (const row of (rows || []).filter(r => isPointsRecord(r) && r?.pending !== true)) {
         const p = row.payload;
         if (row.type !== 'points' || row.character !== 'Points' || row.anchor !== null || !object(p) || p.version !== POINTS_POLICY_VERSION || row.id !== `pt|${pointsHash(p)}`
             || typeof p.sourceId !== 'string' || !p.sourceId || typeof p.chatId !== 'string' || !p.chatId

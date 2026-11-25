@@ -5,7 +5,8 @@
 // 3. options 严格只保留 presetName 和 max_tokens 白名单字段；
 // 4. 发出后不可取消：调用方 signal 中止或 shouldStart 失效时立即拒收迟到结果，
 //    原租约保留到 callAI Promise 真正结束，期间同任务重复调用直接拒绝；
-// 5. 仅在零层快照 status === 'published' 时放行。
+// 5. 允许在零层快照 status === 'published' 或 'busy'（如后台探索正文生成期间）按独立 leaseKey 并行发起 callAI；
+//    preparing / recovery-required / 未就绪等状态一律拦截（2026-11-25 助手裁决）。
 
 import { secondaryLlmMessages } from './secondary-llm-messages.js';
 import { SecondaryLlmError, secondaryLlmText } from './secondary-llm-result.js';
@@ -115,10 +116,10 @@ export function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) 
             });
         }
         const status = snap.value && snap.value.status;
-        if (status !== 'published') {
+        if (status !== 'published' && status !== 'busy') {
             throw new SecondaryLlmError(
                 'zero-layer-not-published',
-                `零层当前状态为 ${String(status || 'unknown')}，仅在 published 空闲期允许发起副 API 请求。`,
+                `零层当前状态为 ${String(status || 'unknown')}，仅在 published 或 busy 期间允许通过数据库渠道并行发起副 API 请求。`,
                 { status: String(status || 'unknown') },
             );
         }

@@ -73,8 +73,7 @@ import { buildTagGrammar, DEPTH0_REMINDER, GRAMMAR_HEADER, normalizePromptPlacem
 import { resolvePromptTriggers, setLastPromptReport } from '../scene/prompt-triggers.js';
 import { collectPromptContext } from '../host/prompt-context.js';
 import { createCombatServices } from './combat-services.js';
-import { createIgsChatStore } from '../data/shujuku/igs-chat-store.js';
-import { readIgsChatEvidence } from '../storage/igs-chat-evidence.js';
+import { createSurvivalChatStore } from '../survival/survival-chat-store.js';
 import { createCombatGenerationMaterials } from '../host/combat-generation-materials.js';
 import { createCombatStoryContext } from '../host/combat-story-context.js';
 import { createStatsSheetContext } from '../host/stats-sheet-context.js';
@@ -321,7 +320,9 @@ export function bootstrapIGS(options = {}) {
     let publicApi = null;
     let sceneAssetsInjectionTimer = null;
 
-    const chatStore = createIgsChatStore({
+    const chatStore = createSurvivalChatStore({
+        logicalSource,
+        draftsStore,
         storage: storageLike,
         onAttributesConfirmed: owner => { scheduleStatsChanged(owner); prepareCombatProtagonist(); },
         onAttributesPending: () => app.statsRuntime?.refreshAttributeRecovery(),
@@ -330,7 +331,6 @@ export function bootstrapIGS(options = {}) {
         userName: () => illustrationMessageHost.getUserName?.() || '',
         sourceFilter: () => peekBridge().sourceFilter,
         chat: () => resolveTavernContext()?.chat || [],
-        evidence: chatId => readIgsChatEvidence({ context: resolveTavernContext(), chatId, storage: storageLike }),
     });
     const pointsFloorRecord = createPointsFloorRecord(globalObject, {
         logicalSource,
@@ -631,6 +631,8 @@ export function bootstrapIGS(options = {}) {
     publicApi.messageHost = illustrationMessageHost;
     publicApi.combatChatRecord = combatChatRecord;
     publicApi.draftsStore = draftsStore;
+    publicApi.chatStore = chatStore;
+    publicApi.journalTables = () => chatStore.get().journalTables;
     publicApi.pendingFloorNoteQueue = pendingFloorNoteQueue;
     publicApi.turnComposer = turnComposer;
     publicApi.turnInputBar = turnInputBar;

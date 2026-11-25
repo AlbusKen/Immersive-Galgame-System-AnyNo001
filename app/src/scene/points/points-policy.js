@@ -7,6 +7,9 @@ export const GAME_IDS = Object.freeze(['rps', 'whosaid', 'mood', 'memory', 'tile
 export const newPointsId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 export const pointsSwipe = m => Number.isSafeInteger(m?.swipe_id) && m.swipe_id >= 0 ? m.swipe_id : 0;
 export function pointsFloorId(message) {
+    if (message?.isLogical === true && typeof message.turnId === 'string' && message.turnId) {
+        return message.turnId;
+    }
     const ids = [message?.extra?.[POINTS_FLOOR_KEY], ...(Array.isArray(message?.swipe_info)
         ? message.swipe_info.map(s => s?.extra?.[POINTS_FLOOR_KEY]) : [])].filter(v => v !== undefined);
     return ids.length && ids.every(v => typeof v === 'string' && v && v === ids[0]) ? ids[0] : '';

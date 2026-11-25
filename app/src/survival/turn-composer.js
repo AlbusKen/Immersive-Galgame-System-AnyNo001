@@ -308,8 +308,8 @@ export function createTurnComposer({
                     void checkOnce();
                 });
             }
-            timer = setTimeout(checkOnce, Math.max(5, Math.min(50, Number(pollIntervalMs) || 500)));
-            timer?.unref?.();
+            // submitZeroLayerInput 返回时新 head 可能已经同步发布，立即检查一次再进入轮询兜底
+            void checkOnce();
         });
     }
 

@@ -129,8 +129,7 @@ const { buildTagGrammar, DEPTH0_REMINDER, GRAMMAR_HEADER, normalizePromptPlaceme
 const { resolvePromptTriggers, setLastPromptReport } = require("src/scene/prompt-triggers.js");
 const { collectPromptContext } = require("src/host/prompt-context.js");
 const { createCombatServices } = require("src/core/combat-services.js");
-const { createIgsChatStore } = require("src/data/shujuku/igs-chat-store.js");
-const { readIgsChatEvidence } = require("src/storage/igs-chat-evidence.js");
+const { createSurvivalChatStore } = require("src/survival/survival-chat-store.js");
 const { createCombatGenerationMaterials } = require("src/host/combat-generation-materials.js");
 const { createCombatStoryContext } = require("src/host/combat-story-context.js");
 const { createStatsSheetContext } = require("src/host/stats-sheet-context.js");
@@ -362,7 +361,9 @@ function bootstrapIGS(options = {}) {
     let publicApi = null;
     let sceneAssetsInjectionTimer = null;
 
-    const chatStore = createIgsChatStore({
+    const chatStore = createSurvivalChatStore({
+        logicalSource,
+        draftsStore,
         storage: storageLike,
         onAttributesConfirmed: owner => { scheduleStatsChanged(owner); prepareCombatProtagonist(); },
         onAttributesPending: () => app.statsRuntime?.refreshAttributeRecovery(),
@@ -371,7 +372,6 @@ function bootstrapIGS(options = {}) {
         userName: () => illustrationMessageHost.getUserName?.() || '',
         sourceFilter: () => peekBridge().sourceFilter,
         chat: () => resolveTavernContext()?.chat || [],
-        evidence: chatId => readIgsChatEvidence({ context: resolveTavernContext(), chatId, storage: storageLike }),
     });
     const pointsFloorRecord = createPointsFloorRecord(globalObject, {
         logicalSource,
@@ -672,6 +672,8 @@ function bootstrapIGS(options = {}) {
     publicApi.messageHost = illustrationMessageHost;
     publicApi.combatChatRecord = combatChatRecord;
     publicApi.draftsStore = draftsStore;
+    publicApi.chatStore = chatStore;
+    publicApi.journalTables = () => chatStore.get().journalTables;
     publicApi.pendingFloorNoteQueue = pendingFloorNoteQueue;
     publicApi.turnComposer = turnComposer;
     publicApi.turnInputBar = turnInputBar;
@@ -54462,8 +54464,8 @@ function objectField(value, path, state) {
 }
 
 // 跑一个校验器：有问题返回 { ok:false, errors }，否则 { ok:true, value }。
-function runValidator(validate, input, { stored = false } = {}) {
-    const state = { errors: [], cardBudget: stored === true ? evaluateStoredCardBudget : evaluateCardBudget };
+function runValidator(validate, input, { stored = false, zeroLayer = false } = {}) {
+    const state = { errors: [], cardBudget: stored === true ? evaluateStoredCardBudget : evaluateCardBudget, zeroLayer: zeroLayer === true };
     const value = validate(input, '', state);
     return state.errors.length ? { ok: false, errors: state.errors } : { ok: true, value, errors: [] };
 }
@@ -55396,10 +55398,19 @@ function validateStarterDeck(deckCharacter, classProfile) {
     return { ok: errors.length === 0, errors };
 }
 
-// 账本锚点：指向某楼某次滑动里的某个标签。required 时缺失报错，否则 null/undefined 视为无锚点。
+// 账本锚点：普通模式为 {messageId, swipeId, tagHash, occurrence}；
+// 仅在显式 zeroLayer: true 门控下支持零层锚点 {turnId, tagHash, occurrence}。required 时缺失报错，否则 null/undefined 视为无锚点。
 function validateAnchor(anchor, path, state, required) {
     if (anchor == null) return required ? addIssue(state, path, 'anchor-required') : null;
     if (!objectField(anchor, path, state)) return;
+    if (state.zeroLayer === true && Object.prototype.hasOwnProperty.call(anchor, 'turnId')) {
+        checkKnownFields(anchor, ['turnId', 'tagHash', 'occurrence'], path, state);
+        return {
+            turnId: idField(anchor.turnId, joinPath(path, 'turnId'), state),
+            tagHash: idField(anchor.tagHash, joinPath(path, 'tagHash'), state),
+            occurrence: intField(anchor.occurrence, joinPath(path, 'occurrence'), state, 0, 1e4, 0),
+        };
+    }
     checkKnownFields(anchor, ['messageId', 'swipeId', 'tagHash', 'occurrence'], path, state);
     return {
         messageId: intField(anchor.messageId, joinPath(path, 'messageId'), state, 0, 1e7),
@@ -56132,11 +56143,15 @@ function validateAttributeRecord(record, path, state) {
         change: textField(record.change, at('change'), state, 40, ''),
     };
 }
-const normalizeAttributeRecord = (input) => runValidator(validateAttributeRecord, input);
+const normalizeAttributeRecord = (input, options) => runValidator(validateAttributeRecord, input, options);
 
-// 账本条目 id：有锚点时拼接楼层/滑动/标签哈希/序号，否则只用前两段。
+// 账本条目 id：零层锚点（含 turnId）按 turnId 拼接；普通模式按楼层/滑动/标签哈希/序号拼接。
 function ledgerEntryId(character, type, anchor) {
-    return anchor ? [character, type, anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|') : `${character}|${type}`;
+    if (!anchor) return `${character}|${type}`;
+    if (typeof anchor.turnId === 'string' && anchor.turnId) {
+        return [character, type, anchor.turnId, anchor.tagHash, anchor.occurrence].join('|');
+    }
+    return [character, type, anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|');
 }
 
 // 档案 id：类型前缀 + 名称哈希。
@@ -64828,9 +64843,32 @@ function combatCooldownFloorsOf(settings) {
 }
 
 // 从聊天末尾往前最多扫 window 层，找最近一层含开战标签的非用户楼；返回它与下一层的楼数距离，window 内没有返回 null。
+// 零层逻辑聊天（消息携带 isLogical === true 与整型 ordinal）按逻辑回合 ordinal 计数，避免单回合展开为用户+AI 两条消息导致冷却翻倍。
 function floorsSinceCombatStart(messages, window, hasStart) {
     const list = Array.isArray(messages) ? messages : [];
-    const stop = Math.max(0, list.length - Math.max(0, Math.floor(Number(window)) || 0));
+    const limit = Math.max(0, Math.floor(Number(window)) || 0);
+    if (limit <= 0 || !list.length) return null;
+    let maxOrdinal = -1;
+    let hasLogical = false;
+    for (let i = 0; i < list.length; i += 1) {
+        const m = list[i];
+        if (m && m.isLogical === true && Number.isInteger(m.ordinal)) {
+            hasLogical = true;
+            if (m.ordinal > maxOrdinal) maxOrdinal = m.ordinal;
+        }
+    }
+    if (hasLogical && maxOrdinal >= 0) {
+        for (let index = list.length - 1; index >= 0; index -= 1) {
+            const message = list[index];
+            if (!message || message.is_user === true) continue;
+            if (message.isLogical !== true || !Number.isInteger(message.ordinal)) continue;
+            const distance = (maxOrdinal + 1) - message.ordinal;
+            if (distance > limit) break;
+            if (distance >= 1 && hasStart(message, index)) return distance;
+        }
+        return null;
+    }
+    const stop = Math.max(0, list.length - limit);
     for (let index = list.length - 1; index >= stop; index -= 1) {
         const message = list[index];
         if (message && message.is_user !== true && hasStart(message, index)) return list.length - index;
@@ -96175,8 +96213,8 @@ function createTurnComposer({
                     void checkOnce();
                 });
             }
-            timer = setTimeout(checkOnce, Math.max(5, Math.min(50, Number(pollIntervalMs) || 500)));
-            timer?.unref?.();
+            // submitZeroLayerInput 返回时新 head 可能已经同步发布，立即检查一次再进入轮询兜底
+            void checkOnce();
         });
     }
 
@@ -181165,7 +181203,9 @@ const CHALLENGE_WILL = Object.freeze({ base: 60, step: 12, staminaLow: 30, stres
 const CHALLENGE_PROGRESS_WIN = 0.5;
 // 成功时剩余意志不低于此比例为圆满。
 const CHALLENGE_WILL_FULL = 0.6;
-const challengeCombatIdFor = (anchor) => ['ch', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|');
+const challengeCombatIdFor = (anchor) => (typeof anchor?.turnId === 'string' && anchor.turnId
+    ? ['ch', anchor.turnId, anchor.tagHash, anchor.occurrence].join('|')
+    : ['ch', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|'));
 function willFor(bars) {
     const { base, step, staminaLow, stressHigh } = CHALLENGE_WILL;
     const lowStamina = Number(bars?.stamina) < staminaLow;
@@ -183164,11 +183204,17 @@ const outboxKeyFor = (chatId) => `igs-combat:outbox:${chatId}`;
 // 会话记录写盘的合并间隔（毫秒）
 const PERSIST_DELAY_MS = 300;
 
-// 战斗标识：楼层 + 分支 + 标签哈希 + 同哈希出现序号
-const combatIdFor = (anchor) => ['cb', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|');
+// 战斗标识：普通模式按楼层 + 分支 + 标签哈希 + 出现序号；零层锚点（带 turnId）按 turnId 随机域隔离。
+const combatIdFor = (anchor) => (typeof anchor?.turnId === 'string' && anchor.turnId
+    ? ['cb', anchor.turnId, anchor.tagHash, anchor.occurrence].join('|')
+    : ['cb', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|'));
 const messageText = (message) => String(message?.mes ?? message?.text ?? '');
 const swipeIdOf = (message) => (Number.isInteger(message?.swipe_id) ? message.swipe_id : 0);
-const sameAnchor = (a, b) => !!(a && b) && a.messageId === b.messageId && a.swipeId === b.swipeId && a.tagHash === b.tagHash && a.occurrence === b.occurrence;
+const sameAnchor = (a, b) => !!(a && b) && (
+    (typeof a.turnId === 'string' || typeof b.turnId === 'string')
+        ? (a.turnId === b.turnId && a.tagHash === b.tagHash && a.occurrence === b.occurrence)
+        : (a.messageId === b.messageId && a.swipeId === b.swipeId && a.tagHash === b.tagHash && a.occurrence === b.occurrence)
+);
 // 选项值可以是函数（每次取最新）
 const resolveOption = (value) => (typeof value === 'function' ? value() : value);
 
@@ -183176,10 +183222,14 @@ const resolveOption = (value) => (typeof value === 'function' ? value() : value)
 function locateCombatStart(chat, messageId, sourceFilter, kinds = {}) {
     const message = Array.isArray(chat) ? chat[messageId] : null;
     if (!message || typeof message !== 'object' || message.is_user === true) return { ok: false, reason: 'combat-floor-missing' };
+    const useZeroLayerAnchor = kinds.zeroLayer === true && message.isLogical === true && typeof message.turnId === 'string' && message.turnId.length > 0;
+    const makeAnchor = (tagHash, occurrence) => (useZeroLayerAnchor
+        ? { turnId: message.turnId, tagHash, occurrence }
+        : { messageId, swipeId: swipeIdOf(message), tagHash, occurrence });
     const text = messageText(message);
     const { start } = kinds.combat === false ? { start: null } : extractCombatStart(text, { sourceFilter });
     if (start) {
-        const anchor = { messageId, swipeId: swipeIdOf(message), tagHash: start.tagHash, occurrence: start.occurrence };
+        const anchor = makeAnchor(start.tagHash, start.occurrence);
         return { ok: true, start, anchor, combatId: combatIdFor(anchor) };
     }
     const intimateOptions = typeof kinds.intimate === 'function' ? kinds.intimate(messageId) : null;
@@ -183189,7 +183239,7 @@ function locateCombatStart(chat, messageId, sourceFilter, kinds = {}) {
         challenge = { event: '亲密', domain: '亲密', intimate: true, mechanic: intimateOptions.mechanic, eventKey: intimateOptions.eventKey, counterpart: intimateOptions.partner || '', tier: '普通', stake: '压力', tagHash: 'launch', occurrence: 0, launch: true };
     }
     if (!challenge) return { ok: false, reason: 'combat-start-missing' };
-    const anchor = { messageId, swipeId: swipeIdOf(message), tagHash: challenge.tagHash, occurrence: challenge.occurrence };
+    const anchor = makeAnchor(challenge.tagHash, challenge.occurrence);
     return { ok: true, challenge: true, start: challenge, anchor, combatId: challengeCombatIdFor(anchor) };
 }
 
@@ -185652,16 +185702,22 @@ const typeRank = (entry) => (PANEL_TAG_HASHES.has(entry.anchor?.tagHash) ? 20 : 
 const replayRank = (entry) => entry.type === 'offer' && entry.payload.afterPanel !== undefined ? 20 : typeRank(entry);
 const replayOrder = (entry) => entry.type === 'offer' && entry.payload.afterPanel !== undefined ? entry.payload.afterPanel - 0.5 : entry.anchor.occurrence;
 
-// 同一楼同一 swipe 上，某角色已有多少条面板记录（新面板记录的 occurrence 取这个数）。
-const countPanelEntries = (snapshot, character, messageId, swipeId) => snapshot.entries
+const anchorMatchesFloor = (anchor, messageId, swipeId, turnId = null) => (
+    typeof turnId === 'string' && turnId
+        ? anchor?.turnId === turnId
+        : (anchor?.messageId === messageId && anchor?.swipeId === swipeId)
+);
+
+// 同一楼同一 swipe（或零层同一 turnId）上，某角色已有多少条面板记录（新面板记录的 occurrence 取这个数）。
+const countPanelEntries = (snapshot, character, messageId, swipeId, turnId = null) => snapshot.entries
     .filter((entry) => PANEL_TAG_HASHES.has(entry.anchor?.tagHash) && entry.character === character
-        && entry.anchor.messageId === messageId && entry.anchor.swipeId === swipeId).length;
+        && anchorMatchesFloor(entry.anchor, messageId, swipeId, turnId)).length;
 
 // 会改变职业/卡池的面板操作。同一楼发生过时，后续的卡组整理改挂 panel 标签以保持顺序。
 const TIER_CHANGE_TYPES = new Set(['rebuild', 'respec', 'ascend']);
-const hasTierChange = (snapshot, character, messageId, swipeId) => snapshot.entries
+const hasTierChange = (snapshot, character, messageId, swipeId, turnId = null) => snapshot.entries
     .some((entry) => TIER_CHANGE_TYPES.has(entry.type) && entry.character === character
-        && entry.anchor?.messageId === messageId && entry.anchor.swipeId === swipeId);
+        && anchorMatchesFloor(entry.anchor, messageId, swipeId, turnId));
 
 // 重放顺序：楼层 -> 类型 -> 同标签出现序号 -> 记录 ID。
 const compareEntries = (a, b) => a.anchor.messageId - b.anchor.messageId
@@ -185677,15 +185733,17 @@ const pushDiagnostic = (diagnostics, code, entry, extra = {}) => diagnostics.pus
 // ---------------------------------------------------------------------------
 // 快照整理：把表读取结果（档案/日志/属性的已解码记录）校验、去重成账本快照。
 // ---------------------------------------------------------------------------
-function normalizeSnapshot(read) {
+function normalizeSnapshot(read, options = {}) {
     if (!read || read.ok !== true) {
         return { ok: false, reason: read?.reason || 'combat-ledger-read-failed', ...(read?.detail ? { detail: read.detail } : {}) };
     }
     if (Array.isArray(read.missing) && read.missing.length) return { ok: false, reason: 'combat-table-missing', missing: read.missing };
+    const zeroLayer = options?.zeroLayer === true || read.zeroLayer === true;
     const diagnostics = [...(read.diagnostics || [])];
-    // 档案：同一 ID 取版本号最大的一条
+    // 档案：同一 ID 取版本号最大的一条；零层模式下标记为 pending 的本地草稿结算时不计入。
     const profiles = new Map();
     for (const row of read.profile || []) {
+        if (zeroLayer && row?.pending === true) continue;
         const parsed = normalizeProfile(row?.definition, { stored: true });
         if (!parsed.ok || parsed.value.id !== row.id) {
             diagnostics.push({ code: 'combat-profile-invalid', id: row?.id ?? null, errors: (parsed.errors || []).slice(0, 5) });
@@ -185695,12 +185753,16 @@ function normalizeSnapshot(read) {
         const current = profiles.get(row.id);
         if (!current || version > current.version) profiles.set(row.id, { version, createdAt: Number(row.createdAt) || 0, profile: parsed.value });
     }
-    // 日志：校验格式，同一 ID 只留第一条
+    // 日志：校验格式，同一 ID 只留第一条；零层模式下跳过 pending 草稿并启用 turnId 锚点校验。
     const entries = [];
     const ids = new Set();
     for (const row of read.ledger || []) {
+        if (zeroLayer && row?.pending === true) continue;
         if (isOriginRecord(row) || isPointsRecord(row)) continue;
-        const parsed = normalizeLedgerEntry(row, { stored: true });
+        const cleanRow = zeroLayer && row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'pending')
+            ? (({ pending: _p, ...rest }) => rest)(row)
+            : row;
+        const parsed = normalizeLedgerEntry(cleanRow, zeroLayer ? { stored: true, zeroLayer: true } : { stored: true });
         if (!parsed.ok) {
             diagnostics.push({ code: 'combat-entry-invalid', id: row?.id ?? null, errors: parsed.errors.slice(0, 5) });
             continue;
@@ -185709,7 +185771,9 @@ function normalizeSnapshot(read) {
     }
     // 属性：表缺失（optional）时标 missing，不影响其余部分
     const attributeTable = Array.isArray(read.attribute) ? 'ok' : 'missing';
-    const checked = attributeTable === 'ok' ? readAttributeRows(read) : { ok: true, rows: [] };
+    const checked = attributeTable === 'ok'
+        ? readAttributeRows(read, undefined, [], zeroLayer ? { zeroLayer: true } : undefined)
+        : { ok: true, rows: [] };
     if (!checked.ok) return checked;
     const attributes = checked.rows;
     const attributeIds = new Set(attributes.map(row => row.id));
@@ -185725,7 +185789,10 @@ function normalizeSnapshot(read) {
     const points = diagnostics.some(item => item.kind === 'ledger' && String(item.key || '').startsWith('pt|'))
         ? { ok: false, reason: 'points-log-incomplete' }
         : { ok: true, rows: (read.ledger || []).filter(isPointsRecord) };
-    return { ok: true, profiles, entries, ids, attributes, attributeIds, attributeTable, diagnostics, origin, points, sheetBases: read.sheetBases, baseDrops: read.baseDrops };
+    return {
+        ok: true, profiles, entries, ids, attributes, attributeIds, attributeTable, diagnostics, origin, points,
+        sheetBases: read.sheetBases, baseDrops: read.baseDrops, ...(zeroLayer ? { zeroLayer: true } : {}),
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -185843,12 +185910,86 @@ function createFloorScanner(chat, sourceFilter) {
     };
 }
 
+// 零层模式专用血统回合扫描器：只在显式 zeroLayer: true 门控下启用。
+// 按血统上每个逻辑回合的 turnId 索引该回合的 body 标签与 input 战报（含 <surv-turn> 里的 combat-report op）。
+function parseLogicalCombatReportOp(inputText) {
+    const raw = String(inputText || '');
+    const m = /<surv-turn\b[^>]*>([\s\S]*?)<\/surv-turn\s*>/i.exec(raw);
+    if (!m) return null;
+    try {
+        const parsed = JSON.parse(m[1]);
+        const op = Array.isArray(parsed?.ops) ? parsed.ops.find((item) => item && item.op === 'combat-report') : null;
+        if (!op) return null;
+        const result = op.outcome === 'victory' ? 'win' : op.outcome === 'defeat' ? 'lose' : 'escape';
+        return { result, reportId: String(op.reportId || ''), combatId: String(op.combatId || '') };
+    } catch {
+        return null;
+    }
+}
+
+function createLogicalTurnScanner(chat, sourceFilter) {
+    const byTurnId = new Map();
+    const list = Array.isArray(chat) ? chat : [];
+    let fallbackOrdinal = 0;
+
+    for (const item of list) {
+        if (!isObject(item) || typeof item.turnId !== 'string' || !item.turnId.trim()) continue;
+        const turnId = item.turnId;
+        let bucket = byTurnId.get(turnId);
+        if (!bucket) {
+            fallbackOrdinal += 1;
+            const ordinal = Number.isInteger(item.ordinal) && item.ordinal >= 1 ? item.ordinal : fallbackOrdinal;
+            bucket = { turnId, ordinal, input: '', body: '' };
+            byTurnId.set(turnId, bucket);
+        }
+        if (typeof item.input === 'string' && item.input) bucket.input = item.input;
+        if (typeof item.body === 'string' && item.body) bucket.body = item.body;
+        if (item.is_user === true && !bucket.input) bucket.input = messageText(item);
+        if (item.is_user !== true && !bucket.body) bucket.body = messageText(item);
+    }
+
+    const cache = new Map();
+    return (turnId) => {
+        if (typeof turnId !== 'string' || !turnId) return null;
+        if (cache.has(turnId)) return cache.get(turnId);
+        const bucket = byTurnId.get(turnId);
+        if (!bucket) { cache.set(turnId, null); return null; }
+        const bodyRaw = bucket.body || '';
+        const inputRaw = bucket.input || '';
+        const parsedReport = combatReportResult(inputRaw);
+        const hpLost = reportHpLostOf(inputRaw);
+        const report = parsedReport
+            ? { ...parsedReport, reportId: reportIdOf(inputRaw), ...(reportWeakOf(inputRaw) ? { weak: true } : {}), ...(hpLost === null ? {} : { hpLost }), ...(allCleanOf(inputRaw) ? { allClean: true } : {}) }
+            : parseLogicalCombatReportOp(inputRaw);
+        const challenge = !report ? parseChallengeReport(inputRaw) : null;
+        const bodyText = combatBodyText(bodyRaw, { sourceFilter });
+        const tags = [
+            ...scanCombatTags(bodyText),
+            ...scanGainTags(bodyText),
+            ...scanLossTags(bodyText),
+            ...(report ? scanCombatTags(inputRaw) : []),
+        ];
+        const lifeTags = scanStatLifeTags(bodyRaw);
+        const scan = {
+            turnId: bucket.turnId,
+            ordinal: bucket.ordinal,
+            swipeId: 0,
+            keys: new Set([...tags, ...lifeTags].map((tag) => `${tag.tagHash}#${tag.occurrence}`)),
+            report,
+            challenge,
+        };
+        cache.set(turnId, scan);
+        return scan;
+    };
+}
+
 // 记录失效的原因；有效返回 null。
-function inactiveReason(entry, scanFloor) {
+function inactiveReason(entry, scanFloor, { zeroLayer = false } = {}) {
     const { anchor } = entry;
-    const floor = scanFloor(anchor.messageId);
-    if (!floor) return 'message-missing';
-    if (floor.swipeId !== anchor.swipeId) return 'swipe-changed';
+    const isZeroAnchor = zeroLayer && anchor && typeof anchor.turnId === 'string' && anchor.turnId.length > 0;
+    const floor = isZeroAnchor ? scanFloor(anchor.turnId) : scanFloor(anchor.messageId);
+    if (!floor) return isZeroAnchor ? 'turn-not-in-lineage' : 'message-missing';
+    if (!isZeroAnchor && floor.swipeId !== anchor.swipeId) return 'swipe-changed';
     const challengeReward = entry.type === 'learn' && anchor.tagHash === CHALLENGE_REWARD_TAG_HASH;
     const levelUpgrade = entry.type === 'card-upgrade' && entry.payload.level !== undefined;
     const needsTag = !(FLOOR_ONLY_TYPES.has(entry.type) || challengeReward || levelUpgrade
@@ -187034,8 +187175,12 @@ function dailyUpgradeChance(view, reportId) {
     return { battle, available: reason === null, ...(reason ? { reason } : {}) };
 }
 
-// 重放去重键：同一角色同一类型同一标签位置只认一条。
-const entryDedupKey = (characterId, entry) => [characterId, entry.type, entry.anchor.messageId, entry.anchor.swipeId, entry.anchor.tagHash, entry.anchor.occurrence].join('|');
+// 重放去重键：同一角色同一类型同一标签位置只认一条；零层锚点以 turnId 区分回合。
+const entryDedupKey = (characterId, entry) => (
+    entry.anchor && typeof entry.anchor.turnId === 'string' && entry.anchor.turnId
+        ? [characterId, entry.type, entry.anchor.turnId, entry.anchor.tagHash, entry.anchor.occurrence].join('|')
+        : [characterId, entry.type, entry.anchor.messageId, entry.anchor.swipeId, entry.anchor.tagHash, entry.anchor.occurrence].join('|')
+);
 
 // 晋升后的职业档案：被动按阶数换算，卡池追加晋升卡。
 function effectiveClassProfile(state) {
@@ -187238,9 +187383,13 @@ function growthRecord(entry, state, levelBefore, index, heroId = null) {
 }
 function replayCharacterState(snapshot, chat, options = {}) {
     if (!snapshot || snapshot.ok !== true) return snapshot?.ok === false ? snapshot : { ok: false, reason: 'combat-ledger-read-failed' };
+    const zeroLayer = options.zeroLayer === true || snapshot.zeroLayer === true;
     const diagnostics = [...snapshot.diagnostics];
     const index = indexProfiles(snapshot.profiles, diagnostics);
-    const scanFloor = createFloorScanner(Array.isArray(chat) ? chat : [], options.sourceFilter);
+    const chatList = Array.isArray(chat) ? chat : [];
+    const scanFloor = zeroLayer
+        ? createLogicalTurnScanner(chatList, options.sourceFilter)
+        : createFloorScanner(chatList, options.sourceFilter);
     const revoked = new Set(snapshot.entries.filter((entry) => entry.type === 'revoke').map((entry) => entry.payload.targetEntryId));
     const states = new Map();
     for (const profile of index.characters.values()) states.set(profile.id, createCharacterState(index, profile, diagnostics));
@@ -187257,9 +187406,21 @@ function replayCharacterState(snapshot, chat, options = {}) {
     const userName = options.userName || '';
     const heroId = userName ? resolveCharacterId(index, userName, userName) : null;
     const heroStock = !!(heroId && options.heroInventory);
-    const ordered = snapshot.entries.filter((entry) => !NON_REPLAY_TYPES.has(entry.type)).sort(compareEntries);
+    const entryOrder = (entry) => (
+        zeroLayer && typeof entry.anchor?.turnId === 'string'
+            ? (scanFloor(entry.anchor.turnId)?.ordinal ?? Number.MAX_SAFE_INTEGER)
+            : entry.anchor.messageId
+    );
+    const ordered = snapshot.entries.filter((entry) => !NON_REPLAY_TYPES.has(entry.type)).sort((a, b) => (
+        zeroLayer
+            ? (entryOrder(a) - entryOrder(b)
+                || replayRank(a) - replayRank(b)
+                || replayOrder(a) - replayOrder(b)
+                || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            : compareEntries(a, b)
+    ));
     for (const entry of ordered) {
-        const reason = revoked.has(entry.id) ? 'revoked' : inactiveReason(entry, scanFloor);
+        const reason = revoked.has(entry.id) ? 'revoked' : inactiveReason(entry, scanFloor, { zeroLayer });
         if (reason) { inactive.push({ id: entry.id, reason }); continue; }
         if (DAILY_ENTRY_TYPES.has(entry.type)) {
             const failure = dailyHandlers[entry.type](dailyDecks, entry.payload, { entry, diagnostics });
@@ -187293,21 +187454,22 @@ function replayCharacterState(snapshot, chat, options = {}) {
         }
         const state = states.get(characterId);
         const levelBefore = expProgress(state.exp).level;
-        // floorReport：记录所在楼的战报（只有战报用户楼有），exp 据此计普通战斗胜场。
-        const floorReport = entry.type === 'exp' || entry.type === 'loot' ? scanFloor(entry.anchor.messageId)?.report ?? null : null;
+        // floorReport：记录所在楼/回合的战报，exp 据此计普通战斗胜场。
+        const floorKey = zeroLayer && typeof entry.anchor?.turnId === 'string' ? entry.anchor.turnId : entry.anchor.messageId;
+        const floorReport = entry.type === 'exp' || entry.type === 'loot' ? scanFloor(floorKey)?.report ?? null : null;
         const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport });
         if (failure) { pushDiagnostic(diagnostics, failure, entry); continue; }
         applied.push(entry.id);
         if (entry.type === 'exp') unlockSignatures(state, levelBefore, entry.anchor, entry.payload.added === true);
         if (GROWTH_TYPES.has(entry.type)) growth.push(growthRecord(entry, state, levelBefore, index, heroId));
         if (entry.type === 'wound') {
-            // 同一楼的受伤记录归到同一份「上一场队伍」
-            if (lastParty?.messageId !== entry.anchor.messageId) lastParty = { messageId: entry.anchor.messageId, reportId: entry.payload.reportId, ids: [] };
+            // 同一楼/回合的受伤记录归到同一份「上一场队伍」
+            if (lastParty?.messageId !== floorKey) lastParty = { messageId: floorKey, reportId: entry.payload.reportId, ids: [] };
             if (!lastParty.ids.includes(characterId)) lastParty.ids.push(characterId);
         }
     }
     const attributeRows = snapshot.attributes || [];
-    const folded = foldAttributes(attributeRows, id => canonicalCharacterId(index, id), scanFloor, diagnostics);
+    const folded = foldAttributes(attributeRows, id => canonicalCharacterId(index, id), scanFloor, diagnostics, zeroLayer ? { zeroLayer: true } : undefined);
     const heroState = heroId ? states.get(heroId) : null;
     const attributeContext = { fold: folded.fold, heroLevel: heroState ? expProgress(heroState.exp).level : 1, table: snapshot.attributeTable || 'missing',
         sheetBases: snapshot.sheetBases, baseDrops: snapshot.baseDrops };
@@ -187340,10 +187502,36 @@ function computeEffectiveState(snapshot, chat, options = {}) {
 // 需要 AI 生成内容（卡/技能/职业/装备/物品）的标签种类，扫描时进 pendingGeneration。
 const GENERATION_KINDS = new Set(['learn', 'upgrade', 'class', 'equip', 'item']);
 
-const anchorOf = (floor, messageId, directive) => ({ messageId, swipeId: swipeOf(floor), tagHash: directive.tagHash, occurrence: directive.occurrence });
+const logicalTurnIdOf = (floor, zeroLayer = false) => (
+    zeroLayer === true && floor?.isLogical === true && typeof floor.turnId === 'string' && floor.turnId
+        ? floor.turnId
+        : null
+);
+const makeFloorAnchor = (floor, messageId, tagHash, occurrence, zeroLayer = false) => {
+    const turnId = logicalTurnIdOf(floor, zeroLayer);
+    return turnId
+        ? { turnId, tagHash, occurrence }
+        : { messageId, swipeId: swipeOf(floor), tagHash, occurrence };
+};
+const anchorOf = (floor, messageId, directive, zeroLayer = false) => makeFloorAnchor(floor, messageId, directive.tagHash, directive.occurrence, zeroLayer);
+const buildTurnIndexMap = (floors) => {
+    const map = new Map();
+    for (let i = 0; i < floors.length; i += 1) {
+        const floor = floors[i];
+        if (floor?.isLogical === true && typeof floor.turnId === 'string' && floor.turnId) {
+            map.set(floor.turnId, i);
+        }
+    }
+    return map;
+};
+const anchorOrderOf = (anchor, turnIndexMap) => (
+    typeof anchor?.turnId === 'string' && anchor.turnId && turnIndexMap?.has(anchor.turnId)
+        ? turnIndexMap.get(anchor.turnId)
+        : anchor?.messageId
+);
 
 // 扫描时用到的主角信息：主角 ID、已生效的主角经验记录、各角色的关系档位时间线。
-function buildScanContext(snapshot, effective, index, options) {
+function buildScanContext(snapshot, effective, index, options, turnIndexMap = null) {
     const userName = options.userName || '';
     const heroId = userName ? resolveCharacterId(index, userName, userName) : null;
     const appliedIds = new Set(effective.ok ? effective.applied : []);
@@ -187352,9 +187540,9 @@ function buildScanContext(snapshot, effective, index, options) {
         : [];
     const rels = new Map();
     for (const [characterId, bucket] of effective.ok ? effective.attributes.fold : []) {
-        rels.set(characterId, bucket.rel.map((record) => ({ messageId: record.anchor.messageId, tier: record.payload.tier })));
+        rels.set(characterId, bucket.rel.map((record) => ({ messageId: anchorOrderOf(record.anchor, turnIndexMap), tier: record.payload.tier })));
     }
-    return { heroId, heroExp, rels };
+    return { heroId, heroExp, rels, turnIndexMap };
 }
 
 // 角色在某楼之前（含该楼）的关系档位。
@@ -187367,7 +187555,9 @@ function relTierAt(context, characterId, messageId) {
 function heroLevelAt(context, index, pendingEntries, messageId) {
     if (!context.heroId) return 1;
     const pending = pendingEntries.filter((entry) => entry.type === 'exp' && canonicalCharacterId(index, entry.character) === context.heroId);
-    const total = [...context.heroExp, ...pending].filter((entry) => entry.anchor.messageId <= messageId).reduce((sum, entry) => sum + entry.payload.amount, 0);
+    const total = [...context.heroExp, ...pending]
+        .filter((entry) => anchorOrderOf(entry.anchor, context.turnIndexMap) <= messageId)
+        .reduce((sum, entry) => sum + entry.payload.amount, 0);
     return clampInt(expProgress(total).level, 1, COMBAT_RULES.maxLevel);
 }
 
@@ -187409,10 +187599,11 @@ function collectAttributeDirective(directive, anchor, messageId, scan) {
 }
 
 // 战利品标签 -> 战利品记录。必须是胜利战报、报告号对得上、能找到之前的奖励单和对应槽位。
-function buildLootEntry(effective, index, directive, anchor, report, text, userName, now) {
+function buildLootEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer = false, turnIndexMap = null) {
     if (report?.result !== 'win') return { ok: false, reason: 'combat-loot-not-victory' };
     if (reportIdOf(text) !== directive.reportId) return { ok: false, reason: 'combat-loot-report-mismatch' };
-    const offer = [...effective.offers.values()].find((item) => reportIdFor(item.combatId) === directive.reportId && item.anchor.messageId < anchor.messageId);
+    const anchorPos = anchorOrderOf(anchor, turnIndexMap);
+    const offer = [...effective.offers.values()].find((item) => reportIdFor(item.combatId) === directive.reportId && anchorOrderOf(item.anchor, turnIndexMap) < anchorPos);
     if (!offer) return { ok: false, reason: 'combat-loot-offer-missing' };
     const key = characterKeyFor(index, directive.character, userName);
     if ((canonicalCharacterId(index, key) ?? key) !== offer.character) return { ok: false, reason: 'combat-loot-owner-mismatch' };
@@ -187429,13 +187620,13 @@ function buildLootEntry(effective, index, directive, anchor, report, text, userN
         ...(picked ? { pick: directive.pick } : {}),
         ...(COMBAT_RULES.version >= 6 && slot.kind === 'card' && directive.pick !== 'skip' ? { added: true } : {}),
     };
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('loot', key, anchor), type: 'loot', character: key, anchor, payload, createdAt: now });
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('loot', key, anchor), type: 'loot', character: key, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
     return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
 }
 
 // 规则 v6 删卡标签 [igs-combat:purge|角色|战报ID|副本ID] -> 删卡记录：只认胜利战报楼里本场战报、主角卡组角色，
 // 本场正好满 PURGE_EVERY 场普通胜利（purgeChance）且副本在卡组里；场次与费用按扫描时的账本推定，重放时再核一次。
-function buildPurgeEntry(effective, index, directive, anchor, report, text, userName, now) {
+function buildPurgeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer = false) {
     if (report?.result !== 'win') return { ok: false, reason: 'combat-purge-not-victory' };
     if (reportIdOf(text) !== directive.reportId) return { ok: false, reason: 'combat-purge-report-mismatch' };
     if (reportWeakOf(text)) return { ok: false, reason: 'combat-purge-weak-report' };
@@ -187450,13 +187641,13 @@ function buildPurgeEntry(effective, index, directive, anchor, report, text, user
     const normalized = normalizeLedgerEntry({
         id: ledgerEntryId('purge', key, anchor), type: 'purge', character: key, anchor,
         payload: { copyId: directive.copyId, cost: chance.cost, costVersion: PURGE_COST_VERSION, battle: chance.battle, reportId: directive.reportId }, createdAt: now,
-    });
+    }, zeroLayer ? { zeroLayer: true } : undefined);
     return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
 }
 
 // 规则 v6 G3c 升级标签 [igs-combat:card-upgrade|角色|战报ID|副本ID] -> 升级记录：只认胜利战报楼里本场普通战报、主角卡组角色，
 // 本场正好满 UPGRADE_EVERY 场普通胜利（upgradeChance）且副本在卡组里、可升级；场次按扫描时的账本推定，重放时再核一次。
-function buildCardUpgradeEntry(effective, index, directive, anchor, report, text, userName, now) {
+function buildCardUpgradeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer = false) {
     if (report?.result !== 'win') return { ok: false, reason: 'combat-card-upgrade-not-victory' };
     if (reportIdOf(text) !== directive.reportId) return { ok: false, reason: 'combat-card-upgrade-report-mismatch' };
     if (reportWeakOf(text)) return { ok: false, reason: 'combat-card-upgrade-weak-report' };
@@ -187472,7 +187663,7 @@ function buildCardUpgradeEntry(effective, index, directive, anchor, report, text
     const normalized = normalizeLedgerEntry({
         id: ledgerEntryId('card-upgrade', key, anchor), type: 'card-upgrade', character: key, anchor,
         payload: { copyId: row.copyId, cardId: row.cardId, battle: chance.battle, reportId: directive.reportId }, createdAt: now,
-    });
+    }, zeroLayer ? { zeroLayer: true } : undefined);
     return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
 }
 
@@ -187480,7 +187671,7 @@ function buildCardUpgradeEntry(effective, index, directive, anchor, report, text
 // taken 为本次扫描已分出去的副本（同一轮多个标签不落到同一张）。
 const INSCRIPTION_BY_NAME = new Map(Object.entries(INSCRIPTION_LABELS).flatMap(([key, label]) => [[label, key], [key, key]]));
 const cardNameKey = (value) => String(value || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-function buildInscribeEntry(effective, index, directive, anchor, userName, now, taken) {
+function buildInscribeEntry(effective, index, directive, anchor, userName, now, taken, zeroLayer = false) {
     const inscription = INSCRIPTION_BY_NAME.get(cardNameKey(directive.inscription));
     if (!inscription) return { ok: false, reason: 'combat-inscribe-unknown' };
     const key = characterKeyFor(index, directive.character, userName);
@@ -187497,7 +187688,7 @@ function buildInscribeEntry(effective, index, directive, anchor, userName, now, 
     const normalized = normalizeLedgerEntry({
         id: ledgerEntryId('inscribe', key, anchor), type: 'inscribe', character: key, anchor,
         payload: { cardId: pick.cardId, copyId: pick.copyId, inscription, reason: directive.reason || '' }, createdAt: now,
-    });
+    }, zeroLayer ? { zeroLayer: true } : undefined);
     return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
 }
 
@@ -187512,6 +187703,8 @@ const invalidSnapshotResult = (snapshot) => (snapshot?.ok === false ? snapshot :
 function scanGrowthTags(snapshot, chat, options = {}) {
     if (!snapshot || snapshot.ok !== true) return invalidSnapshotResult(snapshot);
     const floors = Array.isArray(chat) ? chat : [];
+    const zeroLayer = options.zeroLayer === true;
+    const turnIndexMap = zeroLayer ? buildTurnIndexMap(floors) : null;
     const userName = options.userName || '';
     const index = indexProfiles(snapshot.profiles, []);
     const messageIds = Array.isArray(options.messageIds) ? options.messageIds : floors.map((_, at) => at);
@@ -187527,8 +187720,8 @@ function scanGrowthTags(snapshot, chat, options = {}) {
     // 本次扫描已被刻印标签分走的副本（同楼多个标签不落到同一张）。
     const inscribeTaken = new Set();
     const knownAttr = (kind, character, anchor) => candidateEntryIds(index, kind, character, userName, anchor).some((id) => snapshot.attributeIds?.has(id) === true);
-    const effective = options.effectiveState ?? computeEffectiveState(snapshot, floors, { sourceFilter: options.sourceFilter, userName });
-    const scan = { index, userName, now, ctx: buildScanContext(snapshot, effective, index, options), knownAttr, attributes, entries, diagnostics };
+    const effective = options.effectiveState ?? computeEffectiveState(snapshot, floors, { sourceFilter: options.sourceFilter, userName, ...(zeroLayer ? { zeroLayer: true } : {}) });
+    const scan = { index, userName, now, ctx: buildScanContext(snapshot, effective, index, options, turnIndexMap), knownAttr, attributes, entries, diagnostics };
     const queueGeneration = (directive, anchor) => {
         const { index: _index, tagHash: _tagHash, occurrence: _occurrence, ...rest } = directive;
         pendingGeneration.push({ ...rest, characterId: resolveCharacterId(index, directive.character, userName), anchor });
@@ -187542,7 +187735,7 @@ function scanGrowthTags(snapshot, chat, options = {}) {
         const parsed = report ? extractGrowthDirectives(text, { raw: true, expCap: false }) : extractGrowthDirectives(text, { sourceFilter: options.sourceFilter });
         diagnostics.push(...parsed.diagnostics.map((item) => ({ ...item, messageId })));
         for (const directive of parsed.directives) {
-            const anchor = anchorOf(floor, messageId, directive);
+            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
             if (directive.kind === 'rel' || directive.kind === 'stat') {
                 if (report) diagnostics.push({ code: 'combat-attribute-tag-in-report', messageId, kind: directive.kind, character: directive.character });
                 else collectAttributeDirective(directive, anchor, messageId, scan);
@@ -187551,7 +187744,7 @@ function scanGrowthTags(snapshot, chat, options = {}) {
             if (options.attributesOnly) continue;
             if (directive.kind === 'loot') {
                 if (alreadyWritten(['loot'], directive.character, anchor)) continue;
-                const built = buildLootEntry(effective, index, directive, anchor, report, text, userName, now);
+                const built = buildLootEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer, turnIndexMap);
                 if (built.ok) entries.push(built.entry);
                 else diagnostics.push({ code: built.reason, messageId, character: directive.character, reportId: directive.reportId });
                 continue;
@@ -187559,7 +187752,7 @@ function scanGrowthTags(snapshot, chat, options = {}) {
             if (directive.kind === 'purge') {
                 if (!report) { diagnostics.push({ code: 'combat-purge-tag-outside-report', messageId, character: directive.character }); continue; }
                 if (alreadyWritten(['purge'], directive.character, anchor)) continue;
-                const built = buildPurgeEntry(effective, index, directive, anchor, report, text, userName, now);
+                const built = buildPurgeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer);
                 if (built.ok) entries.push(built.entry);
                 else diagnostics.push({ code: built.reason, messageId, character: directive.character, reportId: directive.reportId });
                 continue;
@@ -187572,7 +187765,7 @@ function scanGrowthTags(snapshot, chat, options = {}) {
                     continue;
                 }
                 if (alreadyWritten(['card-upgrade'], directive.character, anchor)) continue;
-                const built = buildCardUpgradeEntry(effective, index, directive, anchor, report, text, userName, now);
+                const built = buildCardUpgradeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer);
                 if (built.ok) entries.push(built.entry);
                 else diagnostics.push({ code: built.reason, messageId, character: directive.character, reportId: directive.reportId });
                 continue;
@@ -187597,7 +187790,7 @@ function scanGrowthTags(snapshot, chat, options = {}) {
             } else if (directive.kind === 'inscribe') {
                 if (report) { diagnostics.push({ code: 'combat-inscribe-tag-in-report', messageId, character: directive.character }); continue; }
                 if (alreadyWritten(['inscribe'], directive.character, anchor)) continue;
-                const built = buildInscribeEntry(effective, index, directive, anchor, userName, now, inscribeTaken);
+                const built = buildInscribeEntry(effective, index, directive, anchor, userName, now, inscribeTaken, zeroLayer);
                 if (built.ok) entries.push(built.entry);
                 else diagnostics.push({ code: built.reason, messageId, character: directive.character, card: directive.card });
             } else if (GENERATION_KINDS.has(directive.kind)) {
@@ -187610,7 +187803,7 @@ function scanGrowthTags(snapshot, chat, options = {}) {
         const gains = extractGainDirectives(text, { sourceFilter: options.sourceFilter });
         diagnostics.push(...gains.diagnostics.map((item) => ({ ...item, messageId })));
         for (const directive of gains.directives) {
-            const anchor = anchorOf(floor, messageId, directive);
+            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
             if (alreadyWritten([directive.kind], directive.character, anchor)) continue;
             if (directive.kind === 'keepsake') {
                 const key = characterKeyFor(index, directive.character, userName);
@@ -187626,7 +187819,7 @@ function scanGrowthTags(snapshot, chat, options = {}) {
         const losses = extractLossDirectives(text, { sourceFilter: options.sourceFilter });
         diagnostics.push(...losses.diagnostics.map((item) => ({ ...item, messageId })));
         for (const directive of losses.directives) {
-            const anchor = anchorOf(floor, messageId, directive);
+            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
             if (alreadyWritten(['lose'], directive.character, anchor)) continue;
             const key = characterKeyFor(index, directive.character, userName);
             entries.push({
@@ -187644,6 +187837,7 @@ function scanGrowthTags(snapshot, chat, options = {}) {
 function scanLifeTags(snapshot, chat, options = {}) {
     if (!snapshot || snapshot.ok !== true) return invalidSnapshotResult(snapshot);
     const floors = Array.isArray(chat) ? chat : [];
+    const zeroLayer = options.zeroLayer === true;
     const userName = options.userName || '';
     if (!userName) return { ok: false, reason: 'combat-user-missing' };
     const index = indexProfiles(snapshot.profiles, []);
@@ -187651,7 +187845,7 @@ function scanLifeTags(snapshot, chat, options = {}) {
     const now = Number.isInteger(options.now) ? options.now : 0;
     const healScale = healScalePercent(options.healScale);
     const battleHurts = options.battleHurts instanceof Map ? options.battleHurts : new Map();
-    const effective = options.effectiveState ?? computeEffectiveState(snapshot, floors, { sourceFilter: options.sourceFilter, userName });
+    const effective = options.effectiveState ?? computeEffectiveState(snapshot, floors, { sourceFilter: options.sourceFilter, userName, ...(zeroLayer ? { zeroLayer: true } : {}) });
     if (!effective.ok) return effective;
     const maxHp = vitalsForName(effective, userName, userName, { heroPrefs: options.heroPrefs })?.maxHp;
     if (!(maxHp > 0)) return { ok: false, reason: 'combat-vitals-unavailable' };
@@ -187664,7 +187858,7 @@ function scanLifeTags(snapshot, chat, options = {}) {
     for (const heal of Array.isArray(options.naturalHeals) ? options.naturalHeals : []) {
         const floor = floors[heal && heal.messageId];
         if (!isObject(floor) || floor.is_user === true || !heal.name) continue;
-        const anchor = { messageId: heal.messageId, swipeId: swipeOf(floor), tagHash: NATURAL_HEAL_TAG_HASH, occurrence: 0 };
+        const anchor = makeFloorAnchor(floor, heal.messageId, NATURAL_HEAL_TAG_HASH, 0, zeroLayer);
         if (alreadyWritten('heal', heal.name, anchor)) continue;
         const key = characterKeyFor(index, heal.name, userName);
         entries.push({
@@ -187682,7 +187876,7 @@ function scanLifeTags(snapshot, chat, options = {}) {
             if (tag.kind === 'battle') battleSeen = true;
             const tier = tag.kind === 'hurt' ? tag.tier : battleHurts.get(messageId);
             if (!Object.hasOwn(HURT_PCT, tier || '')) continue;
-            const anchor = anchorOf(floor, messageId, tag);
+            const anchor = anchorOf(floor, messageId, tag, zeroLayer);
             if (alreadyWritten('hurt', userName, anchor)) continue;
             entries.push({
                 id: ledgerEntryId('hurt', heroKey, anchor), type: 'hurt', character: heroKey, anchor,
@@ -187691,7 +187885,7 @@ function scanLifeTags(snapshot, chat, options = {}) {
         }
         for (const directive of extractGrowthDirectives(text, { sourceFilter: options.sourceFilter }).directives) {
             if (directive.kind !== 'heal') continue;
-            const anchor = anchorOf(floor, messageId, directive);
+            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
             if (alreadyWritten('heal', directive.character, anchor)) continue;
             const key = characterKeyFor(index, directive.character, userName);
             entries.push({
@@ -187711,24 +187905,25 @@ const snapshotFailure = (snapshot) => ({ ok: false, reason: snapshot?.reason || 
 const invalidEntry = (normalized) => ({ ok: false, reason: 'combat-entry-invalid', errors: normalized.errors });
 
 // 卡组整理。同一楼发生过改建/转职/晋升后改挂 panel 标签，保证重放顺序。
-function buildDeckEntry(snapshot, chat, character, cards, now = 0) {
+function buildDeckEntry(snapshot, chat, character, cards, now = 0, zeroLayer = false) {
     if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
     const floors = Array.isArray(chat) ? chat : [];
     const last = floors.length - 1;
     if (last < 0) return { ok: false, reason: 'combat-deck-no-floor' };
     const swipeId = swipeOf(floors[last]);
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
     const decks = snapshot.entries.filter((entry) => entry.type === 'deck' && entry.character === character);
     const revision = decks.reduce((max, entry) => Math.max(max, entry.payload.revision), 0) + 1;
-    const anchor = hasTierChange(snapshot, character, last, swipeId)
-        ? { messageId: last, swipeId, tagHash: PANEL_TAG_HASH, occurrence: countPanelEntries(snapshot, character, last, swipeId) }
-        : { messageId: last, swipeId, tagHash: DECK_TAG_HASH, occurrence: decks.filter((entry) => entry.anchor.messageId === last && entry.anchor.swipeId === swipeId).length };
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('deck', character, anchor), type: 'deck', character, anchor, payload: { cards: [...cards], revision }, createdAt: now });
+    const anchor = hasTierChange(snapshot, character, last, swipeId, turnId)
+        ? makeFloorAnchor(floors[last], last, PANEL_TAG_HASH, countPanelEntries(snapshot, character, last, swipeId, turnId), zeroLayer)
+        : makeFloorAnchor(floors[last], last, DECK_TAG_HASH, decks.filter((entry) => anchorMatchesFloor(entry.anchor, last, swipeId, turnId)).length, zeroLayer);
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('deck', character, anchor), type: 'deck', character, anchor, payload: { cards: [...cards], revision }, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
     return normalized.ok ? { ok: true, entry: normalized.value } : invalidEntry(normalized);
 }
 
 
 // 主角手动分配属性点。校验：已建属性表、是主角、点数够、不超过上限。同一楼多次分配用 occurrence 区分。
-function buildAllocEntries(snapshot, chat, effective, characterId, picks, now = 0) {
+function buildAllocEntries(snapshot, chat, effective, characterId, picks, now = 0, zeroLayer = false) {
     if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
     if (snapshot.attributeTable !== 'ok') return { ok: false, reason: 'combat-attribute-table-missing' };
     const character = effective?.ok ? effective.characters.get(characterId) : null;
@@ -187751,20 +187946,21 @@ function buildAllocEntries(snapshot, chat, effective, characterId, picks, now = 
         if (view.scores[ability] + amount > view.cap) return { ok: false, reason: 'combat-alloc-over-cap', detail: { ability, cap: view.cap } };
     }
     const swipeId = swipeOf(floors[last]);
-    const sameFloor = (snapshot.attributes || []).filter((record) => record.type === 'alloc' && record.character === characterId && record.anchor.messageId === last && record.anchor.swipeId === swipeId);
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
+    const sameFloor = (snapshot.attributes || []).filter((record) => record.type === 'alloc' && record.character === characterId && anchorMatchesFloor(record.anchor, last, swipeId, turnId));
     const occurrence = Math.max(-1, ...sameFloor.map((record) => record.anchor.occurrence)) + 1;
-    const anchor = { messageId: last, swipeId, tagHash: ALLOC_TAG_HASH, occurrence };
+    const anchor = makeFloorAnchor(floors[last], last, ALLOC_TAG_HASH, occurrence, zeroLayer);
     const merged = [...totals].map(([ability, amount]) => ({ ability, amount }));
     const normalized = normalizeAttributeRecord({
         id: ledgerEntryId('alloc', characterId, anchor), type: 'alloc', character: characterId, anchor, payload: { picks: merged },
         createdAt: now, change: merged.map((pick) => `${ABILITY_LABELS[pick.ability]}+${pick.amount}`).join('、'),
-    });
+    }, zeroLayer ? { zeroLayer: true } : undefined);
     return normalized.ok ? { ok: true, entries: [normalized.value] } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors };
 }
 
 // 装备/卸下背包里的装备（面板操作）。equip 为 true 表示从背包装上，false 表示从槽位卸下。
 // slotIndex（规则 v6，可选）：装宝物时指定替换第几格；缺省时没满追加、满了替换最早的一件。
-function buildGearEntry(snapshot, chat, character, gearId, equip, now = 0, slotIndex = undefined) {
+function buildGearEntry(snapshot, chat, character, gearId, equip, now = 0, slotIndex = undefined, zeroLayer = false) {
     if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
     const floors = Array.isArray(chat) ? chat : [];
     const last = floors.length - 1;
@@ -187774,7 +187970,8 @@ function buildGearEntry(snapshot, chat, character, gearId, equip, now = 0, slotI
     const bagged = (character.gear?.bag || []).find((item) => item.gearId === gearId);
     if (equip ? !bagged : !slotted) return { ok: false, reason: 'combat-gear-missing' };
     const swipeId = swipeOf(floors[last]);
-    const anchor = { messageId: last, swipeId, tagHash: GEAR_TAG_HASH, occurrence: countPanelEntries(snapshot, character.id, last, swipeId) };
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
+    const anchor = makeFloorAnchor(floors[last], last, GEAR_TAG_HASH, countPanelEntries(snapshot, character.id, last, swipeId, turnId), zeroLayer);
     const type = equip ? 'equip' : 'unequip';
     const payload = equip
         ? {
@@ -187784,21 +187981,28 @@ function buildGearEntry(snapshot, chat, character, gearId, equip, now = 0, slotI
             ...(Number.isInteger(slotIndex) && bagged.slot === 'treasure' ? { slotIndex } : {}),
         }
         : { gearId };
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId(type, character.id, anchor), type, character: character.id, anchor, payload, createdAt: now });
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId(type, character.id, anchor), type, character: character.id, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
     return normalized.ok ? { ok: true, entry: normalized.value } : invalidEntry(normalized);
 }
 
 // 按剧情给的初始装备（profile-gear）：每件一条 equip，锚点 tagHash = INIT_GEAR_TAG_HASH、occurrence 为部位序号，ID 确定、重复写幂等。
 // anchor 缺省时取当前最新楼层（同构筑面板换装）；开战准备传开战楼锚点。归并时只核对楼层与 swipe。
-function buildInitialGearEntries(chat, characterId, items, now = 0, anchor = null) {
+function buildInitialGearEntries(chat, characterId, items, now = 0, anchor = null, zeroLayer = false) {
     const floors = Array.isArray(chat) ? chat : [];
-    const base = anchor || (floors.length ? { messageId: floors.length - 1, swipeId: swipeOf(floors[floors.length - 1]) } : null);
+    const lastFloor = floors.length ? floors[floors.length - 1] : null;
+    const defaultTurnId = logicalTurnIdOf(lastFloor, zeroLayer);
+    const base = anchor || (lastFloor
+        ? (defaultTurnId ? { turnId: defaultTurnId } : { messageId: floors.length - 1, swipeId: swipeOf(lastFloor) })
+        : null);
     if (!base) return { ok: false, reason: 'combat-deck-no-floor' };
     if (!characterId) return { ok: false, reason: 'combat-character-missing' };
+    const useZero = zeroLayer === true && typeof base.turnId === 'string' && base.turnId.length > 0;
     const entries = [];
     for (const gear of Array.isArray(items) ? items : []) {
-        const at = { messageId: base.messageId, swipeId: base.swipeId, tagHash: INIT_GEAR_TAG_HASH, occurrence: GEAR_SLOTS.indexOf(gear?.slot) };
-        const normalized = normalizeLedgerEntry({ id: ledgerEntryId('equip', characterId, at), type: 'equip', character: characterId, anchor: at, payload: gear, createdAt: now });
+        const at = useZero
+            ? { turnId: base.turnId, tagHash: INIT_GEAR_TAG_HASH, occurrence: GEAR_SLOTS.indexOf(gear?.slot) }
+            : { messageId: base.messageId, swipeId: base.swipeId, tagHash: INIT_GEAR_TAG_HASH, occurrence: GEAR_SLOTS.indexOf(gear?.slot) };
+        const normalized = normalizeLedgerEntry({ id: ledgerEntryId('equip', characterId, at), type: 'equip', character: characterId, anchor: at, payload: gear, createdAt: now }, useZero ? { zeroLayer: true } : undefined);
         if (!normalized.ok) return invalidEntry(normalized);
         entries.push(normalized.value);
     }
@@ -187840,7 +188044,7 @@ const staleWrite = () => ({ ok: false, reason: 'request-stale', written: [], pre
 
 // 出售装备或纪念品换点数，只有主角能卖。target 为字符串时当作 lootId。
 // 主角库存由背包表管理时，记录里写 itemId + rarity；否则写 lootId。
-function buildSellEntry(snapshot, chat, effective, target, now = 0) {
+function buildSellEntry(snapshot, chat, effective, target, now = 0, zeroLayer = false) {
     if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
     const floors = Array.isArray(chat) ? chat : [];
     const last = floors.length - 1;
@@ -187876,8 +188080,9 @@ function buildSellEntry(snapshot, chat, effective, target, now = 0) {
     price *= count;
     if (!Number.isSafeInteger(price)) return { ok: false, reason: 'combat-sell-count-invalid' };
     const swipeId = swipeOf(floors[last]);
-    const anchor = { messageId: last, swipeId, tagHash: SELL_TAG_HASH, occurrence: countPanelEntries(snapshot, heroId, last, swipeId) };
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('sell', heroId, anchor), type: 'sell', character: heroId, anchor, payload, createdAt: now });
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
+    const anchor = makeFloorAnchor(floors[last], last, SELL_TAG_HASH, countPanelEntries(snapshot, heroId, last, swipeId, turnId), zeroLayer);
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('sell', heroId, anchor), type: 'sell', character: heroId, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
     return normalized.ok ? { ok: true, entry: normalized.value, price } : invalidEntry(normalized);
 }
 
@@ -187890,7 +188095,7 @@ const PANEL_ACTION_TAGS = Object.freeze({
 
 // 主角面板操作（改建卡组、转职、晋升、抽特质、选特质、解锁特质槽）。只有主角的卡组角色能做，点数要够。
 // wallet：数值侧金钱余额，与战斗积分合并成一个钱包（战斗净流水可为负，余额判断只在这里做）。
-function buildHeroPanelEntry(snapshot, chat, effective, characterId, action, payload, now = 0, wallet = 0) {
+function buildHeroPanelEntry(snapshot, chat, effective, characterId, action, payload, now = 0, wallet = 0, zeroLayer = false) {
     if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
     if (!Object.hasOwn(PANEL_ACTION_TAGS, action)) return { ok: false, reason: 'combat-entry-invalid' };
     const floors = Array.isArray(chat) ? chat : [];
@@ -187902,8 +188107,9 @@ function buildHeroPanelEntry(snapshot, chat, effective, characterId, action, pay
     if (hero.kind !== 'deck-character') return { ok: false, reason: `combat-${action}-kind-mismatch` };
     if (payload?.cost > 0 && (hero.points || 0) + (Number(wallet) || 0) < payload.cost) return { ok: false, reason: 'combat-points-insufficient' };
     const swipeId = swipeOf(floors[last]);
-    const anchor = { messageId: last, swipeId, tagHash: PANEL_ACTION_TAGS[action], occurrence: countPanelEntries(snapshot, heroId, last, swipeId) };
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId(action, heroId, anchor), type: action, character: heroId, anchor, payload, createdAt: now });
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
+    const anchor = makeFloorAnchor(floors[last], last, PANEL_ACTION_TAGS[action], countPanelEntries(snapshot, heroId, last, swipeId, turnId), zeroLayer);
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId(action, heroId, anchor), type: action, character: heroId, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
     return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors };
 }
 
@@ -187922,7 +188128,7 @@ function floorSignature(floors) {
         const floor = floors[at];
         if (!isObject(floor)) { texts[at] = ''; swipes[at] = 0; kinds[at] = 0; continue; }
         texts[at] = messageText(floor);
-        pointsIds[at] = floor.extra?.[POINTS_FLOOR_KEY] || '';
+        pointsIds[at] = floor.extra?.[POINTS_FLOOR_KEY] || (floor.isLogical && floor.turnId) || '';
         swipes[at] = swipeOf(floor);
         kinds[at] = floor.is_system === true ? 3 : floor.is_user === true ? 2 : 1;
     }
@@ -187964,7 +188170,8 @@ const LEDGER_KINDS = Object.freeze(['profile', 'ledger', 'attribute']);
 //   - 快照读取：同一表戳只读一次，并发调用共用同一个 Promise；
 //   - 有效状态：同一快照 + 楼层集合签名 + 用户名 + 来源过滤 + 背包表戳 + 难度只重放一次。
 // read()/effectiveState() 返回的对象在调用方之间共享，必须视为只读，不要原地修改。
-function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat, chatId = '', userName = '', sourceFilter, difficulty, now = () => Date.now(), inventory = null, wallet = 0, spendingGate } = {}) {
+function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat, chatId = '', userName = '', sourceFilter, difficulty, now = () => Date.now(), inventory = null, wallet = 0, spendingGate, zeroLayer = false } = {}) {
+    const isZeroLayer = zeroLayer === true || tables?.zeroLayer === true;
     const getChat = () => (typeof chat === 'function' ? chat() : chat) || [];
     const getChatId = () => String((typeof chatId === 'function' ? chatId() : chatId) || '');
     const getUserName = () => (typeof userName === 'function' ? userName() : userName);
@@ -187986,7 +188193,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
     }
     // 重放选项。withInventory 为 false 时不带背包（扫描、初始化沿用 v0.39 的不带背包算法）。
     function replayOptions(withInventory = true) {
-        const base = { sourceFilter: getSourceFilter(), userName: getUserName(), chatId: getChatId() };
+        const base = { sourceFilter: getSourceFilter(), userName: getUserName(), chatId: getChatId(), ...(isZeroLayer ? { zeroLayer: true } : {}) };
         if (!withInventory || !inventory || typeof inventory.read !== 'function') return base;
         return { ...base, heroInventory: readInventoryView() };
     }
@@ -187994,7 +188201,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
     // ---- 快照读取（带记忆） ----
     async function readSnapshotUncached() {
         try {
-            return normalizeSnapshot(await tables.read({ kinds: LEDGER_KINDS }));
+            return normalizeSnapshot(await tables.read({ kinds: LEDGER_KINDS }), isZeroLayer ? { zeroLayer: true } : undefined);
         } catch (error) {
             return { ok: false, reason: 'combat-ledger-read-failed', detail: String(error?.message || error) };
         }
@@ -188039,7 +188246,11 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
             stats.stateHits += 1;
             return { state: memo.state, options: memo.options };
         }
-        const options = { sourceFilter: filter, userName: name, chatId: getChatId(), ...(hasInventory ? { heroInventory: readInventoryView() } : {}) };
+        const options = {
+            sourceFilter: filter, userName: name, chatId: getChatId(),
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
+            ...(hasInventory ? { heroInventory: readInventoryView() } : {}),
+        };
         stats.stateComputes += 1;
         const state = computeEffectiveState(snapshot, floors, options);
         if (cacheable && state.ok) {
@@ -188054,7 +188265,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
 
     async function readOfferCommit(offer, writeOptions) {
         if (!writeActive(writeOptions)) return staleWrite();
-        const normalized = normalizeLedgerEntry(offer);
+        const normalized = normalizeLedgerEntry(offer, isZeroLayer ? { zeroLayer: true } : undefined);
         const record = normalized.value;
         if (!normalized.ok || record.type !== 'offer' || record.id !== ledgerEntryId('offer', record.character, record.anchor)) {
             return { ok: false, reason: 'combat-offer-intent-invalid' };
@@ -188075,7 +188286,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
             if (!rows.length) return { ok: true, present: false };
             if (rows.length !== 1) return conflict;
             const { id, type, character, anchor, payload, createdAt } = rows[0];
-            const actual = normalizeLedgerEntry({ id, type, character, anchor, payload, createdAt }, { stored: true });
+            const actual = normalizeLedgerEntry({ id, type, character, anchor, payload, createdAt }, isZeroLayer ? { stored: true, zeroLayer: true } : { stored: true });
             return actual.ok && JSON.stringify(actual.value) === JSON.stringify(record) ? { ok: true, present: true } : conflict;
         } catch {
             return writeActive(writeOptions) ? { ok: false, reason: 'combat-ledger-read-failed' } : staleWrite();
@@ -188130,9 +188341,10 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
         if (!includePanelBoundary || !state.ok) return view;
         const messageId = throughMessageId ?? floors.length - 1;
         const swipeId = swipeOf(floors[messageId]);
+        const turnId = logicalTurnIdOf(floors[messageId], isZeroLayer);
         return { ...view, panelBoundary: {
-            messageId, swipeId,
-            counts: Object.fromEntries([...state.characters.keys()].map(id => [id, countPanelEntries(snapshot, id, messageId, swipeId)])),
+            messageId, swipeId, ...(turnId ? { turnId } : {}),
+            counts: Object.fromEntries([...state.characters.keys()].map(id => [id, countPanelEntries(snapshot, id, messageId, swipeId, turnId)])),
         } };
     }
 
@@ -188145,7 +188357,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
         const accepted = [];
         const rejected = [];
         for (const raw of Array.isArray(input) ? input : [input]) {
-            const normalized = normalizeLedgerEntry(raw);
+            const normalized = normalizeLedgerEntry(raw, isZeroLayer ? { zeroLayer: true } : undefined);
             if (raw?.type === 'reward') rejected.push({ id: raw.id ?? null, reason: 'combat-reward-retired' });
             else if (normalized.ok) accepted.push(normalized.value);
             else rejected.push({ id: raw?.id ?? null, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) });
@@ -188372,7 +188584,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
         const accepted = [];
         const rejected = [];
         for (const raw of Array.isArray(input) ? input : [input]) {
-            const normalized = normalizeAttributeRecord(raw);
+            const normalized = normalizeAttributeRecord(raw, isZeroLayer ? { zeroLayer: true } : undefined);
             if (normalized.ok) accepted.push(normalized.value);
             else rejected.push({ id: raw?.id ?? null, reason: 'combat-attribute-invalid', errors: normalized.errors.slice(0, 5) });
         }
@@ -188396,6 +188608,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
         const effectiveState = resolveState(snapshot, floors, false).state;
         const scanned = scanGrowthTags(snapshot, floors, {
             userName: getUserName(), sourceFilter: getSourceFilter(), messageIds, now: now(), healScale: getHealScale(), effectiveState,
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
         });
         const write = scanned.entries.length ? await append(scanned.entries) : null;
         const attributeWrite = await writeAttributesIfAny(snapshot, scanned.attributes);
@@ -188410,12 +188623,14 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
         const effectiveState = resolveState(snapshot, floors, false).state;
         const life = scanLifeTags(snapshot, floors, {
             userName: getUserName(), sourceFilter: getSourceFilter(), messageIds, now: now(), healScale: getHealScale(), battleHurts, heroPrefs, naturalHeals, effectiveState,
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
         });
         if (!life.ok) return life;
         const write = life.entries.length ? await append(life.entries) : null;
         // 属性标签（关系档位、剧情加点）也一并补扫，但不再写成长记录
         const attributeScan = scanGrowthTags(snapshot, floors, {
             userName: getUserName(), sourceFilter: getSourceFilter(), messageIds, now: now(), attributesOnly: true, effectiveState,
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
         });
         const attributeWrite = attributeScan.ok ? await writeAttributesIfAny(snapshot, attributeScan.attributes) : attributeScan;
         const ok = (write === null || write.ok === true) && attributeWriteOk(attributeWrite);
@@ -188434,7 +188649,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
         const character = resolveState(snapshot, floors, true).state.characters?.get(characterId);
         if (!character || character.kind !== 'deck-character') return { ok: false, reason: 'combat-deck-invalid' };
         if (character.deckNeedsAdjust !== true) return { ok: false, reason: 'combat-deck-locked' };
-        const built = buildDeckEntry(snapshot, floors, characterId, cards, now());
+        const built = buildDeckEntry(snapshot, floors, characterId, cards, now(), isZeroLayer);
         return built.ok ? withEntry(built) : built;
     }
 
@@ -188456,7 +188671,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
             if (!effective.ok) return effective;
             if (expectedRevision !== undefined && expectedRevision !== effective.characters.get(characterId)?.attributes?.revision)
                 return { ok: false, reason: 'stats-attribute-conflict' };
-            const built = buildAllocEntries(snapshot, floors, effective, characterId, copiedPicks, now());
+            const built = buildAllocEntries(snapshot, floors, effective, characterId, copiedPicks, now(), isZeroLayer);
             return built.ok ? { ...await appendAttributes(built.entries, { shouldStart: stillCurrent, expectedRows: snapshot.attributes }), entries: built.entries } : built;
         });
         allocateTail = run.catch(() => {});
@@ -188521,7 +188736,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
             if (!snapshot.ok) return snapshot;
             const floors = getChat();
             const character = resolveState(snapshot, floors, true).state.characters?.get(characterId);
-            const built = buildGearEntry(snapshot, floors, character, gearId, equip === true, now(), slotIndex);
+            const built = buildGearEntry(snapshot, floors, character, gearId, equip === true, now(), slotIndex, isZeroLayer);
             return built.ok ? withEntry(built) : built;
         });
     }
@@ -188530,7 +188745,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
     function grantInitialGear(characterId, items, { anchor = null, ...writeOptions } = {}) {
         return queueAction(async () => {
             if (!writeActive(writeOptions)) return staleWrite();
-            const built = buildInitialGearEntries(getChat(), characterId, items, now(), anchor);
+            const built = buildInitialGearEntries(getChat(), characterId, items, now(), anchor, isZeroLayer);
             if (!built.ok) return built;
             if (!built.entries.length) return { ok: true, written: [], present: [], rejected: [], pending: [], entries: [] };
             const written = await append(built.entries, writeOptions);
@@ -188544,7 +188759,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
             if (!snapshot.ok) return snapshot;
             const floors = getChat();
             const effective = resolveState(snapshot, floors, true).state;
-            const built = buildSellEntry(snapshot, floors, effective, target, now());
+            const built = buildSellEntry(snapshot, floors, effective, target, now(), isZeroLayer);
             if (!built.ok) return built;
             const written = await withEntry(built, { price: built.price });
             if (!written.ok || !sharedPoints?.isV2?.() || !(built.price > 0)) return written;
@@ -188632,7 +188847,7 @@ function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat,
                 if (!shared?.ok) return shared || { ok: false, reason: 'points-read-failed' };
                 extraPoints = shared.balance - (state.characters.get(characterId)?.points || 0);
             }
-            const built = buildHeroPanelEntry(snapshot, floors, state, characterId, action, payload, now(), extraPoints);
+            const built = buildHeroPanelEntry(snapshot, floors, state, characterId, action, payload, now(), extraPoints, isZeroLayer);
             if (!built.ok) return built;
             const trial = computeEffectiveState({ ...snapshot, entries: [...snapshot.entries, built.entry] }, floors, options);
             const trialDiagnostic = trial.ok ? trial.diagnostics.find((item) => item.id === built.entry.id) : null;
@@ -188760,7 +188975,8 @@ const order = { rel: 0, story: 1, reward: 2, alloc: 3 };
 const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 const isBase = row => row.type === 'init' || row.type === 'hero-base' || row.type === 'npc-base';
 const empty = () => ({ init: null, initId: null, heroBase: null, heroBaseId: null, heroUncapped: false, initTime: -1, rel: [], story: [], reward: [], alloc: [] });
-function foldAttributes(records, actorKey, scanFloor, diagnostics) {
+function foldAttributes(records, actorKey, scanFloor, diagnostics, options = {}) {
+    const zeroLayer = options?.zeroLayer === true;
     const fold = new Map(), inactive = [];
     const bucketFor = character => {
         const key = actorKey(character) ?? character;
@@ -188795,9 +189011,25 @@ function foldAttributes(records, actorKey, scanFloor, diagnostics) {
             bucket.initTime = row.createdAt;
         }
     }
-    const events = records.filter(r => !isBase(r)).sort((a, b) => a.anchor.messageId - b.anchor.messageId
+    const anchorOrder = (row) => {
+        if (zeroLayer && typeof row.anchor?.turnId === 'string') {
+            const turn = scanFloor(row.anchor.turnId);
+            return Number.isInteger(turn?.ordinal) ? turn.ordinal : Number.MAX_SAFE_INTEGER;
+        }
+        return row.anchor.messageId;
+    };
+    const events = records.filter(r => !isBase(r)).sort((a, b) => anchorOrder(a) - anchorOrder(b)
         || order[a.type] - order[b.type] || a.anchor.occurrence - b.anchor.occurrence || byId(a, b));
     for (const row of events) {
+        if (zeroLayer && typeof row.anchor?.turnId === 'string') {
+            const { turnId, tagHash, occurrence } = row.anchor;
+            const turn = scanFloor(turnId);
+            const reason = !turn ? 'turn-not-in-lineage'
+                : row.type !== 'alloc' && !turn.keys.has(`${tagHash}#${occurrence}`) ? 'tag-missing' : null;
+            if (reason) inactive.push({ id: row.id, reason });
+            else bucketFor(row.character)[row.type].push(row);
+            continue;
+        }
         const { messageId, swipeId, tagHash, occurrence } = row.anchor;
         const floor = scanFloor(messageId);
         const reason = !floor ? 'message-missing' : floor.swipeId !== swipeId ? 'swipe-changed'
@@ -188855,9 +189087,11 @@ const stamp = row => JSON.stringify(row);
 const baseOf = (rows, targets) => rows.filter(row => !targets.has(row.id)).map(stamp).sort();
 
 // 只读校验也用于战斗冷回放；仅显式恢复可为残段提供证据。
-function readAttributeRows(snapshot, tables, records = []) {
+function readAttributeRows(snapshot, tables, records = [], options = {}) {
     if (!snapshot?.ok) return snapshot || fail('stats-attribute-read-failed');
     if (!Array.isArray(snapshot.attribute)) return fail('combat-attribute-table-missing');
+    const zeroLayer = options?.zeroLayer === true || snapshot.zeroLayer === true;
+    const includePending = options?.includePending === true;
     const proof = records.map(record => ({ kind: 'attribute', record }));
     for (const issue of snapshot.diagnostics || []) {
         if (issue.kind !== 'attribute') continue;
@@ -188867,14 +189101,18 @@ function readAttributeRows(snapshot, tables, records = []) {
     }
     const rows = [], ids = new Set();
     for (const raw of snapshot.attribute) {
-        const parsed = normalizeAttributeRecord(raw);
+        if (zeroLayer && !includePending && raw?.pending === true) continue;
+        const cleanRaw = zeroLayer && raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'pending')
+            ? (({ pending: _p, ...rest }) => rest)(raw)
+            : raw;
+        const parsed = normalizeAttributeRecord(cleanRaw, zeroLayer ? { zeroLayer: true } : undefined);
         if (!parsed.ok || ids.has(parsed.value.id)) return fail('stats-attribute-record-invalid');
         ids.add(parsed.value.id);
         rows.push(parsed.value);
     }
     return { ok: true, rows, layout: snapshot.layout };
 }
-function createAttributeStore({ tables, chatId, journal, isCurrent, onConfirmed, onPending }) {
+function createAttributeStore({ tables, chatId, journal, isCurrent, onConfirmed, onPending, zeroLayer = false }) {
     let tail = Promise.resolve();
     const serial = task => {
         const run = tail.then(task, task);
@@ -188892,7 +189130,7 @@ function createAttributeStore({ tables, chatId, journal, isCurrent, onConfirmed,
         tables.client.invalidate();
         const snapshot = tables.read({ recoveryRecords: records.map(record => ({ kind: 'attribute', record })) });
         if (snapshot.layoutPending) return fail('igs-layout-unconfirmed');
-        return readAttributeRows(snapshot, tables, records);
+        return readAttributeRows(snapshot, tables, records, zeroLayer ? { zeroLayer: true, includePending: true } : undefined);
     }
     function compare(view, intent) {
         if (!view.ok) return view;
@@ -188968,7 +189206,7 @@ function createAttributeStore({ tables, chatId, journal, isCurrent, onConfirmed,
             const existing = new Map(view.rows.map(row => [row.id, row]));
             const records = [], present = [];
             for (const value of Array.isArray(input) ? input : [input]) {
-                const parsed = normalizeAttributeRecord(value);
+                const parsed = normalizeAttributeRecord(value, zeroLayer ? { zeroLayer: true } : undefined);
                 if (!parsed.ok) return fail('combat-attribute-invalid');
                 const row = parsed.value, previous = existing.get(row.id);
                 if (previous) {
@@ -189693,7 +189931,7 @@ function foldPointsRecords(rows, chat, chatId = '') {
     const grants = [];
     const invalid = () => ({ ok: false, reason: 'points-log-invalid' });
     if (!Array.isArray(rows)) return invalid();
-    for (const row of (rows || []).filter(isPointsRecord)) {
+    for (const row of (rows || []).filter(r => isPointsRecord(r) && r?.pending !== true)) {
         const p = row.payload;
         if (row.type !== 'points' || row.character !== 'Points' || row.anchor !== null || !object(p) || p.version !== POINTS_POLICY_VERSION || row.id !== `pt|${pointsHash(p)}`
             || typeof p.sourceId !== 'string' || !p.sourceId || typeof p.chatId !== 'string' || !p.chatId
@@ -189813,6 +190051,9 @@ const GAME_IDS = Object.freeze(['rps', 'whosaid', 'mood', 'memory', 'tiles', 'sn
 const newPointsId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 const pointsSwipe = m => Number.isSafeInteger(m?.swipe_id) && m.swipe_id >= 0 ? m.swipe_id : 0;
 function pointsFloorId(message) {
+    if (message?.isLogical === true && typeof message.turnId === 'string' && message.turnId) {
+        return message.turnId;
+    }
     const ids = [message?.extra?.[POINTS_FLOOR_KEY], ...(Array.isArray(message?.swipe_info)
         ? message.swipe_info.map(s => s?.extra?.[POINTS_FLOOR_KEY]) : [])].filter(v => v !== undefined);
     return ids.length && ids.every(v => typeof v === 'string' && v && v === ids[0]) ? ids[0] : '';
@@ -190744,10 +190985,26 @@ const { reportIdOf } = require("src/combat/report.js");
 const { parseChallengeReport } = require("src/combat/challenge-report.js");
 const COMBAT_UNFINISHED_STATUSES = Object.freeze(['battle', 'ended', 'send-failed']);
 const messageText = message => String(message?.mes ?? message?.text ?? '');
+
+function resolveAfterIndex(floors, afterRef) {
+    if (Number.isInteger(afterRef)) return afterRef;
+    if (typeof afterRef === 'string' && afterRef) {
+        const aiIdx = floors.findIndex((m) => m?.isLogical === true && m?.turnId === afterRef && m?.is_user !== true);
+        if (aiIdx >= 0) return aiIdx;
+        return floors.findIndex((m) => m?.isLogical === true && m?.turnId === afterRef);
+    }
+    if (afterRef && typeof afterRef === 'object') {
+        if (typeof afterRef.turnId === 'string' && afterRef.turnId) return resolveAfterIndex(floors, afterRef.turnId);
+        if (Number.isInteger(afterRef.messageId)) return afterRef.messageId;
+    }
+    return Number(afterRef);
+}
 function findReportFloor(chat, afterIndex, reportId) {
     if (typeof reportId !== 'string' || !reportId) return -1;
     const floors = Array.isArray(chat) ? chat : [];
-    for (let index = Number(afterIndex) + 1; index < floors.length; index += 1) {
+    const startAfter = resolveAfterIndex(floors, afterIndex);
+    if (!Number.isFinite(startAfter) || startAfter < 0) return -1;
+    for (let index = startAfter + 1; index < floors.length; index += 1) {
         const message = floors[index];
         if (message?.is_user !== true) continue;
         const text = messageText(message);
@@ -190758,7 +191015,7 @@ function findReportFloor(chat, afterIndex, reportId) {
 function resumableCombat(state, chat) {
     if (!state?.anchor || !COMBAT_UNFINISHED_STATUSES.includes(state.status)) return false;
     const reportId = state.reportId || state.report?.reportId || state.final?.reportId;
-    return findReportFloor(chat, state.anchor.messageId, reportId) < 0;
+    return findReportFloor(chat, state.anchor.turnId ?? state.anchor.messageId, reportId) < 0;
 }
 
 __igsDefine(exports, "findReportFloor", () => findReportFloor);
@@ -213528,7 +213785,8 @@ __igsRegister("src/host/shujuku-secondary-llm.js", function(module, exports, req
 // 3. options 严格只保留 presetName 和 max_tokens 白名单字段；
 // 4. 发出后不可取消：调用方 signal 中止或 shouldStart 失效时立即拒收迟到结果，
 //    原租约保留到 callAI Promise 真正结束，期间同任务重复调用直接拒绝；
-// 5. 仅在零层快照 status === 'published' 时放行。
+// 5. 允许在零层快照 status === 'published' 或 'busy'（如后台探索正文生成期间）按独立 leaseKey 并行发起 callAI；
+//    preparing / recovery-required / 未就绪等状态一律拦截（2026-11-25 助手裁决）。
 const { secondaryLlmMessages } = require("src/host/secondary-llm-messages.js");
 const { SecondaryLlmError, secondaryLlmText } = require("src/host/secondary-llm-result.js");
 const DEFAULT_LOG_MAX_ENTRIES = 50;
@@ -213633,10 +213891,10 @@ function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) {
             });
         }
         const status = snap.value && snap.value.status;
-        if (status !== 'published') {
+        if (status !== 'published' && status !== 'busy') {
             throw new SecondaryLlmError(
                 'zero-layer-not-published',
-                `零层当前状态为 ${String(status || 'unknown')}，仅在 published 空闲期允许发起副 API 请求。`,
+                `零层当前状态为 ${String(status || 'unknown')}，仅在 published 或 busy 期间允许通过数据库渠道并行发起副 API 请求。`,
                 { status: String(status || 'unknown') },
             );
         }
@@ -214232,7 +214490,8 @@ function createCombatServices(options = {}) {
     const readerSettings = () => (typeof options.getReaderSettings === 'function' ? options.getReaderSettings() : {}) || {};
     const settings = () => normalizeCombatExpansionSettings(readerSettings().combatExpansion);
     // 当前对决类型认的标签：战斗与日常挑战各自独立，缺省只认战斗。
-    const kinds = () => ({ combat: combatBattleOn(settings()), challenge: dailyChallengeOn(settings()), intimate: intimatePrepared() ? intimateGate : null });
+    const isZeroLayer = () => Boolean(options.chatStore?.get?.()?.zeroLayer);
+    const kinds = () => ({ combat: combatBattleOn(settings()), challenge: dailyChallengeOn(settings()), intimate: intimatePrepared() ? intimateGate : null, ...(isZeroLayer() ? { zeroLayer: true } : {}) });
     const autoIllustration = () => (typeof options.getAutoIllustration === 'function' ? options.getAutoIllustration() : {}) || {};
     const intimatePrepared = () => settings().enabled && intimateOn(readerSettings(), autoIllustration());
     const chatMetadataOf = () => { const context = getSillyTavernContext(global); return context && context.chatMetadata && typeof context.chatMetadata === 'object' ? { context, metadata: context.chatMetadata } : null; };
@@ -214552,7 +214811,9 @@ function createCombatServices(options = {}) {
             retireBundle(bundle);
             const client = shared?.client || createCachedTableClient({ api });
             const raw = shared?.raw || createCombatTables({ api, client });
-            const inventory = shared?.inventory || createInventoryTables({ api, client, serial: raw.serial });
+            const inventory = shared && Object.hasOwn(shared, 'inventory')
+                ? shared.inventory
+                : createInventoryTables({ api, client, serial: raw.serial });
             bundleGeneration += 1;
             bundle = { api, client, raw, impl: wrapTables(raw), inventory, shared,
                 origin: shared?.origin || createOriginStore({ tables: raw }),
@@ -214561,6 +214822,7 @@ function createCombatServices(options = {}) {
                 tables: bundle.impl, chat: getChat, chatId: getChatId, userName: getUserName, sourceFilter: getSourceFilter,
                 attributeStore: shared?.attributeStore,
                 sharedPoints,
+                zeroLayer: Boolean(shared?.zeroLayer),
                 difficulty: () => settings().difficulty, inventory,
                 spendingGate: () => points().spendingGate(),
                 // 旧 bars.money 是只读积分份额，剧情货币不进入此处。
@@ -218403,301 +218665,73 @@ function createCombatTraitSeed(host, getChatId) {
 __igsDefine(exports, "createCombatTraitSeed", () => createCombatTraitSeed);
 __igsDefine(exports, "COMBAT_TRAIT_SEED_KEY", () => COMBAT_TRAIT_SEED_KEY);
 });
-__igsRegister("src/data/shujuku/igs-chat-store.js", function(module, exports, require) {
-const { COMBAT_TABLE_SPECS, createCachedTableClient, createCombatTables } = require("src/data/shujuku/combat-tables.js");
-const { IGS_LAYOUT_ID, IGS_LAYOUT_RECORD, IGS_MARKER_SPECS, IGS_TABLE_SPECS } = require("src/data/shujuku/igs-table-specs.js");
-const { resolveIgsLayout } = require("src/data/shujuku/igs-chat-layout.js");
-const { createInventoryTables } = require("src/data/shujuku/inventory-tables.js");
-const { createTableReadiness } = require("src/data/shujuku/table-readiness.js");
-const { createOriginStore } = require("src/stubs/origin.js");
+__igsRegister("src/survival/survival-chat-store.js", function(module, exports, require) {
+// 生存版聊天级存储装配（替代 bootstrap-survival.js 中的 createIgsChatStore）：
+// 把 combat ledger、数值日志、属性存储与 points-store 全部切至 createTurnJournalTables，
+// 显式开启 zeroLayer: true，且严格不注入 inventory（inventory: null）。
+const { createTurnJournalTables } = require("src/survival/turn-journal-tables.js");
 const { createPointsStore } = require("src/data/shujuku/points-store.js");
-const { createAttributeIntent } = require("src/storage/attribute-intent.js");
 const { createAttributeStore } = require("src/scene/stats/attribute-store.js");
 const { createAttributeAccess } = require("src/scene/stats/attribute-access.js");
+const { createAttributeIntent } = require("src/storage/attribute-intent.js");
 const { sheetBasesOf, sheetDropsOf } = require("src/scene/stats/stat-persist.js");
-const leaseActive = shouldStart => {
-    try { return !shouldStart || shouldStart() === true; } catch { return false; }
-};
-const stale = () => ({ ok: false, status: 'failed', reason: 'request-stale' });
-const stateOf = result => {
-    const waiting = ['not-ready', 'missing-api', 'combat-table-not-ready', 'combat-table-runtime-not-ready'].includes(result.reason);
-    return { ...result, reason: result.reason === 'not-ready' ? 'combat-table-not-ready' : result.reason,
-        status: result.ok ? 'ready' : result.status || (waiting ? 'waiting' : 'failed') };
-};
+const { createOriginStore } = require("src/stubs/origin.js");
+function createSurvivalChatStore({
+    logicalSource,
+    draftsStore,
+    api = () => null,
+    chatId = () => '',
+    chat = () => [],
+    userName = () => '',
+    sourceFilter = () => undefined,
+    storage = null,
+    onAttributesConfirmed,
+    onAttributesPending,
+} = {}) {
+    let owner = null;
+    let generation = 0;
+    let disposed = false;
 
-const ALL_IGS_SHEET_NAMES = new Set([
-    ...Object.values(COMBAT_TABLE_SPECS).map(spec => spec.name),
-    ...Object.values(IGS_TABLE_SPECS).map(spec => spec.name),
-]);
-const hasAnyIgsSheetRows = (data) => {
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-    return Object.values(data).some((sheet) => sheet && typeof sheet === 'object'
-        && ALL_IGS_SHEET_NAMES.has(sheet.name)
-        && Array.isArray(sheet.content) && sheet.content.length > 1);
-};
-function createIgsChatStore({ api, chatId, chat = () => [], userName = () => '', sourceFilter = () => undefined, evidence, storage, cellMax, onAttributesConfirmed, onAttributesPending }) {
-    let owner = null, generation = 0, disposed = false, tail = Promise.resolve();
-    const serial = task => {
-        const run = tail.then(task, task);
-        tail = run.catch(() => {});
-        return run;
-    };
-    const current = held => !disposed && owner === held && api() === held.api && chatId() === held.chatId;
     function retire() {
-        owner?.readiness.dispose();
-        owner?.releaseSubscriptions();
-        owner?.client.dispose();
+        owner?.journalTables?.dispose?.();
         owner = null;
     }
+
     function get() {
-        if (disposed) throw new Error('igs-chat-store-disposed');
-        const id = chatId(), host = api();
+        if (disposed) throw new Error('survival-chat-store-disposed');
+        const id = String(chatId() || '');
+        const host = api();
         if (owner && (owner.api !== host || owner.chatId !== id)) retire();
         if (owner) return owner;
-        const client = createCachedTableClient({ api: host });
-        const held = { api: host, chatId: id, generation: ++generation, client };
-        const subscriptions = new Set();
-        held.releaseSubscriptions = () => { for (const off of [...subscriptions]) off(); };
-        owner = held;
-        const valid = () => current(held) && Boolean(id);
-        const legacy = createCombatTables({ api: host, client, serial, cellMax });
-        const modern = createCombatTables({ api: host, client, serial, cellMax, specs: IGS_TABLE_SPECS });
-        const marker = createCombatTables({ api: host, client, serial, cellMax, specs: IGS_MARKER_SPECS });
-        held.readiness = createTableReadiness({ client, chatId: id, generation, serial, isCurrent: valid });
-        let confirmedLayout = null;
-        let everConfirmedV2 = false;
-        // 宿主切聊天、重载数据库（清空为 {}），或角色卡首楼强行覆盖数据库模板与数据（清掉全部 IGS 表）时，
-        // 释放旧内存锁存，避免后续读取被永久锁死在 igs-layout-conflict。
-        const onHostTableUpdated = (data) => {
-            if (!valid()) return;
-            if (data && typeof data === 'object' && !Array.isArray(data)) {
-                const writingAny = legacy.isWriting() || modern.isWriting() || marker.isWriting();
-                if (Object.keys(data).length === 0 || (!writingAny && !hasAnyIgsSheetRows(data))) {
-                    confirmedLayout = null;
-                }
-            }
-        };
-        try {
-            if (client.registerCallback(onHostTableUpdated)) {
-                subscriptions.add(() => client.unregisterCallback(onHostTableUpdated));
-            }
-        } catch { /* 无回调宿主走 not-ready / cleanEmpty 路径重置 */ }
-        function layout(recoveryRecords = []) {
-            if (!valid()) return stale();
-            const loaded = client.readSheets();
-            if (!valid()) return stale();
-            if (!loaded.ok) {
-                if (loaded.reason === 'not-ready') confirmedLayout = null;
-                return stateOf(loaded);
-            }
-            let proof;
-            try { proof = evidence(id); } catch { proof = { ok: false, reason: 'igs-legacy-evidence-read-failed' }; }
-            const result = resolveIgsLayout(loaded.sheets, proof, { recoveryRecords, cellMax });
-            if (!result.ok) return result;
-            const writingAny = legacy.isWriting() || modern.isWriting() || marker.isWriting();
-            // 若当前所有 IGS 新旧表均无数据行、无布局标记且非写入中：
-            // 1) 无旧聊天证据（cleanEmpty）：说明聊天处于干净空档，释放旧内存锁存，允许按空白 v2 重建。
-            // 2) 本会话已确认过 v2 且所有 IGS 表被外部清空（例如角色卡第一楼强制覆盖了数据库模板和数据），
-            //    即便聊天元数据或本地存储保留了本 v2 聊天写下的运行期记录，也不得误判回 legacy 或锁死在 igs-layout-conflict。
-            // 若 v2 业务表仍有数据却缺标记，resolveIgsLayout 已返回 igs-layout-marker-missing；若旧表出现数据行（hasRecords）则仍由下方拦截。
-            const cleanEmpty = result.layout === 'v2' && !result.marked && !result.hasRecords && !result.hasEvidence && !result.markerPending;
-            const wipedV2 = (confirmedLayout === 'v2' || everConfirmedV2) && !result.marked && !result.hasRecords && !result.markerPending;
-            if (wipedV2 && (!confirmedLayout || !writingAny)) {
-                confirmedLayout = null;
-                return { ok: true, status: 'ready', layout: 'v2', marked: false, markerPending: false,
-                    hasRecords: false, hasEvidence: Boolean(result.hasEvidence), id: IGS_LAYOUT_ID };
-            }
-            if (confirmedLayout && cleanEmpty && !writingAny) {
-                confirmedLayout = null;
-            }
-            if (confirmedLayout && (result.layout !== confirmedLayout || (confirmedLayout === 'v2' && !result.marked))) {
-                return { ok: false, status: 'failed', reason: 'igs-layout-conflict' };
-            }
-            if ((result.layout === 'legacy' && result.hasRecords) || result.marked) {
-                confirmedLayout = result.layout;
-                if (result.layout === 'v2') everConfirmedV2 = true;
-            }
-            return result;
-        }
-        const storageFor = state => state.layout === 'legacy' ? legacy : modern;
-        let initialization = null;
-        async function initialize(shouldStart, recoveries) {
-            for (let attempt = 0; attempt < 2; attempt += 1) {
-                if (!valid() || !shouldStart()) return stale();
-                client.invalidate();
-                let state = layout(recoveries());
-                if (!state.ok || state.layout === 'legacy' || state.marked) return state;
-                const made = await marker.ensure({ shouldStart: () => valid() && shouldStart() });
-                if (!valid() || !shouldStart()) return stale();
-                if (!made.ok) return stateOf(made);
-                client.invalidate();
-                state = layout(recoveries());
-                if (!state.ok || state.layout === 'legacy' || state.marked) return state;
-                const written = await marker.append('layout', IGS_LAYOUT_RECORD, {
-                    retainOnFailure: false, refresh: false, recoverSegments: true, shouldStart: () => {
-                        if (!valid() || !shouldStart()) return false;
-                        const next = layout(recoveries());
-                        return next.ok && next.layout === 'v2';
-                    },
-                });
-                if (!valid() || !shouldStart()) return stale();
-                client.invalidate();
-                const checked = layout();
-                if (checked.ok && checked.marked) return checked;
-                // 若写标记期间被角色卡覆盖表模板清掉 IGS·存储，允许在干净 v2 态下重试一次。
-                if (attempt === 0 && checked.ok && checked.layout === 'v2' && !checked.marked && valid() && shouldStart()) continue;
-                return stateOf(written.ok ? { ok: false, reason: 'igs-layout-write-unverified' } : written);
-            }
-            return stateOf({ ok: false, reason: 'igs-layout-write-unverified' });
-        }
-        function ensureLayout(shouldStart, recoveryRecords = []) {
-            if (!leaseActive(shouldStart)) return Promise.resolve(stale());
-            if (!initialization) {
-                const job = { waiters: new Set(), promise: null };
-                initialization = job;
-                const active = () => valid() && [...job.waiters].some(waiter => leaseActive(waiter.shouldStart));
-                const recoveries = () => [...job.waiters].filter(waiter => leaseActive(waiter.shouldStart))
-                    .flatMap(waiter => waiter.recoveryRecords);
-                job.promise = Promise.resolve().then(() => initialize(active, recoveries));
-                job.promise.finally(() => { if (initialization === job) initialization = null; }).catch(() => {});
-            }
-            const job = initialization;
-            const waiter = { shouldStart, recoveryRecords };
-            job.waiters.add(waiter);
-            return job.promise.finally(() => job.waiters.delete(waiter));
-        }
-        function tables(kinds, remap = {}) {
-            const mapped = (kind, state) => state.layout === 'legacy' ? remap[kind] || kind : kind;
-            const recoveries = records => Array.isArray(records) && records.every(item => kinds.includes(item?.kind) && item.record)
-                ? records.map(item => ({ ...item, kind: remap[item.kind] || item.kind })) : null;
-            function read({ kinds: selected = kinds, recoveryRecords = [] } = {}) {
-                const proof = recoveries(recoveryRecords);
-                if (!proof) return { ok: false, reason: 'igs-recovery-record-invalid' };
-                const state = layout(proof);
-                if (!state.ok) return state;
-                if (!Array.isArray(selected) || selected.some(kind => !kinds.includes(kind))) return { ok: false, reason: 'combat-table-unknown-kind' };
-                const source = storageFor(state).read({ kinds: selected.map(kind => mapped(kind, state)) });
-                if (!source.ok || !valid()) return valid() ? stateOf(source) : stale();
-                const out = { ok: true, status: 'ready', layout: state.layout,
-                    layoutPending: state.layout === 'v2' && !state.marked, diagnostics: [], missing: [], optionalMissing: [] };
-                for (const kind of selected) {
-                    const physical = mapped(kind, state);
-                    out[kind] = source[physical];
-                    if (source[`${physical}Raw`]) out[`${kind}Raw`] = source[`${physical}Raw`];
-                    if (source.missing.includes(physical)) out.missing.push(kind);
-                    if (source.optionalMissing.includes(physical)) out.optionalMissing.push(kind);
-                    out.diagnostics.push(...source.diagnostics.filter(item => item.kind === physical).map(item => ({ ...item, kind })));
-                }
-                return out;
-            }
 
-            async function ensure({ shouldStart, signal, kinds: selected = kinds, recoveryRecords = [] } = {}) {
-                const alive = () => valid() && !signal?.aborted && leaseActive(shouldStart);
-                if (!Array.isArray(selected) || selected.some(kind => !kinds.includes(kind))) return { ok: false, reason: 'combat-table-unknown-kind' };
-                const proof = recoveries(recoveryRecords);
-                if (!proof) return { ok: false, reason: 'igs-recovery-record-invalid' };
-                const state = await ensureLayout(alive, proof);
-                if (!alive()) return stale();
-                if (!state.ok) return state;
-                const result = await storageFor(state).ensure({ kinds: [...new Set(selected.map(kind => mapped(kind, state)))],
-                    shouldStart: () => {
-                        if (!alive()) return false;
-                        const next = layout(proof);
-                        return next.ok && next.layout === state.layout && (state.layout === 'legacy' || next.marked);
-                    } });
-                return alive() ? stateOf(result) : stale();
-            }
-            async function append(kind, records, options = {}) {
-                if (!kinds.includes(kind)) return { ok: false, reason: 'combat-table-unknown-kind' };
-                const own = (Array.isArray(records) ? records : [records]).map(record => ({ kind, record }));
-                const proof = recoveries(options.recoveryRecords || []);
-                if (!proof) return { ok: false, reason: 'igs-recovery-record-invalid' };
-                const heldProof = recoveries(own);
-                if (!heldProof) return { ok: false, reason: 'igs-recovery-record-invalid' };
-                const state = layout([...proof, ...(options.recoverSegments === true ? heldProof : [])]);
-                if (!state.ok) return state;
-                const alive = () => valid() && !options.signal?.aborted && leaseActive(options.shouldStart);
-                if (!alive()) return stale();
-                if (state.layout === 'v2' && !state.marked) return { ok: false, reason: 'igs-layout-unconfirmed' };
-                const writable = () => {
-                    if (!alive()) return false;
-                    const next = layout([...proof, ...heldProof]);
-                    return next.ok && next.layout === state.layout && (next.layout === 'legacy' || next.marked);
-                };
-                const result = await storageFor(state).append(mapped(kind, state), records, { ...options, shouldStart: writable });
-                return alive() ? stateOf(result) : stale();
-            }
-            return {
-                client, serial, read, ensure, append, layout,
-                subscribe(listener) {
-                    if (!valid() || typeof listener !== 'function') return () => {};
-                    let active = true;
-                    const updated = () => { if (active && valid()) { client.invalidate(); listener(); } };
-                    const off = () => {
-                        if (!active) return;
-                        active = false;
-                        subscriptions.delete(off);
-                        client.unregisterCallback(updated);
-                    };
-                    subscriptions.add(off);
-                    try { if (!client.registerCallback(updated)) off(); } catch { off(); }
-                    return off;
-                },
-                probe: () => valid() ? legacy.probe() : stale(),
-                matchesIncomplete(kind, record, records = [{ kind, record }]) {
-                    if (!kinds.includes(kind)) return false;
-                    const proof = recoveries(records);
-                    const state = proof && layout(proof);
-                    return !!state?.ok && storageFor(state).matchesIncomplete(mapped(kind, state), record);
-                },
-                pending: () => [...legacy.pending(), ...modern.pending()].filter(item => kinds.includes(item.kind) || Object.values(remap).includes(item.kind)),
-                async flush() {
-                    const state = layout();
-                    if (!valid()) return stale();
-                    const source = state.ok ? storageFor(state) : confirmedLayout && storageFor({ layout: confirmedLayout });
-                    if (!source || (!state.ok && !source.pending().length)) return state;
-                    const result = await source.flush();
-                    return valid() ? result : stale();
-                },
-                isWriting: () => legacy.isWriting() || modern.isWriting() || marker.isWriting(),
-            };
-        }
-        const inventory = createInventoryTables({ api: host, client, serial });
-        const inventoryCall = async (method, args, options = {}) => {
-            const alive = () => valid() && !options.signal?.aborted && leaseActive(options.shouldStart);
-            if (!alive()) return stale();
-            const state = await ensureLayout(alive);
-            if (!alive()) return stale();
-            if (!state.ok) return state;
-            const result = await inventory[method](...args, { ...options, shouldStart: () => {
-                if (!alive()) return false;
-                const next = layout();
-                return next.ok && next.layout === state.layout && (next.layout === 'legacy' || next.marked);
-            } });
-            return alive() ? result : stale();
+        const journalTables = createTurnJournalTables(logicalSource, draftsStore);
+        const held = {
+            api: host,
+            chatId: id,
+            generation: ++generation,
+            client: journalTables.client,
+            journalTables,
+            zeroLayer: true,
+            // 设计第 5 节与计划第 8 节：生存版严格不注入 inventory
+            inventory: null,
         };
-        held.inventory = {
-            client, probe: () => valid() ? inventory.probe() : stale(),
-            read: () => valid() ? inventory.read() : stale(), isWriting: inventory.isWriting,
-            ensure: options => inventoryCall('ensure', [], options),
-            changeQuantities: (changes, options) => inventoryCall('changeQuantities', [changes], options),
-            setGearRow: (name, record, options) => inventoryCall('setGearRow', [name, record], options),
-            prepareRename: (input, options) => inventoryCall('prepareRename', [input], options),
-            rename: (guard, options) => inventoryCall('rename', [guard], options),
-        };
-        held.layout = layout;
-        const combatTables = tables(['profile', 'ledger', 'attribute']);
-        held.stats = tables(['stats']);
+        owner = held;
+
+        const valid = () => !disposed && owner === held && api() === held.api && String(chatId() || '') === held.chatId && Boolean(id);
+        const combatTables = journalTables.subset(['profile', 'ledger', 'attribute']);
+        const statsTables = journalTables.subset(['stats']);
+        const attrTables = journalTables.subset(['attribute']);
+        const pointsTables = journalTables.subset(['points']);
+
         function readCharacters(options) {
             const raw = combatTables.read(options);
             if (!raw.ok || !Array.isArray(raw.attribute)) return raw;
-            const log = held.stats.read();
+            const log = statsTables.read();
             if (!log.ok) return log;
-            if (log.diagnostics.length) return { ok: false, reason: 'stats-sheet-log-invalid', diagnostics: log.diagnostics };
             const stats = log.stats || [];
             return { ...raw, sheetBases: sheetBasesOf(stats), baseDrops: new Set(sheetDropsOf(stats).values()) };
         }
-        // 纯属性读口：允许战斗档案与战斗日志表尚未建立（纯数值新聊天不建战斗表），但仍严格要求属性表本身存在且可读。
+
         function readAttributesSnapshot(options) {
             const raw = readCharacters(options);
             if (!raw.ok || !Array.isArray(raw.attribute)) return raw;
@@ -218705,157 +218739,432 @@ function createIgsChatStore({ api, chatId, chat = () => [], userName = () => '',
                 ...raw,
                 profile: Array.isArray(raw.profile) ? raw.profile : [],
                 ledger: Array.isArray(raw.ledger) ? raw.ledger : [],
-                missing: (raw.missing || []).filter(kind => kind !== 'profile' && kind !== 'ledger'),
+                missing: [],
             };
         }
+
+        held.layout = journalTables.layout;
         held.raw = { ...combatTables, read: readCharacters };
+        held.stats = statsTables;
         held.statsAccess = {
-            get ok() { return held.stats.probe().ok; },
-            get reason() { return held.stats.probe().reason; },
-            get version() { return `${held.generation}:${client.version()}`; },
-            read: options => held.stats.read(options), invalidate: () => client.invalidate(),
-            ensure: options => held.stats.ensure(options),
-            append: (records, options) => held.stats.append('stats', records, options),
-            matchesIncomplete: record => held.stats.matchesIncomplete('stats', record),
+            get ok() { return true; },
+            get reason() { return ''; },
+            get version() { return `${held.generation}:${journalTables.client.version()}`; },
+            read: (options) => statsTables.read(options),
+            invalidate: () => journalTables.client.invalidate(),
+            ensure: (options) => statsTables.ensure(options),
+            append: (records, options) => statsTables.append('stats', records, options),
+            matchesIncomplete: () => false,
+            zeroLayer: true,
         };
-        held.attributes = tables(['attribute']);
-        held.attributeStore = createAttributeStore({ tables: held.attributes, chatId: id,
-            journal: createAttributeIntent(storage, id), isCurrent: valid,
-            onConfirmed: () => onAttributesConfirmed?.(held), onPending: () => onAttributesPending?.(held) });
-        held.attributeAccess = createAttributeAccess({ store: held.attributeStore, read: readAttributesSnapshot,
-            ensure: options => held.attributes.ensure(options),
-            inventory: held.inventory, client, chat, userName, sourceFilter, chatId: id });
+
+        held.attributes = attrTables;
+        held.attributeStore = createAttributeStore({
+            tables: attrTables,
+            chatId: id,
+            journal: createAttributeIntent(storage, id, { zeroLayer: true }),
+            isCurrent: valid,
+            onConfirmed: () => onAttributesConfirmed?.(held),
+            onPending: () => onAttributesPending?.(held),
+            zeroLayer: true,
+        });
+        held.attributeAccess = createAttributeAccess({
+            store: held.attributeStore,
+            read: readAttributesSnapshot,
+            ensure: (options) => attrTables.ensure(options),
+            inventory: null,
+            client: journalTables.client,
+            chat,
+            userName,
+            sourceFilter,
+            chatId: id,
+            zeroLayer: true,
+        });
+
         let pointsTail = Promise.resolve();
-        held.withPointsLock = task => {
+        held.withPointsLock = (task) => {
             const run = pointsTail.then(task, task);
             pointsTail = run.catch(() => {});
             return run;
         };
-        held.origin = createOriginStore({ tables: tables(['origin'], { origin: 'ledger' }), kind: 'origin' });
-        held.points = createPointsStore({ tables: tables(['points'], { points: 'ledger' }), kind: 'points', chat, chatId });
+        held.origin = createOriginStore();
+        held.points = createPointsStore({ tables: pointsTables, kind: 'points', chat, chatId });
         return held;
     }
-    return { get, reset: retire, dispose() { disposed = true; retire(); } };
+
+    return {
+        get,
+        reset: retire,
+        dispose() {
+            disposed = true;
+            retire();
+        },
+    };
 }
 
-__igsDefine(exports, "createIgsChatStore", () => createIgsChatStore);
+__igsDefine(exports, "createSurvivalChatStore", () => createSurvivalChatStore);
 });
-__igsRegister("src/data/shujuku/igs-table-specs.js", function(module, exports, require) {
-const { COMBAT_TABLE_SPECS, logSheetSpec } = require("src/data/shujuku/combat-tables.js");
-const requiredLog = (name, uid) => Object.freeze({ ...logSheetSpec(name, uid), optional: false });
-const IGS_LAYOUT_ID = 'igs-chat-v2';
-const IGS_LAYOUT_RECORD = Object.freeze({
-    id: 'igs-layout', type: 'layout', character: '', anchor: null, createdAt: 0, change: '',
-    payload: Object.freeze({ version: 1, layout: IGS_LAYOUT_ID }),
-});
-const IGS_TABLE_SPECS = Object.freeze({
-    layout: requiredLog('IGS·存储', 'sheet_igsstorev2'),
-    ...COMBAT_TABLE_SPECS,
-    attribute: requiredLog('IGS数值·属性', 'sheet_igsstatattrv2'),
-    origin: requiredLog('IGS随身·日志', 'sheet_igsoriginv2'),
-    points: requiredLog('IGS共享·积分', 'sheet_igspointsv2'),
-});
-const IGS_MARKER_SPECS = Object.freeze({ layout: IGS_TABLE_SPECS.layout });
+__igsRegister("src/survival/turn-journal-tables.js", function(module, exports, require) {
+// IGS 账本的回合日志表适配器：实现 IGS tables 接口（read / append / ensure）。
+// 约束：
+// 1. read()：从逻辑聊天源重放当前血统上已发布的条目，再叠加当前作用域草稿中标记为 pending: true 的草稿条目；
+//    逻辑源未就绪或读取失败时返回失败，绝不当作空表；
+// 2. append(kind, records)：把记录编码为 combat-panel (kind: 'table-append') op 写入本地草稿库；
+// 3. ensure()：恒为 ok（零层模式不建数据库受管表，不触碰数据库表 CRUD）。
+const { extractJournalLineage } = require("src/survival/turn-journal/lineage.js");
+const { collectPendingDraftsForSnapshot } = require("src/survival/turn-composer.js");
+const JOURNAL_TABLE_KINDS = Object.freeze(['profile', 'ledger', 'attribute', 'stats', 'points']);
+const ALLOWED_KINDS = new Set(JOURNAL_TABLE_KINDS);
 
-__igsDefine(exports, "IGS_LAYOUT_ID", () => IGS_LAYOUT_ID);
-__igsDefine(exports, "IGS_LAYOUT_RECORD", () => IGS_LAYOUT_RECORD);
-__igsDefine(exports, "IGS_TABLE_SPECS", () => IGS_TABLE_SPECS);
-__igsDefine(exports, "IGS_MARKER_SPECS", () => IGS_MARKER_SPECS);
-});
-__igsRegister("src/data/shujuku/igs-chat-layout.js", function(module, exports, require) {
-const { COMBAT_TABLE_SPECS, decodeCombatRows, matchingCombatParts } = require("src/data/shujuku/combat-tables.js");
-const { IGS_LAYOUT_ID, IGS_LAYOUT_RECORD, IGS_TABLE_SPECS } = require("src/data/shujuku/igs-table-specs.js");
-const fail = reason => ({ ok: false, status: 'failed', reason });
-const supportedMarker = record => Object.keys(IGS_LAYOUT_RECORD).every(key => key === 'payload'
-    ? record.payload?.version === 1 && record.payload.layout === IGS_LAYOUT_ID && Object.keys(record.payload).length === 2
-    : record[key] === IGS_LAYOUT_RECORD[key]);
-const recoverable = (kind, sheet, diagnostics, records, cellMax, specs) => diagnostics.every(issue => {
-    if (issue.code !== 'combat-row-segment-incomplete') return false;
-    const spec = specs[kind];
-    const expected = records.find(item => item.kind === kind && item.record && spec.keyOf(spec.toCells(item.record)) === issue.key);
-    if (!expected) return false;
-    const parts = matchingCombatParts(kind, sheet, expected.record, cellMax, specs);
-    return parts !== null && parts.size > 0;
-});
-function resolveIgsLayout(sheets, evidence, { recoveryRecords = [], cellMax } = {}) {
-    if (!Array.isArray(recoveryRecords)) return fail('igs-recovery-record-invalid');
-    const markers = sheets.filter(sheet => sheet.name === IGS_TABLE_SPECS.layout.name);
-    let markerPending = false;
-    if (markers.length > 1) return fail('igs-layout-ambiguous');
-    if (markers.length) {
-        if (IGS_TABLE_SPECS.layout.columns.some(column => !markers[0].columns.includes(column))) {
-            return fail('igs-layout-invalid');
-        }
-        const decoded = decodeCombatRows('layout', markers[0], IGS_TABLE_SPECS);
-        if (decoded.diagnostics.length) {
-            markerPending = recoverable('layout', markers[0], decoded.diagnostics,
-                [{ kind: 'layout', record: IGS_LAYOUT_RECORD }], cellMax, IGS_TABLE_SPECS);
-            if (!markerPending || decoded.records.length) return fail('igs-layout-invalid');
-        }
-        if (decoded.records.length) {
-            if (decoded.records.some(({ record }) => !supportedMarker(record))) return fail('igs-layout-unsupported');
-            return { ok: true, status: 'ready', layout: 'v2', marked: true };
-        }
-        if (markers[0].rows.length && !markerPending) return fail('igs-layout-invalid');
-    }
-    const legacy = Object.entries(COMBAT_TABLE_SPECS);
-    for (const [kind, spec] of legacy) {
-        const found = sheets.filter(sheet => sheet.name === spec.name);
-        if (found.length > 1) return fail('igs-layout-ambiguous');
-        if (found.length && spec.columns.some(column => !found[0].columns.includes(column))) return fail('igs-legacy-table-invalid');
-        if (!found[0]?.rows.length) continue;
-        const decoded = decodeCombatRows(kind, found[0]);
-        if (decoded.diagnostics.length && !recoverable(kind, found[0], decoded.diagnostics,
-            recoveryRecords, cellMax, COMBAT_TABLE_SPECS)) {
-            return fail('igs-legacy-records-invalid');
-        }
-    }
-    const ownNewTables = ['attribute', 'origin', 'points'].map(kind => IGS_TABLE_SPECS[kind].name);
-    if (ownNewTables.some(name => sheets.filter(sheet => sheet.name === name).length > 1)) return fail('igs-layout-ambiguous');
-    if (sheets.some(sheet => ownNewTables.includes(sheet.name) && sheet.rows.length)) return fail('igs-layout-marker-missing');
-    if (!evidence?.ok) return evidence || fail('igs-legacy-evidence-unavailable');
-    const hasRecords = sheets.some(sheet => legacy.some(([, spec]) => spec.name === sheet.name) && sheet.rows.length);
-    if (markerPending && (hasRecords || evidence.exists)) return fail('igs-layout-conflict');
-    return { ok: true, status: 'ready', layout: hasRecords || evidence.exists ? 'legacy' : 'v2',
-        marked: false, markerPending, hasRecords, hasEvidence: Boolean(evidence.exists), id: IGS_LAYOUT_ID };
+function cloneRow(row, pending = false) {
+    const copy = structuredClone(row);
+    if (pending) copy.pending = true;
+    return copy;
 }
 
-__igsDefine(exports, "resolveIgsLayout", () => resolveIgsLayout);
-});
-__igsRegister("src/storage/attribute-intent.js", function(module, exports, require) {
-const { writeCheckedStorage } = require("src/storage/checked-storage-write.js");
-const { normalizeAttributeRecord } = require("src/combat/schema.js");
-const attributeIntentKey = chatId => `igs:attributes:pending:v1:${encodeURIComponent(chatId)}`;
-function validAttributeIntent(value, chatId) {
-    return !!chatId && value?.version === 1 && value.chatId === chatId && ['legacy', 'v2'].includes(value.layout)
-        && Array.isArray(value.records) && value.records.length > 0
-        && value.records.every(row => normalizeAttributeRecord(row).ok)
-        && new Set(value.records.map(row => row.id)).size === value.records.length
-        && Array.isArray(value.base) && value.base.every(id => typeof id === 'string');
-}
-function createAttributeIntent(storage, chatId) {
-    const key = attributeIntentKey(chatId);
-    function read() {
-        try {
-            const raw = storage.getItem(key);
-            if (raw === null) return { ok: true, intent: null };
-            const intent = JSON.parse(raw);
-            return validAttributeIntent(intent, chatId) ? { ok: true, intent } : { ok: false, reason: 'stats-attribute-intent-invalid' };
-        } catch { return { ok: false, reason: 'stats-attribute-intent-read-failed' }; }
-    }
-    function replace(expected, value) {
-        const held = read();
-        if (!held.ok) return held;
-        if (JSON.stringify(held.intent) !== JSON.stringify(expected)) return { ok: false, reason: 'stats-attribute-save-pending' };
-        if (value && !validAttributeIntent(value, chatId)) return { ok: false, reason: 'stats-attribute-intent-invalid' };
-        return writeCheckedStorage(storage, key, value ? JSON.stringify(value) : null).ok ? { ok: true } : { ok: false, reason: 'stats-attribute-intent-write-failed' };
-    }
-    return { read, replace };
+function makeEmptyBuckets() {
+    return {
+        profile: [],
+        ledger: [],
+        attribute: [],
+        stats: [],
+        points: [],
+    };
 }
 
-__igsDefine(exports, "validAttributeIntent", () => validAttributeIntent);
-__igsDefine(exports, "createAttributeIntent", () => createAttributeIntent);
-__igsDefine(exports, "attributeIntentKey", () => attributeIntentKey);
+function collectOpEntries(op) {
+    if (!op || op.op !== 'combat-panel' || op.kind !== 'table-append') return null;
+    const table = typeof op.table === 'string' ? op.table.trim() : '';
+    if (!ALLOWED_KINDS.has(table)) return null;
+    const list = Array.isArray(op.entries)
+        ? op.entries
+        : (op.entry && typeof op.entry === 'object' ? [op.entry] : []);
+    return { table, list };
+}
+
+function pushDedup(target, seen, row, pending) {
+    if (!row || typeof row !== 'object') return;
+    const key = row.id != null
+        ? (row.version != null && row.definition ? `${row.id}|${row.version}` : String(row.id))
+        : null;
+    if (key && seen.has(key)) return;
+    if (key) seen.add(key);
+    target.push(cloneRow(row, pending));
+}
+function createTurnJournalTables(source, drafts, options = {}) {
+    const allowedKinds = Array.isArray(options.kinds) && options.kinds.length
+        ? options.kinds.filter((k) => ALLOWED_KINDS.has(k))
+        : [...JOURNAL_TABLE_KINDS];
+    const kindSet = new Set(allowedKinds);
+
+    let tableVersion = 1;
+    let exportRef = {};
+    let tail = Promise.resolve();
+    const listeners = new Set();
+
+    // 同步草稿镜像缓存：供同步 read() 叠加本地 pending 草稿，随 append / drafts.subscribe / source.subscribe 自动更新
+    let pendingSnapshotKey = '';
+    let pendingBuckets = makeEmptyBuckets();
+    let pendingRawItems = [];
+
+    const serial = (task) => {
+        const run = tail.then(task, task);
+        tail = run.catch(() => {});
+        return run;
+    };
+
+    function bumpVersion() {
+        tableVersion += 1;
+        exportRef = { version: tableVersion };
+        for (const fn of [...listeners]) {
+            try { fn(); } catch { /* ignore */ }
+        }
+    }
+
+    function snapshotScopeKey(snap) {
+        if (!snap || snap.ok !== true) return '';
+        return `${snap.sessionId}|${snap.branchId}|${snap.headTurnId ?? 'root'}|${snap.revision}`;
+    }
+
+    function applyPendingItems(snap, items) {
+        const buckets = makeEmptyBuckets();
+        const seenByKind = Object.fromEntries(JOURNAL_TABLE_KINDS.map((k) => [k, new Set()]));
+        const rawList = [];
+        for (const item of Array.isArray(items) ? items : []) {
+            const extracted = collectOpEntries(item?.op);
+            if (!extracted) continue;
+            for (const rec of extracted.list) {
+                pushDedup(buckets[extracted.table], seenByKind[extracted.table], rec, true);
+                rawList.push({ kind: extracted.table, id: item.id, record: rec, pending: true });
+            }
+        }
+        pendingSnapshotKey = snapshotScopeKey(snap);
+        pendingBuckets = buckets;
+        pendingRawItems = rawList;
+        bumpVersion();
+    }
+
+    async function refreshDrafts(snapOverride = null) {
+        const snap = snapOverride || source?.getCached?.() || (typeof source?.read === 'function' ? await source.read() : null);
+        if (!snap || snap.ok !== true || !drafts) {
+            pendingSnapshotKey = '';
+            pendingBuckets = makeEmptyBuckets();
+            pendingRawItems = [];
+            bumpVersion();
+            return { ok: false, reason: snap?.reason || 'logical-source-not-ready' };
+        }
+        const collected = await collectPendingDraftsForSnapshot(drafts, snap);
+        if (!collected.ok) {
+            pendingSnapshotKey = '';
+            pendingBuckets = makeEmptyBuckets();
+            pendingRawItems = [];
+            bumpVersion();
+            return collected;
+        }
+        applyPendingItems(snap, collected.items);
+        return { ok: true, count: pendingRawItems.length };
+    }
+
+    let offSource = null;
+    let offDrafts = null;
+    if (source && typeof source.subscribe === 'function') {
+        offSource = source.subscribe((ev) => {
+            if (ev && ev.ok === true) {
+                void refreshDrafts(ev);
+            } else {
+                pendingSnapshotKey = '';
+                pendingBuckets = makeEmptyBuckets();
+                pendingRawItems = [];
+                bumpVersion();
+            }
+        });
+    }
+    if (drafts && typeof drafts.subscribe === 'function') {
+        offDrafts = drafts.subscribe(() => {
+            void refreshDrafts();
+        });
+    }
+
+    const client = {
+        version: () => tableVersion,
+        readTables: () => ({ ok: true, data: exportRef }),
+        readSheets: () => ({ ok: true, sheets: [] }),
+        invalidate: () => {
+            exportRef = { version: tableVersion };
+        },
+        registerCallback: () => false,
+        unregisterCallback: () => {},
+        dispose: () => {
+            if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } }
+            if (typeof offDrafts === 'function') { try { offDrafts(); } catch { /* ignore */ } }
+            offSource = null;
+            offDrafts = null;
+            listeners.clear();
+        },
+    };
+
+    function layout() {
+        const snap = source?.getCached?.();
+        if (!snap || snap.ok !== true) {
+            const waiting = !snap || snap.state === 'waiting';
+            return {
+                ok: false,
+                status: waiting ? 'waiting' : 'failed',
+                reason: snap?.reason || 'combat-table-not-ready',
+            };
+        }
+        return {
+            ok: true,
+            status: 'ready',
+            layout: 'v2',
+            marked: true,
+            zeroLayer: true,
+            markerPending: false,
+            hasRecords: true,
+            hasEvidence: false,
+        };
+    }
+
+    function read({ kinds = allowedKinds } = {}) {
+        const selected = Array.isArray(kinds) ? kinds : allowedKinds;
+        if (selected.some((k) => !kindSet.has(k))) {
+            return { ok: false, status: 'failed', reason: 'combat-table-unknown-kind' };
+        }
+        const snap = source?.getCached?.();
+        if (!snap || snap.ok !== true) {
+            const waiting = !snap || snap.state === 'waiting';
+            return {
+                ok: false,
+                status: waiting ? 'waiting' : 'failed',
+                reason: snap?.reason || 'combat-table-not-ready',
+            };
+        }
+
+        // 重放当前血统上所有已发布的 table-append 条目（按 batchId 去重）
+        const lineage = extractJournalLineage(snap.turns || []);
+        const published = makeEmptyBuckets();
+        const seenPublished = Object.fromEntries(JOURNAL_TABLE_KINDS.map((k) => [k, new Set()]));
+
+        for (const entry of lineage.entries) {
+            for (const op of entry.validOps) {
+                const extracted = collectOpEntries(op);
+                if (!extracted) continue;
+                for (const rec of extracted.list) {
+                    pushDedup(published[extracted.table], seenPublished[extracted.table], rec, false);
+                }
+            }
+        }
+
+        // 若当前快照作用域与内存镜像一致，叠加标记为 pending: true 的本地草稿条目
+        const activePending = snapshotScopeKey(snap) === pendingSnapshotKey ? pendingBuckets : makeEmptyBuckets();
+
+        const out = {
+            ok: true,
+            status: 'ready',
+            layout: 'v2',
+            zeroLayer: true,
+            layoutPending: false,
+            haltsWrite: Boolean(lineage.hasUnsupportedVersion),
+            diagnostics: [],
+            missing: [],
+            optionalMissing: [],
+            published: {},
+            pending: {},
+        };
+
+        for (const kind of selected) {
+            const pubList = published[kind] || [];
+            const seenCombined = new Set(seenPublished[kind]);
+            const merged = pubList.slice();
+            const pendList = [];
+            for (const rec of activePending[kind] || []) {
+                const beforeLen = merged.length;
+                pushDedup(merged, seenCombined, rec, true);
+                if (merged.length > beforeLen) {
+                    pendList.push(merged[merged.length - 1]);
+                }
+            }
+            out[kind] = merged;
+            out.published[kind] = pubList;
+            out.pending[kind] = pendList;
+        }
+        return out;
+    }
+
+    async function ensure({ kinds = allowedKinds } = {}) {
+        const selected = Array.isArray(kinds) ? kinds : allowedKinds;
+        if (selected.some((k) => !kindSet.has(k))) {
+            return { ok: false, status: 'failed', reason: 'combat-table-unknown-kind' };
+        }
+        // 恒为 ok：零层模式不向数据库表建表或改模板
+        return {
+            ok: true,
+            status: 'ready',
+            layout: 'v2',
+            zeroLayer: true,
+            created: [],
+            ensured: selected.slice(),
+        };
+    }
+
+    async function append(kind, records, appendOptions = {}) {
+        if (!kindSet.has(kind)) {
+            return { ok: false, status: 'failed', reason: 'combat-table-unknown-kind' };
+        }
+        if (appendOptions.signal?.aborted || (typeof appendOptions.shouldStart === 'function' && appendOptions.shouldStart() === false)) {
+            return { ok: false, status: 'failed', reason: 'request-stale' };
+        }
+        const list = (Array.isArray(records) ? records : [records]).filter((r) => r && typeof r === 'object');
+        if (!list.length) {
+            return { ok: true, status: 'ready', written: [], rejected: [], pending: [] };
+        }
+
+        return serial(async () => {
+            if (appendOptions.signal?.aborted || (typeof appendOptions.shouldStart === 'function' && appendOptions.shouldStart() === false)) {
+                return { ok: false, status: 'failed', reason: 'request-stale' };
+            }
+            if (!drafts || typeof drafts.enqueueOp !== 'function') {
+                return { ok: false, status: 'failed', reason: 'drafts-store-unavailable' };
+            }
+
+            let snap = source?.getCached?.();
+            if (!snap || snap.ok !== true) {
+                snap = typeof source?.read === 'function' ? await source.read() : null;
+            }
+            if (!snap || snap.ok !== true) {
+                return { ok: false, status: snap?.state === 'waiting' ? 'waiting' : 'failed', reason: snap?.reason || 'combat-table-not-ready' };
+            }
+
+            const lineage = extractJournalLineage(snap.turns || []);
+            if (lineage.hasUnsupportedVersion) {
+                return { ok: false, status: 'failed', reason: 'unsupported-journal-version' };
+            }
+
+            const scope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
+            // 写入草稿前剥离临时 pending 标记，保留干净权威载荷
+            const cleanEntries = list.map((rec) => {
+                const copy = structuredClone(rec);
+                delete copy.pending;
+                return copy;
+            });
+
+            const op = {
+                v: 1,
+                op: 'combat-panel',
+                kind: 'table-append',
+                table: kind,
+                entries: cleanEntries,
+            };
+            const enqueued = await drafts.enqueueOp(scope, op, { source: 'turn-journal-tables', table: kind });
+            if (!enqueued || enqueued.ok !== true) {
+                return { ok: false, status: 'failed', reason: enqueued?.reason || 'draft-enqueue-failed' };
+            }
+
+            await refreshDrafts(snap);
+            return {
+                ok: true,
+                status: 'ready',
+                written: cleanEntries.map((r) => ({ ...r, pending: true })),
+                rejected: [],
+                pending: cleanEntries.map((r) => ({ ...r, pending: true })),
+                draftOpId: enqueued.id,
+            };
+        });
+    }
+
+    function subset(subKinds) {
+        const filtered = Array.isArray(subKinds) ? subKinds.filter((k) => kindSet.has(k)) : [...allowedKinds];
+        return {
+            client,
+            serial,
+            layout,
+            read: (opts = {}) => read({ ...opts, kinds: opts.kinds || filtered }),
+            ensure: (opts = {}) => ensure({ ...opts, kinds: opts.kinds || filtered }),
+            append,
+            probe: () => ({ ok: true, missing: [], zeroLayer: true }),
+            subscribe(listener) {
+                if (typeof listener !== 'function') return () => {};
+                listeners.add(listener);
+                return () => listeners.delete(listener);
+            },
+            matchesIncomplete: () => false,
+            pending: () => pendingRawItems.filter((item) => filtered.includes(item.kind)),
+            flush: async () => ({ ok: true }),
+            isWriting: () => false,
+            refreshDrafts,
+            zeroLayer: true,
+        };
+    }
+
+    return {
+        ...subset(allowedKinds),
+        subset,
+        dispose: () => client.dispose(),
+    };
+}
+
+__igsDefine(exports, "createTurnJournalTables", () => createTurnJournalTables);
+__igsDefine(exports, "JOURNAL_TABLE_KINDS", () => JOURNAL_TABLE_KINDS);
 });
 __igsRegister("src/scene/stats/attribute-access.js", function(module, exports, require) {
 const { abilitiesForName, floorSignature, normalizeSnapshot, replayCharacterState, sameSignature } = require("src/combat/ledger.js");
@@ -218863,7 +219172,7 @@ const { heroInventoryView } = require("src/combat/inventory-view.js");
 const { normalizeHeroScores, normalizeNpcScores } = require("src/scene/stats/ability-fields.js");
 const { INIT_EDIT_CHANGE } = require("src/scene/stats/attribute-profile.js");
 // 同步读供检定与界面使用，不建表。战斗档案只提供别名、EXP 与装备的回放输入；纯数值模式下战斗表可缺失。
-function createAttributeAccess({ store, read, ensure, inventory, client, chat, userName, sourceFilter, chatId }) {
+function createAttributeAccess({ store, read, ensure, inventory, client, chat, userName, sourceFilter, chatId, zeroLayer = false }) {
     let memo;
     function snapshot({ fresh = false } = {}) {
         const status = store.status();
@@ -218878,9 +219187,17 @@ function createAttributeAccess({ store, read, ensure, inventory, client, chat, u
         if (!raw.ok) return raw;
         if (raw.layoutPending) return { ok: false, reason: 'igs-layout-unconfirmed', layout: raw.layout };
         if (!Array.isArray(raw.attribute)) return { ok: false, reason: 'combat-attribute-table-missing', layout: raw.layout };
-        const parsed = normalizeSnapshot(raw);
+        const isZeroLayer = zeroLayer === true || raw.zeroLayer === true;
+        const parsed = normalizeSnapshot(raw, isZeroLayer ? { zeroLayer: true } : undefined);
         if (!parsed.ok) return parsed;
-        const state = replayCharacterState(parsed, floors, { userName: user, sourceFilter: filter, chatId, heroInventory: heroInventoryView(inventory.read()) });
+        const replayOpts = {
+            userName: user,
+            sourceFilter: filter,
+            chatId,
+            ...(inventory && typeof inventory.read === 'function' ? { heroInventory: heroInventoryView(inventory.read()) } : {}),
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
+        };
+        const state = replayCharacterState(parsed, floors, replayOpts);
         if (!state.ok) return state;
         memo = { ok: true, version, data: tables.data, signature, user, filter, rows: parsed.attributes, layout: raw.layout, state };
         return memo;
@@ -218968,57 +219285,42 @@ function createAttributeAccess({ store, read, ensure, inventory, client, chat, u
 
 __igsDefine(exports, "createAttributeAccess", () => createAttributeAccess);
 });
-__igsRegister("src/storage/igs-chat-evidence.js", function(module, exports, require) {
-const { statsGenerationKey, validStatsGenerationIntent } = require("src/storage/stats-generation-intents.js");
-const { combatRewardIntentsKey, validCombatRewardIntents } = require("src/storage/combat-reward-intents.js");
-const { combatContentIntentKey, validCombatContentIntent } = require("src/storage/combat-content-intents.js");
-const { attributeIntentKey, validAttributeIntent } = require("src/storage/attribute-intent.js");
-const { heroInitKey, validHeroInitIntent } = require("src/storage/hero-init-intents.js");
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const metadataKeys = ['igs_stats', 'igs_stats_v1_backup', 'igsCombatTraitSeed', 'origin_v2', 'origin'];
-const floorKeys = ['igsCombat', 'originBlocks', 'originBase', 'igs_points_uid'];
-function readIgsChatEvidence({ context, chatId, storage }) {
-    try {
-        if (!chatId || !context || !Array.isArray(context.chat)) return { ok: false, status: 'waiting', reason: 'igs-chat-not-ready' };
-        const currentId = typeof context.getCurrentChatId === 'function' ? context.getCurrentChatId() : context.chatId;
-        if (String(currentId ?? '') !== chatId) return { ok: false, status: 'waiting', reason: 'igs-chat-identity-mismatch' };
-        const metadata = context.chatMetadata ?? context.chat_metadata;
-        if (!object(metadata)) return { ok: false, status: 'waiting', reason: 'igs-metadata-not-ready' };
-        const exists = metadataKeys.some(key => Object.hasOwn(metadata, key) && metadata[key] != null)
-            || context.chat.some(message => floorKeys.some(key => message?.extra?.[key] != null)
-                || message?.swipe_info?.some?.(swipe => floorKeys.some(key => swipe?.extra?.[key] != null)));
-        if (!storage || typeof storage.getItem !== 'function') return { ok: false, status: 'failed', reason: 'igs-recovery-storage-unavailable' };
-        const keys = [
-            `igs-combat:session:${chatId}`, `igs-combat:outbox:${chatId}`,
-            `igs:points:pending:v1:${encodeURIComponent(chatId)}`,
-            `igs:currency-edit:pending:v1:${encodeURIComponent(chatId)}`,
-            statsGenerationKey(chatId), combatRewardIntentsKey(chatId), combatContentIntentKey(chatId), attributeIntentKey(chatId), heroInitKey(chatId),
-        ];
-        let recovery = false;
-        for (const key of keys) {
+__igsRegister("src/storage/attribute-intent.js", function(module, exports, require) {
+const { writeCheckedStorage } = require("src/storage/checked-storage-write.js");
+const { normalizeAttributeRecord } = require("src/combat/schema.js");
+const attributeIntentKey = chatId => `igs:attributes:pending:v1:${encodeURIComponent(chatId)}`;
+function validAttributeIntent(value, chatId, options = {}) {
+    const normalizeOpts = options?.zeroLayer === true ? { zeroLayer: true } : undefined;
+    return !!chatId && value?.version === 1 && value.chatId === chatId && ['legacy', 'v2'].includes(value.layout)
+        && Array.isArray(value.records) && value.records.length > 0
+        && value.records.every(row => normalizeAttributeRecord(row, normalizeOpts).ok)
+        && new Set(value.records.map(row => row.id)).size === value.records.length
+        && Array.isArray(value.base) && value.base.every(id => typeof id === 'string');
+}
+function createAttributeIntent(storage, chatId, options = {}) {
+    const key = attributeIntentKey(chatId);
+    const intentOpts = options?.zeroLayer === true ? { zeroLayer: true } : undefined;
+    function read() {
+        try {
             const raw = storage.getItem(key);
-            if (raw == null) continue;
-            const value = JSON.parse(raw);
-            if (!object(value) || !Object.keys(value).length || (value.chatId !== undefined && value.chatId !== chatId)
-                || (key === statsGenerationKey(chatId) && !validStatsGenerationIntent(value, chatId))
-                || (key === combatRewardIntentsKey(chatId) && !validCombatRewardIntents(value, chatId))
-                || (key === combatContentIntentKey(chatId) && !validCombatContentIntent(value, chatId))
-                || (key === attributeIntentKey(chatId) && !validAttributeIntent(value, chatId))
-                || (key === heroInitKey(chatId) && !validHeroInitIntent(value, chatId))) {
-                return { ok: false, status: 'failed', reason: 'igs-recovery-record-invalid' };
-            }
-            // 延迟建表期间，新 v2 聊天会在建表前先写入带 layout: 'v2' 的提交意图；
-            // 这些 v2 意图不得被误判为旧版（legacy）聊天证据。
-            if (value.layout === 'v2') continue;
-            recovery = true;
-        }
-        return { ok: true, exists: exists || recovery };
-    } catch {
-        return { ok: false, status: 'failed', reason: 'igs-legacy-evidence-read-failed' };
+            if (raw === null) return { ok: true, intent: null };
+            const intent = JSON.parse(raw);
+            return validAttributeIntent(intent, chatId, intentOpts) ? { ok: true, intent } : { ok: false, reason: 'stats-attribute-intent-invalid' };
+        } catch { return { ok: false, reason: 'stats-attribute-intent-read-failed' }; }
     }
+    function replace(expected, value) {
+        const held = read();
+        if (!held.ok) return held;
+        if (JSON.stringify(held.intent) !== JSON.stringify(expected)) return { ok: false, reason: 'stats-attribute-save-pending' };
+        if (value && !validAttributeIntent(value, chatId, intentOpts)) return { ok: false, reason: 'stats-attribute-intent-invalid' };
+        return writeCheckedStorage(storage, key, value ? JSON.stringify(value) : null).ok ? { ok: true } : { ok: false, reason: 'stats-attribute-intent-write-failed' };
+    }
+    return { read, replace };
 }
 
-__igsDefine(exports, "readIgsChatEvidence", () => readIgsChatEvidence);
+__igsDefine(exports, "validAttributeIntent", () => validAttributeIntent);
+__igsDefine(exports, "createAttributeIntent", () => createAttributeIntent);
+__igsDefine(exports, "attributeIntentKey", () => attributeIntentKey);
 });
 __igsRegister("src/host/combat-generation-materials.js", function(module, exports, require) {
 const { getSillyTavernContext, getTavernHelper } = require("src/survival/tavern-helper-adapter-survival.js");

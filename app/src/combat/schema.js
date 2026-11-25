@@ -174,8 +174,8 @@ function objectField(value, path, state) {
 }
 
 // 跑一个校验器：有问题返回 { ok:false, errors }，否则 { ok:true, value }。
-function runValidator(validate, input, { stored = false } = {}) {
-    const state = { errors: [], cardBudget: stored === true ? evaluateStoredCardBudget : evaluateCardBudget };
+function runValidator(validate, input, { stored = false, zeroLayer = false } = {}) {
+    const state = { errors: [], cardBudget: stored === true ? evaluateStoredCardBudget : evaluateCardBudget, zeroLayer: zeroLayer === true };
     const value = validate(input, '', state);
     return state.errors.length ? { ok: false, errors: state.errors } : { ok: true, value, errors: [] };
 }
@@ -1110,10 +1110,19 @@ export function validateStarterDeck(deckCharacter, classProfile) {
     return { ok: errors.length === 0, errors };
 }
 
-// 账本锚点：指向某楼某次滑动里的某个标签。required 时缺失报错，否则 null/undefined 视为无锚点。
+// 账本锚点：普通模式为 {messageId, swipeId, tagHash, occurrence}；
+// 仅在显式 zeroLayer: true 门控下支持零层锚点 {turnId, tagHash, occurrence}。required 时缺失报错，否则 null/undefined 视为无锚点。
 function validateAnchor(anchor, path, state, required) {
     if (anchor == null) return required ? addIssue(state, path, 'anchor-required') : null;
     if (!objectField(anchor, path, state)) return;
+    if (state.zeroLayer === true && Object.prototype.hasOwnProperty.call(anchor, 'turnId')) {
+        checkKnownFields(anchor, ['turnId', 'tagHash', 'occurrence'], path, state);
+        return {
+            turnId: idField(anchor.turnId, joinPath(path, 'turnId'), state),
+            tagHash: idField(anchor.tagHash, joinPath(path, 'tagHash'), state),
+            occurrence: intField(anchor.occurrence, joinPath(path, 'occurrence'), state, 0, 1e4, 0),
+        };
+    }
     checkKnownFields(anchor, ['messageId', 'swipeId', 'tagHash', 'occurrence'], path, state);
     return {
         messageId: intField(anchor.messageId, joinPath(path, 'messageId'), state, 0, 1e7),
@@ -1848,11 +1857,15 @@ function validateAttributeRecord(record, path, state) {
     };
 }
 
-export const normalizeAttributeRecord = (input) => runValidator(validateAttributeRecord, input);
+export const normalizeAttributeRecord = (input, options) => runValidator(validateAttributeRecord, input, options);
 
-// 账本条目 id：有锚点时拼接楼层/滑动/标签哈希/序号，否则只用前两段。
+// 账本条目 id：零层锚点（含 turnId）按 turnId 拼接；普通模式按楼层/滑动/标签哈希/序号拼接。
 export function ledgerEntryId(character, type, anchor) {
-    return anchor ? [character, type, anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|') : `${character}|${type}`;
+    if (!anchor) return `${character}|${type}`;
+    if (typeof anchor.turnId === 'string' && anchor.turnId) {
+        return [character, type, anchor.turnId, anchor.tagHash, anchor.occurrence].join('|');
+    }
+    return [character, type, anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|');
 }
 
 // 档案 id：类型前缀 + 名称哈希。

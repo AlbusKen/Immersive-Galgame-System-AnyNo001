@@ -6,9 +6,11 @@ const stamp = row => JSON.stringify(row);
 const baseOf = (rows, targets) => rows.filter(row => !targets.has(row.id)).map(stamp).sort();
 
 // 只读校验也用于战斗冷回放；仅显式恢复可为残段提供证据。
-export function readAttributeRows(snapshot, tables, records = []) {
+export function readAttributeRows(snapshot, tables, records = [], options = {}) {
     if (!snapshot?.ok) return snapshot || fail('stats-attribute-read-failed');
     if (!Array.isArray(snapshot.attribute)) return fail('combat-attribute-table-missing');
+    const zeroLayer = options?.zeroLayer === true || snapshot.zeroLayer === true;
+    const includePending = options?.includePending === true;
     const proof = records.map(record => ({ kind: 'attribute', record }));
     for (const issue of snapshot.diagnostics || []) {
         if (issue.kind !== 'attribute') continue;
@@ -18,7 +20,11 @@ export function readAttributeRows(snapshot, tables, records = []) {
     }
     const rows = [], ids = new Set();
     for (const raw of snapshot.attribute) {
-        const parsed = normalizeAttributeRecord(raw);
+        if (zeroLayer && !includePending && raw?.pending === true) continue;
+        const cleanRaw = zeroLayer && raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'pending')
+            ? (({ pending: _p, ...rest }) => rest)(raw)
+            : raw;
+        const parsed = normalizeAttributeRecord(cleanRaw, zeroLayer ? { zeroLayer: true } : undefined);
         if (!parsed.ok || ids.has(parsed.value.id)) return fail('stats-attribute-record-invalid');
         ids.add(parsed.value.id);
         rows.push(parsed.value);
@@ -26,7 +32,7 @@ export function readAttributeRows(snapshot, tables, records = []) {
     return { ok: true, rows, layout: snapshot.layout };
 }
 
-export function createAttributeStore({ tables, chatId, journal, isCurrent, onConfirmed, onPending }) {
+export function createAttributeStore({ tables, chatId, journal, isCurrent, onConfirmed, onPending, zeroLayer = false }) {
     let tail = Promise.resolve();
     const serial = task => {
         const run = tail.then(task, task);
@@ -44,7 +50,7 @@ export function createAttributeStore({ tables, chatId, journal, isCurrent, onCon
         tables.client.invalidate();
         const snapshot = tables.read({ recoveryRecords: records.map(record => ({ kind: 'attribute', record })) });
         if (snapshot.layoutPending) return fail('igs-layout-unconfirmed');
-        return readAttributeRows(snapshot, tables, records);
+        return readAttributeRows(snapshot, tables, records, zeroLayer ? { zeroLayer: true, includePending: true } : undefined);
     }
     function compare(view, intent) {
         if (!view.ok) return view;
@@ -120,7 +126,7 @@ export function createAttributeStore({ tables, chatId, journal, isCurrent, onCon
             const existing = new Map(view.rows.map(row => [row.id, row]));
             const records = [], present = [];
             for (const value of Array.isArray(input) ? input : [input]) {
-                const parsed = normalizeAttributeRecord(value);
+                const parsed = normalizeAttributeRecord(value, zeroLayer ? { zeroLayer: true } : undefined);
                 if (!parsed.ok) return fail('combat-attribute-invalid');
                 const row = parsed.value, previous = existing.get(row.id);
                 if (previous) {

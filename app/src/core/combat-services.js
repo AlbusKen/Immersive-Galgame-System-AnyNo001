@@ -111,7 +111,8 @@ export function createCombatServices(options = {}) {
     const readerSettings = () => (typeof options.getReaderSettings === 'function' ? options.getReaderSettings() : {}) || {};
     const settings = () => normalizeCombatExpansionSettings(readerSettings().combatExpansion);
     // 当前对决类型认的标签：战斗与日常挑战各自独立，缺省只认战斗。
-    const kinds = () => ({ combat: combatBattleOn(settings()), challenge: dailyChallengeOn(settings()), intimate: intimatePrepared() ? intimateGate : null });
+    const isZeroLayer = () => Boolean(options.chatStore?.get?.()?.zeroLayer);
+    const kinds = () => ({ combat: combatBattleOn(settings()), challenge: dailyChallengeOn(settings()), intimate: intimatePrepared() ? intimateGate : null, ...(isZeroLayer() ? { zeroLayer: true } : {}) });
     const autoIllustration = () => (typeof options.getAutoIllustration === 'function' ? options.getAutoIllustration() : {}) || {};
     const intimatePrepared = () => settings().enabled && intimateOn(readerSettings(), autoIllustration());
     const chatMetadataOf = () => { const context = getSillyTavernContext(global); return context && context.chatMetadata && typeof context.chatMetadata === 'object' ? { context, metadata: context.chatMetadata } : null; };
@@ -431,7 +432,9 @@ export function createCombatServices(options = {}) {
             retireBundle(bundle);
             const client = shared?.client || createCachedTableClient({ api });
             const raw = shared?.raw || createCombatTables({ api, client });
-            const inventory = shared?.inventory || createInventoryTables({ api, client, serial: raw.serial });
+            const inventory = shared && Object.hasOwn(shared, 'inventory')
+                ? shared.inventory
+                : createInventoryTables({ api, client, serial: raw.serial });
             bundleGeneration += 1;
             bundle = { api, client, raw, impl: wrapTables(raw), inventory, shared,
                 origin: shared?.origin || createOriginStore({ tables: raw }),
@@ -440,6 +443,7 @@ export function createCombatServices(options = {}) {
                 tables: bundle.impl, chat: getChat, chatId: getChatId, userName: getUserName, sourceFilter: getSourceFilter,
                 attributeStore: shared?.attributeStore,
                 sharedPoints,
+                zeroLayer: Boolean(shared?.zeroLayer),
                 difficulty: () => settings().difficulty, inventory,
                 spendingGate: () => points().spendingGate(),
                 // 旧 bars.money 是只读积分份额，剧情货币不进入此处。

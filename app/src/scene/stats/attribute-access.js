@@ -4,7 +4,7 @@ import { normalizeHeroScores, normalizeNpcScores } from './ability-fields.js';
 import { INIT_EDIT_CHANGE } from './attribute-profile.js';
 
 // 同步读供检定与界面使用，不建表。战斗档案只提供别名、EXP 与装备的回放输入；纯数值模式下战斗表可缺失。
-export function createAttributeAccess({ store, read, ensure, inventory, client, chat, userName, sourceFilter, chatId }) {
+export function createAttributeAccess({ store, read, ensure, inventory, client, chat, userName, sourceFilter, chatId, zeroLayer = false }) {
     let memo;
     function snapshot({ fresh = false } = {}) {
         const status = store.status();
@@ -19,9 +19,17 @@ export function createAttributeAccess({ store, read, ensure, inventory, client, 
         if (!raw.ok) return raw;
         if (raw.layoutPending) return { ok: false, reason: 'igs-layout-unconfirmed', layout: raw.layout };
         if (!Array.isArray(raw.attribute)) return { ok: false, reason: 'combat-attribute-table-missing', layout: raw.layout };
-        const parsed = normalizeSnapshot(raw);
+        const isZeroLayer = zeroLayer === true || raw.zeroLayer === true;
+        const parsed = normalizeSnapshot(raw, isZeroLayer ? { zeroLayer: true } : undefined);
         if (!parsed.ok) return parsed;
-        const state = replayCharacterState(parsed, floors, { userName: user, sourceFilter: filter, chatId, heroInventory: heroInventoryView(inventory.read()) });
+        const replayOpts = {
+            userName: user,
+            sourceFilter: filter,
+            chatId,
+            ...(inventory && typeof inventory.read === 'function' ? { heroInventory: heroInventoryView(inventory.read()) } : {}),
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
+        };
+        const state = replayCharacterState(parsed, floors, replayOpts);
         if (!state.ok) return state;
         memo = { ok: true, version, data: tables.data, signature, user, filter, rows: parsed.attributes, layout: raw.layout, state };
         return memo;
