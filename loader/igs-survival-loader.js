@@ -18,6 +18,18 @@
     }
 
     bindQrButton();
+    // 当切离绑定了本脚本的角色卡、酒馆助手销毁脚本 iframe 时，自动卸载生存版悬浮 UI，避免污染其他普通卡。
+    if (window !== root) {
+        const cleanupOnLeave = () => {
+            try {
+                if (root.IGS && root.IGS.runtimeMode === 'survival' && typeof root.IGS.destroy === 'function') {
+                    root.IGS.destroy();
+                }
+            } catch { /* ignore */ }
+        };
+        window.addEventListener('unload', cleanupOnLeave, { once: true });
+        window.addEventListener('pagehide', cleanupOnLeave, { once: true });
+    }
     Promise.resolve(loadSurvivalRuntime()).catch((error) => {
         console.error('[IGS Survival Loader] 启动失败：', error);
     });
@@ -73,6 +85,16 @@
         link.href = url;
     }
 
+    async function importModuleInRoot(jsUrl) {
+        if (root !== window && typeof root.Function === 'function') {
+            try {
+                const dynamicImport = root.Function('u', 'return import(u);');
+                return await dynamicImport(jsUrl);
+            } catch { /* fallback to current realm import with explicit { global: root } */ }
+        }
+        return import(jsUrl);
+    }
+
     async function loadSurvivalRuntime() {
         if (root.IGS && root.IGS.runtimeMode === 'survival') {
             return { ok: true, reused: true };
@@ -87,9 +109,9 @@
                 injectCss(cssUrl);
                 const prev = doc.getElementById(SCRIPT_ID);
                 if (prev) prev.remove();
-                const mod = await import(jsUrl);
+                const mod = await importModuleInRoot(jsUrl);
                 if (!root.IGS && mod && typeof mod.bootstrapSurvivalIGS === 'function') {
-                    mod.bootstrapSurvivalIGS();
+                    mod.bootstrapSurvivalIGS({ global: root });
                 }
                 root[INSTANCE_KEY] = { repository: REPOSITORY, base, loadedAt: Date.now() };
                 return { ok: true, base };
