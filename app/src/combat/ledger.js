@@ -81,6 +81,8 @@ export const DAILY_WIN_TAG_HASH = 'daily-win';
 export const DAILY_LOOT_TAG_HASH = 'daily-loot';
 export const DAILY_PURGE_TAG_HASH = 'daily-purge';
 export const DAILY_UPGRADE_TAG_HASH = 'daily-upgrade';
+// 生存版零层本地战斗结算锚点（仅在 zeroLayer: true 生效，严格校验 turnId 在血统链中，分支回退自动失效）。
+export const SURVIVAL_COMBAT_TAG_HASH = 'surv-combat';
 const DAILY_ENTRY_TYPES = new Set(['daily-deck', 'daily-win', 'daily-loot', 'daily-purge', 'daily-upgrade']);
 
 // 不依赖正文标签的记录类型：只要楼层和 swipe 对得上就有效。
@@ -397,6 +399,7 @@ function inactiveReason(entry, scanFloor, { zeroLayer = false } = {}) {
     const floor = isZeroAnchor ? scanFloor(anchor.turnId) : scanFloor(anchor.messageId);
     if (!floor) return isZeroAnchor ? 'turn-not-in-lineage' : 'message-missing';
     if (!isZeroAnchor && floor.swipeId !== anchor.swipeId) return 'swipe-changed';
+    if (isZeroAnchor && anchor.tagHash === SURVIVAL_COMBAT_TAG_HASH) return null;
     const challengeReward = entry.type === 'learn' && anchor.tagHash === CHALLENGE_REWARD_TAG_HASH;
     const levelUpgrade = entry.type === 'card-upgrade' && entry.payload.level !== undefined;
     const needsTag = !(FLOOR_ONLY_TYPES.has(entry.type) || challengeReward || levelUpgrade
@@ -762,17 +765,25 @@ const handlers = Object.freeze({
         state.exp += payload.amount;
         // 普通战斗胜利只按战报楼里本场战报的经验计一次（同一战报多条、剧情经验、日常挑战与亲密对决都不计）。
         const report = context.floorReport;
+        const isSurvCombatWin = context.zeroLayer === true
+            && context.entry?.anchor?.tagHash === SURVIVAL_COMBAT_TAG_HASH
+            && typeof payload.reason === 'string'
+            && payload.reason.startsWith('战斗:')
+            && payload.reason.length > 3;
+        const winReportId = report?.result === 'win' && report.weak !== true && report.reportId && payload.reason === `战斗:${report.reportId}`
+            ? report.reportId
+            : (isSurvCombatWin ? payload.reason.slice(3) : '');
         // 规则 v6 G3d：弱敌战胜利不计胜场。
-        if (state.battleWins && report?.result === 'win' && report.weak !== true && report.reportId && payload.reason === `战斗:${report.reportId}` && !state.battleWins.has(report.reportId)) {
-            state.battleWins.add(report.reportId);
-            if (Number.isSafeInteger(report.hpLost)) {
+        if (state.battleWins && winReportId && !state.battleWins.has(winReportId)) {
+            state.battleWins.add(winReportId);
+            if (Number.isSafeInteger(report?.hpLost) || isSurvCombatWin) {
                 for (const ref of heldOffCombat(state.traits, 'flip')) {
                     if (!(offCombatModel(ref).every > 0)) continue;
                     const key = relicRefKey(ref);
                     state.flipWins.set(key, (state.flipWins.get(key) || 0) + 1);
                 }
                 // 特质翻牌便利（C 类）的胜场：按本场奖励单里记下的特质累计（键 trait:<特质名>）；旧账本没有 traitHeld，不动。
-                const offer = context.offers && [...context.offers.values()].find((item) => reportIdFor(item.combatId) === report.reportId && item.character === state.id);
+                const offer = context.offers && [...context.offers.values()].find((item) => reportIdFor(item.combatId) === winReportId && item.character === state.id);
                 for (const name of offer?.traitHeld || []) {
                     const key = traitWinKey(name);
                     state.flipWins.set(key, (state.flipWins.get(key) || 0) + 1);
@@ -1870,7 +1881,7 @@ export function replayCharacterState(snapshot, chat, options = {}) {
         // floorReport：记录所在楼/回合的战报，exp 据此计普通战斗胜场。
         const floorKey = zeroLayer && typeof entry.anchor?.turnId === 'string' ? entry.anchor.turnId : entry.anchor.messageId;
         const floorReport = entry.type === 'exp' || entry.type === 'loot' ? scanFloor(floorKey)?.report ?? null : null;
-        const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport });
+        const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport, zeroLayer });
         if (failure) { pushDiagnostic(diagnostics, failure, entry); continue; }
         applied.push(entry.id);
         if (entry.type === 'exp') unlockSignatures(state, levelBefore, entry.anchor, entry.payload.added === true);

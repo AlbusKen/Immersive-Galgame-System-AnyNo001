@@ -352,9 +352,16 @@ export function deriveActiveSystemQuest(state) {
     const hasWell = lots.some((l) => l.building?.buildingId === 'well' || l.project?.buildingId === 'well');
     const hasGarden = lots.some((l) => l.building?.buildingId === 'garden' || l.project?.buildingId === 'garden');
     const hasWall = lots.some((l) => l.building?.buildingId === 'wall' || l.project?.buildingId === 'wall');
-    const activeRaids = Object.values(state.raids?.byId || {}).filter((r) => r.status === 'active');
+    const activeRaids = Object.values(state.raids?.byId || {}).filter(
+        (r) => r && (r.status === 'pending' || r.status === 'in-combat' || r.status === 'active'),
+    );
     if (activeRaids.length) {
         return { id: 'q_raid', tag: '警报', title: `迎击「${activeRaids[0].title}」（威胁 ${activeRaids[0].effectiveStrength}）` };
+    }
+    if (state.milestones?.fullMoonCleared) {
+        const day = Number(state.clock?.day) || 28;
+        const nextWaveDay = day < 42 ? 42 : (28 + Math.ceil((day - 27) / 14) * 14);
+        return { id: 'q_act2_endless', tag: '第二幕', title: `满月已破围 · 备战第 ${nextWaveDay} 天大潮` };
     }
     if (!hasWell || !hasGarden) {
         return { id: 'q_water_food', tag: '目标', title: '修建集水井与菜圃' };

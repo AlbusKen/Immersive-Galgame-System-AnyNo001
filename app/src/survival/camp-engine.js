@@ -5,9 +5,11 @@ import { formatDaySettleBrief, settleDay } from './day-settle.js';
 import {
     getEdictDef,
     listPendingRaids,
+    registerEndlessAct2Raids,
     registerTimelineRaids,
     settleOverdueRaidsAuto,
 } from './edict-raid-engine.js';
+import { hasCornerstone } from './camp-orders.js';
 
 export const DEFAULT_ABILITY_SCORE = 10;
 
@@ -142,6 +144,10 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
         healPower: 0,
         moraleBonus: 0,
         wallLevel: 0,
+        battleBuff: null,
+        tacticalBag: {},
+        cornerstones: [],
+        nextRaidWeaken: 0,
         incidents: [],
         ops: [],
     };
@@ -175,11 +181,17 @@ export function recomputeCampDerived(camp, config, context = {}) {
     let moraleBonus = 0;
     let wallLevel = 0;
 
+    if (Array.isArray(context.orders?.cornerstones)) {
+        camp.cornerstones = context.orders.cornerstones.slice();
+    }
+    const crewSynergyMult = (hasCornerstone(camp, 'cs_crew_synergy') && (Number(camp.memberCount) || 1) >= 3) ? 1.2 : 1;
+    const fastRiggingBonus = hasCornerstone(camp, 'cs_fast_rigging') ? 0.4 : 0;
+
     const edict = getEdictDef(camp.activeEdict);
     camp.activeEdict = edict.id;
     camp.edictMoraleDelta = edict.dailyMoraleDelta;
     const edictWorkMult = Math.max(0.25, 1 + (Number(edict.workEffDelta) || 0));
-    const edictBuildBonus = Number(edict.buildPowerBonus) || 0;
+    const edictBuildBonus = (Number(edict.buildPowerBonus) || 0) + fastRiggingBonus;
 
     // 汇总每个 post 的在岗工人列表
     const workersByPost = new Map();
@@ -208,10 +220,10 @@ export function recomputeCampDerived(camp, config, context = {}) {
                 healPower += Number(eff.heal) || 0;
                 moraleBonus += Number(eff.morale) || 0;
 
-                // 岗位效率 = 基础 × 六维倍率 × 法令修正（按槽位占比汇总）
+                // 岗位效率 = 基础 × 六维倍率 × 法令修正 × 基石班组修正（按槽位占比汇总）
                 const slots = Number(lvDef.workerSlots) || 0;
                 if (slots <= 0) {
-                    lot.efficiencyMult = round2(1 * edictWorkMult);
+                    lot.efficiencyMult = round2(1 * edictWorkMult * crewSynergyMult);
                 } else if (prodWorkers.length === 0) {
                     lot.efficiencyMult = 0;
                 } else {
@@ -224,7 +236,7 @@ export function recomputeCampDerived(camp, config, context = {}) {
                         const motivatedBonus = (Number(wSurv?.motivatedUntilDay) || 0) >= curDay ? 1.25 : 1;
                         sumMult += abilityEfficiencyMultiplier(score) * motivatedBonus;
                     }
-                    lot.efficiencyMult = round2((sumMult / slots) * edictWorkMult);
+                    lot.efficiencyMult = round2((sumMult / slots) * edictWorkMult * crewSynergyMult);
                 }
             } else {
                 lot.efficiencyMult = 1;
@@ -774,7 +786,10 @@ export function applyIncidentResolveOp(state, config, op = {}) {
 
 // 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放、袭击节点挂起/逾期自动结算与派生指标重算）
 export function settleCampDay(state, config, { sessionId = 'default-session', settledDay = 1, nextDay = settledDay + 1, difficultyId = null, getAbilityScore = null } = {}) {
-    recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore, currentDay: settledDay });
+    if (state?.camp && Array.isArray(state?.orders?.cornerstones)) {
+        state.camp.cornerstones = state.orders.cornerstones.slice();
+    }
+    recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore, currentDay: settledDay });
     // 若上一日存在未亲自迎战也未手动回应的挂起袭击，跨日时自动以当前营地防御值结算
     settleOverdueRaidsAuto(state, config, { sessionId, currentDay: nextDay });
     const result = settleDay(state, config, {
@@ -787,12 +802,18 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
     for (const done of result.report.build?.completed || []) {
         releaseProjectWorkers(result.state.camp, done.lotId);
     }
-    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, getAbilityScore, currentDay: nextDay });
-    // 挂起当日到期的时间线袭击节点，供玩家选择「亲自迎战」或「依托防线迎击」
-    const newRaids = registerTimelineRaids(result.state, config, result.report.timeline?.dueNodes || [], {
-        sessionId,
-        difficultyId: difficultyId || result.state.startConfig?.difficulty || null,
-    });
+    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, orders: result.state.orders, getAbilityScore, currentDay: nextDay });
+    // 挂起当日到期的时间线袭击节点 + 第二幕无尽袭击波次，供玩家选择「亲自迎战」或「依托防线迎击」
+    const newRaids = [
+        ...registerTimelineRaids(result.state, config, result.report.timeline?.dueNodes || [], {
+            sessionId,
+            difficultyId: difficultyId || result.state.startConfig?.difficulty || null,
+        }),
+        ...registerEndlessAct2Raids(result.state, config, nextDay, {
+            sessionId,
+            difficultyId: difficultyId || result.state.startConfig?.difficulty || null,
+        }),
+    ];
     if (newRaids.length) {
         result.report.raidsTriggered = newRaids.map((r) => ({
             id: r.id,

@@ -1488,6 +1488,150 @@ export const CAMP_PANEL_CSS = `
   line-height: 1.35;
 }
 
+/* ====== V3 阶段指令 / 废土基石 / 战备制作 / 零等待事件卡 / 满月里程碑（0 SVG） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-row {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 8px 9px;
+  border: 1px solid ${HAIR};
+  border-left: 2px solid ${HAIR_STRONG};
+  background: rgba(12, 12, 10, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-row[data-done="1"] {
+  border-color: rgba(224, 166, 83, 0.55);
+  border-left: 3px solid #e0a653;
+  background: rgba(44, 32, 18, 0.58);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-title {
+  display: flex; align-items: baseline; gap: 7px; font-size: 12.5px; color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-prog {
+  font-family: ${FONT_NUM}; font-size: 11px; color: ${COPPER_LIGHT}; font-weight: 700;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-desc {
+  font-size: 11px; color: ${MUTED}; line-height: 1.4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-bar {
+  height: 3px; background: rgba(238, 234, 224, 0.12); overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-bar > span {
+  display: block; height: 100%; background: ${COPPER}; transition: width 0.25s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-row[data-done="1"] .igs-camp-order-bar > span {
+  background: #e0a653;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-strip {
+  display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-chip {
+  padding: 2px 7px; font-size: 10.5px; font-weight: 700;
+  border: 1px solid rgba(224, 166, 83, 0.45);
+  background: rgba(48, 34, 16, 0.65); color: #f3d299;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-modal {
+  width: min(740px, 94vw);
+  border: 1px solid ${HAIR_STRONG}; border-top: 3px solid #e0a653;
+  background: #12110f; box-shadow: 0 28px 80px rgba(0, 0, 0, 0.92);
+  display: flex; flex-direction: column;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-grid {
+  padding: 16px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
+  padding: 14px 13px; text-align: left;
+  border: 1px solid ${HAIR_MID}; border-radius: 0;
+  background: linear-gradient(180deg, rgba(28, 25, 21, 0.94), rgba(16, 15, 13, 0.96));
+  color: ${BONE}; cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-card:hover {
+  border-color: #e0a653; transform: translateY(-2px);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.7), 0 0 18px rgba(224, 166, 83, 0.22);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-name {
+  font-family: ${FONT_SERIF}; font-size: 15.5px; color: #f6ddb0; letter-spacing: 0.04em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-desc {
+  font-size: 12px; line-height: 1.55; color: ${BONE_SUB}; flex: 1 1 auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-cta {
+  width: 100%; text-align: center; padding: 6px 8px;
+  border: 1px solid rgba(224, 166, 83, 0.55); background: rgba(224, 166, 83, 0.14);
+  color: #f3d299; font-size: 12px; font-weight: 700;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-list {
+  display: flex; flex-direction: column; gap: 7px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 9px; border: 1px solid ${HAIR};
+  background: rgba(11, 11, 10, 0.68);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-row[data-can-craft="0"] { opacity: 0.72; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-info {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 12.5px; color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-tag {
+  font-size: 11px; color: ${COPPER_LIGHT};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choices {
+  display: flex; flex-direction: column; gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 10px 12px; text-align: left;
+  border: 1px solid ${HAIR_MID}; border-left: 3px solid ${COPPER}; border-radius: 0;
+  background: rgba(24, 22, 19, 0.92); color: ${BONE}; cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn:hover:not(:disabled) {
+  border-color: ${BONE}; border-left-color: #e0a653;
+  background: rgba(42, 34, 24, 0.95); transform: translateY(-1px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-title {
+  font-size: 13px; font-weight: 700; color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-desc {
+  font-size: 11.5px; color: ${MUTED}; line-height: 1.4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pq-line {
+  font-size: 11px; color: ${BONE_SUB}; padding: 3px 7px;
+  border-left: 2px solid ${COPPER}; background: rgba(16, 15, 13, 0.7);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pq-line[data-done="1"] {
+  border-left-color: ${GOOD}; color: ${GOOD};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(121, 199, 147, 0.55); border-left: 3px solid ${GOOD};
+  background: linear-gradient(90deg, rgba(24, 52, 36, 0.85), rgba(16, 22, 19, 0.9));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-copy {
+  display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-stats {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fm-stat {
+  display: flex; flex-direction: column; gap: 3px; padding: 8px;
+  border: 1px solid ${HAIR}; background: rgba(10, 10, 9, 0.72); text-align: center;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fm-stat span { font-size: 10.5px; color: ${MUTED}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fm-stat strong { font-family: ${FONT_NUM}; font-size: 15px; color: #f3d299; }
+@media (max-width: 720px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-cs-grid { grid-template-columns: 1fr; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
 /* ====== 动画关键帧 ====== */
 @keyframes igsFxFlicker { 0% { opacity: 0.65; transform: translateX(-50%) scale(0.92); } 100% { opacity: 1; transform: translateX(-50%) scale(1.1); } }
 @keyframes igsFxEmberRise { 0% { opacity: 0; transform: translateY(0) scale(0.7); } 25% { opacity: 1; } 100% { opacity: 0; transform: translateY(-30px) translateX(5px) scale(0.4); } }

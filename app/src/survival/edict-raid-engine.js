@@ -167,6 +167,64 @@ export function registerTimelineRaids(state, config, dueNodes = [], { sessionId 
     return registered;
 }
 
+export function registerEndlessAct2Raids(state, config, nextDay, { sessionId = 'default-session', difficultyId = null } = {}) {
+    if (!state?.milestones?.fullMoonCleared) return [];
+    const day = Number(nextDay) || 1;
+    if (day < 42 || (day - 28) % 14 !== 0) return [];
+    const wave = Math.floor((day - 28) / 14);
+    const raidId = `act2_wave_${wave}`;
+    if (state.raids?.byId?.[raidId]) return [];
+    const baseStrength = 42 + wave * 6;
+    const node = {
+        id: raidId,
+        day,
+        kind: 'raid',
+        title: `第二幕·废土大潮（第 ${wave} 波）`,
+        brief: `第 ${day} 天，来自外荒原的流寇联军（第 ${wave} 波）向据点发起新一轮强攻。`,
+        raidStrength: baseStrength,
+    };
+    if (!Array.isArray(state.milestones.endlessWavesSpawned)) state.milestones.endlessWavesSpawned = [];
+    if (!state.milestones.endlessWavesSpawned.includes(raidId)) state.milestones.endlessWavesSpawned.push(raidId);
+    return registerTimelineRaids(state, config, [node], { sessionId, difficultyId });
+}
+
+function recordFullMoonMilestoneIfCleared(state, raid, outcome) {
+    if (!state || !raid || outcome !== 'repelled' || Number(raid.day) < 28) return;
+    if (!state.milestones || typeof state.milestones !== 'object') {
+        state.milestones = { fullMoonCleared: false, fullMoonDay: null, fullMoonSummary: null, endlessWavesSpawned: [] };
+    }
+    if (state.milestones.fullMoonCleared) return;
+    const members = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const repelledCount = (state.raids?.history || []).filter((r) => r && r.outcome === 'repelled').length;
+    const cornerstones = Array.isArray(state.orders?.cornerstones) ? state.orders.cornerstones.slice() : [];
+    const day = Number(state.clock?.day) || Number(raid.day) || 28;
+    state.milestones.fullMoonCleared = true;
+    state.milestones.fullMoonDay = day;
+    state.milestones.fullMoonSummary = {
+        day,
+        raidTitle: raid.title,
+        memberCount: members.length,
+        memberNames: members.map((m) => m.name || m.id),
+        defense: Number(state.camp?.defense) || 0,
+        morale: Number(state.camp?.morale) || 60,
+        raidsRepelled: repelledCount,
+        cornerstonesCount: cornerstones.length,
+    };
+    appendChronicleEntry(state, {
+        id: `chr_milestone_fullmoon_${raid.id}`,
+        kind: 'event',
+        day,
+        title: `第${day}天·满月破围！第一幕胜利达成`,
+        overview: `据点「${state.camp?.name || '避难所'}」成功击退第 ${raid.day} 天「${raid.title}」，迎来满月破围里程碑！`,
+        details: `全员 ${members.length} 人（${members.map((m) => m.name).join('、')}）守住了防线（防御 ${state.camp?.defense || 0}、士气 ${state.camp?.morale || 60}、基石 ${cornerstones.length} 枚）。接下来可选择开启庆功终章，或继续进入第二幕迎战每 14 天一轮的外荒原大潮。`,
+        impact: '达成「满月破围」里程碑 · 解锁第二幕无尽求生',
+        participants: members.map((m) => m.name || m.id),
+        location: state.camp?.name || '据点',
+        outcome: 'milestone',
+        tags: ['满月破围', '第一幕胜利', '里程碑'],
+    });
+}
+
 export function buildRaidCombatEncounter(state, raid, config) {
     const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member' && s.id !== 'lead');
     const allies = [];
@@ -181,8 +239,26 @@ export function buildRaidCombatEncounter(state, raid, config) {
         }
     }
     const campDefense = Number(state?.camp?.defense) || 0;
-    const effectiveStrength = Number(raid?.effectiveStrength) || 20;
+    const weaken = Math.max(0, Math.floor(Number(state?.camp?.nextRaidWeaken) || 0));
+    const effectiveStrength = Math.max(10, (Number(raid?.effectiveStrength) || 20) - weaken);
     const enemyTier = effectiveStrength >= 36 ? 'raider_siege' : (effectiveStrength >= 24 ? 'raider_squad' : 'raider_probe');
+    // Phase 6：若营地存在结仇敌对宿敌（status === 'hostile'），带头加入来袭精英阵列！
+    const nemesis = Object.values(state?.survivors?.byId || {}).find((s) => s && s.status === 'hostile' && s.id !== 'lead') || null;
+    const enemies = nemesis
+        ? [
+            {
+                name: `${nemesis.name}（宿敌复仇）`,
+                threat: Math.max(24, effectiveStrength - 2),
+                tier: 'elite',
+                nemesisId: nemesis.id,
+            },
+            {
+                name: raid.title || '铁锈帮突击手',
+                threat: Math.max(16, Math.round(effectiveStrength * 0.85)),
+                tier: effectiveStrength >= 36 ? 'boss' : 'normal',
+            },
+        ]
+        : null;
     return {
         combatId: raid.combatId,
         raidId: raid.id,
@@ -193,7 +269,8 @@ export function buildRaidCombatEncounter(state, raid, config) {
         campDefense,
         defenseBonusRatio: round2(Math.min(0.45, campDefense / Math.max(1, effectiveStrength * 2))),
         allies,
-        brief: `亲自迎战「${raid.title}」（威胁 ${effectiveStrength}，营地防线 ${campDefense}，可参战助战成员 ${allies.length} 名）。`,
+        ...(enemies ? { enemies, nemesisId: nemesis.id, nemesisName: nemesis.name } : {}),
+        brief: `亲自迎战「${raid.title}」（威胁 ${effectiveStrength}${weaken > 0 ? `，已因情报削弱 -${weaken}` : ''}${nemesis ? `，宿敌「${nemesis.name}」领衔复仇` : ''}，营地防线 ${campDefense}，可参战助战成员 ${allies.length} 名）。`,
     };
 }
 
@@ -203,7 +280,9 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
     if (raid.status === 'resolved') return { ok: true, alreadyResolved: true, raid };
 
     const defense = Math.max(0, Number(state.camp?.defense) || 0);
-    const strength = Math.max(1, Number(raid.effectiveStrength) || 18);
+    const weaken = Math.max(0, Math.floor(Number(state.camp?.nextRaidWeaken) || 0));
+    const strength = Math.max(1, (Number(raid.effectiveStrength) || 18) - weaken);
+    if (state.camp && weaken > 0) state.camp.nextRaidWeaken = 0;
     const rng = createSeededRng(`${sessionId}|raid-settle|${raid.day}|${raid.id}`);
     const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
 
@@ -300,6 +379,7 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
         deaths: deaths.slice(),
         summary: summaryLine,
     });
+    recordFullMoonMilestoneIfCleared(state, raid, outcome);
     if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
     state.pendingBriefLines.push(summaryLine);
 
@@ -352,10 +432,20 @@ export function applyRaidCombatReport(state, config, op) {
     let outcome;
     let moraleDelta = 0;
     let deltaPlan = {};
+    let nemesisCleared = null;
     if (outcomeRaw === 'victory') {
         outcome = 'repelled';
         moraleDelta = 8;
         deltaPlan = { scrap: 6, food: 3 };
+        const nemId = raid.encounter?.nemesisId;
+        const nem = nemId ? state.survivors?.byId?.[nemId] : null;
+        if (nem && nem.status === 'hostile') {
+            deltaPlan.scrap = (deltaPlan.scrap || 0) + 6;
+            nem.grudge = false;
+            nem.nemesisDefeatedDay = state.clock?.day || raid.day;
+            nem.status = 'wild';
+            nemesisCleared = nem.name;
+        }
     } else if (outcomeRaw === 'draw' || outcomeRaw === 'flee' || outcomeRaw === 'cancelled') {
         outcome = 'contested';
         moraleDelta = -4;
@@ -365,6 +455,7 @@ export function applyRaidCombatReport(state, config, op) {
         moraleDelta = -10;
         deltaPlan = { food: -6, water: -4, scrap: -5 };
     }
+    if (state.camp && Number(state.camp.nextRaidWeaken) > 0) state.camp.nextRaidWeaken = 0;
 
     const wounds = [];
     const deaths = [];
@@ -398,7 +489,8 @@ export function applyRaidCombatReport(state, config, op) {
     raid.encounter = null;
 
     const outcomeLabel = outcome === 'repelled' ? '亲战击退' : (outcome === 'contested' ? '苦战稳住' : '亲战失利防线受损');
-    const summaryLine = `袭击「${raid.title}」亲自迎战战报：${outcomeLabel}（士气 ${moraleDelta >= 0 ? '+' : ''}${moraleDelta}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
+    const nemNote = nemesisCleared ? `，挫败宿敌「${nemesisCleared}」并额外缴获废铁 +6` : '';
+    const summaryLine = `袭击「${raid.title}」亲自迎战战报：${outcomeLabel}${nemNote}（士气 ${moraleDelta >= 0 ? '+' : ''}${moraleDelta}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
     const resNameMap = { food: '口粮', water: '净水', wood: '木材', scrap: '废铁', meds: '药品', power: '电力' };
     const deltaBits = Object.entries(resourceDeltas || {})
         .filter(([, v]) => Number(v) !== 0)
@@ -430,6 +522,7 @@ export function applyRaidCombatReport(state, config, op) {
         deaths: deaths.slice(),
         summary: summaryLine,
     });
+    recordFullMoonMilestoneIfCleared(state, raid, outcome);
     if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
     state.pendingBriefLines.push(summaryLine);
 

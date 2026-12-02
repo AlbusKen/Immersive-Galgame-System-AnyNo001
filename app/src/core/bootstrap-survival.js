@@ -561,6 +561,8 @@ export function bootstrapIGS(options = {}) {
         secondaryLlm,
         getPresetName: readSecondaryPresetName,
         getCampSummary: () => {
+            const livePreview = readCachedSurvivalPreview();
+            if (livePreview?.brief) return livePreview.brief;
             const cached = logicalSource.getCached();
             if (!cached || cached.ok !== true) return '';
             const loaded = resolveActiveSurvivalConfig();
@@ -580,6 +582,10 @@ export function bootstrapIGS(options = {}) {
         global: globalObject,
         draftsStore,
         combatOutbox,
+        combatLedger: {
+            append: (...args) => combatServices?.getLedger?.()?.append?.(...args),
+            effectiveState: (...args) => combatServices?.getLedger?.()?.effectiveState?.(...args),
+        },
         getScope: resolveCurrentDraftScope,
         spriteProvider,
         getCombatSettings: () => {
@@ -650,13 +656,17 @@ export function bootstrapIGS(options = {}) {
             enemyThreat: encounter?.threat || encounter?.effectiveStrength || 18,
             enemyList: Array.isArray(encounter?.enemies) ? encounter.enemies : null,
             defenseBonus: effectiveKind === 'raid' ? (preview?.camp?.defense || 0) : 4,
+            campDefense: preview?.camp?.defense || 0,
+            battleBuff: preview?.camp?.battleBuff || null,
+            tacticalBag: preview?.camp?.tacticalBag || null,
+            cornerstones: preview?.orders?.cornerstones || preview?.camp?.cornerstones || [],
             playerName: lead?.name || '营长',
             playerSurvivor: lead,
             heroLedgerView,
             allies,
             survivorsById: byId,
             destName: encounter?.destName || '',
-            medsAvailable: Math.max(0, Number(preview?.camp?.resources?.medicine) || 0),
+            medsAvailable: Math.max(0, Number(preview?.camp?.resources?.medicine ?? preview?.camp?.resources?.meds) || 0),
             canEscape: encounter?.canEscape !== false,
             autoStart: encounter?.autoStart === true,
         });

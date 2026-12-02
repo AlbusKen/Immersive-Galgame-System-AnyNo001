@@ -250,6 +250,29 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'event-resolve': {
+        allowed: ['v', 'op', 'eventId', 'choiceId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
+            if (!isNonEmptyString(raw.choiceId, 64)) return 'choiceId';
+            return null;
+        },
+    },
+    'camp-craft': {
+        allowed: ['v', 'op', 'recipeId'],
+        validate(raw) {
+            if (!['hot_meal', 'frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb'].includes(raw.recipeId)) return 'recipeId';
+            return null;
+        },
+    },
+    'cornerstone-pick': {
+        allowed: ['v', 'op', 'orderId', 'cornerstoneId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.orderId, 64)) return 'orderId';
+            if (!isNonEmptyString(raw.cornerstoneId, 64)) return 'cornerstoneId';
+            return null;
+        },
+    },
     'combat-report': {
         allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth'],
         validate(raw) {

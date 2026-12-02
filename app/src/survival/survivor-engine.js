@@ -9,6 +9,7 @@ import {
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { describeSpriteRecipe, mergeSpriteDescription, rollRecipe } from './sprite/recipe.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { hasCornerstone } from './camp-orders.js';
 
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
@@ -191,6 +192,9 @@ export function applySurvivorMeet(state, config, op, ctx = {}) {
     if (surv.status === 'unmet') {
         surv.status = 'wild';
         surv.metTurnId = ctx.turnId || null;
+        if (hasCornerstone(state, 'cs_wasteland_repute')) {
+            surv.dims.好感 = clamp((Number(surv.dims?.好感) || 0) + 12, -100, 100);
+        }
     }
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
@@ -217,12 +221,15 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
     }
 
     const req = getRecruitRequirements(config);
+    const effectiveMinFavor = hasCornerstone(state, 'cs_wasteland_repute')
+        ? Math.max(0, req.minFavor - 5)
+        : req.minFavor;
     const favor = Number(surv.dims?.好感) || 0;
-    if (favor < req.minFavor) {
+    if (favor < effectiveMinFavor) {
         return {
             ok: false,
             reason: 'recruit-favor-too-low',
-            message: `${surv.name} 好感不足（当前 ${favor}，需要 >= ${req.minFavor}）`,
+            message: `${surv.name} 好感不足（当前 ${favor}，需要 >= ${effectiveMinFavor}）`,
         };
     }
 
@@ -249,6 +256,7 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
 
     surv.status = 'member';
     surv.recruitedDay = state.clock?.day || 1;
+    assignPersonalQuest(surv, state.startConfig?.seed || 'default');
     syncCampMemberCount(state, 1);
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
@@ -658,8 +666,148 @@ export function applyBodyFavorTags(state, config, tags, { favorTier = 'normal', 
     return { applied, diagnostics };
 }
 
+// Phase 6：同伴个人心愿（Personal Quest）与挚友战斗被动（Bond Passive）
+const PERSONAL_QUEST_TEMPLATES = Object.freeze([
+    {
+        kind: 'expedition_together',
+        title: '并肩涉险',
+        desc: '随队完成 1 次外部探险并安全返回',
+        rewardAbility: 'dex',
+    },
+    {
+        kind: 'repel_raid',
+        title: '死守家园',
+        desc: '与营地共同击退 1 次敌对袭击',
+        rewardAbility: 'con',
+    },
+    {
+        kind: 'build_facility',
+        title: '安身立命',
+        desc: '营地建成工坊、诊所或围墙中的任意一座',
+        rewardAbility: 'wis',
+    },
+    {
+        kind: 'reach_bond',
+        title: '托付后背',
+        desc: '好感提升至 30 以上建立生死信任',
+        rewardAbility: 'str',
+    },
+]);
+
+export function assignPersonalQuest(surv, seed = 'default') {
+    if (!surv || surv.id === 'lead' || surv.personalQuest) return surv?.personalQuest || null;
+    const role = `${surv.roleTitle || ''} ${surv.bio || ''}`;
+    let picked = PERSONAL_QUEST_TEMPLATES[hashSeed(`${seed}|pq|${surv.id}`) % PERSONAL_QUEST_TEMPLATES.length];
+    if (/医|药|诊/.test(role)) {
+        picked = { kind: 'build_facility', title: '建起野战诊所', desc: '营地建成诊所、工坊或围墙', rewardAbility: 'wis' };
+    } else if (/工|木|匠|电|修/.test(role)) {
+        picked = { kind: 'build_facility', title: '打牢据点根基', desc: '营地建成工坊、围墙或诊所', rewardAbility: 'str' };
+    } else if (/猎|斥候|哨|兵/.test(role)) {
+        picked = { kind: 'expedition_together', title: '并肩涉险', desc: '随队完成 1 次外部探险并安全归队', rewardAbility: 'dex' };
+    }
+    surv.personalQuest = {
+        id: `pq_${surv.id}_${picked.kind}`,
+        kind: picked.kind,
+        title: picked.title,
+        desc: picked.desc,
+        rewardAbility: picked.rewardAbility,
+        completed: false,
+        completedDay: null,
+    };
+    return surv.personalQuest;
+}
+
+export function evaluatePersonalQuests(state) {
+    if (!state?.survivors?.byId) return [];
+    const completedNow = [];
+    const exps = Object.values(state.expeditions?.byId || {});
+    const repelledRaids = (state.raids?.history || []).filter((r) => r && r.outcome === 'repelled').length;
+    const builtKeyFacility = Object.values(state.camp?.lots || {}).some(
+        (l) => l?.building && ['workshop', 'clinic', 'wall', 'watchtower'].includes(l.building.buildingId),
+    );
+    const day = Number(state.clock?.day) || 1;
+    const seed = state.startConfig?.seed || 'default';
+
+    for (const surv of Object.values(state.survivors.byId)) {
+        if (!surv || surv.id === 'lead' || surv.status !== 'member') continue;
+        if (!surv.personalQuest) assignPersonalQuest(surv, seed);
+        const pq = surv.personalQuest;
+        if (!pq || pq.completed) continue;
+
+        let done = false;
+        if (pq.kind === 'expedition_together') {
+            done = exps.some((e) => e && e.status === 'returned' && Array.isArray(e.squad) && e.squad.includes(surv.id));
+        } else if (pq.kind === 'repel_raid') {
+            done = repelledRaids >= 1;
+        } else if (pq.kind === 'build_facility') {
+            done = builtKeyFacility;
+        } else if (pq.kind === 'reach_bond') {
+            done = (Number(surv.dims?.好感) || 0) >= 30;
+        }
+        if (!done) continue;
+
+        pq.completed = true;
+        pq.completedDay = day;
+        if (!surv.dims) surv.dims = { 好感: 0, 信任: 0 };
+        surv.dims.好感 = clamp((Number(surv.dims.好感) || 0) + 12, -100, 100);
+        surv.dims.信任 = clamp((Number(surv.dims.信任) || 0) + 10, -100, 100);
+        if (!surv.abilities) surv.abilities = deriveDefaultAbilities(surv.id, seed);
+        const abKey = pq.rewardAbility || 'con';
+        surv.abilities[abKey] = Math.min(18, (Number(surv.abilities[abKey]) || 10) + 1);
+        appendChronicleEntry(state, {
+            id: `chr_pq_${surv.id}_${pq.id}`,
+            kind: 'interaction',
+            day,
+            title: `第${day}天·${surv.name}达成心愿「${pq.title}」`,
+            overview: `${surv.name}完成了个人心愿「${pq.title}」，对据点的归属感大幅提升。`,
+            details: `${pq.desc}——愿望达成后，${surv.name}好感 +12、${ABILITY_LABEL_MAP[abKey] || abKey} +1。`,
+            impact: `${surv.name} 好感+12、${ABILITY_LABEL_MAP[abKey] || abKey}+1`,
+            participants: [surv.name],
+            location: state.camp?.name || '据点',
+            outcome: 'quest-completed',
+            tags: ['同伴心愿', '羁绊'],
+        });
+        completedNow.push({ survivorId: surv.id, name: surv.name, quest: pq });
+    }
+    return completedNow;
+}
+
+// Phase 6：信任 ≥ 30 同伴参战时为主角提供专属羁绊被动；信任 ≥ 60 时同伴助战技能倍率 ×1.35
+export function buildAllyBondPassive(survivor) {
+    if (!survivor || survivor.id === 'lead' || survivor.status !== 'member') return null;
+    const favor = Number(survivor.dims?.好感) || 0;
+    if (favor < 30) return null;
+    const safeId = `bond_${String(survivor.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const role = `${survivor.roleTitle || ''} ${survivor.bio || ''}`;
+    if (/医|药|诊/.test(role)) {
+        return {
+            id: `${safeId}_heal`,
+            name: `羁绊·${survivor.name}照护`,
+            trigger: 'turn-end',
+            effects: [{ op: 'heal', amount: 3, target: 'self' }],
+            source: 'bond',
+        };
+    }
+    if (/工|木|匠|铁|修|哨/.test(role)) {
+        return {
+            id: `${safeId}_guard`,
+            name: `羁绊·${survivor.name}掩护`,
+            trigger: 'battle-start',
+            effects: [{ op: 'block', amount: 8, target: 'self' }],
+            source: 'bond',
+        };
+    }
+    return {
+        id: `${safeId}_might`,
+        name: `羁绊·${survivor.name}协击`,
+        trigger: 'battle-start',
+        effects: [{ op: 'status', status: 'strength', stacks: 1, target: 'self' }],
+        source: 'bond',
+    };
+}
+
 // 9. 将营地成员转为 IGS 战斗系统兼容的 skill-character 助战档案入口（供第 15 步直接参战）
-export function buildSurvivorSkillCharacter(survivor) {
+export function buildSurvivorSkillCharacter(survivor, { bondBoost = false } = {}) {
     if (!survivor || typeof survivor !== 'object') {
         return { ok: false, reason: 'survivor-missing' };
     }
@@ -673,12 +821,14 @@ export function buildSurvivorSkillCharacter(survivor) {
     const int = Number(ab.int) || 10;
     const wis = Number(ab.wis) || 10;
     const avg = (str + dex + con + int + wis + (Number(ab.cha) || 10)) / 6;
+    const favor = Number(survivor.dims?.好感) || 0;
+    const mult = (bondBoost || favor >= 60) ? 1.35 : 1;
     const tier = avg >= 13.5 ? 'ace' : (avg >= 10.5 ? 'peer' : 'support');
-    const hp = clamp(Math.round(40 + con * 3.5), 35, 110);
+    const hp = clamp(Math.round((40 + con * 3.5) * (mult > 1 ? 1.12 : 1)), 35, 130);
     const speed = clamp(Math.round(70 + dex * 4), 40, 200);
-    const strikeDmg = clamp(Math.round(6 + str * 0.7), 6, 22);
-    const guardAmt = clamp(Math.round(6 + con * 0.65), 6, 20);
-    const aidAmt = clamp(Math.round(5 + wis * 0.6), 5, 18);
+    const strikeDmg = clamp(Math.round((6 + str * 0.7) * mult), 6, 30);
+    const guardAmt = clamp(Math.round((6 + con * 0.65) * mult), 6, 28);
+    const aidAmt = clamp(Math.round((5 + wis * 0.6) * mult), 5, 25);
 
     const safeId = `surv_${String(survivor.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
     const profile = {

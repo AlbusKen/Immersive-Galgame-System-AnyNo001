@@ -2,7 +2,8 @@
 // 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
 
 import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
-import { applySurvivorMeet, applySurvivorWounds, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
+import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
+import { hasCornerstone } from './camp-orders.js';
 import { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } from './camp-chronicles.js';
 import { TIME_SLOTS } from './clock.js';
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
@@ -80,6 +81,140 @@ function rollLootBundle(dest, rand, mult = 1) {
 }
 
 const SURVIVOR_NAME_POOL = Object.freeze(['林晚', '周野', '沈青', '老陈', '阿九', '江宁', '韩澈', '白露', '唐骁', '许禾']);
+
+// Phase 4：确定性废土可招募访客档案库（外派小队带回 / 营地叩门事件均可稳定触发，保证 15 天内稳定扩编至 3~5 人）
+export const WASTELAND_VISITOR_POOL = Object.freeze([
+    {
+        id: 'w_ajiu',
+        name: '阿九',
+        roleTitle: '拾荒技师',
+        gender: 'male',
+        appearance: '二十六岁精干青年，深褐短发，身穿机油斑驳的工装连体服，腰间挂满扳手与万用表',
+        bio: '擅长拆解旧时代发电机与焊接围墙铁板，在废车场独自硬撑了半年。',
+        abilities: { str: 12, dex: 13, con: 11, int: 14, wis: 11, cha: 10 },
+        picks: { base: 'masc_young', outfit: 'engineer', hair: 'short', gear: 'goggles' },
+        palette: { hair: '#3d3028' },
+        body: { height: 'average', build: 'average' },
+    },
+    {
+        id: 'w_xuhe',
+        name: '许禾',
+        roleTitle: '流浪医护',
+        gender: 'female',
+        appearance: '二十七岁清瘦女子，深棕低马尾，披着磨旧野战急救白大褂与灰色围巾，神情沉稳',
+        bio: '原诊所护士，背着半箱急救敷料沿旧国道巡游换粮，熟悉战伤清创。',
+        abilities: { str: 9, dex: 11, con: 10, int: 13, wis: 15, cha: 12 },
+        picks: { base: 'fem_young', outfit: 'medic', hair: 'ponytail', gear: 'scarf' },
+        palette: { hair: '#4a3224' },
+        body: { height: 'average', build: 'slim', bust: 'medium' },
+    },
+    {
+        id: 'w_chenmo',
+        name: '陈默',
+        roleTitle: '旧网电工',
+        gender: 'male',
+        appearance: '三十九岁沉默中年男子，黑灰寸头，深色绝缘夹克与耐磨手套，眉心常锁',
+        bio: '前变电站检修班长，对蓄电池、电台和电网维护手到擒来。',
+        abilities: { str: 11, dex: 11, con: 13, int: 15, wis: 12, cha: 8 },
+        picks: { base: 'masc_older', outfit: 'engineer', hair: 'short', gear: 'none' },
+        palette: { hair: '#2f3237' },
+        body: { height: 'tall', build: 'average' },
+    },
+    {
+        id: 'w_zhoulan',
+        name: '周岚',
+        roleTitle: '荒原猎手',
+        gender: 'female',
+        appearance: '二十四岁利落女猎手，乌黑齐耳短发，深绿战术防风披肩配便携短弩，眼神锐利',
+        bio: '常年追踪辐射狼群与荒原商路的斥候，擅长远征开路与伏击预警。',
+        abilities: { str: 11, dex: 15, con: 12, int: 10, wis: 13, cha: 10 },
+        picks: { base: 'fem_young', outfit: 'scout', hair: 'short', gear: 'scarf' },
+        palette: { hair: '#1f2226' },
+        body: { height: 'tall', build: 'slim', bust: 'medium' },
+    },
+    {
+        id: 'w_lintie',
+        name: '林铁',
+        roleTitle: '退役哨兵',
+        gender: 'male',
+        appearance: '四十五岁魁梧汉子，灰黑短茬发，旧军用防刺背心配帆布肩带，左颊一道浅疤',
+        bio: '曾在旧防线驻守的铁血老兵，守夜从不打盹，正面接敌极其可靠。',
+        abilities: { str: 14, dex: 11, con: 15, int: 9, wis: 12, cha: 9 },
+        picks: { base: 'masc_older', outfit: 'guard', hair: 'short', gear: 'none' },
+        palette: { hair: '#55585e' },
+        body: { height: 'tall', build: 'stocky' },
+    },
+    {
+        id: 'w_xiaan',
+        name: '夏安',
+        roleTitle: '废土农艺师',
+        gender: 'female',
+        appearance: '二十三岁温和女孩，栗色麻花辫，卡其帆布围裙与草帽挂在背上，指尖沾着泥土',
+        bio: '带着一袋耐旱菜种与土壤改良笔记的农学院毕业生，能让温室和菜圃翻倍增产。',
+        abilities: { str: 9, dex: 11, con: 11, int: 13, wis: 14, cha: 13 },
+        picks: { base: 'fem_young', outfit: 'farmer', hair: 'braid', gear: 'none' },
+        palette: { hair: '#6b4730' },
+        body: { height: 'average', build: 'average', bust: 'medium' },
+    },
+]);
+
+export function spawnWastelandVisitor(state, config, { seed = 'visitor', initialFavor = 12, sourceNote = '外围探索' } = {}) {
+    if (!state?.survivors?.byId) return null;
+    const allLiving = Object.values(state.survivors.byId).filter(
+        (s) => s && s.status !== 'dead' && s.status !== 'hostile',
+    );
+    if (allLiving.length >= 6) return null;
+    const existingIds = new Set(Object.keys(state.survivors.byId));
+    const existingNames = new Set(Object.values(state.survivors.byId).map((s) => s?.name).filter(Boolean));
+    const candidates = WASTELAND_VISITOR_POOL.filter((v) => !existingIds.has(v.id) && !existingNames.has(v.name));
+    if (!candidates.length) return null;
+
+    const picked = candidates[hashFnv1a(`pick-visitor|${seed}`) % candidates.length];
+    const kitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
+    const rolled = rollRecipe(kit, { seed: `${seed}|${picked.id}`, gender: picked.gender });
+    const recipe = rolled?.recipe || {
+        kitId,
+        kitVersion: kitId === 'wasteland-v1' ? '4.0.0' : '2.0.0',
+        seed: `${seed}|${picked.id}`,
+        picks: picked.picks,
+        palette: picked.palette,
+        body: picked.body,
+    };
+
+    const res = applySurvivorMeet(state, config, {
+        v: 1,
+        op: 'survivor-meet',
+        survivorId: picked.id,
+        name: picked.name,
+        recipe,
+    }, { turnId: 'visitor-spawn', ordinal: 0 });
+    if (!res.ok || !res.survivor) return null;
+    const surv = res.survivor;
+    surv.roleTitle = picked.roleTitle;
+    surv.bio = picked.bio;
+    surv.appearance = picked.appearance;
+    surv.abilities = { ...picked.abilities };
+    surv.dims.好感 = Math.max(Number(surv.dims.好感) || 0, initialFavor + (hasCornerstone(state, 'cs_wasteland_repute') ? 12 : 0));
+    surv.dims.信任 = Math.max(Number(surv.dims.信任) || 0, 8);
+    attachFixedSpriteDescription(surv, kitId);
+
+    const day = state.clock?.day || 1;
+    appendChronicleEntry(state, {
+        id: `chr_vis_${picked.id}_d${day}`,
+        kind: 'interaction',
+        day,
+        title: `第${day}天·新访客「${picked.name}」抵达外围`,
+        overview: `${sourceNote}途中带回了流浪幸存者「${picked.name}」（${picked.roleTitle}）。`,
+        details: `${picked.bio} 目前暂居营地外围（初始好感 ${surv.dims.好感}），可在成员页送礼或交谈后正式招募入营。`,
+        impact: `新增可招募访客：${picked.name}（${picked.roleTitle}）`,
+        participants: [picked.name],
+        location: state.camp?.name || '营地外围',
+        outcome: 'visitor-arrived',
+        tags: ['新访客', '招募机会'],
+    });
+    return surv;
+}
 
 // 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId, kitId = 'wasteland-v2')
 export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v2') {
@@ -458,7 +593,8 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
     const winChance = Math.min(0.95, Math.max(0.2, 0.45 + (ratio - 0.8) * 0.45));
     const succeeded = successRoll <= winChance;
 
-    const lootMult = succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) : 0.35;
+    const salvageMult = hasCornerstone(state, 'cs_salvage_masters') ? 1.25 : 1;
+    const lootMult = (succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) : 0.35) * salvageMult;
     const loot = dest ? rollLootBundle(dest, rand, lootMult) : {};
     for (const [resId, amt] of Object.entries(loot)) {
         applyResourceChange(state.camp, config, resId, amt);
@@ -476,6 +612,23 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
         }
     }
 
+    // Phase 4：小队代行成功时按确定性概率带回在野可招募访客（成员 ≤ 2 时大幅保底提升至 60%，确保 15 天内稳定扩编至 3~5 人）
+    let broughtVisitor = null;
+    if (succeeded) {
+        const memberCount = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member').length;
+        const wildCount = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'wild').length;
+        const recruitRollChance = memberCount <= 2 && wildCount === 0
+            ? 0.65
+            : Math.max(Number(dest?.survivorChance) || 0.35, 0.38);
+        if (wildCount < 2 && rand() < recruitRollChance) {
+            broughtVisitor = spawnWastelandVisitor(state, config, {
+                seed: `deleg-vis|${exp.seed}|${exp.etaSlot}`,
+                initialFavor: 12,
+                sourceNote: `小队前往「${exp.destName}」代行`,
+            });
+        }
+    }
+
     exp.status = 'returned';
     const squadNames = resolveSquadDisplayNames(state, exp.squad);
     const lootSummary = Object.entries(loot)
@@ -484,7 +637,10 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
     const casSummary = casualties.length
         ? `伤亡：${casualties.map((c) => `${state?.survivors?.byId?.[c.survivorId]?.name || c.survivorId}(${c.dead ? '阵亡' : '负伤'})`).join('、')}`
         : '全员无伤';
-    exp.summary = `外派小队（${squadNames.join('、')}）从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}，${casSummary}）。`;
+    const visSummary = broughtVisitor
+        ? `，并带回在野访客「${broughtVisitor.name}」（${broughtVisitor.roleTitle}，可在成员页互动招募）`
+        : '';
+    exp.summary = `外派小队（${squadNames.join('、')}）从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}，${casSummary}${visSummary}）。`;
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(exp.summary);
 
@@ -502,7 +658,7 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
     appendChronicleEntry(state, chronicle);
     exp.chronicleId = chronicle.id;
 
-    return { expId: exp.expId, succeeded, loot, casualties, summary: exp.summary, chronicle };
+    return { expId: exp.expId, succeeded, loot, casualties, broughtVisitor, summary: exp.summary, chronicle };
 }
 
 // 4. 小队代行到期结算：按战力分 × 危险档位确定性结算收获与伤亡，并在下一回合 brief 与纪要账本中记录

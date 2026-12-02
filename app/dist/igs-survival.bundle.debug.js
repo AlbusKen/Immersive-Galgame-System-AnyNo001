@@ -602,6 +602,8 @@ function bootstrapIGS(options = {}) {
         secondaryLlm,
         getPresetName: readSecondaryPresetName,
         getCampSummary: () => {
+            const livePreview = readCachedSurvivalPreview();
+            if (livePreview?.brief) return livePreview.brief;
             const cached = logicalSource.getCached();
             if (!cached || cached.ok !== true) return '';
             const loaded = resolveActiveSurvivalConfig();
@@ -621,6 +623,10 @@ function bootstrapIGS(options = {}) {
         global: globalObject,
         draftsStore,
         combatOutbox,
+        combatLedger: {
+            append: (...args) => combatServices?.getLedger?.()?.append?.(...args),
+            effectiveState: (...args) => combatServices?.getLedger?.()?.effectiveState?.(...args),
+        },
         getScope: resolveCurrentDraftScope,
         spriteProvider,
         getCombatSettings: () => {
@@ -691,13 +697,17 @@ function bootstrapIGS(options = {}) {
             enemyThreat: encounter?.threat || encounter?.effectiveStrength || 18,
             enemyList: Array.isArray(encounter?.enemies) ? encounter.enemies : null,
             defenseBonus: effectiveKind === 'raid' ? (preview?.camp?.defense || 0) : 4,
+            campDefense: preview?.camp?.defense || 0,
+            battleBuff: preview?.camp?.battleBuff || null,
+            tacticalBag: preview?.camp?.tacticalBag || null,
+            cornerstones: preview?.orders?.cornerstones || preview?.camp?.cornerstones || [],
             playerName: lead?.name || '营长',
             playerSurvivor: lead,
             heroLedgerView,
             allies,
             survivorsById: byId,
             destName: encounter?.destName || '',
-            medsAvailable: Math.max(0, Number(preview?.camp?.resources?.medicine) || 0),
+            medsAvailable: Math.max(0, Number(preview?.camp?.resources?.medicine ?? preview?.camp?.resources?.meds) || 0),
             canEscape: encounter?.canEscape !== false,
             autoStart: encounter?.autoStart === true,
         });
@@ -97549,6 +97559,29 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'event-resolve': {
+        allowed: ['v', 'op', 'eventId', 'choiceId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
+            if (!isNonEmptyString(raw.choiceId, 64)) return 'choiceId';
+            return null;
+        },
+    },
+    'camp-craft': {
+        allowed: ['v', 'op', 'recipeId'],
+        validate(raw) {
+            if (!['hot_meal', 'frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb'].includes(raw.recipeId)) return 'recipeId';
+            return null;
+        },
+    },
+    'cornerstone-pick': {
+        allowed: ['v', 'op', 'orderId', 'cornerstoneId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.orderId, 64)) return 'orderId';
+            if (!isNonEmptyString(raw.cornerstoneId, 64)) return 'cornerstoneId';
+            return null;
+        },
+    },
     'combat-report': {
         allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth'],
         validate(raw) {
@@ -97718,11 +97751,13 @@ __igsRegister("src/survival/turn-journal/replay.js", function(module, exports, r
 const { extractJournalLineage } = require("src/survival/turn-journal/lineage.js");
 const { applyBodyTimeTags, applyClockOp, createInitialClock } = require("src/survival/clock.js");
 const { applyBodyIncidentTags, applyBodyMoraleTags, applyBodyResourceTags, applyBuildCancel, applyBuildDemolish, applyBuildStart, applyBuildUpgrade, applyCampAssign, applyCampEstablish, applyCampTrade, applyCampUnassign, applyIncidentResolveOp, applyResourceChange, createInitialCampState, formatCampBrief, getCampUnlockStatus, recomputeCampDerived, settleCampDay, tryCompletePendingCampEstablishment } = require("src/survival/camp-engine.js");
-const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAction, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, attachFixedSpriteDescription, canAssignSurvivorToCamp, createInitialSurvivorsState, ensureSurvivorRecord } = require("src/survival/survivor-engine.js");
+const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAction, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, assignPersonalQuest, attachFixedSpriteDescription, canAssignSurvivorToCamp, createInitialSurvivorsState, ensureSurvivorRecord, evaluatePersonalQuests, resolveCampResourceId } = require("src/survival/survivor-engine.js");
+const { applyCampCraft, consumeCampCombatPrep } = require("src/survival/camp-arsenal.js");
+const { applyCornerstonePick, createInitialOrdersState, hasCornerstone } = require("src/survival/camp-orders.js");
 const { applyBodyExpeditionReturnTags, applyCombatReportOp, applyExpeditionChoice, applyExpeditionDepart, applyExpeditionReturnOp, settleDueDelegatedExpeditions } = require("src/survival/expedition-planner.js");
 const { applyEdictOp, applyRaidCombatReport, applyRaidRespondOp, createInitialRaidsState } = require("src/survival/edict-raid-engine.js");
 const { appendChronicleEntry, applyBodyChronicleTags, applyChronicleAddOp, createInitialChroniclesState, formatInteractionChronicle } = require("src/survival/camp-chronicles.js");
-const { applyBodyEventResolveTags, applyEventIgnoreOp, applyEventTriggerOp, createInitialEventsState, rollDailySpecialEvent, settleExpiredSpecialEvents, settleLeadAwayAutonomousEvents } = require("src/survival/camp-events.js");
+const { applyBodyEventResolveTags, applyEventIgnoreOp, applyEventResolveOp, applyEventTriggerOp, createInitialEventsState, rollDailySpecialEvent, settleExpiredSpecialEvents, settleLeadAwayAutonomousEvents } = require("src/survival/camp-events.js");
 const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve)\|([^\]]+)\]/gi;
 
 const DEFAULT_STARTER_COMPANIONS = Object.freeze([
@@ -97858,6 +97893,7 @@ function hydrateStarterSurvivors(state, config, op) {
             rec.bio = String(comp.bio || '');
             if (comp.recipe) rec.recipe = structuredClone(comp.recipe);
             attachFixedSpriteDescription(rec, activeKitId);
+            assignPersonalQuest(rec, op?.seed || 'default');
         }
     }
 
@@ -97963,7 +97999,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
 
     // 接入内置时钟与营地引擎（存在完整配置时）
     if (fullConfig) {
-        const campCtx = { day: state.clock.day, survivors: state.survivors, getAbilityScore };
+        const campCtx = { day: state.clock.day, survivors: state.survivors, orders: state.orders, getAbilityScore };
         if (op.op === 'camp-establish') {
             const res = applyCampEstablish(state, config, op);
             if (!res.ok) return res;
@@ -98096,14 +98132,51 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
+        if (op.op === 'event-resolve') {
+            const res = applyEventResolveOp(state, config, op, { ...ctx, sessionId, getAbilityScore });
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'camp-craft') {
+            const res = applyCampCraft(state, config, op, ctx);
+            if (res.ok) {
+                state.camp.ops.push({ ...op, turnId, ordinal });
+                recomputeCampDerived(state.camp, config, campCtx);
+            }
+            return res;
+        }
+        if (op.op === 'cornerstone-pick') {
+            const res = applyCornerstonePick(state, op, { sessionId });
+            if (res.ok) {
+                recomputeCampDerived(state.camp, config, campCtx);
+            }
+            return res;
+        }
         if (op.op === 'combat-report') {
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
+            // 战后统一消耗战前热餐 Buff、战术包消耗品与战斗中用掉的急救药品
+            consumeCampCombatPrep(state.camp, op.used);
+            for (const item of Array.isArray(op.used) ? op.used : []) {
+                if ((item?.resource === 'medicine' || item?.resource === 'meds') && Number(item?.amount) > 0) {
+                    const medKey = resolveCampResourceId(state.camp, config, ['medicine', 'meds'], '药品');
+                    if (medKey && Object.prototype.hasOwnProperty.call(state.camp?.resources || {}, medKey)) {
+                        applyResourceChange(state.camp, config, medKey, -Math.floor(Number(item.amount)));
+                    }
+                }
+            }
+            // 废土基石「以战养营」：每次战斗胜利自动缴获废铁 +4、口粮 +3
+            if (op.outcome === 'victory' && hasCornerstone(state, 'cs_spoils_of_war')) {
+                applyResourceChange(state.camp, config, 'scrap', 4);
+                applyResourceChange(state.camp, config, 'food', 3);
+            }
             const raidRes = applyRaidCombatReport(state, config, op);
             if (raidRes.matchedRaid) {
+                evaluatePersonalQuests(state);
                 recomputeCampDerived(state.camp, config, campCtx);
                 return { ok: true };
             }
             const res = applyCombatReportOp(state, config, op, ctx);
+            evaluatePersonalQuests(state);
             recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -98126,6 +98199,8 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 state.camp = settled.state.camp;
                 state.survivors = settled.state.survivors;
                 state.raids = settled.state.raids || state.raids;
+                state.orders = settled.state.orders || state.orders;
+                state.milestones = settled.state.milestones || state.milestones;
                 state.timelineTriggered = settled.state.timelineTriggered;
                 state.pendingBriefLines = settled.state.pendingBriefLines;
                 state.dayReports.push(settled.report);
@@ -98134,6 +98209,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 }
             }
             settleDueDelegatedExpeditions(state, config, { getAbilityScore });
+            evaluatePersonalQuests(state);
             recomputeCampDerived(state.camp, config, campCtx);
             return { ok: true };
         }
@@ -98174,6 +98250,8 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             : { lots: {}, resources: {}, morale: 60, ops: [] },
         survivors: createInitialSurvivorsState(),
         raids: createInitialRaidsState(),
+        orders: createInitialOrdersState(),
+        milestones: { fullMoonCleared: false, fullMoonDay: null, fullMoonSummary: null, endlessWavesSpawned: [] },
         expeditions: { byId: {}, ops: [] },
         events: createInitialEventsState(),
         chronicles: createInitialChroniclesState(),
@@ -98465,6 +98543,8 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.camp = settled.state.camp;
                     state.survivors = settled.state.survivors;
                     state.raids = settled.state.raids || state.raids;
+                    state.orders = settled.state.orders || state.orders;
+                    state.milestones = settled.state.milestones || state.milestones;
                     state.timelineTriggered = settled.state.timelineTriggered;
                     state.pendingBriefLines = settled.state.pendingBriefLines;
                     state.dayReports.push(settled.report);
@@ -98474,11 +98554,13 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 }
                 settleDueDelegatedExpeditions(state, config, { getAbilityScore });
             }
-            recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
+            evaluatePersonalQuests(state);
+            recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore });
         }
     }
 
     if (fullConfig) {
+        evaluatePersonalQuests(state);
         state.brief = formatCampBrief(state, config);
     }
 
@@ -98516,7 +98598,8 @@ function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config = {}, h
     }
 
     if (fullConfig) {
-        recomputeCampDerived(preview.camp, config, { survivors: preview.survivors, getAbilityScore });
+        evaluatePersonalQuests(preview);
+        recomputeCampDerived(preview.camp, config, { survivors: preview.survivors, orders: preview.orders, getAbilityScore });
         preview.brief = formatCampBrief(preview, config);
     }
 
@@ -98897,7 +98980,8 @@ __igsRegister("src/survival/camp-engine.js", function(module, exports, require) 
 // 生存版营地纯函数引擎（设计第 9 节 / 计划第 11 节）。
 // 严禁导入 visual、host、core；全部状态转换均为纯函数，结果完全由回合日志重放得出。
 const { formatDaySettleBrief, settleDay } = require("src/survival/day-settle.js");
-const { getEdictDef, listPendingRaids, registerTimelineRaids, settleOverdueRaidsAuto } = require("src/survival/edict-raid-engine.js");
+const { getEdictDef, listPendingRaids, registerEndlessAct2Raids, registerTimelineRaids, settleOverdueRaidsAuto } = require("src/survival/edict-raid-engine.js");
+const { hasCornerstone } = require("src/survival/camp-orders.js");
 const DEFAULT_ABILITY_SCORE = 10;
 
 function clamp(v, lo, hi) {
@@ -99025,6 +99109,10 @@ function createInitialCampState(config, { scenarioId = null, difficultyId = null
         healPower: 0,
         moraleBonus: 0,
         wallLevel: 0,
+        battleBuff: null,
+        tacticalBag: {},
+        cornerstones: [],
+        nextRaidWeaken: 0,
         incidents: [],
         ops: [],
     };
@@ -99058,11 +99146,17 @@ function recomputeCampDerived(camp, config, context = {}) {
     let moraleBonus = 0;
     let wallLevel = 0;
 
+    if (Array.isArray(context.orders?.cornerstones)) {
+        camp.cornerstones = context.orders.cornerstones.slice();
+    }
+    const crewSynergyMult = (hasCornerstone(camp, 'cs_crew_synergy') && (Number(camp.memberCount) || 1) >= 3) ? 1.2 : 1;
+    const fastRiggingBonus = hasCornerstone(camp, 'cs_fast_rigging') ? 0.4 : 0;
+
     const edict = getEdictDef(camp.activeEdict);
     camp.activeEdict = edict.id;
     camp.edictMoraleDelta = edict.dailyMoraleDelta;
     const edictWorkMult = Math.max(0.25, 1 + (Number(edict.workEffDelta) || 0));
-    const edictBuildBonus = Number(edict.buildPowerBonus) || 0;
+    const edictBuildBonus = (Number(edict.buildPowerBonus) || 0) + fastRiggingBonus;
 
     // 汇总每个 post 的在岗工人列表
     const workersByPost = new Map();
@@ -99091,10 +99185,10 @@ function recomputeCampDerived(camp, config, context = {}) {
                 healPower += Number(eff.heal) || 0;
                 moraleBonus += Number(eff.morale) || 0;
 
-                // 岗位效率 = 基础 × 六维倍率 × 法令修正（按槽位占比汇总）
+                // 岗位效率 = 基础 × 六维倍率 × 法令修正 × 基石班组修正（按槽位占比汇总）
                 const slots = Number(lvDef.workerSlots) || 0;
                 if (slots <= 0) {
-                    lot.efficiencyMult = round2(1 * edictWorkMult);
+                    lot.efficiencyMult = round2(1 * edictWorkMult * crewSynergyMult);
                 } else if (prodWorkers.length === 0) {
                     lot.efficiencyMult = 0;
                 } else {
@@ -99107,7 +99201,7 @@ function recomputeCampDerived(camp, config, context = {}) {
                         const motivatedBonus = (Number(wSurv?.motivatedUntilDay) || 0) >= curDay ? 1.25 : 1;
                         sumMult += abilityEfficiencyMultiplier(score) * motivatedBonus;
                     }
-                    lot.efficiencyMult = round2((sumMult / slots) * edictWorkMult);
+                    lot.efficiencyMult = round2((sumMult / slots) * edictWorkMult * crewSynergyMult);
                 }
             } else {
                 lot.efficiencyMult = 1;
@@ -99650,7 +99744,10 @@ function applyIncidentResolveOp(state, config, op = {}) {
 
 // 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放、袭击节点挂起/逾期自动结算与派生指标重算）
 function settleCampDay(state, config, { sessionId = 'default-session', settledDay = 1, nextDay = settledDay + 1, difficultyId = null, getAbilityScore = null } = {}) {
-    recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore, currentDay: settledDay });
+    if (state?.camp && Array.isArray(state?.orders?.cornerstones)) {
+        state.camp.cornerstones = state.orders.cornerstones.slice();
+    }
+    recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore, currentDay: settledDay });
     // 若上一日存在未亲自迎战也未手动回应的挂起袭击，跨日时自动以当前营地防御值结算
     settleOverdueRaidsAuto(state, config, { sessionId, currentDay: nextDay });
     const result = settleDay(state, config, {
@@ -99663,12 +99760,18 @@ function settleCampDay(state, config, { sessionId = 'default-session', settledDa
     for (const done of result.report.build?.completed || []) {
         releaseProjectWorkers(result.state.camp, done.lotId);
     }
-    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, getAbilityScore, currentDay: nextDay });
-    // 挂起当日到期的时间线袭击节点，供玩家选择「亲自迎战」或「依托防线迎击」
-    const newRaids = registerTimelineRaids(result.state, config, result.report.timeline?.dueNodes || [], {
-        sessionId,
-        difficultyId: difficultyId || result.state.startConfig?.difficulty || null,
-    });
+    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, orders: result.state.orders, getAbilityScore, currentDay: nextDay });
+    // 挂起当日到期的时间线袭击节点 + 第二幕无尽袭击波次，供玩家选择「亲自迎战」或「依托防线迎击」
+    const newRaids = [
+        ...registerTimelineRaids(result.state, config, result.report.timeline?.dueNodes || [], {
+            sessionId,
+            difficultyId: difficultyId || result.state.startConfig?.difficulty || null,
+        }),
+        ...registerEndlessAct2Raids(result.state, config, nextDay, {
+            sessionId,
+            difficultyId: difficultyId || result.state.startConfig?.difficulty || null,
+        }),
+    ];
     if (newRaids.length) {
         result.report.raidsTriggered = newRaids.map((r) => ({
             id: r.id,
@@ -99897,6 +100000,7 @@ __igsRegister("src/survival/day-settle.js", function(module, exports, require) {
 //   6. timeline（时间线节点）
 //   7. random-events（随机事件）
 // 确定性种子：sessionId|day（派生各阶段子种子），结果完全由重放得出，不落库。
+const { hasCornerstone } = require("src/survival/camp-orders.js");
 const DAY_SETTLE_ORDER = Object.freeze([
     'build',
     'produce',
@@ -100027,6 +100131,16 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
             produced[resId] = Math.round(((produced[resId] || 0) + res.delta) * 100) / 100;
         }
     }
+    // 废土基石「野战配药」：每日有净水产出时顺手提纯 1 份药品
+    if (hasCornerstone(state, 'cs_field_distill') && (Number(produced.water) || 0) > 0) {
+        const medKey = resDefs.has('medicine') ? 'medicine' : (resDefs.has('meds') ? 'meds' : '');
+        if (medKey) {
+            const medRes = applyResourceDelta(state.camp.resources, resDefs, medKey, 1);
+            if (medRes.delta > 0) {
+                produced[medKey] = Math.round(((produced[medKey] || 0) + medRes.delta) * 100) / 100;
+            }
+        }
+    }
     return { produced };
 }
 
@@ -100034,6 +100148,7 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
     const consumed = {};
     const shortages = [];
     const consumeMult = Number(diff?.consumeMult) || 1;
+    const rationMult = hasCornerstone(state, 'cs_ration_discipline') ? 0.85 : 1;
     const memberCount = Number.isInteger(state.camp?.memberCount)
         ? state.camp.memberCount
         : Math.max(1, Object.values(state.survivors?.byId || {}).filter((s) => s?.status === 'member').length || 1);
@@ -100042,7 +100157,8 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
     for (const def of config?.resources || []) {
         const perMember = Number(def.dailyConsumePerMember) || 0;
         if (perMember <= 0) continue;
-        const need = Math.round(perMember * memberCount * consumeMult * 100) / 100;
+        const csMult = (def.id === 'food' || def.id === 'water') ? rationMult : 1;
+        const need = Math.round(perMember * memberCount * consumeMult * csMult * 100) / 100;
         const res = applyResourceDelta(state.camp.resources, resDefs, def.id, -need);
         consumed[def.id] = Math.round(((consumed[def.id] || 0) + Math.abs(res.delta)) * 100) / 100;
         if (res.deficit > 0) shortages.push({ resource: def.id, deficit: res.deficit });
@@ -100129,7 +100245,10 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
 }
 
 function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport, rng) {
-    let delta = (Number(diff?.moraleShift) || 0) + (Number(state.camp?.edictMoraleDelta) || 0);
+    const hasIronWill = hasCornerstone(state, 'cs_iron_will');
+    const rawEdictDelta = Number(state.camp?.edictMoraleDelta) || 0;
+    const effectiveEdictDelta = (hasIronWill && rawEdictDelta < 0) ? Math.ceil(rawEdictDelta / 2) : rawEdictDelta;
+    let delta = (Number(diff?.moraleShift) || 0) + effectiveEdictDelta;
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
@@ -100140,8 +100259,9 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
     if ((injuryReport?.worsened?.length || 0) > 0) delta -= injuryReport.worsened.length * 4;
     if ((injuryReport?.deaths?.length || 0) > 0) delta -= injuryReport.deaths.length * 10;
 
+    const minMorale = hasIronWill ? 45 : 0;
     const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 60;
-    let after = clamp(Math.round(before + delta), 0, 100);
+    let after = clamp(Math.round(before + delta), minMorale, 100);
     state.camp.morale = after;
 
     const triggeredEvents = [];
@@ -100153,7 +100273,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
             // 低于阈值时由程序确定性触发（升序扫描命中最低/最严重一档）
             const roll = rng.next();
             if (th.moralePenalty > 0) {
-                after = clamp(after - th.moralePenalty, 0, 100);
+                after = clamp(after - th.moralePenalty, minMorale, 100);
                 state.camp.morale = after;
             }
             maxWorkPenalty = Math.max(maxWorkPenalty, Number(th.workPenalty) || 0);
@@ -100360,6 +100480,712 @@ __igsDefine(exports, "settleDay", () => settleDay);
 __igsDefine(exports, "formatDaySettleBrief", () => formatDaySettleBrief);
 __igsDefine(exports, "DAY_SETTLE_ORDER", () => DAY_SETTLE_ORDER);
 });
+__igsRegister("src/survival/camp-orders.js", function(module, exports, require) {
+// 阶段指令（Orders）与「废土基石三选一（Cornerstones）」纯函数引擎（Phase 3：借《风暴之城 Against the Storm》）：
+// - 把 28 天长线拆成每 3~4 天即可兑现的短目标（Orders）；
+// - 达成任一条指令后，确定性抽出 3 枚不重复的「废土基石」供玩家三选一，获得贯通经营与战斗的局内永久流派增益！
+// 严禁导入 visual / host / core。
+const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
+function hashFnv1a(str) {
+    let h = 2166136261 >>> 0;
+    const text = String(str ?? '');
+    for (let i = 0; i < text.length; i += 1) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+}
+const WASTELAND_CORNERSTONES = Object.freeze([
+    {
+        id: 'cs_fortified_draw',
+        name: '战备工事',
+        category: 'combat',
+        tag: '战斗 · 抓牌',
+        desc: '营地每有 15 点防御，战斗首回合主角额外抽 1 张牌（最多 +2）。',
+    },
+    {
+        id: 'cs_spoils_of_war',
+        name: '以战养营',
+        category: 'hybrid',
+        tag: '战斗 · 掠夺',
+        desc: '每次战斗胜利自动缴获废铁 +4、口粮 +3 带回营地。',
+    },
+    {
+        id: 'cs_veteran_might',
+        name: '百战余威',
+        category: 'combat',
+        tag: '战斗 · 进攻',
+        desc: '战斗开局主角自动获得 1 层力量，强压首轮节奏。',
+    },
+    {
+        id: 'cs_field_suture',
+        name: '战地包扎',
+        category: 'combat',
+        tag: '战斗 · 续航',
+        desc: '战斗中每回合结束时主角自动回复 2 点生命。',
+    },
+    {
+        id: 'cs_iron_bulwark',
+        name: '铁壁掩体',
+        category: 'combat',
+        tag: '战斗 · 防御',
+        desc: '战斗开局主角额外获得 +8 点格挡。',
+    },
+    {
+        id: 'cs_field_distill',
+        name: '野战配药',
+        category: 'economy',
+        tag: '经营 · 医疗',
+        desc: '每日只要营地有净水产出，便顺手提纯 1 份药品。',
+    },
+    {
+        id: 'cs_crew_synergy',
+        name: '熟手班组',
+        category: 'economy',
+        tag: '经营 · 产能',
+        desc: '营地在册成员达到 3 人及以上时，全部生产建筑效率 +20%。',
+    },
+    {
+        id: 'cs_ration_discipline',
+        name: '节流配给',
+        category: 'economy',
+        tag: '经营 · 减耗',
+        desc: '全员每日口粮与净水消耗降低 15%。',
+    },
+    {
+        id: 'cs_fast_rigging',
+        name: '巧手速建',
+        category: 'economy',
+        tag: '经营 · 基建',
+        desc: '每名施工工人每日额外提供 +0.4 建造力，大幅缩短工期。',
+    },
+    {
+        id: 'cs_wasteland_repute',
+        name: '荒原声望',
+        category: 'social',
+        tag: '招募 · 声望',
+        desc: '新结识访客初始好感 +12，招募所需好感门槛降低 5 点。',
+    },
+    {
+        id: 'cs_salvage_masters',
+        name: '回收专家',
+        category: 'expedition',
+        tag: '探险 · 收益',
+        desc: '外派代行小队带回的资源收益提升 +25%。',
+    },
+    {
+        id: 'cs_iron_will',
+        name: '钢铁意志',
+        category: 'economy',
+        tag: '士气 · 法令',
+        desc: '营地士气下限锁定 ≥ 45，且战时加班令的每日士气损耗减半。',
+    },
+]);
+const CORNERSTONE_MAP = Object.freeze(
+    Object.fromEntries(WASTELAND_CORNERSTONES.map((c) => [c.id, c])),
+);
+const CAMP_ORDER_DEFS = Object.freeze([
+    {
+        id: 'ord_first_infra',
+        unlockDay: 2,
+        title: '站稳脚跟',
+        goalText: '建成至少 2 座外围功能设施（除核心火塘外）',
+        evaluate(state) {
+            const count = Object.values(state?.camp?.lots || {}).filter((l) => l && l.ring > 0 && l.building).length;
+            return { current: count, target: 2, done: count >= 2 };
+        },
+    },
+    {
+        id: 'ord_water_reserve',
+        unlockDay: 3,
+        title: '蓄水防旱',
+        goalText: '营地净水存量达到 18 升或建成集水井',
+        evaluate(state) {
+            const water = Math.floor(Number(state?.camp?.resources?.water) || 0);
+            const hasWell = Object.values(state?.camp?.lots || {}).some((l) => l?.building?.buildingId === 'well');
+            return { current: hasWell ? 18 : Math.min(18, water), target: 18, done: hasWell || water >= 18 };
+        },
+    },
+    {
+        id: 'ord_first_expedition',
+        unlockDay: 5,
+        title: '外围侦察',
+        goalText: '完成至少 1 次外出探险（亲征或小队代行均可）',
+        evaluate(state) {
+            const count = Object.values(state?.expeditions?.byId || {}).filter((e) => e && e.status === 'returned').length;
+            return { current: count, target: 1, done: count >= 1 };
+        },
+    },
+    {
+        id: 'ord_expand_crew',
+        unlockDay: 7,
+        title: '招兵买马',
+        goalText: '营地在册正式成员达到 3 人',
+        evaluate(state) {
+            const count = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member').length;
+            return { current: count, target: 3, done: count >= 3 };
+        },
+    },
+    {
+        id: 'ord_ring2_wall',
+        unlockDay: 9,
+        title: '构筑防线',
+        goalText: '建成锈铁围墙解锁第 2 环（防御 ≥ 15）',
+        evaluate(state) {
+            const def = Number(state?.camp?.defense) || 0;
+            const ring = Number(state?.camp?.unlockedRing) || 1;
+            return { current: Math.min(15, def), target: 15, done: ring >= 2 || def >= 15 };
+        },
+    },
+    {
+        id: 'ord_battle_prep',
+        unlockDay: 12,
+        title: '备战整军',
+        goalText: '完成 1 次战备制作（热餐或便携军备）或击退 1 次袭击',
+        evaluate(state) {
+            const crafted = Boolean(state?.camp?.battleBuff)
+                || Object.values(state?.camp?.tacticalBag || {}).some((n) => Number(n) > 0)
+                || (state?.chronicles || []).some((c) => (c.tags || []).includes('战备制作'));
+            const raided = (state?.raids?.history || []).some((r) => r.outcome === 'repelled');
+            const done = crafted || raided;
+            return { current: done ? 1 : 0, target: 1, done };
+        },
+    },
+    {
+        id: 'ord_fortress_lv2',
+        unlockDay: 16,
+        title: '铁壁升级',
+        goalText: '营地防御达到 30（或任意建筑升至 Lv.2 且累计建成 4 座设施）',
+        evaluate(state) {
+            const def = Number(state?.camp?.defense) || 0;
+            const lv2 = Object.values(state?.camp?.lots || {}).some((l) => l?.building && (l.building.level || 1) >= 2);
+            const built = Object.values(state?.camp?.lots || {}).filter((l) => l && l.ring > 0 && l.building).length;
+            const done = def >= 30 || (lv2 && built >= 4);
+            return { current: done ? 30 : Math.min(30, def), target: 30, done };
+        },
+    },
+    {
+        id: 'ord_full_moon_stand',
+        unlockDay: 22,
+        title: '决战满月',
+        goalText: '击退第 28 天铁锈帮总攻或累计完成 3 次探险',
+        evaluate(state) {
+            const cleared = Boolean(state?.milestones?.fullMoonCleared);
+            const exps = Object.values(state?.expeditions?.byId || {}).filter((e) => e && e.status === 'returned').length;
+            const done = cleared || exps >= 3;
+            return { current: done ? 3 : Math.min(3, exps), target: 3, done };
+        },
+    },
+]);
+function createInitialOrdersState() {
+    return {
+        claimedOrderIds: [],
+        cornerstones: [],
+    };
+}
+function hasCornerstone(stateOrCamp, cornerstoneId) {
+    const list = stateOrCamp?.orders?.cornerstones || stateOrCamp?.cornerstones || [];
+    return Array.isArray(list) && list.includes(cornerstoneId);
+}
+function getCornerstoneDefs(state) {
+    const ids = Array.isArray(state?.orders?.cornerstones) ? state.orders.cornerstones : [];
+    return ids.map((id) => CORNERSTONE_MAP[id]).filter(Boolean);
+}
+
+// 为某条已达成的指令确定性抽出 3 枚尚未持有的废土基石候选
+function offerCornerstonesForOrder(state, orderId, sessionId = 'default') {
+    const owned = new Set(Array.isArray(state?.orders?.cornerstones) ? state.orders.cornerstones : []);
+    const pool = WASTELAND_CORNERSTONES.filter((c) => !owned.has(c.id));
+    if (pool.length <= 3) return pool;
+    const shuffled = pool.slice().sort((a, b) => {
+        const ha = hashFnv1a(`cs-pick|${sessionId}|${orderId}|${a.id}`);
+        const hb = hashFnv1a(`cs-pick|${sessionId}|${orderId}|${b.id}`);
+        return ha - hb;
+    });
+    return shuffled.slice(0, 3);
+}
+
+// 返回当前界面应展示的至多 2 条活跃阶段指令（优先展示已达成可领基石的指令）
+function listActiveOrders(state, sessionId = 'default') {
+    if (!state?.camp || state.camp.established === false) return [];
+    const day = Number(state.clock?.day) || 1;
+    const claimed = new Set(Array.isArray(state.orders?.claimedOrderIds) ? state.orders.claimedOrderIds : []);
+    const candidates = [];
+    for (const def of CAMP_ORDER_DEFS) {
+        if (claimed.has(def.id)) continue;
+        if (day < def.unlockDay) continue;
+        const progress = def.evaluate(state);
+        candidates.push({
+            id: def.id,
+            title: def.title,
+            goalText: def.goalText,
+            unlockDay: def.unlockDay,
+            current: progress.current,
+            target: progress.target,
+            done: Boolean(progress.done),
+            choices: progress.done ? offerCornerstonesForOrder(state, def.id, sessionId) : [],
+        });
+    }
+    candidates.sort((a, b) => Number(b.done) - Number(a.done) || a.unlockDay - b.unlockDay);
+    return candidates.slice(0, 2);
+}
+function applyCornerstonePick(state, op, { sessionId = 'default' } = {}) {
+    if (!state) return { ok: false, reason: 'state-missing' };
+    if (!state.orders) state.orders = createInitialOrdersState();
+    const orderId = String(op?.orderId || '').trim();
+    const cornerstoneId = String(op?.cornerstoneId || '').trim();
+    const orderDef = CAMP_ORDER_DEFS.find((d) => d.id === orderId);
+    if (!orderDef) return { ok: false, reason: 'order-not-found', message: `未知阶段指令：${orderId}` };
+    if (state.orders.claimedOrderIds.includes(orderId)) {
+        return { ok: false, reason: 'order-already-claimed', message: `指令「${orderDef.title}」已领取过基石` };
+    }
+    const check = orderDef.evaluate(state);
+    if (!check.done) return { ok: false, reason: 'order-not-completed', message: `指令「${orderDef.title}」尚未达成` };
+    const cs = CORNERSTONE_MAP[cornerstoneId];
+    if (!cs) return { ok: false, reason: 'cornerstone-not-found', message: `未知废土基石：${cornerstoneId}` };
+    if (state.orders.cornerstones.includes(cornerstoneId)) {
+        return { ok: false, reason: 'cornerstone-duplicate', message: `已持有基石「${cs.name}」` };
+    }
+
+    state.orders.claimedOrderIds.push(orderId);
+    state.orders.cornerstones.push(cornerstoneId);
+    if (state.camp) state.camp.cornerstones = state.orders.cornerstones.slice();
+
+    const day = state.clock?.day || 1;
+    appendChronicleEntry(state, {
+        id: `chr_cs_${orderId}_${cornerstoneId}`,
+        kind: 'event',
+        day,
+        title: `第${day}天·确立废土基石「${cs.name}」`,
+        overview: `达成阶段指令「${orderDef.title}」，确立据点基石「${cs.name}」。`,
+        details: cs.desc,
+        impact: `永久生效：${cs.name}（${cs.tag}）`,
+        participants: [],
+        location: state.camp?.name || '据点',
+        outcome: 'cornerstone',
+        tags: ['阶段指令', '废土基石'],
+    });
+    return { ok: true, order: orderDef, cornerstone: cs, sessionId };
+}
+
+__igsDefine(exports, "createInitialOrdersState", () => createInitialOrdersState);
+__igsDefine(exports, "hasCornerstone", () => hasCornerstone);
+__igsDefine(exports, "getCornerstoneDefs", () => getCornerstoneDefs);
+__igsDefine(exports, "offerCornerstonesForOrder", () => offerCornerstonesForOrder);
+__igsDefine(exports, "listActiveOrders", () => listActiveOrders);
+__igsDefine(exports, "applyCornerstonePick", () => applyCornerstonePick);
+__igsDefine(exports, "WASTELAND_CORNERSTONES", () => WASTELAND_CORNERSTONES);
+__igsDefine(exports, "CORNERSTONE_MAP", () => CORNERSTONE_MAP);
+__igsDefine(exports, "CAMP_ORDER_DEFS", () => CAMP_ORDER_DEFS);
+});
+__igsRegister("src/survival/camp-chronicles.js", function(module, exports, require) {
+// 营地纪要记录与 NPC 对话召回纯函数引擎：
+// - 统一管理小队代行探险纪要、主角亲征探险纪要、NPC 互动纪要、特殊事件与 NPC 自主处置纪要；
+// - 每条纪要均包含结构化「概要（overview）」「经过详情（details）」「结果变动（impact）」「参与人与标签（participants/tags）」，
+//   同时保留兼容字段 summary 供旧逻辑与联合召回使用；
+// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（exportTableAsJson）召回相关条目；
+// - 严禁导入 visual / host / core。
+
+function cleanText(text, maxLen = 320) {
+    return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function uniqueStrings(list) {
+    return Array.from(new Set((Array.isArray(list) ? list : []).map((x) => String(x || '').trim()).filter(Boolean)));
+}
+function createInitialChroniclesState() {
+    return [];
+}
+function appendChronicleEntry(state, entry) {
+    if (!state) return null;
+    if (!Array.isArray(state.chronicles)) state.chronicles = [];
+    const title = cleanText(entry?.title, 90);
+    const rawOverview = cleanText(entry?.overview, 220);
+    const rawDetails = cleanText(entry?.details, 420);
+    const rawImpact = cleanText(entry?.impact, 180);
+    const rawSummary = cleanText(entry?.summary, 420);
+    if (!title && !rawOverview && !rawSummary) return null;
+
+    const overview = rawOverview || rawSummary || title;
+    const details = rawDetails || (rawSummary && rawSummary !== overview ? rawSummary : '');
+    const impact = rawImpact || '';
+    const summary = rawSummary || [overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' ');
+
+    const id = cleanText(entry?.id || entry?.chronicleId, 96)
+        || `chr_${entry?.day || state.clock?.day || 1}_${state.chronicles.length + 1}`;
+    const existing = state.chronicles.find((c) => c.id === id);
+    if (existing) {
+        if (title) existing.title = title;
+        if (overview) existing.overview = overview;
+        if (details) existing.details = details;
+        if (impact) existing.impact = impact;
+        if (summary) existing.summary = summary;
+        if (entry?.participants) existing.participants = uniqueStrings([...(existing.participants || []), ...entry.participants]);
+        if (entry?.tags) existing.tags = uniqueStrings([...(existing.tags || []), ...entry.tags]);
+        return existing;
+    }
+
+    const record = {
+        id,
+        kind: cleanText(entry?.kind || 'note', 32) || 'note', // 'expedition' | 'interaction' | 'event' | 'note'
+        day: Number(entry?.day) || state.clock?.day || 1,
+        slotName: cleanText(entry?.slotName || state.clock?.slotName || '', 16),
+        title: title || '营地纪要',
+        overview,
+        details,
+        impact,
+        summary,
+        participants: uniqueStrings(entry?.participants || []),
+        location: cleanText(entry?.location || '', 64),
+        outcome: cleanText(entry?.outcome || '', 48),
+        tags: uniqueStrings(entry?.tags || []),
+        turnId: entry?.turnId || null,
+        ordinal: Number.isInteger(entry?.ordinal) ? entry.ordinal : null,
+        source: cleanText(entry?.source || 'survival', 32),
+    };
+    state.chronicles.push(record);
+    if (state.chronicles.length > 80) {
+        state.chronicles = state.chronicles.slice(-80);
+    }
+    return record;
+}
+
+// 为非主角外派小队编写包含「概要 + 经过详情 + 结果变动」的完整探险纪要
+function formatDelegatedExpeditionChronicle({
+    expedition,
+    dest = null,
+    squadNames = [],
+    destName = '废土探索点',
+    succeeded = true,
+    lootText = '无明显收获',
+    casualtiesText = '全员平安无伤',
+    day = 1,
+    slotName = '白天',
+} = {}) {
+    const names = uniqueStrings(squadNames);
+    const who = names.length ? names.join('、') : (expedition?.squad || []).join('、') || '外派小队';
+    const countLabel = names.length > 1 ? `共${names.length}人小队` : '单人侦搜';
+    const title = `第${day}天·${destName}小队探险纪要`;
+
+    const overview = succeeded
+        ? `${who}（${countLabel}）奉命探查「${destName}」，顺利摸清废墟并满载返营。`
+        : `${who}（${countLabel}）前往「${destName}」搜寻物资途中遭遇险情，边撤边抢收部分补给后勉强脱身。`;
+
+    // 按目的地规划节点与地貌特征生成具体经历过程，避免千篇一律一句话
+    const nodes = Array.isArray(expedition?.nodes) ? expedition.nodes : [];
+    const beats = [];
+    if (dest?.description) {
+        beats.push(`抵达「${destName}」后，队员沿着${cleanText(dest.description, 44)}外围交替警戒推进。`);
+    } else {
+        beats.push(`小队自营地南路出发抵达「${destName}」，先确认退路与制高点后分头展开搜查。`);
+    }
+    const encounterNode = nodes.find((n) => n?.kind === 'encounter');
+    const survivorNode = nodes.find((n) => n?.kind === 'survivor');
+    const lootNodes = nodes.filter((n) => n?.kind === 'loot');
+    if (encounterNode) {
+        beats.push(succeeded
+            ? `途中察觉「${encounterNode.enemyName || '游荡敌对目标'}」动静，${names[0] || who}沉着带队借废墟掩体巧妙绕开并顺势清扫了侧翼储藏间。`
+            : `中途与「${encounterNode.enemyName || '废土敌对目标'}」短兵相接，小队依托掩体掩护断后才强行突围。`);
+    } else if (lootNodes.length) {
+        beats.push(`在废墟深处连续翻出 ${lootNodes.length} 处尚有残留的补给点，逐一拆封打包带回。`);
+    }
+    if (survivorNode) {
+        beats.push(`返程前还留意到陌生幸存者「${survivorNode.survivorName || '过路人'}」留下的活动痕迹，已记下坐标供日后留意。`);
+    }
+    beats.push(`最终小队于第${day}天${slotName}平安返抵据点完成入库清点。`);
+
+    const details = cleanText(beats.join(''), 380);
+    const impact = `收获：${lootText}｜人员：${casualtiesText}`;
+    const summary = `【第${day}天 ${slotName}｜探险纪要】${overview}${details} ${impact}。`;
+
+    return {
+        id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,
+        kind: 'expedition',
+        day,
+        slotName,
+        title,
+        overview,
+        details,
+        impact,
+        summary,
+        participants: names,
+        location: destName,
+        outcome: succeeded ? 'success' : 'rough',
+        tags: ['小队代行', succeeded ? '顺利归队' : '遇险突围', casualtiesText.includes('无伤') ? '全员无伤' : '有伤亡'],
+        source: 'delegated-expedition',
+    };
+}
+
+// 为主角亲征返营编写包含「概要 + 沿途经过 + 收益变动」的完整探险纪要
+function formatLedExpeditionChronicle({
+    expedition,
+    squadNames = [],
+    destName = '废土探索点',
+    returnNote = '',
+    storyLogs = [],
+    lootText = '',
+    day = 1,
+    slotName = '白天',
+} = {}) {
+    const names = uniqueStrings(squadNames);
+    const who = names.length ? names.join('、') : '主角';
+    const countLabel = names.length <= 1 ? '单人亲征' : `主角带队共${names.length}人`;
+    const title = `第${day}天·${destName}亲征纪要`;
+
+    const overview = returnNote
+        ? `${who}（${countLabel}）前往「${destName}」实地探险并返营：${cleanText(returnNote, 90)}`
+        : `${who}（${countLabel}）完成对「${destName}」的实地探险，清点沿途所得后安全返回据点。`;
+
+    const logBeats = (Array.isArray(storyLogs) ? storyLogs : [])
+        .map((line) => cleanText(line, 110))
+        .filter(Boolean);
+    const detailParts = [];
+    if (logBeats.length) {
+        detailParts.push(logBeats.map((b, idx) => `（阶段${idx + 1}）${b}`).join(' '));
+    } else if (returnNote) {
+        detailParts.push(`本次实地探查围绕「${destName}」展开，${cleanText(returnNote, 200)}。`);
+    } else {
+        detailParts.push(`${who}深入「${destName}」逐片排查废墟并收拢可用物资，在天色转暗前按原路安全撤回据点。`);
+    }
+    const details = cleanText(detailParts.join(' '), 400);
+    const impact = lootText ? `带回物资：${lootText}｜状态：安全返营` : '状态：探查完毕安全返营';
+    const summary = `【第${day}天 ${slotName}｜亲征纪要】${overview}${lootText ? `（${impact}）` : ''}`;
+
+    return {
+        id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,
+        kind: 'expedition',
+        day,
+        slotName,
+        title,
+        overview,
+        details,
+        impact,
+        summary,
+        participants: names,
+        location: destName,
+        outcome: 'returned',
+        tags: ['主角亲征', names.length <= 1 ? '独行' : `${names.length}人小队`, '安全返营'],
+        source: 'led-expedition',
+    };
+}
+
+// 为 NPC 深入互动 / 私聊编写包含「概要 + 交流经过 + 关系变动」的纪要
+function formatInteractionChronicle({
+    targetName = '',
+    nearbyNames = [],
+    locationLabel = '营地',
+    day = 1,
+    slotName = '白天',
+    topic = '',
+    outcomeSummary = '',
+    impactText = '',
+    turnId = null,
+    ordinal = null,
+} = {}) {
+    const participants = uniqueStrings([targetName, ...(Array.isArray(nearbyNames) ? nearbyNames : [])]);
+    const who = participants.join('、') || '营地同伴';
+    const title = `第${day}天·与${targetName || '同伴'}营地互动`;
+    const overview = topic
+        ? `在${locationLabel}与${who}围绕「${cleanText(topic, 54)}」展开深入交流。`
+        : `在${locationLabel}与${who}进行了一次营地交谈与近况交流。`;
+    const details = cleanText(outcomeSummary || '双方交换了彼此对据点现状与近期遭遇的看法。', 340);
+    const impact = cleanText(impactText || '关系与近况已记入营地档案', 140);
+    const summary = `【第${day}天 ${slotName}｜互动纪要】${overview}${details}`;
+    return {
+        id: turnId ? `chr_turn_${turnId}` : `chr_int_${day}_${targetName}_${ordinal || 0}`,
+        kind: 'interaction',
+        day,
+        slotName,
+        title,
+        overview,
+        details,
+        impact,
+        summary,
+        participants,
+        location: locationLabel,
+        outcome: 'recorded',
+        tags: ['营地互动', ...(nearbyNames.length ? ['多人同场'] : [])],
+        turnId,
+        ordinal,
+        source: 'npc-interaction',
+    };
+}
+
+// 只读提取数据库 ACU 纪要/总结表条目（用于与生存账本纪要联合召回）
+function extractAcuChroniclesFromTables(tableData) {
+    if (!tableData || typeof tableData !== 'object') return [];
+    const results = [];
+    const sheetNameRe = /纪要|总结|摘要|大纲|大事记|经历|chronicle|summary|outline/i;
+
+    for (const [key, sheet] of Object.entries(tableData)) {
+        if (!key.startsWith('sheet_') || !sheet || typeof sheet !== 'object') continue;
+        const name = String(sheet.name || '');
+        if (!sheetNameRe.test(name)) continue;
+        const content = Array.isArray(sheet.content) ? sheet.content : [];
+        if (content.length <= 1) continue;
+        const headers = Array.isArray(content[0]) ? content[0].map((h) => String(h ?? '').trim()) : [];
+        for (let r = 1; r < content.length; r += 1) {
+            const row = content[r];
+            if (!Array.isArray(row)) continue;
+            const cells = row
+                .slice(1) // 跳过 ACU 第 0 列 rowId
+                .map((cell, idx) => {
+                    const val = cleanText(cell, 160);
+                    if (!val) return '';
+                    const h = headers[idx + 1] || '';
+                    return h ? `${h}:${val}` : val;
+                })
+                .filter(Boolean);
+            if (!cells.length) continue;
+            const joined = cleanText(cells.join('｜'), 300);
+            results.push({
+                id: `acu_${key}_r${r}`,
+                kind: 'acu-summary',
+                day: 0,
+                slotName: '',
+                title: `${name}#${r}`,
+                overview: cleanText(cells[0] || joined, 160),
+                details: joined,
+                impact: '',
+                summary: joined,
+                participants: [],
+                location: '',
+                outcome: '',
+                tags: ['数据库纪要'],
+                source: 'acu-table',
+            });
+        }
+    }
+    return results;
+}
+
+// 与 NPC 对话前执行纪要召回（优先命中对话主角、附近在场角色，再补充近期探险、同伴自主处置与营地大事纪要）
+function recallChroniclesForNpc({
+    target = null,
+    nearby = [],
+    stateChronicles = [],
+    acuTableData = null,
+    limit = 5,
+} = {}) {
+    const targetName = cleanText(target?.name || target?.id || '', 40);
+    const nearbyNames = uniqueStrings((Array.isArray(nearby) ? nearby : []).map((s) => s?.name || s?.id || ''));
+    const all = [
+        ...(Array.isArray(stateChronicles) ? stateChronicles : []),
+        ...extractAcuChroniclesFromTables(acuTableData),
+    ];
+    if (!all.length) {
+        return { entries: [], promptBlock: '' };
+    }
+
+    const seenText = new Set();
+    const scored = [];
+    for (let idx = 0; idx < all.length; idx += 1) {
+        const item = all[idx];
+        const summary = cleanText(item?.overview || item?.summary || item?.title || '', 260);
+        if (!summary) continue;
+        const dedupKey = summary.slice(0, 72);
+        if (seenText.has(dedupKey)) continue;
+        seenText.add(dedupKey);
+
+        const textHaystack = `${item.title || ''} ${item.overview || ''} ${item.details || ''} ${item.summary || ''} ${(item.participants || []).join(' ')}`;
+        let score = 1;
+        if (targetName && textHaystack.includes(targetName)) score += 12;
+        for (const n of nearbyNames) {
+            if (n && textHaystack.includes(n)) score += 5;
+        }
+        if (item.kind === 'expedition') score += 4;
+        if (item.kind === 'event') score += 4;
+        if (item.kind === 'interaction') score += 3;
+        score += (idx / Math.max(1, all.length)) * 2.5;
+        scored.push({ item, score, idx });
+    }
+
+    scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
+    const entries = scored.slice(0, Math.max(1, limit)).map((x) => x.item);
+    const promptBlock = entries.length
+        ? [
+            '[相关纪要召回（对话时可自然提及这些过往经历，无需生硬复述）]',
+            ...entries.map((e, i) => {
+                const ov = cleanText(e.overview || e.summary || e.title, 140);
+                const dt = e.details && e.details !== ov ? ` 经过：${cleanText(e.details, 140)}` : '';
+                const imp = e.impact ? `（${cleanText(e.impact, 80)}）` : '';
+                return `${i + 1}. 【${cleanText(e.title || '纪要', 40)}】概要：${ov}${dt}${imp}`;
+            }),
+        ].join('\n')
+        : '';
+
+    return { entries, promptBlock };
+}
+function applyChronicleAddOp(state, op, ctx = {}) {
+    const rec = appendChronicleEntry(state, {
+        id: op.chronicleId,
+        kind: op.kind || 'note',
+        day: state.clock?.day || 1,
+        slotName: state.clock?.slotName || '',
+        title: op.title,
+        overview: op.overview || '',
+        details: op.details || '',
+        impact: op.impact || '',
+        summary: op.summary,
+        participants: op.participants || [],
+        location: op.location || '',
+        outcome: op.outcome || '',
+        tags: op.tags || [],
+        turnId: ctx.turnId || null,
+        ordinal: ctx.ordinal ?? null,
+        source: 'op',
+    });
+    if (!rec) return { ok: false, reason: 'invalid-chronicle', message: '纪要内容为空' };
+    return { ok: true, chronicle: rec };
+}
+
+// 兼容 2~3 段旧格式 [surv:chronicle|标题|摘要] 与 4 段详版 [surv:chronicle|标题|概要|经过详情|结果变动]
+function applyBodyChronicleTags(state, tags, ctx = {}) {
+    const applied = [];
+    const mergeIntoId = typeof ctx?.mergeExpeditionChronicleId === 'string' ? ctx.mergeExpeditionChronicleId : '';
+    let mergedOnce = false;
+    for (const tag of Array.isArray(tags) ? tags : []) {
+        if (!tag || tag.kind !== 'chronicle') continue;
+        const parts = (tag.parts || []).map((p) => String(p || '').trim()).filter(Boolean);
+        const title = cleanText(parts[0] || '营地纪要', 90);
+        const overview = cleanText(parts[1] || title, 220);
+        const details = parts.length >= 3 ? cleanText(parts[2], 380) : '';
+        const impact = parts.length >= 4 ? cleanText(parts.slice(3).join('｜'), 180) : '';
+        const summary = cleanText([overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' '), 400);
+        const kind = /探险|亲征|搜刮|外出/.test(title)
+            ? 'expedition'
+            : (/事件|突发|火|渗漏|异响|求救|行商|电台|暗格/.test(title) ? 'event' : 'interaction');
+        const useMergeId = mergeIntoId && !mergedOnce && kind === 'expedition';
+        if (useMergeId) mergedOnce = true;
+        const rec = appendChronicleEntry(state, {
+            id: useMergeId ? mergeIntoId : `chr_tag_${ctx.turnId || 't'}_${tag.index}`,
+            kind,
+            day: state.clock?.day || 1,
+            slotName: state.clock?.slotName || '',
+            title,
+            overview,
+            details,
+            impact,
+            summary,
+            turnId: ctx.turnId || null,
+            ordinal: ctx.ordinal ?? null,
+            source: 'body-tag',
+        });
+        if (rec) applied.push(rec);
+    }
+    return { applied };
+}
+
+__igsDefine(exports, "createInitialChroniclesState", () => createInitialChroniclesState);
+__igsDefine(exports, "appendChronicleEntry", () => appendChronicleEntry);
+__igsDefine(exports, "formatDelegatedExpeditionChronicle", () => formatDelegatedExpeditionChronicle);
+__igsDefine(exports, "formatLedExpeditionChronicle", () => formatLedExpeditionChronicle);
+__igsDefine(exports, "formatInteractionChronicle", () => formatInteractionChronicle);
+__igsDefine(exports, "extractAcuChroniclesFromTables", () => extractAcuChroniclesFromTables);
+__igsDefine(exports, "recallChroniclesForNpc", () => recallChroniclesForNpc);
+__igsDefine(exports, "applyChronicleAddOp", () => applyChronicleAddOp);
+__igsDefine(exports, "applyBodyChronicleTags", () => applyBodyChronicleTags);
+});
 __igsRegister("src/survival/edict-raid-engine.js", function(module, exports, require) {
 // 生存版法令与袭击引擎（计划第 19 节 P5，纯函数）：
 // - 法令（二选一，以士气换效率）：战时加班令（工效 +25%、建造力 +0.35/人、每日士气 -3） vs 休整配给令（每日士气 +3、工效 -10%）；
@@ -100520,6 +101346,63 @@ function registerTimelineRaids(state, config, dueNodes = [], { sessionId = 'defa
     }
     return registered;
 }
+function registerEndlessAct2Raids(state, config, nextDay, { sessionId = 'default-session', difficultyId = null } = {}) {
+    if (!state?.milestones?.fullMoonCleared) return [];
+    const day = Number(nextDay) || 1;
+    if (day < 42 || (day - 28) % 14 !== 0) return [];
+    const wave = Math.floor((day - 28) / 14);
+    const raidId = `act2_wave_${wave}`;
+    if (state.raids?.byId?.[raidId]) return [];
+    const baseStrength = 42 + wave * 6;
+    const node = {
+        id: raidId,
+        day,
+        kind: 'raid',
+        title: `第二幕·废土大潮（第 ${wave} 波）`,
+        brief: `第 ${day} 天，来自外荒原的流寇联军（第 ${wave} 波）向据点发起新一轮强攻。`,
+        raidStrength: baseStrength,
+    };
+    if (!Array.isArray(state.milestones.endlessWavesSpawned)) state.milestones.endlessWavesSpawned = [];
+    if (!state.milestones.endlessWavesSpawned.includes(raidId)) state.milestones.endlessWavesSpawned.push(raidId);
+    return registerTimelineRaids(state, config, [node], { sessionId, difficultyId });
+}
+
+function recordFullMoonMilestoneIfCleared(state, raid, outcome) {
+    if (!state || !raid || outcome !== 'repelled' || Number(raid.day) < 28) return;
+    if (!state.milestones || typeof state.milestones !== 'object') {
+        state.milestones = { fullMoonCleared: false, fullMoonDay: null, fullMoonSummary: null, endlessWavesSpawned: [] };
+    }
+    if (state.milestones.fullMoonCleared) return;
+    const members = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const repelledCount = (state.raids?.history || []).filter((r) => r && r.outcome === 'repelled').length;
+    const cornerstones = Array.isArray(state.orders?.cornerstones) ? state.orders.cornerstones.slice() : [];
+    const day = Number(state.clock?.day) || Number(raid.day) || 28;
+    state.milestones.fullMoonCleared = true;
+    state.milestones.fullMoonDay = day;
+    state.milestones.fullMoonSummary = {
+        day,
+        raidTitle: raid.title,
+        memberCount: members.length,
+        memberNames: members.map((m) => m.name || m.id),
+        defense: Number(state.camp?.defense) || 0,
+        morale: Number(state.camp?.morale) || 60,
+        raidsRepelled: repelledCount,
+        cornerstonesCount: cornerstones.length,
+    };
+    appendChronicleEntry(state, {
+        id: `chr_milestone_fullmoon_${raid.id}`,
+        kind: 'event',
+        day,
+        title: `第${day}天·满月破围！第一幕胜利达成`,
+        overview: `据点「${state.camp?.name || '避难所'}」成功击退第 ${raid.day} 天「${raid.title}」，迎来满月破围里程碑！`,
+        details: `全员 ${members.length} 人（${members.map((m) => m.name).join('、')}）守住了防线（防御 ${state.camp?.defense || 0}、士气 ${state.camp?.morale || 60}、基石 ${cornerstones.length} 枚）。接下来可选择开启庆功终章，或继续进入第二幕迎战每 14 天一轮的外荒原大潮。`,
+        impact: '达成「满月破围」里程碑 · 解锁第二幕无尽求生',
+        participants: members.map((m) => m.name || m.id),
+        location: state.camp?.name || '据点',
+        outcome: 'milestone',
+        tags: ['满月破围', '第一幕胜利', '里程碑'],
+    });
+}
 function buildRaidCombatEncounter(state, raid, config) {
     const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member' && s.id !== 'lead');
     const allies = [];
@@ -100534,8 +101417,26 @@ function buildRaidCombatEncounter(state, raid, config) {
         }
     }
     const campDefense = Number(state?.camp?.defense) || 0;
-    const effectiveStrength = Number(raid?.effectiveStrength) || 20;
+    const weaken = Math.max(0, Math.floor(Number(state?.camp?.nextRaidWeaken) || 0));
+    const effectiveStrength = Math.max(10, (Number(raid?.effectiveStrength) || 20) - weaken);
     const enemyTier = effectiveStrength >= 36 ? 'raider_siege' : (effectiveStrength >= 24 ? 'raider_squad' : 'raider_probe');
+    // Phase 6：若营地存在结仇敌对宿敌（status === 'hostile'），带头加入来袭精英阵列！
+    const nemesis = Object.values(state?.survivors?.byId || {}).find((s) => s && s.status === 'hostile' && s.id !== 'lead') || null;
+    const enemies = nemesis
+        ? [
+            {
+                name: `${nemesis.name}（宿敌复仇）`,
+                threat: Math.max(24, effectiveStrength - 2),
+                tier: 'elite',
+                nemesisId: nemesis.id,
+            },
+            {
+                name: raid.title || '铁锈帮突击手',
+                threat: Math.max(16, Math.round(effectiveStrength * 0.85)),
+                tier: effectiveStrength >= 36 ? 'boss' : 'normal',
+            },
+        ]
+        : null;
     return {
         combatId: raid.combatId,
         raidId: raid.id,
@@ -100546,7 +101447,8 @@ function buildRaidCombatEncounter(state, raid, config) {
         campDefense,
         defenseBonusRatio: round2(Math.min(0.45, campDefense / Math.max(1, effectiveStrength * 2))),
         allies,
-        brief: `亲自迎战「${raid.title}」（威胁 ${effectiveStrength}，营地防线 ${campDefense}，可参战助战成员 ${allies.length} 名）。`,
+        ...(enemies ? { enemies, nemesisId: nemesis.id, nemesisName: nemesis.name } : {}),
+        brief: `亲自迎战「${raid.title}」（威胁 ${effectiveStrength}${weaken > 0 ? `，已因情报削弱 -${weaken}` : ''}${nemesis ? `，宿敌「${nemesis.name}」领衔复仇` : ''}，营地防线 ${campDefense}，可参战助战成员 ${allies.length} 名）。`,
     };
 }
 function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'default-session' } = {}) {
@@ -100555,7 +101457,9 @@ function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'default-se
     if (raid.status === 'resolved') return { ok: true, alreadyResolved: true, raid };
 
     const defense = Math.max(0, Number(state.camp?.defense) || 0);
-    const strength = Math.max(1, Number(raid.effectiveStrength) || 18);
+    const weaken = Math.max(0, Math.floor(Number(state.camp?.nextRaidWeaken) || 0));
+    const strength = Math.max(1, (Number(raid.effectiveStrength) || 18) - weaken);
+    if (state.camp && weaken > 0) state.camp.nextRaidWeaken = 0;
     const rng = createSeededRng(`${sessionId}|raid-settle|${raid.day}|${raid.id}`);
     const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
 
@@ -100652,6 +101556,7 @@ function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'default-se
         deaths: deaths.slice(),
         summary: summaryLine,
     });
+    recordFullMoonMilestoneIfCleared(state, raid, outcome);
     if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
     state.pendingBriefLines.push(summaryLine);
 
@@ -100701,10 +101606,20 @@ function applyRaidCombatReport(state, config, op) {
     let outcome;
     let moraleDelta = 0;
     let deltaPlan = {};
+    let nemesisCleared = null;
     if (outcomeRaw === 'victory') {
         outcome = 'repelled';
         moraleDelta = 8;
         deltaPlan = { scrap: 6, food: 3 };
+        const nemId = raid.encounter?.nemesisId;
+        const nem = nemId ? state.survivors?.byId?.[nemId] : null;
+        if (nem && nem.status === 'hostile') {
+            deltaPlan.scrap = (deltaPlan.scrap || 0) + 6;
+            nem.grudge = false;
+            nem.nemesisDefeatedDay = state.clock?.day || raid.day;
+            nem.status = 'wild';
+            nemesisCleared = nem.name;
+        }
     } else if (outcomeRaw === 'draw' || outcomeRaw === 'flee' || outcomeRaw === 'cancelled') {
         outcome = 'contested';
         moraleDelta = -4;
@@ -100714,6 +101629,7 @@ function applyRaidCombatReport(state, config, op) {
         moraleDelta = -10;
         deltaPlan = { food: -6, water: -4, scrap: -5 };
     }
+    if (state.camp && Number(state.camp.nextRaidWeaken) > 0) state.camp.nextRaidWeaken = 0;
 
     const wounds = [];
     const deaths = [];
@@ -100747,7 +101663,8 @@ function applyRaidCombatReport(state, config, op) {
     raid.encounter = null;
 
     const outcomeLabel = outcome === 'repelled' ? '亲战击退' : (outcome === 'contested' ? '苦战稳住' : '亲战失利防线受损');
-    const summaryLine = `袭击「${raid.title}」亲自迎战战报：${outcomeLabel}（士气 ${moraleDelta >= 0 ? '+' : ''}${moraleDelta}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
+    const nemNote = nemesisCleared ? `，挫败宿敌「${nemesisCleared}」并额外缴获废铁 +6` : '';
+    const summaryLine = `袭击「${raid.title}」亲自迎战战报：${outcomeLabel}${nemNote}（士气 ${moraleDelta >= 0 ? '+' : ''}${moraleDelta}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
     const resNameMap = { food: '口粮', water: '净水', wood: '木材', scrap: '废铁', meds: '药品', power: '电力' };
     const deltaBits = Object.entries(resourceDeltas || {})
         .filter(([, v]) => Number(v) !== 0)
@@ -100779,6 +101696,7 @@ function applyRaidCombatReport(state, config, op) {
         deaths: deaths.slice(),
         summary: summaryLine,
     });
+    recordFullMoonMilestoneIfCleared(state, raid, outcome);
     if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
     state.pendingBriefLines.push(summaryLine);
 
@@ -100794,6 +101712,7 @@ __igsDefine(exports, "makeRaidCombatId", () => makeRaidCombatId);
 __igsDefine(exports, "applyEdictOp", () => applyEdictOp);
 __igsDefine(exports, "applyWoundToMember", () => applyWoundToMember);
 __igsDefine(exports, "registerTimelineRaids", () => registerTimelineRaids);
+__igsDefine(exports, "registerEndlessAct2Raids", () => registerEndlessAct2Raids);
 __igsDefine(exports, "buildRaidCombatEncounter", () => buildRaidCombatEncounter);
 __igsDefine(exports, "resolveRaidAutoDefense", () => resolveRaidAutoDefense);
 __igsDefine(exports, "settleOverdueRaidsAuto", () => settleOverdueRaidsAuto);
@@ -100810,6 +101729,7 @@ const { FAVOR_DROP_DAILY_MAX, favorTierLimits, stageOf } = require("src/scene/st
 const { buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
 const { describeSpriteRecipe, mergeSpriteDescription, rollRecipe } = require("src/survival/sprite/recipe.js");
 const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
+const { hasCornerstone } = require("src/survival/camp-orders.js");
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
     const id = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
@@ -100988,6 +101908,9 @@ function applySurvivorMeet(state, config, op, ctx = {}) {
     if (surv.status === 'unmet') {
         surv.status = 'wild';
         surv.metTurnId = ctx.turnId || null;
+        if (hasCornerstone(state, 'cs_wasteland_repute')) {
+            surv.dims.好感 = clamp((Number(surv.dims?.好感) || 0) + 12, -100, 100);
+        }
     }
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
@@ -101014,12 +101937,15 @@ function applySurvivorRecruit(state, config, op, ctx = {}) {
     }
 
     const req = getRecruitRequirements(config);
+    const effectiveMinFavor = hasCornerstone(state, 'cs_wasteland_repute')
+        ? Math.max(0, req.minFavor - 5)
+        : req.minFavor;
     const favor = Number(surv.dims?.好感) || 0;
-    if (favor < req.minFavor) {
+    if (favor < effectiveMinFavor) {
         return {
             ok: false,
             reason: 'recruit-favor-too-low',
-            message: `${surv.name} 好感不足（当前 ${favor}，需要 >= ${req.minFavor}）`,
+            message: `${surv.name} 好感不足（当前 ${favor}，需要 >= ${effectiveMinFavor}）`,
         };
     }
 
@@ -101046,6 +101972,7 @@ function applySurvivorRecruit(state, config, op, ctx = {}) {
 
     surv.status = 'member';
     surv.recruitedDay = state.clock?.day || 1;
+    assignPersonalQuest(surv, state.startConfig?.seed || 'default');
     syncCampMemberCount(state, 1);
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
@@ -101452,8 +102379,146 @@ function applyBodyFavorTags(state, config, tags, { favorTier = 'normal', strengt
     return { applied, diagnostics };
 }
 
+// Phase 6：同伴个人心愿（Personal Quest）与挚友战斗被动（Bond Passive）
+const PERSONAL_QUEST_TEMPLATES = Object.freeze([
+    {
+        kind: 'expedition_together',
+        title: '并肩涉险',
+        desc: '随队完成 1 次外部探险并安全返回',
+        rewardAbility: 'dex',
+    },
+    {
+        kind: 'repel_raid',
+        title: '死守家园',
+        desc: '与营地共同击退 1 次敌对袭击',
+        rewardAbility: 'con',
+    },
+    {
+        kind: 'build_facility',
+        title: '安身立命',
+        desc: '营地建成工坊、诊所或围墙中的任意一座',
+        rewardAbility: 'wis',
+    },
+    {
+        kind: 'reach_bond',
+        title: '托付后背',
+        desc: '好感提升至 30 以上建立生死信任',
+        rewardAbility: 'str',
+    },
+]);
+function assignPersonalQuest(surv, seed = 'default') {
+    if (!surv || surv.id === 'lead' || surv.personalQuest) return surv?.personalQuest || null;
+    const role = `${surv.roleTitle || ''} ${surv.bio || ''}`;
+    let picked = PERSONAL_QUEST_TEMPLATES[hashSeed(`${seed}|pq|${surv.id}`) % PERSONAL_QUEST_TEMPLATES.length];
+    if (/医|药|诊/.test(role)) {
+        picked = { kind: 'build_facility', title: '建起野战诊所', desc: '营地建成诊所、工坊或围墙', rewardAbility: 'wis' };
+    } else if (/工|木|匠|电|修/.test(role)) {
+        picked = { kind: 'build_facility', title: '打牢据点根基', desc: '营地建成工坊、围墙或诊所', rewardAbility: 'str' };
+    } else if (/猎|斥候|哨|兵/.test(role)) {
+        picked = { kind: 'expedition_together', title: '并肩涉险', desc: '随队完成 1 次外部探险并安全归队', rewardAbility: 'dex' };
+    }
+    surv.personalQuest = {
+        id: `pq_${surv.id}_${picked.kind}`,
+        kind: picked.kind,
+        title: picked.title,
+        desc: picked.desc,
+        rewardAbility: picked.rewardAbility,
+        completed: false,
+        completedDay: null,
+    };
+    return surv.personalQuest;
+}
+function evaluatePersonalQuests(state) {
+    if (!state?.survivors?.byId) return [];
+    const completedNow = [];
+    const exps = Object.values(state.expeditions?.byId || {});
+    const repelledRaids = (state.raids?.history || []).filter((r) => r && r.outcome === 'repelled').length;
+    const builtKeyFacility = Object.values(state.camp?.lots || {}).some(
+        (l) => l?.building && ['workshop', 'clinic', 'wall', 'watchtower'].includes(l.building.buildingId),
+    );
+    const day = Number(state.clock?.day) || 1;
+    const seed = state.startConfig?.seed || 'default';
+
+    for (const surv of Object.values(state.survivors.byId)) {
+        if (!surv || surv.id === 'lead' || surv.status !== 'member') continue;
+        if (!surv.personalQuest) assignPersonalQuest(surv, seed);
+        const pq = surv.personalQuest;
+        if (!pq || pq.completed) continue;
+
+        let done = false;
+        if (pq.kind === 'expedition_together') {
+            done = exps.some((e) => e && e.status === 'returned' && Array.isArray(e.squad) && e.squad.includes(surv.id));
+        } else if (pq.kind === 'repel_raid') {
+            done = repelledRaids >= 1;
+        } else if (pq.kind === 'build_facility') {
+            done = builtKeyFacility;
+        } else if (pq.kind === 'reach_bond') {
+            done = (Number(surv.dims?.好感) || 0) >= 30;
+        }
+        if (!done) continue;
+
+        pq.completed = true;
+        pq.completedDay = day;
+        if (!surv.dims) surv.dims = { 好感: 0, 信任: 0 };
+        surv.dims.好感 = clamp((Number(surv.dims.好感) || 0) + 12, -100, 100);
+        surv.dims.信任 = clamp((Number(surv.dims.信任) || 0) + 10, -100, 100);
+        if (!surv.abilities) surv.abilities = deriveDefaultAbilities(surv.id, seed);
+        const abKey = pq.rewardAbility || 'con';
+        surv.abilities[abKey] = Math.min(18, (Number(surv.abilities[abKey]) || 10) + 1);
+        appendChronicleEntry(state, {
+            id: `chr_pq_${surv.id}_${pq.id}`,
+            kind: 'interaction',
+            day,
+            title: `第${day}天·${surv.name}达成心愿「${pq.title}」`,
+            overview: `${surv.name}完成了个人心愿「${pq.title}」，对据点的归属感大幅提升。`,
+            details: `${pq.desc}——愿望达成后，${surv.name}好感 +12、${ABILITY_LABEL_MAP[abKey] || abKey} +1。`,
+            impact: `${surv.name} 好感+12、${ABILITY_LABEL_MAP[abKey] || abKey}+1`,
+            participants: [surv.name],
+            location: state.camp?.name || '据点',
+            outcome: 'quest-completed',
+            tags: ['同伴心愿', '羁绊'],
+        });
+        completedNow.push({ survivorId: surv.id, name: surv.name, quest: pq });
+    }
+    return completedNow;
+}
+
+// Phase 6：信任 ≥ 30 同伴参战时为主角提供专属羁绊被动；信任 ≥ 60 时同伴助战技能倍率 ×1.35
+function buildAllyBondPassive(survivor) {
+    if (!survivor || survivor.id === 'lead' || survivor.status !== 'member') return null;
+    const favor = Number(survivor.dims?.好感) || 0;
+    if (favor < 30) return null;
+    const safeId = `bond_${String(survivor.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const role = `${survivor.roleTitle || ''} ${survivor.bio || ''}`;
+    if (/医|药|诊/.test(role)) {
+        return {
+            id: `${safeId}_heal`,
+            name: `羁绊·${survivor.name}照护`,
+            trigger: 'turn-end',
+            effects: [{ op: 'heal', amount: 3, target: 'self' }],
+            source: 'bond',
+        };
+    }
+    if (/工|木|匠|铁|修|哨/.test(role)) {
+        return {
+            id: `${safeId}_guard`,
+            name: `羁绊·${survivor.name}掩护`,
+            trigger: 'battle-start',
+            effects: [{ op: 'block', amount: 8, target: 'self' }],
+            source: 'bond',
+        };
+    }
+    return {
+        id: `${safeId}_might`,
+        name: `羁绊·${survivor.name}协击`,
+        trigger: 'battle-start',
+        effects: [{ op: 'status', status: 'strength', stacks: 1, target: 'self' }],
+        source: 'bond',
+    };
+}
+
 // 9. 将营地成员转为 IGS 战斗系统兼容的 skill-character 助战档案入口（供第 15 步直接参战）
-function buildSurvivorSkillCharacter(survivor) {
+function buildSurvivorSkillCharacter(survivor, { bondBoost = false } = {}) {
     if (!survivor || typeof survivor !== 'object') {
         return { ok: false, reason: 'survivor-missing' };
     }
@@ -101467,12 +102532,14 @@ function buildSurvivorSkillCharacter(survivor) {
     const int = Number(ab.int) || 10;
     const wis = Number(ab.wis) || 10;
     const avg = (str + dex + con + int + wis + (Number(ab.cha) || 10)) / 6;
+    const favor = Number(survivor.dims?.好感) || 0;
+    const mult = (bondBoost || favor >= 60) ? 1.35 : 1;
     const tier = avg >= 13.5 ? 'ace' : (avg >= 10.5 ? 'peer' : 'support');
-    const hp = clamp(Math.round(40 + con * 3.5), 35, 110);
+    const hp = clamp(Math.round((40 + con * 3.5) * (mult > 1 ? 1.12 : 1)), 35, 130);
     const speed = clamp(Math.round(70 + dex * 4), 40, 200);
-    const strikeDmg = clamp(Math.round(6 + str * 0.7), 6, 22);
-    const guardAmt = clamp(Math.round(6 + con * 0.65), 6, 20);
-    const aidAmt = clamp(Math.round(5 + wis * 0.6), 5, 18);
+    const strikeDmg = clamp(Math.round((6 + str * 0.7) * mult), 6, 30);
+    const guardAmt = clamp(Math.round((6 + con * 0.65) * mult), 6, 28);
+    const aidAmt = clamp(Math.round((5 + wis * 0.6) * mult), 5, 25);
 
     const safeId = `surv_${String(survivor.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
     const profile = {
@@ -101738,6 +102805,9 @@ __igsDefine(exports, "resolveCampResourceId", () => resolveCampResourceId);
 __igsDefine(exports, "applySurvivorAction", () => applySurvivorAction);
 __igsDefine(exports, "canAssignSurvivorToCamp", () => canAssignSurvivorToCamp);
 __igsDefine(exports, "applyBodyFavorTags", () => applyBodyFavorTags);
+__igsDefine(exports, "assignPersonalQuest", () => assignPersonalQuest);
+__igsDefine(exports, "evaluatePersonalQuests", () => evaluatePersonalQuests);
+__igsDefine(exports, "buildAllyBondPassive", () => buildAllyBondPassive);
 __igsDefine(exports, "buildSurvivorSkillCharacter", () => buildSurvivorSkillCharacter);
 __igsDefine(exports, "joinSurvivorNarrativeTable", () => joinSurvivorNarrativeTable);
 __igsDefine(exports, "deriveCompanionRecipeFromText", () => deriveCompanionRecipeFromText);
@@ -105548,419 +106618,227 @@ __igsDefine(exports, "mergeSpriteDescription", () => mergeSpriteDescription);
 __igsDefine(exports, "inferBodyMetrics", () => inferBodyMetrics);
 __igsDefine(exports, "rollRecipe", () => rollRecipe);
 });
-__igsRegister("src/survival/camp-chronicles.js", function(module, exports, require) {
-// 营地纪要记录与 NPC 对话召回纯函数引擎：
-// - 统一管理小队代行探险纪要、主角亲征探险纪要、NPC 互动纪要、特殊事件与 NPC 自主处置纪要；
-// - 每条纪要均包含结构化「概要（overview）」「经过详情（details）」「结果变动（impact）」「参与人与标签（participants/tags）」，
-//   同时保留兼容字段 summary 供旧逻辑与联合召回使用；
-// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（exportTableAsJson）召回相关条目；
-// - 严禁导入 visual / host / core。
-
-function cleanText(text, maxLen = 320) {
-    return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+__igsRegister("src/survival/camp-arsenal.js", function(module, exports, require) {
+// 据点后勤反哺战斗纯函数引擎（Phase 2：借《生息演算》&《最后的咒语》）：
+// 1. 战前热餐（hot_meal）：消耗口粮+净水，赋予下一场战斗全员最大生命 +14 且首回合能量 +1 的一次性备战增益；
+// 2. 便携战术军备（frag_grenade / caltrops / stim_shot / smoke_bomb）：消耗废铁/木材/药品制作，存入 camp.tacticalBag，
+//    开战自动装入 IGS 战斗道具栏，战后按 combat-report.used 精确扣减消耗！
+// 严禁导入 visual / host / core。
+const { resolveCampResourceId } = require("src/survival/survivor-engine.js");
+const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
+const CAMP_CRAFT_RECIPES = Object.freeze([
+    {
+        id: 'hot_meal',
+        name: '战前热餐',
+        kind: 'buff',
+        shortTag: '全员 HP+14 · 首回合+1费',
+        description: '火塘现煮热汤配干粮：下一场战斗全员最大生命 +14、主角首回合能量 +1（战后消耗）。',
+        cost: { food: 3, water: 2 },
+        maxStack: 1,
+        battleBuff: {
+            id: 'hot_meal',
+            name: '热餐饱腹',
+            maxHpBonus: 14,
+            startEnergy: 1,
+        },
+    },
+    {
+        id: 'frag_grenade',
+        name: '废土破片雷',
+        kind: 'item',
+        itemId: 'craft_frag_grenade',
+        shortTag: '全体14伤 · 易伤×2',
+        description: '铁管填充钉片与黑火药的土制手雷，投入战场造成全体 14 点伤害并施加 2 层易伤。',
+        cost: { scrap: 4, wood: 2 },
+        maxStack: 3,
+        combatItem: {
+            itemId: 'craft_frag_grenade',
+            name: '废土破片雷',
+            effects: [
+                { op: 'damage', amount: 14, target: 'all-enemies' },
+                { op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' },
+            ],
+            description: '对全体敌人造成 14 点伤害并施加 2 层易伤。',
+        },
+    },
+    {
+        id: 'caltrops',
+        name: '铁蒺藜阵',
+        kind: 'item',
+        itemId: 'craft_caltrops',
+        shortTag: '格挡+12 · 荆棘×3',
+        description: '弯折钢筋焊制的阻截钉阵，获得 12 点格挡与 3 层荆棘反伤。',
+        cost: { scrap: 3, wood: 2 },
+        maxStack: 3,
+        combatItem: {
+            itemId: 'craft_caltrops',
+            name: '铁蒺藜阵',
+            effects: [
+                { op: 'block', amount: 12, target: 'self' },
+                { op: 'status', status: 'thorns', stacks: 3, target: 'self' },
+            ],
+            description: '主角获得 12 点格挡与 3 层荆棘反伤。',
+        },
+    },
+    {
+        id: 'stim_shot',
+        name: '肾上腺素针',
+        kind: 'item',
+        itemId: 'craft_stim_shot',
+        shortTag: '抽2牌 · +2费 · 力量+2',
+        description: '浓缩战地急救兴奋剂，立刻抽 2 张牌、回复 2 点能量并获得 2 层力量。',
+        cost: { medicine: 2 },
+        maxStack: 3,
+        combatItem: {
+            itemId: 'craft_stim_shot',
+            name: '肾上腺素针',
+            effects: [
+                { op: 'energy', amount: 2 },
+                { op: 'draw', amount: 2 },
+                { op: 'status', status: 'strength', stacks: 2, target: 'self' },
+            ],
+            description: '立刻获得 2 点能量、抽 2 张牌并赋予 2 层力量。',
+        },
+    },
+    {
+        id: 'smoke_bomb',
+        name: '烟雾遮蔽弹',
+        kind: 'item',
+        itemId: 'craft_smoke_bomb',
+        shortTag: '格挡+10 · 全体虚弱×2',
+        description: '简易硝烟罐，拉环后立刻获得 10 点格挡并令全体敌人虚弱 2 回合。',
+        cost: { scrap: 2, wood: 3 },
+        maxStack: 3,
+        combatItem: {
+            itemId: 'craft_smoke_bomb',
+            name: '烟雾遮蔽弹',
+            effects: [
+                { op: 'block', amount: 10, target: 'self' },
+                { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' },
+            ],
+            description: '获得 10 点格挡并令全体敌人陷入 2 层虚弱。',
+        },
+    },
+]);
+const SUPPORTED_CRAFT_IDS = Object.freeze(CAMP_CRAFT_RECIPES.map((r) => r.id));
+function getCraftRecipe(recipeId) {
+    return CAMP_CRAFT_RECIPES.find((r) => r.id === recipeId) || null;
 }
-
-function uniqueStrings(list) {
-    return Array.from(new Set((Array.isArray(list) ? list : []).map((x) => String(x || '').trim()).filter(Boolean)));
-}
-function createInitialChroniclesState() {
-    return [];
-}
-function appendChronicleEntry(state, entry) {
-    if (!state) return null;
-    if (!Array.isArray(state.chronicles)) state.chronicles = [];
-    const title = cleanText(entry?.title, 90);
-    const rawOverview = cleanText(entry?.overview, 220);
-    const rawDetails = cleanText(entry?.details, 420);
-    const rawImpact = cleanText(entry?.impact, 180);
-    const rawSummary = cleanText(entry?.summary, 420);
-    if (!title && !rawOverview && !rawSummary) return null;
-
-    const overview = rawOverview || rawSummary || title;
-    const details = rawDetails || (rawSummary && rawSummary !== overview ? rawSummary : '');
-    const impact = rawImpact || '';
-    const summary = rawSummary || [overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' ');
-
-    const id = cleanText(entry?.id || entry?.chronicleId, 96)
-        || `chr_${entry?.day || state.clock?.day || 1}_${state.chronicles.length + 1}`;
-    const existing = state.chronicles.find((c) => c.id === id);
-    if (existing) {
-        if (title) existing.title = title;
-        if (overview) existing.overview = overview;
-        if (details) existing.details = details;
-        if (impact) existing.impact = impact;
-        if (summary) existing.summary = summary;
-        if (entry?.participants) existing.participants = uniqueStrings([...(existing.participants || []), ...entry.participants]);
-        if (entry?.tags) existing.tags = uniqueStrings([...(existing.tags || []), ...entry.tags]);
-        return existing;
+function resolveRecipeCost(recipe, camp, config) {
+    const resolved = {};
+    for (const [key, amt] of Object.entries(recipe?.cost || {})) {
+        const resId = key === 'medicine'
+            ? resolveCampResourceId(camp, config, ['medicine', 'meds'], '药品')
+            : key;
+        resolved[resId] = Number(amt) || 0;
     }
-
-    const record = {
-        id,
-        kind: cleanText(entry?.kind || 'note', 32) || 'note', // 'expedition' | 'interaction' | 'event' | 'note'
-        day: Number(entry?.day) || state.clock?.day || 1,
-        slotName: cleanText(entry?.slotName || state.clock?.slotName || '', 16),
-        title: title || '营地纪要',
-        overview,
-        details,
-        impact,
-        summary,
-        participants: uniqueStrings(entry?.participants || []),
-        location: cleanText(entry?.location || '', 64),
-        outcome: cleanText(entry?.outcome || '', 48),
-        tags: uniqueStrings(entry?.tags || []),
-        turnId: entry?.turnId || null,
-        ordinal: Number.isInteger(entry?.ordinal) ? entry.ordinal : null,
-        source: cleanText(entry?.source || 'survival', 32),
-    };
-    state.chronicles.push(record);
-    if (state.chronicles.length > 80) {
-        state.chronicles = state.chronicles.slice(-80);
-    }
-    return record;
+    return resolved;
 }
-
-// 为非主角外派小队编写包含「概要 + 经过详情 + 结果变动」的完整探险纪要
-function formatDelegatedExpeditionChronicle({
-    expedition,
-    dest = null,
-    squadNames = [],
-    destName = '废土探索点',
-    succeeded = true,
-    lootText = '无明显收获',
-    casualtiesText = '全员平安无伤',
-    day = 1,
-    slotName = '白天',
-} = {}) {
-    const names = uniqueStrings(squadNames);
-    const who = names.length ? names.join('、') : (expedition?.squad || []).join('、') || '外派小队';
-    const countLabel = names.length > 1 ? `共${names.length}人小队` : '单人侦搜';
-    const title = `第${day}天·${destName}小队探险纪要`;
-
-    const overview = succeeded
-        ? `${who}（${countLabel}）奉命探查「${destName}」，顺利摸清废墟并满载返营。`
-        : `${who}（${countLabel}）前往「${destName}」搜寻物资途中遭遇险情，边撤边抢收部分补给后勉强脱身。`;
-
-    // 按目的地规划节点与地貌特征生成具体经历过程，避免千篇一律一句话
-    const nodes = Array.isArray(expedition?.nodes) ? expedition.nodes : [];
-    const beats = [];
-    if (dest?.description) {
-        beats.push(`抵达「${destName}」后，队员沿着${cleanText(dest.description, 44)}外围交替警戒推进。`);
-    } else {
-        beats.push(`小队自营地南路出发抵达「${destName}」，先确认退路与制高点后分头展开搜查。`);
+function canCraftRecipe(camp, config, recipeId) {
+    const recipe = getCraftRecipe(recipeId);
+    if (!recipe || !camp) return { ok: false, reason: 'craft-recipe-unknown' };
+    if (recipe.kind === 'buff' && camp.battleBuff?.id === recipe.id) {
+        return { ok: false, reason: 'craft-buff-already-active', message: '已备好战前热餐（下场战斗生效）' };
     }
-    const encounterNode = nodes.find((n) => n?.kind === 'encounter');
-    const survivorNode = nodes.find((n) => n?.kind === 'survivor');
-    const lootNodes = nodes.filter((n) => n?.kind === 'loot');
-    if (encounterNode) {
-        beats.push(succeeded
-            ? `途中察觉「${encounterNode.enemyName || '游荡敌对目标'}」动静，${names[0] || who}沉着带队借废墟掩体巧妙绕开并顺势清扫了侧翼储藏间。`
-            : `中途与「${encounterNode.enemyName || '废土敌对目标'}」短兵相接，小队依托掩体掩护断后才强行突围。`);
-    } else if (lootNodes.length) {
-        beats.push(`在废墟深处连续翻出 ${lootNodes.length} 处尚有残留的补给点，逐一拆封打包带回。`);
-    }
-    if (survivorNode) {
-        beats.push(`返程前还留意到陌生幸存者「${survivorNode.survivorName || '过路人'}」留下的活动痕迹，已记下坐标供日后留意。`);
-    }
-    beats.push(`最终小队于第${day}天${slotName}平安返抵据点完成入库清点。`);
-
-    const details = cleanText(beats.join(''), 380);
-    const impact = `收获：${lootText}｜人员：${casualtiesText}`;
-    const summary = `【第${day}天 ${slotName}｜探险纪要】${overview}${details} ${impact}。`;
-
-    return {
-        id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,
-        kind: 'expedition',
-        day,
-        slotName,
-        title,
-        overview,
-        details,
-        impact,
-        summary,
-        participants: names,
-        location: destName,
-        outcome: succeeded ? 'success' : 'rough',
-        tags: ['小队代行', succeeded ? '顺利归队' : '遇险突围', casualtiesText.includes('无伤') ? '全员无伤' : '有伤亡'],
-        source: 'delegated-expedition',
-    };
-}
-
-// 为主角亲征返营编写包含「概要 + 沿途经过 + 收益变动」的完整探险纪要
-function formatLedExpeditionChronicle({
-    expedition,
-    squadNames = [],
-    destName = '废土探索点',
-    returnNote = '',
-    storyLogs = [],
-    lootText = '',
-    day = 1,
-    slotName = '白天',
-} = {}) {
-    const names = uniqueStrings(squadNames);
-    const who = names.length ? names.join('、') : '主角';
-    const countLabel = names.length <= 1 ? '单人亲征' : `主角带队共${names.length}人`;
-    const title = `第${day}天·${destName}亲征纪要`;
-
-    const overview = returnNote
-        ? `${who}（${countLabel}）前往「${destName}」实地探险并返营：${cleanText(returnNote, 90)}`
-        : `${who}（${countLabel}）完成对「${destName}」的实地探险，清点沿途所得后安全返回据点。`;
-
-    const logBeats = (Array.isArray(storyLogs) ? storyLogs : [])
-        .map((line) => cleanText(line, 110))
-        .filter(Boolean);
-    const detailParts = [];
-    if (logBeats.length) {
-        detailParts.push(logBeats.map((b, idx) => `（阶段${idx + 1}）${b}`).join(' '));
-    } else if (returnNote) {
-        detailParts.push(`本次实地探查围绕「${destName}」展开，${cleanText(returnNote, 200)}。`);
-    } else {
-        detailParts.push(`${who}深入「${destName}」逐片排查废墟并收拢可用物资，在天色转暗前按原路安全撤回据点。`);
-    }
-    const details = cleanText(detailParts.join(' '), 400);
-    const impact = lootText ? `带回物资：${lootText}｜状态：安全返营` : '状态：探查完毕安全返营';
-    const summary = `【第${day}天 ${slotName}｜亲征纪要】${overview}${lootText ? `（${impact}）` : ''}`;
-
-    return {
-        id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,
-        kind: 'expedition',
-        day,
-        slotName,
-        title,
-        overview,
-        details,
-        impact,
-        summary,
-        participants: names,
-        location: destName,
-        outcome: 'returned',
-        tags: ['主角亲征', names.length <= 1 ? '独行' : `${names.length}人小队`, '安全返营'],
-        source: 'led-expedition',
-    };
-}
-
-// 为 NPC 深入互动 / 私聊编写包含「概要 + 交流经过 + 关系变动」的纪要
-function formatInteractionChronicle({
-    targetName = '',
-    nearbyNames = [],
-    locationLabel = '营地',
-    day = 1,
-    slotName = '白天',
-    topic = '',
-    outcomeSummary = '',
-    impactText = '',
-    turnId = null,
-    ordinal = null,
-} = {}) {
-    const participants = uniqueStrings([targetName, ...(Array.isArray(nearbyNames) ? nearbyNames : [])]);
-    const who = participants.join('、') || '营地同伴';
-    const title = `第${day}天·与${targetName || '同伴'}营地互动`;
-    const overview = topic
-        ? `在${locationLabel}与${who}围绕「${cleanText(topic, 54)}」展开深入交流。`
-        : `在${locationLabel}与${who}进行了一次营地交谈与近况交流。`;
-    const details = cleanText(outcomeSummary || '双方交换了彼此对据点现状与近期遭遇的看法。', 340);
-    const impact = cleanText(impactText || '关系与近况已记入营地档案', 140);
-    const summary = `【第${day}天 ${slotName}｜互动纪要】${overview}${details}`;
-    return {
-        id: turnId ? `chr_turn_${turnId}` : `chr_int_${day}_${targetName}_${ordinal || 0}`,
-        kind: 'interaction',
-        day,
-        slotName,
-        title,
-        overview,
-        details,
-        impact,
-        summary,
-        participants,
-        location: locationLabel,
-        outcome: 'recorded',
-        tags: ['营地互动', ...(nearbyNames.length ? ['多人同场'] : [])],
-        turnId,
-        ordinal,
-        source: 'npc-interaction',
-    };
-}
-
-// 只读提取数据库 ACU 纪要/总结表条目（用于与生存账本纪要联合召回）
-function extractAcuChroniclesFromTables(tableData) {
-    if (!tableData || typeof tableData !== 'object') return [];
-    const results = [];
-    const sheetNameRe = /纪要|总结|摘要|大纲|大事记|经历|chronicle|summary|outline/i;
-
-    for (const [key, sheet] of Object.entries(tableData)) {
-        if (!key.startsWith('sheet_') || !sheet || typeof sheet !== 'object') continue;
-        const name = String(sheet.name || '');
-        if (!sheetNameRe.test(name)) continue;
-        const content = Array.isArray(sheet.content) ? sheet.content : [];
-        if (content.length <= 1) continue;
-        const headers = Array.isArray(content[0]) ? content[0].map((h) => String(h ?? '').trim()) : [];
-        for (let r = 1; r < content.length; r += 1) {
-            const row = content[r];
-            if (!Array.isArray(row)) continue;
-            const cells = row
-                .slice(1) // 跳过 ACU 第 0 列 rowId
-                .map((cell, idx) => {
-                    const val = cleanText(cell, 160);
-                    if (!val) return '';
-                    const h = headers[idx + 1] || '';
-                    return h ? `${h}:${val}` : val;
-                })
-                .filter(Boolean);
-            if (!cells.length) continue;
-            const joined = cleanText(cells.join('｜'), 300);
-            results.push({
-                id: `acu_${key}_r${r}`,
-                kind: 'acu-summary',
-                day: 0,
-                slotName: '',
-                title: `${name}#${r}`,
-                overview: cleanText(cells[0] || joined, 160),
-                details: joined,
-                impact: '',
-                summary: joined,
-                participants: [],
-                location: '',
-                outcome: '',
-                tags: ['数据库纪要'],
-                source: 'acu-table',
-            });
+    if (recipe.kind === 'item') {
+        const bag = camp.tacticalBag || {};
+        const cur = Number(bag[recipe.id]) || 0;
+        if (cur >= (recipe.maxStack || 3)) {
+            return { ok: false, reason: 'craft-bag-full', message: `${recipe.name} 已达随身携带上限（${recipe.maxStack}）` };
         }
     }
-    return results;
-}
-
-// 与 NPC 对话前执行纪要召回（优先命中对话主角、附近在场角色，再补充近期探险、同伴自主处置与营地大事纪要）
-function recallChroniclesForNpc({
-    target = null,
-    nearby = [],
-    stateChronicles = [],
-    acuTableData = null,
-    limit = 5,
-} = {}) {
-    const targetName = cleanText(target?.name || target?.id || '', 40);
-    const nearbyNames = uniqueStrings((Array.isArray(nearby) ? nearby : []).map((s) => s?.name || s?.id || ''));
-    const all = [
-        ...(Array.isArray(stateChronicles) ? stateChronicles : []),
-        ...extractAcuChroniclesFromTables(acuTableData),
-    ];
-    if (!all.length) {
-        return { entries: [], promptBlock: '' };
-    }
-
-    const seenText = new Set();
-    const scored = [];
-    for (let idx = 0; idx < all.length; idx += 1) {
-        const item = all[idx];
-        const summary = cleanText(item?.overview || item?.summary || item?.title || '', 260);
-        if (!summary) continue;
-        const dedupKey = summary.slice(0, 72);
-        if (seenText.has(dedupKey)) continue;
-        seenText.add(dedupKey);
-
-        const textHaystack = `${item.title || ''} ${item.overview || ''} ${item.details || ''} ${item.summary || ''} ${(item.participants || []).join(' ')}`;
-        let score = 1;
-        if (targetName && textHaystack.includes(targetName)) score += 12;
-        for (const n of nearbyNames) {
-            if (n && textHaystack.includes(n)) score += 5;
+    const cost = resolveRecipeCost(recipe, camp, config);
+    const res = camp.resources || {};
+    for (const [resId, need] of Object.entries(cost)) {
+        if ((Number(res[resId]) || 0) + 1e-9 < need) {
+            return { ok: false, reason: 'insufficient-resources', missing: resId, need };
         }
-        if (item.kind === 'expedition') score += 4;
-        if (item.kind === 'event') score += 4;
-        if (item.kind === 'interaction') score += 3;
-        score += (idx / Math.max(1, all.length)) * 2.5;
-        scored.push({ item, score, idx });
     }
-
-    scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
-    const entries = scored.slice(0, Math.max(1, limit)).map((x) => x.item);
-    const promptBlock = entries.length
-        ? [
-            '[相关纪要召回（对话时可自然提及这些过往经历，无需生硬复述）]',
-            ...entries.map((e, i) => {
-                const ov = cleanText(e.overview || e.summary || e.title, 140);
-                const dt = e.details && e.details !== ov ? ` 经过：${cleanText(e.details, 140)}` : '';
-                const imp = e.impact ? `（${cleanText(e.impact, 80)}）` : '';
-                return `${i + 1}. 【${cleanText(e.title || '纪要', 40)}】概要：${ov}${dt}${imp}`;
-            }),
-        ].join('\n')
-        : '';
-
-    return { entries, promptBlock };
+    return { ok: true, recipe, cost };
 }
-function applyChronicleAddOp(state, op, ctx = {}) {
-    const rec = appendChronicleEntry(state, {
-        id: op.chronicleId,
-        kind: op.kind || 'note',
-        day: state.clock?.day || 1,
-        slotName: state.clock?.slotName || '',
-        title: op.title,
-        overview: op.overview || '',
-        details: op.details || '',
-        impact: op.impact || '',
-        summary: op.summary,
-        participants: op.participants || [],
-        location: op.location || '',
-        outcome: op.outcome || '',
-        tags: op.tags || [],
-        turnId: ctx.turnId || null,
-        ordinal: ctx.ordinal ?? null,
-        source: 'op',
+function applyCampCraft(state, config, op, ctx = {}) {
+    const camp = state?.camp;
+    const recipeId = String(op?.recipeId || '').trim();
+    const check = canCraftRecipe(camp, config, recipeId);
+    if (!check.ok) return check;
+    const { recipe, cost } = check;
+    for (const [resId, need] of Object.entries(cost)) {
+        camp.resources[resId] = Math.max(0, Math.round(((Number(camp.resources[resId]) || 0) - need) * 100) / 100);
+    }
+    if (recipe.kind === 'buff') {
+        camp.battleBuff = { ...recipe.battleBuff, preparedDay: state.clock?.day || 1 };
+    } else {
+        if (!camp.tacticalBag || typeof camp.tacticalBag !== 'object') camp.tacticalBag = {};
+        camp.tacticalBag[recipe.id] = (Number(camp.tacticalBag[recipe.id]) || 0) + 1;
+    }
+    const day = state.clock?.day || 1;
+    appendChronicleEntry(state, {
+        id: `chr_craft_${recipe.id}_d${day}_${ctx.ordinal || 0}_${Object.values(camp.tacticalBag || {}).reduce((a, b) => a + b, 0)}`,
+        kind: 'note',
+        day,
+        title: `第${day}天·战备制作「${recipe.name}」`,
+        overview: `在据点备好了「${recipe.name}」（${recipe.shortTag}）。`,
+        details: recipe.description,
+        impact: recipe.kind === 'buff' ? `下场战斗生效：${recipe.shortTag}` : `${recipe.name} +1（已入随身战术包）`,
+        participants: [],
+        location: camp.name || '据点',
+        outcome: 'crafted',
+        tags: ['战备制作'],
     });
-    if (!rec) return { ok: false, reason: 'invalid-chronicle', message: '纪要内容为空' };
-    return { ok: true, chronicle: rec };
+    return { ok: true, recipe, cost };
 }
 
-// 兼容 2~3 段旧格式 [surv:chronicle|标题|摘要] 与 4 段详版 [surv:chronicle|标题|概要|经过详情|结果变动]
-function applyBodyChronicleTags(state, tags, ctx = {}) {
-    const applied = [];
-    const mergeIntoId = typeof ctx?.mergeExpeditionChronicleId === 'string' ? ctx.mergeExpeditionChronicleId : '';
-    let mergedOnce = false;
-    for (const tag of Array.isArray(tags) ? tags : []) {
-        if (!tag || tag.kind !== 'chronicle') continue;
-        const parts = (tag.parts || []).map((p) => String(p || '').trim()).filter(Boolean);
-        const title = cleanText(parts[0] || '营地纪要', 90);
-        const overview = cleanText(parts[1] || title, 220);
-        const details = parts.length >= 3 ? cleanText(parts[2], 380) : '';
-        const impact = parts.length >= 4 ? cleanText(parts.slice(3).join('｜'), 180) : '';
-        const summary = cleanText([overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' '), 400);
-        const kind = /探险|亲征|搜刮|外出/.test(title)
-            ? 'expedition'
-            : (/事件|突发|火|渗漏|异响|求救|行商|电台|暗格/.test(title) ? 'event' : 'interaction');
-        const useMergeId = mergeIntoId && !mergedOnce && kind === 'expedition';
-        if (useMergeId) mergedOnce = true;
-        const rec = appendChronicleEntry(state, {
-            id: useMergeId ? mergeIntoId : `chr_tag_${ctx.turnId || 't'}_${tag.index}`,
-            kind,
-            day: state.clock?.day || 1,
-            slotName: state.clock?.slotName || '',
-            title,
-            overview,
-            details,
-            impact,
-            summary,
-            turnId: ctx.turnId || null,
-            ordinal: ctx.ordinal ?? null,
-            source: 'body-tag',
+// 供战斗开局装入战术背包（将 camp.tacticalBag 转换为 IGS combat engine 合法的 items 列表）
+function buildTacticalCombatItems(tacticalBag = null) {
+    if (!tacticalBag || typeof tacticalBag !== 'object') return [];
+    const out = [];
+    for (const recipe of CAMP_CRAFT_RECIPES) {
+        if (recipe.kind !== 'item' || !recipe.combatItem) continue;
+        const count = Math.min(recipe.maxStack || 3, Math.max(0, Math.floor(Number(tacticalBag[recipe.id]) || 0)));
+        if (count <= 0) continue;
+        out.push({
+            ...JSON.parse(JSON.stringify(recipe.combatItem)),
+            count,
+            recipeId: recipe.id,
         });
-        if (rec) applied.push(rec);
     }
-    return { applied };
+    return out;
 }
 
-__igsDefine(exports, "createInitialChroniclesState", () => createInitialChroniclesState);
-__igsDefine(exports, "appendChronicleEntry", () => appendChronicleEntry);
-__igsDefine(exports, "formatDelegatedExpeditionChronicle", () => formatDelegatedExpeditionChronicle);
-__igsDefine(exports, "formatLedExpeditionChronicle", () => formatLedExpeditionChronicle);
-__igsDefine(exports, "formatInteractionChronicle", () => formatInteractionChronicle);
-__igsDefine(exports, "extractAcuChroniclesFromTables", () => extractAcuChroniclesFromTables);
-__igsDefine(exports, "recallChroniclesForNpc", () => recallChroniclesForNpc);
-__igsDefine(exports, "applyChronicleAddOp", () => applyChronicleAddOp);
-__igsDefine(exports, "applyBodyChronicleTags", () => applyBodyChronicleTags);
+// 战后结算：消耗一次性热餐 Buff，并按 combat-report.used 扣减已用的战术道具
+function consumeCampCombatPrep(camp, usedList = []) {
+    if (!camp) return;
+    if (camp.battleBuff) {
+        camp.battleBuff = null;
+    }
+    if (!camp.tacticalBag || typeof camp.tacticalBag !== 'object') return;
+    for (const item of Array.isArray(usedList) ? usedList : []) {
+        const key = String(item?.resource || item?.itemId || '').trim();
+        const amt = Math.max(0, Math.floor(Number(item?.amount) || 0));
+        if (!key || amt <= 0) continue;
+        const matched = CAMP_CRAFT_RECIPES.find((r) => r.kind === 'item' && (r.id === key || r.itemId === key || `craft:${r.id}` === key));
+        if (matched && camp.tacticalBag[matched.id] > 0) {
+            camp.tacticalBag[matched.id] = Math.max(0, camp.tacticalBag[matched.id] - amt);
+            if (camp.tacticalBag[matched.id] <= 0) delete camp.tacticalBag[matched.id];
+        }
+    }
+}
+
+__igsDefine(exports, "getCraftRecipe", () => getCraftRecipe);
+__igsDefine(exports, "resolveRecipeCost", () => resolveRecipeCost);
+__igsDefine(exports, "canCraftRecipe", () => canCraftRecipe);
+__igsDefine(exports, "applyCampCraft", () => applyCampCraft);
+__igsDefine(exports, "buildTacticalCombatItems", () => buildTacticalCombatItems);
+__igsDefine(exports, "consumeCampCombatPrep", () => consumeCampCombatPrep);
+__igsDefine(exports, "CAMP_CRAFT_RECIPES", () => CAMP_CRAFT_RECIPES);
+__igsDefine(exports, "SUPPORTED_CRAFT_IDS", () => SUPPORTED_CRAFT_IDS);
 });
 __igsRegister("src/survival/expedition-planner.js", function(module, exports, require) {
 // 外出规划、本地遭遇战桥接与小队代行结算引擎（设计第 11 节 / 计划第 15 节）。
 // 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
 const { applyResourceChange, getResourceDefsMap } = require("src/survival/camp-engine.js");
-const { applySurvivorMeet, applySurvivorWounds, buildSurvivorSkillCharacter, deriveDefaultAbilities } = require("src/survival/survivor-engine.js");
+const { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities } = require("src/survival/survivor-engine.js");
+const { hasCornerstone } = require("src/survival/camp-orders.js");
 const { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } = require("src/survival/camp-chronicles.js");
 const { TIME_SLOTS } = require("src/survival/clock.js");
 const { buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
@@ -106037,6 +106915,139 @@ function rollLootBundle(dest, rand, mult = 1) {
 }
 
 const SURVIVOR_NAME_POOL = Object.freeze(['林晚', '周野', '沈青', '老陈', '阿九', '江宁', '韩澈', '白露', '唐骁', '许禾']);
+
+// Phase 4：确定性废土可招募访客档案库（外派小队带回 / 营地叩门事件均可稳定触发，保证 15 天内稳定扩编至 3~5 人）
+const WASTELAND_VISITOR_POOL = Object.freeze([
+    {
+        id: 'w_ajiu',
+        name: '阿九',
+        roleTitle: '拾荒技师',
+        gender: 'male',
+        appearance: '二十六岁精干青年，深褐短发，身穿机油斑驳的工装连体服，腰间挂满扳手与万用表',
+        bio: '擅长拆解旧时代发电机与焊接围墙铁板，在废车场独自硬撑了半年。',
+        abilities: { str: 12, dex: 13, con: 11, int: 14, wis: 11, cha: 10 },
+        picks: { base: 'masc_young', outfit: 'engineer', hair: 'short', gear: 'goggles' },
+        palette: { hair: '#3d3028' },
+        body: { height: 'average', build: 'average' },
+    },
+    {
+        id: 'w_xuhe',
+        name: '许禾',
+        roleTitle: '流浪医护',
+        gender: 'female',
+        appearance: '二十七岁清瘦女子，深棕低马尾，披着磨旧野战急救白大褂与灰色围巾，神情沉稳',
+        bio: '原诊所护士，背着半箱急救敷料沿旧国道巡游换粮，熟悉战伤清创。',
+        abilities: { str: 9, dex: 11, con: 10, int: 13, wis: 15, cha: 12 },
+        picks: { base: 'fem_young', outfit: 'medic', hair: 'ponytail', gear: 'scarf' },
+        palette: { hair: '#4a3224' },
+        body: { height: 'average', build: 'slim', bust: 'medium' },
+    },
+    {
+        id: 'w_chenmo',
+        name: '陈默',
+        roleTitle: '旧网电工',
+        gender: 'male',
+        appearance: '三十九岁沉默中年男子，黑灰寸头，深色绝缘夹克与耐磨手套，眉心常锁',
+        bio: '前变电站检修班长，对蓄电池、电台和电网维护手到擒来。',
+        abilities: { str: 11, dex: 11, con: 13, int: 15, wis: 12, cha: 8 },
+        picks: { base: 'masc_older', outfit: 'engineer', hair: 'short', gear: 'none' },
+        palette: { hair: '#2f3237' },
+        body: { height: 'tall', build: 'average' },
+    },
+    {
+        id: 'w_zhoulan',
+        name: '周岚',
+        roleTitle: '荒原猎手',
+        gender: 'female',
+        appearance: '二十四岁利落女猎手，乌黑齐耳短发，深绿战术防风披肩配便携短弩，眼神锐利',
+        bio: '常年追踪辐射狼群与荒原商路的斥候，擅长远征开路与伏击预警。',
+        abilities: { str: 11, dex: 15, con: 12, int: 10, wis: 13, cha: 10 },
+        picks: { base: 'fem_young', outfit: 'scout', hair: 'short', gear: 'scarf' },
+        palette: { hair: '#1f2226' },
+        body: { height: 'tall', build: 'slim', bust: 'medium' },
+    },
+    {
+        id: 'w_lintie',
+        name: '林铁',
+        roleTitle: '退役哨兵',
+        gender: 'male',
+        appearance: '四十五岁魁梧汉子，灰黑短茬发，旧军用防刺背心配帆布肩带，左颊一道浅疤',
+        bio: '曾在旧防线驻守的铁血老兵，守夜从不打盹，正面接敌极其可靠。',
+        abilities: { str: 14, dex: 11, con: 15, int: 9, wis: 12, cha: 9 },
+        picks: { base: 'masc_older', outfit: 'guard', hair: 'short', gear: 'none' },
+        palette: { hair: '#55585e' },
+        body: { height: 'tall', build: 'stocky' },
+    },
+    {
+        id: 'w_xiaan',
+        name: '夏安',
+        roleTitle: '废土农艺师',
+        gender: 'female',
+        appearance: '二十三岁温和女孩，栗色麻花辫，卡其帆布围裙与草帽挂在背上，指尖沾着泥土',
+        bio: '带着一袋耐旱菜种与土壤改良笔记的农学院毕业生，能让温室和菜圃翻倍增产。',
+        abilities: { str: 9, dex: 11, con: 11, int: 13, wis: 14, cha: 13 },
+        picks: { base: 'fem_young', outfit: 'farmer', hair: 'braid', gear: 'none' },
+        palette: { hair: '#6b4730' },
+        body: { height: 'average', build: 'average', bust: 'medium' },
+    },
+]);
+function spawnWastelandVisitor(state, config, { seed = 'visitor', initialFavor = 12, sourceNote = '外围探索' } = {}) {
+    if (!state?.survivors?.byId) return null;
+    const allLiving = Object.values(state.survivors.byId).filter(
+        (s) => s && s.status !== 'dead' && s.status !== 'hostile',
+    );
+    if (allLiving.length >= 6) return null;
+    const existingIds = new Set(Object.keys(state.survivors.byId));
+    const existingNames = new Set(Object.values(state.survivors.byId).map((s) => s?.name).filter(Boolean));
+    const candidates = WASTELAND_VISITOR_POOL.filter((v) => !existingIds.has(v.id) && !existingNames.has(v.name));
+    if (!candidates.length) return null;
+
+    const picked = candidates[hashFnv1a(`pick-visitor|${seed}`) % candidates.length];
+    const kitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
+    const rolled = rollRecipe(kit, { seed: `${seed}|${picked.id}`, gender: picked.gender });
+    const recipe = rolled?.recipe || {
+        kitId,
+        kitVersion: kitId === 'wasteland-v1' ? '4.0.0' : '2.0.0',
+        seed: `${seed}|${picked.id}`,
+        picks: picked.picks,
+        palette: picked.palette,
+        body: picked.body,
+    };
+
+    const res = applySurvivorMeet(state, config, {
+        v: 1,
+        op: 'survivor-meet',
+        survivorId: picked.id,
+        name: picked.name,
+        recipe,
+    }, { turnId: 'visitor-spawn', ordinal: 0 });
+    if (!res.ok || !res.survivor) return null;
+    const surv = res.survivor;
+    surv.roleTitle = picked.roleTitle;
+    surv.bio = picked.bio;
+    surv.appearance = picked.appearance;
+    surv.abilities = { ...picked.abilities };
+    surv.dims.好感 = Math.max(Number(surv.dims.好感) || 0, initialFavor + (hasCornerstone(state, 'cs_wasteland_repute') ? 12 : 0));
+    surv.dims.信任 = Math.max(Number(surv.dims.信任) || 0, 8);
+    attachFixedSpriteDescription(surv, kitId);
+
+    const day = state.clock?.day || 1;
+    appendChronicleEntry(state, {
+        id: `chr_vis_${picked.id}_d${day}`,
+        kind: 'interaction',
+        day,
+        title: `第${day}天·新访客「${picked.name}」抵达外围`,
+        overview: `${sourceNote}途中带回了流浪幸存者「${picked.name}」（${picked.roleTitle}）。`,
+        details: `${picked.bio} 目前暂居营地外围（初始好感 ${surv.dims.好感}），可在成员页送礼或交谈后正式招募入营。`,
+        impact: `新增可招募访客：${picked.name}（${picked.roleTitle}）`,
+        participants: [picked.name],
+        location: state.camp?.name || '营地外围',
+        outcome: 'visitor-arrived',
+        tags: ['新访客', '招募机会'],
+    });
+    return surv;
+}
 
 // 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId, kitId = 'wasteland-v2')
 function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v2') {
@@ -106414,7 +107425,8 @@ function settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore =
     const winChance = Math.min(0.95, Math.max(0.2, 0.45 + (ratio - 0.8) * 0.45));
     const succeeded = successRoll <= winChance;
 
-    const lootMult = succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) : 0.35;
+    const salvageMult = hasCornerstone(state, 'cs_salvage_masters') ? 1.25 : 1;
+    const lootMult = (succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) : 0.35) * salvageMult;
     const loot = dest ? rollLootBundle(dest, rand, lootMult) : {};
     for (const [resId, amt] of Object.entries(loot)) {
         applyResourceChange(state.camp, config, resId, amt);
@@ -106432,6 +107444,23 @@ function settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore =
         }
     }
 
+    // Phase 4：小队代行成功时按确定性概率带回在野可招募访客（成员 ≤ 2 时大幅保底提升至 60%，确保 15 天内稳定扩编至 3~5 人）
+    let broughtVisitor = null;
+    if (succeeded) {
+        const memberCount = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member').length;
+        const wildCount = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'wild').length;
+        const recruitRollChance = memberCount <= 2 && wildCount === 0
+            ? 0.65
+            : Math.max(Number(dest?.survivorChance) || 0.35, 0.38);
+        if (wildCount < 2 && rand() < recruitRollChance) {
+            broughtVisitor = spawnWastelandVisitor(state, config, {
+                seed: `deleg-vis|${exp.seed}|${exp.etaSlot}`,
+                initialFavor: 12,
+                sourceNote: `小队前往「${exp.destName}」代行`,
+            });
+        }
+    }
+
     exp.status = 'returned';
     const squadNames = resolveSquadDisplayNames(state, exp.squad);
     const lootSummary = Object.entries(loot)
@@ -106440,7 +107469,10 @@ function settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore =
     const casSummary = casualties.length
         ? `伤亡：${casualties.map((c) => `${state?.survivors?.byId?.[c.survivorId]?.name || c.survivorId}(${c.dead ? '阵亡' : '负伤'})`).join('、')}`
         : '全员无伤';
-    exp.summary = `外派小队（${squadNames.join('、')}）从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}，${casSummary}）。`;
+    const visSummary = broughtVisitor
+        ? `，并带回在野访客「${broughtVisitor.name}」（${broughtVisitor.roleTitle}，可在成员页互动招募）`
+        : '';
+    exp.summary = `外派小队（${squadNames.join('、')}）从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}，${casSummary}${visSummary}）。`;
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(exp.summary);
 
@@ -106458,7 +107490,7 @@ function settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore =
     appendChronicleEntry(state, chronicle);
     exp.chronicleId = chronicle.id;
 
-    return { expId: exp.expId, succeeded, loot, casualties, summary: exp.summary, chronicle };
+    return { expId: exp.expId, succeeded, loot, casualties, broughtVisitor, summary: exp.summary, chronicle };
 }
 
 // 4. 小队代行到期结算：按战力分 × 危险档位确定性结算收获与伤亡，并在下一回合 brief 与纪要账本中记录
@@ -106687,6 +107719,7 @@ function buildLedExpeditionCommandPrompt({
 }
 
 __igsDefine(exports, "computeExpeditionCombatId", () => computeExpeditionCombatId);
+__igsDefine(exports, "spawnWastelandVisitor", () => spawnWastelandVisitor);
 __igsDefine(exports, "planExpedition", () => planExpedition);
 __igsDefine(exports, "applyExpeditionDepart", () => applyExpeditionDepart);
 __igsDefine(exports, "buildEncounterContext", () => buildEncounterContext);
@@ -106699,14 +107732,16 @@ __igsDefine(exports, "applyBodyExpeditionReturnTags", () => applyBodyExpeditionR
 __igsDefine(exports, "formatExpeditionScopedBrief", () => formatExpeditionScopedBrief);
 __igsDefine(exports, "buildLedExpeditionDepartPrompt", () => buildLedExpeditionDepartPrompt);
 __igsDefine(exports, "buildLedExpeditionCommandPrompt", () => buildLedExpeditionCommandPrompt);
+__igsDefine(exports, "WASTELAND_VISITOR_POOL", () => WASTELAND_VISITOR_POOL);
 });
 __igsRegister("src/survival/camp-events.js", function(module, exports, require) {
-// 营地每日概率特殊事件纯函数引擎（地图特殊气泡 + 点击触发正文与填表 + 忽略变动后果）：
-// - 每日按确定性种子概率刷出紧急事件、NPC 主动邀约或废土奇遇；
-// - 地图上亮起特殊气泡；点击前往后记录 event-trigger 并进入酒馆正文生成与正常填表；
-// - 若放任不管（跨日过期或主动忽略），自动结算资源/士气/好感变动并写入纪要。
+// 营地每日概率特殊事件纯函数引擎（地图特殊气泡 + 零等待多选决策卡 / IGS 亲赴剧情 + 忽略变动后果）：
+// - Phase 5 升级：18 个废土事件模板，每个事件都内置 2~3 个零等待战术/道德抉择（event-resolve）+「进入剧情亲自处理」；
+// - 同伴日常闲聊气泡（npc_visit）忽略/跳过零惩罚，杜绝逼玩家反复等副模型；
 // - 严禁导入 visual / host / core。
 const { applyResourceChange, getResourceDefsMap } = require("src/survival/camp-engine.js");
+const { resolveCampResourceId } = require("src/survival/survivor-engine.js");
+const { spawnWastelandVisitor } = require("src/survival/expedition-planner.js");
 const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
 const { applyAutonomousEventResolution, evaluateAutonomousEventHandling } = require("src/survival/camp-npc-autonomy.js");
 function hashFnv1a(str) {
@@ -106747,6 +107782,21 @@ const URGENT_TEMPLATES = Object.freeze([
         xPct: 50,
         yPct: 64,
         onIgnore: { resources: { water: -3 }, morale: -4, note: '渗漏未及时处理，损失 3 份净水，营地士气下降。' },
+        choices: [
+            {
+                id: 'weld_patch',
+                label: '耗废铁焊接加固',
+                desc: '废铁 -2 → 保住水源，净水 +2、士气 +2',
+                cost: { scrap: 2 },
+                effects: { resources: { water: 2 }, morale: 2 },
+            },
+            {
+                id: 'quick_tie',
+                label: '布条紧急绑扎',
+                desc: '零消耗 → 勉强止漏，损失净水 -1',
+                effects: { resources: { water: -1 } },
+            },
+        ],
     },
     {
         code: 'perimeter_noise',
@@ -106758,6 +107808,21 @@ const URGENT_TEMPLATES = Object.freeze([
         xPct: 50,
         yPct: 22,
         onIgnore: { resources: { wood: -2, scrap: -2 }, morale: -5, note: '放任外围异响不管，夜里被摸走部分建材，众人不安。' },
+        choices: [
+            {
+                id: 'warning_flare',
+                label: '布设绊雷驱逐',
+                desc: '废铁 -1 → 士气 +3、下次袭击威胁 -3',
+                cost: { scrap: 1 },
+                effects: { morale: 3, raidWeaken: 3 },
+            },
+            {
+                id: 'silent_watch',
+                label: '静默暗哨记录动向',
+                desc: '零消耗 → 摸清敌情，下次袭击威胁 -2',
+                effects: { morale: 1, raidWeaken: 2 },
+            },
+        ],
     },
     {
         code: 'injured_knocker',
@@ -106768,7 +107833,29 @@ const URGENT_TEMPLATES = Object.freeze([
         anchorId: 'south-gate',
         xPct: 45,
         yPct: 79,
-        onIgnore: { morale: -5, note: '无人理会门外求救声，次日人已消失，营地气氛沉闷。' },
+        onIgnore: { morale: -4, note: '无人理会门外求救声，次日人已消失，营地气氛沉闷。' },
+        choices: [
+            {
+                id: 'rescue_in',
+                label: '耗药救治并留宿外围',
+                desc: '药品 -1 → 士气 +4，接纳 1 名在野访客（高好感可招募）',
+                cost: { medicine: 1 },
+                effects: { morale: 4, spawnVisitor: { initialFavor: 18, sourceNote: '南门救治伤员' } },
+            },
+            {
+                id: 'give_food',
+                label: '递上口粮指明安全路',
+                desc: '口粮 -2 → 士气 +2、废铁 +2（对方以零件致谢）',
+                cost: { food: 2 },
+                effects: { resources: { scrap: 2 }, morale: 2 },
+            },
+            {
+                id: 'turn_away',
+                label: '紧闭栅门戒备驱离',
+                desc: '零消耗 → 规避隐患，士气 -2',
+                effects: { morale: -2 },
+            },
+        ],
     },
     {
         code: 'hearth_spark',
@@ -106780,6 +107867,128 @@ const URGENT_TEMPLATES = Object.freeze([
         xPct: 74,
         yPct: 42,
         onIgnore: { resources: { wood: -4 }, morale: -4, note: '火星引燃了边缘柴垛，白白烧毁 4 根木材。' },
+        choices: [
+            {
+                id: 'douse_water',
+                label: '提水彻底浇灭',
+                desc: '净水 -2 → 保住全部木材，士气 +2',
+                cost: { water: 2 },
+                effects: { morale: 2 },
+            },
+            {
+                id: 'pull_logs',
+                label: '抢搬外层干柴隔离',
+                desc: '零消耗 → 烧损木材 -2，士气 +1',
+                effects: { resources: { wood: -2 }, morale: 1 },
+            },
+        ],
+    },
+    {
+        code: 'raider_scout_extort',
+        badgeLabel: '探子勒索',
+        title: '铁锈帮斥候在闸口叫嚣索粮',
+        summary: '两名铁锈帮探子堵在铁丝网外敲打铁桶，声称交粮就能“少吃苦头”。',
+        anchorType: 'coord',
+        anchorId: 'north-gate',
+        xPct: 58,
+        yPct: 24,
+        onIgnore: { resources: { food: -2 }, morale: -5, note: '探子临走前破坏了外围铁网并带走警戒哨的干粮。' },
+        choices: [
+            {
+                id: 'drive_out',
+                label: '亮枪强硬驱离并缴械',
+                desc: '零消耗 → 废铁 +3、士气 +4（震慑铁锈帮）',
+                effects: { resources: { scrap: 3 }, morale: 4 },
+            },
+            {
+                id: 'bribe_intel',
+                label: '抛粮套取主攻路线',
+                desc: '口粮 -3 → 摸清进攻路线，下次袭击威胁 -5',
+                cost: { food: 3 },
+                effects: { raidWeaken: 5, morale: -1 },
+            },
+        ],
+    },
+    {
+        code: 'water_taint',
+        badgeLabel: '水源浑浊',
+        title: '蓄水池底部泛起灰渣异味',
+        summary: '酸雨尘灰顺着铁皮檐渗进蓄水桶，直接饮用恐引发腹泻。',
+        anchorType: 'lot',
+        anchorId: 'lot-1b',
+        xPct: 48,
+        yPct: 62,
+        onIgnore: { resources: { water: -4 }, morale: -4, note: '未及时过滤导致一桶存水报废。' },
+        choices: [
+            {
+                id: 'med_purify',
+                label: '投放净水消毒片',
+                desc: '药品 -1 → 净水 +5、士气 +3',
+                cost: { medicine: 1 },
+                effects: { resources: { water: 5 }, morale: 3 },
+            },
+            {
+                id: 'boil_wood',
+                label: '生火煮沸沉淀过滤',
+                desc: '木材 -3 → 净水 +3、士气 +1',
+                cost: { wood: 3 },
+                effects: { resources: { water: 3 }, morale: 1 },
+            },
+        ],
+    },
+    {
+        code: 'storm_shoring',
+        badgeLabel: '暴雨抢修',
+        title: '雷暴逼近·外围掩体需紧急加固',
+        summary: '狂风掀松了外围木桩，若趁风头抢修不仅能稳固防线，还能顺手焊出一批铁蒺藜。',
+        anchorType: 'lot',
+        anchorId: 'lot-1d',
+        xPct: 52,
+        yPct: 26,
+        onIgnore: { resources: { wood: -3 }, morale: -3, note: '暴雨冲垮了一段挡风木栅，损耗 3 根木材。' },
+        choices: [
+            {
+                id: 'weld_caltrops',
+                label: '钢筋抢修并焊制铁蒺藜',
+                desc: '木材 -3、废铁 -2 → 士气 +4，获「铁蒺藜阵×1」入战术包',
+                cost: { wood: 3, scrap: 2 },
+                effects: { morale: 4, craftItem: 'caltrops' },
+            },
+            {
+                id: 'tarp_cover',
+                label: '拉帆布简易防雨',
+                desc: '木材 -1 → 平安度过暴雨',
+                cost: { wood: 1 },
+                effects: { morale: 1 },
+            },
+        ],
+    },
+    {
+        code: 'refugee_shelter',
+        badgeLabel: '风沙避难',
+        title: '沙尘暴前夕有流浪拾荒者求借宿',
+        summary: '黄沙遮天蔽日，一名熟悉周边废墟的独行旅人在路口高声请求进棚避风。',
+        anchorType: 'coord',
+        anchorId: 'east-gate',
+        xPct: 76,
+        yPct: 56,
+        onIgnore: { morale: -2, note: '独行旅人顶着风沙独自离开，营地众人心有不忍。' },
+        choices: [
+            {
+                id: 'host_traveler',
+                label: '腾出角落并提供水粮',
+                desc: '口粮 -2、净水 -2 → 士气 +4，结识 1 名可招募新访客',
+                cost: { food: 2, water: 2 },
+                effects: { morale: 4, spawnVisitor: { initialFavor: 16, sourceNote: '风沙夜收留旅人' } },
+            },
+            {
+                id: 'trade_shelter',
+                label: '以避风换取废墟废料',
+                desc: '净水 -1 → 废铁 +4、木材 +3',
+                cost: { water: 1 },
+                effects: { resources: { scrap: 4, wood: 3 }, morale: 1 },
+            },
+        ],
     },
 ]);
 
@@ -106789,21 +107998,66 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
         badgeSuffix: '找你聊聊',
         titleTpl: '{npc}端着热茶找你歇脚',
         summaryTpl: '{npc}难得偷闲，在火塘边朝你招手想一起坐会儿闲聊。',
-        onIgnore: { favorDelta: -4, morale: -2, noteTpl: '一直没去赴约，{npc}等久了有些失落。' },
+        // Phase 5：日常气泡跳过零惩罚！
+        onIgnore: { favorDelta: 0, morale: 0, noteTpl: '{npc}见你正忙于营地调度，笑着摆摆手改日再聊。' },
+        choices: [
+            {
+                id: 'tea_break',
+                label: '坐下喝口热茶聊聊',
+                desc: '零消耗 → 对方好感 +4、营地士气 +2',
+                effects: { favorDelta: 4, morale: 2 },
+            },
+            {
+                id: 'share_ration',
+                label: '顺手分份加餐干粮',
+                desc: '口粮 -1 → 对方好感 +7、营地士气 +3',
+                cost: { food: 1 },
+                effects: { favorDelta: 7, morale: 3 },
+            },
+        ],
     },
     {
         code: 'npc_find',
         badgeSuffix: '有新发现',
         titleTpl: '{npc}拉你去看刚翻出的旧物件',
         summaryTpl: '{npc}在废墟砖缝里摸出样稀罕东西，兴冲冲想先拿给你瞧瞧。',
-        onIgnore: { favorDelta: -3, morale: -1, noteTpl: '{npc}见你抽不开身，只好默默把东西收了起来。' },
+        onIgnore: { favorDelta: 0, morale: 0, noteTpl: '{npc}把翻出的零件顺手放进了公用工具箱。' },
+        choices: [
+            {
+                id: 'salvage_parts',
+                label: '一起拆解整理入库',
+                desc: '零消耗 → 废铁 +3、对方好感 +4',
+                effects: { resources: { scrap: 3 }, favorDelta: 4 },
+            },
+            {
+                id: 'gift_keep',
+                label: '让对方留作纪念',
+                desc: '零消耗 → 对方好感 +6、营地士气 +2',
+                effects: { favorDelta: 6, morale: 2 },
+            },
+        ],
     },
     {
         code: 'npc_confide',
         badgeSuffix: '想谈心事',
         titleTpl: '{npc}神色犹豫，想私下跟你说几句话',
         summaryTpl: '{npc}站在角落张望了半天，似乎有关于营地或过往的心事。',
-        onIgnore: { favorDelta: -5, morale: -3, noteTpl: '{npc}憋了一肚子话没处说，情绪变得低落疏离。' },
+        onIgnore: { favorDelta: 0, morale: 0, noteTpl: '{npc}见你事务缠身，点点头先回岗位忙活了。' },
+        choices: [
+            {
+                id: 'listen_warm',
+                label: '耐心倾听并安抚',
+                desc: '零消耗 → 对方好感 +5、营地士气 +3',
+                effects: { favorDelta: 5, morale: 3 },
+            },
+            {
+                id: 'toast_water',
+                label: '递杯净水许下承诺',
+                desc: '净水 -1 → 对方好感 +8、营地士气 +3',
+                cost: { water: 1 },
+                effects: { favorDelta: 8, morale: 3 },
+            },
+        ],
     },
 ]);
 
@@ -106817,31 +108071,208 @@ const ANOMALY_TEMPLATES = Object.freeze([
         anchorId: 'lot-core',
         xPct: 50,
         yPct: 41,
-        onIgnore: { morale: -2, note: '没来得及调频记录，电台信号彻底沉寂。' },
+        onIgnore: { morale: -1, note: '没来得及调频记录，电台信号彻底沉寂。' },
+        choices: [
+            {
+                id: 'decode_raider',
+                label: '破译铁锈帮加密频段',
+                desc: '零消耗 → 摸清动向，下次袭击威胁 -4、士气 +2',
+                effects: { raidWeaken: 4, morale: 2 },
+            },
+            {
+                id: 'broadcast_beacon',
+                label: '回发营地坐标引导游民',
+                desc: '净水 -1 → 吸引 1 名在野访客前来投靠（好感 15）',
+                cost: { water: 1 },
+                effects: { morale: 2, spawnVisitor: { initialFavor: 15, sourceNote: '电台呼号引导' } },
+            },
+            {
+                id: 'strip_radio',
+                label: '拆解备用电子元件',
+                desc: '零消耗 → 废铁 +4、电力 +1',
+                effects: { resources: { scrap: 4, power: 1 } },
+            },
+        ],
     },
     {
         code: 'wandering_trader',
         badgeLabel: '行商招手',
         title: '独行拾荒行商在西口停下脚步',
-        summary: '一名背着铁皮箱的行商冲营地挥手，似乎愿意以物易物或透露消息。',
+        summary: '一名背着铁皮箱的行商冲营地挥手，愿意以物易物或出售情报。',
         anchorType: 'coord',
         anchorId: 'west-gate',
         xPct: 24,
         yPct: 60,
         onIgnore: { morale: -1, note: '无人出面交涉，行商摇摇头转身消失在风沙里。' },
+        choices: [
+            {
+                id: 'buy_meds',
+                label: '以废铁换购野战药品',
+                desc: '废铁 -4 → 药品 +2',
+                cost: { scrap: 4 },
+                effects: { resources: { medicine: 2 } },
+            },
+            {
+                id: 'buy_rations',
+                label: '以木材换购口粮净水',
+                desc: '木材 -4 → 口粮 +4、净水 +3',
+                cost: { wood: 4 },
+                effects: { resources: { food: 4, water: 3 } },
+            },
+            {
+                id: 'buy_intel',
+                label: '用口粮买下铁锈帮情报',
+                desc: '口粮 -2 → 下次袭击威胁 -5、士气 +2',
+                cost: { food: 2 },
+                effects: { raidWeaken: 5, morale: 2 },
+            },
+        ],
     },
     {
         code: 'cellar_crack',
         badgeLabel: '旧窖暗格',
         title: '砖窖墙脚塌开一道暗格缝隙',
-        summary: '碎砖滑落后露出一截带锁铁盒，不知里面封着补给还是隐患。',
+        summary: '碎砖滑落后露出一截带锁铁盒，不知里面封着补给还是军火零件。',
         anchorType: 'lot',
         anchorId: 'lot-1c',
         xPct: 26,
         yPct: 42,
         onIgnore: { morale: -1, note: '夜风灌塌了残墙，暗格再次被碎石掩埋。' },
+        choices: [
+            {
+                id: 'pry_supplies',
+                label: '撬开取出罐头与金属件',
+                desc: '零消耗 → 废铁 +4、口粮 +3',
+                effects: { resources: { scrap: 4, food: 3 } },
+            },
+            {
+                id: 'salvage_grenade',
+                label: '组装盒内黑火药雷管',
+                desc: '废铁 -1 → 获「废土破片雷×1」入战术包',
+                cost: { scrap: 1 },
+                effects: { craftItem: 'frag_grenade', morale: 2 },
+            },
+        ],
+    },
+    {
+        code: 'black_market_intel',
+        badgeLabel: '黑市情报',
+        title: '拾荒线人送来一封密信',
+        summary: '旧国道茶摊的线人留下一份手绘地图，标出了铁锈帮先锋队的补给盲点。',
+        anchorType: 'coord',
+        anchorId: 'south-gate',
+        xPct: 38,
+        yPct: 74,
+        onIgnore: { morale: -1, note: '线人久等不至，收起信封自行离去。' },
+        choices: [
+            {
+                id: 'pay_map',
+                label: '付酬买下完整布防图',
+                desc: '口粮 -2、废铁 -2 → 下次袭击威胁 -6、士气 +3',
+                cost: { food: 2, scrap: 2 },
+                effects: { raidWeaken: 6, morale: 3 },
+            },
+            {
+                id: 'trade_stim',
+                label: '换购一支军用肾上腺素针',
+                desc: '废铁 -3 → 获「肾上腺素针×1」入战术包',
+                cost: { scrap: 3 },
+                effects: { craftItem: 'stim_shot' },
+            },
+        ],
+    },
+    {
+        code: 'ammo_crate',
+        badgeLabel: '锈蚀军火箱',
+        title: '塌方沟渠冲出一口军绿铁箱',
+        summary: '箱角虽已锈烂，内部防潮垫里仍躺着完好的火工品与紧固件。',
+        anchorType: 'lot',
+        anchorId: 'lot-1a',
+        xPct: 70,
+        yPct: 48,
+        onIgnore: { morale: -1, note: '泥浆很快把铁箱重新淹没。' },
+        choices: [
+            {
+                id: 'pack_frag',
+                label: '改制废土破片雷入包',
+                desc: '零消耗 → 获「废土破片雷×1」入战术包、废铁 +2',
+                effects: { craftItem: 'frag_grenade', resources: { scrap: 2 } },
+            },
+            {
+                id: 'salvage_all',
+                label: '全套拆作营地建材',
+                desc: '零消耗 → 废铁 +5、木材 +3',
+                effects: { resources: { scrap: 5, wood: 3 } },
+            },
+        ],
+    },
+    {
+        code: 'drifter_tech',
+        badgeLabel: '流浪技师',
+        title: '背着焊枪的流浪技师路过营火',
+        summary: '他打量着你的围墙与工棚，提议帮营地调校电路，或交换一批战术烟雾弹。',
+        anchorType: 'coord',
+        anchorId: 'west-gate',
+        xPct: 28,
+        yPct: 54,
+        onIgnore: { morale: -1, note: '技师喝完自带的冷水便背起焊枪继续赶路。' },
+        choices: [
+            {
+                id: 'invite_tech',
+                label: '资助零件邀其暂留营地',
+                desc: '废铁 -3 → 电力 +2，结识 1 名可招募新访客',
+                cost: { scrap: 3 },
+                effects: { resources: { power: 2 }, morale: 2, spawnVisitor: { initialFavor: 16, sourceNote: '营火结识技师' } },
+            },
+            {
+                id: 'trade_smoke',
+                label: '以口粮换取烟雾遮蔽弹',
+                desc: '口粮 -2 → 获「烟雾遮蔽弹×1」入战术包',
+                cost: { food: 2 },
+                effects: { craftItem: 'smoke_bomb' },
+            },
+        ],
+    },
+    {
+        code: 'night_watch_bond',
+        badgeLabel: '火塘夜话',
+        title: '入夜火塘边众人围坐闲谈',
+        summary: '难得风平浪静，留守的伙伴们把最后几块干柴架上火塘，聊起灾变前的旧事。',
+        anchorType: 'lot',
+        anchorId: 'lot-core',
+        xPct: 50,
+        yPct: 45,
+        onIgnore: { morale: -1, note: '夜深后大家各自歇息，错过了难得的围炉夜话。' },
+        choices: [
+            {
+                id: 'warm_broth',
+                label: '煮一锅热汤犒劳全员',
+                desc: '口粮 -1、净水 -1 → 全员好感 +4、营地士气 +5',
+                cost: { food: 1, water: 1 },
+                effects: { allMemberFavorDelta: 4, morale: 5 },
+            },
+            {
+                id: 'patrol_logs',
+                label: '顺路巡逻整理外围柴垛',
+                desc: '零消耗 → 木材 +2、营地士气 +2',
+                effects: { resources: { wood: 2 }, morale: 2 },
+            },
+        ],
     },
 ]);
+
+const ALL_TEMPLATES_BY_CODE = Object.freeze(
+    Object.fromEntries(
+        [...URGENT_TEMPLATES, ...NPC_VISIT_TEMPLATES, ...ANOMALY_TEMPLATES].map((t) => [t.code, t]),
+    ),
+);
+const SPECIAL_EVENT_TEMPLATE_COUNT = Object.keys(ALL_TEMPLATES_BY_CODE).length;
+function getEventChoices(ev) {
+    if (!ev) return [];
+    if (Array.isArray(ev.choices) && ev.choices.length) return ev.choices;
+    const tpl = ALL_TEMPLATES_BY_CODE[ev.code];
+    return Array.isArray(tpl?.choices) ? tpl.choices : [];
+}
 
 function getActiveExpeditionMemberSet(state) {
     const out = new Set();
@@ -106869,9 +108300,9 @@ function rollDailySpecialEvent(state, config, { sessionId = 'default', day = 1, 
     if (existingActive.length >= 2) return null;
 
     const rand = createPrng(`special-event|${sessionId}|day-${targetDay}`);
-    // 每天约 65% 概率触发特殊气泡；第 2 天（首次正式进入营地日常）保底刷出 1 个以便体验鲜活营地
+    // 每天约 68% 概率触发特殊气泡；第 2 天保底刷出 1 个以便体验鲜活营地
     const roll = rand();
-    const shouldSpawn = force || targetDay === 2 || roll < 0.65;
+    const shouldSpawn = force || targetDay === 2 || roll < 0.68;
     if (!shouldSpawn) return null;
 
     const outIds = getActiveExpeditionMemberSet(state);
@@ -106881,8 +108312,8 @@ function rollDailySpecialEvent(state, config, { sessionId = 'default', day = 1, 
 
     const kindRoll = rand();
     let kind = 'urgent';
-    if (presentNpcs.length > 0 && kindRoll < 0.44) kind = 'npc_visit';
-    else if (kindRoll < 0.74) kind = 'urgent';
+    if (presentNpcs.length > 0 && kindRoll < 0.28) kind = 'npc_visit';
+    else if (kindRoll < 0.66) kind = 'urgent';
     else kind = 'anomaly';
 
     const eventId = `ev_d${targetDay}_${kind}_${Math.floor(rand() * 9000 + 1000)}`;
@@ -106908,9 +108339,10 @@ function rollDailySpecialEvent(state, config, { sessionId = 'default', day = 1, 
             xPct: 50,
             yPct: 45,
             status: 'active',
+            choices: tpl.choices.map((c) => structuredClone(c)),
             onIgnore: {
-                favorDelta: tpl.onIgnore.favorDelta || -4,
-                morale: tpl.onIgnore.morale || -2,
+                favorDelta: tpl.onIgnore.favorDelta ?? 0,
+                morale: tpl.onIgnore.morale ?? 0,
                 resources: null,
                 note: tpl.onIgnore.noteTpl.replace(/\{npc\}/g, npcName),
             },
@@ -106933,6 +108365,7 @@ function rollDailySpecialEvent(state, config, { sessionId = 'default', day = 1, 
             xPct: tpl.xPct,
             yPct: tpl.yPct,
             status: 'active',
+            choices: tpl.choices.map((c) => structuredClone(c)),
             onIgnore: { ...tpl.onIgnore },
         };
     } else {
@@ -106953,8 +108386,9 @@ function rollDailySpecialEvent(state, config, { sessionId = 'default', day = 1, 
             xPct: tpl.xPct,
             yPct: tpl.yPct,
             status: 'active',
+            choices: tpl.choices.map((c) => structuredClone(c)),
             onIgnore: {
-                morale: tpl.onIgnore.morale || -4,
+                morale: tpl.onIgnore.morale ?? -4,
                 resources: tpl.onIgnore.resources ? { ...tpl.onIgnore.resources } : null,
                 note: tpl.onIgnore.note,
             },
@@ -106963,6 +108397,153 @@ function rollDailySpecialEvent(state, config, { sessionId = 'default', day = 1, 
 
     state.events.byId[eventId] = record;
     return record;
+}
+
+function resolveEventResKey(camp, config, rawKey) {
+    if (rawKey === 'medicine' || rawKey === 'meds') {
+        return resolveCampResourceId(camp, config, ['medicine', 'meds'], '药品');
+    }
+    return rawKey;
+}
+
+const CRAFT_ITEM_LABEL_MAP = Object.freeze({
+    frag_grenade: '废土破片雷',
+    caltrops: '铁蒺藜阵',
+    stim_shot: '肾上腺素针',
+    smoke_bomb: '烟雾遮蔽弹',
+});
+
+// Phase 5：零等待多选事件决策结算（event-resolve op）
+function applyEventResolveOp(state, config, op, ctx = {}) {
+    if (!state.events) state.events = createInitialEventsState();
+    const ev = state.events.byId[op.eventId];
+    if (!ev) return { ok: false, reason: 'event-not-found', message: `特殊事件不存在：${op.eventId}` };
+    if (ev.status !== 'active') return { ok: true, event: ev, alreadyHandled: true };
+
+    const choices = getEventChoices(ev);
+    const choice = choices.find((c) => c.id === op.choiceId) || null;
+    if (!choice) {
+        return { ok: false, reason: 'event-choice-not-found', message: `未找到事件选项：${op.choiceId}` };
+    }
+
+    const camp = state.camp;
+    const resDefs = getResourceDefsMap(config);
+
+    // 1. 校验并扣除消耗
+    const resolvedCosts = {};
+    for (const [rawKey, rawNeed] of Object.entries(choice.cost || {})) {
+        const need = Number(rawNeed) || 0;
+        if (need <= 0) continue;
+        const resKey = resolveEventResKey(camp, config, rawKey);
+        const have = Number(camp?.resources?.[resKey]) || 0;
+        if (have + 1e-9 < need) {
+            return {
+                ok: false,
+                reason: 'insufficient-resources',
+                missing: resKey,
+                message: `${resDefs.get(resKey)?.name || resKey}不足（需要 ${need}，当前 ${Math.floor(have)}）`,
+            };
+        }
+        resolvedCosts[resKey] = need;
+    }
+
+    const impactBits = [];
+    for (const [resKey, need] of Object.entries(resolvedCosts)) {
+        applyResourceChange(camp, config, resKey, -need);
+        impactBits.push(`${resDefs.get(resKey)?.name || resKey}-${need}`);
+    }
+
+    // 2. 结算收益与后果
+    const eff = choice.effects || {};
+    for (const [rawKey, rawDelta] of Object.entries(eff.resources || {})) {
+        const delta = Number(rawDelta) || 0;
+        if (delta === 0) continue;
+        const resKey = resolveEventResKey(camp, config, rawKey);
+        if (Object.prototype.hasOwnProperty.call(camp?.resources || {}, resKey)) {
+            applyResourceChange(camp, config, resKey, delta);
+            impactBits.push(`${resDefs.get(resKey)?.name || resKey}${delta > 0 ? `+${delta}` : delta}`);
+        }
+    }
+    if (Number.isFinite(Number(eff.morale)) && Number(eff.morale) !== 0 && camp) {
+        const mDelta = Math.round(Number(eff.morale));
+        camp.morale = Math.max(0, Math.min(100, Math.round((Number(camp.morale) || 60) + mDelta)));
+        impactBits.push(`士气${mDelta > 0 ? `+${mDelta}` : mDelta}`);
+    }
+    if (ev.npcId && Number.isFinite(Number(eff.favorDelta)) && Number(eff.favorDelta) !== 0) {
+        const surv = state.survivors?.byId?.[ev.npcId];
+        if (surv && surv.dims) {
+            const fDelta = Math.round(Number(eff.favorDelta));
+            surv.dims.好感 = Math.max(-100, Math.min(100, (Number(surv.dims.好感) || 0) + fDelta));
+            surv.dims.信任 = Math.max(-100, Math.min(100, (Number(surv.dims.信任) || 0) + Math.max(1, Math.round(fDelta * 0.5))));
+            impactBits.push(`${surv.name}好感${fDelta > 0 ? `+${fDelta}` : fDelta}`);
+        }
+    }
+    if (Number.isFinite(Number(eff.allMemberFavorDelta)) && Number(eff.allMemberFavorDelta) !== 0) {
+        const fDelta = Math.round(Number(eff.allMemberFavorDelta));
+        let affected = 0;
+        for (const s of Object.values(state.survivors?.byId || {})) {
+            if (s && s.id !== 'lead' && s.status === 'member' && s.dims) {
+                s.dims.好感 = Math.max(-100, Math.min(100, (Number(s.dims.好感) || 0) + fDelta));
+                affected += 1;
+            }
+        }
+        if (affected > 0) impactBits.push(`全员好感${fDelta > 0 ? `+${fDelta}` : fDelta}`);
+    }
+    if (Number.isFinite(Number(eff.raidWeaken)) && Number(eff.raidWeaken) > 0 && camp) {
+        const w = Math.round(Number(eff.raidWeaken));
+        camp.nextRaidWeaken = Math.min(15, (Number(camp.nextRaidWeaken) || 0) + w);
+        impactBits.push(`下次袭击威胁-${w}`);
+    }
+    if (eff.craftItem && camp) {
+        if (!camp.tacticalBag || typeof camp.tacticalBag !== 'object') camp.tacticalBag = {};
+        camp.tacticalBag[eff.craftItem] = Math.min(3, (Number(camp.tacticalBag[eff.craftItem]) || 0) + 1);
+        impactBits.push(`战术包+${CRAFT_ITEM_LABEL_MAP[eff.craftItem] || eff.craftItem}`);
+    }
+    let spawnedVisitor = null;
+    if (eff.spawnVisitor) {
+        spawnedVisitor = spawnWastelandVisitor(state, config, {
+            seed: `ev-vis|${ev.id}|${choice.id}`,
+            initialFavor: Number(eff.spawnVisitor.initialFavor) || 15,
+            sourceNote: eff.spawnVisitor.sourceNote || ev.title,
+        });
+        if (spawnedVisitor) {
+            impactBits.push(`新访客「${spawnedVisitor.name}」抵达营地外围`);
+        } else if (camp) {
+            // 营地人手已满时的慷慨回礼
+            applyResourceChange(camp, config, 'scrap', 4);
+            applyResourceChange(camp, config, 'food', 3);
+            impactBits.push('旅人赠礼：废铁+4、口粮+3');
+        }
+    }
+
+    ev.status = 'resolved';
+    ev.resolution = choice.label;
+    ev.chosenId = choice.id;
+    state.events.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+
+    const impactText = impactBits.join('、') || '稳妥处置';
+    const day = state.clock?.day || ev.day || 1;
+    const summaryLine = `[事件决策] ${ev.title} → 「${choice.label}」（${impactText}）`;
+    if (!state.pendingBriefLines) state.pendingBriefLines = [];
+    state.pendingBriefLines.push(summaryLine);
+
+    appendChronicleEntry(state, {
+        id: `chr_ev_res_${ev.id}_${choice.id}`,
+        kind: 'event',
+        day,
+        slotName: state.clock?.slotName || '',
+        title: `第${day}天·处置「${ev.badgeLabel || ev.title}」`,
+        overview: `面对「${ev.title}」，营长当机立断选择「${choice.label}」。`,
+        details: `${ev.summary || ev.title} 决策结果：${impactText}。`,
+        impact: impactText,
+        participants: [ev.npcName, spawnedVisitor?.name].filter(Boolean),
+        location: camp?.name || '据点',
+        outcome: 'resolved',
+        tags: ['即时决策', ev.kind === 'urgent' ? '突发险情' : '营地事件'],
+        source: 'special-event',
+    });
+
+    return { ok: true, event: ev, choice, impactText, spawnedVisitor };
 }
 
 function applyIgnoreConsequence(state, config, ev, reasonNote = '') {
@@ -106991,13 +108572,16 @@ function applyIgnoreConsequence(state, config, ev, reasonNote = '') {
     }
 
     const note = pen.note || `未处理「${ev.title}」，引发了连锁变动。`;
-    const impactText = effects.length ? effects.join('、') : '营地士气受挫';
+    const isZeroPenalty = effects.length === 0 && ev.kind !== 'urgent';
+    const impactText = effects.length ? effects.join('、') : (isZeroPenalty ? '无损耗（改日再叙）' : '营地士气受挫');
     const effectStr = effects.length ? `（${impactText}）` : '';
     const line = `[未处理事件] ${ev.title}：${note}${effectStr}`;
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
-    state.pendingBriefLines.push(line);
+    if (!isZeroPenalty) state.pendingBriefLines.push(line);
 
-    const overview = `「${ev.title}」未能及时处置，最终引发据点变动。`;
+    const overview = isZeroPenalty
+        ? `「${ev.title}」暂且搁置，未产生负面损耗。`
+        : `「${ev.title}」未能及时处置，最终引发据点变动。`;
     const details = `${ev.summary || ev.title}${reasonNote ? ` ${reasonNote}` : ''} ${note}`.trim();
 
     appendChronicleEntry(state, {
@@ -107005,7 +108589,7 @@ function applyIgnoreConsequence(state, config, ev, reasonNote = '') {
         kind: 'event',
         day: state.clock?.day || ev.day || 1,
         slotName: state.clock?.slotName || '',
-        title: `第${ev.day}天·未处理「${ev.badgeLabel || ev.title}」`,
+        title: `第${ev.day}天·${isZeroPenalty ? '略过' : '未处理'}「${ev.badgeLabel || ev.title}」`,
         overview,
         details,
         impact: impactText,
@@ -107013,7 +108597,7 @@ function applyIgnoreConsequence(state, config, ev, reasonNote = '') {
         participants: ev.npcName ? [ev.npcName] : [],
         location: state.camp?.name || '据点',
         outcome: 'ignored',
-        tags: ['未处理', ev.kind === 'urgent' ? '突发险情' : '营地事件'],
+        tags: [isZeroPenalty ? '暂缓' : '未处理', ev.kind === 'urgent' ? '突发险情' : '营地事件'],
         source: 'special-event',
     });
     return { line, effects };
@@ -107105,7 +108689,14 @@ function applyEventIgnoreOp(state, config, op, ctx = {}) {
     const ev = state.events.byId[op.eventId];
     if (!ev) return { ok: false, reason: 'event-not-found', message: `特殊事件不存在：${op.eventId}` };
     if (ev.status !== 'active') return { ok: true, event: ev, alreadyHandled: true };
-    // 玩家选择不管或无暇处理时，同样评估场上符合特质的留守同伴是否会主动接手处理
+    // 日常闲聊跳过直接温和收尾（零惩罚，无需自治介入）
+    if (ev.kind === 'npc_visit') {
+        ev.status = 'ignored';
+        const res = applyIgnoreConsequence(state, config, ev, '');
+        state.events.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+        return { ok: true, event: ev, autoHandled: false, consequence: res };
+    }
+    // 玩家选择不管突发事件时，评估场上符合特质的留守同伴是否会主动接手处理
     const decision = evaluateAutonomousEventHandling(state, ev, {
         sessionId: ctx?.sessionId || state.startConfig?.seed || 'default',
         triggerReason: isProtagonistAwayOnExpedition(state) ? 'lead-away' : 'unhandled',
@@ -107167,14 +108758,17 @@ function buildSpecialEventPrompt({
 }
 
 __igsDefine(exports, "createInitialEventsState", () => createInitialEventsState);
+__igsDefine(exports, "getEventChoices", () => getEventChoices);
 __igsDefine(exports, "listActiveSpecialEvents", () => listActiveSpecialEvents);
 __igsDefine(exports, "rollDailySpecialEvent", () => rollDailySpecialEvent);
+__igsDefine(exports, "applyEventResolveOp", () => applyEventResolveOp);
 __igsDefine(exports, "settleLeadAwayAutonomousEvents", () => settleLeadAwayAutonomousEvents);
 __igsDefine(exports, "settleExpiredSpecialEvents", () => settleExpiredSpecialEvents);
 __igsDefine(exports, "applyEventTriggerOp", () => applyEventTriggerOp);
 __igsDefine(exports, "applyEventIgnoreOp", () => applyEventIgnoreOp);
 __igsDefine(exports, "applyBodyEventResolveTags", () => applyBodyEventResolveTags);
 __igsDefine(exports, "buildSpecialEventPrompt", () => buildSpecialEventPrompt);
+__igsDefine(exports, "SPECIAL_EVENT_TEMPLATE_COUNT", () => SPECIAL_EVENT_TEMPLATE_COUNT);
 });
 __igsRegister("src/survival/camp-npc-autonomy.js", function(module, exports, require) {
 // 营地 NPC 自主行为逻辑算法（纯函数引擎，零 DOM/host/core 依赖）：
@@ -116014,9 +117608,16 @@ function deriveActiveSystemQuest(state) {
     const hasWell = lots.some((l) => l.building?.buildingId === 'well' || l.project?.buildingId === 'well');
     const hasGarden = lots.some((l) => l.building?.buildingId === 'garden' || l.project?.buildingId === 'garden');
     const hasWall = lots.some((l) => l.building?.buildingId === 'wall' || l.project?.buildingId === 'wall');
-    const activeRaids = Object.values(state.raids?.byId || {}).filter((r) => r.status === 'active');
+    const activeRaids = Object.values(state.raids?.byId || {}).filter(
+        (r) => r && (r.status === 'pending' || r.status === 'in-combat' || r.status === 'active'),
+    );
     if (activeRaids.length) {
         return { id: 'q_raid', tag: '警报', title: `迎击「${activeRaids[0].title}」（威胁 ${activeRaids[0].effectiveStrength}）` };
+    }
+    if (state.milestones?.fullMoonCleared) {
+        const day = Number(state.clock?.day) || 28;
+        const nextWaveDay = day < 42 ? 42 : (28 + Math.ceil((day - 27) / 14) * 14);
+        return { id: 'q_act2_endless', tag: '第二幕', title: `满月已破围 · 备战第 ${nextWaveDay} 天大潮` };
     }
     if (!hasWell || !hasGarden) {
         return { id: 'q_water_food', tag: '目标', title: '修建集水井与菜圃' };
@@ -116613,6 +118214,7 @@ function createSurvivalCombatHost({
     global = globalThis.window || globalThis,
     draftsStore = null,
     combatOutbox = null,
+    combatLedger = null,
     getScope = null,
     spriteProvider = null,
     getCombatSettings = null,
@@ -116757,7 +118359,7 @@ function createSurvivalCombatHost({
                     // 若战斗已决出胜负而玩家点了右上角关闭（dismissed===true），也自动补交战报，避免胜果丢失
                     const sess = activeSession;
                     if (dismissed && sess && sess.state()?.status === 'ended') {
-                        void sess.finish().catch(() => {});
+                        void sess.finish({ allowIncompleteFlip: true }).catch(() => {});
                     }
                     isOpen = false;
                     bindEscape(false);
@@ -116809,6 +118411,10 @@ function createSurvivalCombatHost({
         enemyThreat = 18,
         enemyList = null,
         defenseBonus = 0,
+        campDefense = null,
+        battleBuff = null,
+        tacticalBag = null,
+        cornerstones = [],
         playerName = '主角',
         playerSurvivor = null,
         heroLedgerView = null,
@@ -116854,8 +118460,19 @@ function createSurvivalCombatHost({
             enemyThreat,
             enemyList,
             defenseBonus,
+            campDefense,
+            battleBuff,
+            tacticalBag,
+            cornerstones,
             protagonist,
             heroLedgerView,
+            combatLedger: combatLedger || null,
+            getAnchorTurnId: async () => {
+                try {
+                    const scope = typeof getScope === 'function' ? await getScope() : null;
+                    return scope?.headTurnId || 'root';
+                } catch { return 'root'; }
+            },
             allies,
             medsAvailable,
             canEscape,
@@ -145309,7 +146926,10 @@ const { createAttributePolicy } = require("src/combat/attribute-policy.js");
 const { characterCombatStats, deckCardLoadout } = require("src/combat/session.js");
 const { keptInnateKinds } = require("src/combat/traits.js");
 const { equippedGear } = require("src/combat/gear-slots.js");
-const { buildSurvivorSkillCharacter, deriveDefaultAbilities } = require("src/survival/survivor-engine.js");
+const { chooseCard, emptyPick, flipCard, flipView, hasCardChoices, lootOf, pickCardChoice, pickPurgeChoice, pickUpgradeChoice, rerollPick } = require("src/combat/flip.js");
+const { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext } = require("src/survival/survival-combat-rewards.js");
+const { buildTacticalCombatItems } = require("src/survival/camp-arsenal.js");
+const { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } = require("src/survival/survivor-engine.js");
 const AUTO_STEP_LIMIT = 80;
 
 function clamp(v, lo, hi) {
@@ -145670,11 +147290,12 @@ function buildProtagonistKit(protagonist = null, abilities = {}) {
     };
 }
 
-function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expedition') {
+function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expedition', maxHpBonus = 0) {
     const built = buildSurvivorSkillCharacter({ ...survivor, status: 'member' });
     const profile = built.ok ? built.profile : null;
     const id = safeUnitId(profile?.id || `ally_${index + 1}`, `ally_${index + 1}`);
-    const maxHp = clamp(Number(profile?.base?.hp) || 58, 36, 120);
+    const baseMaxHp = clamp(Number(profile?.base?.hp) || 58, 36, 130);
+    const maxHp = clamp(baseMaxHp + Math.max(0, Math.round(Number(maxHpBonus) || 0)), 36, 180);
     const woundPenalty = Math.min(Math.round(maxHp * 0.35), (survivor?.wounds?.length || 0) * 8);
     const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
     const passives = Array.isArray(profile?.passives) ? profile.passives.map((p) => ({ ...p })) : [];
@@ -145877,6 +147498,10 @@ function buildSurvivalCombatSetup({
     enemyThreat = 18,
     enemyList = null,
     defenseBonus = 0,
+    campDefense = null,
+    battleBuff = null,
+    tacticalBag = null,
+    cornerstones = [],
     protagonist = null,
     heroLedgerView = null,
     allies = [],
@@ -145896,10 +147521,12 @@ function buildSurvivalCombatSetup({
         && heroLedgerView.deckEntries.length > 0,
     );
 
+    const buffHpBonus = Math.max(0, Math.round(Number(battleBuff?.maxHpBonus) || 0));
     const ledgerStats = useLedgerHero ? characterCombatStats(heroLedgerView) : null;
-    const maxHp = useLedgerHero
+    const baseHeroMaxHp = useLedgerHero
         ? clamp(Math.round(Number(ledgerStats?.hp) || 80), 40, 240)
         : clamp(Math.round(62 + con * 2.4), 60, 120);
+    const maxHp = clamp(baseHeroMaxHp + buffHpBonus, 40, 280);
     const woundPenalty = Math.min(Math.round(maxHp * 0.35), (protagonist?.wounds?.length || 0) * 8);
     const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
     const speed = useLedgerHero
@@ -145945,6 +147572,7 @@ function buildSurvivalCombatSetup({
     }
 
     const cleanDefense = Math.max(0, Number(defenseBonus) || 0);
+    const effCampDefense = Math.max(0, Number(campDefense ?? cleanDefense) || 0);
     if (cleanDefense > 0) {
         const bonusBlock = clamp(Math.round(cleanDefense * (kind === 'raid' ? 0.75 : 0.45)), 4, 24);
         heroPassives.push({
@@ -145953,6 +147581,66 @@ function buildSurvivalCombatSetup({
             trigger: 'battle-start',
             effects: [{ op: 'block', amount: bonusBlock, target: 'self' }],
         });
+    }
+
+    // Phase 2：战前热餐首回合能量增益
+    const startEnergyBonus = Math.max(0, Math.round(Number(battleBuff?.startEnergy) || 0));
+    if (startEnergyBonus > 0) {
+        heroPassives.push({
+            id: 'camp_hot_meal_energy',
+            name: battleBuff?.name || '战前热餐',
+            trigger: 'battle-start',
+            effects: [{ op: 'energy', amount: startEnergyBonus }],
+        });
+    }
+
+    // Phase 3：废土基石战斗被动
+    const csSet = new Set(Array.isArray(cornerstones) ? cornerstones : []);
+    if (csSet.has('cs_fortified_draw')) {
+        const extraDraw = Math.min(2, Math.floor(effCampDefense / 15));
+        if (extraDraw > 0) {
+            heroPassives.push({
+                id: 'cs_fortified_draw',
+                name: '基石·战备工事',
+                trigger: 'battle-start',
+                effects: [{ op: 'draw', amount: extraDraw }],
+            });
+        }
+    }
+    if (csSet.has('cs_veteran_might')) {
+        heroPassives.push({
+            id: 'cs_veteran_might',
+            name: '基石·百战余威',
+            trigger: 'battle-start',
+            effects: [{ op: 'status', status: 'strength', stacks: 1, target: 'self' }],
+        });
+    }
+    if (csSet.has('cs_field_suture')) {
+        heroPassives.push({
+            id: 'cs_field_suture',
+            name: '基石·战地包扎',
+            trigger: 'turn-end',
+            effects: [{ op: 'heal', amount: 2, target: 'self' }],
+        });
+    }
+    if (csSet.has('cs_iron_bulwark')) {
+        heroPassives.push({
+            id: 'cs_iron_bulwark',
+            name: '基石·铁壁掩体',
+            trigger: 'battle-start',
+            effects: [{ op: 'block', amount: 8, target: 'self' }],
+        });
+    }
+
+    const allyBindings = [];
+    const uniqueAllies = (Array.isArray(allies) ? allies : [])
+        .filter((s) => s && s.id !== 'lead' && s.status !== 'dead' && s.status !== 'hostile')
+        .slice(0, 2);
+    for (let i = 0; i < uniqueAllies.length; i += 1) {
+        allyBindings.push(buildAllySkillUnit(uniqueAllies[i], i, cleanDefense, kind, buffHpBonus));
+        // Phase 6：信任 ≥ 30 同伴为主角提供专属羁绊被动
+        const bondPassive = buildAllyBondPassive(uniqueAllies[i]);
+        if (bondPassive) heroPassives.push(bondPassive);
     }
 
     const heroUnit = {
@@ -145972,14 +147660,6 @@ function buildSurvivalCombatSetup({
         passives: heroPassives,
     };
 
-    const allyBindings = [];
-    const uniqueAllies = (Array.isArray(allies) ? allies : [])
-        .filter((s) => s && s.id !== 'lead' && s.status !== 'dead' && s.status !== 'hostile')
-        .slice(0, 2);
-    for (let i = 0; i < uniqueAllies.length; i += 1) {
-        allyBindings.push(buildAllySkillUnit(uniqueAllies[i], i, cleanDefense, kind));
-    }
-
     const foeUnits = buildEnemySquad({
         enemyName,
         enemyThreat,
@@ -145989,9 +147669,11 @@ function buildSurvivalCombatSetup({
     });
 
     const usableMeds = Math.min(3, Math.max(0, Math.floor(Number(medsAvailable) || 0)));
-    const items = usableMeds > 0
-        ? [
-            {
+    const tacticalItems = buildTacticalCombatItems(tacticalBag);
+    const initialTacticalCounts = Object.fromEntries(tacticalItems.map((it) => [it.itemId, it.count]));
+    const items = [
+        ...(usableMeds > 0
+            ? [{
                 itemId: 'camp_medkit',
                 name: '营地急救包',
                 count: usableMeds,
@@ -145999,9 +147681,10 @@ function buildSurvivalCombatSetup({
                     { op: 'heal', amount: 24, target: 'ally' },
                     { op: 'block', amount: 6, target: 'ally' },
                 ],
-            },
-        ]
-        : [];
+            }]
+            : []),
+        ...tacticalItems,
+    ];
 
     const title = encounterTitle
         || (kind === 'raid'
@@ -146076,8 +147759,12 @@ function buildSurvivalCombatSetup({
         reportId: reportIdFor(String(combatId)),
         kind,
         title,
+        tier: topTier,
+        enemyTiers: foeUnits.map((u) => u.tier || 'normal'),
+        heroName,
         primaryAbility: kit.primaryAbility,
         initialMedkits: usableMeds,
+        initialTacticalCounts,
         survivorIdByUnitId,
         setup,
         lobby,
@@ -146087,12 +147774,16 @@ function buildSurvivalCombatSetup({
 function createSurvivalCombatSession(config = {}) {
     const built = buildSurvivalCombatSetup(config);
     const onCommitReport = typeof config.onCommitReport === 'function' ? config.onCommitReport : null;
+    const combatLedger = config.combatLedger || null;
+    const getAnchorTurnId = typeof config.getAnchorTurnId === 'function' ? config.getAnchorTurnId : null;
+    const heroLedgerView = config.heroLedgerView || null;
     const listeners = new Set();
 
     let disposed = false;
     let committed = false;
     let finishingPromise = null;
     let restarts = 0;
+    let flipContext = null;
 
     let current = {
         status: 'lobby',
@@ -146119,6 +147810,74 @@ function createSurvivalCombatSession(config = {}) {
         }
     }
 
+    function viewOfFlip(ctx) {
+        if (!ctx) return { status: 'none' };
+        return flipView(
+            ctx.offer,
+            ctx.pick,
+            { points: ctx.points, payer: ctx.payer, locked: committed, free: ctx.freeReroll === true },
+            ctx.purge,
+            ctx.upgrade,
+        );
+    }
+
+    function ensureVictoryFlipContext(battleState) {
+        if (flipContext) return flipContext;
+        if (!battleState || battleState.outcome !== 'victory') return null;
+        if (!heroLedgerView || heroLedgerView.kind !== 'deck-character') return null;
+        const heroUnit = battleState.units?.hero;
+        const hpLost = heroUnit ? Math.max(0, (Number(heroUnit.maxHp) || 0) - Math.max(0, Number(heroUnit.hp) || 0)) : 0;
+        const ctx = buildSurvivalFlipContext({
+            combatId: built.combatId,
+            reportId: built.reportId,
+            tier: built.tier || 'normal',
+            enemyTiers: built.enemyTiers,
+            encounterTitle: built.title,
+            heroView: heroLedgerView,
+            heroName: built.heroName,
+            hpLost,
+            seedKey: config.seedKey || built.combatId,
+        });
+        if (!ctx) return null;
+        flipContext = { ...ctx, pick: emptyPick() };
+        return flipContext;
+    }
+
+    async function loadFlip() {
+        if (disposed) return { ok: false, reason: 'request-stale' };
+        if (current.battle?.outcome !== 'victory') {
+            current = { ...current, flip: { status: 'none' } };
+            notify();
+            return { ok: true };
+        }
+        const ctx = ensureVictoryFlipContext(current.battle);
+        current = { ...current, flip: ctx ? viewOfFlip(ctx) : { status: 'none' } };
+        notify();
+        return { ok: true };
+    }
+
+    async function updateFlip(compute) {
+        if (disposed) return { ok: false, reason: 'request-stale' };
+        if (committed) return { ok: false, reason: 'combat-flip-locked' };
+        if (!flipContext) {
+            await loadFlip();
+            if (!flipContext) return { ok: false, reason: 'combat-flip-unavailable' };
+        }
+        const next = compute(flipContext);
+        if (!next.ok) return { ok: false, reason: next.reason };
+        flipContext = { ...flipContext, pick: next.pick };
+        current = { ...current, flip: viewOfFlip(flipContext) };
+        notify();
+        return { ok: true };
+    }
+
+    const flip = (index) => updateFlip((ctx) => flipCard(ctx.offer, ctx.pick, index));
+    const choose = (index) => updateFlip((ctx) => chooseCard(ctx.offer, ctx.pick, index));
+    const pickCard = (value) => updateFlip((ctx) => pickCardChoice(ctx.offer, ctx.pick, value));
+    const reroll = () => updateFlip((ctx) => rerollPick(ctx.offer, ctx.pick, { points: ctx.points, payer: ctx.payer, free: ctx.freeReroll === true }));
+    const pickPurge = (value) => updateFlip((ctx) => pickPurgeChoice(ctx.purge, ctx.pick, value));
+    const pickUpgrade = (value) => updateFlip((ctx) => pickUpgradeChoice(ctx.upgrade, ctx.pick, value));
+
     function state() {
         return {
             ...current,
@@ -146136,10 +147895,15 @@ function createSurvivalCombatSession(config = {}) {
         const rawOutcome = battleState?.outcome || 'escape';
         const outcome = rawOutcome === 'victory' ? 'victory' : (rawOutcome === 'defeat' ? 'defeat' : 'flee');
 
-        const remainingMeds = (battleState?.items?.list || [])
-            .find((it) => it.itemId === 'camp_medkit')?.count ?? built.initialMedkits;
+        const itemList = battleState?.items?.list || [];
+        const remainingMeds = itemList.find((it) => it.itemId === 'camp_medkit')?.count ?? built.initialMedkits;
         const medkitsUsed = Math.max(0, built.initialMedkits - remainingMeds);
         const used = medkitsUsed > 0 ? [{ resource: 'medicine', amount: medkitsUsed }] : [];
+        for (const [itemId, initCount] of Object.entries(built.initialTacticalCounts || {})) {
+            const rem = itemList.find((it) => it.itemId === itemId)?.count ?? 0;
+            const consumed = Math.max(0, Number(initCount) - Number(rem));
+            if (consumed > 0) used.push({ resource: itemId, amount: consumed });
+        }
 
         const wounds = [];
         for (const [unitId, survId] of Object.entries(built.survivorIdByUnitId)) {
@@ -146222,12 +147986,16 @@ function createSurvivalCombatSession(config = {}) {
         const actions = [...(current.record?.actions || []), action];
         const ended = Boolean(applied.state.outcome);
         const reportOp = ended ? buildCombatReportOp(applied.state) : null;
+        const nextFlipCtx = ended && applied.state.outcome === 'victory'
+            ? ensureVictoryFlipContext(applied.state)
+            : null;
         current = {
             ...current,
             status: ended ? 'ended' : 'battle',
             record: { ...current.record, actions },
             battle: applied.state,
             events: [...current.events, ...applied.events],
+            flip: nextFlipCtx ? viewOfFlip(nextFlipCtx) : current.flip,
             final: reportOp ? { ...reportOp, result: reportOp.outcome === 'victory' ? 'win' : (reportOp.outcome === 'defeat' ? 'lose' : 'escape') } : null,
         };
         notify();
@@ -146250,7 +148018,7 @@ function createSurvivalCombatSession(config = {}) {
         return current.status === 'ended' ? { ok: true } : { ok: false, reason: 'combat-auto-stalled' };
     }
 
-    async function finish() {
+    async function finish({ allowIncompleteFlip = false } = {}) {
         if (disposed) return { ok: false, reason: 'request-stale' };
         if (committed && current.status === 'done') return { ok: true, reportOp: current.report };
         if (finishingPromise) return finishingPromise;
@@ -146261,6 +148029,39 @@ function createSurvivalCombatSession(config = {}) {
             const escRes = act({ type: 'escape' });
             if (!escRes.ok) return escRes;
         }
+
+        // 胜利时校验翻牌奖励与每 5 胜删卡/升级选择（玩家点右上角关闭 allowIncompleteFlip 时不卡死结算）
+        let resolvedLoot = null;
+        let resolvedPurgeCard = null;
+        let resolvedUpgradeCard = null;
+        if (current.battle.outcome === 'victory') {
+            const ctx = ensureVictoryFlipContext(current.battle);
+            if (ctx) {
+                resolvedLoot = lootOf(ctx.offer, ctx.pick);
+                if (!allowIncompleteFlip) {
+                    if (!resolvedLoot) return { ok: false, reason: 'combat-flip-required' };
+                    if (hasCardChoices(resolvedLoot.slot) && resolvedLoot.pick === undefined) {
+                        return { ok: false, reason: 'combat-flip-card-required' };
+                    }
+                    if (ctx.purge?.available && ctx.pick.purge === undefined) {
+                        return { ok: false, reason: 'combat-purge-required' };
+                    }
+                    if (ctx.upgrade?.available && ctx.pick.upgrade === undefined) {
+                        return { ok: false, reason: 'combat-card-upgrade-required' };
+                    }
+                }
+                if (ctx.purge?.available && ctx.pick.purge && ctx.pick.purge !== 'skip') {
+                    resolvedPurgeCard = (ctx.purge.cards || []).find((c) => c.copyId === ctx.pick.purge) || null;
+                }
+                if (ctx.upgrade?.available && ctx.pick.upgrade && ctx.pick.upgrade !== 'skip') {
+                    resolvedUpgradeCard = (ctx.upgrade.cards || []).find((c) => c.copyId === ctx.pick.upgrade) || null;
+                }
+                if (resolvedLoot && hasCardChoices(resolvedLoot.slot) && resolvedLoot.pick === undefined) {
+                    resolvedLoot = null;
+                }
+            }
+        }
+
         const run = async () => {
             const reportOp = buildCombatReportOp(current.battle);
             const summary = {
@@ -146271,7 +148072,26 @@ function createSurvivalCombatSession(config = {}) {
                 allies: Object.values(current.battle.units)
                     .filter((u) => u.side === 'ally')
                     .map((u) => ({ name: u.name, hp: u.hp, maxHp: u.maxHp, injury: injuryLevel(u) })),
+                loot: resolvedLoot,
+                purgedCard: resolvedPurgeCard,
+                upgradedCard: resolvedUpgradeCard,
             };
+            // 先把本场胜利经验、积分、翻牌新卡/装备/遗物/刻印以及满 5 胜删卡/升级写入零层战斗账本（零物理写楼）
+            if (current.battle.outcome === 'victory' && flipContext && combatLedger && typeof combatLedger.append === 'function') {
+                try {
+                    const turnId = getAnchorTurnId ? (await getAnchorTurnId()) : 'root';
+                    const ledgerEntries = buildSurvivalCombatLedgerEntries({
+                        flipContext,
+                        loot: resolvedLoot,
+                        purgeCard: resolvedPurgeCard,
+                        upgradeCard: resolvedUpgradeCard,
+                        turnId: turnId || 'root',
+                    });
+                    if (ledgerEntries.length > 0) {
+                        await combatLedger.append(ledgerEntries);
+                    }
+                } catch { /* ignore ledger write failure to not block combat report */ }
+            }
             if (onCommitReport) {
                 try {
                     const res = await onCommitReport(reportOp, summary);
@@ -146290,6 +148110,7 @@ function createSurvivalCombatSession(config = {}) {
             current = {
                 ...current,
                 status: 'done',
+                flip: flipContext ? viewOfFlip(flipContext) : current.flip,
                 report: { ...reportOp, result: reportOp.outcome === 'victory' ? 'win' : (reportOp.outcome === 'defeat' ? 'lose' : 'escape') },
             };
             notify();
@@ -146348,11 +148169,18 @@ function createSurvivalCombatSession(config = {}) {
         skip,
         abandon,
         restart,
-        loadFlip: async () => ({ ok: true }),
+        loadFlip,
+        flip,
+        choose,
+        pickCard,
+        pickPurge,
+        pickUpgrade,
+        reroll,
         dropSuperseded: () => false,
         reset: () => {
             committed = false;
-            current = { ...current, status: 'lobby', battle: null, events: [], report: null, final: null };
+            flipContext = null;
+            current = { ...current, status: 'lobby', battle: null, events: [], flip: { status: 'none' }, report: null, final: null };
             notify();
             return { ok: true };
         },
@@ -148902,6 +150730,8 @@ const DAILY_WIN_TAG_HASH = 'daily-win';
 const DAILY_LOOT_TAG_HASH = 'daily-loot';
 const DAILY_PURGE_TAG_HASH = 'daily-purge';
 const DAILY_UPGRADE_TAG_HASH = 'daily-upgrade';
+// 生存版零层本地战斗结算锚点（仅在 zeroLayer: true 生效，严格校验 turnId 在血统链中，分支回退自动失效）。
+const SURVIVAL_COMBAT_TAG_HASH = 'surv-combat';
 const DAILY_ENTRY_TYPES = new Set(['daily-deck', 'daily-win', 'daily-loot', 'daily-purge', 'daily-upgrade']);
 
 // 不依赖正文标签的记录类型：只要楼层和 swipe 对得上就有效。
@@ -149216,6 +151046,7 @@ function inactiveReason(entry, scanFloor, { zeroLayer = false } = {}) {
     const floor = isZeroAnchor ? scanFloor(anchor.turnId) : scanFloor(anchor.messageId);
     if (!floor) return isZeroAnchor ? 'turn-not-in-lineage' : 'message-missing';
     if (!isZeroAnchor && floor.swipeId !== anchor.swipeId) return 'swipe-changed';
+    if (isZeroAnchor && anchor.tagHash === SURVIVAL_COMBAT_TAG_HASH) return null;
     const challengeReward = entry.type === 'learn' && anchor.tagHash === CHALLENGE_REWARD_TAG_HASH;
     const levelUpgrade = entry.type === 'card-upgrade' && entry.payload.level !== undefined;
     const needsTag = !(FLOOR_ONLY_TYPES.has(entry.type) || challengeReward || levelUpgrade
@@ -149581,17 +151412,25 @@ const handlers = Object.freeze({
         state.exp += payload.amount;
         // 普通战斗胜利只按战报楼里本场战报的经验计一次（同一战报多条、剧情经验、日常挑战与亲密对决都不计）。
         const report = context.floorReport;
+        const isSurvCombatWin = context.zeroLayer === true
+            && context.entry?.anchor?.tagHash === SURVIVAL_COMBAT_TAG_HASH
+            && typeof payload.reason === 'string'
+            && payload.reason.startsWith('战斗:')
+            && payload.reason.length > 3;
+        const winReportId = report?.result === 'win' && report.weak !== true && report.reportId && payload.reason === `战斗:${report.reportId}`
+            ? report.reportId
+            : (isSurvCombatWin ? payload.reason.slice(3) : '');
         // 规则 v6 G3d：弱敌战胜利不计胜场。
-        if (state.battleWins && report?.result === 'win' && report.weak !== true && report.reportId && payload.reason === `战斗:${report.reportId}` && !state.battleWins.has(report.reportId)) {
-            state.battleWins.add(report.reportId);
-            if (Number.isSafeInteger(report.hpLost)) {
+        if (state.battleWins && winReportId && !state.battleWins.has(winReportId)) {
+            state.battleWins.add(winReportId);
+            if (Number.isSafeInteger(report?.hpLost) || isSurvCombatWin) {
                 for (const ref of heldOffCombat(state.traits, 'flip')) {
                     if (!(offCombatModel(ref).every > 0)) continue;
                     const key = relicRefKey(ref);
                     state.flipWins.set(key, (state.flipWins.get(key) || 0) + 1);
                 }
                 // 特质翻牌便利（C 类）的胜场：按本场奖励单里记下的特质累计（键 trait:<特质名>）；旧账本没有 traitHeld，不动。
-                const offer = context.offers && [...context.offers.values()].find((item) => reportIdFor(item.combatId) === report.reportId && item.character === state.id);
+                const offer = context.offers && [...context.offers.values()].find((item) => reportIdFor(item.combatId) === winReportId && item.character === state.id);
                 for (const name of offer?.traitHeld || []) {
                     const key = traitWinKey(name);
                     state.flipWins.set(key, (state.flipWins.get(key) || 0) + 1);
@@ -150683,7 +152522,7 @@ function replayCharacterState(snapshot, chat, options = {}) {
         // floorReport：记录所在楼/回合的战报，exp 据此计普通战斗胜场。
         const floorKey = zeroLayer && typeof entry.anchor?.turnId === 'string' ? entry.anchor.turnId : entry.anchor.messageId;
         const floorReport = entry.type === 'exp' || entry.type === 'loot' ? scanFloor(floorKey)?.report ?? null : null;
-        const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport });
+        const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport, zeroLayer });
         if (failure) { pushDiagnostic(diagnostics, failure, entry); continue; }
         applied.push(entry.id);
         if (entry.type === 'exp') unlockSignatures(state, levelBefore, entry.anchor, entry.payload.added === true);
@@ -152187,6 +154026,7 @@ __igsDefine(exports, "DAILY_WIN_TAG_HASH", () => DAILY_WIN_TAG_HASH);
 __igsDefine(exports, "DAILY_LOOT_TAG_HASH", () => DAILY_LOOT_TAG_HASH);
 __igsDefine(exports, "DAILY_PURGE_TAG_HASH", () => DAILY_PURGE_TAG_HASH);
 __igsDefine(exports, "DAILY_UPGRADE_TAG_HASH", () => DAILY_UPGRADE_TAG_HASH);
+__igsDefine(exports, "SURVIVAL_COMBAT_TAG_HASH", () => SURVIVAL_COMBAT_TAG_HASH);
 __igsDefine(exports, "nameKey", () => nameKey);
 __igsDefine(exports, "upgradableCard", () => upgradableCard);
 __igsDefine(exports, "cardModelKey", () => cardModelKey);
@@ -154485,6 +156325,489 @@ __igsDefine(exports, "validCombatRewardIntents", () => validCombatRewardIntents)
 __igsDefine(exports, "createCombatRewardIntents", () => createCombatRewardIntents);
 __igsDefine(exports, "combatRewardIntentsKey", () => combatRewardIntentsKey);
 });
+__igsRegister("src/survival/survival-combat-rewards.js", function(module, exports, require) {
+// 生存版零层战后翻牌奖励与每 5 胜删卡/升级规划器（纯函数，零物理写楼、零 LLM 等待）：
+// 复用 IGS 原生 rewards.js / flip.js / ledger.js / fixed-cards / relics，将离线确定的 3~4 槽翻牌奖励、
+// 卡牌三选一、遗物/装备/刻印与每满 5 场普通胜利的删卡（purge）+ 免费升级（card-upgrade）
+// 完整接入生存模式并通过零层 combatLedger（combat-panel table-append op）落盘持久化。
+const { planRewardSlots } = require("src/combat/rewards.js");
+const { planRewardMarks, settleRewardOffer } = require("src/combat/reward-cards.js");
+const { fixedCard, FIXED_GENERAL_CARDS, fixedClassPool } = require("src/combat/fixed-cards/index.js");
+const { resolveRelic, relicText } = require("src/combat/relics/draw.js");
+const { upgradedCardFace } = require("src/combat/card-upgrade.js");
+const { purgeChance, SURVIVAL_COMBAT_TAG_HASH, upgradableRows, upgradeChance } = require("src/combat/ledger.js");
+const { battlePoints, PURGE_COST_VERSION, REROLL_COST } = require("src/combat/points.js");
+const { hash32 } = require("src/combat/random.js");
+const { reportIdFor } = require("src/combat/report.js");
+const PURGE_KEYWORD_KEYS = Object.freeze(['unplayable', 'innate', 'retain', 'ethereal', 'sly', 'replay', 'radiance', 'temp', 'onDiscard']);
+
+const INSCRIPTION_LABELS = Object.freeze({
+    keen: '锐锋刻印',
+    sturdy: '坚壁刻印',
+    swift: '迅捷刻印',
+    frugal: '省力刻印',
+    echo: '回响刻印',
+    retain: '保留刻印',
+    innate: '固有刻印',
+});
+
+const WASTELAND_GEAR_CATALOG = Object.freeze({
+    weapon: [
+        { id: 'surv_w_pipe', name: '铆钉撬棍', bonus: { ability: 'str', amount: 1 }, passive: { id: 'p_pipe', name: '破甲重击', trigger: 'battle-start', effects: [{ op: 'status', status: 'strength', stacks: 1, target: 'self' }] }, description: '加固铁管焊成的重手近战武器，开战即添一分狠劲。' },
+        { id: 'surv_w_carbine', name: '改装土猎枪', bonus: { ability: 'dex', amount: 2 }, passive: { id: 'p_carbine', name: '先手瞄准', trigger: 'battle-start', effects: [{ op: 'draw', amount: 1 }] }, description: '旧公路巡逻队遗留的短管步枪，开战额外多抓一张手牌。' },
+        { id: 'surv_w_sawblade', name: '锯齿战刃', bonus: { ability: 'str', amount: 2 }, passive: { id: 'p_saw', name: '锯刃威慑', trigger: 'battle-start', effects: [{ op: 'status', status: 'vulnerable', stacks: 1, target: 'all-enemies' }] }, description: '废铁厂切割片磨出的宽刃，一出手便令敌军露出破绽。' },
+    ],
+    armor: [
+        { id: 'surv_a_plate', name: '拼接防刺背心', bonus: { ability: 'con', amount: 1 }, passive: { id: 'p_plate', name: '铁片护胸', trigger: 'battle-start', effects: [{ op: 'block', amount: 7, target: 'self' }] }, description: '铆接路牌与帆布制成的护甲，开局稳稳挡下一轮流弹。' },
+        { id: 'surv_a_coat', name: '防风硬皮大衣', bonus: { ability: 'con', amount: 2 }, passive: { id: 'p_coat', name: '厚皮减震', trigger: 'turn-end', effects: [{ op: 'block', amount: 3, target: 'self' }] }, description: '内衬海绵与旧轮胎皮的废土长衣，回合末自动补一层掩护。' },
+        { id: 'surv_a_riot', name: '旧警用防暴甲', bonus: { ability: 'con', amount: 2 }, passive: { id: 'p_riot', name: '铁壁反刺', trigger: 'battle-start', effects: [{ op: 'block', amount: 9, target: 'self' }, { op: 'status', status: 'thorns', stacks: 2, target: 'self' }] }, description: '难得保存完好的防暴护具，开战构筑反击护盾。' },
+    ],
+    accessory: [
+        { id: 'surv_ac_compass', name: '黄铜行军罗盘', bonus: { ability: 'wis', amount: 1 }, passive: { id: 'p_comp', name: '战局预判', trigger: 'battle-start', effects: [{ op: 'draw', amount: 1 }] }, description: '指针依然精准的旧世罗盘，让你在混战中先人一步看清局势。' },
+        { id: 'surv_ac_kit', name: '野战急救腰包', bonus: { ability: 'int', amount: 2 }, passive: { id: 'p_kit', name: '便携包扎', trigger: 'turn-end', effects: [{ op: 'heal', amount: 2, target: 'self' }] }, description: '装满止血棉与消毒安瓿的腰包，每回合末稳步回复生命。' },
+        { id: 'surv_ac_radio', name: '高频战术耳机', bonus: { ability: 'dex', amount: 2 }, passive: { id: 'p_radio', name: '战术协同', trigger: 'battle-start', effects: [{ op: 'status', status: 'dexterity', stacks: 1, target: 'self' }] }, description: '能在风沙噪声中捕捉敌方脚步声的旧军用耳机。' },
+    ],
+});
+
+const WASTELAND_ITEM_CATALOG = Object.freeze([
+    { id: 'surv_it_medshot', name: '速效急救针', count: 1, effects: [{ op: 'heal', amount: 18, target: 'ally' }], description: '战地高浓度止血强心剂，立刻恢复 18 点生命。' },
+    { id: 'surv_it_grenade', name: '废土破片雷', count: 1, effects: [{ op: 'damage', amount: 14, target: 'all-enemies' }, { op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' }], description: '土法装填铁钉的手雷，对全体敌人造成伤害并施加易伤。' },
+    { id: 'surv_it_smoke', name: '掩护烟雾罐', count: 1, effects: [{ op: 'block', amount: 12, target: 'self' }, { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' }], description: '拉环瞬间释放浓烟，获得高额格挡并削弱全体敌人。' },
+    { id: 'surv_it_adren', name: '提神肾上腺素', count: 1, effects: [{ op: 'energy', amount: 2 }, { op: 'draw', amount: 2 }], description: '立刻回复 2 点能量并抽 2 张牌，绝境翻盘利器。' },
+]);
+
+const WASTELAND_KEEPSAKES = Object.freeze([
+    { name: '锈蚀铜怀表', origin: '从敌军首领衣袋里翻出的停摆怀表，或许能卖给行商换些积分。' },
+    { name: '旧世军用徽章', origin: '磨损严重的金属肩章，见证着荒原上曾经的秩序。' },
+    { name: '密封燃油打火机', origin: '刻着模糊公路编号的黄铜打火机，擦拭后依然能点出火苗。' },
+    { name: '老式胶片相机', origin: '镜头微裂但机身完好，里面还留着半卷未冲洗的胶片。' },
+]);
+
+function pickFrom(list, seed) {
+    if (!Array.isArray(list) || !list.length) return null;
+    return list[hash32(seed) % list.length];
+}
+
+function cloneCardForSlot(card) {
+    if (!card) return null;
+    return JSON.parse(JSON.stringify(card));
+}
+
+function materializeCardSlot(slot, seed, heroView) {
+    const archetype = slot.archetype || heroView?.classProfile?.archetype || 'warrior';
+    const classPool = fixedClassPool(archetype);
+    const generalPool = FIXED_GENERAL_CARDS;
+    const allPool = [...classPool, ...generalPool];
+    const choices = [];
+    const usedIds = new Set();
+
+    for (const id of Array.isArray(slot.fixedIds) ? slot.fixedIds : []) {
+        const c = fixedCard(id);
+        if (c && !usedIds.has(c.id)) {
+            choices.push(cloneCardForSlot(c));
+            usedIds.add(c.id);
+        }
+    }
+
+    const wantCount = Math.max(3, choices.length || 3);
+    const lootRarities = new Set(['common', 'uncommon', 'rare']);
+    const rarityFirst = allPool.filter((c) => !usedIds.has(c.id) && c.rarity === slot.rarity && lootRarities.has(c.rarity));
+    const fallbackPool = allPool.filter((c) => !usedIds.has(c.id) && lootRarities.has(c.rarity));
+    const candidates = [...rarityFirst, ...fallbackPool];
+
+    let step = 0;
+    while (choices.length < wantCount && candidates.length > 0 && step < 40) {
+        const idx = hash32(`${seed}|card-fill|${slot.index}|${step}`) % candidates.length;
+        const picked = candidates.splice(idx, 1)[0];
+        if (picked && !usedIds.has(picked.id)) {
+            choices.push(cloneCardForSlot(picked));
+            usedIds.add(picked.id);
+        }
+        step += 1;
+    }
+
+    if (choices.length === 0) return null;
+    const primary = choices[0];
+    const resolvedRarity = lootRarities.has(primary.rarity) ? primary.rarity : 'common';
+    const marks = slot.inscribeCount > 0 ? planRewardMarks(choices, `${seed}|${slot.index}`, slot.inscribeCount) : undefined;
+    return {
+        index: slot.index,
+        kind: 'card',
+        rarity: resolvedRarity,
+        name: String(primary.name || '战术卡牌').slice(0, 20),
+        origin: '战后实战感悟与战术手册'.slice(0, 30),
+        card: primary,
+        choices,
+        ...(marks ? { marks } : {}),
+        ...(slot.upgradeNoDamage === true ? { upgradeNoDamage: true } : {}),
+    };
+}
+
+function materializeGearSlot(slot, seed, encounterTitle = '') {
+    const gSlot = slot.gearSlot || 'weapon';
+    if (gSlot === 'treasure' && slot.relic?.relicId) {
+        const resolved = resolveRelic(slot.relic.relicId, slot.relic.model);
+        const desc = String(relicText(slot.relic) || resolved?.description || '荒原深处发掘的奇异遗物。').slice(0, 80);
+        const gearName = String(resolved?.name || '荒原遗物').slice(0, 20);
+        return {
+            index: slot.index,
+            kind: 'gear',
+            rarity: slot.rarity || 'rare',
+            name: gearName,
+            origin: (encounterTitle ? `于「${encounterTitle}」缴获` : '战后废墟缴获').slice(0, 30),
+            gear: {
+                gearId: `rel_${slot.relic.relicId}_${slot.relic.model}_${hash32(`${seed}|${slot.index}`) % 9999}`,
+                name: gearName,
+                slot: 'treasure',
+                description: desc,
+                rarity: slot.rarity || 'rare',
+                relic: { relicId: slot.relic.relicId, model: slot.relic.model },
+            },
+        };
+    }
+
+    const pool = WASTELAND_GEAR_CATALOG[gSlot] || WASTELAND_GEAR_CATALOG.weapon;
+    const tpl = pickFrom(pool, `${seed}|gear|${slot.index}`) || pool[0];
+    const suffix = hash32(`${seed}|gid|${slot.index}`).toString(36).slice(0, 5);
+    return {
+        index: slot.index,
+        kind: 'gear',
+        rarity: slot.rarity || 'common',
+        name: tpl.name.slice(0, 20),
+        origin: (encounterTitle ? `于「${encounterTitle}」缴获` : '战后废墟缴获').slice(0, 30),
+        gear: {
+            gearId: `${tpl.id}_${suffix}`,
+            name: tpl.name.slice(0, 20),
+            slot: gSlot === 'treasure' ? 'accessory' : gSlot,
+            passive: JSON.parse(JSON.stringify(tpl.passive)),
+            description: tpl.description.slice(0, 80),
+            rarity: slot.rarity || 'common',
+            bonus: { ...tpl.bonus },
+        },
+    };
+}
+
+function materializeItemSlot(slot, seed, encounterTitle = '') {
+    const tpl = pickFrom(WASTELAND_ITEM_CATALOG, `${seed}|item|${slot.index}`) || WASTELAND_ITEM_CATALOG[0];
+    return {
+        index: slot.index,
+        kind: 'item',
+        rarity: slot.rarity || 'common',
+        name: tpl.name.slice(0, 20),
+        origin: (encounterTitle ? `于「${encounterTitle}」回收` : '战后回收补给').slice(0, 30),
+        item: {
+            itemId: tpl.id,
+            name: tpl.name.slice(0, 20),
+            count: tpl.count || 1,
+            effects: JSON.parse(JSON.stringify(tpl.effects)),
+            description: tpl.description.slice(0, 80),
+        },
+    };
+}
+
+function materializeKeepsakeSlot(slot, seed, encounterTitle = '') {
+    const tpl = pickFrom(WASTELAND_KEEPSAKES, `${seed}|ks|${slot.index}`) || WASTELAND_KEEPSAKES[0];
+    return {
+        index: slot.index,
+        kind: 'keepsake',
+        rarity: slot.rarity || 'common',
+        name: tpl.name.slice(0, 20),
+        origin: tpl.origin.slice(0, 30),
+        ...(slot.junk === true ? { junk: true } : {}),
+    };
+}
+
+function materializeSlot(slot, seed, heroView, encounterTitle = '') {
+    if (slot.kind === 'card') {
+        const cardSlot = materializeCardSlot(slot, seed, heroView);
+        if (cardSlot) return cardSlot;
+        return materializeItemSlot({ ...slot, kind: 'item' }, seed, encounterTitle);
+    }
+    if (slot.kind === 'inscribe' && slot.cardId && slot.copyId && slot.inscription) {
+        return {
+            index: slot.index,
+            kind: 'inscribe',
+            rarity: slot.rarity || 'uncommon',
+            name: `${INSCRIPTION_LABELS[slot.inscription] || '战术刻印'}`.slice(0, 20),
+            origin: `为「${slot.cardName || slot.cardId}」铭刻强化`.slice(0, 30),
+            inscription: slot.inscription,
+            cardId: slot.cardId,
+            copyId: slot.copyId,
+            cardName: String(slot.cardName || slot.cardId).slice(0, 20),
+        };
+    }
+    if (slot.kind === 'gear') return materializeGearSlot(slot, seed, encounterTitle);
+    if (slot.kind === 'item') return materializeItemSlot(slot, seed, encounterTitle);
+    return materializeKeepsakeSlot(slot, seed, encounterTitle);
+}
+
+function materializeSlotGroup(plannedSlots, seed, heroView, encounterTitle = '') {
+    const list = (Array.isArray(plannedSlots) ? plannedSlots : []).map((slot) => materializeSlot(slot, seed, heroView, encounterTitle));
+    // 生存版保底机制：每组翻牌至少含 1 个卡牌三选一槽位，让玩家每场战斗都有稳定肉鸽构筑正反馈
+    if (list.length > 0 && !list.some((s) => s.kind === 'card')) {
+        const replaceIdx = list.findIndex((s) => s.kind === 'keepsake');
+        const idx = replaceIdx >= 0 ? replaceIdx : 0;
+        const cardSlot = materializeCardSlot({
+            index: idx,
+            kind: 'card',
+            rarity: list[idx]?.rarity || 'common',
+            archetype: heroView?.classProfile?.archetype || 'warrior',
+        }, `${seed}|guaranteed-card`, heroView);
+        if (cardSlot) list[idx] = cardSlot;
+    }
+    return list.map((slot, idx) => ({ ...slot, index: idx }));
+}
+function buildPurgeCardRows(deckEntries, catalog) {
+    return (deckEntries || []).filter((row) => row.copyId).map((row) => {
+        const definition = catalog?.get?.(row.cardId) || {};
+        const card = row.upgraded ? upgradedCardFace(definition) : definition;
+        const keywords = Object.fromEntries(PURGE_KEYWORD_KEYS.filter((k) => card[k] !== undefined && card[k] !== false).map((k) => [k, card[k]]));
+        return {
+            copyId: row.copyId,
+            cardId: row.cardId,
+            name: card.name || row.cardId,
+            type: card.type || '',
+            cost: card.cost ?? '',
+            rarity: card.rarity || '',
+            effects: card.effects || [],
+            ...(row.upgraded ? { upgraded: true } : {}),
+            ...(row.bonus ? { bonus: row.bonus } : {}),
+            ...(row.inscription ? { inscription: row.inscription } : {}),
+            ...(Object.keys(keywords).length ? { keywords } : {}),
+        };
+    });
+}
+function buildUpgradeCardRows(rows, catalog) {
+    return (rows || []).map((row) => {
+        const card = catalog?.get?.(row.cardId) || {};
+        const after = upgradedCardFace(card);
+        const keywords = Object.fromEntries(PURGE_KEYWORD_KEYS.filter((k) => card[k] !== undefined && card[k] !== false).map((k) => [k, card[k]]));
+        const upKeywords = Object.fromEntries(PURGE_KEYWORD_KEYS.filter((k) => after[k] !== undefined && after[k] !== false).map((k) => [k, after[k]]));
+        return {
+            copyId: row.copyId,
+            cardId: row.cardId,
+            name: card.name || row.cardId,
+            type: card.type || '',
+            rarity: card.rarity || '',
+            cost: card.cost ?? '',
+            effects: card.effects || [],
+            upCost: after.cost ?? '',
+            upEffects: after.effects || [],
+            upKeywords,
+            ...(row.bonus ? { bonus: row.bonus } : {}),
+            ...(row.inscription ? { inscription: row.inscription } : {}),
+            ...(Object.keys(keywords).length ? { keywords } : {}),
+        };
+    });
+}
+
+// 规划一场生存胜利的完整翻牌奖励上下文（含每 5 胜删卡 purge 与免费升级 upgrade）
+function buildSurvivalFlipContext({
+    combatId,
+    reportId = reportIdFor(String(combatId || '')),
+    tier = 'normal',
+    enemyTiers = ['normal'],
+    encounterTitle = '',
+    heroView = null,
+    heroName = '主角',
+    hpLost = 0,
+    seedKey = '',
+} = {}) {
+    if (!heroView || heroView.kind !== 'deck-character') return null;
+    const effectiveSeed = seedKey || String(combatId || 'surv-combat');
+    const planned = planRewardSlots({
+        combatId: String(combatId),
+        randomKey: effectiveSeed,
+        tier,
+        enemyTiers: Array.isArray(enemyTiers) && enemyTiers.length ? enemyTiers : [tier],
+        character: heroView,
+        inscribe: true,
+        candidates: true,
+    });
+    const offerRaw = {
+        combatId: String(combatId),
+        randomKey: effectiveSeed,
+        tier: planned.tier,
+        exp: planned.exp,
+        reveal: planned.links?.reveal || 0,
+        slots: materializeSlotGroup(planned.slots, `${effectiveSeed}|main`, heroView, encounterTitle),
+        reserve: materializeSlotGroup(planned.reserve, `${effectiveSeed}|reserve`, heroView, encounterTitle),
+        ...(planned.flipRelics?.length ? { flipRelics: planned.flipRelics } : {}),
+        ...(planned.traitBias ? { traitBias: planned.traitBias } : {}),
+        ...(planned.traitFlip ? { traitFlip: planned.traitFlip } : {}),
+        ...(planned.traitHeld?.length ? { traitHeld: planned.traitHeld } : {}),
+    };
+    const offer = settleRewardOffer(offerRaw, hpLost);
+    const winPoints = battlePoints(offer.tier || 'normal', String(combatId)) || 40;
+    const currentPoints = (Number(heroView.points) || 0) + winPoints;
+
+    // 每满 5 场普通胜利触发一次删卡（purge）与免费升级（upgrade）
+    const pChance = purgeChance(heroView, reportId);
+    let purge = null;
+    if (pChance.reason !== 'combat-purge-not-due' && pChance.reason !== 'combat-purge-kind-mismatch') {
+        const short = pChance.available && currentPoints < pChance.cost;
+        const base = {
+            battle: pChance.battle,
+            cost: pChance.cost,
+            available: pChance.available && !short,
+            ...(short ? { reason: 'combat-points-insufficient' } : (pChance.reason ? { reason: pChance.reason } : {})),
+        };
+        purge = base.available ? { ...base, cards: buildPurgeCardRows(heroView.deckEntries, heroView.catalog) } : base;
+    }
+
+    const uChance = upgradeChance(heroView, reportId);
+    let upgrade = null;
+    if (uChance.reason !== 'combat-card-upgrade-not-due' && uChance.reason !== 'combat-card-upgrade-kind-mismatch') {
+        const base = {
+            battle: uChance.battle,
+            available: uChance.available,
+            ...(uChance.reason ? { reason: uChance.reason } : {}),
+        };
+        upgrade = base.available ? { ...base, cards: buildUpgradeCardRows(upgradableRows(heroView), heroView.catalog) } : base;
+    }
+
+    return {
+        combatId: String(combatId),
+        reportId,
+        offer,
+        winPoints,
+        points: currentPoints,
+        payer: true,
+        characterId: heroView.id,
+        character: heroView.name || heroName,
+        heroName: heroView.name || heroName,
+        hpLost,
+        purge,
+        upgrade,
+        freeReroll: false,
+    };
+}
+
+// 将本场生存胜利的经验/胜场、积分、翻牌战利品、满 5 胜删卡与升级编码为标准零层 IGS ledger 条目
+function buildSurvivalCombatLedgerEntries({
+    flipContext,
+    loot = null,
+    purgeCard = null,
+    upgradeCard = null,
+    turnId = 'root',
+    now = Date.now(),
+} = {}) {
+    if (!flipContext || !flipContext.characterId) return [];
+    const { combatId, reportId, offer, characterId, winPoints, purge, upgrade } = flipContext;
+    const baseOcc = (hash32(`surv-occ|${combatId}|${reportId}`) % 9000) + 10;
+    const mkAnchor = (offset) => ({
+        turnId: String(turnId || 'root'),
+        tagHash: SURVIVAL_COMBAT_TAG_HASH,
+        occurrence: baseOcc + offset,
+    });
+    const safePrefix = String(reportId || combatId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32);
+    const entries = [];
+
+    // 1. 奖励单 offer
+    entries.push({
+        id: `soffer_${safePrefix}`,
+        type: 'offer',
+        character: characterId,
+        anchor: mkAnchor(1),
+        payload: offer,
+        createdAt: now,
+    });
+
+    // 2. 战斗胜利经验与胜场计数（累计满 5 场触发删卡与升级）
+    entries.push({
+        id: `sexp_${safePrefix}`,
+        type: 'exp',
+        character: characterId,
+        anchor: mkAnchor(2),
+        payload: {
+            amount: Math.max(10, Number(offer.exp) || 25),
+            reason: `战斗:${reportId}`,
+        },
+        createdAt: now + 1,
+    });
+
+    // 3. 战斗胜利积分（可用于翻牌重抽与满 5 胜删卡费用）
+    if (winPoints > 0) {
+        entries.push({
+            id: `spts_${safePrefix}`,
+            type: 'battle-points',
+            character: characterId,
+            anchor: mkAnchor(3),
+            payload: {
+                amount: winPoints,
+                tier: offer.tier || 'normal',
+                combatId: String(combatId),
+                reportId,
+            },
+            createdAt: now + 2,
+        });
+    }
+
+    // 4. 翻牌选中战利品（卡牌三选一 / 装备 / 遗物 / 刻印 / 道具 / 杂物）
+    if (loot && loot.slot) {
+        const reserved = loot.set === 'reserve';
+        const cost = reserved ? (flipContext.freeReroll ? 0 : REROLL_COST) : 0;
+        entries.push({
+            id: `sloot_${safePrefix}`,
+            type: 'loot',
+            character: characterId,
+            anchor: mkAnchor(4),
+            payload: {
+                combatId,
+                reportId,
+                set: loot.set,
+                slot: loot.slot,
+                cost,
+                ...(loot.pick !== undefined ? { pick: loot.pick } : {}),
+                ...(loot.slot.kind === 'card' && loot.pick !== 'skip' ? { added: true } : {}),
+            },
+            createdAt: now + 3,
+        });
+    }
+
+    // 5. 每 5 胜免费/积分删卡（purge）
+    if (purgeCard && purge?.available) {
+        entries.push({
+            id: `spurge_${safePrefix}`,
+            type: 'purge',
+            character: characterId,
+            anchor: mkAnchor(5),
+            payload: {
+                copyId: purgeCard.copyId,
+                cost: Number(purge.cost) || 0,
+                battle: purge.battle,
+                reportId,
+                costVersion: PURGE_COST_VERSION,
+            },
+            createdAt: now + 4,
+        });
+    }
+
+    // 6. 每 5 胜免费升级（card-upgrade）
+    if (upgradeCard && upgrade?.available) {
+        entries.push({
+            id: `supg_${safePrefix}`,
+            type: 'card-upgrade',
+            character: characterId,
+            anchor: mkAnchor(6),
+            payload: {
+                copyId: upgradeCard.copyId,
+                cardId: upgradeCard.cardId,
+                battle: upgrade.battle,
+                reportId,
+            },
+            createdAt: now + 5,
+        });
+    }
+
+    return entries;
+}
+
+__igsDefine(exports, "buildPurgeCardRows", () => buildPurgeCardRows);
+__igsDefine(exports, "buildUpgradeCardRows", () => buildUpgradeCardRows);
+__igsDefine(exports, "buildSurvivalFlipContext", () => buildSurvivalFlipContext);
+__igsDefine(exports, "buildSurvivalCombatLedgerEntries", () => buildSurvivalCombatLedgerEntries);
+});
 __igsRegister("src/visual/survival/turn-input-bar.js", function(module, exports, require) {
 // 生存版最小可用输入框（显示“N 项待提交”与零层状态门禁提示）。
 // 严格遵守 Z3：不拦截、不隐藏宿主 #send_textarea 的 Enter；宿主 Enter 发送后待提交草稿保留，面板持续提示“N 项待提交”。
@@ -155246,7 +157569,9 @@ __igsRegister("src/visual/survival/camp-panel.js", function(module, exports, req
 const { abilityEfficiencyMultiplier, applyBuildStart, applyBuildUpgrade, getBuildingDefsMap, getCampUnlockStatus, getResourceDefsMap } = require("src/survival/camp-engine.js");
 const { assessInteractionOutlook, buildDeepInteractionPrompt, buildQuickGreeting } = require("src/survival/camp-interaction.js");
 const { recallChroniclesForNpc } = require("src/survival/camp-chronicles.js");
-const { buildSpecialEventPrompt, listActiveSpecialEvents } = require("src/survival/camp-events.js");
+const { buildSpecialEventPrompt, getEventChoices, listActiveSpecialEvents } = require("src/survival/camp-events.js");
+const { CAMP_CRAFT_RECIPES, canCraftRecipe, resolveRecipeCost } = require("src/survival/camp-arsenal.js");
+const { getCornerstoneDefs, hasCornerstone, listActiveOrders } = require("src/survival/camp-orders.js");
 const { deriveNpcBehaviorProfile, getEventBehaviorSpec } = require("src/survival/camp-npc-autonomy.js");
 const { buildLedExpeditionDepartPrompt } = require("src/survival/expedition-planner.js");
 const { getNextBondMilestone, resolveCampResourceId } = require("src/survival/survivor-engine.js");
@@ -155354,9 +157679,24 @@ function estimateDailyNet(camp, config, difficultyId = null) {
     }
 
     const members = Math.max(1, Number(camp?.memberCount) || 1);
+    const rationMult = hasCornerstone(camp, 'cs_ration_discipline') ? 0.85 : 1;
+    let grossWaterProd = 0;
+    for (const lot of Object.values(camp?.lots || {})) {
+        if (!lot.building) continue;
+        const bDef = bDefs.get(lot.building.buildingId);
+        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        if (lvDef?.effects?.produce?.water > 0 && (Number(lot.efficiencyMult) || 0) > 0) {
+            grossWaterProd += Number(lvDef.effects.produce.water) * (Number(lot.efficiencyMult) || 0);
+        }
+    }
+    if (hasCornerstone(camp, 'cs_field_distill') && grossWaterProd > 0) {
+        const medKey = Object.prototype.hasOwnProperty.call(net, 'medicine') ? 'medicine' : (Object.prototype.hasOwnProperty.call(net, 'meds') ? 'meds' : '');
+        if (medKey) net[medKey] += 1;
+    }
     for (const r of config?.resources || []) {
         if (r.dailyConsumePerMember > 0) {
-            net[r.id] -= r.dailyConsumePerMember * members * consumeMult;
+            const csMult = (r.id === 'food' || r.id === 'water') ? rationMult : 1;
+            net[r.id] -= r.dailyConsumePerMember * members * consumeMult * csMult;
         }
     }
 
@@ -155521,6 +157861,9 @@ function createCampPanel({
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
+    let activeCornerstoneOrderId = null;
+    let fullMoonModalOpen = false;
+    let fullMoonAutoShown = false;
     let activeHandlingEvent = null; // { id, title, badgeLabel, kind, xPct, yPct, npcId }
     let storyTurnInFlight = false;
     let selectedExpSquad = ['lead'];
@@ -155947,13 +158290,87 @@ function createCampPanel({
         if (action === 'ignore-special-event') {
             const eventId = target.getAttribute('data-event-id') || activeEventModalId;
             if (!eventId) return;
+            const evBefore = lastView?.preview?.events?.byId?.[eventId];
             activeEventModalId = null;
             const res = await enqueueCampOp({ v: 1, op: 'event-ignore', eventId }, '');
             if (res.ok) {
                 const updatedEv = lastView?.preview?.events?.byId?.[eventId];
                 if (updatedEv?.status === 'ignored') {
-                    showToast('无人主动接手该事件，营地局势产生变动', 'info');
+                    showToast(evBefore?.kind === 'npc_visit' ? '已改日再聊（无好感损耗）' : '无人主动接手该事件，营地局势产生变动', 'info');
                 }
+            }
+            return;
+        }
+        if (action === 'resolve-special-event') {
+            const eventId = target.getAttribute('data-event-id') || activeEventModalId;
+            const choiceId = target.getAttribute('data-choice-id');
+            if (!eventId || !choiceId) return;
+            activeEventModalId = null;
+            const res = await enqueueCampOp({ v: 1, op: 'event-resolve', eventId, choiceId }, '已即时处置该事件');
+            if (!res.ok) {
+                activeEventModalId = eventId;
+                renderCurrentView();
+            }
+            return;
+        }
+        if (action === 'camp-craft') {
+            const recipeId = target.getAttribute('data-recipe-id');
+            const recipeName = target.getAttribute('data-recipe-name') || recipeId;
+            if (!recipeId) return;
+            await enqueueCampOp({ v: 1, op: 'camp-craft', recipeId }, `已制作战备「${recipeName}」`);
+            return;
+        }
+        if (action === 'open-cornerstone-modal') {
+            const orderId = target.getAttribute('data-order-id');
+            if (!orderId) return;
+            activeCornerstoneOrderId = orderId;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'close-cornerstone-modal') {
+            activeCornerstoneOrderId = null;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'pick-cornerstone') {
+            const orderId = target.getAttribute('data-order-id') || activeCornerstoneOrderId;
+            const cornerstoneId = target.getAttribute('data-cornerstone-id');
+            const csName = target.getAttribute('data-cornerstone-name') || cornerstoneId;
+            if (!orderId || !cornerstoneId) return;
+            activeCornerstoneOrderId = null;
+            await enqueueCampOp({ v: 1, op: 'cornerstone-pick', orderId, cornerstoneId }, `已确立废土基石「${csName}」！`);
+            return;
+        }
+        if (action === 'open-full-moon-modal') {
+            fullMoonModalOpen = true;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'dismiss-full-moon') {
+            fullMoonModalOpen = false;
+            fullMoonAutoShown = true;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'full-moon-epilogue') {
+            const preview = lastView?.preview;
+            const leadName = getLeadName(preview);
+            const ms = preview?.milestones?.fullMoonSummary || {};
+            fullMoonModalOpen = false;
+            fullMoonAutoShown = true;
+            const campName = preview?.camp?.name || '避难所';
+            const memberList = (ms.memberNames || []).join('、') || leadName;
+            const promptText = `第 ${preview?.clock?.day || 28} 天，铁锈帮满月总攻已被彻底击退！「${campName}」的篝火重新高燃，我召集全员（${memberList}）围坐在火塘旁举杯庆功，回顾这二十八天从废墟起步到筑起铁壁防线（防御 ${ms.defense || preview?.camp?.defense || 0}、士气 ${ms.morale || preview?.camp?.morale || 60}）的生死历程，并商议第二幕向更深废土扩张的下一步计划。`;
+            if (typeof onSubmitStoryTurn === 'function') {
+                await Promise.resolve(onSubmitStoryTurn({
+                    playerText: promptText,
+                    title: '满月破围庆功终章',
+                    activityText: `${leadName}正在主持满月破围庆功会`,
+                    actorName: leadName,
+                    kind: 'story',
+                }));
+            } else if (turnComposer && typeof turnComposer.submitTurn === 'function') {
+                await turnComposer.submitTurn({ playerText: promptText });
             }
             return;
         }
@@ -157127,6 +159544,124 @@ function createCampPanel({
         `;
     }
 
+    // Phase 7：第 28 天满月破围里程碑横幅
+    function renderFullMoonBannerHtml(view) {
+        const ms = view?.preview?.milestones;
+        if (!ms?.fullMoonCleared) return '';
+        const sum = ms.fullMoonSummary || {};
+        return `
+          <div class="igs-camp-fullmoon-banner" data-camp-fullmoon-banner="1">
+            <div class="igs-camp-fullmoon-copy">
+              <span class="igs-camp-tag" data-tone="good">第一幕通关 · 第二幕已启</span>
+              <strong>满月破围（第 ${ms.fullMoonDay || 28} 天）</strong>
+            </div>
+            <div class="igs-camp-kv-row">
+              <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-full-moon-modal">战报</button>
+              <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="full-moon-epilogue">庆功终章</button>
+            </div>
+          </div>
+        `;
+    }
+
+    // Phase 3：阶段指令（Orders）与废土基石（Cornerstones）速览面板
+    function renderOrdersAndCornerstonesHtml(view) {
+        const preview = view?.preview;
+        if (!preview?.camp || preview.camp.established === false) return '';
+        const sessionId = view?.scope?.sessionId || preview.startConfig?.seed || 'default';
+        const activeOrders = listActiveOrders(preview, sessionId);
+        const ownedCornerstones = getCornerstoneDefs(preview);
+        if (!activeOrders.length && !ownedCornerstones.length) return '';
+
+        const orderRows = activeOrders.map((ord) => {
+            const pct = Math.min(100, Math.round((Number(ord.current) / Math.max(1, Number(ord.target))) * 100));
+            return `
+              <div class="igs-camp-order-row" data-order-id="${escapeHtml(ord.id)}" data-done="${ord.done ? '1' : '0'}">
+                <div class="igs-camp-order-top">
+                  <div class="igs-camp-order-title">
+                    <strong>${escapeHtml(ord.title)}</strong>
+                    <span class="igs-camp-order-prog">${ord.current}/${ord.target}</span>
+                  </div>
+                  ${ord.done
+                      ? `<button type="button" class="igs-camp-btn igs-camp-btn-bond" data-variant="primary" data-size="sm" data-camp-action="open-cornerstone-modal" data-order-id="${escapeHtml(ord.id)}">★ 领取基石</button>`
+                      : '<span class="igs-camp-tag">进行中</span>'}
+                </div>
+                <div class="igs-camp-order-desc">${escapeHtml(ord.goalText)}</div>
+                <div class="igs-camp-order-bar"><span style="width:${pct}%"></span></div>
+              </div>
+            `;
+        }).join('');
+
+        const ownedHtml = ownedCornerstones.length
+            ? `<div class="igs-camp-cs-strip" data-camp-owned-cornerstones="1">${ownedCornerstones.map((c) => `<span class="igs-camp-cs-chip" title="${escapeHtml(`${c.name}（${c.tag}）：${c.desc}`)}">◆ ${escapeHtml(c.name)}</span>`).join('')}</div>`
+            : '';
+
+        return `
+          <div class="igs-camp-section" data-camp-orders-section="1">
+            <div class="igs-camp-section-head">
+              <div class="igs-camp-section-title">
+                ${shelterCrestImg(18, 'igs-camp-head-art')}
+                <span>阶段指令 · 废土基石</span>
+              </div>
+              <span class="igs-camp-tag" data-tone="${activeOrders.some((o) => o.done) ? 'good' : 'accent'}">基石 ${ownedCornerstones.length}</span>
+            </div>
+            ${orderRows}
+            ${ownedHtml}
+          </div>
+        `;
+    }
+
+    // Phase 2：营地战备制作（热餐 Buff + 便携战术道具 -> 直通 IGS 卡牌战斗）
+    function renderCampArsenalHtml(view) {
+        const { config, preview } = view;
+        const camp = preview?.camp;
+        if (!camp || camp.established === false) return '';
+        const resDefs = getResourceDefsMap(config);
+        const bag = camp.tacticalBag || {};
+        const bagTotal = Object.values(bag).reduce((a, b) => a + (Number(b) || 0), 0);
+
+        const recipeRows = CAMP_CRAFT_RECIPES.map((recipe) => {
+            const check = canCraftRecipe(camp, config, recipe.id);
+            const cost = resolveRecipeCost(recipe, camp, config);
+            const count = recipe.kind === 'item' ? (Number(bag[recipe.id]) || 0) : (camp.battleBuff?.id === recipe.id ? 1 : 0);
+            const isFull = recipe.kind === 'buff' ? count >= 1 : count >= (recipe.maxStack || 3);
+            return `
+              <div class="igs-camp-craft-row" data-recipe-id="${escapeHtml(recipe.id)}" data-can-craft="${check.ok ? '1' : '0'}">
+                <div class="igs-camp-craft-info">
+                  <div class="igs-camp-craft-head">
+                    <strong>${escapeHtml(recipe.name)}</strong>
+                    <span class="igs-camp-tag" data-tone="${count > 0 ? 'good' : ''}">${recipe.kind === 'buff' ? (count > 0 ? '已备好' : '下场生效') : `${count}/${recipe.maxStack || 3}`}</span>
+                  </div>
+                  <div class="igs-camp-craft-tag">${escapeHtml(recipe.shortTag)}</div>
+                  <div class="igs-camp-kv-row">${renderCostPills(cost, camp.resources, resDefs)}</div>
+                </div>
+                <button
+                  type="button"
+                  class="igs-camp-btn"
+                  data-variant="${check.ok ? 'primary' : ''}"
+                  data-size="sm"
+                  data-camp-action="camp-craft"
+                  data-recipe-id="${escapeHtml(recipe.id)}"
+                  data-recipe-name="${escapeHtml(recipe.name)}"
+                  ${check.ok ? '' : 'disabled'}
+                >${isFull ? '已满' : (recipe.kind === 'buff' ? '备餐' : '制作')}</button>
+              </div>
+            `;
+        }).join('');
+
+        return `
+          <div class="igs-camp-section" data-camp-arsenal-section="1">
+            <div class="igs-camp-section-head">
+              <div class="igs-camp-section-title">
+                ${uiArtImg('hammer', 18, 'igs-camp-head-art')}
+                <span>战备制作</span>
+              </div>
+              <span class="igs-camp-tag" data-tone="${(camp.battleBuff || bagTotal > 0) ? 'good' : 'accent'}">${camp.battleBuff ? '热餐就绪 · ' : ''}战术包 ${bagTotal}</span>
+            </div>
+            <div class="igs-camp-craft-list">${recipeRows}</div>
+          </div>
+        `;
+    }
+
     // 助手裁决：营地面板不再展示不断累积的右下角「本轮调整 / 撤回」抽屉（拆除与取消施工直接在对应地块操作）
     function renderPendingDrawerHtml() {
         return '';
@@ -157448,8 +159983,15 @@ function createCampPanel({
             const nextMilestone = canChat ? getNextBondMilestone(s) : null;
             const menuOpen = activeInteractMenuId === s.id && activeInteractMenuScope === 'roster';
             const traitProfile = s.id !== 'lead' ? deriveNpcBehaviorProfile(s, preview) : null;
-            const traitLine = traitProfile?.traitLabels?.length
-                ? `<div class="igs-camp-chr-tags">${traitProfile.traitLabels.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}${motivated ? '<span class="igs-camp-chr-chip" data-tone="good">干劲+25%</span>' : ''}</div>`
+            const bondChips = [
+                ...(s.id !== 'lead' && s.status === 'member' && Number(favor) >= 30 ? ['<span class="igs-camp-chr-chip" data-tone="good">挚友被动</span>'] : []),
+                ...(s.id !== 'lead' && s.status === 'member' && Number(favor) >= 60 ? ['<span class="igs-camp-chr-chip" data-tone="good">助战×1.35</span>'] : []),
+            ].join('');
+            const traitLine = (traitProfile?.traitLabels?.length || motivated || bondChips)
+                ? `<div class="igs-camp-chr-tags">${(traitProfile?.traitLabels || []).map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}${motivated ? '<span class="igs-camp-chr-chip" data-tone="good">干劲+25%</span>' : ''}${bondChips}</div>`
+                : '';
+            const pqLine = (s.id !== 'lead' && s.status === 'member' && s.personalQuest)
+                ? `<div class="igs-camp-pq-line" data-done="${s.personalQuest.completed ? '1' : '0'}">${s.personalQuest.completed ? '✓' : '◇'} 心愿「${escapeHtml(s.personalQuest.title)}」· ${escapeHtml(s.personalQuest.completed ? '已达成' : s.personalQuest.desc)}</div>`
                 : '';
             const assignedPost = preview?.camp?.assignments?.[s.id] || '';
             const postLabel = assignedPost
@@ -157485,6 +160027,7 @@ function createCampPanel({
                     </div>
                   ` : ''}
                   ${traitLine}
+                  ${pqLine}
                   ${canChat ? `
                     <div class="igs-camp-kv-row igs-camp-surv-actions">
                       ${nextMilestone
@@ -157531,8 +160074,11 @@ function createCampPanel({
                     <span class="igs-camp-tag" data-tone="${spOut ? 'accent' : 'good'}">${escapeHtml(spSt)}</span>
                     ${activeSurv.id !== 'lead' ? `<span class="igs-camp-tag" data-tone="accent">好感 ${spFavor}</span>` : ''}
                     ${spMotivated ? '<span class="igs-camp-tag" data-tone="good">干劲+25%</span>' : ''}
+                    ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && Number(spFavor) >= 30) ? '<span class="igs-camp-tag" data-tone="good">挚友被动</span>' : ''}
+                    ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && Number(spFavor) >= 60) ? '<span class="igs-camp-tag" data-tone="good">助战×1.35</span>' : ''}
                     ${spTraits.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}
                   </div>
+                  ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && activeSurv.personalQuest) ? `<div class="igs-camp-pq-line" data-done="${activeSurv.personalQuest.completed ? '1' : '0'}">${activeSurv.personalQuest.completed ? '✓' : '◇'} 心愿「${escapeHtml(activeSurv.personalQuest.title)}」· ${escapeHtml(activeSurv.personalQuest.completed ? '已达成' : activeSurv.personalQuest.desc)}</div>` : ''}
                   ${(activeSurv.appearance || activeSurv.spriteDesc) ? `<div class="igs-camp-op-appearance">${escapeHtml(activeSurv.appearance || activeSurv.spriteDesc)}</div>` : ''}
                   ${spCanChat ? `
                     <div class="igs-camp-op-actions">
@@ -157602,6 +160148,40 @@ function createCampPanel({
         const kindLabel = ev.kind === 'urgent' ? '紧急事件' : (ev.kind === 'npc_visit' ? '同伴来访' : '营地奇遇');
         const kindTone = ev.kind === 'urgent' ? 'bad' : 'accent';
         const leadAway = isLeadAway(view.preview);
+        const campRes = view.preview.camp?.resources || {};
+        const choices = getEventChoices(ev);
+        const choiceButtonsHtml = choices.length
+            ? `
+              <div class="igs-camp-event-choices" data-camp-event-choices="1">
+                ${choices.map((ch) => {
+                    let canAfford = true;
+                    for (const [k, need] of Object.entries(ch.cost || {})) {
+                        const resKey = (k === 'medicine' || k === 'meds')
+                            ? resolveCampResourceId(view.preview.camp, view.config, ['medicine', 'meds'], '药品')
+                            : k;
+                        if ((Number(campRes[resKey]) || 0) + 1e-9 < (Number(need) || 0)) {
+                            canAfford = false;
+                            break;
+                        }
+                    }
+                    return `
+                      <button
+                        type="button"
+                        class="igs-camp-event-choice-btn"
+                        data-camp-action="resolve-special-event"
+                        data-event-id="${escapeHtml(ev.id)}"
+                        data-choice-id="${escapeHtml(ch.id)}"
+                        ${canAfford ? '' : 'disabled'}
+                      >
+                        <span class="igs-camp-event-choice-title">${escapeHtml(ch.label)}${canAfford ? '' : '（物资不足）'}</span>
+                        <span class="igs-camp-event-choice-desc">${escapeHtml(ch.desc || '')}</span>
+                      </button>
+                    `;
+                }).join('')}
+              </div>
+            `
+            : '';
+
         return `
           <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}">
             <div class="igs-camp-event-modal">
@@ -157614,10 +160194,98 @@ function createCampPanel({
               </div>
               <div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
                 <div style="font-size:13.5px;line-height:1.65;color:#e2e8f0;">${escapeHtml(ev.summary)}</div>
-                <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-                  <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
-                  <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">不管了</button>
-                  <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="trigger-special-event" data-event-id="${escapeHtml(ev.id)}" ${leadAway ? 'disabled' : ''}>${leadAway ? '主角外出中' : '前往处理'}</button>
+                ${choiceButtonsHtml}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(238,234,224,0.12);">
+                  <div style="display:flex;gap:8px;">
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
+                    <button type="button" class="igs-camp-btn" data-variant="${ev.kind === 'npc_visit' ? '' : 'danger'}" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">${ev.kind === 'npc_visit' ? '改日再聊' : '不管了'}</button>
+                  </div>
+                  <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="trigger-special-event" data-event-id="${escapeHtml(ev.id)}" ${leadAway ? 'disabled' : ''}>${leadAway ? '主角外出中' : '进入剧情亲自处理 →'}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+    }
+
+    // Phase 3：废土基石三选一弹窗
+    function renderCornerstoneModalHtml(view) {
+        if (!activeCornerstoneOrderId || !view?.preview) return '';
+        const sessionId = view?.scope?.sessionId || view.preview.startConfig?.seed || 'default';
+        const ord = listActiveOrders(view.preview, sessionId).find((o) => o.id === activeCornerstoneOrderId && o.done);
+        if (!ord || !ord.choices?.length) return '';
+        return `
+          <div class="igs-camp-interact-backdrop" data-camp-cornerstone-modal="1" data-order-id="${escapeHtml(ord.id)}">
+            <div class="igs-camp-cs-modal">
+              <div class="igs-camp-section-head igs-camp-modal-head">
+                <div class="igs-camp-section-title">
+                  <span class="igs-camp-tag" data-tone="good">指令达成</span>
+                  <span>${escapeHtml(ord.title)} · 废土基石三选一</span>
+                </div>
+                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-cornerstone-modal">× 稍后</button>
+              </div>
+              <div class="igs-camp-cs-grid">
+                ${ord.choices.map((cs) => `
+                  <button
+                    type="button"
+                    class="igs-camp-cs-card"
+                    data-camp-action="pick-cornerstone"
+                    data-order-id="${escapeHtml(ord.id)}"
+                    data-cornerstone-id="${escapeHtml(cs.id)}"
+                    data-cornerstone-name="${escapeHtml(cs.name)}"
+                  >
+                    <span class="igs-camp-tag" data-tone="accent">${escapeHtml(cs.tag)}</span>
+                    <strong class="igs-camp-cs-name">◆ ${escapeHtml(cs.name)}</strong>
+                    <span class="igs-camp-cs-desc">${escapeHtml(cs.desc)}</span>
+                    <span class="igs-camp-cs-cta">确立此基石</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+    }
+
+    // Phase 7：第 28 天满月破围战报弹窗
+    function renderFullMoonModalHtml(view) {
+        const ms = view?.preview?.milestones;
+        if (!ms?.fullMoonCleared || !fullMoonModalOpen) return '';
+        const sum = ms.fullMoonSummary || {};
+        const liveMembers = Math.max(Number(sum.memberCount) || 0, Number(view.preview.camp?.memberCount) || 1);
+        const liveDefense = Math.max(Number(sum.defense) || 0, Number(view.preview.camp?.defense) || 0);
+        const liveMorale = Number(view.preview.camp?.morale ?? sum.morale ?? 60);
+        const liveRepelled = Math.max(
+            Number(sum.raidsRepelled) || 1,
+            (view.preview.raids?.history || []).filter((r) => r && r.outcome === 'repelled').length,
+        );
+        const liveCornerstones = Math.max(
+            Number(sum.cornerstonesCount) || 0,
+            Array.isArray(view.preview.orders?.cornerstones) ? view.preview.orders.cornerstones.length : 0,
+        );
+        return `
+          <div class="igs-camp-interact-backdrop" data-camp-fullmoon-modal="1">
+            <div class="igs-camp-event-modal">
+              <div class="igs-camp-section-head igs-camp-modal-head">
+                <div class="igs-camp-section-title">
+                  <span class="igs-camp-tag" data-tone="good">第一幕通关</span>
+                  <span>第 ${ms.fullMoonDay || 28} 天 · 满月破围战报</span>
+                </div>
+                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="dismiss-full-moon">× 关闭</button>
+              </div>
+              <div style="padding:18px;display:flex;flex-direction:column;gap:14px;">
+                <div style="font-size:14px;line-height:1.7;color:#eeeae0;">
+                  据点「<strong>${escapeHtml(view.preview.camp?.name || '避难所')}</strong>」成功扛住了铁锈帮满月总攻！第二幕无尽求生已自动开启，此后每 14 天将迎来更强外荒原大潮。
+                </div>
+                <div class="igs-camp-fullmoon-stats">
+                  <div class="igs-camp-fm-stat"><span>在册成员</span><strong>${liveMembers} 人</strong></div>
+                  <div class="igs-camp-fm-stat"><span>据点防御</span><strong>${liveDefense}</strong></div>
+                  <div class="igs-camp-fm-stat"><span>营地士气</span><strong>${liveMorale}</strong></div>
+                  <div class="igs-camp-fm-stat"><span>击退袭击</span><strong>${liveRepelled} 次</strong></div>
+                  <div class="igs-camp-fm-stat"><span>废土基石</span><strong>${liveCornerstones} 枚</strong></div>
+                </div>
+                <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+                  <button type="button" class="igs-camp-btn" data-camp-action="dismiss-full-moon">继续第二幕求生</button>
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="full-moon-epilogue">开启满月庆功终章</button>
                 </div>
               </div>
             </div>
@@ -157806,8 +160474,11 @@ function createCampPanel({
                     <div class="igs-camp-side-pane">
                       <div class="igs-camp-detail-scroll">
                         ${renderUnassignedBuildWarningHtml(lastView)}
+                        ${renderFullMoonBannerHtml(lastView)}
+                        ${renderOrdersAndCornerstonesHtml(lastView)}
                         ${renderEdictAndRaidHtml(lastView)}
                         ${renderLotDetailHtml(lastView)}
+                        ${renderCampArsenalHtml(lastView)}
                       </div>
                       ${renderPendingDrawerHtml(lastView)}
                     </div>
@@ -157816,6 +160487,8 @@ function createCampPanel({
 
         const interactModalHtml = renderInteractModalHtml(lastView);
         const specialEventModalHtml = renderSpecialEventModalHtml(lastView);
+        const cornerstoneModalHtml = renderCornerstoneModalHtml(lastView);
+        const fullMoonModalHtml = renderFullMoonModalHtml(lastView);
 
         el.innerHTML = `
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}">
@@ -157869,6 +160542,8 @@ function createCampPanel({
 
             ${interactModalHtml}
             ${specialEventModalHtml}
+            ${cornerstoneModalHtml}
+            ${fullMoonModalHtml}
 
             <div class="igs-camp-toast" data-camp-toast data-show="0"></div>
           </div>
@@ -157948,7 +160623,13 @@ function createCampPanel({
         const mergedOpts = { ...stickyReplayOptions, ...(refreshOptions && typeof refreshOptions === 'object' ? refreshOptions : {}) };
         const view = await replayCampWithDrafts(mergedOpts);
         if (destroyed || seq !== refreshSeq) return view;
+        const prevCleared = Boolean(lastView?.preview?.milestones?.fullMoonCleared);
+        const nowCleared = Boolean(view?.preview?.milestones?.fullMoonCleared);
         lastView = view;
+        if (lastView && !prevCleared && nowCleared && !fullMoonAutoShown && isOpen) {
+            fullMoonAutoShown = true;
+            fullMoonModalOpen = true;
+        }
         syncExpeditionTrackers(view);
         if (isOpen && view?.ok === true && !isCampUnlockedFromView(view) && refreshOptions.allowLocked !== true) {
             close();
@@ -158054,6 +160735,8 @@ function createCampPanel({
         isOpen = false;
         interactState = null;
         activeEventModalId = null;
+        activeCornerstoneOrderId = null;
+        fullMoonModalOpen = false;
         for (const expId of Array.from(delegatedTimers.keys())) clearDelegatedTimer(expId);
         roaming.destroy();
         camp3d.destroy();
@@ -161440,6 +164123,150 @@ const CAMP_PANEL_CSS = `
   font-size: 11px;
   color: ${MUTED};
   line-height: 1.35;
+}
+
+/* ====== V3 阶段指令 / 废土基石 / 战备制作 / 零等待事件卡 / 满月里程碑（0 SVG） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-row {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 8px 9px;
+  border: 1px solid ${HAIR};
+  border-left: 2px solid ${HAIR_STRONG};
+  background: rgba(12, 12, 10, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-row[data-done="1"] {
+  border-color: rgba(224, 166, 83, 0.55);
+  border-left: 3px solid #e0a653;
+  background: rgba(44, 32, 18, 0.58);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-title {
+  display: flex; align-items: baseline; gap: 7px; font-size: 12.5px; color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-prog {
+  font-family: ${FONT_NUM}; font-size: 11px; color: ${COPPER_LIGHT}; font-weight: 700;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-desc {
+  font-size: 11px; color: ${MUTED}; line-height: 1.4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-bar {
+  height: 3px; background: rgba(238, 234, 224, 0.12); overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-bar > span {
+  display: block; height: 100%; background: ${COPPER}; transition: width 0.25s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-order-row[data-done="1"] .igs-camp-order-bar > span {
+  background: #e0a653;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-strip {
+  display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-chip {
+  padding: 2px 7px; font-size: 10.5px; font-weight: 700;
+  border: 1px solid rgba(224, 166, 83, 0.45);
+  background: rgba(48, 34, 16, 0.65); color: #f3d299;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-modal {
+  width: min(740px, 94vw);
+  border: 1px solid ${HAIR_STRONG}; border-top: 3px solid #e0a653;
+  background: #12110f; box-shadow: 0 28px 80px rgba(0, 0, 0, 0.92);
+  display: flex; flex-direction: column;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-grid {
+  padding: 16px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
+  padding: 14px 13px; text-align: left;
+  border: 1px solid ${HAIR_MID}; border-radius: 0;
+  background: linear-gradient(180deg, rgba(28, 25, 21, 0.94), rgba(16, 15, 13, 0.96));
+  color: ${BONE}; cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-card:hover {
+  border-color: #e0a653; transform: translateY(-2px);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.7), 0 0 18px rgba(224, 166, 83, 0.22);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-name {
+  font-family: ${FONT_SERIF}; font-size: 15.5px; color: #f6ddb0; letter-spacing: 0.04em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-desc {
+  font-size: 12px; line-height: 1.55; color: ${BONE_SUB}; flex: 1 1 auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cs-cta {
+  width: 100%; text-align: center; padding: 6px 8px;
+  border: 1px solid rgba(224, 166, 83, 0.55); background: rgba(224, 166, 83, 0.14);
+  color: #f3d299; font-size: 12px; font-weight: 700;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-list {
+  display: flex; flex-direction: column; gap: 7px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 9px; border: 1px solid ${HAIR};
+  background: rgba(11, 11, 10, 0.68);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-row[data-can-craft="0"] { opacity: 0.72; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-info {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 12.5px; color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-tag {
+  font-size: 11px; color: ${COPPER_LIGHT};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choices {
+  display: flex; flex-direction: column; gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 10px 12px; text-align: left;
+  border: 1px solid ${HAIR_MID}; border-left: 3px solid ${COPPER}; border-radius: 0;
+  background: rgba(24, 22, 19, 0.92); color: ${BONE}; cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn:hover:not(:disabled) {
+  border-color: ${BONE}; border-left-color: #e0a653;
+  background: rgba(42, 34, 24, 0.95); transform: translateY(-1px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-title {
+  font-size: 13px; font-weight: 700; color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-desc {
+  font-size: 11.5px; color: ${MUTED}; line-height: 1.4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pq-line {
+  font-size: 11px; color: ${BONE_SUB}; padding: 3px 7px;
+  border-left: 2px solid ${COPPER}; background: rgba(16, 15, 13, 0.7);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pq-line[data-done="1"] {
+  border-left-color: ${GOOD}; color: ${GOOD};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(121, 199, 147, 0.55); border-left: 3px solid ${GOOD};
+  background: linear-gradient(90deg, rgba(24, 52, 36, 0.85), rgba(16, 22, 19, 0.9));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-copy {
+  display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-stats {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fm-stat {
+  display: flex; flex-direction: column; gap: 3px; padding: 8px;
+  border: 1px solid ${HAIR}; background: rgba(10, 10, 9, 0.72); text-align: center;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fm-stat span { font-size: 10.5px; color: ${MUTED}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-fm-stat strong { font-family: ${FONT_NUM}; font-size: 15px; color: #f3d299; }
+@media (max-width: 720px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-cs-grid { grid-template-columns: 1fr; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 /* ====== 动画关键帧 ====== */

@@ -11,7 +11,10 @@ import { createAttributePolicy } from '../combat/attribute-policy.js';
 import { characterCombatStats, deckCardLoadout } from '../combat/session.js';
 import { keptInnateKinds } from '../combat/traits.js';
 import { equippedGear } from '../combat/gear-slots.js';
-import { buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
+import { chooseCard, emptyPick, flipCard, flipView, hasCardChoices, lootOf, pickCardChoice, pickPurgeChoice, pickUpgradeChoice, rerollPick } from '../combat/flip.js';
+import { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext } from './survival-combat-rewards.js';
+import { buildTacticalCombatItems } from './camp-arsenal.js';
+import { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
 
 const AUTO_STEP_LIMIT = 80;
 
@@ -373,11 +376,12 @@ function buildProtagonistKit(protagonist = null, abilities = {}) {
     };
 }
 
-function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expedition') {
+function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expedition', maxHpBonus = 0) {
     const built = buildSurvivorSkillCharacter({ ...survivor, status: 'member' });
     const profile = built.ok ? built.profile : null;
     const id = safeUnitId(profile?.id || `ally_${index + 1}`, `ally_${index + 1}`);
-    const maxHp = clamp(Number(profile?.base?.hp) || 58, 36, 120);
+    const baseMaxHp = clamp(Number(profile?.base?.hp) || 58, 36, 130);
+    const maxHp = clamp(baseMaxHp + Math.max(0, Math.round(Number(maxHpBonus) || 0)), 36, 180);
     const woundPenalty = Math.min(Math.round(maxHp * 0.35), (survivor?.wounds?.length || 0) * 8);
     const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
     const passives = Array.isArray(profile?.passives) ? profile.passives.map((p) => ({ ...p })) : [];
@@ -581,6 +585,10 @@ export function buildSurvivalCombatSetup({
     enemyThreat = 18,
     enemyList = null,
     defenseBonus = 0,
+    campDefense = null,
+    battleBuff = null,
+    tacticalBag = null,
+    cornerstones = [],
     protagonist = null,
     heroLedgerView = null,
     allies = [],
@@ -600,10 +608,12 @@ export function buildSurvivalCombatSetup({
         && heroLedgerView.deckEntries.length > 0,
     );
 
+    const buffHpBonus = Math.max(0, Math.round(Number(battleBuff?.maxHpBonus) || 0));
     const ledgerStats = useLedgerHero ? characterCombatStats(heroLedgerView) : null;
-    const maxHp = useLedgerHero
+    const baseHeroMaxHp = useLedgerHero
         ? clamp(Math.round(Number(ledgerStats?.hp) || 80), 40, 240)
         : clamp(Math.round(62 + con * 2.4), 60, 120);
+    const maxHp = clamp(baseHeroMaxHp + buffHpBonus, 40, 280);
     const woundPenalty = Math.min(Math.round(maxHp * 0.35), (protagonist?.wounds?.length || 0) * 8);
     const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
     const speed = useLedgerHero
@@ -649,6 +659,7 @@ export function buildSurvivalCombatSetup({
     }
 
     const cleanDefense = Math.max(0, Number(defenseBonus) || 0);
+    const effCampDefense = Math.max(0, Number(campDefense ?? cleanDefense) || 0);
     if (cleanDefense > 0) {
         const bonusBlock = clamp(Math.round(cleanDefense * (kind === 'raid' ? 0.75 : 0.45)), 4, 24);
         heroPassives.push({
@@ -657,6 +668,66 @@ export function buildSurvivalCombatSetup({
             trigger: 'battle-start',
             effects: [{ op: 'block', amount: bonusBlock, target: 'self' }],
         });
+    }
+
+    // Phase 2：战前热餐首回合能量增益
+    const startEnergyBonus = Math.max(0, Math.round(Number(battleBuff?.startEnergy) || 0));
+    if (startEnergyBonus > 0) {
+        heroPassives.push({
+            id: 'camp_hot_meal_energy',
+            name: battleBuff?.name || '战前热餐',
+            trigger: 'battle-start',
+            effects: [{ op: 'energy', amount: startEnergyBonus }],
+        });
+    }
+
+    // Phase 3：废土基石战斗被动
+    const csSet = new Set(Array.isArray(cornerstones) ? cornerstones : []);
+    if (csSet.has('cs_fortified_draw')) {
+        const extraDraw = Math.min(2, Math.floor(effCampDefense / 15));
+        if (extraDraw > 0) {
+            heroPassives.push({
+                id: 'cs_fortified_draw',
+                name: '基石·战备工事',
+                trigger: 'battle-start',
+                effects: [{ op: 'draw', amount: extraDraw }],
+            });
+        }
+    }
+    if (csSet.has('cs_veteran_might')) {
+        heroPassives.push({
+            id: 'cs_veteran_might',
+            name: '基石·百战余威',
+            trigger: 'battle-start',
+            effects: [{ op: 'status', status: 'strength', stacks: 1, target: 'self' }],
+        });
+    }
+    if (csSet.has('cs_field_suture')) {
+        heroPassives.push({
+            id: 'cs_field_suture',
+            name: '基石·战地包扎',
+            trigger: 'turn-end',
+            effects: [{ op: 'heal', amount: 2, target: 'self' }],
+        });
+    }
+    if (csSet.has('cs_iron_bulwark')) {
+        heroPassives.push({
+            id: 'cs_iron_bulwark',
+            name: '基石·铁壁掩体',
+            trigger: 'battle-start',
+            effects: [{ op: 'block', amount: 8, target: 'self' }],
+        });
+    }
+
+    const allyBindings = [];
+    const uniqueAllies = (Array.isArray(allies) ? allies : [])
+        .filter((s) => s && s.id !== 'lead' && s.status !== 'dead' && s.status !== 'hostile')
+        .slice(0, 2);
+    for (let i = 0; i < uniqueAllies.length; i += 1) {
+        allyBindings.push(buildAllySkillUnit(uniqueAllies[i], i, cleanDefense, kind, buffHpBonus));
+        // Phase 6：信任 ≥ 30 同伴为主角提供专属羁绊被动
+        const bondPassive = buildAllyBondPassive(uniqueAllies[i]);
+        if (bondPassive) heroPassives.push(bondPassive);
     }
 
     const heroUnit = {
@@ -676,14 +747,6 @@ export function buildSurvivalCombatSetup({
         passives: heroPassives,
     };
 
-    const allyBindings = [];
-    const uniqueAllies = (Array.isArray(allies) ? allies : [])
-        .filter((s) => s && s.id !== 'lead' && s.status !== 'dead' && s.status !== 'hostile')
-        .slice(0, 2);
-    for (let i = 0; i < uniqueAllies.length; i += 1) {
-        allyBindings.push(buildAllySkillUnit(uniqueAllies[i], i, cleanDefense, kind));
-    }
-
     const foeUnits = buildEnemySquad({
         enemyName,
         enemyThreat,
@@ -693,9 +756,11 @@ export function buildSurvivalCombatSetup({
     });
 
     const usableMeds = Math.min(3, Math.max(0, Math.floor(Number(medsAvailable) || 0)));
-    const items = usableMeds > 0
-        ? [
-            {
+    const tacticalItems = buildTacticalCombatItems(tacticalBag);
+    const initialTacticalCounts = Object.fromEntries(tacticalItems.map((it) => [it.itemId, it.count]));
+    const items = [
+        ...(usableMeds > 0
+            ? [{
                 itemId: 'camp_medkit',
                 name: '营地急救包',
                 count: usableMeds,
@@ -703,9 +768,10 @@ export function buildSurvivalCombatSetup({
                     { op: 'heal', amount: 24, target: 'ally' },
                     { op: 'block', amount: 6, target: 'ally' },
                 ],
-            },
-        ]
-        : [];
+            }]
+            : []),
+        ...tacticalItems,
+    ];
 
     const title = encounterTitle
         || (kind === 'raid'
@@ -780,8 +846,12 @@ export function buildSurvivalCombatSetup({
         reportId: reportIdFor(String(combatId)),
         kind,
         title,
+        tier: topTier,
+        enemyTiers: foeUnits.map((u) => u.tier || 'normal'),
+        heroName,
         primaryAbility: kit.primaryAbility,
         initialMedkits: usableMeds,
+        initialTacticalCounts,
         survivorIdByUnitId,
         setup,
         lobby,
@@ -792,12 +862,16 @@ export function buildSurvivalCombatSetup({
 export function createSurvivalCombatSession(config = {}) {
     const built = buildSurvivalCombatSetup(config);
     const onCommitReport = typeof config.onCommitReport === 'function' ? config.onCommitReport : null;
+    const combatLedger = config.combatLedger || null;
+    const getAnchorTurnId = typeof config.getAnchorTurnId === 'function' ? config.getAnchorTurnId : null;
+    const heroLedgerView = config.heroLedgerView || null;
     const listeners = new Set();
 
     let disposed = false;
     let committed = false;
     let finishingPromise = null;
     let restarts = 0;
+    let flipContext = null;
 
     let current = {
         status: 'lobby',
@@ -824,6 +898,74 @@ export function createSurvivalCombatSession(config = {}) {
         }
     }
 
+    function viewOfFlip(ctx) {
+        if (!ctx) return { status: 'none' };
+        return flipView(
+            ctx.offer,
+            ctx.pick,
+            { points: ctx.points, payer: ctx.payer, locked: committed, free: ctx.freeReroll === true },
+            ctx.purge,
+            ctx.upgrade,
+        );
+    }
+
+    function ensureVictoryFlipContext(battleState) {
+        if (flipContext) return flipContext;
+        if (!battleState || battleState.outcome !== 'victory') return null;
+        if (!heroLedgerView || heroLedgerView.kind !== 'deck-character') return null;
+        const heroUnit = battleState.units?.hero;
+        const hpLost = heroUnit ? Math.max(0, (Number(heroUnit.maxHp) || 0) - Math.max(0, Number(heroUnit.hp) || 0)) : 0;
+        const ctx = buildSurvivalFlipContext({
+            combatId: built.combatId,
+            reportId: built.reportId,
+            tier: built.tier || 'normal',
+            enemyTiers: built.enemyTiers,
+            encounterTitle: built.title,
+            heroView: heroLedgerView,
+            heroName: built.heroName,
+            hpLost,
+            seedKey: config.seedKey || built.combatId,
+        });
+        if (!ctx) return null;
+        flipContext = { ...ctx, pick: emptyPick() };
+        return flipContext;
+    }
+
+    async function loadFlip() {
+        if (disposed) return { ok: false, reason: 'request-stale' };
+        if (current.battle?.outcome !== 'victory') {
+            current = { ...current, flip: { status: 'none' } };
+            notify();
+            return { ok: true };
+        }
+        const ctx = ensureVictoryFlipContext(current.battle);
+        current = { ...current, flip: ctx ? viewOfFlip(ctx) : { status: 'none' } };
+        notify();
+        return { ok: true };
+    }
+
+    async function updateFlip(compute) {
+        if (disposed) return { ok: false, reason: 'request-stale' };
+        if (committed) return { ok: false, reason: 'combat-flip-locked' };
+        if (!flipContext) {
+            await loadFlip();
+            if (!flipContext) return { ok: false, reason: 'combat-flip-unavailable' };
+        }
+        const next = compute(flipContext);
+        if (!next.ok) return { ok: false, reason: next.reason };
+        flipContext = { ...flipContext, pick: next.pick };
+        current = { ...current, flip: viewOfFlip(flipContext) };
+        notify();
+        return { ok: true };
+    }
+
+    const flip = (index) => updateFlip((ctx) => flipCard(ctx.offer, ctx.pick, index));
+    const choose = (index) => updateFlip((ctx) => chooseCard(ctx.offer, ctx.pick, index));
+    const pickCard = (value) => updateFlip((ctx) => pickCardChoice(ctx.offer, ctx.pick, value));
+    const reroll = () => updateFlip((ctx) => rerollPick(ctx.offer, ctx.pick, { points: ctx.points, payer: ctx.payer, free: ctx.freeReroll === true }));
+    const pickPurge = (value) => updateFlip((ctx) => pickPurgeChoice(ctx.purge, ctx.pick, value));
+    const pickUpgrade = (value) => updateFlip((ctx) => pickUpgradeChoice(ctx.upgrade, ctx.pick, value));
+
     function state() {
         return {
             ...current,
@@ -841,10 +983,15 @@ export function createSurvivalCombatSession(config = {}) {
         const rawOutcome = battleState?.outcome || 'escape';
         const outcome = rawOutcome === 'victory' ? 'victory' : (rawOutcome === 'defeat' ? 'defeat' : 'flee');
 
-        const remainingMeds = (battleState?.items?.list || [])
-            .find((it) => it.itemId === 'camp_medkit')?.count ?? built.initialMedkits;
+        const itemList = battleState?.items?.list || [];
+        const remainingMeds = itemList.find((it) => it.itemId === 'camp_medkit')?.count ?? built.initialMedkits;
         const medkitsUsed = Math.max(0, built.initialMedkits - remainingMeds);
         const used = medkitsUsed > 0 ? [{ resource: 'medicine', amount: medkitsUsed }] : [];
+        for (const [itemId, initCount] of Object.entries(built.initialTacticalCounts || {})) {
+            const rem = itemList.find((it) => it.itemId === itemId)?.count ?? 0;
+            const consumed = Math.max(0, Number(initCount) - Number(rem));
+            if (consumed > 0) used.push({ resource: itemId, amount: consumed });
+        }
 
         const wounds = [];
         for (const [unitId, survId] of Object.entries(built.survivorIdByUnitId)) {
@@ -927,12 +1074,16 @@ export function createSurvivalCombatSession(config = {}) {
         const actions = [...(current.record?.actions || []), action];
         const ended = Boolean(applied.state.outcome);
         const reportOp = ended ? buildCombatReportOp(applied.state) : null;
+        const nextFlipCtx = ended && applied.state.outcome === 'victory'
+            ? ensureVictoryFlipContext(applied.state)
+            : null;
         current = {
             ...current,
             status: ended ? 'ended' : 'battle',
             record: { ...current.record, actions },
             battle: applied.state,
             events: [...current.events, ...applied.events],
+            flip: nextFlipCtx ? viewOfFlip(nextFlipCtx) : current.flip,
             final: reportOp ? { ...reportOp, result: reportOp.outcome === 'victory' ? 'win' : (reportOp.outcome === 'defeat' ? 'lose' : 'escape') } : null,
         };
         notify();
@@ -955,7 +1106,7 @@ export function createSurvivalCombatSession(config = {}) {
         return current.status === 'ended' ? { ok: true } : { ok: false, reason: 'combat-auto-stalled' };
     }
 
-    async function finish() {
+    async function finish({ allowIncompleteFlip = false } = {}) {
         if (disposed) return { ok: false, reason: 'request-stale' };
         if (committed && current.status === 'done') return { ok: true, reportOp: current.report };
         if (finishingPromise) return finishingPromise;
@@ -966,6 +1117,39 @@ export function createSurvivalCombatSession(config = {}) {
             const escRes = act({ type: 'escape' });
             if (!escRes.ok) return escRes;
         }
+
+        // 胜利时校验翻牌奖励与每 5 胜删卡/升级选择（玩家点右上角关闭 allowIncompleteFlip 时不卡死结算）
+        let resolvedLoot = null;
+        let resolvedPurgeCard = null;
+        let resolvedUpgradeCard = null;
+        if (current.battle.outcome === 'victory') {
+            const ctx = ensureVictoryFlipContext(current.battle);
+            if (ctx) {
+                resolvedLoot = lootOf(ctx.offer, ctx.pick);
+                if (!allowIncompleteFlip) {
+                    if (!resolvedLoot) return { ok: false, reason: 'combat-flip-required' };
+                    if (hasCardChoices(resolvedLoot.slot) && resolvedLoot.pick === undefined) {
+                        return { ok: false, reason: 'combat-flip-card-required' };
+                    }
+                    if (ctx.purge?.available && ctx.pick.purge === undefined) {
+                        return { ok: false, reason: 'combat-purge-required' };
+                    }
+                    if (ctx.upgrade?.available && ctx.pick.upgrade === undefined) {
+                        return { ok: false, reason: 'combat-card-upgrade-required' };
+                    }
+                }
+                if (ctx.purge?.available && ctx.pick.purge && ctx.pick.purge !== 'skip') {
+                    resolvedPurgeCard = (ctx.purge.cards || []).find((c) => c.copyId === ctx.pick.purge) || null;
+                }
+                if (ctx.upgrade?.available && ctx.pick.upgrade && ctx.pick.upgrade !== 'skip') {
+                    resolvedUpgradeCard = (ctx.upgrade.cards || []).find((c) => c.copyId === ctx.pick.upgrade) || null;
+                }
+                if (resolvedLoot && hasCardChoices(resolvedLoot.slot) && resolvedLoot.pick === undefined) {
+                    resolvedLoot = null;
+                }
+            }
+        }
+
         const run = async () => {
             const reportOp = buildCombatReportOp(current.battle);
             const summary = {
@@ -976,7 +1160,26 @@ export function createSurvivalCombatSession(config = {}) {
                 allies: Object.values(current.battle.units)
                     .filter((u) => u.side === 'ally')
                     .map((u) => ({ name: u.name, hp: u.hp, maxHp: u.maxHp, injury: injuryLevel(u) })),
+                loot: resolvedLoot,
+                purgedCard: resolvedPurgeCard,
+                upgradedCard: resolvedUpgradeCard,
             };
+            // 先把本场胜利经验、积分、翻牌新卡/装备/遗物/刻印以及满 5 胜删卡/升级写入零层战斗账本（零物理写楼）
+            if (current.battle.outcome === 'victory' && flipContext && combatLedger && typeof combatLedger.append === 'function') {
+                try {
+                    const turnId = getAnchorTurnId ? (await getAnchorTurnId()) : 'root';
+                    const ledgerEntries = buildSurvivalCombatLedgerEntries({
+                        flipContext,
+                        loot: resolvedLoot,
+                        purgeCard: resolvedPurgeCard,
+                        upgradeCard: resolvedUpgradeCard,
+                        turnId: turnId || 'root',
+                    });
+                    if (ledgerEntries.length > 0) {
+                        await combatLedger.append(ledgerEntries);
+                    }
+                } catch { /* ignore ledger write failure to not block combat report */ }
+            }
             if (onCommitReport) {
                 try {
                     const res = await onCommitReport(reportOp, summary);
@@ -995,6 +1198,7 @@ export function createSurvivalCombatSession(config = {}) {
             current = {
                 ...current,
                 status: 'done',
+                flip: flipContext ? viewOfFlip(flipContext) : current.flip,
                 report: { ...reportOp, result: reportOp.outcome === 'victory' ? 'win' : (reportOp.outcome === 'defeat' ? 'lose' : 'escape') },
             };
             notify();
@@ -1053,11 +1257,18 @@ export function createSurvivalCombatSession(config = {}) {
         skip,
         abandon,
         restart,
-        loadFlip: async () => ({ ok: true }),
+        loadFlip,
+        flip,
+        choose,
+        pickCard,
+        pickPurge,
+        pickUpgrade,
+        reroll,
         dropSuperseded: () => false,
         reset: () => {
             committed = false;
-            current = { ...current, status: 'lobby', battle: null, events: [], report: null, final: null };
+            flipContext = null;
+            current = { ...current, status: 'lobby', battle: null, events: [], flip: { status: 'none' }, report: null, final: null };
             notify();
             return { ok: true };
         },

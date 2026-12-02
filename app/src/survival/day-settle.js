@@ -9,6 +9,8 @@
 //   7. random-events（随机事件）
 // 确定性种子：sessionId|day（派生各阶段子种子），结果完全由重放得出，不落库。
 
+import { hasCornerstone } from './camp-orders.js';
+
 export const DAY_SETTLE_ORDER = Object.freeze([
     'build',
     'produce',
@@ -140,6 +142,16 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
             produced[resId] = Math.round(((produced[resId] || 0) + res.delta) * 100) / 100;
         }
     }
+    // 废土基石「野战配药」：每日有净水产出时顺手提纯 1 份药品
+    if (hasCornerstone(state, 'cs_field_distill') && (Number(produced.water) || 0) > 0) {
+        const medKey = resDefs.has('medicine') ? 'medicine' : (resDefs.has('meds') ? 'meds' : '');
+        if (medKey) {
+            const medRes = applyResourceDelta(state.camp.resources, resDefs, medKey, 1);
+            if (medRes.delta > 0) {
+                produced[medKey] = Math.round(((produced[medKey] || 0) + medRes.delta) * 100) / 100;
+            }
+        }
+    }
     return { produced };
 }
 
@@ -147,6 +159,7 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
     const consumed = {};
     const shortages = [];
     const consumeMult = Number(diff?.consumeMult) || 1;
+    const rationMult = hasCornerstone(state, 'cs_ration_discipline') ? 0.85 : 1;
     const memberCount = Number.isInteger(state.camp?.memberCount)
         ? state.camp.memberCount
         : Math.max(1, Object.values(state.survivors?.byId || {}).filter((s) => s?.status === 'member').length || 1);
@@ -155,7 +168,8 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
     for (const def of config?.resources || []) {
         const perMember = Number(def.dailyConsumePerMember) || 0;
         if (perMember <= 0) continue;
-        const need = Math.round(perMember * memberCount * consumeMult * 100) / 100;
+        const csMult = (def.id === 'food' || def.id === 'water') ? rationMult : 1;
+        const need = Math.round(perMember * memberCount * consumeMult * csMult * 100) / 100;
         const res = applyResourceDelta(state.camp.resources, resDefs, def.id, -need);
         consumed[def.id] = Math.round(((consumed[def.id] || 0) + Math.abs(res.delta)) * 100) / 100;
         if (res.deficit > 0) shortages.push({ resource: def.id, deficit: res.deficit });
@@ -242,7 +256,10 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
 }
 
 function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport, rng) {
-    let delta = (Number(diff?.moraleShift) || 0) + (Number(state.camp?.edictMoraleDelta) || 0);
+    const hasIronWill = hasCornerstone(state, 'cs_iron_will');
+    const rawEdictDelta = Number(state.camp?.edictMoraleDelta) || 0;
+    const effectiveEdictDelta = (hasIronWill && rawEdictDelta < 0) ? Math.ceil(rawEdictDelta / 2) : rawEdictDelta;
+    let delta = (Number(diff?.moraleShift) || 0) + effectiveEdictDelta;
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
@@ -253,8 +270,9 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
     if ((injuryReport?.worsened?.length || 0) > 0) delta -= injuryReport.worsened.length * 4;
     if ((injuryReport?.deaths?.length || 0) > 0) delta -= injuryReport.deaths.length * 10;
 
+    const minMorale = hasIronWill ? 45 : 0;
     const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 60;
-    let after = clamp(Math.round(before + delta), 0, 100);
+    let after = clamp(Math.round(before + delta), minMorale, 100);
     state.camp.morale = after;
 
     const triggeredEvents = [];
@@ -266,7 +284,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
             // 低于阈值时由程序确定性触发（升序扫描命中最低/最严重一档）
             const roll = rng.next();
             if (th.moralePenalty > 0) {
-                after = clamp(after - th.moralePenalty, 0, 100);
+                after = clamp(after - th.moralePenalty, minMorale, 100);
                 state.camp.morale = after;
             }
             maxWorkPenalty = Math.max(maxWorkPenalty, Number(th.workPenalty) || 0);

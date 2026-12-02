@@ -35,11 +35,23 @@ import {
     applySurvivorMeet,
     applySurvivorRecipeEdit,
     applySurvivorRecruit,
+    assignPersonalQuest,
     attachFixedSpriteDescription,
     canAssignSurvivorToCamp,
     createInitialSurvivorsState,
     ensureSurvivorRecord,
+    evaluatePersonalQuests,
+    resolveCampResourceId,
 } from '../survivor-engine.js';
+import {
+    applyCampCraft,
+    consumeCampCombatPrep,
+} from '../camp-arsenal.js';
+import {
+    applyCornerstonePick,
+    createInitialOrdersState,
+    hasCornerstone,
+} from '../camp-orders.js';
 import {
     applyBodyExpeditionReturnTags,
     applyCombatReportOp,
@@ -64,6 +76,7 @@ import {
 import {
     applyBodyEventResolveTags,
     applyEventIgnoreOp,
+    applyEventResolveOp,
     applyEventTriggerOp,
     createInitialEventsState,
     rollDailySpecialEvent,
@@ -206,6 +219,7 @@ function hydrateStarterSurvivors(state, config, op) {
             rec.bio = String(comp.bio || '');
             if (comp.recipe) rec.recipe = structuredClone(comp.recipe);
             attachFixedSpriteDescription(rec, activeKitId);
+            assignPersonalQuest(rec, op?.seed || 'default');
         }
     }
 
@@ -312,7 +326,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
 
     // 接入内置时钟与营地引擎（存在完整配置时）
     if (fullConfig) {
-        const campCtx = { day: state.clock.day, survivors: state.survivors, getAbilityScore };
+        const campCtx = { day: state.clock.day, survivors: state.survivors, orders: state.orders, getAbilityScore };
         if (op.op === 'camp-establish') {
             const res = applyCampEstablish(state, config, op);
             if (!res.ok) return res;
@@ -445,14 +459,51 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
+        if (op.op === 'event-resolve') {
+            const res = applyEventResolveOp(state, config, op, { ...ctx, sessionId, getAbilityScore });
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'camp-craft') {
+            const res = applyCampCraft(state, config, op, ctx);
+            if (res.ok) {
+                state.camp.ops.push({ ...op, turnId, ordinal });
+                recomputeCampDerived(state.camp, config, campCtx);
+            }
+            return res;
+        }
+        if (op.op === 'cornerstone-pick') {
+            const res = applyCornerstonePick(state, op, { sessionId });
+            if (res.ok) {
+                recomputeCampDerived(state.camp, config, campCtx);
+            }
+            return res;
+        }
         if (op.op === 'combat-report') {
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
+            // 战后统一消耗战前热餐 Buff、战术包消耗品与战斗中用掉的急救药品
+            consumeCampCombatPrep(state.camp, op.used);
+            for (const item of Array.isArray(op.used) ? op.used : []) {
+                if ((item?.resource === 'medicine' || item?.resource === 'meds') && Number(item?.amount) > 0) {
+                    const medKey = resolveCampResourceId(state.camp, config, ['medicine', 'meds'], '药品');
+                    if (medKey && Object.prototype.hasOwnProperty.call(state.camp?.resources || {}, medKey)) {
+                        applyResourceChange(state.camp, config, medKey, -Math.floor(Number(item.amount)));
+                    }
+                }
+            }
+            // 废土基石「以战养营」：每次战斗胜利自动缴获废铁 +4、口粮 +3
+            if (op.outcome === 'victory' && hasCornerstone(state, 'cs_spoils_of_war')) {
+                applyResourceChange(state.camp, config, 'scrap', 4);
+                applyResourceChange(state.camp, config, 'food', 3);
+            }
             const raidRes = applyRaidCombatReport(state, config, op);
             if (raidRes.matchedRaid) {
+                evaluatePersonalQuests(state);
                 recomputeCampDerived(state.camp, config, campCtx);
                 return { ok: true };
             }
             const res = applyCombatReportOp(state, config, op, ctx);
+            evaluatePersonalQuests(state);
             recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -475,6 +526,8 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 state.camp = settled.state.camp;
                 state.survivors = settled.state.survivors;
                 state.raids = settled.state.raids || state.raids;
+                state.orders = settled.state.orders || state.orders;
+                state.milestones = settled.state.milestones || state.milestones;
                 state.timelineTriggered = settled.state.timelineTriggered;
                 state.pendingBriefLines = settled.state.pendingBriefLines;
                 state.dayReports.push(settled.report);
@@ -483,6 +536,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 }
             }
             settleDueDelegatedExpeditions(state, config, { getAbilityScore });
+            evaluatePersonalQuests(state);
             recomputeCampDerived(state.camp, config, campCtx);
             return { ok: true };
         }
@@ -524,6 +578,8 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             : { lots: {}, resources: {}, morale: 60, ops: [] },
         survivors: createInitialSurvivorsState(),
         raids: createInitialRaidsState(),
+        orders: createInitialOrdersState(),
+        milestones: { fullMoonCleared: false, fullMoonDay: null, fullMoonSummary: null, endlessWavesSpawned: [] },
         expeditions: { byId: {}, ops: [] },
         events: createInitialEventsState(),
         chronicles: createInitialChroniclesState(),
@@ -815,6 +871,8 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.camp = settled.state.camp;
                     state.survivors = settled.state.survivors;
                     state.raids = settled.state.raids || state.raids;
+                    state.orders = settled.state.orders || state.orders;
+                    state.milestones = settled.state.milestones || state.milestones;
                     state.timelineTriggered = settled.state.timelineTriggered;
                     state.pendingBriefLines = settled.state.pendingBriefLines;
                     state.dayReports.push(settled.report);
@@ -824,11 +882,13 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 }
                 settleDueDelegatedExpeditions(state, config, { getAbilityScore });
             }
-            recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
+            evaluatePersonalQuests(state);
+            recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore });
         }
     }
 
     if (fullConfig) {
+        evaluatePersonalQuests(state);
         state.brief = formatCampBrief(state, config);
     }
 
@@ -866,7 +926,8 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
     }
 
     if (fullConfig) {
-        recomputeCampDerived(preview.camp, config, { survivors: preview.survivors, getAbilityScore });
+        evaluatePersonalQuests(preview);
+        recomputeCampDerived(preview.camp, config, { survivors: preview.survivors, orders: preview.orders, getAbilityScore });
         preview.brief = formatCampBrief(preview, config);
     }
 

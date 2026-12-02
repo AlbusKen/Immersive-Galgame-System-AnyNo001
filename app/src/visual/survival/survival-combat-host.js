@@ -61,6 +61,7 @@ export function createSurvivalCombatHost({
     global = globalThis.window || globalThis,
     draftsStore = null,
     combatOutbox = null,
+    combatLedger = null,
     getScope = null,
     spriteProvider = null,
     getCombatSettings = null,
@@ -205,7 +206,7 @@ export function createSurvivalCombatHost({
                     // 若战斗已决出胜负而玩家点了右上角关闭（dismissed===true），也自动补交战报，避免胜果丢失
                     const sess = activeSession;
                     if (dismissed && sess && sess.state()?.status === 'ended') {
-                        void sess.finish().catch(() => {});
+                        void sess.finish({ allowIncompleteFlip: true }).catch(() => {});
                     }
                     isOpen = false;
                     bindEscape(false);
@@ -257,6 +258,10 @@ export function createSurvivalCombatHost({
         enemyThreat = 18,
         enemyList = null,
         defenseBonus = 0,
+        campDefense = null,
+        battleBuff = null,
+        tacticalBag = null,
+        cornerstones = [],
         playerName = '主角',
         playerSurvivor = null,
         heroLedgerView = null,
@@ -302,8 +307,19 @@ export function createSurvivalCombatHost({
             enemyThreat,
             enemyList,
             defenseBonus,
+            campDefense,
+            battleBuff,
+            tacticalBag,
+            cornerstones,
             protagonist,
             heroLedgerView,
+            combatLedger: combatLedger || null,
+            getAnchorTurnId: async () => {
+                try {
+                    const scope = typeof getScope === 'function' ? await getScope() : null;
+                    return scope?.headTurnId || 'root';
+                } catch { return 'root'; }
+            },
             allies,
             medsAvailable,
             canEscape,

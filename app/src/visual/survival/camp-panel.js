@@ -19,7 +19,9 @@ import {
     buildQuickGreeting,
 } from '../../survival/camp-interaction.js';
 import { recallChroniclesForNpc } from '../../survival/camp-chronicles.js';
-import { buildSpecialEventPrompt, listActiveSpecialEvents } from '../../survival/camp-events.js';
+import { buildSpecialEventPrompt, getEventChoices, listActiveSpecialEvents } from '../../survival/camp-events.js';
+import { CAMP_CRAFT_RECIPES, canCraftRecipe, resolveRecipeCost } from '../../survival/camp-arsenal.js';
+import { getCornerstoneDefs, hasCornerstone, listActiveOrders } from '../../survival/camp-orders.js';
 import { deriveNpcBehaviorProfile, getEventBehaviorSpec } from '../../survival/camp-npc-autonomy.js';
 import { buildLedExpeditionDepartPrompt } from '../../survival/expedition-planner.js';
 import { getNextBondMilestone, resolveCampResourceId } from '../../survival/survivor-engine.js';
@@ -136,9 +138,24 @@ export function estimateDailyNet(camp, config, difficultyId = null) {
     }
 
     const members = Math.max(1, Number(camp?.memberCount) || 1);
+    const rationMult = hasCornerstone(camp, 'cs_ration_discipline') ? 0.85 : 1;
+    let grossWaterProd = 0;
+    for (const lot of Object.values(camp?.lots || {})) {
+        if (!lot.building) continue;
+        const bDef = bDefs.get(lot.building.buildingId);
+        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        if (lvDef?.effects?.produce?.water > 0 && (Number(lot.efficiencyMult) || 0) > 0) {
+            grossWaterProd += Number(lvDef.effects.produce.water) * (Number(lot.efficiencyMult) || 0);
+        }
+    }
+    if (hasCornerstone(camp, 'cs_field_distill') && grossWaterProd > 0) {
+        const medKey = Object.prototype.hasOwnProperty.call(net, 'medicine') ? 'medicine' : (Object.prototype.hasOwnProperty.call(net, 'meds') ? 'meds' : '');
+        if (medKey) net[medKey] += 1;
+    }
     for (const r of config?.resources || []) {
         if (r.dailyConsumePerMember > 0) {
-            net[r.id] -= r.dailyConsumePerMember * members * consumeMult;
+            const csMult = (r.id === 'food' || r.id === 'water') ? rationMult : 1;
+            net[r.id] -= r.dailyConsumePerMember * members * consumeMult * csMult;
         }
     }
 
@@ -304,6 +321,9 @@ export function createCampPanel({
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
+    let activeCornerstoneOrderId = null;
+    let fullMoonModalOpen = false;
+    let fullMoonAutoShown = false;
     let activeHandlingEvent = null; // { id, title, badgeLabel, kind, xPct, yPct, npcId }
     let storyTurnInFlight = false;
     let selectedExpSquad = ['lead'];
@@ -730,13 +750,87 @@ export function createCampPanel({
         if (action === 'ignore-special-event') {
             const eventId = target.getAttribute('data-event-id') || activeEventModalId;
             if (!eventId) return;
+            const evBefore = lastView?.preview?.events?.byId?.[eventId];
             activeEventModalId = null;
             const res = await enqueueCampOp({ v: 1, op: 'event-ignore', eventId }, '');
             if (res.ok) {
                 const updatedEv = lastView?.preview?.events?.byId?.[eventId];
                 if (updatedEv?.status === 'ignored') {
-                    showToast('无人主动接手该事件，营地局势产生变动', 'info');
+                    showToast(evBefore?.kind === 'npc_visit' ? '已改日再聊（无好感损耗）' : '无人主动接手该事件，营地局势产生变动', 'info');
                 }
+            }
+            return;
+        }
+        if (action === 'resolve-special-event') {
+            const eventId = target.getAttribute('data-event-id') || activeEventModalId;
+            const choiceId = target.getAttribute('data-choice-id');
+            if (!eventId || !choiceId) return;
+            activeEventModalId = null;
+            const res = await enqueueCampOp({ v: 1, op: 'event-resolve', eventId, choiceId }, '已即时处置该事件');
+            if (!res.ok) {
+                activeEventModalId = eventId;
+                renderCurrentView();
+            }
+            return;
+        }
+        if (action === 'camp-craft') {
+            const recipeId = target.getAttribute('data-recipe-id');
+            const recipeName = target.getAttribute('data-recipe-name') || recipeId;
+            if (!recipeId) return;
+            await enqueueCampOp({ v: 1, op: 'camp-craft', recipeId }, `已制作战备「${recipeName}」`);
+            return;
+        }
+        if (action === 'open-cornerstone-modal') {
+            const orderId = target.getAttribute('data-order-id');
+            if (!orderId) return;
+            activeCornerstoneOrderId = orderId;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'close-cornerstone-modal') {
+            activeCornerstoneOrderId = null;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'pick-cornerstone') {
+            const orderId = target.getAttribute('data-order-id') || activeCornerstoneOrderId;
+            const cornerstoneId = target.getAttribute('data-cornerstone-id');
+            const csName = target.getAttribute('data-cornerstone-name') || cornerstoneId;
+            if (!orderId || !cornerstoneId) return;
+            activeCornerstoneOrderId = null;
+            await enqueueCampOp({ v: 1, op: 'cornerstone-pick', orderId, cornerstoneId }, `已确立废土基石「${csName}」！`);
+            return;
+        }
+        if (action === 'open-full-moon-modal') {
+            fullMoonModalOpen = true;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'dismiss-full-moon') {
+            fullMoonModalOpen = false;
+            fullMoonAutoShown = true;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'full-moon-epilogue') {
+            const preview = lastView?.preview;
+            const leadName = getLeadName(preview);
+            const ms = preview?.milestones?.fullMoonSummary || {};
+            fullMoonModalOpen = false;
+            fullMoonAutoShown = true;
+            const campName = preview?.camp?.name || '避难所';
+            const memberList = (ms.memberNames || []).join('、') || leadName;
+            const promptText = `第 ${preview?.clock?.day || 28} 天，铁锈帮满月总攻已被彻底击退！「${campName}」的篝火重新高燃，我召集全员（${memberList}）围坐在火塘旁举杯庆功，回顾这二十八天从废墟起步到筑起铁壁防线（防御 ${ms.defense || preview?.camp?.defense || 0}、士气 ${ms.morale || preview?.camp?.morale || 60}）的生死历程，并商议第二幕向更深废土扩张的下一步计划。`;
+            if (typeof onSubmitStoryTurn === 'function') {
+                await Promise.resolve(onSubmitStoryTurn({
+                    playerText: promptText,
+                    title: '满月破围庆功终章',
+                    activityText: `${leadName}正在主持满月破围庆功会`,
+                    actorName: leadName,
+                    kind: 'story',
+                }));
+            } else if (turnComposer && typeof turnComposer.submitTurn === 'function') {
+                await turnComposer.submitTurn({ playerText: promptText });
             }
             return;
         }
@@ -1910,6 +2004,124 @@ export function createCampPanel({
         `;
     }
 
+    // Phase 7：第 28 天满月破围里程碑横幅
+    function renderFullMoonBannerHtml(view) {
+        const ms = view?.preview?.milestones;
+        if (!ms?.fullMoonCleared) return '';
+        const sum = ms.fullMoonSummary || {};
+        return `
+          <div class="igs-camp-fullmoon-banner" data-camp-fullmoon-banner="1">
+            <div class="igs-camp-fullmoon-copy">
+              <span class="igs-camp-tag" data-tone="good">第一幕通关 · 第二幕已启</span>
+              <strong>满月破围（第 ${ms.fullMoonDay || 28} 天）</strong>
+            </div>
+            <div class="igs-camp-kv-row">
+              <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-full-moon-modal">战报</button>
+              <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="full-moon-epilogue">庆功终章</button>
+            </div>
+          </div>
+        `;
+    }
+
+    // Phase 3：阶段指令（Orders）与废土基石（Cornerstones）速览面板
+    function renderOrdersAndCornerstonesHtml(view) {
+        const preview = view?.preview;
+        if (!preview?.camp || preview.camp.established === false) return '';
+        const sessionId = view?.scope?.sessionId || preview.startConfig?.seed || 'default';
+        const activeOrders = listActiveOrders(preview, sessionId);
+        const ownedCornerstones = getCornerstoneDefs(preview);
+        if (!activeOrders.length && !ownedCornerstones.length) return '';
+
+        const orderRows = activeOrders.map((ord) => {
+            const pct = Math.min(100, Math.round((Number(ord.current) / Math.max(1, Number(ord.target))) * 100));
+            return `
+              <div class="igs-camp-order-row" data-order-id="${escapeHtml(ord.id)}" data-done="${ord.done ? '1' : '0'}">
+                <div class="igs-camp-order-top">
+                  <div class="igs-camp-order-title">
+                    <strong>${escapeHtml(ord.title)}</strong>
+                    <span class="igs-camp-order-prog">${ord.current}/${ord.target}</span>
+                  </div>
+                  ${ord.done
+                      ? `<button type="button" class="igs-camp-btn igs-camp-btn-bond" data-variant="primary" data-size="sm" data-camp-action="open-cornerstone-modal" data-order-id="${escapeHtml(ord.id)}">★ 领取基石</button>`
+                      : '<span class="igs-camp-tag">进行中</span>'}
+                </div>
+                <div class="igs-camp-order-desc">${escapeHtml(ord.goalText)}</div>
+                <div class="igs-camp-order-bar"><span style="width:${pct}%"></span></div>
+              </div>
+            `;
+        }).join('');
+
+        const ownedHtml = ownedCornerstones.length
+            ? `<div class="igs-camp-cs-strip" data-camp-owned-cornerstones="1">${ownedCornerstones.map((c) => `<span class="igs-camp-cs-chip" title="${escapeHtml(`${c.name}（${c.tag}）：${c.desc}`)}">◆ ${escapeHtml(c.name)}</span>`).join('')}</div>`
+            : '';
+
+        return `
+          <div class="igs-camp-section" data-camp-orders-section="1">
+            <div class="igs-camp-section-head">
+              <div class="igs-camp-section-title">
+                ${shelterCrestImg(18, 'igs-camp-head-art')}
+                <span>阶段指令 · 废土基石</span>
+              </div>
+              <span class="igs-camp-tag" data-tone="${activeOrders.some((o) => o.done) ? 'good' : 'accent'}">基石 ${ownedCornerstones.length}</span>
+            </div>
+            ${orderRows}
+            ${ownedHtml}
+          </div>
+        `;
+    }
+
+    // Phase 2：营地战备制作（热餐 Buff + 便携战术道具 -> 直通 IGS 卡牌战斗）
+    function renderCampArsenalHtml(view) {
+        const { config, preview } = view;
+        const camp = preview?.camp;
+        if (!camp || camp.established === false) return '';
+        const resDefs = getResourceDefsMap(config);
+        const bag = camp.tacticalBag || {};
+        const bagTotal = Object.values(bag).reduce((a, b) => a + (Number(b) || 0), 0);
+
+        const recipeRows = CAMP_CRAFT_RECIPES.map((recipe) => {
+            const check = canCraftRecipe(camp, config, recipe.id);
+            const cost = resolveRecipeCost(recipe, camp, config);
+            const count = recipe.kind === 'item' ? (Number(bag[recipe.id]) || 0) : (camp.battleBuff?.id === recipe.id ? 1 : 0);
+            const isFull = recipe.kind === 'buff' ? count >= 1 : count >= (recipe.maxStack || 3);
+            return `
+              <div class="igs-camp-craft-row" data-recipe-id="${escapeHtml(recipe.id)}" data-can-craft="${check.ok ? '1' : '0'}">
+                <div class="igs-camp-craft-info">
+                  <div class="igs-camp-craft-head">
+                    <strong>${escapeHtml(recipe.name)}</strong>
+                    <span class="igs-camp-tag" data-tone="${count > 0 ? 'good' : ''}">${recipe.kind === 'buff' ? (count > 0 ? '已备好' : '下场生效') : `${count}/${recipe.maxStack || 3}`}</span>
+                  </div>
+                  <div class="igs-camp-craft-tag">${escapeHtml(recipe.shortTag)}</div>
+                  <div class="igs-camp-kv-row">${renderCostPills(cost, camp.resources, resDefs)}</div>
+                </div>
+                <button
+                  type="button"
+                  class="igs-camp-btn"
+                  data-variant="${check.ok ? 'primary' : ''}"
+                  data-size="sm"
+                  data-camp-action="camp-craft"
+                  data-recipe-id="${escapeHtml(recipe.id)}"
+                  data-recipe-name="${escapeHtml(recipe.name)}"
+                  ${check.ok ? '' : 'disabled'}
+                >${isFull ? '已满' : (recipe.kind === 'buff' ? '备餐' : '制作')}</button>
+              </div>
+            `;
+        }).join('');
+
+        return `
+          <div class="igs-camp-section" data-camp-arsenal-section="1">
+            <div class="igs-camp-section-head">
+              <div class="igs-camp-section-title">
+                ${uiArtImg('hammer', 18, 'igs-camp-head-art')}
+                <span>战备制作</span>
+              </div>
+              <span class="igs-camp-tag" data-tone="${(camp.battleBuff || bagTotal > 0) ? 'good' : 'accent'}">${camp.battleBuff ? '热餐就绪 · ' : ''}战术包 ${bagTotal}</span>
+            </div>
+            <div class="igs-camp-craft-list">${recipeRows}</div>
+          </div>
+        `;
+    }
+
     // 助手裁决：营地面板不再展示不断累积的右下角「本轮调整 / 撤回」抽屉（拆除与取消施工直接在对应地块操作）
     function renderPendingDrawerHtml() {
         return '';
@@ -2231,8 +2443,15 @@ export function createCampPanel({
             const nextMilestone = canChat ? getNextBondMilestone(s) : null;
             const menuOpen = activeInteractMenuId === s.id && activeInteractMenuScope === 'roster';
             const traitProfile = s.id !== 'lead' ? deriveNpcBehaviorProfile(s, preview) : null;
-            const traitLine = traitProfile?.traitLabels?.length
-                ? `<div class="igs-camp-chr-tags">${traitProfile.traitLabels.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}${motivated ? '<span class="igs-camp-chr-chip" data-tone="good">干劲+25%</span>' : ''}</div>`
+            const bondChips = [
+                ...(s.id !== 'lead' && s.status === 'member' && Number(favor) >= 30 ? ['<span class="igs-camp-chr-chip" data-tone="good">挚友被动</span>'] : []),
+                ...(s.id !== 'lead' && s.status === 'member' && Number(favor) >= 60 ? ['<span class="igs-camp-chr-chip" data-tone="good">助战×1.35</span>'] : []),
+            ].join('');
+            const traitLine = (traitProfile?.traitLabels?.length || motivated || bondChips)
+                ? `<div class="igs-camp-chr-tags">${(traitProfile?.traitLabels || []).map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}${motivated ? '<span class="igs-camp-chr-chip" data-tone="good">干劲+25%</span>' : ''}${bondChips}</div>`
+                : '';
+            const pqLine = (s.id !== 'lead' && s.status === 'member' && s.personalQuest)
+                ? `<div class="igs-camp-pq-line" data-done="${s.personalQuest.completed ? '1' : '0'}">${s.personalQuest.completed ? '✓' : '◇'} 心愿「${escapeHtml(s.personalQuest.title)}」· ${escapeHtml(s.personalQuest.completed ? '已达成' : s.personalQuest.desc)}</div>`
                 : '';
             const assignedPost = preview?.camp?.assignments?.[s.id] || '';
             const postLabel = assignedPost
@@ -2268,6 +2487,7 @@ export function createCampPanel({
                     </div>
                   ` : ''}
                   ${traitLine}
+                  ${pqLine}
                   ${canChat ? `
                     <div class="igs-camp-kv-row igs-camp-surv-actions">
                       ${nextMilestone
@@ -2314,8 +2534,11 @@ export function createCampPanel({
                     <span class="igs-camp-tag" data-tone="${spOut ? 'accent' : 'good'}">${escapeHtml(spSt)}</span>
                     ${activeSurv.id !== 'lead' ? `<span class="igs-camp-tag" data-tone="accent">好感 ${spFavor}</span>` : ''}
                     ${spMotivated ? '<span class="igs-camp-tag" data-tone="good">干劲+25%</span>' : ''}
+                    ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && Number(spFavor) >= 30) ? '<span class="igs-camp-tag" data-tone="good">挚友被动</span>' : ''}
+                    ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && Number(spFavor) >= 60) ? '<span class="igs-camp-tag" data-tone="good">助战×1.35</span>' : ''}
                     ${spTraits.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}
                   </div>
+                  ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && activeSurv.personalQuest) ? `<div class="igs-camp-pq-line" data-done="${activeSurv.personalQuest.completed ? '1' : '0'}">${activeSurv.personalQuest.completed ? '✓' : '◇'} 心愿「${escapeHtml(activeSurv.personalQuest.title)}」· ${escapeHtml(activeSurv.personalQuest.completed ? '已达成' : activeSurv.personalQuest.desc)}</div>` : ''}
                   ${(activeSurv.appearance || activeSurv.spriteDesc) ? `<div class="igs-camp-op-appearance">${escapeHtml(activeSurv.appearance || activeSurv.spriteDesc)}</div>` : ''}
                   ${spCanChat ? `
                     <div class="igs-camp-op-actions">
@@ -2385,6 +2608,40 @@ export function createCampPanel({
         const kindLabel = ev.kind === 'urgent' ? '紧急事件' : (ev.kind === 'npc_visit' ? '同伴来访' : '营地奇遇');
         const kindTone = ev.kind === 'urgent' ? 'bad' : 'accent';
         const leadAway = isLeadAway(view.preview);
+        const campRes = view.preview.camp?.resources || {};
+        const choices = getEventChoices(ev);
+        const choiceButtonsHtml = choices.length
+            ? `
+              <div class="igs-camp-event-choices" data-camp-event-choices="1">
+                ${choices.map((ch) => {
+                    let canAfford = true;
+                    for (const [k, need] of Object.entries(ch.cost || {})) {
+                        const resKey = (k === 'medicine' || k === 'meds')
+                            ? resolveCampResourceId(view.preview.camp, view.config, ['medicine', 'meds'], '药品')
+                            : k;
+                        if ((Number(campRes[resKey]) || 0) + 1e-9 < (Number(need) || 0)) {
+                            canAfford = false;
+                            break;
+                        }
+                    }
+                    return `
+                      <button
+                        type="button"
+                        class="igs-camp-event-choice-btn"
+                        data-camp-action="resolve-special-event"
+                        data-event-id="${escapeHtml(ev.id)}"
+                        data-choice-id="${escapeHtml(ch.id)}"
+                        ${canAfford ? '' : 'disabled'}
+                      >
+                        <span class="igs-camp-event-choice-title">${escapeHtml(ch.label)}${canAfford ? '' : '（物资不足）'}</span>
+                        <span class="igs-camp-event-choice-desc">${escapeHtml(ch.desc || '')}</span>
+                      </button>
+                    `;
+                }).join('')}
+              </div>
+            `
+            : '';
+
         return `
           <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}">
             <div class="igs-camp-event-modal">
@@ -2397,10 +2654,98 @@ export function createCampPanel({
               </div>
               <div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
                 <div style="font-size:13.5px;line-height:1.65;color:#e2e8f0;">${escapeHtml(ev.summary)}</div>
-                <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-                  <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
-                  <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">不管了</button>
-                  <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="trigger-special-event" data-event-id="${escapeHtml(ev.id)}" ${leadAway ? 'disabled' : ''}>${leadAway ? '主角外出中' : '前往处理'}</button>
+                ${choiceButtonsHtml}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(238,234,224,0.12);">
+                  <div style="display:flex;gap:8px;">
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
+                    <button type="button" class="igs-camp-btn" data-variant="${ev.kind === 'npc_visit' ? '' : 'danger'}" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">${ev.kind === 'npc_visit' ? '改日再聊' : '不管了'}</button>
+                  </div>
+                  <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="trigger-special-event" data-event-id="${escapeHtml(ev.id)}" ${leadAway ? 'disabled' : ''}>${leadAway ? '主角外出中' : '进入剧情亲自处理 →'}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+    }
+
+    // Phase 3：废土基石三选一弹窗
+    function renderCornerstoneModalHtml(view) {
+        if (!activeCornerstoneOrderId || !view?.preview) return '';
+        const sessionId = view?.scope?.sessionId || view.preview.startConfig?.seed || 'default';
+        const ord = listActiveOrders(view.preview, sessionId).find((o) => o.id === activeCornerstoneOrderId && o.done);
+        if (!ord || !ord.choices?.length) return '';
+        return `
+          <div class="igs-camp-interact-backdrop" data-camp-cornerstone-modal="1" data-order-id="${escapeHtml(ord.id)}">
+            <div class="igs-camp-cs-modal">
+              <div class="igs-camp-section-head igs-camp-modal-head">
+                <div class="igs-camp-section-title">
+                  <span class="igs-camp-tag" data-tone="good">指令达成</span>
+                  <span>${escapeHtml(ord.title)} · 废土基石三选一</span>
+                </div>
+                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-cornerstone-modal">× 稍后</button>
+              </div>
+              <div class="igs-camp-cs-grid">
+                ${ord.choices.map((cs) => `
+                  <button
+                    type="button"
+                    class="igs-camp-cs-card"
+                    data-camp-action="pick-cornerstone"
+                    data-order-id="${escapeHtml(ord.id)}"
+                    data-cornerstone-id="${escapeHtml(cs.id)}"
+                    data-cornerstone-name="${escapeHtml(cs.name)}"
+                  >
+                    <span class="igs-camp-tag" data-tone="accent">${escapeHtml(cs.tag)}</span>
+                    <strong class="igs-camp-cs-name">◆ ${escapeHtml(cs.name)}</strong>
+                    <span class="igs-camp-cs-desc">${escapeHtml(cs.desc)}</span>
+                    <span class="igs-camp-cs-cta">确立此基石</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+    }
+
+    // Phase 7：第 28 天满月破围战报弹窗
+    function renderFullMoonModalHtml(view) {
+        const ms = view?.preview?.milestones;
+        if (!ms?.fullMoonCleared || !fullMoonModalOpen) return '';
+        const sum = ms.fullMoonSummary || {};
+        const liveMembers = Math.max(Number(sum.memberCount) || 0, Number(view.preview.camp?.memberCount) || 1);
+        const liveDefense = Math.max(Number(sum.defense) || 0, Number(view.preview.camp?.defense) || 0);
+        const liveMorale = Number(view.preview.camp?.morale ?? sum.morale ?? 60);
+        const liveRepelled = Math.max(
+            Number(sum.raidsRepelled) || 1,
+            (view.preview.raids?.history || []).filter((r) => r && r.outcome === 'repelled').length,
+        );
+        const liveCornerstones = Math.max(
+            Number(sum.cornerstonesCount) || 0,
+            Array.isArray(view.preview.orders?.cornerstones) ? view.preview.orders.cornerstones.length : 0,
+        );
+        return `
+          <div class="igs-camp-interact-backdrop" data-camp-fullmoon-modal="1">
+            <div class="igs-camp-event-modal">
+              <div class="igs-camp-section-head igs-camp-modal-head">
+                <div class="igs-camp-section-title">
+                  <span class="igs-camp-tag" data-tone="good">第一幕通关</span>
+                  <span>第 ${ms.fullMoonDay || 28} 天 · 满月破围战报</span>
+                </div>
+                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="dismiss-full-moon">× 关闭</button>
+              </div>
+              <div style="padding:18px;display:flex;flex-direction:column;gap:14px;">
+                <div style="font-size:14px;line-height:1.7;color:#eeeae0;">
+                  据点「<strong>${escapeHtml(view.preview.camp?.name || '避难所')}</strong>」成功扛住了铁锈帮满月总攻！第二幕无尽求生已自动开启，此后每 14 天将迎来更强外荒原大潮。
+                </div>
+                <div class="igs-camp-fullmoon-stats">
+                  <div class="igs-camp-fm-stat"><span>在册成员</span><strong>${liveMembers} 人</strong></div>
+                  <div class="igs-camp-fm-stat"><span>据点防御</span><strong>${liveDefense}</strong></div>
+                  <div class="igs-camp-fm-stat"><span>营地士气</span><strong>${liveMorale}</strong></div>
+                  <div class="igs-camp-fm-stat"><span>击退袭击</span><strong>${liveRepelled} 次</strong></div>
+                  <div class="igs-camp-fm-stat"><span>废土基石</span><strong>${liveCornerstones} 枚</strong></div>
+                </div>
+                <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+                  <button type="button" class="igs-camp-btn" data-camp-action="dismiss-full-moon">继续第二幕求生</button>
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="full-moon-epilogue">开启满月庆功终章</button>
                 </div>
               </div>
             </div>
@@ -2589,8 +2934,11 @@ export function createCampPanel({
                     <div class="igs-camp-side-pane">
                       <div class="igs-camp-detail-scroll">
                         ${renderUnassignedBuildWarningHtml(lastView)}
+                        ${renderFullMoonBannerHtml(lastView)}
+                        ${renderOrdersAndCornerstonesHtml(lastView)}
                         ${renderEdictAndRaidHtml(lastView)}
                         ${renderLotDetailHtml(lastView)}
+                        ${renderCampArsenalHtml(lastView)}
                       </div>
                       ${renderPendingDrawerHtml(lastView)}
                     </div>
@@ -2599,6 +2947,8 @@ export function createCampPanel({
 
         const interactModalHtml = renderInteractModalHtml(lastView);
         const specialEventModalHtml = renderSpecialEventModalHtml(lastView);
+        const cornerstoneModalHtml = renderCornerstoneModalHtml(lastView);
+        const fullMoonModalHtml = renderFullMoonModalHtml(lastView);
 
         el.innerHTML = `
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}">
@@ -2652,6 +3002,8 @@ export function createCampPanel({
 
             ${interactModalHtml}
             ${specialEventModalHtml}
+            ${cornerstoneModalHtml}
+            ${fullMoonModalHtml}
 
             <div class="igs-camp-toast" data-camp-toast data-show="0"></div>
           </div>
@@ -2731,7 +3083,13 @@ export function createCampPanel({
         const mergedOpts = { ...stickyReplayOptions, ...(refreshOptions && typeof refreshOptions === 'object' ? refreshOptions : {}) };
         const view = await replayCampWithDrafts(mergedOpts);
         if (destroyed || seq !== refreshSeq) return view;
+        const prevCleared = Boolean(lastView?.preview?.milestones?.fullMoonCleared);
+        const nowCleared = Boolean(view?.preview?.milestones?.fullMoonCleared);
         lastView = view;
+        if (lastView && !prevCleared && nowCleared && !fullMoonAutoShown && isOpen) {
+            fullMoonAutoShown = true;
+            fullMoonModalOpen = true;
+        }
         syncExpeditionTrackers(view);
         if (isOpen && view?.ok === true && !isCampUnlockedFromView(view) && refreshOptions.allowLocked !== true) {
             close();
@@ -2837,6 +3195,8 @@ export function createCampPanel({
         isOpen = false;
         interactState = null;
         activeEventModalId = null;
+        activeCornerstoneOrderId = null;
+        fullMoonModalOpen = false;
         for (const expId of Array.from(delegatedTimers.keys())) clearDelegatedTimer(expId);
         roaming.destroy();
         camp3d.destroy();
