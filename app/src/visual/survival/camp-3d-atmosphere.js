@@ -4,25 +4,26 @@
 // - 为 3D 卡片（成员档案、目的地卡、建筑卡、立绘展台）提供实时金属高光追踪（--igs-mx / --igs-my）与柔和 3D 倾斜反馈；
 // - 面板关闭或页面不可见时自动休眠，零后台性能消耗；在无 Canvas/rAF 的 JSDOM 测试环境中安全空跑。
 
-const MAX_EMBERS = 24;
-const MAX_DUST = 28;
+const MAX_EMBERS = 22;
+const MAX_DUST = 34;
 
 function createParticles(width, height, timePhase) {
     const embers = [];
     const dust = [];
+    const mist = [];
     const w = Math.max(320, width || 900);
     const h = Math.max(200, height || 520);
-    const emberCount = timePhase === 'night' ? MAX_EMBERS : (timePhase === 'dusk' ? 18 : 12);
+    const emberCount = timePhase === 'night' ? MAX_EMBERS : (timePhase === 'dusk' ? 16 : 12);
 
     for (let i = 0; i < emberCount; i += 1) {
         embers.push({
-            x: w * (0.28 + Math.random() * 0.44),
-            y: h * (0.32 + Math.random() * 0.56),
-            vx: (Math.random() - 0.42) * 0.28,
-            vy: -(0.28 + Math.random() * 0.62),
-            r: 1.0 + Math.random() * 1.9,
+            x: w * (0.42 + Math.random() * 0.16),
+            y: h * (0.40 + Math.random() * 0.18),
+            vx: (Math.random() - 0.42) * 0.25,
+            vy: -(0.24 + Math.random() * 0.56),
+            r: 0.9 + Math.random() * 1.7,
             life: Math.random(),
-            speed: 0.003 + Math.random() * 0.0055,
+            speed: 0.0028 + Math.random() * 0.0048,
             hue: Math.random() > 0.35 ? 36 : 22,
         });
     }
@@ -30,14 +31,25 @@ function createParticles(width, height, timePhase) {
         dust.push({
             x: Math.random() * w,
             y: Math.random() * h,
-            vx: (Math.random() - 0.35) * 0.18,
-            vy: (Math.random() - 0.5) * 0.1,
-            r: 0.9 + Math.random() * 1.8,
+            vx: 0.14 + Math.random() * 0.22,
+            vy: 0.12 + Math.random() * 0.24,
+            r: 0.8 + Math.random() * 1.6,
             alpha: 0.08 + Math.random() * 0.22,
             phase: Math.random() * Math.PI * 2,
         });
     }
-    return { embers, dust };
+    for (let i = 0; i < 6; i += 1) {
+        mist.push({
+            x: (i / 6) * w,
+            y: h * (0.14 + (i % 3) * 0.30),
+            rx: w * (0.20 + (i % 2) * 0.12),
+            ry: h * (0.12 + (i % 3) * 0.05),
+            vx: 0.08 + (i % 3) * 0.05,
+            alpha: 0.032 + (i % 2) * 0.02,
+            phase: i * 1.1,
+        });
+    }
+    return { embers, dust, mist };
 }
 
 export function createCamp3dController({ global = globalThis.window || globalThis } = {}) {
@@ -49,9 +61,11 @@ export function createCamp3dController({ global = globalThis.window || globalThi
     let rafId = null;
     let particles = null;
     let timePhase = 'morning';
-    let targetRx = 3.2;
+    let viewMode = 'oil';
+    let frameClock = 0;
+    let targetRx = 1.4;
     let targetRy = 0;
-    let currentRx = 3.2;
+    let currentRx = 1.4;
     let currentRy = 0;
     let camera3dEnabled = true;
     let destroyed = false;
@@ -103,49 +117,102 @@ export function createCamp3dController({ global = globalThis.window || globalThi
                 if (w > 0 && h > 0) {
                     if (!particles) particles = createParticles(w, h, timePhase);
                     ctx.clearRect(0, 0, w, h);
+                    frameClock += 0.016;
 
-                    // 1. 柔和废土浮尘（捕捉冷调天光）
-                    const dustColor = timePhase === 'night'
-                        ? '148, 197, 255'
-                        : (timePhase === 'dusk' ? '253, 186, 116' : '203, 213, 225');
-                    for (const d of particles.dust) {
-                        d.x += d.vx;
-                        d.y += d.vy;
-                        d.phase += 0.018;
-                        if (d.x < -8) d.x = w + 8;
-                        if (d.x > w + 8) d.x = -8;
-                        if (d.y < -8) d.y = h + 8;
-                        if (d.y > h + 8) d.y = -8;
-                        const a = d.alpha * (0.65 + 0.35 * Math.sin(d.phase));
-                        ctx.beginPath();
-                        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-                        ctx.fillStyle = `rgba(${dustColor}, ${a.toFixed(3)})`;
-                        ctx.fill();
-                    }
+                    if (viewMode === 'desk') {
+                        // 方案 3 营长指挥桌：左上角黄铜煤油灯自然呼吸暖光 + 灯晕浮尘
+                        const flicker = 0.88 + 0.08 * Math.sin(frameClock * 2.7) + 0.04 * Math.sin(frameClock * 7.3);
+                        const lampGrad = ctx.createRadialGradient(w * 0.12, h * 0.14, w * 0.02, w * 0.14, h * 0.18, w * 0.54);
+                        lampGrad.addColorStop(0, `rgba(255, 198, 108, ${(0.16 * flicker).toFixed(3)})`);
+                        lampGrad.addColorStop(0.45, `rgba(235, 152, 68, ${(0.07 * flicker).toFixed(3)})`);
+                        lampGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                        ctx.fillStyle = lampGrad;
+                        ctx.fillRect(0, 0, w, h);
 
-                    // 2. 中央营火体积火星余烬（带温暖泛光）
-                    for (const e of particles.embers) {
-                        e.life += e.speed;
-                        e.x += e.vx + Math.sin(e.life * 8) * 0.22;
-                        e.y += e.vy;
-                        if (e.life >= 1 || e.y < h * 0.08) {
-                            e.life = 0;
-                            e.x = w * (0.43 + Math.random() * 0.14);
-                            e.y = h * (0.45 + Math.random() * 0.18);
-                            e.vx = (Math.random() - 0.44) * 0.32;
-                            e.vy = -(0.35 + Math.random() * 0.65);
+                        for (const d of particles.dust) {
+                            d.x += d.vx * 0.42;
+                            d.y += d.vy * 0.25;
+                            d.phase += 0.015;
+                            if (d.x > w + 8) d.x = -8;
+                            if (d.y > h + 8) d.y = -8;
+                            // 仅在煤油灯照射范围内柔和闪现暖金尘埃
+                            const distLamp = Math.hypot((d.x - w * 0.18) / w, (d.y - h * 0.22) / h);
+                            const lampMask = Math.max(0, 1 - distLamp * 1.45);
+                            const a = d.alpha * lampMask * (0.55 + 0.45 * Math.sin(d.phase));
+                            if (a <= 0.012) continue;
+                            ctx.beginPath();
+                            ctx.arc(d.x, d.y, d.r * 0.9, 0, Math.PI * 2);
+                            ctx.fillStyle = `rgba(255, 222, 160, ${a.toFixed(3)})`;
+                            ctx.fill();
                         }
-                        const fade = Math.sin(e.life * Math.PI);
-                        const alpha = Math.max(0, Math.min(1, fade * (timePhase === 'night' ? 0.92 : 0.72)));
-                        if (alpha <= 0.02) continue;
-                        ctx.beginPath();
-                        ctx.arc(e.x, e.y, e.r * (0.7 + 0.4 * fade), 0, Math.PI * 2);
-                        ctx.fillStyle = `hsla(${e.hue}, 96%, 64%, ${alpha.toFixed(3)})`;
-                        ctx.fill();
-                        ctx.beginPath();
-                        ctx.arc(e.x, e.y, e.r * 2.6, 0, Math.PI * 2);
-                        ctx.fillStyle = `hsla(${e.hue}, 95%, 54%, ${(alpha * 0.24).toFixed(3)})`;
-                        ctx.fill();
+                    } else {
+                        // 方案 1 油画刮刀实景：普鲁士冷雾流动 + 斜飘细灰雪粒 + 中央火塘呼吸暖光与火星
+                        for (const m of particles.mist || []) {
+                            m.x += m.vx;
+                            m.phase += 0.008;
+                            if (m.x - m.rx > w) m.x = -m.rx;
+                            const ma = m.alpha * (0.7 + 0.3 * Math.sin(m.phase));
+                            const mg = ctx.createRadialGradient(m.x, m.y, 10, m.x, m.y, m.rx);
+                            const mCol = timePhase === 'night' ? '110, 148, 198' : '156, 184, 206';
+                            mg.addColorStop(0, `rgba(${mCol}, ${ma.toFixed(3)})`);
+                            mg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                            ctx.fillStyle = mg;
+                            ctx.beginPath();
+                            ctx.ellipse(m.x, m.y, m.rx, m.ry, 0, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+
+                        // 中央火塘真实呼吸暖光晕
+                        const fireFlicker = 0.86 + 0.09 * Math.sin(frameClock * 4.2) + 0.05 * Math.sin(frameClock * 11.1);
+                        const hearthAlpha = (timePhase === 'night' ? 0.20 : 0.12) * fireFlicker;
+                        const hg = ctx.createRadialGradient(w * 0.495, h * 0.505, w * 0.01, w * 0.495, h * 0.505, w * 0.22);
+                        hg.addColorStop(0, `rgba(255, 166, 62, ${hearthAlpha.toFixed(3)})`);
+                        hg.addColorStop(0.55, `rgba(220, 106, 36, ${(hearthAlpha * 0.38).toFixed(3)})`);
+                        hg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                        ctx.fillStyle = hg;
+                        ctx.fillRect(0, 0, w, h);
+
+                        // 斜飘废土灰雪与浮尘
+                        const dustColor = timePhase === 'night'
+                            ? '168, 205, 245'
+                            : (timePhase === 'dusk' ? '248, 204, 152' : '212, 224, 236');
+                        for (const d of particles.dust) {
+                            d.x += d.vx;
+                            d.y += d.vy;
+                            d.phase += 0.02;
+                            if (d.x > w + 8) d.x = -8;
+                            if (d.y > h + 8) d.y = -8;
+                            const a = d.alpha * (0.6 + 0.4 * Math.sin(d.phase));
+                            ctx.beginPath();
+                            ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+                            ctx.fillStyle = `rgba(${dustColor}, ${a.toFixed(3)})`;
+                            ctx.fill();
+                        }
+
+                        // 中央火塘上升火星余烬
+                        for (const e of particles.embers) {
+                            e.life += e.speed;
+                            e.x += e.vx + Math.sin(e.life * 8) * 0.22;
+                            e.y += e.vy;
+                            if (e.life >= 1 || e.y < h * 0.14) {
+                                e.life = 0;
+                                e.x = w * (0.45 + Math.random() * 0.09);
+                                e.y = h * (0.46 + Math.random() * 0.10);
+                                e.vx = (Math.random() - 0.44) * 0.28;
+                                e.vy = -(0.28 + Math.random() * 0.56);
+                            }
+                            const fade = Math.sin(e.life * Math.PI);
+                            const alpha = Math.max(0, Math.min(1, fade * (timePhase === 'night' ? 0.92 : 0.72)));
+                            if (alpha <= 0.02) continue;
+                            ctx.beginPath();
+                            ctx.arc(e.x, e.y, e.r * (0.7 + 0.4 * fade), 0, Math.PI * 2);
+                            ctx.fillStyle = `hsla(${e.hue}, 96%, 64%, ${alpha.toFixed(3)})`;
+                            ctx.fill();
+                            ctx.beginPath();
+                            ctx.arc(e.x, e.y, e.r * 2.5, 0, Math.PI * 2);
+                            ctx.fillStyle = `hsla(${e.hue}, 95%, 54%, ${(alpha * 0.22).toFixed(3)})`;
+                            ctx.fill();
+                        }
                     }
                 }
             }
@@ -157,14 +224,15 @@ export function createCamp3dController({ global = globalThis.window || globalThi
 
     function handlePointerMove(ev) {
         if (!mountedRoot || destroyed) return;
-        // 1. 沙盘 3D 摄像机柔和视差
+        // 1. 克制优雅的画布微视差（不晃晕、有实体画幅景深感）
         if (mapPane && isoStage && camera3dEnabled && mapPane.contains(ev.target)) {
             const rect = mapPane.getBoundingClientRect();
             if (rect.width > 0 && rect.height > 0) {
-                const nx = ((ev.clientX - rect.left) / rect.width) - 0.5;  // -0.5..0.5
+                const nx = ((ev.clientX - rect.left) / rect.width) - 0.5;
                 const ny = ((ev.clientY - rect.top) / rect.height) - 0.5;
-                targetRy = Math.max(-5.2, Math.min(5.2, nx * 8.4));
-                targetRx = Math.max(0.8, Math.min(8.2, 4.2 - ny * 5.8));
+                const scale = viewMode === 'desk' ? 0.42 : 0.65;
+                targetRy = Math.max(-3.0, Math.min(3.0, nx * 4.4 * scale));
+                targetRx = Math.max(0.2, Math.min(4.0, (1.6 - ny * 3.0) * scale));
             }
         }
         // 2. 金属 3D 卡片高光与微倾追踪
@@ -192,7 +260,8 @@ export function createCamp3dController({ global = globalThis.window || globalThi
         mapPane = rootEl.querySelector('.igs-camp-map-pane');
         isoStage = rootEl.querySelector('[data-camp-ring-stage]');
         timePhase = isoStage?.getAttribute?.('data-time-phase') || 'morning';
-        targetRx = 3.6;
+        viewMode = isoStage?.getAttribute?.('data-view-mode') || 'oil';
+        targetRx = viewMode === 'desk' ? 0.6 : 1.4;
         targetRy = 0;
 
         const ownerDoc = isoStage?.ownerDocument || rootEl?.ownerDocument || global?.document || null;

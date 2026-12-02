@@ -5,18 +5,18 @@
 
 import { buildAmbientChatter } from '../../survival/camp-interaction.js';
 
-// 对应 iso-terrain.webp 实景土路交汇点的安全漫游路标（百分比坐标）
+// 对应油画刮刀旧砖窑庭院与指挥桌手绘布防图共同的内圈泥泞步道漫游路标（百分比坐标）
 const ISO_WALK_WAYPOINTS = Object.freeze([
-    { id: 'plaza-s', x: 50, y: 57 },
-    { id: 'plaza-e', x: 61, y: 47 },
-    { id: 'plaza-w', x: 39, y: 47 },
-    { id: 'plaza-n', x: 50, y: 36 },
-    { id: 'path-ne', x: 63, y: 34 },
-    { id: 'path-nw', x: 37, y: 35 },
-    { id: 'path-se', x: 65, y: 61 },
-    { id: 'path-sw', x: 35, y: 60 },
-    { id: 'south-road', x: 46, y: 77 },
-    { id: 'west-gate', x: 24, y: 63 },
+    { id: 'plaza-s', x: 50, y: 60 },
+    { id: 'plaza-e', x: 61, y: 50 },
+    { id: 'plaza-w', x: 40, y: 50 },
+    { id: 'plaza-n', x: 52, y: 41 },
+    { id: 'gate-road', x: 63, y: 40 },
+    { id: 'path-nw', x: 41, y: 42 },
+    { id: 'path-se', x: 59, y: 58 },
+    { id: 'path-sw', x: 42, y: 58 },
+    { id: 'kiln-front', x: 37, y: 46 },
+    { id: 'south-yard', x: 53, y: 63 },
 ]);
 
 function hashText(text) {

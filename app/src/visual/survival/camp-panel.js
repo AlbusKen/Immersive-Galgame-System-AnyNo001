@@ -344,6 +344,19 @@ export function createCampPanel({
     const delegatedTimers = new Map(); // expId -> { startedAt, durationMs, pct, tickTimer, doneTimer, settling }
     let prevActiveExpIds = new Set();
     let seenAutoResolvedEvents = null;
+    let activeDrawer = null; // null | 'lot' | 'orders' | 'edicts' | 'arsenal'
+    const CAMP_VIEW_MODE_KEY = 'igs_surv_camp_view_mode_v1';
+    function readCampViewMode() {
+        try {
+            const v = global?.localStorage?.getItem?.(CAMP_VIEW_MODE_KEY);
+            if (v === 'desk') return 'desk';
+        } catch { /* ignore */ }
+        return 'oil';
+    }
+    function writeCampViewMode(next) {
+        try { global?.localStorage?.setItem?.(CAMP_VIEW_MODE_KEY, next === 'desk' ? 'desk' : 'oil'); } catch { /* ignore */ }
+    }
+    let mapViewMode = readCampViewMode(); // 'oil' | 'desk'
     let portraitUrls = new Map();
     const roaming = createCampRoamingController({ tickMs: 240 });
     const camp3d = createCamp3dController({ global });
@@ -780,6 +793,11 @@ export function createCampPanel({
                 renderCurrentView();
                 return;
             }
+            if (activeDrawer && event.target?.closest?.('.igs-camp-map-pane')) {
+                activeDrawer = null;
+                renderCurrentView();
+                return;
+            }
             if (event.target === root) close();
             return;
         }
@@ -787,12 +805,41 @@ export function createCampPanel({
         const selectLot = target.getAttribute('data-camp-select-lot');
         if (selectLot) {
             selectedLotId = selectLot;
+            activeDrawer = 'lot';
             renderCurrentView();
             return;
         }
 
         const action = target.getAttribute('data-camp-action');
         if (!action) return;
+
+        if (action === 'toggle-drawer') {
+            const nextTab = target.getAttribute('data-drawer') || 'lot';
+            activeDrawer = activeDrawer === nextTab ? null : nextTab;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'open-drawer') {
+            activeDrawer = target.getAttribute('data-drawer') || 'lot';
+            const lotHint = target.getAttribute('data-lot-id');
+            if (lotHint) selectedLotId = lotHint;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'close-drawer') {
+            activeDrawer = null;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'switch-map-mode') {
+            const nextMode = target.getAttribute('data-mode') === 'desk' ? 'desk' : 'oil';
+            if (nextMode !== mapViewMode) {
+                mapViewMode = nextMode;
+                writeCampViewMode(mapViewMode);
+                renderCurrentView();
+            }
+            return;
+        }
 
         if (action === 'close') {
             close();
@@ -1520,7 +1567,7 @@ export function createCampPanel({
             const btnEl = root?.querySelector('[data-camp-action="toggle-cam-3d"]');
             if (btnEl) {
                 btnEl.setAttribute('data-active', next ? '1' : '0');
-                btnEl.textContent = next ? '3D 纵深 · 开' : '3D 纵深 · 关';
+                btnEl.textContent = next ? '微视差 · 开' : '微视差 · 关';
             }
             return;
         }
@@ -3119,7 +3166,7 @@ export function createCampPanel({
             `;
         }).join('');
 
-        const isoLayout = computeIsoLayout(camp?.lots || {});
+        const isoLayout = computeIsoLayout(camp?.lots || {}, mapViewMode);
         const lotCoords = new Map(isoLayout.placed.map((p) => [p.lot.id, { xPct: p.xPct, yPct: p.yPct, lotLabel: p.lot.label || p.lot.id }]));
         const roamerSnapshot = activeTab === 'build'
             ? roaming.sync({ camp, clock, survivors: preview.survivors, expeditions: preview.expeditions, lotCoords })
@@ -3132,18 +3179,41 @@ export function createCampPanel({
         for (const [k, v] of ledExpUi.entries()) ledExpeditionUiObj[k] = { ...v };
         const activeSpecialEvents = listActiveSpecialEvents(preview);
         const leadAway = isLeadAway(preview);
+        const sessionIdForOrders = lastView?.scope?.sessionId || preview?.startConfig?.seed || 'default';
+        const activeOrdersList = listActiveOrders(preview, sessionIdForOrders);
+        const ordersReadyCount = activeOrdersList.filter((o) => o && o.done).length;
+        const activeRaidsList = listPendingRaids(preview).filter((r) => r && r.status === 'active');
+        const activeIncidentsList = Array.isArray(camp?.incidents) ? camp.incidents.filter((i) => i && i.status === 'active') : [];
+        const edictsUrgentCount = activeRaidsList.length + activeIncidentsList.length;
+        const bag = camp?.tacticalBag || {};
+        const tacticalTotal = Object.values(bag).reduce((acc, n) => acc + Math.max(0, Number(n) || 0), 0)
+            + (camp?.pendingCombatBuffs?.hotMeal ? 1 : 0);
+        const unassignedProjectLot = Object.values(camp?.lots || {}).find((l) => l && l.project && (!l.workers || l.workers.length === 0));
+
+        const urgentAlertBits = [];
+        if (activeRaidsList.length > 0 && activeDrawer !== 'edicts') {
+            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-camp-action="open-drawer" data-drawer="edicts">! 袭击警报 · ${escapeHtml(activeRaidsList[0].title || '敌袭临近')}（点击布防）</button>`);
+        } else if (activeIncidentsList.length > 0 && activeDrawer !== 'edicts') {
+            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-camp-action="open-drawer" data-drawer="edicts">! 营地危机 · 点击处置</button>`);
+        }
+        if (unassignedProjectLot && activeDrawer !== 'lot') {
+            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-tone="warn" data-camp-action="open-drawer" data-drawer="lot" data-lot-id="${escapeHtml(unassignedProjectLot.id)}">施工缺人 · ${escapeHtml(unassignedProjectLot.label || unassignedProjectLot.id)}</button>`);
+        }
+        const urgentAlertHtml = urgentAlertBits.join('');
+        const drawerOpen = Boolean(activeDrawer);
+        const drawerTab = activeDrawer || 'lot';
 
         const mainBodyHtml = activeTab === 'expedition'
             ? renderExpeditionAndReportsTabHtml(lastView)
             : (activeTab === 'survivors'
                 ? renderSurvivorsAndChatTabHtml(lastView)
                 : `
-                  <div class="igs-camp-body">
+                  <div class="igs-camp-body" data-drawer-open="${drawerOpen ? '1' : '0'}">
                     <div class="igs-camp-map-pane">
                       ${renderRingMapHtml({
                           camp,
                           config,
-                          selectedLotId,
+                          selectedLotId: activeDrawer === 'lot' ? selectedLotId : null,
                           survivors: preview.survivors,
                           portraitUrls,
                           clock,
@@ -3156,16 +3226,35 @@ export function createCampPanel({
                           getActorPosition: roaming.getActorPosition,
                           isLeadAway: leadAway,
                           quest,
+                          urgentAlertHtml,
+                          viewMode: mapViewMode,
                       })}
                     </div>
-                    <div class="igs-camp-side-pane">
+                    <div class="igs-camp-side-pane" data-open="${drawerOpen ? '1' : '0'}" data-drawer-tab="${escapeHtml(drawerTab)}">
+                      <div class="igs-camp-drawer-bar">
+                        <div class="igs-camp-drawer-tabs">
+                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">地块</button>
+                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="orders" data-active="${drawerTab === 'orders' ? '1' : '0'}">指令${ordersReadyCount > 0 ? ` (${ordersReadyCount})` : ''}</button>
+                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="edicts" data-active="${drawerTab === 'edicts' ? '1' : '0'}">法令${edictsUrgentCount > 0 ? ' !' : ''}</button>
+                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="arsenal" data-active="${drawerTab === 'arsenal' ? '1' : '0'}">战备</button>
+                        </div>
+                        <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-drawer" title="收起侧栏，纵览全屏营地">× 收起</button>
+                      </div>
                       <div class="igs-camp-detail-scroll">
-                        ${renderUnassignedBuildWarningHtml(lastView)}
-                        ${renderFullMoonBannerHtml(lastView)}
-                        ${renderOrdersAndCornerstonesHtml(lastView)}
-                        ${renderEdictAndRaidHtml(lastView)}
-                        ${renderLotDetailHtml(lastView)}
-                        ${renderCampArsenalHtml(lastView)}
+                        <div class="igs-camp-drawer-pane" data-drawer-pane="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">
+                          ${renderUnassignedBuildWarningHtml(lastView)}
+                          ${renderFullMoonBannerHtml(lastView)}
+                          ${renderLotDetailHtml(lastView)}
+                        </div>
+                        <div class="igs-camp-drawer-pane" data-drawer-pane="orders" data-active="${drawerTab === 'orders' ? '1' : '0'}">
+                          ${renderOrdersAndCornerstonesHtml(lastView)}
+                        </div>
+                        <div class="igs-camp-drawer-pane" data-drawer-pane="edicts" data-active="${drawerTab === 'edicts' ? '1' : '0'}">
+                          ${renderEdictAndRaidHtml(lastView)}
+                        </div>
+                        <div class="igs-camp-drawer-pane" data-drawer-pane="arsenal" data-active="${drawerTab === 'arsenal' ? '1' : '0'}">
+                          ${renderCampArsenalHtml(lastView)}
+                        </div>
                       </div>
                       ${renderPendingDrawerHtml(lastView)}
                     </div>
@@ -3176,6 +3265,29 @@ export function createCampPanel({
         const specialEventModalHtml = renderSpecialEventModalHtml(lastView);
         const cornerstoneModalHtml = renderCornerstoneModalHtml(lastView);
         const fullMoonModalHtml = renderFullMoonModalHtml(lastView);
+
+        const dockHtml = activeTab === 'build'
+            ? `
+              <div class="igs-camp-dock" data-camp-dock="1">
+                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="orders" data-active="${activeDrawer === 'orders' ? '1' : '0'}">
+                  <span>指令</span>
+                  ${ordersReadyCount > 0
+                      ? `<span class="igs-camp-dock-badge" data-tone="accent">可领 ${ordersReadyCount}</span>`
+                      : `<span class="igs-camp-dock-badge">${(preview?.orders?.cornerstones || []).length}</span>`}
+                </button>
+                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="edicts" data-active="${activeDrawer === 'edicts' ? '1' : '0'}">
+                  <span>法令</span>
+                  ${edictsUrgentCount > 0
+                      ? `<span class="igs-camp-dock-badge" data-tone="bad">! ${edictsUrgentCount}</span>`
+                      : `<span class="igs-camp-dock-badge">${escapeHtml(getEdictDef(camp?.activeEdict).name.slice(0, 2))}</span>`}
+                </button>
+                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="arsenal" data-active="${activeDrawer === 'arsenal' ? '1' : '0'}">
+                  <span>战备</span>
+                  <span class="igs-camp-dock-badge">${tacticalTotal}</span>
+                </button>
+              </div>
+            `
+            : '';
 
         el.innerHTML = `
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}">
@@ -3225,6 +3337,7 @@ export function createCampPanel({
                 </div>
               </div>
               <div class="igs-camp-resources">${resourceChips}</div>
+              ${dockHtml}
             </div>
 
             ${interactModalHtml}
@@ -3339,7 +3452,12 @@ export function createCampPanel({
         if (destroyed) return { ok: false, reason: 'destroyed' };
         const el = ensureMounted();
         if (!el) return { ok: false, reason: 'document-unavailable' };
-        if (openOptions.lotId) selectedLotId = String(openOptions.lotId);
+        if (openOptions.lotId) {
+            selectedLotId = String(openOptions.lotId);
+            activeDrawer = 'lot';
+        } else {
+            activeDrawer = null;
+        }
         if (openOptions.tab) activeTab = String(openOptions.tab);
         if (openOptions.primaryMode !== undefined) primaryMode = Boolean(openOptions.primaryMode);
         if (openOptions && typeof openOptions === 'object') {
