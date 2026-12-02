@@ -6,14 +6,91 @@
 
 import { parseBodySurvivalTags } from './turn-journal/replay.js';
 
+const CHAT_STORAGE_PREFIX = 'igs_surv_npc_chat_v1:';
+const MAX_PERSISTED_BYTES = 56000;
+
 export function createCampNpcInteraction({
     secondaryLlm = null,
     getPresetName = () => '',
     getCampSummary = () => '',
+    storage = null,
+    getScopeKey = null,
     maxHistoryPerNpc = 12,
 } = {}) {
     const threads = new Map(); // survivorId -> thread state
     const listeners = new Set();
+    let loadedScopeKey = null;
+
+    function resolveScopeKey() {
+        if (typeof getScopeKey !== 'function') return '';
+        try {
+            return String(getScopeKey() || '').trim();
+        } catch {
+            return '';
+        }
+    }
+
+    function persistScope(scopeKey) {
+        if (!storage || !scopeKey || typeof storage.setItem !== 'function') return;
+        try {
+            const payload = {};
+            for (const [id, t] of threads.entries()) {
+                if (!t || !Array.isArray(t.messages) || !t.messages.length) continue;
+                payload[id] = {
+                    survivorName: t.survivorName || id,
+                    messages: t.messages.slice(-maxHistoryPerNpc * 2).map((m) => ({
+                        role: m.role === 'user' ? 'user' : 'assistant',
+                        text: String(m.text || '').slice(0, 480),
+                        at: Number(m.at) || 0,
+                    })),
+                };
+            }
+            let raw = JSON.stringify({ v: 1, threads: payload });
+            if (raw.length > MAX_PERSISTED_BYTES) {
+                for (const id of Object.keys(payload)) {
+                    payload[id].messages = payload[id].messages.slice(-8);
+                }
+                raw = JSON.stringify({ v: 1, threads: payload });
+            }
+            if (raw.length <= MAX_PERSISTED_BYTES) {
+                storage.setItem(`${CHAT_STORAGE_PREFIX}${scopeKey}`, raw);
+            }
+        } catch { /* ignore storage quota or restricted context */ }
+    }
+
+    function ensureScopeLoaded() {
+        const scopeKey = resolveScopeKey();
+        if (!scopeKey || scopeKey === loadedScopeKey) return;
+        loadedScopeKey = scopeKey;
+        threads.clear();
+        if (!storage || typeof storage.getItem !== 'function') return;
+        try {
+            const raw = storage.getItem(`${CHAT_STORAGE_PREFIX}${scopeKey}`);
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            const savedThreads = parsed && typeof parsed.threads === 'object' ? parsed.threads : null;
+            if (!savedThreads) return;
+            for (const [id, item] of Object.entries(savedThreads)) {
+                if (!id || !item || !Array.isArray(item.messages)) continue;
+                threads.set(id, {
+                    survivorId: id,
+                    survivorName: String(item.survivorName || id),
+                    phase: item.messages.length ? 'read' : 'idle',
+                    unreadCount: 0,
+                    lastError: null,
+                    messages: item.messages
+                        .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+                        .slice(-maxHistoryPerNpc * 2)
+                        .map((m) => ({
+                            role: m.role === 'user' ? 'user' : 'assistant',
+                            text: String(m.text).slice(0, 480),
+                            at: Number(m.at) || 0,
+                        })),
+                    pendingFavorTags: [],
+                });
+            }
+        } catch { /* ignore corrupt cache */ }
+    }
 
     function notify(survivorId) {
         const snap = getThread(survivorId);
@@ -23,6 +100,7 @@ export function createCampNpcInteraction({
     }
 
     function ensureThread(survivorId, survivorName = '') {
+        ensureScopeLoaded();
         const id = String(survivorId || '').trim();
         if (!threads.has(id)) {
             threads.set(id, {
@@ -41,6 +119,7 @@ export function createCampNpcInteraction({
     }
 
     function getThread(survivorId) {
+        ensureScopeLoaded();
         const t = threads.get(String(survivorId || '').trim());
         if (!t) {
             return {
@@ -61,10 +140,27 @@ export function createCampNpcInteraction({
     }
 
     function listThreads() {
+        ensureScopeLoaded();
         return [...threads.keys()].map((id) => getThread(id));
     }
 
+    function getRecentDialogueSnippets(survivorId, maxTurns = 2) {
+        ensureScopeLoaded();
+        const t = threads.get(String(survivorId || '').trim());
+        if (!t || !Array.isArray(t.messages) || !t.messages.length) return [];
+        const slice = t.messages.slice(-Math.max(1, maxTurns * 2));
+        const snippets = [];
+        for (let i = 0; i < slice.length; i += 2) {
+            const pair = slice.slice(i, i + 2)
+                .map((m) => `${m.role === 'user' ? '营长' : t.survivorName}：${m.text}`)
+                .join(' ');
+            if (pair.trim()) snippets.push(pair.trim());
+        }
+        return snippets.slice(-maxTurns);
+    }
+
     function markRead(survivorId) {
+        ensureScopeLoaded();
         const t = threads.get(String(survivorId || '').trim());
         if (!t) return getThread(survivorId);
         t.unreadCount = 0;
@@ -126,6 +222,7 @@ export function createCampNpcInteraction({
         if (thread.messages.length > maxHistoryPerNpc * 2) {
             thread.messages = thread.messages.slice(-maxHistoryPerNpc * 2);
         }
+        persistScope(resolveScopeKey());
         thread.phase = 'generating';
         thread.lastError = null;
         notify(id);
@@ -173,6 +270,7 @@ export function createCampNpcInteraction({
         if (thread.messages.length > maxHistoryPerNpc * 2) {
             thread.messages = thread.messages.slice(-maxHistoryPerNpc * 2);
         }
+        persistScope(resolveScopeKey());
         if (extractedFavor.length) {
             thread.pendingFavorTags.push(...extractedFavor);
         }
@@ -209,12 +307,14 @@ export function createCampNpcInteraction({
 
     function reset() {
         threads.clear();
+        loadedScopeKey = null;
     }
 
     return {
         send,
         getThread,
         listThreads,
+        getRecentDialogueSnippets,
         markRead,
         subscribe,
         reset,

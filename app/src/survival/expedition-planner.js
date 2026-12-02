@@ -807,6 +807,7 @@ export function buildLedExpeditionDepartPrompt({
     dest = null,
     camp = {},
     clock = {},
+    recalledChroniclesPrompt = '',
 } = {}) {
     const campName = camp?.name || '据点';
     const day = clock?.day || 1;
@@ -846,6 +847,7 @@ export function buildLedExpeditionDepartPrompt({
         `任务编号：${expedition?.expId || ''}｜目的地：${destName}（危险度：${dest?.danger || 'low'}）`,
         dest?.description ? `地点特征：${dest.description}` : '',
         `${rosterHeader}\n${memberLines}`,
+        String(recalledChroniclesPrompt || '').trim(),
         `上下文隔离规则：本轮只聚焦本次「${destName}」外部探险本身与上述 ${count} 名实际参与人员的行动；不要带入或混写据点内其他突发事件、其他小队探险或留守营地人员的无关剧情。`,
         `输出规则：本轮只写小队抵达并展开初步探索时遇到的局面，在关键抉择处收尾等待营长下一步指令；**除非小队已经决定返回且成功抵达据点，否则不要输出 [surv:exp-return|...]**。凡同伴开口均用 [igs-char:角色全名|表情|对白]。若中途获得/消耗物资按实际附 [surv:res|资源|±数量|原因]；若爆发战斗可附 [igs-combat-start|遭遇名|敌人名×数量|normal]；仅当最终成功返回据点时才附 [surv:exp-return|${expedition?.expId || 'exp'}|返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]。`,
     ].filter(Boolean).join('\n');
@@ -857,6 +859,7 @@ export function buildLedExpeditionCommandPrompt({
     commandText = '',
     camp = {},
     clock = {},
+    recalledChroniclesPrompt = '',
 } = {}) {
     const campName = camp?.name || '据点';
     const day = clock?.day || 1;
@@ -882,6 +885,7 @@ export function buildLedExpeditionCommandPrompt({
         '',
         `[主角带队探险 · 指挥推进 · 第 ${day} 天 ${slotName}]`,
         `任务编号：${expedition?.expId || ''}｜当前所在外部地点：${destName}（尚未返回「${campName}」）｜${rosterSpec}`,
+        String(recalledChroniclesPrompt || '').trim(),
         `强空间锁定与上下文隔离：本轮剧情必须发生在「${destName}」现场（[igs-scene:${destName}|${slotName}|...]），严禁在未撤离前突然切回「${campName}」描写留守营地人员或营地杂事！严格限定上述 ${count} 人在场。`,
         `输出规则：承接上一轮探险局势执行营长指令；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
     ].filter(Boolean).join('\n');

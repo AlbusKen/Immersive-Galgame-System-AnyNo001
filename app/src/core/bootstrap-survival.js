@@ -21,6 +21,8 @@ import { createPointsFloorRecord } from '../survival/points-floor-record-surviva
 import { createDraftsStore, createPendingFloorNoteQueue } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus } from '../survival/camp-engine.js';
+import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
+import { stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
@@ -326,6 +328,125 @@ export function bootstrapIGS(options = {}) {
         try { await logicalSource.read({ force: true }); } catch { /* ignore */ }
         return res && typeof res === 'object' ? res : { ok: true };
     };
+    let activeMemoryRecallSegment = null;
+    let lastMemoryRecallSnapshot = null;
+
+    function stripTextForMemoryRecall(raw, maxLen = 320) {
+        return stripSurvTurnTags(String(raw ?? ''))
+            .replace(/\[igs-[a-z0-9_-]+(?::[^\]]*)?\]/gi, ' ')
+            .replace(/\[surv:[a-z0-9_-]+\|[^\]]*\]/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, maxLen);
+    }
+
+    function readRecentMainTurnsForRecall(snapOverride = null, count = 2) {
+        const snap = snapOverride || logicalSource.getCached();
+        const turns = Array.isArray(snap?.turns) ? snap.turns : [];
+        const out = [];
+        for (let i = Math.max(0, turns.length - count); i < turns.length; i += 1) {
+            const t = turns[i];
+            if (!t) continue;
+            const userPart = stripTextForMemoryRecall(t.input, 140);
+            const bodyPart = stripTextForMemoryRecall(t.body, 220);
+            const combined = [userPart, bodyPart].filter(Boolean).join(' ');
+            if (combined) out.push(combined);
+        }
+        return out;
+    }
+
+    function readSafeAcuTablesForRecall() {
+        try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
+        catch { return null; }
+    }
+
+    function recordMemoryRecallSnapshot(snapshot) {
+        lastMemoryRecallSnapshot = snapshot;
+        try {
+            if (globalObject && typeof globalObject === 'object') {
+                globalObject.__IGS_SURVIVAL_LAST_RECALL__ = snapshot;
+            }
+        } catch { /* ignore */ }
+    }
+
+    function prepareMainMemoryRecallBeforeSubmit({ playerText = '', snap = null, allOps = [] } = {}) {
+        const cleanPlayer = String(playerText || '').trim();
+        if (!cleanPlayer) {
+            activeMemoryRecallSegment = null;
+            return;
+        }
+        // 营地深入互动、特殊事件与亲征探险已将定制召回块拼入 playerText 时，避免在 system 段重复注入
+        if (/\[(相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(cleanPlayer)) {
+            activeMemoryRecallSegment = null;
+            recordMemoryRecallSnapshot({
+                at: Date.now(),
+                mode: 'inline',
+                queryText: cleanPlayer.slice(0, 160),
+                source: 'inline-player-prompt',
+                entries: [],
+                promptBlock: '',
+                diagnostics: { skipped: 'already-inline' },
+            });
+            try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+            return;
+        }
+        const loaded = resolveActiveSurvivalConfig();
+        if (!loaded || loaded.ok !== true || !loaded.config) {
+            activeMemoryRecallSegment = null;
+            return;
+        }
+        const effectiveSnap = snap || logicalSource.getCached();
+        const replayed = replayWithPendingDrafts(
+            Array.isArray(effectiveSnap?.turns) ? effectiveSnap.turns : [],
+            Array.isArray(allOps) ? allOps : [],
+            loaded.config,
+            {
+                sessionId: effectiveSnap?.sessionId || 'session',
+                getAbilityScore: readSurvivalAbilityScore,
+            },
+        );
+        const liveState = replayed?.preview || readCachedSurvivalPreview();
+        if (!liveState) {
+            activeMemoryRecallSegment = null;
+            return;
+        }
+        const activeLedExp = Object.values(liveState?.expeditions?.byId || {}).find(
+            (e) => e && e.status === 'active' && e.mode === 'led',
+        ) || null;
+        const byId = liveState?.survivors?.byId || {};
+        const squadNames = activeLedExp
+            ? Array.from(new Set((Array.isArray(activeLedExp.squad) ? activeLedExp.squad : ['lead']).map((id) => byId[id]?.name || '').filter(Boolean)))
+            : [];
+        const mode = activeLedExp ? 'expedition' : 'main';
+        const recentTurns = readRecentMainTurnsForRecall(effectiveSnap, 2);
+        const recalled = recallChroniclesForNpc({
+            mode,
+            queryText: cleanPlayer,
+            recentTurns,
+            locationHint: activeLedExp ? (activeLedExp.destName || '') : (liveState?.camp?.name || ''),
+            state: liveState,
+            config: loaded.config,
+            stateChronicles: liveState?.chronicles || [],
+            acuTableData: readSafeAcuTablesForRecall(),
+            allowedEntityNames: activeLedExp ? [...squadNames, activeLedExp.destName || ''] : null,
+            limit: activeLedExp ? 4 : 5,
+        });
+        recordMemoryRecallSnapshot({
+            at: Date.now(),
+            mode,
+            queryText: cleanPlayer.slice(0, 160),
+            recentTurnsCount: recentTurns.length,
+            source: 'prompt-segment',
+            entries: recalled.entries,
+            promptBlock: recalled.promptBlock,
+            diagnostics: recalled.diagnostics,
+        });
+        activeMemoryRecallSegment = recalled.promptBlock
+            ? { id: 'igs-survival-memory-recall', position: 'depth', depth: 1, content: recalled.promptBlock }
+            : null;
+        try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+    }
+
     const turnComposer = options.turnComposer || createTurnComposer({
         logicalSource,
         draftsStore,
@@ -338,6 +459,13 @@ export function bootstrapIGS(options = {}) {
         },
         recoverZeroLayer: recoverZeroLayerSafe,
         getBrief: typeof options.getTurnBrief === 'function' ? options.getTurnBrief : buildAutoSurvivalBrief,
+        onBeforeSubmit: prepareMainMemoryRecallBeforeSubmit,
+        onAfterSubmit: () => {
+            if (activeMemoryRecallSegment) {
+                activeMemoryRecallSegment = null;
+                try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+            }
+        },
     });
     const turnInputBar = options.turnInputBar || createTurnInputBar({
         global: globalObject,
@@ -560,6 +688,14 @@ export function bootstrapIGS(options = {}) {
     const survivorNpcChat = options.survivorNpcChat || createCampNpcInteraction({
         secondaryLlm,
         getPresetName: readSecondaryPresetName,
+        storage: (() => {
+            try { return globalObject && globalObject.localStorage ? globalObject.localStorage : null; }
+            catch { return null; }
+        })(),
+        getScopeKey: () => {
+            const snap = logicalSource.getCached();
+            return snap && snap.ok === true && snap.sessionId ? `${snap.sessionId}|${snap.branchId || 'main'}` : '';
+        },
         getCampSummary: () => {
             const livePreview = readCachedSurvivalPreview();
             if (livePreview?.brief) return livePreview.brief;
@@ -733,6 +869,8 @@ export function bootstrapIGS(options = {}) {
             try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
             catch { return null; }
         },
+        getRecentMainTurns: () => readRecentMainTurnsForRecall(null, 2),
+        onRecordMemoryRecall: recordMemoryRecallSnapshot,
         ...(Number.isFinite(options.delegatedSlotMs) ? { delegatedSlotMs: options.delegatedSlotMs } : {}),
         ...(options.departureAnimMs ? { departureAnimMs: options.departureAnimMs } : {}),
         onOpenReader: (opts = {}) => {
@@ -1119,14 +1257,38 @@ export function bootstrapIGS(options = {}) {
             const byId = auth?.survivors?.byId || {};
             const squadIds = Array.from(new Set((Array.isArray(activeLedExp.squad) && activeLedExp.squad.length ? activeLedExp.squad : ['lead']).filter(Boolean)));
             const squadMembers = squadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });
+            const squadNames = squadMembers.map((s) => s.name || s.id).filter(Boolean);
+            const expConfig = view?.config || resolveActiveSurvivalConfig().config || {};
+            const expRecalled = recallChroniclesForNpc({
+                mode: 'expedition',
+                queryText: text,
+                recentTurns: readRecentMainTurnsForRecall(null, 2),
+                locationHint: activeLedExp.destName || '',
+                state: auth,
+                config: expConfig,
+                stateChronicles: auth?.chronicles || [],
+                acuTableData: readSafeAcuTablesForRecall(),
+                allowedEntityNames: [...squadNames, activeLedExp.destName || ''],
+                limit: 4,
+            });
+            recordMemoryRecallSnapshot({
+                at: Date.now(),
+                mode: 'expedition',
+                queryText: text.slice(0, 160),
+                source: 'expedition-command',
+                entries: expRecalled.entries,
+                promptBlock: expRecalled.promptBlock,
+                diagnostics: expRecalled.diagnostics,
+            });
             const promptText = buildLedExpeditionCommandPrompt({
                 expedition: { ...activeLedExp, squad: squadIds },
                 squadMembers,
                 commandText: text,
                 camp: auth?.camp || {},
                 clock: auth?.clock || {},
+                recalledChroniclesPrompt: expRecalled.promptBlock,
             });
-            const scopedBrief = formatExpeditionScopedBrief(auth, { ...activeLedExp, squad: squadIds }, view?.config || resolveActiveSurvivalConfig().config || {});
+            const scopedBrief = formatExpeditionScopedBrief(auth, { ...activeLedExp, squad: squadIds }, expConfig);
             try { app?.igsUi?.closeReader?.({ reason: 'expedition-command' }); } catch { /* ignore */ }
             await campPanel.open({ primaryMode: true, tab: 'build' });
             void submitBackgroundExpeditionTurn({
@@ -1725,6 +1887,7 @@ export function bootstrapIGS(options = {}) {
         zeroLayerRuntime.submitTurnHandler = typeof handler === 'function' ? handler : null;
         if (typeof hostAdapter.setSubmitTurnHandler === 'function') hostAdapter.setSubmitTurnHandler(handler);
     };
+    publicApi.getLastMemoryRecall = () => lastMemoryRecallSnapshot;
 
     let lastObservedTurnCount = -1;
     let autoHealInFlight = false;
@@ -2608,7 +2771,7 @@ export function bootstrapIGS(options = {}) {
         const combatRuleSegment = combatRule
             ? { id: 'igs-combat-rule', position: combatPlace ? combatPlace.position : 'system', depth: combatPlace ? combatPlace.depth : 0, content: combatRule, keys: ['combat'] }
             : null;
-        const segments = [...(grammar.segments || []), combatRuleSegment, ...combatPrompt.segments].filter(Boolean);
+        const segments = [...(grammar.segments || []), combatRuleSegment, ...combatPrompt.segments, activeMemoryRecallSegment].filter(Boolean);
         return promptInjector.inject(grammar.system, { placement, depth0Content, segments });
     }
 
@@ -2651,7 +2814,8 @@ export function bootstrapIGS(options = {}) {
             return { ok: true, reason: 'scene-assets-disabled' };
         }
         const depth0Content = split ? [DEPTH0_REMINDER, metaDigestRule].filter(Boolean).join('\n\n') : '';
-        return promptInjector.inject(rules.join('\n\n'), combatSegments.length ? { placement, depth0Content, segments: combatSegments } : { placement, depth0Content });
+        const legacySegments = [...combatSegments, activeMemoryRecallSegment].filter(Boolean);
+        return promptInjector.inject(rules.join('\n\n'), legacySegments.length ? { placement, depth0Content, segments: legacySegments } : { placement, depth0Content });
     }
 
     function syncSceneAssetsInjectionWithRetry(attempt) {

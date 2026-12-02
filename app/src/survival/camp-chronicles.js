@@ -1,9 +1,18 @@
-// 营地纪要记录与 NPC 对话召回纯函数引擎：
+// 营地纪要记录与混合记忆召回纯函数引擎：
 // - 统一管理小队代行探险纪要、主角亲征探险纪要、NPC 互动纪要、特殊事件与 NPC 自主处置纪要；
-// - 每条纪要均包含结构化「概要（overview）」「经过详情（details）」「结果变动（impact）」「参与人与标签（participants/tags）」，
+// - 每条纪要均包含结构化「概要（overview）」「经过详情（details）」「结果变动（impact）」「参与人与标签（participants/tags）」「显著度（salience）」，
 //   同时保留兼容字段 summary 供旧逻辑与联合召回使用；
-// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（exportTableAsJson）召回相关条目；
+// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（exportTableAsJson）经 BM25F 混合引擎召回相关条目；
 // - 严禁导入 visual / host / core。
+
+import {
+    inferChronicleSalience,
+    parseDayFromText,
+    pruneChroniclesBySalience,
+    recallCampMemories,
+} from './camp-memory-recall.js';
+
+export { inferChronicleSalience, pruneChroniclesBySalience, recallCampMemories };
 
 function cleanText(text, maxLen = 320) {
     return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
@@ -43,12 +52,13 @@ export function appendChronicleEntry(state, entry) {
         if (summary) existing.summary = summary;
         if (entry?.participants) existing.participants = uniqueStrings([...(existing.participants || []), ...entry.participants]);
         if (entry?.tags) existing.tags = uniqueStrings([...(existing.tags || []), ...entry.tags]);
+        existing.salience = inferChronicleSalience({ ...existing, ...(entry?.salience ? { salience: entry.salience } : {}) });
         return existing;
     }
 
     const record = {
         id,
-        kind: cleanText(entry?.kind || 'note', 32) || 'note', // 'expedition' | 'interaction' | 'event' | 'note'
+        kind: cleanText(entry?.kind || 'note', 32) || 'note', // 'expedition' | 'interaction' | 'event' | 'raid' | 'note'
         day: Number(entry?.day) || state.clock?.day || 1,
         slotName: cleanText(entry?.slotName || state.clock?.slotName || '', 16),
         title: title || '营地纪要',
@@ -64,9 +74,10 @@ export function appendChronicleEntry(state, entry) {
         ordinal: Number.isInteger(entry?.ordinal) ? entry.ordinal : null,
         source: cleanText(entry?.source || 'survival', 32),
     };
+    record.salience = inferChronicleSalience({ ...record, ...(entry?.salience ? { salience: entry.salience } : {}) });
     state.chronicles.push(record);
-    if (state.chronicles.length > 80) {
-        state.chronicles = state.chronicles.slice(-80);
+    if (state.chronicles.length > 140) {
+        state.chronicles = pruneChroniclesBySalience(state.chronicles, { maxTotal: 140, maxProtected: 64 });
     }
     return record;
 }
@@ -248,29 +259,38 @@ export function extractAcuChroniclesFromTables(tableData) {
         for (let r = 1; r < content.length; r += 1) {
             const row = content[r];
             if (!Array.isArray(row)) continue;
+            let preferredOverview = '';
+            let inferredLocation = '';
             const cells = row
                 .slice(1) // 跳过 ACU 第 0 列 rowId
                 .map((cell, idx) => {
                     const val = cleanText(cell, 160);
                     if (!val) return '';
                     const h = headers[idx + 1] || '';
+                    if (!preferredOverview && /概要|概览|摘要|事件|纪要|标题|经过/i.test(h)) {
+                        preferredOverview = val;
+                    }
+                    if (!inferredLocation && /地点|位置|场景|区域/i.test(h)) {
+                        inferredLocation = cleanText(val, 64);
+                    }
                     return h ? `${h}:${val}` : val;
                 })
                 .filter(Boolean);
             if (!cells.length) continue;
-            const joined = cleanText(cells.join('｜'), 300);
+            const joined = cleanText(cells.join('｜'), 340);
+            const parsedDay = parseDayFromText(joined);
             results.push({
                 id: `acu_${key}_r${r}`,
                 kind: 'acu-summary',
-                day: 0,
+                day: parsedDay,
                 slotName: '',
                 title: `${name}#${r}`,
-                overview: cleanText(cells[0] || joined, 160),
+                overview: cleanText(preferredOverview || cells[0] || joined, 160),
                 details: joined,
                 impact: '',
                 summary: joined,
                 participants: [],
-                location: '',
+                location: inferredLocation,
                 outcome: '',
                 tags: ['数据库纪要'],
                 source: 'acu-table',
@@ -280,62 +300,40 @@ export function extractAcuChroniclesFromTables(tableData) {
     return results;
 }
 
-// 与 NPC 对话前执行纪要召回（优先命中对话主角、附近在场角色，再补充近期探险、同伴自主处置与营地大事纪要）
+// 统一混合记忆召回入口（向后兼容旧 recallChroniclesForNpc 参数，升级为 BM25F + 同义词槽 + 显著度配额 + 指代补全）
 export function recallChroniclesForNpc({
+    mode = 'npc',
+    queryText = '',
+    recentTurns = [],
     target = null,
     nearby = [],
+    locationHint = '',
+    state = null,
+    config = null,
     stateChronicles = [],
     acuTableData = null,
-    limit = 5,
+    allowedEntityNames = null,
+    limit = 6,
+    minMainScore = 1.65,
 } = {}) {
-    const targetName = cleanText(target?.name || target?.id || '', 40);
-    const nearbyNames = uniqueStrings((Array.isArray(nearby) ? nearby : []).map((s) => s?.name || s?.id || ''));
-    const all = [
-        ...(Array.isArray(stateChronicles) ? stateChronicles : []),
-        ...extractAcuChroniclesFromTables(acuTableData),
-    ];
-    if (!all.length) {
-        return { entries: [], promptBlock: '' };
-    }
-
-    const seenText = new Set();
-    const scored = [];
-    for (let idx = 0; idx < all.length; idx += 1) {
-        const item = all[idx];
-        const summary = cleanText(item?.overview || item?.summary || item?.title || '', 260);
-        if (!summary) continue;
-        const dedupKey = summary.slice(0, 72);
-        if (seenText.has(dedupKey)) continue;
-        seenText.add(dedupKey);
-
-        const textHaystack = `${item.title || ''} ${item.overview || ''} ${item.details || ''} ${item.summary || ''} ${(item.participants || []).join(' ')}`;
-        let score = 1;
-        if (targetName && textHaystack.includes(targetName)) score += 12;
-        for (const n of nearbyNames) {
-            if (n && textHaystack.includes(n)) score += 5;
-        }
-        if (item.kind === 'expedition') score += 4;
-        if (item.kind === 'event') score += 4;
-        if (item.kind === 'interaction') score += 3;
-        score += (idx / Math.max(1, all.length)) * 2.5;
-        scored.push({ item, score, idx });
-    }
-
-    scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
-    const entries = scored.slice(0, Math.max(1, limit)).map((x) => x.item);
-    const promptBlock = entries.length
-        ? [
-            '[相关纪要召回（对话时可自然提及这些过往经历，无需生硬复述）]',
-            ...entries.map((e, i) => {
-                const ov = cleanText(e.overview || e.summary || e.title, 140);
-                const dt = e.details && e.details !== ov ? ` 经过：${cleanText(e.details, 140)}` : '';
-                const imp = e.impact ? `（${cleanText(e.impact, 80)}）` : '';
-                return `${i + 1}. 【${cleanText(e.title || '纪要', 40)}】概要：${ov}${dt}${imp}`;
-            }),
-        ].join('\n')
-        : '';
-
-    return { entries, promptBlock };
+    const acuRecords = extractAcuChroniclesFromTables(acuTableData);
+    return recallCampMemories({
+        mode,
+        queryText,
+        recentTurns,
+        target,
+        nearby,
+        locationHint,
+        state,
+        config,
+        stateChronicles: Array.isArray(stateChronicles) && stateChronicles.length
+            ? stateChronicles
+            : (Array.isArray(state?.chronicles) ? state.chronicles : []),
+        acuRecords,
+        allowedEntityNames,
+        limit,
+        minMainScore,
+    });
 }
 
 export function applyChronicleAddOp(state, op, ctx = {}) {

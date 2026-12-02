@@ -300,6 +300,8 @@ export function createCampPanel({
     survivorNpcChat = null,
     turnComposer = null,
     readAcuTables = null,
+    getRecentMainTurns = null,
+    onRecordMemoryRecall = null,
     delegatedSlotMs = 14000,
     departureAnimMs = null,
     onOpenReader = null,
@@ -372,12 +374,20 @@ export function createCampPanel({
         }
         const targetSurv = byId[primaryId];
         const nearbyObjs = nearbyEntries.slice(0, 3).map((x) => byId[x.id]).filter(Boolean);
+        const recentChat = survivorNpcChat?.getRecentDialogueSnippets?.(primaryId, 2) || [];
+        const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
         const recalled = recallChroniclesForNpc({
+            mode: 'npc',
+            queryText: String(initialTopic || ''),
+            recentTurns: [...recentMain.slice(-1), ...recentChat].slice(-2),
             target: targetSurv,
             nearby: nearbyObjs,
+            locationHint: locLabel,
+            state: preview,
+            config: lastView?.config || null,
             stateChronicles: preview.chronicles || [],
             acuTableData: readSafeAcuTables(),
-            limit: 5,
+            limit: 6,
         });
         if (primaryId !== 'lead') roaming.pauseActor(primaryId, 30);
         interactState = {
@@ -893,13 +903,31 @@ export function createCampPanel({
             const nearbyNpcs = ev.npcId
                 ? roaming.getNearbySurvivors(ev.npcId, 34).map((x) => byId[x.id]).filter((s) => s && !outIds.has(s.id))
                 : Object.values(byId).filter((s) => s && s.id !== 'lead' && s.status === 'member' && !outIds.has(s.id)).slice(0, 2);
+            const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
             const recalled = recallChroniclesForNpc({
+                mode: 'event',
+                queryText: `${ev.title || ''} ${ev.summary || ''}`.trim(),
+                recentTurns: recentMain.slice(-2),
                 target: targetNpc,
                 nearby: nearbyNpcs,
+                locationHint: preview?.camp?.name || '',
+                state: preview,
+                config: lastView?.config || null,
                 stateChronicles: preview.chronicles || [],
                 acuTableData: readSafeAcuTables(),
-                limit: 5,
+                limit: 6,
             });
+            try {
+                onRecordMemoryRecall?.({
+                    at: Date.now(),
+                    mode: 'event',
+                    queryText: `${ev.title || ''} ${ev.summary || ''}`.trim().slice(0, 160),
+                    source: 'camp-event',
+                    entries: recalled.entries,
+                    promptBlock: recalled.promptBlock,
+                    diagnostics: recalled.diagnostics,
+                });
+            } catch { /* ignore */ }
             const promptText = buildSpecialEventPrompt({
                 event: ev,
                 camp: preview.camp,
@@ -981,13 +1009,32 @@ export function createCampPanel({
                     };
                 })
                 .filter(Boolean);
+            const recentChat = survivorNpcChat?.getRecentDialogueSnippets?.(targetSurv.id, 2) || [];
+            const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
             const recalled = recallChroniclesForNpc({
+                mode: 'npc',
+                queryText: String(interactState.customTopic || '').trim(),
+                recentTurns: [...recentMain.slice(-1), ...recentChat].slice(-2),
                 target: targetSurv,
                 nearby: nearbyObjs,
+                locationHint: interactState.locationLabel || '',
+                state: preview,
+                config: lastView?.config || null,
                 stateChronicles: preview.chronicles || [],
                 acuTableData: readSafeAcuTables(),
-                limit: 5,
+                limit: 6,
             });
+            try {
+                onRecordMemoryRecall?.({
+                    at: Date.now(),
+                    mode: 'npc',
+                    queryText: String(interactState.customTopic || targetSurv.name || '').slice(0, 160),
+                    source: 'camp-deep-interact',
+                    entries: recalled.entries,
+                    promptBlock: recalled.promptBlock,
+                    diagnostics: recalled.diagnostics,
+                });
+            } catch { /* ignore */ }
             const promptText = buildDeepInteractionPrompt({
                 target: targetSurv,
                 nearby: nearbyObjs,
@@ -1290,13 +1337,37 @@ export function createCampPanel({
                 const expObj = lastView?.preview?.expeditions?.byId?.[expId] || { expId, destId, destName, squad, mode: 'led' };
                 const actualSquadIds = Array.from(new Set((Array.isArray(expObj.squad) && expObj.squad.length ? expObj.squad : squad).filter(Boolean)));
                 const squadMembers = actualSquadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });
-                // 严格上下文隔离：探险出发只传本次探险目的地与实际参与名单，不注入营地内其他无关事件或私聊纪要
+                const squadNames = squadMembers.map((s) => s.name || s.id).filter(Boolean);
+                // 严格上下文隔离：仅召回与本次探险目的地或随行队员直接相关的过往经历，绝不混入留守营地无关琐事
+                const expRecalled = recallChroniclesForNpc({
+                    mode: 'expedition',
+                    queryText: `${destName} ${dest?.description || ''}`.trim(),
+                    locationHint: destName,
+                    state: preview,
+                    config: lastView?.config || null,
+                    stateChronicles: preview.chronicles || [],
+                    acuTableData: readSafeAcuTables(),
+                    allowedEntityNames: [...squadNames, destName],
+                    limit: 4,
+                });
+                try {
+                    onRecordMemoryRecall?.({
+                        at: Date.now(),
+                        mode: 'expedition',
+                        queryText: destName,
+                        source: 'expedition-depart',
+                        entries: expRecalled.entries,
+                        promptBlock: expRecalled.promptBlock,
+                        diagnostics: expRecalled.diagnostics,
+                    });
+                } catch { /* ignore */ }
                 const promptText = buildLedExpeditionDepartPrompt({
                     expedition: { ...expObj, squad: actualSquadIds },
                     squadMembers,
                     dest,
                     camp: preview.camp,
                     clock: preview.clock,
+                    recalledChroniclesPrompt: expRecalled.promptBlock,
                 });
                 const runBgTurn = typeof onSubmitBackgroundExpeditionTurn === 'function'
                     ? onSubmitBackgroundExpeditionTurn({ expId, playerText: promptText, title: `探险 · ${destName}` })
@@ -1491,12 +1562,32 @@ export function createCampPanel({
             if (!text) return;
             const preview = lastView?.preview;
             const surv = preview?.survivors?.byId?.[activeChatSurvivorId];
+            const recentChat = survivorNpcChat?.getRecentDialogueSnippets?.(activeChatSurvivorId, 2) || [];
+            const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
             const recalled = recallChroniclesForNpc({
+                mode: 'npc',
+                queryText: text,
+                recentTurns: [...recentMain.slice(-1), ...recentChat].slice(-2),
                 target: surv,
+                locationHint: preview?.camp?.name || '',
+                state: preview,
+                config: lastView?.config || null,
                 stateChronicles: preview?.chronicles || [],
                 acuTableData: readSafeAcuTables(),
-                limit: 5,
+                limit: 6,
             });
+            try {
+                onRecordMemoryRecall?.({
+                    at: Date.now(),
+                    mode: 'npc',
+                    queryText: text.slice(0, 160),
+                    source: 'npc-private-chat',
+                    targetName: surv?.name || activeChatSurvivorId,
+                    entries: recalled.entries,
+                    promptBlock: recalled.promptBlock,
+                    diagnostics: recalled.diagnostics,
+                });
+            } catch { /* ignore */ }
             chatSending = true;
             renderCurrentView();
             try {
@@ -2801,7 +2892,7 @@ export function createCampPanel({
             : '';
         const recalledList = Array.isArray(interactState.recalled?.entries) ? interactState.recalled.entries : [];
         const recalledTagHtml = recalledList.length > 0
-            ? `<span class="igs-camp-tag" data-camp-recalled-tag title="${escapeHtml(recalledList.map((e) => e.summary || e.title).join('\n'))}">召回纪要 ×${recalledList.length}</span>`
+            ? `<span class="igs-camp-tag" data-camp-recalled-tag title="${escapeHtml(recalledList.map((e) => `[${e.day > 0 ? `第${e.day}天·` : ''}${e._recallMeta?.slotLabel || '纪要'}] ${e.overview || e.summary || e.title}`).join('\n'))}">记忆召回 ×${recalledList.length}</span>`
             : '';
 
         return `

@@ -140,6 +140,8 @@ export function createTurnComposer({
     submitZeroLayerInput,
     recoverZeroLayer = null,
     getBrief = null,
+    onBeforeSubmit = null,
+    onAfterSubmit = null,
     pollIntervalMs = 500,
     defaultTimeoutMs = 300000,
 } = {}) {
@@ -393,6 +395,18 @@ export function createTurnComposer({
             });
             if (!composed.ok) return { ...composed, draftPreserved: true };
 
+            if (typeof onBeforeSubmit === 'function') {
+                try {
+                    await onBeforeSubmit({
+                        playerText: composed.playerText,
+                        input: composed.input,
+                        snap,
+                        allOps,
+                        brief: resolvedBrief,
+                    });
+                } catch { /* 记忆召回等前置增强绝不阻断正常发送 */ }
+            }
+
             // 调用数据库 submitZeroLayerInput(inputString)
             let submitRes;
             try {
@@ -472,6 +486,9 @@ export function createTurnComposer({
             };
         } finally {
             submitting = false;
+            if (typeof onAfterSubmit === 'function') {
+                try { await onAfterSubmit(); } catch { /* ignore */ }
+            }
         }
     }
 
