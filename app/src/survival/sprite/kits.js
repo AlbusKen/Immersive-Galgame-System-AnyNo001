@@ -12,6 +12,44 @@
 // 2. tuku1-transition：图片库1 单层过渡套件（mode: 'single-layer'，零拼装开销）。
 
 import { validateSpriteKit } from './kit-schema.js';
+import { WASTELAND_V2_MANIFEST } from './wasteland-v2-manifest.js';
+
+const WASTELAND_V2_MANIFEST_URL = new URL('../../../assets/survival-sprite-v2/sprite-kit.json', import.meta.url).href;
+
+function resolveRelUrl(url, baseHref) {
+    if (!url || typeof url !== 'string') return url;
+    if (/^(?:data:|blob:|https?:\/\/|file:\/\/)/i.test(url)) return url;
+    try {
+        return new URL(url, baseHref).href;
+    } catch {
+        return url;
+    }
+}
+
+export function buildWastelandV2Kit(kitVersionOverride = '') {
+    const raw = structuredClone(WASTELAND_V2_MANIFEST);
+    if (kitVersionOverride) raw.kitVersion = String(kitVersionOverride);
+    const baseHref = WASTELAND_V2_MANIFEST_URL;
+    if (raw.silhouetteUrl) raw.silhouetteUrl = resolveRelUrl(raw.silhouetteUrl, baseHref);
+    if (raw.woundOverlays && typeof raw.woundOverlays === 'object') {
+        for (const [k, v] of Object.entries(raw.woundOverlays)) {
+            raw.woundOverlays[k] = resolveRelUrl(v, baseHref);
+        }
+    }
+    for (const layer of raw.layers || []) {
+        for (const part of layer.parts || []) {
+            if (part.src) part.src = resolveRelUrl(part.src, baseHref);
+            if (part.moodVariants && typeof part.moodVariants === 'object') {
+                for (const [mk, mv] of Object.entries(part.moodVariants)) {
+                    part.moodVariants[mk] = resolveRelUrl(mv, baseHref);
+                }
+            }
+        }
+    }
+    const res = validateSpriteKit(raw);
+    if (!res.ok) throw new Error(`Invalid built-in wasteland-v2 kit: ${JSON.stringify(res.errors)}`);
+    return res.value;
+}
 
 export const SPRITE_ART_ASSETS = Object.freeze({
     // 9 套多脸型与身材胸型素体
@@ -58,10 +96,10 @@ export const BASE_TEMPLATE_META = Object.freeze({
     fem_petite_flat: Object.freeze({
         id: 'fem_petite_flat',
         gender: 'fem',
-        shortLabel: '娇小少女 · 鹅蛋脸 · 18岁',
-        ageGroup: '18岁娇小少女',
+        shortLabel: '儿童 · 鹅蛋脸',
+        ageGroup: '儿童',
         faceShape: '精致鹅蛋脸',
-        bustLabel: '纤细平胸',
+        bustLabel: '纤细',
         defaultHeight: 'short',
         defaultBuild: 'slim',
         defaultBust: 'flat',
@@ -75,7 +113,7 @@ export const BASE_TEMPLATE_META = Object.freeze({
         shoulderScale: 0.92,
         sleeveless: true,
         recommendedHairs: ['twin_braid', 'bob', 'ponytail'],
-        recommendedOutfits: ['tactical_vest', 'scout', 'fitted_jacket'],
+        recommendedOutfits: ['hoodie_worn', 'scout'],
     }),
     fem_young: Object.freeze({
         id: 'fem_young',

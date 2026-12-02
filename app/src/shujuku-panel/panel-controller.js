@@ -417,7 +417,7 @@ export function createDbPanelController(doc, global) {
         });
     }
 
-    return { open, close, toggle };
+    return { open, close, toggle, isOpen: () => Boolean(root) };
 }
 
 function esc(str) {

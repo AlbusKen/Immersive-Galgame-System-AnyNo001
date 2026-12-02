@@ -200,7 +200,7 @@ export function createSpriteKitRegistry({
     cache = null,
     storage = null,
     fetchImpl = typeof fetch === 'function' ? fetch : null,
-    builtinKitIds = ['wasteland-v1', 'tuku1-transition'],
+    builtinKitIds = ['wasteland-v2', 'wasteland-v1', 'tuku1-transition'],
     onChange = null,
 } = {}) {
     const builtinSet = new Set(builtinKitIds);
@@ -331,7 +331,8 @@ export function createSpriteKitRegistry({
         spriteProvider?.unregisterKit?.(id);
         persistCustomEntries();
         if (getActiveKitId() === id) {
-            setActiveKit('wasteland-v1', { persist: true });
+            const fallbackKitId = spriteProvider?.getKit?.('wasteland-v2')?.kitId === 'wasteland-v2' ? 'wasteland-v2' : 'wasteland-v1';
+            setActiveKit(fallbackKitId, { persist: true });
         } else {
             notifyChange('kit-removed', { kitId: id });
         }

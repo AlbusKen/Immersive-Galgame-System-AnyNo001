@@ -2166,6 +2166,11 @@ export function createIgsReaderHost(options = {}) {
             : async () => ({ ok: false, reason: 'missing-send-handler' });
         let result;
         if (zeroLayerMode) {
+            // 零层提交后立即清空输入框，避免生成期间与重渲染时旧输入残留在底部输入框内；仅失败时恢复以便重试。
+            current.inputValue = '';
+            if (current.dom && current.dom.input) {
+                current.dom.input.value = '';
+            }
             try {
                 result = (await send(nextText)) || { ok: true };
             } catch (err) {
@@ -2177,9 +2182,18 @@ export function createIgsReaderHost(options = {}) {
                 isActive: () => state.activeReader === current, global: options.global || globalThis,
             });
         }
-        if (state.activeReader !== current) return { ok: result.ok !== false, sent: result.ok !== false, text: nextText, result };
+        if (state.activeReader !== current) {
+            if (result.ok !== false && state.activeReader) {
+                if (state.activeReader.inputValue === nextText) state.activeReader.inputValue = '';
+                if (state.activeReader.dom && state.activeReader.dom.input && state.activeReader.dom.input.value === nextText) {
+                    state.activeReader.dom.input.value = '';
+                }
+            }
+            return { ok: result.ok !== false, sent: result.ok !== false, text: nextText, result };
+        }
         if (result.ok === false) {
             if (zeroLayerMode) {
+                current.inputValue = nextText;
                 exitEmbeddedLoading();
                 writeToast(result.guidance || result.message || result.reason || '发送失败');
             } else {
@@ -5848,6 +5862,7 @@ ${row.key}`;
             }
             const mapPanel = state.activeReader.dom?.mapController;
             const recordPanel = state.activeReader.dom?.recordController;
+            const dbPanel = state.activeReader.dom?.dbController;
             const combatPanel = state.activeReader.dom?.combatController;
             const deckPanel = state.activeReader.dom?.combatDeckController;
             const originPage = state.activeReader.dom?.originPageController;
@@ -5858,12 +5873,12 @@ ${row.key}`;
                 } else if (['ArrowLeft', 'ArrowRight', ' '].includes(event.key)) event.stopPropagation?.();
                 return;
             }
-            if (mapPanel?.isOpen() || recordPanel?.isOpen() || combatPanel?.isOpen() || deckPanel?.isOpen()) {
+            if (mapPanel?.isOpen() || recordPanel?.isOpen() || dbPanel?.isOpen?.() || combatPanel?.isOpen() || deckPanel?.isOpen()) {
                 if (event.key === 'Escape') {
                     event.preventDefault(); event.stopPropagation?.();
                     // 战斗面板里有选中的牌 / 技能时，Esc 先撤销选中，再按一次才关闭面板。
                     // 物品大图开着时 Esc 只收起大图，再按一次才关面板。
-                    if (closeItemImageViewer(doc)) { /* 已收起物品大图 */ } else if (combatPanel?.isOpen()) { if (!combatPanel.cancelSelection?.()) combatPanel.close(); } else if (deckPanel?.isOpen()) deckPanel.close(); else if (mapPanel?.isOpen()) mapPanel.close(); else recordPanel.close();
+                    if (closeItemImageViewer(doc)) { /* 已收起物品大图 */ } else if (combatPanel?.isOpen()) { if (!combatPanel.cancelSelection?.()) combatPanel.close(); } else if (deckPanel?.isOpen()) deckPanel.close(); else if (dbPanel?.isOpen?.()) dbPanel.close(); else if (mapPanel?.isOpen()) mapPanel.close(); else recordPanel.close();
                 } else if (['ArrowLeft', 'ArrowRight', ' '].includes(event.key)) event.stopPropagation?.();
                 return;
             }

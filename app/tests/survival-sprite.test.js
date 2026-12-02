@@ -8,8 +8,9 @@ import { composeSprite, resolveComposePlan } from '../src/survival/sprite/compos
 import { buildSpriteCacheKey, createSpriteCache } from '../src/survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../src/survival/sprite/provider.js';
 import { createSpriteKitRegistry, resolveKitAssetUrls } from '../src/survival/sprite/kit-loader.js';
-import { buildTuku1TransitionKit, buildWastelandV1Kit } from '../src/survival/sprite/kits.js';
+import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } from '../src/survival/sprite/kits.js';
 import { createSpriteEditorPanel } from '../src/visual/survival/sprite-editor-panel.js';
+import { createProtagonistCreatorPanel } from '../src/visual/survival/protagonist-creator.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 
 test('kit-schema: validates wasteland-v1 and tuku1-transition, rejects unknown fields and higher versions', () => {
@@ -513,4 +514,222 @@ test('composer.js: wearing any crown hat suppresses hair_back and clips hair to 
     }, { loadImage, createCanvas: makeTrackCanvas });
     assert.deepEqual(resGlasses.drawnLayers, ['hair_back', 'base', 'hair', 'gear']);
     assert.equal(ops.some((o) => o.type === 'path-fill'), false, 'non-hat gear should not clip hair');
+});
+
+test('P12 & P13 (R1/R2/H1/H2): hair_back follows hair tint and failed hat image restores full hair', async () => {
+    const kit = validateSpriteKit({
+        version: 1,
+        kitId: 'p12-p13-test',
+        kitVersion: '1.0.0',
+        name: 'P12/P13 Test',
+        width: 768,
+        height: 960,
+        silhouetteUrl: 'sil.webp',
+        palettes: { hair: ['#231f20', '#4a3528', '#8c694a', '#d8c39e', '#8f3a36'] },
+        layers: [
+            {
+                id: 'hair_back',
+                zIndex: 5,
+                required: false,
+                tintable: true,
+                paletteKey: 'hair',
+                hiddenInUi: true,
+                parts: [{ id: 'long_wavy_back', src: 'long_wavy_back.webp' }],
+            },
+            {
+                id: 'base',
+                zIndex: 10,
+                required: true,
+                parts: [{ id: 'fem_young', src: 'fem_young.webp' }],
+            },
+            {
+                id: 'hair',
+                zIndex: 30,
+                required: true,
+                tintable: true,
+                paletteKey: 'hair',
+                parts: [{ id: 'long_wavy', src: 'long_wavy.webp', meta: { linkedPart: { hair_back: 'long_wavy_back' } } }],
+            },
+            {
+                id: 'gear',
+                zIndex: 40,
+                required: false,
+                parts: [{ id: 'beanie', src: 'beanie.webp', meta: { gearAnchor: 'crown' } }],
+            },
+        ],
+    }).value;
+
+    // R1: 后发颜色跟随前发（rollRecipe 不单独给 hiddenInUi 层抽色）
+    for (let index = 0; index < 50; index += 1) {
+        const seed = `s${index}`;
+        const { recipe } = rollRecipe(kit, { seed, overrides: { hair: 'long_wavy', gear: '' } });
+        assert.equal(recipe.palette?.hair_back, undefined, seed);
+        const { steps } = resolveComposePlan(kit, recipe);
+        const back = steps.find((step) => step.layerId === 'hair_back');
+        const front = steps.find((step) => step.layerId === 'hair');
+        assert.ok(back, seed);
+        assert.equal(back.tint, front.tint, seed);
+    }
+
+    // R2: 显式指定后发颜色仍然有效
+    const explicit = rollRecipe(kit, {
+        seed: 'x',
+        overrides: { hair: 'long_wavy', gear: '' },
+        paletteOverrides: { hair_back: '#123456' },
+    });
+    assert.equal(explicit.recipe.palette.hair_back, '#123456');
+
+    const hatRecipe = {
+        kitId: 'p12-p13-test',
+        kitVersion: '1.0.0',
+        seed: 'h',
+        picks: { base: 'fem_young', hair: 'long_wavy', gear: 'beanie' },
+    };
+
+    // H1: 帽子图加载失败时恢复完整发型（含 hair_back，去掉失败的 gear 并记诊断）
+    const resFail = await composeSprite(kit, hatRecipe, {
+        loadImage: async (src) => {
+            if (src.includes('beanie')) throw new Error('fail');
+            return { src };
+        },
+        createCanvas: () => null,
+    });
+    assert.ok(resFail.drawnLayers.includes('hair_back'), 'H1: hair_back should be restored when hat fails to load');
+    assert.equal(resFail.drawnLayers.includes('gear'), false, 'H1: failed hat gear should not be in drawnLayers');
+    assert.ok(resFail.diagnostics.some((item) => item.code === 'layer-image-load-failed' && item.layerId === 'gear'));
+
+    // H2: 帽子图正常时保持戴帽并隐藏 hair_back
+    const resOk = await composeSprite(kit, hatRecipe, {
+        loadImage: async (src) => ({ src }),
+        createCanvas: () => null,
+    });
+    assert.ok(resOk.drawnLayers.includes('gear'), 'H2: hat gear should remain drawn');
+    assert.equal(resOk.drawnLayers.includes('hair_back'), false, 'H2: hair_back should stay suppressed');
+});
+
+test('wasteland-v2 child-outfit exclusion (K0-K5 + protagonist-creator + sprite-editor)', async () => {
+    const EXPOSED = ['medic', 'tactical_vest'];
+    const v2 = buildWastelandV2Kit();
+    assert.equal(v2.kitId, 'wasteland-v2');
+
+    // K0: 数据标记
+    const outfits = v2.layers.find((l) => l.id === 'outfit').parts;
+    const bases = v2.layers.find((l) => l.id === 'base').parts;
+    assert.deepEqual(outfits.filter((p) => p.tags.includes('exposure')).map((p) => p.id).sort(), EXPOSED);
+    assert.deepEqual(bases.filter((p) => p.tags.includes('child')).map((p) => p.id), ['fem_petite_flat']);
+
+    // K1: 随机抽取（200 种子）
+    for (let i = 0; i < 200; i += 1) {
+        const { recipe } = rollRecipe(v2, { seed: `c${i}`, overrides: { base: 'fem_petite_flat' } });
+        assert.equal(EXPOSED.includes(recipe.picks.outfit), false, `seed=c${i}`);
+    }
+
+    // K2: 显式指定被拦截并重抽
+    for (const id of EXPOSED) {
+        const { recipe, diagnostics } = rollRecipe(v2, { seed: 'k', overrides: { base: 'fem_petite_flat', outfit: id } });
+        assert.notEqual(recipe.picks.outfit, id);
+        assert.ok(diagnostics.some((d) => d.code === 'override-constraint-conflict' && d.layerId === 'outfit'));
+    }
+
+    // K3: 关键词匹配也被约束拦截
+    const kw = rollRecipe(v2, { seed: 'k3', appearanceText: '小女孩，穿着白大褂', overrides: { base: 'fem_petite_flat' } });
+    assert.notEqual(kw.recipe.picks.outfit, 'medic');
+
+    // K4 & K5: 配方校验 + 成年素体不受限
+    for (const id of EXPOSED) {
+        assert.equal(validateRecipeConstraints(v2, { picks: { base: 'fem_petite_flat', outfit: id } }).ok, false);
+    }
+    assert.equal(validateRecipeConstraints(v2, { picks: { base: 'fem_petite_flat', outfit: 'scout' } }).ok, true);
+    assert.equal(rollRecipe(v2, { seed: 'k5', overrides: { base: 'fem_young', outfit: 'medic' } }).recipe.picks.outfit, 'medic');
+    assert.equal(validateRecipeConstraints(v2, { picks: { base: 'fem_young', outfit: 'tactical_vest' } }).ok, true);
+
+    // 路径 3 & 4：捏脸面板与立绘编辑器均禁用冲突服装，切至儿童素体时自动替换冲突服装
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:8000/' });
+    const provider = createSurvivalSpriteProvider({
+        kits: new Map([['wasteland-v2', v2]]),
+        defaultKitId: 'wasteland-v2',
+        cache: createSpriteCache({ indexedDB: null }),
+    });
+    const creator = createProtagonistCreatorPanel({ global: dom.window, spriteProvider: provider });
+    const editor = createSpriteEditorPanel({ global: dom.window, spriteProvider: provider });
+    try {
+        await creator.open({});
+        const root = dom.window.document.getElementById('igs-survival-protagonist-creator');
+        // 先选成年女 + medic，再切到儿童素体 fem_petite_flat -> 自动替掉 medic 且禁用 medic/tactical_vest 按钮
+        root.querySelector('[data-pc-action="pick-part"][data-layer="base"][data-part="fem_young"]').click();
+        await new Promise((r) => setTimeout(r, 15));
+        root.querySelector('[data-pc-action="pick-part"][data-layer="outfit"][data-part="medic"]').click();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(creator.getState().form.recipe.picks.outfit, 'medic');
+
+        root.querySelector('[data-pc-action="pick-part"][data-layer="base"][data-part="fem_petite_flat"]').click();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(EXPOSED.includes(creator.getState().form.recipe.picks.outfit), false, 'creator must auto-replace excluded outfit on child base');
+        assert.equal(root.querySelector('[data-pc-action="pick-part"][data-layer="outfit"][data-part="medic"]').disabled, true);
+        assert.equal(root.querySelector('[data-pc-action="pick-part"][data-layer="outfit"][data-part="tactical_vest"]').disabled, true);
+
+        await editor.open({ survivorId: 's_child', survivorName: '小女孩', kitId: 'wasteland-v2', recipe: { kitId: 'wasteland-v2', picks: { base: 'fem_young', outfit: 'tactical_vest', hair: 'bob' } } });
+        const edRoot = dom.window.document.getElementById('igs-survival-sprite-editor');
+        const baseSel = edRoot.querySelector('[data-se-layer-select="base"]');
+        baseSel.value = 'fem_petite_flat';
+        baseSel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(EXPOSED.includes(editor.getRecipe().picks.outfit), false, 'editor must auto-replace excluded outfit on child base');
+        assert.equal(edRoot.querySelector('[data-se-layer-select="outfit"] option[value="medic"]').disabled, true);
+        assert.equal(edRoot.querySelector('[data-se-layer-select="outfit"] option[value="tactical_vest"]').disabled, true);
+    } finally {
+        creator.destroy();
+        editor.destroy();
+        dom.window.close();
+    }
+});
+
+test('wasteland-v2 shoulder-clip & collar-alignment regression: clips broad male shoulders strictly below ears and above shoulder flare', async () => {
+    const v2 = buildWastelandV2Kit();
+    assert.equal(v2.kitVersion, '1.1.1');
+    const outfitLayer = v2.layers.find((l) => l.id === 'outfit');
+    const scout = outfitLayer?.parts?.find((p) => p.id === 'scout');
+    assert.equal(scout?.meta?.clipMode, 'rolled_sleeves');
+    assert.equal(scout?.meta?.offsetY, -10);
+
+    const clearRectCalls = [];
+    const makeTrackCanvas = (w, h) => ({
+        width: w,
+        height: h,
+        getContext() {
+            return {
+                clearRect(x, y, cw, ch) {
+                    clearRectCalls.push({ w, h, x, y, cw, ch });
+                },
+                drawImage() {},
+                save() {},
+                restore() {},
+                translate() {},
+                scale() {},
+                beginPath() {},
+                moveTo() {},
+                lineTo() {},
+                closePath() {},
+                clip() {},
+            };
+        },
+        toDataURL: () => 'data:image/webp;base64,ok',
+    });
+
+    const recipe = {
+        kitId: 'wasteland-v2',
+        kitVersion: v2.kitVersion,
+        seed: 'shoulder-clip-check',
+        picks: { base: 'masc_elder_sage', outfit: 'engineer', hair: 'older_short' },
+        palette: { hair: '#b8bdc2' },
+    };
+    const res = await composeSprite(v2, recipe, {
+        loadImage: async () => ({ width: 768, height: 960 }),
+        createCanvas: makeTrackCanvas,
+    });
+    assert.equal(res.ok, true);
+    // On masc_elder_sage (eyeY=303, earBotY=373, shoulder flare=447, shoulderY=541 on 768x960):
+    // shoulder clearRect must start strictly below ears (>380) and strictly above shoulder flare (<=445)
+    const shoulderCuts = clearRectCalls.filter((c) => c.x === 0 && c.y > 380 && c.y <= 445 && c.cw > 100 && c.ch > 200);
+    assert.ok(shoulderCuts.length >= 1, `expected shoulder cutY in (380, 445] for masc_elder_sage, got calls: ${JSON.stringify(clearRectCalls)}`);
 });

@@ -203,7 +203,8 @@ export function createSurvivalSpriteProvider({
             return { url: fallbackSilhouette, character, mood, source: 'silhouette', reason: '' };
         }
 
-        const recipe = explicitRecipe || surv?.recipe || rollRecipe(kit, { seed: surv?.id || String(character || 'anon') }).recipe;
+        const appearanceText = String(ctx?.appearanceText || surv?.appearance || '');
+        const recipe = explicitRecipe || surv?.recipe || rollRecipe(kit, { seed: surv?.id || String(character || 'anon'), appearanceText }).recipe;
         const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
         const cacheKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood, wounds });
         const recipeKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood: '', wounds });

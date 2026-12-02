@@ -14,6 +14,7 @@ import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { applyBuildStart, applyBuildUpgrade } from '../src/survival/camp-engine.js';
 import { createSeededRng } from '../src/survival/day-settle.js';
 import { listPendingRaids } from '../src/survival/edict-raid-engine.js';
+import { listActiveSpecialEvents } from '../src/survival/camp-events.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -247,6 +248,9 @@ export function simulateSingleRun(config, {
             for (const raid of pendingRaids) {
                 ops.push({ v: 1, op: 'raid-respond', raidId: raid.id, mode: 'defend-auto' });
             }
+            for (const ev of listActiveSpecialEvents(state)) {
+                ops.push({ v: 1, op: 'event-trigger', eventId: ev.id, resolution: 'handled' });
+            }
             const buildOp = pendingRaids.length === 0 ? pickNextBuildOp(camp, config, day, difficultyId) : null;
             if (buildOp) ops.push(buildOp);
 
@@ -273,6 +277,9 @@ export function simulateSingleRun(config, {
             if (buildOp) {
                 ops.push(buildOp);
                 applyBuildStart(startState.camp, config, buildOp, { day: 1 });
+            }
+            for (const ev of listActiveSpecialEvents(startState)) {
+                ops.push({ v: 1, op: 'event-trigger', eventId: ev.id, resolution: 'handled' });
             }
             ops.push(...planWorkerAssignments(startState.camp, config));
         }

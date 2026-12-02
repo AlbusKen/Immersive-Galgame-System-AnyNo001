@@ -263,6 +263,8 @@ export function rollRecipe(kit, {
             continue;
         }
         if (layer.id === 'outfit') continue;
+        // 联动后发不单独抽色，合成时按 `paletteKey` 使用前发颜色。
+        if (layer.hiddenInUi) continue;
         const colors = kit.palettes?.[pKey] || [];
         if (colors.length > 0) {
             if (layer.id === 'hair' && (picks.base === 'masc_older' || /(银发|白发|花白|老人|老陶)/.test(String(appearanceText || '')))) {

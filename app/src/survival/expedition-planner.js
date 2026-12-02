@@ -5,7 +5,7 @@ import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
 import { applySurvivorMeet, applySurvivorWounds, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
 import { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } from './camp-chronicles.js';
 import { TIME_SLOTS } from './clock.js';
-import { buildWastelandV1Kit } from './sprite/kits.js';
+import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { rollRecipe } from './sprite/recipe.js';
 
 function hashFnv1a(str) {
@@ -81,8 +81,8 @@ function rollLootBundle(dest, rand, mult = 1) {
 
 const SURVIVOR_NAME_POOL = Object.freeze(['林晚', '周野', '沈青', '老陈', '阿九', '江宁', '韩澈', '白露', '唐骁', '许禾']);
 
-// 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId)
-export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0') {
+// 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId, kitId = 'wasteland-v2')
+export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v2') {
     if (!dest || typeof dest !== 'object') {
         return { ok: false, reason: 'destination-missing', nodes: [] };
     }
@@ -137,7 +137,7 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
             const sHash = hashFnv1a(`${seedStr}|surv|${index}`).toString(36).slice(0, 6);
             const survivorId = `s_${sHash}`;
             const name = SURVIVOR_NAME_POOL[Math.floor(rand() * SURVIVOR_NAME_POOL.length) % SURVIVOR_NAME_POOL.length];
-            const kit = buildWastelandV1Kit();
+            const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
             const recipe = rollRecipe(kit, { seed: `${seedStr}|${survivorId}` }).recipe;
             nodes.push({
                 index,
@@ -239,7 +239,7 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
     }
 
     const seed = `${ctx.turnId || 't0'}|${op.expId}`;
-    const plan = planExpedition(dest, squad, state.clock, seed);
+    const plan = planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id || 'wasteland-v2');
     const isDelegated = op.leader !== 'lead';
     const nowSlot = getSlotTotal(state.clock);
     const etaSlot = nowSlot + Math.max(1, dest.travelSlots || 1);

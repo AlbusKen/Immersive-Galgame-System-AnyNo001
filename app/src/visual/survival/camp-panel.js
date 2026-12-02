@@ -243,6 +243,7 @@ export function createCampPanel({
     let activeEventModalId = null;
     let storyTurnInFlight = false;
     let selectedExpSquad = ['lead'];
+    const pendingDepartIds = new Set();
     const ledExpUi = new Map(); // expId -> { rallying, generating, needsCommand, lastReadTurnId, lastError }
     const delegatedTimers = new Map(); // expId -> { startedAt, durationMs, pct, tickTimer, doneTimer, settling }
     let prevActiveExpIds = new Set();
@@ -885,6 +886,7 @@ export function createCampPanel({
                 st.lastReadTurnId = lastView?.snapshot?.headTurnId || st.lastReadTurnId;
                 ledExpUi.set(expId, st);
             }
+            close();
             if (typeof onOpenReader === 'function') {
                 await onOpenReader({ expeditionId: expId || undefined });
             }
@@ -932,6 +934,7 @@ export function createCampPanel({
             // 1. 先切回 2.5D 据点地图页面（绝不直接跳转 IGS），让玩家亲眼看到小人集结与离开！
             activeTab = 'build';
             selectedExpSquad = selectedExpSquad.filter((id) => !squad.includes(id));
+            for (const id of squad) pendingDepartIds.add(id);
 
             // 2. 启动「集结 -> 离开」两段式动画
             const rallyMs = departureAnimMs?.rallyMs ?? 1200;
@@ -962,7 +965,12 @@ export function createCampPanel({
             });
 
             // 3. 写入 expedition-depart 账本草稿
-            const res = await enqueueCampOp(op, `${mode === 'led' ? '主角带队' : '外派小队'}正在集结前往「${destName}」…`);
+            let res;
+            try {
+                res = await enqueueCampOp(op, `${mode === 'led' ? '主角带队' : '外派小队'}正在集结前往「${destName}」…`);
+            } finally {
+                for (const id of squad) pendingDepartIds.delete(id);
+            }
             if (!res.ok) {
                 ledExpUi.delete(expId);
                 return;
@@ -1048,7 +1056,7 @@ export function createCampPanel({
                 await spriteEditor.open({
                     survivorId: surv.id,
                     survivorName: surv.name,
-                    kitId: surv.recipe?.kitId || 'wasteland-v1',
+                    kitId: surv.recipe?.kitId || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2',
                     recipe: surv.recipe || null,
                 });
             }
@@ -2026,6 +2034,9 @@ export function createCampPanel({
             ? roaming.sync({ camp, survivors: preview.survivors, expeditions: preview.expeditions, lotCoords })
             : [];
         const activeExpeditions = Object.values(preview?.expeditions?.byId || {}).filter((e) => e && e.status === 'active');
+        const mapExpeditions = pendingDepartIds.size > 0
+            ? [...activeExpeditions, { expId: '__pending_depart__', status: 'active', squad: Array.from(pendingDepartIds) }]
+            : activeExpeditions;
         const ledExpeditionUiObj = {};
         for (const [k, v] of ledExpUi.entries()) ledExpeditionUiObj[k] = { ...v };
         const activeSpecialEvents = listActiveSpecialEvents(preview);
@@ -2046,7 +2057,7 @@ export function createCampPanel({
                           portraitUrls,
                           clock,
                           roamers: roamerSnapshot,
-                          activeExpeditions,
+                          activeExpeditions: mapExpeditions,
                           ledExpeditionUiState: ledExpeditionUiObj,
                           delegatedProgressMap: delegatedTimers,
                           specialEvents: activeSpecialEvents,

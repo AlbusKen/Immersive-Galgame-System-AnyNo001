@@ -368,6 +368,8 @@ export function createSurvivalIgsHud({
     let toolbarSlot = null;
     let destroyed = false;
     let overlayTracked = false;
+    let wantToolbarSlot = false;
+    let isRendering = false;
     let establishModalOpen = false;
     let lastView = null;
     let wasEstablished = null;
@@ -448,11 +450,13 @@ export function createSurvivalIgsHud({
 
     function syncNativeToolbarSlot(ov) {
         if (destroyed || !ov) {
+            wantToolbarSlot = false;
             removeToolbarSlot();
             return;
         }
         const ctrlBar = ov.querySelector?.('#igs-ctrl-bar');
         if (!ctrlBar) {
+            wantToolbarSlot = false;
             removeToolbarSlot();
             return;
         }
@@ -484,6 +488,7 @@ export function createSurvivalIgsHud({
             buttons.push(`<button type="button" class="igs-st-btn" data-sh-action="enter-fullscreen" title="切换至全屏 IGS">全屏</button>`);
         }
 
+        wantToolbarSlot = buttons.length > 0;
         if (!buttons.length) {
             removeToolbarSlot();
             return;
@@ -507,35 +512,43 @@ export function createSurvivalIgsHud({
     }
 
     function render() {
-        ensureStyle();
-        const ov = getActiveOverlay();
-        const auth = lastView?.preview || lastView?.authoritative || null;
-        const unlock = getCampUnlockStatus(auth);
-        const slotName = auth?.clock?.slotName || '清晨';
+        if (destroyed || isRendering) return;
+        isRendering = true;
+        try {
+            ensureStyle();
+            const ov = getActiveOverlay();
+            const auth = lastView?.preview || lastView?.authoritative || null;
+            const unlock = getCampUnlockStatus(auth);
+            const slotName = auth?.clock?.slotName || '清晨';
 
-        if (ov) {
-            applyFallbackStageBackground(auth, unlock.unlocked, slotName);
-            syncNativeToolbarSlot(ov);
-        } else {
-            removeToolbarSlot();
-        }
+            if (ov) {
+                applyFallbackStageBackground(auth, unlock.unlocked, slotName);
+                syncNativeToolbarSlot(ov);
+            } else {
+                wantToolbarSlot = false;
+                removeToolbarSlot();
+            }
 
-        const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen);
-        const el = hasTransientOverlay ? ensureModalRoot() : root;
-        if (!el) return;
-        el.setAttribute('data-visible', hasTransientOverlay ? '1' : '0');
-        if (!hasTransientOverlay) {
-            if (el.innerHTML) el.innerHTML = '';
-            return;
-        }
+            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen);
+            const el = hasTransientOverlay ? ensureModalRoot() : root;
+            if (!el) return;
+            const nextVisible = hasTransientOverlay ? '1' : '0';
+            if (el.getAttribute('data-visible') !== nextVisible) {
+                el.setAttribute('data-visible', nextVisible);
+            }
+            if (!hasTransientOverlay) {
+                if (el.innerHTML) el.innerHTML = '';
+                return;
+            }
 
-        if (prologuePending) {
-            const p = prologuePending.protagonist || {};
-            const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
-            const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
-            const isErr = prologuePending.status === 'error';
-            const waitBg = matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false });
-            el.innerHTML = `
+            let nextHtml = '';
+            if (prologuePending) {
+                const p = prologuePending.protagonist || {};
+                const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
+                const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
+                const isErr = prologuePending.status === 'error';
+                const waitBg = matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false });
+                nextHtml = `
               <div class="igs-sh-prologue-wait" data-prologue-status="${isErr ? 'error' : 'generating'}">
                 ${waitBg?.url ? `<img class="igs-sh-pw-bg" src="${escapeHtml(waitBg.url)}" alt="" />` : ''}
                 <div class="igs-sh-pw-card">
@@ -566,11 +579,9 @@ export function createSurvivalIgsHud({
                 </div>
               </div>
             `;
-            return;
-        }
-
-        const defaultCampName = lastView?.config?.scenarios?.[auth?.startConfig?.scenario]?.name || '旧砖窖避难所';
-        el.innerHTML = `
+            } else {
+                const defaultCampName = lastView?.config?.scenarios?.[auth?.startConfig?.scenario]?.name || '旧砖窖避难所';
+                nextHtml = `
           ${turnPending ? `
             <div class="igs-sh-banner" data-turn-pending="${escapeHtml(turnPending.status || 'generating')}" style="${turnPending.status === 'error' ? 'border-color:rgba(223,106,84,0.85);background:rgba(82,24,18,0.94);' : 'border-color:rgba(227,174,47,0.85);background:rgba(38,28,16,0.95);'}">
               <span>${turnPending.status === 'error'
@@ -611,6 +622,13 @@ export function createSurvivalIgsHud({
             </div>
           ` : ''}
         `;
+            }
+            if (el.innerHTML !== nextHtml) {
+                el.innerHTML = nextHtml;
+            }
+        } finally {
+            isRendering = false;
+        }
     }
 
     async function handleActionClick(ev) {
@@ -760,16 +778,27 @@ export function createSurvivalIgsHud({
         }
     }
 
+    function isOwnNode(node) {
+        if (!node) return false;
+        if (root && (node === root || (typeof root.contains === 'function' && root.contains(node)))) return true;
+        if (toolbarSlot && (node === toolbarSlot || (typeof toolbarSlot.contains === 'function' && toolbarSlot.contains(node)))) return true;
+        return false;
+    }
+
     function startObserving() {
         const d = doc();
         if (!d || typeof MutationObserver !== 'function') return;
-        observer = new MutationObserver(() => {
+        observer = new MutationObserver((records) => {
+            if (destroyed || isRendering) return;
+            if (Array.isArray(records) && records.length > 0 && records.every((r) => isOwnNode(r.target))) {
+                return;
+            }
             const nowOv = Boolean(getActiveOverlay());
             if (nowOv !== overlayTracked) {
                 overlayTracked = nowOv;
                 if (nowOv) void refresh();
                 else render();
-            } else if (nowOv && !d.getElementById(IGS_TOOLBAR_SLOT_ID)) {
+            } else if (nowOv && wantToolbarSlot && !d.getElementById(IGS_TOOLBAR_SLOT_ID)) {
                 render();
             }
         });

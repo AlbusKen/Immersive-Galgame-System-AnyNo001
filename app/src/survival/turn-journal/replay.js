@@ -125,14 +125,16 @@ function hydrateStarterSurvivors(state, config, op) {
     const bustLabel = { flat: '纤细平胸', medium: '匀称胸型', full: '丰满曲线' }[prot?.bust || prot?.recipe?.body?.bust || ''] || '';
     const appearanceParts = [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, prot?.appearance, prot?.bio].filter(Boolean);
 
+    const activeKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    const activeKitVer = activeKitId === 'wasteland-v1' ? '4.0.0' : '2.0.0';
     const lead = ensureSurvivorRecord(state, 'lead', {
         name: prot?.name || '营长',
         status: 'member',
         roleTitle: prot?.occupation || '营长',
         abilities: { ...NEUTRAL_STARTER_ABILITIES },
         recipe: prot?.recipe || {
-            kitId: 'wasteland-v1',
-            kitVersion: '4.0.0',
+            kitId: activeKitId,
+            kitVersion: activeKitVer,
             seed: String(op?.seed || 'lead-default'),
             picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy', gear: 'scarf' },
             palette: { hair: '#231f20' },

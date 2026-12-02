@@ -30,7 +30,7 @@ import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '..
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
 import { createSpriteKitRegistry } from '../survival/sprite/kit-loader.js';
-import { buildTuku1TransitionKit, buildWastelandV1Kit } from '../survival/sprite/kits.js';
+import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } from '../survival/sprite/kits.js';
 import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
 import { createExpeditionPanel } from '../visual/survival/expedition-panel.js';
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
@@ -362,14 +362,18 @@ export function bootstrapIGS(options = {}) {
         indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
     });
     const builtinKits = new Map([
+        ['wasteland-v2', buildWastelandV2Kit()],
         ['wasteland-v1', buildWastelandV1Kit()],
         ['tuku1-transition', buildTuku1TransitionKit()],
     ]);
+    const configuredKitId = resolveActiveSurvivalConfig()?.config?.spriteKit?.id || '';
+    const initialDefaultKitId = configuredKitId && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v2';
     let pendingProtagonist = null;
     let lastPrologueRetry = null;
     let cachedHudPreview = null;
     const spriteProvider = options.spriteProvider || createSurvivalSpriteProvider({
         kits: builtinKits,
+        defaultKitId: initialDefaultKitId,
         cache: spriteCache,
         resolveManualSprite: (character, mood, ctx, outfit) => resolveSpriteAsset(character, mood, {
             sceneAssets: (getUnifiedSettingsSnapshot()?.bridge || {}).sceneAssets,
@@ -411,7 +415,10 @@ export function bootstrapIGS(options = {}) {
                 const curSpeaker = doc?.querySelector?.('#igs-name, .igs-speaker-name, .igs-name')?.textContent?.trim() || '';
                 if (sp && url && sp.style?.display !== 'none') {
                     const bg = String(sp.style.backgroundImage || '');
-                    const isBasePreview = bg.includes('/survival-sprite/base-') || bg.includes('portrait-silhouette');
+                    const isBasePreview = bg.includes('/survival-sprite/base-')
+                        || bg.includes('/survival-sprite-v2/bases/')
+                        || bg.includes('portrait-silhouette')
+                        || bg.includes('/silhouette.png');
                     const speakerMatch = !curSpeaker || curSpeaker === character || curSpeaker.includes(character);
                     if (isBasePreview && speakerMatch) {
                         sp.style.backgroundImage = `url("${String(url).replace(/"/g, '%22')}")`;
@@ -421,7 +428,100 @@ export function bootstrapIGS(options = {}) {
             try { app?.igsUi?.refreshCurrentScene?.(); } catch { /* ignore */ }
         },
     });
-    const survivalSpriteResolverFn = (character, mood, ctx, outfit) => spriteProvider.resolveSync(character, mood, ctx, outfit);
+    function inferNpcAppearanceClues(character, ctx) {
+        const existing = String(ctx?.appearanceText || '').trim();
+        if (existing) return existing;
+        const name = String(character || '').trim();
+        if (!name) return '';
+        const clues = [];
+
+        // 1. 优先查 ACU 重要角色表中该角色的身份与外貌特征列
+        try {
+            const rawAcu = readSafeAcuTables();
+            if (rawAcu && typeof rawAcu === 'object') {
+                for (const sheet of Object.values(rawAcu)) {
+                    if (!sheet || !Array.isArray(sheet.content) || sheet.content.length < 2) continue;
+                    const sheetName = String(sheet.name || '');
+                    if (!sheetName.includes('角色') && !sheetName.includes('幸存者')) continue;
+                    const header = sheet.content[0].map((c) => String(c || '').trim());
+                    const nameIdx = header.findIndex((h) => ['姓名', '角色', '名称'].includes(h));
+                    if (nameIdx < 0) continue;
+                    for (let i = 1; i < sheet.content.length; i += 1) {
+                        const row = sheet.content[i];
+                        if (!Array.isArray(row)) continue;
+                        const rowName = String(row[nameIdx] || '').trim();
+                        if (!rowName || (rowName !== name && !rowName.includes(name) && !name.includes(rowName))) continue;
+                        for (let c = 0; c < header.length; c += 1) {
+                            if (['一句话介绍', '外貌特征', '外貌', '打扮', '穿着打扮', '性别', '年龄', '身份'].includes(header[c])) {
+                                const val = String(row[c] || '').trim();
+                                if (val) clues.push(val);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        } catch { /* ignore */ }
+
+        // 2. 扫描当前与最近 3 轮正文中的 [surv:companion/meet] 标签及角色名附近上下文，提取性别与年龄线索
+        try {
+            const cached = logicalSource.getCached();
+            const texts = [];
+            if (cached?.currentBody) texts.push(String(cached.currentBody));
+            if (Array.isArray(cached?.turns)) {
+                for (let i = cached.turns.length - 1; i >= Math.max(0, cached.turns.length - 3); i -= 1) {
+                    const b = String(cached.turns[i]?.body || '');
+                    if (b && !texts.includes(b)) texts.push(b);
+                }
+            }
+            const joined = texts.join('\n');
+            if (joined) {
+                const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const tagRe = new RegExp(`\\[surv:(?:companion|meet)\\|${escaped}\\|([^\\]]+)\\]`, 'i');
+                const tagMatch = joined.match(tagRe);
+                if (tagMatch && tagMatch[1]) {
+                    clues.push(tagMatch[1].replace(/\|/g, ' '));
+                }
+                // 提取角色名周围窗口的性别/年龄关键词（按明确出现频次判断，避免把主角或其他人误算进来）
+                const snippetRe = new RegExp(`(?:^|[。！？\\n])[^。！？\\n]*${escaped}[^。！？\\n]*`, 'g');
+                const snippets = (joined.match(snippetRe) || []).slice(0, 4).join(' ');
+                const contextText = `${clues.join(' ')} ${snippets}`;
+                if (contextText.trim()) {
+                    const maleRe = /(男性|男人|男子|大叔|老汉|老头|老伯|大爷|汉子|壮汉|小伙|少年|男孩|青年男|胡茬|胡子|寸头|板寸|宽肩|喉结|老兵|硬汉|粗犷|叔|哥|爷爷)/g;
+                    const femRe = /(女性|女人|女子|少女|女孩|姑娘|小姐|姐姐|阿姨|大姐|婆婆|御姐|萝莉|长发|马尾|娇小|纤细|她(?![们]))/g;
+                    const maleHits = (contextText.match(maleRe) || []).length;
+                    const femHits = (contextText.match(femRe) || []).length;
+                    if (maleHits > femHits && maleHits > 0) {
+                        clues.push('男性');
+                        if (/(大叔|老汉|老头|老伯|大爷|中年|胡茬|沧桑|爷爷|老[张王李赵陈刘杨黄周吴徐孙胡朱高林何郭马罗梁宋郑谢韩唐冯于董萧程曹袁邓许傅沈曾彭吕苏卢蒋蔡贾丁魏薛叶阎余潘杜戴夏钟汪田任姜范方石姚谭廖邹熊金陆郝孔白崔康毛邱秦江史顾侯邵孟龙万段雷钱汤尹黎易常武乔贺赖龚文陶])/.test(`${name} ${contextText}`)) {
+                            clues.push('中年大叔');
+                        } else if (/(少年|男孩|十几岁)/.test(contextText)) {
+                            clues.push('少年');
+                        } else {
+                            clues.push('青年男');
+                        }
+                    } else if (femHits > maleHits && femHits > 0) {
+                        clues.push('女性');
+                        if (/(少女|女孩|十几岁|娇小|萝莉|小姑娘)/.test(contextText)) clues.push('少女');
+                        else if (/(大姐|阿姨|御姐|成熟|干练)/.test(contextText)) clues.push('成熟女性');
+                    } else if (/^老[\u4e00-\u9fa5]$/.test(name)) {
+                        clues.push('男性 中年大叔');
+                    }
+                    if (snippets) clues.push(snippets.slice(0, 140));
+                }
+            }
+        } catch { /* ignore */ }
+
+        return clues.join(' ').trim();
+    }
+
+    const survivalSpriteResolverFn = (character, mood, ctx, outfit) => {
+        const inferred = inferNpcAppearanceClues(character, ctx);
+        const enrichedCtx = inferred && !ctx?.appearanceText
+            ? { ...(ctx && typeof ctx === 'object' ? ctx : {}), appearanceText: inferred }
+            : ctx;
+        return spriteProvider.resolveSync(character, mood, enrichedCtx, outfit);
+    };
     if (globalObject && typeof globalObject === 'object') {
         globalObject.__IGS_SURVIVAL_SPRITE_RESOLVE__ = survivalSpriteResolverFn;
         globalObject.__IGS_SURVIVAL_BG_CONTEXT__ = () => {

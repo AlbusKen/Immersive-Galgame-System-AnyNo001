@@ -348,16 +348,16 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
             });
             applyDomPositions();
             if (typeof onPhaseChange === 'function') onPhaseChange('depart');
-
-            scheduleOneShot(() => {
-                ids.forEach((id) => {
-                    const actor = actors.get(id);
-                    if (actor && actor.phase === 'depart') actors.delete(id);
-                });
-                applyDomPositions();
-                if (typeof onComplete === 'function') onComplete();
-            }, departMs);
         }, rallyMs);
+
+        scheduleOneShot(() => {
+            ids.forEach((id) => {
+                const actor = actors.get(id);
+                if (actor && (actor.phase === 'depart' || actor.phase === 'rally')) actors.delete(id);
+            });
+            applyDomPositions();
+            if (typeof onComplete === 'function') onComplete();
+        }, rallyMs + departMs);
     }
 
     // 播放探险归队小人从南路走回营地的动画

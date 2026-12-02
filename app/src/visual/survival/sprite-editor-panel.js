@@ -3,7 +3,7 @@
 // 确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
 
 import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
-import { rollRecipe } from '../../survival/sprite/recipe.js';
+import { checkPartConstraints, rollRecipe, validateRecipeConstraints } from '../../survival/sprite/recipe.js';
 import { WASTELAND_HAZARD, wastelandRust, wastelandStripes } from '../igs-ui/dialog-theme-wasteland.js';
 
 export const SPRITE_EDITOR_STYLE_ID = 'igs-survival-sprite-editor-style';
@@ -191,6 +191,39 @@ export function createSpriteEditorPanel({
         return root;
     }
 
+    function isPartAllowedInEditor(layerId, part) {
+        if (!currentKit || !draftRecipe || !part || layerId === 'base') return true;
+        const layerMap = new Map((currentKit.layers || []).map((l) => [l.id, l]));
+        const others = { ...(draftRecipe.picks || {}) };
+        delete others[layerId];
+        return checkPartConstraints(layerId, part, others, layerMap).ok;
+    }
+
+    function sanitizeEditorPicks(picks) {
+        if (!currentKit || !picks) return picks;
+        const next = { ...picks };
+        const layerMap = new Map((currentKit.layers || []).map((l) => [l.id, l]));
+        const baseMeta = resolveBaseMetaForId(next.base);
+        for (const layer of currentKit.layers || []) {
+            if (layer.id === 'base' || layer.hiddenInUi) continue;
+            const pid = next[layer.id];
+            if (!pid) continue;
+            const part = layer.parts?.find((p) => p.id === pid);
+            const others = { ...next };
+            delete others[layer.id];
+            if (!part || !checkPartConstraints(layer.id, part, others, layerMap).ok) {
+                const rec = layer.id === 'outfit' ? baseMeta?.recommendedOutfits : (layer.id === 'hair' ? baseMeta?.recommendedHairs : []);
+                const fallback = (rec || [])
+                    .map((id) => layer.parts?.find((p) => p.id === id))
+                    .find((p) => p && checkPartConstraints(layer.id, p, others, layerMap).ok)
+                    || layer.parts?.find((p) => checkPartConstraints(layer.id, p, others, layerMap).ok);
+                if (fallback && (layer.required || layer.id === 'outfit')) next[layer.id] = fallback.id;
+                else delete next[layer.id];
+            }
+        }
+        return next;
+    }
+
     function resolveBaseMetaForId(partId) {
         const baseLayer = currentKit?.layers?.find((l) => l.id === 'base');
         const part = baseLayer?.parts?.find((p) => p.id === partId) || null;
@@ -255,7 +288,10 @@ export function createSpriteEditorPanel({
             const emptyLabel = layer.id === 'outfit' ? '贴身背心' : '无';
             const opts = [
                 ...(layer.required ? [] : [`<option value="" ${!curPart ? 'selected' : ''}>${emptyLabel}</option>`]),
-                ...layer.parts.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''}>${escapeHtml(p.label)}</option>`),
+                ...layer.parts.map((p) => {
+                    const allowed = isPartAllowedInEditor(layer.id, p);
+                    return `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''} ${allowed ? '' : 'disabled'}>${escapeHtml(p.label)}${allowed ? '' : '（当前素体不可用）'}</option>`;
+                }),
             ].join('');
 
             let swatchHtml = '';
@@ -372,6 +408,14 @@ export function createSpriteEditorPanel({
         if (!select || !draftRecipe) return;
         const layerId = select.getAttribute('data-se-layer-select');
         const val = String(select.value || '').trim();
+        if (val && layerId !== 'base' && currentKit) {
+            const layerObj = currentKit.layers?.find((l) => l.id === layerId);
+            const partObj = layerObj?.parts?.find((p) => p.id === val);
+            if (partObj && !isPartAllowedInEditor(layerId, partObj)) {
+                render();
+                return;
+            }
+        }
         const prevMeta = layerId === 'base' ? resolveBaseMetaForId(draftRecipe.picks?.base) : null;
         const nextPicks = { ...(draftRecipe.picks || {}) };
         if (val) nextPicks[layerId] = val;
@@ -394,7 +438,7 @@ export function createSpriteEditorPanel({
                 }
             }
         }
-        draftRecipe = { ...draftRecipe, picks: nextPicks, body: nextBody };
+        draftRecipe = { ...draftRecipe, picks: sanitizeEditorPicks(nextPicks), body: nextBody };
         await refreshPreview();
     }
 
@@ -492,6 +536,9 @@ export function createSpriteEditorPanel({
 
     async function saveRecipeOp() {
         if (!currentSurvivorId || !draftRecipe) return { ok: false, reason: 'no-recipe' };
+        if (currentKit && !validateRecipeConstraints(currentKit, draftRecipe).ok) {
+            draftRecipe = { ...draftRecipe, picks: sanitizeEditorPicks(draftRecipe.picks) };
+        }
         if (!draftsStore || typeof draftsStore.enqueueOp !== 'function' || typeof getScope !== 'function') {
             return { ok: false, reason: 'drafts-unavailable' };
         }
@@ -520,13 +567,14 @@ export function createSpriteEditorPanel({
         return res;
     }
 
-    async function open({ survivorId, survivorName = '', kitId = 'wasteland-v1', recipe = null } = {}) {
+    async function open({ survivorId, survivorName = '', kitId = '', recipe = null } = {}) {
         if (destroyed) return { ok: false, reason: 'destroyed' };
         const el = ensureMounted();
         if (!el) return { ok: false, reason: 'document-unavailable' };
         currentSurvivorId = String(survivorId || 'lead');
         currentSurvivorName = String(survivorName || currentSurvivorId);
-        currentKit = spriteProvider?.getKit?.(kitId) || null;
+        const targetKitId = String(kitId || recipe?.kitId || spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2');
+        currentKit = spriteProvider?.getKit?.(targetKitId) || null;
         if (!currentKit) return { ok: false, reason: 'kit-not-found' };
         draftRecipe = recipe && recipe.picks
             ? structuredClone(recipe)

@@ -3,7 +3,7 @@
 // 确认后提交 start (prologue: true, protagonist) 并直接跳转全屏 IGS 序章寻址流程。
 
 import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
-import { rollRecipe } from '../../survival/sprite/recipe.js';
+import { checkPartConstraints, rollRecipe, validateRecipeConstraints } from '../../survival/sprite/recipe.js';
 import { describeOccupationStarterPreview } from '../../survival/survival-starter-deck.js';
 import { describeEffects } from '../igs-ui/combat-card-art.js';
 import { WASTELAND_HAZARD, wastelandRust, wastelandStripes } from '../igs-ui/dialog-theme-wasteland.js';
@@ -423,16 +423,17 @@ export function createProtagonistCreatorPanel({
     let importStatus = '';
     let rollSeq = 0;
 
+    const defaultKitId = spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2';
     let form = {
         scenario: 'shelter',
         difficulty: 'standard',
         name: '林野',
         occupation: '退役工兵',
         bio: '灰烬历前在工程抢修队服役，习惯先看水源与承重墙。',
-        kitId: 'wasteland-v1',
+        kitId: defaultKitId,
         recipe: {
-            kitId: 'wasteland-v1',
-            kitVersion: '4.0.0',
+            kitId: defaultKitId,
+            kitVersion: defaultKitId === 'wasteland-v2' ? '1.1.0' : '4.0.0',
             seed: 'protagonist-init',
             picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy', gear: 'goggles' },
             palette: { hair: '#231f20' },
@@ -472,6 +473,48 @@ export function createProtagonistCreatorPanel({
 
     function getKit() {
         return spriteProvider?.getKit?.(form.kitId) || null;
+    }
+
+    function isPartAllowedInCreator(kit, picks, layerId, part) {
+        if (!kit || !part) return true;
+        if (layerId === 'base') return true;
+        const layerMap = new Map((kit.layers || []).map((l) => [l.id, l]));
+        const others = { ...(picks || {}) };
+        delete others[layerId];
+        return checkPartConstraints(layerId, part, others, layerMap).ok;
+    }
+
+    function sanitizeCreatorPicks(kit, picks) {
+        if (!kit || !picks) return picks;
+        const next = { ...picks };
+        const layerMap = new Map((kit.layers || []).map((l) => [l.id, l]));
+        const baseMeta = getCurrentBaseMeta();
+        for (const layer of kit.layers || []) {
+            if (layer.id === 'base' || layer.hiddenInUi) continue;
+            const pid = next[layer.id];
+            if (!pid) continue;
+            const part = layer.parts?.find((p) => p.id === pid);
+            const others = { ...next };
+            delete others[layer.id];
+            if (!part || !checkPartConstraints(layer.id, part, others, layerMap).ok) {
+                const rec = layer.id === 'outfit' ? baseMeta.recommendedOutfits : (layer.id === 'hair' ? baseMeta.recommendedHairs : []);
+                const fallbackRec = (rec || [])
+                    .map((id) => layer.parts?.find((p) => p.id === id))
+                    .find((p) => p && checkPartConstraints(layer.id, p, others, layerMap).ok);
+                const fallbackAny = fallbackRec || layer.parts?.find((p) => checkPartConstraints(layer.id, p, others, layerMap).ok);
+                if (fallbackAny && (layer.required || layer.id === 'outfit')) {
+                    next[layer.id] = fallbackAny.id;
+                } else {
+                    delete next[layer.id];
+                }
+            }
+        }
+        return next;
+    }
+
+    function isChildBase(kit, basePartId) {
+        const basePart = kit?.layers?.find((l) => l.id === 'base')?.parts?.find((p) => p.id === basePartId);
+        return Boolean(basePart && Array.isArray(basePart.tags) && basePart.tags.includes('child'));
     }
 
     function resolveBaseMetaForPart(part) {
@@ -568,6 +611,7 @@ export function createProtagonistCreatorPanel({
         const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
         const baseMeta = getCurrentBaseMeta();
         const isFem = baseMeta.gender === 'fem';
+        const isChild = isChildBase(kit, form.recipe.picks.base);
         const curBust = form.recipe.body?.bust || baseMeta.defaultBust || 'medium';
         const layersCount = Object.values(form.recipe.picks || {}).filter(Boolean).length + (previewWounds ? 1 : 0);
         const starterDeckPreview = describeOccupationStarterPreview(form.occupation);
@@ -691,7 +735,7 @@ export function createProtagonistCreatorPanel({
                         <button type="button" class="igs-pc-chip" data-pc-action="pick-build" data-build="${b.id}" data-active="${(form.recipe.body?.build || 'average') === b.id ? '1' : '0'}">体型：${b.label}</button>
                       `).join('')}
                     </div>
-                    ${isFem ? `
+                    ${isFem && !isChild ? `
                       <div class="igs-pc-chips">
                         ${BUST_OPTIONS.map((b) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-bust" data-bust="${b.id}" data-active="${curBust === b.id ? '1' : '0'}">胸型：${b.label}</button>
@@ -722,9 +766,10 @@ export function createProtagonistCreatorPanel({
                     <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;">
                       <div class="igs-pc-chips">
                         <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="" data-active="${!form.recipe.picks.outfit ? '1' : '0'}">贴身背心</button>
-                        ${outfitLayer.parts.map((p) => `
-                          <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.outfit === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
-                        `).join('')}
+                        ${outfitLayer.parts.map((p) => {
+                          const allowed = isPartAllowedInCreator(kit, form.recipe.picks, 'outfit', p);
+                          return `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.outfit === p.id ? '1' : '0'}" ${allowed ? '' : 'disabled title="当前素体不可选用此服装"'}>${escapeHtml(p.label)}</button>`;
+                        }).join('')}
                       </div>
                       <div class="igs-pc-swatches">
                         <span style="font-size:11.5px;color:#b5a88f;">服色：</span>
@@ -837,12 +882,13 @@ export function createProtagonistCreatorPanel({
             return;
         }
         if (action === 'apply-face-pairing') {
+            const kit = getKit();
             const meta = getCurrentBaseMeta();
-            form.recipe.picks = {
+            form.recipe.picks = sanitizeCreatorPicks(kit, {
                 ...form.recipe.picks,
                 hair: meta.recommendedHairs?.[0] || form.recipe.picks.hair || 'short',
                 outfit: meta.recommendedOutfits?.[0] || form.recipe.picks.outfit || 'scout',
-            };
+            });
             form.recipe.body = {
                 height: meta.defaultHeight,
                 build: meta.defaultBuild,
@@ -866,26 +912,36 @@ export function createProtagonistCreatorPanel({
             return;
         }
         if (action === 'pick-occ') {
+            const kit = getKit();
             const occId = btn.getAttribute('data-occ');
             const occ = OCCUPATIONS.find((o) => o.id === occId);
             if (occ) {
                 form.occupation = occ.id;
                 const isFem = getCurrentBaseMeta().gender === 'fem';
-                form.recipe.picks = { ...form.recipe.picks, ...(isFem && occ.femPreset ? occ.femPreset : occ.preset) };
+                form.recipe.picks = sanitizeCreatorPicks(kit, { ...form.recipe.picks, ...(isFem && occ.femPreset ? occ.femPreset : occ.preset) });
                 render();
                 await refreshPreview();
             }
             return;
         }
         if (action === 'pick-part') {
+            const kit = getKit();
             const layer = btn.getAttribute('data-layer');
             const part = btn.getAttribute('data-part') || '';
             if (!layer) return;
+            if (part && layer !== 'base' && kit) {
+                const layerObj = kit.layers?.find((l) => l.id === layer);
+                const partObj = layerObj?.parts?.find((p) => p.id === part);
+                if (partObj && !isPartAllowedInCreator(kit, form.recipe.picks, layer, partObj)) {
+                    statusMessage = '当前素体不可选用该部件。';
+                    render();
+                    return;
+                }
+            }
             const prevGender = layer === 'base' ? getCurrentBaseMeta().gender : '';
             if (!part) delete form.recipe.picks[layer];
             else form.recipe.picks[layer] = part;
             if (layer === 'base') {
-                const kit = getKit();
                 const partObj = kit?.layers?.find((l) => l.id === 'base')?.parts?.find((p) => p.id === part);
                 const meta = partObj ? resolveBaseMetaForPart(partObj) : BASE_TEMPLATE_META[part];
                 if (meta) {
@@ -902,6 +958,7 @@ export function createProtagonistCreatorPanel({
                     }
                     if (part === 'masc_older') form.recipe.palette = { ...(form.recipe.palette || {}), hair: '#7f8389' };
                 }
+                form.recipe.picks = sanitizeCreatorPicks(kit, form.recipe.picks);
             }
             render();
             await refreshPreview();

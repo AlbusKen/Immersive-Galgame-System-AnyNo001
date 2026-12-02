@@ -86,7 +86,7 @@ const { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } = require
 const { createSpriteCache } = require("src/survival/sprite/cache.js");
 const { createSurvivalSpriteProvider } = require("src/survival/sprite/provider.js");
 const { createSpriteKitRegistry } = require("src/survival/sprite/kit-loader.js");
-const { buildTuku1TransitionKit, buildWastelandV1Kit } = require("src/survival/sprite/kits.js");
+const { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
 const { createSpriteEditorPanel } = require("src/visual/survival/sprite-editor-panel.js");
 const { createExpeditionPanel } = require("src/visual/survival/expedition-panel.js");
 const { createProtagonistCreatorPanel } = require("src/visual/survival/protagonist-creator.js");
@@ -403,14 +403,18 @@ function bootstrapIGS(options = {}) {
         indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
     });
     const builtinKits = new Map([
+        ['wasteland-v2', buildWastelandV2Kit()],
         ['wasteland-v1', buildWastelandV1Kit()],
         ['tuku1-transition', buildTuku1TransitionKit()],
     ]);
+    const configuredKitId = resolveActiveSurvivalConfig()?.config?.spriteKit?.id || '';
+    const initialDefaultKitId = configuredKitId && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v2';
     let pendingProtagonist = null;
     let lastPrologueRetry = null;
     let cachedHudPreview = null;
     const spriteProvider = options.spriteProvider || createSurvivalSpriteProvider({
         kits: builtinKits,
+        defaultKitId: initialDefaultKitId,
         cache: spriteCache,
         resolveManualSprite: (character, mood, ctx, outfit) => resolveSpriteAsset(character, mood, {
             sceneAssets: (getUnifiedSettingsSnapshot()?.bridge || {}).sceneAssets,
@@ -452,7 +456,10 @@ function bootstrapIGS(options = {}) {
                 const curSpeaker = doc?.querySelector?.('#igs-name, .igs-speaker-name, .igs-name')?.textContent?.trim() || '';
                 if (sp && url && sp.style?.display !== 'none') {
                     const bg = String(sp.style.backgroundImage || '');
-                    const isBasePreview = bg.includes('/survival-sprite/base-') || bg.includes('portrait-silhouette');
+                    const isBasePreview = bg.includes('/survival-sprite/base-')
+                        || bg.includes('/survival-sprite-v2/bases/')
+                        || bg.includes('portrait-silhouette')
+                        || bg.includes('/silhouette.png');
                     const speakerMatch = !curSpeaker || curSpeaker === character || curSpeaker.includes(character);
                     if (isBasePreview && speakerMatch) {
                         sp.style.backgroundImage = `url("${String(url).replace(/"/g, '%22')}")`;
@@ -462,7 +469,100 @@ function bootstrapIGS(options = {}) {
             try { app?.igsUi?.refreshCurrentScene?.(); } catch { /* ignore */ }
         },
     });
-    const survivalSpriteResolverFn = (character, mood, ctx, outfit) => spriteProvider.resolveSync(character, mood, ctx, outfit);
+    function inferNpcAppearanceClues(character, ctx) {
+        const existing = String(ctx?.appearanceText || '').trim();
+        if (existing) return existing;
+        const name = String(character || '').trim();
+        if (!name) return '';
+        const clues = [];
+
+        // 1. 优先查 ACU 重要角色表中该角色的身份与外貌特征列
+        try {
+            const rawAcu = readSafeAcuTables();
+            if (rawAcu && typeof rawAcu === 'object') {
+                for (const sheet of Object.values(rawAcu)) {
+                    if (!sheet || !Array.isArray(sheet.content) || sheet.content.length < 2) continue;
+                    const sheetName = String(sheet.name || '');
+                    if (!sheetName.includes('角色') && !sheetName.includes('幸存者')) continue;
+                    const header = sheet.content[0].map((c) => String(c || '').trim());
+                    const nameIdx = header.findIndex((h) => ['姓名', '角色', '名称'].includes(h));
+                    if (nameIdx < 0) continue;
+                    for (let i = 1; i < sheet.content.length; i += 1) {
+                        const row = sheet.content[i];
+                        if (!Array.isArray(row)) continue;
+                        const rowName = String(row[nameIdx] || '').trim();
+                        if (!rowName || (rowName !== name && !rowName.includes(name) && !name.includes(rowName))) continue;
+                        for (let c = 0; c < header.length; c += 1) {
+                            if (['一句话介绍', '外貌特征', '外貌', '打扮', '穿着打扮', '性别', '年龄', '身份'].includes(header[c])) {
+                                const val = String(row[c] || '').trim();
+                                if (val) clues.push(val);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        } catch { /* ignore */ }
+
+        // 2. 扫描当前与最近 3 轮正文中的 [surv:companion/meet] 标签及角色名附近上下文，提取性别与年龄线索
+        try {
+            const cached = logicalSource.getCached();
+            const texts = [];
+            if (cached?.currentBody) texts.push(String(cached.currentBody));
+            if (Array.isArray(cached?.turns)) {
+                for (let i = cached.turns.length - 1; i >= Math.max(0, cached.turns.length - 3); i -= 1) {
+                    const b = String(cached.turns[i]?.body || '');
+                    if (b && !texts.includes(b)) texts.push(b);
+                }
+            }
+            const joined = texts.join('\n');
+            if (joined) {
+                const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const tagRe = new RegExp(`\\[surv:(?:companion|meet)\\|${escaped}\\|([^\\]]+)\\]`, 'i');
+                const tagMatch = joined.match(tagRe);
+                if (tagMatch && tagMatch[1]) {
+                    clues.push(tagMatch[1].replace(/\|/g, ' '));
+                }
+                // 提取角色名周围窗口的性别/年龄关键词（按明确出现频次判断，避免把主角或其他人误算进来）
+                const snippetRe = new RegExp(`(?:^|[。！？\\n])[^。！？\\n]*${escaped}[^。！？\\n]*`, 'g');
+                const snippets = (joined.match(snippetRe) || []).slice(0, 4).join(' ');
+                const contextText = `${clues.join(' ')} ${snippets}`;
+                if (contextText.trim()) {
+                    const maleRe = /(男性|男人|男子|大叔|老汉|老头|老伯|大爷|汉子|壮汉|小伙|少年|男孩|青年男|胡茬|胡子|寸头|板寸|宽肩|喉结|老兵|硬汉|粗犷|叔|哥|爷爷)/g;
+                    const femRe = /(女性|女人|女子|少女|女孩|姑娘|小姐|姐姐|阿姨|大姐|婆婆|御姐|萝莉|长发|马尾|娇小|纤细|她(?![们]))/g;
+                    const maleHits = (contextText.match(maleRe) || []).length;
+                    const femHits = (contextText.match(femRe) || []).length;
+                    if (maleHits > femHits && maleHits > 0) {
+                        clues.push('男性');
+                        if (/(大叔|老汉|老头|老伯|大爷|中年|胡茬|沧桑|爷爷|老[张王李赵陈刘杨黄周吴徐孙胡朱高林何郭马罗梁宋郑谢韩唐冯于董萧程曹袁邓许傅沈曾彭吕苏卢蒋蔡贾丁魏薛叶阎余潘杜戴夏钟汪田任姜范方石姚谭廖邹熊金陆郝孔白崔康毛邱秦江史顾侯邵孟龙万段雷钱汤尹黎易常武乔贺赖龚文陶])/.test(`${name} ${contextText}`)) {
+                            clues.push('中年大叔');
+                        } else if (/(少年|男孩|十几岁)/.test(contextText)) {
+                            clues.push('少年');
+                        } else {
+                            clues.push('青年男');
+                        }
+                    } else if (femHits > maleHits && femHits > 0) {
+                        clues.push('女性');
+                        if (/(少女|女孩|十几岁|娇小|萝莉|小姑娘)/.test(contextText)) clues.push('少女');
+                        else if (/(大姐|阿姨|御姐|成熟|干练)/.test(contextText)) clues.push('成熟女性');
+                    } else if (/^老[\u4e00-\u9fa5]$/.test(name)) {
+                        clues.push('男性 中年大叔');
+                    }
+                    if (snippets) clues.push(snippets.slice(0, 140));
+                }
+            }
+        } catch { /* ignore */ }
+
+        return clues.join(' ').trim();
+    }
+
+    const survivalSpriteResolverFn = (character, mood, ctx, outfit) => {
+        const inferred = inferNpcAppearanceClues(character, ctx);
+        const enrichedCtx = inferred && !ctx?.appearanceText
+            ? { ...(ctx && typeof ctx === 'object' ? ctx : {}), appearanceText: inferred }
+            : ctx;
+        return spriteProvider.resolveSync(character, mood, enrichedCtx, outfit);
+    };
     if (globalObject && typeof globalObject === 'object') {
         globalObject.__IGS_SURVIVAL_SPRITE_RESOLVE__ = survivalSpriteResolverFn;
         globalObject.__IGS_SURVIVAL_BG_CONTEXT__ = () => {
@@ -38386,11 +38486,11 @@ const { selectRecordTables } = require("src/data/shujuku/record-tables.js");
 const INVENTORY_LOST_MARK = '已丢失';
 
 const FIELDS = Object.freeze({
-    diary: { author: ['写作角色', '作者', '角色'], chapterTitle: ['篇名', '日记标题', '标题', '主题', '名称'], title: ['写作角色', '角色', '标题', '日记标题', '名称', '主题'], date: ['发生时间', '发生日期', '日期', '时间', '记录时间'], body: ['正文', '内容', '日记内容', '记录', '描述'], related: ['关联角色', '相关角色', '对象'] },
+    diary: { author: ['写作角色', '作者', '角色'], chapterTitle: ['篇名', '日记标题', '标题', '主题', '名称', '概览'], title: ['写作角色', '角色', '标题', '日记标题', '名称', '主题', '概览', '编码索引'], date: ['发生时间', '发生日期', '日期', '时间', '记录时间', '时间跨度'], body: ['正文', '内容', '日记内容', '记录', '描述', '纪要'], related: ['关联角色', '相关角色', '对象'] },
     inventory: { title: ['物品名称', '名称', '物品', '道具名称', '装备名称'], quantity: ['数量', '数目', '个数', '数量值', 'amount', 'count'], category: ['类别', '分类', '类型', '种类', '物品类别', '物品类型'], status: ['状态', '物品状态', '使用状态'] },
 });
 
-const DIARY_CORE_FIELDS = new Set(['写作角色', '作者', '角色', '篇名', '标题', '日记标题', '名称', '主题', '发生时间', '发生日期', '日期', '时间', '记录时间', '正文', '内容', '日记内容', '记录', '描述', '关联角色', '相关角色', '对象']);
+const DIARY_CORE_FIELDS = new Set(['写作角色', '作者', '角色', '篇名', '标题', '日记标题', '名称', '主题', '概览', '发生时间', '发生日期', '日期', '时间', '记录时间', '时间跨度', '正文', '内容', '日记内容', '记录', '描述', '纪要', '关联角色', '相关角色', '对象']);
 const INVENTORY_TITLE_FIELDS = new Set(['物品名称', '名称', '物品', '道具名称', '装备名称']);
 const INVENTORY_QUANTITY_FIELDS = new Set(['数量', '数目', '个数', '数量值', 'amount', 'count']);
 const INVENTORY_CATEGORY_FIELDS = new Set(FIELDS.inventory.category);
@@ -38598,7 +38698,7 @@ function isImportantCharactersTable(table) {
 // 角色档案按稳定身份优先选择；其余资料页按表名匹配，不从内容推断类型。
 const RECORD_TABLE_KEYWORDS = Object.freeze({
     map: Object.freeze(['地图', '地点']),
-    diary: Object.freeze(['日记']),
+    diary: Object.freeze(['日记', '纪要']),
     // 物品页按表名模糊匹配：物品表、物品与装备表、装备表、道具栏、背包均归入物品页。
     inventory: Object.freeze(['物品', '装备', '道具', '背包']),
     relationships: Object.freeze(['关系', '势力']),
@@ -97668,14 +97768,16 @@ function hydrateStarterSurvivors(state, config, op) {
     const bustLabel = { flat: '纤细平胸', medium: '匀称胸型', full: '丰满曲线' }[prot?.bust || prot?.recipe?.body?.bust || ''] || '';
     const appearanceParts = [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, prot?.appearance, prot?.bio].filter(Boolean);
 
+    const activeKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    const activeKitVer = activeKitId === 'wasteland-v1' ? '4.0.0' : '2.0.0';
     const lead = ensureSurvivorRecord(state, 'lead', {
         name: prot?.name || '营长',
         status: 'member',
         roleTitle: prot?.occupation || '营长',
         abilities: { ...NEUTRAL_STARTER_ABILITIES },
         recipe: prot?.recipe || {
-            kitId: 'wasteland-v1',
-            kitVersion: '4.0.0',
+            kitId: activeKitId,
+            kitVersion: activeKitVer,
             seed: String(op?.seed || 'lead-default'),
             picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy', gear: 'scarf' },
             palette: { hair: '#231f20' },
@@ -100558,12 +100660,15 @@ __igsRegister("src/survival/survivor-engine.js", function(module, exports, requi
 // 生存版幸存者系统纯函数引擎（设计第 10 节 / 计划第 13 节）。
 // 严禁导入 visual、host、core；状态完全由回合日志重放得出，分支回退天然一致。
 const { FAVOR_DROP_DAILY_MAX, favorTierLimits, stageOf } = require("src/scene/stats/stat-favor.js");
-const { buildWastelandV1Kit } = require("src/survival/sprite/kits.js");
+const { buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
 const { rollRecipe } = require("src/survival/sprite/recipe.js");
-let cachedDefaultSpriteKit = null;
-function getDefaultSpriteKit() {
-    if (!cachedDefaultSpriteKit) cachedDefaultSpriteKit = buildWastelandV1Kit();
-    return cachedDefaultSpriteKit;
+const cachedSpriteKits = new Map();
+function getSpriteKitById(kitId = 'wasteland-v2') {
+    const id = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    if (!cachedSpriteKits.has(id)) {
+        cachedSpriteKits.set(id, id === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit());
+    }
+    return cachedSpriteKits.get(id);
 }
 const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
 const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
@@ -101144,18 +101249,19 @@ async function joinSurvivorNarrativeTable(survivorsState, readTableFn) {
         unmatchedIds,
     };
 }
-function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', seed = 'companion' } = {}) {
+function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', seed = 'companion', kitId = 'wasteland-v2' } = {}) {
+    const targetKitId = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
     const appearanceText = [roleTitle, appearance, name].filter(Boolean).join('，');
     try {
-        const rolled = rollRecipe(getDefaultSpriteKit(), {
+        const rolled = rollRecipe(getSpriteKitById(targetKitId), {
             seed: `${seed}|${name}|${roleTitle}`,
             appearanceText,
         });
         if (rolled?.ok && rolled.recipe) return rolled.recipe;
     } catch { /* fallback below */ }
     return {
-        kitId: 'wasteland-v1',
-        kitVersion: '4.0.0',
+        kitId: targetKitId,
+        kitVersion: targetKitId === 'wasteland-v1' ? '4.0.0' : '2.0.0',
         seed: `${seed}|${name}`,
         picks: { base: 'masc_young', outfit: 'engineer', hair: 'short', gear: 'scarf' },
         palette: { hair: '#2c2520' },
@@ -101175,6 +101281,7 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     const byId = state.survivors.byId || {};
     const leadName = String(byId.lead?.name || '').trim();
     const sessionSeed = String(state.startConfig?.seed || 'default');
+    const configuredKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
 
     for (const tag of Array.isArray(tags) ? tags : []) {
         const kind = String(tag?.kind || '').toLowerCase();
@@ -101206,7 +101313,7 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
                 name,
                 status: kind === 'meet' ? 'wild' : 'member',
                 roleTitle,
-                recipe: deriveCompanionRecipeFromText({ name, roleTitle, appearance, seed: `${sessionSeed}|${generatedId}` }),
+                recipe: deriveCompanionRecipeFromText({ name, roleTitle, appearance, seed: `${sessionSeed}|${generatedId}`, kitId: configuredKitId }),
                 favor: kind === 'meet' ? 10 : 25,
                 trust: kind === 'meet' ? 8 : 20,
             });
@@ -101218,7 +101325,7 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         if (appearance) surv.appearance = appearance;
         if (bio) surv.bio = bio;
         if (!surv.recipe) {
-            surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance: surv.appearance, seed: `${sessionSeed}|${surv.id}` });
+            surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance: surv.appearance, seed: `${sessionSeed}|${surv.id}`, kitId: configuredKitId });
         }
 
         if (kind === 'meet') {
@@ -101276,6 +101383,42 @@ __igsRegister("src/survival/sprite/kits.js", function(module, exports, require) 
 //    - 配合 recipe.body ({ height, build, bust }) 实时呈现高矮胖瘦、脸型与女性胸型差异。
 // 2. tuku1-transition：图片库1 单层过渡套件（mode: 'single-layer'，零拼装开销）。
 const { validateSpriteKit } = require("src/survival/sprite/kit-schema.js");
+const { WASTELAND_V2_MANIFEST } = require("src/survival/sprite/wasteland-v2-manifest.js");
+const WASTELAND_V2_MANIFEST_URL = new URL('./survival-sprite-v2/sprite-kit.json', import.meta.url).href;
+
+function resolveRelUrl(url, baseHref) {
+    if (!url || typeof url !== 'string') return url;
+    if (/^(?:data:|blob:|https?:\/\/|file:\/\/)/i.test(url)) return url;
+    try {
+        return new URL(url, baseHref).href;
+    } catch {
+        return url;
+    }
+}
+function buildWastelandV2Kit(kitVersionOverride = '') {
+    const raw = structuredClone(WASTELAND_V2_MANIFEST);
+    if (kitVersionOverride) raw.kitVersion = String(kitVersionOverride);
+    const baseHref = WASTELAND_V2_MANIFEST_URL;
+    if (raw.silhouetteUrl) raw.silhouetteUrl = resolveRelUrl(raw.silhouetteUrl, baseHref);
+    if (raw.woundOverlays && typeof raw.woundOverlays === 'object') {
+        for (const [k, v] of Object.entries(raw.woundOverlays)) {
+            raw.woundOverlays[k] = resolveRelUrl(v, baseHref);
+        }
+    }
+    for (const layer of raw.layers || []) {
+        for (const part of layer.parts || []) {
+            if (part.src) part.src = resolveRelUrl(part.src, baseHref);
+            if (part.moodVariants && typeof part.moodVariants === 'object') {
+                for (const [mk, mv] of Object.entries(part.moodVariants)) {
+                    part.moodVariants[mk] = resolveRelUrl(mv, baseHref);
+                }
+            }
+        }
+    }
+    const res = validateSpriteKit(raw);
+    if (!res.ok) throw new Error(`Invalid built-in wasteland-v2 kit: ${JSON.stringify(res.errors)}`);
+    return res.value;
+}
 const SPRITE_ART_ASSETS = Object.freeze({
     // 9 套多脸型与身材胸型素体
     baseFemPetiteFlat: new URL('./survival-sprite/base-fem-petite-flat.webp', import.meta.url).href,
@@ -101321,10 +101464,10 @@ const BASE_TEMPLATE_META = Object.freeze({
     fem_petite_flat: Object.freeze({
         id: 'fem_petite_flat',
         gender: 'fem',
-        shortLabel: '娇小少女 · 鹅蛋脸 · 18岁',
-        ageGroup: '18岁娇小少女',
+        shortLabel: '儿童 · 鹅蛋脸',
+        ageGroup: '儿童',
         faceShape: '精致鹅蛋脸',
-        bustLabel: '纤细平胸',
+        bustLabel: '纤细',
         defaultHeight: 'short',
         defaultBuild: 'slim',
         defaultBust: 'flat',
@@ -101338,7 +101481,7 @@ const BASE_TEMPLATE_META = Object.freeze({
         shoulderScale: 0.92,
         sleeveless: true,
         recommendedHairs: ['twin_braid', 'bob', 'ponytail'],
-        recommendedOutfits: ['tactical_vest', 'scout', 'fitted_jacket'],
+        recommendedOutfits: ['hoodie_worn', 'scout'],
     }),
     fem_young: Object.freeze({
         id: 'fem_young',
@@ -101886,6 +102029,7 @@ function buildTuku1TransitionKit(entries = []) {
     return res.value;
 }
 
+__igsDefine(exports, "buildWastelandV2Kit", () => buildWastelandV2Kit);
 __igsDefine(exports, "buildWastelandV1Kit", () => buildWastelandV1Kit);
 __igsDefine(exports, "buildTuku1TransitionKit", () => buildTuku1TransitionKit);
 __igsDefine(exports, "SPRITE_ART_ASSETS", () => SPRITE_ART_ASSETS);
@@ -102322,6 +102466,2304 @@ function validateSpriteKit(raw) {
 __igsDefine(exports, "validateSpriteKit", () => validateSpriteKit);
 __igsDefine(exports, "SPRITE_KIT_SCHEMA_VERSION", () => SPRITE_KIT_SCHEMA_VERSION);
 });
+__igsRegister("src/survival/sprite/wasteland-v2-manifest.js", function(module, exports, require) {
+// Auto-generated from assets/survival-sprite-v2/sprite-kit.json (wasteland-v2, 110 PNGs)
+const WASTELAND_V2_MANIFEST = {
+  "version": 1,
+  "kitId": "wasteland-v2",
+  "kitVersion": "1.1.1",
+  "name": "末日求生 废土精致立绘全集 v2",
+  "description": "NAI V5 批量生产的末日求生高精分层立绘全集：16套男女老幼与特色NPC素体（含37组情绪）、18套发型、20套废土派系与职业服装、14套配饰、2级战伤与剪影；全静态分发，玩家零凭据。",
+  "mode": "layered",
+  "width": 768,
+  "height": 960,
+  "silhouetteUrl": "./silhouette.png",
+  "woundOverlays": {
+    "minor": "./wounds/minor.png",
+    "severe": "./wounds/severe.png",
+    "moderate": "./wounds/minor.png"
+  },
+  "style": {
+    "artStyle": "nai-anime",
+    "generator": "NovelAI V5 (nai-diffusion-5-full)",
+    "tintMode": "ink-preserving",
+    "inkLumThreshold": 0.14,
+    "hairSourceMidtone": 0.4635,
+    "shadowOpacity": 0.24,
+    "shadowBlur": 2.6,
+    "referenceAnchors": {
+      "crownY": 118,
+      "foreheadW": 221,
+      "earW": 243,
+      "eyeY": 320,
+      "neckW": 94,
+      "shoulderY": 536,
+      "shoulderW": 423
+    }
+  },
+  "palettes": {
+    "hair": [
+      "#231f20",
+      "#4a3528",
+      "#8c694a",
+      "#a9b0ba",
+      "#8f3a36",
+      "#33445a",
+      "#d8c39e",
+      "#5b6355",
+      "#a85a38",
+      "#d8dce2"
+    ],
+    "outfit": [
+      "#5f5345",
+      "#3d4c42",
+      "#353e4a",
+      "#6e4538",
+      "#4b4540",
+      "#7a7265",
+      "#2d343b",
+      "#6b5b4a"
+    ]
+  },
+  "layers": [
+    {
+      "id": "hair_back",
+      "label": "后发层（随前发联动）",
+      "zIndex": 5,
+      "required": false,
+      "tintable": true,
+      "paletteKey": "hair",
+      "hiddenInUi": true,
+      "parts": [
+        {
+          "id": "long_wavy_back",
+          "label": "披散大波浪长发后发",
+          "src": "./hair_back/long_wavy_back.png",
+          "weight": 10
+        },
+        {
+          "id": "wolf_cut_back",
+          "label": "野性狼尾中长碎发后发",
+          "src": "./hair_back/wolf_cut_back.png",
+          "weight": 9
+        }
+      ]
+    },
+    {
+      "id": "base",
+      "label": "脸型与身材素体",
+      "zIndex": 10,
+      "required": true,
+      "tintable": false,
+      "parts": [
+        {
+          "id": "fem_young",
+          "label": "青年女性（25岁 · 瓜子脸 · 匀称）",
+          "src": "./bases/fem_young.png",
+          "weight": 10,
+          "keywords": [
+            "女",
+            "青年女",
+            "姑娘",
+            "医生",
+            "护士",
+            "瓜子脸",
+            "林医生",
+            "白露",
+            "林晚"
+          ],
+          "tags": [
+            "fem",
+            "young",
+            "medium-bust",
+            "pointed-face"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_young_angry.png",
+            "喜悦": "./bases/fem_young_happy.png",
+            "警惕": "./bases/fem_young_wary.png"
+          },
+          "meta": {
+            "gender": "fem",
+            "shortLabel": "青年女性 · 瓜子脸",
+            "ageGroup": "25岁青年女性",
+            "faceShape": "清秀瓜子脸",
+            "bustLabel": "匀称适中",
+            "defaultHeight": "average",
+            "defaultBuild": "average",
+            "defaultBust": "medium",
+            "sleeveless": true,
+            "anchors": {
+              "crownY": 118,
+              "foreheadW": 221,
+              "earW": 243,
+              "eyeY": 320,
+              "neckW": 94,
+              "shoulderY": 536,
+              "shoulderW": 423
+            },
+            "recommended": {
+              "hair": [
+                "long_wavy",
+                "ponytail",
+                "bob"
+              ],
+              "outfit": [
+                "medic",
+                "tactical_vest",
+                "fitted_jacket"
+              ]
+            }
+          }
+        },
+        {
+          "id": "fem_petite_flat",
+          "label": "儿童（鹅蛋脸 · 纤细）",
+          "src": "./bases/fem_petite_flat.png",
+          "weight": 9,
+          "keywords": [
+            "儿童",
+            "小姑娘",
+            "小女孩",
+            "娇小",
+            "鹅蛋脸",
+            "纤细女孩"
+          ],
+          "tags": [
+            "fem",
+            "young",
+            "slim",
+            "flat-bust",
+            "oval-face",
+            "child"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_petite_flat_angry.png",
+            "喜悦": "./bases/fem_petite_flat_happy.png",
+            "警惕": "./bases/fem_petite_flat_wary.png"
+          },
+          "meta": {
+            "gender": "fem",
+            "shortLabel": "儿童 · 鹅蛋脸",
+            "ageGroup": "儿童",
+            "faceShape": "精致鹅蛋脸",
+            "bustLabel": "纤细",
+            "defaultHeight": "short",
+            "defaultBuild": "slim",
+            "defaultBust": "flat",
+            "sleeveless": true,
+            "anchors": {
+              "crownY": 142,
+              "foreheadW": 203,
+              "earW": 235,
+              "eyeY": 306,
+              "neckW": 84,
+              "shoulderY": 513,
+              "shoulderW": 336
+            },
+            "recommended": {
+              "hair": [
+                "twin_braid",
+                "bob",
+                "ponytail"
+              ],
+              "outfit": [
+                "hoodie_worn",
+                "scout"
+              ]
+            }
+          },
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fem_curvy_round",
+          "label": "丰满女性（25岁 · 圆润温柔脸 · 丰腴饱满）",
+          "src": "./bases/fem_curvy_round.png",
+          "weight": 9,
+          "keywords": [
+            "丰满",
+            "丰腴",
+            "饱满",
+            "圆脸",
+            "圆润脸",
+            "大胸",
+            "曲线",
+            "肉感",
+            "温柔女"
+          ],
+          "tags": [
+            "fem",
+            "young",
+            "full-bust",
+            "round-face"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_curvy_round_angry.png",
+            "喜悦": "./bases/fem_curvy_round_happy.png",
+            "警惕": "./bases/fem_curvy_round_wary.png"
+          },
+          "meta": {
+            "gender": "fem",
+            "shortLabel": "丰满女性 · 圆润脸",
+            "ageGroup": "25岁丰腴女性",
+            "faceShape": "柔和圆润脸",
+            "bustLabel": "丰满饱满",
+            "defaultHeight": "average",
+            "defaultBuild": "average",
+            "defaultBust": "full",
+            "sleeveless": true,
+            "anchors": {
+              "crownY": 150,
+              "foreheadW": 200,
+              "earW": 228,
+              "eyeY": 321,
+              "neckW": 100,
+              "shoulderY": 524,
+              "shoulderW": 411
+            },
+            "recommended": {
+              "hair": [
+                "long_wavy",
+                "long_straight",
+                "bob"
+              ],
+              "outfit": [
+                "knit_sweater",
+                "fitted_jacket",
+                "medic"
+              ]
+            }
+          }
+        },
+        {
+          "id": "fem_mature_full",
+          "label": "成熟御姐（32岁 · 冷艳长脸 · 成熟丰满）",
+          "src": "./bases/fem_mature_full.png",
+          "weight": 9,
+          "keywords": [
+            "御姐",
+            "冷艳",
+            "高挑女",
+            "长脸",
+            "成熟丰满",
+            "女队长",
+            "大姐姐",
+            "三十岁女"
+          ],
+          "tags": [
+            "fem",
+            "mature",
+            "full-bust",
+            "angular-face"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_mature_full_angry.png",
+            "警惕": "./bases/fem_mature_full_wary.png"
+          },
+          "meta": {
+            "gender": "fem",
+            "shortLabel": "成熟御姐 · 冷艳脸",
+            "ageGroup": "32岁成熟御姐",
+            "faceShape": "冷艳棱角长脸",
+            "bustLabel": "成熟丰满",
+            "defaultHeight": "tall",
+            "defaultBuild": "average",
+            "defaultBust": "full",
+            "sleeveless": true,
+            "anchors": {
+              "crownY": 144,
+              "foreheadW": 201,
+              "earW": 211,
+              "eyeY": 339,
+              "neckW": 109,
+              "shoulderY": 536,
+              "shoulderW": 429
+            },
+            "recommended": {
+              "hair": [
+                "long_straight",
+                "long_wavy",
+                "hair_bun"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "trench_coat",
+                "guard_uniform"
+              ]
+            }
+          }
+        },
+        {
+          "id": "fem_older",
+          "label": "中年干练女（45岁 · 端正脸 · 沉稳）",
+          "src": "./bases/fem_older.png",
+          "weight": 8,
+          "keywords": [
+            "中年女",
+            "阿姨",
+            "大姐",
+            "四十",
+            "年长女",
+            "老练女",
+            "管理员"
+          ],
+          "tags": [
+            "fem",
+            "older",
+            "medium-bust",
+            "steady-face"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_older_angry.png",
+            "警惕": "./bases/fem_older_wary.png"
+          },
+          "meta": {
+            "gender": "fem",
+            "shortLabel": "中年干练女 · 端正脸",
+            "ageGroup": "45岁成熟女性",
+            "faceShape": "沉稳端正脸",
+            "bustLabel": "匀称适中",
+            "defaultHeight": "average",
+            "defaultBuild": "average",
+            "defaultBust": "medium",
+            "sleeveless": false,
+            "anchors": {
+              "crownY": 137,
+              "foreheadW": 207,
+              "earW": 224,
+              "eyeY": 314,
+              "neckW": 108,
+              "shoulderY": 539,
+              "shoulderW": 462
+            },
+            "recommended": {
+              "hair": [
+                "hair_bun",
+                "older_short",
+                "short"
+              ],
+              "outfit": [
+                "medic",
+                "parka",
+                "work_overalls"
+              ]
+            }
+          }
+        },
+        {
+          "id": "fem_scarred",
+          "label": "废土女战士（28岁 · 飒爽棱角脸 · 颊侧旧疤）",
+          "src": "./bases/fem_scarred.png",
+          "weight": 8,
+          "keywords": [
+            "女战士",
+            "雇佣兵",
+            "赏金猎人",
+            "女斥候",
+            "疤痕女",
+            "飒爽",
+            "战斗女"
+          ],
+          "tags": [
+            "fem",
+            "young",
+            "fighter",
+            "scarred"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_scarred_angry.png",
+            "警惕": "./bases/fem_scarred_wary.png"
+          },
+          "meta": {
+            "gender": "fem",
+            "shortLabel": "女战士 · 疤痕飒爽",
+            "ageGroup": "28岁废土战士",
+            "faceShape": "飒爽棱角脸",
+            "bustLabel": "匀称适中",
+            "defaultHeight": "tall",
+            "defaultBuild": "slim",
+            "defaultBust": "medium",
+            "sleeveless": true,
+            "anchors": {
+              "crownY": 118,
+              "foreheadW": 221,
+              "earW": 243,
+              "eyeY": 320,
+              "neckW": 94,
+              "shoulderY": 532,
+              "shoulderW": 410
+            },
+            "recommended": {
+              "hair": [
+                "wolf_cut",
+                "ponytail",
+                "short"
+              ],
+              "outfit": [
+                "raider_armor",
+                "tactical_vest",
+                "scout"
+              ]
+            }
+          }
+        },
+        {
+          "id": "fem_elder",
+          "label": "避难所长者女（60岁 · 慈祥皱纹脸 · 老医者）",
+          "src": "./bases/fem_elder.png",
+          "weight": 7,
+          "keywords": [
+            "老奶奶",
+            "老太太",
+            "长者",
+            "药师",
+            "老医生",
+            "婆婆",
+            "六十",
+            "年迈女"
+          ],
+          "tags": [
+            "fem",
+            "elder",
+            "older"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_elder_angry.png",
+            "喜悦": "./bases/fem_elder_happy.png"
+          },
+          "meta": {
+            "gender": "fem",
+            "shortLabel": "年长女性 · 慈祥长者",
+            "ageGroup": "60岁年长女性",
+            "faceShape": "慈祥沧桑脸",
+            "bustLabel": "匀称适中",
+            "defaultHeight": "short",
+            "defaultBuild": "average",
+            "defaultBust": "medium",
+            "sleeveless": false,
+            "anchors": {
+              "crownY": 137,
+              "foreheadW": 207,
+              "earW": 224,
+              "eyeY": 314,
+              "neckW": 108,
+              "shoulderY": 539,
+              "shoulderW": 462
+            },
+            "recommended": {
+              "hair": [
+                "older_short",
+                "hair_bun"
+              ],
+              "outfit": [
+                "knit_sweater",
+                "parka",
+                "medic"
+              ]
+            }
+          }
+        },
+        {
+          "id": "youth_slim",
+          "label": "少年清瘦（17岁 · 清秀少年脸 · 偏瘦）",
+          "src": "./bases/youth_slim.png",
+          "weight": 8,
+          "keywords": [
+            "少年",
+            "阿七",
+            "十几岁",
+            "清瘦男",
+            "瘦弱少年",
+            "男孩",
+            "学徒"
+          ],
+          "tags": [
+            "masc",
+            "youth",
+            "slim"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/youth_slim_angry.png",
+            "喜悦": "./bases/youth_slim_happy.png",
+            "警惕": "./bases/youth_slim_wary.png"
+          },
+          "meta": {
+            "gender": "masc",
+            "shortLabel": "清瘦少年 · 17岁",
+            "ageGroup": "17岁清瘦少年",
+            "faceShape": "清瘦少年脸",
+            "bustLabel": "",
+            "defaultHeight": "short",
+            "defaultBuild": "slim",
+            "defaultBust": "",
+            "sleeveless": false,
+            "anchors": {
+              "crownY": 163,
+              "foreheadW": 193,
+              "earW": 228,
+              "eyeY": 332,
+              "neckW": 89,
+              "shoulderY": 528,
+              "shoulderW": 382
+            },
+            "recommended": {
+              "hair": [
+                "messy",
+                "wolf_cut",
+                "short"
+              ],
+              "outfit": [
+                "hoodie_worn",
+                "scout",
+                "work_overalls"
+              ]
+            }
+          }
+        },
+        {
+          "id": "masc_young",
+          "label": "青年男性（26岁 · 俊朗棱角脸 · 精干）",
+          "src": "./bases/masc_young.png",
+          "weight": 10,
+          "keywords": [
+            "男",
+            "青年男",
+            "小伙",
+            "工兵",
+            "精干",
+            "冷静男",
+            "幸存者男"
+          ],
+          "tags": [
+            "masc",
+            "young"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_young_angry.png",
+            "喜悦": "./bases/masc_young_happy.png",
+            "警惕": "./bases/masc_young_wary.png"
+          },
+          "meta": {
+            "gender": "masc",
+            "shortLabel": "青年男性 · 棱角脸",
+            "ageGroup": "26岁青年男性",
+            "faceShape": "俊朗棱角脸",
+            "bustLabel": "",
+            "defaultHeight": "average",
+            "defaultBuild": "average",
+            "defaultBust": "",
+            "sleeveless": false,
+            "anchors": {
+              "crownY": 123,
+              "foreheadW": 216,
+              "earW": 250,
+              "eyeY": 300,
+              "neckW": 138,
+              "shoulderY": 549,
+              "shoulderW": 539
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "messy",
+                "masc_slick"
+              ],
+              "outfit": [
+                "engineer",
+                "guard_uniform",
+                "scout"
+              ]
+            }
+          }
+        },
+        {
+          "id": "masc_broad",
+          "label": "魁梧硬汉（34岁 · 方颌宽肩 · 胡茬壮硕）",
+          "src": "./bases/masc_broad.png",
+          "weight": 9,
+          "keywords": [
+            "魁梧",
+            "宽肩",
+            "肌肉",
+            "方脸",
+            "方颌",
+            "硬汉",
+            "退伍老兵",
+            "壮硕男",
+            "守卫"
+          ],
+          "tags": [
+            "masc",
+            "mature",
+            "stocky",
+            "square-jaw"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_broad_angry.png",
+            "警惕": "./bases/masc_broad_wary.png"
+          },
+          "meta": {
+            "gender": "masc",
+            "shortLabel": "魁梧硬汉 · 方颌宽肩",
+            "ageGroup": "34岁魁梧男性",
+            "faceShape": "刚毅方颌脸",
+            "bustLabel": "",
+            "defaultHeight": "tall",
+            "defaultBuild": "stocky",
+            "defaultBust": "",
+            "sleeveless": false,
+            "anchors": {
+              "crownY": 129,
+              "foreheadW": 204,
+              "earW": 246,
+              "eyeY": 305,
+              "neckW": 171,
+              "shoulderY": 550,
+              "shoulderW": 568
+            },
+            "recommended": {
+              "hair": [
+                "masc_spiky",
+                "short",
+                "masc_slick"
+              ],
+              "outfit": [
+                "guard_uniform",
+                "engineer",
+                "raider_armor"
+              ]
+            }
+          }
+        },
+        {
+          "id": "masc_older",
+          "label": "年长硬汉（52岁 · 沧桑方脸 · 敦实）",
+          "src": "./bases/masc_older.png",
+          "weight": 9,
+          "keywords": [
+            "老陶",
+            "老周",
+            "大叔",
+            "老人",
+            "五十",
+            "年长",
+            "胡茬",
+            "敦实",
+            "壮汉",
+            "中年男",
+            "配电房老人",
+            "行商"
+          ],
+          "tags": [
+            "masc",
+            "older",
+            "stocky"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_older_angry.png",
+            "警惕": "./bases/masc_older_wary.png"
+          },
+          "meta": {
+            "gender": "masc",
+            "shortLabel": "年长硬汉 · 沧桑大叔",
+            "ageGroup": "52岁年长男性",
+            "faceShape": "沧桑宽方脸",
+            "bustLabel": "",
+            "defaultHeight": "average",
+            "defaultBuild": "stocky",
+            "defaultBust": "",
+            "sleeveless": false,
+            "anchors": {
+              "crownY": 147,
+              "foreheadW": 207,
+              "earW": 244,
+              "eyeY": 303,
+              "neckW": 168,
+              "shoulderY": 541,
+              "shoulderW": 586
+            },
+            "recommended": {
+              "hair": [
+                "older_short",
+                "short",
+                "masc_slick"
+              ],
+              "outfit": [
+                "engineer",
+                "parka",
+                "trench_coat"
+              ]
+            }
+          }
+        },
+        {
+          "id": "masc_raider",
+          "label": "疤面暴徒/老兵（38岁 · 刀疤凶悍脸 · 铁锈帮）",
+          "src": "./bases/masc_raider.png",
+          "weight": 8,
+          "keywords": [
+            "铁锈帮",
+            "暴徒",
+            "掠夺者",
+            "疤面",
+            "匪徒",
+            "狙击手",
+            "雇佣兵",
+            "头目",
+            "老兵"
+          ],
+          "tags": [
+            "masc",
+            "mature",
+            "raider",
+            "scarred"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_raider_angry.png",
+            "警惕": "./bases/masc_raider_wary.png"
+          },
+          "meta": {
+            "gender": "masc",
+            "shortLabel": "疤面老兵 · 凶悍脸",
+            "ageGroup": "38岁疤面老兵",
+            "faceShape": "凶悍刀疤脸",
+            "bustLabel": "",
+            "defaultHeight": "tall",
+            "defaultBuild": "stocky",
+            "defaultBust": "",
+            "sleeveless": false,
+            "anchors": {
+              "crownY": 129,
+              "foreheadW": 204,
+              "earW": 246,
+              "eyeY": 305,
+              "neckW": 171,
+              "shoulderY": 550,
+              "shoulderW": 568
+            },
+            "recommended": {
+              "hair": [
+                "masc_spiky",
+                "messy",
+                "wolf_cut"
+              ],
+              "outfit": [
+                "raider_armor",
+                "scout",
+                "trench_coat"
+              ]
+            }
+          }
+        },
+        {
+          "id": "fem_cool_scholar",
+          "label": "清冷研究员女（27岁 · 丹凤冷眸 · 知性）",
+          "src": "./bases/fem_cool_scholar.png",
+          "weight": 8,
+          "keywords": [
+            "研究员",
+            "学者女",
+            "科学家",
+            "冷淡女",
+            "清冷",
+            "档案员",
+            "圣女",
+            "神秘女"
+          ],
+          "tags": [
+            "fem",
+            "young",
+            "scholar",
+            "cool"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_cool_scholar_angry.png",
+            "警惕": "./bases/fem_cool_scholar_wary.png"
+          },
+          "meta": {
+            "gender": "fem",
+            "shortLabel": "清冷研究员 · 丹凤冷眸",
+            "ageGroup": "27岁知性女性",
+            "faceShape": "清冷瘦削脸",
+            "bustLabel": "匀称适中",
+            "defaultHeight": "tall",
+            "defaultBuild": "slim",
+            "defaultBust": "medium",
+            "sleeveless": true,
+            "anchors": {
+              "crownY": 144,
+              "foreheadW": 201,
+              "earW": 211,
+              "eyeY": 339,
+              "neckW": 109,
+              "shoulderY": 536,
+              "shoulderW": 429
+            },
+            "recommended": {
+              "hair": [
+                "hime_cut",
+                "long_straight",
+                "hair_bun"
+              ],
+              "outfit": [
+                "medic",
+                "hazmat",
+                "priest_robe"
+              ]
+            }
+          }
+        },
+        {
+          "id": "fem_tough_tomboy",
+          "label": "英气女工兵（23岁 · 剑眉爽朗 · 干练）",
+          "src": "./bases/fem_tough_tomboy.png",
+          "weight": 8,
+          "keywords": [
+            "假小子",
+            "英气女",
+            "女工兵",
+            "女技师",
+            "飒爽女",
+            "短发女",
+            "爽朗"
+          ],
+          "tags": [
+            "fem",
+            "young",
+            "tomboy",
+            "mechanic"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_tough_tomboy_angry.png",
+            "喜悦": "./bases/fem_tough_tomboy_happy.png"
+          },
+          "meta": {
+            "gender": "fem",
+            "shortLabel": "英气女工兵 · 爽朗脸",
+            "ageGroup": "23岁英气女性",
+            "faceShape": "爽朗俊秀脸",
+            "bustLabel": "匀称适中",
+            "defaultHeight": "average",
+            "defaultBuild": "slim",
+            "defaultBust": "medium",
+            "sleeveless": true,
+            "anchors": {
+              "crownY": 118,
+              "foreheadW": 221,
+              "earW": 243,
+              "eyeY": 320,
+              "neckW": 94,
+              "shoulderY": 532,
+              "shoulderW": 410
+            },
+            "recommended": {
+              "hair": [
+                "pixie_short",
+                "wolf_cut",
+                "short"
+              ],
+              "outfit": [
+                "mechanic_jumpsuit",
+                "engineer",
+                "work_overalls"
+              ]
+            }
+          }
+        },
+        {
+          "id": "masc_scholar",
+          "label": "斯文男学者/军医（28岁 · 温和书卷脸 · 清秀）",
+          "src": "./bases/masc_scholar.png",
+          "weight": 9,
+          "keywords": [
+            "男医生",
+            "学者",
+            "斯文男",
+            "书生",
+            "研究员男",
+            "掮客",
+            "军师",
+            "温和男"
+          ],
+          "tags": [
+            "masc",
+            "young",
+            "scholar",
+            "gentle"
+          ],
+          "moodVariants": {
+            "警惕": "./bases/masc_scholar_wary.png",
+            "喜悦": "./bases/masc_scholar_happy.png"
+          },
+          "meta": {
+            "gender": "masc",
+            "shortLabel": "斯文男学者 · 书卷脸",
+            "ageGroup": "28岁文雅男性",
+            "faceShape": "清秀书卷脸",
+            "bustLabel": "",
+            "defaultHeight": "average",
+            "defaultBuild": "slim",
+            "defaultBust": "",
+            "sleeveless": false,
+            "anchors": {
+              "crownY": 123,
+              "foreheadW": 216,
+              "earW": 250,
+              "eyeY": 300,
+              "neckW": 138,
+              "shoulderY": 549,
+              "shoulderW": 539
+            },
+            "recommended": {
+              "hair": [
+                "masc_curtain",
+                "masc_long_tied",
+                "masc_slick"
+              ],
+              "outfit": [
+                "medic",
+                "formal_tattered",
+                "trench_coat"
+              ]
+            }
+          }
+        },
+        {
+          "id": "masc_elder_sage",
+          "label": "避难所老村长（66岁 · 银须沧桑脸 · 长老）",
+          "src": "./bases/masc_elder_sage.png",
+          "weight": 7,
+          "keywords": [
+            "老村长",
+            "长老",
+            "老爷子",
+            "老爷爷",
+            "六十",
+            "七十",
+            "老工匠",
+            "老牧师",
+            "年迈男"
+          ],
+          "tags": [
+            "masc",
+            "elder",
+            "older",
+            "sage"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_elder_sage_angry.png",
+            "喜悦": "./bases/masc_elder_sage_happy.png"
+          },
+          "meta": {
+            "gender": "masc",
+            "shortLabel": "年迈长老 · 银须沧桑",
+            "ageGroup": "66岁年迈长老",
+            "faceShape": "慈威银须脸",
+            "bustLabel": "",
+            "defaultHeight": "average",
+            "defaultBuild": "stocky",
+            "defaultBust": "",
+            "sleeveless": false,
+            "anchors": {
+              "crownY": 147,
+              "foreheadW": 207,
+              "earW": 244,
+              "eyeY": 303,
+              "neckW": 168,
+              "shoulderY": 541,
+              "shoulderW": 586
+            },
+            "recommended": {
+              "hair": [
+                "older_short",
+                "masc_slick"
+              ],
+              "outfit": [
+                "priest_robe",
+                "parka",
+                "trench_coat"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "outfit",
+      "label": "废土服装",
+      "zIndex": 20,
+      "required": false,
+      "tintable": false,
+      "parts": [
+        {
+          "id": "medic",
+          "label": "战地白大褂与听诊器",
+          "src": "./outfits/medic.png",
+          "weight": 10,
+          "keywords": [
+            "医生",
+            "医护",
+            "急救",
+            "药",
+            "诊所",
+            "护士",
+            "白大褂",
+            "听诊器"
+          ],
+          "tags": [
+            "medic",
+            "fem-friendly",
+            "exposure"
+          ],
+          "meta": {
+            "clipMode": "open_collar",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -6
+          }
+        },
+        {
+          "id": "tactical_vest",
+          "label": "修身暗绿战术背心与束带",
+          "src": "./outfits/tactical_vest.png",
+          "weight": 10,
+          "keywords": [
+            "战术背心",
+            "修身",
+            "束带",
+            "轻甲",
+            "女兵",
+            "女斥候",
+            "干练"
+          ],
+          "tags": [
+            "fitted",
+            "fem-friendly",
+            "combat",
+            "exposure"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "fitted_jacket",
+          "label": "做旧短款机车皮夹克",
+          "src": "./outfits/fitted_jacket.png",
+          "weight": 10,
+          "keywords": [
+            "短款夹克",
+            "修身皮衣",
+            "女皮夹克",
+            "机车",
+            "御姐",
+            "飒爽"
+          ],
+          "tags": [
+            "fitted",
+            "fem-friendly",
+            "jacket"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "knit_sweater",
+          "label": "粗针高领毛衣与斜挎带",
+          "src": "./outfits/knit_sweater.png",
+          "weight": 10,
+          "keywords": [
+            "毛衣",
+            "高领",
+            "针织",
+            "柔和",
+            "丰满",
+            "居家",
+            "避难所",
+            "长者"
+          ],
+          "tags": [
+            "fitted",
+            "fem-friendly",
+            "civilian"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -12
+          }
+        },
+        {
+          "id": "scout",
+          "label": "荒原斥候防风斗篷与胸挂",
+          "src": "./outfits/scout.png",
+          "weight": 10,
+          "keywords": [
+            "斥候",
+            "侦察",
+            "斗篷",
+            "拾荒",
+            "轻装",
+            "潜行",
+            "狙击手"
+          ],
+          "tags": [
+            "scout",
+            "unisex"
+          ],
+          "meta": {
+            "clipMode": "rolled_sleeves",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -10
+          }
+        },
+        {
+          "id": "engineer",
+          "label": "做旧机修工装皮夹克",
+          "src": "./outfits/engineer.png",
+          "weight": 10,
+          "keywords": [
+            "工兵",
+            "技师",
+            "机械",
+            "木工",
+            "老陶",
+            "皮夹克",
+            "工装",
+            "扳手"
+          ],
+          "tags": [
+            "engineer",
+            "heavy"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 561,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "parka",
+          "label": "厚绒防寒求生派克大衣",
+          "src": "./outfits/parka.png",
+          "weight": 10,
+          "keywords": [
+            "大衣",
+            "防寒",
+            "寒流",
+            "派克",
+            "厚棉",
+            "风雪",
+            "守卫"
+          ],
+          "tags": [
+            "parka",
+            "heavy",
+            "unisex"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 534,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "hazmat",
+          "label": "末日防辐射生化防护服",
+          "src": "./outfits/hazmat.png",
+          "weight": 8,
+          "keywords": [
+            "防护服",
+            "生化",
+            "辐射",
+            "科研",
+            "研究员",
+            "化学",
+            "毒区",
+            "医疗"
+          ],
+          "tags": [
+            "hazmat",
+            "unisex",
+            "special-npc"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 561,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "raider_armor",
+          "label": "铁锈帮废土护肩铆钉皮甲",
+          "src": "./outfits/raider_armor.png",
+          "weight": 9,
+          "keywords": [
+            "铁锈帮",
+            "掠夺者",
+            "暴徒",
+            "皮甲",
+            "护肩",
+            "匪徒",
+            "雇佣兵",
+            "强盗"
+          ],
+          "tags": [
+            "raider",
+            "combat",
+            "heavy"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 561,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "trench_coat",
+          "label": "荒原行商长款风衣与围巾领",
+          "src": "./outfits/trench_coat.png",
+          "weight": 9,
+          "keywords": [
+            "行商",
+            "商人",
+            "商队",
+            "风衣",
+            "侦探",
+            "学者",
+            "情报",
+            "流浪者"
+          ],
+          "tags": [
+            "merchant",
+            "unisex",
+            "special-npc"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 561,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "work_overalls",
+          "label": "避难所帆布工装背带衫",
+          "src": "./outfits/work_overalls.png",
+          "weight": 9,
+          "keywords": [
+            "农夫",
+            "木工",
+            "工装",
+            "背带裤",
+            "拆柴",
+            "菜圃",
+            "后勤",
+            "平民"
+          ],
+          "tags": [
+            "worker",
+            "unisex",
+            "civilian"
+          ],
+          "meta": {
+            "clipMode": "open_collar",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -12
+          }
+        },
+        {
+          "id": "hoodie_worn",
+          "label": "破旧连帽卫衣与斜挎包",
+          "src": "./outfits/hoodie_worn.png",
+          "weight": 10,
+          "keywords": [
+            "卫衣",
+            "连帽衫",
+            "平民",
+            "学生",
+            "少年",
+            "拾荒者",
+            "流民"
+          ],
+          "tags": [
+            "civilian",
+            "unisex",
+            "youth"
+          ],
+          "meta": {
+            "clipMode": "open_collar",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "guard_uniform",
+          "label": "旧世界战术防弹守卫服",
+          "src": "./outfits/guard_uniform.png",
+          "weight": 9,
+          "keywords": [
+            "守卫",
+            "警卫",
+            "保安",
+            "士兵",
+            "哨兵",
+            "巡逻",
+            "防弹衣",
+            "军装",
+            "队长"
+          ],
+          "tags": [
+            "guard",
+            "combat",
+            "heavy"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 561,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "survivor_rags",
+          "label": "拾荒流民拼布防风披肩",
+          "src": "./outfits/survivor_rags.png",
+          "weight": 9,
+          "keywords": [
+            "拾荒者",
+            "流民",
+            "难民",
+            "破旧",
+            "拼布",
+            "平民",
+            "底层"
+          ],
+          "tags": [
+            "civilian",
+            "scavenger",
+            "unisex"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "military_officer",
+          "label": "旧世界军官呢绒大衣与肩章",
+          "src": "./outfits/military_officer.png",
+          "weight": 8,
+          "keywords": [
+            "军官",
+            "指挥官",
+            "营地首领",
+            "军大衣",
+            "派系",
+            "领袖",
+            "将军"
+          ],
+          "tags": [
+            "officer",
+            "faction",
+            "heavy"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 561,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "mechanic_jumpsuit",
+          "label": "避难所油污连体机修服",
+          "src": "./outfits/mechanic_jumpsuit.png",
+          "weight": 9,
+          "keywords": [
+            "机修",
+            "连体服",
+            "电工",
+            "工程师",
+            "发电厂",
+            "修车",
+            "技师"
+          ],
+          "tags": [
+            "engineer",
+            "worker",
+            "unisex"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "priest_robe",
+          "label": "末日苦行教士灰褐披袍",
+          "src": "./outfits/priest_robe.png",
+          "weight": 8,
+          "keywords": [
+            "教士",
+            "牧师",
+            "祭司",
+            "苦行",
+            "教派",
+            "神秘",
+            "长老",
+            "占卜"
+          ],
+          "tags": [
+            "cult",
+            "special-npc",
+            "unisex"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 561,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "formal_tattered",
+          "label": "黑市掮客做旧西装马甲",
+          "src": "./outfits/formal_tattered.png",
+          "weight": 8,
+          "keywords": [
+            "掮客",
+            "黑市",
+            "西装",
+            "马甲",
+            "商人",
+            "情报",
+            "政客",
+            "旧世界"
+          ],
+          "tags": [
+            "merchant",
+            "broker",
+            "special-npc"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 561,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "nurse_field",
+          "label": "营地蓝灰急救护理服",
+          "src": "./outfits/nurse_field.png",
+          "weight": 9,
+          "keywords": [
+            "护士",
+            "护理",
+            "急救员",
+            "医务",
+            "诊所",
+            "后勤",
+            "医疗"
+          ],
+          "tags": [
+            "medic",
+            "fem-friendly",
+            "civilian"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "fem",
+            "intrinsicW": 440,
+            "offsetY": -8
+          }
+        },
+        {
+          "id": "heavy_exo_vest",
+          "label": "重装防爆护胸战甲",
+          "src": "./outfits/heavy_exo_vest.png",
+          "weight": 8,
+          "keywords": [
+            "重装",
+            "防爆",
+            "精英兵",
+            "战甲",
+            "守卫",
+            "BOSS",
+            "雇佣兵",
+            "武装"
+          ],
+          "tags": [
+            "combat",
+            "heavy",
+            "faction"
+          ],
+          "meta": {
+            "clipMode": "standard",
+            "bustResponsive": false,
+            "baseWidthClass": "masc",
+            "intrinsicW": 561,
+            "offsetY": -8
+          }
+        }
+      ]
+    },
+    {
+      "id": "hair",
+      "label": "发型与发色",
+      "zIndex": 30,
+      "required": true,
+      "tintable": true,
+      "paletteKey": "hair",
+      "parts": [
+        {
+          "id": "long_wavy",
+          "label": "披散大波浪长发",
+          "src": "./hair_front/long_wavy.png",
+          "weight": 10,
+          "keywords": [
+            "长发",
+            "波浪",
+            "卷发",
+            "大波浪",
+            "披散",
+            "御姐",
+            "丰满"
+          ],
+          "tags": [
+            "long-hair",
+            "fem-hair"
+          ],
+          "meta": {
+            "linkedPart": {
+              "hair_back": "long_wavy_back"
+            }
+          }
+        },
+        {
+          "id": "short",
+          "label": "干练层次短发",
+          "src": "./hair_front/short.png",
+          "weight": 11,
+          "keywords": [
+            "短发",
+            "利落",
+            "干练",
+            "精干",
+            "老陶",
+            "士兵"
+          ],
+          "tags": [
+            "short-hair",
+            "unisex-hair"
+          ],
+          "meta": {
+            "scaleX": 1.0231,
+            "scaleY": 1.0114,
+            "offsetY": 6
+          }
+        },
+        {
+          "id": "messy",
+          "label": "风尘凌乱碎发",
+          "src": "./hair_front/messy.png",
+          "weight": 10,
+          "keywords": [
+            "凌乱",
+            "碎发",
+            "蓬乱",
+            "拾荒",
+            "阿七",
+            "少年",
+            "斥候"
+          ],
+          "tags": [
+            "messy-hair",
+            "unisex-hair"
+          ]
+        },
+        {
+          "id": "bob",
+          "label": "齐肩微乱波波头",
+          "src": "./hair_front/bob.png",
+          "weight": 10,
+          "keywords": [
+            "齐肩",
+            "中发",
+            "披肩",
+            "波波头",
+            "少女",
+            "女"
+          ],
+          "tags": [
+            "bob-hair",
+            "fem-hair"
+          ]
+        },
+        {
+          "id": "ponytail",
+          "label": "利落高马尾",
+          "src": "./hair_front/ponytail.png",
+          "weight": 10,
+          "keywords": [
+            "马尾",
+            "束发",
+            "高马尾",
+            "林医生",
+            "女兵",
+            "干练女"
+          ],
+          "tags": [
+            "long-hair",
+            "fem-hair"
+          ]
+        },
+        {
+          "id": "twin_braid",
+          "label": "双麻花辫（空气刘海）",
+          "src": "./hair_front/twin_braid.png",
+          "weight": 9,
+          "keywords": [
+            "麻花辫",
+            "双辫",
+            "辫子",
+            "少女",
+            "娇小"
+          ],
+          "tags": [
+            "braid-hair",
+            "fem-hair"
+          ]
+        },
+        {
+          "id": "long_straight",
+          "label": "柔顺中分长直发",
+          "src": "./hair_front/long_straight.png",
+          "weight": 9,
+          "keywords": [
+            "长直发",
+            "黑长直",
+            "中分",
+            "直发",
+            "清冷",
+            "御姐"
+          ],
+          "tags": [
+            "long-hair",
+            "fem-hair"
+          ]
+        },
+        {
+          "id": "hair_bun",
+          "label": "利落盘发丸子头",
+          "src": "./hair_front/hair_bun.png",
+          "weight": 9,
+          "keywords": [
+            "盘发",
+            "丸子头",
+            "发髻",
+            "医护",
+            "中年女",
+            "长者",
+            "端庄"
+          ],
+          "tags": [
+            "bun-hair",
+            "fem-hair"
+          ]
+        },
+        {
+          "id": "wolf_cut",
+          "label": "野性狼尾中长碎发",
+          "src": "./hair_front/wolf_cut.png",
+          "weight": 9,
+          "keywords": [
+            "狼尾",
+            "中长发",
+            "不羁",
+            "叛逆",
+            "女战士",
+            "斥候",
+            "少年"
+          ],
+          "tags": [
+            "medium-hair",
+            "unisex-hair"
+          ],
+          "meta": {
+            "linkedPart": {
+              "hair_back": "wolf_cut_back"
+            }
+          }
+        },
+        {
+          "id": "masc_slick",
+          "label": "成熟偏分大背头",
+          "src": "./hair_front/masc_slick.png",
+          "weight": 9,
+          "keywords": [
+            "背头",
+            "偏分",
+            "大背头",
+            "行商",
+            "首领",
+            "队长",
+            "成熟男"
+          ],
+          "tags": [
+            "short-hair",
+            "masc-hair"
+          ],
+          "meta": {
+            "scaleX": 1.0231,
+            "scaleY": 1.0114,
+            "offsetY": 6
+          }
+        },
+        {
+          "id": "masc_spiky",
+          "label": "硬朗短刺头",
+          "src": "./hair_front/masc_spiky.png",
+          "weight": 9,
+          "keywords": [
+            "刺头",
+            "寸头",
+            "硬汉",
+            "铁锈帮",
+            "暴徒",
+            "士兵",
+            "老兵"
+          ],
+          "tags": [
+            "short-hair",
+            "masc-hair"
+          ],
+          "meta": {
+            "scaleX": 1.0231,
+            "scaleY": 1.0114,
+            "offsetY": 6
+          }
+        },
+        {
+          "id": "older_short",
+          "label": "沧桑微卷中短发",
+          "src": "./hair_front/older_short.png",
+          "weight": 8,
+          "keywords": [
+            "沧桑",
+            "微卷",
+            "年长",
+            "老陶",
+            "大叔",
+            "长者",
+            "阿姨"
+          ],
+          "tags": [
+            "short-hair",
+            "unisex-hair",
+            "older-hair"
+          ],
+          "meta": {
+            "scaleX": 1.0231,
+            "scaleY": 1.0114,
+            "offsetY": 6
+          }
+        },
+        {
+          "id": "twintails",
+          "label": "活力双马尾",
+          "src": "./hair_front/twintails.png",
+          "weight": 9,
+          "keywords": [
+            "双马尾",
+            "少女",
+            "娇小",
+            "活力",
+            "元气",
+            "拾荒妹"
+          ],
+          "tags": [
+            "long-hair",
+            "fem-hair",
+            "youth-hair"
+          ]
+        },
+        {
+          "id": "hime_cut",
+          "label": "冷艳姬发式公主切长发",
+          "src": "./hair_front/hime_cut.png",
+          "weight": 8,
+          "keywords": [
+            "公主切",
+            "姬发式",
+            "长直发",
+            "大小姐",
+            "研究员",
+            "圣女",
+            "神秘"
+          ],
+          "tags": [
+            "long-hair",
+            "fem-hair"
+          ]
+        },
+        {
+          "id": "side_braid",
+          "label": "温柔侧编单麻花辫",
+          "src": "./hair_front/side_braid.png",
+          "weight": 9,
+          "keywords": [
+            "侧辫",
+            "单辫",
+            "麻花辫",
+            "温柔",
+            "大姐姐",
+            "护理",
+            "避难所"
+          ],
+          "tags": [
+            "braid-hair",
+            "fem-hair"
+          ]
+        },
+        {
+          "id": "pixie_short",
+          "label": "飒爽精灵超短碎发",
+          "src": "./hair_front/pixie_short.png",
+          "weight": 9,
+          "keywords": [
+            "超短发",
+            "精灵短发",
+            "假小子",
+            "英气",
+            "女兵",
+            "干练",
+            "短发女"
+          ],
+          "tags": [
+            "short-hair",
+            "fem-hair",
+            "unisex-hair"
+          ]
+        },
+        {
+          "id": "masc_long_tied",
+          "label": "浪人半扎低马尾长发",
+          "src": "./hair_front/masc_long_tied.png",
+          "weight": 8,
+          "keywords": [
+            "男长发",
+            "低马尾",
+            "浪人",
+            "半扎发",
+            "独行侠",
+            "狙击手",
+            "神秘男"
+          ],
+          "tags": [
+            "long-hair",
+            "masc-hair",
+            "unisex-hair"
+          ],
+          "meta": {
+            "scaleX": 1.0231,
+            "scaleY": 1.0114,
+            "offsetY": 6
+          }
+        },
+        {
+          "id": "masc_curtain",
+          "label": "斯文中分微分碎发",
+          "src": "./hair_front/masc_curtain.png",
+          "weight": 9,
+          "keywords": [
+            "中分",
+            "微分碎发",
+            "男医生",
+            "斯文男",
+            "青年男",
+            "学者",
+            "帅气"
+          ],
+          "tags": [
+            "short-hair",
+            "masc-hair",
+            "unisex-hair"
+          ],
+          "meta": {
+            "scaleX": 1.0231,
+            "scaleY": 1.0114,
+            "offsetY": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "gear",
+      "label": "头颈配饰",
+      "zIndex": 40,
+      "required": false,
+      "tintable": false,
+      "parts": [
+        {
+          "id": "glasses",
+          "label": "细框金属眼镜",
+          "src": "./gear/glasses.png",
+          "weight": 9,
+          "keywords": [
+            "眼镜",
+            "医生",
+            "斯文",
+            "学者",
+            "林医生",
+            "研究员"
+          ],
+          "excludes": [
+            "gear:goggles",
+            "gear:eyepatch"
+          ],
+          "meta": {
+            "gearAnchor": "eyes"
+          }
+        },
+        {
+          "id": "goggles",
+          "label": "额头黄铜风镜",
+          "src": "./gear/goggles.png",
+          "weight": 10,
+          "keywords": [
+            "风镜",
+            "护目镜",
+            "焊镜",
+            "技师",
+            "工兵",
+            "拾荒"
+          ],
+          "excludes": [
+            "gear:glasses",
+            "gear:beanie",
+            "gear:beret_cap"
+          ],
+          "meta": {
+            "gearAnchor": "forehead"
+          }
+        },
+        {
+          "id": "scarf",
+          "label": "防尘战术围巾",
+          "src": "./gear/scarf.png",
+          "weight": 12,
+          "keywords": [
+            "围巾",
+            "风沙",
+            "防尘",
+            "面巾",
+            "寒流",
+            "斥候"
+          ],
+          "excludes": [],
+          "meta": {
+            "gearAnchor": "neck"
+          }
+        },
+        {
+          "id": "headset",
+          "label": "单耳战术通讯器",
+          "src": "./gear/headset.png",
+          "weight": 8,
+          "keywords": [
+            "耳机",
+            "通讯",
+            "电台",
+            "斥候",
+            "侦察",
+            "哨兵"
+          ],
+          "excludes": [],
+          "meta": {
+            "gearAnchor": "ear_left"
+          }
+        },
+        {
+          "id": "mask_respirator",
+          "label": "废土防毒半面罩",
+          "src": "./gear/mask_respirator.png",
+          "weight": 9,
+          "keywords": [
+            "面罩",
+            "防毒",
+            "口罩",
+            "毒区",
+            "掠夺者",
+            "铁锈帮",
+            "拾荒"
+          ],
+          "excludes": [],
+          "meta": {
+            "gearAnchor": "eyes"
+          }
+        },
+        {
+          "id": "eyepatch",
+          "label": "黑色战术独眼眼罩",
+          "src": "./gear/eyepatch.png",
+          "weight": 7,
+          "keywords": [
+            "眼罩",
+            "独眼",
+            "疤面",
+            "老兵",
+            "雇佣兵",
+            "掠夺者"
+          ],
+          "excludes": [
+            "gear:glasses"
+          ],
+          "meta": {
+            "gearAnchor": "eyes"
+          }
+        },
+        {
+          "id": "beanie",
+          "label": "做旧针织冷帽",
+          "src": "./gear/beanie.png",
+          "weight": 9,
+          "keywords": [
+            "冷帽",
+            "毛线帽",
+            "帽子",
+            "寒流",
+            "拾荒",
+            "少年",
+            "工人"
+          ],
+          "excludes": [
+            "gear:goggles",
+            "gear:beret_cap"
+          ],
+          "meta": {
+            "gearAnchor": "crown"
+          }
+        },
+        {
+          "id": "beret_cap",
+          "label": "废土战地军帽",
+          "src": "./gear/beret_cap.png",
+          "weight": 8,
+          "keywords": [
+            "军帽",
+            "鸭舌帽",
+            "贝雷帽",
+            "守卫",
+            "队长",
+            "士兵",
+            "巡逻"
+          ],
+          "excludes": [
+            "gear:goggles",
+            "gear:beanie"
+          ],
+          "meta": {
+            "gearAnchor": "crown"
+          }
+        },
+        {
+          "id": "round_glasses",
+          "label": "复古圆框学者眼镜",
+          "src": "./gear/round_glasses.png",
+          "weight": 8,
+          "keywords": [
+            "圆眼镜",
+            "学者",
+            "老医者",
+            "斯文",
+            "教授",
+            "博士",
+            "药师"
+          ],
+          "excludes": [
+            "gear:glasses",
+            "gear:sunglasses",
+            "gear:goggles",
+            "gear:eyepatch",
+            "gear:gas_mask_full"
+          ],
+          "meta": {
+            "gearAnchor": "eyes"
+          }
+        },
+        {
+          "id": "sunglasses",
+          "label": "暗色战术护目墨镜",
+          "src": "./gear/sunglasses.png",
+          "weight": 8,
+          "keywords": [
+            "墨镜",
+            "太阳镜",
+            "特工",
+            "硬汉",
+            "掮客",
+            "冷酷",
+            "狙击手"
+          ],
+          "excludes": [
+            "gear:glasses",
+            "gear:round_glasses",
+            "gear:goggles",
+            "gear:eyepatch",
+            "gear:gas_mask_full"
+          ],
+          "meta": {
+            "gearAnchor": "eyes"
+          }
+        },
+        {
+          "id": "gas_mask_full",
+          "label": "旧世界全罩工业防毒面具",
+          "src": "./gear/gas_mask_full.png",
+          "weight": 7,
+          "keywords": [
+            "防毒面具",
+            "全罩面具",
+            "毒区",
+            "生化兵",
+            "辐射",
+            "神秘人",
+            "面具"
+          ],
+          "excludes": [
+            "gear:glasses",
+            "gear:round_glasses",
+            "gear:sunglasses",
+            "gear:goggles",
+            "gear:eyepatch",
+            "gear:mask_respirator",
+            "gear:bandana_mask"
+          ],
+          "meta": {
+            "gearAnchor": "eyes"
+          }
+        },
+        {
+          "id": "bandana_mask",
+          "label": "废土遮面方巾面罩",
+          "src": "./gear/bandana_mask.png",
+          "weight": 9,
+          "keywords": [
+            "面巾",
+            "蒙面",
+            "方巾",
+            "沙暴",
+            "掠夺者",
+            "潜行",
+            "斥候",
+            "匪徒"
+          ],
+          "excludes": [
+            "gear:mask_respirator",
+            "gear:gas_mask_full"
+          ],
+          "meta": {
+            "gearAnchor": "eyes"
+          }
+        },
+        {
+          "id": "tactical_helmet",
+          "label": "旧世界战术防弹钢盔",
+          "src": "./gear/tactical_helmet.png",
+          "weight": 8,
+          "keywords": [
+            "钢盔",
+            "头盔",
+            "防弹盔",
+            "士兵",
+            "守卫",
+            "重装",
+            "佣兵",
+            "军方"
+          ],
+          "excludes": [
+            "gear:goggles",
+            "gear:beanie",
+            "gear:beret_cap",
+            "gear:bandage_head"
+          ],
+          "meta": {
+            "gearAnchor": "crown"
+          }
+        },
+        {
+          "id": "bandage_head",
+          "label": "战地额头医用绷带",
+          "src": "./gear/bandage_head.png",
+          "weight": 7,
+          "keywords": [
+            "绷带",
+            "伤员",
+            "受伤",
+            "包扎",
+            "医护",
+            "病号",
+            "缠头"
+          ],
+          "excludes": [
+            "gear:goggles",
+            "gear:beanie",
+            "gear:beret_cap",
+            "gear:tactical_helmet"
+          ],
+          "meta": {
+            "gearAnchor": "forehead"
+          }
+        }
+      ]
+    }
+  ]
+};
+
+__igsDefine(exports, "WASTELAND_V2_MANIFEST", () => WASTELAND_V2_MANIFEST);
+});
 __igsRegister("src/survival/sprite/recipe.js", function(module, exports, require) {
 // 拼装立绘配方生成器（计划第 14 节 / v3 多脸型与女性胸型配套）：
 // 支持外貌关键词匹配、确定性种子补全、性别/脸型智能配套偏置、requires / excludes 约束重抽（有上限，抽满上限后该层留空并记诊断）。
@@ -102584,6 +105026,8 @@ function rollRecipe(kit, {
             continue;
         }
         if (layer.id === 'outfit') continue;
+        // 联动后发不单独抽色，合成时按 `paletteKey` 使用前发颜色。
+        if (layer.hiddenInUi) continue;
         const colors = kit.palettes?.[pKey] || [];
         if (colors.length > 0) {
             if (layer.id === 'hair' && (picks.base === 'masc_older' || /(银发|白发|花白|老人|老陶)/.test(String(appearanceText || '')))) {
@@ -102631,7 +105075,7 @@ const { applyResourceChange, getResourceDefsMap } = require("src/survival/camp-e
 const { applySurvivorMeet, applySurvivorWounds, buildSurvivorSkillCharacter, deriveDefaultAbilities } = require("src/survival/survivor-engine.js");
 const { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } = require("src/survival/camp-chronicles.js");
 const { TIME_SLOTS } = require("src/survival/clock.js");
-const { buildWastelandV1Kit } = require("src/survival/sprite/kits.js");
+const { buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
 const { rollRecipe } = require("src/survival/sprite/recipe.js");
 function hashFnv1a(str) {
     let h = 2166136261 >>> 0;
@@ -102706,8 +105150,8 @@ function rollLootBundle(dest, rand, mult = 1) {
 
 const SURVIVOR_NAME_POOL = Object.freeze(['林晚', '周野', '沈青', '老陈', '阿九', '江宁', '韩澈', '白露', '唐骁', '许禾']);
 
-// 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId)
-function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0') {
+// 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId, kitId = 'wasteland-v2')
+function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v2') {
     if (!dest || typeof dest !== 'object') {
         return { ok: false, reason: 'destination-missing', nodes: [] };
     }
@@ -102762,7 +105206,7 @@ function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed
             const sHash = hashFnv1a(`${seedStr}|surv|${index}`).toString(36).slice(0, 6);
             const survivorId = `s_${sHash}`;
             const name = SURVIVOR_NAME_POOL[Math.floor(rand() * SURVIVOR_NAME_POOL.length) % SURVIVOR_NAME_POOL.length];
-            const kit = buildWastelandV1Kit();
+            const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
             const recipe = rollRecipe(kit, { seed: `${seedStr}|${survivorId}` }).recipe;
             nodes.push({
                 index,
@@ -102864,7 +105308,7 @@ function applyExpeditionDepart(state, config, op, ctx = {}) {
     }
 
     const seed = `${ctx.turnId || 't0'}|${op.expId}`;
-    const plan = planExpedition(dest, squad, state.clock, seed);
+    const plan = planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id || 'wasteland-v2');
     const isDelegated = op.leader !== 'lead';
     const nowSlot = getSlotTotal(state.clock);
     const etaSlot = nowSlot + Math.max(1, dest.travelSlots || 1);
@@ -106897,7 +109341,8 @@ function createSurvivalSpriteProvider({
             return { url: fallbackSilhouette, character, mood, source: 'silhouette', reason: '' };
         }
 
-        const recipe = explicitRecipe || surv?.recipe || rollRecipe(kit, { seed: surv?.id || String(character || 'anon') }).recipe;
+        const appearanceText = String(ctx?.appearanceText || surv?.appearance || '');
+        const recipe = explicitRecipe || surv?.recipe || rollRecipe(kit, { seed: surv?.id || String(character || 'anon'), appearanceText }).recipe;
         const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
         const cacheKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood, wounds });
         const recipeKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood: '', wounds });
@@ -107217,7 +109662,7 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
             else if (bust === 'full') sx *= 1.03;
         }
         const sy = 1.0 + (sx - 1.0) * 0.28;
-        const dy = Math.round(clamp((baseMeta.shoulderY - ref.shoulderY) * 0.65, -12 * scaleH, 10 * scaleH));
+        const dy = Math.round(clamp((baseMeta.shoulderY - ref.shoulderY) * 0.65, -12 * scaleH, 2 * scaleH));
         return {
             scaleX: sx * fineSx,
             scaleY: sy * fineSy,
@@ -107323,13 +109768,15 @@ function clipBaseCanvasForOutfit(tctx, width, height, kit, basePartId, outfitPar
     const scaleH = height / 640;
     const scaleW = width / 512;
 
+    const eyeY = baseMeta?.eyeY ?? (204 * scaleH);
     const shoulderY = baseMeta?.shoulderY ?? (340 * scaleH);
     const neckW = baseMeta?.neckW ?? (72 * scaleW);
-    const cutY = Math.round(Math.max(318 * scaleH, shoulderY - 10 * scaleH));
-    const neckHalfW = Math.round(neckW * 0.56 + 6 * scaleW);
+    // 严格从耳垂/下颌线之下、肩斜方肌之上开切（对 v1/v2 全 25 款素体均不切耳且彻底消除底衫露肩穿模）
+    const cutY = Math.round(Math.max(eyeY + 74 * scaleH, Math.min(shoulderY - 40 * scaleH, eyeY + 80 * scaleH)));
+    const neckHalfW = Math.round(neckW * 0.54 + 5 * scaleW);
 
     if (mode === 'rolled_sleeves') {
-        const cuffY = Math.round(488 * scaleH);
+        const cuffY = Math.round(490 * scaleH);
         const collarBotY = Math.round(426 * scaleH);
         const torsoHalfW = Math.round(108 * scaleW);
         tctx.clearRect(0, cutY, Math.max(0, cx - neckHalfW), Math.max(0, cuffY - cutY));
@@ -107339,7 +109786,7 @@ function clipBaseCanvasForOutfit(tctx, width, height, kit, basePartId, outfitPar
     }
 
     if (mode === 'open_collar') {
-        const openHalfW = Math.round(neckW * 0.62 + 22 * scaleW);
+        const openHalfW = Math.round(neckW * 0.62 + 16 * scaleW);
         const neckBottomY = Math.round(442 * scaleH);
         tctx.clearRect(0, cutY, Math.max(0, cx - openHalfW), height - cutY);
         tctx.clearRect(cx + openHalfW, cutY, Math.max(0, width - (cx + openHalfW)), height - cutY);
@@ -107744,7 +110191,7 @@ async function composeSprite(kit, recipe, {
     loadImage = defaultLoadImage,
     createCanvas = defaultCreateCanvas,
 } = {}) {
-    const plan = resolveComposePlan(kit, recipe, { mood, wounds });
+    let plan = resolveComposePlan(kit, recipe, { mood, wounds });
     const diagnostics = [...plan.diagnostics];
 
     if (plan.fallbackToSilhouette) {
@@ -107756,6 +110203,28 @@ async function composeSprite(kit, recipe, {
             drawnLayers: [],
             diagnostics,
         };
+    }
+
+    // 先加载帽子图：加载失败时去掉帽子重新规划，恢复后发与完整前发。
+    const preloaded = new Map();
+    const hatStep = plan.steps.find((s) => isHatGearStep(s));
+    if (hatStep) {
+        try {
+            const hatImg = await loadImage(hatStep.src);
+            if (!hatImg) throw new Error('empty-image');
+            preloaded.set(hatStep, hatImg);
+        } catch (error) {
+            diagnostics.push({
+                code: 'layer-image-load-failed',
+                layerId: hatStep.layerId,
+                src: hatStep.src,
+                required: false,
+                message: String(error?.message || error),
+            });
+            const picks = { ...(recipe?.picks || {}) };
+            delete picks[hatStep.layerId];
+            plan = resolveComposePlan(kit, { ...(recipe || {}), picks }, { mood, wounds });
+        }
     }
 
     if (kit.mode === 'single-layer' && plan.steps.length === 1 && !plan.steps[0].tint) {
@@ -107798,7 +110267,7 @@ async function composeSprite(kit, recipe, {
     for (const step of plan.steps) {
         if (hasHatStep && step.layerId === 'hair_back') continue;
         try {
-            const img = await loadImage(step.src);
+            const img = preloaded.get(step) ?? await loadImage(step.src);
             if (!img) throw new Error('empty-image');
             const isBase = step.layerId === 'base';
             const isOutfit = step.layerId === 'outfit';
@@ -108084,7 +110553,7 @@ function createSpriteKitRegistry({
     cache = null,
     storage = null,
     fetchImpl = typeof fetch === 'function' ? fetch : null,
-    builtinKitIds = ['wasteland-v1', 'tuku1-transition'],
+    builtinKitIds = ['wasteland-v2', 'wasteland-v1', 'tuku1-transition'],
     onChange = null,
 } = {}) {
     const builtinSet = new Set(builtinKitIds);
@@ -108215,7 +110684,8 @@ function createSpriteKitRegistry({
         spriteProvider?.unregisterKit?.(id);
         persistCustomEntries();
         if (getActiveKitId() === id) {
-            setActiveKit('wasteland-v1', { persist: true });
+            const fallbackKitId = spriteProvider?.getKit?.('wasteland-v2')?.kitId === 'wasteland-v2' ? 'wasteland-v2' : 'wasteland-v1';
+            setActiveKit(fallbackKitId, { persist: true });
         } else {
             notifyChange('kit-removed', { kitId: id });
         }
@@ -108292,7 +110762,7 @@ __igsRegister("src/visual/survival/sprite-editor-panel.js", function(module, exp
 // 支持按层重抽、切换多脸型/女性胸型素体与服装/发型/配饰、一键套用脸型推荐配套、调整配色 tint、实时预览，
 // 确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
 const { BASE_TEMPLATE_META } = require("src/survival/sprite/kits.js");
-const { rollRecipe } = require("src/survival/sprite/recipe.js");
+const { checkPartConstraints, rollRecipe, validateRecipeConstraints } = require("src/survival/sprite/recipe.js");
 const { WASTELAND_HAZARD, wastelandRust, wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
 const SPRITE_EDITOR_STYLE_ID = 'igs-survival-sprite-editor-style';
 const SPRITE_EDITOR_ROOT_ID = 'igs-survival-sprite-editor';
@@ -108478,6 +110948,39 @@ function createSpriteEditorPanel({
         return root;
     }
 
+    function isPartAllowedInEditor(layerId, part) {
+        if (!currentKit || !draftRecipe || !part || layerId === 'base') return true;
+        const layerMap = new Map((currentKit.layers || []).map((l) => [l.id, l]));
+        const others = { ...(draftRecipe.picks || {}) };
+        delete others[layerId];
+        return checkPartConstraints(layerId, part, others, layerMap).ok;
+    }
+
+    function sanitizeEditorPicks(picks) {
+        if (!currentKit || !picks) return picks;
+        const next = { ...picks };
+        const layerMap = new Map((currentKit.layers || []).map((l) => [l.id, l]));
+        const baseMeta = resolveBaseMetaForId(next.base);
+        for (const layer of currentKit.layers || []) {
+            if (layer.id === 'base' || layer.hiddenInUi) continue;
+            const pid = next[layer.id];
+            if (!pid) continue;
+            const part = layer.parts?.find((p) => p.id === pid);
+            const others = { ...next };
+            delete others[layer.id];
+            if (!part || !checkPartConstraints(layer.id, part, others, layerMap).ok) {
+                const rec = layer.id === 'outfit' ? baseMeta?.recommendedOutfits : (layer.id === 'hair' ? baseMeta?.recommendedHairs : []);
+                const fallback = (rec || [])
+                    .map((id) => layer.parts?.find((p) => p.id === id))
+                    .find((p) => p && checkPartConstraints(layer.id, p, others, layerMap).ok)
+                    || layer.parts?.find((p) => checkPartConstraints(layer.id, p, others, layerMap).ok);
+                if (fallback && (layer.required || layer.id === 'outfit')) next[layer.id] = fallback.id;
+                else delete next[layer.id];
+            }
+        }
+        return next;
+    }
+
     function resolveBaseMetaForId(partId) {
         const baseLayer = currentKit?.layers?.find((l) => l.id === 'base');
         const part = baseLayer?.parts?.find((p) => p.id === partId) || null;
@@ -108542,7 +111045,10 @@ function createSpriteEditorPanel({
             const emptyLabel = layer.id === 'outfit' ? '贴身背心' : '无';
             const opts = [
                 ...(layer.required ? [] : [`<option value="" ${!curPart ? 'selected' : ''}>${emptyLabel}</option>`]),
-                ...layer.parts.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''}>${escapeHtml(p.label)}</option>`),
+                ...layer.parts.map((p) => {
+                    const allowed = isPartAllowedInEditor(layer.id, p);
+                    return `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''} ${allowed ? '' : 'disabled'}>${escapeHtml(p.label)}${allowed ? '' : '（当前素体不可用）'}</option>`;
+                }),
             ].join('');
 
             let swatchHtml = '';
@@ -108659,6 +111165,14 @@ function createSpriteEditorPanel({
         if (!select || !draftRecipe) return;
         const layerId = select.getAttribute('data-se-layer-select');
         const val = String(select.value || '').trim();
+        if (val && layerId !== 'base' && currentKit) {
+            const layerObj = currentKit.layers?.find((l) => l.id === layerId);
+            const partObj = layerObj?.parts?.find((p) => p.id === val);
+            if (partObj && !isPartAllowedInEditor(layerId, partObj)) {
+                render();
+                return;
+            }
+        }
         const prevMeta = layerId === 'base' ? resolveBaseMetaForId(draftRecipe.picks?.base) : null;
         const nextPicks = { ...(draftRecipe.picks || {}) };
         if (val) nextPicks[layerId] = val;
@@ -108681,7 +111195,7 @@ function createSpriteEditorPanel({
                 }
             }
         }
-        draftRecipe = { ...draftRecipe, picks: nextPicks, body: nextBody };
+        draftRecipe = { ...draftRecipe, picks: sanitizeEditorPicks(nextPicks), body: nextBody };
         await refreshPreview();
     }
 
@@ -108779,6 +111293,9 @@ function createSpriteEditorPanel({
 
     async function saveRecipeOp() {
         if (!currentSurvivorId || !draftRecipe) return { ok: false, reason: 'no-recipe' };
+        if (currentKit && !validateRecipeConstraints(currentKit, draftRecipe).ok) {
+            draftRecipe = { ...draftRecipe, picks: sanitizeEditorPicks(draftRecipe.picks) };
+        }
         if (!draftsStore || typeof draftsStore.enqueueOp !== 'function' || typeof getScope !== 'function') {
             return { ok: false, reason: 'drafts-unavailable' };
         }
@@ -108807,13 +111324,14 @@ function createSpriteEditorPanel({
         return res;
     }
 
-    async function open({ survivorId, survivorName = '', kitId = 'wasteland-v1', recipe = null } = {}) {
+    async function open({ survivorId, survivorName = '', kitId = '', recipe = null } = {}) {
         if (destroyed) return { ok: false, reason: 'destroyed' };
         const el = ensureMounted();
         if (!el) return { ok: false, reason: 'document-unavailable' };
         currentSurvivorId = String(survivorId || 'lead');
         currentSurvivorName = String(survivorName || currentSurvivorId);
-        currentKit = spriteProvider?.getKit?.(kitId) || null;
+        const targetKitId = String(kitId || recipe?.kitId || spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2');
+        currentKit = spriteProvider?.getKit?.(targetKitId) || null;
         if (!currentKit) return { ok: false, reason: 'kit-not-found' };
         draftRecipe = recipe && recipe.picks
             ? structuredClone(recipe)
@@ -109224,7 +111742,7 @@ __igsRegister("src/visual/survival/protagonist-creator.js", function(module, exp
 // 点击开场白「开始求生」后进入；实时调用 spriteProvider.resolveAsync 缝合脸型/年纪/胸型素体 + 身高体型 + 服装 + 发型发色 + 配饰；
 // 确认后提交 start (prologue: true, protagonist) 并直接跳转全屏 IGS 序章寻址流程。
 const { BASE_TEMPLATE_META } = require("src/survival/sprite/kits.js");
-const { rollRecipe } = require("src/survival/sprite/recipe.js");
+const { checkPartConstraints, rollRecipe, validateRecipeConstraints } = require("src/survival/sprite/recipe.js");
 const { describeOccupationStarterPreview } = require("src/survival/survival-starter-deck.js");
 const { describeEffects } = require("src/visual/igs-ui/combat-card-art.js");
 const { WASTELAND_HAZARD, wastelandRust, wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
@@ -109642,16 +112160,17 @@ function createProtagonistCreatorPanel({
     let importStatus = '';
     let rollSeq = 0;
 
+    const defaultKitId = spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2';
     let form = {
         scenario: 'shelter',
         difficulty: 'standard',
         name: '林野',
         occupation: '退役工兵',
         bio: '灰烬历前在工程抢修队服役，习惯先看水源与承重墙。',
-        kitId: 'wasteland-v1',
+        kitId: defaultKitId,
         recipe: {
-            kitId: 'wasteland-v1',
-            kitVersion: '4.0.0',
+            kitId: defaultKitId,
+            kitVersion: defaultKitId === 'wasteland-v2' ? '1.1.0' : '4.0.0',
             seed: 'protagonist-init',
             picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy', gear: 'goggles' },
             palette: { hair: '#231f20' },
@@ -109691,6 +112210,48 @@ function createProtagonistCreatorPanel({
 
     function getKit() {
         return spriteProvider?.getKit?.(form.kitId) || null;
+    }
+
+    function isPartAllowedInCreator(kit, picks, layerId, part) {
+        if (!kit || !part) return true;
+        if (layerId === 'base') return true;
+        const layerMap = new Map((kit.layers || []).map((l) => [l.id, l]));
+        const others = { ...(picks || {}) };
+        delete others[layerId];
+        return checkPartConstraints(layerId, part, others, layerMap).ok;
+    }
+
+    function sanitizeCreatorPicks(kit, picks) {
+        if (!kit || !picks) return picks;
+        const next = { ...picks };
+        const layerMap = new Map((kit.layers || []).map((l) => [l.id, l]));
+        const baseMeta = getCurrentBaseMeta();
+        for (const layer of kit.layers || []) {
+            if (layer.id === 'base' || layer.hiddenInUi) continue;
+            const pid = next[layer.id];
+            if (!pid) continue;
+            const part = layer.parts?.find((p) => p.id === pid);
+            const others = { ...next };
+            delete others[layer.id];
+            if (!part || !checkPartConstraints(layer.id, part, others, layerMap).ok) {
+                const rec = layer.id === 'outfit' ? baseMeta.recommendedOutfits : (layer.id === 'hair' ? baseMeta.recommendedHairs : []);
+                const fallbackRec = (rec || [])
+                    .map((id) => layer.parts?.find((p) => p.id === id))
+                    .find((p) => p && checkPartConstraints(layer.id, p, others, layerMap).ok);
+                const fallbackAny = fallbackRec || layer.parts?.find((p) => checkPartConstraints(layer.id, p, others, layerMap).ok);
+                if (fallbackAny && (layer.required || layer.id === 'outfit')) {
+                    next[layer.id] = fallbackAny.id;
+                } else {
+                    delete next[layer.id];
+                }
+            }
+        }
+        return next;
+    }
+
+    function isChildBase(kit, basePartId) {
+        const basePart = kit?.layers?.find((l) => l.id === 'base')?.parts?.find((p) => p.id === basePartId);
+        return Boolean(basePart && Array.isArray(basePart.tags) && basePart.tags.includes('child'));
     }
 
     function resolveBaseMetaForPart(part) {
@@ -109787,6 +112348,7 @@ function createProtagonistCreatorPanel({
         const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
         const baseMeta = getCurrentBaseMeta();
         const isFem = baseMeta.gender === 'fem';
+        const isChild = isChildBase(kit, form.recipe.picks.base);
         const curBust = form.recipe.body?.bust || baseMeta.defaultBust || 'medium';
         const layersCount = Object.values(form.recipe.picks || {}).filter(Boolean).length + (previewWounds ? 1 : 0);
         const starterDeckPreview = describeOccupationStarterPreview(form.occupation);
@@ -109910,7 +112472,7 @@ function createProtagonistCreatorPanel({
                         <button type="button" class="igs-pc-chip" data-pc-action="pick-build" data-build="${b.id}" data-active="${(form.recipe.body?.build || 'average') === b.id ? '1' : '0'}">体型：${b.label}</button>
                       `).join('')}
                     </div>
-                    ${isFem ? `
+                    ${isFem && !isChild ? `
                       <div class="igs-pc-chips">
                         ${BUST_OPTIONS.map((b) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-bust" data-bust="${b.id}" data-active="${curBust === b.id ? '1' : '0'}">胸型：${b.label}</button>
@@ -109941,9 +112503,10 @@ function createProtagonistCreatorPanel({
                     <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;">
                       <div class="igs-pc-chips">
                         <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="" data-active="${!form.recipe.picks.outfit ? '1' : '0'}">贴身背心</button>
-                        ${outfitLayer.parts.map((p) => `
-                          <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.outfit === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
-                        `).join('')}
+                        ${outfitLayer.parts.map((p) => {
+                          const allowed = isPartAllowedInCreator(kit, form.recipe.picks, 'outfit', p);
+                          return `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.outfit === p.id ? '1' : '0'}" ${allowed ? '' : 'disabled title="当前素体不可选用此服装"'}>${escapeHtml(p.label)}</button>`;
+                        }).join('')}
                       </div>
                       <div class="igs-pc-swatches">
                         <span style="font-size:11.5px;color:#b5a88f;">服色：</span>
@@ -110056,12 +112619,13 @@ function createProtagonistCreatorPanel({
             return;
         }
         if (action === 'apply-face-pairing') {
+            const kit = getKit();
             const meta = getCurrentBaseMeta();
-            form.recipe.picks = {
+            form.recipe.picks = sanitizeCreatorPicks(kit, {
                 ...form.recipe.picks,
                 hair: meta.recommendedHairs?.[0] || form.recipe.picks.hair || 'short',
                 outfit: meta.recommendedOutfits?.[0] || form.recipe.picks.outfit || 'scout',
-            };
+            });
             form.recipe.body = {
                 height: meta.defaultHeight,
                 build: meta.defaultBuild,
@@ -110085,26 +112649,36 @@ function createProtagonistCreatorPanel({
             return;
         }
         if (action === 'pick-occ') {
+            const kit = getKit();
             const occId = btn.getAttribute('data-occ');
             const occ = OCCUPATIONS.find((o) => o.id === occId);
             if (occ) {
                 form.occupation = occ.id;
                 const isFem = getCurrentBaseMeta().gender === 'fem';
-                form.recipe.picks = { ...form.recipe.picks, ...(isFem && occ.femPreset ? occ.femPreset : occ.preset) };
+                form.recipe.picks = sanitizeCreatorPicks(kit, { ...form.recipe.picks, ...(isFem && occ.femPreset ? occ.femPreset : occ.preset) });
                 render();
                 await refreshPreview();
             }
             return;
         }
         if (action === 'pick-part') {
+            const kit = getKit();
             const layer = btn.getAttribute('data-layer');
             const part = btn.getAttribute('data-part') || '';
             if (!layer) return;
+            if (part && layer !== 'base' && kit) {
+                const layerObj = kit.layers?.find((l) => l.id === layer);
+                const partObj = layerObj?.parts?.find((p) => p.id === part);
+                if (partObj && !isPartAllowedInCreator(kit, form.recipe.picks, layer, partObj)) {
+                    statusMessage = '当前素体不可选用该部件。';
+                    render();
+                    return;
+                }
+            }
             const prevGender = layer === 'base' ? getCurrentBaseMeta().gender : '';
             if (!part) delete form.recipe.picks[layer];
             else form.recipe.picks[layer] = part;
             if (layer === 'base') {
-                const kit = getKit();
                 const partObj = kit?.layers?.find((l) => l.id === 'base')?.parts?.find((p) => p.id === part);
                 const meta = partObj ? resolveBaseMetaForPart(partObj) : BASE_TEMPLATE_META[part];
                 if (meta) {
@@ -110121,6 +112695,7 @@ function createProtagonistCreatorPanel({
                     }
                     if (part === 'masc_older') form.recipe.palette = { ...(form.recipe.palette || {}), hair: '#7f8389' };
                 }
+                form.recipe.picks = sanitizeCreatorPicks(kit, form.recipe.picks);
             }
             render();
             await refreshPreview();
@@ -112679,6 +115254,8 @@ function createSurvivalIgsHud({
     let toolbarSlot = null;
     let destroyed = false;
     let overlayTracked = false;
+    let wantToolbarSlot = false;
+    let isRendering = false;
     let establishModalOpen = false;
     let lastView = null;
     let wasEstablished = null;
@@ -112759,11 +115336,13 @@ function createSurvivalIgsHud({
 
     function syncNativeToolbarSlot(ov) {
         if (destroyed || !ov) {
+            wantToolbarSlot = false;
             removeToolbarSlot();
             return;
         }
         const ctrlBar = ov.querySelector?.('#igs-ctrl-bar');
         if (!ctrlBar) {
+            wantToolbarSlot = false;
             removeToolbarSlot();
             return;
         }
@@ -112795,6 +115374,7 @@ function createSurvivalIgsHud({
             buttons.push(`<button type="button" class="igs-st-btn" data-sh-action="enter-fullscreen" title="切换至全屏 IGS">全屏</button>`);
         }
 
+        wantToolbarSlot = buttons.length > 0;
         if (!buttons.length) {
             removeToolbarSlot();
             return;
@@ -112818,35 +115398,43 @@ function createSurvivalIgsHud({
     }
 
     function render() {
-        ensureStyle();
-        const ov = getActiveOverlay();
-        const auth = lastView?.preview || lastView?.authoritative || null;
-        const unlock = getCampUnlockStatus(auth);
-        const slotName = auth?.clock?.slotName || '清晨';
+        if (destroyed || isRendering) return;
+        isRendering = true;
+        try {
+            ensureStyle();
+            const ov = getActiveOverlay();
+            const auth = lastView?.preview || lastView?.authoritative || null;
+            const unlock = getCampUnlockStatus(auth);
+            const slotName = auth?.clock?.slotName || '清晨';
 
-        if (ov) {
-            applyFallbackStageBackground(auth, unlock.unlocked, slotName);
-            syncNativeToolbarSlot(ov);
-        } else {
-            removeToolbarSlot();
-        }
+            if (ov) {
+                applyFallbackStageBackground(auth, unlock.unlocked, slotName);
+                syncNativeToolbarSlot(ov);
+            } else {
+                wantToolbarSlot = false;
+                removeToolbarSlot();
+            }
 
-        const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen);
-        const el = hasTransientOverlay ? ensureModalRoot() : root;
-        if (!el) return;
-        el.setAttribute('data-visible', hasTransientOverlay ? '1' : '0');
-        if (!hasTransientOverlay) {
-            if (el.innerHTML) el.innerHTML = '';
-            return;
-        }
+            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen);
+            const el = hasTransientOverlay ? ensureModalRoot() : root;
+            if (!el) return;
+            const nextVisible = hasTransientOverlay ? '1' : '0';
+            if (el.getAttribute('data-visible') !== nextVisible) {
+                el.setAttribute('data-visible', nextVisible);
+            }
+            if (!hasTransientOverlay) {
+                if (el.innerHTML) el.innerHTML = '';
+                return;
+            }
 
-        if (prologuePending) {
-            const p = prologuePending.protagonist || {};
-            const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
-            const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
-            const isErr = prologuePending.status === 'error';
-            const waitBg = matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false });
-            el.innerHTML = `
+            let nextHtml = '';
+            if (prologuePending) {
+                const p = prologuePending.protagonist || {};
+                const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
+                const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
+                const isErr = prologuePending.status === 'error';
+                const waitBg = matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false });
+                nextHtml = `
               <div class="igs-sh-prologue-wait" data-prologue-status="${isErr ? 'error' : 'generating'}">
                 ${waitBg?.url ? `<img class="igs-sh-pw-bg" src="${escapeHtml(waitBg.url)}" alt="" />` : ''}
                 <div class="igs-sh-pw-card">
@@ -112877,11 +115465,9 @@ function createSurvivalIgsHud({
                 </div>
               </div>
             `;
-            return;
-        }
-
-        const defaultCampName = lastView?.config?.scenarios?.[auth?.startConfig?.scenario]?.name || '旧砖窖避难所';
-        el.innerHTML = `
+            } else {
+                const defaultCampName = lastView?.config?.scenarios?.[auth?.startConfig?.scenario]?.name || '旧砖窖避难所';
+                nextHtml = `
           ${turnPending ? `
             <div class="igs-sh-banner" data-turn-pending="${escapeHtml(turnPending.status || 'generating')}" style="${turnPending.status === 'error' ? 'border-color:rgba(223,106,84,0.85);background:rgba(82,24,18,0.94);' : 'border-color:rgba(227,174,47,0.85);background:rgba(38,28,16,0.95);'}">
               <span>${turnPending.status === 'error'
@@ -112922,6 +115508,13 @@ function createSurvivalIgsHud({
             </div>
           ` : ''}
         `;
+            }
+            if (el.innerHTML !== nextHtml) {
+                el.innerHTML = nextHtml;
+            }
+        } finally {
+            isRendering = false;
+        }
     }
 
     async function handleActionClick(ev) {
@@ -113071,16 +115664,27 @@ function createSurvivalIgsHud({
         }
     }
 
+    function isOwnNode(node) {
+        if (!node) return false;
+        if (root && (node === root || (typeof root.contains === 'function' && root.contains(node)))) return true;
+        if (toolbarSlot && (node === toolbarSlot || (typeof toolbarSlot.contains === 'function' && toolbarSlot.contains(node)))) return true;
+        return false;
+    }
+
     function startObserving() {
         const d = doc();
         if (!d || typeof MutationObserver !== 'function') return;
-        observer = new MutationObserver(() => {
+        observer = new MutationObserver((records) => {
+            if (destroyed || isRendering) return;
+            if (Array.isArray(records) && records.length > 0 && records.every((r) => isOwnNode(r.target))) {
+                return;
+            }
             const nowOv = Boolean(getActiveOverlay());
             if (nowOv !== overlayTracked) {
                 overlayTracked = nowOv;
                 if (nowOv) void refresh();
                 else render();
-            } else if (nowOv && !d.getElementById(IGS_TOOLBAR_SLOT_ID)) {
+            } else if (nowOv && wantToolbarSlot && !d.getElementById(IGS_TOOLBAR_SLOT_ID)) {
                 render();
             }
         });
@@ -152135,6 +154739,7 @@ function createCampPanel({
     let activeEventModalId = null;
     let storyTurnInFlight = false;
     let selectedExpSquad = ['lead'];
+    const pendingDepartIds = new Set();
     const ledExpUi = new Map(); // expId -> { rallying, generating, needsCommand, lastReadTurnId, lastError }
     const delegatedTimers = new Map(); // expId -> { startedAt, durationMs, pct, tickTimer, doneTimer, settling }
     let prevActiveExpIds = new Set();
@@ -152777,6 +155382,7 @@ function createCampPanel({
                 st.lastReadTurnId = lastView?.snapshot?.headTurnId || st.lastReadTurnId;
                 ledExpUi.set(expId, st);
             }
+            close();
             if (typeof onOpenReader === 'function') {
                 await onOpenReader({ expeditionId: expId || undefined });
             }
@@ -152824,6 +155430,7 @@ function createCampPanel({
             // 1. 先切回 2.5D 据点地图页面（绝不直接跳转 IGS），让玩家亲眼看到小人集结与离开！
             activeTab = 'build';
             selectedExpSquad = selectedExpSquad.filter((id) => !squad.includes(id));
+            for (const id of squad) pendingDepartIds.add(id);
 
             // 2. 启动「集结 -> 离开」两段式动画
             const rallyMs = departureAnimMs?.rallyMs ?? 1200;
@@ -152854,7 +155461,12 @@ function createCampPanel({
             });
 
             // 3. 写入 expedition-depart 账本草稿
-            const res = await enqueueCampOp(op, `${mode === 'led' ? '主角带队' : '外派小队'}正在集结前往「${destName}」…`);
+            let res;
+            try {
+                res = await enqueueCampOp(op, `${mode === 'led' ? '主角带队' : '外派小队'}正在集结前往「${destName}」…`);
+            } finally {
+                for (const id of squad) pendingDepartIds.delete(id);
+            }
             if (!res.ok) {
                 ledExpUi.delete(expId);
                 return;
@@ -152940,7 +155552,7 @@ function createCampPanel({
                 await spriteEditor.open({
                     survivorId: surv.id,
                     survivorName: surv.name,
-                    kitId: surv.recipe?.kitId || 'wasteland-v1',
+                    kitId: surv.recipe?.kitId || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2',
                     recipe: surv.recipe || null,
                 });
             }
@@ -153918,6 +156530,9 @@ function createCampPanel({
             ? roaming.sync({ camp, survivors: preview.survivors, expeditions: preview.expeditions, lotCoords })
             : [];
         const activeExpeditions = Object.values(preview?.expeditions?.byId || {}).filter((e) => e && e.status === 'active');
+        const mapExpeditions = pendingDepartIds.size > 0
+            ? [...activeExpeditions, { expId: '__pending_depart__', status: 'active', squad: Array.from(pendingDepartIds) }]
+            : activeExpeditions;
         const ledExpeditionUiObj = {};
         for (const [k, v] of ledExpUi.entries()) ledExpeditionUiObj[k] = { ...v };
         const activeSpecialEvents = listActiveSpecialEvents(preview);
@@ -153938,7 +156553,7 @@ function createCampPanel({
                           portraitUrls,
                           clock,
                           roamers: roamerSnapshot,
-                          activeExpeditions,
+                          activeExpeditions: mapExpeditions,
                           ledExpeditionUiState: ledExpeditionUiObj,
                           delegatedProgressMap: delegatedTimers,
                           specialEvents: activeSpecialEvents,
@@ -155575,16 +158190,16 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
             });
             applyDomPositions();
             if (typeof onPhaseChange === 'function') onPhaseChange('depart');
-
-            scheduleOneShot(() => {
-                ids.forEach((id) => {
-                    const actor = actors.get(id);
-                    if (actor && actor.phase === 'depart') actors.delete(id);
-                });
-                applyDomPositions();
-                if (typeof onComplete === 'function') onComplete();
-            }, departMs);
         }, rallyMs);
+
+        scheduleOneShot(() => {
+            ids.forEach((id) => {
+                const actor = actors.get(id);
+                if (actor && (actor.phase === 'depart' || actor.phase === 'rally')) actors.delete(id);
+            });
+            applyDomPositions();
+            if (typeof onComplete === 'function') onComplete();
+        }, rallyMs + departMs);
     }
 
     // 播放探险归队小人从南路走回营地的动画
@@ -160292,6 +162907,11 @@ function createIgsReaderHost(options = {}) {
             : async () => ({ ok: false, reason: 'missing-send-handler' });
         let result;
         if (zeroLayerMode) {
+            // 零层提交后立即清空输入框，避免生成期间与重渲染时旧输入残留在底部输入框内；仅失败时恢复以便重试。
+            current.inputValue = '';
+            if (current.dom && current.dom.input) {
+                current.dom.input.value = '';
+            }
             try {
                 result = (await send(nextText)) || { ok: true };
             } catch (err) {
@@ -160303,9 +162923,18 @@ function createIgsReaderHost(options = {}) {
                 isActive: () => state.activeReader === current, global: options.global || globalThis,
             });
         }
-        if (state.activeReader !== current) return { ok: result.ok !== false, sent: result.ok !== false, text: nextText, result };
+        if (state.activeReader !== current) {
+            if (result.ok !== false && state.activeReader) {
+                if (state.activeReader.inputValue === nextText) state.activeReader.inputValue = '';
+                if (state.activeReader.dom && state.activeReader.dom.input && state.activeReader.dom.input.value === nextText) {
+                    state.activeReader.dom.input.value = '';
+                }
+            }
+            return { ok: result.ok !== false, sent: result.ok !== false, text: nextText, result };
+        }
         if (result.ok === false) {
             if (zeroLayerMode) {
+                current.inputValue = nextText;
                 exitEmbeddedLoading();
                 writeToast(result.guidance || result.message || result.reason || '发送失败');
             } else {
@@ -163974,6 +166603,7 @@ ${row.key}`;
             }
             const mapPanel = state.activeReader.dom?.mapController;
             const recordPanel = state.activeReader.dom?.recordController;
+            const dbPanel = state.activeReader.dom?.dbController;
             const combatPanel = state.activeReader.dom?.combatController;
             const deckPanel = state.activeReader.dom?.combatDeckController;
             const originPage = state.activeReader.dom?.originPageController;
@@ -163984,12 +166614,12 @@ ${row.key}`;
                 } else if (['ArrowLeft', 'ArrowRight', ' '].includes(event.key)) event.stopPropagation?.();
                 return;
             }
-            if (mapPanel?.isOpen() || recordPanel?.isOpen() || combatPanel?.isOpen() || deckPanel?.isOpen()) {
+            if (mapPanel?.isOpen() || recordPanel?.isOpen() || dbPanel?.isOpen?.() || combatPanel?.isOpen() || deckPanel?.isOpen()) {
                 if (event.key === 'Escape') {
                     event.preventDefault(); event.stopPropagation?.();
                     // 战斗面板里有选中的牌 / 技能时，Esc 先撤销选中，再按一次才关闭面板。
                     // 物品大图开着时 Esc 只收起大图，再按一次才关面板。
-                    if (closeItemImageViewer(doc)) { /* 已收起物品大图 */ } else if (combatPanel?.isOpen()) { if (!combatPanel.cancelSelection?.()) combatPanel.close(); } else if (deckPanel?.isOpen()) deckPanel.close(); else if (mapPanel?.isOpen()) mapPanel.close(); else recordPanel.close();
+                    if (closeItemImageViewer(doc)) { /* 已收起物品大图 */ } else if (combatPanel?.isOpen()) { if (!combatPanel.cancelSelection?.()) combatPanel.close(); } else if (deckPanel?.isOpen()) deckPanel.close(); else if (dbPanel?.isOpen?.()) dbPanel.close(); else if (mapPanel?.isOpen()) mapPanel.close(); else recordPanel.close();
                 } else if (['ArrowLeft', 'ArrowRight', ' '].includes(event.key)) event.stopPropagation?.();
                 return;
             }
@@ -218739,7 +221369,7 @@ function createDbPanelController(doc, global) {
         });
     }
 
-    return { open, close, toggle };
+    return { open, close, toggle, isOpen: () => Boolean(root) };
 }
 
 function esc(str) {

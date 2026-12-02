@@ -3,11 +3,11 @@ import { selectRecordTables } from './record-tables.js';
 export const INVENTORY_LOST_MARK = '已丢失';
 
 const FIELDS = Object.freeze({
-    diary: { author: ['写作角色', '作者', '角色'], chapterTitle: ['篇名', '日记标题', '标题', '主题', '名称'], title: ['写作角色', '角色', '标题', '日记标题', '名称', '主题'], date: ['发生时间', '发生日期', '日期', '时间', '记录时间'], body: ['正文', '内容', '日记内容', '记录', '描述'], related: ['关联角色', '相关角色', '对象'] },
+    diary: { author: ['写作角色', '作者', '角色'], chapterTitle: ['篇名', '日记标题', '标题', '主题', '名称', '概览'], title: ['写作角色', '角色', '标题', '日记标题', '名称', '主题', '概览', '编码索引'], date: ['发生时间', '发生日期', '日期', '时间', '记录时间', '时间跨度'], body: ['正文', '内容', '日记内容', '记录', '描述', '纪要'], related: ['关联角色', '相关角色', '对象'] },
     inventory: { title: ['物品名称', '名称', '物品', '道具名称', '装备名称'], quantity: ['数量', '数目', '个数', '数量值', 'amount', 'count'], category: ['类别', '分类', '类型', '种类', '物品类别', '物品类型'], status: ['状态', '物品状态', '使用状态'] },
 });
 
-const DIARY_CORE_FIELDS = new Set(['写作角色', '作者', '角色', '篇名', '标题', '日记标题', '名称', '主题', '发生时间', '发生日期', '日期', '时间', '记录时间', '正文', '内容', '日记内容', '记录', '描述', '关联角色', '相关角色', '对象']);
+const DIARY_CORE_FIELDS = new Set(['写作角色', '作者', '角色', '篇名', '标题', '日记标题', '名称', '主题', '概览', '发生时间', '发生日期', '日期', '时间', '记录时间', '时间跨度', '正文', '内容', '日记内容', '记录', '描述', '纪要', '关联角色', '相关角色', '对象']);
 const INVENTORY_TITLE_FIELDS = new Set(['物品名称', '名称', '物品', '道具名称', '装备名称']);
 const INVENTORY_QUANTITY_FIELDS = new Set(['数量', '数目', '个数', '数量值', 'amount', 'count']);
 const INVENTORY_CATEGORY_FIELDS = new Set(FIELDS.inventory.category);

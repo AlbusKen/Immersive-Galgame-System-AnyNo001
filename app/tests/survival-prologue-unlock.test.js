@@ -325,3 +325,62 @@ test('UI flow: already-unlocked started chat auto-transforms ST floor 0 into emb
         dom.window.close();
     }
 });
+
+test('P0 regression: survival-igs-hud does NOT infinite-loop MutationObserver on Turn 0 fullscreen prologue wait, and resolves NPC gender from narrative clues', async () => {
+    const cfg = getSampleConfig();
+    const dom = new JSDOM(`<!doctype html><html><body>
+      <div id="igs-overlay"><div id="igs-ctrl-bar"></div><div id="igs-bg"></div></div>
+    </body></html>`, { url: 'http://127.0.0.1:8000/' });
+
+    const t1 = {
+        turnId: 't-gender-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: '向前打招呼',
+        body: '[igs-scene:旧砖窖废墟|清晨|阴]\n[igs-char:陶青山|警惕|一个满脸胡茬的中年汉子陶青山握紧铁棍站起身，低声打量着你。]',
+    };
+    const { api: fakeAcu } = makeFakeZeroLayerEnv([t1]);
+    dom.window.AutoCardUpdaterAPI = fakeAcu;
+
+    const appApi = bootstrapSurvivalIGS({
+        global: dom.window,
+        indexedDB: null,
+        startupDelayMs: 0,
+        autoAttachMagicWand: false,
+        autoAttachExplorationPill: false,
+        survivalConfig: cfg,
+    });
+
+    try {
+        // 1. 触发 Turn 0 序章等待遮罩（此时按钮数为 0，不会挂载 toolbar slot）
+        let mutationCount = 0;
+        const probe = new dom.window.MutationObserver(() => { mutationCount += 1; });
+        probe.observe(dom.window.document.documentElement, { childList: true, subtree: true });
+
+        appApi.survivalIgsHud.setProloguePending({
+            status: 'generating',
+            scenario: 'shelter',
+            difficulty: 'standard',
+            protagonist: { name: '林野', occupation: '荒原斥候' },
+        });
+        await waitTicks(120);
+        probe.disconnect();
+
+        assert.ok(mutationCount < 10, `prologue waiting overlay must NOT trigger infinite MutationObserver loop (got ${mutationCount} mutations)`);
+        assert.ok(dom.window.document.querySelector('.igs-sh-prologue-wait'), 'prologue wait card rendered cleanly');
+
+        appApi.survivalIgsHud.setProloguePending(null);
+
+        // 2. 首次登场的男性 NPC 陶青山应按正文线索匹配男性素体而非随机成女性
+        await appApi.logicalSource.read({ force: true });
+        const resolved = dom.window.__IGS_SURVIVAL_SPRITE_RESOLVE__('陶青山', '警惕', {});
+        assert.ok(resolved && resolved.url, 'resolved sprite must have url');
+        assert.ok(
+            resolved.url.includes('/bases/male_') || resolved.url.includes('base-masc'),
+            `male NPC 陶青山 must resolve to male base, got: ${resolved.url}`,
+        );
+    } finally {
+        await appApi.shutdown();
+        dom.window.close();
+    }
+});

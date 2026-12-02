@@ -123,8 +123,11 @@ const withSurvivalCamp = withStickers.replace(SURVIVAL_CAMP_ASSET_RE, (_match, f
 const SURVIVAL_SPRITE_ASSET_RE = /(?:\.\.?\/)+assets\/survival-sprite\/([\w.-]+\.webp)/g;
 const withSurvivalSprite = withSurvivalCamp.replace(SURVIVAL_SPRITE_ASSET_RE, (_match, file) => `./survival-sprite/${file}`);
 
+const SURVIVAL_SPRITE_V2_ASSET_RE = /(?:\.\.?\/)+assets\/survival-sprite-v2\//g;
+const withSurvivalSpriteV2 = withSurvivalSprite.replace(SURVIVAL_SPRITE_V2_ASSET_RE, './survival-sprite-v2/');
+
 const SURVIVAL_BG_ASSET_RE = /(?:\.\.?\/)+assets\/survival-bg\/([\w.-]+\.webp)/g;
-const withSurvivalBg = withSurvivalSprite.replace(SURVIVAL_BG_ASSET_RE, (_match, file) => `./survival-bg/${file}`);
+const withSurvivalBg = withSurvivalSpriteV2.replace(SURVIVAL_BG_ASSET_RE, (_match, file) => `./survival-bg/${file}`);
 
 for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg']) {
     const srcDir = path.join(appRoot, 'assets', folder);
@@ -135,6 +138,26 @@ for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg']) {
             if (!entry.isFile() || !entry.name.endsWith('.webp')) continue;
             fs.copyFileSync(path.join(srcDir, entry.name), path.join(dstDir, entry.name));
         }
+    }
+}
+
+// 随包复制 wasteland-v2 完整多层立绘素材（110 张精修 PNG + sprite-kit.json）
+{
+    const v2Src = path.join(appRoot, 'assets', 'survival-sprite-v2');
+    const v2Dst = path.join(distRoot, 'survival-sprite-v2');
+    if (fs.existsSync(v2Src)) {
+        const copyV2Tree = (from, to) => {
+            fs.mkdirSync(to, { recursive: true });
+            for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+                const sp = path.join(from, entry.name);
+                const dp = path.join(to, entry.name);
+                if (entry.isDirectory()) copyV2Tree(sp, dp);
+                else if (entry.isFile() && (entry.name.endsWith('.png') || entry.name.endsWith('.json') || entry.name.endsWith('.webp'))) {
+                    fs.copyFileSync(sp, dp);
+                }
+            }
+        };
+        copyV2Tree(v2Src, v2Dst);
     }
 }
 

@@ -6,13 +6,16 @@ import {
     favorTierLimits,
     stageOf,
 } from '../scene/stats/stat-favor.js';
-import { buildWastelandV1Kit } from './sprite/kits.js';
+import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { rollRecipe } from './sprite/recipe.js';
 
-let cachedDefaultSpriteKit = null;
-function getDefaultSpriteKit() {
-    if (!cachedDefaultSpriteKit) cachedDefaultSpriteKit = buildWastelandV1Kit();
-    return cachedDefaultSpriteKit;
+const cachedSpriteKits = new Map();
+function getSpriteKitById(kitId = 'wasteland-v2') {
+    const id = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    if (!cachedSpriteKits.has(id)) {
+        cachedSpriteKits.set(id, id === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit());
+    }
+    return cachedSpriteKits.get(id);
 }
 
 export const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
@@ -597,18 +600,19 @@ export async function joinSurvivorNarrativeTable(survivorsState, readTableFn) {
     };
 }
 
-export function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', seed = 'companion' } = {}) {
+export function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', seed = 'companion', kitId = 'wasteland-v2' } = {}) {
+    const targetKitId = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
     const appearanceText = [roleTitle, appearance, name].filter(Boolean).join('，');
     try {
-        const rolled = rollRecipe(getDefaultSpriteKit(), {
+        const rolled = rollRecipe(getSpriteKitById(targetKitId), {
             seed: `${seed}|${name}|${roleTitle}`,
             appearanceText,
         });
         if (rolled?.ok && rolled.recipe) return rolled.recipe;
     } catch { /* fallback below */ }
     return {
-        kitId: 'wasteland-v1',
-        kitVersion: '4.0.0',
+        kitId: targetKitId,
+        kitVersion: targetKitId === 'wasteland-v1' ? '4.0.0' : '2.0.0',
         seed: `${seed}|${name}`,
         picks: { base: 'masc_young', outfit: 'engineer', hair: 'short', gear: 'scarf' },
         palette: { hair: '#2c2520' },
@@ -628,6 +632,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     const byId = state.survivors.byId || {};
     const leadName = String(byId.lead?.name || '').trim();
     const sessionSeed = String(state.startConfig?.seed || 'default');
+    const configuredKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
 
     for (const tag of Array.isArray(tags) ? tags : []) {
         const kind = String(tag?.kind || '').toLowerCase();
@@ -659,7 +664,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
                 name,
                 status: kind === 'meet' ? 'wild' : 'member',
                 roleTitle,
-                recipe: deriveCompanionRecipeFromText({ name, roleTitle, appearance, seed: `${sessionSeed}|${generatedId}` }),
+                recipe: deriveCompanionRecipeFromText({ name, roleTitle, appearance, seed: `${sessionSeed}|${generatedId}`, kitId: configuredKitId }),
                 favor: kind === 'meet' ? 10 : 25,
                 trust: kind === 'meet' ? 8 : 20,
             });
@@ -671,7 +676,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         if (appearance) surv.appearance = appearance;
         if (bio) surv.bio = bio;
         if (!surv.recipe) {
-            surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance: surv.appearance, seed: `${sessionSeed}|${surv.id}` });
+            surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance: surv.appearance, seed: `${sessionSeed}|${surv.id}`, kitId: configuredKitId });
         }
 
         if (kind === 'meet') {

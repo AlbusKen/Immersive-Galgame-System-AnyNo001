@@ -274,7 +274,7 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
             else if (bust === 'full') sx *= 1.03;
         }
         const sy = 1.0 + (sx - 1.0) * 0.28;
-        const dy = Math.round(clamp((baseMeta.shoulderY - ref.shoulderY) * 0.65, -12 * scaleH, 10 * scaleH));
+        const dy = Math.round(clamp((baseMeta.shoulderY - ref.shoulderY) * 0.65, -12 * scaleH, 2 * scaleH));
         return {
             scaleX: sx * fineSx,
             scaleY: sy * fineSy,
@@ -380,13 +380,15 @@ function clipBaseCanvasForOutfit(tctx, width, height, kit, basePartId, outfitPar
     const scaleH = height / 640;
     const scaleW = width / 512;
 
+    const eyeY = baseMeta?.eyeY ?? (204 * scaleH);
     const shoulderY = baseMeta?.shoulderY ?? (340 * scaleH);
     const neckW = baseMeta?.neckW ?? (72 * scaleW);
-    const cutY = Math.round(Math.max(318 * scaleH, shoulderY - 10 * scaleH));
-    const neckHalfW = Math.round(neckW * 0.56 + 6 * scaleW);
+    // 严格从耳垂/下颌线之下、肩斜方肌之上开切（对 v1/v2 全 25 款素体均不切耳且彻底消除底衫露肩穿模）
+    const cutY = Math.round(Math.max(eyeY + 74 * scaleH, Math.min(shoulderY - 40 * scaleH, eyeY + 80 * scaleH)));
+    const neckHalfW = Math.round(neckW * 0.54 + 5 * scaleW);
 
     if (mode === 'rolled_sleeves') {
-        const cuffY = Math.round(488 * scaleH);
+        const cuffY = Math.round(490 * scaleH);
         const collarBotY = Math.round(426 * scaleH);
         const torsoHalfW = Math.round(108 * scaleW);
         tctx.clearRect(0, cutY, Math.max(0, cx - neckHalfW), Math.max(0, cuffY - cutY));
@@ -396,7 +398,7 @@ function clipBaseCanvasForOutfit(tctx, width, height, kit, basePartId, outfitPar
     }
 
     if (mode === 'open_collar') {
-        const openHalfW = Math.round(neckW * 0.62 + 22 * scaleW);
+        const openHalfW = Math.round(neckW * 0.62 + 16 * scaleW);
         const neckBottomY = Math.round(442 * scaleH);
         tctx.clearRect(0, cutY, Math.max(0, cx - openHalfW), height - cutY);
         tctx.clearRect(cx + openHalfW, cutY, Math.max(0, width - (cx + openHalfW)), height - cutY);
@@ -802,7 +804,7 @@ export async function composeSprite(kit, recipe, {
     loadImage = defaultLoadImage,
     createCanvas = defaultCreateCanvas,
 } = {}) {
-    const plan = resolveComposePlan(kit, recipe, { mood, wounds });
+    let plan = resolveComposePlan(kit, recipe, { mood, wounds });
     const diagnostics = [...plan.diagnostics];
 
     if (plan.fallbackToSilhouette) {
@@ -814,6 +816,28 @@ export async function composeSprite(kit, recipe, {
             drawnLayers: [],
             diagnostics,
         };
+    }
+
+    // 先加载帽子图：加载失败时去掉帽子重新规划，恢复后发与完整前发。
+    const preloaded = new Map();
+    const hatStep = plan.steps.find((s) => isHatGearStep(s));
+    if (hatStep) {
+        try {
+            const hatImg = await loadImage(hatStep.src);
+            if (!hatImg) throw new Error('empty-image');
+            preloaded.set(hatStep, hatImg);
+        } catch (error) {
+            diagnostics.push({
+                code: 'layer-image-load-failed',
+                layerId: hatStep.layerId,
+                src: hatStep.src,
+                required: false,
+                message: String(error?.message || error),
+            });
+            const picks = { ...(recipe?.picks || {}) };
+            delete picks[hatStep.layerId];
+            plan = resolveComposePlan(kit, { ...(recipe || {}), picks }, { mood, wounds });
+        }
     }
 
     if (kit.mode === 'single-layer' && plan.steps.length === 1 && !plan.steps[0].tint) {
@@ -856,7 +880,7 @@ export async function composeSprite(kit, recipe, {
     for (const step of plan.steps) {
         if (hasHatStep && step.layerId === 'hair_back') continue;
         try {
-            const img = await loadImage(step.src);
+            const img = preloaded.get(step) ?? await loadImage(step.src);
             if (!img) throw new Error('empty-image');
             const isBase = step.layerId === 'base';
             const isOutfit = step.layerId === 'outfit';

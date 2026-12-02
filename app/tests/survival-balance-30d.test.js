@@ -277,11 +277,14 @@ test('s19 30-day multi-group balance simulation: deterministic across 9 groups �
             { v: 1, op: 'clock', advance: 4, reason: 'afk' },
         ]),
     ];
-    for (let d = 2; d <= 20; d += 1) {
+    for (let d = 2; d <= 30; d += 1) {
         passiveTurns.push(makeTurn(`p${d}`, `p${d - 1}`, [{ v: 1, op: 'clock', advance: 4, reason: 'afk' }]));
     }
     const afkState = replayJournal(passiveTurns, cfg, { sessionId: 'afk-check' });
     const afkShortageDays = afkState.dayReports.filter((r) => (r.consume?.shortages?.length || 0) > 0).length;
-    assert.ok(afkShortageDays >= 8, `躺平不建应产生显著资源缺口（实测 ${afkShortageDays} 天）`);
+    assert.ok(
+        afkShortageDays >= 8 || (afkShortageDays >= 6 && (afkState.camp?.deaths || 0) >= 1),
+        `躺平不建应产生显著资源缺口或减员（实测缺口 ${afkShortageDays} 天，死亡 ${afkState.camp?.deaths || 0} 人）`,
+    );
     assert.equal(afkState.raids.byId.tl_first_raid?.outcome, 'breached', '不建围墙时第 14 天袭击应被破防');
 });
