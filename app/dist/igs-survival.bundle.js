@@ -13473,8 +13473,8 @@ html[${L}="1"] .acu-zero-layer-body {
                   ${Qr}
                   ${ur||gt.status==="wild"?`
                     <div class="igs-camp-kv-row igs-camp-surv-actions">
-                      ${ur?`<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="interact-survivor" data-survivor-id="${H(gt.id)}" data-location-label="营火旁" ${xt?'disabled title="外出探险中"':""}>互动</button>`:""}
-                      ${ur?`<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${H(gt.id)}" ${xt?'disabled title="外出探险中"':""}>${be===gt.id?"收起私聊":"私聊"}</button>`:""}
+                      ${ur?`<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="interact-survivor" data-survivor-id="${H(gt.id)}" data-location-label="营火旁" ${xt?'disabled title="外出探险中"':""}>触发事件</button>`:""}
+                      ${ur?`<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${H(gt.id)}" ${xt?'disabled title="外出探险中"':""}>${be===gt.id?"收起对话":"聊一聊"}</button>`:""}
                       ${gt.status==="wild"?`<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${H(gt.id)}">招募</button>`:""}
                     </div>
                   `:""}
@@ -13499,8 +13499,8 @@ html[${L}="1"] .acu-zero-layer-body {
                   ${Va.appearance||Va.spriteDesc?`<div class="igs-camp-op-appearance">${H(Va.appearance||Va.spriteDesc)}</div>`:""}
                   ${$a?`
                     <div class="igs-camp-op-actions">
-                      <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-survivor" data-survivor-id="${H(Va.id)}" data-location-label="营火旁" ${xt?"disabled":""}>当面互动</button>
-                      <button type="button" class="igs-camp-btn" data-camp-action="open-npc-chat" data-survivor-id="${H(Va.id)}" ${xt?"disabled":""}>${be===Va.id?"收起私聊":"发起私聊"}</button>
+                      <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-survivor" data-survivor-id="${H(Va.id)}" data-location-label="营火旁" ${xt?"disabled":""}>触发事件</button>
+                      <button type="button" class="igs-camp-btn" data-camp-action="open-npc-chat" data-survivor-id="${H(Va.id)}" ${xt?"disabled":""}>${be===Va.id?"收起对话":"聊一聊"}</button>
                     </div>
                   `:""}
                 </div>
@@ -13508,7 +13508,7 @@ html[${L}="1"] .acu-zero-layer-body {
             `}let St="";if(!xt&&be&&Ca?.survivors?.byId?.[be]){const gt=Ca.survivors.byId[be],At=ne?.getThread?.(be),qt=Array.isArray(At?.messages)?At.messages:[];St=`
               <div class="igs-camp-chat-box" data-camp-npc-chat="${H(be)}">
                 <div class="igs-camp-section-head">
-                  <span class="igs-camp-section-title">私聊 · ${H(gt.name)}</span>
+                  <span class="igs-camp-section-title">聊一聊 · ${H(gt.name)}</span>
                   <span class="igs-camp-tag" data-tone="accent">好感 ${gt.dims?.好感??0}</span>
                 </div>
                 <div class="igs-camp-chat-log">
@@ -13584,7 +13584,7 @@ html[${L}="1"] .acu-zero-layer-body {
                 </div>
                 <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="interact-cycle-greeting">换一句</button>
-                  ${Zt?'<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="sync-and-open-reader">巡视据点</button>':'<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-deep-start">深入互动</button>'}
+                  ${Zt?'<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="sync-and-open-reader">巡视据点</button>':'<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-deep-start">触发事件</button>'}
                 </div>
               </div>
             </div>

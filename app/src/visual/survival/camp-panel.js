@@ -2098,8 +2098,8 @@ export function createCampPanel({
                   ${traitLine}
                   ${(canChat || s.status === 'wild') ? `
                     <div class="igs-camp-kv-row igs-camp-surv-actions">
-                      ${canChat ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(s.id)}" data-location-label="营火旁" ${leadAway ? 'disabled title="外出探险中"' : ''}>互动</button>` : ''}
-                      ${canChat ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起私聊' : '私聊'}</button>` : ''}
+                      ${canChat ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(s.id)}" data-location-label="营火旁" ${leadAway ? 'disabled title="外出探险中"' : ''}>触发事件</button>` : ''}
+                      ${canChat ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起对话' : '聊一聊'}</button>` : ''}
                       ${s.status === 'wild' ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(s.id)}">招募</button>` : ''}
                     </div>
                   ` : ''}
@@ -2135,8 +2135,8 @@ export function createCampPanel({
                   ${(activeSurv.appearance || activeSurv.spriteDesc) ? `<div class="igs-camp-op-appearance">${escapeHtml(activeSurv.appearance || activeSurv.spriteDesc)}</div>` : ''}
                   ${spCanChat ? `
                     <div class="igs-camp-op-actions">
-                      <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(activeSurv.id)}" data-location-label="营火旁" ${leadAway ? 'disabled' : ''}>当面互动</button>
-                      <button type="button" class="igs-camp-btn" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(activeSurv.id)}" ${leadAway ? 'disabled' : ''}>${activeChatSurvivorId === activeSurv.id ? '收起私聊' : '发起私聊'}</button>
+                      <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(activeSurv.id)}" data-location-label="营火旁" ${leadAway ? 'disabled' : ''}>触发事件</button>
+                      <button type="button" class="igs-camp-btn" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(activeSurv.id)}" ${leadAway ? 'disabled' : ''}>${activeChatSurvivorId === activeSurv.id ? '收起对话' : '聊一聊'}</button>
                     </div>
                   ` : ''}
                 </div>
@@ -2152,7 +2152,7 @@ export function createCampPanel({
             chatBoxHtml = `
               <div class="igs-camp-chat-box" data-camp-npc-chat="${escapeHtml(activeChatSurvivorId)}">
                 <div class="igs-camp-section-head">
-                  <span class="igs-camp-section-title">私聊 · ${escapeHtml(targetSurv.name)}</span>
+                  <span class="igs-camp-section-title">聊一聊 · ${escapeHtml(targetSurv.name)}</span>
                   <span class="igs-camp-tag" data-tone="accent">好感 ${targetSurv.dims?.好感 ?? 0}</span>
                 </div>
                 <div class="igs-camp-chat-log">
@@ -2287,7 +2287,7 @@ export function createCampPanel({
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="interact-cycle-greeting">换一句</button>
                   ${isSelfOnly
                       ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="sync-and-open-reader">巡视据点</button>`
-                      : `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-deep-start">深入互动</button>`}
+                      : `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-deep-start">触发事件</button>`}
                 </div>
               </div>
             </div>
