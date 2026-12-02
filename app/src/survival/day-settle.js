@@ -199,10 +199,23 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
 
     for (const member of members) {
         const wound = Number(member.injury || 0);
-        if (wound > 0 && healPower > 0 && !hasSevereShortage) {
-            const recover = Math.min(wound, Math.max(1, Math.round(healPower / 10)));
-            member.injury = Math.max(0, wound - recover);
-            healed.push({ survivorId: member.id, recovered: recover, remaining: member.injury });
+        const woundList = Array.isArray(member.wounds) ? member.wounds : [];
+        if ((wound > 0 || woundList.length > 0) && healPower > 0 && !hasSevereShortage) {
+            let recover = 0;
+            if (wound > 0) {
+                recover = Math.min(wound, Math.max(1, Math.round(healPower / 10)));
+                member.injury = Math.max(0, wound - recover);
+            }
+            let curedWound = null;
+            if (woundList.length > 0 && healPower >= 10) {
+                curedWound = woundList.shift();
+            }
+            healed.push({
+                survivorId: member.id,
+                recovered: recover,
+                remaining: member.injury || 0,
+                ...(curedWound ? { curedWound: typeof curedWound === 'string' ? curedWound : (curedWound.label || '战伤') } : {}),
+            });
         } else if (hasSevereShortage && rng.next() < 0.35) {
             const added = (Number(state.camp.consecutiveStarvationDays) || 0) >= 3 ? 18 : 10;
             member.injury = Math.min(100, wound + added);

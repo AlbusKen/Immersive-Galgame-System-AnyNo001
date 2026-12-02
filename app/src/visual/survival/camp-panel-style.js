@@ -1421,6 +1421,73 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-show="1"] { opacity: 1; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-tone="bad"] { border-color: ${BAD}; border-left-color: ${BAD}; color: #f8d4ce; }
 
+/* ====== A+B 成员多选项互动菜单与羁绊亮点 ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn-bond {
+  background: linear-gradient(135deg, #c87b36 0%, #e0a653 100%) !important;
+  border-color: #f0c27b !important;
+  color: #12100d !important;
+  font-weight: 800;
+  box-shadow: 0 0 18px rgba(224, 166, 83, 0.35);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn-dot {
+  display: inline-block; width: 6px; height: 6px; margin-left: 5px; vertical-align: middle;
+  background: ${COPPER_LIGHT}; box-shadow: 0 0 6px ${COPPER};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-menu {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid ${HAIR_MID};
+  border-left: 2px solid ${COPPER};
+  background: rgba(14, 13, 11, 0.94);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.65);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  text-align: left;
+  border: 1px solid ${HAIR};
+  border-radius: 0;
+  background: rgba(26, 24, 21, 0.85);
+  color: ${BONE};
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt:hover:not(:disabled) {
+  border-color: ${COPPER_LIGHT};
+  background: rgba(42, 34, 27, 0.92);
+  transform: translateY(-1px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt[data-tone="warn"] {
+  border-left: 2px solid ${BAD};
+  background: rgba(56, 22, 18, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt[data-tone="good"] {
+  border-left: 2px solid ${GOOD};
+  background: rgba(24, 48, 34, 0.68);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: ${BONE};
+  line-height: 1.3;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-meta {
+  font-size: 11px;
+  color: ${MUTED};
+  line-height: 1.35;
+}
+
 /* ====== 动画关键帧 ====== */
 @keyframes igsFxFlicker { 0% { opacity: 0.65; transform: translateX(-50%) scale(0.92); } 100% { opacity: 1; transform: translateX(-50%) scale(1.1); } }
 @keyframes igsFxEmberRise { 0% { opacity: 0; transform: translateY(0) scale(0.7); } 25% { opacity: 1; } 100% { opacity: 0; transform: translateY(-30px) translateX(5px) scale(0.4); } }

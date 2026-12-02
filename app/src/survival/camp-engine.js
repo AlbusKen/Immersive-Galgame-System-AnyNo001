@@ -216,10 +216,13 @@ export function recomputeCampDerived(camp, config, context = {}) {
                     lot.efficiencyMult = 0;
                 } else {
                     const activeWorkers = prodWorkers.slice(0, slots);
+                    const curDay = Number(context.currentDay ?? context.day) || 1;
                     let sumMult = 0;
                     for (const wId of activeWorkers) {
                         const score = getWorkerAbilityScore(wId, bDef.ability || 'str', context);
-                        sumMult += abilityEfficiencyMultiplier(score);
+                        const wSurv = context.survivors?.byId?.[wId];
+                        const motivatedBonus = (Number(wSurv?.motivatedUntilDay) || 0) >= curDay ? 1.25 : 1;
+                        sumMult += abilityEfficiencyMultiplier(score) * motivatedBonus;
                     }
                     lot.efficiencyMult = round2((sumMult / slots) * edictWorkMult);
                 }
@@ -771,7 +774,7 @@ export function applyIncidentResolveOp(state, config, op = {}) {
 
 // 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放、袭击节点挂起/逾期自动结算与派生指标重算）
 export function settleCampDay(state, config, { sessionId = 'default-session', settledDay = 1, nextDay = settledDay + 1, difficultyId = null, getAbilityScore = null } = {}) {
-    recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
+    recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore, currentDay: settledDay });
     // 若上一日存在未亲自迎战也未手动回应的挂起袭击，跨日时自动以当前营地防御值结算
     settleOverdueRaidsAuto(state, config, { sessionId, currentDay: nextDay });
     const result = settleDay(state, config, {
@@ -784,7 +787,7 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
     for (const done of result.report.build?.completed || []) {
         releaseProjectWorkers(result.state.camp, done.lotId);
     }
-    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, getAbilityScore });
+    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, getAbilityScore, currentDay: nextDay });
     // 挂起当日到期的时间线袭击节点，供玩家选择「亲自迎战」或「依托防线迎击」
     const newRaids = registerTimelineRaids(result.state, config, result.report.timeline?.dueNodes || [], {
         sessionId,

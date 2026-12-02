@@ -385,10 +385,12 @@ test('non-protagonist squad expedition: auto-returns after time without SillyTav
         assert.ok(recalled.entries.length >= 2);
         assert.ok(recalled.promptBlock.includes('探险纪要') && recalled.promptBlock.includes('砖窑'));
 
-        // 4. 点击「老陶」深入互动 -> 提示词自动注入 [相关纪要召回] 并走酒馆零层生成 + 正常填表；回放后互动经历也记录为纪要
+        // 4. 在「成员」页打开「老陶」聊一聊 -> 点击「转为剧情事件」-> 提示词自动注入 [相关纪要召回] 并走酒馆零层生成 + 正常填表；回放后互动经历也记录为纪要
         panel.querySelector('[data-camp-action="switch-tab"][data-tab="survivors"]').click();
         await new Promise((r) => setTimeout(r, 20));
-        panel.querySelector('[data-camp-action="interact-survivor"][data-survivor-id="m1"]').click();
+        panel.querySelector('[data-camp-action="open-npc-chat"][data-survivor-id="m1"]').click();
+        await new Promise((r) => setTimeout(r, 20));
+        panel.querySelector('[data-camp-action="escalate-chat-to-event"][data-survivor-id="m1"]').click();
         await new Promise((r) => setTimeout(r, 25));
         const modal = panel.querySelector('[data-camp-interact-modal="1"]');
         assert.ok(modal);

@@ -174,6 +174,7 @@ test('ops-schema.js: validates all 17 v1 ops and rejects unknown fields, unknown
         { v: 1, op: 'combat-report', combatId: 'c1', reportId: 'r1', outcome: 'victory', used: [], wounds: [], growth: {} },
         { v: 1, op: 'combat-panel', kind: 'floor-note', note: '使用了绷带', messageId: 3 },
         { v: 1, op: 'recipe-edit', survivorId: 's2', recipe: sampleRecipe },
+        { v: 1, op: 'survivor-action', survivorId: 's2', action: 'gift', resource: 'food' },
         { v: 1, op: 'trade', give: { food: 2 }, take: { water: 3 }, partner: 's2' },
         { v: 1, op: 'edict', edictId: 'overtime' },
         { v: 1, op: 'raid-respond', raidId: 'tl_first_raid', mode: 'fight-in-person', combatId: 'raid_1' },

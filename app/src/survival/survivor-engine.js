@@ -8,6 +8,7 @@ import {
 } from '../scene/stats/stat-favor.js';
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { describeSpriteRecipe, mergeSpriteDescription, rollRecipe } from './sprite/recipe.js';
+import { appendChronicleEntry } from './camp-chronicles.js';
 
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
@@ -336,6 +337,202 @@ export function applySurvivorRecipeEdit(state, op, ctx = {}) {
     attachFixedSpriteDescription(surv);
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
+}
+
+export const BOND_MILESTONES = Object.freeze([30, 60, 90]);
+
+export function getNextBondMilestone(surv) {
+    if (!surv || surv.id === 'lead' || surv.status === 'dead' || surv.status === 'hostile') return null;
+    const favor = Number(surv.dims?.好感) || 0;
+    const claimed = Array.isArray(surv.claimedBondMilestones) ? surv.claimedBondMilestones : [];
+    for (const m of BOND_MILESTONES) {
+        if (favor >= m && !claimed.includes(m)) return m;
+    }
+    return null;
+}
+
+export function resolveCampResourceId(camp, config, preferredIds = [], fallbackName = '') {
+    const resources = camp?.resources || {};
+    const defs = Array.isArray(config?.resources) ? config.resources : [];
+    for (const id of preferredIds) {
+        if (Object.prototype.hasOwnProperty.call(resources, id) || defs.some((d) => d.id === id)) {
+            return id;
+        }
+    }
+    if (fallbackName) {
+        const hit = defs.find((d) => d.name === fallbackName);
+        if (hit) return hit.id;
+    }
+    return preferredIds[0] || '';
+}
+
+const ABILITY_LABEL_MAP = Object.freeze({
+    str: '力量 STR',
+    dex: '敏捷 DEX',
+    con: '体质 CON',
+    int: '智力 INT',
+    wis: '感知 WIS',
+    cha: '魅力 CHA',
+});
+
+// 6b. survivor-action: 成员营地实务多选项互动（包扎疗伤 / 额外配给 / 联合特训 / 战前动员 / 羁绊里程碑）
+export function applySurvivorAction(state, config, op, ctx = {}) {
+    const id = String(op?.survivorId || '').trim();
+    const action = String(op?.action || '').trim();
+    const surv = state.survivors?.byId?.[id];
+    if (!surv) return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
+    if (surv.status === 'dead') return { ok: false, reason: 'survivor-dead', message: `${surv.name} 已死亡` };
+    if (surv.status === 'hostile') return { ok: false, reason: 'survivor-hostile', message: `${surv.name} 当前处于敌对状态` };
+
+    const currentDay = Number(state.clock?.day) || 1;
+    if (!surv.actionLog || typeof surv.actionLog !== 'object') surv.actionLog = {};
+    if (!Array.isArray(surv.claimedBondMilestones)) surv.claimedBondMilestones = [];
+    if (!surv.dims || typeof surv.dims !== 'object') surv.dims = { 好感: 0, 信任: 0 };
+    if (!surv.abilities || typeof surv.abilities !== 'object') {
+        surv.abilities = deriveDefaultAbilities(surv.id, state.startConfig?.seed || 'default');
+    }
+    const camp = state.camp;
+    const resources = camp?.resources || {};
+    const resDefs = new Map((config?.resources || []).map((r) => [r.id, r]));
+
+    const spendResource = (resId, qty = 1) => {
+        const have = Number(resources[resId]) || 0;
+        if (have < qty) return { ok: false, have, need: qty, resName: resDefs.get(resId)?.name || resId };
+        resources[resId] = Math.round((have - qty) * 100) / 100;
+        return { ok: true, resId, resName: resDefs.get(resId)?.name || resId, left: resources[resId] };
+    };
+
+    const addFavor = (delta) => {
+        surv.dims.好感 = clamp((Number(surv.dims.好感) || 0) + delta, -100, 100);
+        surv.dims.信任 = clamp((Number(surv.dims.信任) || 0) + Math.max(1, Math.round(delta * 0.6)), -100, 100);
+    };
+    const addMorale = (delta) => {
+        if (!camp) return;
+        camp.morale = clamp(Math.round((Number(camp.morale) || 60) + delta), 0, 100);
+    };
+
+    let summary = '';
+    if (action === 'treat') {
+        const hasWounds = (Array.isArray(surv.wounds) && surv.wounds.length > 0) || (Number(surv.injury) || 0) > 0;
+        if (!hasWounds) return { ok: false, reason: 'no-wound-to-treat', message: `${surv.name} 当前无伤势` };
+        const medId = op.resource || resolveCampResourceId(camp, config, ['medicine', 'meds'], '药品');
+        const spent = spendResource(medId, Math.max(1, Number(op.amount) || 1));
+        if (!spent.ok) return { ok: false, reason: 'insufficient-resources', message: `${spent.resName}不足，无法包扎疗伤` };
+        let curedLabel = '外伤';
+        if (Array.isArray(surv.wounds) && surv.wounds.length > 0) {
+            const removed = surv.wounds.shift();
+            curedLabel = typeof removed === 'string' ? removed : (removed?.label || '战伤');
+        }
+        if ((Number(surv.injury) || 0) > 0) {
+            surv.injury = Math.max(0, Number(surv.injury) - 30);
+        }
+        addFavor(4);
+        addMorale(3);
+        surv.actionLog.treatDay = currentDay;
+        summary = `消耗 ${spent.resName}×1 为 ${surv.name} 清创包扎，治愈「${curedLabel}」（好感+4、士气+3）`;
+        appendChronicleEntry(state, {
+            id: `chr_act_treat_${surv.id}_d${currentDay}_${ctx.ordinal || 0}`,
+            kind: 'interaction',
+            day: currentDay,
+            title: `第${currentDay}天·照料${surv.name}伤势`,
+            overview: `营长亲自取药为${surv.name}清创换药，稳住了伤情。`,
+            details: `消耗 1 份${spent.resName}妥善处理了「${curedLabel}」，${surv.name}状态明显好转。`,
+            impact: `${spent.resName}-1、治愈${curedLabel}、${surv.name}好感+4、士气+3`,
+            participants: [surv.name],
+            location: camp?.name || '据点',
+            outcome: 'treated',
+            tags: ['照料疗伤', '营地实务'],
+        });
+    } else if (action === 'gift') {
+        if (surv.actionLog.giftDay === currentDay) {
+            return { ok: false, reason: 'already-gifted-today', message: `今日已给 ${surv.name} 发放过额外配给` };
+        }
+        const preferred = op.resource ? [op.resource] : ['food', 'water'];
+        const chosenId = preferred.find((rid) => (Number(resources[rid]) || 0) >= 1) || preferred[0];
+        const spent = spendResource(chosenId, Math.max(1, Number(op.amount) || 1));
+        if (!spent.ok) return { ok: false, reason: 'insufficient-resources', message: `${spent.resName}不足，无法发放额外配给` };
+        surv.actionLog.giftDay = currentDay;
+        surv.motivatedUntilDay = Math.max(Number(surv.motivatedUntilDay) || 0, currentDay + 1);
+        addFavor(5);
+        addMorale(2);
+        summary = `赠予 ${surv.name} ${spent.resName}×1 额外配给（好感+5、士气+2，至第 ${surv.motivatedUntilDay} 天工效 +25%）`;
+        appendChronicleEntry(state, {
+            id: `chr_act_gift_${surv.id}_d${currentDay}`,
+            kind: 'interaction',
+            day: currentDay,
+            title: `第${currentDay}天·额外配给（${surv.name}）`,
+            overview: `给${surv.name}多留了一份${spent.resName}，对方干劲大增。`,
+            details: `在物资紧俏时获得营长照拂，${surv.name}情绪振奋，接下来岗位工效提升 25%。`,
+            impact: `${spent.resName}-1、${surv.name}好感+5、士气+2、干劲+25%`,
+            participants: [surv.name],
+            location: camp?.name || '据点',
+            outcome: 'gifted',
+            tags: ['额外配给', '营地实务'],
+        });
+    } else if (action === 'spar') {
+        if (surv.status !== 'member') {
+            return { ok: false, reason: 'spar-requires-member', message: '仅营地成员可参加联合特训' };
+        }
+        if (surv.actionLog.sparDay === currentDay) {
+            return { ok: false, reason: 'already-sparred-today', message: `今日已与 ${surv.name} 完成过联合特训` };
+        }
+        const trainKeys = ['str', 'con', 'dex', 'wis', 'int'];
+        let pickedKey = trainKeys[0];
+        let lowest = Infinity;
+        for (const k of trainKeys) {
+            const v = Number(surv.abilities[k]) || 10;
+            if (v < 18 && v < lowest) {
+                lowest = v;
+                pickedKey = k;
+            }
+        }
+        const beforeVal = Number(surv.abilities[pickedKey]) || 10;
+        const afterVal = Math.min(18, beforeVal + 1);
+        surv.abilities[pickedKey] = afterVal;
+        surv.actionLog.sparDay = currentDay;
+        addFavor(3);
+        const abLabel = ABILITY_LABEL_MAP[pickedKey] || pickedKey;
+        summary = `与 ${surv.name} 完成联合特训，${abLabel} ${beforeVal}→${afterVal}（好感+3）`;
+        appendChronicleEntry(state, {
+            id: `chr_act_spar_${surv.id}_d${currentDay}`,
+            kind: 'interaction',
+            day: currentDay,
+            title: `第${currentDay}天·与${surv.name}联合特训`,
+            overview: `在据点空地与${surv.name}进行了实战配合与体能特训。`,
+            details: `针对短板反复演练，${surv.name}的${abLabel}提升至 ${afterVal}，战备默契进一步增强。`,
+            impact: `${surv.name} ${abLabel}+1、好感+3`,
+            participants: [surv.name],
+            location: camp?.name || '据点',
+            outcome: 'trained',
+            tags: ['联合特训', '营地实务'],
+        });
+    } else if (action === 'inspire') {
+        if (surv.actionLog.inspireDay === currentDay) {
+            return { ok: false, reason: 'already-inspired-today', message: `今日已对 ${surv.name} 进行过战前动员` };
+        }
+        surv.actionLog.inspireDay = currentDay;
+        addFavor(3);
+        addMorale(4);
+        summary = `与 ${surv.name} 复盘防线部署并鼓舞士气（好感+3、士气+4）`;
+    } else if (action === 'bond-milestone') {
+        const milestone = Number(op.milestone) || getNextBondMilestone(surv);
+        if (!milestone || !BOND_MILESTONES.includes(milestone)) {
+            return { ok: false, reason: 'no-bond-milestone', message: '尚未达到新的羁绊事件门槛' };
+        }
+        if (surv.claimedBondMilestones.includes(milestone)) {
+            return { ok: false, reason: 'bond-already-claimed', message: `信任 ${milestone} 羁绊事件已完成` };
+        }
+        surv.claimedBondMilestones.push(milestone);
+        addMorale(5);
+        const boostKey = milestone >= 90 ? 'cha' : (milestone >= 60 ? 'wis' : 'con');
+        surv.abilities[boostKey] = Math.min(18, (Number(surv.abilities[boostKey]) || 10) + 1);
+        summary = `解锁 ${surv.name} 信任 ${milestone} 羁绊事件（士气+5、${ABILITY_LABEL_MAP[boostKey]}+1）`;
+    } else {
+        return { ok: false, reason: 'unknown-survivor-action', message: `未知成员互动指令：${action}` };
+    }
+
+    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, survivor: surv, summary };
 }
 
 // 7. 派工前置校验：凡登记在 survivors.byId 中的角色，仅 member 允许指派岗位

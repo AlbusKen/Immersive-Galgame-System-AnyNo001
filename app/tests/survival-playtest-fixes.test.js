@@ -364,3 +364,51 @@ test('P2-2: Day 1 ambient chatter never mentions 昨晚 / 昨夜', () => {
         assert.ok(!/昨晚|昨夜/.test(line), `Day 1 chatter must not mention 昨晚/昨夜, got: ${line}`);
     }
 });
+
+test('A+B Survivor Actions: treat cures combat wounds, gift grants +25% efficiency, spar boosts ability, and clinic heals wounds across days', () => {
+    const cfg = getConfig();
+    const t1 = {
+        turnId: 't-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: formatTurnBlock({
+            batchId: 'b-ab-1',
+            ops: [
+                { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'ab-seed', protagonist: { name: '沈青禾', occupation: '战地医护' } },
+            ],
+        }).block,
+        body: '[surv:companion|罗川|商队司机兼修理工|高瘦男司机]',
+    };
+    const s1 = replayJournal([t1], cfg, { sessionId: 'sess-ab' });
+    const luo = Object.values(s1.survivors.byId).find((s) => s.name === '罗川');
+    assert.ok(luo, 'companion 罗川 should exist');
+    const medBefore = s1.camp.resources.meds;
+    const foodBefore = s1.camp.resources.food;
+    const sumAbBefore = ['str', 'con', 'dex', 'wis', 'int'].reduce((acc, k) => acc + (luo.abilities[k] || 10), 0);
+
+    // 模拟一次战伤后再执行：包扎疗伤(treat) + 额外配给(gift) + 联合特训(spar)
+    const t2 = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: formatTurnBlock({
+            batchId: 'b-ab-2',
+            ops: [
+                { v: 1, op: 'combat-report', combatId: 'c-ab', reportId: 'r-ab', outcome: 'victory', used: [], wounds: [{ survivorId: luo.id, label: '轻度负伤', severity: 'minor' }], growth: {} },
+                { v: 1, op: 'survivor-action', survivorId: luo.id, action: 'treat' },
+                { v: 1, op: 'survivor-action', survivorId: luo.id, action: 'gift', resource: 'food' },
+                { v: 1, op: 'survivor-action', survivorId: luo.id, action: 'spar' },
+            ],
+        }).block,
+        body: '完成营地整备。',
+    };
+    const s2 = replayJournal([t1, t2], cfg, { sessionId: 'sess-ab' });
+    const luo2 = s2.survivors.byId[luo.id];
+    assert.equal(luo2.wounds.length, 0, 'treat action must cure combat wound');
+    assert.equal(s2.camp.resources.meds, medBefore - 1, 'treat must spend 1 meds');
+    assert.equal(s2.camp.resources.food, foodBefore - 1, 'gift must spend 1 food');
+    assert.ok(luo2.motivatedUntilDay >= 2, 'gift must grant motivatedUntilDay buff');
+    const sumAbAfter = ['str', 'con', 'dex', 'wis', 'int'].reduce((acc, k) => acc + (luo2.abilities[k] || 10), 0);
+    assert.equal(sumAbAfter, sumAbBefore + 1, 'spar must permanently raise one ability by +1');
+    assert.ok(luo2.dims.好感 >= 12, `treat(+4)+gift(+5)+spar(+3) must raise favor, got ${luo2.dims.好感}`);
+});

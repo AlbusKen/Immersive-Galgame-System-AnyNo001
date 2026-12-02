@@ -29,6 +29,7 @@ import {
 import {
     applyBodyCompanionTags,
     applyBodyFavorTags,
+    applySurvivorAction,
     applySurvivorAttack,
     applySurvivorExpel,
     applySurvivorMeet,
@@ -385,6 +386,11 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'recipe-edit') {
             return applySurvivorRecipeEdit(state, op, ctx);
+        }
+        if (op.op === 'survivor-action') {
+            const res = applySurvivorAction(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
         }
         if (op.op === 'trade') {
             const res = applyCampTrade(state.camp, config, op, campCtx);

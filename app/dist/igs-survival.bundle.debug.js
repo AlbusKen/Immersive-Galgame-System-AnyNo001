@@ -97583,6 +97583,17 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'survivor-action': {
+        allowed: ['v', 'op', 'survivorId', 'action', 'resource', 'amount', 'milestone'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
+            if (!['treat', 'gift', 'spar', 'inspire', 'bond-milestone'].includes(raw.action)) return 'action';
+            if (!isOptionalString(raw.resource, 64)) return 'resource';
+            if (raw.amount !== undefined && !isPosInt(raw.amount, 1, 10)) return 'amount';
+            if (raw.milestone !== undefined && !isPosInt(raw.milestone, 1, 100)) return 'milestone';
+            return null;
+        },
+    },
     trade: {
         allowed: ['v', 'op', 'give', 'take', 'partner'],
         validate(raw) {
@@ -97707,7 +97718,7 @@ __igsRegister("src/survival/turn-journal/replay.js", function(module, exports, r
 const { extractJournalLineage } = require("src/survival/turn-journal/lineage.js");
 const { applyBodyTimeTags, applyClockOp, createInitialClock } = require("src/survival/clock.js");
 const { applyBodyIncidentTags, applyBodyMoraleTags, applyBodyResourceTags, applyBuildCancel, applyBuildDemolish, applyBuildStart, applyBuildUpgrade, applyCampAssign, applyCampEstablish, applyCampTrade, applyCampUnassign, applyIncidentResolveOp, applyResourceChange, createInitialCampState, formatCampBrief, getCampUnlockStatus, recomputeCampDerived, settleCampDay, tryCompletePendingCampEstablishment } = require("src/survival/camp-engine.js");
-const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, attachFixedSpriteDescription, canAssignSurvivorToCamp, createInitialSurvivorsState, ensureSurvivorRecord } = require("src/survival/survivor-engine.js");
+const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAction, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, attachFixedSpriteDescription, canAssignSurvivorToCamp, createInitialSurvivorsState, ensureSurvivorRecord } = require("src/survival/survivor-engine.js");
 const { applyBodyExpeditionReturnTags, applyCombatReportOp, applyExpeditionChoice, applyExpeditionDepart, applyExpeditionReturnOp, settleDueDelegatedExpeditions } = require("src/survival/expedition-planner.js");
 const { applyEdictOp, applyRaidCombatReport, applyRaidRespondOp, createInitialRaidsState } = require("src/survival/edict-raid-engine.js");
 const { appendChronicleEntry, applyBodyChronicleTags, applyChronicleAddOp, createInitialChroniclesState, formatInteractionChronicle } = require("src/survival/camp-chronicles.js");
@@ -98026,6 +98037,11 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'recipe-edit') {
             return applySurvivorRecipeEdit(state, op, ctx);
+        }
+        if (op.op === 'survivor-action') {
+            const res = applySurvivorAction(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
         }
         if (op.op === 'trade') {
             const res = applyCampTrade(state.camp, config, op, campCtx);
@@ -99083,10 +99099,13 @@ function recomputeCampDerived(camp, config, context = {}) {
                     lot.efficiencyMult = 0;
                 } else {
                     const activeWorkers = prodWorkers.slice(0, slots);
+                    const curDay = Number(context.currentDay ?? context.day) || 1;
                     let sumMult = 0;
                     for (const wId of activeWorkers) {
                         const score = getWorkerAbilityScore(wId, bDef.ability || 'str', context);
-                        sumMult += abilityEfficiencyMultiplier(score);
+                        const wSurv = context.survivors?.byId?.[wId];
+                        const motivatedBonus = (Number(wSurv?.motivatedUntilDay) || 0) >= curDay ? 1.25 : 1;
+                        sumMult += abilityEfficiencyMultiplier(score) * motivatedBonus;
                     }
                     lot.efficiencyMult = round2((sumMult / slots) * edictWorkMult);
                 }
@@ -99631,7 +99650,7 @@ function applyIncidentResolveOp(state, config, op = {}) {
 
 // 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放、袭击节点挂起/逾期自动结算与派生指标重算）
 function settleCampDay(state, config, { sessionId = 'default-session', settledDay = 1, nextDay = settledDay + 1, difficultyId = null, getAbilityScore = null } = {}) {
-    recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
+    recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore, currentDay: settledDay });
     // 若上一日存在未亲自迎战也未手动回应的挂起袭击，跨日时自动以当前营地防御值结算
     settleOverdueRaidsAuto(state, config, { sessionId, currentDay: nextDay });
     const result = settleDay(state, config, {
@@ -99644,7 +99663,7 @@ function settleCampDay(state, config, { sessionId = 'default-session', settledDa
     for (const done of result.report.build?.completed || []) {
         releaseProjectWorkers(result.state.camp, done.lotId);
     }
-    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, getAbilityScore });
+    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, getAbilityScore, currentDay: nextDay });
     // 挂起当日到期的时间线袭击节点，供玩家选择「亲自迎战」或「依托防线迎击」
     const newRaids = registerTimelineRaids(result.state, config, result.report.timeline?.dueNodes || [], {
         sessionId,
@@ -100067,10 +100086,23 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
 
     for (const member of members) {
         const wound = Number(member.injury || 0);
-        if (wound > 0 && healPower > 0 && !hasSevereShortage) {
-            const recover = Math.min(wound, Math.max(1, Math.round(healPower / 10)));
-            member.injury = Math.max(0, wound - recover);
-            healed.push({ survivorId: member.id, recovered: recover, remaining: member.injury });
+        const woundList = Array.isArray(member.wounds) ? member.wounds : [];
+        if ((wound > 0 || woundList.length > 0) && healPower > 0 && !hasSevereShortage) {
+            let recover = 0;
+            if (wound > 0) {
+                recover = Math.min(wound, Math.max(1, Math.round(healPower / 10)));
+                member.injury = Math.max(0, wound - recover);
+            }
+            let curedWound = null;
+            if (woundList.length > 0 && healPower >= 10) {
+                curedWound = woundList.shift();
+            }
+            healed.push({
+                survivorId: member.id,
+                recovered: recover,
+                remaining: member.injury || 0,
+                ...(curedWound ? { curedWound: typeof curedWound === 'string' ? curedWound : (curedWound.label || '战伤') } : {}),
+            });
         } else if (hasSevereShortage && rng.next() < 0.35) {
             const added = (Number(state.camp.consecutiveStarvationDays) || 0) >= 3 ? 18 : 10;
             member.injury = Math.min(100, wound + added);
@@ -100777,6 +100809,7 @@ __igsRegister("src/survival/survivor-engine.js", function(module, exports, requi
 const { FAVOR_DROP_DAILY_MAX, favorTierLimits, stageOf } = require("src/scene/stats/stat-favor.js");
 const { buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
 const { describeSpriteRecipe, mergeSpriteDescription, rollRecipe } = require("src/survival/sprite/recipe.js");
+const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
     const id = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
@@ -101101,6 +101134,199 @@ function applySurvivorRecipeEdit(state, op, ctx = {}) {
     attachFixedSpriteDescription(surv);
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
+}
+const BOND_MILESTONES = Object.freeze([30, 60, 90]);
+function getNextBondMilestone(surv) {
+    if (!surv || surv.id === 'lead' || surv.status === 'dead' || surv.status === 'hostile') return null;
+    const favor = Number(surv.dims?.好感) || 0;
+    const claimed = Array.isArray(surv.claimedBondMilestones) ? surv.claimedBondMilestones : [];
+    for (const m of BOND_MILESTONES) {
+        if (favor >= m && !claimed.includes(m)) return m;
+    }
+    return null;
+}
+function resolveCampResourceId(camp, config, preferredIds = [], fallbackName = '') {
+    const resources = camp?.resources || {};
+    const defs = Array.isArray(config?.resources) ? config.resources : [];
+    for (const id of preferredIds) {
+        if (Object.prototype.hasOwnProperty.call(resources, id) || defs.some((d) => d.id === id)) {
+            return id;
+        }
+    }
+    if (fallbackName) {
+        const hit = defs.find((d) => d.name === fallbackName);
+        if (hit) return hit.id;
+    }
+    return preferredIds[0] || '';
+}
+
+const ABILITY_LABEL_MAP = Object.freeze({
+    str: '力量 STR',
+    dex: '敏捷 DEX',
+    con: '体质 CON',
+    int: '智力 INT',
+    wis: '感知 WIS',
+    cha: '魅力 CHA',
+});
+
+// 6b. survivor-action: 成员营地实务多选项互动（包扎疗伤 / 额外配给 / 联合特训 / 战前动员 / 羁绊里程碑）
+function applySurvivorAction(state, config, op, ctx = {}) {
+    const id = String(op?.survivorId || '').trim();
+    const action = String(op?.action || '').trim();
+    const surv = state.survivors?.byId?.[id];
+    if (!surv) return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
+    if (surv.status === 'dead') return { ok: false, reason: 'survivor-dead', message: `${surv.name} 已死亡` };
+    if (surv.status === 'hostile') return { ok: false, reason: 'survivor-hostile', message: `${surv.name} 当前处于敌对状态` };
+
+    const currentDay = Number(state.clock?.day) || 1;
+    if (!surv.actionLog || typeof surv.actionLog !== 'object') surv.actionLog = {};
+    if (!Array.isArray(surv.claimedBondMilestones)) surv.claimedBondMilestones = [];
+    if (!surv.dims || typeof surv.dims !== 'object') surv.dims = { 好感: 0, 信任: 0 };
+    if (!surv.abilities || typeof surv.abilities !== 'object') {
+        surv.abilities = deriveDefaultAbilities(surv.id, state.startConfig?.seed || 'default');
+    }
+    const camp = state.camp;
+    const resources = camp?.resources || {};
+    const resDefs = new Map((config?.resources || []).map((r) => [r.id, r]));
+
+    const spendResource = (resId, qty = 1) => {
+        const have = Number(resources[resId]) || 0;
+        if (have < qty) return { ok: false, have, need: qty, resName: resDefs.get(resId)?.name || resId };
+        resources[resId] = Math.round((have - qty) * 100) / 100;
+        return { ok: true, resId, resName: resDefs.get(resId)?.name || resId, left: resources[resId] };
+    };
+
+    const addFavor = (delta) => {
+        surv.dims.好感 = clamp((Number(surv.dims.好感) || 0) + delta, -100, 100);
+        surv.dims.信任 = clamp((Number(surv.dims.信任) || 0) + Math.max(1, Math.round(delta * 0.6)), -100, 100);
+    };
+    const addMorale = (delta) => {
+        if (!camp) return;
+        camp.morale = clamp(Math.round((Number(camp.morale) || 60) + delta), 0, 100);
+    };
+
+    let summary = '';
+    if (action === 'treat') {
+        const hasWounds = (Array.isArray(surv.wounds) && surv.wounds.length > 0) || (Number(surv.injury) || 0) > 0;
+        if (!hasWounds) return { ok: false, reason: 'no-wound-to-treat', message: `${surv.name} 当前无伤势` };
+        const medId = op.resource || resolveCampResourceId(camp, config, ['medicine', 'meds'], '药品');
+        const spent = spendResource(medId, Math.max(1, Number(op.amount) || 1));
+        if (!spent.ok) return { ok: false, reason: 'insufficient-resources', message: `${spent.resName}不足，无法包扎疗伤` };
+        let curedLabel = '外伤';
+        if (Array.isArray(surv.wounds) && surv.wounds.length > 0) {
+            const removed = surv.wounds.shift();
+            curedLabel = typeof removed === 'string' ? removed : (removed?.label || '战伤');
+        }
+        if ((Number(surv.injury) || 0) > 0) {
+            surv.injury = Math.max(0, Number(surv.injury) - 30);
+        }
+        addFavor(4);
+        addMorale(3);
+        surv.actionLog.treatDay = currentDay;
+        summary = `消耗 ${spent.resName}×1 为 ${surv.name} 清创包扎，治愈「${curedLabel}」（好感+4、士气+3）`;
+        appendChronicleEntry(state, {
+            id: `chr_act_treat_${surv.id}_d${currentDay}_${ctx.ordinal || 0}`,
+            kind: 'interaction',
+            day: currentDay,
+            title: `第${currentDay}天·照料${surv.name}伤势`,
+            overview: `营长亲自取药为${surv.name}清创换药，稳住了伤情。`,
+            details: `消耗 1 份${spent.resName}妥善处理了「${curedLabel}」，${surv.name}状态明显好转。`,
+            impact: `${spent.resName}-1、治愈${curedLabel}、${surv.name}好感+4、士气+3`,
+            participants: [surv.name],
+            location: camp?.name || '据点',
+            outcome: 'treated',
+            tags: ['照料疗伤', '营地实务'],
+        });
+    } else if (action === 'gift') {
+        if (surv.actionLog.giftDay === currentDay) {
+            return { ok: false, reason: 'already-gifted-today', message: `今日已给 ${surv.name} 发放过额外配给` };
+        }
+        const preferred = op.resource ? [op.resource] : ['food', 'water'];
+        const chosenId = preferred.find((rid) => (Number(resources[rid]) || 0) >= 1) || preferred[0];
+        const spent = spendResource(chosenId, Math.max(1, Number(op.amount) || 1));
+        if (!spent.ok) return { ok: false, reason: 'insufficient-resources', message: `${spent.resName}不足，无法发放额外配给` };
+        surv.actionLog.giftDay = currentDay;
+        surv.motivatedUntilDay = Math.max(Number(surv.motivatedUntilDay) || 0, currentDay + 1);
+        addFavor(5);
+        addMorale(2);
+        summary = `赠予 ${surv.name} ${spent.resName}×1 额外配给（好感+5、士气+2，至第 ${surv.motivatedUntilDay} 天工效 +25%）`;
+        appendChronicleEntry(state, {
+            id: `chr_act_gift_${surv.id}_d${currentDay}`,
+            kind: 'interaction',
+            day: currentDay,
+            title: `第${currentDay}天·额外配给（${surv.name}）`,
+            overview: `给${surv.name}多留了一份${spent.resName}，对方干劲大增。`,
+            details: `在物资紧俏时获得营长照拂，${surv.name}情绪振奋，接下来岗位工效提升 25%。`,
+            impact: `${spent.resName}-1、${surv.name}好感+5、士气+2、干劲+25%`,
+            participants: [surv.name],
+            location: camp?.name || '据点',
+            outcome: 'gifted',
+            tags: ['额外配给', '营地实务'],
+        });
+    } else if (action === 'spar') {
+        if (surv.status !== 'member') {
+            return { ok: false, reason: 'spar-requires-member', message: '仅营地成员可参加联合特训' };
+        }
+        if (surv.actionLog.sparDay === currentDay) {
+            return { ok: false, reason: 'already-sparred-today', message: `今日已与 ${surv.name} 完成过联合特训` };
+        }
+        const trainKeys = ['str', 'con', 'dex', 'wis', 'int'];
+        let pickedKey = trainKeys[0];
+        let lowest = Infinity;
+        for (const k of trainKeys) {
+            const v = Number(surv.abilities[k]) || 10;
+            if (v < 18 && v < lowest) {
+                lowest = v;
+                pickedKey = k;
+            }
+        }
+        const beforeVal = Number(surv.abilities[pickedKey]) || 10;
+        const afterVal = Math.min(18, beforeVal + 1);
+        surv.abilities[pickedKey] = afterVal;
+        surv.actionLog.sparDay = currentDay;
+        addFavor(3);
+        const abLabel = ABILITY_LABEL_MAP[pickedKey] || pickedKey;
+        summary = `与 ${surv.name} 完成联合特训，${abLabel} ${beforeVal}→${afterVal}（好感+3）`;
+        appendChronicleEntry(state, {
+            id: `chr_act_spar_${surv.id}_d${currentDay}`,
+            kind: 'interaction',
+            day: currentDay,
+            title: `第${currentDay}天·与${surv.name}联合特训`,
+            overview: `在据点空地与${surv.name}进行了实战配合与体能特训。`,
+            details: `针对短板反复演练，${surv.name}的${abLabel}提升至 ${afterVal}，战备默契进一步增强。`,
+            impact: `${surv.name} ${abLabel}+1、好感+3`,
+            participants: [surv.name],
+            location: camp?.name || '据点',
+            outcome: 'trained',
+            tags: ['联合特训', '营地实务'],
+        });
+    } else if (action === 'inspire') {
+        if (surv.actionLog.inspireDay === currentDay) {
+            return { ok: false, reason: 'already-inspired-today', message: `今日已对 ${surv.name} 进行过战前动员` };
+        }
+        surv.actionLog.inspireDay = currentDay;
+        addFavor(3);
+        addMorale(4);
+        summary = `与 ${surv.name} 复盘防线部署并鼓舞士气（好感+3、士气+4）`;
+    } else if (action === 'bond-milestone') {
+        const milestone = Number(op.milestone) || getNextBondMilestone(surv);
+        if (!milestone || !BOND_MILESTONES.includes(milestone)) {
+            return { ok: false, reason: 'no-bond-milestone', message: '尚未达到新的羁绊事件门槛' };
+        }
+        if (surv.claimedBondMilestones.includes(milestone)) {
+            return { ok: false, reason: 'bond-already-claimed', message: `信任 ${milestone} 羁绊事件已完成` };
+        }
+        surv.claimedBondMilestones.push(milestone);
+        addMorale(5);
+        const boostKey = milestone >= 90 ? 'cha' : (milestone >= 60 ? 'wis' : 'con');
+        surv.abilities[boostKey] = Math.min(18, (Number(surv.abilities[boostKey]) || 10) + 1);
+        summary = `解锁 ${surv.name} 信任 ${milestone} 羁绊事件（士气+5、${ABILITY_LABEL_MAP[boostKey]}+1）`;
+    } else {
+        return { ok: false, reason: 'unknown-survivor-action', message: `未知成员互动指令：${action}` };
+    }
+
+    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, survivor: surv, summary };
 }
 
 // 7. 派工前置校验：凡登记在 survivors.byId 中的角色，仅 member 允许指派岗位
@@ -101507,6 +101733,9 @@ __igsDefine(exports, "applySurvivorExpel", () => applySurvivorExpel);
 __igsDefine(exports, "applySurvivorAttack", () => applySurvivorAttack);
 __igsDefine(exports, "applySurvivorWounds", () => applySurvivorWounds);
 __igsDefine(exports, "applySurvivorRecipeEdit", () => applySurvivorRecipeEdit);
+__igsDefine(exports, "getNextBondMilestone", () => getNextBondMilestone);
+__igsDefine(exports, "resolveCampResourceId", () => resolveCampResourceId);
+__igsDefine(exports, "applySurvivorAction", () => applySurvivorAction);
 __igsDefine(exports, "canAssignSurvivorToCamp", () => canAssignSurvivorToCamp);
 __igsDefine(exports, "applyBodyFavorTags", () => applyBodyFavorTags);
 __igsDefine(exports, "buildSurvivorSkillCharacter", () => buildSurvivorSkillCharacter);
@@ -101514,6 +101743,7 @@ __igsDefine(exports, "joinSurvivorNarrativeTable", () => joinSurvivorNarrativeTa
 __igsDefine(exports, "deriveCompanionRecipeFromText", () => deriveCompanionRecipeFromText);
 __igsDefine(exports, "applyBodyCompanionTags", () => applyBodyCompanionTags);
 __igsDefine(exports, "SURVIVOR_STATUSES", () => SURVIVOR_STATUSES);
+__igsDefine(exports, "BOND_MILESTONES", () => BOND_MILESTONES);
 });
 __igsRegister("src/survival/sprite/kits.js", function(module, exports, require) {
 // 内置立绘套件定义（计划第 14 节 / v3 多脸型与女性身材胸型多层缝合套件）：
@@ -155019,6 +155249,7 @@ const { recallChroniclesForNpc } = require("src/survival/camp-chronicles.js");
 const { buildSpecialEventPrompt, listActiveSpecialEvents } = require("src/survival/camp-events.js");
 const { deriveNpcBehaviorProfile, getEventBehaviorSpec } = require("src/survival/camp-npc-autonomy.js");
 const { buildLedExpeditionDepartPrompt } = require("src/survival/expedition-planner.js");
+const { getNextBondMilestone, resolveCampResourceId } = require("src/survival/survivor-engine.js");
 const { TIME_SLOTS } = require("src/survival/clock.js");
 const { CAMP_EDICTS, getEdictDef, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { stripThinkBlocksForReader } = require("src/survival/logical-message-view.js");
@@ -155284,6 +155515,8 @@ function createCampPanel({
     let activeTab = 'build'; // 'build' | 'expedition' | 'survivors'
     let selectedSurvivorId = null;
     let activeChatSurvivorId = null;
+    let activeInteractMenuId = null;
+    let activeInteractMenuScope = ''; // 'spotlight' | 'roster'
     let chatSending = false;
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
@@ -155315,6 +155548,46 @@ function createCampPanel({
 
     function getLeadName(preview) {
         return preview?.survivors?.byId?.lead?.name || '营长';
+    }
+
+    async function openQuickInteractModal(clickedId, locLabel = '营地', initialTopic = '') {
+        const preview = lastView?.preview;
+        const byId = preview?.survivors?.byId || {};
+        if (!clickedId || !byId[clickedId]) return false;
+        if (isLeadAway(preview)) {
+            showToast(`${getLeadName(preview)}正在外出探险`, 'bad');
+            return false;
+        }
+        const nearbyFound = roaming.getNearbySurvivors(clickedId, 34)
+            .filter((x) => x.id !== clickedId && x.id !== 'lead' && byId[x.id] && (byId[x.id].status === 'member' || byId[x.id].status === 'wild'));
+        let primaryId = clickedId;
+        let nearbyEntries = nearbyFound;
+        if (clickedId === 'lead' && nearbyFound.length > 0) {
+            primaryId = nearbyFound[0].id;
+            nearbyEntries = roaming.getNearbySurvivors(primaryId, 34)
+                .filter((x) => x.id !== primaryId && x.id !== 'lead' && byId[x.id] && (byId[x.id].status === 'member' || byId[x.id].status === 'wild'));
+        }
+        const targetSurv = byId[primaryId];
+        const nearbyObjs = nearbyEntries.slice(0, 3).map((x) => byId[x.id]).filter(Boolean);
+        const recalled = recallChroniclesForNpc({
+            target: targetSurv,
+            nearby: nearbyObjs,
+            stateChronicles: preview.chronicles || [],
+            acuTableData: readSafeAcuTables(),
+            limit: 5,
+        });
+        if (primaryId !== 'lead') roaming.pauseActor(primaryId, 30);
+        interactState = {
+            targetId: primaryId,
+            nearbyEntries: nearbyEntries.slice(0, 3),
+            recalled,
+            locationLabel: locLabel,
+            seed: (Date.now() % 89) + 1,
+            customTopic: String(initialTopic || ''),
+        };
+        await resolveSurvivorPortraits(preview);
+        renderCurrentView();
+        return true;
     }
 
     function resolveEventMapCoords(ev, camp) {
@@ -155797,43 +156070,7 @@ function createCampPanel({
         if (action === 'interact-survivor') {
             const clickedId = target.getAttribute('data-survivor-id');
             const locLabel = target.getAttribute('data-location-label') || '营地';
-            const preview = lastView?.preview;
-            const byId = preview?.survivors?.byId || {};
-            if (!clickedId || !byId[clickedId]) return;
-            if (isLeadAway(preview)) {
-                showToast(`${getLeadName(preview)}正在外出探险`, 'bad');
-                return;
-            }
-            const nearbyFound = roaming.getNearbySurvivors(clickedId, 34)
-                .filter((x) => x.id !== clickedId && x.id !== 'lead' && byId[x.id] && (byId[x.id].status === 'member' || byId[x.id].status === 'wild'));
-            let primaryId = clickedId;
-            let nearbyEntries = nearbyFound;
-            if (clickedId === 'lead' && nearbyFound.length > 0) {
-                primaryId = nearbyFound[0].id;
-                nearbyEntries = roaming.getNearbySurvivors(primaryId, 34)
-                    .filter((x) => x.id !== primaryId && x.id !== 'lead' && byId[x.id] && (byId[x.id].status === 'member' || byId[x.id].status === 'wild'));
-            }
-            const targetSurv = byId[primaryId];
-            const nearbyObjs = nearbyEntries.slice(0, 3).map((x) => byId[x.id]).filter(Boolean);
-            const recalled = recallChroniclesForNpc({
-                target: targetSurv,
-                nearby: nearbyObjs,
-                stateChronicles: preview.chronicles || [],
-                acuTableData: readSafeAcuTables(),
-                limit: 5,
-            });
-            // 打招呼弹窗开启期间让该角色短暂驻足，避免在背景中掉头跑开
-            if (primaryId !== 'lead') roaming.pauseActor(primaryId, 30);
-            interactState = {
-                targetId: primaryId,
-                nearbyEntries: nearbyEntries.slice(0, 3),
-                recalled,
-                locationLabel: locLabel,
-                seed: (Date.now() % 89) + 1,
-                customTopic: '',
-            };
-            await resolveSurvivorPortraits(preview);
-            renderCurrentView();
+            await openQuickInteractModal(clickedId, locLabel, '');
             return;
         }
         if (action === 'interact-cycle-greeting') {
@@ -156258,22 +156495,111 @@ function createCampPanel({
             const survivorId = target.getAttribute('data-survivor-id');
             if (survivorId) {
                 selectedSurvivorId = survivorId;
+                if (activeInteractMenuId && activeInteractMenuId !== survivorId) activeInteractMenuId = null;
                 renderCurrentView();
             }
+            return;
+        }
+        if (action === 'toggle-interact-menu') {
+            if (isLeadAway(lastView?.preview)) {
+                showToast('主角外出探险中，暂无法执行据点成员互动', 'bad');
+                return;
+            }
+            const survivorId = target.getAttribute('data-survivor-id');
+            const scope = target.getAttribute('data-menu-scope') || 'roster';
+            if (!survivorId) return;
+            selectedSurvivorId = survivorId;
+            if (activeInteractMenuId === survivorId && activeInteractMenuScope === scope) {
+                activeInteractMenuId = null;
+                activeInteractMenuScope = '';
+            } else {
+                activeInteractMenuId = survivorId;
+                activeInteractMenuScope = scope;
+            }
+            renderCurrentView();
+            return;
+        }
+        if (action === 'survivor-do-action') {
+            if (isLeadAway(lastView?.preview)) {
+                showToast('主角外出探险中，暂无法执行据点成员互动', 'bad');
+                return;
+            }
+            const survivorId = target.getAttribute('data-survivor-id');
+            const actKind = target.getAttribute('data-action-kind');
+            const resId = target.getAttribute('data-resource-id') || '';
+            if (!survivorId || !actKind) return;
+            const preview = lastView?.preview;
+            const surv = preview?.survivors?.byId?.[survivorId];
+            if (!surv) return;
+            if (actKind === 'goto-assign') {
+                activeInteractMenuId = null;
+                activeTab = 'build';
+                renderCurrentView();
+                showToast(`已切换至据点，点击任意建筑即可指派 ${surv.name}`, 'info');
+                return;
+            }
+            const op = { v: 1, op: 'survivor-action', survivorId, action: actKind, ...(resId ? { resource: resId } : {}) };
+            const toastMap = {
+                treat: `已为 ${surv.name} 包扎疗伤（好感+4、士气+3）`,
+                gift: `已向 ${surv.name} 发放额外配给（好感+5、次日工效+25%）`,
+                spar: `与 ${surv.name} 完成联合特训（属性+1、好感+3，+1 时段）`,
+                inspire: `已与 ${surv.name} 完成战前动员（士气+4、好感+3）`,
+            };
+            const res = await enqueueCampOp(op, toastMap[actKind] || '成员互动已完成');
+            if (res.ok && actKind === 'spar') {
+                await enqueueCampOp({ v: 1, op: 'clock', advance: 1, reason: `联合特训 · ${surv.name}` }, '');
+            }
+            activeInteractMenuId = null;
+            return;
+        }
+        if (action === 'trigger-bond-event') {
+            if (isLeadAway(lastView?.preview)) {
+                showToast('主角外出探险中，暂无法触发羁绊事件', 'bad');
+                return;
+            }
+            const survivorId = target.getAttribute('data-survivor-id');
+            const milestone = Number(target.getAttribute('data-milestone')) || 0;
+            const preview = lastView?.preview;
+            const surv = preview?.survivors?.byId?.[survivorId];
+            if (!surv) return;
+            if (milestone > 0) {
+                await enqueueCampOp({ v: 1, op: 'survivor-action', survivorId, action: 'bond-milestone', milestone }, '');
+            }
+            await openQuickInteractModal(
+                survivorId,
+                '营火旁',
+                `【信任 ${milestone} 羁绊事件】与 ${surv.name} 深入敞开心扉，谈谈这段时间并肩求生的真实想法与羁绊`,
+            );
+            return;
+        }
+        if (action === 'escalate-chat-to-event') {
+            if (isLeadAway(lastView?.preview)) {
+                showToast('主角外出探险中，暂无法切入剧情事件', 'bad');
+                return;
+            }
+            const survivorId = target.getAttribute('data-survivor-id') || activeChatSurvivorId;
+            if (!survivorId) return;
+            const thread = survivorNpcChat?.getThread?.(survivorId);
+            const lastUserMsg = (thread?.messages || []).slice().reverse().find((m) => m.role === 'user');
+            const topicHint = String(chatDraftText || lastUserMsg?.text || '').trim().slice(0, 80);
+            await openQuickInteractModal(survivorId, '营火旁', topicHint ? `延续刚才聊到的话题：${topicHint}` : '');
             return;
         }
         if (action === 'recruit-survivor') {
             const survivorId = target.getAttribute('data-survivor-id');
             if (!survivorId) return;
+            activeInteractMenuId = null;
             await enqueueCampOp({ v: 1, op: 'recruit', survivorId }, '招募指令已入队生效');
             return;
         }
         if (action === 'open-npc-chat') {
             if (isLeadAway(lastView?.preview)) {
-                showToast('主角外出探险中，暂无法与营地成员私聊', 'bad');
+                showToast('主角外出探险中，暂无法与营地成员对话', 'bad');
                 return;
             }
             const survivorId = target.getAttribute('data-survivor-id');
+            selectedSurvivorId = survivorId || selectedSurvivorId;
+            activeInteractMenuId = null;
             activeChatSurvivorId = activeChatSurvivorId === survivorId ? null : survivorId;
             renderCurrentView();
             return;
@@ -157032,6 +157358,77 @@ function createCampPanel({
         }
         const activeSurv = (selectedSurvivorId && preview?.survivors?.byId?.[selectedSurvivorId]) || survs[0] || null;
 
+        const currentDay = Number(preview?.clock?.day) || 1;
+        const campResources = preview?.camp?.resources || {};
+        const medResId = resolveCampResourceId(preview?.camp, lastView?.config, ['medicine', 'meds'], '药品');
+        const medCount = Math.floor(Number(campResources[medResId]) || 0);
+        const foodCount = Math.floor(Number(campResources.food) || 0);
+        const waterCount = Math.floor(Number(campResources.water) || 0);
+        const giftResId = foodCount >= waterCount ? 'food' : 'water';
+        const giftResName = giftResId === 'food' ? '口粮' : '净水';
+        const hasGiftRes = Math.max(foodCount, waterCount) >= 1;
+        const hasPendingRaid = listPendingRaids(preview).length > 0;
+        const campMorale = Number(preview?.camp?.morale) ?? 60;
+
+        const renderActionMenuHtml = (surv) => {
+            if (!surv || surv.id === 'lead' || activeInteractMenuId !== surv.id || leadAway) return '';
+            const hasWounds = (Array.isArray(surv.wounds) && surv.wounds.length > 0) || (Number(surv.injury) || 0) > 0;
+            const log = surv.actionLog || {};
+            const giftedToday = log.giftDay === currentDay;
+            const sparredToday = log.sparDay === currentDay;
+            const inspiredToday = log.inspireDay === currentDay;
+            const opts = [];
+
+            if (hasWounds) {
+                opts.push(`
+                  <button type="button" class="igs-camp-act-opt" data-tone="warn" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" ${medCount < 1 ? 'disabled' : ''}>
+                    <span class="igs-camp-act-title">包扎疗伤</span>
+                    <span class="igs-camp-act-meta">${medCount >= 1 ? '耗 药品×1 · 治愈伤势 · 好感+4' : '药品不足（需 药品×1）'}</span>
+                  </button>
+                `);
+            }
+            if (surv.status === 'wild') {
+                opts.push(`
+                  <button type="button" class="igs-camp-act-opt" data-tone="good" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(surv.id)}">
+                    <span class="igs-camp-act-title">招募入营</span>
+                    <span class="igs-camp-act-meta">正式纳入据点编制（需好感达标与空床位）</span>
+                  </button>
+                `);
+            }
+            opts.push(`
+              <button type="button" class="igs-camp-act-opt" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="gift" data-resource-id="${escapeHtml(giftResId)}" ${(giftedToday || !hasGiftRes) ? 'disabled' : ''}>
+                <span class="igs-camp-act-title">额外配给</span>
+                <span class="igs-camp-act-meta">${giftedToday ? '今日已发放配给' : (hasGiftRes ? `耗 ${giftResName}×1 · 好感+5 · 干劲+25%` : '口粮与净水不足')}</span>
+              </button>
+            `);
+            if (surv.status === 'member') {
+                opts.push(`
+                  <button type="button" class="igs-camp-act-opt" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="spar" ${sparredToday ? 'disabled' : ''}>
+                    <span class="igs-camp-act-title">联合特训</span>
+                    <span class="igs-camp-act-meta">${sparredToday ? '今日已完成特训' : '耗 1 时段 · 属性+1 · 好感+3'}</span>
+                  </button>
+                `);
+            }
+            if (hasPendingRaid || campMorale < 90) {
+                const label = hasPendingRaid ? '战前动员' : '火塘鼓舞';
+                opts.push(`
+                  <button type="button" class="igs-camp-act-opt" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="inspire" ${inspiredToday ? 'disabled' : ''}>
+                    <span class="igs-camp-act-title">${label}</span>
+                    <span class="igs-camp-act-meta">${inspiredToday ? '今日已鼓舞过' : '士气+4 · 好感+3'}</span>
+                  </button>
+                `);
+            }
+            if (surv.status === 'member') {
+                opts.push(`
+                  <button type="button" class="igs-camp-act-opt" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="goto-assign">
+                    <span class="igs-camp-act-title">据点调岗</span>
+                    <span class="igs-camp-act-meta">前往据点沙盘指派或更换工位</span>
+                  </button>
+                `);
+            }
+            return `<div class="igs-camp-act-menu" data-camp-interact-menu="${escapeHtml(surv.id)}">${opts.join('')}</div>`;
+        };
+
         const rosterCards = survs.map((s) => {
             const imgUrl = portraitUrls.get(s.id) || '';
             const hTxt = heightMap[s.recipe?.body?.height] || '中等';
@@ -157041,13 +157438,18 @@ function createCampPanel({
             const favor = s.dims?.好感 ?? 0;
             const favorPct = Math.max(0, Math.min(100, Math.round(Number(favor) || 0)));
             const woundsCount = Array.isArray(s.wounds) ? s.wounds.length : 0;
+            const injuryVal = Math.round(Number(s.injury) || 0);
+            const hasWounds = woundsCount > 0 || injuryVal > 0;
+            const motivated = (Number(s.motivatedUntilDay) || 0) >= currentDay;
             const woundBadge = woundsCount > 0
                 ? `<span class="igs-camp-tag" data-tone="bad" title="${escapeHtml(s.wounds.map((w) => w?.label || w).filter(Boolean).join('、'))}">负伤×${woundsCount}</span>`
-                : '';
+                : (injuryVal > 0 ? `<span class="igs-camp-tag" data-tone="bad">轻伤 ${injuryVal}%</span>` : '');
             const canChat = s.id !== 'lead' && !isOut && (s.status === 'member' || s.status === 'wild');
+            const nextMilestone = canChat ? getNextBondMilestone(s) : null;
+            const menuOpen = activeInteractMenuId === s.id && activeInteractMenuScope === 'roster';
             const traitProfile = s.id !== 'lead' ? deriveNpcBehaviorProfile(s, preview) : null;
             const traitLine = traitProfile?.traitLabels?.length
-                ? `<div class="igs-camp-chr-tags">${traitProfile.traitLabels.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}</div>`
+                ? `<div class="igs-camp-chr-tags">${traitProfile.traitLabels.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}${motivated ? '<span class="igs-camp-chr-chip" data-tone="good">干劲+25%</span>' : ''}</div>`
                 : '';
             const assignedPost = preview?.camp?.assignments?.[s.id] || '';
             const postLabel = assignedPost
@@ -157083,13 +157485,20 @@ function createCampPanel({
                     </div>
                   ` : ''}
                   ${traitLine}
-                  ${(canChat || s.status === 'wild') ? `
+                  ${canChat ? `
                     <div class="igs-camp-kv-row igs-camp-surv-actions">
-                      ${canChat ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(s.id)}" data-location-label="营火旁" ${leadAway ? 'disabled title="外出探险中"' : ''}>触发事件</button>` : ''}
-                      ${canChat ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起对话' : '聊一聊'}</button>` : ''}
+                      ${nextMilestone
+                          ? `<button type="button" class="igs-camp-btn igs-camp-btn-bond" data-variant="primary" data-size="sm" data-camp-action="trigger-bond-event" data-survivor-id="${escapeHtml(s.id)}" data-milestone="${nextMilestone}" ${leadAway ? 'disabled title="外出探险中"' : ''}>★ 羁绊事件 · ${nextMilestone}</button>`
+                          : `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起对话' : '聊一聊'}</button>`}
+                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="toggle-interact-menu" data-menu-scope="roster" data-survivor-id="${escapeHtml(s.id)}" data-open="${menuOpen ? '1' : '0'}" ${leadAway ? 'disabled title="外出探险中"' : ''}>互动 ${menuOpen ? '▴' : '▾'}${hasWounds || s.status === 'wild' ? '<span class="igs-camp-btn-dot" aria-hidden="true"></span>' : ''}</button>
                       ${s.status === 'wild' ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(s.id)}">招募</button>` : ''}
                     </div>
-                  ` : ''}
+                    ${menuOpen ? renderActionMenuHtml(s) : ''}
+                  ` : (s.id === 'lead' && !isOut && hasWounds ? `
+                    <div class="igs-camp-kv-row igs-camp-surv-actions">
+                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="lead" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" ${medCount < 1 ? 'disabled' : ''}>包扎伤势（耗 药品×1）</button>
+                    </div>
+                  ` : '')}
                 </div>
               </div>
             `;
@@ -157101,6 +157510,10 @@ function createCampPanel({
             const spOut = outIds.has(activeSurv.id);
             const spSt = spOut ? '探险中' : (statusMap[activeSurv.status] || activeSurv.status);
             const spCanChat = activeSurv.id !== 'lead' && !spOut && (activeSurv.status === 'member' || activeSurv.status === 'wild');
+            const spHasWounds = (Array.isArray(activeSurv.wounds) && activeSurv.wounds.length > 0) || (Number(activeSurv.injury) || 0) > 0;
+            const spMotivated = (Number(activeSurv.motivatedUntilDay) || 0) >= currentDay;
+            const spMilestone = spCanChat ? getNextBondMilestone(activeSurv) : null;
+            const spMenuOpen = activeInteractMenuId === activeSurv.id && activeInteractMenuScope === 'spotlight';
             const spFavor = activeSurv.dims?.好感 ?? 0;
             const spTraits = activeSurv.id !== 'lead' ? (deriveNpcBehaviorProfile(activeSurv, preview)?.traitLabels || []) : ['据点核心', '指挥决策'];
             spotlightHtml = `
@@ -157117,15 +157530,23 @@ function createCampPanel({
                   <div class="igs-camp-op-stats">
                     <span class="igs-camp-tag" data-tone="${spOut ? 'accent' : 'good'}">${escapeHtml(spSt)}</span>
                     ${activeSurv.id !== 'lead' ? `<span class="igs-camp-tag" data-tone="accent">好感 ${spFavor}</span>` : ''}
+                    ${spMotivated ? '<span class="igs-camp-tag" data-tone="good">干劲+25%</span>' : ''}
                     ${spTraits.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}
                   </div>
                   ${(activeSurv.appearance || activeSurv.spriteDesc) ? `<div class="igs-camp-op-appearance">${escapeHtml(activeSurv.appearance || activeSurv.spriteDesc)}</div>` : ''}
                   ${spCanChat ? `
                     <div class="igs-camp-op-actions">
-                      <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(activeSurv.id)}" data-location-label="营火旁" ${leadAway ? 'disabled' : ''}>触发事件</button>
-                      <button type="button" class="igs-camp-btn" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(activeSurv.id)}" ${leadAway ? 'disabled' : ''}>${activeChatSurvivorId === activeSurv.id ? '收起对话' : '聊一聊'}</button>
+                      ${spMilestone
+                          ? `<button type="button" class="igs-camp-btn igs-camp-btn-bond" data-variant="primary" data-camp-action="trigger-bond-event" data-survivor-id="${escapeHtml(activeSurv.id)}" data-milestone="${spMilestone}" ${leadAway ? 'disabled' : ''}>★ 羁绊事件 · 信任 ${spMilestone}</button>`
+                          : `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(activeSurv.id)}" ${leadAway ? 'disabled' : ''}>${activeChatSurvivorId === activeSurv.id ? '收起对话' : '聊一聊'}</button>`}
+                      <button type="button" class="igs-camp-btn" data-camp-action="toggle-interact-menu" data-menu-scope="spotlight" data-survivor-id="${escapeHtml(activeSurv.id)}" data-open="${spMenuOpen ? '1' : '0'}" ${leadAway ? 'disabled' : ''}>互动 ${spMenuOpen ? '▴' : '▾'}${spHasWounds || activeSurv.status === 'wild' ? '<span class="igs-camp-btn-dot" aria-hidden="true"></span>' : ''}</button>
                     </div>
-                  ` : ''}
+                    ${spMenuOpen ? renderActionMenuHtml(activeSurv) : ''}
+                  ` : (activeSurv.id === 'lead' && !spOut && spHasWounds ? `
+                    <div class="igs-camp-op-actions">
+                      <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="survivor-do-action" data-survivor-id="lead" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" ${medCount < 1 ? 'disabled' : ''}>包扎伤势（耗 药品×1）</button>
+                    </div>
+                  ` : '')}
                 </div>
               </div>
             `;
@@ -157140,7 +157561,10 @@ function createCampPanel({
               <div class="igs-camp-chat-box" data-camp-npc-chat="${escapeHtml(activeChatSurvivorId)}">
                 <div class="igs-camp-section-head">
                   <span class="igs-camp-section-title">聊一聊 · ${escapeHtml(targetSurv.name)}</span>
-                  <span class="igs-camp-tag" data-tone="accent">好感 ${targetSurv.dims?.好感 ?? 0}</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="igs-camp-tag" data-tone="accent">好感 ${targetSurv.dims?.好感 ?? 0}</span>
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="escalate-chat-to-event" data-survivor-id="${escapeHtml(activeChatSurvivorId)}">转为剧情事件</button>
+                  </div>
                 </div>
                 <div class="igs-camp-chat-log">
                   ${msgs.length ? msgs.map((m) => `<div class="igs-camp-chat-msg" data-role="${m.role === 'user' ? 'user' : 'npc'}"><strong>${m.role === 'user' ? '你' : escapeHtml(targetSurv.name)}：</strong>${escapeHtml(m.text)}</div>`).join('') : ''}
@@ -160950,6 +161374,73 @@ const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-show="1"] { opacity: 1; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-tone="bad"] { border-color: ${BAD}; border-left-color: ${BAD}; color: #f8d4ce; }
+
+/* ====== A+B 成员多选项互动菜单与羁绊亮点 ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn-bond {
+  background: linear-gradient(135deg, #c87b36 0%, #e0a653 100%) !important;
+  border-color: #f0c27b !important;
+  color: #12100d !important;
+  font-weight: 800;
+  box-shadow: 0 0 18px rgba(224, 166, 83, 0.35);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn-dot {
+  display: inline-block; width: 6px; height: 6px; margin-left: 5px; vertical-align: middle;
+  background: ${COPPER_LIGHT}; box-shadow: 0 0 6px ${COPPER};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-menu {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid ${HAIR_MID};
+  border-left: 2px solid ${COPPER};
+  background: rgba(14, 13, 11, 0.94);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.65);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  text-align: left;
+  border: 1px solid ${HAIR};
+  border-radius: 0;
+  background: rgba(26, 24, 21, 0.85);
+  color: ${BONE};
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt:hover:not(:disabled) {
+  border-color: ${COPPER_LIGHT};
+  background: rgba(42, 34, 27, 0.92);
+  transform: translateY(-1px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt[data-tone="warn"] {
+  border-left: 2px solid ${BAD};
+  background: rgba(56, 22, 18, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt[data-tone="good"] {
+  border-left: 2px solid ${GOOD};
+  background: rgba(24, 48, 34, 0.68);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: ${BONE};
+  line-height: 1.3;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-act-meta {
+  font-size: 11px;
+  color: ${MUTED};
+  line-height: 1.35;
+}
 
 /* ====== 动画关键帧 ====== */
 @keyframes igsFxFlicker { 0% { opacity: 0.65; transform: translateX(-50%) scale(0.92); } 100% { opacity: 1; transform: translateX(-50%) scale(1.1); } }

@@ -284,6 +284,17 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'survivor-action': {
+        allowed: ['v', 'op', 'survivorId', 'action', 'resource', 'amount', 'milestone'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
+            if (!['treat', 'gift', 'spar', 'inspire', 'bond-milestone'].includes(raw.action)) return 'action';
+            if (!isOptionalString(raw.resource, 64)) return 'resource';
+            if (raw.amount !== undefined && !isPosInt(raw.amount, 1, 10)) return 'amount';
+            if (raw.milestone !== undefined && !isPosInt(raw.milestone, 1, 100)) return 'milestone';
+            return null;
+        },
+    },
     trade: {
         allowed: ['v', 'op', 'give', 'take', 'partner'],
         validate(raw) {
