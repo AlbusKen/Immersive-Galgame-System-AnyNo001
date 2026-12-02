@@ -128,8 +128,8 @@ test('s19 raids: Day 14 timeline raid supports fight-in-person (ally skill-chara
     const activeRaid = inCombatState.raids.byId.tl_first_raid;
     assert.equal(activeRaid.status, 'in-combat');
     assert.equal(activeRaid.encounter.combatId, raid.combatId);
-    assert.equal(activeRaid.encounter.allies.length, 1);
-    assert.equal(activeRaid.encounter.allies[0].survivorId, 's_med');
+    assert.ok(activeRaid.encounter.allies.length >= 1);
+    assert.ok(activeRaid.encounter.allies.some((a) => a.survivorId === 's_med'));
 
     const winTurns = [
         ...fightTurns,

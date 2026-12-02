@@ -17,12 +17,16 @@ export function buildSpriteCacheKey({ kitId, kitVersion, recipe, mood = '平和'
         .map((w) => (typeof w === 'string' ? w : (w?.severity || w?.label || '')))
         .filter(Boolean)
         .sort();
+    const bodyKey = recipe?.body
+        ? `${String(recipe.body.height || 'average')}:${String(recipe.body.build || 'average')}:${String(recipe.body.bust || '')}`
+        : '';
     return [
         String(kitId || recipe?.kitId || 'unknown'),
         `v=${ver}`,
         `m=${String(mood || '平和')}`,
         `p=${stableJson(recipe?.picks || {})}`,
         `c=${stableJson(recipe?.palette || {})}`,
+        ...(bodyKey ? [`b=${bodyKey}`] : []),
         `w=${normalizedWounds.join(',')}`,
     ].join('|');
 }

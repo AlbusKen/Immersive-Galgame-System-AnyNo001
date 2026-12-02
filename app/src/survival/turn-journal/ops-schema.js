@@ -28,7 +28,7 @@ function isStringArray(value, { min = 0, max = 64 } = {}) {
 
 function isRecipeShape(value) {
     if (!isPlainObject(value)) return false;
-    const allowed = new Set(['kitId', 'kitVersion', 'seed', 'picks', 'palette']);
+    const allowed = new Set(['kitId', 'kitVersion', 'seed', 'picks', 'palette', 'body']);
     for (const k of Object.keys(value)) {
         if (!allowed.has(k)) return false;
     }
@@ -37,6 +37,37 @@ function isRecipeShape(value) {
     if (value.seed !== undefined && !isNonEmptyString(String(value.seed), 128)) return false;
     if (!isPlainObject(value.picks)) return false;
     if (value.palette !== undefined && !isPlainObject(value.palette)) return false;
+    if (value.body !== undefined) {
+        if (!isPlainObject(value.body)) return false;
+        const bAllowed = new Set(['height', 'build', 'bust']);
+        for (const k of Object.keys(value.body)) {
+            if (!bAllowed.has(k)) return false;
+        }
+        if (value.body.height !== undefined && !['short', 'average', 'tall'].includes(value.body.height)) return false;
+        if (value.body.build !== undefined && !['slim', 'average', 'stocky'].includes(value.body.build)) return false;
+        if (value.body.bust !== undefined && value.body.bust !== '' && !['flat', 'medium', 'full'].includes(value.body.bust)) return false;
+    }
+    return true;
+}
+
+function isProtagonistShape(value) {
+    if (!isPlainObject(value)) return false;
+    const allowed = new Set(['name', 'gender', 'ageGroup', 'faceShape', 'height', 'build', 'bust', 'occupation', 'trait', 'bio', 'appearance', 'recipe']);
+    for (const k of Object.keys(value)) {
+        if (!allowed.has(k)) return false;
+    }
+    if (value.name !== undefined && !isNonEmptyString(value.name, 40)) return false;
+    if (value.gender !== undefined && !isOptionalString(value.gender, 24)) return false;
+    if (value.ageGroup !== undefined && !isOptionalString(value.ageGroup, 32)) return false;
+    if (value.faceShape !== undefined && !isOptionalString(value.faceShape, 32)) return false;
+    if (value.height !== undefined && !['short', 'average', 'tall'].includes(value.height)) return false;
+    if (value.build !== undefined && !['slim', 'average', 'stocky'].includes(value.build)) return false;
+    if (value.bust !== undefined && value.bust !== '' && !['flat', 'medium', 'full'].includes(value.bust)) return false;
+    if (value.occupation !== undefined && !isOptionalString(value.occupation, 48)) return false;
+    if (value.trait !== undefined && !isOptionalString(value.trait, 80)) return false;
+    if (value.bio !== undefined && !isOptionalString(value.bio, 240)) return false;
+    if (value.appearance !== undefined && !isOptionalString(value.appearance, 240)) return false;
+    if (value.recipe !== undefined && !isRecipeShape(value.recipe)) return false;
     return true;
 }
 
@@ -49,11 +80,24 @@ function isResourceMap(value) {
 
 const OP_SPECS = Object.freeze({
     start: {
-        allowed: ['v', 'op', 'scenario', 'difficulty', 'seed'],
+        allowed: ['v', 'op', 'scenario', 'difficulty', 'seed', 'protagonist', 'prologue'],
         validate(raw) {
             if (!isNonEmptyString(raw.scenario, 64)) return 'scenario';
             if (!isNonEmptyString(raw.difficulty, 64)) return 'difficulty';
             if (!isNonEmptyString(String(raw.seed ?? ''), 128)) return 'seed';
+            if (raw.protagonist !== undefined && !isProtagonistShape(raw.protagonist)) return 'protagonist';
+            if (raw.prologue !== undefined && typeof raw.prologue !== 'boolean') return 'prologue';
+            return null;
+        },
+    },
+    'camp-establish': {
+        allowed: ['v', 'op', 'campName', 'terrainNote', 'initialSummary', 'bonusResources', 'unlockedRing'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.campName, 64)) return 'campName';
+            if (!isOptionalString(raw.terrainNote, 180)) return 'terrainNote';
+            if (!isOptionalString(raw.initialSummary, 240)) return 'initialSummary';
+            if (raw.bonusResources !== undefined && !isResourceMap(raw.bonusResources)) return 'bonusResources';
+            if (raw.unlockedRing !== undefined && !isPosInt(raw.unlockedRing, 1, 2)) return 'unlockedRing';
             return null;
         },
     },
@@ -156,6 +200,48 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'expedition-return': {
+        allowed: ['v', 'op', 'expId', 'outcome', 'summary', 'loot'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (raw.outcome !== undefined && !['returned', 'failed', 'auto'].includes(raw.outcome)) return 'outcome';
+            if (!isOptionalString(raw.summary, 280)) return 'summary';
+            if (raw.loot !== undefined && !isResourceMap(raw.loot)) return 'loot';
+            return null;
+        },
+    },
+    'chronicle-add': {
+        allowed: ['v', 'op', 'chronicleId', 'kind', 'title', 'overview', 'details', 'impact', 'summary', 'participants', 'location', 'outcome', 'tags'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.chronicleId, 96)) return 'chronicleId';
+            if (raw.kind !== undefined && !['expedition', 'interaction', 'event', 'note'].includes(raw.kind)) return 'kind';
+            if (!isNonEmptyString(raw.title, 100)) return 'title';
+            if (!isOptionalString(raw.overview, 260)) return 'overview';
+            if (!isOptionalString(raw.details, 480)) return 'details';
+            if (!isOptionalString(raw.impact, 200)) return 'impact';
+            if (!isNonEmptyString(raw.summary, 480)) return 'summary';
+            if (raw.participants !== undefined && !isStringArray(raw.participants, { min: 0, max: 12 })) return 'participants';
+            if (!isOptionalString(raw.location, 80)) return 'location';
+            if (!isOptionalString(raw.outcome, 64)) return 'outcome';
+            if (raw.tags !== undefined && !isStringArray(raw.tags, { min: 0, max: 10 })) return 'tags';
+            return null;
+        },
+    },
+    'event-trigger': {
+        allowed: ['v', 'op', 'eventId', 'resolution'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
+            if (!isOptionalString(raw.resolution, 160)) return 'resolution';
+            return null;
+        },
+    },
+    'event-ignore': {
+        allowed: ['v', 'op', 'eventId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
+            return null;
+        },
+    },
     'combat-report': {
         allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth'],
         validate(raw) {
@@ -212,6 +298,14 @@ const OP_SPECS = Object.freeze({
             if (!isNonEmptyString(raw.raidId, 64)) return 'raidId';
             if (!['defend-auto', 'fight-in-person'].includes(raw.mode)) return 'mode';
             if (raw.combatId !== undefined && !isNonEmptyString(raw.combatId, 128)) return 'combatId';
+            return null;
+        },
+    },
+    'incident-resolve': {
+        allowed: ['v', 'op', 'incidentId', 'resolution'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.incidentId, 64)) return 'incidentId';
+            if (raw.resolution !== undefined && !['suppressed', 'combat-victory', 'negotiated'].includes(raw.resolution)) return 'resolution';
             return null;
         },
     },

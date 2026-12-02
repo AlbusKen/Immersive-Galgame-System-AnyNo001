@@ -1,0 +1,822 @@
+// 全屏/内嵌 IGS 生存版轻量桥接层：
+// 1. 状态栏与输入框完全复用 IGS 原生 #igs-status-hud 与对话框底部 #igs-input（绝不渲染重复顶栏、左侧立绘条或独立输入框）；
+// 2. 仅在 IGS 原生工具栏 #igs-ctrl-bar 内按需挂载极简生存动作按钮（解锁后的「据点」、寻伴后的「建立据点」、内嵌页的「全屏」、遇敌时的「战斗」）；
+// 3. 保留首回合生成等待过场（prologuePending）、建营解锁瞬间提示条（establishBanner）与手动建营命名弹窗（establishModal）。
+
+import { wastelandStripes } from '../igs-ui/dialog-theme-wasteland.js';
+import { getCampUnlockStatus } from '../../survival/camp-engine.js';
+import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
+
+export const IGS_HUD_STYLE_ID = 'igs-survival-igs-hud-style';
+export const IGS_HUD_ROOT_ID = 'igs-survival-igs-hud';
+export const IGS_TOOLBAR_SLOT_ID = 'igs-survival-toolbar-slot';
+
+const HUD_CSS = `
+#${IGS_HUD_ROOT_ID} {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  z-index: 2147483068;
+  pointer-events: none;
+  display: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #ece3cf;
+}
+#${IGS_HUD_ROOT_ID}[data-visible="1"] { display: block; }
+#${IGS_HUD_ROOT_ID} * { box-sizing: border-box; }
+#${IGS_HUD_ROOT_ID} .igs-sh-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #5c5141;
+  border-radius: 2px;
+  background: #2b2620;
+  color: #ece3cf;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-primary="1"] {
+  border-color: rgba(227, 174, 47, 0.82);
+  background: rgba(150, 72, 30, 0.58);
+  color: #fff2ce;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-warn="1"] {
+  border-color: rgba(223, 106, 84, 0.85);
+  background: rgba(136, 42, 30, 0.58);
+  color: #ffdcd4;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-stripe {
+  width: 14px;
+  height: 10px;
+  flex-shrink: 0;
+  background: ${wastelandStripes(3)};
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner {
+  pointer-events: auto;
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border: 1.5px solid rgba(103, 211, 135, 0.78);
+  border-radius: 3px;
+  background: rgba(20, 34, 24, 0.94);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.62);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-modal-backdrop {
+  pointer-events: auto;
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 9, 7, 0.76);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-modal {
+  width: min(440px, 100%);
+  border: 1.5px solid rgba(227, 174, 47, 0.65);
+  border-radius: 3px;
+  background: #211d18;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-modal h3 { margin: 0; font-size: 16px; color: #ffe3a3; }
+#${IGS_HUD_ROOT_ID} .igs-sh-modal label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #c7baa0; }
+#${IGS_HUD_ROOT_ID} .igs-sh-modal input {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid #4a4236;
+  border-radius: 2px;
+  background: #141210;
+  color: #f0e6d2;
+  font-size: 13px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-wait {
+  pointer-events: auto;
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background:
+    radial-gradient(ellipse 68% 60% at 50% 42%, rgba(44, 34, 24, 0.72), rgba(14, 12, 10, 0.94)),
+    #12100d;
+  overflow: hidden;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.34;
+  filter: saturate(0.85) contrast(1.05);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-card {
+  position: relative;
+  z-index: 2;
+  width: min(760px, 100%);
+  display: grid;
+  grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+  padding: 20px 24px;
+  border: 1.5px solid rgba(227, 174, 47, 0.62);
+  border-radius: 4px;
+  background: linear-gradient(180deg, rgba(28, 24, 19, 0.94), rgba(18, 16, 13, 0.96));
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait {
+  aspect-ratio: 4 / 5;
+  border: 1.5px solid rgba(227, 174, 47, 0.45);
+  border-radius: 3px;
+  background: radial-gradient(ellipse at 50% 35%, rgba(86, 68, 48, 0.45), rgba(14, 12, 10, 0.95));
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait img { width: 100%; height: 100%; object-fit: cover; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-info { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffe3a3;
+  letter-spacing: 0.08em;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-title { margin: 0; font-size: 21px; font-weight: 800; color: #f6ecd7; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-meta { font-size: 13px; color: #c7baa0; line-height: 1.65; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-track {
+  position: relative;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, rgba(188, 92, 36, 0.55), #e3ae2f, rgba(188, 92, 36, 0.55));
+  animation: igsShPrologueSlide 1.5s ease-in-out infinite;
+}
+@keyframes igsShPrologueSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-status { font-size: 12.5px; color: #e9d9b4; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-error {
+  padding: 10px 12px;
+  border: 1px solid rgba(223, 106, 84, 0.72);
+  border-radius: 2px;
+  background: rgba(110, 32, 24, 0.45);
+  color: #ffdcd4;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+#${IGS_TOOLBAR_SLOT_ID} {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 4px;
+  pointer-events: auto;
+}
+#${IGS_TOOLBAR_SLOT_ID}[hidden] { display: none !important; }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  background: rgba(18, 16, 13, 0.56);
+  color: rgba(244, 236, 220, 0.92);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn:hover {
+  background: rgba(34, 28, 21, 0.82);
+  border-color: rgba(227, 174, 47, 0.65);
+  color: #fff2ce;
+}
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-primary="1"] {
+  border-color: rgba(227, 174, 47, 0.62);
+  background: rgba(124, 62, 26, 0.62);
+  color: #fff0c7;
+}
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-warn="1"] {
+  border-color: rgba(223, 106, 84, 0.78);
+  background: rgba(136, 42, 30, 0.72);
+  color: #ffdcd4;
+}
+@media (max-width: 720px) {
+  #${IGS_HUD_ROOT_ID} .igs-sh-pw-card { grid-template-columns: 1fr; padding: 16px; }
+  #${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait { max-width: 220px; margin: 0 auto; }
+}
+/* 生存版补齐 IGS 原生 #igs-status-hud 网格排版与透明资料箭头样式 */
+#igs-status-hud .igs-hud-toggle{z-index:0;}
+#igs-status-hud .igs-hud-identity{display:contents;}
+#igs-status-hud .igs-hud-avatar-frame{position:relative;grid-column:1;grid-row:1;align-self:center;width:calc(46px * var(--igs-hud-scale,1));height:calc(46px * var(--igs-hud-scale,1));}
+#igs-status-hud .igs-hud-entry-anchor{position:relative;top:1.2px;z-index:1;grid-column:2;grid-row:1;align-self:center;justify-self:start;display:flex;align-items:center;gap:calc(4px * var(--igs-hud-scale,1));max-width:100%;min-width:0;pointer-events:none;}
+#igs-status-hud.igs-hud-no-avatar .igs-hud-entry-anchor{grid-column:1 / 3;}
+#igs-status-hud .igs-hud-emotion{flex:none;}
+#igs-status-hud .igs-hud-metrics{grid-column:1 / 3;grid-row:2;display:grid;grid-template-columns:max-content minmax(0,1fr) auto;align-items:center;justify-content:normal;align-self:auto;gap:calc(4px * var(--igs-hud-scale,1)) calc(6px * var(--igs-hud-scale,1));margin-top:calc(7px * var(--igs-hud-scale,1));}
+#igs-status-hud .igs-hud-hero + .igs-hud-metrics{grid-row:3;}
+#igs-status-hud .igs-hud-metric{display:contents;}
+#igs-status-hud.igs-hud-no-metrics .igs-hud-metrics{display:none;}
+#igs-status-hud .igs-hud-avatar-empty{box-sizing:border-box;padding:calc(9px * var(--igs-hud-scale,1));background:rgba(255,255,255,.16);color:rgba(255,255,255,.62);}
+#igs-status-hud .igs-hud-overflow{grid-column:3;grid-row:2;}
+#igs-status-hud .igs-hud-entry-arrow{position:relative;display:grid;place-items:center;flex:none;width:14px;height:20px;margin-left:calc(-2px * var(--igs-hud-scale,1));padding:0;border:0;background:transparent !important;box-shadow:none !important;color:rgba(232,230,226,.72);cursor:pointer;pointer-events:auto;}
+#igs-status-hud .igs-hud-entry-arrow::after{content:"";position:absolute;inset:-6px -8px;}
+#igs-status-hud .igs-hud-entry-arrow svg{width:12px;height:12px;transition:transform .15s ease;}
+#igs-status-hud .igs-hud-entry-arrow[aria-expanded="true"] svg{transform:rotate(-90deg);}
+#igs-status-hud .igs-hud-location-icon{display:flex;flex:0 0 auto;width:calc(14px * var(--igs-hud-scale,1));height:calc(14px * var(--igs-hud-scale,1));color:rgba(232,220,196,.72);pointer-events:none;}
+#igs-status-hud .igs-hud-location-icon svg{display:block;width:100%;height:100%;}
+#igs-status-hud .igs-hud-entry-menu{position:relative;z-index:3;display:flex;flex-direction:row;align-items:center;gap:1px;margin-left:calc(2px * var(--igs-hud-scale,1));padding-left:calc(4px * var(--igs-hud-scale,1));border-left:1px solid rgba(255,255,255,.2);pointer-events:none;}
+#igs-status-hud .igs-hud-entry-menu[hidden]{display:none;}
+#igs-status-hud .igs-hud-entry-item{display:flex;align-items:center;gap:3px;min-width:0;padding:3px;border:0;background:transparent !important;box-shadow:none !important;color:rgba(232,230,226,.64);font-size:13px;white-space:nowrap;cursor:pointer;pointer-events:auto;}
+#igs-status-hud .igs-hud-entry-item:hover{color:#fff;}
+#igs-status-hud .igs-hud-entry-item svg{width:12.4px;height:12.4px;flex:none;}
+#igs-status-hud.igs-hud-suppressed .igs-hud-toggle,#igs-status-hud.igs-hud-suppressed .igs-hud-entry-anchor{pointer-events:none;visibility:hidden;}
+`.trim();
+
+function escapeHtml(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function extractPendingStoryCombat(view, activeLedExp = null) {
+    if (activeLedExp?.pendingEncounter) {
+        return {
+            ...activeLedExp.pendingEncounter,
+            kind: 'expedition',
+            expId: activeLedExp.expId,
+            squad: Array.isArray(activeLedExp.squad) ? activeLedExp.squad : ['lead'],
+            destName: activeLedExp.destName || '',
+        };
+    }
+    const body = String(view?.snapshot?.currentBody || '');
+    if (!body) return null;
+    const reports = view?.preview?.combatLedger?.reports || view?.authoritative?.combatLedger?.reports || [];
+    const settledIds = new Set(reports.map((r) => String(r?.combatId || '')));
+    const turnId = String(view?.snapshot?.headTurnId || view?.snapshot?.turns?.slice(-1)?.[0]?.turnId || 'latest');
+
+    const mStart = /\[igs-combat-start\|([^\]]+)\]/.exec(body);
+    if (mStart) {
+        const parts = mStart[1].split('|').map((s) => s.trim()).filter(Boolean);
+        const title = parts[0] || '荒原遇敌';
+        const enemyRaw = parts[1] || '废土暴徒';
+        const tierRaw = parts[2] || 'normal';
+        const combatId = `story_${turnId}_${title.slice(0, 16)}`;
+        if (!settledIds.has(combatId)) {
+            const threat = /boss|首领/i.test(tierRaw) ? 38 : (/elite|精英/i.test(tierRaw) ? 26 : 18);
+            const enemyList = enemyRaw.split(/[、,，+]/).map((seg) => seg.trim()).filter(Boolean).flatMap((seg) => {
+                const mc = /^(.+?)[×xX*]\s*(\d+)$/.exec(seg);
+                const name = (mc ? mc[1] : seg).trim();
+                const count = mc ? Math.min(3, Math.max(1, Number(mc[2]) || 1)) : 1;
+                return Array.from({ length: count }, () => ({ name, threat }));
+            });
+            return {
+                kind: 'expedition',
+                combatId,
+                encounterTitle: title,
+                enemyName: enemyList[0]?.name || enemyRaw,
+                enemies: enemyList.length ? enemyList : null,
+                threat,
+                squad: activeLedExp?.squad || ['lead'],
+                destName: activeLedExp?.destName || '',
+            };
+        }
+    }
+    return null;
+}
+
+export function deriveActiveSystemQuest(state) {
+    const unlock = getCampUnlockStatus(state);
+    if (!unlock.started) {
+        return { id: 'q_start', tag: '任务', title: '建立主角档案' };
+    }
+    if (!unlock.unlocked) {
+        if (!unlock.hasCompanion && !unlock.hasBase) {
+            return { id: 'q_prologue_both', tag: '序章', title: '独自求生 · 寻找同伴 (0/1) 并寻找根据地' };
+        }
+        if (!unlock.hasCompanion && unlock.hasBase) {
+            return { id: 'q_prologue_companion', tag: '寻伴', title: `候选根据地「${state.camp?.name || '已锁定'}」 · 还须寻找同伴 (0/1)` };
+        }
+        return { id: 'q_prologue_base', tag: '寻址', title: `同伴已入队 (${unlock.companionCount}人) · 寻找根据地解锁建设` };
+    }
+    const lots = Object.values(state.camp?.lots || {});
+    const hasWell = lots.some((l) => l.building?.buildingId === 'well' || l.project?.buildingId === 'well');
+    const hasGarden = lots.some((l) => l.building?.buildingId === 'garden' || l.project?.buildingId === 'garden');
+    const hasWall = lots.some((l) => l.building?.buildingId === 'wall' || l.project?.buildingId === 'wall');
+    const activeRaids = Object.values(state.raids?.byId || {}).filter((r) => r.status === 'active');
+    if (activeRaids.length) {
+        return { id: 'q_raid', tag: '警报', title: `迎击「${activeRaids[0].title}」（威胁 ${activeRaids[0].effectiveStrength}）` };
+    }
+    if (!hasWell || !hasGarden) {
+        return { id: 'q_water_food', tag: '目标', title: '修建集水井与菜圃' };
+    }
+    if (!hasWall) {
+        return { id: 'q_wall', tag: '目标', title: '修建围墙解锁外环' };
+    }
+    if ((state.clock?.day || 1) < 14) {
+        return { id: 'q_prep_raid', tag: '备战', title: '备战第 14 天袭击' };
+    }
+    return { id: 'q_survive', tag: '目标', title: '扩建据点 · 迎战第 28 天总攻' };
+}
+
+export function createSurvivalIgsHud({
+    global = globalThis.window || globalThis,
+    logicalSource = null,
+    replayCampWithDrafts = null,
+    spriteProvider = null,
+    onOpenCampMain = null,
+    onEnterFullscreen = null,
+    onCloseReader = null,
+    onRecoverZeroLayer = null,
+    onEstablishCamp = null,
+    onRetryPrologue = null,
+    onReopenCreator = null,
+    onStartCombat = null,
+    onStateSynced = null,
+} = {}) {
+    let root = null;
+    let toolbarSlot = null;
+    let destroyed = false;
+    let overlayTracked = false;
+    let establishModalOpen = false;
+    let lastView = null;
+    let wasEstablished = null;
+    let establishBanner = null;
+    let prologuePending = null;
+    let turnPending = null;
+    let autoJumpTimer = null;
+    let observer = null;
+    let offSource = null;
+
+    function doc() {
+        try { return global && global.document ? global.document : null; }
+        catch { return null; }
+    }
+
+    function getActiveOverlay() {
+        const d = doc();
+        if (!d) return null;
+        const ov = d.getElementById('igs-overlay');
+        if (!ov || !ov.isConnected) return null;
+        if (ov.style?.display === 'none' || ov.style?.visibility === 'hidden') return null;
+        return ov;
+    }
+
+    function isEmbeddedOverlay(ov) {
+        return Boolean(ov && (ov.classList.contains('igs-mode-embedded') || ov.classList.contains('igs-embedded-overlay')));
+    }
+
+    function ensureStyle() {
+        const d = doc();
+        if (!d || !d.head || d.getElementById(IGS_HUD_STYLE_ID)) return;
+        const st = d.createElement('style');
+        st.id = IGS_HUD_STYLE_ID;
+        st.textContent = HUD_CSS;
+        d.head.appendChild(st);
+    }
+
+    function ensureModalRoot() {
+        if (destroyed) return null;
+        const d = doc();
+        if (!d || !d.body) return null;
+        ensureStyle();
+        if (!root) {
+            root = d.createElement('div');
+            root.id = IGS_HUD_ROOT_ID;
+            root.setAttribute('data-visible', '0');
+            root.addEventListener('click', handleActionClick);
+            (d.documentElement || d.body).appendChild(root);
+        }
+        return root;
+    }
+
+    function applyFallbackStageBackground(auth, established, slotName) {
+        try {
+            const d = doc();
+            const bgEl = d?.getElementById?.('igs-bg');
+            if (bgEl && (!bgEl.style.backgroundImage || bgEl.style.backgroundImage === 'none')) {
+                const bodyText = String(lastView?.snapshot?.currentBody || '').slice(0, 500);
+                const fallbackBg = matchSurvivalBackground(
+                    { scene: '', time: slotName, weather: '' },
+                    { campEstablished: established, fallbackText: bodyText },
+                );
+                if (fallbackBg?.url) {
+                    bgEl.style.backgroundImage = `url("${fallbackBg.url.replace(/"/g, '%22')}")`;
+                    bgEl.setAttribute('data-igs-has-image', '1');
+                }
+            }
+        } catch { /* ignore */ }
+    }
+
+    function removeToolbarSlot() {
+        if (toolbarSlot) {
+            toolbarSlot.removeEventListener('click', handleActionClick);
+            toolbarSlot.remove();
+            toolbarSlot = null;
+        }
+    }
+
+    function syncNativeToolbarSlot(ov) {
+        if (destroyed || !ov) {
+            removeToolbarSlot();
+            return;
+        }
+        const ctrlBar = ov.querySelector?.('#igs-ctrl-bar');
+        if (!ctrlBar) {
+            removeToolbarSlot();
+            return;
+        }
+        ensureStyle();
+        const embedded = isEmbeddedOverlay(ov);
+        const auth = lastView?.preview || lastView?.authoritative || null;
+        const unlock = getCampUnlockStatus(auth);
+        const unlocked = unlock.unlocked;
+        const turnCount = lastView?.snapshot?.turns?.length || 0;
+        const zlStatus = lastView?.snapshot?.status || 'published';
+        const isRecovery = zlStatus === 'recovery-required';
+        const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
+        const pendingStoryCombat = extractPendingStoryCombat(lastView, activeLedExp);
+
+        const buttons = [];
+        if (pendingStoryCombat && typeof onStartCombat === 'function') {
+            buttons.push(`<button type="button" class="igs-st-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 战斗</button>`);
+        }
+        if (isRecovery && !(turnPending && turnPending.status !== 'error')) {
+            buttons.push(`<button type="button" class="igs-st-btn" data-warn="1" data-sh-action="recover">恢复</button>`);
+        }
+        if (!unlocked && turnCount >= 1 && unlock.hasCompanion) {
+            buttons.push(`<button type="button" class="igs-st-btn" data-primary="1" data-sh-action="open-establish">建立据点</button>`);
+        }
+        if (unlocked) {
+            buttons.push(`<button type="button" class="igs-st-btn" data-primary="1" data-sh-action="go-camp" title="返回据点主界面">据点</button>`);
+        }
+        if (embedded) {
+            buttons.push(`<button type="button" class="igs-st-btn" data-sh-action="enter-fullscreen" title="切换至全屏 IGS">全屏</button>`);
+        }
+
+        if (!buttons.length) {
+            removeToolbarSlot();
+            return;
+        }
+
+        const d = ov.ownerDocument || doc();
+        if (!toolbarSlot) {
+            toolbarSlot = d.createElement('div');
+            toolbarSlot.id = IGS_TOOLBAR_SLOT_ID;
+            toolbarSlot.setAttribute('data-survival-toolbar-slot', '1');
+            toolbarSlot.addEventListener('click', handleActionClick);
+        }
+        const toggleBtn = ctrlBar.querySelector('[data-act="toggle-bar"]') || ctrlBar.querySelector('[data-act="close"]');
+        if (toolbarSlot.parentNode !== ctrlBar) {
+            if (toggleBtn && toggleBtn.parentNode === ctrlBar) ctrlBar.insertBefore(toolbarSlot, toggleBtn);
+            else ctrlBar.appendChild(toolbarSlot);
+        }
+        toolbarSlot.removeAttribute('hidden');
+        const html = buttons.join('');
+        if (toolbarSlot.innerHTML !== html) toolbarSlot.innerHTML = html;
+    }
+
+    function render() {
+        ensureStyle();
+        const ov = getActiveOverlay();
+        const auth = lastView?.preview || lastView?.authoritative || null;
+        const unlock = getCampUnlockStatus(auth);
+        const slotName = auth?.clock?.slotName || '清晨';
+
+        if (ov) {
+            applyFallbackStageBackground(auth, unlock.unlocked, slotName);
+            syncNativeToolbarSlot(ov);
+        } else {
+            removeToolbarSlot();
+        }
+
+        const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen);
+        const el = hasTransientOverlay ? ensureModalRoot() : root;
+        if (!el) return;
+        el.setAttribute('data-visible', hasTransientOverlay ? '1' : '0');
+        if (!hasTransientOverlay) {
+            if (el.innerHTML) el.innerHTML = '';
+            return;
+        }
+
+        if (prologuePending) {
+            const p = prologuePending.protagonist || {};
+            const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
+            const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
+            const isErr = prologuePending.status === 'error';
+            const waitBg = matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false });
+            el.innerHTML = `
+              <div class="igs-sh-prologue-wait" data-prologue-status="${isErr ? 'error' : 'generating'}">
+                ${waitBg?.url ? `<img class="igs-sh-pw-bg" src="${escapeHtml(waitBg.url)}" alt="" />` : ''}
+                <div class="igs-sh-pw-card">
+                  <div class="igs-sh-pw-portrait">
+                    ${prologuePending.portraitUrl ? `<img src="${escapeHtml(prologuePending.portraitUrl)}" alt="${escapeHtml(p.name || '主角')}" />` : ''}
+                  </div>
+                  <div class="igs-sh-pw-info">
+                    <div class="igs-sh-pw-eyebrow">
+                      <span class="igs-sh-stripe"></span>
+                      <span>序章生成中</span>
+                    </div>
+                    <h2 class="igs-sh-pw-title">${escapeHtml(p.name || '林野')} · ${escapeHtml(p.occupation || '幸存者')}</h2>
+                    <div class="igs-sh-pw-meta">
+                      <div>${escapeHtml(scenNames[prologuePending.scenario] || prologuePending.scenario || '旧砖窖营火')} · ${escapeHtml(diffNames[prologuePending.difficulty] || prologuePending.difficulty || '标准求生')}</div>
+                      ${p.trait ? `<div>${escapeHtml(p.trait)}</div>` : ''}
+                    </div>
+                    ${isErr ? `
+                      <div class="igs-sh-pw-error">生成失败：${escapeHtml(prologuePending.error || '请稍后重试')}</div>
+                      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-prologue">重试</button>
+                        <button type="button" class="igs-sh-btn" data-sh-action="reopen-creator">返回修改</button>
+                      </div>
+                    ` : `
+                      <div class="igs-sh-pw-track"><div class="igs-sh-pw-bar"></div></div>
+                      <div class="igs-sh-pw-status">正在生成序章…</div>
+                    `}
+                  </div>
+                </div>
+              </div>
+            `;
+            return;
+        }
+
+        const defaultCampName = lastView?.config?.scenarios?.[auth?.startConfig?.scenario]?.name || '旧砖窖避难所';
+        el.innerHTML = `
+          ${turnPending ? `
+            <div class="igs-sh-banner" data-turn-pending="${escapeHtml(turnPending.status || 'generating')}" style="${turnPending.status === 'error' ? 'border-color:rgba(223,106,84,0.85);background:rgba(82,24,18,0.94);' : 'border-color:rgba(227,174,47,0.85);background:rgba(38,28,16,0.95);'}">
+              <span>${turnPending.status === 'error'
+                  ? `⚠️ ${escapeHtml(turnPending.title || '生成')}失败：${escapeHtml(turnPending.error || '请重试')}`
+                  : `⏳ 正在生成「${escapeHtml(turnPending.title || '剧情')}」，完成后自动弹出 IGS…`}</span>
+              ${turnPending.status === 'error' && typeof turnPending.onRetry === 'function'
+                  ? '<button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-turn-pending">重试</button>'
+                  : ''}
+              <button type="button" class="igs-sh-btn" data-sh-action="dismiss-turn-pending">关闭</button>
+            </div>
+          ` : ''}
+
+          ${establishBanner ? `
+            <div class="igs-sh-banner">
+              <span>据点「${escapeHtml(establishBanner.campName)}」已解锁建设</span>
+              <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="go-camp">进入据点</button>
+              <button type="button" class="igs-sh-btn" data-sh-action="dismiss-banner">留下</button>
+            </div>
+          ` : ''}
+
+          ${establishModalOpen ? `
+            <div class="igs-sh-modal-backdrop">
+              <div class="igs-sh-modal">
+                <h3>建立据点</h3>
+                <label>
+                  据点名称
+                  <input type="text" data-sh-est="name" value="${escapeHtml(defaultCampName)}" maxlength="40" />
+                </label>
+                <label>
+                  地貌备注
+                  <input type="text" data-sh-est="terrain" value="废弃砖窑与浅井遗迹" maxlength="120" />
+                </label>
+                <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+                  <button type="button" class="igs-sh-btn" data-sh-action="close-establish">取消</button>
+                  <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-establish">确认建营</button>
+                </div>
+              </div>
+            </div>
+          ` : ''}
+        `;
+    }
+
+    async function handleActionClick(ev) {
+        const btn = ev.target?.closest?.('[data-sh-action]');
+        if (!btn) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const action = btn.getAttribute('data-sh-action');
+
+        if (action === 'enter-fullscreen') {
+            if (typeof onEnterFullscreen === 'function') await onEnterFullscreen();
+            return;
+        }
+        if (action === 'start-story-combat') {
+            const auth = lastView?.preview || lastView?.authoritative || null;
+            const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
+            const encounter = extractPendingStoryCombat(lastView, activeLedExp);
+            if (encounter && typeof onStartCombat === 'function') {
+                await onStartCombat(encounter);
+            }
+            return;
+        }
+        if (action === 'dismiss-banner') {
+            if (autoJumpTimer != null) { clearTimeout(autoJumpTimer); autoJumpTimer = null; }
+            establishBanner = null;
+            render();
+            return;
+        }
+        if (action === 'go-camp') {
+            if (autoJumpTimer != null) { clearTimeout(autoJumpTimer); autoJumpTimer = null; }
+            establishBanner = null;
+            const ov = getActiveOverlay();
+            if (ov && !isEmbeddedOverlay(ov) && typeof onCloseReader === 'function') {
+                await onCloseReader();
+            }
+            if (typeof onOpenCampMain === 'function') await onOpenCampMain({ primaryMode: true });
+            render();
+            return;
+        }
+        if (action === 'recover') {
+            if (typeof onRecoverZeroLayer === 'function') await onRecoverZeroLayer();
+            await refresh();
+            return;
+        }
+        if (action === 'open-establish') {
+            const unlock = getCampUnlockStatus(lastView?.preview || lastView?.authoritative);
+            if (unlock.isPrologueFlow && !unlock.hasCompanion) {
+                try { global?.toastr?.info?.('须先找到至少 1 名同伴，再确定根据地解锁据点建设', '尚无同伴'); } catch { /* ignore */ }
+                return;
+            }
+            establishModalOpen = true;
+            render();
+            return;
+        }
+        if (action === 'close-establish') {
+            establishModalOpen = false;
+            render();
+            return;
+        }
+        if (action === 'confirm-establish') {
+            const unlock = getCampUnlockStatus(lastView?.preview || lastView?.authoritative);
+            if (unlock.isPrologueFlow && !unlock.hasCompanion) {
+                establishModalOpen = false;
+                try { global?.toastr?.info?.('须先找到至少 1 名同伴，才可正式建立并解锁据点', '据点建设未解锁'); } catch { /* ignore */ }
+                render();
+                return;
+            }
+            const nameEl = root?.querySelector('[data-sh-est="name"]');
+            const terrainEl = root?.querySelector('[data-sh-est="terrain"]');
+            const campName = String(nameEl?.value || '旧砖窖避难所').trim() || '旧砖窖避难所';
+            const terrainNote = String(terrainEl?.value || '').trim();
+            establishModalOpen = false;
+            if (typeof onEstablishCamp === 'function') {
+                await onEstablishCamp({ campName, terrainNote });
+            }
+            if (typeof onCloseReader === 'function') await onCloseReader();
+            if (typeof onOpenCampMain === 'function') await onOpenCampMain({ primaryMode: true });
+            render();
+            return;
+        }
+        if (action === 'retry-prologue') {
+            if (typeof onRetryPrologue === 'function') void Promise.resolve(onRetryPrologue()).catch(() => {});
+            return;
+        }
+        if (action === 'dismiss-turn-pending') {
+            turnPending = null;
+            render();
+            return;
+        }
+        if (action === 'retry-turn-pending') {
+            const retryFn = turnPending && typeof turnPending.onRetry === 'function' ? turnPending.onRetry : null;
+            if (retryFn) void Promise.resolve(retryFn()).catch(() => {});
+            return;
+        }
+        if (action === 'reopen-creator') {
+            const prev = prologuePending;
+            prologuePending = null;
+            if (typeof onCloseReader === 'function') await onCloseReader({ silent: true });
+            render();
+            if (typeof onReopenCreator === 'function') {
+                await onReopenCreator({
+                    scenario: prev?.scenario || 'shelter',
+                    difficulty: prev?.difficulty || 'standard',
+                });
+            }
+        }
+    }
+
+    async function prewarmMemberSprites(state) {
+        if (!spriteProvider || !state?.survivors?.byId) return;
+        const list = Object.values(state.survivors.byId).filter((s) => s && (s.status === 'member' || s.status === 'wild')).slice(0, 4);
+        for (const s of list) {
+            try { await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s }); } catch { /* ignore */ }
+        }
+    }
+
+    async function refresh() {
+        if (destroyed || typeof replayCampWithDrafts !== 'function') return;
+        const view = await replayCampWithDrafts();
+        if (destroyed || !view || view.ok !== true) return;
+        lastView = view;
+        const authUnlock = getCampUnlockStatus(view.authoritative);
+        const prevUnlock = getCampUnlockStatus(view.preview);
+        const nowEst = authUnlock.unlocked || prevUnlock.unlocked;
+
+        await prewarmMemberSprites(view.preview || view.authoritative);
+
+        const ov = getActiveOverlay();
+        if (wasEstablished === false && nowEst === true && ov && !isEmbeddedOverlay(ov)) {
+            const campName = view.preview?.camp?.name || view.authoritative?.camp?.name || '灰烬避难所';
+            establishBanner = { campName };
+            if (autoJumpTimer != null) clearTimeout(autoJumpTimer);
+            autoJumpTimer = setTimeout(async () => {
+                autoJumpTimer = null;
+                if (destroyed || !establishBanner) return;
+                establishBanner = null;
+                if (typeof onCloseReader === 'function') await onCloseReader();
+                if (typeof onOpenCampMain === 'function') await onOpenCampMain({ primaryMode: true });
+                render();
+            }, 2200);
+            autoJumpTimer?.unref?.();
+        }
+        wasEstablished = nowEst;
+        render();
+        if (typeof onStateSynced === 'function') {
+            try { onStateSynced(view); } catch { /* ignore */ }
+        }
+    }
+
+    function startObserving() {
+        const d = doc();
+        if (!d || typeof MutationObserver !== 'function') return;
+        observer = new MutationObserver(() => {
+            const nowOv = Boolean(getActiveOverlay());
+            if (nowOv !== overlayTracked) {
+                overlayTracked = nowOv;
+                if (nowOv) void refresh();
+                else render();
+            } else if (nowOv && !d.getElementById(IGS_TOOLBAR_SLOT_ID)) {
+                render();
+            }
+        });
+        observer.observe(d.documentElement || d.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
+    }
+
+    if (logicalSource && typeof logicalSource.subscribe === 'function') {
+        offSource = logicalSource.subscribe(() => { void refresh(); });
+    }
+    startObserving();
+
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        if (autoJumpTimer != null) { clearTimeout(autoJumpTimer); autoJumpTimer = null; }
+        if (observer) { try { observer.disconnect(); } catch { /* ignore */ } observer = null; }
+        if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } offSource = null; }
+        removeToolbarSlot();
+        if (root) {
+            root.removeEventListener('click', handleActionClick);
+            root.remove();
+            root = null;
+        }
+    }
+
+    function setProloguePending(next) {
+        prologuePending = next && typeof next === 'object' ? { ...next } : null;
+        render();
+        return { ok: true, pending: Boolean(prologuePending) };
+    }
+
+    function setTurnPending(next) {
+        turnPending = next && typeof next === 'object' ? { ...next } : null;
+        render();
+        return { ok: true, pending: Boolean(turnPending) };
+    }
+
+    return {
+        refresh,
+        setProloguePending,
+        setTurnPending,
+        destroy,
+        getState: () => ({
+            visible: Boolean(prologuePending || turnPending || establishBanner || establishModalOpen),
+            established: wasEstablished,
+            prologuePending: Boolean(prologuePending),
+            turnPending: Boolean(turnPending),
+        }),
+    };
+}

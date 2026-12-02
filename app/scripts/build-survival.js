@@ -22,6 +22,8 @@ const WRAPPER_PASSTHROUGH = new Map([
     ['survival/original-reader-source-survival.js', 'visual/igs-ui/original-reader-source.js'],
     ['survival/tavern-helper-adapter-survival.js', 'host/tavern-helper-adapter.js'],
     ['survival/zero-layer-message-host.js', 'host/illustration-message-host.js'],
+    ['survival/reader-sprite-asset-survival.js', 'visual/igs-ui/reader-sprite-asset.js'],
+    ['survival/asset-match-survival.js', 'scene/asset-match.js'],
 ]);
 
 const SURVIVAL_UI_ALIASES = new Map([
@@ -30,6 +32,9 @@ const SURVIVAL_UI_ALIASES = new Map([
     ['visual/igs-ui/settings-host-render.js', 'survival/settings-host-render-survival.js'],
     ['visual/igs-ui/settings-search.js', 'survival/settings-search-survival.js'],
     ['visual/igs-ui/original-reader-source.js', 'survival/original-reader-source-survival.js'],
+    ['visual/igs-ui/reader-sprite-asset.js', 'survival/reader-sprite-asset-survival.js'],
+    ['visual/igs-ui/onboarding-guide-controller.js', 'stubs/onboarding-disabled.js'],
+    ['scene/asset-match.js', 'survival/asset-match-survival.js'],
     // s06 零层物理写入禁令与逻辑源替代
     ['combat/floor-note.js', 'survival/floor-note-survival.js'],
     ['host/combat-chat-record.js', 'survival/combat-outbox-adapter.js'],
@@ -118,7 +123,10 @@ const withSurvivalCamp = withStickers.replace(SURVIVAL_CAMP_ASSET_RE, (_match, f
 const SURVIVAL_SPRITE_ASSET_RE = /(?:\.\.?\/)+assets\/survival-sprite\/([\w.-]+\.webp)/g;
 const withSurvivalSprite = withSurvivalCamp.replace(SURVIVAL_SPRITE_ASSET_RE, (_match, file) => `./survival-sprite/${file}`);
 
-for (const folder of ['survival-camp', 'survival-sprite']) {
+const SURVIVAL_BG_ASSET_RE = /(?:\.\.?\/)+assets\/survival-bg\/([\w.-]+\.webp)/g;
+const withSurvivalBg = withSurvivalSprite.replace(SURVIVAL_BG_ASSET_RE, (_match, file) => `./survival-bg/${file}`);
+
+for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg']) {
     const srcDir = path.join(appRoot, 'assets', folder);
     const dstDir = path.join(distRoot, folder);
     if (fs.existsSync(srcDir)) {
@@ -130,7 +138,34 @@ for (const folder of ['survival-camp', 'survival-sprite']) {
     }
 }
 
-const skinAssets = await externalizeSkinAssets(withSurvivalSprite, { srcRoot, distRoot, cache: stamps });
+// 随包复制敌人图集与战斗命中特效（供真实 IGS 战斗前端开箱即用，零额外下载）
+{
+    const atlasSrc = path.join(appRoot, 'assets', 'combat-enemy-atlas');
+    const atlasDst = path.join(distRoot, 'enemy-atlas');
+    if (fs.existsSync(atlasSrc)) {
+        fs.mkdirSync(atlasDst, { recursive: true });
+        for (const entry of fs.readdirSync(atlasSrc, { withFileTypes: true })) {
+            if (!entry.isFile() || !entry.name.endsWith('.webp')) continue;
+            fs.copyFileSync(path.join(atlasSrc, entry.name), path.join(atlasDst, entry.name));
+        }
+    }
+    const vfxSrc = path.join(appRoot, 'assets', 'combat-vfx');
+    const vfxDst = path.join(distRoot, 'combat-vfx');
+    if (fs.existsSync(vfxSrc)) {
+        const copyTree = (from, to) => {
+            fs.mkdirSync(to, { recursive: true });
+            for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+                const srcPath = path.join(from, entry.name);
+                const dstPath = path.join(to, entry.name);
+                if (entry.isDirectory()) copyTree(srcPath, dstPath);
+                else if (entry.isFile() && entry.name.endsWith('.webp')) fs.copyFileSync(srcPath, dstPath);
+            }
+        };
+        copyTree(vfxSrc, vfxDst);
+    }
+}
+
+const skinAssets = await externalizeSkinAssets(withSurvivalBg, { srcRoot, distRoot, cache: stamps });
 const bundle = inlineTypewriterAudio(skinAssets.bundle);
 
 // 生存版 CSS：复用字体声明和舞台基础布局规则。

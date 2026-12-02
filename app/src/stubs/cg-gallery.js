@@ -43,7 +43,14 @@ export function createCharacterReferenceRecovery() {
     return () => featureDisabledAsync();
 }
 
-export function createStoryOutfitRuntime() { return disabledController(); }
+export function createStoryOutfitRuntime() {
+    return {
+        ...disabledController(),
+        prepareFloorDirectives: () => ({ context: null, directives: [] }),
+        observe: () => featureDisabled(),
+        autoGenerate: () => featureDisabledAsync(),
+    };
+}
 
 export function handleEventCgAction() { return featureDisabledAsync(); }
 export function renderEventCgList() { return ''; }

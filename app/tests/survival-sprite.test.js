@@ -7,6 +7,7 @@ import { rollRecipe, validateRecipeConstraints } from '../src/survival/sprite/re
 import { composeSprite, resolveComposePlan } from '../src/survival/sprite/composer.js';
 import { buildSpriteCacheKey, createSpriteCache } from '../src/survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../src/survival/sprite/provider.js';
+import { createSpriteKitRegistry, resolveKitAssetUrls } from '../src/survival/sprite/kit-loader.js';
 import { buildTuku1TransitionKit, buildWastelandV1Kit } from '../src/survival/sprite/kits.js';
 import { createSpriteEditorPanel } from '../src/visual/survival/sprite-editor-panel.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
@@ -36,15 +37,49 @@ test('kit-schema: validates wasteland-v1 and tuku1-transition, rejects unknown f
     assert.ok(badField.errors.some((e) => e.code === 'unknown-field'));
 });
 
-test('recipe.js: multi-seed constraint satisfaction, keyword matching, and bounded retry exhaustion leaves layer blank with diagnostic', () => {
+test('recipe.js: multi-seed constraint satisfaction, keyword matching, age/height/build inference, and bounded retry exhaustion', () => {
     const kit = buildWastelandV1Kit();
 
-    // 1. 关键词匹配：外貌描述“医生 急救”应选中 medic + medkit_strap
-    const kwRes = rollRecipe(kit, { seed: 's-kw', appearanceText: '短发战地医生，背着急救包' });
+    // 1. 关键词匹配：外貌描述“女医生 眼镜 急救”应选中 fem_young + medic + glasses
+    const kwRes = rollRecipe(kit, { seed: 's-kw', appearanceText: '青年女医生，高马尾，戴着眼镜背急救包，高挑清瘦' });
     assert.equal(kwRes.ok, true);
-    assert.equal(kwRes.recipe.picks.base, 'medic');
-    assert.equal(kwRes.recipe.picks.gear, 'medkit_strap');
+    assert.equal(kwRes.recipe.picks.base, 'fem_young');
+    assert.equal(kwRes.recipe.picks.outfit, 'medic');
+    assert.equal(kwRes.recipe.picks.hair, 'ponytail');
+    assert.equal(kwRes.recipe.picks.gear, 'glasses');
+    assert.equal(kwRes.recipe.body.height, 'tall');
+    assert.equal(kwRes.recipe.body.build, 'slim');
     assert.equal(validateRecipeConstraints(kit, kwRes.recipe).ok, true);
+
+    // 1b. 年纪与壮硕体型匹配：老陶（52岁敦实大叔）应匹配 masc_older + stocky + 花白发色
+    const olderRes = rollRecipe(kit, { seed: 's-laotao', appearanceText: '老陶，五十多岁敦实壮汉，短发，风镜，机修皮夹克' });
+    assert.equal(olderRes.ok, true);
+    assert.equal(olderRes.recipe.picks.base, 'masc_older');
+    assert.equal(olderRes.recipe.picks.outfit, 'engineer');
+    assert.equal(olderRes.recipe.body.build, 'stocky');
+    assert.equal(olderRes.recipe.palette.hair, '#7f8389');
+
+    // 1c. v3 多脸型与女性胸型/修身配套匹配：娇小平胸少女 / 丰满圆脸毛衣 / 成熟御姐短款夹克 / 魁梧方颌男
+    const petiteRes = rollRecipe(kit, { seed: 's-petite', appearanceText: '十八岁娇小少女，鹅蛋脸，平胸，双麻花辫，身穿修身战术背心' });
+    assert.equal(petiteRes.recipe.picks.base, 'fem_petite_flat');
+    assert.equal(petiteRes.recipe.picks.hair, 'twin_braid');
+    assert.equal(petiteRes.recipe.picks.outfit, 'tactical_vest');
+    assert.equal(petiteRes.recipe.body.bust, 'flat');
+
+    const curvyRes = rollRecipe(kit, { seed: 's-curvy', appearanceText: '圆润脸丰满女性，大波浪长发，高领毛衣' });
+    assert.equal(curvyRes.recipe.picks.base, 'fem_curvy_round');
+    assert.equal(curvyRes.recipe.picks.hair, 'long_wavy');
+    assert.equal(curvyRes.recipe.picks.outfit, 'knit_sweater');
+    assert.equal(curvyRes.recipe.body.bust, 'full');
+
+    const matureRes = rollRecipe(kit, { seed: 's-mature', appearanceText: '冷艳长脸成熟御姐，短款夹克，高马尾' });
+    assert.equal(matureRes.recipe.picks.base, 'fem_mature_full');
+    assert.equal(matureRes.recipe.picks.outfit, 'fitted_jacket');
+    assert.equal(matureRes.recipe.body.bust, 'full');
+
+    const broadRes = rollRecipe(kit, { seed: 's-broad', appearanceText: '退伍老兵，宽肩方颌魁梧肌肉硬汉' });
+    assert.equal(broadRes.recipe.picks.base, 'masc_broad');
+    assert.equal(broadRes.recipe.body.build, 'stocky');
 
     // 2. 多种子（50 个不同种子）下全部无 requires/excludes 冲突
     for (let i = 0; i < 50; i += 1) {
@@ -52,11 +87,6 @@ test('recipe.js: multi-seed constraint satisfaction, keyword matching, and bound
         assert.equal(res.ok, true);
         const checked = validateRecipeConstraints(kit, res.recipe);
         assert.equal(checked.ok, true, `seed-${i} produced conflict: ${JSON.stringify(checked.conflicts)}`);
-        if (res.recipe.picks.base === 'medic') {
-            assert.notEqual(res.recipe.picks.gear, 'goggles_brass', 'medic must exclude goggles_brass');
-        } else {
-            assert.notEqual(res.recipe.picks.gear, 'medkit_strap', 'non-medic must not pick medkit_strap');
-        }
     }
 
     // 3. 构造不可能满足的约束图层 -> 抽满 maxRetries 上限后留空并记诊断，不死循环
@@ -139,6 +169,10 @@ test('cache.js & provider.js: cache key invalidates on kitVersion bump, and prio
     const k2 = buildSpriteCacheKey({ kitId: 'wasteland-v1', kitVersion: '1.1.0', recipe, mood: '平和' });
     assert.notEqual(k1, k2, 'cache key must change when kitVersion increments');
 
+    const kbFlat = buildSpriteCacheKey({ kitId: 'wasteland-v1', kitVersion: '4.0.0', recipe: { ...recipe, body: { height: 'average', build: 'slim', bust: 'flat' } }, mood: '平和' });
+    const kbFull = buildSpriteCacheKey({ kitId: 'wasteland-v1', kitVersion: '4.0.0', recipe: { ...recipe, body: { height: 'average', build: 'slim', bust: 'full' } }, mood: '平和' });
+    assert.notEqual(kbFlat, kbFull, 'cache key must change when female bust tier changes');
+
     await cache.set(k1, { url: 'cached-v1.webp', kitId: 'wasteland-v1', kitVersion: '1.0.0' });
     assert.equal((await cache.get(k1))?.url, 'cached-v1.webp');
     assert.equal(await cache.get(k2), null);
@@ -172,6 +206,25 @@ test('cache.js & provider.js: cache key invalidates on kitVersion bump, and prio
     });
     assert.equal(pSilhouette.source, 'silhouette');
     assert.ok(pSilhouette.url.includes('portrait-silhouette.webp'));
+
+    // 显式传入 ctx.recipe（如立绘编辑器修改已有幸存者）必须优先于旧 surv.recipe，不可被存档冻结
+    const editProvider = createSurvivalSpriteProvider({
+        kits,
+        cache: createSpriteCache({ indexedDB: null }),
+        getSurvivorByRef: () => ({
+            id: 'lead',
+            name: '林野',
+            recipe: { kitId: 'wasteland-v1', kitVersion: '3.0.0', picks: { base: 'fem_young', outfit: 'medic', hair: 'ponytail' } },
+        }),
+    });
+    const edited = await editProvider.resolveAsync('林野', '平和', {
+        kitId: 'wasteland-v1',
+        recipe: { kitId: 'wasteland-v1', kitVersion: '3.0.0', picks: { base: 'fem_curvy_round', outfit: 'knit_sweater', hair: 'long_wavy' }, body: { height: 'average', build: 'average', bust: 'full' } },
+        ignoreManual: true,
+    });
+    assert.equal(edited.recipe.picks.base, 'fem_curvy_round');
+    assert.equal(edited.recipe.picks.outfit, 'knit_sweater');
+    assert.equal(edited.recipe.body.bust, 'full');
 });
 
 test('sprite-editor-panel: edits layers/colors and writes recipe-edit op to draftsStore', async () => {
@@ -206,4 +259,258 @@ test('sprite-editor-panel: edits layers/colors and writes recipe-edit op to draf
         editor.destroy();
         dom.window.close();
     }
+});
+
+test('kit-loader & linkedPart: loads external NAI/GPT manifest URL, resolves relative assets, expands hair_back linkedPart, and persists active kit', async () => {
+    const cache = createSpriteCache({ indexedDB: null });
+    const provider = createSurvivalSpriteProvider({
+        kits: new Map([
+            ['wasteland-v1', buildWastelandV1Kit()],
+            ['tuku1-transition', buildTuku1TransitionKit()],
+        ]),
+        cache,
+    });
+    const memStore = new Map();
+    const fakeStorage = {
+        getItem: (k) => (memStore.has(k) ? memStore.get(k) : null),
+        setItem: (k, v) => { memStore.set(k, String(v)); },
+    };
+
+    const rawExternalManifest = {
+        version: 1,
+        kitId: 'nai-anime-hq',
+        kitVersion: '1.0.0',
+        name: 'NAI 精致二次元测试包',
+        width: 768,
+        height: 960,
+        silhouetteUrl: './silhouette.webp',
+        style: {
+            artStyle: 'nai-cel',
+            generator: 'NovelAI v4.5',
+            tintMode: 'ink-preserving',
+            inkLumThreshold: 0.12,
+            hairSourceMidtone: 0.56,
+            shadowColor: [30, 22, 34],
+            shadowOpacity: 0.28,
+            shadowBlur: 3.0,
+        },
+        palettes: { hair: ['#231f20', '#a9b0ba'] },
+        layers: [
+            {
+                id: 'hair_back',
+                label: '后发',
+                zIndex: 5,
+                required: false,
+                tintable: true,
+                paletteKey: 'hair',
+                hiddenInUi: true,
+                parts: [{ id: 'wavy_back', label: '波浪后发', src: './hair_back/wavy_back.webp' }],
+            },
+            {
+                id: 'base',
+                label: '素体',
+                zIndex: 10,
+                required: true,
+                parts: [{
+                    id: 'fem_v',
+                    label: '少女素体',
+                    src: './bases/fem_v.webp',
+                    meta: {
+                        gender: 'fem',
+                        defaultBust: 'full',
+                        anchors: { crownY: 138, foreheadW: 216, earW: 225, eyeY: 306, neckW: 96, shoulderY: 507, shoulderW: 450 },
+                        recommended: { hair: ['wavy_front'] },
+                    },
+                }],
+            },
+            {
+                id: 'hair',
+                label: '前发',
+                zIndex: 30,
+                required: true,
+                tintable: true,
+                paletteKey: 'hair',
+                parts: [{
+                    id: 'wavy_front',
+                    label: '波浪前发',
+                    src: './hair/wavy_front.webp',
+                    meta: { linkedPart: { hair_back: 'wavy_back' } },
+                }],
+            },
+        ],
+    };
+
+    const fakeFetch = async (url) => ({
+        ok: true,
+        status: 200,
+        async json() { return rawExternalManifest; },
+        url,
+    });
+
+    const registry = createSpriteKitRegistry({
+        spriteProvider: provider,
+        cache,
+        storage: fakeStorage,
+        fetchImpl: fakeFetch,
+    });
+
+    const loaded = await registry.loadFromUrl('http://127.0.0.1:18099/kits/nai-anime-hq/sprite-kit.json', {
+        setActive: true,
+        persist: true,
+    });
+    assert.equal(loaded.ok, true);
+    assert.equal(loaded.kit.kitId, 'nai-anime-hq');
+    assert.equal(registry.getActiveKitId(), 'nai-anime-hq');
+    assert.equal(
+        loaded.kit.layers.find((l) => l.id === 'base').parts[0].src,
+        'http://127.0.0.1:18099/kits/nai-anime-hq/bases/fem_v.webp',
+    );
+
+    // linkedPart 自动展开：只选 hair:wavy_front，合成计划自动在 zIndex=5 插入 hair_back:wavy_back 并共享发色！
+    const rolled = rollRecipe(loaded.kit, { seed: 'nai-seed-1' });
+    assert.equal(rolled.ok, true);
+    assert.equal(rolled.recipe.picks.hair_back, undefined, 'hiddenInUi layer should not be rolled independently');
+    assert.equal(rolled.recipe.body.bust, 'full');
+
+    const plan = resolveComposePlan(loaded.kit, {
+        kitId: 'nai-anime-hq',
+        picks: { base: 'fem_v', hair: 'wavy_front' },
+        palette: { hair: '#a9b0ba' },
+    });
+    assert.equal(plan.fallbackToSilhouette, false);
+    assert.deepEqual(plan.steps.map((s) => s.layerId), ['hair_back', 'base', 'hair']);
+    assert.equal(plan.steps[0].partId, 'wavy_back');
+    assert.equal(plan.steps[0].tint, '#a9b0ba');
+
+    // 刷新重启后 hydratePersisted 自动恢复外部套件与激活画风
+    const provider2 = createSurvivalSpriteProvider({
+        kits: new Map([['wasteland-v1', buildWastelandV1Kit()]]),
+        cache: createSpriteCache({ indexedDB: null }),
+    });
+    const registry2 = createSpriteKitRegistry({
+        spriteProvider: provider2,
+        storage: fakeStorage,
+        fetchImpl: fakeFetch,
+    });
+    const hydrated = await registry2.hydratePersisted();
+    assert.equal(hydrated.ok, true);
+    assert.equal(hydrated.activeKitId, 'nai-anime-hq');
+    assert.equal(registry2.list().some((k) => k.kitId === 'nai-anime-hq' && k.active && !k.isBuiltin), true);
+
+    // resolveKitAssetUrls 保持 data:/https:// 绝对路径不变
+    const absCheck = resolveKitAssetUrls({ silhouetteUrl: 'data:image/webp;base64,AAA', layers: [] }, 'http://example.com/a/sprite-kit.json');
+    assert.equal(absCheck.silhouetteUrl, 'data:image/webp;base64,AAA');
+});
+
+test('composer.js: wearing any crown hat suppresses hair_back and clips hair to front bangs region only', async () => {
+    const kit = validateSpriteKit({
+        version: 1,
+        kitId: 'hat-clip-test',
+        kitVersion: '1.0.0',
+        name: 'Hat Clip Test',
+        width: 768,
+        height: 960,
+        silhouetteUrl: 'sil.webp',
+        layers: [
+            { id: 'hair_back', zIndex: 5, required: false, hiddenInUi: true, parts: [{ id: 'wavy_back', src: 'wavy_back.webp' }] },
+            {
+                id: 'base',
+                zIndex: 10,
+                required: true,
+                parts: [{
+                    id: 'fem_young',
+                    src: 'base.webp',
+                    meta: { gender: 'fem', anchors: { crownY: 128, foreheadW: 216, earW: 225, eyeY: 315, neckW: 96, shoulderY: 507, shoulderW: 423 } },
+                }],
+            },
+            {
+                id: 'hair',
+                zIndex: 30,
+                required: true,
+                parts: [{ id: 'long_wavy', src: 'hair.webp', meta: { linkedPart: { hair_back: 'wavy_back' } } }],
+            },
+            {
+                id: 'gear',
+                zIndex: 40,
+                required: false,
+                parts: [
+                    { id: 'beanie', src: 'beanie.webp', meta: { gearAnchor: 'crown' } },
+                    { id: 'glasses', src: 'glasses.webp', meta: { gearAnchor: 'eyes' } },
+                ],
+            },
+        ],
+    }).value;
+
+    // 1. 戴非帽子配饰（glasses）时保留 hair_back 且不裁切头发
+    const planGlasses = resolveComposePlan(kit, {
+        kitId: 'hat-clip-test',
+        picks: { base: 'fem_young', hair: 'long_wavy', gear: 'glasses' },
+    });
+    assert.deepEqual(planGlasses.steps.map((s) => s.layerId), ['hair_back', 'base', 'hair', 'gear']);
+
+    // 2. 戴任意帽子（gearAnchor === 'crown'）时抑制 hair_back（即使显式传入 picks.hair_back 也被隐藏）
+    const planHat = resolveComposePlan(kit, {
+        kitId: 'hat-clip-test',
+        picks: { base: 'fem_young', hair: 'long_wavy', hair_back: 'wavy_back', gear: 'beanie' },
+    });
+    assert.deepEqual(planHat.steps.map((s) => s.layerId), ['base', 'hair', 'gear']);
+
+    // 3. 合成阶段对 hair 层触发 destination-in 前端刘海蒙版裁切，且绝不绘制 hair_back
+    const ops = [];
+    const makeTrackCanvas = (w, h) => {
+        const id = ops.length;
+        const c = {
+            id,
+            width: w,
+            height: h,
+            getContext() {
+                const ctx = {
+                    _comp: 'source-over',
+                    get globalCompositeOperation() { return this._comp; },
+                    set globalCompositeOperation(v) {
+                        this._comp = v;
+                        ops.push({ type: 'comp', value: v });
+                    },
+                    globalAlpha: 1,
+                    fillStyle: '',
+                    filter: 'none',
+                    save() {},
+                    restore() {},
+                    clearRect() {},
+                    fillRect() {},
+                    beginPath() { ops.push({ type: 'path-start' }); },
+                    moveTo() {},
+                    quadraticCurveTo() {},
+                    lineTo() {},
+                    closePath() {},
+                    fill() { ops.push({ type: 'path-fill' }); },
+                    drawImage(img) { if (img && img.src) ops.push({ type: 'draw', src: img.src }); },
+                };
+                return ctx;
+            },
+            toDataURL() { return 'data:image/webp;base64,HATCLIP'; },
+        };
+        return c;
+    };
+
+    const loadImage = async (src) => ({ src });
+
+    const resHat = await composeSprite(kit, {
+        kitId: 'hat-clip-test',
+        picks: { base: 'fem_young', hair: 'long_wavy', gear: 'beanie' },
+    }, { loadImage, createCanvas: makeTrackCanvas });
+    assert.equal(resHat.fallback, false);
+    assert.deepEqual(resHat.drawnLayers, ['base', 'hair', 'gear']);
+    assert.equal(ops.some((o) => o.type === 'draw' && o.src === 'wavy_back.webp'), false);
+    assert.equal(ops.some((o) => o.type === 'path-fill'), true, 'hat-clip bangs mask path should be rendered');
+    assert.equal(ops.some((o) => o.type === 'comp' && o.value === 'destination-in'), true, 'hair layer should be clipped with destination-in');
+
+    // 对照：换回 glasses 时不触发帽子刘海路径裁切
+    ops.length = 0;
+    const resGlasses = await composeSprite(kit, {
+        kitId: 'hat-clip-test',
+        picks: { base: 'fem_young', hair: 'long_wavy', gear: 'glasses' },
+    }, { loadImage, createCanvas: makeTrackCanvas });
+    assert.deepEqual(resGlasses.drawnLayers, ['hair_back', 'base', 'hair', 'gear']);
+    assert.equal(ops.some((o) => o.type === 'path-fill'), false, 'non-hat gear should not clip hair');
 });

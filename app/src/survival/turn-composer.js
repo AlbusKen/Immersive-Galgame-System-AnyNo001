@@ -133,9 +133,10 @@ export function createTurnComposer({
     logicalSource,
     draftsStore,
     submitZeroLayerInput,
+    recoverZeroLayer = null,
     getBrief = null,
     pollIntervalMs = 500,
-    defaultTimeoutMs = 120000,
+    defaultTimeoutMs = 300000,
 } = {}) {
     let submitting = false;
 
@@ -143,7 +144,19 @@ export function createTurnComposer({
         if (!logicalSource || typeof logicalSource.read !== 'function') {
             return { ok: false, reason: 'logical-source-unavailable', guidance: '逻辑聊天源尚未就绪。', draftPreserved: true };
         }
-        const snap = await logicalSource.read({ force: true });
+        let snap = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            snap = await logicalSource.read({ force: true });
+            if (snap && snap.ok === true) break;
+            if (snap?.reason !== 'request-stale') break;
+            // 并发 UI 刷新导致本次读快照被更新请求取代：先取最新缓存，或稍候重试一次
+            const cached = typeof logicalSource.getCached === 'function' ? logicalSource.getCached() : null;
+            if (cached && cached.ok === true) {
+                snap = cached;
+                break;
+            }
+            await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
+        }
         if (!snap || snap.ok !== true) {
             return {
                 ok: false,
@@ -154,6 +167,17 @@ export function createTurnComposer({
                     : `无法读取零层快照（${snap?.reason || 'unknown'}），草稿已保留。`,
                 draftPreserved: true,
             };
+        }
+        if (snap.status === 'recovery-required' && typeof recoverZeroLayer === 'function') {
+            try {
+                const rec = await recoverZeroLayer({ abandonUnpublished: true });
+                if (rec && rec.ok !== false) {
+                    const refreshed = await logicalSource.read({ force: true });
+                    if (refreshed && refreshed.ok === true) {
+                        snap = refreshed;
+                    }
+                }
+            } catch { /* fall through to fail-closed guidance */ }
         }
         if (snap.status === 'preparing' || snap.status === 'busy' || snap.status === 'recovery-required') {
             return {

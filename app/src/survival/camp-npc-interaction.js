@@ -73,7 +73,7 @@ export function createCampNpcInteraction({
         return getThread(t.survivorId);
     }
 
-    function buildPrompt(thread, { playerText, survivorProfile = {}, narrativeFields = null } = {}) {
+    function buildPrompt(thread, { playerText, survivorProfile = {}, narrativeFields = null, recalledChroniclesPrompt = '' } = {}) {
         const campBrief = typeof getCampSummary === 'function' ? String(getCampSummary() || '').trim() : '';
         const historyLines = thread.messages.slice(-6).map((m) => `${m.role === 'user' ? '营长' : thread.survivorName}：${m.text}`).join('\n');
         const narrativeText = narrativeFields && typeof narrativeFields === 'object'
@@ -86,6 +86,7 @@ export function createCampNpcInteraction({
             Number.isFinite(survivorProfile.favor) ? `当前对营长好感：${survivorProfile.favor}` : '',
             narrativeText ? `人物档案：${narrativeText}` : '',
             campBrief ? `营地近况：${campBrief}` : '',
+            String(recalledChroniclesPrompt || '').trim(),
             '要求：保持末日废土氛围，用自然简洁的中文回复（120-260字），只扮演该角色，不要推进主线探索或越权更改资源。若情绪有明显波动，可在末尾附带一条 [surv:favor|姓名|微涨/上升/微降|简短原因]。',
         ].filter(Boolean).join('\n');
 
@@ -102,7 +103,9 @@ export function createCampNpcInteraction({
         playerText = '',
         survivorProfile = {},
         narrativeFields = null,
-        max_tokens = 512,
+        recalledChroniclesPrompt = '',
+        onChronicleRecorded = null,
+        max_tokens = 2048,
     } = {}) {
         const id = String(survivorId || '').trim();
         const text = String(playerText || '').trim();
@@ -125,7 +128,7 @@ export function createCampNpcInteraction({
         thread.lastError = null;
         notify(id);
 
-        const prompt = buildPrompt(thread, { playerText: text, survivorProfile, narrativeFields });
+        const prompt = buildPrompt(thread, { playerText: text, survivorProfile, narrativeFields, recalledChroniclesPrompt });
         const presetName = typeof getPresetName === 'function' ? String(getPresetName() || '').trim() : '';
 
         let res;
@@ -171,6 +174,17 @@ export function createCampNpcInteraction({
         thread.phase = 'ready-unread';
         thread.lastError = null;
         notify(id);
+
+        if (typeof onChronicleRecorded === 'function') {
+            try {
+                await onChronicleRecorded({
+                    survivorId: id,
+                    survivorName: thread.survivorName,
+                    playerText: text,
+                    reply: cleanReply || replyText,
+                });
+            } catch { /* ignore */ }
+        }
 
         return {
             ok: true,

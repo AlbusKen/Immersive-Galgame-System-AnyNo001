@@ -166,17 +166,23 @@ test('ops-schema.js: validates all 17 v1 ops and rejects unknown fields, unknown
         { v: 1, op: 'attack', survivorId: 's2' },
         { v: 1, op: 'expedition-depart', expId: 'exp-1', leader: 'hero', squad: ['s1'], destId: 'hospital' },
         { v: 1, op: 'expedition-choice', expId: 'exp-1', index: 0, choice: 'sneak' },
+        { v: 1, op: 'expedition-return', expId: 'exp-1', outcome: 'returned', summary: '安全返营' },
+        { v: 1, op: 'chronicle-add', chronicleId: 'chr_1', kind: 'expedition', title: '废墟纪要', summary: '带回木材' },
+        { v: 1, op: 'event-trigger', eventId: 'ev_d2_urgent_1001', resolution: 'handled' },
+        { v: 1, op: 'event-ignore', eventId: 'ev_d2_urgent_1002' },
         { v: 1, op: 'combat-report', combatId: 'c1', reportId: 'r1', outcome: 'victory', used: [], wounds: [], growth: {} },
         { v: 1, op: 'combat-panel', kind: 'floor-note', note: '使用了绷带', messageId: 3 },
         { v: 1, op: 'recipe-edit', survivorId: 's2', recipe: sampleRecipe },
         { v: 1, op: 'trade', give: { food: 2 }, take: { water: 3 }, partner: 's2' },
         { v: 1, op: 'edict', edictId: 'overtime' },
         { v: 1, op: 'raid-respond', raidId: 'tl_first_raid', mode: 'fight-in-person', combatId: 'raid_1' },
+        { v: 1, op: 'incident-resolve', incidentId: 'inc_2_1_rebellion', resolution: 'combat-victory' },
+        { v: 1, op: 'camp-establish', campName: '旧砖窖避难所', terrainNote: '背靠浅井遗迹' },
     ];
     assert.equal(allValid.length, SUPPORTED_OPS.length);
     const batchRes = validateOps(allValid);
     assert.equal(batchRes.ok, true);
-    assert.equal(batchRes.valid.length, 19);
+    assert.equal(batchRes.valid.length, SUPPORTED_OPS.length);
 
     // 未知字段一律拒收
     const extraField = validateOp({ v: 1, op: 'recruit', survivorId: 's2', cheatGold: 9999 });
@@ -434,4 +440,33 @@ test('turn-input-bar renders pending op count, disables on recovery-required, an
         bar.destroy();
         dom.window.close();
     }
+});
+
+test('turn-composer auto-recovers stale recovery-required turn when recoverZeroLayer API is available', async () => {
+    const zl = createInteractiveZeroLayer([{ turnId: 't0', parentTurnId: null, input: 'init', body: 'day 1' }]);
+    zl.setStatus('recovery-required');
+    const logicalSource = createLogicalChatSource(zl.api);
+    const draftsStore = createDraftsStore({ indexedDB: null });
+    let recoverCalls = 0;
+
+    const composer = createTurnComposer({
+        logicalSource,
+        draftsStore,
+        pollIntervalMs: 10,
+        recoverZeroLayer: async (opts) => {
+            recoverCalls += 1;
+            assert.equal(opts?.abandonUnpublished, true);
+            zl.setStatus('published');
+            return { ok: true, action: 'abandoned' };
+        },
+        submitZeroLayerInput: async (input) => {
+            zl.setStatus('busy');
+            setTimeout(() => zl.publishTurn(input, '自动恢复后成功生成正文'), 15);
+            return { ok: true };
+        },
+    });
+
+    const res = await composer.submitTurn({ playerText: '前往查看苏禾的新发现' });
+    assert.equal(recoverCalls, 1, 'must invoke recoverZeroLayer once to clear stale recovery-required state');
+    assert.equal(res.ok, true, 'submitTurn must succeed seamlessly after automatic recovery');
 });

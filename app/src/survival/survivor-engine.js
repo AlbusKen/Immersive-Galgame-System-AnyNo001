@@ -6,6 +6,14 @@ import {
     favorTierLimits,
     stageOf,
 } from '../scene/stats/stat-favor.js';
+import { buildWastelandV1Kit } from './sprite/kits.js';
+import { rollRecipe } from './sprite/recipe.js';
+
+let cachedDefaultSpriteKit = null;
+function getDefaultSpriteKit() {
+    if (!cachedDefaultSpriteKit) cachedDefaultSpriteKit = buildWastelandV1Kit();
+    return cachedDefaultSpriteKit;
+}
 
 export const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
 const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
@@ -343,7 +351,12 @@ export function applyBodyFavorTags(state, config, tags, { favorTier = 'normal', 
 
     for (const tag of Array.isArray(tags) ? tags : []) {
         if (!tag || tag.kind !== 'favor') continue;
-        const [ref, deltaToken, reason = ''] = tag.parts || [];
+        const parts = tag.parts || [];
+        let [ref, deltaToken, reason = ''] = parts;
+        if (parts.length >= 3 && (deltaToken === '好感' || deltaToken === '信任') && parseFavorDelta(parts[2]) != null) {
+            deltaToken = parts[2];
+            reason = parts[3] || '';
+        }
         const surv = findSurvivorByRef(state, ref);
         if (!surv) {
             diagnostics.push({ code: 'favor-target-unknown', raw: tag.raw, message: `未知幸存者：${ref}` });
@@ -582,4 +595,105 @@ export async function joinSurvivorNarrativeTable(survivorsState, readTableFn) {
         records,
         unmatchedIds,
     };
+}
+
+export function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', seed = 'companion' } = {}) {
+    const appearanceText = [roleTitle, appearance, name].filter(Boolean).join('，');
+    try {
+        const rolled = rollRecipe(getDefaultSpriteKit(), {
+            seed: `${seed}|${name}|${roleTitle}`,
+            appearanceText,
+        });
+        if (rolled?.ok && rolled.recipe) return rolled.recipe;
+    } catch { /* fallback below */ }
+    return {
+        kitId: 'wasteland-v1',
+        kitVersion: '4.0.0',
+        seed: `${seed}|${name}`,
+        picks: { base: 'masc_young', outfit: 'engineer', hair: 'short', gear: 'scarf' },
+        palette: { hair: '#2c2520' },
+        body: { height: 'average', build: 'average' },
+    };
+}
+
+const LEAD_ALIAS_SET = new Set(['lead', '主角', '营长', '你', '我', '玩家']);
+
+// 解析并应用正文中的 [surv:companion|姓名|职业身份|外貌简述] / [surv:recruit|...] / [surv:meet|...] 标签
+export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
+    const joined = [];
+    const met = [];
+    const diagnostics = [];
+    if (!state) return { ok: true, joined, met, diagnostics };
+    if (!state.survivors) state.survivors = createInitialSurvivorsState();
+    const byId = state.survivors.byId || {};
+    const leadName = String(byId.lead?.name || '').trim();
+    const sessionSeed = String(state.startConfig?.seed || 'default');
+
+    for (const tag of Array.isArray(tags) ? tags : []) {
+        const kind = String(tag?.kind || '').toLowerCase();
+        if (kind !== 'companion' && kind !== 'recruit' && kind !== 'meet') continue;
+        const parts = Array.isArray(tag?.parts)
+            ? tag.parts
+            : String(tag || '').replace(/^\[surv:(?:companion|recruit|meet)\|/i, '').replace(/\]$/, '').split('|').map((s) => s.trim());
+        const name = String(parts[0] || '').trim().slice(0, 32);
+        if (!name || LEAD_ALIAS_SET.has(name) || (leadName && name === leadName)) {
+            diagnostics.push({ code: 'companion-tag-invalid-name', tag: tag?.raw || '', message: `忽略无效同伴名称：${name || '空'}` });
+            continue;
+        }
+        const roleTitle = String(parts[1] || '荒原同伴').trim().slice(0, 40) || '荒原同伴';
+        const appearance = String(parts[2] || '').trim().slice(0, 200);
+        const bio = String(parts[3] || '').trim().slice(0, 240);
+
+        let surv = byId[name]
+            || Object.values(byId).find((s) => s && s.id !== 'lead' && (s.name === name || s.id === name))
+            || null;
+        if (surv && surv.status === 'dead') {
+            diagnostics.push({ code: 'companion-dead', tag: tag?.raw || '', message: `角色「${name}」已死亡，忽略入队标签` });
+            continue;
+        }
+        const isNew = !surv;
+        const wasMember = Boolean(surv && surv.status === 'member');
+        if (!surv) {
+            const generatedId = `comp_${hashSeed(`${sessionSeed}|${name}`).toString(36).slice(0, 7)}`;
+            surv = ensureSurvivorRecord(state, generatedId, {
+                name,
+                status: kind === 'meet' ? 'wild' : 'member',
+                roleTitle,
+                recipe: deriveCompanionRecipeFromText({ name, roleTitle, appearance, seed: `${sessionSeed}|${generatedId}` }),
+                favor: kind === 'meet' ? 10 : 25,
+                trust: kind === 'meet' ? 8 : 20,
+            });
+            surv.metTurnId = ctx.turnId || null;
+        }
+
+        if (name) surv.name = name;
+        if (parts[1]) surv.roleTitle = roleTitle;
+        if (appearance) surv.appearance = appearance;
+        if (bio) surv.bio = bio;
+        if (!surv.recipe) {
+            surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance: surv.appearance, seed: `${sessionSeed}|${surv.id}` });
+        }
+
+        if (kind === 'meet') {
+            if (surv.status === 'unmet') surv.status = 'wild';
+            met.push(surv);
+        } else {
+            surv.status = 'member';
+            if (!surv.recruitedDay) surv.recruitedDay = state.clock?.day || 1;
+            if (surv.dims) {
+                surv.dims.好感 = Math.max(Number(surv.dims.好感) || 0, 25);
+                surv.dims.信任 = Math.max(Number(surv.dims.信任) || 0, 20);
+            }
+            if (isNew || !wasMember) {
+                joined.push(surv);
+            }
+        }
+    }
+
+    if (state.camp) {
+        const memberTotal = Object.values(state.survivors.byId || {}).filter((s) => s && s.status === 'member').length;
+        state.camp.memberCount = Math.max(1, memberTotal);
+    }
+
+    return { ok: true, joined, met, diagnostics };
 }

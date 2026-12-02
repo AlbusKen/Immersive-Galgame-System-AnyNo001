@@ -17,7 +17,7 @@ const PANEL_CSS = `
   width: 100vw;
   height: 100vh;
   height: 100dvh;
-  z-index: 2147482955;
+  z-index: 2147483065;
   display: none;
   align-items: center;
   justify-content: center;
@@ -160,7 +160,7 @@ export function createExpeditionPanel({
             root.id = EXPEDITION_PANEL_ROOT_ID;
             root.setAttribute('data-open', '0');
             root.addEventListener('click', handleClick);
-            d.body.appendChild(root);
+            (d.documentElement || d.body).appendChild(root);
         }
         return root;
     }
@@ -234,7 +234,13 @@ export function createExpeditionPanel({
             const expId = btn.getAttribute('data-exp-id');
             const exp = lastView?.preview?.expeditions?.byId?.[expId];
             if (exp?.pendingEncounter && typeof onStartLocalCombat === 'function') {
-                await onStartLocalCombat(exp.pendingEncounter);
+                await onStartLocalCombat({
+                    ...exp.pendingEncounter,
+                    kind: 'expedition',
+                    expId: exp.expId,
+                    squad: Array.isArray(exp.squad) ? exp.squad : ['lead'],
+                    destName: exp.destName || '',
+                });
             }
         }
     }

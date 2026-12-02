@@ -3,6 +3,7 @@
 
 import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
 import { applySurvivorMeet, applySurvivorWounds, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
+import { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } from './camp-chronicles.js';
 import { TIME_SLOTS } from './clock.js';
 import { buildWastelandV1Kit } from './sprite/kits.js';
 import { rollRecipe } from './sprite/recipe.js';
@@ -222,10 +223,18 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         }
     }
 
-    // 临时解除出征人员营地岗位
+    // 临时解除出征人员营地岗位（同步清理地块与施工列表，确保场地建筑派驻小人立刻消失）
     for (const mId of squad) {
         if (state.camp?.assignments && Object.prototype.hasOwnProperty.call(state.camp.assignments, mId)) {
             delete state.camp.assignments[mId];
+        }
+        for (const lot of Object.values(state.camp?.lots || {})) {
+            if (!lot) continue;
+            if (Array.isArray(lot.workers)) lot.workers = lot.workers.filter((id) => id !== mId);
+            if (Array.isArray(lot.buildWorkers)) lot.buildWorkers = lot.buildWorkers.filter((id) => id !== mId);
+            if (lot.project && Array.isArray(lot.project.workers)) {
+                lot.project.workers = lot.project.workers.filter((id) => id !== mId);
+            }
         }
     }
 
@@ -245,8 +254,12 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         status: 'active', // 'active' | 'returned' | 'failed'
         seed,
         departedTurnId: ctx.turnId || 't0',
+        departedOrdinal: Number.isInteger(ctx.ordinal) ? ctx.ordinal : 0,
+        lastStoryTurnId: null,
+        storyTurns: 0,
         departedSlot: nowSlot,
         etaSlot,
+        travelSlots: Math.max(1, dest.travelSlots || 1),
         currentNodeIndex: 0,
         nodes: plan.nodes,
         collectedLoot: {},
@@ -425,57 +438,292 @@ export function applyCombatReportOp(state, config, op, ctx = {}) {
     return { ok: true, matchedExpedition: matchedExp };
 }
 
-// 4. 小队代行到期结算：按战力分 × 危险档位确定性结算收获与伤亡，并在下一回合 brief 中输出归队报告
+function resolveSquadDisplayNames(state, squadIds) {
+    const byId = state?.survivors?.byId || {};
+    return (Array.isArray(squadIds) ? squadIds : []).map((id) => byId[id]?.name || (id === 'lead' ? '主角' : id));
+}
+
+// 单支非主角外派小队确定性结算收益 + 编写探险纪要
+export function settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore = null } = {}) {
+    if (!exp || exp.status !== 'active') return null;
+    const resDefs = getResourceDefsMap(config);
+    const dest = (config?.destinations || []).find((d) => d.id === exp.destId);
+    const danger = normalizeDangerLevel(dest?.danger);
+    const power = computeSquadPower(state, exp.squad, getAbilityScore);
+    const threshold = danger * 30;
+    const ratio = power / Math.max(1, threshold);
+    const rand = createPrng(`delegate|${exp.seed}|${exp.etaSlot}`);
+
+    const successRoll = rand();
+    const winChance = Math.min(0.95, Math.max(0.2, 0.45 + (ratio - 0.8) * 0.45));
+    const succeeded = successRoll <= winChance;
+
+    const lootMult = succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) : 0.35;
+    const loot = dest ? rollLootBundle(dest, rand, lootMult) : {};
+    for (const [resId, amt] of Object.entries(loot)) {
+        applyResourceChange(state.camp, config, resId, amt);
+        exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
+    }
+
+    // 伤亡由程序按危险度与战力比确定性掷定
+    const casualties = [];
+    const woundRisk = Math.max(0.05, Math.min(0.75, (succeeded ? 0.12 : 0.45) + (danger - ratio) * 0.1));
+    for (const mId of exp.squad) {
+        if (rand() < woundRisk) {
+            const lethal = !succeeded && danger >= 4 && rand() < 0.25;
+            applySurvivorWounds(state, mId, [lethal ? '重创身亡' : '外出负伤'], { dead: lethal });
+            casualties.push({ survivorId: mId, dead: lethal });
+        }
+    }
+
+    exp.status = 'returned';
+    const squadNames = resolveSquadDisplayNames(state, exp.squad);
+    const lootSummary = Object.entries(loot)
+        .map(([id, amt]) => `${resDefs.get(id)?.name || id}+${amt}`)
+        .join('、') || '无收获';
+    const casSummary = casualties.length
+        ? `伤亡：${casualties.map((c) => `${state?.survivors?.byId?.[c.survivorId]?.name || c.survivorId}(${c.dead ? '阵亡' : '负伤'})`).join('、')}`
+        : '全员无伤';
+    exp.summary = `外派小队（${squadNames.join('、')}）从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}，${casSummary}）。`;
+    if (!state.pendingBriefLines) state.pendingBriefLines = [];
+    state.pendingBriefLines.push(exp.summary);
+
+    const chronicle = formatDelegatedExpeditionChronicle({
+        expedition: exp,
+        dest,
+        squadNames,
+        destName: exp.destName,
+        succeeded,
+        lootText: lootSummary,
+        casualtiesText: casSummary,
+        day: state.clock?.day || 1,
+        slotName: state.clock?.slotName || '白天',
+    });
+    appendChronicleEntry(state, chronicle);
+    exp.chronicleId = chronicle.id;
+
+    return { expId: exp.expId, succeeded, loot, casualties, summary: exp.summary, chronicle };
+}
+
+// 4. 小队代行到期结算：按战力分 × 危险档位确定性结算收获与伤亡，并在下一回合 brief 与纪要账本中记录
 export function settleDueDelegatedExpeditions(state, config, { getAbilityScore = null } = {}) {
     const nowSlot = getSlotTotal(state.clock);
     const settledList = [];
-    const resDefs = getResourceDefsMap(config);
 
     for (const exp of Object.values(state.expeditions?.byId || {})) {
         if (exp.status !== 'active' || exp.mode !== 'delegated') continue;
         if (nowSlot < exp.etaSlot) continue;
-
-        const dest = (config?.destinations || []).find((d) => d.id === exp.destId);
-        const danger = normalizeDangerLevel(dest?.danger);
-        const power = computeSquadPower(state, exp.squad, getAbilityScore);
-        const threshold = danger * 30;
-        const ratio = power / Math.max(1, threshold);
-        const rand = createPrng(`delegate|${exp.seed}|${exp.etaSlot}`);
-
-        const successRoll = rand();
-        const winChance = Math.min(0.95, Math.max(0.2, 0.45 + (ratio - 0.8) * 0.45));
-        const succeeded = successRoll <= winChance;
-
-        const lootMult = succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) : 0.35;
-        const loot = dest ? rollLootBundle(dest, rand, lootMult) : {};
-        for (const [resId, amt] of Object.entries(loot)) {
-            applyResourceChange(state.camp, config, resId, amt);
-            exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
-        }
-
-        // 伤亡由程序按危险度与战力比确定性掷定
-        const casualties = [];
-        const woundRisk = Math.max(0.05, Math.min(0.75, (succeeded ? 0.12 : 0.45) + (danger - ratio) * 0.1));
-        for (const mId of exp.squad) {
-            if (rand() < woundRisk) {
-                const lethal = !succeeded && danger >= 4 && rand() < 0.25;
-                applySurvivorWounds(state, mId, [lethal ? '重创身亡' : '外出负伤'], { dead: lethal });
-                casualties.push({ survivorId: mId, dead: lethal });
-            }
-        }
-
-        exp.status = 'returned';
-        const lootSummary = Object.entries(loot)
-            .map(([id, amt]) => `${resDefs.get(id)?.name || id}+${amt}`)
-            .join('、') || '无收获';
-        const casSummary = casualties.length
-            ? `，伤亡：${casualties.map((c) => `${c.survivorId}(${c.dead ? '阵亡' : '负伤'})`).join('、')}`
-            : '，全员无伤';
-        exp.summary = `外派小队从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}${casSummary}）。`;
-        if (!state.pendingBriefLines) state.pendingBriefLines = [];
-        state.pendingBriefLines.push(exp.summary);
-        settledList.push({ expId: exp.expId, succeeded, loot, casualties, summary: exp.summary });
+        const settled = settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore });
+        if (settled) settledList.push(settled);
     }
 
     return settledList;
+}
+
+// 5. expedition-return op：结算非主角小队实时到期自动归队，或主角亲征确认返营结算收益与纪要
+export function applyExpeditionReturnOp(state, config, op, { getAbilityScore = null } = {}) {
+    const exp = state.expeditions?.byId?.[op.expId];
+    if (!exp) return { ok: false, reason: 'expedition-not-found', message: `外出任务不存在：${op.expId}` };
+    if (exp.status !== 'active') return { ok: true, expedition: exp, alreadyReturned: true };
+
+    if (exp.mode === 'delegated') {
+        const settled = settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore });
+        state.expeditions.ops.push({ ...op });
+        return { ok: true, expedition: exp, settled };
+    }
+
+    return settleLedExpeditionReturn(state, config, exp, {
+        outcome: op.outcome === 'failed' ? 'failed' : 'returned',
+        returnNote: op.summary || '',
+        bonusLoot: op.loot || null,
+    });
+}
+
+function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', returnNote = '', bonusLoot = null } = {}) {
+    const resDefs = getResourceDefsMap(config);
+    const dest = (config?.destinations || []).find((d) => d.id === exp.destId);
+    const settledLoot = {};
+
+    if (bonusLoot && typeof bonusLoot === 'object') {
+        for (const [resId, amt] of Object.entries(bonusLoot)) {
+            if (Number(amt) > 0) {
+                applyResourceChange(state.camp, config, resId, Number(amt));
+                exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + Number(amt);
+                settledLoot[resId] = (settledLoot[resId] || 0) + Number(amt);
+            }
+        }
+    } else if (outcome !== 'failed' && Object.keys(exp.collectedLoot || {}).length === 0 && dest) {
+        // 若正文尚未通过 [surv:res] 结算，按目的地补给表保底结算一轮基础收益
+        const rand = createPrng(`led-return|${exp.seed}|${state.clock?.day || 1}`);
+        const baseLoot = rollLootBundle(dest, rand, 1.0);
+        for (const [resId, amt] of Object.entries(baseLoot)) {
+            applyResourceChange(state.camp, config, resId, amt);
+            exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
+            settledLoot[resId] = (settledLoot[resId] || 0) + amt;
+        }
+    }
+
+    exp.status = outcome === 'failed' ? 'failed' : 'returned';
+    exp.pendingEncounter = null;
+    const squadNames = resolveSquadDisplayNames(state, exp.squad);
+    const lootText = Object.entries(exp.collectedLoot || {})
+        .map(([id, amt]) => `${resDefs.get(id)?.name || id}+${amt}`)
+        .join('、');
+    exp.summary = returnNote
+        ? `${squadNames.join('、')}从${exp.destName}返营：${returnNote}${lootText ? `（收益：${lootText}）` : ''}`
+        : `${squadNames.join('、')}完成${exp.destName}探险并安全返回据点${lootText ? `（收益：${lootText}）` : ''}。`;
+    if (!state.pendingBriefLines) state.pendingBriefLines = [];
+    state.pendingBriefLines.push(exp.summary);
+
+    const chronicle = formatLedExpeditionChronicle({
+        expedition: exp,
+        squadNames,
+        destName: exp.destName,
+        returnNote,
+        storyLogs: Array.isArray(exp.storyLogs) ? exp.storyLogs : [],
+        lootText,
+        day: state.clock?.day || 1,
+        slotName: state.clock?.slotName || '白天',
+    });
+    appendChronicleEntry(state, chronicle);
+    exp.chronicleId = chronicle.id;
+    return { ok: true, expedition: exp, loot: settledLoot, chronicle };
+}
+
+// 6. 解析正文中的 [surv:exp-return|expId或目的地|返营简述]，仅当主角小队决定返回并成功抵达基地时结算
+export function applyBodyExpeditionReturnTags(state, config, tags) {
+    const settled = [];
+    for (const tag of Array.isArray(tags) ? tags : []) {
+        if (!tag || tag.kind !== 'exp-return') continue;
+        const [ref = '', note = ''] = tag.parts || [];
+        const activeLed = Object.values(state.expeditions?.byId || {}).filter((e) => e && e.status === 'active' && e.mode === 'led');
+        const target = activeLed.find((e) => e.expId === ref || e.destName === ref || e.destId === ref) || activeLed[0];
+        if (!target) continue;
+        const res = settleLedExpeditionReturn(state, config, target, {
+            outcome: 'returned',
+            returnNote: note,
+        });
+        if (res.ok) settled.push(res);
+    }
+    return { settled };
+}
+
+// 7. 为主角带队探险构造严格上下文隔离的 <surv-turn> 简报（绝不混入据点内其他事件/留守人员/其他小队上下文）
+export function formatExpeditionScopedBrief(state, expedition, config = {}, maxLen = 520) {
+    if (!expedition) return '';
+    const day = state?.clock?.day || 1;
+    const slotName = state?.clock?.slotName || '白天';
+    const byId = state?.survivors?.byId || {};
+    const dest = (config?.destinations || []).find((d) => d.id === expedition.destId) || null;
+    const destName = dest?.name || expedition.destName || '外部废墟';
+    const squadIds = Array.from(new Set((Array.isArray(expedition.squad) ? expedition.squad : ['lead']).filter(Boolean)));
+    const squadMembers = squadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });
+    const count = squadMembers.length;
+    const lead = squadMembers.find((s) => s.id === 'lead') || byId.lead || null;
+    const rosterText = squadMembers
+        .map((s) => `${s.name || s.id}(${s.roleTitle || (s.id === 'lead' ? '主角' : '队员')})`)
+        .join('、');
+
+    const parts = [
+        `【外部探险独立上下文】当前时间：第 ${day} 天${slotName}`,
+        `目的地：「${destName}」（任务 ${expedition.expId}，危险度 ${dest?.danger || expedition.danger || 'normal'}）`,
+        count <= 1
+            ? `实际参与人数：共 1 人（仅主角「${lead?.name || '主角'}」独行，无其他同行队友）`
+            : `实际参与人数：共 ${count} 人（仅以下成员在场：${rosterText}）`,
+    ];
+    if (lead?.appearance) parts.push(`主角外貌：${lead.appearance}`);
+    const squadWounds = squadMembers
+        .filter((s) => Array.isArray(s.wounds) && s.wounds.length > 0)
+        .map((s) => `${s.name}:${s.wounds.map((w) => w.label || w).join('/')}`);
+    if (squadWounds.length) parts.push(`队员伤势：${squadWounds.join('；')}`);
+    const meds = Number(state?.camp?.resources?.medicine) || 0;
+    parts.push(`随队便携急救药：${Math.min(3, Math.max(0, meds))} 份`);
+    parts.push('严格隔离：本轮仅写本次探险与上述在场成员，禁止引入据点内其他突发事件或留守人员上下文');
+
+    const text = parts.join('；');
+    return text.length > maxLen ? text.slice(0, maxLen) : text;
+}
+
+// 8. 构建主角带队探险出发 & 后续指挥正文提示词（精确声明参与人数 + 严格上下文隔离 + 每轮正常填表）
+export function buildLedExpeditionDepartPrompt({
+    expedition,
+    squadMembers = [],
+    dest = null,
+    camp = {},
+    clock = {},
+} = {}) {
+    const campName = camp?.name || '据点';
+    const day = clock?.day || 1;
+    const slotName = clock?.slotName || '白天';
+    const destName = dest?.name || expedition?.destName || '周边废墟';
+    const normalizedMembers = [];
+    const seen = new Set();
+    for (const raw of Array.isArray(squadMembers) ? squadMembers : []) {
+        if (!raw) continue;
+        const id = String(raw.id || raw.name || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        normalizedMembers.push(raw);
+    }
+    const count = normalizedMembers.length || 1;
+    const lead = normalizedMembers.find((s) => s.id === 'lead') || normalizedMembers[0] || { id: 'lead', name: '主角', roleTitle: '营长' };
+    const companions = normalizedMembers.filter((s) => s.id !== 'lead');
+    const memberLines = normalizedMembers
+        .map((s, idx) => `${idx + 1}. ${s.name || s.id}（${s.roleTitle || (s.id === 'lead' ? '主角/营长' : '随行队员')}${s.id === 'lead' ? '，主角带队' : ''}）`)
+        .join('\n');
+
+    const introLine = count <= 1
+        ? `我独自一人从「${campName}」出发，前往「${destName}」展开实地探险。`
+        : `我在「${campName}」集结共 ${count} 人小队（我带队，同行：${companions.map((s) => s.name || s.id).join('、')}）出发，前往「${destName}」展开实地探险。`;
+
+    const rosterHeader = count <= 1
+        ? `本次出征实际参与人数：共 1 人（仅主角「${lead.name || '主角'}」1 人独行，没有任何同行队友，严禁虚构其他同伴随行）：`
+        : `本次出征实际参与人数：共 ${count} 人（含主角在内严格仅以下 ${count} 人在场，其他留守据点的幸存者均未随行）：`;
+
+    return [
+        introLine,
+        '',
+        `[主角带队探险 · 出发 · 第 ${day} 天 ${slotName}]`,
+        `任务编号：${expedition?.expId || ''}｜目的地：${destName}（危险度：${dest?.danger || 'low'}）`,
+        dest?.description ? `地点特征：${dest.description}` : '',
+        `${rosterHeader}\n${memberLines}`,
+        `上下文隔离规则：本轮只聚焦本次「${destName}」外部探险本身与上述 ${count} 名实际参与人员的行动；不要带入或混写据点内其他突发事件、其他小队探险或留守营地人员的无关剧情。`,
+        `输出规则：本轮只写小队抵达并展开初步探索时遇到的局面，在关键抉择处收尾等待营长下一步指令；**除非小队已经决定返回且成功抵达据点，否则不要输出 [surv:exp-return|...]**。凡同伴开口均用 [igs-char:角色全名|表情|对白]。若中途获得/消耗物资按实际附 [surv:res|资源|±数量|原因]；若爆发战斗可附 [igs-combat-start|遭遇名|敌人名×数量|normal]；仅当最终成功返回据点时才附 [surv:exp-return|${expedition?.expId || 'exp'}|返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]。`,
+    ].filter(Boolean).join('\n');
+}
+
+export function buildLedExpeditionCommandPrompt({
+    expedition,
+    squadMembers = [],
+    commandText = '',
+    camp = {},
+    clock = {},
+} = {}) {
+    const campName = camp?.name || '据点';
+    const day = clock?.day || 1;
+    const slotName = clock?.slotName || '白天';
+    const destName = expedition?.destName || '废墟';
+    const normalizedMembers = [];
+    const seen = new Set();
+    for (const raw of Array.isArray(squadMembers) ? squadMembers : []) {
+        if (!raw) continue;
+        const id = String(raw.id || raw.name || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        normalizedMembers.push(raw);
+    }
+    const count = normalizedMembers.length || 1;
+    const names = normalizedMembers.map((s) => s.name || s.id).join('、') || '主角';
+    const rosterSpec = count <= 1
+        ? `实际在场人数：共 1 人（仅主角「${names}」独行，无其他同行队友）`
+        : `实际在场人数：共 ${count} 人（仅限：${names}，其他留守人员不在现场）`;
+
+    return [
+        String(commandText || '').trim() || `我指挥小队继续谨慎探索「${destName}」。`,
+        '',
+        `[主角带队探险 · 指挥推进 · 第 ${day} 天 ${slotName}]`,
+        `任务编号：${expedition?.expId || ''}｜当前地点：${destName}｜${rosterSpec}`,
+        `上下文隔离规则：只承接本次「${destName}」探险自身局势并严格限定上述 ${count} 人在场，不要混入据点内其他突发事件或留守人员上下文。`,
+        `输出规则：承接上一轮探险局势执行营长指令；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
+    ].filter(Boolean).join('\n');
 }

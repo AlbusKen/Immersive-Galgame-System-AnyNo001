@@ -6,19 +6,27 @@
 import { extractJournalLineage } from './lineage.js';
 import { applyBodyTimeTags, applyClockOp, createInitialClock } from '../clock.js';
 import {
+    applyBodyIncidentTags,
+    applyBodyMoraleTags,
     applyBodyResourceTags,
     applyBuildCancel,
     applyBuildStart,
     applyBuildUpgrade,
     applyCampAssign,
+    applyCampEstablish,
     applyCampTrade,
     applyCampUnassign,
+    applyIncidentResolveOp,
+    applyResourceChange,
     createInitialCampState,
     formatCampBrief,
+    getCampUnlockStatus,
     recomputeCampDerived,
     settleCampDay,
+    tryCompletePendingCampEstablishment,
 } from '../camp-engine.js';
 import {
+    applyBodyCompanionTags,
     applyBodyFavorTags,
     applySurvivorAttack,
     applySurvivorExpel,
@@ -27,11 +35,14 @@ import {
     applySurvivorRecruit,
     canAssignSurvivorToCamp,
     createInitialSurvivorsState,
+    ensureSurvivorRecord,
 } from '../survivor-engine.js';
 import {
+    applyBodyExpeditionReturnTags,
     applyCombatReportOp,
     applyExpeditionChoice,
     applyExpeditionDepart,
+    applyExpeditionReturnOp,
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
 import {
@@ -40,8 +51,170 @@ import {
     applyRaidRespondOp,
     createInitialRaidsState,
 } from '../edict-raid-engine.js';
+import {
+    appendChronicleEntry,
+    applyBodyChronicleTags,
+    applyChronicleAddOp,
+    createInitialChroniclesState,
+    formatInteractionChronicle,
+} from '../camp-chronicles.js';
+import {
+    applyBodyEventResolveTags,
+    applyEventIgnoreOp,
+    applyEventTriggerOp,
+    createInitialEventsState,
+    rollDailySpecialEvent,
+    settleExpiredSpecialEvents,
+    settleLeadAwayAutonomousEvents,
+} from '../camp-events.js';
 
-const SURV_TAG_RE = /\[surv:(time|res|favor)\|([^\]]+)\]/gi;
+const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve)\|([^\]]+)\]/gi;
+
+const DEFAULT_STARTER_COMPANIONS = Object.freeze([
+    {
+        id: 'm1',
+        name: '老陶',
+        roleTitle: '泥瓦木工老手',
+        appearance: '五十二岁敦实中年男，花白短发，眼角风霜皱纹与淡胡茬，穿着做旧机修皮夹克，额头挂着黄铜风镜',
+        recipe: {
+            kitId: 'wasteland-v1',
+            kitVersion: '4.0.0',
+            seed: 'starter-m1-laotao',
+            picks: { base: 'masc_older', outfit: 'engineer', hair: 'short', gear: 'goggles' },
+            palette: { hair: '#7f8389' },
+            body: { height: 'average', build: 'stocky' },
+        },
+    },
+]);
+
+// 默认暂居往来的周边幸存者（status='wild'，不占床位/口粮，但会在 2.5D 营地闲逛，可点击打招呼、多人深入互动或招募入营）
+const DEFAULT_STARTER_VISITORS = Object.freeze([
+    {
+        id: 'w_suhe',
+        name: '苏禾',
+        roleTitle: '流浪草药师',
+        appearance: '二十五岁清瘦女性，深棕高马尾，身穿洗旧野战急救白大褂与围巾，背着帆布药包，神色警觉又温和',
+        bio: '沿着旧国道采集草药与消毒酒精的流浪医护，暂借营火歇脚，对稳妥守信的营长有好感。',
+        recipe: {
+            kitId: 'wasteland-v1',
+            kitVersion: '4.0.0',
+            seed: 'starter-w-suhe',
+            picks: { base: 'fem_young', outfit: 'medic', hair: 'ponytail', gear: 'scarf' },
+            palette: { hair: '#4a3224' },
+            body: { height: 'average', build: 'slim', bust: 'medium' },
+        },
+    },
+]);
+
+const OCCUPATION_BONUSES = Object.freeze({
+    退役工兵: { abilities: { str: 13, con: 13 }, resources: { scrap: 4 } },
+    战地医护: { abilities: { int: 13, wis: 13 }, resources: { medicine: 2 } },
+    荒原斥候: { abilities: { dex: 13, wis: 12 }, resources: { food: 4 } },
+    拾荒木工: { abilities: { str: 12, con: 12, wis: 12 }, resources: { wood: 6 } },
+});
+
+const NEUTRAL_STARTER_ABILITIES = Object.freeze({ str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 });
+
+function hydrateStarterSurvivors(state, config, op) {
+    const prot = op?.protagonist && typeof op.protagonist === 'object' ? op.protagonist : null;
+    const hasConfiguredStarters = Array.isArray(config?.starterMembers) && config.starterMembers.length > 0;
+    if (!prot && !hasConfiguredStarters) return;
+
+    const heightLabel = { short: '偏矮', average: '中等身高', tall: '高挑' }[prot?.height || prot?.recipe?.body?.height || ''] || '';
+    const buildLabel = { slim: '偏瘦', average: '匀称', stocky: '壮硕' }[prot?.build || prot?.recipe?.body?.build || ''] || '';
+    const bustLabel = { flat: '纤细平胸', medium: '匀称胸型', full: '丰满曲线' }[prot?.bust || prot?.recipe?.body?.bust || ''] || '';
+    const appearanceParts = [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, prot?.appearance, prot?.bio].filter(Boolean);
+
+    const lead = ensureSurvivorRecord(state, 'lead', {
+        name: prot?.name || '营长',
+        status: 'member',
+        roleTitle: prot?.occupation || '营长',
+        abilities: { ...NEUTRAL_STARTER_ABILITIES },
+        recipe: prot?.recipe || {
+            kitId: 'wasteland-v1',
+            kitVersion: '4.0.0',
+            seed: String(op?.seed || 'lead-default'),
+            picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy', gear: 'scarf' },
+            palette: { hair: '#231f20' },
+            body: { height: 'average', build: 'average' },
+        },
+    });
+    if (lead) {
+        lead.status = 'member';
+        lead.name = String(prot?.name || lead.name || '营长').trim();
+        lead.roleTitle = String(prot?.occupation || lead.roleTitle || '营长').trim();
+        lead.appearance = appearanceParts.join('、');
+        lead.bio = String(prot?.bio || '').trim();
+        lead.trait = String(prot?.trait || '').trim();
+        if (prot?.recipe) lead.recipe = structuredClone(prot.recipe);
+        const bonus = prot ? OCCUPATION_BONUSES[lead.roleTitle] : null;
+        if (bonus) {
+            for (const [k, v] of Object.entries(bonus.abilities || {})) {
+                lead.abilities[k] = Math.max(lead.abilities[k] || 10, v);
+            }
+            if (state.camp) {
+                for (const [resId, amt] of Object.entries(bonus.resources || {})) {
+                    if (Object.prototype.hasOwnProperty.call(state.camp.resources || {}, resId)) {
+                        applyResourceChange(state.camp, config, resId, amt);
+                    }
+                }
+            }
+        }
+    }
+
+    // 序章单人开局（op.prologue === true）：主角孤身一人，绝不预生成任何初始同伴或常驻在野访客！
+    // 只有等剧情中找到同伴并完成寻找根据地后，才解锁据点功能开始建设。
+    if (op?.prologue === true) {
+        if (state.camp) state.camp.memberCount = 1;
+        return;
+    }
+
+    const companions = hasConfiguredStarters
+        ? config.starterMembers
+        : ((state.camp?.memberCount || 1) >= 2 ? DEFAULT_STARTER_COMPANIONS : []);
+    for (const comp of companions) {
+        if (!comp?.id || comp.id === 'lead') continue;
+        const rec = ensureSurvivorRecord(state, comp.id, {
+            name: comp.name || comp.id,
+            status: 'member',
+            roleTitle: comp.roleTitle || '营地同伴',
+            abilities: { ...NEUTRAL_STARTER_ABILITIES },
+            recipe: comp.recipe || null,
+            favor: 10,
+            trust: 10,
+        });
+        if (rec) {
+            rec.status = 'member';
+            rec.appearance = String(comp.appearance || '');
+            rec.bio = String(comp.bio || '');
+            if (comp.recipe) rec.recipe = structuredClone(comp.recipe);
+        }
+    }
+
+    if (prot) {
+        const visitors = Array.isArray(config?.starterVisitors) && config.starterVisitors.length
+            ? config.starterVisitors
+            : DEFAULT_STARTER_VISITORS;
+        for (const vis of visitors) {
+            if (!vis?.id || state.survivors?.byId?.[vis.id]) continue;
+            const rec = ensureSurvivorRecord(state, vis.id, {
+                name: vis.name || vis.id,
+                status: 'wild',
+                roleTitle: vis.roleTitle || '暂居往来幸存者',
+                abilities: { str: 9, dex: 11, con: 10, int: 13, wis: 13, cha: 12 },
+                recipe: vis.recipe || null,
+                favor: 12,
+                trust: 8,
+            });
+            if (rec) {
+                rec.status = 'wild';
+                rec.appearance = String(vis.appearance || '');
+                rec.bio = String(vis.bio || '');
+                if (vis.recipe) rec.recipe = structuredClone(vis.recipe);
+            }
+        }
+    }
+}
 
 export function parseBodySurvivalTags(body) {
     const text = String(body ?? '');
@@ -86,11 +259,29 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             };
         }
         state.started = true;
-        state.startConfig = { scenario: op.scenario, difficulty: op.difficulty, seed: String(op.seed) };
+        state.startConfig = {
+            scenario: op.scenario,
+            difficulty: op.difficulty,
+            seed: String(op.seed),
+            ...(op.prologue === true ? { prologue: true } : {}),
+            ...(op.protagonist ? { protagonist: structuredClone(op.protagonist) } : {}),
+        };
         if (fullConfig) {
             const scen = config.scenarios?.[op.scenario];
             state.clock = createInitialClock(scen?.startingDay ?? 1, 0);
             state.camp = createInitialCampState(config, { scenarioId: op.scenario, difficultyId: op.difficulty });
+            if (op.prologue === true) {
+                state.camp.established = false;
+                state.camp.baseFound = false;
+                state.camp.name = '未建据点（寻址中）';
+                state.camp.establishedDay = null;
+                state.camp.memberCount = 1;
+            }
+            hydrateStarterSurvivors(state, config, op);
+            recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
+            if (getCampUnlockStatus(state).unlocked) {
+                rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
+            }
         }
     }
 
@@ -103,6 +294,15 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
     // 接入内置时钟与营地引擎（存在完整配置时）
     if (fullConfig) {
         const campCtx = { day: state.clock.day, survivors: state.survivors, getAbilityScore };
+        if (op.op === 'camp-establish') {
+            const res = applyCampEstablish(state, config, op);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            if (res.newlyEstablished) {
+                rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
+            }
+            return { ok: true };
+        }
         if (op.op === 'build-start') {
             const res = applyBuildStart(state.camp, config, op, campCtx);
             if (!res.ok) return res;
@@ -140,7 +340,13 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'recruit') {
             const res = applySurvivorRecruit(state, config, op, ctx);
-            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            if (res.ok) {
+                const pendingEst = tryCompletePendingCampEstablishment(state, config);
+                if (pendingEst.completed) {
+                    rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
+                }
+                recomputeCampDerived(state.camp, config, campCtx);
+            }
             return res;
         }
         if (op.op === 'expel') {
@@ -176,6 +382,13 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.raids.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'incident-resolve') {
+            const res = applyIncidentResolveOp(state, config, op);
+            if (!res.ok) return res;
+            recomputeCampDerived(state.camp, config, campCtx);
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
         if (op.op === 'expedition-depart') {
             const res = applyExpeditionDepart(state, config, op, ctx);
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
@@ -183,6 +396,22 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'expedition-choice') {
             const res = applyExpeditionChoice(state, config, op, ctx);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'expedition-return') {
+            const res = applyExpeditionReturnOp(state, config, op, { getAbilityScore });
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'chronicle-add') {
+            return applyChronicleAddOp(state, op, ctx);
+        }
+        if (op.op === 'event-trigger') {
+            return applyEventTriggerOp(state, op, ctx);
+        }
+        if (op.op === 'event-ignore') {
+            const res = applyEventIgnoreOp(state, config, op, { ...ctx, sessionId, getAbilityScore });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -201,11 +430,15 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             const step = applyClockOp(state.clock, op);
             if (!step.ok) return step;
             state.clock = step.clock;
+            // 若主角正在外带队探险，时间推进时留守据点的特质 NPC 会主动判断并处理活跃突发事件
+            settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
             for (const settledDay of step.crossedDays) {
+                const nextDay = settledDay + 1;
+                settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
                 const settled = settleCampDay(state, config, {
                     sessionId,
                     settledDay,
-                    nextDay: settledDay + 1,
+                    nextDay,
                     difficultyId: state.startConfig?.difficulty || null,
                     getAbilityScore,
                 });
@@ -215,6 +448,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 state.timelineTriggered = settled.state.timelineTriggered;
                 state.pendingBriefLines = settled.state.pendingBriefLines;
                 state.dayReports.push(settled.report);
+                if (getCampUnlockStatus(state).unlocked) {
+                    rollDailySpecialEvent(state, config, { sessionId, day: nextDay });
+                }
             }
             settleDueDelegatedExpeditions(state, config, { getAbilityScore });
             recomputeCampDerived(state.camp, config, campCtx);
@@ -259,6 +495,8 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         survivors: createInitialSurvivorsState(),
         raids: createInitialRaidsState(),
         expeditions: { byId: {}, ops: [] },
+        events: createInitialEventsState(),
+        chronicles: createInitialChroniclesState(),
         combatLedger: { reports: [], panelEntries: [] },
         statsLedger: { entries: [] },
         timelineTriggered: [],
@@ -336,6 +574,13 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         const turnTimeTags = [];
         const turnResTags = [];
         const turnFavorTags = [];
+        const turnMoraleTags = [];
+        const turnIncidentTags = [];
+        const turnCompanionTags = [];
+        const turnEstablishTags = [];
+        const turnExpReturnTags = [];
+        const turnChronicleTags = [];
+        const turnEventResolveTags = [];
 
         for (const tag of tags) {
             const record = { ...tag, turnId: entry.turnId, ordinal: entry.ordinal, phase: 'body-tag' };
@@ -355,11 +600,60 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 if (tag.kind === 'time') turnTimeTags.push(record);
                 else if (tag.kind === 'res') turnResTags.push(record);
                 else if (tag.kind === 'favor') turnFavorTags.push(record);
+                else if (tag.kind === 'morale') turnMoraleTags.push(record);
+                else if (tag.kind === 'incident') turnIncidentTags.push(record);
+                else if (tag.kind === 'companion' || tag.kind === 'recruit' || tag.kind === 'meet') turnCompanionTags.push(record);
+                else if (tag.kind === 'camp-establish') turnEstablishTags.push(record);
+                else if (tag.kind === 'exp-return') turnExpReturnTags.push(record);
+                else if (tag.kind === 'chronicle') turnChronicleTags.push(record);
+                else if (tag.kind === 'event-resolve') turnEventResolveTags.push(record);
             }
             state.bodyTags.push(record);
         }
 
         if (fullConfig && !onBodyTag) {
+            let unlockedThisTurn = false;
+            if (turnCompanionTags.length) {
+                const compOutcome = applyBodyCompanionTags(state, config, turnCompanionTags, ctx);
+                for (const d of compOutcome.diagnostics) {
+                    state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
+                }
+                for (const joinedSurv of compOutcome.joined || []) {
+                    appendChronicleEntry(state, {
+                        id: `chr_join_${entry.turnId}_${joinedSurv.id}`,
+                        kind: 'interaction',
+                        day: state.clock?.day || 1,
+                        slotName: state.clock?.slotName || '白天',
+                        title: `第${state.clock?.day || 1}天·同伴「${joinedSurv.name}」加入`,
+                        overview: `${joinedSurv.name}（${joinedSurv.roleTitle || '荒原同伴'}）正式与主角结伴同行。`,
+                        details: joinedSurv.appearance
+                            ? `在荒原旅途中结识并吸纳了「${joinedSurv.name}」（${joinedSurv.roleTitle || '同伴'}，${joinedSurv.appearance}）。`
+                            : `在荒原旅途中结识并吸纳了「${joinedSurv.name}」（${joinedSurv.roleTitle || '同伴'}）加入同行。`,
+                        impact: `同行同伴 +1（当前共 ${state.camp?.memberCount || 2} 人）`,
+                        summary: `【第${state.clock?.day || 1}天｜同伴加入】「${joinedSurv.name}」（${joinedSurv.roleTitle || '同伴'}）正式加入同行。`,
+                        participants: [joinedSurv.name],
+                        tags: ['同伴入队', joinedSurv.name],
+                        turnId: entry.turnId,
+                        ordinal: entry.ordinal,
+                        source: 'companion-join',
+                    });
+                }
+                const pendingEst = tryCompletePendingCampEstablishment(state, config);
+                if (pendingEst.completed) unlockedThisTurn = true;
+            }
+            if (turnEstablishTags.length) {
+                const lastEst = turnEstablishTags[turnEstablishTags.length - 1];
+                const [campName, terrainNote, initialSummary] = lastEst.parts || [];
+                const estRes = applyCampEstablish(state, config, {
+                    campName: campName || state.camp?.name || '灰烬避难所',
+                    terrainNote: terrainNote || '',
+                    initialSummary: initialSummary || '',
+                });
+                if (estRes?.newlyEstablished) unlockedThisTurn = true;
+            }
+            if (unlockedThisTurn) {
+                rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
+            }
             if (turnResTags.length) {
                 const resOutcome = applyBodyResourceTags(state.camp, config, turnResTags);
                 for (const d of resOutcome.diagnostics) {
@@ -374,17 +668,117 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
             }
+            if (turnMoraleTags.length) {
+                const moraleOutcome = applyBodyMoraleTags(state.camp, config, turnMoraleTags);
+                for (const d of moraleOutcome.diagnostics) {
+                    state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
+                }
+            }
+            if (turnIncidentTags.length) {
+                const incidentOutcome = applyBodyIncidentTags(state, config, turnIncidentTags, ctx);
+                for (const d of incidentOutcome.diagnostics) {
+                    state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
+                }
+            }
+            if (turnEventResolveTags.length) {
+                applyBodyEventResolveTags(state, turnEventResolveTags);
+            }
+            let expReturnChronicleId = '';
+            if (turnExpReturnTags.length) {
+                const expRet = applyBodyExpeditionReturnTags(state, config, turnExpReturnTags);
+                expReturnChronicleId = expRet?.settled?.[0]?.chronicle?.id || '';
+            }
+            if (turnChronicleTags.length) {
+                applyBodyChronicleTags(state, turnChronicleTags, {
+                    ...ctx,
+                    mergeExpeditionChronicleId: expReturnChronicleId,
+                });
+            } else {
+                // 若正文未显式输出 [surv:chronicle|...]，为营地深入互动与特殊事件自动兜底归档包含「概要 + 经过 + 变动」的结构化纪要
+                const rawInput = String(entry.playerText || entry.input || '');
+                const isInteractTurn = rawInput.includes('[营地深入互动');
+                const isEventTurn = rawInput.includes('[营地特殊事件');
+                if (isInteractTurn || isEventTurn) {
+                    const cleanBody = String(entry.body || '')
+                        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+                        .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
+                        .replace(/\s+/g, ' ')
+                        .trim();
+                    const excerpt = cleanBody.slice(0, 260);
+                    const impactBits = [
+                        ...turnFavorTags.map((t) => `${t.parts?.[0] || ''}好感${t.parts?.[1] || ''}`),
+                        ...turnResTags.map((t) => `${t.parts?.[0] || ''}${t.parts?.[1] || ''}`),
+                        ...turnMoraleTags.map((t) => `士气${t.parts?.[0] || ''}`),
+                    ].filter(Boolean);
+                    const impactText = impactBits.join('、');
+                    if (isInteractTurn) {
+                        const targetMatch = rawInput.match(/主要对话对象：\s*-\s*([^\s（(]+)/);
+                        const locMatch = rawInput.match(/地点：([^｜\n]+)/);
+                        const topicMatch = rawInput.split('\n')[0]?.trim() || '';
+                        const rec = formatInteractionChronicle({
+                            targetName: targetMatch?.[1] || '营地同伴',
+                            locationLabel: locMatch?.[1]?.trim() || state.camp?.name || '营地',
+                            day: state.clock?.day || 1,
+                            slotName: state.clock?.slotName || '白天',
+                            topic: topicMatch.slice(0, 50),
+                            outcomeSummary: excerpt || '完成了一次营地深入交谈。',
+                            impactText,
+                            turnId: entry.turnId,
+                            ordinal: entry.ordinal,
+                        });
+                        appendChronicleEntry(state, rec);
+                    } else if (isEventTurn) {
+                        const evTitleMatch = rawInput.match(/事件摘要：([^\n]+)/);
+                        const evTitle = evTitleMatch?.[1]?.trim() || '营地突发状况';
+                        appendChronicleEntry(state, {
+                            id: `chr_turn_${entry.turnId}`,
+                            kind: 'event',
+                            day: state.clock?.day || 1,
+                            slotName: state.clock?.slotName || '白天',
+                            title: `第${state.clock?.day || 1}天·处置「${evTitle.slice(0, 24)}」`,
+                            overview: `主角亲赴现场处理了「${evTitle}」。`,
+                            details: excerpt || '已现场处置完毕并稳住局势。',
+                            impact: impactText || '事件已妥善收尾',
+                            summary: `【第${state.clock?.day || 1}天｜事件纪要】${evTitle}：${excerpt || '已现场处置完毕。'}`,
+                            tags: ['亲赴处理', '营地事件'],
+                            turnId: entry.turnId,
+                            ordinal: entry.ordinal,
+                            source: 'special-event',
+                        });
+                    }
+                }
+            }
+            // 更新仍在进行中的主角带队探险回合进度，并摘录本轮探险关键经过供返营纪要汇总
+            const cleanStoryBeat = String(entry.body || '')
+                .replace(/<think>[\s\S]*?<\/think>/gi, '')
+                .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 120);
+            for (const exp of Object.values(state.expeditions?.byId || {})) {
+                if (exp && exp.status === 'active' && exp.mode === 'led') {
+                    exp.lastStoryTurnId = entry.turnId;
+                    exp.storyTurns = (exp.storyTurns || 0) + 1;
+                    if (cleanStoryBeat) {
+                        if (!Array.isArray(exp.storyLogs)) exp.storyLogs = [];
+                        if (exp.storyLogs.length < 6) exp.storyLogs.push(cleanStoryBeat);
+                    }
+                }
+            }
             if (turnTimeTags.length) {
                 const timeOutcome = applyBodyTimeTags(state.clock, turnTimeTags);
                 state.clock = timeOutcome.clock;
+                settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
                 for (const d of timeOutcome.diagnostics) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
                 for (const settledDay of timeOutcome.crossedDays) {
+                    const nextDay = settledDay + 1;
+                    settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
                     const settled = settleCampDay(state, config, {
                         sessionId,
                         settledDay,
-                        nextDay: settledDay + 1,
+                        nextDay,
                         difficultyId: state.startConfig?.difficulty || null,
                         getAbilityScore,
                     });
@@ -394,6 +788,9 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.timelineTriggered = settled.state.timelineTriggered;
                     state.pendingBriefLines = settled.state.pendingBriefLines;
                     state.dayReports.push(settled.report);
+                    if (getCampUnlockStatus(state).unlocked) {
+                        rollDailySpecialEvent(state, config, { sessionId, day: nextDay });
+                    }
                 }
                 settleDueDelegatedExpeditions(state, config, { getAbilityScore });
             }

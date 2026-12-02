@@ -1,7 +1,16 @@
-// 拼装立绘逐层合成器（计划第 14 节）：
-// - 使用 OffscreenCanvas（回退 HTMLCanvasElement）按 zIndex 逐层合成；
-// - 支持 mood 差分替换、tint 染色与伤势 overlay 叠加；
-// - 缺部件时跳过该层并记诊断；缺必需层时回退到剪影（silhouette）。
+// 拼装立绘逐层合成器（计划第 14 节 / 支持任意 NAI & ChatGPT 多画风外置扩展套件）：
+// - 完全数据驱动：优先读取套件内 `kit.style` 与部件级 `part.meta`（`anchors` / `clipMode` / `gearAnchor` / `linkedPart`），
+//   向下兼容内置 `wasteland-v1` 的 `BASE_TEMPLATE_META` / `OUTFIT_TEMPLATE_META`；
+// - 支持任意分辨率画布（512x640 / 768x960 / 1024x1280 等），自动按比例换算锚点；
+// - 自动联动 `linkedPart`（如前发自动挂载对应 `hair_back` 后发层至素体/服装之后，且共享发色染色）；
+// - 支持保线稿明度着色（`ink-preserving` / `multiply` / `source-atop` / `none`）、逐层接触阴影、开领/卷袖智能裁切、
+//   女性胸型平滑曲线变形与可选整图画风色调统一（`style.toneGrade`）。
+
+import { BASE_TEMPLATE_META, OUTFIT_TEMPLATE_META } from './kits.js';
+
+function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+}
 
 function defaultCreateCanvas(width, height) {
     if (typeof OffscreenCanvas === 'function') {
@@ -39,7 +48,7 @@ async function defaultLoadImage(url) {
 async function exportCanvasDataUrl(canvas) {
     if (!canvas) return '';
     if (typeof canvas.convertToBlob === 'function') {
-        const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.9 });
+        const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.92 });
         if (typeof FileReader === 'function') {
             return new Promise((resolve, reject) => {
                 const reader = new FileReader();
@@ -53,16 +62,485 @@ async function exportCanvasDataUrl(canvas) {
         }
     }
     if (typeof canvas.toDataURL === 'function') {
-        return canvas.toDataURL('image/webp', 0.9);
+        return canvas.toDataURL('image/webp', 0.92);
     }
     return '';
 }
 
-function drawTintedLayer(ctx, img, tintColor, width, height, createCanvas) {
-    if (!tintColor) {
+function parseHexRgb(hex) {
+    const clean = String(hex || '').trim().replace(/^#/, '');
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+    return [
+        parseInt(clean.slice(0, 2), 16) / 255,
+        parseInt(clean.slice(2, 4), 16) / 255,
+        parseInt(clean.slice(4, 6), 16) / 255,
+    ];
+}
+
+function findKitPart(kit, layerId, partId) {
+    if (!kit || !Array.isArray(kit.layers) || !layerId || !partId) return null;
+    const layer = kit.layers.find((l) => l.id === layerId);
+    return layer?.parts?.find((p) => p.id === partId) || null;
+}
+
+// 统一解析画风样式配置（套件自定义 style 优先，缺省回退内置废土默认配置）
+function resolveKitStyle(kit, width, height) {
+    const s = kit?.style && typeof kit.style === 'object' ? kit.style : {};
+    const sw = width / 512;
+    const sh = height / 640;
+    const ref = s.referenceAnchors && typeof s.referenceAnchors === 'object' ? s.referenceAnchors : {};
+    return {
+        tintMode: s.tintMode || 'ink-preserving',
+        inkLumThreshold: Number.isFinite(s.inkLumThreshold) ? s.inkLumThreshold : 0.14,
+        hairSourceMidtone: Number.isFinite(s.hairSourceMidtone) ? s.hairSourceMidtone : 0.53,
+        outfitTintStrength: Number.isFinite(s.outfitTintStrength) ? s.outfitTintStrength : 0.48,
+        shadowColor: Array.isArray(s.shadowColor) && s.shadowColor.length === 3 ? s.shadowColor : [34, 22, 18],
+        shadowOpacity: Number.isFinite(s.shadowOpacity) ? s.shadowOpacity : 0.30,
+        shadowBlur: Number.isFinite(s.shadowBlur) ? s.shadowBlur : 2.8,
+        toneGrade: s.toneGrade || null,
+        ref: {
+            crownY: Number.isFinite(ref.crownY) ? ref.crownY : 92 * sh,
+            foreheadW: Number.isFinite(ref.foreheadW) ? ref.foreheadW : 144 * sw,
+            earW: Number.isFinite(ref.earW) ? ref.earW : 150 * sw,
+            eyeY: Number.isFinite(ref.eyeY) ? ref.eyeY : 204 * sh,
+            neckW: Number.isFinite(ref.neckW) ? ref.neckW : 72 * sw,
+            shoulderY: Number.isFinite(ref.shoulderY) ? ref.shoulderY : 338 * sh,
+            shoulderW: Number.isFinite(ref.shoulderW) ? ref.shoulderW : 306 * sw,
+        },
+    };
+}
+
+// 统一解析素体解剖锚点（外部套件 part.meta.anchors 优先，回退内置 BASE_TEMPLATE_META 按比例换算）
+function resolveBaseMeta(kit, basePartId, width, height) {
+    const part = findKitPart(kit, 'base', basePartId);
+    const pm = part?.meta && typeof part.meta === 'object' ? part.meta : null;
+    const builtin = BASE_TEMPLATE_META[basePartId] || null;
+    if (!pm && !builtin) return null;
+
+    const sw = width / 512;
+    const sh = height / 640;
+    const a = pm?.anchors || {};
+    return {
+        gender: pm?.gender || builtin?.gender || '',
+        defaultBust: pm?.defaultBust || builtin?.defaultBust || '',
+        sleeveless: pm?.sleeveless !== undefined ? Boolean(pm.sleeveless) : Boolean(builtin?.sleeveless),
+        crownY: Number.isFinite(a.crownY) ? a.crownY : (builtin?.crownY ?? 92) * sh,
+        foreheadW: Number.isFinite(a.foreheadW) ? a.foreheadW : (builtin?.foreheadW ?? 144) * sw,
+        earW: Number.isFinite(a.earW) ? a.earW : (builtin?.earW ?? 150) * sw,
+        eyeY: Number.isFinite(a.eyeY) ? a.eyeY : (builtin?.eyeY ?? 204) * sh,
+        neckW: Number.isFinite(a.neckW) ? a.neckW : (builtin?.neckW ?? 72) * sw,
+        shoulderY: Number.isFinite(a.shoulderY) ? a.shoulderY : (builtin?.shoulderY ?? 338) * sh,
+        shoulderW: Number.isFinite(a.shoulderW) ? a.shoulderW : (builtin?.shoulderW ?? 306) * sw,
+        bustY: Number.isFinite(a.bustY) ? a.bustY : 468 * sh,
+    };
+}
+
+function resolveOutfitMeta(kit, outfitPartId, width) {
+    const part = findKitPart(kit, 'outfit', outfitPartId);
+    const pm = part?.meta && typeof part.meta === 'object' ? part.meta : null;
+    const builtin = OUTFIT_TEMPLATE_META[outfitPartId] || null;
+    const sw = width / 512;
+    return {
+        clipMode: pm?.clipMode || builtin?.baseClipMode || 'standard',
+        bustResponsive: pm?.bustResponsive !== undefined ? Boolean(pm.bustResponsive) : Boolean(builtin?.bustResponsive),
+        baseWidthClass: pm?.baseWidthClass || builtin?.baseWidthClass || 'fem',
+        intrinsicW: Number.isFinite(pm?.intrinsicW)
+            ? pm.intrinsicW
+            : (builtin?.intrinsicW ? builtin.intrinsicW * sw : (builtin?.baseWidthClass === 'masc' ? 430 * sw : 306 * sw)),
+    };
+}
+
+// 保线稿明度着色：完整保留暗线稿（按 kit.style.inkLumThreshold 适配不同 NAI/ChatGPT 线稿风格）
+function applyInkPreservingTint(tctx, width, height, hexColor, {
+    mode = 'hair',
+    strength = 1.0,
+    inkLumThreshold = 0.14,
+    hairSourceMidtone = 0.53,
+} = {}) {
+    const rgb = parseHexRgb(hexColor);
+    if (!rgb) return false;
+    if (typeof tctx.getImageData !== 'function' || typeof tctx.putImageData !== 'function') {
+        return false;
+    }
+    try {
+        const imgData = tctx.getImageData(0, 0, width, height);
+        const data = imgData.data;
+        const [tr, tg, tb] = rgb;
+        const isHair = mode === 'hair';
+        const mix = clamp(strength, 0.1, 1.0);
+        const inkLo = clamp(inkLumThreshold, 0, 0.45);
+        const inkSpan = Math.max(0.06, inkLo);
+        const midtone = clamp(hairSourceMidtone, 0.25, 0.85);
+
+        for (let i = 0; i < data.length; i += 4) {
+            const a = data[i + 3];
+            if (a < 2) continue;
+            const r = data[i] / 255;
+            const g = data[i + 1] / 255;
+            const b = data[i + 2] / 255;
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+            const inkW = inkLo <= 0.001 ? 1.0 : clamp((lum - inkLo) / inkSpan, 0, 1);
+            if (inkW <= 0.001) continue;
+
+            let nr;
+            let ng;
+            let nb;
+            if (isHair) {
+                const shade = clamp(lum / midtone, 0, 1.85);
+                const spec = clamp((lum - (midtone + 0.09)) / 0.35, 0, 1) * 0.22;
+                nr = clamp(tr * shade + spec * (1 - tr * 0.5), 0, 1);
+                ng = clamp(tg * shade + spec * (1 - tg * 0.5), 0, 1);
+                nb = clamp(tb * shade + spec * (1 - tb * 0.5), 0, 1);
+            } else {
+                const shade = clamp(lum / 0.50, 0, 1.75);
+                nr = clamp(tr * shade, 0, 1);
+                ng = clamp(tg * shade, 0, 1);
+                nb = clamp(tb * shade, 0, 1);
+            }
+
+            const w = inkW * mix;
+            data[i] = Math.round(clamp(r * (1 - w) + nr * w, 0, 1) * 255);
+            data[i + 1] = Math.round(clamp(g * (1 - w) + ng * w, 0, 1) * 255);
+            data[i + 2] = Math.round(clamp(b * (1 - w) + nb * w, 0, 1) * 255);
+        }
+        tctx.putImageData(imgData, 0, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// 可选整图画风色调统一（用于混合来源 NAI/ChatGPT 资产的最后一道光照和谐化，保线稿）
+function applyFinalToneGrade(canvas, width, height, toneGrade, inkLumThreshold = 0.14) {
+    if (!toneGrade || typeof toneGrade !== 'object') return;
+    const sat = Number.isFinite(toneGrade.sat) ? toneGrade.sat : 1.0;
+    const contrast = Number.isFinite(toneGrade.contrast) ? toneGrade.contrast : 1.0;
+    const warm = Array.isArray(toneGrade.warm) && toneGrade.warm.length === 3 ? toneGrade.warm : [0, 0, 0];
+    if (Math.abs(sat - 1.0) < 0.01 && Math.abs(contrast - 1.0) < 0.01 && warm[0] === 0 && warm[1] === 0 && warm[2] === 0) {
+        return;
+    }
+    const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!ctx || typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return;
+    try {
+        const imgData = ctx.getImageData(0, 0, width, height);
+        const data = imgData.data;
+        const inkCut = clamp(inkLumThreshold, 0, 0.45) * 255;
+        for (let i = 0; i < data.length; i += 4) {
+            if (data[i + 3] < 4) continue;
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const keep = inkCut <= 1 ? 1 : clamp((lum - inkCut) / Math.max(12, inkCut), 0, 1);
+            if (keep <= 0.001) continue;
+            const dr = (lum + (r - lum) * sat - 128) * contrast + 128 + warm[0];
+            const dg = (lum + (g - lum) * sat - 128) * contrast + 128 + warm[1];
+            const db = (lum + (b - lum) * sat - 128) * contrast + 128 + warm[2];
+            data[i] = Math.round(clamp(r * (1 - keep) + dr * keep, 0, 255));
+            data[i + 1] = Math.round(clamp(g * (1 - keep) + dg * keep, 0, 255));
+            data[i + 2] = Math.round(clamp(b * (1 - keep) + db * keep, 0, 255));
+        }
+        ctx.putImageData(imgData, 0, 0);
+    } catch { /* ignore */ }
+}
+
+// 计算每个图层相对于当前素体的精确比例与锚点偏移（完全数据驱动 + 支持部件级微调 offsetX/Y & scaleX/Y）
+function computeLayerTransform(kit, step, basePartId, body, width, height, style) {
+    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
+    const partMeta = step.meta && typeof step.meta === 'object' ? step.meta : {};
+    const scaleH = height / 640;
+    const scaleW = width / 512;
+    const fineSx = Number.isFinite(partMeta.scaleX) ? partMeta.scaleX : 1.0;
+    const fineSy = Number.isFinite(partMeta.scaleY) ? partMeta.scaleY : 1.0;
+    const fineDx = Number.isFinite(partMeta.offsetX) ? partMeta.offsetX : 0;
+    const fineDy = Number.isFinite(partMeta.offsetY) ? partMeta.offsetY : 0;
+
+    if (!baseMeta) {
+        return { scaleX: fineSx, scaleY: fineSy, offsetX: fineDx, offsetY: fineDy, pivotY: Math.round(height * 0.32) };
+    }
+
+    const { ref } = style;
+    const hairDy = Math.round((baseMeta.crownY - ref.crownY) * 0.55 + (baseMeta.eyeY - ref.eyeY) * 0.45);
+    const baseHeadSx = clamp(baseMeta.foreheadW / Math.max(1, ref.foreheadW), 0.88, 1.12);
+    const baseHeadSy = clamp(1.0 + (baseHeadSx - 1.0) * 0.5, 0.92, 1.08);
+
+    if (step.layerId === 'outfit') {
+        const outfitMeta = resolveOutfitMeta(kit, step.partId, width);
+        let sx = clamp((baseMeta.shoulderW * 1.04) / Math.max(1, outfitMeta.intrinsicW), 0.78, 1.44);
+        if (baseMeta.gender === 'fem' && outfitMeta.bustResponsive) {
+            const bust = body?.bust || baseMeta.defaultBust || 'medium';
+            if (bust === 'flat') sx *= 0.97;
+            else if (bust === 'full') sx *= 1.03;
+        }
+        const sy = 1.0 + (sx - 1.0) * 0.28;
+        const dy = Math.round(clamp((baseMeta.shoulderY - ref.shoulderY) * 0.65, -12 * scaleH, 10 * scaleH));
+        return {
+            scaleX: sx * fineSx,
+            scaleY: sy * fineSy,
+            offsetX: fineDx,
+            offsetY: dy + fineDy,
+            pivotY: Math.round(ref.shoulderY),
+        };
+    }
+
+    if (step.layerId === 'hair' || step.layerId === 'hair_back') {
+        return {
+            scaleX: baseHeadSx * fineSx,
+            scaleY: baseHeadSy * fineSy,
+            offsetX: fineDx,
+            offsetY: hairDy + fineDy,
+            pivotY: Math.round(185 * scaleH),
+        };
+    }
+
+    if (step.layerId === 'expression') {
+        const s = clamp(baseMeta.earW / Math.max(1, ref.earW), 0.90, 1.10);
+        const dy = Math.round(baseMeta.eyeY - ref.eyeY);
+        return { scaleX: s * fineSx, scaleY: s * fineSy, offsetX: fineDx, offsetY: dy + fineDy, pivotY: Math.round(ref.eyeY) };
+    }
+
+    if (step.layerId === 'gear') {
+        const anchor = partMeta.gearAnchor
+            || (step.partId === 'glasses' ? 'eyes'
+                : (step.partId === 'goggles' ? 'forehead'
+                    : (step.partId === 'headset' ? 'ear_left'
+                        : (step.partId === 'scarf' ? 'neck' : 'none'))));
+
+        if (anchor === 'eyes') {
+            const s = clamp(baseMeta.earW / Math.max(1, ref.earW), 0.88, 1.10);
+            const dy = Math.round(baseMeta.eyeY - ref.eyeY);
+            return { scaleX: s * fineSx, scaleY: s * fineSy, offsetX: fineDx, offsetY: dy + fineDy, pivotY: Math.round(ref.eyeY) };
+        }
+        if (anchor === 'forehead' || anchor === 'crown') {
+            const s = clamp(baseMeta.foreheadW / Math.max(1, ref.foreheadW), 0.88, 1.10);
+            const pY = anchor === 'crown' ? Math.round(ref.crownY) : Math.round(140 * scaleH);
+            return { scaleX: s * fineSx, scaleY: s * fineSy, offsetX: fineDx, offsetY: hairDy + fineDy, pivotY: pY };
+        }
+        if (anchor === 'ear_left' || anchor === 'ear_right') {
+            const s = clamp(baseMeta.earW / Math.max(1, ref.earW), 0.88, 1.10);
+            const sign = anchor === 'ear_right' ? -1 : 1;
+            const dx = Math.round(sign * (ref.earW - baseMeta.earW) * 0.45);
+            const dy = Math.round(baseMeta.eyeY - ref.eyeY);
+            return { scaleX: s * fineSx, scaleY: s * fineSy, offsetX: dx + fineDx, offsetY: dy + fineDy, pivotY: Math.round(ref.eyeY) };
+        }
+        if (anchor === 'neck') {
+            const sx = clamp((baseMeta.shoulderW * 0.92) / Math.max(1, ref.shoulderW), 0.82, 1.28);
+            const sy = 1.0 + (sx - 1.0) * 0.25;
+            const dy = Math.round(clamp((baseMeta.shoulderY - ref.shoulderY) * 0.7, -12 * scaleH, 12 * scaleH));
+            return { scaleX: sx * fineSx, scaleY: sy * fineSy, offsetX: fineDx, offsetY: dy + fineDy, pivotY: Math.round(ref.shoulderY) };
+        }
+        return { scaleX: fineSx, scaleY: fineSy, offsetX: fineDx, offsetY: fineDy, pivotY: Math.round(ref.eyeY) };
+    }
+
+    return { scaleX: fineSx, scaleY: fineSy, offsetX: fineDx, offsetY: fineDy, pivotY: Math.round(ref.eyeY) };
+}
+
+// 局部平滑胸部轮廓变形：保持头肩与下摆锚定，仅在胸围带平滑收窄/拓宽
+function applyChestBandContour(sourceCanvas, width, height, bustDelta, createCanvas, bustCenterY = null) {
+    if (!sourceCanvas || Math.abs(bustDelta) < 0.01) return sourceCanvas;
+    const out = createCanvas(width, height);
+    const octx = out && typeof out.getContext === 'function' ? out.getContext('2d') : null;
+    if (!out || !octx) return sourceCanvas;
+    octx.clearRect(0, 0, width, height);
+
+    const center = Number.isFinite(bustCenterY) ? bustCenterY : height * (470 / 640);
+    const halfBand = height * (84 / 640);
+    const bandTop = Math.max(0, Math.round(center - halfBand));
+    const bandBot = Math.min(height, Math.round(center + halfBand));
+    const bandH = Math.max(1, bandBot - bandTop);
+
+    octx.drawImage(sourceCanvas, 0, 0, width, bandTop, 0, 0, width, bandTop);
+
+    const step = Math.max(2, Math.round(height / 320));
+    for (let y = bandTop; y < bandBot; y += step) {
+        const h = Math.min(step, bandBot - y);
+        const t = (y + h * 0.5 - bandTop) / bandH;
+        const env = Math.sin(Math.PI * t);
+        const rowScale = 1.0 + bustDelta * (env * env);
+        const dw = width * rowScale;
+        const dx = (width - dw) * 0.5;
+        octx.drawImage(sourceCanvas, 0, y, width, h, dx, y, dw, h);
+    }
+
+    if (bandBot < height) {
+        octx.drawImage(sourceCanvas, 0, bandBot, width, height - bandBot, 0, bandBot, width, height - bandBot);
+    }
+    return out;
+}
+
+function clipBaseCanvasForOutfit(tctx, width, height, kit, basePartId, outfitPartId) {
+    if (!tctx || typeof tctx.clearRect !== 'function') return;
+    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
+    const outfitMeta = resolveOutfitMeta(kit, outfitPartId, width);
+    const mode = outfitMeta.clipMode || 'standard';
+    if (mode === 'none') return;
+
+    const cx = Math.round(width / 2);
+    const scaleH = height / 640;
+    const scaleW = width / 512;
+
+    const shoulderY = baseMeta?.shoulderY ?? (340 * scaleH);
+    const neckW = baseMeta?.neckW ?? (72 * scaleW);
+    const cutY = Math.round(Math.max(318 * scaleH, shoulderY - 10 * scaleH));
+    const neckHalfW = Math.round(neckW * 0.56 + 6 * scaleW);
+
+    if (mode === 'rolled_sleeves') {
+        const cuffY = Math.round(488 * scaleH);
+        const collarBotY = Math.round(426 * scaleH);
+        const torsoHalfW = Math.round(108 * scaleW);
+        tctx.clearRect(0, cutY, Math.max(0, cx - neckHalfW), Math.max(0, cuffY - cutY));
+        tctx.clearRect(cx + neckHalfW, cutY, Math.max(0, width - (cx + neckHalfW)), Math.max(0, cuffY - cutY));
+        tctx.clearRect(Math.max(0, cx - torsoHalfW), collarBotY, torsoHalfW * 2, height - collarBotY);
+        return;
+    }
+
+    if (mode === 'open_collar') {
+        const openHalfW = Math.round(neckW * 0.62 + 22 * scaleW);
+        const neckBottomY = Math.round(442 * scaleH);
+        tctx.clearRect(0, cutY, Math.max(0, cx - openHalfW), height - cutY);
+        tctx.clearRect(cx + openHalfW, cutY, Math.max(0, width - (cx + openHalfW)), height - cutY);
+        tctx.clearRect(0, neckBottomY, width, height - neckBottomY);
+        return;
+    }
+
+    const neckBottomY = Math.round(395 * scaleH);
+    tctx.clearRect(0, cutY, Math.max(0, cx - neckHalfW), height - cutY);
+    tctx.clearRect(cx + neckHalfW, cutY, Math.max(0, width - (cx + neckHalfW)), height - cutY);
+    tctx.clearRect(0, neckBottomY, width, height - neckBottomY);
+}
+
+function isHatPart(part) {
+    return Boolean(part && part.meta && typeof part.meta === 'object' && part.meta.gearAnchor === 'crown');
+}
+
+function isHatGearStep(step) {
+    return Boolean(step && step.meta && typeof step.meta === 'object' && step.meta.gearAnchor === 'crown');
+}
+
+// 佩戴任意帽子（gearAnchor === 'crown'）时，仅保留帽檐下方的前端刘海区域，防止头发穿模/飞出帽外
+function clipHairCanvasForHat(tctx, width, height, kit, basePartId, createCanvas) {
+    if (!tctx) return;
+    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
+    const scaleH = height / 640;
+    const scaleW = width / 512;
+    const cx = width / 2;
+    const eyeY = baseMeta?.eyeY ?? (204 * scaleH);
+    const crownY = baseMeta?.crownY ?? (92 * scaleH);
+    const headH = Math.max(40 * scaleH, eyeY - crownY);
+    const foreW = baseMeta?.foreheadW ?? (144 * scaleW);
+
+    const topCenterY = Math.round(eyeY - headH * 0.38);
+    const topSideY = Math.round(eyeY - headH * 0.35);
+    const topHalfW = Math.round(foreW * 0.495);
+    const botHalfW = Math.round(foreW * 0.475);
+    const botCenterY = Math.round(eyeY + headH * 0.02);
+    const botSideY = Math.round(eyeY - headH * 0.08);
+    const topLeftX = Math.max(0, Math.round(cx - topHalfW));
+    const topRightX = Math.min(width, Math.round(cx + topHalfW));
+    const botLeftX = Math.max(0, Math.round(cx - botHalfW));
+    const botRightX = Math.min(width, Math.round(cx + botHalfW));
+
+    const mask = typeof createCanvas === 'function' ? createCanvas(width, height) : null;
+    const mctx = mask && typeof mask.getContext === 'function' ? mask.getContext('2d') : null;
+    const canDrawPath = Boolean(
+        mctx
+        && typeof mctx.beginPath === 'function'
+        && typeof mctx.moveTo === 'function'
+        && typeof mctx.quadraticCurveTo === 'function'
+        && typeof mctx.lineTo === 'function'
+        && typeof mctx.closePath === 'function'
+        && typeof mctx.fill === 'function',
+    );
+
+    if (canDrawPath) {
+        const feather = Math.max(1.5, Math.round(2.0 * scaleH));
+        const topCtrlY = 2 * topCenterY - topSideY;
+        const botCtrlY = 2 * botCenterY - botSideY;
+        mctx.clearRect(0, 0, width, height);
+        if (typeof mctx.save === 'function') mctx.save();
+        if ('filter' in mctx) {
+            mctx.filter = `blur(${feather}px)`;
+        }
+        mctx.fillStyle = '#ffffff';
+        mctx.beginPath();
+        mctx.moveTo(topLeftX, topSideY);
+        mctx.quadraticCurveTo(cx, topCtrlY, topRightX, topSideY);
+        mctx.lineTo(botRightX, botSideY);
+        mctx.quadraticCurveTo(cx, botCtrlY, botLeftX, botSideY);
+        mctx.closePath();
+        mctx.fill();
+        if (typeof mctx.restore === 'function') mctx.restore();
+
+        if (typeof tctx.save === 'function') tctx.save();
+        tctx.globalCompositeOperation = 'destination-in';
+        tctx.globalAlpha = 1;
+        tctx.drawImage(mask, 0, 0, width, height);
+        if (typeof tctx.restore === 'function') tctx.restore();
+        tctx.globalCompositeOperation = 'source-over';
+        return;
+    }
+
+    if (typeof tctx.clearRect === 'function') {
+        tctx.clearRect(0, 0, width, Math.max(0, topCenterY));
+        tctx.clearRect(0, botCenterY, width, Math.max(0, height - botCenterY));
+        tctx.clearRect(0, 0, topLeftX, height);
+        tctx.clearRect(topRightX, 0, Math.max(0, width - topRightX), height);
+    }
+}
+
+function castContactShadow(ctx, layerCanvas, width, height, createCanvas, { dy = 4, blur = 2.6, opacity = 0.28, color = [34, 22, 18] } = {}) {
+    if (!ctx || !layerCanvas || opacity <= 0.005 || typeof ctx.save !== 'function') return;
+    const sh = createCanvas(width, height);
+    const sctx = sh && typeof sh.getContext === 'function' ? sh.getContext('2d') : null;
+    if (!sh || !sctx) return;
+
+    sctx.clearRect(0, 0, width, height);
+    sctx.drawImage(layerCanvas, 0, Math.round(dy), width, height);
+    sctx.globalCompositeOperation = 'source-in';
+    sctx.fillStyle = `rgb(${Math.round(color[0])}, ${Math.round(color[1])}, ${Math.round(color[2])})`;
+    sctx.fillRect(0, 0, width, height);
+    sctx.globalCompositeOperation = 'source-over';
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.globalAlpha = opacity;
+    if ('filter' in ctx && blur > 0) {
+        ctx.filter = `blur(${blur}px)`;
+    }
+    ctx.drawImage(sh, 0, 0, width, height);
+    ctx.restore();
+}
+
+function drawPreparedLayer(ctx, img, tintColor, width, height, createCanvas, {
+    kit = null,
+    style = null,
+    layerId = '',
+    tintAlpha = 0.28,
+    scaleX = 1.0,
+    scaleY = 1.0,
+    offsetX = 0,
+    offsetY = 0,
+    pivotY = 204,
+    clipBaseForOutfit = false,
+    clipHairForHat = false,
+    basePartId = '',
+    outfitPartId = '',
+    bustDelta = 0,
+    bustCenterY = null,
+    shadow = null,
+} = {}) {
+    const hasRealDims = Boolean(img && typeof img.width === 'number' && img.width > 0);
+    const needsTransform = Math.abs(scaleX - 1.0) > 0.005 || Math.abs(scaleY - 1.0) > 0.005 || Math.abs(offsetX) >= 1 || Math.abs(offsetY) >= 1;
+    const needsBustWarp = Math.abs(bustDelta) >= 0.01 && hasRealDims;
+    const needsShadow = Boolean(shadow) && hasRealDims;
+    const needsTemp = Boolean(tintColor) || clipBaseForOutfit || clipHairForHat || needsTransform || needsBustWarp || needsShadow;
+
+    if (!needsTemp) {
         ctx.drawImage(img, 0, 0, width, height);
         return;
     }
+
     const temp = createCanvas(width, height);
     const tctx = temp && typeof temp.getContext === 'function' ? temp.getContext('2d') : null;
     if (!tctx) {
@@ -70,21 +548,124 @@ function drawTintedLayer(ctx, img, tintColor, width, height, createCanvas) {
         return;
     }
     tctx.clearRect(0, 0, width, height);
-    tctx.drawImage(img, 0, 0, width, height);
-    tctx.globalCompositeOperation = 'source-atop';
-    tctx.fillStyle = tintColor;
-    tctx.globalAlpha = 0.28;
-    tctx.fillRect(0, 0, width, height);
-    tctx.globalAlpha = 1;
-    tctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(temp, 0, 0, width, height);
+
+    if (needsTransform) {
+        const nw = Math.max(1, Math.round(width * scaleX));
+        const nh = Math.max(1, Math.round(height * scaleY));
+        const dx = Math.round((width - nw) / 2 + offsetX);
+        const dy = Math.round(pivotY - pivotY * scaleY + offsetY);
+        tctx.drawImage(img, dx, dy, nw, nh);
+    } else {
+        tctx.drawImage(img, 0, 0, width, height);
+    }
+
+    if (clipBaseForOutfit) {
+        clipBaseCanvasForOutfit(tctx, width, height, kit, basePartId, outfitPartId);
+    }
+
+    const tintMode = style?.tintMode || 'ink-preserving';
+    if (tintColor && tintMode !== 'none') {
+        const isHairLayer = layerId === 'hair' || layerId === 'hair_back';
+        let applied = false;
+        if (hasRealDims && tintMode === 'ink-preserving') {
+            applied = applyInkPreservingTint(tctx, width, height, tintColor, {
+                mode: isHairLayer ? 'hair' : 'outfit',
+                strength: isHairLayer ? 1.0 : (style?.outfitTintStrength ?? 0.48),
+                inkLumThreshold: style?.inkLumThreshold ?? 0.14,
+                hairSourceMidtone: style?.hairSourceMidtone ?? 0.53,
+            });
+        } else if (hasRealDims && tintMode === 'multiply') {
+            tctx.globalCompositeOperation = 'multiply';
+            tctx.fillStyle = tintColor;
+            tctx.globalAlpha = isHairLayer ? 0.72 : (style?.outfitTintStrength ?? 0.42);
+            tctx.fillRect(0, 0, width, height);
+            tctx.globalCompositeOperation = 'destination-in';
+            tctx.globalAlpha = 1;
+            if (needsTransform) {
+                const nw = Math.max(1, Math.round(width * scaleX));
+                const nh = Math.max(1, Math.round(height * scaleY));
+                tctx.drawImage(img, Math.round((width - nw) / 2 + offsetX), Math.round(pivotY - pivotY * scaleY + offsetY), nw, nh);
+            } else {
+                tctx.drawImage(img, 0, 0, width, height);
+            }
+            tctx.globalCompositeOperation = 'source-over';
+            applied = true;
+        }
+        if (!applied) {
+            tctx.globalCompositeOperation = 'source-atop';
+            tctx.fillStyle = tintColor;
+            tctx.globalAlpha = tintAlpha;
+            tctx.fillRect(0, 0, width, height);
+            tctx.globalAlpha = 1;
+            tctx.globalCompositeOperation = 'source-over';
+        }
+    }
+
+    if (clipHairForHat) {
+        clipHairCanvasForHat(tctx, width, height, kit, basePartId, createCanvas);
+    }
+
+    const finalLayer = needsBustWarp
+        ? applyChestBandContour(temp, width, height, bustDelta, createCanvas, bustCenterY)
+        : temp;
+
+    if (needsShadow) {
+        castContactShadow(ctx, finalLayer, width, height, createCanvas, shadow);
+    }
+    ctx.drawImage(finalLayer, 0, 0, width, height);
 }
 
-// 规划本帧要绘制的图层序列（纯函数，便于测试和校验必需层缺失降级）
+function applyBodyMetricsTransform(sourceCanvas, width, height, body, createCanvas) {
+    if (!body || typeof body !== 'object') return sourceCanvas;
+    const hKey = body.height || 'average';
+    const bKey = body.build || 'average';
+    if (hKey === 'average' && bKey === 'average') return sourceCanvas;
+
+    const hScale = hKey === 'short' ? 0.93 : (hKey === 'tall' ? 1.05 : 1.0);
+    const hDy = hKey === 'short' ? Math.round(height * (36 / 640)) : (hKey === 'tall' ? -Math.round(height * (18 / 640)) : 0);
+    const bSx = bKey === 'slim' ? 0.92 : (bKey === 'stocky' ? 1.08 : 1.0);
+
+    const out = createCanvas(width, height);
+    const octx = out && typeof out.getContext === 'function' ? out.getContext('2d') : null;
+    if (!out || !octx) return sourceCanvas;
+    octx.clearRect(0, 0, width, height);
+    const tw = Math.round(width * hScale * bSx);
+    const th = Math.round(height * hScale);
+    const ox = Math.round((width - tw) / 2);
+    const oy = (height - th) + hDy;
+    octx.drawImage(sourceCanvas, ox, oy, tw, th);
+    return out;
+}
+
+function resolveBustDelta(kit, basePartId, layerId, outfitPartId, body, width, height) {
+    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
+    if (!baseMeta || baseMeta.gender !== 'fem') return 0;
+    const targetBust = body?.bust || baseMeta.defaultBust || 'medium';
+    const rank = { flat: -1, medium: 0, full: 1 };
+    const targetRank = rank[targetBust] ?? 0;
+
+    if (layerId === 'base') {
+        const baseRank = rank[baseMeta.defaultBust || 'medium'] ?? 0;
+        const diff = targetRank - baseRank;
+        return diff * 0.085;
+    }
+
+    if (layerId === 'outfit') {
+        const outfitMeta = resolveOutfitMeta(kit, outfitPartId, width);
+        if (!outfitMeta.bustResponsive) return 0;
+        if (targetBust === 'flat') return -0.08;
+        if (targetBust === 'full') return 0.08;
+        return 0;
+    }
+
+    return 0;
+}
+
+// 规划本帧要绘制的图层序列（纯函数；自动展开 linkedPart 前后发联动，支持任意 zIndex 图层）
 export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] } = {}) {
     const diagnostics = [];
     const steps = [];
-    const picks = recipe?.picks || {};
+    const rawPicks = recipe?.picks || {};
     const palette = recipe?.palette || {};
 
     if (!kit || !Array.isArray(kit.layers)) {
@@ -97,11 +678,39 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
         };
     }
 
+    // 检测本帧是否佩戴任意帽子（gearAnchor === 'crown'）：戴帽时自动隐藏后发并把前发裁切至前端刘海区域
+    const hasCrownHat = kit.layers.some((layer) => {
+        const pid = rawPicks[layer.id];
+        if (!pid) return false;
+        const part = layer.parts?.find((p) => p.id === pid);
+        return isHatPart(part);
+    });
+
+    // 收集已选部件声明的 linkedPart（例如前发 hair:long_wavy 自动联动后发 hair_back:long_wavy_back）
+    const effectivePicks = { ...rawPicks };
+    for (const layer of kit.layers) {
+        const pid = rawPicks[layer.id];
+        if (!pid) continue;
+        const part = layer.parts?.find((p) => p.id === pid);
+        const linked = part?.meta?.linkedPart;
+        if (linked && typeof linked === 'object') {
+            for (const [targetLayerId, targetPartId] of Object.entries(linked)) {
+                if (hasCrownHat && targetLayerId === 'hair_back') continue;
+                if (!effectivePicks[targetLayerId] && targetPartId) {
+                    effectivePicks[targetLayerId] = targetPartId;
+                }
+            }
+        }
+    }
+
     const sortedLayers = [...kit.layers].sort((a, b) => a.zIndex - b.zIndex || a.id.localeCompare(b.id));
     let missingRequired = false;
 
     for (const layer of sortedLayers) {
-        const partId = picks[layer.id];
+        if (hasCrownHat && layer.id === 'hair_back' && !layer.required) {
+            continue;
+        }
+        const partId = effectivePicks[layer.id];
         if (!partId) {
             if (layer.required) {
                 missingRequired = true;
@@ -138,6 +747,9 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
             if (layer.required) missingRequired = true;
             continue;
         }
+        const tintColor = layer.tintable
+            ? (palette[layer.id] || (layer.paletteKey ? palette[layer.paletteKey] : null) || null)
+            : null;
         steps.push({
             kind: 'layer',
             layerId: layer.id,
@@ -145,7 +757,8 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
             required: Boolean(layer.required),
             src,
             moodMatched: Boolean(moodSrc),
-            tint: layer.tintable && palette[layer.id] ? palette[layer.id] : null,
+            tint: tintColor,
+            meta: part.meta || null,
         });
     }
 
@@ -159,7 +772,6 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
         };
     }
 
-    // 伤势 overlay 叠层
     for (const w of Array.isArray(wounds) ? wounds : []) {
         const key = typeof w === 'string' ? w : (w?.severity || w?.kind || 'minor');
         const overlayUrl = kit.woundOverlays?.[key] || kit.woundOverlays?.minor || '';
@@ -170,6 +782,7 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
                 required: false,
                 src: overlayUrl,
                 tint: null,
+                meta: null,
             });
         }
     }
@@ -203,7 +816,6 @@ export async function composeSprite(kit, recipe, {
         };
     }
 
-    // 单层无 tint 无伤势且仅 1 步时可直接复用原图 URL（兼顾图片库1 单层过渡零额外开销）
     if (kit.mode === 'single-layer' && plan.steps.length === 1 && !plan.steps[0].tint) {
         return {
             ok: true,
@@ -216,11 +828,10 @@ export async function composeSprite(kit, recipe, {
     }
 
     const width = kit.width || 512;
-    const height = kit.height || 512;
+    const height = kit.height || 640;
     const canvas = createCanvas(width, height);
     const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
     if (!canvas || !ctx) {
-        // 无 Canvas 环境（如纯 Node 单测未注入模拟画布）：降级返回首个非空层或剪影
         return {
             ok: true,
             url: plan.steps[0]?.src || plan.silhouetteUrl || '',
@@ -233,12 +844,54 @@ export async function composeSprite(kit, recipe, {
 
     ctx.clearRect(0, 0, width, height);
     const drawnLayers = [];
+    const outfitStep = plan.steps.find((s) => s.layerId === 'outfit') || null;
+    const hasOutfitStep = Boolean(outfitStep);
+    const hasHatStep = plan.steps.some((s) => isHatGearStep(s));
+    const outfitPartId = outfitStep?.partId || '';
+    const basePartId = recipe?.picks?.base || '';
+    const style = resolveKitStyle(kit, width, height);
+    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
+    const scaleH = height / 640;
 
     for (const step of plan.steps) {
+        if (hasHatStep && step.layerId === 'hair_back') continue;
         try {
             const img = await loadImage(step.src);
             if (!img) throw new Error('empty-image');
-            drawTintedLayer(ctx, img, step.tint, width, height, createCanvas);
+            const isBase = step.layerId === 'base';
+            const isOutfit = step.layerId === 'outfit';
+            const isHair = step.layerId === 'hair';
+            const isGear = step.layerId === 'gear';
+
+            const xf = computeLayerTransform(kit, step, basePartId, recipe?.body, width, height, style);
+            const shOp = style.shadowOpacity;
+            const shBlur = style.shadowBlur * scaleH;
+            const shadow = shOp > 0.005
+                ? (isHair
+                    ? { dy: 5 * scaleH, blur: shBlur * 1.05, opacity: shOp, color: style.shadowColor }
+                    : (isOutfit
+                        ? { dy: 4 * scaleH, blur: shBlur * 0.9, opacity: shOp * 0.92, color: style.shadowColor }
+                        : (isGear ? { dy: 3 * scaleH, blur: shBlur * 0.72, opacity: shOp * 1.05, color: style.shadowColor } : null)))
+                : null;
+
+            drawPreparedLayer(ctx, img, step.tint, width, height, createCanvas, {
+                kit,
+                style,
+                layerId: step.layerId || '',
+                tintAlpha: (isHair || step.layerId === 'hair_back') ? 0.42 : (isOutfit ? 0.24 : 0.28),
+                scaleX: xf.scaleX,
+                scaleY: xf.scaleY,
+                offsetX: xf.offsetX,
+                offsetY: xf.offsetY,
+                pivotY: xf.pivotY,
+                clipBaseForOutfit: isBase && hasOutfitStep,
+                clipHairForHat: isHair && hasHatStep,
+                basePartId,
+                outfitPartId,
+                bustDelta: (isBase || isOutfit) ? resolveBustDelta(kit, basePartId, step.layerId, outfitPartId, recipe?.body, width, height) : 0,
+                bustCenterY: baseMeta?.bustY ?? null,
+                shadow,
+            });
             drawnLayers.push(step.layerId || step.wound);
         } catch (error) {
             diagnostics.push({
@@ -258,7 +911,6 @@ export async function composeSprite(kit, recipe, {
                     diagnostics,
                 };
             }
-            // 可选层加载失败直接跳过该层
         }
     }
 
@@ -273,7 +925,12 @@ export async function composeSprite(kit, recipe, {
         };
     }
 
-    const url = await exportCanvasDataUrl(canvas);
+    if (style.toneGrade) {
+        applyFinalToneGrade(canvas, width, height, style.toneGrade, style.inkLumThreshold);
+    }
+
+    const finalCanvas = applyBodyMetricsTransform(canvas, width, height, recipe?.body, createCanvas);
+    const url = await exportCanvasDataUrl(finalCanvas);
     return {
         ok: true,
         url: url || plan.steps[0]?.src || plan.silhouetteUrl || '',

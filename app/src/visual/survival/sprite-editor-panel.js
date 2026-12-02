@@ -1,6 +1,8 @@
-// 幸存者立绘捏脸与外观定制面板（计划第 14 节）：
-// 支持按层重抽、切换部件、调整配色 tint、实时预览，确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
+// 幸存者立绘捏脸与外观定制面板（计划第 14 节 / v3 多脸型与女性胸型配套）：
+// 支持按层重抽、切换多脸型/女性胸型素体与服装/发型/配饰、一键套用脸型推荐配套、调整配色 tint、实时预览，
+// 确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
 
+import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
 import { rollRecipe } from '../../survival/sprite/recipe.js';
 import { WASTELAND_HAZARD, wastelandRust, wastelandStripes } from '../igs-ui/dialog-theme-wasteland.js';
 
@@ -14,7 +16,7 @@ const EDITOR_CSS = `
   width: 100vw;
   height: 100vh;
   height: 100dvh;
-  z-index: 2147482960;
+  z-index: 2147483090;
   display: none;
   align-items: center;
   justify-content: center;
@@ -27,7 +29,7 @@ const EDITOR_CSS = `
 #${SPRITE_EDITOR_ROOT_ID}[data-open="1"] { display: flex; }
 #${SPRITE_EDITOR_ROOT_ID} * { box-sizing: border-box; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-shell {
-  width: min(760px, 100%);
+  width: min(820px, 100%);
   max-height: calc(100dvh - 28px);
   display: flex;
   flex-direction: column;
@@ -68,11 +70,11 @@ const EDITOR_CSS = `
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-preview-img {
   width: 224px;
-  height: 224px;
-  object-fit: cover;
+  height: 280px;
+  object-fit: contain;
   border: 1.5px solid #4a4236;
   border-radius: 2px;
-  background: #12100e;
+  background: radial-gradient(circle at 50% 40%, #2d261f, #12100e 78%);
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-controls { display: flex; flex-direction: column; gap: 10px; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-row {
@@ -95,7 +97,7 @@ const EDITOR_CSS = `
   color: #ece3cf;
   font-size: 12px;
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-swatches { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-swatch {
   width: 22px;
   height: 22px;
@@ -146,6 +148,7 @@ function escapeHtml(text) {
 export function createSpriteEditorPanel({
     global = globalThis.window || globalThis,
     spriteProvider = null,
+    spriteKits = null,
     draftsStore = null,
     getScope = null,
 } = {}) {
@@ -157,6 +160,9 @@ export function createSpriteEditorPanel({
     let currentKit = null;
     let draftRecipe = null;
     let previewUrl = '';
+    let importOpen = false;
+    let importUrl = '';
+    let importStatus = '';
     let rollCounter = 0;
 
     function doc() {
@@ -179,9 +185,28 @@ export function createSpriteEditorPanel({
             root.setAttribute('data-open', '0');
             root.addEventListener('click', handleClick);
             root.addEventListener('change', handleChange);
-            d.body.appendChild(root);
+            root.addEventListener('input', handleInput);
+            (d.documentElement || d.body).appendChild(root);
         }
         return root;
+    }
+
+    function resolveBaseMetaForId(partId) {
+        const baseLayer = currentKit?.layers?.find((l) => l.id === 'base');
+        const part = baseLayer?.parts?.find((p) => p.id === partId) || null;
+        const pm = part?.meta && typeof part.meta === 'object' ? part.meta : null;
+        const builtin = BASE_TEMPLATE_META[partId] || null;
+        if (!pm && !builtin) return null;
+        return {
+            id: partId,
+            gender: pm?.gender || builtin?.gender || ((part?.tags || []).includes('fem') ? 'fem' : 'masc'),
+            shortLabel: pm?.shortLabel || builtin?.shortLabel || part?.label || partId,
+            defaultHeight: pm?.defaultHeight || builtin?.defaultHeight || 'average',
+            defaultBuild: pm?.defaultBuild || builtin?.defaultBuild || 'average',
+            defaultBust: pm?.defaultBust || builtin?.defaultBust || '',
+            recommendedHairs: pm?.recommended?.hair || builtin?.recommendedHairs || [],
+            recommendedOutfits: pm?.recommended?.outfit || builtin?.recommendedOutfits || [],
+        };
     }
 
     async function refreshPreview() {
@@ -189,6 +214,7 @@ export function createSpriteEditorPanel({
         const res = await spriteProvider.resolveAsync(currentSurvivorName || currentSurvivorId, '平和', {
             kitId: currentKit.kitId,
             recipe: draftRecipe,
+            ignoreManual: true,
         });
         previewUrl = res?.url || currentKit.silhouetteUrl || '';
         render();
@@ -197,10 +223,38 @@ export function createSpriteEditorPanel({
     function render() {
         const el = ensureMounted();
         if (!el || !currentKit || !draftRecipe) return;
-        const layerRows = currentKit.layers.map((layer) => {
+        const baseMeta = resolveBaseMetaForId(draftRecipe.picks?.base);
+        const isFem = baseMeta?.gender === 'fem';
+        const availableKits = spriteKits?.list?.() || (spriteProvider?.listKits?.() || []).map((k) => ({
+            kitId: k.kitId,
+            name: k.name,
+            artStyle: k.style?.artStyle || '',
+        }));
+
+        const kitRow = `
+          <div class="igs-se-layer-row">
+            <div class="igs-se-layer-top">
+              <span>画风套件</span>
+              ${spriteKits ? `<button type="button" class="igs-se-btn" data-se-action="toggle-import">${importOpen ? '收起' : '+ 导入'}</button>` : ''}
+            </div>
+            <select class="igs-se-select" data-se-kit-select="1">
+              ${availableKits.map((k) => `<option value="${escapeHtml(k.kitId)}" ${k.kitId === currentKit.kitId ? 'selected' : ''}>${escapeHtml(k.name)}${k.artStyle ? ` (${escapeHtml(k.artStyle)})` : ''}</option>`).join('')}
+            </select>
+            ${importOpen ? `
+              <div style="display:flex;gap:6px;margin-top:4px;">
+                <input type="text" class="igs-se-select" style="flex:1;" data-se-import-input="1" value="${escapeHtml(importUrl)}" placeholder="sprite-kit.json URL" />
+                <button type="button" class="igs-se-btn" data-primary="1" data-se-action="import-kit">加载</button>
+              </div>
+              ${importStatus ? `<div style="font-size:11px;color:#f3d286;">${escapeHtml(importStatus)}</div>` : ''}
+            ` : ''}
+          </div>
+        `;
+
+        const layerRows = currentKit.layers.filter((layer) => !layer.hiddenInUi).map((layer) => {
             const curPart = draftRecipe.picks?.[layer.id] || '';
+            const emptyLabel = layer.id === 'outfit' ? '贴身背心' : '无';
             const opts = [
-                ...(layer.required ? [] : ['<option value="">（留空）</option>']),
+                ...(layer.required ? [] : [`<option value="" ${!curPart ? 'selected' : ''}>${emptyLabel}</option>`]),
                 ...layer.parts.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''}>${escapeHtml(p.label)}</option>`),
             ].join('');
 
@@ -208,7 +262,10 @@ export function createSpriteEditorPanel({
             if (layer.tintable) {
                 const colors = currentKit.palettes?.[layer.paletteKey || layer.id] || [];
                 const activeColor = draftRecipe.palette?.[layer.id] || '';
-                swatchHtml = `<div class="igs-se-swatches">${colors.map((c) => (
+                const clearBtn = layer.id === 'outfit'
+                    ? `<button type="button" class="igs-se-btn" style="height:22px;padding:0 6px;font-size:11px;" data-se-action="pick-color" data-layer-id="outfit" data-color="">原色</button>`
+                    : '';
+                swatchHtml = `<div class="igs-se-swatches">${clearBtn}${colors.map((c) => (
                     `<button type="button" class="igs-se-swatch" data-se-action="pick-color" data-layer-id="${escapeHtml(layer.id)}" data-color="${escapeHtml(c)}" data-active="${c === activeColor ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>`
                 )).join('')}</div>`;
             }
@@ -217,7 +274,7 @@ export function createSpriteEditorPanel({
               <div class="igs-se-layer-row">
                 <div class="igs-se-layer-top">
                   <span>${escapeHtml(layer.label)}${layer.required ? ' *' : ''}</span>
-                  <button type="button" class="igs-se-btn" data-se-action="reroll-layer" data-layer-id="${escapeHtml(layer.id)}">重抽本层</button>
+                  <button type="button" class="igs-se-btn" data-se-action="reroll-layer" data-layer-id="${escapeHtml(layer.id)}">重抽</button>
                 </div>
                 <select class="igs-se-select" data-se-layer-select="${escapeHtml(layer.id)}">${opts}</select>
                 ${swatchHtml}
@@ -225,39 +282,119 @@ export function createSpriteEditorPanel({
             `;
         }).join('');
 
+        const curH = draftRecipe.body?.height || 'average';
+        const curB = draftRecipe.body?.build || 'average';
+        const curBust = draftRecipe.body?.bust || baseMeta?.defaultBust || 'medium';
+        const bodyRow = `
+          <div class="igs-se-layer-row">
+            <div class="igs-se-layer-top">
+              <span>身高与体型${isFem ? ' · 胸型' : ''}</span>
+              ${baseMeta ? `<button type="button" class="igs-se-btn" data-se-action="apply-face-pairing">套用推荐</button>` : ''}
+            </div>
+            <div style="display:grid;grid-template-columns:${isFem ? '1fr 1fr 1fr' : '1fr 1fr'};gap:6px;">
+              <select class="igs-se-select" data-se-body-select="height">
+                <option value="short" ${curH === 'short' ? 'selected' : ''}>身高：偏矮</option>
+                <option value="average" ${curH === 'average' ? 'selected' : ''}>身高：中等</option>
+                <option value="tall" ${curH === 'tall' ? 'selected' : ''}>身高：高挑</option>
+              </select>
+              <select class="igs-se-select" data-se-body-select="build">
+                <option value="slim" ${curB === 'slim' ? 'selected' : ''}>体型：偏瘦</option>
+                <option value="average" ${curB === 'average' ? 'selected' : ''}>体型：匀称</option>
+                <option value="stocky" ${curB === 'stocky' ? 'selected' : ''}>体型：壮硕</option>
+              </select>
+              ${isFem ? `
+                <select class="igs-se-select" data-se-body-select="bust">
+                  <option value="flat" ${curBust === 'flat' ? 'selected' : ''}>胸型：平胸</option>
+                  <option value="medium" ${curBust === 'medium' ? 'selected' : ''}>胸型：适中</option>
+                  <option value="full" ${curBust === 'full' ? 'selected' : ''}>胸型：丰满</option>
+                </select>
+              ` : ''}
+            </div>
+          </div>
+        `;
+
         el.innerHTML = `
           <div class="igs-se-shell">
             <div class="igs-se-head">
               <div class="igs-se-title-row">
                 <span class="igs-se-hazard"></span>
-                <h3 class="igs-se-title">立绘定制 · ${escapeHtml(currentSurvivorName || currentSurvivorId)}</h3>
+                <h3 class="igs-se-title">立绘 · ${escapeHtml(currentSurvivorName || currentSurvivorId)}</h3>
               </div>
               <button type="button" class="igs-se-btn" data-se-action="close">× 关闭</button>
             </div>
             <div class="igs-se-body">
               <div class="igs-se-preview-box">
                 <img class="igs-se-preview-img" src="${escapeHtml(previewUrl || currentKit.silhouetteUrl || '')}" alt="">
-                <button type="button" class="igs-se-btn" data-se-action="reroll-all">随机重抽外观</button>
+                ${baseMeta ? `<div style="font-size:11.5px;color:#d6c7a8;text-align:center;">${escapeHtml(baseMeta.shortLabel)}</div>` : ''}
+                <button type="button" class="igs-se-btn" data-se-action="reroll-all">随机</button>
               </div>
-              <div class="igs-se-controls">${layerRows}</div>
+              <div class="igs-se-controls">${kitRow}${bodyRow}${layerRows}</div>
             </div>
             <div class="igs-se-foot">
               <button type="button" class="igs-se-btn" data-se-action="close">取消</button>
-              <button type="button" class="igs-se-btn" data-primary="1" data-se-action="save">保存配方草稿</button>
+              <button type="button" class="igs-se-btn" data-primary="1" data-se-action="save">保存</button>
             </div>
           </div>
         `;
     }
 
+    function handleInput(event) {
+        const inp = event.target?.closest?.('[data-se-import-input]');
+        if (inp) importUrl = String(inp.value || '').trim();
+    }
+
+    async function switchKit(kitId) {
+        const nextKit = spriteProvider?.getKit?.(kitId);
+        if (!nextKit || nextKit.kitId !== kitId) return;
+        currentKit = nextKit;
+        draftRecipe = rollRecipe(currentKit, { seed: `${currentSurvivorId}|kit|${kitId}` }).recipe;
+        await refreshPreview();
+    }
+
     async function handleChange(event) {
+        const kitSel = event.target?.closest?.('[data-se-kit-select]');
+        if (kitSel) {
+            await switchKit(String(kitSel.value || '').trim());
+            return;
+        }
+        const bodySel = event.target?.closest?.('[data-se-body-select]');
+        if (bodySel && draftRecipe) {
+            const key = bodySel.getAttribute('data-se-body-select');
+            const val = String(bodySel.value || 'average').trim();
+            draftRecipe = {
+                ...draftRecipe,
+                body: { height: 'average', build: 'average', ...(draftRecipe.body || {}), [key]: val },
+            };
+            await refreshPreview();
+            return;
+        }
         const select = event.target?.closest?.('[data-se-layer-select]');
         if (!select || !draftRecipe) return;
         const layerId = select.getAttribute('data-se-layer-select');
         const val = String(select.value || '').trim();
+        const prevMeta = layerId === 'base' ? resolveBaseMetaForId(draftRecipe.picks?.base) : null;
         const nextPicks = { ...(draftRecipe.picks || {}) };
         if (val) nextPicks[layerId] = val;
         else delete nextPicks[layerId];
-        draftRecipe = { ...draftRecipe, picks: nextPicks };
+
+        let nextBody = draftRecipe.body ? { ...draftRecipe.body } : { height: 'average', build: 'average' };
+        if (layerId === 'base') {
+            const nextMeta = resolveBaseMetaForId(val);
+            if (nextMeta) {
+                nextBody = {
+                    height: nextMeta.defaultHeight,
+                    build: nextMeta.defaultBuild,
+                    ...(nextMeta.gender === 'fem' ? { bust: nextMeta.defaultBust || 'medium' } : {}),
+                };
+                if (prevMeta && prevMeta.gender !== nextMeta.gender) {
+                    if (nextMeta.recommendedHairs?.[0]) nextPicks.hair = nextMeta.recommendedHairs[0];
+                    if (nextMeta.recommendedOutfits?.[0] && nextPicks.outfit) {
+                        nextPicks.outfit = nextMeta.recommendedOutfits[0];
+                    }
+                }
+            }
+        }
+        draftRecipe = { ...draftRecipe, picks: nextPicks, body: nextBody };
         await refreshPreview();
     }
 
@@ -270,6 +407,51 @@ export function createSpriteEditorPanel({
         const action = target.getAttribute('data-se-action');
         if (action === 'close') {
             close();
+            return;
+        }
+        if (action === 'toggle-import') {
+            importOpen = !importOpen;
+            importStatus = '';
+            render();
+            return;
+        }
+        if (action === 'import-kit' && spriteKits) {
+            if (!importUrl) {
+                importStatus = '请先粘贴外部 sprite-kit.json URL';
+                render();
+                return;
+            }
+            importStatus = '正在加载并校验套件…';
+            render();
+            const res = await spriteKits.loadFromUrl(importUrl, { setActive: true, persist: true });
+            if (res.ok && res.kit) {
+                importStatus = `已载入：${res.kit.name}`;
+                importOpen = false;
+                await switchKit(res.kit.kitId);
+            } else {
+                importStatus = res.message || `加载失败：${res.reason || '校验错误'}`;
+                render();
+            }
+            return;
+        }
+        if (action === 'apply-face-pairing' && draftRecipe) {
+            const meta = resolveBaseMetaForId(draftRecipe.picks?.base);
+            if (meta) {
+                draftRecipe = {
+                    ...draftRecipe,
+                    picks: {
+                        ...(draftRecipe.picks || {}),
+                        hair: meta.recommendedHairs?.[0] || draftRecipe.picks?.hair || 'short',
+                        outfit: meta.recommendedOutfits?.[0] || draftRecipe.picks?.outfit || 'scout',
+                    },
+                    body: {
+                        height: meta.defaultHeight,
+                        build: meta.defaultBuild,
+                        ...(meta.gender === 'fem' ? { bust: meta.defaultBust || 'medium' } : {}),
+                    },
+                };
+                await refreshPreview();
+            }
             return;
         }
         if (action === 'reroll-all' && currentKit) {
@@ -295,11 +477,11 @@ export function createSpriteEditorPanel({
         }
         if (action === 'pick-color' && draftRecipe) {
             const layerId = target.getAttribute('data-layer-id');
-            const color = target.getAttribute('data-color');
-            draftRecipe = {
-                ...draftRecipe,
-                palette: { ...(draftRecipe.palette || {}), [layerId]: color },
-            };
+            const color = target.getAttribute('data-color') || '';
+            const nextPalette = { ...(draftRecipe.palette || {}) };
+            if (color) nextPalette[layerId] = color;
+            else delete nextPalette[layerId];
+            draftRecipe = { ...draftRecipe, palette: nextPalette };
             await refreshPreview();
             return;
         }
@@ -315,16 +497,22 @@ export function createSpriteEditorPanel({
         }
         const scope = await getScope();
         if (!scope) return { ok: false, reason: 'scope-unavailable' };
+        const cleanBody = draftRecipe.body ? {
+            height: draftRecipe.body.height || 'average',
+            build: draftRecipe.body.build || 'average',
+            ...(draftRecipe.body.bust ? { bust: draftRecipe.body.bust } : {}),
+        } : undefined;
         const op = {
             v: 1,
             op: 'recipe-edit',
             survivorId: currentSurvivorId,
             recipe: {
                 kitId: draftRecipe.kitId,
-                kitVersion: String(draftRecipe.kitVersion || '1.0.0'),
+                kitVersion: String(currentKit?.kitVersion || draftRecipe.kitVersion || '4.0.0'),
                 seed: String(draftRecipe.seed || currentSurvivorId),
                 picks: { ...(draftRecipe.picks || {}) },
-                ...(draftRecipe.palette ? { palette: { ...draftRecipe.palette } } : {}),
+                ...(draftRecipe.palette && Object.keys(draftRecipe.palette).length ? { palette: { ...draftRecipe.palette } } : {}),
+                ...(cleanBody ? { body: cleanBody } : {}),
             },
         };
         const res = await draftsStore.enqueueOp(scope, op, { source: 'sprite-editor' });
@@ -362,6 +550,7 @@ export function createSpriteEditorPanel({
         if (root) {
             root.removeEventListener('click', handleClick);
             root.removeEventListener('change', handleChange);
+            root.removeEventListener('input', handleInput);
             root.remove();
             root = null;
         }

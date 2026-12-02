@@ -142,6 +142,12 @@ export function createCombatServices(options = {}) {
     let traitEpoch = 0;
     let traitDrawTask = null;
     const getChat = () => {
+        if (typeof options.getChat === 'function') {
+            try {
+                const custom = options.getChat();
+                if (Array.isArray(custom)) return custom;
+            } catch { /* fallback to tavern context */ }
+        }
         const context = getSillyTavernContext(global);
         return context && Array.isArray(context.chat) ? context.chat : [];
     };
@@ -394,7 +400,7 @@ export function createCombatServices(options = {}) {
     function retireBundle(old) {
         if (!old) return;
         stopProtagonistTableWatch(old);
-        counters.retiredExports += old.client.stats.exports;
+        counters.retiredExports += Number(old.client?.stats?.exports) || 0;
         if (!old.shared) {
             old.readiness?.dispose();
             try { old.client.dispose(); } catch { /* */ }
@@ -427,6 +433,7 @@ export function createCombatServices(options = {}) {
     // 取战斗表实现；宿主 api 变了就整套重建（共用同一个缓存客户端）
     function getTables() {
         const api = global.AutoCardUpdaterAPI || null;
+        if (disposed) return bundle?.impl || null;
         const shared = options.chatStore?.get();
         if (!bundle || bundle.api !== api || bundle.shared !== shared) {
             retireBundle(bundle);
@@ -869,7 +876,17 @@ export function createCombatServices(options = {}) {
     }
 
     function databaseReadiness() {
-        if (options.chatStore) return options.chatStore.get().readiness;
+        if (options.chatStore) {
+            if (disposed) {
+                return {
+                    get: () => ({ ok: false, status: 'failed', reason: 'request-stale' }),
+                    subscribe: () => () => {},
+                    delay: () => Promise.resolve(false),
+                    dispose: () => {},
+                };
+            }
+            return options.chatStore.get().readiness;
+        }
         getTables();
         const owner = bundle;
         const chatId = getChatId();

@@ -27,6 +27,7 @@ export function createSurvivalChatStore({
     let disposed = false;
 
     function retire() {
+        owner?.readiness?.dispose?.();
         owner?.journalTables?.dispose?.();
         owner = null;
     }
@@ -38,7 +39,7 @@ export function createSurvivalChatStore({
         if (owner && (owner.api !== host || owner.chatId !== id)) retire();
         if (owner) return owner;
 
-        const journalTables = createTurnJournalTables(logicalSource, draftsStore);
+        const journalTables = createTurnJournalTables(logicalSource, draftsStore, { userName });
         const held = {
             api: host,
             chatId: id,
@@ -79,6 +80,82 @@ export function createSurvivalChatStore({
 
         held.layout = journalTables.layout;
         held.raw = { ...combatTables, read: readCharacters };
+        held.readiness = (() => {
+            const listeners = new Set();
+            const waits = new Set();
+            let rDisposed = false;
+            let offTables = null;
+            const current = () => !rDisposed && valid();
+            const read = () => {
+                if (!current()) return { ok: false, status: 'failed', reason: 'request-stale', chatId: id, generation: held.generation };
+                const lay = journalTables.layout();
+                return {
+                    ok: lay?.ok === true,
+                    chatId: id,
+                    generation: held.generation,
+                    version: journalTables.client.version(),
+                    status: lay?.ok === true ? 'ready' : (lay?.status || 'waiting'),
+                    reason: lay?.ok === true ? '' : (lay?.reason || 'combat-table-not-ready'),
+                };
+            };
+            const notify = () => {
+                if (!current()) return;
+                const val = { ...read(), notifications: true };
+                for (const fn of [...listeners]) {
+                    try { fn(val); } catch { /* ignore */ }
+                }
+            };
+            return {
+                get: read,
+                subscribe(listener) {
+                    if (!current() || typeof listener !== 'function') return () => {};
+                    listeners.add(listener);
+                    if (!offTables && typeof journalTables.subscribe === 'function') {
+                        offTables = journalTables.subscribe(notify);
+                    }
+                    try { listener({ ...read(), notifications: true }); } catch { /* ignore */ }
+                    let active = true;
+                    return () => {
+                        if (!active) return;
+                        active = false;
+                        listeners.delete(listener);
+                        if (!listeners.size && offTables) {
+                            try { offTables(); } catch { /* ignore */ }
+                            offTables = null;
+                        }
+                    };
+                },
+                delay(ms, { signal, shouldStart = () => true } = {}) {
+                    if (!current() || signal?.aborted || !shouldStart()) return Promise.resolve(false);
+                    return new Promise((resolve) => {
+                        let timer = null;
+                        const finish = () => {
+                            if (timer !== null) clearTimeout(timer);
+                            waits.delete(finish);
+                            signal?.removeEventListener?.('abort', finish);
+                            resolve(current() && !signal?.aborted && shouldStart());
+                        };
+                        waits.add(finish);
+                        signal?.addEventListener?.('abort', finish, { once: true });
+                        timer = setTimeout(finish, Math.max(0, ms));
+                        timer?.unref?.();
+                    });
+                },
+                dispose() {
+                    if (rDisposed) return;
+                    rDisposed = true;
+                    if (offTables) {
+                        try { offTables(); } catch { /* ignore */ }
+                        offTables = null;
+                    }
+                    listeners.clear();
+                    for (const finish of [...waits]) {
+                        try { finish(); } catch { /* ignore */ }
+                    }
+                    waits.clear();
+                },
+            };
+        })();
         held.stats = statsTables;
         held.statsAccess = {
             get ok() { return true; },

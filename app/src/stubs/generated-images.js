@@ -27,6 +27,8 @@ export function normalizeAutoIllustrationSettings(value) {
     const src = value && typeof value === 'object' ? value : {};
     const llm = src.llm && typeof src.llm === 'object' ? src.llm : {};
     return {
+        enabled: false,
+        cgEnabled: false,
         consistencyStrength: 0.6,
         consistencyModel: '',
         nsfwEnabled: false,
@@ -274,7 +276,7 @@ export function createStoryOutfitService() {
         clearCache: noop,
         subscribe: noopUnsubscribe,
         list: () => [],
-        prepareFloorDirectives: () => null,
+        prepareFloorDirectives: () => ({ context: null, directives: [] }),
         observe: () => ({ ok: false, reason: 'feature-disabled' }),
         autoGenerate: () => featureDisabledAsync(),
         defer: () => featureDisabled(),

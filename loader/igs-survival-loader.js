@@ -68,10 +68,18 @@
         const ref = typeof root.IGS_SURVIVAL_REF === 'string' && root.IGS_SURVIVAL_REF.trim()
             ? root.IGS_SURVIVAL_REF.trim()
             : DEFAULT_REF;
-        return [
+        const urls = [];
+        try {
+            const host = String(root.location?.hostname || '');
+            if (host === '127.0.0.1' || host === 'localhost') {
+                urls.push('http://127.0.0.1:18099');
+            }
+        } catch { /* ignore */ }
+        urls.push(
             `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${ref}/app/dist`,
             `https://fastly.jsdelivr.net/gh/${REPOSITORY}@${ref}/app/dist`,
-        ];
+        );
+        return urls;
     }
 
     function injectCss(url) {

@@ -6,6 +6,8 @@ import { createMediaRuntime } from '../media/media-runtime.js';
 import { createPublicApi, attachPublicApi, detachPublicApi } from '../api/public-api.js';
 import { getSillyTavernContext } from '../survival/tavern-helper-adapter-survival.js';
 import { createLogicalChatSource } from '../survival/logical-chat-source.js';
+import { toLogicalChatList } from '../survival/logical-message-view.js';
+import { normalizeCombatExpansionSettings } from '../visual/igs-ui/combat-settings.js';
 import {
     createZeroLayerDiagnostics,
     registerZeroLayerRuntime,
@@ -18,22 +20,29 @@ import { createCombatOutbox } from '../survival/combat-outbox.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
 import { createDraftsStore, createPendingFloorNoteQueue } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts } from '../survival/turn-journal/replay.js';
+import { getCampUnlockStatus } from '../survival/camp-engine.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
+import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '../survival/expedition-planner.js';
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
+import { createSpriteKitRegistry } from '../survival/sprite/kit-loader.js';
 import { buildTuku1TransitionKit, buildWastelandV1Kit } from '../survival/sprite/kits.js';
 import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
 import { createExpeditionPanel } from '../visual/survival/expedition-panel.js';
+import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
+import { createSurvivalIgsHud, deriveActiveSystemQuest } from '../visual/survival/survival-igs-hud.js';
+import { createSurvivalCombatHost } from '../visual/survival/survival-combat-host.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
 import { createZeroLayerSlotGuard } from '../visual/survival/zero-layer-slot-guard.js';
 import { createExplorationStatusPill } from '../visual/survival/exploration-status-pill.js';
 import { createCampPanel } from '../visual/survival/camp-panel.js';
 import { DIALOG_SKIN_WASTELAND_RUST } from '../visual/igs-ui/dialog-theme-wasteland.js';
+import { SURVIVAL_SCENE_NAMES } from '../survival/survival-bg-catalog.js';
 import { sceneAssetsForContext } from '../scene/asset-scope.js';
 import { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } from '../scene/creature-profile.js';
 import { localImageCacheFor } from '../media/tavern-image-cache.js';
@@ -116,6 +125,57 @@ const SCENE_ASSETS_INJECTION_INITIAL_DELAY_MS = 3000;
 const SCENE_ASSETS_INJECTION_RETRY_MS = 1500;
 const DEFAULT_STARTUP_DELAY_MS = 3000;
 const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze(['map', 'origin', 'inventory']);
+const LEGACY_STATS_INTENT_PREFIXES = Object.freeze([
+    'igs:stats-generation:pending:v1:',
+    'igs:hero-init:pending:v1:',
+    'igs:currency-edit:pending:v1:',
+]);
+
+function purgeStaleSurvivalStatsIntents(storageLike, rawStats) {
+    if (!storageLike || typeof storageLike.removeItem !== 'function') return 0;
+    if (rawStats && rawStats._survivalManual === true && rawStats.enabled === true) return 0;
+    const keys = [];
+    try {
+        if (typeof storageLike.key === 'function' && Number.isFinite(storageLike.length)) {
+            for (let i = 0; i < storageLike.length; i += 1) {
+                const k = storageLike.key(i);
+                if (typeof k === 'string') keys.push(k);
+            }
+        } else {
+            for (const k of Object.keys(storageLike)) keys.push(k);
+        }
+    } catch { return 0; }
+    let removed = 0;
+    for (const k of keys) {
+        if (LEGACY_STATS_INTENT_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+            try {
+                storageLike.removeItem(k);
+                removed += 1;
+            } catch { /* ignore */ }
+        }
+    }
+    return removed;
+}
+const SURVIVAL_DEFAULT_HIDDEN_TOOLBAR_BTNS = Object.freeze([
+    'regen',
+    'reroll-cg',
+    'consistency-cg',
+    'clear-cg',
+    'clear-floor-cg',
+    'generate-assets',
+    'fill-item-images',
+    'cg-gallery',
+]);
+const SURVIVAL_STAGE_PROMPT_RULE = `[生存版视觉小说舞台格式]
+本局在全屏 IGS 视觉小说阅读器中呈现，请严格遵循以下轻量 3 栏标签格式，使背景图与人物缝合立绘自动上台：
+[igs-scene:场景名|时间|天气]
+[igs-char:角色全名|表情|对白内容]
+[igs-thought:角色全名|表情|心里话]
+
+规则：
+1. 每回合开头独占一行输出一次 [igs-scene:场景名|时间|天气]；场景切换时再输出一次。场景名优先从以下预置废土场景中选取最贴合项：${SURVIVAL_SCENE_NAMES.join('、')}（时间写清晨/上午/正午/下午/傍晚/夜晚/深夜；天气写灰烬阴天/风沙/小雨/寒流/暴雪/晴冷等）。
+2. 凡是角色开口说话，一律独占一行写 3 栏格式 [igs-char:角色全名|表情|对白内容]（注意只有 3 栏，不要加服装栏！表情写平和/冷静/警惕/喜悦/愤怒/悲伤/疲惫，对白内不加额外双引号）；内心独白用 [igs-thought:角色全名|表情|心里话]。
+3. 旁白与环境描写用克制写实的中文视觉小说自然段落书写；严禁输出 Markdown 标题（#、##、###）、加粗小标题（**...**）、分割线（---）或 <content> 包装标签。`;
 
 function syncCreatureSystem(legacy) {
     const by = legacy && legacy.readerSettingsByMode && typeof legacy.readerSettingsByMode === 'object' ? legacy.readerSettingsByMode : {};
@@ -176,9 +236,11 @@ export function bootstrapIGS(options = {}) {
     const mediaCache = localImageCacheFor(globalObject);
     let destroying = null;
     let unifiedCache = null;
+    let publicApi = null;
 
     const storageLike = options.storage || getStorageLike(globalObject);
     const legacyIgs = options.legacyIgsSettings || readLegacyIgsSettings(storageLike);
+    purgeStaleSurvivalStatsIntents(storageLike, legacyIgs && legacyIgs.bridge && legacyIgs.bridge.stats);
     syncCreatureSystem(legacyIgs);
     const presetStore = options.presetStore || createPresetStore(storageLike);
     const presetRegistry = options.presetRegistry || createPresetRegistry({ store: presetStore });
@@ -247,6 +309,23 @@ export function bootstrapIGS(options = {}) {
         );
         return String(replayed?.preview?.brief || '');
     };
+    const recoverZeroLayerSafe = async ({ abandonUnpublished = true } = {}) => {
+        const api = globalObject && globalObject.AutoCardUpdaterAPI;
+        let res = { ok: false, reason: 'recover-unavailable' };
+        try {
+            if (api && typeof api.recoverZeroLayer === 'function') {
+                res = await api.recoverZeroLayer({ abandonUnpublished });
+            } else if (api?.zeroLayer && typeof api.zeroLayer.recover === 'function') {
+                res = await api.zeroLayer.recover({ version: 1, abandonUnpublished });
+            } else {
+                return res;
+            }
+        } catch (err) {
+            return { ok: false, reason: 'recover-failed', error: err && err.message || String(err) };
+        }
+        try { await logicalSource.read({ force: true }); } catch { /* ignore */ }
+        return res && typeof res === 'object' ? res : { ok: true };
+    };
     const turnComposer = options.turnComposer || createTurnComposer({
         logicalSource,
         draftsStore,
@@ -257,6 +336,7 @@ export function bootstrapIGS(options = {}) {
             }
             return api.submitZeroLayerInput(input);
         },
+        recoverZeroLayer: recoverZeroLayerSafe,
         getBrief: typeof options.getTurnBrief === 'function' ? options.getTurnBrief : buildAutoSurvivalBrief,
     });
     const turnInputBar = options.turnInputBar || createTurnInputBar({
@@ -285,6 +365,9 @@ export function bootstrapIGS(options = {}) {
         ['wasteland-v1', buildWastelandV1Kit()],
         ['tuku1-transition', buildTuku1TransitionKit()],
     ]);
+    let pendingProtagonist = null;
+    let lastPrologueRetry = null;
+    let cachedHudPreview = null;
     const spriteProvider = options.spriteProvider || createSurvivalSpriteProvider({
         kits: builtinKits,
         cache: spriteCache,
@@ -293,19 +376,84 @@ export function bootstrapIGS(options = {}) {
             ...(ctx && typeof ctx === 'object' ? ctx : {}),
         }, outfit),
         getSurvivorByRef: (ref) => {
+            const key = String(ref || '').trim();
+            if (!key) return null;
             const cached = logicalSource.getCached();
             const loaded = resolveActiveSurvivalConfig();
-            if (!cached || cached.ok !== true || !loaded.ok || !loaded.config) return null;
-            const rep = replayJournal(cached.turns, loaded.config, { sessionId: cached.sessionId || 'session' });
-            const key = String(ref || '').trim();
-            return rep.survivors?.byId?.[key]
-                || Object.values(rep.survivors?.byId || {}).find((s) => s.name === key)
-                || null;
+            if (cached && cached.ok === true && loaded.ok && loaded.config) {
+                const rep = replayJournal(cached.turns, loaded.config, { sessionId: cached.sessionId || 'session' });
+                const byId = rep.survivors?.byId || {};
+                if (byId[key]) return byId[key];
+                if (['主角', '营长', '你', '我', '玩家'].includes(key) && byId.lead) return byId.lead;
+                const matched = Object.values(byId).find((s) => s.name === key || (s.name && key.includes(s.name)));
+                if (matched) return matched;
+            }
+            if (pendingProtagonist && pendingProtagonist.protagonist) {
+                const p = pendingProtagonist.protagonist;
+                if (key === 'lead' || ['主角', '营长', '你', '我', '玩家'].includes(key) || key === p.name || (p.name && key.includes(p.name))) {
+                    return {
+                        id: 'lead',
+                        name: p.name || '林野',
+                        roleTitle: p.occupation || '营长',
+                        status: 'member',
+                        recipe: p.recipe || null,
+                    };
+                }
+            }
+            return null;
+        },
+        onComposed: ({ character, url }) => {
+            try { events.emit('igs:survival-sprite-composed', { character, url }); } catch { /* ignore */ }
+            // 若全屏阅读器正打开且中央立绘正显示该角色的素体预览图，立刻无闪烁热替换为完整多层缝合立绘
+            try {
+                const doc = globalObject?.document;
+                const sp = doc?.getElementById?.('igs-sprite');
+                const curSpeaker = doc?.querySelector?.('#igs-name, .igs-speaker-name, .igs-name')?.textContent?.trim() || '';
+                if (sp && url && sp.style?.display !== 'none') {
+                    const bg = String(sp.style.backgroundImage || '');
+                    const isBasePreview = bg.includes('/survival-sprite/base-') || bg.includes('portrait-silhouette');
+                    const speakerMatch = !curSpeaker || curSpeaker === character || curSpeaker.includes(character);
+                    if (isBasePreview && speakerMatch) {
+                        sp.style.backgroundImage = `url("${String(url).replace(/"/g, '%22')}")`;
+                    }
+                }
+            } catch { /* ignore */ }
+            try { app?.igsUi?.refreshCurrentScene?.(); } catch { /* ignore */ }
         },
     });
+    const survivalSpriteResolverFn = (character, mood, ctx, outfit) => spriteProvider.resolveSync(character, mood, ctx, outfit);
+    if (globalObject && typeof globalObject === 'object') {
+        globalObject.__IGS_SURVIVAL_SPRITE_RESOLVE__ = survivalSpriteResolverFn;
+        globalObject.__IGS_SURVIVAL_BG_CONTEXT__ = () => {
+            const cached = logicalSource.getCached();
+            const loaded = resolveActiveSurvivalConfig();
+            let campEstablished = false;
+            if (cached && cached.ok === true && loaded.ok && loaded.config) {
+                try {
+                    const rep = replayJournal(cached.turns, loaded.config, { sessionId: cached.sessionId || 'session' });
+                    campEstablished = rep?.camp?.established !== false;
+                } catch { /* ignore */ }
+            }
+            return {
+                campEstablished,
+                fallbackText: String(cached?.currentBody || '').slice(0, 600),
+            };
+        };
+    }
+    const spriteKits = options.spriteKits || createSpriteKitRegistry({
+        spriteProvider,
+        cache: spriteCache,
+        storage: storageLike,
+        fetchImpl: typeof globalObject?.fetch === 'function' ? globalObject.fetch.bind(globalObject) : undefined,
+        onChange: (detail) => {
+            try { events.emit('igs:survival-sprite-kits-changed', detail); } catch { /* ignore */ }
+        },
+    });
+    void spriteKits.hydratePersisted?.().catch(() => {});
     const spriteEditor = options.spriteEditor || createSpriteEditorPanel({
         global: globalObject,
         spriteProvider,
+        spriteKits,
         draftsStore,
         getScope: resolveCurrentDraftScope,
     });
@@ -323,6 +471,142 @@ export function bootstrapIGS(options = {}) {
             }).brief || '';
         },
     });
+    const combatOutbox = options.combatOutbox || createCombatOutbox({
+        indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
+        draftsStore,
+    });
+    void combatOutbox.hydrate?.().catch(() => {});
+    const survivalCombatHost = options.survivalCombatHost || options.localCombatModal || createSurvivalCombatHost({
+        global: globalObject,
+        draftsStore,
+        combatOutbox,
+        getScope: resolveCurrentDraftScope,
+        spriteProvider,
+        getCombatSettings: () => {
+            try { return getUnifiedSettingsSnapshot()?.readerSettings?.combatExpansion || {}; }
+            catch { return {}; }
+        },
+        onCombatSettled: async () => {
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+            try { await expeditionPanel?.refresh?.(); } catch { /* ignore */ }
+            try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+        },
+    });
+    async function openLocalCombatForEncounter(encounter, kind = 'expedition') {
+        const effectiveKind = encounter?.kind || kind || 'expedition';
+        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? await publicApi.replayCampWithDrafts()
+            : null;
+        const preview = view?.ok ? view.preview : null;
+        const byId = preview?.survivors?.byId || {};
+        const lead = byId.lead || null;
+
+        // 自动带入与主角同行的真实幸存者队友（远征小队成员 / 营地迎战留守成员）
+        const activeOutIds = new Set();
+        for (const e of Object.values(preview?.expeditions?.byId || {})) {
+            if (e && e.status === 'active') {
+                for (const id of Array.isArray(e.squad) ? e.squad : []) activeOutIds.add(id);
+            }
+        }
+        let allies = [];
+        if (Array.isArray(encounter?.squad) && encounter.squad.length > 0) {
+            allies = encounter.squad
+                .filter((id) => id !== 'lead')
+                .map((id) => byId[id])
+                .filter((s) => s && s.status === 'member');
+        } else if (effectiveKind === 'raid') {
+            allies = Object.values(byId)
+                .filter((s) => s && s.id !== 'lead' && s.status === 'member' && !activeOutIds.has(s.id))
+                .slice(0, 2);
+        } else if (effectiveKind === 'expedition' && encounter?.expId && preview?.expeditions?.byId?.[encounter.expId]) {
+            const exp = preview.expeditions.byId[encounter.expId];
+            allies = (exp.squad || [])
+                .filter((id) => id !== 'lead')
+                .map((id) => byId[id])
+                .filter((s) => s && s.status === 'member');
+        }
+
+        // 优先从 IGS 战斗账本读取主角当前真实卡组（含初始 20 张卡、升级、抽卡、特质与装备被动），确保「人物状态 -> 卡组」与实战完全统一
+        let heroLedgerView = null;
+        try {
+            const combatLedger = combatServices?.getLedger?.();
+            if (combatLedger && typeof combatLedger.effectiveState === 'function') {
+                const ledgerState = await combatLedger.effectiveState();
+                if (ledgerState?.ok && ledgerState.characters instanceof Map) {
+                    const heroId = ledgerState.attributes?.heroId;
+                    const byIdHero = heroId ? ledgerState.characters.get(heroId) : null;
+                    heroLedgerView = (byIdHero && byIdHero.kind === 'deck-character')
+                        ? byIdHero
+                        : ([...ledgerState.characters.values()].find((c) => c && c.kind === 'deck-character') || null);
+                }
+            }
+        } catch { heroLedgerView = null; }
+
+        return survivalCombatHost.open({
+            kind: effectiveKind,
+            combatId: encounter?.combatId || `cbt_${Date.now()}`,
+            encounterTitle: encounter?.encounterTitle || encounter?.title || '',
+            enemyName: encounter?.enemyName || encounter?.title || '废土敌对目标',
+            enemyThreat: encounter?.threat || encounter?.effectiveStrength || 18,
+            enemyList: Array.isArray(encounter?.enemies) ? encounter.enemies : null,
+            defenseBonus: effectiveKind === 'raid' ? (preview?.camp?.defense || 0) : 4,
+            playerName: lead?.name || '营长',
+            playerSurvivor: lead,
+            heroLedgerView,
+            allies,
+            survivorsById: byId,
+            destName: encounter?.destName || '',
+            medsAvailable: Math.max(0, Number(preview?.camp?.resources?.medicine) || 0),
+            canEscape: encounter?.canEscape !== false,
+            autoStart: encounter?.autoStart === true,
+        });
+    }
+    async function submitBackgroundExpeditionTurn({ expId, playerText, title = '探险推进', brief = '' } = {}) {
+        try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+        campPanel?.markExpeditionCommandSubmitted?.(expId);
+        try {
+            // 为主角带队探险构造严格上下文隔离的 brief，避免把营地内其他突发事件/留守同伴上下文带入探险正文
+            let scopedBrief = String(brief || '').trim();
+            if (!scopedBrief && publicApi && typeof publicApi.replayCampWithDrafts === 'function') {
+                try {
+                    const preView = await publicApi.replayCampWithDrafts();
+                    const exp = preView?.preview?.expeditions?.byId?.[expId]
+                        || Object.values(preView?.preview?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led')
+                        || null;
+                    if (preView?.ok && exp) {
+                        scopedBrief = formatExpeditionScopedBrief(preView.preview, exp, preView.config || {});
+                    }
+                } catch { /* ignore */ }
+            }
+            const res = await turnComposer.submitTurn({
+                playerText,
+                ...(scopedBrief ? { brief: scopedBrief } : {}),
+            });
+            if (!res || res.ok === false) {
+                console.warn('[IGS Survival] background expedition turn rejected:', res);
+                void campPanel?.refresh?.().catch(() => {});
+                return res;
+            }
+            try {
+                const view = await publicApi.replayCampWithDrafts({ force: true });
+                if (view?.ok && view.preview?.survivors?.byId) {
+                    for (const s of Object.values(view.preview.survivors.byId)) {
+                        await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
+                    }
+                }
+            } catch { /* ignore */ }
+            await campPanel?.refresh?.();
+            campPanel?.markExpeditionTurnReady?.(expId, res.headTurnId || null);
+            void survivalIgsHud?.refresh?.().catch(() => {});
+            return res;
+        } catch (err) {
+            const errMsg = String(err?.message || err || '探险推进异常');
+            console.warn('[IGS Survival] background expedition turn exception:', err);
+            void campPanel?.refresh?.().catch(() => {});
+            return { ok: false, reason: 'expedition-turn-exception', message: errMsg };
+        }
+    }
+
     const campPanel = options.campPanel || createCampPanel({
         global: globalObject,
         logicalSource,
@@ -331,12 +615,69 @@ export function bootstrapIGS(options = {}) {
             ? publicApi.replayCampWithDrafts(opts)
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
         getAbilityScore: readSurvivalAbilityScore,
-        onOpenReader: () => {
+        spriteProvider,
+        spriteEditor,
+        survivorNpcChat,
+        turnComposer,
+        readAcuTables: () => {
+            try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
+            catch { return null; }
+        },
+        ...(Number.isFinite(options.delegatedSlotMs) ? { delegatedSlotMs: options.delegatedSlotMs } : {}),
+        ...(options.departureAnimMs ? { departureAnimMs: options.departureAnimMs } : {}),
+        onOpenReader: (opts = {}) => {
             campPanel.close();
+            if (opts && Number.isInteger(opts.ordinal) && opts.ordinal >= 1
+                && publicApi && typeof publicApi.openViewerFromMessage === 'function') {
+                return publicApi.openViewerFromMessage(opts.ordinal, 'web', { skipTitle: true });
+            }
             return publicApi && typeof publicApi.openLatestAvailable === 'function'
-                ? publicApi.openLatestAvailable()
+                ? publicApi.openLatestAvailable('web', { skipTitle: true })
                 : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
         },
+        onSubmitBackgroundExpeditionTurn: submitBackgroundExpeditionTurn,
+        onSubmitStoryTurn: async ({ playerText, title = '营地深入互动' } = {}) => {
+            try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+            const runSubmit = async () => {
+                // 等待新回合彻底生成并发布后再关闭据点与弹出 IGS，绝不提前弹出上一轮不相干的旧对话！
+                survivalIgsHud?.setTurnPending?.({ title, status: 'generating', error: '' });
+                try {
+                    const res = await turnComposer.submitTurn({ playerText });
+                    if (!res || res.ok === false) {
+                        const errMsg = res?.guidance || res?.message || res?.reason || '零层触发生成失败';
+                        console.warn('[IGS Survival] camp story turn rejected:', res);
+                        survivalIgsHud?.setTurnPending?.({ title, status: 'error', error: errMsg, onRetry: runSubmit });
+                        return res;
+                    }
+                    survivalIgsHud?.setTurnPending?.(null);
+                    try {
+                        await logicalSource.read({ force: true });
+                    } catch { /* ignore */ }
+                    try {
+                        const view = await publicApi.replayCampWithDrafts({ force: true });
+                        if (view?.ok && view.preview?.survivors?.byId) {
+                            for (const s of Object.values(view.preview.survivors.byId)) {
+                                await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
+                            }
+                        }
+                    } catch { /* ignore */ }
+                    campPanel.close();
+                    if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                        await publicApi.openLatestAvailable('web', { skipTitle: true }).catch(() => {});
+                    }
+                    void survivalIgsHud?.refresh?.().catch(() => {});
+                    void campPanel?.refresh?.().catch(() => {});
+                    return res;
+                } catch (err) {
+                    const errMsg = String(err?.message || err || '触发生成异常');
+                    console.warn('[IGS Survival] camp story turn exception:', err);
+                    survivalIgsHud?.setTurnPending?.({ title, status: 'error', error: errMsg, onRetry: runSubmit });
+                    return { ok: false, reason: 'camp-story-turn-exception', message: errMsg };
+                }
+            };
+            return runSubmit();
+        },
+        onStartLocalCombat: (encounter) => openLocalCombatForEncounter(encounter, encounter?.kind || 'expedition'),
         onStartRaidCombat: async ({ raidId, combatId, encounter }) => {
             if (combatId && combatOutbox && typeof combatOutbox.write === 'function') {
                 const scope = await resolveCurrentDraftScope();
@@ -347,14 +688,14 @@ export function bootstrapIGS(options = {}) {
                 );
             }
             events.emit('igs:raid-combat-requested', { raidId, combatId, encounter: encounter || null });
+            await openLocalCombatForEncounter({
+                ...(encounter || {}),
+                combatId: combatId || encounter?.combatId || `raid_${raidId}`,
+                enemyName: encounter?.enemyName || encounter?.title || '铁锈帮掠夺队',
+            }, 'raid');
             return { ok: true, raidId, combatId, encounter };
         },
     });
-    const combatOutbox = options.combatOutbox || createCombatOutbox({
-        indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
-        draftsStore,
-    });
-    void combatOutbox.hydrate?.().catch(() => {});
     const expeditionPanel = options.expeditionPanel || createExpeditionPanel({
         global: globalObject,
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
@@ -363,9 +704,161 @@ export function bootstrapIGS(options = {}) {
         turnComposer,
         draftsStore,
         explorationStatus,
+        onStartLocalCombat: (encounter) => openLocalCombatForEncounter(encounter, encounter?.kind || 'expedition'),
         onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable()
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+    });
+    const protagonistCreator = options.protagonistCreator || createProtagonistCreatorPanel({
+        global: globalObject,
+        spriteProvider,
+        spriteKits,
+        onConfirmStart: async ({ scenario, difficulty, protagonist, portraitUrl }) => {
+            const seed = `surv_${Date.now().toString(36)}`;
+            const startOp = {
+                v: 1,
+                op: 'start',
+                scenario,
+                difficulty,
+                seed,
+                prologue: true,
+                protagonist,
+            };
+            const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
+            const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
+            const openingPrompt = `【开局主角档案与起始状态】姓名：${protagonist.name}｜出身：${protagonist.occupation}（${protagonist.trait || ''}）｜外貌体态：${protagonist.appearance}${protagonist.bio ? `｜背景：${protagonist.bio}` : ''}｜开局方案：${scenNames[scenario] || scenario}（${diffNames[difficulty] || difficulty}）。\n【重要开局约束】当前只有主角「${protagonist.name}」独自 1 人在废土求生，尚未遇见任何同伴，也尚未建立任何据点（严禁凭空假设身边已有同伴或已有现成营地）。\n灰烬降临后的第 1 天清晨，随身求生系统已启动，我独自清点随身初始物资，在废墟与旧国道周边踏出第一步：一边搜寻其他幸存者尝试结伴同行（结伴入队时文末输出 [surv:companion|姓名|职业身份|外貌简述]），一边寻找第一处可立足建立避难所根据地的地点（选定根据地时文末输出 [surv:camp-establish|据点名|地貌特征|初期补给]）。`;
+
+            // 1. 锁存主角待生成档案，立刻亮起全屏等待舞台（展示已建立的主角缝合立绘，绝不遮挡或露出原始 <start>）
+            pendingProtagonist = {
+                scenario,
+                difficulty,
+                protagonist,
+                portraitUrl: portraitUrl || '',
+                status: 'generating',
+                error: '',
+                startedAt: Date.now(),
+            };
+            survivalIgsHud?.setProloguePending?.(pendingProtagonist);
+
+            // 2. 立刻确保 IGS 舞台标签提示词已注入，随后把主角信息与起始状态异步发给酒馆触发零层生成（不阻塞 UI）
+            try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+            const triggerPrologueTurn = async () => {
+                if (!pendingProtagonist) return { ok: false, reason: 'cancelled' };
+                pendingProtagonist = { ...pendingProtagonist, status: 'generating', error: '' };
+                survivalIgsHud?.setProloguePending?.(pendingProtagonist);
+                try {
+                    const res = await turnComposer.submitTurn({
+                        playerText: openingPrompt,
+                        extraOps: [startOp],
+                    });
+                    if (!res || res.ok === false) {
+                        if (pendingProtagonist) {
+                            pendingProtagonist = {
+                                ...pendingProtagonist,
+                                status: 'error',
+                                error: res?.message || res?.reason || '酒馆零层触发生成失败',
+                            };
+                            survivalIgsHud?.setProloguePending?.(pendingProtagonist);
+                        }
+                        return res;
+                    }
+                    // 4. 首回合生成完毕：预热全员缝合立绘，撤掉等待层，立刻把全屏 IGS 切换到新生成的序章第 1 回合
+                    pendingProtagonist = null;
+                    survivalIgsHud?.setProloguePending?.(null);
+                    try {
+                        const view = await publicApi.replayCampWithDrafts({ force: true });
+                        if (view?.ok && view.preview?.survivors?.byId) {
+                            for (const s of Object.values(view.preview.survivors.byId)) {
+                                await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
+                            }
+                        }
+                    } catch { /* ignore */ }
+                    if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                        await publicApi.openLatestAvailable('web', { skipTitle: true }).catch(() => {});
+                    }
+                    void survivalIgsHud?.refresh?.().catch(() => {});
+                    return res;
+                } catch (err) {
+                    if (pendingProtagonist) {
+                        pendingProtagonist = {
+                            ...pendingProtagonist,
+                            status: 'error',
+                            error: String(err?.message || err || '触发生成异常'),
+                        };
+                        survivalIgsHud?.setProloguePending?.(pendingProtagonist);
+                    }
+                    return { ok: false, reason: 'prologue-exception', message: String(err?.message || err) };
+                }
+            };
+            lastPrologueRetry = triggerPrologueTurn;
+            void triggerPrologueTurn();
+
+            // 3. 立刻跳出真正全屏（web 模式 100vw×100dvh，无标题菜单）的 IGS 页面等待生成完毕
+            if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                await publicApi.openLatestAvailable('web', { skipTitle: true }).catch(() => {});
+            }
+            return { ok: true, pending: true };
+        },
+    });
+    const survivalIgsHud = options.survivalIgsHud || createSurvivalIgsHud({
+        global: globalObject,
+        logicalSource,
+        turnComposer,
+        replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? publicApi.replayCampWithDrafts(opts)
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+        spriteProvider,
+        onOpenCampMain: (opts = {}) => campPanel.open({ primaryMode: true, ...opts }),
+        onEnterFullscreen: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
+            ? publicApi.openLatestAvailable('web', { skipTitle: true })
+            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+        onCloseReader: (closeOpts = {}) => {
+            try { app?.igsUi?.closeReader?.(closeOpts); } catch { /* ignore */ }
+            return { ok: true };
+        },
+        onReloadReader: async () => {
+            try {
+                const view = await publicApi.replayCampWithDrafts({ force: true });
+                if (view?.ok && view.preview?.survivors?.byId) {
+                    for (const s of Object.values(view.preview.survivors.byId)) {
+                        await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
+                    }
+                }
+            } catch { /* ignore */ }
+            if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                return publicApi.openLatestAvailable('web', { skipTitle: true });
+            }
+            return { ok: false, reason: 'public-api-not-ready' };
+        },
+        onRetryPrologue: () => (typeof lastPrologueRetry === 'function' ? lastPrologueRetry() : Promise.resolve({ ok: false })),
+        onReopenCreator: (opts = {}) => {
+            pendingProtagonist = null;
+            return protagonistCreator.open(opts);
+        },
+        onRecoverZeroLayer: async () => {
+            const res = await recoverZeroLayerSafe({ abandonUnpublished: true });
+            try { await campPanel.refresh({ force: true }); } catch { /* ignore */ }
+            return res;
+        },
+        onEstablishCamp: async ({ campName, terrainNote }) => {
+            const scope = await resolveCurrentDraftScope();
+            if (scope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+                await draftsStore.enqueueOp(scope, {
+                    v: 1,
+                    op: 'camp-establish',
+                    campName,
+                    terrainNote,
+                    initialSummary: `序章寻址完成，正式在「${campName}」立桩建营。`,
+                }, { source: 'survival-igs-hud' });
+            }
+            await campPanel.refresh();
+            return { ok: true };
+        },
+        onStartCombat: (encounter) => openLocalCombatForEncounter(encounter, encounter?.kind || 'expedition'),
+        onStateSynced: (view) => {
+            if (view?.ok && view.preview) cachedHudPreview = view.preview;
+            try { app?.igsUi?.refreshCurrentScene?.(); } catch { /* ignore */ }
+        },
     });
     const zeroLayerRuntime = {
         logicalSource,
@@ -412,6 +905,156 @@ export function bootstrapIGS(options = {}) {
         lastRender: null,
         destroyed: false,
     };
+
+    function readCachedSurvivalPreview() {
+        if (cachedHudPreview) return cachedHudPreview;
+        const cached = logicalSource.getCached();
+        const loaded = resolveActiveSurvivalConfig();
+        if (cached && cached.ok === true && loaded?.ok && loaded.config) {
+            try {
+                return replayJournal(cached.turns, loaded.config, {
+                    sessionId: cached.sessionId || 'session',
+                    getAbilityScore: readSurvivalAbilityScore,
+                });
+            } catch { /* ignore */ }
+        }
+        return null;
+    }
+
+    function enrichSurvivalStatusHud(hud, { speaker = '', sceneInfo = {} } = {}) {
+        if (!hud || typeof hud !== 'object' || hud.enabled === false) return hud;
+        const preview = readCachedSurvivalPreview();
+        if (!preview) return hud;
+        const cached = logicalSource.getCached();
+        const unlock = getCampUnlockStatus(preview);
+        const quest = deriveActiveSystemQuest(preview);
+        const lead = preview.survivors?.byId?.lead || null;
+        const byId = preview.survivors?.byId || {};
+        const day = preview.clock?.day || 1;
+        const slotName = preview.clock?.slotName || '清晨';
+        const pendingBackfill = Math.max(0, Number(cached?.pendingTableBackfillCount) || 0);
+        const activeLedExp = Object.values(preview.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
+
+        const next = { ...hud, enabled: true, alwaysShow: true, showLocation: true, showLocationDetails: false };
+        if (!next.character && lead?.name) {
+            next.character = lead.name;
+        }
+        const targetName = String(speaker || next.character || lead?.name || '').trim();
+        const matchedSurv = (targetName && Object.values(byId).find((s) => s && (s.name === targetName || s.id === targetName))) || lead;
+        if (!next.avatar && matchedSurv) {
+            try {
+                const sp = spriteProvider.resolveSync(matchedSurv.name || matchedSurv.id, '平和', { survivor: matchedSurv });
+                if (sp?.url) {
+                    next.avatar = sp.url;
+                    next.avatarCrop = next.avatarCrop || { x: 0, y: 0, zoom: 100 };
+                }
+            } catch { /* ignore */ }
+        }
+        if (!next.emotion) {
+            next.emotion = activeLedExp ? '探险指挥' : (!unlock.unlocked ? quest.tag : `第${day}天`);
+        }
+        const sceneLoc = String(sceneInfo?.location || '').trim();
+        next.location = activeLedExp
+            ? `探险·${activeLedExp.destName}`
+            : (sceneLoc || (unlock.unlocked ? (preview.camp?.name || '据点') : '废土荒原'));
+
+        // 把核心生存指标/序章进度喂进 IGS 原生状态栏进度条，同时激活 wasteland-rust 原生底板保证清晰对比度
+        const existingMetrics = Array.isArray(next.metrics) ? next.metrics.slice() : [];
+        const survMetrics = [];
+        if (!unlock.unlocked) {
+            survMetrics.push(
+                { label: '同伴', percent: unlock.hasCompanion ? 100 : 0, display: `${unlock.companionCount}/1`, colorKey: 'trust' },
+                { label: '根据地', percent: unlock.hasBase ? 100 : 0, display: unlock.hasBase ? '已选址' : '寻址中', colorKey: 'know' },
+            );
+        } else {
+            const morale = Math.max(0, Math.min(100, Math.round(Number(preview.camp?.morale) || 60)));
+            const members = Math.max(1, Number(preview.camp?.memberCount) || 1);
+            const beds = Math.max(1, Number(preview.camp?.beds) || 2);
+            survMetrics.push(
+                { label: '士气', percent: morale, display: `${morale}/100`, colorKey: 'like' },
+                { label: '时段', percent: Math.min(100, Math.round(((Number(preview.clock?.slotIndex ?? preview.clock?.slot) || 0) + 1) * 25)), display: `第${day}天·${slotName}`, colorKey: 'know' },
+                { label: '成员', percent: Math.min(100, Math.round((members / beds) * 100)), display: `${members}/${beds}人`, colorKey: 'trust' },
+            );
+        }
+        if (pendingBackfill > 0) {
+            survMetrics.push({ label: '填表', percent: 60, display: `后台×${pendingBackfill}`, colorKey: 'slot-3' });
+        }
+        const usedLabels = new Set(existingMetrics.map((m) => m && m.label));
+        for (const m of survMetrics) {
+            if (!usedLabels.has(m.label)) existingMetrics.push(m);
+        }
+        next.metrics = existingMetrics.slice(0, 4);
+        if (!next.background || next.background === 'none') {
+            next.background = 'dialog';
+        }
+        return next;
+    }
+
+    function resolveSurvivalInputPlaceholder() {
+        const preview = readCachedSurvivalPreview();
+        if (!preview) return '输入内容后按 Enter 发送';
+        const activeLedExp = Object.values(preview.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
+        if (activeLedExp) {
+            return `输入「${activeLedExp.destName}」探险小队接下来的指令（按 Enter 发送并返回据点）`;
+        }
+        const unlock = getCampUnlockStatus(preview);
+        if (!unlock.unlocked) {
+            return '输入行动（按 Enter 发送）';
+        }
+        return '输入内容后按 Enter 发送';
+    }
+
+    async function submitReaderNativeInput(rawText) {
+        const text = String(rawText ?? '').trim();
+        if (!text) return { ok: false, reason: 'empty-input' };
+        let view = null;
+        try { view = await publicApi.replayCampWithDrafts(); } catch { view = null; }
+        const auth = view?.ok ? (view.preview || view.authoritative) : readCachedSurvivalPreview();
+        const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
+
+        if (activeLedExp) {
+            const byId = auth?.survivors?.byId || {};
+            const squadIds = Array.from(new Set((Array.isArray(activeLedExp.squad) && activeLedExp.squad.length ? activeLedExp.squad : ['lead']).filter(Boolean)));
+            const squadMembers = squadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });
+            const promptText = buildLedExpeditionCommandPrompt({
+                expedition: { ...activeLedExp, squad: squadIds },
+                squadMembers,
+                commandText: text,
+                camp: auth?.camp || {},
+                clock: auth?.clock || {},
+            });
+            const scopedBrief = formatExpeditionScopedBrief(auth, { ...activeLedExp, squad: squadIds }, view?.config || resolveActiveSurvivalConfig().config || {});
+            try { app?.igsUi?.closeReader?.({ reason: 'expedition-command' }); } catch { /* ignore */ }
+            await campPanel.open({ primaryMode: true, tab: 'build' });
+            void submitBackgroundExpeditionTurn({
+                expId: activeLedExp.expId,
+                playerText: promptText,
+                brief: scopedBrief,
+                title: `探险 · ${activeLedExp.destName}`,
+            }).catch(() => {});
+            return { ok: true, routed: 'expedition-command' };
+        }
+
+        try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+        const res = await turnComposer.submitTurn({ playerText: text });
+        if (res && res.ok !== false) {
+            try {
+                const updatedView = await publicApi.replayCampWithDrafts({ force: true });
+                if (updatedView?.ok && updatedView.preview?.survivors?.byId) {
+                    for (const s of Object.values(updatedView.preview.survivors.byId)) {
+                        await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
+                    }
+                }
+            } catch { /* ignore */ }
+            const activeMode = app?.igsUi?.getState?.()?.activeReader?.mode || 'web';
+            if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                await publicApi.openLatestAvailable(activeMode === 'embedded' ? 'embedded' : 'web', { skipTitle: true }).catch(() => {});
+            }
+            void survivalIgsHud?.refresh?.().catch(() => {});
+            void campPanel?.refresh?.().catch(() => {});
+        }
+        return res;
+    }
 
     const app = {
         version: IGS_SURVIVAL_VERSION,
@@ -467,8 +1110,23 @@ export function bootstrapIGS(options = {}) {
     const offMediaClear = media.cache.onClear(() => {
         events.emit('igs:media-cache-cleared');
     });
-    let publicApi = null;
     let sceneAssetsInjectionTimer = null;
+
+    const readLogicalChatList = () => {
+        const cached = logicalSource.getCached();
+        if (cached && cached.ok === true) {
+            const projected = toLogicalChatList(cached);
+            if (projected && projected.ok === true && Array.isArray(projected.chat)) {
+                return projected.chat;
+            }
+        }
+        return resolveTavernContext()?.chat || [];
+    };
+    const resolveSurvivalCombatUserName = () => {
+        const hostName = String(illustrationMessageHost.getUserName?.() || '').trim();
+        if (hostName) return hostName;
+        return String(readCachedSurvivalPreview()?.survivors?.byId?.lead?.name || '主角').trim() || '主角';
+    };
 
     const chatStore = createSurvivalChatStore({
         logicalSource,
@@ -478,9 +1136,9 @@ export function bootstrapIGS(options = {}) {
         onAttributesPending: () => app.statsRuntime?.refreshAttributeRecovery(),
         api: () => globalObject.AutoCardUpdaterAPI || null,
         chatId: () => String(illustrationMessageHost.getChatId?.() || ''),
-        userName: () => illustrationMessageHost.getUserName?.() || '',
+        userName: resolveSurvivalCombatUserName,
         sourceFilter: () => peekBridge().sourceFilter,
-        chat: () => resolveTavernContext()?.chat || [],
+        chat: readLogicalChatList,
     });
     const pointsFloorRecord = createPointsFloorRecord(globalObject, {
         logicalSource,
@@ -496,6 +1154,7 @@ export function bootstrapIGS(options = {}) {
         storage: storageLike,
         chatRecord: combatChatRecord,
         pointsFloorRecord,
+        getChat: readLogicalChatList,
         send: (text, sendOptions) => typeAndSend(text, sendOptions),
         request: (prompt, llm) => secondaryLlm.request(prompt, {
             ...(llm && typeof llm === 'object' ? llm : {}),
@@ -510,7 +1169,7 @@ export function bootstrapIGS(options = {}) {
         }),
         getSourceFilter: () => peekBridge().sourceFilter,
         getChatId: () => (typeof illustrationMessageHost.getChatId === 'function' ? illustrationMessageHost.getChatId() : ''),
-        getUserName: () => (typeof illustrationMessageHost.getUserName === 'function' ? illustrationMessageHost.getUserName() : ''),
+        getUserName: resolveSurvivalCombatUserName,
         getWallet: () => (app.statsRuntime && typeof app.statsRuntime.walletMoney === 'function' ? app.statsRuntime.walletMoney() : 0),
         getCurrency: () => null,
         readLore: (name) => (typeof illustrationMessageHost.readCharacterLore === 'function'
@@ -528,20 +1187,31 @@ export function bootstrapIGS(options = {}) {
     });
     app.combatServices = combatServices;
 
+    const hasPublishedSurvivalCombatBase = () => {
+        const cached = logicalSource.getCached();
+        if (!cached || cached.ok !== true || !Array.isArray(cached.turns) || !cached.turns.length) return false;
+        try {
+            const read = chatStore.get().journalTables.read({ kinds: ['profile'] });
+            return Boolean(read?.ok && Array.isArray(read.published?.profile) && read.published.profile.length > 0);
+        } catch {
+            return false;
+        }
+    };
     const prepareCombatProtagonist = () => {
-        if (state.destroyed || !startupReady) return;
+        if (state.destroyed || !startupReady || !hasPublishedSurvivalCombatBase()) return;
         if (typeof combatServices.prepareProtagonist === 'function') combatServices.prepareProtagonist();
     };
     const syncCombat = () => {
         if (state.destroyed || !startupReady) return;
         combatServices.syncRegex();
+        if (!hasPublishedSurvivalCombatBase()) return;
         combatServices.refreshGrowth();
         prepareCombatProtagonist();
     };
     state.combatSettingsOff = events.on('igs:legacy-settings-updated', syncCombat);
     state.combatFloorOff = typeof illustrationMessageHost.onImageFloorReady === 'function' && typeof combatServices.autoPrepare === 'function'
         ? illustrationMessageHost.onImageFloorReady((floor) => {
-            if (state.destroyed || !startupReady) return;
+            if (state.destroyed || !startupReady || !hasPublishedSurvivalCombatBase()) return;
             combatServices.refreshGrowth();
             prepareCombatProtagonist();
             combatServices.autoPrepare(floor);
@@ -562,7 +1232,7 @@ export function bootstrapIGS(options = {}) {
         onStatsUpdated: (handler) => events.on('igs:stats-updated', handler),
         isStatsEnabled: () => {
             const snap = getUnifiedSettingsSnapshot() || {};
-            return Boolean((snap.bridge && snap.bridge.stats && snap.bridge.stats.enabled === true) || combatExpansionEnabled(snap.readerSettings));
+            return Boolean(snap.bridge && snap.bridge.stats && snap.bridge.stats.enabled === true);
         },
         statsChat: () => (app.statsRuntime ? app.statsRuntime.chatStatus() : null),
         statsArchive: () => (app.statsRuntime ? app.statsRuntime.archive() : null),
@@ -574,7 +1244,11 @@ export function bootstrapIGS(options = {}) {
         },
         statsDice: (raw, ctx) => (app.statsRuntime ? app.statsRuntime.resolveDice(raw, ctx) : null),
         statsDiceChance: (raw) => (app.statsRuntime ? app.statsRuntime.diceChance(raw) : null),
-        statsNotices: () => (app.statsRuntime ? app.statsRuntime.notices() : []),
+        statsNotices: () => {
+            const snap = getUnifiedSettingsSnapshot() || {};
+            if (snap.bridge?.stats?.enabled !== true) return [];
+            return app.statsRuntime ? app.statsRuntime.notices() : [];
+        },
         statsNoticeAction: (id, action) => (app.statsRuntime ? app.statsRuntime.noticeAction(id, action) : { ok: false, reason: 'stats-runtime-missing' }),
         statsDiagnose: (messageId) => (app.statsRuntime ? app.statsRuntime.diagnose(messageId) : ''),
         statsOp: (kind, op, name, payload) => {
@@ -691,7 +1365,9 @@ export function bootstrapIGS(options = {}) {
         getUnifiedSettings: getUnifiedSettingsSnapshot,
         getSettingsRevision: () => state.settingsRevision || 0,
         saveUnifiedSettings,
-        typeAndSend,
+        typeAndSend: submitReaderNativeInput,
+        enrichStatusHud: enrichSurvivalStatusHud,
+        resolveInputPlaceholder: resolveSurvivalInputPlaceholder,
         gamePointsRounds: () => [],
         mahjongPointsRounds: () => [],
         getCombatSession: () => combatServices.getSession(),
@@ -740,7 +1416,8 @@ export function bootstrapIGS(options = {}) {
         retryCombatProtagonist: (input = {}) => (typeof combatServices.prepareProtagonist === 'function'
             ? combatServices.prepareProtagonist({ ...input, manual: true }) : Promise.resolve({ ok: false, reason: 'combat-generate-unavailable' })),
         onCombatProtagonistUpdated: (handler) => (typeof combatServices.onProtagonistUpdated === 'function' ? combatServices.onProtagonistUpdated(handler) : () => {}),
-        resumeReply: () => hostAdapter.resumeReply?.() || { ok: false, reason: 'reply-host-not-ready' },
+        zeroLayerMode: true,
+        resumeReply: null,
         setInputText(text) {
             return typeof hostAdapter.setInputText === 'function' ? hostAdapter.setInputText(text) : { ok: false, reason: 'missing-input-api' };
         },
@@ -769,6 +1446,26 @@ export function bootstrapIGS(options = {}) {
         regenerateImage: () => featureDisabledAsync(),
         saveImage: () => featureDisabledAsync(),
         getCurrentMessage: () => hostAdapter.getCurrentMessage(),
+        resolveEmbeddedMessageElement: (doc) => resolveZeroLayerCarrierFloor(doc),
+        onReaderClosed: ({ mode }) => {
+            if (state.destroyed || pendingProtagonist) return;
+            if (!mode || mode === 'embedded') return;
+            const cached = logicalSource.getCached();
+            if (!cached || cached.ok !== true || !Array.isArray(cached.turns) || cached.turns.length < 1) return;
+            const d = globalObject && globalObject.document;
+            if (!resolveZeroLayerCarrierFloor(d)) return;
+            if (embeddedDockTimer) clearTimer(embeddedDockTimer);
+            embeddedDockTimer = setTimer(() => {
+                embeddedDockTimer = null;
+                if (state.destroyed || pendingProtagonist) return;
+                const latest = logicalSource.getCached();
+                if (!latest || latest.ok !== true || !Array.isArray(latest.turns) || latest.turns.length < 1) return;
+                if (isReaderCurrentlyOpen()) return;
+                if (!resolveZeroLayerCarrierFloor(globalObject && globalObject.document)) return;
+                void publicApi?.openLatestAvailable?.('embedded', { skipTitle: true })?.catch?.(() => {});
+            }, 0);
+            embeddedDockTimer?.unref?.();
+        },
     });
 
     publicApi = createPublicApi(app);
@@ -782,6 +1479,8 @@ export function bootstrapIGS(options = {}) {
     publicApi.combatChatRecord = combatChatRecord;
     publicApi.draftsStore = draftsStore;
     publicApi.chatStore = chatStore;
+    publicApi.combatServices = combatServices;
+    publicApi.saveUnifiedSettings = saveUnifiedSettings;
     publicApi.journalTables = () => chatStore.get().journalTables;
     publicApi.pendingFloorNoteQueue = pendingFloorNoteQueue;
     publicApi.turnComposer = turnComposer;
@@ -790,11 +1489,23 @@ export function bootstrapIGS(options = {}) {
     publicApi.explorationStatus = explorationStatus;
     publicApi.campPanel = campPanel;
     publicApi.openCampPanel = (opts = {}) => campPanel.open(opts);
+    publicApi.openCampMain = (opts = {}) => campPanel.open({ primaryMode: true, ...opts });
     publicApi.closeCampPanel = () => campPanel.close();
     publicApi.toggleCampPanel = (opts = {}) => campPanel.toggle(opts);
+    publicApi.openEmbeddedFloor = (opts = {}) => (typeof publicApi.openLatestAvailable === 'function'
+        ? publicApi.openLatestAvailable('embedded', { skipTitle: true, ...opts })
+        : Promise.resolve({ ok: false, reason: 'public-api-not-ready' }));
+    publicApi.submitReaderInput = submitReaderNativeInput;
+    publicApi.protagonistCreator = protagonistCreator;
+    publicApi.openProtagonistCreator = (opts = {}) => protagonistCreator.open(opts);
+    publicApi.survivalIgsHud = survivalIgsHud;
+    publicApi.survivalCombatHost = survivalCombatHost;
+    publicApi.localCombatModal = survivalCombatHost;
+    publicApi.openLocalCombat = (encounter, kind = 'expedition') => openLocalCombatForEncounter(encounter, kind);
     publicApi.survivorNpcChat = survivorNpcChat;
     publicApi.spriteCache = spriteCache;
     publicApi.spriteProvider = spriteProvider;
+    publicApi.spriteKits = spriteKits;
     publicApi.spriteEditor = spriteEditor;
     publicApi.openSpriteEditor = (opts = {}) => spriteEditor.open(opts);
     publicApi.combatOutbox = combatOutbox;
@@ -881,6 +1592,7 @@ export function bootstrapIGS(options = {}) {
             getAbilityScore: readSurvivalAbilityScore,
             ...(handlers && typeof handlers === 'object' ? handlers : {}),
         });
+        cachedHudPreview = replayed.preview;
         return {
             ok: true,
             config: resolvedConfig,
@@ -911,15 +1623,177 @@ export function bootstrapIGS(options = {}) {
         if (typeof hostAdapter.setSubmitTurnHandler === 'function') hostAdapter.setSubmitTurnHandler(handler);
     };
 
+    let lastObservedTurnCount = -1;
+    let autoHealInFlight = false;
+    let autoEnteredScopeKey = null;
+    let autoEnterInFlight = false;
+    let autoEnterRetryTimer = null;
+    let embeddedDockTimer = null;
+    const attemptedAutoHealKeys = new Set();
+
+    function resolveZeroLayerCarrierFloor(doc) {
+        if (!doc || typeof doc.querySelector !== 'function') return null;
+        const floor = doc.querySelector('#chat .mes[mesid="0"]')
+            || doc.querySelector('#chat .mes[data-mesid="0"]')
+            || doc.querySelector('#chat .mes:not([is_user="true"])')
+            || null;
+        if (!floor || !floor.querySelector('.mes_text')) return null;
+        return floor;
+    }
+
+    function isReaderCurrentlyOpen() {
+        try {
+            const active = app?.igsUi?.getState?.()?.activeReader;
+            if (active) return true;
+        } catch { /* ignore */ }
+        const ov = globalObject?.document?.getElementById?.('igs-overlay');
+        if (!ov) return false;
+        return ov.style?.display !== 'none' && (ov.offsetWidth > 0 || ov.classList?.contains?.('open') || ov.classList?.contains?.('igs-mode-embedded'));
+    }
+
+    function clearAutoEnterRetry() {
+        if (autoEnterRetryTimer) {
+            clearTimer(autoEnterRetryTimer);
+            autoEnterRetryTimer = null;
+        }
+    }
+
+    const maybeAutoEnterSurvivalIgs = (snap, attempt = 0) => {
+        if (state.destroyed || options.autoEnterSurvivalUi === false || pendingProtagonist) return;
+        if (!snap || snap.ok !== true || !Array.isArray(snap.turns)) return;
+        if (snap.turns.length < 1) {
+            clearAutoEnterRetry();
+            autoEnteredScopeKey = null;
+            if (isReaderCurrentlyOpen()) {
+                try { app?.igsUi?.closeReader?.({ silent: true }); } catch { /* ignore */ }
+            }
+            campPanel.close();
+            void campPanel.refresh?.().catch(() => {});
+            return;
+        }
+        const scopeKey = `${snap.sessionId || ''}|${snap.branchId || ''}`;
+        if (autoEnteredScopeKey === scopeKey || autoEnterInFlight) return;
+        const hasCarrierFloor = Boolean(resolveZeroLayerCarrierFloor(globalObject && globalObject.document));
+        if (!hasCarrierFloor && options.forceAutoEnter !== true) {
+            // 酒馆切换聊天或首次刷新时 #chat 楼层可能晚几十毫秒挂载；仅当存在 #chat 容器时短重试几次
+            const hasChatRoot = Boolean(globalObject?.document?.querySelector?.('#chat'));
+            if (hasChatRoot && attempt < 4) {
+                clearAutoEnterRetry();
+                const delays = [150, 350, 700, 1200];
+                autoEnterRetryTimer = setTimer(() => {
+                    autoEnterRetryTimer = null;
+                    maybeAutoEnterSurvivalIgs(logicalSource.getCached() || snap, attempt + 1);
+                }, delays[attempt] || 500);
+                autoEnterRetryTimer?.unref?.();
+            }
+            return;
+        }
+        clearAutoEnterRetry();
+        if (isReaderCurrentlyOpen() || campPanel.getState?.()?.open) {
+            autoEnteredScopeKey = scopeKey;
+            return;
+        }
+        autoEnterInFlight = true;
+        autoEnteredScopeKey = scopeKey;
+        void Promise.resolve()
+            .then(async () => {
+                const view = await publicApi.replayCampWithDrafts();
+                if (state.destroyed || pendingProtagonist) return;
+                const unlock = view?.ok ? getCampUnlockStatus(view.preview || view.authoritative) : { unlocked: false };
+                // 序章尚未解锁据点时：直接进入全屏 IGS（绝不出现据点界面）；
+                // 已解锁据点后再次进入聊天：直接把酒馆开场白楼层切换为内嵌 IGS 楼层页面（无需手动单独启动 IGS）！
+                const targetMode = unlock.unlocked ? 'embedded' : 'web';
+                if (view?.ok && view.preview?.survivors?.byId) {
+                    for (const s of Object.values(view.preview.survivors.byId)) {
+                        void spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s }).catch(() => {});
+                    }
+                }
+                if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                    await publicApi.openLatestAvailable(targetMode, { skipTitle: true });
+                }
+                void survivalIgsHud?.refresh?.().catch(() => {});
+                void campPanel?.refresh?.().catch(() => {});
+            })
+            .catch(() => {})
+            .finally(() => { autoEnterInFlight = false; });
+    };
+
+    const maybeAutoHealRecovery = (snap) => {
+        if (state.destroyed || autoHealInFlight) return;
+        if (turnComposer && typeof turnComposer.isSubmitting === 'function' && turnComposer.isSubmitting()) return;
+        if (!snap || snap.ok !== true || snap.status !== 'recovery-required') return;
+        const api = globalObject && globalObject.AutoCardUpdaterAPI;
+        if (!api || (typeof api.recoverZeroLayer !== 'function' && typeof api.zeroLayer?.recover !== 'function')) return;
+        const healKey = `${snap.sessionId || ''}|${snap.branchId || ''}|${snap.revision ?? ''}`;
+        if (attemptedAutoHealKeys.has(healKey)) return;
+        attemptedAutoHealKeys.add(healKey);
+        autoHealInFlight = true;
+        void recoverZeroLayerSafe({ abandonUnpublished: true })
+            .then(async (res) => {
+                if (state.destroyed) return;
+                if (res && res.ok !== false && (res.action === 'abandoned' || res.action === 'settled')) {
+                    try { await campPanel.refresh({ force: true }); } catch { /* ignore */ }
+                    try { await survivalIgsHud.refresh?.(); } catch { /* ignore */ }
+                    try {
+                        const msg = res.action === 'settled'
+                            ? '已自动补完上次中断的零层回合结算'
+                            : '已自动清理上次中断的未保存零层回合，可继续操作';
+                        globalObject?.toastr?.info?.(msg, '零层自动恢复');
+                    } catch { /* ignore */ }
+                }
+            })
+            .catch(() => {})
+            .finally(() => { autoHealInFlight = false; });
+    };
     const offLogicalSource = logicalSource.subscribe((ev) => {
         if (!state.destroyed) {
             events.emit('igs:logical-source-updated', ev);
+            if (ev?.snapshot?.ok === true && ev.snapshot.status === 'recovery-required') {
+                maybeAutoHealRecovery(ev.snapshot);
+            }
             if (ev?.snapshot?.ok === true && Array.isArray(ev.snapshot.turns)) {
+                const count = ev.snapshot.turns.length;
                 void combatOutbox.acknowledgePublishedReports?.(ev.snapshot.turns).catch(() => {});
+                if (lastObservedTurnCount >= 0 && count > lastObservedTurnCount && !pendingProtagonist) {
+                    const ov = globalObject?.document?.getElementById?.('igs-overlay');
+                    const isEmbedded = Boolean(ov && (ov.classList?.contains?.('igs-mode-embedded') || ov.classList?.contains?.('igs-embedded-overlay')));
+                    const overlayOpen = Boolean(ov && ov.style?.display !== 'none' && (ov.offsetWidth > 0 || ov.classList?.contains?.('open') || isEmbedded));
+                    const campOpen = Boolean(campPanel.getState?.()?.open);
+                    if (overlayOpen && (isEmbedded || !campOpen) && publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                        void publicApi.openLatestAvailable(isEmbedded ? 'embedded' : 'web', { skipTitle: true }).catch(() => {});
+                    }
+                }
+                lastObservedTurnCount = count;
+                maybeAutoEnterSurvivalIgs(ev.snapshot);
             }
         }
     });
-    void logicalSource.read().catch(() => {});
+    const probeInitialSnapshotAndAutoEnter = (attempt = 0) => {
+        if (state.destroyed) return;
+        void logicalSource.read().then((snap) => {
+            if (state.destroyed) return;
+            if (snap && snap.ok === true) {
+                if (snap.status === 'recovery-required') maybeAutoHealRecovery(snap);
+                if (Array.isArray(snap.turns)) {
+                    lastObservedTurnCount = snap.turns.length;
+                    maybeAutoEnterSurvivalIgs(snap);
+                }
+                void campPanel.refresh?.().catch(() => {});
+                void survivalIgsHud.refresh?.().catch(() => {});
+                return;
+            }
+            const hasChatRoot = Boolean(globalObject?.document?.querySelector?.('#chat'));
+            if (hasChatRoot && attempt < 10) {
+                clearAutoEnterRetry();
+                autoEnterRetryTimer = setTimer(() => {
+                    autoEnterRetryTimer = null;
+                    probeInitialSnapshotAndAutoEnter(attempt + 1);
+                }, attempt < 4 ? 400 : 900);
+                autoEnterRetryTimer?.unref?.();
+            }
+        }).catch(() => {});
+    };
+    probeInitialSnapshotAndAutoEnter(0);
     if (options.autoAttachExplorationPill !== false && globalObject?.document?.body) {
         explorationStatus.mount();
     }
@@ -927,11 +1801,20 @@ export function bootstrapIGS(options = {}) {
         campPanel.mountLauncher();
     }
     const openLatestAny = publicApi.openLatestAvailable;
-    const openLatestQuiet = (...args) => (noChatOpen(globalObject)
-        ? (notifyOpenFailure(globalObject, 'no-chat'), Promise.resolve({ ok: false, reason: 'no-chat', notified: true }))
-        : openLatestAny(...args));
-    publicApi.openLatestAvailable = (...args) => Promise.resolve()
-        .then(() => openLatestQuiet(...args))
+    const openLatestQuiet = (mode, opts) => {
+        if (noChatOpen(globalObject)) {
+            notifyOpenFailure(globalObject, 'no-chat');
+            return Promise.resolve({ ok: false, reason: 'no-chat', notified: true });
+        }
+        const effectiveMode = typeof mode === 'string' && mode.trim() ? mode : 'web';
+        const effectiveOpts = {
+            skipTitle: true,
+            ...(opts && typeof opts === 'object' ? opts : {}),
+        };
+        return openLatestAny(effectiveMode, effectiveOpts);
+    };
+    publicApi.openLatestAvailable = (mode, opts) => Promise.resolve()
+        .then(() => openLatestQuiet(mode, opts))
         .then((result) => {
             if (result && result.ok === false) {
                 if (!result.notified) notifyOpenFailure(globalObject, result.reason);
@@ -959,7 +1842,7 @@ export function bootstrapIGS(options = {}) {
         open: (mode) => openLatestQuiet(mode),
         resolveMode: () => {
             const snapshot = publicApi.getUnifiedSettings({});
-            return snapshot && (snapshot.readerMode || snapshot.bridge && snapshot.bridge.openMode) || 'pc';
+            return snapshot && (snapshot.readerMode || snapshot.bridge && snapshot.bridge.openMode) || 'web';
         },
     });
     app.extensionPanel = options.extensionPanel || createExtensionPanel({
@@ -1192,7 +2075,7 @@ export function bootstrapIGS(options = {}) {
         combatEnabled: () => combatExpansionEnabled((getUnifiedSettingsSnapshot() || {}).readerSettings),
         traitCodexStore: statsTraitCodexStore,
         worldviewOf: () => resolveWorldview(((getUnifiedSettingsSnapshot() || {}).bridge || {}).sceneAssets),
-        resumeReply: () => hostAdapter.resumeReply?.(),
+        resumeReply: null,
         onCheck: ({ detail }) => { try { app.igsUi && typeof app.igsUi.playStatsCheck === 'function' && app.igsUi.playStatsCheck(detail); } catch { /* */ } },
         onNotices: () => { try { app.igsUi && typeof app.igsUi.syncStatsNotices === 'function' && app.igsUi.syncStatsNotices(); } catch { /* */ } },
         onBuildPolicyChange: prepareCombatProtagonist,
@@ -1347,12 +2230,19 @@ export function bootstrapIGS(options = {}) {
         bridge.sentencePaging = paging.sentencePaging;
         bridge.dialogueSentencePaging = paging.dialogueSentencePaging;
         bridge.sentencePagingMigrationVersion = paging.sentencePagingMigrationVersion;
-        if (bridge.sceneAssets && typeof bridge.sceneAssets === 'object' && !Array.isArray(bridge.sceneAssets)) {
-            bridge.sceneAssets = {
-                ...bridge.sceneAssets,
-                promptRule: normalizeScenePromptRule(bridge.sceneAssets.promptRule),
-            };
-        }
+        const rawSceneAssets = bridge.sceneAssets && typeof bridge.sceneAssets === 'object' && !Array.isArray(bridge.sceneAssets)
+            ? bridge.sceneAssets
+            : {};
+        const normalizedRule = rawSceneAssets.promptRule ? normalizeScenePromptRule(rawSceneAssets.promptRule) : '';
+        bridge.sceneAssets = {
+            ...rawSceneAssets,
+            // 生存版始终启用舞台背景/多层缝合立绘与 IGS 标签解析（AI 实时生图已由 stubs 禁用），
+            // 防止同源普通版 IGS 在 localStorage 遗留的 enabled:false 导致背景匹配、角色名牌与中央缝合立绘全部失效。
+            enabled: true,
+            promptRule: (!normalizedRule || normalizedRule === DEFAULT_SCENE_PROMPT_RULE)
+                ? SURVIVAL_STAGE_PROMPT_RULE
+                : normalizedRule,
+        };
         const readerMode = resolveLegacyReaderMode(
             input && typeof input === 'object' ? input.mode : input,
             state.legacyIgs && state.legacyIgs.displayMode,
@@ -1367,20 +2257,62 @@ export function bootstrapIGS(options = {}) {
         const prevHiddenEntries = Array.isArray(baseReaderSettings?.statusHud?.hiddenEntries)
             ? baseReaderSettings.statusHud.hiddenEntries : [];
         const mergedHiddenEntries = Array.from(new Set([...prevHiddenEntries, ...SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES]));
+        const prevHiddenBtns = Array.isArray(baseReaderSettings?.hiddenBtns)
+            ? baseReaderSettings.hiddenBtns : [];
+        const illustrationOn = Boolean(bridge?.autoIllustration?.enabled === true || bridge?.autoIllustration?.cgEnabled === true);
+        const mergedHiddenBtns = illustrationOn
+            ? prevHiddenBtns
+            : Array.from(new Set([...prevHiddenBtns, ...SURVIVAL_DEFAULT_HIDDEN_TOOLBAR_BTNS]));
+        const baseStatusHud = baseReaderSettings.statusHud && typeof baseReaderSettings.statusHud === 'object'
+            ? baseReaderSettings.statusHud
+            : {};
+        const survivalHudExplicitOff = baseStatusHud._survivalManual === true && baseStatusHud.enabled === false;
+        const survivalLocExplicitOff = baseStatusHud._survivalManual === true && baseStatusHud.showLocation === false;
+        const baseCombatExpansion = baseReaderSettings.combatExpansion && typeof baseReaderSettings.combatExpansion === 'object'
+            ? baseReaderSettings.combatExpansion
+            : {};
+        const survivalCombatExplicitOff = baseCombatExpansion._survivalManual === true && baseCombatExpansion.enabled === false;
+        const normalizedCombatExpansion = normalizeCombatExpansionSettings(baseCombatExpansion);
+        const resolvedCombatExpansion = {
+            ...normalizedCombatExpansion,
+            ...(baseCombatExpansion._survivalManual === true ? { _survivalManual: true } : {}),
+            // 生存版默认开启卡牌战斗与原生「人物状态/初始卡组」面板（防止同源普通版 IGS localStorage 的 enabled:false 隐藏人物状态与卡组入口）；
+            // 若用户在生存版设置页显式关闭（_survivalManual:true），仍尊重用户选择。
+            enabled: !survivalCombatExplicitOff,
+            kind: (baseCombatExpansion._survivalManual === true && baseCombatExpansion.kind)
+                ? normalizedCombatExpansion.kind
+                : 'combat',
+        };
         const resolvedReaderSettings = {
             ...baseReaderSettings,
             // 计划第 9 节：生存版默认对话皮肤设为 wasteland-rust（废土锈铁），用户显式改过则尊重已存值。
             dialogSkin: (typeof baseReaderSettings.dialogSkin === 'string' && baseReaderSettings.dialogSkin.trim())
                 ? baseReaderSettings.dialogSkin
                 : DIALOG_SKIN_WASTELAND_RUST,
+            hiddenBtns: mergedHiddenBtns,
+            combatExpansion: resolvedCombatExpansion,
             statusHud: {
-                ...(baseReaderSettings.statusHud && typeof baseReaderSettings.statusHud === 'object' ? baseReaderSettings.statusHud : {}),
+                ...baseStatusHud,
+                // 防止同源普通版 IGS 在 localStorage 遗留的 statusHud.enabled:false 导致原生状态栏隐藏；
+                // 若用户在生存版设置页显式关闭（_survivalManual:true），仍尊重用户选择。
+                enabled: !survivalHudExplicitOff,
+                showLocation: !survivalLocExplicitOff,
+                showLocationDetails: baseStatusHud._survivalManual === true ? baseStatusHud.showLocationDetails !== false : true,
+                background: baseStatusHud._survivalManual === true && baseStatusHud.background ? baseStatusHud.background : 'dialog',
+                avatarSource: baseStatusHud.avatarSource || 'sprite',
                 hiddenEntries: mergedHiddenEntries,
             },
         };
-        if (combatExpansionEnabled(resolvedReaderSettings) && bridge.stats?.enabled !== true) {
-            bridge.stats = { ...(bridge.stats || {}), enabled: true };
-        }
+        bridge.autoIllustration = normalizeAutoIllustrationSettings(bridge.autoIllustration);
+        // 生存版由主角创建页 + 零层回合日志独立接管六维与初始卡组，
+        // 屏蔽同源普通版 IGS / 旧构建遗留在 localStorage 的 bridge.stats.enabled:true，
+        // 避免开局误触后台「正在生成数值: 营长」及 stats-generation-record-conflict 提示条；
+        // 若用户在生存版设置页显式开启（_survivalManual:true），仍尊重用户选择。
+        const rawStats = bridge.stats && typeof bridge.stats === 'object' ? bridge.stats : {};
+        bridge.stats = {
+            ...rawStats,
+            enabled: rawStats._survivalManual === true && rawStats.enabled === true,
+        };
         return {
             version: app.version,
             runtimeMode: 'survival',
@@ -1416,11 +2348,26 @@ export function bootstrapIGS(options = {}) {
         }
         if (payload.readerSettings && typeof payload.readerSettings === 'object') {
             readerSettingsByMode.default = cloneData(payload.readerSettings);
+            if (payload.readerSettings.statusHud && typeof payload.readerSettings.statusHud === 'object') {
+                readerSettingsByMode.default.statusHud = {
+                    ...readerSettingsByMode.default.statusHud,
+                    _survivalManual: true,
+                };
+            }
+            if (payload.readerSettings.combatExpansion && typeof payload.readerSettings.combatExpansion === 'object') {
+                readerSettingsByMode.default.combatExpansion = {
+                    ...readerSettingsByMode.default.combatExpansion,
+                    _survivalManual: true,
+                };
+            }
         }
-        if (combatExpansionEnabled(readerSettingsByMode.default) && nextBridge.stats?.enabled !== true) {
-            nextBridge.stats = { ...(nextBridge.stats || {}), enabled: true };
+        if (payload.bridge && typeof payload.bridge === 'object' && payload.bridge.stats && typeof payload.bridge.stats === 'object') {
+            nextBridge.stats = {
+                ...nextBridge.stats,
+                _survivalManual: true,
+            };
         }
-        const nextStatsOn = Boolean(nextBridge.stats?.enabled === true || combatExpansionEnabled(readerSettingsByMode.default));
+        const nextStatsOn = Boolean(nextBridge.stats?._survivalManual === true && nextBridge.stats?.enabled === true);
         if (!prevStatsOn && nextStatsOn && payload.readerSettings?.statusHud?.enabled !== false) {
             const prevHud = readerSettingsByMode.default.statusHud;
             readerSettingsByMode.default.statusHud = { ...(prevHud && typeof prevHud === 'object' ? prevHud : {}), enabled: true };
@@ -1524,16 +2471,20 @@ export function bootstrapIGS(options = {}) {
         if (sceneAssets && sceneAssets.promptAdaptive === false) {
             return injectLegacyPromptRules(sceneAssets, readerSettings, { ancient, eraRule, placement, metaDigestRule, outfitContext, combatSegments: combatPrompt.segments });
         }
-        if (generationType === 'impersonate' || generationType === 'quiet') {
+        // 零层单楼模式主生成正是以 generationType='quiet' 调用酒馆原生生成，因此只跳过 impersonate，绝不清空 quiet 的舞台提示词！
+        if (generationType === 'impersonate') {
             promptInjector.clear();
             return { ok: true, reason: 'generation-type-skipped' };
         }
-        const sceneOn = Boolean(sceneAssets && sceneAssets.enabled && scenePromptRuleEnabled(sceneAssets) && sceneAssets.promptRule);
+        const sceneOn = Boolean(sceneAssets && sceneAssets.enabled !== false && scenePromptRuleEnabled(sceneAssets));
+        const effectiveSceneRuleText = (sceneAssets && typeof sceneAssets.promptRule === 'string' && sceneAssets.promptRule.trim())
+            ? sceneAssets.promptRule
+            : SURVIVAL_STAGE_PROMPT_RULE;
         const entries = sceneAssets && sceneAssets.promptEntries;
         const triggers = resolvePromptTriggers({ ...promptContext, entries });
         const grammar = buildTagGrammar({
             readerSettings,
-            sceneRule: sceneOn ? resolvePromptRuleContent(sceneAssets, { compact: true, presentText: promptContext.presentText, ...outfitContext }) : '',
+            sceneRule: sceneOn ? resolvePromptRuleContent({ ...(sceneAssets || {}), promptRule: effectiveSceneRuleText }, { compact: true, presentText: promptContext.presentText, ...outfitContext }) : '',
             ancient,
             expand: triggers.hits,
             tailRules: eraRule ? [eraRule] : [],
@@ -1651,8 +2602,16 @@ export function bootstrapIGS(options = {}) {
         const onChatChanged = () => {
             if (state.destroyed) return;
             clearChatChangedTimer();
+            clearAutoEnterRetry();
+            if (embeddedDockTimer) { clearTimer(embeddedDockTimer); embeddedDockTimer = null; }
+            autoEnteredScopeKey = null;
+            lastObservedTurnCount = -1;
+            cachedHudPreview = null;
+            try { app?.igsUi?.closeReader?.({ silent: true }); } catch { /* ignore */ }
+            campPanel.close();
             chatStore.reset();
             combatServices.resetChat();
+            probeInitialSnapshotAndAutoEnter(0);
             if (!startupReady) { resync(); return; }
             combatServices.refreshGrowth();
             prepareCombatProtagonist();
@@ -1660,7 +2619,8 @@ export function bootstrapIGS(options = {}) {
                 chatChangedTimer = null;
                 if (state.destroyed || !startupReady) return;
                 prepareCombatProtagonist();
-            }, 2000);
+                probeInitialSnapshotAndAutoEnter(0);
+            }, 600);
             chatChangedTimer?.unref?.();
             resync();
         };
@@ -1739,6 +2699,8 @@ export function bootstrapIGS(options = {}) {
         };
         close(clearStartupTimer);
         close(clearChatChangedTimer);
+        close(clearAutoEnterRetry);
+        close(() => { if (embeddedDockTimer) { clearTimer(embeddedDockTimer); embeddedDockTimer = null; } });
         close(clearSceneAssetsInjectionTimer);
         close(detachChatChangedReinjection);
         close(() => state.metaDigestCleanup?.());
@@ -1756,6 +2718,14 @@ export function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(() => survivalCombatHost.destroy?.());
+        close(() => survivalIgsHud.destroy?.());
+        close(() => protagonistCreator.destroy?.());
+        close(() => {
+            if (globalObject && globalObject.__IGS_SURVIVAL_SPRITE_RESOLVE__ === survivalSpriteResolverFn) {
+                delete globalObject.__IGS_SURVIVAL_SPRITE_RESOLVE__;
+            }
+        });
         close(() => expeditionPanel.destroy?.());
         close(() => spriteEditor.destroy?.());
         close(() => campPanel.destroy?.());

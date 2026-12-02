@@ -197,13 +197,12 @@ export function createExplorationStatusPill({
             sawExploring = false;
         }
 
-        const isBusy = submitting || snap.status === 'preparing' || snap.status === 'busy';
-        if (isBusy) {
-            sawExploring = true;
+        if (snap.status === 'recovery-required') {
+            sawExploring = false;
             state = {
-                phase: 'exploring',
-                label: '正在探索…',
-                subLabel: pendingCount > 0 ? `${pendingCount} 项待同步` : '可继续建设',
+                phase: 'attention',
+                label: '填表待恢复',
+                subLabel: '请打开数据库恢复',
                 turnCount,
                 headTurnId,
                 status: snap.status,
@@ -215,12 +214,13 @@ export function createExplorationStatusPill({
             return getState();
         }
 
-        if (snap.status === 'recovery-required') {
-            sawExploring = false;
+        const isBusy = submitting || snap.status === 'preparing' || snap.status === 'busy';
+        if (isBusy) {
+            sawExploring = true;
             state = {
-                phase: 'attention',
-                label: '零层待恢复',
-                subLabel: '请到数据库面板确认',
+                phase: 'exploring',
+                label: '正在探索…',
+                subLabel: pendingCount > 0 ? `${pendingCount} 项待同步` : '可继续建设',
                 turnCount,
                 headTurnId,
                 status: snap.status,

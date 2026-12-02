@@ -149,6 +149,7 @@ function cloneSnapshotResult(snap) {
         revision: snap.revision,
         headTurnId: snap.headTurnId,
         status: snap.status,
+        pendingTableBackfillCount: Number(snap.pendingTableBackfillCount || 0),
         currentBody: snap.currentBody,
         currentPublicState: snap.currentPublicState,
         snapshotToken: snap.snapshotToken,
@@ -181,7 +182,7 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
     function resultSignature(res) {
         if (!res || typeof res !== 'object') return '';
         if (res.ok === true) {
-            return `ok|${res.sessionId || ''}|${res.branchId || ''}|${res.revision}|${res.headTurnId ?? 'null'}|${res.status || ''}|${res.currentBody?.length ?? 0}`;
+            return `ok|${res.sessionId || ''}|${res.branchId || ''}|${res.revision}|${res.headTurnId ?? 'null'}|${res.status || ''}|${res.pendingTableBackfillCount || 0}|${res.currentBody?.length ?? 0}`;
         }
         return `err|${res.state || ''}|${res.reason || ''}`;
     }
@@ -374,6 +375,7 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
             const revision = Number(snap.revision);
             const headTurnId = snap.headTurnId == null || snap.headTurnId === '' ? null : String(snap.headTurnId);
             const status = String(snap.status || 'published');
+            const pendingTableBackfillCount = Math.max(0, Number(snap.pendingTableBackfillCount) || 0);
             const currentBody = String(snap.currentBody ?? '');
             const currentPublicState = snap.currentPublicState && typeof snap.currentPublicState === 'object'
                 ? snap.currentPublicState
@@ -403,6 +405,7 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
                     revision,
                     headTurnId,
                     status,
+                    pendingTableBackfillCount,
                     currentBody,
                     currentPublicState,
                     snapshotToken,
@@ -422,6 +425,7 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
                     revision,
                     headTurnId: null,
                     status,
+                    pendingTableBackfillCount,
                     currentBody,
                     currentPublicState,
                     snapshotToken,
@@ -535,6 +539,7 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
                 revision,
                 headTurnId,
                 status,
+                pendingTableBackfillCount,
                 currentBody,
                 currentPublicState,
                 snapshotToken,

@@ -1,0 +1,327 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+
+import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
+import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { getCampUnlockStatus } from '../src/survival/camp-engine.js';
+import { stripThinkBlocksForReader } from '../src/survival/logical-message-view.js';
+import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
+import { CAMP_LAUNCHER_ID } from '../src/visual/survival/camp-panel-style.js';
+import { IGS_HUD_ROOT_ID, IGS_TOOLBAR_SLOT_ID } from '../src/visual/survival/survival-igs-hud.js';
+
+function getSampleConfig() {
+    const res = validateSurvivalConfig(buildSampleSurvivalConfig());
+    assert.equal(res.ok, true);
+    return res.value;
+}
+
+function makeStartTurn(protagonist = { name: '林野', occupation: '荒原斥候', appearance: '二十六岁青年男性' }) {
+    return {
+        turnId: 't-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: `开局\n${formatTurnBlock({
+            batchId: 'b-start',
+            ops: [{
+                v: 1,
+                op: 'start',
+                scenario: 'shelter',
+                difficulty: 'standard',
+                seed: 'solo-seed-1',
+                prologue: true,
+                protagonist,
+            }],
+        }).block}`,
+        body: '[igs-scene:旧国道废墟|清晨|灰烬阴天]\n[igs-char:林野|冷静|四周空无一人，得先找到同伴和落脚处。]\n[surv:meet|路人甲|拾荒者|满脸灰尘的独行拾荒者]',
+    };
+}
+
+function makeFakeZeroLayerEnv(initialTurns = []) {
+    const turns = initialTurns.map((t) => ({ ...t }));
+    let revision = Math.max(1, turns.length);
+    const listeners = new Set();
+
+    const api = {
+        zeroLayer: {
+            async getSnapshot(query) {
+                if (!query || query.version !== 1) return { ok: false, error: { code: 'unsupported-version' } };
+                const head = turns.length ? turns[turns.length - 1] : null;
+                return {
+                    ok: true,
+                    value: {
+                        protocolVersion: 1,
+                        sessionId: 'sess-prologue-test',
+                        branchId: 'main',
+                        carrierRef: { carrierId: 'c0', swipeId: 0 },
+                        revision,
+                        headTurnId: head ? head.turnId : null,
+                        currentBody: head ? head.body : '',
+                        status: 'published',
+                        snapshotToken: `tok-${revision}`,
+                    },
+                };
+            },
+            async readHistory() {
+                return { ok: true, value: { items: turns.map((t) => ({ ...t })), hasMore: false, nextCursor: null } };
+            },
+            subscribe(fn) {
+                listeners.add(fn);
+                return () => listeners.delete(fn);
+            },
+        },
+        pushTurn(turn) {
+            turns.push(turn);
+            revision += 1;
+            for (const fn of listeners) fn({ kind: 'changed' });
+        },
+    };
+    return { api, turns };
+}
+
+function waitTicks(ms = 60) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+test('solo prologue: spawns ONLY lead (1 person), requires BOTH companion and base to unlock camp', () => {
+    const cfg = getSampleConfig();
+    const t1 = makeStartTurn();
+    const s1 = replayJournal([t1], cfg, { sessionId: 'solo-test' });
+
+    const allSurvs = Object.values(s1.survivors.byId);
+    const members = allSurvs.filter((s) => s.status === 'member');
+    assert.equal(members.length, 1, 'prologue start must have ONLY 1 member (lead); wild [surv:meet] does not count as companion');
+    assert.equal(members[0].id, 'lead');
+    assert.equal(members[0].name, '林野');
+    assert.equal(s1.camp.memberCount, 1);
+    assert.equal(s1.camp.established, false);
+    assert.equal(s1.camp.baseFound, false);
+    const u1 = getCampUnlockStatus(s1);
+    assert.equal(u1.unlocked, false);
+    assert.equal(u1.hasCompanion, false);
+    assert.equal(u1.hasBase, false);
+    assert.ok(s1.brief.includes('仅主角 1 人独行'), 'brief must warn AI protagonist is alone');
+    assert.ok(s1.brief.includes('[surv:companion|'), 'brief must instruct companion tag');
+
+    // Turn 2: 找到根据地但还没找到同伴 -> 仍未解锁据点！
+    const t2 = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: '勘察废旧砖窑',
+        body: '砖窑墙体完好，可以作为根据地。\n[surv:camp-establish|旧砖窖避难所|背靠废弃砖窑与浅井|残存木材]',
+    };
+    const s2 = replayJournal([t1, t2], cfg, { sessionId: 'solo-test' });
+    const u2 = getCampUnlockStatus(s2);
+    assert.equal(u2.hasBase, true, 'baseFound should be recorded');
+    assert.equal(u2.hasCompanion, false, 'still 0 companions');
+    assert.equal(u2.unlocked, false, 'camp MUST stay locked without a companion');
+    assert.equal(s2.camp.established, false);
+    assert.equal(s2.camp.name, '旧砖窖避难所');
+
+    // Turn 3: 找到第 1 名同伴 -> 双条件齐备，立即自动解锁据点建设！
+    const t3 = {
+        turnId: 't-3',
+        parentTurnId: 't-2',
+        ordinal: 3,
+        input: '救下废墟中的拾荒机械师并邀其同行',
+        body: '陈默点头同意和你一起立足。\n[surv:companion|陈默|流浪机械师|三十岁短发男性，深色工装夹克]',
+    };
+    const s3 = replayJournal([t1, t2, t3], cfg, { sessionId: 'solo-test' });
+    const u3 = getCampUnlockStatus(s3);
+    assert.equal(u3.hasCompanion, true);
+    assert.equal(u3.companionCount, 1);
+    assert.equal(u3.hasBase, true);
+    assert.equal(u3.unlocked, true, 'camp MUST auto-unlock once companion joins and base was already found');
+    assert.equal(s3.camp.established, true);
+    assert.equal(s3.camp.memberCount, 2);
+
+    const chenmo = Object.values(s3.survivors.byId).find((s) => s.name === '陈默');
+    assert.ok(chenmo && chenmo.status === 'member', 'companion should be a camp member');
+    assert.ok(chenmo.recipe && chenmo.recipe.kitId === 'wasteland-v1', 'companion gets auto-derived sprite recipe');
+    assert.ok(s3.chronicles.some((c) => c.title.includes('陈默')), 'companion join recorded in chronicles');
+
+    // Verify display text strips [surv:companion|...] cleanly
+    const stripped = stripThinkBlocksForReader(t3.body);
+    assert.ok(!stripped.includes('[surv:companion|'), 'companion tag must be hidden in reader view');
+});
+
+test('solo prologue reverse order: companion first stays locked until base is established', () => {
+    const cfg = getSampleConfig();
+    const t1 = makeStartTurn();
+    const t2 = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: '在诊所遇见医护同行',
+        body: '沈青决定与你结伴同行。\n[surv:companion|沈青|战地医护|二十六岁高马尾女性，白大褂]',
+    };
+    const s2 = replayJournal([t1, t2], cfg, { sessionId: 'solo-rev' });
+    const u2 = getCampUnlockStatus(s2);
+    assert.equal(u2.hasCompanion, true);
+    assert.equal(u2.hasBase, false);
+    assert.equal(u2.unlocked, false, 'companion alone without base must NOT unlock camp');
+
+    const t3 = {
+        turnId: 't-3',
+        parentTurnId: 't-2',
+        ordinal: 3,
+        input: '在红砖诊所扎营',
+        body: '你们清理了二楼大门，决定在此建立根据地。\n[surv:camp-establish|红砖诊所据点|二层砖混结构易守难攻|残余急救药箱]',
+    };
+    const s3 = replayJournal([t1, t2, t3], cfg, { sessionId: 'solo-rev' });
+    const u3 = getCampUnlockStatus(s3);
+    assert.equal(u3.unlocked, true, 'both companion and base satisfied -> unlocked');
+    assert.equal(s3.camp.name, '红砖诊所据点');
+});
+
+test('UI flow: prologue auto-opens fullscreen IGS, locks camp UI, and closing docks into ST embedded IGS floor', async () => {
+    const cfg = getSampleConfig();
+    const dom = new JSDOM(`<!doctype html><html><body>
+      <div id="chat">
+        <div class="mes" mesid="0" is_user="false">
+          <div class="mes_block">
+            <div class="mes_text"><div class="opening-card">旧开场白卡片</div></div>
+            <div class="acu-zero-layer-body"></div>
+          </div>
+        </div>
+      </div>
+    </body></html>`, { url: 'http://127.0.0.1:8000/' });
+
+    const { api: fakeAcu } = makeFakeZeroLayerEnv([makeStartTurn()]);
+    dom.window.AutoCardUpdaterAPI = fakeAcu;
+
+    const appApi = bootstrapSurvivalIGS({
+        global: dom.window,
+        indexedDB: null,
+        startupDelayMs: 0,
+        autoAttachMagicWand: false,
+        autoAttachExplorationPill: false,
+        survivalConfig: cfg,
+    });
+
+    try {
+        await waitTicks(80);
+
+        // 1. 序章聊天加载后自动直接进入全屏 IGS（web 模式），绝不显示据点悬浮按钮！
+        const ov = dom.window.document.getElementById('igs-overlay');
+        assert.ok(ov, 'fullscreen IGS overlay should auto-open on prologue load');
+        assert.equal(ov.classList.contains('igs-mode-embedded'), false, 'prologue auto-entry must be fullscreen IGS');
+
+        const launcher = dom.window.document.getElementById(CAMP_LAUNCHER_ID);
+        assert.ok(launcher, 'launcher node exists');
+        assert.equal(launcher.style.display, 'none', 'camp launcher MUST be hidden before camp unlocks');
+
+        // 2. 尝试打开据点主界面应被拦截返回 camp-locked
+        const blocked = await appApi.openCampMain({ redirectToReader: false });
+        assert.equal(blocked.ok, false);
+        assert.equal(blocked.reason, 'camp-locked');
+
+        // 3. 使用 IGS 原生状态栏（#igs-status-hud）与原生底部输入框（#igs-input），绝无多余的独立顶栏/立绘条/输入框！
+        await appApi.survivalIgsHud.refresh();
+        const nativeHud = ov.querySelector('#igs-status-hud');
+        assert.ok(nativeHud && !nativeHud.hasAttribute('hidden'), 'native IGS #igs-status-hud must be visible');
+        assert.ok(nativeHud.textContent.includes('同伴') && nativeHud.textContent.includes('0/1') && nativeHud.textContent.includes('根据地'), 'native status HUD displays prologue companion/base metrics');
+        const nativeInput = ov.querySelector('#igs-input');
+        assert.ok(nativeInput, 'native IGS #igs-input exists for player action');
+        const legacyHudEl = dom.window.document.getElementById(IGS_HUD_ROOT_ID);
+        assert.equal(legacyHudEl?.querySelector('.igs-sh-top') ?? null, null, 'must NOT render duplicate survival top bar');
+        assert.equal(legacyHudEl?.querySelector('.igs-sh-cast-strip') ?? null, null, 'must NOT render duplicate left portrait strip');
+        assert.equal(legacyHudEl?.querySelector('.igs-sh-composer') ?? null, null, 'must NOT render duplicate composer box');
+        assert.equal(ov.querySelector('[data-sh-action="go-camp"]'), null, 'go-camp button must NOT exist in prologue');
+        assert.equal(ov.querySelector('[data-sh-action="open-establish"]'), null, 'open-establish button hidden while 0 companions');
+
+        // 4. 点击全屏 IGS 关闭按钮（×）-> 酒馆 0 号楼层自动从开场白切换为内嵌 IGS 楼层页面（且不破坏 .acu-zero-layer-body）
+        const closeBtn = ov.querySelector('[data-act="close"]');
+        assert.ok(closeBtn, 'fullscreen IGS close button should exist');
+        closeBtn.click();
+        await waitTicks(100);
+
+        const mes0 = dom.window.document.querySelector('#chat .mes[mesid="0"]');
+        const mesBlock = mes0.querySelector('.mes_block');
+        const mesText = mes0.querySelector('.mes_text');
+        const zlSlot = mes0.querySelector('.acu-zero-layer-body');
+        const embeddedHost = mes0.querySelector('[data-igs-embedded-host="1"]');
+        const embeddedOv = embeddedHost?.querySelector('#igs-overlay.igs-mode-embedded');
+
+        assert.ok(embeddedHost, 'embedded IGS host should mount inside .mes[mesid="0"]');
+        assert.ok(embeddedOv, 'embedded IGS overlay should be mounted inside floor 0');
+        assert.equal(mesText.style.display, 'none', 'static opening .mes_text must be hidden when IGS floor page is mounted');
+        assert.equal(zlSlot.parentElement, mesBlock, '.acu-zero-layer-body must stay untouched under .mes_block');
+        assert.equal(zlSlot.childElementCount, 0, '.acu-zero-layer-body must remain an empty leaf slot');
+
+        await appApi.survivalIgsHud.refresh();
+        assert.equal(embeddedHost.querySelector('#igs-survival-embedded-bar'), null, 'must NOT render duplicate embedded top bar');
+        const embeddedNativeHud = embeddedOv.querySelector('#igs-status-hud');
+        assert.ok(embeddedNativeHud && !embeddedNativeHud.hasAttribute('hidden'), 'embedded IGS uses native #igs-status-hud');
+        const toolbarSlot = embeddedOv.querySelector(`#${IGS_TOOLBAR_SLOT_ID}`);
+        assert.ok(toolbarSlot, 'embedded IGS mounts compact action slot inside native #igs-ctrl-bar');
+        assert.equal(toolbarSlot.querySelector('[data-sh-action="go-camp"]'), null, 'toolbar slot hides camp button before unlock');
+        assert.ok(toolbarSlot.querySelector('[data-sh-action="enter-fullscreen"]'), 'toolbar slot has fullscreen expand button');
+    } finally {
+        await appApi.shutdown();
+        dom.window.close();
+    }
+});
+
+test('UI flow: already-unlocked started chat auto-transforms ST floor 0 into embedded IGS page without manual launch', async () => {
+    const cfg = getSampleConfig();
+    const t1 = makeStartTurn();
+    const t2 = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: '找到同伴并建立据点',
+        body: '[igs-scene:旧砖窖避难所|下午|晴]\n[igs-char:陈默|平和|这处砖窑很结实，咱们安顿下来吧。]\n[surv:companion|陈默|机械师|三十岁短发男]\n[surv:camp-establish|旧砖窖避难所|背风砖窑|木材]',
+    };
+    const dom = new JSDOM(`<!doctype html><html><body>
+      <div id="chat">
+        <div class="mes" mesid="0" is_user="false">
+          <div class="mes_block">
+            <div class="mes_text"><div class="opening-card">旧开场白</div></div>
+            <div class="acu-zero-layer-body"></div>
+          </div>
+        </div>
+      </div>
+    </body></html>`, { url: 'http://127.0.0.1:8000/' });
+
+    const { api: fakeAcu } = makeFakeZeroLayerEnv([t1, t2]);
+    dom.window.AutoCardUpdaterAPI = fakeAcu;
+
+    const appApi = bootstrapSurvivalIGS({
+        global: dom.window,
+        indexedDB: null,
+        startupDelayMs: 0,
+        autoAttachMagicWand: false,
+        autoAttachExplorationPill: false,
+        survivalConfig: cfg,
+    });
+
+    try {
+        await waitTicks(100);
+
+        const mes0 = dom.window.document.querySelector('#chat .mes[mesid="0"]');
+        const mesText = mes0.querySelector('.mes_text');
+        const embeddedHost = mes0.querySelector('[data-igs-embedded-host="1"]');
+        const embeddedOv = embeddedHost?.querySelector('#igs-overlay.igs-mode-embedded');
+        assert.ok(embeddedHost && embeddedOv, 'unlocked started chat must auto-mount embedded IGS floor page on load');
+        assert.equal(mesText.style.display, 'none', 'opening card must be replaced by embedded IGS floor page');
+
+        const launcher = dom.window.document.getElementById(CAMP_LAUNCHER_ID);
+        assert.equal(launcher.style.display, '', 'camp launcher MUST be visible once camp is unlocked');
+
+        await appApi.survivalIgsHud.refresh();
+        const toolbarSlot = embeddedOv.querySelector(`#${IGS_TOOLBAR_SLOT_ID}`);
+        assert.ok(toolbarSlot?.querySelector('[data-sh-action="go-camp"]'), 'native toolbar slot shows camp button once unlocked');
+        assert.ok(toolbarSlot?.querySelector('[data-sh-action="enter-fullscreen"]'), 'native toolbar slot shows fullscreen button');
+
+        // 据点主界面可以正常打开
+        const opened = await appApi.openCampMain();
+        assert.equal(opened.ok, true);
+        assert.equal(appApi.campPanel.getState().open, true);
+    } finally {
+        await appApi.shutdown();
+        dom.window.close();
+    }
+});

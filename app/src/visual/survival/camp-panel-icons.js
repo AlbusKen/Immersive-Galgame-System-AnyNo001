@@ -1,9 +1,34 @@
-// 营地面板正规游戏美术素材表（WebP 厚涂废土写实风格，零 SVG 简笔画）。
+// 营地面板 2.5D/3D 等距模型与游戏美术素材表（WebP 厚涂与 3D 预渲染等距模型，零 SVG 简笔画）。
 // 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
 
 const CAMP_ART_FILES = Object.freeze({
+    // 2.5D 等距废土营地地形底图（16:9 宽视角）
+    isoTerrain: new URL('../../../assets/survival-camp/iso-terrain.webp', import.meta.url).href,
     terrain: new URL('../../../assets/survival-camp/terrain-map.webp', import.meta.url).href,
-    // 建筑插画
+
+    // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
+    isoHearthLv1: new URL('../../../assets/survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
+    isoHearthLv2: new URL('../../../assets/survival-camp/iso-hearth-lv2.webp', import.meta.url).href,
+    isoTentLv1: new URL('../../../assets/survival-camp/iso-tent-lv1.webp', import.meta.url).href,
+    isoTentLv2: new URL('../../../assets/survival-camp/iso-tent-lv2.webp', import.meta.url).href,
+    isoWellLv1: new URL('../../../assets/survival-camp/iso-well-lv1.webp', import.meta.url).href,
+    isoWellLv2: new URL('../../../assets/survival-camp/iso-well-lv2.webp', import.meta.url).href,
+    isoGardenLv1: new URL('../../../assets/survival-camp/iso-garden-lv1.webp', import.meta.url).href,
+    isoGardenLv2: new URL('../../../assets/survival-camp/iso-garden-lv2.webp', import.meta.url).href,
+    isoSalvageLv1: new URL('../../../assets/survival-camp/iso-salvage-lv1.webp', import.meta.url).href,
+    isoSalvageLv2: new URL('../../../assets/survival-camp/iso-salvage-lv2.webp', import.meta.url).href,
+    isoMedicalLv1: new URL('../../../assets/survival-camp/iso-medical-lv1.webp', import.meta.url).href,
+    isoMedicalLv2: new URL('../../../assets/survival-camp/iso-medical-lv2.webp', import.meta.url).href,
+    isoWallLv1: new URL('../../../assets/survival-camp/iso-wall-lv1.webp', import.meta.url).href,
+    isoWallLv2: new URL('../../../assets/survival-camp/iso-wall-lv2.webp', import.meta.url).href,
+    isoWatchtowerLv1: new URL('../../../assets/survival-camp/iso-watchtower-lv1.webp', import.meta.url).href,
+    isoWatchtowerLv2: new URL('../../../assets/survival-camp/iso-watchtower-lv2.webp', import.meta.url).href,
+    isoWorkshopLv1: new URL('../../../assets/survival-camp/iso-workshop-lv1.webp', import.meta.url).href,
+    isoWorkshopLv2: new URL('../../../assets/survival-camp/iso-workshop-lv2.webp', import.meta.url).href,
+    isoConstruction: new URL('../../../assets/survival-camp/iso-construction.webp', import.meta.url).href,
+    isoLockedPad: new URL('../../../assets/survival-camp/iso-locked-pad.webp', import.meta.url).href,
+
+    // 旧版建筑缩略图保留兜底兼容
     core: new URL('../../../assets/survival-camp/b-core.webp', import.meta.url).href,
     shelter: new URL('../../../assets/survival-camp/b-shelter.webp', import.meta.url).href,
     well: new URL('../../../assets/survival-camp/b-well.webp', import.meta.url).href,
@@ -12,6 +37,7 @@ const CAMP_ART_FILES = Object.freeze({
     wall: new URL('../../../assets/survival-camp/b-wall.webp', import.meta.url).href,
     defense: new URL('../../../assets/survival-camp/b-defense.webp', import.meta.url).href,
     facility: new URL('../../../assets/survival-camp/b-facility.webp', import.meta.url).href,
+
     // 资源道具图标
     food: new URL('../../../assets/survival-camp/res-food.webp', import.meta.url).href,
     water: new URL('../../../assets/survival-camp/res-water.webp', import.meta.url).href,
@@ -19,6 +45,7 @@ const CAMP_ART_FILES = Object.freeze({
     scrap: new URL('../../../assets/survival-camp/res-scrap.webp', import.meta.url).href,
     medicine: new URL('../../../assets/survival-camp/res-medicine.webp', import.meta.url).href,
     power: new URL('../../../assets/survival-camp/res-power.webp', import.meta.url).href,
+
     // HUD 指标与地块状态
     morale: new URL('../../../assets/survival-camp/ui-morale.webp', import.meta.url).href,
     shield: new URL('../../../assets/survival-camp/ui-defense.webp', import.meta.url).href,
@@ -38,22 +65,61 @@ function escapeAttr(text) {
 }
 
 export function getTerrainMapUrl() {
-    return CAMP_ART_FILES.terrain;
+    return CAMP_ART_FILES.isoTerrain;
 }
 
-// 优先按具体建筑 ID 精确匹配，其次按建筑分类兜底
-export function getBuildingArtUrl(buildingId, category = 'facility') {
+export function getIsoTerrainUrl() {
+    return CAMP_ART_FILES.isoTerrain;
+}
+
+export function getConstructionIsoUrl() {
+    return CAMP_ART_FILES.isoConstruction;
+}
+
+export function getLockedPadIsoUrl() {
+    return CAMP_ART_FILES.isoLockedPad;
+}
+
+// 统一解析 9 类建筑对应的语义键（供 3D 模型素材表与运行动画共用）
+export function resolveBuildingKind(buildingId, category = 'facility') {
     const id = String(buildingId || '').toLowerCase();
     const cat = String(category || 'facility').toLowerCase();
-    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return CAMP_ART_FILES.core;
-    if (id.includes('well') || id.includes('water') || id.includes('pump')) return CAMP_ART_FILES.well;
-    if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return CAMP_ART_FILES.garden;
-    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return CAMP_ART_FILES.medical;
-    if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return CAMP_ART_FILES.wall;
-    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return CAMP_ART_FILES.defense;
-    if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return CAMP_ART_FILES.shelter;
-    if (cat === 'production') return CAMP_ART_FILES.facility;
-    return CAMP_ART_FILES.facility;
+    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return 'hearth';
+    if (id.includes('well') || id.includes('water') || id.includes('pump')) return 'well';
+    if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return 'garden';
+    if (id.includes('salvage') || id.includes('lumber') || id.includes('wood') || id.includes('shed')) return 'salvage';
+    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return 'medical';
+    if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return 'wall';
+    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return 'watchtower';
+    if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return 'tent';
+    if (id.includes('workshop') || id.includes('craft') || id.includes('forge') || id.includes('bench') || cat === 'facility') return 'workshop';
+    if (cat === 'production') return 'salvage';
+    return 'workshop';
+}
+
+const ISO_BUILDING_BY_KIND = Object.freeze({
+    hearth: [CAMP_ART_FILES.isoHearthLv1, CAMP_ART_FILES.isoHearthLv2],
+    tent: [CAMP_ART_FILES.isoTentLv1, CAMP_ART_FILES.isoTentLv2],
+    well: [CAMP_ART_FILES.isoWellLv1, CAMP_ART_FILES.isoWellLv2],
+    garden: [CAMP_ART_FILES.isoGardenLv1, CAMP_ART_FILES.isoGardenLv2],
+    salvage: [CAMP_ART_FILES.isoSalvageLv1, CAMP_ART_FILES.isoSalvageLv2],
+    medical: [CAMP_ART_FILES.isoMedicalLv1, CAMP_ART_FILES.isoMedicalLv2],
+    wall: [CAMP_ART_FILES.isoWallLv1, CAMP_ART_FILES.isoWallLv2],
+    watchtower: [CAMP_ART_FILES.isoWatchtowerLv1, CAMP_ART_FILES.isoWatchtowerLv2],
+    workshop: [CAMP_ART_FILES.isoWorkshopLv1, CAMP_ART_FILES.isoWorkshopLv2],
+});
+
+// 按建筑 ID + 等级（Lv.1 / Lv.2+）精确返回透明背景 3D 等距模型 WebP
+export function getBuildingIsoArtUrl(buildingId, level = 1, category = 'facility') {
+    const kind = resolveBuildingKind(buildingId, category);
+    const pair = ISO_BUILDING_BY_KIND[kind] || ISO_BUILDING_BY_KIND.workshop;
+    const lv = Math.max(1, Number(level) || 1);
+    return lv >= 2 ? pair[1] : pair[0];
+}
+
+// 详情卡/目录卡也直接使用对应等级的 3D 等距模型，方便升级前后直观对比
+export function getBuildingArtUrl(buildingId, category = 'facility', level = 1) {
+    return getBuildingIsoArtUrl(buildingId, level, category);
 }
 
 export function getResourceArtUrl(iconOrId) {
@@ -69,7 +135,7 @@ export function getResourceArtUrl(iconOrId) {
 
 export function getUiArtUrl(kind) {
     const key = String(kind || '').toLowerCase();
-    if (key === 'camp') return CAMP_ART_FILES.core;
+    if (key === 'camp') return CAMP_ART_FILES.isoHearthLv1;
     if (CAMP_ART_FILES[key]) return CAMP_ART_FILES[key];
     return CAMP_ART_FILES.facility;
 }
@@ -79,12 +145,16 @@ function renderArtImg(src, size, cls = '', alt = '') {
     return `<img${clsAttr} src="${escapeAttr(src)}" width="${size}" height="${size}" alt="${escapeAttr(alt)}" decoding="async" draggable="false">`;
 }
 
-export function buildingArtImg(buildingId, category, size = 48, cls = '') {
-    return renderArtImg(getBuildingArtUrl(buildingId, category), size, cls);
+export function isoBuildingArtImg(buildingId, level = 1, category = 'facility', size = 124, cls = '', alt = '') {
+    return renderArtImg(getBuildingIsoArtUrl(buildingId, level, category), size, cls, alt);
+}
+
+export function buildingArtImg(buildingId, category, size = 48, cls = '', level = 1) {
+    return renderArtImg(getBuildingArtUrl(buildingId, category, level), size, cls);
 }
 
 export function tileArtImg(kind, size = 48, cls = '') {
-    const src = kind === 'locked' ? CAMP_ART_FILES.lock : CAMP_ART_FILES.empty;
+    const src = kind === 'locked' ? CAMP_ART_FILES.isoLockedPad : (kind === 'construction' ? CAMP_ART_FILES.isoConstruction : CAMP_ART_FILES.empty);
     return renderArtImg(src, size, cls);
 }
 

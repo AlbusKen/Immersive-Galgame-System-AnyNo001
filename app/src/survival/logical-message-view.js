@@ -2,13 +2,27 @@
 // 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
 
 const THINK_BLOCK_RE = /<(?:think|thinking)\b[^>]*>[\s\S]*?<\/(?:think|thinking)\s*>/gi;
+const CONTENT_WRAPPER_RE = /<\/?(?:content|start)\b[^>]*>/gi;
+const SURV_TAG_DISPLAY_RE = /\[surv:(?:time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve)\|[^\]]*\]/gi;
+// 若 AI 偶发输出 4 栏 [igs-char:角色|表情|服装|对白] 或 [igs-thought:角色|表情|服装|心里话]，
+// 在未启用衣柜时统一规整为 IGS 解析器 100% 识别的 3 栏格式，确保角色大立绘稳定上台且不漏出“服装|”前缀。
+const FOUR_COL_CHAR_TAG_RE = /\[igs-(char|thought):([^|\]]+)\|([^|\]]*)\|[^|\]]+\|([^\]]+)\]/gi;
 
-// 阅读器展示文本剥离成对的 <think>/<thinking> 思考块；保留原始 body 给标签与账本扫描。
-// 若剥离后无任何正文（模型全段写在思考块里），回退保留原文避免误报 no-readable-text。
+export function normalizeLegacyFourColIgsTags(raw) {
+    return String(raw ?? '').replace(FOUR_COL_CHAR_TAG_RE, '[igs-$1:$2|$3|$4]');
+}
+
+// 阅读器展示文本剥离成对的 <think>/<thinking> 思考块、<content>/<start> 包装标签与 [surv:...] 系统标签；
+// 保留原始 body 给标签与账本扫描。若剥离后无任何正文，回退保留原文避免误报 no-readable-text。
 export function stripThinkBlocksForReader(raw) {
     const source = String(raw ?? '');
     if (!source) return '';
-    const stripped = source.replace(THINK_BLOCK_RE, '').trim();
+    const stripped = normalizeLegacyFourColIgsTags(source)
+        .replace(THINK_BLOCK_RE, '')
+        .replace(CONTENT_WRAPPER_RE, '')
+        .replace(SURV_TAG_DISPLAY_RE, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
     return stripped || source;
 }
 
@@ -19,7 +33,7 @@ export function toLogicalMessageView(turn) {
     const ordinal = Number(turn.ordinal);
     if (!Number.isInteger(ordinal) || ordinal < 1) return null;
     const input = String(turn.input ?? '');
-    const body = String(turn.body ?? '');
+    const body = normalizeLegacyFourColIgsTags(turn.body ?? '');
     const displayBody = stripThinkBlocksForReader(body);
     return Object.freeze({
         ordinal,
@@ -125,7 +139,7 @@ export function toCurrentReaderMessage(snapshot) {
         };
     }
     const last = projected.messages[projected.messages.length - 1];
-    const currentBody = projected.currentBody;
+    const currentBody = normalizeLegacyFourColIgsTags(projected.currentBody);
     const displayCurrent = stripThinkBlocksForReader(currentBody);
     const message = currentBody && currentBody !== last.body
         ? Object.freeze({ ...last, body: currentBody, text: displayCurrent, rawHtml: displayCurrent, visibleText: displayCurrent })

@@ -7,6 +7,7 @@
 
 import { extractJournalLineage } from './turn-journal/lineage.js';
 import { collectPendingDraftsForSnapshot } from './turn-composer.js';
+import { buildSurvivalStarterCombatRecords } from './survival-starter-deck.js';
 
 export const JOURNAL_TABLE_KINDS = Object.freeze(['profile', 'ledger', 'attribute', 'stats', 'points']);
 const ALLOWED_KINDS = new Set(JOURNAL_TABLE_KINDS);
@@ -52,6 +53,9 @@ export function createTurnJournalTables(source, drafts, options = {}) {
         ? options.kinds.filter((k) => ALLOWED_KINDS.has(k))
         : [...JOURNAL_TABLE_KINDS];
     const kindSet = new Set(allowedKinds);
+    const resolveUserName = typeof options.userName === 'function'
+        ? () => { try { return String(options.userName() || '').trim(); } catch { return ''; } }
+        : () => String(options.userName || '').trim();
 
     let tableVersion = 1;
     let exportRef = {};
@@ -143,6 +147,7 @@ export function createTurnJournalTables(source, drafts, options = {}) {
 
     const client = {
         version: () => tableVersion,
+        stats: { exports: 0 },
         readTables: () => ({ ok: true, data: exportRef }),
         readSheets: () => ({ ok: true, sheets: [] }),
         invalidate: () => {
@@ -200,13 +205,50 @@ export function createTurnJournalTables(source, drafts, options = {}) {
         const lineage = extractJournalLineage(snap.turns || []);
         const published = makeEmptyBuckets();
         const seenPublished = Object.fromEntries(JOURNAL_TABLE_KINDS.map((k) => [k, new Set()]));
+        let startOp = null;
 
         for (const entry of lineage.entries) {
             for (const op of entry.validOps) {
+                if (!startOp && op && op.op === 'start') {
+                    startOp = op;
+                }
                 const extracted = collectOpEntries(op);
                 if (!extracted) continue;
                 for (const rec of extracted.list) {
                     pushDedup(published[extracted.table], seenPublished[extracted.table], rec, false);
+                }
+            }
+        }
+
+        // 若当前血统已发布 survival start op，确定性派生主角的初始职业、20 张废土起始卡组与六维初始化（version: 0），
+        // 零额外正文/prompt 开销且天然兼容回退与已有存档；任何后续已发布的显式档案/属性记录都会自动覆盖。
+        if (startOp) {
+            const seeded = buildSurvivalStarterCombatRecords(startOp, {
+                userName: resolveUserName(),
+                createdAt: 1,
+            });
+            if (seeded.ok) {
+                const existingProfileIds = new Set(published.profile.map((p) => p && p.id).filter(Boolean));
+                const existingDeckNames = new Set(
+                    published.profile
+                        .filter((p) => p && (p.kind === 'deck-character' || p.definition?.kind === 'deck-character'))
+                        .map((p) => String(p.definition?.name || '').trim())
+                        .filter(Boolean),
+                );
+                for (const prof of seeded.profiles) {
+                    if (existingProfileIds.has(prof.id)) continue;
+                    if (prof.kind === 'deck-character' && existingDeckNames.has(String(prof.definition?.name || '').trim())) continue;
+                    pushDedup(published.profile, seenPublished.profile, prof, false);
+                }
+                const existingAttrBases = new Set(
+                    published.attribute
+                        .filter((a) => a && (a.type === 'init' || a.type === 'hero-base'))
+                        .map((a) => a.character)
+                        .filter(Boolean),
+                );
+                for (const attr of seeded.attributes) {
+                    if (existingAttrBases.has(attr.character)) continue;
+                    pushDedup(published.attribute, seenPublished.attribute, attr, false);
                 }
             }
         }

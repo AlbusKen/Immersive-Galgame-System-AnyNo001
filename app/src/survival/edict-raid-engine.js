@@ -167,7 +167,7 @@ export function registerTimelineRaids(state, config, dueNodes = [], { sessionId 
 }
 
 export function buildRaidCombatEncounter(state, raid, config) {
-    const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member' && s.id !== 'lead');
     const allies = [];
     for (const m of members) {
         const built = buildSurvivorSkillCharacter(m);

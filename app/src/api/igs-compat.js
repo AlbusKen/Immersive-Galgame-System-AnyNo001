@@ -138,6 +138,7 @@ export function createIgsCompatApi(app) {
                 ...readerPayload,
                 render: refreshed.render,
                 scene: refreshed.scene,
+                ...(options && options.skipTitle === true ? { skipTitle: true } : {}),
             });
             return openReaderUi(app, {
                 ...payload,

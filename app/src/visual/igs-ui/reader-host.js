@@ -411,6 +411,7 @@ export function createIgsReaderHost(options = {}) {
     let moodAutoFloorWaiting = '';
     let embeddedStoryObserver = null;
     let embeddedStoryTimer = null;
+    const zeroLayerMode = options.zeroLayerMode === true;
     const streamObserver = createChatStreamObserver({
         global: options.global || globalThis,
         getDocument: () => resolveEmbeddedDocument(state.activeReader),
@@ -769,6 +770,7 @@ export function createIgsReaderHost(options = {}) {
             rerenderSettings();
         },
         closeReader,
+        refreshCurrentScene: () => (state.activeReader ? rerenderActiveReader() : null),
         closeSettings,
         getState,
         destroy,
@@ -980,11 +982,11 @@ export function createIgsReaderHost(options = {}) {
         syncSettingsStagePause();
         syncStatusHudSubscription();
         if (isEmbeddedReaderMode(nextMode)) {
-            streamObserver.start();
+            if (!zeroLayerMode) streamObserver.start();
             startEmbeddedStoryWatch();
         } else {
             stopEmbeddedStoryWatch();
-            if (followsHostReply(nextMode)) streamObserver.start();
+            if (!zeroLayerMode && followsHostReply(nextMode)) streamObserver.start();
             else streamObserver.stop();
         }
 
@@ -1365,6 +1367,7 @@ export function createIgsReaderHost(options = {}) {
     function closeReader(closeOptions = {}) {
         const current = state.activeReader;
         if (!current) return { ok: true, reason: 'reader-not-open' };
+        const closedMode = current.mode;
         current.replyRecoveryController?.abort();
         if (closeOptions.keepSettings !== true) {
             const closed = closeSettings();
@@ -1428,6 +1431,9 @@ export function createIgsReaderHost(options = {}) {
         unmountNode(current.dom && current.dom.root);
         state.activeReader = null;
         wakeRecoveringOperations(options.global || globalThis);
+        if (closeOptions.keepFullscreen !== true && closeOptions.silent !== true && typeof options.onReaderClosed === 'function') {
+            try { options.onReaderClosed({ mode: closedMode, reason: closeOptions.reason || 'close' }); } catch (_) { /* ignore */ }
+        }
         return { ok: true };
     }
 
@@ -1503,6 +1509,7 @@ export function createIgsReaderHost(options = {}) {
     }
 
     function handleChatStreamActivity() {
+        if (zeroLayerMode) return;
         const current = state.activeReader;
         if (!current || !tracksHostReply(current.mode)) return;
         // 正在读旧楼且不是自己发的：不拉回最新，只提示一句。
@@ -1606,6 +1613,7 @@ export function createIgsReaderHost(options = {}) {
     // 观察器只在“稳定”后调用一次：读取最新 AI 消息并原地换源。
     // 流式 token 期间不解析正文、不收集图片，避免酒馆卡顿与页面抖动。
     async function handleChatStreamStable(settled) {
+        if (zeroLayerMode) return true;
         const current = state.activeReader;
         if (!current || !tracksHostReply(current.mode)) return true;
         if (!streamObserver.hasGenerationSettled()) return false;
@@ -1766,6 +1774,24 @@ export function createIgsReaderHost(options = {}) {
 
     function showReplyFailure(current, kind) {
         if (state.activeReader !== current) return;
+        // 零层模式或宿主未提供 resumeReply：绝不触发物理 continue/regenerate 恢复流，避免弹出「零层模式下禁止物理写入（resumeReply...）」。
+        if (zeroLayerMode || typeof options.resumeReply !== 'function') {
+            current.replyRecoveryController?.abort();
+            pendingReplyMessage = null;
+            streamObserver.cancelPending();
+            stopReplyWatchdog();
+            current.streamPhase = 'idle';
+            wakeRecoveringOperations(options.global || globalThis);
+            current.awaitingReply = false;
+            const overlay = current.dom && current.dom.overlay;
+            if (overlay && overlay.classList) overlay.classList.remove('igs-awaiting-reply');
+            const mount = current.dom && current.dom.embeddedMount;
+            const host = mount && mount.host;
+            if (host && host.removeAttribute) host.removeAttribute('data-igs-embedded-loading');
+            waitStage.close();
+            if (current.dom && current.dom.root && current.dom.root.style) current.dom.root.style.display = '';
+            return;
+        }
         if (kind !== 'stopped') {
             current.streamPhase = 'streaming';
             current.awaitingReply = true;
@@ -1881,14 +1907,14 @@ export function createIgsReaderHost(options = {}) {
             current.imagePolling = false;
             current.streamBaselineRaw = String(current.mountBaselineRaw || '');
             current.replyBaselineMessageId = current.contentMessageId;
-            if (!observed) streamObserver.prepareForReply();
+            if (!observed && !zeroLayerMode) streamObserver.prepareForReply();
         }
         current.streamPhase = 'streaming';
         current.awaitingReply = true;
         const overlay = current.dom && current.dom.overlay;
         if (overlay && overlay.classList) overlay.classList.add('igs-awaiting-reply');
         mountWaitStage(current);
-        startReplyWatchdog();
+        if (!zeroLayerMode) startReplyWatchdog();
     }
 
     // 等待中兜底：生成结束信号丢了时等待层会一直轮台词。每几秒看一眼，新 AI 楼已落地就补一次稳定处理。
@@ -1896,7 +1922,7 @@ export function createIgsReaderHost(options = {}) {
     // 计时器变量声明在上面 return host 之前：写在 return 之后会被压缩器当死代码删掉，线上报 cl is not defined。
 
     function startReplyWatchdog() {
-        if (replyWatchdog != null) return;
+        if (zeroLayerMode || replyWatchdog != null) return;
         const timers = options.global || globalThis;
         if (typeof timers.setInterval !== 'function') return;
         replyWatchdog = timers.setInterval(checkReplyLanded, 4000);
@@ -1929,14 +1955,14 @@ export function createIgsReaderHost(options = {}) {
             current.imagePolling = false;
             current.streamBaselineRaw = String(current.mountBaselineRaw || '');
             current.replyBaselineMessageId = current.contentMessageId;
-            if (!observed) streamObserver.prepareForReply();
+            if (!observed && !zeroLayerMode) streamObserver.prepareForReply();
         }
         current.streamPhase = 'streaming';
         current.turnOffset = 0;
         mount.host.setAttribute('data-igs-embedded-loading', '1');
         if (current.dom.root && current.dom.root.style) current.dom.root.style.display = 'none';
         mountWaitStage(current, { embedded: true });
-        startReplyWatchdog();
+        if (!zeroLayerMode) startReplyWatchdog();
     }
 
     function exitEmbeddedLoading() {
@@ -1998,7 +2024,7 @@ export function createIgsReaderHost(options = {}) {
             if (!current.dom.embeddedMount) {
                 current.dom.embeddedMount = mountEmbeddedRoot(doc, root, current.payload.message, current.mountMessageId);
             }
-            streamObserver.start();
+            if (!zeroLayerMode) streamObserver.start();
             startEmbeddedStoryWatch();
             return;
         }
@@ -2013,13 +2039,13 @@ export function createIgsReaderHost(options = {}) {
             current.dom.embeddedMount = null;
             if (turnIndexPanel?.isOpen()) turnIndexPanel.open(current.dom.overlay);
             if (followsHostReply(mode)) {
-                streamObserver.start();
+                if (!zeroLayerMode) streamObserver.start();
                 if (wasStreaming) enterReplyWait(current);
             } else streamObserver.stop();
             return;
         }
         if (followsHostReply(mode)) {
-            streamObserver.start();
+            if (!zeroLayerMode) streamObserver.start();
             return;
         }
         streamObserver.stop();
@@ -2139,15 +2165,32 @@ export function createIgsReaderHost(options = {}) {
             ? options.typeAndSend
             : async () => ({ ok: false, reason: 'missing-send-handler' });
         let result;
-        result = await recoverOperation(async () => await send(nextText) || { ok: true }, {
-            signal: readerRecoveryController.signal,
-            isActive: () => state.activeReader === current, global: options.global || globalThis,
-        });
+        if (zeroLayerMode) {
+            try {
+                result = (await send(nextText)) || { ok: true };
+            } catch (err) {
+                result = { ok: false, reason: 'submit-exception', message: String(err?.message || err || '发送失败') };
+            }
+        } else {
+            result = await recoverOperation(async () => await send(nextText) || { ok: true }, {
+                signal: readerRecoveryController.signal,
+                isActive: () => state.activeReader === current, global: options.global || globalThis,
+            });
+        }
         if (state.activeReader !== current) return { ok: result.ok !== false, sent: result.ok !== false, text: nextText, result };
         if (result.ok === false) {
-            showReplyFailure(current, 'send');
+            if (zeroLayerMode) {
+                exitEmbeddedLoading();
+                writeToast(result.guidance || result.message || result.reason || '发送失败');
+            } else {
+                showReplyFailure(current, 'send');
+            }
         } else {
-            if (current.streamPhase === 'streaming') streamObserver.noteActivity();
+            if (zeroLayerMode) {
+                if (current.streamPhase === 'streaming') exitEmbeddedLoading();
+            } else if (current.streamPhase === 'streaming') {
+                streamObserver.noteActivity();
+            }
             current.inputValue = '';
         }
         // 漫画模式：发出去后输入框收起，新回复到了再出来。
@@ -4469,6 +4512,9 @@ ${row.key}`;
             return { ...result, skipMessage: message };
         };
         const service = options.illustrations;
+        if (typeof options.isIllustrationEnabled === 'function' && !options.isIllustrationEnabled()) {
+            return skip({ ok: true, reason: 'feature-disabled' }, '插图与 CG 功能已默认关闭');
+        }
         if (!service || (reroll ? typeof service.rerollFloor !== 'function' : typeof service.processMessage !== 'function')) {
             return skip({ ok: false, reason: 'service-unavailable' }, '插图已跳过：插图服务未就绪');
         }
@@ -4492,6 +4538,9 @@ ${row.key}`;
                 'nothing-missing': '本楼插图都已生成',
                 'not-selected': (result && result.why) || '本楼不需要插图',
             };
+            if (result && result.reason === 'feature-disabled') {
+                return skip({ ok: true, reason: 'feature-disabled' }, '插图与 CG 功能已默认关闭');
+            }
             if (!result || !result.ok) {
                 feedback('error', `插图生成失败：${(result && result.error) || '未返回具体原因'}`);
             } else if (skipped[result.reason]) {
@@ -4547,6 +4596,9 @@ ${row.key}`;
                 'not-eligible': '当前楼层不是最新的非空 AI 回复',
                 'nothing-missing': '本楼已有可用素材，或时段差分已跳过、已丢弃，无需重复生成',
             };
+            if (result && result.reason === 'feature-disabled') {
+                return skip({ ok: true, reason: 'feature-disabled' }, '插图与 CG 素材补全已默认关闭');
+            }
             if (!result || !result.ok) {
                 feedback('error', `补全素材失败：${result && result.error || '素材生成失败（未返回具体原因）'}`);
             } else if (result.reason === 'already-decided') {
@@ -5021,6 +5073,18 @@ ${row.key}`;
                 favorData = live ? Boolean(live.people && live.people.length) : Boolean(usesTables && resolveStatusHudPicks(statusHud, readResult, tableData.parsed()).length);
             } catch (_) { favorData = false; }
             if (composed && favorData) composed.favorData = true;
+            if (typeof options.enrichStatusHud === 'function') {
+                try {
+                    const enriched = options.enrichStatusHud(composed, {
+                        speaker,
+                        emotion,
+                        sceneInfo: info,
+                        isNarration,
+                        mode: (state.activeReader && state.activeReader.mode) || payload.mode || 'web',
+                    });
+                    if (enriched && typeof enriched === 'object') return enriched;
+                } catch (_) { /* ignore */ }
+            }
             return composed;
         };
         const readStatusHudTables = () => tableData.read();
@@ -5630,7 +5694,7 @@ ${row.key}`;
             // _sceneAssets 是整份有效素材库，只读不改；跟着整份深拷贝会让翻页随素材库变大而变慢。
             readerSettings: sceneDialogSkin(cloneReaderSettingsShallowAssets(readerSettings), statusSceneInfo.location),
             input: {
-                placeholder: '输入内容后按 Enter 发送',
+                placeholder: (typeof options.resolveInputPlaceholder === 'function' ? options.resolveInputPlaceholder() : '') || '输入内容后按 Enter 发送',
                 enterSends: true,
                 shiftEnterSends: false,
             },
@@ -6274,6 +6338,12 @@ ${row.key}`;
     }
 
     function resolveLiveMessageElement(doc, messageId) {
+        if (typeof options.resolveEmbeddedMessageElement === 'function') {
+            try {
+                const custom = options.resolveEmbeddedMessageElement(doc, messageId);
+                if (custom) return custom;
+            } catch (_) { /* fallback to default query */ }
+        }
         if (doc && messageId != null && typeof doc.querySelector === 'function') {
             const found = doc.querySelector(`#chat .mes[mesid="${messageId}"]`)
                 || doc.querySelector(`#chat .mes[data-mesid="${messageId}"]`);
@@ -6287,6 +6357,7 @@ ${row.key}`;
     // 每楼每次刷新页面只试一次，失败也不反复重试；同一时间只画一楼，不和工具栏手动出图抢。
     function backfillOldFloor(current) {
         if (!current || !current.progressArmed || current.titleGate || backfillBusy || current.illustrationPending) return;
+        if (typeof options.isIllustrationEnabled === 'function' && !options.isIllustrationEnabled()) return;
         const service = options.illustrations;
         if (!service || typeof service.processMessage !== 'function') return;
         const target = readManualFloor(current);
@@ -6298,6 +6369,7 @@ ${row.key}`;
         setIllustrationPending(current, true);
         Promise.resolve().then(() => service.processMessage(Number(target.messageId), { backfill: true }))
             .then((result) => {
+                if (result && result.reason === 'feature-disabled') return;
                 if (result && result.ok && result.count) imageNotice('success', `第 ${target.messageId} 楼已补全 ${result.count} 张插图`);
                 else if (result && !result.ok) imageNotice('error', `第 ${target.messageId} 楼插图补全失败：${result.error || '未返回具体原因'}`);
             })

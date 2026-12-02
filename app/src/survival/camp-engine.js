@@ -118,6 +118,13 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
     }
 
     const camp = {
+        established: true,
+        baseFound: true,
+        pendingBonusResources: null,
+        name: String(scenario?.name || '灰烬避难所'),
+        terrainNote: String(scenario?.description || ''),
+        initialSummary: '',
+        establishedDay: 1,
         baseUnlockedRing: Number.isInteger(scenario?.unlockedRing) ? scenario.unlockedRing : 1,
         unlockedRing: Number.isInteger(scenario?.unlockedRing) ? scenario.unlockedRing : 1,
         resources,
@@ -135,6 +142,7 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
         healPower: 0,
         moraleBonus: 0,
         wallLevel: 0,
+        incidents: [],
         ops: [],
     };
     recomputeCampDerived(camp, config);
@@ -558,6 +566,159 @@ export function applyBodyResourceTags(camp, config, tags = []) {
     return { ok: true, applied, diagnostics };
 }
 
+const MORALE_WORD_DELTAS = Object.freeze({
+    大涨: 12,
+    鼓舞: 8,
+    上升: 5,
+    微涨: 3,
+    微降: -3,
+    下降: -6,
+    动摇: -8,
+    暴跌: -15,
+});
+
+// 解析并应用 [surv:morale|±N|原因] 标签（单回合钳制在 [-25, +20]，士气保持 0..100）
+export function applyBodyMoraleTags(camp, config, tags = []) {
+    const applied = [];
+    const diagnostics = [];
+    if (!camp) return { ok: true, applied, diagnostics };
+    let netUsed = 0;
+
+    for (const tag of Array.isArray(tags) ? tags : []) {
+        if (tag && typeof tag === 'object' && tag.kind && tag.kind !== 'morale') continue;
+        const parts = Array.isArray(tag?.parts)
+            ? tag.parts
+            : String(tag || '').replace(/^\[surv:morale\|/i, '').replace(/\]$/, '').split('|').map((s) => s.trim());
+        const rawSpec = String(parts[0] || '').trim();
+        let rawDelta = Number(rawSpec);
+        if (!Number.isFinite(rawDelta)) {
+            rawDelta = MORALE_WORD_DELTAS[rawSpec] ?? NaN;
+        }
+        if (!Number.isFinite(rawDelta) || rawDelta === 0) {
+            diagnostics.push({ code: 'morale-tag-invalid', tag: tag?.raw || String(tag), message: `非法士气变动值：${rawSpec}` });
+            continue;
+        }
+        const remainingPos = Math.max(0, 20 - Math.max(0, netUsed));
+        const remainingNeg = Math.max(0, 25 - Math.max(0, -netUsed));
+        let granted = rawDelta > 0 ? Math.min(rawDelta, remainingPos) : -Math.min(Math.abs(rawDelta), remainingNeg);
+        granted = Math.round(granted);
+        if (granted === 0) {
+            diagnostics.push({ code: 'morale-tag-turn-cap', tag: tag?.raw || '', message: '本回合士气标签变动已达上限' });
+            continue;
+        }
+        const before = Number.isFinite(Number(camp.morale)) ? Number(camp.morale) : 60;
+        const after = clamp(Math.round(before + granted), 0, 100);
+        camp.morale = after;
+        netUsed += granted;
+        applied.push({ before, after, delta: after - before, note: String(parts[1] || '') });
+    }
+    return { ok: true, applied, diagnostics };
+}
+
+const INCIDENT_KINDS = Object.freeze({
+    rebellion: { kind: 'rebellion', title: '营地叛乱', moraleDelta: -14, threat: 26, hostile: true },
+    mutiny: { kind: 'rebellion', title: '营地叛乱', moraleDelta: -14, threat: 26, hostile: true },
+    叛乱: { kind: 'rebellion', title: '营地叛乱', moraleDelta: -14, threat: 26, hostile: true },
+    哗变: { kind: 'rebellion', title: '营地叛乱', moraleDelta: -14, threat: 26, hostile: true },
+    assassination: { kind: 'assassination', title: '暗杀突袭', moraleDelta: -10, threat: 24, hostile: true },
+    暗杀: { kind: 'assassination', title: '暗杀突袭', moraleDelta: -10, threat: 24, hostile: true },
+    偷袭: { kind: 'assassination', title: '暗杀突袭', moraleDelta: -10, threat: 24, hostile: true },
+    sabotage: { kind: 'sabotage', title: '营地破坏', moraleDelta: -8, threat: 18, hostile: false },
+    破坏: { kind: 'sabotage', title: '营地破坏', moraleDelta: -8, threat: 18, hostile: false },
+    盗窃: { kind: 'sabotage', title: '物资盗窃', moraleDelta: -8, threat: 18, hostile: false },
+});
+
+// 解析并应用 [surv:incident|rebellion/assassination/sabotage|主谋名|简述] 危机标签
+export function applyBodyIncidentTags(state, config, tags = [], ctx = {}) {
+    const applied = [];
+    const diagnostics = [];
+    if (!state?.camp) return { ok: true, applied, diagnostics };
+    if (!Array.isArray(state.camp.incidents)) state.camp.incidents = [];
+
+    for (let i = 0; i < (Array.isArray(tags) ? tags.length : 0); i += 1) {
+        const tag = tags[i];
+        if (tag && typeof tag === 'object' && tag.kind && tag.kind !== 'incident') continue;
+        const parts = Array.isArray(tag?.parts)
+            ? tag.parts
+            : String(tag || '').replace(/^\[surv:incident\|/i, '').replace(/\]$/, '').split('|').map((s) => s.trim());
+        const rawKind = String(parts[0] || '').trim().toLowerCase();
+        const spec = INCIDENT_KINDS[rawKind] || INCIDENT_KINDS[String(parts[0] || '').trim()];
+        if (!spec) {
+            diagnostics.push({ code: 'incident-unknown-kind', tag: tag?.raw || String(tag), message: `未知危机类型：${parts[0]}` });
+            continue;
+        }
+        const actorRaw = String(parts[1] || '不明叛乱者').trim().slice(0, 48);
+        const summary = String(parts[2] || `${actorRaw} 引发了${spec.title}`).trim().slice(0, 180);
+        const incidentId = `inc_${ctx.ordinal || 1}_${i + 1}_${spec.kind}`;
+
+        // 匹配主谋幸存者并同步怨恨 / 敌对 / 撤岗
+        const byId = state.survivors?.byId || {};
+        const actorSurv = byId[actorRaw] || Object.values(byId).find((s) => s && (s.name === actorRaw || s.id === actorRaw)) || null;
+        if (actorSurv && actorSurv.id !== 'lead' && actorSurv.status !== 'dead') {
+            actorSurv.grudge = true;
+            actorSurv.grudgeReason = summary;
+            if (actorSurv.dims) {
+                actorSurv.dims.好感 = clamp((Number(actorSurv.dims.好感) || 0) - (spec.hostile ? 35 : 15), -100, 100);
+            }
+            if (spec.hostile) {
+                const wasMember = actorSurv.status === 'member';
+                actorSurv.status = 'hostile';
+                if (state.camp.assignments && Object.prototype.hasOwnProperty.call(state.camp.assignments, actorSurv.id)) {
+                    delete state.camp.assignments[actorSurv.id];
+                }
+                if (wasMember) {
+                    state.camp.memberCount = Math.max(1, (Number(state.camp.memberCount) || 1) - 1);
+                }
+            }
+        }
+
+        // 士气冲击
+        const beforeMorale = Number.isFinite(Number(state.camp.morale)) ? Number(state.camp.morale) : 60;
+        state.camp.morale = clamp(beforeMorale + spec.moraleDelta, 0, 100);
+
+        // 暗杀导致主角轻伤记录；破坏损失少量废铁/食物
+        if (spec.kind === 'assassination' && byId.lead) {
+            if (!Array.isArray(byId.lead.wounds)) byId.lead.wounds = [];
+            if (!byId.lead.wounds.some((w) => w.id === incidentId)) {
+                byId.lead.wounds.push({ id: incidentId, label: `${actorRaw}暗杀擦伤`, severity: 'light', day: state.clock?.day || 1 });
+            }
+        } else if (spec.kind === 'sabotage') {
+            if (Object.prototype.hasOwnProperty.call(state.camp.resources || {}, 'scrap')) {
+                applyResourceChange(state.camp, config, 'scrap', -3);
+            }
+        }
+
+        const record = {
+            id: incidentId,
+            kind: spec.kind,
+            title: spec.title,
+            actorId: actorSurv?.id || null,
+            actorName: actorSurv?.name || actorRaw,
+            summary,
+            threat: spec.threat,
+            day: state.clock?.day || 1,
+            turnId: ctx.turnId || null,
+            status: 'active',
+        };
+        state.camp.incidents.push(record);
+        applied.push(record);
+    }
+
+    return { ok: true, applied, diagnostics };
+}
+
+export function applyIncidentResolveOp(state, config, op = {}) {
+    const list = Array.isArray(state?.camp?.incidents) ? state.camp.incidents : [];
+    const target = list.find((inc) => inc.id === op.incidentId);
+    if (!target) return { ok: false, reason: 'incident-not-found', message: `未找到危机事件：${op.incidentId}` };
+    if (target.status === 'resolved') return { ok: false, reason: 'incident-already-resolved', message: '该危机事件已平息' };
+    target.status = 'resolved';
+    target.resolution = op.resolution || 'suppressed';
+    const moraleBoost = target.resolution === 'combat-victory' ? 8 : 5;
+    state.camp.morale = clamp((Number(state.camp.morale) || 60) + moraleBoost, 0, 100);
+    return { ok: true, incident: target, moraleBoost };
+}
+
 // 执行一次跨日营地结算（封装 day-settle.js 并自动同步派工释放、袭击节点挂起/逾期自动结算与派生指标重算）
 export function settleCampDay(state, config, { sessionId = 'default-session', settledDay = 1, nextDay = settledDay + 1, difficultyId = null, getAbilityScore = null } = {}) {
     recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
@@ -591,11 +752,141 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
     return result;
 }
 
+export function getCampUnlockStatus(state) {
+    const started = Boolean(state?.started);
+    const isPrologueFlow = state?.startConfig?.prologue === true;
+    const allSurvivors = Object.values(state?.survivors?.byId || {});
+    const companions = allSurvivors.filter((s) => s && s.id !== 'lead' && s.status === 'member');
+    const companionCount = companions.length;
+    const hasCompanion = companionCount >= 1;
+    const established = state?.camp?.established === true;
+    const hasBase = Boolean(state?.camp?.baseFound === true || established);
+    const unlocked = started
+        ? (isPrologueFlow ? (hasCompanion && hasBase && established) : established)
+        : false;
+    return {
+        started,
+        isPrologueFlow,
+        companionCount,
+        companions,
+        hasCompanion,
+        hasBase,
+        established,
+        unlocked,
+    };
+}
+
+export function applyCampEstablish(state, config, payload = {}) {
+    if (!state?.camp) return { ok: false, reason: 'camp-missing', message: '营地状态尚未初始化' };
+    const campName = String(payload.campName || state.camp.name || '灰烬避难所').trim().slice(0, 64) || '灰烬避难所';
+    const terrainNote = String(payload.terrainNote || '').trim().slice(0, 180);
+    const initialSummary = String(payload.initialSummary || '').trim().slice(0, 240);
+
+    const alreadyEstablished = state.camp.established === true;
+    state.camp.baseFound = true;
+    state.camp.name = campName;
+    if (terrainNote) state.camp.terrainNote = terrainNote;
+    if (initialSummary) state.camp.initialSummary = initialSummary;
+    if (Number.isInteger(payload.unlockedRing) && payload.unlockedRing > state.camp.baseUnlockedRing) {
+        state.camp.baseUnlockedRing = payload.unlockedRing;
+    }
+
+    const unlock = getCampUnlockStatus(state);
+    if (unlock.isPrologueFlow && !unlock.hasCompanion && payload.forceUnlock !== true) {
+        if (payload.bonusResources && typeof payload.bonusResources === 'object') {
+            state.camp.pendingBonusResources = { ...payload.bonusResources };
+        }
+        state.camp.established = false;
+        return {
+            ok: true,
+            campName,
+            terrainNote,
+            initialSummary,
+            granted: {},
+            newlyEstablished: false,
+            pendingCompanion: true,
+            message: '已锁定候选根据地，找到至少 1 名同伴后即正式解锁据点建设',
+        };
+    }
+
+    state.camp.established = true;
+    if (!state.camp.establishedDay) state.camp.establishedDay = state.clock?.day || 1;
+
+    // 根据剧情初期发现补给按上限落账（仅在首次正式建营时发放，避免重放重复刷资源）
+    const granted = {};
+    const effectiveBonus = (payload.bonusResources && typeof payload.bonusResources === 'object')
+        ? payload.bonusResources
+        : (state.camp.pendingBonusResources && typeof state.camp.pendingBonusResources === 'object' ? state.camp.pendingBonusResources : null);
+    if (!alreadyEstablished && effectiveBonus) {
+        const resDefs = getResourceDefsMap(config);
+        for (const [k, v] of Object.entries(effectiveBonus)) {
+            const def = resDefs.get(k) || resolveResourceDef(config, k);
+            const amt = Number(v);
+            if (!def || !Number.isFinite(amt) || amt <= 0) continue;
+            const capped = Math.min(12, Math.round(amt));
+            applyResourceChange(state.camp, config, def.id, capped);
+            granted[def.id] = capped;
+        }
+    }
+    state.camp.pendingBonusResources = null;
+
+    // 确保核心地块火塘处于点燃状态
+    const coreLot = Object.values(state.camp.lots || {}).find((l) => l.ring === 0);
+    if (coreLot && !coreLot.building) {
+        const coreDef = (config?.buildings || []).find((b) => b.ring === 0) || null;
+        if (coreDef) coreLot.building = { buildingId: coreDef.id, level: 1 };
+    }
+    recomputeCampDerived(state.camp, config, { survivors: state.survivors });
+    return { ok: true, campName, terrainNote, initialSummary, granted, newlyEstablished: !alreadyEstablished, pendingCompanion: false };
+}
+
+export function tryCompletePendingCampEstablishment(state, config) {
+    if (!state?.camp || state.camp.established === true || state.camp.baseFound !== true) {
+        return { completed: false };
+    }
+    const unlock = getCampUnlockStatus(state);
+    if (!unlock.hasCompanion) return { completed: false };
+    const res = applyCampEstablish(state, config, {
+        campName: state.camp.name,
+        terrainNote: state.camp.terrainNote,
+        initialSummary: state.camp.initialSummary,
+        bonusResources: state.camp.pendingBonusResources,
+    });
+    return { completed: Boolean(res?.ok && res.newlyEstablished), result: res };
+}
+
 export function formatCampBrief(state, config, maxLen = 600) {
     const parts = [];
     const day = state?.clock?.day || 1;
     const slotName = state?.clock?.slotName || '清晨';
+    const lead = state?.survivors?.byId?.lead || null;
+    const leadTag = lead
+        ? `主角「${lead.name}」（${lead.roleTitle || '幸存者'}${lead.appearance ? `，${lead.appearance}` : ''}）`
+        : '';
+
+    const unlock = getCampUnlockStatus(state);
+    if (state?.camp && !unlock.unlocked) {
+        parts.push(`【序章·独自求生与建营前置】当前时间：第 ${day} 天${slotName}`);
+        if (leadTag) parts.push(leadTag);
+        if (!unlock.hasCompanion) {
+            parts.push('当前队伍：仅主角 1 人独行（尚无同伴、未建立据点），严禁凭空假设已有同伴或已有现成营地');
+        } else {
+            const compNames = unlock.companions.map((c) => c.name).join('、');
+            parts.push(`当前队伍：主角 + 同伴「${compNames}」（共 ${unlock.companionCount + 1} 人，同伴条件已达成）`);
+        }
+        if (!unlock.hasBase) {
+            parts.push('根据地任务：尚未选定可立足建立避难所的根据地');
+        } else {
+            parts.push(`根据地任务：已选定候选根据地「${state.camp.name}」（找到同伴后即可正式启用建营）`);
+        }
+        parts.push('随身系统规则：只有同时找到至少 1 名同伴并完成寻找根据地，才会解锁据点建设。当新同伴正式结伴入队时在正文末尾输出 [surv:companion|姓名|职业身份|外貌简述]（仅初次偶遇未入队用 [surv:meet|姓名|职业身份|外貌简述]）；当选定根据地决定扎营时输出 [surv:camp-establish|据点名|地貌特征|初期补给]');
+        const text = parts.join('；');
+        return text.length > maxLen ? text.slice(0, maxLen) : text;
+    }
+
     parts.push(`当前时间：第 ${day} 天${slotName}`);
+    if (state?.camp?.name) parts.push(`据点「${state.camp.name}」`);
+    if (leadTag) parts.push(leadTag);
 
     if (state?.camp) {
         const resSummary = (config?.resources || [])
@@ -610,18 +901,29 @@ export function formatCampBrief(state, config, maxLen = 600) {
         for (const lot of Object.values(state.camp.lots || {})) {
             if (lot.project) {
                 const bn = bDefs.get(lot.project.buildingId)?.name || lot.project.buildingId;
-                buildingNames.push(`${bn}(${lot.project.progress}/${lot.project.buildDays})`);
+                const noWorker = (lot.buildWorkers?.length || 0) === 0 ? '未派工' : '';
+                buildingNames.push(`${bn}(${lot.project.progress}/${lot.project.buildDays}${noWorker ? ',' + noWorker : ''})`);
             }
         }
         if (buildingNames.length) parts.push(`在建：${buildingNames.join('、')}`);
     }
 
+    const allSurvs = Object.values(state?.survivors?.byId || {});
+    const members = allSurvs.filter((s) => s.status === 'member' && s.id !== 'lead').map((s) => s.name);
+    const wilds = allSurvs.filter((s) => s.status === 'wild').map((s) => `${s.name}(好感${s.dims?.好感 ?? 0})`);
+    if (members.length) parts.push(`在营同伴：${members.join('、')}`);
+    if (wilds.length) parts.push(`在野/暂居往来(尚未正式入营定居)：${wilds.join('、')}`);
+
     const activeRaids = listPendingRaids(state);
     if (activeRaids.length) {
         parts.push(`待应对袭击：${activeRaids.map((r) => `${r.title}(威胁${r.effectiveStrength})`).join('、')}`);
     }
+    const activeIncidents = (state?.camp?.incidents || []).filter((inc) => inc.status === 'active');
+    if (activeIncidents.length) {
+        parts.push(`营地危机：${activeIncidents.map((inc) => `${inc.title}(${inc.actorName}：${inc.summary})`).join('、')}`);
+    }
 
-    const dayBrief = formatDaySettleBrief(state?.dayReports?.slice(-2) || [], 260);
+    const dayBrief = formatDaySettleBrief(state?.dayReports?.slice(-2) || [], 220);
     if (dayBrief) parts.push(dayBrief);
 
     const text = parts.join('；');

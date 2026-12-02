@@ -25,6 +25,7 @@ const TOP_LEVEL_KEYS = Object.freeze([
     'scenarios',
     'spriteKit',
     'rules',
+    'starterMembers',
 ]);
 
 function isPlainObject(v) {
@@ -730,6 +731,34 @@ export function validateSurvivalConfig(raw) {
     const scenarios = validateScenarios(raw.scenarios, resourceIds, errors);
     const spriteKit = validateSpriteKit(raw.spriteKit, errors);
     const rules = validateRules(raw.rules, resourceIds, errors);
+    const starterMembers = [];
+    if (raw.starterMembers !== undefined) {
+        if (!Array.isArray(raw.starterMembers)) {
+            addErr(errors, 'starterMembers', 'invalid-type', 'starterMembers 必须为数组');
+        } else {
+            for (let i = 0; i < raw.starterMembers.length; i += 1) {
+                const item = raw.starterMembers[i];
+                const p = `starterMembers[${i}]`;
+                if (!isPlainObject(item)) {
+                    addErr(errors, p, 'invalid-type', '初始成员条目必须为对象');
+                    continue;
+                }
+                checkAllowedKeys(item, ['id', 'name', 'roleTitle', 'appearance', 'bio', 'recipe'], p, errors);
+                const id = typeof item.id === 'string' && ID_RE.test(item.id.trim()) ? item.id.trim() : '';
+                if (!id) addErr(errors, `${p}.id`, 'invalid-id', '初始成员 id 非法');
+                const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 40) : '';
+                if (!name) addErr(errors, `${p}.name`, 'required', '初始成员缺少 name');
+                starterMembers.push({
+                    id,
+                    name,
+                    roleTitle: typeof item.roleTitle === 'string' ? item.roleTitle.trim().slice(0, 40) : '营地同伴',
+                    appearance: typeof item.appearance === 'string' ? item.appearance.trim().slice(0, 200) : '',
+                    bio: typeof item.bio === 'string' ? item.bio.trim().slice(0, 200) : '',
+                    ...(isPlainObject(item.recipe) ? { recipe: structuredClone(item.recipe) } : {}),
+                });
+            }
+        }
+    }
 
     if (errors.length > 0) {
         return {
@@ -755,6 +784,7 @@ export function validateSurvivalConfig(raw) {
             scenarios,
             spriteKit,
             rules,
+            ...(starterMembers.length ? { starterMembers } : {}),
         },
     };
 }
