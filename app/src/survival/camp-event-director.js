@@ -106,7 +106,9 @@ function sanitizeChoice(rawChoice, idx, { hasNpc = false } = {}) {
     if (!label) return null;
     const id = cleanText(rawChoice.id || `c${idx + 1}`, 32).replace(/[^a-zA-Z0-9_-]/g, '') || `c${idx + 1}`;
     const desc = cleanText(rawChoice.desc, 72) || '立即按此方案处置';
-    const outcomeText = cleanText(rawChoice.outcomeText || rawChoice.resultText || rawChoice.desc, 180);
+    const rawOutcome = cleanText(rawChoice.outcomeText || rawChoice.resultText || rawChoice.desc, 180);
+    // 剥离模型偶发附带的尾部数值括号（如“（药品+2、士气+4）”），保持纯叙事文案，数值由结算标签统一展示
+    const outcomeText = rawOutcome.replace(/[（(][^）)]*[+\-＋－]\d+[^）)]*[）)]\s*$/g, '').trim() || rawOutcome;
     const cost = sanitizeResourceMap(rawChoice.cost, { min: 0, max: 6, maxKeys: 2, positiveOnly: true });
 
     const rawEff = rawChoice.effects && typeof rawChoice.effects === 'object' ? rawChoice.effects : {};
@@ -322,7 +324,7 @@ export function buildDirectorPromptMessages({
         '1. 必须高度承接给定过往纪要里的真实人物、伏笔、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板。',
         '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
         '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）。',
-        '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。',
+        '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。storyLead 与 outcomeText 只写沉浸式画面与角色对白，严禁夹带“（药品+2）”“承接第X天”等系统注释或数值括号。',
         '5. 请精简思考、直接输出严格合法的紧凑 JSON 对象，不要输出任何解释、XML 标签或 Markdown 以外的多余文字。',
         '输出 JSON 模板：',
         '{"events":[{"kind":"npc_visit|anomaly|urgent","badgeLabel":"6字内气泡标签","title":"事件标题","memoryHook":"承接的前文线索(20字内)","storyLead":"110~180字生动现场经过与角色对白","summary":"35~60字简明摘要","npcName":"在营同伴姓名或空串","anchorHint":"npc|core|perimeter|water|medical|workshop","validDays":5,"choices":[{"id":"c1","label":"选项短标题","desc":"简短说明与代价收益","outcomeText":"45~85字选择后的生动结果反馈","cost":{"scrap":2},"effects":{"resources":{"power":1},"morale":3,"favorDelta":6,"raidWeaken":0,"craftItem":""}}],"onIgnoreNote":"暂缓或忽略时的简短收尾"}]}',

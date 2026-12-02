@@ -109754,7 +109754,7 @@ function applyEventResolveOp(state, config, op, ctx = {}) {
         participants: [ev.npcName, spawnedVisitor?.name].filter(Boolean),
         location: camp?.name || '据点',
         outcome: 'resolved',
-        tags: ['即时决策', ev.aiGenerated ? '局势演化' : (ev.kind === 'urgent' ? '突发险情' : '营地事件')],
+        tags: ['即时决策', ev.kind === 'urgent' ? '突发险情' : (ev.kind === 'npc_visit' ? '同伴往来' : '营地事件')],
         source: ev.aiGenerated ? 'ai-director-event' : 'special-event',
     });
 
@@ -112619,7 +112619,9 @@ function sanitizeChoice(rawChoice, idx, { hasNpc = false } = {}) {
     if (!label) return null;
     const id = cleanText(rawChoice.id || `c${idx + 1}`, 32).replace(/[^a-zA-Z0-9_-]/g, '') || `c${idx + 1}`;
     const desc = cleanText(rawChoice.desc, 72) || '立即按此方案处置';
-    const outcomeText = cleanText(rawChoice.outcomeText || rawChoice.resultText || rawChoice.desc, 180);
+    const rawOutcome = cleanText(rawChoice.outcomeText || rawChoice.resultText || rawChoice.desc, 180);
+    // 剥离模型偶发附带的尾部数值括号（如“（药品+2、士气+4）”），保持纯叙事文案，数值由结算标签统一展示
+    const outcomeText = rawOutcome.replace(/[（(][^）)]*[+\-＋－]\d+[^）)]*[）)]\s*$/g, '').trim() || rawOutcome;
     const cost = sanitizeResourceMap(rawChoice.cost, { min: 0, max: 6, maxKeys: 2, positiveOnly: true });
 
     const rawEff = rawChoice.effects && typeof rawChoice.effects === 'object' ? rawChoice.effects : {};
@@ -112835,7 +112837,7 @@ function buildDirectorPromptMessages({
         '1. 必须高度承接给定过往纪要里的真实人物、伏笔、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板。',
         '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
         '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）。',
-        '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。',
+        '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。storyLead 与 outcomeText 只写沉浸式画面与角色对白，严禁夹带“（药品+2）”“承接第X天”等系统注释或数值括号。',
         '5. 请精简思考、直接输出严格合法的紧凑 JSON 对象，不要输出任何解释、XML 标签或 Markdown 以外的多余文字。',
         '输出 JSON 模板：',
         '{"events":[{"kind":"npc_visit|anomaly|urgent","badgeLabel":"6字内气泡标签","title":"事件标题","memoryHook":"承接的前文线索(20字内)","storyLead":"110~180字生动现场经过与角色对白","summary":"35~60字简明摘要","npcName":"在营同伴姓名或空串","anchorHint":"npc|core|perimeter|water|medical|workshop","validDays":5,"choices":[{"id":"c1","label":"选项短标题","desc":"简短说明与代价收益","outcomeText":"45~85字选择后的生动结果反馈","cost":{"scrap":2},"effects":{"resources":{"power":1},"morale":3,"favorDelta":6,"raidWeaken":0,"craftItem":""}}],"onIgnoreNote":"暂缓或忽略时的简短收尾"}]}',
@@ -159880,7 +159882,7 @@ function formatPendingOpLabel(op, config) {
         case 'chronicle-add':
             return `纪要 · ${op.title}`;
         case 'event-spawn':
-            return `局势演化 · ${op.title || '营地事件'}`;
+            return `营地动态 · ${op.title || '新事件'}`;
         case 'event-resolve':
             return `处置事件 · ${op.eventId}`;
         case 'event-trigger':
@@ -159966,7 +159968,7 @@ function createCampPanel({
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
-    let resolvedEventOutcome = null; // { title, badgeLabel, choiceLabel, outcomeText, impactText, memoryHook }
+    let resolvedEventOutcome = null; // { title, badgeLabel, choiceLabel, outcomeText, impactText }
     let activeCornerstoneOrderId = null;
     let fullMoonModalOpen = false;
     let fullMoonAutoShown = false;
@@ -160451,16 +160453,6 @@ function createCampPanel({
             renderCurrentView();
             return;
         }
-        if (action === 'toggle-event-director') {
-            if (!eventDirector) return;
-            const next = eventDirector.setEnabled(!eventDirector.isEnabled());
-            showToast(next ? '事件导演已开启：后台将定期静默预演后续事件' : '事件导演已暂停：仅使用原生营地事件', 'info');
-            if (next && lastView?.ok) {
-                triggerSilentEventPrefetch(lastView, { force: eventDirector.getStatus(lastView.preview).readyCount === 0 });
-            }
-            renderCurrentView();
-            return;
-        }
         if (action === 'open-special-event') {
             const eventId = target.getAttribute('data-event-id');
             const preview = lastView?.preview;
@@ -160510,7 +160502,6 @@ function createCampPanel({
                     choiceLabel: choiceBefore.label,
                     outcomeText: String(choiceBefore.outcomeText).trim(),
                     impactText: chr?.impact || '',
-                    memoryHook: evBefore?.memoryHook || '',
                 };
                 renderCurrentView();
             }
@@ -162441,13 +162432,12 @@ function createCampPanel({
                 <div class="igs-camp-event-modal">
                   <div class="igs-camp-section-head igs-camp-modal-head">
                     <div class="igs-camp-section-title">
-                      <span class="igs-camp-tag" data-tone="good">✦ 处置落定</span>
+                      <span class="igs-camp-tag" data-tone="good">处置落定</span>
                       <span>${escapeHtml(out.title)}</span>
                     </div>
                     <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-event-outcome">× 关闭</button>
                   </div>
                   <div style="padding:16px;display:flex;flex-direction:column;gap:12px;">
-                    ${out.memoryHook ? `<div class="igs-camp-event-hook">✦ 承接 · ${escapeHtml(out.memoryHook)}</div>` : ''}
                     <div class="igs-camp-event-outcome-card">
                       <div style="font-size:12px;color:#b8d8c2;font-weight:700;">抉择：${escapeHtml(out.choiceLabel)}</div>
                       <div style="font-size:13.5px;line-height:1.7;color:#ece7dc;">${escapeHtml(out.outcomeText)}</div>
@@ -162524,13 +162514,11 @@ function createCampPanel({
               <div class="igs-camp-section-head igs-camp-modal-head">
                 <div class="igs-camp-section-title">
                   <span class="igs-camp-tag" data-tone="${kindTone}">${escapeHtml(kindLabel)}</span>
-                  ${ev.aiGenerated ? '<span class="igs-camp-tag" data-tone="good">✦ 局势演化</span>' : ''}
                   <span>${escapeHtml(ev.title)}</span>
                 </div>
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">× 关闭</button>
               </div>
               <div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
-                ${ev.memoryHook ? `<div class="igs-camp-event-hook" data-camp-event-hook="1">✦ 承接 · ${escapeHtml(ev.memoryHook)}</div>` : ''}
                 ${storyBody}
                 ${choiceButtonsHtml}
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(238,234,224,0.12);">
@@ -162807,7 +162795,6 @@ function createCampPanel({
                           getActorPosition: roaming.getActorPosition,
                           isLeadAway: leadAway,
                           quest,
-                          directorStatus: eventDirector ? eventDirector.getStatus(lastView.preview) : null,
                       })}
                     </div>
                     <div class="igs-camp-side-pane">
@@ -163077,7 +163064,6 @@ function createCampPanel({
             if (st && !st.inFlight && st.readyCount > 0 && lastView?.ok) {
                 void maybeDeployPreparedEvent(lastView).catch(() => {});
             }
-            renderCurrentView();
         });
     }
 
@@ -163700,7 +163686,6 @@ function renderRingMapHtml({
     getActorPosition = null,
     isLeadAway = false,
     quest = null,
-    directorStatus = null,
 } = {}) {
     const bDefs = getBuildingDefsMap(config);
     const layout = computeIsoLayout(camp?.lots || {});
@@ -163884,7 +163869,7 @@ function renderRingMapHtml({
             ey = Math.max(12, lc.y - 11);
         }
         const isAiEv = Boolean(ev.aiGenerated);
-        const icon = isHandling ? '▶' : (isAiEv ? '✦' : (ev.kind === 'urgent' ? '!' : '◆'));
+        const icon = isHandling ? '▶' : (ev.kind === 'urgent' ? '!' : '◆');
         const label = isHandling
             ? `处理中 · ${ev.badgeLabel || ev.title}`
             : (ev.badgeLabel || ev.title);
@@ -163978,28 +163963,6 @@ function renderRingMapHtml({
         `
         : '';
 
-    const directorPillHtml = directorStatus
-        ? (() => {
-            const on = Boolean(directorStatus.enabled);
-            const txt = !on
-                ? '事件导演 · 关'
-                : (directorStatus.inFlight
-                    ? '✦ 推演中…'
-                    : `✦ 预演就绪 ${Number(directorStatus.readyCount) || 0}`);
-            const tip = !on
-                ? '点击开启后台静默事件预演'
-                : (directorStatus.inFlight
-                    ? '正结合近期记忆静默预生成后续事件'
-                    : (directorStatus.titles?.length
-                        ? `已静默备好：${directorStatus.titles.join(' / ')}（点击切换开关）`
-                        : '每隔数日静默预生成贴合剧情的营地事件（点击切换开关）'));
-            return `
-              <span class="igs-legend-sep" aria-hidden="true"></span>
-              <button type="button" class="igs-camp-cam-pill igs-camp-director-pill" data-camp-action="toggle-event-director" data-active="${on ? '1' : '0'}" data-inflight="${directorStatus.inFlight ? '1' : '0'}" title="${escapeHtml(tip)}">${escapeHtml(txt)}</button>
-            `;
-        })()
-        : '';
-
     return `
       <div class="igs-camp-map-backdrop" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
       <div class="igs-camp-map-hud-top">
@@ -164011,7 +163974,6 @@ function renderRingMapHtml({
           <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换 3D 交互透视视角">3D 纵深 · 开</button>
-          ${directorPillHtml}
         </div>
         ${questPillHtml}
       </div>
@@ -166619,38 +166581,19 @@ const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-desc {
   font-size: 11.5px; color: ${MUTED}; line-height: 1.4;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-ai-event="1"] {
-  border-color: rgba(232, 180, 92, 0.88);
-  background: linear-gradient(135deg, rgba(58, 39, 16, 0.94), rgba(22, 18, 14, 0.95));
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65), 0 0 16px rgba(232, 180, 92, 0.34);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-ai-event="1"] .igs-iso-event-dot {
-  color: #f6d38b;
-}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-story {
   font-size: 13.5px; line-height: 1.72; color: #ece7dc;
   padding: 12px 13px;
-  border: 1px solid rgba(232, 180, 92, 0.24);
-  border-left: 3px solid #e0a653;
+  border: 1px solid ${HAIR_MID};
+  border-left: 3px solid ${COPPER};
   background: rgba(20, 18, 15, 0.82);
   white-space: pre-wrap;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-hook {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 3px 9px; font-size: 11px; color: #f3d299;
-  border: 1px solid rgba(224, 166, 83, 0.42);
-  background: rgba(46, 33, 16, 0.56);
-  align-self: flex-start;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-outcome-card {
   padding: 14px; display: flex; flex-direction: column; gap: 10px;
   border: 1px solid rgba(121, 199, 147, 0.45);
   border-left: 3px solid ${GOOD};
   background: rgba(18, 28, 22, 0.86);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-director-pill[data-inflight="1"] {
-  border-color: rgba(224, 166, 83, 0.72);
-  color: #f6d38b;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-pq-line {
   font-size: 11px; color: ${BONE_SUB}; padding: 3px 7px;

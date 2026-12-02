@@ -289,7 +289,7 @@ test('4. event-spawn op 确定性重放、替换同日静态事件，并经 even
         anchorHint: 'npc',
         choices: [
             { id: 'c1', label: '接电测向', desc: '消耗电力+1锁定来源', outcomeText: '测向针稳稳指向北坡铁塔，顺手截获了铁锈帮的换班时间表！', cost: { power: 1 }, effects: { raidWeaken: 3, morale: 4, favorDelta: 6 } },
-            { id: 'c2', label: '关机静观', desc: '零消耗稳妥防范', outcomeText: '两人默默记下频段后切断电源，避免暴露据点位置。', cost: {}, effects: { morale: 1 } },
+            { id: 'c2', label: '关机静观', desc: '零消耗稳妥防范', outcomeText: '两人默默记下频段后切断电源，避免暴露据点位置。（士气+1）', cost: {}, effects: { morale: 1 } },
         ],
     }, baseState, { generatedDay: 2, index: 0 });
 
@@ -334,7 +334,8 @@ test('4. event-spawn op 确定性重放、替换同日静态事件，并经 even
     const chr = afterResolve.chronicles.find((c) => c.id === `chr_ev_res_${spawnOp.eventId}_c2`);
     assert.ok(chr, '抉择后应写入营地纪要');
     assert.ok(chr.details.includes('切断电源'), '纪要经过详情应保留 AI 撰写的 outcomeText 供后续召回');
-    assert.ok(chr.tags.includes('局势演化'));
+    assert.ok(!aiEv.choices[1].outcomeText.includes('士气+1'), 'outcomeText 尾部数值括号应自动剥离，保持纯叙事文案');
+    assert.ok(chr.tags.includes('营地事件') && !chr.tags.includes('局势演化'), '纪要标签应无缝融入原生营地标签，不露 AI 元注释');
 });
 
 test('5. NPC 自主处置文案修复：ammo_crate 不再错套旧收音机铜线天线，ai_director 有专属处置模板', () => {

@@ -813,7 +813,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         participants: [ev.npcName, spawnedVisitor?.name].filter(Boolean),
         location: camp?.name || '据点',
         outcome: 'resolved',
-        tags: ['即时决策', ev.aiGenerated ? '局势演化' : (ev.kind === 'urgent' ? '突发险情' : '营地事件')],
+        tags: ['即时决策', ev.kind === 'urgent' ? '突发险情' : (ev.kind === 'npc_visit' ? '同伴往来' : '营地事件')],
         source: ev.aiGenerated ? 'ai-director-event' : 'special-event',
     });
 
