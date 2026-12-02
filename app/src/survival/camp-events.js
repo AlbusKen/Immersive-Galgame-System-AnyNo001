@@ -788,6 +788,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     ev.status = 'resolved';
     ev.resolution = choice.label;
     ev.chosenId = choice.id;
+    ev.outcomeText = String(choice.outcomeText || '').trim();
     state.events.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
 
     const impactText = impactBits.join('、') || '稳妥处置';
@@ -796,6 +797,10 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(summaryLine);
 
+    const detailBody = choice.outcomeText
+        ? `${choice.outcomeText} 决策变动：${impactText}。`
+        : `${ev.summary || ev.title} 决策结果：${impactText}。`;
+
     appendChronicleEntry(state, {
         id: `chr_ev_res_${ev.id}_${choice.id}`,
         kind: 'event',
@@ -803,16 +808,66 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         slotName: state.clock?.slotName || '',
         title: `第${day}天·处置「${ev.badgeLabel || ev.title}」`,
         overview: `面对「${ev.title}」，营长当机立断选择「${choice.label}」。`,
-        details: `${ev.summary || ev.title} 决策结果：${impactText}。`,
+        details: detailBody,
         impact: impactText,
         participants: [ev.npcName, spawnedVisitor?.name].filter(Boolean),
         location: camp?.name || '据点',
         outcome: 'resolved',
-        tags: ['即时决策', ev.kind === 'urgent' ? '突发险情' : '营地事件'],
-        source: 'special-event',
+        tags: ['即时决策', ev.aiGenerated ? '局势演化' : (ev.kind === 'urgent' ? '突发险情' : '营地事件')],
+        source: ev.aiGenerated ? 'ai-director-event' : 'special-event',
     });
 
-    return { ok: true, event: ev, choice, impactText, spawnedVisitor };
+    return { ok: true, event: ev, choice, impactText, outcomeText: ev.outcomeText, spawnedVisitor };
+}
+
+// 注入 AI 静默导演预生成的动态事件（确定性落盘，可无缝替代当日尚未触碰的静态占位事件）
+export function applyEventSpawnOp(state, op, ctx = {}) {
+    if (!state || !state.camp) return { ok: false, reason: 'camp-unavailable', message: '营地尚未建立' };
+    if (!state.events) state.events = createInitialEventsState();
+    const targetDay = Math.max(1, Number(op.day) || state.clock?.day || 1);
+    if (state.events.byId[op.eventId]) {
+        return { ok: true, event: state.events.byId[op.eventId], alreadySpawned: true };
+    }
+
+    // 若当日刚刚随出过一条未触碰的静态模板事件，优先由这条贴合前文记忆的 AI 动态事件取代，避免同日气泡堆叠
+    for (const [existingId, existingEv] of Object.entries(state.events.byId)) {
+        if (existingEv && !existingEv.aiGenerated && existingEv.status === 'active' && Number(existingEv.day) === targetDay) {
+            delete state.events.byId[existingId];
+        }
+    }
+
+    if (!state.events.spawnedDays.includes(targetDay)) {
+        state.events.spawnedDays.push(targetDay);
+    }
+
+    const record = {
+        id: op.eventId,
+        day: targetDay,
+        expiresDay: targetDay,
+        kind: op.kind || 'anomaly',
+        code: 'ai_director',
+        aiGenerated: op.aiGenerated !== false,
+        badgeLabel: op.badgeLabel || op.title,
+        title: op.title,
+        summary: op.summary,
+        storyLead: op.storyLead || op.summary,
+        memoryHook: op.memoryHook || '',
+        anchorType: op.anchorType || 'map',
+        anchorId: op.anchorId ?? null,
+        npcId: op.npcId ?? null,
+        npcName: op.npcName || '',
+        xPct: Number.isFinite(Number(op.xPct)) ? Number(op.xPct) : 50,
+        yPct: Number.isFinite(Number(op.yPct)) ? Number(op.yPct) : 44,
+        status: 'active',
+        choices: Array.isArray(op.choices) ? op.choices.map((c) => structuredClone(c)) : [],
+        onIgnore: op.onIgnore
+            ? structuredClone(op.onIgnore)
+            : { favorDelta: 0, morale: op.kind === 'urgent' ? -3 : (op.kind === 'anomaly' ? -1 : 0), resources: null, note: `暂未处置「${op.title}」。` },
+    };
+
+    state.events.byId[op.eventId] = record;
+    state.events.ops.push({ v: 1, op: 'event-spawn', eventId: op.eventId, day: targetDay, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, event: record };
 }
 
 function applyIgnoreConsequence(state, config, ev, reasonNote = '') {
@@ -1020,6 +1075,8 @@ export function buildSpecialEventPrompt({
         `[营地特殊事件 · 第 ${day} 天 ${slotName} · ${kindName}]`,
         `事件编号：${event?.id || ''}`,
         `事件摘要：${event?.summary || event?.title || ''}`,
+        event?.storyLead && event.storyLead !== event.summary ? `现场起势（承接展开）：${event.storyLead}` : '',
+        event?.memoryHook ? `关联前文伏笔：${event.memoryHook}` : '',
         `营地士气：${camp?.morale ?? 60}/100`,
         targetNpc ? `关联角色：${targetNpc.name}（${targetNpc.roleTitle || '幸存者'}，好感 ${targetNpc.dims?.好感 ?? 0}${targetNpc.appearance ? `；外貌着装：${targetNpc.appearance}` : ''}）` : '',
         nearbyList.length ? `周围不远处还有其他人在场：${nearbyList.map((s) => `${s.name}（${s.roleTitle || '幸存者'}${s.appearance ? `，${s.appearance.slice(0, 42)}` : ''}）`).join('、')}，若有动静可能自然凑过来搭话或帮忙。` : '',

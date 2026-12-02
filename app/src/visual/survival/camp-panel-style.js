@@ -848,8 +848,8 @@ export const CAMP_PANEL_CSS = `
   font-weight: 700;
 }
 
-/* 地图探险与事件浮标 */
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 14px; right: 376px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
+/* 地图探险与事件浮标（下移避开左上角信息条与事件导演胶囊） */
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 56px; right: 376px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
   border: 1px solid ${HAIR_MID}; border-left: 3px solid ${COPPER};
@@ -1601,6 +1601,39 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-desc {
   font-size: 11.5px; color: ${MUTED}; line-height: 1.4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-ai-event="1"] {
+  border-color: rgba(232, 180, 92, 0.88);
+  background: linear-gradient(135deg, rgba(58, 39, 16, 0.94), rgba(22, 18, 14, 0.95));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65), 0 0 16px rgba(232, 180, 92, 0.34);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-ai-event="1"] .igs-iso-event-dot {
+  color: #f6d38b;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-story {
+  font-size: 13.5px; line-height: 1.72; color: #ece7dc;
+  padding: 12px 13px;
+  border: 1px solid rgba(232, 180, 92, 0.24);
+  border-left: 3px solid #e0a653;
+  background: rgba(20, 18, 15, 0.82);
+  white-space: pre-wrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-hook {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; font-size: 11px; color: #f3d299;
+  border: 1px solid rgba(224, 166, 83, 0.42);
+  background: rgba(46, 33, 16, 0.56);
+  align-self: flex-start;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-outcome-card {
+  padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  border: 1px solid rgba(121, 199, 147, 0.45);
+  border-left: 3px solid ${GOOD};
+  background: rgba(18, 28, 22, 0.86);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-director-pill[data-inflight="1"] {
+  border-color: rgba(224, 166, 83, 0.72);
+  color: #f6d38b;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-pq-line {
   font-size: 11px; color: ${BONE_SUB}; padding: 3px 7px;

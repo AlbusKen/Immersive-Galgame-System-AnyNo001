@@ -26,6 +26,7 @@ import { stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
+import { createCampEventDirector } from '../survival/camp-event-director.js';
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '../survival/expedition-planner.js';
@@ -685,17 +686,19 @@ export function bootstrapIGS(options = {}) {
         draftsStore,
         getScope: resolveCurrentDraftScope,
     });
+    const resolveSyncScopeKey = () => {
+        const snap = logicalSource.getCached();
+        return snap && snap.ok === true && snap.sessionId ? `${snap.sessionId}|${snap.branchId || 'main'}` : '';
+    };
+    const safeLocalStorage = (() => {
+        try { return globalObject && globalObject.localStorage ? globalObject.localStorage : null; }
+        catch { return null; }
+    })();
     const survivorNpcChat = options.survivorNpcChat || createCampNpcInteraction({
         secondaryLlm,
         getPresetName: readSecondaryPresetName,
-        storage: (() => {
-            try { return globalObject && globalObject.localStorage ? globalObject.localStorage : null; }
-            catch { return null; }
-        })(),
-        getScopeKey: () => {
-            const snap = logicalSource.getCached();
-            return snap && snap.ok === true && snap.sessionId ? `${snap.sessionId}|${snap.branchId || 'main'}` : '';
-        },
+        storage: safeLocalStorage,
+        getScopeKey: resolveSyncScopeKey,
         getCampSummary: () => {
             const livePreview = readCachedSurvivalPreview();
             if (livePreview?.brief) return livePreview.brief;
@@ -708,6 +711,12 @@ export function bootstrapIGS(options = {}) {
                 getAbilityScore: readSurvivalAbilityScore,
             }).brief || '';
         },
+    });
+    const campEventDirector = options.campEventDirector || createCampEventDirector({
+        secondaryLlm,
+        getPresetName: readSecondaryPresetName,
+        storage: safeLocalStorage,
+        getScopeKey: resolveSyncScopeKey,
     });
     const combatOutbox = options.combatOutbox || createCombatOutbox({
         indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
@@ -864,6 +873,7 @@ export function bootstrapIGS(options = {}) {
         spriteProvider,
         spriteEditor,
         survivorNpcChat,
+        eventDirector: campEventDirector,
         turnComposer,
         readAcuTables: () => {
             try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
@@ -1888,6 +1898,7 @@ export function bootstrapIGS(options = {}) {
         if (typeof hostAdapter.setSubmitTurnHandler === 'function') hostAdapter.setSubmitTurnHandler(handler);
     };
     publicApi.getLastMemoryRecall = () => lastMemoryRecallSnapshot;
+    publicApi.eventDirector = campEventDirector;
 
     let lastObservedTurnCount = -1;
     let autoHealInFlight = false;

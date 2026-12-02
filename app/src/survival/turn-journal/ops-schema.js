@@ -258,6 +258,38 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'event-spawn': {
+        allowed: [
+            'v', 'op', 'eventId', 'day', 'kind', 'badgeLabel', 'title', 'summary', 'storyLead', 'memoryHook',
+            'anchorType', 'anchorId', 'npcId', 'npcName', 'xPct', 'yPct', 'aiGenerated', 'choices', 'onIgnore',
+        ],
+        validate(raw) {
+            if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
+            if (!Number.isInteger(raw.day) || raw.day < 1 || raw.day > 9999) return 'day';
+            if (!['urgent', 'anomaly', 'npc_visit'].includes(raw.kind)) return 'kind';
+            if (!isNonEmptyString(raw.badgeLabel, 32)) return 'badgeLabel';
+            if (!isNonEmptyString(raw.title, 64)) return 'title';
+            if (!isNonEmptyString(raw.summary, 200)) return 'summary';
+            if (!isOptionalString(raw.storyLead, 420)) return 'storyLead';
+            if (!isOptionalString(raw.memoryHook, 96)) return 'memoryHook';
+            if (raw.anchorType !== undefined && !['npc', 'lot', 'map'].includes(raw.anchorType)) return 'anchorType';
+            if (raw.anchorId !== undefined && raw.anchorId !== null && !isOptionalString(raw.anchorId, 64)) return 'anchorId';
+            if (raw.npcId !== undefined && raw.npcId !== null && !isOptionalString(raw.npcId, 64)) return 'npcId';
+            if (!isOptionalString(raw.npcName, 48)) return 'npcName';
+            if (raw.xPct !== undefined && (!Number.isFinite(raw.xPct) || raw.xPct < 0 || raw.xPct > 100)) return 'xPct';
+            if (raw.yPct !== undefined && (!Number.isFinite(raw.yPct) || raw.yPct < 0 || raw.yPct > 100)) return 'yPct';
+            if (raw.aiGenerated !== undefined && typeof raw.aiGenerated !== 'boolean') return 'aiGenerated';
+            if (!Array.isArray(raw.choices) || raw.choices.length < 1 || raw.choices.length > 4) return 'choices';
+            for (const c of raw.choices) {
+                if (!isPlainObject(c) || !isNonEmptyString(c.id, 48) || !isNonEmptyString(c.label, 48)) return 'choices';
+                if (!isOptionalString(c.desc, 120) || !isOptionalString(c.outcomeText, 240)) return 'choices';
+                if (c.cost !== undefined && !isPlainObject(c.cost)) return 'choices';
+                if (c.effects !== undefined && !isPlainObject(c.effects)) return 'choices';
+            }
+            if (raw.onIgnore !== undefined && !isPlainObject(raw.onIgnore)) return 'onIgnore';
+            return null;
+        },
+    },
     'camp-craft': {
         allowed: ['v', 'op', 'recipeId'],
         validate(raw) {

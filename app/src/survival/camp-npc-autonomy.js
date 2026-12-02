@@ -124,6 +124,51 @@ const EVENT_BEHAVIOR_SPECS = Object.freeze({
         riskWound: '暗格划伤',
         bubbleCallout: '砖窖暗格塌开了，我来看看！',
     },
+    ammo_crate: {
+        primaryTraits: ['handy', 'brave'],
+        secondaryTraits: ['dutiful'],
+        abilities: ['dex', 'str', 'int'],
+        dc: 13,
+        actionDesc: '带上撬棍与湿布小心靠近沟渠里的锈蚀铁箱，先排查引信受潮隐患再逐扣拆封',
+        greatDesc: '稳妥排除锈死卡扣隐患，清点出完好火工品零件与紧固件并悉数入库',
+        successDesc: '顺利撬开铁箱抢救出一批还能用的废铁件与工具',
+        partialDesc: '箱扣脆裂撒落了些碎渣，只抢收出几件勉强可用的零件',
+        mishapDesc: '锈铁边角突然弹开划伤了指节，折腾半天没能保住里面受潮的物件',
+        greatReward: { resources: { scrap: 4 }, morale: 3 },
+        successReward: { resources: { scrap: 2 }, morale: 1 },
+        riskWound: '锈铁划伤',
+        bubbleCallout: '沟里有个军绿铁箱，我去拆拆看！',
+    },
+    ai_director_anomaly: {
+        primaryTraits: ['handy', 'sociable', 'dutiful'],
+        secondaryTraits: ['brave', 'compassionate'],
+        abilities: ['wis', 'int', 'cha'],
+        dc: 13,
+        actionDesc: '趁营长抽不开身，主动上前稳妥排查现场动静并按据点规矩妥善周旋',
+        greatDesc: '沉着拆解了眼前的意外局面，既保住营地脸面又顺手攒下一点紧缺补给',
+        successDesc: '把眼前这桩意外稳稳压了下来，没有给据点留下后患',
+        partialDesc: '先按权宜之计把现场安抚过去，留待营长回过神来再细细复盘',
+        mishapDesc: '现场变故比预想棘手，勉强收住局势却耗了不少精力',
+        greatReward: { resources: { scrap: 2 }, morale: 3 },
+        successReward: { morale: 2 },
+        riskWound: '',
+        bubbleCallout: '那边出动静了，我先去搭把手！',
+    },
+    ai_director_urgent: {
+        primaryTraits: ['brave', 'dutiful'],
+        secondaryTraits: ['handy'],
+        abilities: ['str', 'con', 'wis'],
+        dc: 14,
+        actionDesc: '眼看营地突发急况，抓起家伙立刻顶到前面先护住设施与物资',
+        greatDesc: '果断处置化险为夷，保住了营地物资还顺手加固了受损处',
+        successDesc: '顶着压力稳住局面，把营地损失压到了最低',
+        partialDesc: '勉强挡住了第一波险情，但还是略微折损了一点精力',
+        mishapDesc: '仓促迎上急况受了点擦碰，好在没酿成更大祸患',
+        greatReward: { morale: 4 },
+        successReward: { morale: 2 },
+        riskWound: '抢险擦伤',
+        bubbleCallout: '情况紧急，我先顶上！',
+    },
     npc_visit: {
         primaryTraits: ['sociable', 'compassionate'],
         secondaryTraits: ['dutiful'],
@@ -246,9 +291,14 @@ export function deriveNpcBehaviorProfile(survivor, state = null) {
 export function getEventBehaviorSpec(ev) {
     if (!ev) return EVENT_BEHAVIOR_SPECS.filter_leak;
     if (ev.code && EVENT_BEHAVIOR_SPECS[ev.code]) return EVENT_BEHAVIOR_SPECS[ev.code];
+    if (ev.aiGenerated || ev.code === 'ai_director') {
+        if (ev.kind === 'npc_visit') return EVENT_BEHAVIOR_SPECS.npc_visit;
+        if (ev.kind === 'urgent') return EVENT_BEHAVIOR_SPECS.ai_director_urgent;
+        return EVENT_BEHAVIOR_SPECS.ai_director_anomaly;
+    }
     if (ev.kind === 'npc_visit') return EVENT_BEHAVIOR_SPECS.npc_visit;
-    if (ev.kind === 'anomaly') return EVENT_BEHAVIOR_SPECS.radio_signal;
-    return EVENT_BEHAVIOR_SPECS.filter_leak;
+    if (ev.kind === 'anomaly') return EVENT_BEHAVIOR_SPECS.ai_director_anomaly;
+    return EVENT_BEHAVIOR_SPECS.ai_director_urgent;
 }
 
 // 2. 完整自主决策 + 能力检定算法：计算每位留守 NPC 的出手意愿、筛选主处理人/协作者、掷定四档结果

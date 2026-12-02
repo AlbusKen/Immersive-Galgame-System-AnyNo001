@@ -245,6 +245,7 @@ export function renderRingMapHtml({
     getActorPosition = null,
     isLeadAway = false,
     quest = null,
+    directorStatus = null,
 } = {}) {
     const bDefs = getBuildingDefsMap(config);
     const layout = computeIsoLayout(camp?.lots || {});
@@ -427,7 +428,8 @@ export function renderRingMapHtml({
             ex = lc.x;
             ey = Math.max(12, lc.y - 11);
         }
-        const icon = isHandling ? '▶' : (ev.kind === 'urgent' ? '!' : '◆');
+        const isAiEv = Boolean(ev.aiGenerated);
+        const icon = isHandling ? '▶' : (isAiEv ? '✦' : (ev.kind === 'urgent' ? '!' : '◆'));
         const label = isHandling
             ? `处理中 · ${ev.badgeLabel || ev.title}`
             : (ev.badgeLabel || ev.title);
@@ -438,6 +440,7 @@ export function renderRingMapHtml({
             data-camp-action="${isHandling ? '' : 'open-special-event'}"
             data-event-id="${escapeHtml(ev.id)}"
             data-event-kind="${escapeHtml(ev.kind || 'anomaly')}"
+            data-ai-event="${isAiEv ? '1' : '0'}"
             data-handling="${isHandling ? '1' : '0'}"
             data-lead-away="${isLeadAway ? '1' : '0'}"
             style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!isHandling && isLeadAway ? 'opacity:0.65;' : ''}"
@@ -520,6 +523,28 @@ export function renderRingMapHtml({
         `
         : '';
 
+    const directorPillHtml = directorStatus
+        ? (() => {
+            const on = Boolean(directorStatus.enabled);
+            const txt = !on
+                ? '事件导演 · 关'
+                : (directorStatus.inFlight
+                    ? '✦ 推演中…'
+                    : `✦ 预演就绪 ${Number(directorStatus.readyCount) || 0}`);
+            const tip = !on
+                ? '点击开启后台静默事件预演'
+                : (directorStatus.inFlight
+                    ? '正结合近期记忆静默预生成后续事件'
+                    : (directorStatus.titles?.length
+                        ? `已静默备好：${directorStatus.titles.join(' / ')}（点击切换开关）`
+                        : '每隔数日静默预生成贴合剧情的营地事件（点击切换开关）'));
+            return `
+              <span class="igs-legend-sep" aria-hidden="true"></span>
+              <button type="button" class="igs-camp-cam-pill igs-camp-director-pill" data-camp-action="toggle-event-director" data-active="${on ? '1' : '0'}" data-inflight="${directorStatus.inFlight ? '1' : '0'}" title="${escapeHtml(tip)}">${escapeHtml(txt)}</button>
+            `;
+        })()
+        : '';
+
     return `
       <div class="igs-camp-map-backdrop" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
       <div class="igs-camp-map-hud-top">
@@ -531,6 +556,7 @@ export function renderRingMapHtml({
           <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换 3D 交互透视视角">3D 纵深 · 开</button>
+          ${directorPillHtml}
         </div>
         ${questPillHtml}
       </div>

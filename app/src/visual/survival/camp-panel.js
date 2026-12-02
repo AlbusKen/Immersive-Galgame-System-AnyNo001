@@ -20,6 +20,7 @@ import {
 } from '../../survival/camp-interaction.js';
 import { recallChroniclesForNpc } from '../../survival/camp-chronicles.js';
 import { buildSpecialEventPrompt, getEventChoices, listActiveSpecialEvents } from '../../survival/camp-events.js';
+import { buildEventSpawnOp } from '../../survival/camp-event-director.js';
 import { CAMP_CRAFT_RECIPES, canCraftRecipe, resolveRecipeCost } from '../../survival/camp-arsenal.js';
 import { getCornerstoneDefs, hasCornerstone, listActiveOrders } from '../../survival/camp-orders.js';
 import { deriveNpcBehaviorProfile, getEventBehaviorSpec } from '../../survival/camp-npc-autonomy.js';
@@ -240,6 +241,10 @@ export function formatPendingOpLabel(op, config) {
             return `探险归队 · ${op.expId}`;
         case 'chronicle-add':
             return `纪要 · ${op.title}`;
+        case 'event-spawn':
+            return `局势演化 · ${op.title || '营地事件'}`;
+        case 'event-resolve':
+            return `处置事件 · ${op.eventId}`;
         case 'event-trigger':
             return `事件处理 · ${op.eventId}`;
         case 'event-ignore':
@@ -298,6 +303,7 @@ export function createCampPanel({
     spriteProvider = null,
     spriteEditor = null,
     survivorNpcChat = null,
+    eventDirector = null,
     turnComposer = null,
     readAcuTables = null,
     getRecentMainTurns = null,
@@ -323,11 +329,15 @@ export function createCampPanel({
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
+    let resolvedEventOutcome = null; // { title, badgeLabel, choiceLabel, outcomeText, impactText, memoryHook }
     let activeCornerstoneOrderId = null;
     let fullMoonModalOpen = false;
     let fullMoonAutoShown = false;
     let activeHandlingEvent = null; // { id, title, badgeLabel, kind, xPct, yPct, npcId }
     let storyTurnInFlight = false;
+    let directorDeployInFlight = false;
+    const deployedDirectorDays = new Set();
+    let offDirector = null;
     let selectedExpSquad = ['lead'];
     const pendingDepartIds = new Set();
     const ledExpUi = new Map(); // expId -> { rallying, generating, needsCommand, lastReadTurnId, lastError }
@@ -436,6 +446,59 @@ export function createCampPanel({
             return global?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null;
         } catch {
             return null;
+        }
+    }
+
+    function triggerSilentEventPrefetch(view, { force = false } = {}) {
+        if (!eventDirector || typeof eventDirector.maybePrefetch !== 'function') return;
+        if (destroyed || storyTurnInFlight) return;
+        const preview = view?.preview;
+        if (!preview?.camp || preview.camp.established === false) return;
+        void eventDirector.maybePrefetch({
+            state: preview,
+            config: view?.config || null,
+            acuTableData: readSafeAcuTables(),
+            force,
+        }).catch(() => {});
+    }
+
+    async function maybeDeployPreparedEvent(view) {
+        if (!eventDirector || typeof eventDirector.consumeReadyEvent !== 'function') return false;
+        if (destroyed || directorDeployInFlight || activeEventModalId || resolvedEventOutcome || !eventDirector.isEnabled?.()) return false;
+        const preview = view?.preview;
+        if (!preview?.camp || preview.camp.established === false) return false;
+        const curDay = Number(preview.clock?.day) || 1;
+        if (curDay < 2) return false;
+        const scopeKey = view?.scope ? `${view.scope.sessionId}|${view.scope.branchId}` : 'default';
+        const dayKey = `${scopeKey}|d${curDay}`;
+        if (deployedDirectorDays.has(dayKey)) return false;
+
+        const allEvs = Object.values(preview.events?.byId || {});
+        // 当日已有 AI 事件（含已处理）或已有超过 1 个活跃 AI 事件时不再重复投放
+        if (allEvs.some((e) => e && e.aiGenerated && Number(e.day) === curDay)) {
+            deployedDirectorDays.add(dayKey);
+            return false;
+        }
+        const activeAi = listActiveSpecialEvents(preview).filter((e) => e.aiGenerated);
+        if (activeAi.length >= 1) return false;
+
+        const readyEv = eventDirector.consumeReadyEvent(preview);
+        if (!readyEv) return false;
+
+        const spawnOp = buildEventSpawnOp(readyEv, curDay);
+        if (!spawnOp) return false;
+
+        directorDeployInFlight = true;
+        deployedDirectorDays.add(dayKey);
+        try {
+            const res = await enqueueCampOp(spawnOp, '');
+            if (!res?.ok) {
+                deployedDirectorDays.delete(dayKey);
+                return false;
+            }
+            return true;
+        } finally {
+            directorDeployInFlight = false;
         }
     }
 
@@ -742,6 +805,22 @@ export function createCampPanel({
         }
         if (action === 'close-special-event') {
             activeEventModalId = null;
+            resolvedEventOutcome = null;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'close-event-outcome') {
+            resolvedEventOutcome = null;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'toggle-event-director') {
+            if (!eventDirector) return;
+            const next = eventDirector.setEnabled(!eventDirector.isEnabled());
+            showToast(next ? '事件导演已开启：后台将定期静默预演后续事件' : '事件导演已暂停：仅使用原生营地事件', 'info');
+            if (next && lastView?.ok) {
+                triggerSilentEventPrefetch(lastView, { force: eventDirector.getStatus(lastView.preview).readyCount === 0 });
+            }
             renderCurrentView();
             return;
         }
@@ -775,10 +854,27 @@ export function createCampPanel({
             const eventId = target.getAttribute('data-event-id') || activeEventModalId;
             const choiceId = target.getAttribute('data-choice-id');
             if (!eventId || !choiceId) return;
+            const evBefore = lastView?.preview?.events?.byId?.[eventId] || null;
+            const choiceBefore = evBefore ? (getEventChoices(evBefore).find((c) => c.id === choiceId) || null) : null;
             activeEventModalId = null;
-            const res = await enqueueCampOp({ v: 1, op: 'event-resolve', eventId, choiceId }, '已即时处置该事件');
+            const hasNarrativeOutcome = Boolean(choiceBefore?.outcomeText && String(choiceBefore.outcomeText).trim());
+            const res = await enqueueCampOp(
+                { v: 1, op: 'event-resolve', eventId, choiceId },
+                hasNarrativeOutcome ? '' : '已即时处置该事件',
+            );
             if (!res.ok) {
                 activeEventModalId = eventId;
+                renderCurrentView();
+            } else if (hasNarrativeOutcome) {
+                const chr = (lastView?.preview?.chronicles || []).find((c) => c && c.id === `chr_ev_res_${eventId}_${choiceId}`);
+                resolvedEventOutcome = {
+                    title: evBefore?.title || '营地事件',
+                    badgeLabel: evBefore?.badgeLabel || '',
+                    choiceLabel: choiceBefore.label,
+                    outcomeText: String(choiceBefore.outcomeText).trim(),
+                    impactText: chr?.impact || '',
+                    memoryHook: evBefore?.memoryHook || '',
+                };
                 renderCurrentView();
             }
             return;
@@ -1636,7 +1732,15 @@ export function createCampPanel({
         if (action === 'clock-advance') {
             const steps = Math.max(1, Math.min(4, Number(target.getAttribute('data-steps')) || 1));
             const reason = target.getAttribute('data-reason') || (steps === 1 ? '营地休整' : '结束今日');
-            await enqueueCampOp({ v: 1, op: 'clock', advance: steps, reason }, `${reason}（+${steps} 段）`);
+            const prevDay = Number(lastView?.preview?.clock?.day) || 1;
+            const res = await enqueueCampOp({ v: 1, op: 'clock', advance: steps, reason }, `${reason}（+${steps} 段）`);
+            if (res.ok && lastView?.ok) {
+                const nextDay = Number(lastView.preview?.clock?.day) || prevDay;
+                if (nextDay > prevDay) {
+                    await maybeDeployPreparedEvent(lastView);
+                }
+                triggerSilentEventPrefetch(lastView);
+            }
             return;
         }
         if (action === 'build-start') {
@@ -2693,6 +2797,33 @@ export function createCampPanel({
     }
 
     function renderSpecialEventModalHtml(view) {
+        if (resolvedEventOutcome && !activeEventModalId) {
+            const out = resolvedEventOutcome;
+            return `
+              <div class="igs-camp-interact-backdrop" data-camp-event-outcome-modal="1">
+                <div class="igs-camp-event-modal">
+                  <div class="igs-camp-section-head igs-camp-modal-head">
+                    <div class="igs-camp-section-title">
+                      <span class="igs-camp-tag" data-tone="good">✦ 处置落定</span>
+                      <span>${escapeHtml(out.title)}</span>
+                    </div>
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-event-outcome">× 关闭</button>
+                  </div>
+                  <div style="padding:16px;display:flex;flex-direction:column;gap:12px;">
+                    ${out.memoryHook ? `<div class="igs-camp-event-hook">✦ 承接 · ${escapeHtml(out.memoryHook)}</div>` : ''}
+                    <div class="igs-camp-event-outcome-card">
+                      <div style="font-size:12px;color:#b8d8c2;font-weight:700;">抉择：${escapeHtml(out.choiceLabel)}</div>
+                      <div style="font-size:13.5px;line-height:1.7;color:#ece7dc;">${escapeHtml(out.outcomeText)}</div>
+                      ${out.impactText ? `<div class="igs-camp-kv-row"><span class="igs-camp-tag" data-tone="accent">${escapeHtml(out.impactText)}</span></div>` : ''}
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;">
+                      <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="close-event-outcome">收下</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+        }
         if (!activeEventModalId || !view?.preview) return '';
         const ev = view.preview.events?.byId?.[activeEventModalId];
         if (!ev || ev.status !== 'active') return '';
@@ -2706,15 +2837,25 @@ export function createCampPanel({
               <div class="igs-camp-event-choices" data-camp-event-choices="1">
                 ${choices.map((ch) => {
                     let canAfford = true;
+                    const costLabels = [];
+                    const RES_NAMES = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
                     for (const [k, need] of Object.entries(ch.cost || {})) {
+                        const amt = Number(need) || 0;
+                        if (amt <= 0) continue;
                         const resKey = (k === 'medicine' || k === 'meds')
                             ? resolveCampResourceId(view.preview.camp, view.config, ['medicine', 'meds'], '药品')
                             : k;
-                        if ((Number(campRes[resKey]) || 0) + 1e-9 < (Number(need) || 0)) {
+                        const label = RES_NAMES[k] || RES_NAMES[resKey] || resKey;
+                        costLabels.push(`${label}${formatNumber(amt)}`);
+                        if ((Number(campRes[resKey]) || 0) + 1e-9 < amt) {
                             canAfford = false;
-                            break;
                         }
                     }
+                    const costBadgeHtml = ev.aiGenerated
+                        ? (costLabels.length
+                            ? `<span class="igs-camp-tag" data-tone="${canAfford ? 'accent' : 'bad'}" style="margin-left:auto;flex-shrink:0;">耗 ${escapeHtml(costLabels.join(' · '))}</span>`
+                            : '<span class="igs-camp-tag" data-tone="good" style="margin-left:auto;flex-shrink:0;">无消耗</span>')
+                        : '';
                     return `
                       <button
                         type="button"
@@ -2724,7 +2865,10 @@ export function createCampPanel({
                         data-choice-id="${escapeHtml(ch.id)}"
                         ${canAfford ? '' : 'disabled'}
                       >
-                        <span class="igs-camp-event-choice-title">${escapeHtml(ch.label)}${canAfford ? '' : '（物资不足）'}</span>
+                        <span class="igs-camp-event-choice-title" style="display:flex;align-items:center;gap:8px;width:100%;">
+                          <span>${escapeHtml(ch.label)}${canAfford ? '' : '（物资不足）'}</span>
+                          ${costBadgeHtml}
+                        </span>
                         <span class="igs-camp-event-choice-desc">${escapeHtml(ch.desc || '')}</span>
                       </button>
                     `;
@@ -2733,18 +2877,24 @@ export function createCampPanel({
             `
             : '';
 
+        const storyBody = ev.storyLead && ev.storyLead !== ev.summary
+            ? `<div class="igs-camp-event-story" data-ai-story-lead="1">${escapeHtml(ev.storyLead)}</div>`
+            : `<div style="font-size:13.5px;line-height:1.65;color:#e2e8f0;">${escapeHtml(ev.summary)}</div>`;
+
         return `
-          <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}">
+          <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}" data-ai-event="${ev.aiGenerated ? '1' : '0'}">
             <div class="igs-camp-event-modal">
               <div class="igs-camp-section-head igs-camp-modal-head">
                 <div class="igs-camp-section-title">
                   <span class="igs-camp-tag" data-tone="${kindTone}">${escapeHtml(kindLabel)}</span>
+                  ${ev.aiGenerated ? '<span class="igs-camp-tag" data-tone="good">✦ 局势演化</span>' : ''}
                   <span>${escapeHtml(ev.title)}</span>
                 </div>
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">× 关闭</button>
               </div>
               <div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
-                <div style="font-size:13.5px;line-height:1.65;color:#e2e8f0;">${escapeHtml(ev.summary)}</div>
+                ${ev.memoryHook ? `<div class="igs-camp-event-hook" data-camp-event-hook="1">✦ 承接 · ${escapeHtml(ev.memoryHook)}</div>` : ''}
+                ${storyBody}
                 ${choiceButtonsHtml}
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(238,234,224,0.12);">
                   <div style="display:flex;gap:8px;">
@@ -3020,6 +3170,7 @@ export function createCampPanel({
                           getActorPosition: roaming.getActorPosition,
                           isLeadAway: leadAway,
                           quest,
+                          directorStatus: eventDirector ? eventDirector.getStatus(lastView.preview) : null,
                       })}
                     </div>
                     <div class="igs-camp-side-pane">
@@ -3192,6 +3343,10 @@ export function createCampPanel({
         }
         if (isOpen) renderCurrentView();
         updateLauncherBadge();
+        if (isOpen && view?.ok === true && view.preview?.camp?.established !== false) {
+            void maybeDeployPreparedEvent(view).catch(() => {});
+            triggerSilentEventPrefetch(view);
+        }
         return view;
     }
 
@@ -3279,6 +3434,15 @@ export function createCampPanel({
             if (!destroyed) void refresh();
         });
     }
+    if (eventDirector && typeof eventDirector.subscribe === 'function') {
+        offDirector = eventDirector.subscribe((st) => {
+            if (destroyed || !isOpen) return;
+            if (st && !st.inFlight && st.readyCount > 0 && lastView?.ok) {
+                void maybeDeployPreparedEvent(lastView).catch(() => {});
+            }
+            renderCurrentView();
+        });
+    }
 
     function destroy() {
         if (destroyed) return;
@@ -3286,6 +3450,7 @@ export function createCampPanel({
         isOpen = false;
         interactState = null;
         activeEventModalId = null;
+        resolvedEventOutcome = null;
         activeCornerstoneOrderId = null;
         fullMoonModalOpen = false;
         for (const expId of Array.from(delegatedTimers.keys())) clearDelegatedTimer(expId);
@@ -3294,6 +3459,7 @@ export function createCampPanel({
         if (toastTimer != null) clearTimeout(toastTimer);
         if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } }
         if (typeof offDrafts === 'function') { try { offDrafts(); } catch { /* ignore */ } }
+        if (typeof offDirector === 'function') { try { offDirector(); } catch { /* ignore */ } }
         if (root) {
             root.removeEventListener('click', handleClick);
             root.removeEventListener('input', handleInput);

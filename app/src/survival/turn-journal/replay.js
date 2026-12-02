@@ -77,6 +77,7 @@ import {
     applyBodyEventResolveTags,
     applyEventIgnoreOp,
     applyEventResolveOp,
+    applyEventSpawnOp,
     applyEventTriggerOp,
     createInitialEventsState,
     rollDailySpecialEvent,
@@ -450,6 +451,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'chronicle-add') {
             return applyChronicleAddOp(state, op, ctx);
+        }
+        if (op.op === 'event-spawn') {
+            return applyEventSpawnOp(state, op, ctx);
         }
         if (op.op === 'event-trigger') {
             return applyEventTriggerOp(state, op, ctx);

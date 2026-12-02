@@ -82,6 +82,7 @@ const { stripSurvTurnTags } = require("src/survival/turn-journal/block.js");
 const { loadSurvivalConfig } = require("src/survival/config/load.js");
 const { collectPendingDraftsForSnapshot, createTurnComposer } = require("src/survival/turn-composer.js");
 const { createCampNpcInteraction } = require("src/survival/camp-npc-interaction.js");
+const { createCampEventDirector } = require("src/survival/camp-event-director.js");
 const { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
 const { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } = require("src/survival/expedition-planner.js");
@@ -726,17 +727,19 @@ function bootstrapIGS(options = {}) {
         draftsStore,
         getScope: resolveCurrentDraftScope,
     });
+    const resolveSyncScopeKey = () => {
+        const snap = logicalSource.getCached();
+        return snap && snap.ok === true && snap.sessionId ? `${snap.sessionId}|${snap.branchId || 'main'}` : '';
+    };
+    const safeLocalStorage = (() => {
+        try { return globalObject && globalObject.localStorage ? globalObject.localStorage : null; }
+        catch { return null; }
+    })();
     const survivorNpcChat = options.survivorNpcChat || createCampNpcInteraction({
         secondaryLlm,
         getPresetName: readSecondaryPresetName,
-        storage: (() => {
-            try { return globalObject && globalObject.localStorage ? globalObject.localStorage : null; }
-            catch { return null; }
-        })(),
-        getScopeKey: () => {
-            const snap = logicalSource.getCached();
-            return snap && snap.ok === true && snap.sessionId ? `${snap.sessionId}|${snap.branchId || 'main'}` : '';
-        },
+        storage: safeLocalStorage,
+        getScopeKey: resolveSyncScopeKey,
         getCampSummary: () => {
             const livePreview = readCachedSurvivalPreview();
             if (livePreview?.brief) return livePreview.brief;
@@ -749,6 +752,12 @@ function bootstrapIGS(options = {}) {
                 getAbilityScore: readSurvivalAbilityScore,
             }).brief || '';
         },
+    });
+    const campEventDirector = options.campEventDirector || createCampEventDirector({
+        secondaryLlm,
+        getPresetName: readSecondaryPresetName,
+        storage: safeLocalStorage,
+        getScopeKey: resolveSyncScopeKey,
     });
     const combatOutbox = options.combatOutbox || createCombatOutbox({
         indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
@@ -905,6 +914,7 @@ function bootstrapIGS(options = {}) {
         spriteProvider,
         spriteEditor,
         survivorNpcChat,
+        eventDirector: campEventDirector,
         turnComposer,
         readAcuTables: () => {
             try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
@@ -1929,6 +1939,7 @@ function bootstrapIGS(options = {}) {
         if (typeof hostAdapter.setSubmitTurnHandler === 'function') hostAdapter.setSubmitTurnHandler(handler);
     };
     publicApi.getLastMemoryRecall = () => lastMemoryRecallSnapshot;
+    publicApi.eventDirector = campEventDirector;
 
     let lastObservedTurnCount = -1;
     let autoHealInFlight = false;
@@ -97731,6 +97742,38 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'event-spawn': {
+        allowed: [
+            'v', 'op', 'eventId', 'day', 'kind', 'badgeLabel', 'title', 'summary', 'storyLead', 'memoryHook',
+            'anchorType', 'anchorId', 'npcId', 'npcName', 'xPct', 'yPct', 'aiGenerated', 'choices', 'onIgnore',
+        ],
+        validate(raw) {
+            if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
+            if (!Number.isInteger(raw.day) || raw.day < 1 || raw.day > 9999) return 'day';
+            if (!['urgent', 'anomaly', 'npc_visit'].includes(raw.kind)) return 'kind';
+            if (!isNonEmptyString(raw.badgeLabel, 32)) return 'badgeLabel';
+            if (!isNonEmptyString(raw.title, 64)) return 'title';
+            if (!isNonEmptyString(raw.summary, 200)) return 'summary';
+            if (!isOptionalString(raw.storyLead, 420)) return 'storyLead';
+            if (!isOptionalString(raw.memoryHook, 96)) return 'memoryHook';
+            if (raw.anchorType !== undefined && !['npc', 'lot', 'map'].includes(raw.anchorType)) return 'anchorType';
+            if (raw.anchorId !== undefined && raw.anchorId !== null && !isOptionalString(raw.anchorId, 64)) return 'anchorId';
+            if (raw.npcId !== undefined && raw.npcId !== null && !isOptionalString(raw.npcId, 64)) return 'npcId';
+            if (!isOptionalString(raw.npcName, 48)) return 'npcName';
+            if (raw.xPct !== undefined && (!Number.isFinite(raw.xPct) || raw.xPct < 0 || raw.xPct > 100)) return 'xPct';
+            if (raw.yPct !== undefined && (!Number.isFinite(raw.yPct) || raw.yPct < 0 || raw.yPct > 100)) return 'yPct';
+            if (raw.aiGenerated !== undefined && typeof raw.aiGenerated !== 'boolean') return 'aiGenerated';
+            if (!Array.isArray(raw.choices) || raw.choices.length < 1 || raw.choices.length > 4) return 'choices';
+            for (const c of raw.choices) {
+                if (!isPlainObject(c) || !isNonEmptyString(c.id, 48) || !isNonEmptyString(c.label, 48)) return 'choices';
+                if (!isOptionalString(c.desc, 120) || !isOptionalString(c.outcomeText, 240)) return 'choices';
+                if (c.cost !== undefined && !isPlainObject(c.cost)) return 'choices';
+                if (c.effects !== undefined && !isPlainObject(c.effects)) return 'choices';
+            }
+            if (raw.onIgnore !== undefined && !isPlainObject(raw.onIgnore)) return 'onIgnore';
+            return null;
+        },
+    },
     'camp-craft': {
         allowed: ['v', 'op', 'recipeId'],
         validate(raw) {
@@ -97921,7 +97964,7 @@ const { applyCornerstonePick, createInitialOrdersState, hasCornerstone } = requi
 const { applyBodyExpeditionReturnTags, applyCombatReportOp, applyExpeditionChoice, applyExpeditionDepart, applyExpeditionReturnOp, settleDueDelegatedExpeditions } = require("src/survival/expedition-planner.js");
 const { applyEdictOp, applyRaidCombatReport, applyRaidRespondOp, createInitialRaidsState } = require("src/survival/edict-raid-engine.js");
 const { appendChronicleEntry, applyBodyChronicleTags, applyChronicleAddOp, createInitialChroniclesState, formatInteractionChronicle } = require("src/survival/camp-chronicles.js");
-const { applyBodyEventResolveTags, applyEventIgnoreOp, applyEventResolveOp, applyEventTriggerOp, createInitialEventsState, rollDailySpecialEvent, settleExpiredSpecialEvents, settleLeadAwayAutonomousEvents } = require("src/survival/camp-events.js");
+const { applyBodyEventResolveTags, applyEventIgnoreOp, applyEventResolveOp, applyEventSpawnOp, applyEventTriggerOp, createInitialEventsState, rollDailySpecialEvent, settleExpiredSpecialEvents, settleLeadAwayAutonomousEvents } = require("src/survival/camp-events.js");
 const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve)\|([^\]]+)\]/gi;
 
 const DEFAULT_STARTER_COMPANIONS = Object.freeze([
@@ -98287,6 +98330,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'chronicle-add') {
             return applyChronicleAddOp(state, op, ctx);
+        }
+        if (op.op === 'event-spawn') {
+            return applyEventSpawnOp(state, op, ctx);
         }
         if (op.op === 'event-trigger') {
             return applyEventTriggerOp(state, op, ctx);
@@ -109683,6 +109729,7 @@ function applyEventResolveOp(state, config, op, ctx = {}) {
     ev.status = 'resolved';
     ev.resolution = choice.label;
     ev.chosenId = choice.id;
+    ev.outcomeText = String(choice.outcomeText || '').trim();
     state.events.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
 
     const impactText = impactBits.join('、') || '稳妥处置';
@@ -109691,6 +109738,10 @@ function applyEventResolveOp(state, config, op, ctx = {}) {
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(summaryLine);
 
+    const detailBody = choice.outcomeText
+        ? `${choice.outcomeText} 决策变动：${impactText}。`
+        : `${ev.summary || ev.title} 决策结果：${impactText}。`;
+
     appendChronicleEntry(state, {
         id: `chr_ev_res_${ev.id}_${choice.id}`,
         kind: 'event',
@@ -109698,16 +109749,66 @@ function applyEventResolveOp(state, config, op, ctx = {}) {
         slotName: state.clock?.slotName || '',
         title: `第${day}天·处置「${ev.badgeLabel || ev.title}」`,
         overview: `面对「${ev.title}」，营长当机立断选择「${choice.label}」。`,
-        details: `${ev.summary || ev.title} 决策结果：${impactText}。`,
+        details: detailBody,
         impact: impactText,
         participants: [ev.npcName, spawnedVisitor?.name].filter(Boolean),
         location: camp?.name || '据点',
         outcome: 'resolved',
-        tags: ['即时决策', ev.kind === 'urgent' ? '突发险情' : '营地事件'],
-        source: 'special-event',
+        tags: ['即时决策', ev.aiGenerated ? '局势演化' : (ev.kind === 'urgent' ? '突发险情' : '营地事件')],
+        source: ev.aiGenerated ? 'ai-director-event' : 'special-event',
     });
 
-    return { ok: true, event: ev, choice, impactText, spawnedVisitor };
+    return { ok: true, event: ev, choice, impactText, outcomeText: ev.outcomeText, spawnedVisitor };
+}
+
+// 注入 AI 静默导演预生成的动态事件（确定性落盘，可无缝替代当日尚未触碰的静态占位事件）
+function applyEventSpawnOp(state, op, ctx = {}) {
+    if (!state || !state.camp) return { ok: false, reason: 'camp-unavailable', message: '营地尚未建立' };
+    if (!state.events) state.events = createInitialEventsState();
+    const targetDay = Math.max(1, Number(op.day) || state.clock?.day || 1);
+    if (state.events.byId[op.eventId]) {
+        return { ok: true, event: state.events.byId[op.eventId], alreadySpawned: true };
+    }
+
+    // 若当日刚刚随出过一条未触碰的静态模板事件，优先由这条贴合前文记忆的 AI 动态事件取代，避免同日气泡堆叠
+    for (const [existingId, existingEv] of Object.entries(state.events.byId)) {
+        if (existingEv && !existingEv.aiGenerated && existingEv.status === 'active' && Number(existingEv.day) === targetDay) {
+            delete state.events.byId[existingId];
+        }
+    }
+
+    if (!state.events.spawnedDays.includes(targetDay)) {
+        state.events.spawnedDays.push(targetDay);
+    }
+
+    const record = {
+        id: op.eventId,
+        day: targetDay,
+        expiresDay: targetDay,
+        kind: op.kind || 'anomaly',
+        code: 'ai_director',
+        aiGenerated: op.aiGenerated !== false,
+        badgeLabel: op.badgeLabel || op.title,
+        title: op.title,
+        summary: op.summary,
+        storyLead: op.storyLead || op.summary,
+        memoryHook: op.memoryHook || '',
+        anchorType: op.anchorType || 'map',
+        anchorId: op.anchorId ?? null,
+        npcId: op.npcId ?? null,
+        npcName: op.npcName || '',
+        xPct: Number.isFinite(Number(op.xPct)) ? Number(op.xPct) : 50,
+        yPct: Number.isFinite(Number(op.yPct)) ? Number(op.yPct) : 44,
+        status: 'active',
+        choices: Array.isArray(op.choices) ? op.choices.map((c) => structuredClone(c)) : [],
+        onIgnore: op.onIgnore
+            ? structuredClone(op.onIgnore)
+            : { favorDelta: 0, morale: op.kind === 'urgent' ? -3 : (op.kind === 'anomaly' ? -1 : 0), resources: null, note: `暂未处置「${op.title}」。` },
+    };
+
+    state.events.byId[op.eventId] = record;
+    state.events.ops.push({ v: 1, op: 'event-spawn', eventId: op.eventId, day: targetDay, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, event: record };
 }
 
 function applyIgnoreConsequence(state, config, ev, reasonNote = '') {
@@ -109911,6 +110012,8 @@ function buildSpecialEventPrompt({
         `[营地特殊事件 · 第 ${day} 天 ${slotName} · ${kindName}]`,
         `事件编号：${event?.id || ''}`,
         `事件摘要：${event?.summary || event?.title || ''}`,
+        event?.storyLead && event.storyLead !== event.summary ? `现场起势（承接展开）：${event.storyLead}` : '',
+        event?.memoryHook ? `关联前文伏笔：${event.memoryHook}` : '',
         `营地士气：${camp?.morale ?? 60}/100`,
         targetNpc ? `关联角色：${targetNpc.name}（${targetNpc.roleTitle || '幸存者'}，好感 ${targetNpc.dims?.好感 ?? 0}${targetNpc.appearance ? `；外貌着装：${targetNpc.appearance}` : ''}）` : '',
         nearbyList.length ? `周围不远处还有其他人在场：${nearbyList.map((s) => `${s.name}（${s.roleTitle || '幸存者'}${s.appearance ? `，${s.appearance.slice(0, 42)}` : ''}）`).join('、')}，若有动静可能自然凑过来搭话或帮忙。` : '',
@@ -109926,6 +110029,7 @@ __igsDefine(exports, "getEventChoices", () => getEventChoices);
 __igsDefine(exports, "listActiveSpecialEvents", () => listActiveSpecialEvents);
 __igsDefine(exports, "rollDailySpecialEvent", () => rollDailySpecialEvent);
 __igsDefine(exports, "applyEventResolveOp", () => applyEventResolveOp);
+__igsDefine(exports, "applyEventSpawnOp", () => applyEventSpawnOp);
 __igsDefine(exports, "settleLeadAwayAutonomousEvents", () => settleLeadAwayAutonomousEvents);
 __igsDefine(exports, "settleExpiredSpecialEvents", () => settleExpiredSpecialEvents);
 __igsDefine(exports, "applyEventTriggerOp", () => applyEventTriggerOp);
@@ -110059,6 +110163,51 @@ const EVENT_BEHAVIOR_SPECS = Object.freeze({
         riskWound: '暗格划伤',
         bubbleCallout: '砖窖暗格塌开了，我来看看！',
     },
+    ammo_crate: {
+        primaryTraits: ['handy', 'brave'],
+        secondaryTraits: ['dutiful'],
+        abilities: ['dex', 'str', 'int'],
+        dc: 13,
+        actionDesc: '带上撬棍与湿布小心靠近沟渠里的锈蚀铁箱，先排查引信受潮隐患再逐扣拆封',
+        greatDesc: '稳妥排除锈死卡扣隐患，清点出完好火工品零件与紧固件并悉数入库',
+        successDesc: '顺利撬开铁箱抢救出一批还能用的废铁件与工具',
+        partialDesc: '箱扣脆裂撒落了些碎渣，只抢收出几件勉强可用的零件',
+        mishapDesc: '锈铁边角突然弹开划伤了指节，折腾半天没能保住里面受潮的物件',
+        greatReward: { resources: { scrap: 4 }, morale: 3 },
+        successReward: { resources: { scrap: 2 }, morale: 1 },
+        riskWound: '锈铁划伤',
+        bubbleCallout: '沟里有个军绿铁箱，我去拆拆看！',
+    },
+    ai_director_anomaly: {
+        primaryTraits: ['handy', 'sociable', 'dutiful'],
+        secondaryTraits: ['brave', 'compassionate'],
+        abilities: ['wis', 'int', 'cha'],
+        dc: 13,
+        actionDesc: '趁营长抽不开身，主动上前稳妥排查现场动静并按据点规矩妥善周旋',
+        greatDesc: '沉着拆解了眼前的意外局面，既保住营地脸面又顺手攒下一点紧缺补给',
+        successDesc: '把眼前这桩意外稳稳压了下来，没有给据点留下后患',
+        partialDesc: '先按权宜之计把现场安抚过去，留待营长回过神来再细细复盘',
+        mishapDesc: '现场变故比预想棘手，勉强收住局势却耗了不少精力',
+        greatReward: { resources: { scrap: 2 }, morale: 3 },
+        successReward: { morale: 2 },
+        riskWound: '',
+        bubbleCallout: '那边出动静了，我先去搭把手！',
+    },
+    ai_director_urgent: {
+        primaryTraits: ['brave', 'dutiful'],
+        secondaryTraits: ['handy'],
+        abilities: ['str', 'con', 'wis'],
+        dc: 14,
+        actionDesc: '眼看营地突发急况，抓起家伙立刻顶到前面先护住设施与物资',
+        greatDesc: '果断处置化险为夷，保住了营地物资还顺手加固了受损处',
+        successDesc: '顶着压力稳住局面，把营地损失压到了最低',
+        partialDesc: '勉强挡住了第一波险情，但还是略微折损了一点精力',
+        mishapDesc: '仓促迎上急况受了点擦碰，好在没酿成更大祸患',
+        greatReward: { morale: 4 },
+        successReward: { morale: 2 },
+        riskWound: '抢险擦伤',
+        bubbleCallout: '情况紧急，我先顶上！',
+    },
     npc_visit: {
         primaryTraits: ['sociable', 'compassionate'],
         secondaryTraits: ['dutiful'],
@@ -110180,9 +110329,14 @@ function deriveNpcBehaviorProfile(survivor, state = null) {
 function getEventBehaviorSpec(ev) {
     if (!ev) return EVENT_BEHAVIOR_SPECS.filter_leak;
     if (ev.code && EVENT_BEHAVIOR_SPECS[ev.code]) return EVENT_BEHAVIOR_SPECS[ev.code];
+    if (ev.aiGenerated || ev.code === 'ai_director') {
+        if (ev.kind === 'npc_visit') return EVENT_BEHAVIOR_SPECS.npc_visit;
+        if (ev.kind === 'urgent') return EVENT_BEHAVIOR_SPECS.ai_director_urgent;
+        return EVENT_BEHAVIOR_SPECS.ai_director_anomaly;
+    }
     if (ev.kind === 'npc_visit') return EVENT_BEHAVIOR_SPECS.npc_visit;
-    if (ev.kind === 'anomaly') return EVENT_BEHAVIOR_SPECS.radio_signal;
-    return EVENT_BEHAVIOR_SPECS.filter_leak;
+    if (ev.kind === 'anomaly') return EVENT_BEHAVIOR_SPECS.ai_director_anomaly;
+    return EVENT_BEHAVIOR_SPECS.ai_director_urgent;
 }
 
 // 2. 完整自主决策 + 能力检定算法：计算每位留守 NPC 的出手意愿、筛选主处理人/协作者、掷定四档结果
@@ -112357,6 +112511,669 @@ function createCampNpcInteraction({
 }
 
 __igsDefine(exports, "createCampNpcInteraction", () => createCampNpcInteraction);
+});
+__igsRegister("src/survival/camp-event-director.js", function(module, exports, require) {
+// AI 静默事件导演（Event Director）：
+// - 每隔数日（或缓冲池余量不足时），在后台通过副 API（secondaryLlm.request，独立 leaseKey）
+//   结合当前营地状态与混合记忆召回的高显著度纪要，静默预生成 2~3 个结构化动态事件存入作用域缓冲池；
+// - 玩家跨日后在 2.5D 地图点击事件气泡时 0ms 秒开、点选抉择 0ms 秒结，并支持升级进主线深演；
+// - 四道工程护栏：
+//   1. 前置条件校验（NPC 是否仍在营且未外出、未过期、不重题），绝不穿帮；
+//   2. 严格白名单 + 数值硬钳位 + 至少 1 个零消耗保底选项，绝不破坏平衡或死锁；
+//   3. 缓冲池按 sessionId|branchId 隔离存 localStorage（零物理楼层写入），派发落盘走 event-spawn op 保障回退确定性；
+//   4. 节流冷却 + 单在途防重入 + 可随时开关，解析失败静默降级回原生静态模板。
+// - 严禁导入 visual / host / core。
+const { extractAcuChroniclesFromTables, recallCampMemories } = require("src/survival/camp-chronicles.js");
+const DIRECTOR_STORAGE_PREFIX = 'igs_surv_event_director_v1:';
+const DIRECTOR_ENABLED_KEY = 'igs_surv_event_director_enabled_v1';
+const MAX_PERSISTED_BYTES = 48000;
+const ALLOWED_RESOURCES = new Set(['wood', 'food', 'water', 'scrap', 'medicine', 'power']);
+const ALLOWED_CRAFT_ITEMS = new Set(['frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb']);
+const ALLOWED_KINDS = new Set(['urgent', 'anomaly', 'npc_visit']);
+
+const ANCHOR_PRESETS = Object.freeze({
+    core: { anchorType: 'lot', anchorId: 'lot-core', xPct: 50, yPct: 48 },
+    water: { anchorType: 'map', anchorId: null, xPct: 32, yPct: 58 },
+    medical: { anchorType: 'map', anchorId: null, xPct: 68, yPct: 56 },
+    workshop: { anchorType: 'map', anchorId: null, xPct: 36, yPct: 36 },
+    perimeter: { anchorType: 'map', anchorId: null, xPct: 58, yPct: 24 },
+    gate: { anchorType: 'map', anchorId: null, xPct: 48, yPct: 76 },
+});
+
+function cleanText(text, maxLen = 280) {
+    return String(text ?? '')
+        .replace(/<surv-turn\b[^>]*>[\s\S]*?<\/surv-turn\s*>/gi, '')
+        .replace(/<\/?surv(?::[a-z0-9_-]+)?[^>]*>/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+}
+
+function clampInt(val, min, max, fallback = 0) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function getActiveOutIds(state) {
+    const out = new Set();
+    for (const exp of Object.values(state?.expeditions?.byId || {})) {
+        if (exp && exp.status === 'active') {
+            for (const id of exp.squad || []) out.add(id);
+        }
+    }
+    return out;
+}
+
+function listPresentNpcs(state) {
+    const outIds = getActiveOutIds(state);
+    return Object.values(state?.survivors?.byId || {}).filter(
+        (s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild') && !outIds.has(s.id),
+    );
+}
+
+// 从副 API 原始文本中容错提取 JSON 对象（自动剥离 <thought>、Markdown 代码围栏与前后杂文）
+function extractDirectorJson(rawText) {
+    let text = String(rawText ?? '').trim();
+    if (!text) return null;
+    text = text.replace(/<thought>[\s\S]*?<\/thought>/gi, '').trim();
+    const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence && fence[1]) {
+        text = fence[1].trim();
+    }
+    const firstBrace = text.indexOf('{');
+    const lastBrace = text.lastIndexOf('}');
+    if (firstBrace < 0 || lastBrace <= firstBrace) return null;
+    const candidate = text.slice(firstBrace, lastBrace + 1);
+    try {
+        return JSON.parse(candidate);
+    } catch {
+        // 兼容常见尾随逗号
+        try {
+            return JSON.parse(candidate.replace(/,\s*([}\]])/g, '$1'));
+        } catch {
+            return null;
+        }
+    }
+}
+
+function sanitizeResourceMap(raw, { min = -5, max = 8, maxKeys = 3, positiveOnly = false } = {}) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    let count = 0;
+    for (const [rawKey, rawVal] of Object.entries(raw)) {
+        if (count >= maxKeys) break;
+        const key = rawKey === 'meds' ? 'medicine' : String(rawKey || '').trim().toLowerCase();
+        if (!ALLOWED_RESOURCES.has(key)) continue;
+        const val = clampInt(rawVal, positiveOnly ? 0 : min, max, 0);
+        if (val === 0) continue;
+        out[key] = val;
+        count += 1;
+    }
+    return out;
+}
+
+function sanitizeChoice(rawChoice, idx, { hasNpc = false } = {}) {
+    if (!rawChoice || typeof rawChoice !== 'object') return null;
+    const label = cleanText(rawChoice.label, 24);
+    if (!label) return null;
+    const id = cleanText(rawChoice.id || `c${idx + 1}`, 32).replace(/[^a-zA-Z0-9_-]/g, '') || `c${idx + 1}`;
+    const desc = cleanText(rawChoice.desc, 72) || '立即按此方案处置';
+    const outcomeText = cleanText(rawChoice.outcomeText || rawChoice.resultText || rawChoice.desc, 180);
+    const cost = sanitizeResourceMap(rawChoice.cost, { min: 0, max: 6, maxKeys: 2, positiveOnly: true });
+
+    const rawEff = rawChoice.effects && typeof rawChoice.effects === 'object' ? rawChoice.effects : {};
+    const resources = sanitizeResourceMap(rawEff.resources, { min: -5, max: 8, maxKeys: 3 });
+    const morale = clampInt(rawEff.morale, -6, 8, 0);
+    const favorDelta = hasNpc ? clampInt(rawEff.favorDelta, -10, 12, 0) : 0;
+    const allMemberFavorDelta = clampInt(rawEff.allMemberFavorDelta, -4, 6, 0);
+    const raidWeaken = clampInt(rawEff.raidWeaken, 0, 5, 0);
+    const rawCraft = String(rawEff.craftItem || '').trim().toLowerCase();
+    const craftItem = ALLOWED_CRAFT_ITEMS.has(rawCraft) ? rawCraft : '';
+
+    const effects = {};
+    if (Object.keys(resources).length) effects.resources = resources;
+    if (morale !== 0) effects.morale = morale;
+    if (favorDelta !== 0) effects.favorDelta = favorDelta;
+    if (allMemberFavorDelta !== 0) effects.allMemberFavorDelta = allMemberFavorDelta;
+    if (raidWeaken > 0) effects.raidWeaken = raidWeaken;
+    if (craftItem) effects.craftItem = craftItem;
+
+    return {
+        id,
+        label,
+        desc,
+        outcomeText,
+        cost,
+        effects,
+    };
+}
+
+// 严格清洗并钳位单条 AI 预生成事件，绑定真实在营 NPC 与前置防穿帮条件
+function sanitizeDirectorEvent(raw, state, { generatedDay = 1, index = 0 } = {}) {
+    if (!raw || typeof raw !== 'object') return null;
+    const title = cleanText(raw.title, 44);
+    const storyLead = cleanText(raw.storyLead || raw.story || raw.narrative || raw.summary, 320);
+    const summary = cleanText(raw.summary || storyLead, 140);
+    if (!title || storyLead.length < 16) return null;
+
+    const rawKind = String(raw.kind || 'anomaly').trim().toLowerCase();
+    let kind = ALLOWED_KINDS.has(rawKind) ? rawKind : 'anomaly';
+
+    // 校验 NPC 必须严格存在于当前在营人员中，防编造空气人或穿帮
+    const presentNpcs = listPresentNpcs(state);
+    const wantedNpc = cleanText(raw.npcName || raw.npc || '', 32);
+    const matchedNpc = wantedNpc
+        ? presentNpcs.find((s) => s.name === wantedNpc || s.id === wantedNpc || (s.name && wantedNpc.includes(s.name)))
+        : null;
+
+    if (kind === 'npc_visit' && !matchedNpc) {
+        kind = 'anomaly';
+    }
+
+    const npcId = matchedNpc ? matchedNpc.id : null;
+    const npcName = matchedNpc ? (matchedNpc.name || matchedNpc.id) : '';
+    const hasNpc = Boolean(npcId);
+
+    const anchorHint = String(raw.anchorHint || (hasNpc ? 'npc' : 'perimeter')).trim().toLowerCase();
+    let anchorType = 'map';
+    let anchorId = null;
+    let xPct = 52;
+    let yPct = 36;
+    if (hasNpc && (anchorHint === 'npc' || kind === 'npc_visit')) {
+        anchorType = 'npc';
+        anchorId = npcId;
+        xPct = 50;
+        yPct = 45;
+    } else {
+        const preset = ANCHOR_PRESETS[anchorHint] || ANCHOR_PRESETS[kind === 'urgent' ? 'perimeter' : 'core'];
+        anchorType = preset.anchorType;
+        anchorId = preset.anchorId;
+        xPct = preset.xPct;
+        yPct = preset.yPct;
+    }
+
+    const rawChoices = Array.isArray(raw.choices) ? raw.choices : [];
+    const choices = [];
+    const seenChoiceIds = new Set();
+    for (let i = 0; i < rawChoices.length && choices.length < 3; i += 1) {
+        const sanitized = sanitizeChoice(rawChoices[i], i, { hasNpc });
+        if (!sanitized) continue;
+        let cid = sanitized.id;
+        if (seenChoiceIds.has(cid)) cid = `c${choices.length + 1}`;
+        seenChoiceIds.add(cid);
+        choices.push({ ...sanitized, id: cid });
+    }
+    if (choices.length < 2) return null;
+
+    // 强制保底至少 1 个零资源消耗选项，绝不把玩家卡死在“全点不动”
+    const hasFreeChoice = choices.some((c) => !c.cost || Object.keys(c.cost).length === 0);
+    if (!hasFreeChoice) {
+        choices[choices.length - 1] = {
+            ...choices[choices.length - 1],
+            cost: {},
+        };
+    }
+
+    const validSpan = clampInt(raw.validDays, 2, 7, 5);
+    const badgeLabel = cleanText(raw.badgeLabel || title, 18);
+    const memoryHook = cleanText(raw.memoryHook || raw.hook || '', 64);
+
+    // 忽略后果：npc_visit 严格零惩罚，anomaly 温和，urgent 限幅
+    const onIgnoreNote = cleanText(
+        raw.onIgnoreNote || raw.onIgnore?.note || (kind === 'npc_visit' ? `${npcName || '同伴'}见你忙碌，便笑着改日再聊。` : `暂未处置「${title}」，营地气氛略显紧绷。`),
+        100,
+    );
+    const onIgnore = kind === 'npc_visit'
+        ? { favorDelta: 0, morale: 0, resources: null, note: onIgnoreNote }
+        : (kind === 'anomaly'
+            ? { favorDelta: 0, morale: -1, resources: null, note: onIgnoreNote }
+            : { favorDelta: 0, morale: -3, resources: null, note: onIgnoreNote });
+
+    const uid = `ev_ai_d${generatedDay}_${Date.now().toString(36).slice(-4)}_${index + 1}`;
+    return {
+        id: uid,
+        code: 'ai_director',
+        aiGenerated: true,
+        kind,
+        badgeLabel,
+        title,
+        summary,
+        storyLead,
+        memoryHook,
+        anchorType,
+        anchorId,
+        npcId,
+        npcName,
+        xPct,
+        yPct,
+        choices,
+        onIgnore,
+        generatedDay,
+        preconditions: {
+            requiredInCampIds: npcId ? [npcId] : [],
+            minDay: generatedDay,
+            maxDay: generatedDay + validSpan,
+        },
+    };
+}
+
+// 派发前实时前置条件校验：防止状态漂移（NPC 已外出/离队/过期/重题）造成穿帮
+function evaluateDirectorEventPreconditions(ev, state) {
+    if (!ev || !state || !state.camp) return { ok: false, reason: 'invalid-state', drop: true };
+    const currentDay = Number(state.clock?.day) || 1;
+    const pre = ev.preconditions || {};
+    if (Number.isFinite(Number(pre.maxDay)) && currentDay > Number(pre.maxDay)) {
+        return { ok: false, reason: 'expired', drop: true };
+    }
+    const outIds = getActiveOutIds(state);
+    const byId = state.survivors?.byId || {};
+    for (const reqId of Array.isArray(pre.requiredInCampIds) ? pre.requiredInCampIds : []) {
+        const s = byId[reqId];
+        if (!s || (s.status !== 'member' && s.status !== 'wild')) {
+            return { ok: false, reason: 'npc-missing-or-hostile', drop: true };
+        }
+        if (outIds.has(reqId)) {
+            // 仅暂时外出探险 -> 延后不丢弃
+            return { ok: false, reason: 'npc-away-on-expedition', drop: false };
+        }
+    }
+    // 防止与当前地图上已有的活跃事件标题重复
+    for (const activeEv of Object.values(state.events?.byId || {})) {
+        if (activeEv && activeEv.status === 'active' && activeEv.title === ev.title) {
+            return { ok: false, reason: 'duplicate-active-title', drop: true };
+        }
+    }
+    return { ok: true, reason: 'ready', drop: false };
+}
+
+// 构造后台静默预生成提示词（结合当前营地态 + 混合记忆召回高显著度纪要）
+function buildDirectorPromptMessages({
+    state,
+    config = null,
+    acuTableData = null,
+    recentTitles = [],
+    count = 2,
+} = {}) {
+    const day = Number(state?.clock?.day) || 1;
+    const slotName = state?.clock?.slotName || '清晨';
+    const camp = state?.camp || {};
+    const resDefs = Array.isArray(config?.resources) ? config.resources : [];
+    const resLine = resDefs.length
+        ? resDefs.map((r) => `${r.name}(${r.id}):${Math.round((Number(camp.resources?.[r.id]) || 0) * 10) / 10}`).join('、')
+        : Object.entries(camp.resources || {}).map(([k, v]) => `${k}:${v}`).join('、');
+
+    const bDefs = new Map((Array.isArray(config?.buildings) ? config.buildings : []).map((b) => [b.id, b.name]));
+    const builtNames = Object.values(camp.lots || {})
+        .filter((l) => l && l.building)
+        .map((l) => `${bDefs.get(l.building.buildingId) || l.building.buildingId}Lv.${l.building.level || 1}`);
+
+    const presentNpcs = listPresentNpcs(state);
+    const npcLines = presentNpcs.map((s) => {
+        const wounds = Array.isArray(s.wounds) && s.wounds.length ? `，伤势:${s.wounds.map((w) => w.label || w).join('/')}` : '';
+        const quest = s.personalQuest?.title ? `，心愿「${s.personalQuest.title}」(${s.personalQuest.completed ? '已达成' : '未达成'})` : '';
+        return `- ${s.name}（${s.roleTitle || '幸存者'}，好感${s.dims?.好感 ?? 0}，信任${s.dims?.信任 ?? 0}${wounds}${quest}）`;
+    });
+
+    const nextRaid = (state?.raids?.queue || []).find((r) => r && (r.status === 'scheduled' || r.status === 'pending'));
+    const raidLine = nextRaid ? `下波来袭：第${nextRaid.day}天「${nextRaid.title}」(威胁${nextRaid.effectiveStrength || nextRaid.strength || 18})` : '暂无近期来袭';
+
+    const recalled = recallCampMemories({
+        mode: 'event',
+        queryText: '伏笔 线索 约定 心愿 伤势 失火 水源 铁锈帮 来袭 探险 信号 零件 菜种',
+        state,
+        config,
+        stateChronicles: state?.chronicles || [],
+        acuRecords: extractAcuChroniclesFromTables(acuTableData),
+        limit: 6,
+    });
+
+    const systemPrompt = [
+        '你是末日生存策略游戏《末日求生卡》的幕后「事件导演」。',
+        '任务：根据当前据点状况与过往纪要伏笔，一次性提前编写 2~3 个将在未来 1~4 天内发生的具体营地突发/奇遇/同伴互动事件，使玩家点击地图气泡时能立刻游玩、无需等待。',
+        '强硬规则：',
+        '1. 必须高度承接给定过往纪要里的真实人物、伏笔、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板。',
+        '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
+        '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）。',
+        '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。',
+        '5. 请精简思考、直接输出严格合法的紧凑 JSON 对象，不要输出任何解释、XML 标签或 Markdown 以外的多余文字。',
+        '输出 JSON 模板：',
+        '{"events":[{"kind":"npc_visit|anomaly|urgent","badgeLabel":"6字内气泡标签","title":"事件标题","memoryHook":"承接的前文线索(20字内)","storyLead":"110~180字生动现场经过与角色对白","summary":"35~60字简明摘要","npcName":"在营同伴姓名或空串","anchorHint":"npc|core|perimeter|water|medical|workshop","validDays":5,"choices":[{"id":"c1","label":"选项短标题","desc":"简短说明与代价收益","outcomeText":"45~85字选择后的生动结果反馈","cost":{"scrap":2},"effects":{"resources":{"power":1},"morale":3,"favorDelta":6,"raidWeaken":0,"craftItem":""}}],"onIgnoreNote":"暂缓或忽略时的简短收尾"}]}',
+    ].join('\n');
+
+    const userPrompt = [
+        `当前进度：第 ${day} 天 ${slotName}｜据点「${camp.name || '避难所'}」｜士气 ${camp.morale ?? 60}/100｜防御 ${camp.defense ?? 0}`,
+        `当前资源：${resLine || '未知'}`,
+        `已建建筑：${builtNames.length ? builtNames.join('、') : '仅初始火塘'}`,
+        raidLine,
+        `当前在营同伴（仅限从此名单选用 npcName）：\n${npcLines.length ? npcLines.join('\n') : '（当前无留守同伴，所有事件 npcName 必须为空串）'}`,
+        recalled.promptBlock ? `\n${recalled.promptBlock}` : '\n[近期尚无历史纪要，请结合当前资源短板与据点初期生存压力创作]',
+        recentTitles.length ? `\n近期已用事件标题（严禁重复雷同）：${recentTitles.slice(-10).join('、')}` : '',
+        `\n请生成 ${clampInt(count, 2, 3, 2)} 个风格与侧重各不相同的预备事件 JSON（优先至少 1 个承接上述过往纪要或同伴伏笔）。`,
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+    ];
+}
+
+// 将一条缓冲事件转为可入队重放的确定性 event-spawn op
+function buildEventSpawnOp(ev, targetDay) {
+    if (!ev) return null;
+    const day = Math.max(1, Number(targetDay) || Number(ev.generatedDay) || 1);
+    return {
+        v: 1,
+        op: 'event-spawn',
+        eventId: ev.id,
+        day,
+        kind: ev.kind,
+        badgeLabel: ev.badgeLabel,
+        title: ev.title,
+        summary: ev.summary,
+        storyLead: ev.storyLead || ev.summary,
+        memoryHook: ev.memoryHook || '',
+        anchorType: ev.anchorType || 'map',
+        anchorId: ev.anchorId || null,
+        npcId: ev.npcId || null,
+        npcName: ev.npcName || '',
+        xPct: Number(ev.xPct) || 50,
+        yPct: Number(ev.yPct) || 44,
+        aiGenerated: true,
+        choices: (ev.choices || []).map((c) => ({
+            id: c.id,
+            label: c.label,
+            desc: c.desc || '',
+            outcomeText: c.outcomeText || '',
+            cost: c.cost ? { ...c.cost } : {},
+            effects: c.effects ? structuredClone(c.effects) : {},
+        })),
+        onIgnore: ev.onIgnore ? structuredClone(ev.onIgnore) : { morale: 0, favorDelta: 0, resources: null, note: '' },
+    };
+}
+
+// 创建带作用域持久化 + 节流防重入的 AI 静默事件导演控制器
+function createCampEventDirector({
+    secondaryLlm = null,
+    getPresetName = () => '',
+    storage = null,
+    getScopeKey = null,
+    cooldownDays = 2,
+    minPoolSize = 2,
+    batchSize = 2,
+    defaultEnabled = true,
+} = {}) {
+    let loadedScopeKey = null;
+    let pool = []; // 待派发的预生成事件数组
+    let usedTitles = []; // 已生成/已派发标题去重表
+    let lastGeneratedDay = -99;
+    let lastAttemptAt = 0;
+    let inFlight = false;
+    let lastError = '';
+    const listeners = new Set();
+
+    function readEnabled() {
+        if (!storage || typeof storage.getItem !== 'function') return defaultEnabled;
+        try {
+            const v = storage.getItem(DIRECTOR_ENABLED_KEY);
+            if (v === '0' || v === 'false') return false;
+            if (v === '1' || v === 'true') return true;
+        } catch { /* ignore */ }
+        return defaultEnabled;
+    }
+
+    let enabled = readEnabled();
+
+    function setEnabled(next) {
+        enabled = Boolean(next);
+        try {
+            if (storage && typeof storage.setItem === 'function') {
+                storage.setItem(DIRECTOR_ENABLED_KEY, enabled ? '1' : '0');
+            }
+        } catch { /* ignore */ }
+        notify();
+        return enabled;
+    }
+
+    function resolveScopeKey() {
+        if (typeof getScopeKey !== 'function') return '';
+        try { return String(getScopeKey() || '').trim(); }
+        catch { return ''; }
+    }
+
+    function persistScope(scopeKey) {
+        if (!storage || !scopeKey || typeof storage.setItem !== 'function') return;
+        try {
+            const payload = {
+                v: 1,
+                lastGeneratedDay,
+                usedTitles: usedTitles.slice(-24),
+                pool: pool.slice(0, 6),
+            };
+            let raw = JSON.stringify(payload);
+            if (raw.length > MAX_PERSISTED_BYTES) {
+                payload.pool = payload.pool.slice(0, 3);
+                raw = JSON.stringify(payload);
+            }
+            if (raw.length <= MAX_PERSISTED_BYTES) {
+                storage.setItem(`${DIRECTOR_STORAGE_PREFIX}${scopeKey}`, raw);
+            }
+        } catch { /* ignore */ }
+    }
+
+    function ensureScopeLoaded() {
+        const scopeKey = resolveScopeKey();
+        if (!scopeKey || scopeKey === loadedScopeKey) return scopeKey;
+        loadedScopeKey = scopeKey;
+        pool = [];
+        usedTitles = [];
+        lastGeneratedDay = -99;
+        lastError = '';
+        if (!storage || typeof storage.getItem !== 'function') return scopeKey;
+        try {
+            const raw = storage.getItem(`${DIRECTOR_STORAGE_PREFIX}${scopeKey}`);
+            if (!raw) return scopeKey;
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') {
+                if (Array.isArray(parsed.pool)) pool = parsed.pool.filter((x) => x && typeof x === 'object' && x.id && x.title);
+                if (Array.isArray(parsed.usedTitles)) usedTitles = parsed.usedTitles.map((s) => String(s || '')).filter(Boolean).slice(-24);
+                if (Number.isFinite(Number(parsed.lastGeneratedDay))) lastGeneratedDay = Number(parsed.lastGeneratedDay);
+            }
+        } catch { /* ignore */ }
+        return scopeKey;
+    }
+
+    function notify() {
+        const status = getStatus();
+        for (const fn of [...listeners]) {
+            try { fn(status); } catch { /* ignore */ }
+        }
+    }
+
+    function pruneInvalidPool(state) {
+        if (!state || !pool.length) return 0;
+        const kept = [];
+        let dropped = 0;
+        for (const ev of pool) {
+            const check = evaluateDirectorEventPreconditions(ev, state);
+            if (!check.ok && check.drop) {
+                dropped += 1;
+                continue;
+            }
+            kept.push(ev);
+        }
+        if (dropped > 0) {
+            pool = kept;
+            persistScope(resolveScopeKey());
+        }
+        return dropped;
+    }
+
+    function getStatus(state = null) {
+        ensureScopeLoaded();
+        if (state) pruneInvalidPool(state);
+        const readyCount = state
+            ? pool.filter((ev) => evaluateDirectorEventPreconditions(ev, state).ok).length
+            : pool.length;
+        return {
+            enabled,
+            inFlight,
+            poolCount: pool.length,
+            readyCount,
+            lastGeneratedDay,
+            lastError,
+            titles: pool.map((e) => e.title),
+        };
+    }
+
+    function shouldPrefetch(state, { force = false } = {}) {
+        ensureScopeLoaded();
+        if (!enabled) return { ok: false, reason: 'disabled' };
+        if (!secondaryLlm || typeof secondaryLlm.request !== 'function') {
+            return { ok: false, reason: 'secondary-llm-unavailable' };
+        }
+        if (inFlight) return { ok: false, reason: 'in-flight' };
+        if (!state || !state.camp || state.camp.established === false) {
+            return { ok: false, reason: 'camp-not-established' };
+        }
+        pruneInvalidPool(state);
+        const currentDay = Number(state.clock?.day) || 1;
+        if (!force) {
+            if (pool.length >= minPoolSize) {
+                return { ok: false, reason: 'pool-sufficient' };
+            }
+            // 距上次预生成不足 cooldownDays 且池里还有可用事件时跳过，省 token
+            if (pool.length >= 1 && (currentDay - lastGeneratedDay) < cooldownDays) {
+                return { ok: false, reason: 'cooldown' };
+            }
+            // 防止连续报错时在几秒内高频重试（失败退避 30s）
+            if (lastAttemptAt > 0 && (Date.now() - lastAttemptAt) < 30000 && lastError) {
+                return { ok: false, reason: 'error-backoff' };
+            }
+        }
+        return { ok: true, reason: 'ready' };
+    }
+
+    async function maybePrefetch({ state, config = null, acuTableData = null, force = false } = {}) {
+        const scopeKey = ensureScopeLoaded();
+        const gate = shouldPrefetch(state, { force });
+        if (!gate.ok) return { ok: false, skipped: true, reason: gate.reason, status: getStatus(state) };
+
+        const currentDay = Number(state.clock?.day) || 1;
+        const messages = buildDirectorPromptMessages({
+            state,
+            config,
+            acuTableData,
+            recentTitles: [...usedTitles, ...pool.map((e) => e.title)],
+            count: batchSize,
+        });
+        const presetName = typeof getPresetName === 'function' ? String(getPresetName() || '').trim() : '';
+
+        inFlight = true;
+        lastAttemptAt = Date.now();
+        lastError = '';
+        notify();
+
+        try {
+            // 不覆盖用户数据库预设的 max_tokens，避免推理模型（reasoning_content）在过小上限下耗尽额度导致正文为空
+            const res = await secondaryLlm.request({ messages }, {
+                presetName,
+                leaseKey: 'camp-event-director',
+            });
+            // 生成期间若用户已切换存档/分支，抛弃迟到结果防串档
+            if (scopeKey && resolveScopeKey() !== scopeKey) {
+                return { ok: false, reason: 'scope-changed' };
+            }
+            if (res && typeof res === 'object' && res.ok === false) {
+                lastError = String(res.message || res.reason || '副 API 返回失败');
+                return { ok: false, reason: res.reason || 'llm-failed', message: lastError };
+            }
+            const rawText = String(typeof res === 'string' ? res : (res?.text || res?.content || '')).trim();
+            const parsed = extractDirectorJson(rawText);
+            const rawEvents = Array.isArray(parsed?.events)
+                ? parsed.events
+                : (Array.isArray(parsed) ? parsed : []);
+
+            const existingTitles = new Set([...usedTitles, ...pool.map((e) => e.title)]);
+            const accepted = [];
+            for (let i = 0; i < rawEvents.length; i += 1) {
+                const cleanEv = sanitizeDirectorEvent(rawEvents[i], state, { generatedDay: currentDay, index: i });
+                if (!cleanEv) continue;
+                if (existingTitles.has(cleanEv.title)) continue;
+                existingTitles.add(cleanEv.title);
+                accepted.push(cleanEv);
+            }
+            if (!accepted.length) {
+                lastError = '未能解析出有效事件 JSON（已自动沿用原生模板）';
+                return { ok: false, reason: 'parse-empty', message: lastError };
+            }
+
+            pool = [...pool, ...accepted].slice(0, 6);
+            lastGeneratedDay = currentDay;
+            lastError = '';
+            persistScope(scopeKey);
+            return { ok: true, added: accepted, status: getStatus(state) };
+        } catch (err) {
+            lastError = String(err?.message || err || '静默事件预生成异常');
+            return { ok: false, reason: 'director-threw', message: lastError };
+        } finally {
+            inFlight = false;
+            notify();
+        }
+    }
+
+    // 消费一条当前条件满足的预生成事件（原子出队并记入 usedTitles）
+    function consumeReadyEvent(state) {
+        const scopeKey = ensureScopeLoaded();
+        if (!enabled || !state || !pool.length) return null;
+        pruneInvalidPool(state);
+        for (let i = 0; i < pool.length; i += 1) {
+            const ev = pool[i];
+            const check = evaluateDirectorEventPreconditions(ev, state);
+            if (!check.ok) continue;
+            pool.splice(i, 1);
+            usedTitles.push(ev.title);
+            if (usedTitles.length > 24) usedTitles = usedTitles.slice(-24);
+            persistScope(scopeKey);
+            notify();
+            return ev;
+        }
+        return null;
+    }
+
+    function subscribe(listener) {
+        if (typeof listener !== 'function') return () => {};
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+    }
+
+    function reset() {
+        pool = [];
+        usedTitles = [];
+        lastGeneratedDay = -99;
+        lastError = '';
+        loadedScopeKey = null;
+        notify();
+    }
+
+    return {
+        isEnabled: () => enabled,
+        setEnabled,
+        getStatus,
+        shouldPrefetch,
+        maybePrefetch,
+        consumeReadyEvent,
+        subscribe,
+        reset,
+    };
+}
+
+__igsDefine(exports, "extractDirectorJson", () => extractDirectorJson);
+__igsDefine(exports, "sanitizeDirectorEvent", () => sanitizeDirectorEvent);
+__igsDefine(exports, "evaluateDirectorEventPreconditions", () => evaluateDirectorEventPreconditions);
+__igsDefine(exports, "buildDirectorPromptMessages", () => buildDirectorPromptMessages);
+__igsDefine(exports, "buildEventSpawnOp", () => buildEventSpawnOp);
+__igsDefine(exports, "createCampEventDirector", () => createCampEventDirector);
 });
 __igsRegister("src/survival/sprite/cache.js", function(module, exports, require) {
 // 拼装立绘合成缓存（计划第 14 节）：
@@ -158850,6 +159667,7 @@ const { abilityEfficiencyMultiplier, applyBuildStart, applyBuildUpgrade, getBuil
 const { assessInteractionOutlook, buildDeepInteractionPrompt, buildQuickGreeting } = require("src/survival/camp-interaction.js");
 const { recallChroniclesForNpc } = require("src/survival/camp-chronicles.js");
 const { buildSpecialEventPrompt, getEventChoices, listActiveSpecialEvents } = require("src/survival/camp-events.js");
+const { buildEventSpawnOp } = require("src/survival/camp-event-director.js");
 const { CAMP_CRAFT_RECIPES, canCraftRecipe, resolveRecipeCost } = require("src/survival/camp-arsenal.js");
 const { getCornerstoneDefs, hasCornerstone, listActiveOrders } = require("src/survival/camp-orders.js");
 const { deriveNpcBehaviorProfile, getEventBehaviorSpec } = require("src/survival/camp-npc-autonomy.js");
@@ -159061,6 +159879,10 @@ function formatPendingOpLabel(op, config) {
             return `探险归队 · ${op.expId}`;
         case 'chronicle-add':
             return `纪要 · ${op.title}`;
+        case 'event-spawn':
+            return `局势演化 · ${op.title || '营地事件'}`;
+        case 'event-resolve':
+            return `处置事件 · ${op.eventId}`;
         case 'event-trigger':
             return `事件处理 · ${op.eventId}`;
         case 'event-ignore':
@@ -159118,6 +159940,7 @@ function createCampPanel({
     spriteProvider = null,
     spriteEditor = null,
     survivorNpcChat = null,
+    eventDirector = null,
     turnComposer = null,
     readAcuTables = null,
     getRecentMainTurns = null,
@@ -159143,11 +159966,15 @@ function createCampPanel({
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
+    let resolvedEventOutcome = null; // { title, badgeLabel, choiceLabel, outcomeText, impactText, memoryHook }
     let activeCornerstoneOrderId = null;
     let fullMoonModalOpen = false;
     let fullMoonAutoShown = false;
     let activeHandlingEvent = null; // { id, title, badgeLabel, kind, xPct, yPct, npcId }
     let storyTurnInFlight = false;
+    let directorDeployInFlight = false;
+    const deployedDirectorDays = new Set();
+    let offDirector = null;
     let selectedExpSquad = ['lead'];
     const pendingDepartIds = new Set();
     const ledExpUi = new Map(); // expId -> { rallying, generating, needsCommand, lastReadTurnId, lastError }
@@ -159256,6 +160083,59 @@ function createCampPanel({
             return global?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null;
         } catch {
             return null;
+        }
+    }
+
+    function triggerSilentEventPrefetch(view, { force = false } = {}) {
+        if (!eventDirector || typeof eventDirector.maybePrefetch !== 'function') return;
+        if (destroyed || storyTurnInFlight) return;
+        const preview = view?.preview;
+        if (!preview?.camp || preview.camp.established === false) return;
+        void eventDirector.maybePrefetch({
+            state: preview,
+            config: view?.config || null,
+            acuTableData: readSafeAcuTables(),
+            force,
+        }).catch(() => {});
+    }
+
+    async function maybeDeployPreparedEvent(view) {
+        if (!eventDirector || typeof eventDirector.consumeReadyEvent !== 'function') return false;
+        if (destroyed || directorDeployInFlight || activeEventModalId || resolvedEventOutcome || !eventDirector.isEnabled?.()) return false;
+        const preview = view?.preview;
+        if (!preview?.camp || preview.camp.established === false) return false;
+        const curDay = Number(preview.clock?.day) || 1;
+        if (curDay < 2) return false;
+        const scopeKey = view?.scope ? `${view.scope.sessionId}|${view.scope.branchId}` : 'default';
+        const dayKey = `${scopeKey}|d${curDay}`;
+        if (deployedDirectorDays.has(dayKey)) return false;
+
+        const allEvs = Object.values(preview.events?.byId || {});
+        // 当日已有 AI 事件（含已处理）或已有超过 1 个活跃 AI 事件时不再重复投放
+        if (allEvs.some((e) => e && e.aiGenerated && Number(e.day) === curDay)) {
+            deployedDirectorDays.add(dayKey);
+            return false;
+        }
+        const activeAi = listActiveSpecialEvents(preview).filter((e) => e.aiGenerated);
+        if (activeAi.length >= 1) return false;
+
+        const readyEv = eventDirector.consumeReadyEvent(preview);
+        if (!readyEv) return false;
+
+        const spawnOp = buildEventSpawnOp(readyEv, curDay);
+        if (!spawnOp) return false;
+
+        directorDeployInFlight = true;
+        deployedDirectorDays.add(dayKey);
+        try {
+            const res = await enqueueCampOp(spawnOp, '');
+            if (!res?.ok) {
+                deployedDirectorDays.delete(dayKey);
+                return false;
+            }
+            return true;
+        } finally {
+            directorDeployInFlight = false;
         }
     }
 
@@ -159562,6 +160442,22 @@ function createCampPanel({
         }
         if (action === 'close-special-event') {
             activeEventModalId = null;
+            resolvedEventOutcome = null;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'close-event-outcome') {
+            resolvedEventOutcome = null;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'toggle-event-director') {
+            if (!eventDirector) return;
+            const next = eventDirector.setEnabled(!eventDirector.isEnabled());
+            showToast(next ? '事件导演已开启：后台将定期静默预演后续事件' : '事件导演已暂停：仅使用原生营地事件', 'info');
+            if (next && lastView?.ok) {
+                triggerSilentEventPrefetch(lastView, { force: eventDirector.getStatus(lastView.preview).readyCount === 0 });
+            }
             renderCurrentView();
             return;
         }
@@ -159595,10 +160491,27 @@ function createCampPanel({
             const eventId = target.getAttribute('data-event-id') || activeEventModalId;
             const choiceId = target.getAttribute('data-choice-id');
             if (!eventId || !choiceId) return;
+            const evBefore = lastView?.preview?.events?.byId?.[eventId] || null;
+            const choiceBefore = evBefore ? (getEventChoices(evBefore).find((c) => c.id === choiceId) || null) : null;
             activeEventModalId = null;
-            const res = await enqueueCampOp({ v: 1, op: 'event-resolve', eventId, choiceId }, '已即时处置该事件');
+            const hasNarrativeOutcome = Boolean(choiceBefore?.outcomeText && String(choiceBefore.outcomeText).trim());
+            const res = await enqueueCampOp(
+                { v: 1, op: 'event-resolve', eventId, choiceId },
+                hasNarrativeOutcome ? '' : '已即时处置该事件',
+            );
             if (!res.ok) {
                 activeEventModalId = eventId;
+                renderCurrentView();
+            } else if (hasNarrativeOutcome) {
+                const chr = (lastView?.preview?.chronicles || []).find((c) => c && c.id === `chr_ev_res_${eventId}_${choiceId}`);
+                resolvedEventOutcome = {
+                    title: evBefore?.title || '营地事件',
+                    badgeLabel: evBefore?.badgeLabel || '',
+                    choiceLabel: choiceBefore.label,
+                    outcomeText: String(choiceBefore.outcomeText).trim(),
+                    impactText: chr?.impact || '',
+                    memoryHook: evBefore?.memoryHook || '',
+                };
                 renderCurrentView();
             }
             return;
@@ -160456,7 +161369,15 @@ function createCampPanel({
         if (action === 'clock-advance') {
             const steps = Math.max(1, Math.min(4, Number(target.getAttribute('data-steps')) || 1));
             const reason = target.getAttribute('data-reason') || (steps === 1 ? '营地休整' : '结束今日');
-            await enqueueCampOp({ v: 1, op: 'clock', advance: steps, reason }, `${reason}（+${steps} 段）`);
+            const prevDay = Number(lastView?.preview?.clock?.day) || 1;
+            const res = await enqueueCampOp({ v: 1, op: 'clock', advance: steps, reason }, `${reason}（+${steps} 段）`);
+            if (res.ok && lastView?.ok) {
+                const nextDay = Number(lastView.preview?.clock?.day) || prevDay;
+                if (nextDay > prevDay) {
+                    await maybeDeployPreparedEvent(lastView);
+                }
+                triggerSilentEventPrefetch(lastView);
+            }
             return;
         }
         if (action === 'build-start') {
@@ -161513,6 +162434,33 @@ function createCampPanel({
     }
 
     function renderSpecialEventModalHtml(view) {
+        if (resolvedEventOutcome && !activeEventModalId) {
+            const out = resolvedEventOutcome;
+            return `
+              <div class="igs-camp-interact-backdrop" data-camp-event-outcome-modal="1">
+                <div class="igs-camp-event-modal">
+                  <div class="igs-camp-section-head igs-camp-modal-head">
+                    <div class="igs-camp-section-title">
+                      <span class="igs-camp-tag" data-tone="good">✦ 处置落定</span>
+                      <span>${escapeHtml(out.title)}</span>
+                    </div>
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-event-outcome">× 关闭</button>
+                  </div>
+                  <div style="padding:16px;display:flex;flex-direction:column;gap:12px;">
+                    ${out.memoryHook ? `<div class="igs-camp-event-hook">✦ 承接 · ${escapeHtml(out.memoryHook)}</div>` : ''}
+                    <div class="igs-camp-event-outcome-card">
+                      <div style="font-size:12px;color:#b8d8c2;font-weight:700;">抉择：${escapeHtml(out.choiceLabel)}</div>
+                      <div style="font-size:13.5px;line-height:1.7;color:#ece7dc;">${escapeHtml(out.outcomeText)}</div>
+                      ${out.impactText ? `<div class="igs-camp-kv-row"><span class="igs-camp-tag" data-tone="accent">${escapeHtml(out.impactText)}</span></div>` : ''}
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;">
+                      <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="close-event-outcome">收下</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+        }
         if (!activeEventModalId || !view?.preview) return '';
         const ev = view.preview.events?.byId?.[activeEventModalId];
         if (!ev || ev.status !== 'active') return '';
@@ -161526,15 +162474,25 @@ function createCampPanel({
               <div class="igs-camp-event-choices" data-camp-event-choices="1">
                 ${choices.map((ch) => {
                     let canAfford = true;
+                    const costLabels = [];
+                    const RES_NAMES = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
                     for (const [k, need] of Object.entries(ch.cost || {})) {
+                        const amt = Number(need) || 0;
+                        if (amt <= 0) continue;
                         const resKey = (k === 'medicine' || k === 'meds')
                             ? resolveCampResourceId(view.preview.camp, view.config, ['medicine', 'meds'], '药品')
                             : k;
-                        if ((Number(campRes[resKey]) || 0) + 1e-9 < (Number(need) || 0)) {
+                        const label = RES_NAMES[k] || RES_NAMES[resKey] || resKey;
+                        costLabels.push(`${label}${formatNumber(amt)}`);
+                        if ((Number(campRes[resKey]) || 0) + 1e-9 < amt) {
                             canAfford = false;
-                            break;
                         }
                     }
+                    const costBadgeHtml = ev.aiGenerated
+                        ? (costLabels.length
+                            ? `<span class="igs-camp-tag" data-tone="${canAfford ? 'accent' : 'bad'}" style="margin-left:auto;flex-shrink:0;">耗 ${escapeHtml(costLabels.join(' · '))}</span>`
+                            : '<span class="igs-camp-tag" data-tone="good" style="margin-left:auto;flex-shrink:0;">无消耗</span>')
+                        : '';
                     return `
                       <button
                         type="button"
@@ -161544,7 +162502,10 @@ function createCampPanel({
                         data-choice-id="${escapeHtml(ch.id)}"
                         ${canAfford ? '' : 'disabled'}
                       >
-                        <span class="igs-camp-event-choice-title">${escapeHtml(ch.label)}${canAfford ? '' : '（物资不足）'}</span>
+                        <span class="igs-camp-event-choice-title" style="display:flex;align-items:center;gap:8px;width:100%;">
+                          <span>${escapeHtml(ch.label)}${canAfford ? '' : '（物资不足）'}</span>
+                          ${costBadgeHtml}
+                        </span>
                         <span class="igs-camp-event-choice-desc">${escapeHtml(ch.desc || '')}</span>
                       </button>
                     `;
@@ -161553,18 +162514,24 @@ function createCampPanel({
             `
             : '';
 
+        const storyBody = ev.storyLead && ev.storyLead !== ev.summary
+            ? `<div class="igs-camp-event-story" data-ai-story-lead="1">${escapeHtml(ev.storyLead)}</div>`
+            : `<div style="font-size:13.5px;line-height:1.65;color:#e2e8f0;">${escapeHtml(ev.summary)}</div>`;
+
         return `
-          <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}">
+          <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}" data-ai-event="${ev.aiGenerated ? '1' : '0'}">
             <div class="igs-camp-event-modal">
               <div class="igs-camp-section-head igs-camp-modal-head">
                 <div class="igs-camp-section-title">
                   <span class="igs-camp-tag" data-tone="${kindTone}">${escapeHtml(kindLabel)}</span>
+                  ${ev.aiGenerated ? '<span class="igs-camp-tag" data-tone="good">✦ 局势演化</span>' : ''}
                   <span>${escapeHtml(ev.title)}</span>
                 </div>
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">× 关闭</button>
               </div>
               <div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
-                <div style="font-size:13.5px;line-height:1.65;color:#e2e8f0;">${escapeHtml(ev.summary)}</div>
+                ${ev.memoryHook ? `<div class="igs-camp-event-hook" data-camp-event-hook="1">✦ 承接 · ${escapeHtml(ev.memoryHook)}</div>` : ''}
+                ${storyBody}
                 ${choiceButtonsHtml}
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(238,234,224,0.12);">
                   <div style="display:flex;gap:8px;">
@@ -161840,6 +162807,7 @@ function createCampPanel({
                           getActorPosition: roaming.getActorPosition,
                           isLeadAway: leadAway,
                           quest,
+                          directorStatus: eventDirector ? eventDirector.getStatus(lastView.preview) : null,
                       })}
                     </div>
                     <div class="igs-camp-side-pane">
@@ -162012,6 +162980,10 @@ function createCampPanel({
         }
         if (isOpen) renderCurrentView();
         updateLauncherBadge();
+        if (isOpen && view?.ok === true && view.preview?.camp?.established !== false) {
+            void maybeDeployPreparedEvent(view).catch(() => {});
+            triggerSilentEventPrefetch(view);
+        }
         return view;
     }
 
@@ -162099,6 +163071,15 @@ function createCampPanel({
             if (!destroyed) void refresh();
         });
     }
+    if (eventDirector && typeof eventDirector.subscribe === 'function') {
+        offDirector = eventDirector.subscribe((st) => {
+            if (destroyed || !isOpen) return;
+            if (st && !st.inFlight && st.readyCount > 0 && lastView?.ok) {
+                void maybeDeployPreparedEvent(lastView).catch(() => {});
+            }
+            renderCurrentView();
+        });
+    }
 
     function destroy() {
         if (destroyed) return;
@@ -162106,6 +163087,7 @@ function createCampPanel({
         isOpen = false;
         interactState = null;
         activeEventModalId = null;
+        resolvedEventOutcome = null;
         activeCornerstoneOrderId = null;
         fullMoonModalOpen = false;
         for (const expId of Array.from(delegatedTimers.keys())) clearDelegatedTimer(expId);
@@ -162114,6 +163096,7 @@ function createCampPanel({
         if (toastTimer != null) clearTimeout(toastTimer);
         if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } }
         if (typeof offDrafts === 'function') { try { offDrafts(); } catch { /* ignore */ } }
+        if (typeof offDirector === 'function') { try { offDirector(); } catch { /* ignore */ } }
         if (root) {
             root.removeEventListener('click', handleClick);
             root.removeEventListener('input', handleInput);
@@ -162717,6 +163700,7 @@ function renderRingMapHtml({
     getActorPosition = null,
     isLeadAway = false,
     quest = null,
+    directorStatus = null,
 } = {}) {
     const bDefs = getBuildingDefsMap(config);
     const layout = computeIsoLayout(camp?.lots || {});
@@ -162899,7 +163883,8 @@ function renderRingMapHtml({
             ex = lc.x;
             ey = Math.max(12, lc.y - 11);
         }
-        const icon = isHandling ? '▶' : (ev.kind === 'urgent' ? '!' : '◆');
+        const isAiEv = Boolean(ev.aiGenerated);
+        const icon = isHandling ? '▶' : (isAiEv ? '✦' : (ev.kind === 'urgent' ? '!' : '◆'));
         const label = isHandling
             ? `处理中 · ${ev.badgeLabel || ev.title}`
             : (ev.badgeLabel || ev.title);
@@ -162910,6 +163895,7 @@ function renderRingMapHtml({
             data-camp-action="${isHandling ? '' : 'open-special-event'}"
             data-event-id="${escapeHtml(ev.id)}"
             data-event-kind="${escapeHtml(ev.kind || 'anomaly')}"
+            data-ai-event="${isAiEv ? '1' : '0'}"
             data-handling="${isHandling ? '1' : '0'}"
             data-lead-away="${isLeadAway ? '1' : '0'}"
             style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!isHandling && isLeadAway ? 'opacity:0.65;' : ''}"
@@ -162992,6 +163978,28 @@ function renderRingMapHtml({
         `
         : '';
 
+    const directorPillHtml = directorStatus
+        ? (() => {
+            const on = Boolean(directorStatus.enabled);
+            const txt = !on
+                ? '事件导演 · 关'
+                : (directorStatus.inFlight
+                    ? '✦ 推演中…'
+                    : `✦ 预演就绪 ${Number(directorStatus.readyCount) || 0}`);
+            const tip = !on
+                ? '点击开启后台静默事件预演'
+                : (directorStatus.inFlight
+                    ? '正结合近期记忆静默预生成后续事件'
+                    : (directorStatus.titles?.length
+                        ? `已静默备好：${directorStatus.titles.join(' / ')}（点击切换开关）`
+                        : '每隔数日静默预生成贴合剧情的营地事件（点击切换开关）'));
+            return `
+              <span class="igs-legend-sep" aria-hidden="true"></span>
+              <button type="button" class="igs-camp-cam-pill igs-camp-director-pill" data-camp-action="toggle-event-director" data-active="${on ? '1' : '0'}" data-inflight="${directorStatus.inFlight ? '1' : '0'}" title="${escapeHtml(tip)}">${escapeHtml(txt)}</button>
+            `;
+        })()
+        : '';
+
     return `
       <div class="igs-camp-map-backdrop" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
       <div class="igs-camp-map-hud-top">
@@ -163003,6 +164011,7 @@ function renderRingMapHtml({
           <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换 3D 交互透视视角">3D 纵深 · 开</button>
+          ${directorPillHtml}
         </div>
         ${questPillHtml}
       </div>
@@ -164856,8 +165865,8 @@ const CAMP_PANEL_CSS = `
   font-weight: 700;
 }
 
-/* 地图探险与事件浮标 */
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 14px; right: 376px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
+/* 地图探险与事件浮标（下移避开左上角信息条与事件导演胶囊） */
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 56px; right: 376px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
   border: 1px solid ${HAIR_MID}; border-left: 3px solid ${COPPER};
@@ -165609,6 +166618,39 @@ const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-desc {
   font-size: 11.5px; color: ${MUTED}; line-height: 1.4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-ai-event="1"] {
+  border-color: rgba(232, 180, 92, 0.88);
+  background: linear-gradient(135deg, rgba(58, 39, 16, 0.94), rgba(22, 18, 14, 0.95));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65), 0 0 16px rgba(232, 180, 92, 0.34);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-ai-event="1"] .igs-iso-event-dot {
+  color: #f6d38b;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-story {
+  font-size: 13.5px; line-height: 1.72; color: #ece7dc;
+  padding: 12px 13px;
+  border: 1px solid rgba(232, 180, 92, 0.24);
+  border-left: 3px solid #e0a653;
+  background: rgba(20, 18, 15, 0.82);
+  white-space: pre-wrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-hook {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; font-size: 11px; color: #f3d299;
+  border: 1px solid rgba(224, 166, 83, 0.42);
+  background: rgba(46, 33, 16, 0.56);
+  align-self: flex-start;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-outcome-card {
+  padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  border: 1px solid rgba(121, 199, 147, 0.45);
+  border-left: 3px solid ${GOOD};
+  background: rgba(18, 28, 22, 0.86);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-director-pill[data-inflight="1"] {
+  border-color: rgba(224, 166, 83, 0.72);
+  color: #f6d38b;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-pq-line {
   font-size: 11px; color: ${BONE_SUB}; padding: 3px 7px;
