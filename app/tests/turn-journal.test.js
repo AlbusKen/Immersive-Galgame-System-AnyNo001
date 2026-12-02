@@ -158,6 +158,7 @@ test('ops-schema.js: validates all 17 v1 ops and rejects unknown fields, unknown
         { v: 1, op: 'build-start', lotId: 'ring1-a', buildingId: 'shelter', level: 1 },
         { v: 1, op: 'build-cancel', lotId: 'ring1-a' },
         { v: 1, op: 'build-upgrade', lotId: 'ring1-a', buildingId: 'shelter', level: 2 },
+        { v: 1, op: 'build-demolish', lotId: 'ring1-a', buildingId: 'shelter' },
         { v: 1, op: 'assign', survivorId: 's1', post: 'farm' },
         { v: 1, op: 'unassign', survivorId: 's1' },
         { v: 1, op: 'survivor-meet', survivorId: 's2', name: '林霜', recipe: sampleRecipe },

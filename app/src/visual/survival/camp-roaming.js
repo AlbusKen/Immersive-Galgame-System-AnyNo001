@@ -68,6 +68,7 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
     let stationAnchors = new Map(); // survivorId -> { x, y, lotId, lotLabel, name }
     let activeTimers = new Set();
     let lastCamp = null;
+    let lastClock = null;
     let stageEl = null;
     let timer = null;
     let globalTick = 0;
@@ -91,8 +92,9 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
         return ISO_WALK_WAYPOINTS[0];
     }
 
-    function sync({ camp, survivors, expeditions = null, lotCoords = new Map(), stage = null } = {}) {
+    function sync({ camp, clock = null, survivors, expeditions = null, lotCoords = new Map(), stage = null } = {}) {
         lastCamp = camp || null;
+        if (clock) lastClock = clock;
         if (stage) stageEl = stage;
 
         // 记录所有已派驻角色所在的建筑等距锚点，方便闲逛者路过打招呼与同场距离判定
@@ -143,7 +145,7 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
             const h = hashText(`${surv.id}|${idx}`);
             const startWp = ISO_WALK_WAYPOINTS[(h + idx * 3) % ISO_WALK_WAYPOINTS.length];
             const nextWp = pickWaypoint(h + 5, startWp);
-            const initChatter = buildAmbientChatter({ speaker: surv, camp, seed: h });
+            const initChatter = buildAmbientChatter({ speaker: surv, camp, clock: lastClock, seed: h });
             actors.set(surv.id, {
                 id: surv.id,
                 name: surv.name || surv.id,
@@ -268,7 +270,7 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
                 actor.state = 'idle';
                 actor.pauseTicks = 8 + (actor.seed % 10);
                 if (actor.chatCooldown === 0 && (actor.seed + globalTick) % 3 === 0) {
-                    const msg = buildAmbientChatter({ speaker: actor, camp: lastCamp || {}, seed: actor.seed + globalTick });
+                    const msg = buildAmbientChatter({ speaker: actor, camp: lastCamp || {}, clock: lastClock, seed: actor.seed + globalTick });
                     actor.bubble = msg.speakerText;
                     actor.bubbleTicks = 15;
                     actor.chatCooldown = 24;
@@ -290,7 +292,7 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
                 const b = normalList[j];
                 if (b.chatCooldown > 0) continue;
                 if (dist(a, b) <= 13) {
-                    const pair = buildAmbientChatter({ speaker: a, listener: b, camp: lastCamp || {}, seed: globalTick + i * 7 + j });
+                    const pair = buildAmbientChatter({ speaker: a, listener: b, camp: lastCamp || {}, clock: lastClock, seed: globalTick + i * 7 + j });
                     a.state = 'chatting';
                     b.state = 'chatting';
                     a.pauseTicks = 14;

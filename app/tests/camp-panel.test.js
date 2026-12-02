@@ -111,16 +111,26 @@ test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match
         buildTentBtn.click();
         await new Promise((r) => setTimeout(r, 20));
 
-        // 面板立即切换到在建态，并写入 1 条待提交草稿
-        assert.equal(panel.querySelector('[data-camp-pending-count]')?.getAttribute('data-camp-pending-count'), '1');
+        // 面板立即切换到在建态，写入 1 条待提交草稿，且不渲染右下角撤回抽屉（按产品决策移除）
+        assert.equal(panel.querySelector('.igs-camp-pending-drawer'), null, 'bottom-right pending undo drawer must not render');
+        assert.equal(panel.querySelector('[data-camp-action="remove-draft"]'), null, 'remove-draft button must not render');
+        let midView = await appApi.replayCampWithDrafts();
+        assert.equal(midView.pendingItems.length, 1);
         assert.ok(panel.textContent.includes('新建施工中：帆布帐篷'));
+
+        // 指派施工工人下拉菜单展示中文化岗位/闲置状态且不含裸 ID
+        const assignSelect = panel.querySelector('select[data-camp-assign-select="build:lot-1a"]');
+        assert.ok(assignSelect, 'assign worker dropdown should render');
+        assert.ok(!assignSelect.textContent.includes('lot-1a'), 'dropdown must not expose raw lot IDs');
+        assert.ok(assignSelect.options[0]?.textContent?.includes('闲置'), 'idle workers should sort first');
 
         // 指派施工工人到 build:lot-1a
         const assignBtn = panel.querySelector('[data-camp-action="assign-worker"][data-post="build:lot-1a"]');
         assert.ok(assignBtn, 'assign build worker button should render for active project');
         assignBtn.click();
         await new Promise((r) => setTimeout(r, 20));
-        assert.equal(panel.querySelector('[data-camp-pending-count]')?.getAttribute('data-camp-pending-count'), '2');
+        midView = await appApi.replayCampWithDrafts();
+        assert.equal(midView.pendingItems.length, 2);
 
         // 点击「结束今日 (+4)」跨日结算，帆布帐篷（1天工期）应即时竣工
         const endDayBtn = panel.querySelector('[data-camp-action="clock-advance"][data-steps="4"]');
@@ -134,6 +144,17 @@ test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match
         assert.equal(afterView.preview.clock.day, 2);
         assert.equal(afterView.preview.camp.lots['lot-1a'].building?.buildingId, 'tent');
         assert.equal(afterView.preview.camp.beds, 4, 'tent completion should raise beds to 4');
+
+        // 已竣工的非核心建筑支持「拆除（退还 50%）」按钮，可腾出地块避免内环卡死
+        const demolishBtn = panel.querySelector('[data-camp-action="build-demolish"][data-lot-id="lot-1a"]');
+        assert.ok(demolishBtn, 'completed non-core building should offer demolish button');
+
+        // 切换到「成员」页：严禁出现任何「调整立绘 / 立绘定制」按钮
+        const membersTab = panel.querySelector('[data-camp-action="switch-tab"][data-tab="survivors"]');
+        assert.ok(membersTab, 'members tab button should exist');
+        membersTab.click();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(panel.querySelector('[data-camp-action="open-sprite-editor"]'), null, 'mid-game sprite editor buttons must be removed');
 
         // 关键验收：把面板生成的草稿 ops 放入正式第 2 回合，经第 11 步引擎独立重放，与面板预览态 100% 一致
         const t2Simulated = {
@@ -155,7 +176,7 @@ test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match
     }
 });
 
-test('camp-panel: remains fully interactive during zero-layer busy exploration and supports draft undo', async () => {
+test('camp-panel: remains fully interactive during zero-layer busy exploration and supports build-cancel without pending undo drawer', async () => {
     const cfg = getSampleConfig();
     const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:8000/' });
     const { api: fakeAcu } = makeFakeZeroLayerEnv('busy');
@@ -175,10 +196,11 @@ test('camp-panel: remains fully interactive during zero-layer busy exploration a
         await appApi.openCampPanel({ lotId: 'lot-1b' });
         const panel = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
 
-        // 零层 busy 期展示非阻塞提示，但依然允许开工与撤回
+        // 零层 busy 期展示非阻塞提示，但依然允许开工与取消施工，且不渲染右下角撤回抽屉
         const exploreBadge = panel.querySelector('.igs-camp-explore-tag');
         assert.equal(exploreBadge?.getAttribute('data-busy'), '1');
         assert.ok(exploreBadge?.textContent.includes('建设可用'));
+        assert.equal(panel.querySelector('.igs-camp-pending-drawer'), null);
 
         const buildWellBtn = panel.querySelector('[data-camp-action="build-start"][data-lot-id="lot-1b"][data-building-id="well"]');
         assert.ok(buildWellBtn);
@@ -190,14 +212,14 @@ test('camp-panel: remains fully interactive during zero-layer busy exploration a
         assert.equal(view.preview.camp.lots['lot-1b'].project?.buildingId, 'well');
         assert.equal(view.pendingItems.length, 1);
 
-        // 点击撤销草稿按钮 -> 立刻回滚施工与扣费
-        const undoBtn = panel.querySelector('[data-camp-action="remove-draft"]');
-        assert.ok(undoBtn);
-        undoBtn.click();
+        // 点击地块详情里的「取消施工」按钮 -> 立刻终止施工并退料
+        const cancelBtn = panel.querySelector('[data-camp-action="build-cancel"][data-lot-id="lot-1b"]');
+        assert.ok(cancelBtn, 'in-progress lot should offer build-cancel');
+        cancelBtn.click();
         await new Promise((r) => setTimeout(r, 20));
 
         view = await appApi.replayCampWithDrafts();
-        assert.equal(view.pendingItems.length, 0);
+        assert.equal(view.pendingItems.length, 2);
         assert.equal(view.preview.camp.lots['lot-1b'].project, null);
 
         // 选中未解锁外环地块 lot-2a -> 展示锁定提示，无建造按钮

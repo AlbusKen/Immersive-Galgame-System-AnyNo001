@@ -261,6 +261,10 @@ export function renderRingMapHtml({
             for (const id of exp.squad || []) outOnExpIds.add(id);
         }
     }
+    // 正在地图上执行漫游/事件处置/交谈/集结的角色暂时不重复挂在建筑屋顶，彻底消除「分身双人」Bug
+    const activeRoamerIds = new Set(
+        (Array.isArray(roamers) ? roamers : []).map((r) => r?.id).filter(Boolean),
+    );
 
     const nodes = layout.placed.map(({ lot, xPct, yPct, zIndex }) => {
         const isSelected = lot.id === selectedLotId;
@@ -327,7 +331,7 @@ export function renderRingMapHtml({
         }
 
         const hangingWorkersHtml = renderHangingWorkersHtml({
-            workerIds: assignedIds,
+            workerIds: assignedIds.filter((id) => !activeRoamerIds.has(id)),
             survivors,
             portraitUrls,
             locationLabel: `${nameText}（${lot.label || lot.id}）`,
@@ -532,7 +536,7 @@ export function renderRingMapHtml({
       </div>
       ${expHudCards ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${expHudCards}</div>` : ''}
       <div class="igs-camp-ring-stage igs-camp-iso-stage" data-camp-ring-stage data-time-phase="${timePhase}">
-        <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="async" draggable="false">
+        <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="sync" draggable="false">
         <div class="igs-iso-atmosphere" aria-hidden="true"></div>
         ${outerLockedOverlay}
         <div class="igs-iso-buildings-layer">${nodes}</div>

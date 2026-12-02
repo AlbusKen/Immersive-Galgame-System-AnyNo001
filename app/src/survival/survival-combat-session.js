@@ -510,8 +510,8 @@ function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList })
         });
     }
 
-    const looksLikeGroup = /队|帮|群|伙|贼|匪|掠夺|劫掠|武装/.test(cleanName);
-    const multiEnemy = kind === 'raid' || looksLikeGroup || threat >= 25;
+    const looksLikeGroup = /队|群|伙|贼|匪|掠夺队|劫掠|武装队/.test(cleanName);
+    const multiEnemy = (kind === 'raid' && threat >= 25) || looksLikeGroup || threat >= 25;
 
     if (!multiEnemy) {
         return [

@@ -5,6 +5,7 @@
 
 import { createSeededRng, hashSeed32 } from './day-settle.js';
 import { buildSurvivorSkillCharacter } from './survivor-engine.js';
+import { appendChronicleEntry } from './camp-chronicles.js';
 
 export const CAMP_EDICTS = Object.freeze({
     none: Object.freeze({
@@ -272,6 +273,22 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
 
     const outcomeLabel = outcome === 'repelled' ? '击退来袭' : (outcome === 'contested' ? '险守防线' : '防线被破');
     const summaryLine = `第 ${raid.day} 天袭击「${raid.title}」防线结算：${outcomeLabel}（防御 ${defense} vs 威胁 ${strength}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
+    const deltaBits = Object.entries(resourceDeltas || {})
+        .filter(([, v]) => Number(v) !== 0)
+        .map(([k, v]) => `${k}${v > 0 ? `+${v}` : v}`);
+    if (moraleDelta) deltaBits.push(`士气${moraleDelta > 0 ? `+${moraleDelta}` : moraleDelta}`);
+    appendChronicleEntry(state, {
+        id: `chr_raid_${raid.id}`,
+        kind: 'event',
+        day: raid.day,
+        title: `第${raid.day}天·${raid.title}（${outcomeLabel}）`,
+        overview: `营地依托防线迎击「${raid.title}」，最终${outcomeLabel}。`,
+        details: `防线强度 ${defense} 对抗来袭威胁 ${strength}，${wounds.length ? `守卫中 ${wounds.length} 人挂彩` : '全员守住阵地'}${deaths.length ? `，${deaths.length} 人阵亡` : ''}。`,
+        impact: deltaBits.join('、') || '局势已定',
+        location: state.camp?.name || '据点防线',
+        outcome,
+        tags: ['袭击', outcomeLabel],
+    });
     state.raids.history.push({
         raidId: raid.id,
         day: raid.day,
@@ -382,6 +399,27 @@ export function applyRaidCombatReport(state, config, op) {
 
     const outcomeLabel = outcome === 'repelled' ? '亲战击退' : (outcome === 'contested' ? '苦战稳住' : '亲战失利防线受损');
     const summaryLine = `袭击「${raid.title}」亲自迎战战报：${outcomeLabel}（士气 ${moraleDelta >= 0 ? '+' : ''}${moraleDelta}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
+    const resNameMap = { food: '口粮', water: '净水', wood: '木材', scrap: '废铁', meds: '药品', power: '电力' };
+    const deltaBits = Object.entries(resourceDeltas || {})
+        .filter(([, v]) => Number(v) !== 0)
+        .map(([k, v]) => `${resNameMap[k] || k}${v > 0 ? `+${v}` : v}`);
+    if (moraleDelta) deltaBits.push(`士气${moraleDelta > 0 ? `+${moraleDelta}` : moraleDelta}`);
+    const fighters = Object.values(state.survivors?.byId || {})
+        .filter((s) => s && s.status === 'member')
+        .map((s) => s.name || s.id);
+    appendChronicleEntry(state, {
+        id: `chr_raid_${raid.id}`,
+        kind: 'event',
+        day: raid.day,
+        title: `第${raid.day}天·${raid.title}（${outcomeLabel}）`,
+        overview: `营长率队亲自迎战「${raid.title}」，最终${outcomeLabel}。`,
+        details: `营地防线（防御 ${raid.defenseAtResolve}）配合现场迎战，${wounds.length ? `战斗中 ${wounds.length} 人负伤` : '成功守住避难所'}${deaths.length ? `，${deaths.length} 人阵亡` : ''}。`,
+        impact: deltaBits.join('、') || '防线稳固',
+        participants: fighters,
+        location: state.camp?.name || '据点外围防线',
+        outcome,
+        tags: ['袭击', '亲自迎战', outcomeLabel],
+    });
     state.raids.history.push({
         raidId: raid.id,
         day: raid.day,

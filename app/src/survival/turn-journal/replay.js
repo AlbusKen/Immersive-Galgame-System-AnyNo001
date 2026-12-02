@@ -10,6 +10,7 @@ import {
     applyBodyMoraleTags,
     applyBodyResourceTags,
     applyBuildCancel,
+    applyBuildDemolish,
     applyBuildStart,
     applyBuildUpgrade,
     applyCampAssign,
@@ -33,6 +34,7 @@ import {
     applySurvivorMeet,
     applySurvivorRecipeEdit,
     applySurvivorRecruit,
+    attachFixedSpriteDescription,
     canAssignSurvivorToCamp,
     createInitialSurvivorsState,
     ensureSurvivorRecord,
@@ -123,7 +125,18 @@ function hydrateStarterSurvivors(state, config, op) {
     const heightLabel = { short: '偏矮', average: '中等身高', tall: '高挑' }[prot?.height || prot?.recipe?.body?.height || ''] || '';
     const buildLabel = { slim: '偏瘦', average: '匀称', stocky: '壮硕' }[prot?.build || prot?.recipe?.body?.build || ''] || '';
     const bustLabel = { flat: '纤细平胸', medium: '匀称胸型', full: '丰满曲线' }[prot?.bust || prot?.recipe?.body?.bust || ''] || '';
-    const appearanceParts = [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, prot?.appearance, prot?.bio].filter(Boolean);
+    const rawProtApp = String(prot?.appearance || '').trim();
+    const rawProtBio = String(prot?.bio || '').trim();
+    const appAlreadyDetailed = Boolean(
+        rawProtApp && (
+            (prot?.ageGroup && rawProtApp.includes(prot.ageGroup))
+            || (prot?.faceShape && rawProtApp.includes(prot.faceShape))
+            || /身穿|佩戴/.test(rawProtApp)
+        )
+    );
+    const appearanceParts = appAlreadyDetailed
+        ? [rawProtApp, rawProtBio && !rawProtApp.includes(rawProtBio) ? rawProtBio : ''].filter(Boolean)
+        : [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, rawProtApp, rawProtBio].filter(Boolean);
 
     const activeKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
     const activeKitVer = activeKitId === 'wasteland-v1' ? '4.0.0' : '2.0.0';
@@ -145,10 +158,11 @@ function hydrateStarterSurvivors(state, config, op) {
         lead.status = 'member';
         lead.name = String(prot?.name || lead.name || '营长').trim();
         lead.roleTitle = String(prot?.occupation || lead.roleTitle || '营长').trim();
-        lead.appearance = appearanceParts.join('、');
+        lead.appearance = appearanceParts.join(appAlreadyDetailed ? '；' : '、');
         lead.bio = String(prot?.bio || '').trim();
         lead.trait = String(prot?.trait || '').trim();
         if (prot?.recipe) lead.recipe = structuredClone(prot.recipe);
+        attachFixedSpriteDescription(lead, activeKitId);
         const bonus = prot ? OCCUPATION_BONUSES[lead.roleTitle] : null;
         if (bonus) {
             for (const [k, v] of Object.entries(bonus.abilities || {})) {
@@ -190,6 +204,7 @@ function hydrateStarterSurvivors(state, config, op) {
             rec.appearance = String(comp.appearance || '');
             rec.bio = String(comp.bio || '');
             if (comp.recipe) rec.recipe = structuredClone(comp.recipe);
+            attachFixedSpriteDescription(rec, activeKitId);
         }
     }
 
@@ -213,6 +228,7 @@ function hydrateStarterSurvivors(state, config, op) {
                 rec.appearance = String(vis.appearance || '');
                 rec.bio = String(vis.bio || '');
                 if (vis.recipe) rec.recipe = structuredClone(vis.recipe);
+            attachFixedSpriteDescription(rec, activeKitId);
             }
         }
     }
@@ -319,6 +335,12 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'build-upgrade') {
             const res = applyBuildUpgrade(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'build-demolish') {
+            const res = applyBuildDemolish(state.camp, config, op, campCtx);
             if (!res.ok) return res;
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };

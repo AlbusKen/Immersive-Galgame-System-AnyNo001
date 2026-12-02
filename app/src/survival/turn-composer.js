@@ -94,39 +94,44 @@ export async function collectPendingDraftsForSnapshot(draftsStore, snapshot) {
 
     const prefix = `${sessionId}|${branchId}|`;
     const allKeys = await draftsStore.listScopes();
-    const matchedScopes = [];
-    const items = [];
-    let reusableBatchId = null;
+        const matchedScopes = [];
+        const items = [];
+        const itemsByScopeKey = new Map();
+        let reusableBatchId = null;
 
-    for (const key of allKeys) {
-        if (!key.startsWith(prefix)) continue;
-        const rawHead = key.slice(prefix.length);
-        // 只收当前 head 或同分支祖先链上的未发布草稿，绝不跨分支迁移
-        if (!ancestorIds.has(rawHead)) continue;
-        const scope = { sessionId, branchId, headTurnId: rawHead === 'root' ? null : rawHead };
-        const loaded = await draftsStore.load(scope);
-        if (!loaded.ok || !loaded.draft) continue;
-        const draft = loaded.draft;
-        // 如果该草稿批次已被发布到血统里，说明是残留草稿，忽略（并可顺便清理）
-        if (draft.batchId && hasBatchInTurns(turns, draft.batchId)) {
-            continue;
+        for (const key of allKeys) {
+            if (!key.startsWith(prefix)) continue;
+            const rawHead = key.slice(prefix.length);
+            // 只收当前 head 或同分支祖先链上的未发布草稿，绝不跨分支迁移
+            if (!ancestorIds.has(rawHead)) continue;
+            const scope = { sessionId, branchId, headTurnId: rawHead === 'root' ? null : rawHead };
+            const loaded = await draftsStore.load(scope);
+            if (!loaded.ok || !loaded.draft) continue;
+            const draft = loaded.draft;
+            // 如果该草稿批次已被发布到血统里，说明是残留草稿，忽略（并可顺便清理）
+            if (draft.batchId && hasBatchInTurns(turns, draft.batchId)) {
+                continue;
+            }
+            if (draft.items.length === 0 && !draft.batchId) continue;
+            matchedScopes.push(scope);
+            if (!reusableBatchId && draft.batchId) reusableBatchId = draft.batchId;
+            const scopeIds = new Set();
+            for (const item of draft.items) {
+                items.push(item);
+                if (item?.id) scopeIds.add(item.id);
+            }
+            itemsByScopeKey.set(key, scopeIds);
         }
-        if (draft.items.length === 0 && !draft.batchId) continue;
-        matchedScopes.push(scope);
-        if (!reusableBatchId && draft.batchId) reusableBatchId = draft.batchId;
-        for (const item of draft.items) {
-            items.push(item);
-        }
-    }
 
-    return {
-        ok: true,
-        currentScope: { sessionId, branchId, headTurnId: headTurnId ?? null },
-        currentKey: draftScopeKey({ sessionId, branchId, headTurnId: headTurnId ?? null }),
-        scopes: matchedScopes,
-        items,
-        batchId: reusableBatchId,
-    };
+        return {
+            ok: true,
+            currentScope: { sessionId, branchId, headTurnId: headTurnId ?? null },
+            currentKey: draftScopeKey({ sessionId, branchId, headTurnId: headTurnId ?? null }),
+            scopes: matchedScopes,
+            items,
+            itemsByScopeKey,
+            batchId: reusableBatchId,
+        };
 }
 
 export function createTurnComposer({
@@ -420,15 +425,39 @@ export function createTurnComposer({
                 return waited;
             }
 
-            // 确认已发布后，清除当前作用域及同分支已并入的祖先待提交草稿
+            // 确认已发布后，只清除本次实际打包进 <surv-turn> 的草稿条目；
+            // 若等待生成期间玩家在营地又新增了建设/派工/法令/跨日草稿，则保留并顺延迁移到新 headTurnId，绝不回滚覆盖！
             if (draftsStore && typeof draftsStore.clear === 'function') {
                 const scopesToClear = new Map();
                 scopesToClear.set(draftScopeKey(scope), scope);
                 for (const s of pending.scopes || []) {
                     scopesToClear.set(draftScopeKey(s), s);
                 }
-                for (const s of scopesToClear.values()) {
+                const submittedIdMap = pending.itemsByScopeKey instanceof Map ? pending.itemsByScopeKey : new Map();
+                const concurrentSurvivors = [];
+                for (const [sKey, s] of scopesToClear.entries()) {
+                    const submittedIds = submittedIdMap.get(sKey) || new Set();
+                    if (typeof draftsStore.load === 'function') {
+                        const latestDraft = await draftsStore.load(s);
+                        const latestItems = latestDraft?.ok && Array.isArray(latestDraft.draft?.items)
+                            ? latestDraft.draft.items
+                            : [];
+                        for (const item of latestItems) {
+                            if (item && (!item.id || !submittedIds.has(item.id))) {
+                                concurrentSurvivors.push(item);
+                            }
+                        }
+                    }
                     await draftsStore.clear(s);
+                }
+                if (concurrentSurvivors.length > 0 && waited.headTurnId && typeof draftsStore.enqueueOp === 'function') {
+                    const nextScope = { sessionId: scope.sessionId, branchId: scope.branchId, headTurnId: waited.headTurnId };
+                    for (const survivorItem of concurrentSurvivors) {
+                        await draftsStore.enqueueOp(nextScope, survivorItem.op, {
+                            ...(survivorItem.meta && typeof survivorItem.meta === 'object' ? survivorItem.meta : {}),
+                            carriedOverFrom: scope.headTurnId || 'root',
+                        });
+                    }
                 }
             }
 

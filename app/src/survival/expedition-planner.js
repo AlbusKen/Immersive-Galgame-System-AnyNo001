@@ -669,7 +669,10 @@ export function buildLedExpeditionDepartPrompt({
     const lead = normalizedMembers.find((s) => s.id === 'lead') || normalizedMembers[0] || { id: 'lead', name: '主角', roleTitle: '营长' };
     const companions = normalizedMembers.filter((s) => s.id !== 'lead');
     const memberLines = normalizedMembers
-        .map((s, idx) => `${idx + 1}. ${s.name || s.id}（${s.roleTitle || (s.id === 'lead' ? '主角/营长' : '随行队员')}${s.id === 'lead' ? '，主角带队' : ''}）`)
+        .map((s, idx) => {
+            const look = String(s.appearance || s.spriteDesc || '').trim();
+            return `${idx + 1}. ${s.name || s.id}（${s.roleTitle || (s.id === 'lead' ? '主角/营长' : '随行队员')}${s.id === 'lead' ? '，主角带队' : ''}${look ? `；外貌：${look}` : ''}）`;
+        })
         .join('\n');
 
     const introLine = count <= 1
@@ -722,8 +725,8 @@ export function buildLedExpeditionCommandPrompt({
         String(commandText || '').trim() || `我指挥小队继续谨慎探索「${destName}」。`,
         '',
         `[主角带队探险 · 指挥推进 · 第 ${day} 天 ${slotName}]`,
-        `任务编号：${expedition?.expId || ''}｜当前地点：${destName}｜${rosterSpec}`,
-        `上下文隔离规则：只承接本次「${destName}」探险自身局势并严格限定上述 ${count} 人在场，不要混入据点内其他突发事件或留守人员上下文。`,
-        `输出规则：承接上一轮探险局势执行营长指令；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
+        `任务编号：${expedition?.expId || ''}｜当前所在外部地点：${destName}（尚未返回「${campName}」）｜${rosterSpec}`,
+        `强空间锁定与上下文隔离：本轮剧情必须发生在「${destName}」现场（[igs-scene:${destName}|${slotName}|...]），严禁在未撤离前突然切回「${campName}」描写留守营地人员或营地杂事！严格限定上述 ${count} 人在场。`,
+        `输出规则：承接上一轮探险局势执行营长指令；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
     ].filter(Boolean).join('\n');
 }

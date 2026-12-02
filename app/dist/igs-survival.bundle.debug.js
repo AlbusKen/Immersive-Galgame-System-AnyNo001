@@ -97434,6 +97434,14 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'build-demolish': {
+        allowed: ['v', 'op', 'lotId', 'buildingId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (raw.buildingId !== undefined && !isNonEmptyString(raw.buildingId, 64)) return 'buildingId';
+            return null;
+        },
+    },
     assign: {
         allowed: ['v', 'op', 'survivorId', 'post'],
         validate(raw) {
@@ -97698,8 +97706,8 @@ __igsRegister("src/survival/turn-journal/replay.js", function(module, exports, r
 // 并支持 replayWithPendingDrafts 叠加本地待提交草稿供建设页纯程序即时演算部署（2026-11-25 助手裁决）。
 const { extractJournalLineage } = require("src/survival/turn-journal/lineage.js");
 const { applyBodyTimeTags, applyClockOp, createInitialClock } = require("src/survival/clock.js");
-const { applyBodyIncidentTags, applyBodyMoraleTags, applyBodyResourceTags, applyBuildCancel, applyBuildStart, applyBuildUpgrade, applyCampAssign, applyCampEstablish, applyCampTrade, applyCampUnassign, applyIncidentResolveOp, applyResourceChange, createInitialCampState, formatCampBrief, getCampUnlockStatus, recomputeCampDerived, settleCampDay, tryCompletePendingCampEstablishment } = require("src/survival/camp-engine.js");
-const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, canAssignSurvivorToCamp, createInitialSurvivorsState, ensureSurvivorRecord } = require("src/survival/survivor-engine.js");
+const { applyBodyIncidentTags, applyBodyMoraleTags, applyBodyResourceTags, applyBuildCancel, applyBuildDemolish, applyBuildStart, applyBuildUpgrade, applyCampAssign, applyCampEstablish, applyCampTrade, applyCampUnassign, applyIncidentResolveOp, applyResourceChange, createInitialCampState, formatCampBrief, getCampUnlockStatus, recomputeCampDerived, settleCampDay, tryCompletePendingCampEstablishment } = require("src/survival/camp-engine.js");
+const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, attachFixedSpriteDescription, canAssignSurvivorToCamp, createInitialSurvivorsState, ensureSurvivorRecord } = require("src/survival/survivor-engine.js");
 const { applyBodyExpeditionReturnTags, applyCombatReportOp, applyExpeditionChoice, applyExpeditionDepart, applyExpeditionReturnOp, settleDueDelegatedExpeditions } = require("src/survival/expedition-planner.js");
 const { applyEdictOp, applyRaidCombatReport, applyRaidRespondOp, createInitialRaidsState } = require("src/survival/edict-raid-engine.js");
 const { appendChronicleEntry, applyBodyChronicleTags, applyChronicleAddOp, createInitialChroniclesState, formatInteractionChronicle } = require("src/survival/camp-chronicles.js");
@@ -97759,7 +97767,18 @@ function hydrateStarterSurvivors(state, config, op) {
     const heightLabel = { short: '偏矮', average: '中等身高', tall: '高挑' }[prot?.height || prot?.recipe?.body?.height || ''] || '';
     const buildLabel = { slim: '偏瘦', average: '匀称', stocky: '壮硕' }[prot?.build || prot?.recipe?.body?.build || ''] || '';
     const bustLabel = { flat: '纤细平胸', medium: '匀称胸型', full: '丰满曲线' }[prot?.bust || prot?.recipe?.body?.bust || ''] || '';
-    const appearanceParts = [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, prot?.appearance, prot?.bio].filter(Boolean);
+    const rawProtApp = String(prot?.appearance || '').trim();
+    const rawProtBio = String(prot?.bio || '').trim();
+    const appAlreadyDetailed = Boolean(
+        rawProtApp && (
+            (prot?.ageGroup && rawProtApp.includes(prot.ageGroup))
+            || (prot?.faceShape && rawProtApp.includes(prot.faceShape))
+            || /身穿|佩戴/.test(rawProtApp)
+        )
+    );
+    const appearanceParts = appAlreadyDetailed
+        ? [rawProtApp, rawProtBio && !rawProtApp.includes(rawProtBio) ? rawProtBio : ''].filter(Boolean)
+        : [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, rawProtApp, rawProtBio].filter(Boolean);
 
     const activeKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
     const activeKitVer = activeKitId === 'wasteland-v1' ? '4.0.0' : '2.0.0';
@@ -97781,10 +97800,11 @@ function hydrateStarterSurvivors(state, config, op) {
         lead.status = 'member';
         lead.name = String(prot?.name || lead.name || '营长').trim();
         lead.roleTitle = String(prot?.occupation || lead.roleTitle || '营长').trim();
-        lead.appearance = appearanceParts.join('、');
+        lead.appearance = appearanceParts.join(appAlreadyDetailed ? '；' : '、');
         lead.bio = String(prot?.bio || '').trim();
         lead.trait = String(prot?.trait || '').trim();
         if (prot?.recipe) lead.recipe = structuredClone(prot.recipe);
+        attachFixedSpriteDescription(lead, activeKitId);
         const bonus = prot ? OCCUPATION_BONUSES[lead.roleTitle] : null;
         if (bonus) {
             for (const [k, v] of Object.entries(bonus.abilities || {})) {
@@ -97826,6 +97846,7 @@ function hydrateStarterSurvivors(state, config, op) {
             rec.appearance = String(comp.appearance || '');
             rec.bio = String(comp.bio || '');
             if (comp.recipe) rec.recipe = structuredClone(comp.recipe);
+            attachFixedSpriteDescription(rec, activeKitId);
         }
     }
 
@@ -97849,6 +97870,7 @@ function hydrateStarterSurvivors(state, config, op) {
                 rec.appearance = String(vis.appearance || '');
                 rec.bio = String(vis.bio || '');
                 if (vis.recipe) rec.recipe = structuredClone(vis.recipe);
+            attachFixedSpriteDescription(rec, activeKitId);
             }
         }
     }
@@ -97954,6 +97976,12 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'build-upgrade') {
             const res = applyBuildUpgrade(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'build-demolish') {
+            const res = applyBuildDemolish(state.camp, config, op, campCtx);
             if (!res.ok) return res;
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
@@ -99265,6 +99293,56 @@ function applyBuildUpgrade(camp, config, op, context = {}) {
     recomputeCampDerived(camp, config, context);
     return { ok: true, lotId: lot.id, buildingId: bDef.id, level: nextLevel, instant: lvDef.buildDays === 0 };
 }
+
+// 拆除已建成的非核心建筑（退还累计造价 50%，释放驻守工人；已开辟的外环保持解锁，防止 R1 建满后永久锁死 R2）
+function applyBuildDemolish(camp, config, op, context = {}) {
+    recomputeCampDerived(camp, config, context);
+    const lot = camp.lots?.[op.lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    if (lot.ring === 0) return { ok: false, reason: 'core-protected', message: '核心设施不可拆除' };
+    if (!lot.building) return { ok: false, reason: 'lot-empty', message: `地块 ${lot.label || lot.id} 当前没有已建成建筑` };
+    if (lot.project && lot.project.status === 'building') {
+        return { ok: false, reason: 'lot-building-in-progress', message: '请先取消当前施工/升级项目再拆除' };
+    }
+    if (op.buildingId && lot.building.buildingId !== op.buildingId) {
+        return { ok: false, reason: 'building-mismatch', message: `地块 ${lot.label || lot.id} 建筑不匹配` };
+    }
+
+    const bDefs = getBuildingDefsMap(config);
+    const bDef = bDefs.get(lot.building.buildingId);
+    const curLv = Math.max(1, Number(lot.building.level) || 1);
+    const totalCost = {};
+    for (let i = 0; i < curLv; i += 1) {
+        const lvCost = bDef?.levels?.[i]?.cost || {};
+        for (const [resId, amt] of Object.entries(lvCost)) {
+            totalCost[resId] = (totalCost[resId] || 0) + (Number(amt) || 0);
+        }
+    }
+    const refunded = {};
+    for (const [resId, amt] of Object.entries(totalCost)) {
+        const back = Math.floor(amt * 0.5);
+        if (back > 0) {
+            applyResourceChange(camp, config, resId, back);
+            refunded[resId] = back;
+        }
+    }
+
+    // 若该建筑曾解锁外环，外环已清理完毕不再回锁（但拆除围墙本身会正常扣除防御值）
+    if (Number.isInteger(camp.unlockedRing) && camp.unlockedRing > (camp.baseUnlockedRing || 1)) {
+        camp.baseUnlockedRing = camp.unlockedRing;
+    }
+
+    const demolishedId = lot.building.buildingId;
+    lot.building = null;
+    lot.project = null;
+    for (const [survId, post] of Object.entries(camp.assignments || {})) {
+        if (post === lot.id || post === `build:${lot.id}`) {
+            delete camp.assignments[survId];
+        }
+    }
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, lotId: lot.id, buildingId: demolishedId, refunded, refundRate: 0.5 };
+}
 function applyCampAssign(camp, config, op, context = {}) {
     const { survivorId, post } = op;
     // 若已存在幸存者状态机表，校验成员状态
@@ -99737,7 +99815,12 @@ function formatCampBrief(state, config, maxLen = 600) {
     }
 
     const allSurvs = Object.values(state?.survivors?.byId || {});
-    const members = allSurvs.filter((s) => s.status === 'member' && s.id !== 'lead').map((s) => s.name);
+    const members = allSurvs
+        .filter((s) => s.status === 'member' && s.id !== 'lead')
+        .map((s) => {
+            const look = String(s.appearance || s.spriteDesc || '').trim();
+            return look ? `${s.name}(${s.roleTitle || '同伴'}，${look.slice(0, 48)})` : s.name;
+        });
     const wilds = allSurvs.filter((s) => s.status === 'wild').map((s) => `${s.name}(好感${s.dims?.好感 ?? 0})`);
     if (members.length) parts.push(`在营同伴：${members.join('、')}`);
     if (wilds.length) parts.push(`在野/暂居往来(尚未正式入营定居)：${wilds.join('、')}`);
@@ -99769,6 +99852,7 @@ __igsDefine(exports, "recomputeCampDerived", () => recomputeCampDerived);
 __igsDefine(exports, "applyBuildStart", () => applyBuildStart);
 __igsDefine(exports, "applyBuildCancel", () => applyBuildCancel);
 __igsDefine(exports, "applyBuildUpgrade", () => applyBuildUpgrade);
+__igsDefine(exports, "applyBuildDemolish", () => applyBuildDemolish);
 __igsDefine(exports, "applyCampAssign", () => applyCampAssign);
 __igsDefine(exports, "applyCampUnassign", () => applyCampUnassign);
 __igsDefine(exports, "applyCampTrade", () => applyCampTrade);
@@ -100251,6 +100335,7 @@ __igsRegister("src/survival/edict-raid-engine.js", function(module, exports, req
 // 严禁导入 visual、host、core。
 const { createSeededRng, hashSeed32 } = require("src/survival/day-settle.js");
 const { buildSurvivorSkillCharacter } = require("src/survival/survivor-engine.js");
+const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
 const CAMP_EDICTS = Object.freeze({
     none: Object.freeze({
         id: 'none',
@@ -100508,6 +100593,22 @@ function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'default-se
 
     const outcomeLabel = outcome === 'repelled' ? '击退来袭' : (outcome === 'contested' ? '险守防线' : '防线被破');
     const summaryLine = `第 ${raid.day} 天袭击「${raid.title}」防线结算：${outcomeLabel}（防御 ${defense} vs 威胁 ${strength}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
+    const deltaBits = Object.entries(resourceDeltas || {})
+        .filter(([, v]) => Number(v) !== 0)
+        .map(([k, v]) => `${k}${v > 0 ? `+${v}` : v}`);
+    if (moraleDelta) deltaBits.push(`士气${moraleDelta > 0 ? `+${moraleDelta}` : moraleDelta}`);
+    appendChronicleEntry(state, {
+        id: `chr_raid_${raid.id}`,
+        kind: 'event',
+        day: raid.day,
+        title: `第${raid.day}天·${raid.title}（${outcomeLabel}）`,
+        overview: `营地依托防线迎击「${raid.title}」，最终${outcomeLabel}。`,
+        details: `防线强度 ${defense} 对抗来袭威胁 ${strength}，${wounds.length ? `守卫中 ${wounds.length} 人挂彩` : '全员守住阵地'}${deaths.length ? `，${deaths.length} 人阵亡` : ''}。`,
+        impact: deltaBits.join('、') || '局势已定',
+        location: state.camp?.name || '据点防线',
+        outcome,
+        tags: ['袭击', outcomeLabel],
+    });
     state.raids.history.push({
         raidId: raid.id,
         day: raid.day,
@@ -100615,6 +100716,27 @@ function applyRaidCombatReport(state, config, op) {
 
     const outcomeLabel = outcome === 'repelled' ? '亲战击退' : (outcome === 'contested' ? '苦战稳住' : '亲战失利防线受损');
     const summaryLine = `袭击「${raid.title}」亲自迎战战报：${outcomeLabel}（士气 ${moraleDelta >= 0 ? '+' : ''}${moraleDelta}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
+    const resNameMap = { food: '口粮', water: '净水', wood: '木材', scrap: '废铁', meds: '药品', power: '电力' };
+    const deltaBits = Object.entries(resourceDeltas || {})
+        .filter(([, v]) => Number(v) !== 0)
+        .map(([k, v]) => `${resNameMap[k] || k}${v > 0 ? `+${v}` : v}`);
+    if (moraleDelta) deltaBits.push(`士气${moraleDelta > 0 ? `+${moraleDelta}` : moraleDelta}`);
+    const fighters = Object.values(state.survivors?.byId || {})
+        .filter((s) => s && s.status === 'member')
+        .map((s) => s.name || s.id);
+    appendChronicleEntry(state, {
+        id: `chr_raid_${raid.id}`,
+        kind: 'event',
+        day: raid.day,
+        title: `第${raid.day}天·${raid.title}（${outcomeLabel}）`,
+        overview: `营长率队亲自迎战「${raid.title}」，最终${outcomeLabel}。`,
+        details: `营地防线（防御 ${raid.defenseAtResolve}）配合现场迎战，${wounds.length ? `战斗中 ${wounds.length} 人负伤` : '成功守住避难所'}${deaths.length ? `，${deaths.length} 人阵亡` : ''}。`,
+        impact: deltaBits.join('、') || '防线稳固',
+        participants: fighters,
+        location: state.camp?.name || '据点外围防线',
+        outcome,
+        tags: ['袭击', '亲自迎战', outcomeLabel],
+    });
     state.raids.history.push({
         raidId: raid.id,
         day: raid.day,
@@ -100654,7 +100776,7 @@ __igsRegister("src/survival/survivor-engine.js", function(module, exports, requi
 // 严禁导入 visual、host、core；状态完全由回合日志重放得出，分支回退天然一致。
 const { FAVOR_DROP_DAILY_MAX, favorTierLimits, stageOf } = require("src/scene/stats/stat-favor.js");
 const { buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
-const { rollRecipe } = require("src/survival/sprite/recipe.js");
+const { describeSpriteRecipe, mergeSpriteDescription, rollRecipe } = require("src/survival/sprite/recipe.js");
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
     const id = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
@@ -100662,6 +100784,31 @@ function getSpriteKitById(kitId = 'wasteland-v2') {
         cachedSpriteKits.set(id, id === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit());
     }
     return cachedSpriteKits.get(id);
+}
+
+// 根据角色定型后的固定立绘配方生成标准视觉外貌描述，并写入 surv.spriteDesc 与 surv.appearance（幂等，绝不叠加两份立绘描述）
+function attachFixedSpriteDescription(surv, kitIdOverride = '') {
+    if (!surv || !surv.recipe) return surv;
+    const kitId = kitIdOverride || surv.recipe.kitId || 'wasteland-v2';
+    try {
+        const kit = getSpriteKitById(kitId);
+        const spriteDesc = describeSpriteRecipe(kit, surv.recipe);
+        if (spriteDesc) {
+            if (surv.rawAppearance === undefined) {
+                const prevDesc = String(surv.spriteDesc || '').trim();
+                let baseApp = String(surv.appearance || '').trim();
+                if (prevDesc && baseApp.startsWith(`${prevDesc}；`)) {
+                    baseApp = baseApp.slice(prevDesc.length + 1).trim();
+                } else if (prevDesc && baseApp === prevDesc) {
+                    baseApp = '';
+                }
+                surv.rawAppearance = baseApp;
+            }
+            surv.spriteDesc = spriteDesc;
+            surv.appearance = mergeSpriteDescription(surv.rawAppearance || '', spriteDesc);
+        }
+    } catch { /* ignore */ }
+    return surv;
 }
 const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
 const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
@@ -100801,7 +100948,10 @@ function applySurvivorMeet(state, config, op, ctx = {}) {
         recipe: op.recipe,
     });
     if (op.name) surv.name = String(op.name);
-    if (op.recipe) surv.recipe = structuredClone(op.recipe);
+    if (op.recipe) {
+        surv.recipe = structuredClone(op.recipe);
+        attachFixedSpriteDescription(surv);
+    }
     if (surv.status === 'unmet') {
         surv.status = 'wild';
         surv.metTurnId = ctx.turnId || null;
@@ -100948,6 +101098,7 @@ function applySurvivorRecipeEdit(state, op, ctx = {}) {
     const surv = state.survivors?.byId?.[id];
     if (!surv) return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
     surv.recipe = structuredClone(op.recipe);
+    attachFixedSpriteDescription(surv);
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
 }
@@ -101320,6 +101471,7 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         if (!surv.recipe) {
             surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance: surv.appearance, seed: `${sessionSeed}|${surv.id}`, kitId: configuredKitId });
         }
+        attachFixedSpriteDescription(surv, configuredKitId);
 
         if (kind === 'meet') {
             if (surv.status === 'unmet') surv.status = 'wild';
@@ -101345,6 +101497,7 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     return { ok: true, joined, met, diagnostics };
 }
 
+__igsDefine(exports, "attachFixedSpriteDescription", () => attachFixedSpriteDescription);
 __igsDefine(exports, "deriveDefaultAbilities", () => deriveDefaultAbilities);
 __igsDefine(exports, "createInitialSurvivorsState", () => createInitialSurvivorsState);
 __igsDefine(exports, "ensureSurvivorRecord", () => ensureSurvivorRecord);
@@ -104890,6 +105043,96 @@ function validateRecipeConstraints(kit, recipe) {
 const HEIGHT_VALUES = new Set(['short', 'average', 'tall']);
 const BUILD_VALUES = new Set(['slim', 'average', 'stocky']);
 const BUST_VALUES = new Set(['flat', 'medium', 'full']);
+
+const HAIR_COLOR_NAME_MAP = Object.freeze({
+    '#231f20': '乌黑',
+    '#2c2520': '深黑',
+    '#4a3528': '深棕',
+    '#8c694a': '浅棕',
+    '#a9b0ba': '灰银',
+    '#7f8389': '花白',
+    '#8f3a36': '暗红',
+    '#33445a': '青灰',
+    '#d8c39e': '浅亚麻',
+    '#5b6355': '灰橄榄',
+    '#a85a38': '铜褐',
+    '#d8dce2': '银白',
+});
+
+// 从职业/外貌/称谓文本中稳健推断性别，防止男性同伴（如司机/修理工/汉子）落入女性素体
+function inferGenderFromText(appearanceText = '') {
+    const text = String(appearanceText || '').trim();
+    if (!text) return null;
+    const explicitFem = /(?:女性|青年女|中年女|年长女|姑娘|女孩|少女|御姐|阿姨|大姐|大姐姐|小妹|女工兵|女战士|女技师|女队长|护士|圣女|平胸|丰满|丰腴|大胸|瓜子脸|丹凤|鹅蛋脸|双马尾|麻花辫|长波浪|她)/.test(text);
+    const explicitMasc = /(?:男性|青年男|中年男|年长男|小伙|汉子|大叔|大哥|老伯|老爷子|老陶|老周|胡茬|胡子|寸头|平头|方颌|宽肩|壮汉|硬汉|老兵|暴徒|匪徒|男医生|斯文男|书生|他)/.test(text);
+    if (explicitFem && !explicitMasc) return 'fem';
+    if (explicitMasc && !explicitFem) return 'masc';
+    if (/女/.test(text) && !/男/.test(text)) return 'fem';
+    if (/男/.test(text) && !/女/.test(text)) return 'masc';
+    // 典型无性别标记但强男性倾向的传统废土职业称谓（仅当无任何女性词时生效）
+    if (/(?:司机|修理工|机修工|泥瓦匠|瓦匠|木匠|铁匠|电工|工兵|搬运工|保镖|水手|矿工|老窑工)/.test(text) && !/女/.test(text)) {
+        return 'masc';
+    }
+    return null;
+}
+
+// 将固定立绘配方转写为自然简洁的中文外貌描述（写入人物档案与 AI 提示词，保证文案与立绘 100% 一致）
+function describeSpriteRecipe(kit, recipe, { includeBody = true } = {}) {
+    if (!recipe || !recipe.picks) return '';
+    const picks = recipe.picks || {};
+    const layers = Array.isArray(kit?.layers) ? kit.layers : [];
+    const findPart = (layerId, partId) => {
+        if (!partId) return null;
+        const layer = layers.find((l) => l.id === layerId);
+        return layer?.parts?.find((p) => p.id === partId) || null;
+    };
+    const basePart = findPart('base', picks.base);
+    const baseMeta = basePart?.meta || BASE_TEMPLATE_META[picks.base] || null;
+    const hairPart = findPart('hair', picks.hair);
+    const outfitPart = findPart('outfit', picks.outfit);
+    const gearPart = findPart('gear', picks.gear);
+
+    const parts = [];
+    if (baseMeta?.ageGroup) parts.push(baseMeta.ageGroup);
+    if (baseMeta?.faceShape) parts.push(baseMeta.faceShape);
+
+    if (includeBody && recipe.body) {
+        const hMap = { short: '身材偏矮', average: '身高中等', tall: '身材高挑' };
+        const bMap = { slim: '身形偏瘦', average: '体型匀称', stocky: '体格壮硕' };
+        if (hMap[recipe.body.height]) parts.push(hMap[recipe.body.height]);
+        if (bMap[recipe.body.build]) parts.push(bMap[recipe.body.build]);
+    }
+
+    if (hairPart?.label) {
+        const cleanHair = String(hairPart.label).replace(/（[^）]*）/g, '').trim();
+        const hex = String(recipe.palette?.hair || '').toLowerCase();
+        const colorName = HAIR_COLOR_NAME_MAP[hex] || '';
+        parts.push(colorName && !cleanHair.includes(colorName) ? `${colorName}${cleanHair}` : cleanHair);
+    }
+    if (outfitPart?.label) {
+        const cleanOutfit = String(outfitPart.label).replace(/（[^）]*）/g, '').trim();
+        parts.push(`身穿${cleanOutfit}`);
+    }
+    if (gearPart?.label) {
+        const cleanGear = String(gearPart.label).replace(/（[^）]*）/g, '').trim();
+        parts.push(`佩戴${cleanGear}`);
+    }
+    return parts.filter(Boolean).join('，');
+}
+
+// 融合角色原始外貌简述与固定立绘描述（确保立绘特征写入人物描述且不冗长重复）
+function mergeSpriteDescription(existingAppearance = '', spriteDesc = '') {
+    const raw = String(existingAppearance || '').trim();
+    const spr = String(spriteDesc || '').trim();
+    if (!spr) return raw;
+    if (!raw) return spr;
+    if (raw.includes(spr)) return raw;
+    // 若原始描述已包含 3 个以上立绘关键词段则不重复拼接，否则把立绘视觉特征放在前/后清晰合并
+    const sprSegs = spr.split(/[，,、]/).map((s) => s.trim()).filter(Boolean);
+    const overlap = sprSegs.filter((seg) => raw.includes(seg)).length;
+    if (overlap >= Math.max(3, Math.ceil(sprSegs.length * 0.6))) return raw;
+    return `${spr}；${raw}`.slice(0, 260);
+}
 function inferBodyMetrics({ appearanceText = '', basePartId = '', baseMetaOverride = null, overrides = null } = {}) {
     const text = String(appearanceText || '').toLowerCase();
     const meta = baseMetaOverride || BASE_TEMPLATE_META[basePartId] || null;
@@ -104964,8 +105207,19 @@ function rollRecipe(kit, {
             });
         }
 
-        // 2. 关键词匹配优先候选
-        const keywordPool = matchKeywordCandidates(parts, appearanceText);
+        // 2. 性别硬约束过滤（仅针对 base 素体层，且不覆盖显式 override）+ 关键词匹配优先候选
+        let eligibleParts = parts;
+        if (layer.id === 'base') {
+            const inferredGender = inferGenderFromText(appearanceText);
+            if (inferredGender) {
+                const genderPool = parts.filter((p) => {
+                    const g = p?.meta?.gender || BASE_TEMPLATE_META[p.id]?.gender || ((p.tags || []).includes('masc') ? 'masc' : ((p.tags || []).includes('fem') ? 'fem' : ''));
+                    return g === inferredGender;
+                });
+                if (genderPool.length > 0) eligibleParts = genderPool;
+            }
+        }
+        const keywordPool = matchKeywordCandidates(eligibleParts, appearanceText);
         let chosen = null;
         for (const kwPart of keywordPool) {
             if (checkPartConstraints(layer.id, kwPart, picks, layerMap).ok) {
@@ -104988,7 +105242,7 @@ function rollRecipe(kit, {
                 return 1;
             };
             for (let attempt = 0; attempt < retryCap; attempt += 1) {
-                const candidate = weightedPick(parts, rand, biasFn);
+                const candidate = weightedPick(eligibleParts, rand, biasFn);
                 if (candidate && checkPartConstraints(layer.id, candidate, picks, layerMap).ok) {
                     chosen = candidate;
                     break;
@@ -105058,8 +105312,419 @@ function rollRecipe(kit, {
 
 __igsDefine(exports, "checkPartConstraints", () => checkPartConstraints);
 __igsDefine(exports, "validateRecipeConstraints", () => validateRecipeConstraints);
+__igsDefine(exports, "inferGenderFromText", () => inferGenderFromText);
+__igsDefine(exports, "describeSpriteRecipe", () => describeSpriteRecipe);
+__igsDefine(exports, "mergeSpriteDescription", () => mergeSpriteDescription);
 __igsDefine(exports, "inferBodyMetrics", () => inferBodyMetrics);
 __igsDefine(exports, "rollRecipe", () => rollRecipe);
+});
+__igsRegister("src/survival/camp-chronicles.js", function(module, exports, require) {
+// 营地纪要记录与 NPC 对话召回纯函数引擎：
+// - 统一管理小队代行探险纪要、主角亲征探险纪要、NPC 互动纪要、特殊事件与 NPC 自主处置纪要；
+// - 每条纪要均包含结构化「概要（overview）」「经过详情（details）」「结果变动（impact）」「参与人与标签（participants/tags）」，
+//   同时保留兼容字段 summary 供旧逻辑与联合召回使用；
+// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（exportTableAsJson）召回相关条目；
+// - 严禁导入 visual / host / core。
+
+function cleanText(text, maxLen = 320) {
+    return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function uniqueStrings(list) {
+    return Array.from(new Set((Array.isArray(list) ? list : []).map((x) => String(x || '').trim()).filter(Boolean)));
+}
+function createInitialChroniclesState() {
+    return [];
+}
+function appendChronicleEntry(state, entry) {
+    if (!state) return null;
+    if (!Array.isArray(state.chronicles)) state.chronicles = [];
+    const title = cleanText(entry?.title, 90);
+    const rawOverview = cleanText(entry?.overview, 220);
+    const rawDetails = cleanText(entry?.details, 420);
+    const rawImpact = cleanText(entry?.impact, 180);
+    const rawSummary = cleanText(entry?.summary, 420);
+    if (!title && !rawOverview && !rawSummary) return null;
+
+    const overview = rawOverview || rawSummary || title;
+    const details = rawDetails || (rawSummary && rawSummary !== overview ? rawSummary : '');
+    const impact = rawImpact || '';
+    const summary = rawSummary || [overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' ');
+
+    const id = cleanText(entry?.id || entry?.chronicleId, 96)
+        || `chr_${entry?.day || state.clock?.day || 1}_${state.chronicles.length + 1}`;
+    const existing = state.chronicles.find((c) => c.id === id);
+    if (existing) {
+        if (title) existing.title = title;
+        if (overview) existing.overview = overview;
+        if (details) existing.details = details;
+        if (impact) existing.impact = impact;
+        if (summary) existing.summary = summary;
+        if (entry?.participants) existing.participants = uniqueStrings([...(existing.participants || []), ...entry.participants]);
+        if (entry?.tags) existing.tags = uniqueStrings([...(existing.tags || []), ...entry.tags]);
+        return existing;
+    }
+
+    const record = {
+        id,
+        kind: cleanText(entry?.kind || 'note', 32) || 'note', // 'expedition' | 'interaction' | 'event' | 'note'
+        day: Number(entry?.day) || state.clock?.day || 1,
+        slotName: cleanText(entry?.slotName || state.clock?.slotName || '', 16),
+        title: title || '营地纪要',
+        overview,
+        details,
+        impact,
+        summary,
+        participants: uniqueStrings(entry?.participants || []),
+        location: cleanText(entry?.location || '', 64),
+        outcome: cleanText(entry?.outcome || '', 48),
+        tags: uniqueStrings(entry?.tags || []),
+        turnId: entry?.turnId || null,
+        ordinal: Number.isInteger(entry?.ordinal) ? entry.ordinal : null,
+        source: cleanText(entry?.source || 'survival', 32),
+    };
+    state.chronicles.push(record);
+    if (state.chronicles.length > 80) {
+        state.chronicles = state.chronicles.slice(-80);
+    }
+    return record;
+}
+
+// 为非主角外派小队编写包含「概要 + 经过详情 + 结果变动」的完整探险纪要
+function formatDelegatedExpeditionChronicle({
+    expedition,
+    dest = null,
+    squadNames = [],
+    destName = '废土探索点',
+    succeeded = true,
+    lootText = '无明显收获',
+    casualtiesText = '全员平安无伤',
+    day = 1,
+    slotName = '白天',
+} = {}) {
+    const names = uniqueStrings(squadNames);
+    const who = names.length ? names.join('、') : (expedition?.squad || []).join('、') || '外派小队';
+    const countLabel = names.length > 1 ? `共${names.length}人小队` : '单人侦搜';
+    const title = `第${day}天·${destName}小队探险纪要`;
+
+    const overview = succeeded
+        ? `${who}（${countLabel}）奉命探查「${destName}」，顺利摸清废墟并满载返营。`
+        : `${who}（${countLabel}）前往「${destName}」搜寻物资途中遭遇险情，边撤边抢收部分补给后勉强脱身。`;
+
+    // 按目的地规划节点与地貌特征生成具体经历过程，避免千篇一律一句话
+    const nodes = Array.isArray(expedition?.nodes) ? expedition.nodes : [];
+    const beats = [];
+    if (dest?.description) {
+        beats.push(`抵达「${destName}」后，队员沿着${cleanText(dest.description, 44)}外围交替警戒推进。`);
+    } else {
+        beats.push(`小队自营地南路出发抵达「${destName}」，先确认退路与制高点后分头展开搜查。`);
+    }
+    const encounterNode = nodes.find((n) => n?.kind === 'encounter');
+    const survivorNode = nodes.find((n) => n?.kind === 'survivor');
+    const lootNodes = nodes.filter((n) => n?.kind === 'loot');
+    if (encounterNode) {
+        beats.push(succeeded
+            ? `途中察觉「${encounterNode.enemyName || '游荡敌对目标'}」动静，${names[0] || who}沉着带队借废墟掩体巧妙绕开并顺势清扫了侧翼储藏间。`
+            : `中途与「${encounterNode.enemyName || '废土敌对目标'}」短兵相接，小队依托掩体掩护断后才强行突围。`);
+    } else if (lootNodes.length) {
+        beats.push(`在废墟深处连续翻出 ${lootNodes.length} 处尚有残留的补给点，逐一拆封打包带回。`);
+    }
+    if (survivorNode) {
+        beats.push(`返程前还留意到陌生幸存者「${survivorNode.survivorName || '过路人'}」留下的活动痕迹，已记下坐标供日后留意。`);
+    }
+    beats.push(`最终小队于第${day}天${slotName}平安返抵据点完成入库清点。`);
+
+    const details = cleanText(beats.join(''), 380);
+    const impact = `收获：${lootText}｜人员：${casualtiesText}`;
+    const summary = `【第${day}天 ${slotName}｜探险纪要】${overview}${details} ${impact}。`;
+
+    return {
+        id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,
+        kind: 'expedition',
+        day,
+        slotName,
+        title,
+        overview,
+        details,
+        impact,
+        summary,
+        participants: names,
+        location: destName,
+        outcome: succeeded ? 'success' : 'rough',
+        tags: ['小队代行', succeeded ? '顺利归队' : '遇险突围', casualtiesText.includes('无伤') ? '全员无伤' : '有伤亡'],
+        source: 'delegated-expedition',
+    };
+}
+
+// 为主角亲征返营编写包含「概要 + 沿途经过 + 收益变动」的完整探险纪要
+function formatLedExpeditionChronicle({
+    expedition,
+    squadNames = [],
+    destName = '废土探索点',
+    returnNote = '',
+    storyLogs = [],
+    lootText = '',
+    day = 1,
+    slotName = '白天',
+} = {}) {
+    const names = uniqueStrings(squadNames);
+    const who = names.length ? names.join('、') : '主角';
+    const countLabel = names.length <= 1 ? '单人亲征' : `主角带队共${names.length}人`;
+    const title = `第${day}天·${destName}亲征纪要`;
+
+    const overview = returnNote
+        ? `${who}（${countLabel}）前往「${destName}」实地探险并返营：${cleanText(returnNote, 90)}`
+        : `${who}（${countLabel}）完成对「${destName}」的实地探险，清点沿途所得后安全返回据点。`;
+
+    const logBeats = (Array.isArray(storyLogs) ? storyLogs : [])
+        .map((line) => cleanText(line, 110))
+        .filter(Boolean);
+    const detailParts = [];
+    if (logBeats.length) {
+        detailParts.push(logBeats.map((b, idx) => `（阶段${idx + 1}）${b}`).join(' '));
+    } else if (returnNote) {
+        detailParts.push(`本次实地探查围绕「${destName}」展开，${cleanText(returnNote, 200)}。`);
+    } else {
+        detailParts.push(`${who}深入「${destName}」逐片排查废墟并收拢可用物资，在天色转暗前按原路安全撤回据点。`);
+    }
+    const details = cleanText(detailParts.join(' '), 400);
+    const impact = lootText ? `带回物资：${lootText}｜状态：安全返营` : '状态：探查完毕安全返营';
+    const summary = `【第${day}天 ${slotName}｜亲征纪要】${overview}${lootText ? `（${impact}）` : ''}`;
+
+    return {
+        id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,
+        kind: 'expedition',
+        day,
+        slotName,
+        title,
+        overview,
+        details,
+        impact,
+        summary,
+        participants: names,
+        location: destName,
+        outcome: 'returned',
+        tags: ['主角亲征', names.length <= 1 ? '独行' : `${names.length}人小队`, '安全返营'],
+        source: 'led-expedition',
+    };
+}
+
+// 为 NPC 深入互动 / 私聊编写包含「概要 + 交流经过 + 关系变动」的纪要
+function formatInteractionChronicle({
+    targetName = '',
+    nearbyNames = [],
+    locationLabel = '营地',
+    day = 1,
+    slotName = '白天',
+    topic = '',
+    outcomeSummary = '',
+    impactText = '',
+    turnId = null,
+    ordinal = null,
+} = {}) {
+    const participants = uniqueStrings([targetName, ...(Array.isArray(nearbyNames) ? nearbyNames : [])]);
+    const who = participants.join('、') || '营地同伴';
+    const title = `第${day}天·与${targetName || '同伴'}营地互动`;
+    const overview = topic
+        ? `在${locationLabel}与${who}围绕「${cleanText(topic, 54)}」展开深入交流。`
+        : `在${locationLabel}与${who}进行了一次营地交谈与近况交流。`;
+    const details = cleanText(outcomeSummary || '双方交换了彼此对据点现状与近期遭遇的看法。', 340);
+    const impact = cleanText(impactText || '关系与近况已记入营地档案', 140);
+    const summary = `【第${day}天 ${slotName}｜互动纪要】${overview}${details}`;
+    return {
+        id: turnId ? `chr_turn_${turnId}` : `chr_int_${day}_${targetName}_${ordinal || 0}`,
+        kind: 'interaction',
+        day,
+        slotName,
+        title,
+        overview,
+        details,
+        impact,
+        summary,
+        participants,
+        location: locationLabel,
+        outcome: 'recorded',
+        tags: ['营地互动', ...(nearbyNames.length ? ['多人同场'] : [])],
+        turnId,
+        ordinal,
+        source: 'npc-interaction',
+    };
+}
+
+// 只读提取数据库 ACU 纪要/总结表条目（用于与生存账本纪要联合召回）
+function extractAcuChroniclesFromTables(tableData) {
+    if (!tableData || typeof tableData !== 'object') return [];
+    const results = [];
+    const sheetNameRe = /纪要|总结|摘要|大纲|大事记|经历|chronicle|summary|outline/i;
+
+    for (const [key, sheet] of Object.entries(tableData)) {
+        if (!key.startsWith('sheet_') || !sheet || typeof sheet !== 'object') continue;
+        const name = String(sheet.name || '');
+        if (!sheetNameRe.test(name)) continue;
+        const content = Array.isArray(sheet.content) ? sheet.content : [];
+        if (content.length <= 1) continue;
+        const headers = Array.isArray(content[0]) ? content[0].map((h) => String(h ?? '').trim()) : [];
+        for (let r = 1; r < content.length; r += 1) {
+            const row = content[r];
+            if (!Array.isArray(row)) continue;
+            const cells = row
+                .slice(1) // 跳过 ACU 第 0 列 rowId
+                .map((cell, idx) => {
+                    const val = cleanText(cell, 160);
+                    if (!val) return '';
+                    const h = headers[idx + 1] || '';
+                    return h ? `${h}:${val}` : val;
+                })
+                .filter(Boolean);
+            if (!cells.length) continue;
+            const joined = cleanText(cells.join('｜'), 300);
+            results.push({
+                id: `acu_${key}_r${r}`,
+                kind: 'acu-summary',
+                day: 0,
+                slotName: '',
+                title: `${name}#${r}`,
+                overview: cleanText(cells[0] || joined, 160),
+                details: joined,
+                impact: '',
+                summary: joined,
+                participants: [],
+                location: '',
+                outcome: '',
+                tags: ['数据库纪要'],
+                source: 'acu-table',
+            });
+        }
+    }
+    return results;
+}
+
+// 与 NPC 对话前执行纪要召回（优先命中对话主角、附近在场角色，再补充近期探险、同伴自主处置与营地大事纪要）
+function recallChroniclesForNpc({
+    target = null,
+    nearby = [],
+    stateChronicles = [],
+    acuTableData = null,
+    limit = 5,
+} = {}) {
+    const targetName = cleanText(target?.name || target?.id || '', 40);
+    const nearbyNames = uniqueStrings((Array.isArray(nearby) ? nearby : []).map((s) => s?.name || s?.id || ''));
+    const all = [
+        ...(Array.isArray(stateChronicles) ? stateChronicles : []),
+        ...extractAcuChroniclesFromTables(acuTableData),
+    ];
+    if (!all.length) {
+        return { entries: [], promptBlock: '' };
+    }
+
+    const seenText = new Set();
+    const scored = [];
+    for (let idx = 0; idx < all.length; idx += 1) {
+        const item = all[idx];
+        const summary = cleanText(item?.overview || item?.summary || item?.title || '', 260);
+        if (!summary) continue;
+        const dedupKey = summary.slice(0, 72);
+        if (seenText.has(dedupKey)) continue;
+        seenText.add(dedupKey);
+
+        const textHaystack = `${item.title || ''} ${item.overview || ''} ${item.details || ''} ${item.summary || ''} ${(item.participants || []).join(' ')}`;
+        let score = 1;
+        if (targetName && textHaystack.includes(targetName)) score += 12;
+        for (const n of nearbyNames) {
+            if (n && textHaystack.includes(n)) score += 5;
+        }
+        if (item.kind === 'expedition') score += 4;
+        if (item.kind === 'event') score += 4;
+        if (item.kind === 'interaction') score += 3;
+        score += (idx / Math.max(1, all.length)) * 2.5;
+        scored.push({ item, score, idx });
+    }
+
+    scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
+    const entries = scored.slice(0, Math.max(1, limit)).map((x) => x.item);
+    const promptBlock = entries.length
+        ? [
+            '[相关纪要召回（对话时可自然提及这些过往经历，无需生硬复述）]',
+            ...entries.map((e, i) => {
+                const ov = cleanText(e.overview || e.summary || e.title, 140);
+                const dt = e.details && e.details !== ov ? ` 经过：${cleanText(e.details, 140)}` : '';
+                const imp = e.impact ? `（${cleanText(e.impact, 80)}）` : '';
+                return `${i + 1}. 【${cleanText(e.title || '纪要', 40)}】概要：${ov}${dt}${imp}`;
+            }),
+        ].join('\n')
+        : '';
+
+    return { entries, promptBlock };
+}
+function applyChronicleAddOp(state, op, ctx = {}) {
+    const rec = appendChronicleEntry(state, {
+        id: op.chronicleId,
+        kind: op.kind || 'note',
+        day: state.clock?.day || 1,
+        slotName: state.clock?.slotName || '',
+        title: op.title,
+        overview: op.overview || '',
+        details: op.details || '',
+        impact: op.impact || '',
+        summary: op.summary,
+        participants: op.participants || [],
+        location: op.location || '',
+        outcome: op.outcome || '',
+        tags: op.tags || [],
+        turnId: ctx.turnId || null,
+        ordinal: ctx.ordinal ?? null,
+        source: 'op',
+    });
+    if (!rec) return { ok: false, reason: 'invalid-chronicle', message: '纪要内容为空' };
+    return { ok: true, chronicle: rec };
+}
+
+// 兼容 2~3 段旧格式 [surv:chronicle|标题|摘要] 与 4 段详版 [surv:chronicle|标题|概要|经过详情|结果变动]
+function applyBodyChronicleTags(state, tags, ctx = {}) {
+    const applied = [];
+    const mergeIntoId = typeof ctx?.mergeExpeditionChronicleId === 'string' ? ctx.mergeExpeditionChronicleId : '';
+    let mergedOnce = false;
+    for (const tag of Array.isArray(tags) ? tags : []) {
+        if (!tag || tag.kind !== 'chronicle') continue;
+        const parts = (tag.parts || []).map((p) => String(p || '').trim()).filter(Boolean);
+        const title = cleanText(parts[0] || '营地纪要', 90);
+        const overview = cleanText(parts[1] || title, 220);
+        const details = parts.length >= 3 ? cleanText(parts[2], 380) : '';
+        const impact = parts.length >= 4 ? cleanText(parts.slice(3).join('｜'), 180) : '';
+        const summary = cleanText([overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' '), 400);
+        const kind = /探险|亲征|搜刮|外出/.test(title)
+            ? 'expedition'
+            : (/事件|突发|火|渗漏|异响|求救|行商|电台|暗格/.test(title) ? 'event' : 'interaction');
+        const useMergeId = mergeIntoId && !mergedOnce && kind === 'expedition';
+        if (useMergeId) mergedOnce = true;
+        const rec = appendChronicleEntry(state, {
+            id: useMergeId ? mergeIntoId : `chr_tag_${ctx.turnId || 't'}_${tag.index}`,
+            kind,
+            day: state.clock?.day || 1,
+            slotName: state.clock?.slotName || '',
+            title,
+            overview,
+            details,
+            impact,
+            summary,
+            turnId: ctx.turnId || null,
+            ordinal: ctx.ordinal ?? null,
+            source: 'body-tag',
+        });
+        if (rec) applied.push(rec);
+    }
+    return { applied };
+}
+
+__igsDefine(exports, "createInitialChroniclesState", () => createInitialChroniclesState);
+__igsDefine(exports, "appendChronicleEntry", () => appendChronicleEntry);
+__igsDefine(exports, "formatDelegatedExpeditionChronicle", () => formatDelegatedExpeditionChronicle);
+__igsDefine(exports, "formatLedExpeditionChronicle", () => formatLedExpeditionChronicle);
+__igsDefine(exports, "formatInteractionChronicle", () => formatInteractionChronicle);
+__igsDefine(exports, "extractAcuChroniclesFromTables", () => extractAcuChroniclesFromTables);
+__igsDefine(exports, "recallChroniclesForNpc", () => recallChroniclesForNpc);
+__igsDefine(exports, "applyChronicleAddOp", () => applyChronicleAddOp);
+__igsDefine(exports, "applyBodyChronicleTags", () => applyBodyChronicleTags);
 });
 __igsRegister("src/survival/expedition-planner.js", function(module, exports, require) {
 // 外出规划、本地遭遇战桥接与小队代行结算引擎（设计第 11 节 / 计划第 15 节）。
@@ -105730,7 +106395,10 @@ function buildLedExpeditionDepartPrompt({
     const lead = normalizedMembers.find((s) => s.id === 'lead') || normalizedMembers[0] || { id: 'lead', name: '主角', roleTitle: '营长' };
     const companions = normalizedMembers.filter((s) => s.id !== 'lead');
     const memberLines = normalizedMembers
-        .map((s, idx) => `${idx + 1}. ${s.name || s.id}（${s.roleTitle || (s.id === 'lead' ? '主角/营长' : '随行队员')}${s.id === 'lead' ? '，主角带队' : ''}）`)
+        .map((s, idx) => {
+            const look = String(s.appearance || s.spriteDesc || '').trim();
+            return `${idx + 1}. ${s.name || s.id}（${s.roleTitle || (s.id === 'lead' ? '主角/营长' : '随行队员')}${s.id === 'lead' ? '，主角带队' : ''}${look ? `；外貌：${look}` : ''}）`;
+        })
         .join('\n');
 
     const introLine = count <= 1
@@ -105782,9 +106450,9 @@ function buildLedExpeditionCommandPrompt({
         String(commandText || '').trim() || `我指挥小队继续谨慎探索「${destName}」。`,
         '',
         `[主角带队探险 · 指挥推进 · 第 ${day} 天 ${slotName}]`,
-        `任务编号：${expedition?.expId || ''}｜当前地点：${destName}｜${rosterSpec}`,
-        `上下文隔离规则：只承接本次「${destName}」探险自身局势并严格限定上述 ${count} 人在场，不要混入据点内其他突发事件或留守人员上下文。`,
-        `输出规则：承接上一轮探险局势执行营长指令；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
+        `任务编号：${expedition?.expId || ''}｜当前所在外部地点：${destName}（尚未返回「${campName}」）｜${rosterSpec}`,
+        `强空间锁定与上下文隔离：本轮剧情必须发生在「${destName}」现场（[igs-scene:${destName}|${slotName}|...]），严禁在未撤离前突然切回「${campName}」描写留守营地人员或营地杂事！严格限定上述 ${count} 人在场。`,
+        `输出规则：承接上一轮探险局势执行营长指令；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
     ].filter(Boolean).join('\n');
 }
 
@@ -105801,414 +106469,6 @@ __igsDefine(exports, "applyBodyExpeditionReturnTags", () => applyBodyExpeditionR
 __igsDefine(exports, "formatExpeditionScopedBrief", () => formatExpeditionScopedBrief);
 __igsDefine(exports, "buildLedExpeditionDepartPrompt", () => buildLedExpeditionDepartPrompt);
 __igsDefine(exports, "buildLedExpeditionCommandPrompt", () => buildLedExpeditionCommandPrompt);
-});
-__igsRegister("src/survival/camp-chronicles.js", function(module, exports, require) {
-// 营地纪要记录与 NPC 对话召回纯函数引擎：
-// - 统一管理小队代行探险纪要、主角亲征探险纪要、NPC 互动纪要、特殊事件与 NPC 自主处置纪要；
-// - 每条纪要均包含结构化「概要（overview）」「经过详情（details）」「结果变动（impact）」「参与人与标签（participants/tags）」，
-//   同时保留兼容字段 summary 供旧逻辑与联合召回使用；
-// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（exportTableAsJson）召回相关条目；
-// - 严禁导入 visual / host / core。
-
-function cleanText(text, maxLen = 320) {
-    return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
-}
-
-function uniqueStrings(list) {
-    return Array.from(new Set((Array.isArray(list) ? list : []).map((x) => String(x || '').trim()).filter(Boolean)));
-}
-function createInitialChroniclesState() {
-    return [];
-}
-function appendChronicleEntry(state, entry) {
-    if (!state) return null;
-    if (!Array.isArray(state.chronicles)) state.chronicles = [];
-    const title = cleanText(entry?.title, 90);
-    const rawOverview = cleanText(entry?.overview, 220);
-    const rawDetails = cleanText(entry?.details, 420);
-    const rawImpact = cleanText(entry?.impact, 180);
-    const rawSummary = cleanText(entry?.summary, 420);
-    if (!title && !rawOverview && !rawSummary) return null;
-
-    const overview = rawOverview || rawSummary || title;
-    const details = rawDetails || (rawSummary && rawSummary !== overview ? rawSummary : '');
-    const impact = rawImpact || '';
-    const summary = rawSummary || [overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' ');
-
-    const id = cleanText(entry?.id || entry?.chronicleId, 96)
-        || `chr_${entry?.day || state.clock?.day || 1}_${state.chronicles.length + 1}`;
-    const existing = state.chronicles.find((c) => c.id === id);
-    if (existing) {
-        if (title) existing.title = title;
-        if (overview) existing.overview = overview;
-        if (details) existing.details = details;
-        if (impact) existing.impact = impact;
-        if (summary) existing.summary = summary;
-        if (entry?.participants) existing.participants = uniqueStrings([...(existing.participants || []), ...entry.participants]);
-        if (entry?.tags) existing.tags = uniqueStrings([...(existing.tags || []), ...entry.tags]);
-        return existing;
-    }
-
-    const record = {
-        id,
-        kind: cleanText(entry?.kind || 'note', 32) || 'note', // 'expedition' | 'interaction' | 'event' | 'note'
-        day: Number(entry?.day) || state.clock?.day || 1,
-        slotName: cleanText(entry?.slotName || state.clock?.slotName || '', 16),
-        title: title || '营地纪要',
-        overview,
-        details,
-        impact,
-        summary,
-        participants: uniqueStrings(entry?.participants || []),
-        location: cleanText(entry?.location || '', 64),
-        outcome: cleanText(entry?.outcome || '', 48),
-        tags: uniqueStrings(entry?.tags || []),
-        turnId: entry?.turnId || null,
-        ordinal: Number.isInteger(entry?.ordinal) ? entry.ordinal : null,
-        source: cleanText(entry?.source || 'survival', 32),
-    };
-    state.chronicles.push(record);
-    if (state.chronicles.length > 80) {
-        state.chronicles = state.chronicles.slice(-80);
-    }
-    return record;
-}
-
-// 为非主角外派小队编写包含「概要 + 经过详情 + 结果变动」的完整探险纪要
-function formatDelegatedExpeditionChronicle({
-    expedition,
-    dest = null,
-    squadNames = [],
-    destName = '废土探索点',
-    succeeded = true,
-    lootText = '无明显收获',
-    casualtiesText = '全员平安无伤',
-    day = 1,
-    slotName = '白天',
-} = {}) {
-    const names = uniqueStrings(squadNames);
-    const who = names.length ? names.join('、') : (expedition?.squad || []).join('、') || '外派小队';
-    const countLabel = names.length > 1 ? `共${names.length}人小队` : '单人侦搜';
-    const title = `第${day}天·${destName}小队探险纪要`;
-
-    const overview = succeeded
-        ? `${who}（${countLabel}）奉命探查「${destName}」，顺利摸清废墟并满载返营。`
-        : `${who}（${countLabel}）前往「${destName}」搜寻物资途中遭遇险情，边撤边抢收部分补给后勉强脱身。`;
-
-    // 按目的地规划节点与地貌特征生成具体经历过程，避免千篇一律一句话
-    const nodes = Array.isArray(expedition?.nodes) ? expedition.nodes : [];
-    const beats = [];
-    if (dest?.description) {
-        beats.push(`抵达「${destName}」后，队员沿着${cleanText(dest.description, 44)}外围交替警戒推进。`);
-    } else {
-        beats.push(`小队自营地南路出发抵达「${destName}」，先确认退路与制高点后分头展开搜查。`);
-    }
-    const encounterNode = nodes.find((n) => n?.kind === 'encounter');
-    const survivorNode = nodes.find((n) => n?.kind === 'survivor');
-    const lootNodes = nodes.filter((n) => n?.kind === 'loot');
-    if (encounterNode) {
-        beats.push(succeeded
-            ? `途中察觉「${encounterNode.enemyName || '游荡敌对目标'}」动静，${names[0] || who}沉着带队借废墟掩体巧妙绕开并顺势清扫了侧翼储藏间。`
-            : `中途与「${encounterNode.enemyName || '废土敌对目标'}」短兵相接，小队依托掩体掩护断后才强行突围。`);
-    } else if (lootNodes.length) {
-        beats.push(`在废墟深处连续翻出 ${lootNodes.length} 处尚有残留的补给点，逐一拆封打包带回。`);
-    }
-    if (survivorNode) {
-        beats.push(`返程前还留意到陌生幸存者「${survivorNode.survivorName || '过路人'}」留下的活动痕迹，已记下坐标供日后留意。`);
-    }
-    beats.push(`最终小队于第${day}天${slotName}平安返抵据点完成入库清点。`);
-
-    const details = cleanText(beats.join(''), 380);
-    const impact = `收获：${lootText}｜人员：${casualtiesText}`;
-    const summary = `【第${day}天 ${slotName}｜探险纪要】${overview}${details} ${impact}。`;
-
-    return {
-        id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,
-        kind: 'expedition',
-        day,
-        slotName,
-        title,
-        overview,
-        details,
-        impact,
-        summary,
-        participants: names,
-        location: destName,
-        outcome: succeeded ? 'success' : 'rough',
-        tags: ['小队代行', succeeded ? '顺利归队' : '遇险突围', casualtiesText.includes('无伤') ? '全员无伤' : '有伤亡'],
-        source: 'delegated-expedition',
-    };
-}
-
-// 为主角亲征返营编写包含「概要 + 沿途经过 + 收益变动」的完整探险纪要
-function formatLedExpeditionChronicle({
-    expedition,
-    squadNames = [],
-    destName = '废土探索点',
-    returnNote = '',
-    storyLogs = [],
-    lootText = '',
-    day = 1,
-    slotName = '白天',
-} = {}) {
-    const names = uniqueStrings(squadNames);
-    const who = names.length ? names.join('、') : '主角';
-    const countLabel = names.length <= 1 ? '单人亲征' : `主角带队共${names.length}人`;
-    const title = `第${day}天·${destName}亲征纪要`;
-
-    const overview = returnNote
-        ? `${who}（${countLabel}）前往「${destName}」实地探险并返营：${cleanText(returnNote, 90)}`
-        : `${who}（${countLabel}）完成对「${destName}」的实地探险，清点沿途所得后安全返回据点。`;
-
-    const logBeats = (Array.isArray(storyLogs) ? storyLogs : [])
-        .map((line) => cleanText(line, 110))
-        .filter(Boolean);
-    const detailParts = [];
-    if (logBeats.length) {
-        detailParts.push(logBeats.map((b, idx) => `（阶段${idx + 1}）${b}`).join(' '));
-    } else if (returnNote) {
-        detailParts.push(`本次实地探查围绕「${destName}」展开，${cleanText(returnNote, 200)}。`);
-    } else {
-        detailParts.push(`${who}深入「${destName}」逐片排查废墟并收拢可用物资，在天色转暗前按原路安全撤回据点。`);
-    }
-    const details = cleanText(detailParts.join(' '), 400);
-    const impact = lootText ? `带回物资：${lootText}｜状态：安全返营` : '状态：探查完毕安全返营';
-    const summary = `【第${day}天 ${slotName}｜亲征纪要】${overview}${lootText ? `（${impact}）` : ''}`;
-
-    return {
-        id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,
-        kind: 'expedition',
-        day,
-        slotName,
-        title,
-        overview,
-        details,
-        impact,
-        summary,
-        participants: names,
-        location: destName,
-        outcome: 'returned',
-        tags: ['主角亲征', names.length <= 1 ? '独行' : `${names.length}人小队`, '安全返营'],
-        source: 'led-expedition',
-    };
-}
-
-// 为 NPC 深入互动 / 私聊编写包含「概要 + 交流经过 + 关系变动」的纪要
-function formatInteractionChronicle({
-    targetName = '',
-    nearbyNames = [],
-    locationLabel = '营地',
-    day = 1,
-    slotName = '白天',
-    topic = '',
-    outcomeSummary = '',
-    impactText = '',
-    turnId = null,
-    ordinal = null,
-} = {}) {
-    const participants = uniqueStrings([targetName, ...(Array.isArray(nearbyNames) ? nearbyNames : [])]);
-    const who = participants.join('、') || '营地同伴';
-    const title = `第${day}天·与${targetName || '同伴'}营地互动`;
-    const overview = topic
-        ? `在${locationLabel}与${who}围绕「${cleanText(topic, 54)}」展开深入交流。`
-        : `在${locationLabel}与${who}进行了一次营地交谈与近况交流。`;
-    const details = cleanText(outcomeSummary || '双方交换了彼此对据点现状与近期遭遇的看法。', 340);
-    const impact = cleanText(impactText || '关系与近况已记入营地档案', 140);
-    const summary = `【第${day}天 ${slotName}｜互动纪要】${overview}${details}`;
-    return {
-        id: turnId ? `chr_turn_${turnId}` : `chr_int_${day}_${targetName}_${ordinal || 0}`,
-        kind: 'interaction',
-        day,
-        slotName,
-        title,
-        overview,
-        details,
-        impact,
-        summary,
-        participants,
-        location: locationLabel,
-        outcome: 'recorded',
-        tags: ['营地互动', ...(nearbyNames.length ? ['多人同场'] : [])],
-        turnId,
-        ordinal,
-        source: 'npc-interaction',
-    };
-}
-
-// 只读提取数据库 ACU 纪要/总结表条目（用于与生存账本纪要联合召回）
-function extractAcuChroniclesFromTables(tableData) {
-    if (!tableData || typeof tableData !== 'object') return [];
-    const results = [];
-    const sheetNameRe = /纪要|总结|摘要|大纲|大事记|经历|chronicle|summary|outline/i;
-
-    for (const [key, sheet] of Object.entries(tableData)) {
-        if (!key.startsWith('sheet_') || !sheet || typeof sheet !== 'object') continue;
-        const name = String(sheet.name || '');
-        if (!sheetNameRe.test(name)) continue;
-        const content = Array.isArray(sheet.content) ? sheet.content : [];
-        if (content.length <= 1) continue;
-        const headers = Array.isArray(content[0]) ? content[0].map((h) => String(h ?? '').trim()) : [];
-        for (let r = 1; r < content.length; r += 1) {
-            const row = content[r];
-            if (!Array.isArray(row)) continue;
-            const cells = row
-                .slice(1) // 跳过 ACU 第 0 列 rowId
-                .map((cell, idx) => {
-                    const val = cleanText(cell, 160);
-                    if (!val) return '';
-                    const h = headers[idx + 1] || '';
-                    return h ? `${h}:${val}` : val;
-                })
-                .filter(Boolean);
-            if (!cells.length) continue;
-            const joined = cleanText(cells.join('｜'), 300);
-            results.push({
-                id: `acu_${key}_r${r}`,
-                kind: 'acu-summary',
-                day: 0,
-                slotName: '',
-                title: `${name}#${r}`,
-                overview: cleanText(cells[0] || joined, 160),
-                details: joined,
-                impact: '',
-                summary: joined,
-                participants: [],
-                location: '',
-                outcome: '',
-                tags: ['数据库纪要'],
-                source: 'acu-table',
-            });
-        }
-    }
-    return results;
-}
-
-// 与 NPC 对话前执行纪要召回（优先命中对话主角、附近在场角色，再补充近期探险、同伴自主处置与营地大事纪要）
-function recallChroniclesForNpc({
-    target = null,
-    nearby = [],
-    stateChronicles = [],
-    acuTableData = null,
-    limit = 5,
-} = {}) {
-    const targetName = cleanText(target?.name || target?.id || '', 40);
-    const nearbyNames = uniqueStrings((Array.isArray(nearby) ? nearby : []).map((s) => s?.name || s?.id || ''));
-    const all = [
-        ...(Array.isArray(stateChronicles) ? stateChronicles : []),
-        ...extractAcuChroniclesFromTables(acuTableData),
-    ];
-    if (!all.length) {
-        return { entries: [], promptBlock: '' };
-    }
-
-    const seenText = new Set();
-    const scored = [];
-    for (let idx = 0; idx < all.length; idx += 1) {
-        const item = all[idx];
-        const summary = cleanText(item?.overview || item?.summary || item?.title || '', 260);
-        if (!summary) continue;
-        const dedupKey = summary.slice(0, 72);
-        if (seenText.has(dedupKey)) continue;
-        seenText.add(dedupKey);
-
-        const textHaystack = `${item.title || ''} ${item.overview || ''} ${item.details || ''} ${item.summary || ''} ${(item.participants || []).join(' ')}`;
-        let score = 1;
-        if (targetName && textHaystack.includes(targetName)) score += 12;
-        for (const n of nearbyNames) {
-            if (n && textHaystack.includes(n)) score += 5;
-        }
-        if (item.kind === 'expedition') score += 4;
-        if (item.kind === 'event') score += 4;
-        if (item.kind === 'interaction') score += 3;
-        score += (idx / Math.max(1, all.length)) * 2.5;
-        scored.push({ item, score, idx });
-    }
-
-    scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
-    const entries = scored.slice(0, Math.max(1, limit)).map((x) => x.item);
-    const promptBlock = entries.length
-        ? [
-            '[相关纪要召回（对话时可自然提及这些过往经历，无需生硬复述）]',
-            ...entries.map((e, i) => {
-                const ov = cleanText(e.overview || e.summary || e.title, 140);
-                const dt = e.details && e.details !== ov ? ` 经过：${cleanText(e.details, 140)}` : '';
-                const imp = e.impact ? `（${cleanText(e.impact, 80)}）` : '';
-                return `${i + 1}. 【${cleanText(e.title || '纪要', 40)}】概要：${ov}${dt}${imp}`;
-            }),
-        ].join('\n')
-        : '';
-
-    return { entries, promptBlock };
-}
-function applyChronicleAddOp(state, op, ctx = {}) {
-    const rec = appendChronicleEntry(state, {
-        id: op.chronicleId,
-        kind: op.kind || 'note',
-        day: state.clock?.day || 1,
-        slotName: state.clock?.slotName || '',
-        title: op.title,
-        overview: op.overview || '',
-        details: op.details || '',
-        impact: op.impact || '',
-        summary: op.summary,
-        participants: op.participants || [],
-        location: op.location || '',
-        outcome: op.outcome || '',
-        tags: op.tags || [],
-        turnId: ctx.turnId || null,
-        ordinal: ctx.ordinal ?? null,
-        source: 'op',
-    });
-    if (!rec) return { ok: false, reason: 'invalid-chronicle', message: '纪要内容为空' };
-    return { ok: true, chronicle: rec };
-}
-
-// 兼容 2~3 段旧格式 [surv:chronicle|标题|摘要] 与 4 段详版 [surv:chronicle|标题|概要|经过详情|结果变动]
-function applyBodyChronicleTags(state, tags, ctx = {}) {
-    const applied = [];
-    const mergeIntoId = typeof ctx?.mergeExpeditionChronicleId === 'string' ? ctx.mergeExpeditionChronicleId : '';
-    let mergedOnce = false;
-    for (const tag of Array.isArray(tags) ? tags : []) {
-        if (!tag || tag.kind !== 'chronicle') continue;
-        const parts = (tag.parts || []).map((p) => String(p || '').trim()).filter(Boolean);
-        const title = cleanText(parts[0] || '营地纪要', 90);
-        const overview = cleanText(parts[1] || title, 220);
-        const details = parts.length >= 3 ? cleanText(parts[2], 380) : '';
-        const impact = parts.length >= 4 ? cleanText(parts.slice(3).join('｜'), 180) : '';
-        const summary = cleanText([overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' '), 400);
-        const kind = /探险|亲征|搜刮|外出/.test(title)
-            ? 'expedition'
-            : (/事件|突发|火|渗漏|异响|求救|行商|电台|暗格/.test(title) ? 'event' : 'interaction');
-        const useMergeId = mergeIntoId && !mergedOnce && kind === 'expedition';
-        if (useMergeId) mergedOnce = true;
-        const rec = appendChronicleEntry(state, {
-            id: useMergeId ? mergeIntoId : `chr_tag_${ctx.turnId || 't'}_${tag.index}`,
-            kind,
-            day: state.clock?.day || 1,
-            slotName: state.clock?.slotName || '',
-            title,
-            overview,
-            details,
-            impact,
-            summary,
-            turnId: ctx.turnId || null,
-            ordinal: ctx.ordinal ?? null,
-            source: 'body-tag',
-        });
-        if (rec) applied.push(rec);
-    }
-    return { applied };
-}
-
-__igsDefine(exports, "createInitialChroniclesState", () => createInitialChroniclesState);
-__igsDefine(exports, "appendChronicleEntry", () => appendChronicleEntry);
-__igsDefine(exports, "formatDelegatedExpeditionChronicle", () => formatDelegatedExpeditionChronicle);
-__igsDefine(exports, "formatLedExpeditionChronicle", () => formatLedExpeditionChronicle);
-__igsDefine(exports, "formatInteractionChronicle", () => formatInteractionChronicle);
-__igsDefine(exports, "extractAcuChroniclesFromTables", () => extractAcuChroniclesFromTables);
-__igsDefine(exports, "recallChroniclesForNpc", () => recallChroniclesForNpc);
-__igsDefine(exports, "applyChronicleAddOp", () => applyChronicleAddOp);
-__igsDefine(exports, "applyBodyChronicleTags", () => applyBodyChronicleTags);
 });
 __igsRegister("src/survival/camp-events.js", function(module, exports, require) {
 // 营地每日概率特殊事件纯函数引擎（地图特殊气泡 + 点击触发正文与填表 + 忽略变动后果）：
@@ -106667,8 +106927,8 @@ function buildSpecialEventPrompt({
         `事件编号：${event?.id || ''}`,
         `事件摘要：${event?.summary || event?.title || ''}`,
         `营地士气：${camp?.morale ?? 60}/100`,
-        targetNpc ? `关联角色：${targetNpc.name}（${targetNpc.roleTitle || '幸存者'}，好感 ${targetNpc.dims?.好感 ?? 0}）` : '',
-        nearbyList.length ? `周围不远处还有其他人在场：${nearbyList.map((s) => `${s.name}（${s.roleTitle || '幸存者'}）`).join('、')}，若有动静可能自然凑过来搭话或帮忙。` : '',
+        targetNpc ? `关联角色：${targetNpc.name}（${targetNpc.roleTitle || '幸存者'}，好感 ${targetNpc.dims?.好感 ?? 0}${targetNpc.appearance ? `；外貌着装：${targetNpc.appearance}` : ''}）` : '',
+        nearbyList.length ? `周围不远处还有其他人在场：${nearbyList.map((s) => `${s.name}（${s.roleTitle || '幸存者'}${s.appearance ? `，${s.appearance.slice(0, 42)}` : ''}）`).join('、')}，若有动静可能自然凑过来搭话或帮忙。` : '',
         recalledChroniclesPrompt || '',
         '请以 IGS 舞台剧本格式展开该特殊事件的交互经过，并在文末附带实际发生的结果标签：[surv:event-resolve|' + (event?.id || 'event') + '|简短结果]、[surv:chronicle|简短纪要标题|一句话核心概要|经过详情（2~3句）|物资与关系变动]，如有数值变动按需附 [surv:favor|角色名|上升/大涨/下降|原因]、[surv:res|资源|±数量|原因]、[surv:morale|±数值|原因]。',
     ].filter(Boolean);
@@ -108377,39 +108637,44 @@ async function collectPendingDraftsForSnapshot(draftsStore, snapshot) {
 
     const prefix = `${sessionId}|${branchId}|`;
     const allKeys = await draftsStore.listScopes();
-    const matchedScopes = [];
-    const items = [];
-    let reusableBatchId = null;
+        const matchedScopes = [];
+        const items = [];
+        const itemsByScopeKey = new Map();
+        let reusableBatchId = null;
 
-    for (const key of allKeys) {
-        if (!key.startsWith(prefix)) continue;
-        const rawHead = key.slice(prefix.length);
-        // 只收当前 head 或同分支祖先链上的未发布草稿，绝不跨分支迁移
-        if (!ancestorIds.has(rawHead)) continue;
-        const scope = { sessionId, branchId, headTurnId: rawHead === 'root' ? null : rawHead };
-        const loaded = await draftsStore.load(scope);
-        if (!loaded.ok || !loaded.draft) continue;
-        const draft = loaded.draft;
-        // 如果该草稿批次已被发布到血统里，说明是残留草稿，忽略（并可顺便清理）
-        if (draft.batchId && hasBatchInTurns(turns, draft.batchId)) {
-            continue;
+        for (const key of allKeys) {
+            if (!key.startsWith(prefix)) continue;
+            const rawHead = key.slice(prefix.length);
+            // 只收当前 head 或同分支祖先链上的未发布草稿，绝不跨分支迁移
+            if (!ancestorIds.has(rawHead)) continue;
+            const scope = { sessionId, branchId, headTurnId: rawHead === 'root' ? null : rawHead };
+            const loaded = await draftsStore.load(scope);
+            if (!loaded.ok || !loaded.draft) continue;
+            const draft = loaded.draft;
+            // 如果该草稿批次已被发布到血统里，说明是残留草稿，忽略（并可顺便清理）
+            if (draft.batchId && hasBatchInTurns(turns, draft.batchId)) {
+                continue;
+            }
+            if (draft.items.length === 0 && !draft.batchId) continue;
+            matchedScopes.push(scope);
+            if (!reusableBatchId && draft.batchId) reusableBatchId = draft.batchId;
+            const scopeIds = new Set();
+            for (const item of draft.items) {
+                items.push(item);
+                if (item?.id) scopeIds.add(item.id);
+            }
+            itemsByScopeKey.set(key, scopeIds);
         }
-        if (draft.items.length === 0 && !draft.batchId) continue;
-        matchedScopes.push(scope);
-        if (!reusableBatchId && draft.batchId) reusableBatchId = draft.batchId;
-        for (const item of draft.items) {
-            items.push(item);
-        }
-    }
 
-    return {
-        ok: true,
-        currentScope: { sessionId, branchId, headTurnId: headTurnId ?? null },
-        currentKey: draftScopeKey({ sessionId, branchId, headTurnId: headTurnId ?? null }),
-        scopes: matchedScopes,
-        items,
-        batchId: reusableBatchId,
-    };
+        return {
+            ok: true,
+            currentScope: { sessionId, branchId, headTurnId: headTurnId ?? null },
+            currentKey: draftScopeKey({ sessionId, branchId, headTurnId: headTurnId ?? null }),
+            scopes: matchedScopes,
+            items,
+            itemsByScopeKey,
+            batchId: reusableBatchId,
+        };
 }
 function createTurnComposer({
     logicalSource,
@@ -108702,15 +108967,39 @@ function createTurnComposer({
                 return waited;
             }
 
-            // 确认已发布后，清除当前作用域及同分支已并入的祖先待提交草稿
+            // 确认已发布后，只清除本次实际打包进 <surv-turn> 的草稿条目；
+            // 若等待生成期间玩家在营地又新增了建设/派工/法令/跨日草稿，则保留并顺延迁移到新 headTurnId，绝不回滚覆盖！
             if (draftsStore && typeof draftsStore.clear === 'function') {
                 const scopesToClear = new Map();
                 scopesToClear.set(draftScopeKey(scope), scope);
                 for (const s of pending.scopes || []) {
                     scopesToClear.set(draftScopeKey(s), s);
                 }
-                for (const s of scopesToClear.values()) {
+                const submittedIdMap = pending.itemsByScopeKey instanceof Map ? pending.itemsByScopeKey : new Map();
+                const concurrentSurvivors = [];
+                for (const [sKey, s] of scopesToClear.entries()) {
+                    const submittedIds = submittedIdMap.get(sKey) || new Set();
+                    if (typeof draftsStore.load === 'function') {
+                        const latestDraft = await draftsStore.load(s);
+                        const latestItems = latestDraft?.ok && Array.isArray(latestDraft.draft?.items)
+                            ? latestDraft.draft.items
+                            : [];
+                        for (const item of latestItems) {
+                            if (item && (!item.id || !submittedIds.has(item.id))) {
+                                concurrentSurvivors.push(item);
+                            }
+                        }
+                    }
                     await draftsStore.clear(s);
+                }
+                if (concurrentSurvivors.length > 0 && waited.headTurnId && typeof draftsStore.enqueueOp === 'function') {
+                    const nextScope = { sessionId: scope.sessionId, branchId: scope.branchId, headTurnId: waited.headTurnId };
+                    for (const survivorItem of concurrentSurvivors) {
+                        await draftsStore.enqueueOp(nextScope, survivorItem.op, {
+                            ...(survivorItem.meta && typeof survivorItem.meta === 'object' ? survivorItem.meta : {}),
+                            carriedOverFrom: scope.headTurnId || 'root',
+                        });
+                    }
                 }
             }
 
@@ -108822,14 +109111,16 @@ function createCampNpcInteraction({
             ? Object.entries(narrativeFields).map(([k, v]) => `${k}: ${v}`).join('；')
             : '';
 
+        const appearanceLine = String(survivorProfile.appearance || survivorProfile.spriteDesc || '').trim();
         const systemLines = [
             `你是末日避难所中的幸存者「${thread.survivorName}」，正在营地内与营长进行日常短对话。`,
             survivorProfile.roleTitle ? `身份：${survivorProfile.roleTitle}` : '',
+            appearanceLine ? `外貌与着装：${appearanceLine}` : '',
             Number.isFinite(survivorProfile.favor) ? `当前对营长好感：${survivorProfile.favor}` : '',
             narrativeText ? `人物档案：${narrativeText}` : '',
             campBrief ? `营地近况：${campBrief}` : '',
             String(recalledChroniclesPrompt || '').trim(),
-            '要求：保持末日废土氛围，用自然简洁的中文回复（120-260字），只扮演该角色，不要推进主线探索或越权更改资源。若情绪有明显波动，可在末尾附带一条 [surv:favor|姓名|微涨/上升/微降|简短原因]。',
+            '要求：保持末日废土氛围，用自然简洁的中文回复（120-260字），只扮演该角色，不要推进主线探索或越权更改资源；严禁输出任何 XML 闭合标签。若情绪有明显波动，可在末尾附带一条 [surv:favor|姓名|微涨/上升/微降|简短原因]。',
         ].filter(Boolean).join('\n');
 
         return [
@@ -108903,7 +109194,11 @@ function createCampNpcInteraction({
         }
 
         const extractedFavor = parseBodySurvivalTags(replyText).filter((t) => t.kind === 'favor');
-        const cleanReply = replyText.replace(/\[surv:favor\|[^\]]+\]/gi, '').trim();
+        const cleanReply = replyText
+            .replace(/\[surv:[a-z0-9_-]+\|[^\]]*\]/gi, '')
+            .replace(/<\/?surv(?::[a-z0-9_-]+)?[^>]*>/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
 
         thread.messages.push({ role: 'assistant', text: cleanReply || replyText, at: Date.now() });
         if (thread.messages.length > maxHistoryPerNpc * 2) {
@@ -145282,8 +145577,8 @@ function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList })
         });
     }
 
-    const looksLikeGroup = /队|帮|群|伙|贼|匪|掠夺|劫掠|武装/.test(cleanName);
-    const multiEnemy = kind === 'raid' || looksLikeGroup || threat >= 25;
+    const looksLikeGroup = /队|群|伙|贼|匪|掠夺队|劫掠|武装队/.test(cleanName);
+    const multiEnemy = (kind === 'raid' && threat >= 25) || looksLikeGroup || threat >= 25;
 
     if (!multiEnemy) {
         return [
@@ -154748,6 +155043,7 @@ const REVERSIBLE_CAMP_OPS = new Set([
     'build-start',
     'build-upgrade',
     'build-cancel',
+    'build-demolish',
     'assign',
     'unassign',
     'clock',
@@ -154760,6 +155056,20 @@ const REVERSIBLE_CAMP_OPS = new Set([
 function filterReversibleCampPendingItems(items) {
     if (!Array.isArray(items)) return [];
     return items.filter((item) => item?.op?.op && REVERSIBLE_CAMP_OPS.has(item.op.op));
+}
+
+function formatAssignmentLabel(post, camp, config) {
+    const raw = String(post || '').trim();
+    if (!raw) return '闲置';
+    const isBuild = raw.startsWith('build:');
+    const lotId = isBuild ? raw.slice(6) : raw;
+    const lot = camp?.lots?.[lotId];
+    const bDefs = getBuildingDefsMap(config);
+    const bId = isBuild ? (lot?.project?.buildingId || lot?.building?.buildingId) : lot?.building?.buildingId;
+    const bName = bId ? (bDefs.get(bId)?.name || bId) : '';
+    const lotLabel = lot?.label || config?.lots?.find((l) => l.id === lotId)?.label || lotId;
+    if (isBuild) return bName ? `施工 ${bName}（${lotLabel}）` : `施工 ${lotLabel}`;
+    return bName ? `值守 ${bName}（${lotLabel}）` : `值守 ${lotLabel}`;
 }
 
 function escapeHtml(text) {
@@ -154873,6 +155183,8 @@ function formatPendingOpLabel(op, config) {
             return `升级 · ${lotLabel(op.lotId)}`;
         case 'build-cancel':
             return `取消施工 · ${lotLabel(op.lotId)}`;
+        case 'build-demolish':
+            return `拆除建筑 · ${lotLabel(op.lotId)}`;
         case 'assign': {
             const isBuild = String(op.post || '').startsWith('build:');
             const target = isBuild ? `施工 ${lotLabel(op.post.slice(6))}` : `值守 ${lotLabel(op.post)}`;
@@ -155665,6 +155977,15 @@ function createCampPanel({
             if (tab === 'survivors' && lastView?.preview) {
                 await resolveSurvivorPortraits(lastView.preview);
             }
+            // 若顶栏仍停留在旧的 busy 快照但当前并未在提交正文，主动刷新一次零层状态防止「探索中」黄灯常亮
+            if (
+                (lastView?.snapshot?.status === 'busy' || lastView?.snapshot?.status === 'preparing')
+                && !storyTurnInFlight
+                && !turnComposer?.isSubmitting?.()
+                && typeof logicalSource?.read === 'function'
+            ) {
+                void logicalSource.read({ force: true }).then(() => { if (isOpen) void refresh(); }).catch(() => {});
+            }
             renderCurrentView();
             return;
         }
@@ -155941,19 +156262,6 @@ function createCampPanel({
             }
             return;
         }
-        if (action === 'open-sprite-editor') {
-            const survivorId = target.getAttribute('data-survivor-id');
-            const surv = lastView?.preview?.survivors?.byId?.[survivorId];
-            if (spriteEditor && typeof spriteEditor.open === 'function' && surv) {
-                await spriteEditor.open({
-                    survivorId: surv.id,
-                    survivorName: surv.name,
-                    kitId: surv.recipe?.kitId || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2',
-                    recipe: surv.recipe || null,
-                });
-            }
-            return;
-        }
         if (action === 'recruit-survivor') {
             const survivorId = target.getAttribute('data-survivor-id');
             if (!survivorId) return;
@@ -156092,6 +156400,14 @@ function createCampPanel({
             await enqueueCampOp({ v: 1, op: 'build-cancel', lotId }, '已取消施工并退还资源');
             return;
         }
+        if (action === 'build-demolish') {
+            const lotId = target.getAttribute('data-lot-id');
+            const buildingId = target.getAttribute('data-building-id')
+                || lastView?.preview?.camp?.lots?.[lotId]?.building?.buildingId;
+            const bName = target.getAttribute('data-building-name') || '建筑';
+            await enqueueCampOp({ v: 1, op: 'build-demolish', lotId, ...(buildingId ? { buildingId } : {}) }, `已拆除 ${bName}（退还 50% 建材）`);
+            return;
+        }
         if (action === 'assign-worker') {
             const post = target.getAttribute('data-post');
             const select = root?.querySelector(`[data-camp-assign-select="${post}"]`);
@@ -156100,13 +156416,18 @@ function createCampPanel({
                 showToast('请先选择可指派的成员', 'bad');
                 return;
             }
-            await enqueueCampOp({ v: 1, op: 'assign', survivorId, post }, `已指派 ${survivorId}`);
+            const sName = lastView?.preview?.survivors?.byId?.[survivorId]?.name || (survivorId === 'lead' ? '营长' : survivorId);
+            const prevPost = lastView?.preview?.camp?.assignments?.[survivorId] || '';
+            const prevText = prevPost ? formatAssignmentLabel(prevPost, lastView?.preview?.camp, lastView?.config) : '';
+            const toastMsg = prevText ? `已调派 ${sName}（原：${prevText}）` : `已指派 ${sName}`;
+            await enqueueCampOp({ v: 1, op: 'assign', survivorId, post }, toastMsg);
             return;
         }
         if (action === 'unassign-worker') {
             const survivorId = target.getAttribute('data-survivor-id');
             if (!survivorId) return;
-            await enqueueCampOp({ v: 1, op: 'unassign', survivorId }, `已撤回 ${survivorId}`);
+            const sName = lastView?.preview?.survivors?.byId?.[survivorId]?.name || (survivorId === 'lead' ? '营长' : survivorId);
+            await enqueueCampOp({ v: 1, op: 'unassign', survivorId }, `已撤回 ${sName}`);
             return;
         }
         if (action === 'remove-draft') {
@@ -156137,6 +156458,13 @@ function createCampPanel({
         const resDefs = getResourceDefsMap(config);
         const roster = resolveCampRoster(preview, getAbilityScore);
         const assignments = camp.assignments || {};
+
+        const sortAssignCandidates = (list) => list.slice().sort((a, b) => {
+            const pa = assignments[a.id] || '';
+            const pb = assignments[b.id] || '';
+            const rank = (p) => (!p ? 0 : (p.startsWith('build:') ? 2 : 1));
+            return rank(pa) - rank(pb) || (a.id === 'lead' ? 1 : -1);
+        });
 
         let headThumbHtml;
         if (!lot.unlocked) {
@@ -156185,7 +156513,7 @@ function createCampPanel({
             const buildPost = `build:${lot.id}`;
             const activeWorkers = Array.isArray(proj.workers) ? proj.workers : [];
             const refundRate = proj.progress === 0 ? '100%' : '50%';
-            const candidates = roster.filter((m) => assignments[m.id] !== buildPost);
+            const candidates = sortAssignCandidates(roster.filter((m) => assignments[m.id] !== buildPost));
 
             const workerRows = activeWorkers.length
                 ? activeWorkers.map((wId) => {
@@ -156208,7 +156536,7 @@ function createCampPanel({
                       ${candidates.map((m) => {
                           const score = m.abilityScore('str');
                           const mult = abilityEfficiencyMultiplier(score);
-                          const cur = assignments[m.id] ? `（原：${assignments[m.id]}）` : '（闲置）';
+                          const cur = assignments[m.id] ? `（原：${formatAssignmentLabel(assignments[m.id], camp, config)}）` : '（闲置）';
                           return `<option value="${escapeHtml(m.id)}">${escapeHtml(`${m.name} · STR ${score} ×${mult.toFixed(2)} ${cur}`)}</option>`;
                       }).join('')}
                     </select>
@@ -156253,7 +156581,7 @@ function createCampPanel({
             if (slots > 0) {
                 const post = lot.id;
                 const activeWorkers = Array.isArray(lot.workers) ? lot.workers : [];
-                const candidates = roster.filter((m) => assignments[m.id] !== post);
+                const candidates = sortAssignCandidates(roster.filter((m) => assignments[m.id] !== post));
                 const rows = activeWorkers.length
                     ? activeWorkers.map((wId) => {
                         const m = roster.find((x) => x.id === wId) || { id: wId, name: wId, abilityScore: () => 10 };
@@ -156275,7 +156603,7 @@ function createCampPanel({
                           ${candidates.map((m) => {
                               const score = m.abilityScore(abKey);
                               const mult = abilityEfficiencyMultiplier(score);
-                              const cur = assignments[m.id] ? `（原：${assignments[m.id]}）` : '（闲置）';
+                              const cur = assignments[m.id] ? `（原：${formatAssignmentLabel(assignments[m.id], camp, config)}）` : '（闲置）';
                               return `<option value="${escapeHtml(m.id)}">${escapeHtml(`${m.name} · ${abKey.toUpperCase()} ${score} ×${mult.toFixed(2)} ${cur}`)}</option>`;
                           }).join('')}
                         </select>
@@ -156319,6 +156647,23 @@ function createCampPanel({
                 `;
             }
 
+            const demolishBlock = lot.ring > 0 && !lot.project
+                ? `
+                  <div style="display:flex;justify-content:flex-end;padding-top:2px;">
+                    <button
+                      type="button"
+                      class="igs-camp-btn"
+                      data-variant="danger"
+                      data-size="sm"
+                      data-camp-action="build-demolish"
+                      data-lot-id="${escapeHtml(lot.id)}"
+                      data-building-id="${escapeHtml(lot.building.buildingId)}"
+                      data-building-name="${escapeHtml(bDef?.name || lot.building.buildingId)}"
+                    >拆除（退还 50%）</button>
+                  </div>
+                `
+                : '';
+
             blocks.push(`
               <div class="igs-camp-section">
                 ${lot.project ? '' : lotHeader}
@@ -156333,6 +156678,7 @@ function createCampPanel({
                 </div>
                 ${workerSection}
                 ${upgradeSection}
+                ${demolishBlock}
               </div>
             `);
         }
@@ -156455,24 +156801,9 @@ function createCampPanel({
         `;
     }
 
-    function renderPendingDrawerHtml(view) {
-        const userItems = filterReversibleCampPendingItems(view.pendingItems);
-        if (!userItems.length) return '';
-        const rows = userItems.map((item) => `
-          <div class="igs-camp-pending-item" data-camp-pending-id="${escapeHtml(item.id)}">
-            <span>${escapeHtml(formatPendingOpLabel(item.op, view.config))}</span>
-            <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="remove-draft" data-draft-id="${escapeHtml(item.id)}">撤回</button>
-          </div>
-        `).join('');
-
-        return `
-          <div class="igs-camp-pending-drawer" data-camp-pending-count="${userItems.length}">
-            <div class="igs-camp-pending-head">
-              <span class="igs-camp-section-title">本轮调整（${userItems.length}）</span>
-            </div>
-            <div class="igs-camp-pending-list">${rows}</div>
-          </div>
-        `;
+    // 助手裁决：营地面板不再展示不断累积的右下角「本轮调整 / 撤回」抽屉（拆除与取消施工直接在对应地块操作）
+    function renderPendingDrawerHtml() {
+        return '';
     }
 
     function renderUnassignedBuildWarningHtml(view) {
@@ -156660,7 +156991,7 @@ function createCampPanel({
                 <div class="igs-camp-section">
                   <div class="igs-camp-section-head">
                     <span class="igs-camp-section-title">${uiArtImg('shield', 20, 'igs-camp-head-art')} <span>进行中探险</span></span>
-                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="sync-and-open-reader">${pendingCount > 0 ? `巡视据点 (${pendingCount})` : '进入剧情'}</button>
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-reader">进入剧情</button>
                   </div>
                   <div class="igs-camp-stack-list">${activeExpHtml}</div>
                 </div>
@@ -156743,6 +157074,7 @@ function createCampPanel({
                     </span>
                   </div>
                   <div class="igs-camp-surv-meta">${hTxt} · ${bTxt}${s.id === 'lead' ? ' · 营长核心' : ''}</div>
+                  ${(s.appearance || s.spriteDesc) ? `<div class="igs-camp-surv-appearance" title="${escapeHtml(s.appearance || s.spriteDesc)}">${escapeHtml(s.appearance || s.spriteDesc)}</div>` : ''}
                   ${s.id !== 'lead' ? `
                     <div class="igs-camp-favor-row">
                       <span class="igs-camp-favor-label">信任</span>
@@ -156751,12 +157083,13 @@ function createCampPanel({
                     </div>
                   ` : ''}
                   ${traitLine}
-                  <div class="igs-camp-kv-row igs-camp-surv-actions">
-                    ${canChat ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(s.id)}" data-location-label="营火旁" ${leadAway ? 'disabled title="主角外出探险中"' : ''}>互动</button>` : ''}
-                    ${canChat ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="主角外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起私聊' : '私聊'}</button>` : ''}
-                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-sprite-editor" data-survivor-id="${escapeHtml(s.id)}">立绘定制</button>
-                    ${s.status === 'wild' ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(s.id)}">招募</button>` : ''}
-                  </div>
+                  ${(canChat || s.status === 'wild') ? `
+                    <div class="igs-camp-kv-row igs-camp-surv-actions">
+                      ${canChat ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(s.id)}" data-location-label="营火旁" ${leadAway ? 'disabled title="外出探险中"' : ''}>互动</button>` : ''}
+                      ${canChat ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起私聊' : '私聊'}</button>` : ''}
+                      ${s.status === 'wild' ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(s.id)}">招募</button>` : ''}
+                    </div>
+                  ` : ''}
                 </div>
               </div>
             `;
@@ -156786,11 +157119,13 @@ function createCampPanel({
                     ${activeSurv.id !== 'lead' ? `<span class="igs-camp-tag" data-tone="accent">好感 ${spFavor}</span>` : ''}
                     ${spTraits.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}
                   </div>
-                  <div class="igs-camp-op-actions">
-                    ${spCanChat ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(activeSurv.id)}" data-location-label="营火旁" ${leadAway ? 'disabled' : ''}>当面互动</button>` : ''}
-                    ${spCanChat ? `<button type="button" class="igs-camp-btn" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(activeSurv.id)}" ${leadAway ? 'disabled' : ''}>${activeChatSurvivorId === activeSurv.id ? '收起私聊' : '发起私聊'}</button>` : ''}
-                    <button type="button" class="igs-camp-btn" data-camp-action="open-sprite-editor" data-survivor-id="${escapeHtml(activeSurv.id)}">调整立绘</button>
-                  </div>
+                  ${(activeSurv.appearance || activeSurv.spriteDesc) ? `<div class="igs-camp-op-appearance">${escapeHtml(activeSurv.appearance || activeSurv.spriteDesc)}</div>` : ''}
+                  ${spCanChat ? `
+                    <div class="igs-camp-op-actions">
+                      <button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(activeSurv.id)}" data-location-label="营火旁" ${leadAway ? 'disabled' : ''}>当面互动</button>
+                      <button type="button" class="igs-camp-btn" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(activeSurv.id)}" ${leadAway ? 'disabled' : ''}>${activeChatSurvivorId === activeSurv.id ? '收起私聊' : '发起私聊'}</button>
+                    </div>
+                  ` : ''}
                 </div>
               </div>
             `;
@@ -156937,7 +157272,6 @@ function createCampPanel({
                 </div>
                 <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="interact-cycle-greeting">换一句</button>
-                  <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-sprite-editor" data-survivor-id="${escapeHtml(targetSurv.id)}">立绘</button>
                   ${isSelfOnly
                       ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="sync-and-open-reader">巡视据点</button>`
                       : `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-deep-start">深入互动</button>`}
@@ -157009,7 +157343,7 @@ function createCampPanel({
         const isoLayout = computeIsoLayout(camp?.lots || {});
         const lotCoords = new Map(isoLayout.placed.map((p) => [p.lot.id, { xPct: p.xPct, yPct: p.yPct, lotLabel: p.lot.label || p.lot.id }]));
         const roamerSnapshot = activeTab === 'build'
-            ? roaming.sync({ camp, survivors: preview.survivors, expeditions: preview.expeditions, lotCoords })
+            ? roaming.sync({ camp, clock, survivors: preview.survivors, expeditions: preview.expeditions, lotCoords })
             : [];
         const activeExpeditions = Object.values(preview?.expeditions?.byId || {}).filter((e) => e && e.status === 'active');
         const mapExpeditions = pendingDepartIds.size > 0
@@ -157242,6 +157576,14 @@ function createCampPanel({
         isOpen = true;
         el.setAttribute('data-open', '1');
         el.setAttribute('data-primary', primaryMode ? '1' : '0');
+        if (
+            (lastView?.snapshot?.status === 'busy' || lastView?.snapshot?.status === 'preparing')
+            && !storyTurnInFlight
+            && !turnComposer?.isSubmitting?.()
+            && typeof logicalSource?.read === 'function'
+        ) {
+            await logicalSource.read({ force: true }).catch(() => {});
+        }
         return refresh(openOptions);
     }
 
@@ -157565,11 +157907,18 @@ function buildQuickGreeting({
 }
 
 // 场景里闲逛/相遇时的轻量微气泡对话
-function buildAmbientChatter({ speaker, listener = null, camp = {}, seed = 0 } = {}) {
+function buildAmbientChatter({ speaker, listener = null, camp = {}, clock = null, seed = 0 } = {}) {
     const morale = Number.isFinite(Number(camp?.morale)) ? Number(camp.morale) : 60;
     const tier = morale >= 55 ? 'high' : (morale >= 35 ? 'mid' : 'low');
+    const currentDay = Number(clock?.day ?? camp?.day ?? 2) || 2;
     if (listener && listener.id !== speaker?.id) {
-        const pair = pickBySeed(AMBIENT_PAIR[tier], seed);
+        let pool = AMBIENT_PAIR[tier] || [];
+        // 第 1 天尚未过夜，过滤「昨晚…」台词避免时空穿帮
+        if (currentDay <= 1) {
+            const filtered = pool.filter((p) => !/昨晚|昨夜/.test(String(p?.[0] || '') + String(p?.[1] || '')));
+            if (filtered.length) pool = filtered;
+        }
+        const pair = pickBySeed(pool, seed);
         return {
             speakerText: pair[0] || '还好吗？',
             listenerText: pair[1] || '还撑得住。',
@@ -157611,7 +157960,9 @@ function buildDeepInteractionPrompt({
         const role = s.roleTitle || '幸存者';
         const statusTag = s.grudge ? '心怀怨恨' : (s.status === 'wild' ? '在野往来' : '营地成员');
         const where = s._nearbyNote ? `，${s._nearbyNote}` : '';
-        return `- ${s.name || s.id}（${role}，${statusTag}，好感 ${fav}，信任 ${trust}${where}）`;
+        const look = String(s.appearance || s.spriteDesc || '').trim();
+        const lookPart = look ? `；外貌着装：${look}` : '';
+        return `- ${s.name || s.id}（${role}，${statusTag}，好感 ${fav}，信任 ${trust}${where}${lookPart}）`;
     };
 
     const topicText = String(customTopic || '').trim();
@@ -157904,6 +158255,10 @@ function renderRingMapHtml({
             for (const id of exp.squad || []) outOnExpIds.add(id);
         }
     }
+    // 正在地图上执行漫游/事件处置/交谈/集结的角色暂时不重复挂在建筑屋顶，彻底消除「分身双人」Bug
+    const activeRoamerIds = new Set(
+        (Array.isArray(roamers) ? roamers : []).map((r) => r?.id).filter(Boolean),
+    );
 
     const nodes = layout.placed.map(({ lot, xPct, yPct, zIndex }) => {
         const isSelected = lot.id === selectedLotId;
@@ -157970,7 +158325,7 @@ function renderRingMapHtml({
         }
 
         const hangingWorkersHtml = renderHangingWorkersHtml({
-            workerIds: assignedIds,
+            workerIds: assignedIds.filter((id) => !activeRoamerIds.has(id)),
             survivors,
             portraitUrls,
             locationLabel: `${nameText}（${lot.label || lot.id}）`,
@@ -158175,7 +158530,7 @@ function renderRingMapHtml({
       </div>
       ${expHudCards ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${expHudCards}</div>` : ''}
       <div class="igs-camp-ring-stage igs-camp-iso-stage" data-camp-ring-stage data-time-phase="${timePhase}">
-        <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="async" draggable="false">
+        <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="sync" draggable="false">
         <div class="igs-iso-atmosphere" aria-hidden="true"></div>
         ${outerLockedOverlay}
         <div class="igs-iso-buildings-layer">${nodes}</div>
@@ -158255,6 +158610,7 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
     let stationAnchors = new Map(); // survivorId -> { x, y, lotId, lotLabel, name }
     let activeTimers = new Set();
     let lastCamp = null;
+    let lastClock = null;
     let stageEl = null;
     let timer = null;
     let globalTick = 0;
@@ -158278,8 +158634,9 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
         return ISO_WALK_WAYPOINTS[0];
     }
 
-    function sync({ camp, survivors, expeditions = null, lotCoords = new Map(), stage = null } = {}) {
+    function sync({ camp, clock = null, survivors, expeditions = null, lotCoords = new Map(), stage = null } = {}) {
         lastCamp = camp || null;
+        if (clock) lastClock = clock;
         if (stage) stageEl = stage;
 
         // 记录所有已派驻角色所在的建筑等距锚点，方便闲逛者路过打招呼与同场距离判定
@@ -158330,7 +158687,7 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
             const h = hashText(`${surv.id}|${idx}`);
             const startWp = ISO_WALK_WAYPOINTS[(h + idx * 3) % ISO_WALK_WAYPOINTS.length];
             const nextWp = pickWaypoint(h + 5, startWp);
-            const initChatter = buildAmbientChatter({ speaker: surv, camp, seed: h });
+            const initChatter = buildAmbientChatter({ speaker: surv, camp, clock: lastClock, seed: h });
             actors.set(surv.id, {
                 id: surv.id,
                 name: surv.name || surv.id,
@@ -158455,7 +158812,7 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
                 actor.state = 'idle';
                 actor.pauseTicks = 8 + (actor.seed % 10);
                 if (actor.chatCooldown === 0 && (actor.seed + globalTick) % 3 === 0) {
-                    const msg = buildAmbientChatter({ speaker: actor, camp: lastCamp || {}, seed: actor.seed + globalTick });
+                    const msg = buildAmbientChatter({ speaker: actor, camp: lastCamp || {}, clock: lastClock, seed: actor.seed + globalTick });
                     actor.bubble = msg.speakerText;
                     actor.bubbleTicks = 15;
                     actor.chatCooldown = 24;
@@ -158477,7 +158834,7 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
                 const b = normalList[j];
                 if (b.chatCooldown > 0) continue;
                 if (dist(a, b) <= 13) {
-                    const pair = buildAmbientChatter({ speaker: a, listener: b, camp: lastCamp || {}, seed: globalTick + i * 7 + j });
+                    const pair = buildAmbientChatter({ speaker: a, listener: b, camp: lastCamp || {}, clock: lastClock, seed: globalTick + i * 7 + j });
                     a.state = 'chatting';
                     b.state = 'chatting';
                     a.pauseTicks = 14;
@@ -160442,6 +160799,13 @@ const CAMP_PANEL_CSS = `
   line-height: 1.15;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-appearance {
+  font-size: 12px;
+  line-height: 1.55;
+  color: ${BONE_SUB};
+  border-left: 2px solid ${HAIR_MID};
+  padding-left: 9px;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
 
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-roster-col {
@@ -160502,6 +160866,15 @@ const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-role { font-size: 11.5px; color: ${COPPER_LIGHT}; font-weight: 600; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-badges { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-meta { font-size: 11.5px; color: ${MUTED}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-appearance {
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: ${BONE_SUB};
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-favor-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: rgba(10, 10, 9, 0.65); border: 1px solid ${HAIR}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-favor-label { font-size: 11px; color: ${MUTED}; white-space: nowrap; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-favor-bar { flex: 1; height: 4px; background: rgba(238,234,224,0.14); overflow: hidden; }

@@ -238,11 +238,18 @@ export function buildQuickGreeting({
 }
 
 // 场景里闲逛/相遇时的轻量微气泡对话
-export function buildAmbientChatter({ speaker, listener = null, camp = {}, seed = 0 } = {}) {
+export function buildAmbientChatter({ speaker, listener = null, camp = {}, clock = null, seed = 0 } = {}) {
     const morale = Number.isFinite(Number(camp?.morale)) ? Number(camp.morale) : 60;
     const tier = morale >= 55 ? 'high' : (morale >= 35 ? 'mid' : 'low');
+    const currentDay = Number(clock?.day ?? camp?.day ?? 2) || 2;
     if (listener && listener.id !== speaker?.id) {
-        const pair = pickBySeed(AMBIENT_PAIR[tier], seed);
+        let pool = AMBIENT_PAIR[tier] || [];
+        // 第 1 天尚未过夜，过滤「昨晚…」台词避免时空穿帮
+        if (currentDay <= 1) {
+            const filtered = pool.filter((p) => !/昨晚|昨夜/.test(String(p?.[0] || '') + String(p?.[1] || '')));
+            if (filtered.length) pool = filtered;
+        }
+        const pair = pickBySeed(pool, seed);
         return {
             speakerText: pair[0] || '还好吗？',
             listenerText: pair[1] || '还撑得住。',
@@ -284,7 +291,9 @@ export function buildDeepInteractionPrompt({
         const role = s.roleTitle || '幸存者';
         const statusTag = s.grudge ? '心怀怨恨' : (s.status === 'wild' ? '在野往来' : '营地成员');
         const where = s._nearbyNote ? `，${s._nearbyNote}` : '';
-        return `- ${s.name || s.id}（${role}，${statusTag}，好感 ${fav}，信任 ${trust}${where}）`;
+        const look = String(s.appearance || s.spriteDesc || '').trim();
+        const lookPart = look ? `；外貌着装：${look}` : '';
+        return `- ${s.name || s.id}（${role}，${statusTag}，好感 ${fav}，信任 ${trust}${where}${lookPart}）`;
     };
 
     const topicText = String(customTopic || '').trim();

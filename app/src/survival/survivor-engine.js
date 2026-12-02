@@ -7,7 +7,7 @@ import {
     stageOf,
 } from '../scene/stats/stat-favor.js';
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
-import { rollRecipe } from './sprite/recipe.js';
+import { describeSpriteRecipe, mergeSpriteDescription, rollRecipe } from './sprite/recipe.js';
 
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
@@ -16,6 +16,31 @@ function getSpriteKitById(kitId = 'wasteland-v2') {
         cachedSpriteKits.set(id, id === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit());
     }
     return cachedSpriteKits.get(id);
+}
+
+// 根据角色定型后的固定立绘配方生成标准视觉外貌描述，并写入 surv.spriteDesc 与 surv.appearance（幂等，绝不叠加两份立绘描述）
+export function attachFixedSpriteDescription(surv, kitIdOverride = '') {
+    if (!surv || !surv.recipe) return surv;
+    const kitId = kitIdOverride || surv.recipe.kitId || 'wasteland-v2';
+    try {
+        const kit = getSpriteKitById(kitId);
+        const spriteDesc = describeSpriteRecipe(kit, surv.recipe);
+        if (spriteDesc) {
+            if (surv.rawAppearance === undefined) {
+                const prevDesc = String(surv.spriteDesc || '').trim();
+                let baseApp = String(surv.appearance || '').trim();
+                if (prevDesc && baseApp.startsWith(`${prevDesc}；`)) {
+                    baseApp = baseApp.slice(prevDesc.length + 1).trim();
+                } else if (prevDesc && baseApp === prevDesc) {
+                    baseApp = '';
+                }
+                surv.rawAppearance = baseApp;
+            }
+            surv.spriteDesc = spriteDesc;
+            surv.appearance = mergeSpriteDescription(surv.rawAppearance || '', spriteDesc);
+        }
+    } catch { /* ignore */ }
+    return surv;
 }
 
 export const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
@@ -158,7 +183,10 @@ export function applySurvivorMeet(state, config, op, ctx = {}) {
         recipe: op.recipe,
     });
     if (op.name) surv.name = String(op.name);
-    if (op.recipe) surv.recipe = structuredClone(op.recipe);
+    if (op.recipe) {
+        surv.recipe = structuredClone(op.recipe);
+        attachFixedSpriteDescription(surv);
+    }
     if (surv.status === 'unmet') {
         surv.status = 'wild';
         surv.metTurnId = ctx.turnId || null;
@@ -305,6 +333,7 @@ export function applySurvivorRecipeEdit(state, op, ctx = {}) {
     const surv = state.survivors?.byId?.[id];
     if (!surv) return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
     surv.recipe = structuredClone(op.recipe);
+    attachFixedSpriteDescription(surv);
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
 }
@@ -678,6 +707,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         if (!surv.recipe) {
             surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance: surv.appearance, seed: `${sessionSeed}|${surv.id}`, kitId: configuredKitId });
         }
+        attachFixedSpriteDescription(surv, configuredKitId);
 
         if (kind === 'meet') {
             if (surv.status === 'unmet') surv.status = 'wild';

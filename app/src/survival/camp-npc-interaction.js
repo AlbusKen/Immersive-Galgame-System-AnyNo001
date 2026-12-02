@@ -80,14 +80,16 @@ export function createCampNpcInteraction({
             ? Object.entries(narrativeFields).map(([k, v]) => `${k}: ${v}`).join('；')
             : '';
 
+        const appearanceLine = String(survivorProfile.appearance || survivorProfile.spriteDesc || '').trim();
         const systemLines = [
             `你是末日避难所中的幸存者「${thread.survivorName}」，正在营地内与营长进行日常短对话。`,
             survivorProfile.roleTitle ? `身份：${survivorProfile.roleTitle}` : '',
+            appearanceLine ? `外貌与着装：${appearanceLine}` : '',
             Number.isFinite(survivorProfile.favor) ? `当前对营长好感：${survivorProfile.favor}` : '',
             narrativeText ? `人物档案：${narrativeText}` : '',
             campBrief ? `营地近况：${campBrief}` : '',
             String(recalledChroniclesPrompt || '').trim(),
-            '要求：保持末日废土氛围，用自然简洁的中文回复（120-260字），只扮演该角色，不要推进主线探索或越权更改资源。若情绪有明显波动，可在末尾附带一条 [surv:favor|姓名|微涨/上升/微降|简短原因]。',
+            '要求：保持末日废土氛围，用自然简洁的中文回复（120-260字），只扮演该角色，不要推进主线探索或越权更改资源；严禁输出任何 XML 闭合标签。若情绪有明显波动，可在末尾附带一条 [surv:favor|姓名|微涨/上升/微降|简短原因]。',
         ].filter(Boolean).join('\n');
 
         return [
@@ -161,7 +163,11 @@ export function createCampNpcInteraction({
         }
 
         const extractedFavor = parseBodySurvivalTags(replyText).filter((t) => t.kind === 'favor');
-        const cleanReply = replyText.replace(/\[surv:favor\|[^\]]+\]/gi, '').trim();
+        const cleanReply = replyText
+            .replace(/\[surv:[a-z0-9_-]+\|[^\]]*\]/gi, '')
+            .replace(/<\/?surv(?::[a-z0-9_-]+)?[^>]*>/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
 
         thread.messages.push({ role: 'assistant', text: cleanReply || replyText, at: Date.now() });
         if (thread.messages.length > maxHistoryPerNpc * 2) {

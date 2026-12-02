@@ -133,6 +133,96 @@ const HEIGHT_VALUES = new Set(['short', 'average', 'tall']);
 const BUILD_VALUES = new Set(['slim', 'average', 'stocky']);
 const BUST_VALUES = new Set(['flat', 'medium', 'full']);
 
+const HAIR_COLOR_NAME_MAP = Object.freeze({
+    '#231f20': '乌黑',
+    '#2c2520': '深黑',
+    '#4a3528': '深棕',
+    '#8c694a': '浅棕',
+    '#a9b0ba': '灰银',
+    '#7f8389': '花白',
+    '#8f3a36': '暗红',
+    '#33445a': '青灰',
+    '#d8c39e': '浅亚麻',
+    '#5b6355': '灰橄榄',
+    '#a85a38': '铜褐',
+    '#d8dce2': '银白',
+});
+
+// 从职业/外貌/称谓文本中稳健推断性别，防止男性同伴（如司机/修理工/汉子）落入女性素体
+export function inferGenderFromText(appearanceText = '') {
+    const text = String(appearanceText || '').trim();
+    if (!text) return null;
+    const explicitFem = /(?:女性|青年女|中年女|年长女|姑娘|女孩|少女|御姐|阿姨|大姐|大姐姐|小妹|女工兵|女战士|女技师|女队长|护士|圣女|平胸|丰满|丰腴|大胸|瓜子脸|丹凤|鹅蛋脸|双马尾|麻花辫|长波浪|她)/.test(text);
+    const explicitMasc = /(?:男性|青年男|中年男|年长男|小伙|汉子|大叔|大哥|老伯|老爷子|老陶|老周|胡茬|胡子|寸头|平头|方颌|宽肩|壮汉|硬汉|老兵|暴徒|匪徒|男医生|斯文男|书生|他)/.test(text);
+    if (explicitFem && !explicitMasc) return 'fem';
+    if (explicitMasc && !explicitFem) return 'masc';
+    if (/女/.test(text) && !/男/.test(text)) return 'fem';
+    if (/男/.test(text) && !/女/.test(text)) return 'masc';
+    // 典型无性别标记但强男性倾向的传统废土职业称谓（仅当无任何女性词时生效）
+    if (/(?:司机|修理工|机修工|泥瓦匠|瓦匠|木匠|铁匠|电工|工兵|搬运工|保镖|水手|矿工|老窑工)/.test(text) && !/女/.test(text)) {
+        return 'masc';
+    }
+    return null;
+}
+
+// 将固定立绘配方转写为自然简洁的中文外貌描述（写入人物档案与 AI 提示词，保证文案与立绘 100% 一致）
+export function describeSpriteRecipe(kit, recipe, { includeBody = true } = {}) {
+    if (!recipe || !recipe.picks) return '';
+    const picks = recipe.picks || {};
+    const layers = Array.isArray(kit?.layers) ? kit.layers : [];
+    const findPart = (layerId, partId) => {
+        if (!partId) return null;
+        const layer = layers.find((l) => l.id === layerId);
+        return layer?.parts?.find((p) => p.id === partId) || null;
+    };
+    const basePart = findPart('base', picks.base);
+    const baseMeta = basePart?.meta || BASE_TEMPLATE_META[picks.base] || null;
+    const hairPart = findPart('hair', picks.hair);
+    const outfitPart = findPart('outfit', picks.outfit);
+    const gearPart = findPart('gear', picks.gear);
+
+    const parts = [];
+    if (baseMeta?.ageGroup) parts.push(baseMeta.ageGroup);
+    if (baseMeta?.faceShape) parts.push(baseMeta.faceShape);
+
+    if (includeBody && recipe.body) {
+        const hMap = { short: '身材偏矮', average: '身高中等', tall: '身材高挑' };
+        const bMap = { slim: '身形偏瘦', average: '体型匀称', stocky: '体格壮硕' };
+        if (hMap[recipe.body.height]) parts.push(hMap[recipe.body.height]);
+        if (bMap[recipe.body.build]) parts.push(bMap[recipe.body.build]);
+    }
+
+    if (hairPart?.label) {
+        const cleanHair = String(hairPart.label).replace(/（[^）]*）/g, '').trim();
+        const hex = String(recipe.palette?.hair || '').toLowerCase();
+        const colorName = HAIR_COLOR_NAME_MAP[hex] || '';
+        parts.push(colorName && !cleanHair.includes(colorName) ? `${colorName}${cleanHair}` : cleanHair);
+    }
+    if (outfitPart?.label) {
+        const cleanOutfit = String(outfitPart.label).replace(/（[^）]*）/g, '').trim();
+        parts.push(`身穿${cleanOutfit}`);
+    }
+    if (gearPart?.label) {
+        const cleanGear = String(gearPart.label).replace(/（[^）]*）/g, '').trim();
+        parts.push(`佩戴${cleanGear}`);
+    }
+    return parts.filter(Boolean).join('，');
+}
+
+// 融合角色原始外貌简述与固定立绘描述（确保立绘特征写入人物描述且不冗长重复）
+export function mergeSpriteDescription(existingAppearance = '', spriteDesc = '') {
+    const raw = String(existingAppearance || '').trim();
+    const spr = String(spriteDesc || '').trim();
+    if (!spr) return raw;
+    if (!raw) return spr;
+    if (raw.includes(spr)) return raw;
+    // 若原始描述已包含 3 个以上立绘关键词段则不重复拼接，否则把立绘视觉特征放在前/后清晰合并
+    const sprSegs = spr.split(/[，,、]/).map((s) => s.trim()).filter(Boolean);
+    const overlap = sprSegs.filter((seg) => raw.includes(seg)).length;
+    if (overlap >= Math.max(3, Math.ceil(sprSegs.length * 0.6))) return raw;
+    return `${spr}；${raw}`.slice(0, 260);
+}
+
 export function inferBodyMetrics({ appearanceText = '', basePartId = '', baseMetaOverride = null, overrides = null } = {}) {
     const text = String(appearanceText || '').toLowerCase();
     const meta = baseMetaOverride || BASE_TEMPLATE_META[basePartId] || null;
@@ -208,8 +298,19 @@ export function rollRecipe(kit, {
             });
         }
 
-        // 2. 关键词匹配优先候选
-        const keywordPool = matchKeywordCandidates(parts, appearanceText);
+        // 2. 性别硬约束过滤（仅针对 base 素体层，且不覆盖显式 override）+ 关键词匹配优先候选
+        let eligibleParts = parts;
+        if (layer.id === 'base') {
+            const inferredGender = inferGenderFromText(appearanceText);
+            if (inferredGender) {
+                const genderPool = parts.filter((p) => {
+                    const g = p?.meta?.gender || BASE_TEMPLATE_META[p.id]?.gender || ((p.tags || []).includes('masc') ? 'masc' : ((p.tags || []).includes('fem') ? 'fem' : ''));
+                    return g === inferredGender;
+                });
+                if (genderPool.length > 0) eligibleParts = genderPool;
+            }
+        }
+        const keywordPool = matchKeywordCandidates(eligibleParts, appearanceText);
         let chosen = null;
         for (const kwPart of keywordPool) {
             if (checkPartConstraints(layer.id, kwPart, picks, layerMap).ok) {
@@ -232,7 +333,7 @@ export function rollRecipe(kit, {
                 return 1;
             };
             for (let attempt = 0; attempt < retryCap; attempt += 1) {
-                const candidate = weightedPick(parts, rand, biasFn);
+                const candidate = weightedPick(eligibleParts, rand, biasFn);
                 if (candidate && checkPartConstraints(layer.id, candidate, picks, layerMap).ok) {
                     chosen = candidate;
                     break;

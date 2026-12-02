@@ -135,6 +135,14 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'build-demolish': {
+        allowed: ['v', 'op', 'lotId', 'buildingId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (raw.buildingId !== undefined && !isNonEmptyString(raw.buildingId, 64)) return 'buildingId';
+            return null;
+        },
+    },
     assign: {
         allowed: ['v', 'op', 'survivorId', 'post'],
         validate(raw) {

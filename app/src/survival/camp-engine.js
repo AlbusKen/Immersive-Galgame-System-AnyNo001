@@ -430,6 +430,56 @@ export function applyBuildUpgrade(camp, config, op, context = {}) {
     return { ok: true, lotId: lot.id, buildingId: bDef.id, level: nextLevel, instant: lvDef.buildDays === 0 };
 }
 
+// 拆除已建成的非核心建筑（退还累计造价 50%，释放驻守工人；已开辟的外环保持解锁，防止 R1 建满后永久锁死 R2）
+export function applyBuildDemolish(camp, config, op, context = {}) {
+    recomputeCampDerived(camp, config, context);
+    const lot = camp.lots?.[op.lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    if (lot.ring === 0) return { ok: false, reason: 'core-protected', message: '核心设施不可拆除' };
+    if (!lot.building) return { ok: false, reason: 'lot-empty', message: `地块 ${lot.label || lot.id} 当前没有已建成建筑` };
+    if (lot.project && lot.project.status === 'building') {
+        return { ok: false, reason: 'lot-building-in-progress', message: '请先取消当前施工/升级项目再拆除' };
+    }
+    if (op.buildingId && lot.building.buildingId !== op.buildingId) {
+        return { ok: false, reason: 'building-mismatch', message: `地块 ${lot.label || lot.id} 建筑不匹配` };
+    }
+
+    const bDefs = getBuildingDefsMap(config);
+    const bDef = bDefs.get(lot.building.buildingId);
+    const curLv = Math.max(1, Number(lot.building.level) || 1);
+    const totalCost = {};
+    for (let i = 0; i < curLv; i += 1) {
+        const lvCost = bDef?.levels?.[i]?.cost || {};
+        for (const [resId, amt] of Object.entries(lvCost)) {
+            totalCost[resId] = (totalCost[resId] || 0) + (Number(amt) || 0);
+        }
+    }
+    const refunded = {};
+    for (const [resId, amt] of Object.entries(totalCost)) {
+        const back = Math.floor(amt * 0.5);
+        if (back > 0) {
+            applyResourceChange(camp, config, resId, back);
+            refunded[resId] = back;
+        }
+    }
+
+    // 若该建筑曾解锁外环，外环已清理完毕不再回锁（但拆除围墙本身会正常扣除防御值）
+    if (Number.isInteger(camp.unlockedRing) && camp.unlockedRing > (camp.baseUnlockedRing || 1)) {
+        camp.baseUnlockedRing = camp.unlockedRing;
+    }
+
+    const demolishedId = lot.building.buildingId;
+    lot.building = null;
+    lot.project = null;
+    for (const [survId, post] of Object.entries(camp.assignments || {})) {
+        if (post === lot.id || post === `build:${lot.id}`) {
+            delete camp.assignments[survId];
+        }
+    }
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, lotId: lot.id, buildingId: demolishedId, refunded, refundRate: 0.5 };
+}
+
 export function applyCampAssign(camp, config, op, context = {}) {
     const { survivorId, post } = op;
     // 若已存在幸存者状态机表，校验成员状态
@@ -909,7 +959,12 @@ export function formatCampBrief(state, config, maxLen = 600) {
     }
 
     const allSurvs = Object.values(state?.survivors?.byId || {});
-    const members = allSurvs.filter((s) => s.status === 'member' && s.id !== 'lead').map((s) => s.name);
+    const members = allSurvs
+        .filter((s) => s.status === 'member' && s.id !== 'lead')
+        .map((s) => {
+            const look = String(s.appearance || s.spriteDesc || '').trim();
+            return look ? `${s.name}(${s.roleTitle || '同伴'}，${look.slice(0, 48)})` : s.name;
+        });
     const wilds = allSurvs.filter((s) => s.status === 'wild').map((s) => `${s.name}(好感${s.dims?.好感 ?? 0})`);
     if (members.length) parts.push(`在营同伴：${members.join('、')}`);
     if (wilds.length) parts.push(`在野/暂居往来(尚未正式入营定居)：${wilds.join('、')}`);

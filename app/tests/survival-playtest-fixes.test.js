@@ -1,0 +1,366 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
+import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
+import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { createTurnComposer } from '../src/survival/turn-composer.js';
+import { applyBuildDemolish, formatCampBrief } from '../src/survival/camp-engine.js';
+import { buildWastelandV2Kit } from '../src/survival/sprite/kits.js';
+import { describeSpriteRecipe, inferGenderFromText, mergeSpriteDescription, rollRecipe } from '../src/survival/sprite/recipe.js';
+import { applyBodyCompanionTags, attachFixedSpriteDescription } from '../src/survival/survivor-engine.js';
+import { createCampNpcInteraction } from '../src/survival/camp-npc-interaction.js';
+import { applyRaidCombatReport, registerTimelineRaids, resolveRaidAutoDefense } from '../src/survival/edict-raid-engine.js';
+import { buildAmbientChatter, buildDeepInteractionPrompt } from '../src/survival/camp-interaction.js';
+import { buildLedExpeditionCommandPrompt, buildLedExpeditionDepartPrompt } from '../src/survival/expedition-planner.js';
+import { renderRingMapHtml } from '../src/visual/survival/camp-panel-map.js';
+
+function getConfig() {
+    const res = validateSurvivalConfig(buildSampleSurvivalConfig());
+    assert.equal(res.ok, true);
+    return res.value;
+}
+
+test('P0-1: turnComposer preserves concurrent camp ops enqueued during in-flight LLM generation and migrates them to new headTurnId', async () => {
+    const draftsStore = createDraftsStore({ indexedDB: null });
+    const turns = [{
+        turnId: 't-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: `开局\n${formatTurnBlock({ batchId: 'b-init', ops: [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'p01' }] }).block}`,
+        body: '营地建立。',
+    }];
+    const scope1 = { sessionId: 'sess-p01', branchId: 'main', headTurnId: 't-1' };
+    await draftsStore.enqueueOp(scope1, { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'well' });
+
+    let status = 'published';
+    let revision = 1;
+    const listeners = new Set();
+
+    const logicalSource = {
+        async read() {
+            const head = turns[turns.length - 1];
+            return {
+                ok: true,
+                state: 'ready',
+                sessionId: 'sess-p01',
+                branchId: 'main',
+                revision,
+                headTurnId: head.turnId,
+                currentBody: head.body,
+                status,
+                snapshotToken: `tok-${revision}`,
+                turns: turns.map((t) => ({ ...t })),
+            };
+        },
+        subscribe(fn) {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+        },
+    };
+
+    const composer = createTurnComposer({
+        logicalSource,
+        draftsStore,
+        pollIntervalMs: 10,
+        defaultTimeoutMs: 2000,
+        submitZeroLayerInput: async (input) => {
+            status = 'busy';
+            revision += 1;
+            // 模拟玩家在 AI 生成期间并发在营地面板操作：开工 lot-1b + 推进一天
+            await draftsStore.enqueueOp(scope1, { v: 1, op: 'build-start', lotId: 'lot-1b', buildingId: 'tent' });
+            await draftsStore.enqueueOp(scope1, { v: 1, op: 'clock', advance: 4, reason: 'concurrent-day' });
+            setTimeout(() => {
+                turns.push({ turnId: 't-2', parentTurnId: 't-1', ordinal: 2, input, body: '探索完成。' });
+                status = 'published';
+                revision += 1;
+                for (const fn of listeners) fn({ kind: 'changed' });
+            }, 25);
+            return { ok: true };
+        },
+    });
+
+    const res = await composer.submitTurn({ playerText: '继续探索' });
+    assert.equal(res.ok, true);
+    assert.equal(res.headTurnId, 't-2');
+
+    // 旧 head (t-1) 中已提交的 lot-1a 应清空，而并发新增的 lot-1b 与 clock 应完整迁移到新 head (t-2)！
+    const oldDraft = await draftsStore.load(scope1);
+    assert.equal(oldDraft.draft?.items?.length || 0, 0, 'old head scope should have no leftover drafts');
+
+    const newDraft = await draftsStore.load({ sessionId: 'sess-p01', branchId: 'main', headTurnId: 't-2' });
+    assert.equal(newDraft.ok, true);
+    assert.equal(newDraft.draft?.items?.length, 2, 'both concurrent ops added during generation must survive');
+    assert.equal(newDraft.draft.items[0].op.lotId, 'lot-1b');
+    assert.equal(newDraft.draft.items[1].op.op, 'clock');
+    assert.equal(newDraft.draft.items[1].op.advance, 4);
+});
+
+test('P0-2: build-demolish refunds 50% cost, releases workers, preserves unlocked ring 2, and protects core/active project', () => {
+    const cfg = getConfig();
+    const t1 = {
+        turnId: 't-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: formatTurnBlock({
+            batchId: 'b-p02-1',
+            ops: [
+                { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'p02' },
+                { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'wall' },
+                { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },
+                { v: 1, op: 'clock', advance: 4 },
+                { v: 1, op: 'clock', advance: 4 },
+                { v: 1, op: 'clock', advance: 4 },
+            ],
+        }).block,
+        body: '围墙竣工。',
+    };
+    const before = replayJournal([t1], cfg, { sessionId: 'sess-p02' });
+    assert.equal(before.camp.lots['lot-1a'].building?.buildingId, 'wall');
+    assert.equal(before.camp.unlockedRing, 2, 'wall should unlock ring 2');
+
+    // 核心地块不允许拆除
+    const coreLot = Object.values(before.camp.lots).find((l) => l.ring === 0);
+    assert.ok(coreLot, 'core lot should exist');
+    const coreAttempt = applyBuildDemolish(before.camp, cfg, { v: 1, op: 'build-demolish', lotId: coreLot.id });
+    assert.equal(coreAttempt.ok, false);
+    assert.equal(coreAttempt.reason, 'core-protected');
+
+    // 派人驻守 wall 后再拆除：返还 50% 成本、释放驻守人力、且不锁回第 2 环
+    const woodBefore = before.camp.resources.wood;
+    const scrapBefore = before.camp.resources.scrap;
+    const wallLv1Cost = cfg.buildings.find((b) => b.id === 'wall').levels[0].cost;
+
+    const t2 = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: formatTurnBlock({
+            batchId: 'b-p02-2',
+            ops: [
+                { v: 1, op: 'assign', survivorId: 'lead', post: 'lot-1a' },
+                { v: 1, op: 'build-demolish', lotId: 'lot-1a', buildingId: 'wall' },
+            ],
+        }).block,
+        body: '拆除腾出地块。',
+    };
+    const after = replayJournal([t1, t2], cfg, { sessionId: 'sess-p02' });
+    assert.equal(after.camp.lots['lot-1a'].building, null, 'lot should be empty after demolish');
+    assert.equal(after.camp.assignments.lead, undefined, 'stationed worker should be released');
+    assert.equal(after.camp.unlockedRing, 2, 'demolishing wall must not re-lock ring 2');
+    assert.equal(after.camp.resources.wood, woodBefore + Math.floor((wallLv1Cost.wood || 0) * 0.5));
+    assert.equal(after.camp.resources.scrap, scrapBefore + Math.floor((wallLv1Cost.scrap || 0) * 0.5));
+});
+
+test('P0-3 & Directive-2: male companion infers masc base and fixed sprite details are written into character appearance & prompts', () => {
+    const kit = buildWastelandV2Kit();
+    assert.equal(inferGenderFromText('罗川 商队司机兼修理工，满手油污、沉稳寡言'), 'masc');
+    assert.equal(inferGenderFromText('苏禾 流浪草药师，二十五岁清瘦女性'), 'fem');
+
+    // 多次不同种子下，男性司机/修理工绝对不会抽到女性素体
+    for (let i = 0; i < 20; i += 1) {
+        const res = rollRecipe(kit, {
+            seed: `luochuan-${i}`,
+            appearanceText: '罗川 商队司机兼修理工，沉稳实用主义',
+        });
+        assert.equal(res.ok, true);
+        assert.ok(res.recipe.picks.base.startsWith('masc_') || res.recipe.picks.base === 'youth_slim',
+            `expected male base for 罗川, got ${res.recipe.picks.base}`);
+        assert.ok(!res.recipe.picks.base.startsWith('fem_'), `罗川 must never roll female base, got ${res.recipe.picks.base}`);
+    }
+
+    // 固化立绘描述写入人物 appearance 与 spriteDesc，且注入营地简报/互动/探险提示词
+    const cfg = getConfig();
+    const state = replayJournal([{
+        turnId: 't-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: formatTurnBlock({
+            batchId: 'b-dir2-1',
+            ops: [{
+                v: 1,
+                op: 'start',
+                scenario: 'shelter',
+                difficulty: 'standard',
+                seed: 'dir2-seed',
+                protagonist: {
+                    name: '沈青禾',
+                    occupation: '退役工兵',
+                    appearance: '冷静干练',
+                    recipe: {
+                        kitId: 'wasteland-v2',
+                        kitVersion: '1.1.1',
+                        seed: 'lead-s',
+                        picks: { base: 'fem_young', outfit: 'tactical_vest', hair: 'ponytail', gear: 'goggles' },
+                        palette: { hair: '#231f20' },
+                        body: { height: 'tall', build: 'slim', bust: 'medium' },
+                    },
+                },
+            }],
+        }).block,
+        body: '[surv:companion|罗川|商队司机兼修理工|满手油污、穿着耐脏工装]',
+    }], cfg, { sessionId: 'sess-dir2' });
+
+    const lead = state.survivors.byId.lead;
+    assert.ok(lead.spriteDesc && lead.spriteDesc.length > 8, 'protagonist must have spriteDesc');
+    assert.ok(lead.appearance.includes(lead.spriteDesc), 'protagonist appearance must embed fixed spriteDesc');
+    // 幂等防重复校验：即使多次刷新或经历旧存档 recipe-edit，也不得叠加两段立绘外貌前缀
+    const prevLeadApp = lead.appearance;
+    attachFixedSpriteDescription(lead, 'wasteland-v2');
+    assert.equal(lead.appearance, prevLeadApp, 'attachFixedSpriteDescription must be idempotent');
+
+    const companions = Object.values(state.survivors.byId).filter((s) => s.name === '罗川');
+    assert.equal(companions.length, 1);
+    const luo = companions[0];
+    assert.ok(!luo.recipe.picks.base.startsWith('fem_'), `罗川 companion tag must not roll female base, got ${luo.recipe.picks.base}`);
+    assert.ok(luo.spriteDesc && luo.appearance.includes(luo.spriteDesc), 'companion appearance must embed fixed spriteDesc');
+    const firstDesc = luo.spriteDesc;
+    const altHair = luo.recipe.picks.hair === 'short' ? 'messy' : 'short';
+    luo.recipe = { ...luo.recipe, picks: { ...luo.recipe.picks, hair: altHair } };
+    attachFixedSpriteDescription(luo, 'wasteland-v2');
+    assert.notEqual(luo.spriteDesc, firstDesc, 'changing hair part must update spriteDesc');
+    assert.ok(!luo.appearance.includes(firstDesc), 'updating recipe must replace old spriteDesc instead of stacking two');
+    assert.ok(luo.appearance.includes('满手油污'), 'raw narrative appearance must be preserved');
+
+    const brief = formatCampBrief(state, cfg, 900);
+    assert.ok(brief.includes(lead.spriteDesc.slice(0, 8)), 'camp brief should carry protagonist fixed appearance');
+    assert.ok(brief.includes(luo.spriteDesc.slice(0, 8)), 'camp brief should carry companion fixed appearance');
+
+    const deepPrompt = buildDeepInteractionPrompt({
+        lead,
+        participants: [luo],
+        camp: state.camp,
+        clock: state.clock,
+        config: cfg,
+    });
+    assert.ok(deepPrompt.includes(luo.spriteDesc.slice(0, 8)), 'deep interaction prompt must include fixed sprite appearance');
+
+    const departPrompt = buildLedExpeditionDepartPrompt({
+        expedition: { expId: 'exp_1', destName: '旧诊所', squad: ['lead', luo.id], durationDays: 1 },
+        squadMembers: [lead, luo],
+        dest: { name: '旧诊所', desc: '废弃诊所', danger: 'medium' },
+        camp: state.camp,
+        clock: state.clock,
+    });
+    assert.ok(departPrompt.includes(luo.spriteDesc.slice(0, 8)), 'led expedition prompt must include fixed sprite appearance');
+
+    const cmdPrompt = buildLedExpeditionCommandPrompt({
+        expedition: { expId: 'exp_1', destName: '旧诊所', squad: ['lead', luo.id] },
+        squadMembers: [lead, luo],
+        dest: { name: '旧诊所', desc: '废弃诊所', danger: 'medium' },
+        commandText: '撬开药柜',
+        camp: state.camp,
+        clock: state.clock,
+    });
+    assert.ok(cmdPrompt.includes('[igs-scene:旧诊所|'), 'P1-5: led expedition command prompt must lock scene header to destination');
+});
+
+test('P1-1: renderRingMapHtml excludes active roamers from hanging building workers (zero duplicate avatar)', () => {
+    const cfg = getConfig();
+    const state = replayJournal([{
+        turnId: 't-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: formatTurnBlock({
+            batchId: 'b-p11-1',
+            ops: [
+                { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'p11' },
+                { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'well' },
+                { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },
+            ],
+        }).block,
+        body: '开建集水井。',
+    }], cfg, { sessionId: 'sess-p11' });
+
+    const html = renderRingMapHtml({
+        camp: state.camp,
+        config: cfg,
+        selectedLotId: 'lot-1a',
+        survivors: state.survivors.byId,
+        roamers: [{ id: 'lead', name: '营长', x: 50, y: 50, activity: '正在处理事件' }],
+    });
+
+    const leadMatches = html.match(/data-camp-select-lot="lot-1a"[\s\S]*?igs-camp-lot-worker/g) || [];
+    assert.equal(leadMatches.length, 0, 'lead roaming on map must not also appear as hanging worker on lot-1a');
+    assert.ok(html.includes('decoding="sync"'), 'P2-3: terrain map should use decoding="sync"');
+});
+
+test('P1-2: private NPC chat strips leaked </surv:favor> and all [surv:...] tags cleanly', async () => {
+    const npcChat = createCampNpcInteraction({
+        secondaryLlm: {
+            async request() {
+                return { text: '“你把药柜锁好了吗？”罗川压低声音。[surv:favor|罗川|+2|并肩警戒]</surv:favor><surv:note>x</surv:note>' };
+            },
+        },
+    });
+    const res = await npcChat.send({
+        survivorId: 'comp_1',
+        survivorName: '罗川',
+        survivorProfile: { id: 'comp_1', name: '罗川', roleTitle: '司机', appearance: '青年男性，短发', status: 'member', dims: { 好感: 20 } },
+        playerText: '今晚我来守前半夜。',
+    });
+    assert.equal(res.ok, true);
+    assert.ok(!res.reply.includes('</surv:favor>'), 'must strip leaked closing XML tag');
+    assert.ok(!res.reply.includes('[surv:'), 'must strip bracket surv tags');
+    assert.ok(!res.reply.includes('<surv:'), 'must strip any XML surv tags');
+    assert.ok(res.reply.includes('你把药柜锁好了吗'), 'clean narrative text must remain intact');
+});
+
+test('P1-4: Day 14 raid victory and auto-defense both append structured 营地纪要 chronicle entries', () => {
+    const cfg = getConfig();
+    const state = replayJournal([{
+        turnId: 't-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: formatTurnBlock({
+            batchId: 'b-p14-1',
+            ops: [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'p14' }],
+        }).block,
+        body: '开局。',
+    }], cfg, { sessionId: 'sess-p14' });
+
+    const raidNode = cfg.timeline.find((n) => n.kind === 'raid');
+    assert.ok(raidNode, 'sample config should have a raid node');
+    state.clock.day = raidNode.day;
+    registerTimelineRaids(state, cfg, [raidNode], { sessionId: 'sess-p14' });
+
+    // 分支 A：亲战胜利写纪要
+    const stateFight = structuredClone(state);
+    const raid = stateFight.raids.byId[raidNode.id];
+    const fightRes = applyRaidCombatReport(stateFight, cfg, {
+        v: 1,
+        op: 'combat-report',
+        combatId: raid.combatId,
+        reportId: 'rep-raid-1',
+        outcome: 'victory',
+        used: [],
+        wounds: [],
+        growth: {},
+    });
+    assert.equal(fightRes.ok, true);
+    assert.ok(Array.isArray(stateFight.chronicles) && stateFight.chronicles.some((c) => c.id === `chr_raid_${raid.id}` && c.overview.includes('击退')),
+        'raid fight victory must append a raid chronicle entry');
+
+    // 分支 B：防线自动迎击写纪要
+    const stateAuto = structuredClone(state);
+    const autoRes = resolveRaidAutoDefense(stateAuto, cfg, raidNode.id, { sessionId: 'sess-p14' });
+    assert.equal(autoRes.ok, true);
+    assert.ok(Array.isArray(stateAuto.chronicles) && stateAuto.chronicles.some((c) => c.id === `chr_raid_${raid.id}`),
+        'raid auto defense must append a raid chronicle entry');
+});
+
+test('P2-2: Day 1 ambient chatter never mentions 昨晚 / 昨夜', () => {
+    const speaker = { id: 'm1', name: '老陶', status: 'member', roleTitle: '木工' };
+    const listener = { id: 'lead', name: '沈青禾', status: 'member', roleTitle: '营长' };
+    for (let seed = 0; seed < 50; seed += 1) {
+        const line = buildAmbientChatter({
+            speaker,
+            listener,
+            camp: { morale: 55, assignments: {}, resources: { food: 10, water: 10, wood: 10 } },
+            clock: { day: 1, slotIndex: 0 },
+            seed,
+        });
+        assert.ok(!/昨晚|昨夜/.test(line), `Day 1 chatter must not mention 昨晚/昨夜, got: ${line}`);
+    }
+});

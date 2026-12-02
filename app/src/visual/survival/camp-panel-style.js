@@ -1269,6 +1269,13 @@ export const CAMP_PANEL_CSS = `
   line-height: 1.15;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-appearance {
+  font-size: 12px;
+  line-height: 1.55;
+  color: ${BONE_SUB};
+  border-left: 2px solid ${HAIR_MID};
+  padding-left: 9px;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
 
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-roster-col {
@@ -1329,6 +1336,15 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-role { font-size: 11.5px; color: ${COPPER_LIGHT}; font-weight: 600; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-badges { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-meta { font-size: 11.5px; color: ${MUTED}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-appearance {
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: ${BONE_SUB};
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-favor-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: rgba(10, 10, 9, 0.65); border: 1px solid ${HAIR}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-favor-label { font-size: 11px; color: ${MUTED}; white-space: nowrap; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-favor-bar { flex: 1; height: 4px; background: rgba(238,234,224,0.14); overflow: hidden; }
