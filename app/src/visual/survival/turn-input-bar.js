@@ -6,71 +6,24 @@ const ROOT_ID = 'igs-survival-turn-bar';
 
 const TURN_BAR_CSS = `
 #${ROOT_ID} {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid rgba(180, 155, 118, 0.35);
-  border-radius: 6px;
-  background: rgba(20, 19, 17, 0.92);
-  color: #e8dfd2;
-  font-size: 13px;
-  box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 7px; padding: 10px 12px;
+  border: 1px solid rgba(238, 234, 224, 0.24); border-left: 3px solid #c86336; border-radius: 0;
+  background: #121110; color: #eeeae0; font-size: 13px; box-sizing: border-box;
 }
-#${ROOT_ID} .igs-surv-turn-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-}
-#${ROOT_ID} .igs-surv-pending-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: rgba(196, 132, 58, 0.2);
-  border: 1px solid rgba(196, 132, 58, 0.55);
-  color: #f3c98b;
-  font-weight: 600;
-}
-#${ROOT_ID} .igs-surv-status-note {
-  color: #d6a27a;
-  font-size: 12px;
-}
-#${ROOT_ID} .igs-surv-turn-row {
-  display: flex;
-  gap: 8px;
-  align-items: flex-end;
-}
+#${ROOT_ID} .igs-surv-turn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+#${ROOT_ID} .igs-surv-pending-badge { display: inline-flex; align-items: center; padding: 2px 9px; border: 1px solid rgba(200, 99, 54, 0.55); background: rgba(200, 99, 54, 0.14); color: #df8a57; font-weight: 700; }
+#${ROOT_ID} .igs-surv-status-note { color: #8e887d; font-size: 12px; }
+#${ROOT_ID} .igs-surv-turn-row { display: flex; gap: 8px; align-items: flex-end; }
 #${ROOT_ID} textarea[data-survival-turn-input] {
-  flex: 1;
-  min-height: 44px;
-  max-height: 120px;
-  resize: vertical;
-  padding: 6px 8px;
-  border: 1px solid rgba(180, 155, 118, 0.3);
-  border-radius: 4px;
-  background: rgba(12, 11, 10, 0.85);
-  color: #f2ece2;
-  font: inherit;
-  box-sizing: border-box;
+  flex: 1; min-height: 44px; max-height: 120px; resize: vertical; padding: 7px 10px;
+  border: 1px solid rgba(238, 234, 224, 0.24); border-radius: 0; background: #090908; color: #eeeae0; font: inherit; box-sizing: border-box;
 }
+#${ROOT_ID} textarea[data-survival-turn-input]:focus { outline: none; border-color: #eeeae0; }
 #${ROOT_ID} button[data-survival-turn-submit] {
-  padding: 8px 14px;
-  border: 1px solid rgba(196, 132, 58, 0.7);
-  border-radius: 4px;
-  background: rgba(168, 104, 42, 0.88);
-  color: #fff8ee;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
+  padding: 9px 18px; border: 1px solid #eeeae0; border-left: 3px solid #c86336; border-radius: 0;
+  background: #eeeae0; color: #11110f; font: inherit; font-weight: 800; letter-spacing: 0.08em; cursor: pointer; white-space: nowrap;
 }
-#${ROOT_ID} button[data-survival-turn-submit]:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
+#${ROOT_ID} button[data-survival-turn-submit]:disabled { opacity: 0.4; cursor: not-allowed; }
 `.trim();
 
 export function createTurnInputBar({
@@ -174,7 +127,7 @@ export function createTurnInputBar({
             '  <span class="igs-surv-status-note" data-survival-status-note></span>',
             '</div>',
             '<div class="igs-surv-turn-row">',
-            '  <textarea data-survival-turn-input placeholder="输入本轮行动（将附带待提交操作一并提交至零层）"></textarea>',
+            '  <textarea data-survival-turn-input placeholder="输入行动…"></textarea>',
             '  <button type="button" data-survival-turn-submit>提交回合</button>',
             '</div>',
         ].join('');

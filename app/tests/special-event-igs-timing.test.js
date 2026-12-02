@@ -197,10 +197,19 @@ test('special event waits for generation to finish before closing camp and openi
         assert.equal(campEl.getAttribute('data-open'), '1', 'camp panel must stay open while generating');
 
         const hudEl = win.document.getElementById(IGS_HUD_ROOT_ID);
-        assert.ok(hudEl, 'survival HUD should mount generating banner');
+        assert.ok(hudEl, 'survival HUD should mount diegetic activity banner');
         const pendingBanner = hudEl.querySelector('[data-turn-pending="generating"]');
-        assert.ok(pendingBanner, 'generating banner must be visible over camp panel while waiting');
-        assert.match(pendingBanner.textContent, /正在生成.*完成后自动弹出 IGS/);
+        assert.ok(pendingBanner, 'diegetic activity banner must be visible over camp panel while waiting');
+        assert.match(pendingBanner.textContent, /正在处理/);
+        assert.equal(pendingBanner.textContent.includes('正在生成'), false, 'must NOT expose developer jargon 正在生成');
+        assert.equal(pendingBanner.textContent.includes('自动弹出 IGS'), false, 'must NOT expose developer jargon 自动弹出 IGS');
+
+        // 1b. 主角小人必须已跑往事件位置（data-phase="event-handle"），且事件现场标牌保持处理中状态而非消失
+        const leadRoamer = campEl.querySelector('[data-camp-roamer-id="lead"]');
+        assert.ok(leadRoamer, 'protagonist roamer must remain visible on camp map while handling event');
+        assert.equal(leadRoamer.getAttribute('data-phase'), 'event-handle', 'protagonist roamer must enter event-handle phase toward event site');
+        const handlingPin = campEl.querySelector('.igs-iso-event-bubble[data-handling="1"]');
+        assert.ok(handlingPin, 'event site should display handling beacon while protagonist is responding');
 
         // 2. 模拟新回合生成完成并发布：此时才自动关闭据点并弹出 IGS，且展示的必须是新事件正文
         api.getPendingSubmit().finishSuccess(

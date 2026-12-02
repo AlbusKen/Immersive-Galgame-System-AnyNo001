@@ -241,8 +241,10 @@ export function renderRingMapHtml({
     ledExpeditionUiState = {},
     delegatedProgressMap = new Map(),
     specialEvents = [],
+    activeHandlingEvent = null,
     getActorPosition = null,
     isLeadAway = false,
+    quest = null,
 } = {}) {
     const bDefs = getBuildingDefsMap(config);
     const layout = computeIsoLayout(camp?.lots || {});
@@ -251,9 +253,7 @@ export function renderRingMapHtml({
     const slotIdx = Number.isInteger(clock?.slot) ? clock.slot : (Number(clock?.slotIndex) || 0);
     const timePhase = slotIdx === 0 ? 'morning' : (slotIdx === 1 ? 'noon' : (slotIdx === 2 ? 'dusk' : 'night'));
 
-    const outerLockedOverlay = layout.maxRing > unlockedRing
-        ? '<div class="igs-camp-ring-lock-band" aria-hidden="true"><span class="igs-camp-ring-lock-tag">R2 未解锁</span></div>'
-        : '';
+    const outerLockedOverlay = '';
 
     const outOnExpIds = new Set();
     for (const exp of Array.isArray(activeExpeditions) ? activeExpeditions : []) {
@@ -404,34 +404,44 @@ export function renderRingMapHtml({
     }).join('');
 
     const lotCoordLookup = new Map(layout.placed.map((p) => [p.lot.id, { x: p.xPct, y: p.yPct }]));
-    const eventBubblesHtml = (Array.isArray(specialEvents) ? specialEvents : []).map((ev) => {
+    const visibleEvents = Array.isArray(specialEvents) ? [...specialEvents] : [];
+    if (activeHandlingEvent && !visibleEvents.some((e) => e && e.id === activeHandlingEvent.id)) {
+        visibleEvents.push({ ...activeHandlingEvent, _handling: true });
+    }
+    const eventBubblesHtml = visibleEvents.map((ev) => {
+        const isHandling = Boolean(ev._handling || (activeHandlingEvent && ev.id === activeHandlingEvent.id));
         let ex = Number(ev.xPct) || 50;
         let ey = Number(ev.yPct) || 45;
-        if (ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
+        if (!isHandling && ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
             const pos = getActorPosition(ev.npcId);
             if (pos) {
                 ex = pos.x;
                 ey = Math.max(12, pos.y - 10);
             }
-        } else if (ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
+        } else if (!isHandling && ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
             const lc = lotCoordLookup.get(ev.anchorId);
             ex = lc.x;
             ey = Math.max(12, lc.y - 11);
         }
-        const icon = ev.kind === 'urgent' ? '❗' : (ev.kind === 'npc_visit' ? '✨' : '✦');
+        const icon = isHandling ? '▶' : (ev.kind === 'urgent' ? '!' : '◆');
+        const label = isHandling
+            ? `处理中 · ${ev.badgeLabel || ev.title}`
+            : (ev.badgeLabel || ev.title);
         return `
           <button
             type="button"
             class="igs-iso-event-bubble"
-            data-camp-action="open-special-event"
+            data-camp-action="${isHandling ? '' : 'open-special-event'}"
             data-event-id="${escapeHtml(ev.id)}"
             data-event-kind="${escapeHtml(ev.kind || 'anomaly')}"
+            data-handling="${isHandling ? '1' : '0'}"
             data-lead-away="${isLeadAway ? '1' : '0'}"
-            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${isLeadAway ? 'opacity:0.65;' : ''}"
-            title="${escapeHtml(isLeadAway ? `${ev.title || ev.badgeLabel}（主角外出中）` : (ev.title || ev.badgeLabel))}"
+            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!isHandling && isLeadAway ? 'opacity:0.65;' : ''}"
+            ${isHandling ? 'disabled' : ''}
+            title="${escapeHtml(isHandling ? `正在现场处理：${ev.title || ev.badgeLabel}` : (isLeadAway ? `${ev.title || ev.badgeLabel}（外出中）` : (ev.title || ev.badgeLabel)))}"
           >
             <span class="igs-iso-event-dot" aria-hidden="true">${icon}</span>
-            <span>${escapeHtml(ev.badgeLabel || ev.title)}</span>
+            <span>${escapeHtml(label)}</span>
           </button>
         `;
     }).join('');
@@ -497,11 +507,28 @@ export function renderRingMapHtml({
         return slots === 0 || (lot.workers?.length || 0) > 0;
     }).length;
 
+    const questPillHtml = quest && quest.title
+        ? `
+          <div class="igs-camp-quest-strip">
+            <span class="igs-camp-tag" data-tone="accent">${escapeHtml(quest.tag || '目标')}</span>
+            <span>${escapeHtml(quest.title)}</span>
+          </div>
+        `
+        : '';
+
     return `
-      <div class="igs-camp-map-legend">
-        <span>R0–R${unlockedRing}</span>
-        <span>运转 ${runningCount}</span>
-        <span>围墙 Lv.${camp?.wallLevel || 0}</span>
+      <div class="igs-camp-map-backdrop" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
+      <div class="igs-camp-map-hud-top">
+        <div class="igs-camp-map-legend">
+          <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong> 辐射环</span>
+          <span class="igs-legend-sep" aria-hidden="true"></span>
+          <span class="igs-legend-item">运转 <strong>${runningCount}</strong></span>
+          <span class="igs-legend-sep" aria-hidden="true"></span>
+          <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
+          <span class="igs-legend-sep" aria-hidden="true"></span>
+          <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换 3D 交互透视视角">3D 纵深 · 开</button>
+        </div>
+        ${questPillHtml}
       </div>
       ${expHudCards ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${expHudCards}</div>` : ''}
       <div class="igs-camp-ring-stage igs-camp-iso-stage" data-camp-ring-stage data-time-phase="${timePhase}">

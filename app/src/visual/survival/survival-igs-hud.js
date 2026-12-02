@@ -3,13 +3,22 @@
 // 2. 仅在 IGS 原生工具栏 #igs-ctrl-bar 内按需挂载极简生存动作按钮（解锁后的「据点」、寻伴后的「建立据点」、内嵌页的「全屏」、遇敌时的「战斗」）；
 // 3. 保留首回合生成等待过场（prologuePending）、建营解锁瞬间提示条（establishBanner）与手动建营命名弹窗（establishModal）。
 
-import { wastelandStripes } from '../igs-ui/dialog-theme-wasteland.js';
 import { getCampUnlockStatus } from '../../survival/camp-engine.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
+import {
+    getPbrPedestalUrl,
+    getUiMetalTexUrl,
+    getWelcomeHeroUrl,
+    shelterCrestImg,
+} from './camp-panel-icons.js';
 
 export const IGS_HUD_STYLE_ID = 'igs-survival-igs-hud-style';
 export const IGS_HUD_ROOT_ID = 'igs-survival-igs-hud';
 export const IGS_TOOLBAR_SLOT_ID = 'igs-survival-toolbar-slot';
+
+const HUD_METAL_TEX = getUiMetalTexUrl();
+const HUD_PEDESTAL_BG = getPbrPedestalUrl();
+const HUD_HERO_BG = getWelcomeHeroUrl();
 
 const HUD_CSS = `
 #${IGS_HUD_ROOT_ID} {
@@ -21,61 +30,117 @@ const HUD_CSS = `
   z-index: 2147483068;
   pointer-events: none;
   display: none;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: #ece3cf;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  color: #eeeae0;
+  text-shadow: none;
 }
 #${IGS_HUD_ROOT_ID}[data-visible="1"] { display: block; }
 #${IGS_HUD_ROOT_ID} * { box-sizing: border-box; }
 #${IGS_HUD_ROOT_ID} .igs-sh-btn {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid #5c5141;
-  border-radius: 2px;
-  background: #2b2620;
-  color: #ece3cf;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid rgba(238, 234, 224, 0.32);
+  border-radius: 0;
+  background: rgba(16, 15, 14, 0.88);
+  color: #eeeae0;
   font-size: 12px;
   font-weight: 700;
+  letter-spacing: 0.06em;
   cursor: pointer;
   white-space: nowrap;
 }
+#${IGS_HUD_ROOT_ID} .igs-sh-btn:hover { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
 #${IGS_HUD_ROOT_ID} .igs-sh-btn[data-primary="1"] {
-  border-color: rgba(227, 174, 47, 0.82);
-  background: rgba(150, 72, 30, 0.58);
-  color: #fff2ce;
+  border-color: #eeeae0;
+  border-left: 3px solid #c86336;
+  background: #eeeae0;
+  color: #11110f;
+  font-weight: 800;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-btn[data-warn="1"] {
-  border-color: rgba(223, 106, 84, 0.85);
-  background: rgba(136, 42, 30, 0.58);
-  color: #ffdcd4;
+  border-color: #d86657;
+  background: rgba(96, 28, 22, 0.88);
+  color: #f8d4ce;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-stripe {
-  width: 14px;
-  height: 10px;
-  flex-shrink: 0;
-  background: ${wastelandStripes(3)};
-}
+#${IGS_HUD_ROOT_ID} .igs-sh-crest { width: 22px; height: 22px; object-fit: contain; flex-shrink: 0; }
 #${IGS_HUD_ROOT_ID} .igs-sh-banner {
   pointer-events: auto;
   position: absolute;
-  top: 58px;
+  top: 62px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(520px, calc(100vw - 32px));
-  padding: 10px 14px;
-  border: 1.5px solid rgba(103, 211, 135, 0.78);
-  border-radius: 3px;
-  background: rgba(20, 34, 24, 0.94);
+  min-width: 280px;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 14px 10px 15px;
+  border: 1px solid rgba(238, 234, 224, 0.28);
+  border-left: 3px solid #79c793;
+  border-radius: 0;
+  background: rgba(12, 12, 11, 0.94);
+  backdrop-filter: blur(14px);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.62);
+  gap: 14px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.82);
+  overflow: hidden;
 }
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="generating"] {
+  border-color: rgba(238, 234, 224, 0.34);
+  border-left-color: #c86336;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="generating"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, #c86336, #eeeae0, transparent);
+  animation: igsShScan 1.6s ease-in-out infinite;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="error"] {
+  border-color: rgba(216, 102, 87, 0.65);
+  border-left-color: #d86657;
+  background: rgba(34, 14, 12, 0.96);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-activity-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #eeeae0;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-activity-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  background: #c86336;
+  box-shadow: 0 0 10px rgba(200, 99, 54, 0.85);
+  animation: igsShPulse 1.2s ease-in-out infinite;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="error"] .igs-sh-activity-dot {
+  background: #d86657;
+  box-shadow: 0 0 8px rgba(216, 102, 87, 0.8);
+  animation: none;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+@keyframes igsShPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
+@keyframes igsShScan { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
 #${IGS_HUD_ROOT_ID} .igs-sh-modal-backdrop {
   pointer-events: auto;
   position: absolute;
   inset: 0;
-  background: rgba(10, 9, 7, 0.76);
+  background: rgba(6, 6, 5, 0.84);
+  backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -83,25 +148,27 @@ const HUD_CSS = `
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-modal {
   width: min(440px, 100%);
-  border: 1.5px solid rgba(227, 174, 47, 0.65);
-  border-radius: 3px;
-  background: #211d18;
-  padding: 16px;
+  border: 1px solid rgba(238, 234, 224, 0.34);
+  border-radius: 0;
+  background: #121110;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.9);
+  padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-modal h3 { margin: 0; font-size: 16px; color: #ffe3a3; }
-#${IGS_HUD_ROOT_ID} .igs-sh-modal label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #c7baa0; }
+#${IGS_HUD_ROOT_ID} .igs-sh-modal h3 { margin: 0; font-family: "Source Han Serif CN", serif; font-size: 17px; font-weight: 700; color: #eeeae0; letter-spacing: 0.1em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-modal label { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; font-weight: 600; color: #8e887d; }
 #${IGS_HUD_ROOT_ID} .igs-sh-modal input {
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #141210;
-  color: #f0e6d2;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid rgba(238, 234, 224, 0.26);
+  border-radius: 0;
+  background: #090908;
+  color: #eeeae0;
   font-size: 13px;
 }
+#${IGS_HUD_ROOT_ID} .igs-sh-modal input:focus { outline: none; border-color: #eeeae0; }
 #${IGS_HUD_ROOT_ID} .igs-sh-prologue-wait {
   pointer-events: auto;
   position: absolute;
@@ -111,9 +178,7 @@ const HUD_CSS = `
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background:
-    radial-gradient(ellipse 68% 60% at 50% 42%, rgba(44, 34, 24, 0.72), rgba(14, 12, 10, 0.94)),
-    #12100d;
+  background: #090908;
   overflow: hidden;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-pw-bg {
@@ -122,114 +187,68 @@ const HUD_CSS = `
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0.34;
-  filter: saturate(0.85) contrast(1.05);
+  opacity: 0.42;
+  filter: contrast(1.06) saturate(0.85);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-pw-card {
   position: relative;
   z-index: 2;
   width: min(760px, 100%);
   display: grid;
-  grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
-  gap: 20px;
+  grid-template-columns: minmax(210px, 250px) minmax(0, 1fr);
+  gap: 24px;
   align-items: center;
-  padding: 20px 24px;
-  border: 1.5px solid rgba(227, 174, 47, 0.62);
-  border-radius: 4px;
-  background: linear-gradient(180deg, rgba(28, 24, 19, 0.94), rgba(18, 16, 13, 0.96));
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
+  padding: 22px 26px;
+  border: 1px solid rgba(238, 234, 224, 0.34);
+  border-left: 3px solid #c86336;
+  border-radius: 0;
+  background: rgba(12, 12, 11, 0.92);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.9);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait {
-  aspect-ratio: 4 / 5;
-  border: 1.5px solid rgba(227, 174, 47, 0.45);
-  border-radius: 3px;
-  background: radial-gradient(ellipse at 50% 35%, rgba(86, 68, 48, 0.45), rgba(14, 12, 10, 0.95));
+  aspect-ratio: 3 / 4;
+  border: 1px solid rgba(238, 234, 224, 0.26);
+  border-radius: 0;
+  background:
+    radial-gradient(ellipse 65% 32% at 50% 88%, rgba(200, 99, 54, 0.24), transparent 72%),
+    url("${HUD_PEDESTAL_BG}") center bottom / cover no-repeat;
   overflow: hidden;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait img { width: 100%; height: 100%; object-fit: cover; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-info { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 700;
-  color: #ffe3a3;
-  letter-spacing: 0.08em;
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-title { margin: 0; font-size: 21px; font-weight: 800; color: #f6ecd7; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-meta { font-size: 13px; color: #c7baa0; line-height: 1.65; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-track {
-  position: relative;
-  height: 6px;
-  border-radius: 99px;
-  background: rgba(255, 255, 255, 0.1);
-  overflow: hidden;
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-bar {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 42%;
-  border-radius: 99px;
-  background: linear-gradient(90deg, rgba(188, 92, 36, 0.55), #e3ae2f, rgba(188, 92, 36, 0.55));
-  animation: igsShPrologueSlide 1.5s ease-in-out infinite;
-}
-@keyframes igsShPrologueSlide {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(260%); }
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-status { font-size: 12.5px; color: #e9d9b4; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-error {
-  padding: 10px 12px;
-  border: 1px solid rgba(223, 106, 84, 0.72);
-  border-radius: 2px;
-  background: rgba(110, 32, 24, 0.45);
-  color: #ffdcd4;
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-#${IGS_TOOLBAR_SLOT_ID} {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-right: 4px;
-  pointer-events: auto;
-}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait img { width: 96%; height: 92%; margin-bottom: 8px; object-fit: contain; object-position: center bottom; filter: drop-shadow(0 12px 20px rgba(0,0,0,0.82)); }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-info { display: flex; flex-direction: column; gap: 13px; min-width: 0; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; color: #df8a57; letter-spacing: 0.14em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-title { margin: 0; font-family: "Source Han Serif CN", serif; font-size: 24px; font-weight: 700; color: #eeeae0; letter-spacing: 0.08em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-meta { font-size: 13px; color: #9c968b; line-height: 1.65; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-track { position: relative; height: 3px; background: rgba(238, 234, 224, 0.14); overflow: hidden; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-bar { position: absolute; inset: 0 auto 0 0; width: 42%; background: linear-gradient(90deg, transparent, #eeeae0, #c86336, transparent); animation: igsShPrologueSlide 1.5s ease-in-out infinite; }
+@keyframes igsShPrologueSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-status { font-size: 12.5px; color: #c8c2b6; letter-spacing: 0.06em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-error { padding: 10px 12px; border-left: 3px solid #d86657; background: rgba(76, 22, 18, 0.55); color: #f8d4ce; font-size: 12.5px; line-height: 1.5; }
+#${IGS_TOOLBAR_SLOT_ID} { display: inline-flex; align-items: center; gap: 5px; margin-right: 4px; pointer-events: auto; }
 #${IGS_TOOLBAR_SLOT_ID}[hidden] { display: none !important; }
 #${IGS_TOOLBAR_SLOT_ID} .igs-st-btn {
   height: 26px;
-  padding: 0 9px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 6px;
-  background: rgba(18, 16, 13, 0.56);
-  color: rgba(244, 236, 220, 0.92);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding: 0 10px;
+  border: 1px solid rgba(238, 234, 224, 0.3);
+  border-radius: 0;
+  background: rgba(12, 12, 11, 0.78);
+  color: #eeeae0;
+  font-family: "Source Han Sans CN", "PingFang SC", sans-serif;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   cursor: pointer;
   white-space: nowrap;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  backdrop-filter: blur(8px);
+  transition: all 0.14s ease;
 }
-#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn:hover {
-  background: rgba(34, 28, 21, 0.82);
-  border-color: rgba(227, 174, 47, 0.65);
-  color: #fff2ce;
-}
-#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-primary="1"] {
-  border-color: rgba(227, 174, 47, 0.62);
-  background: rgba(124, 62, 26, 0.62);
-  color: #fff0c7;
-}
-#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-warn="1"] {
-  border-color: rgba(223, 106, 84, 0.78);
-  background: rgba(136, 42, 30, 0.72);
-  color: #ffdcd4;
-}
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn:hover { background: #eeeae0; border-color: #eeeae0; color: #11110f; }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-primary="1"] { border-color: #eeeae0; border-left: 2px solid #c86336; background: #eeeae0; color: #11110f; font-weight: 800; }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-warn="1"] { border-color: #d86657; background: rgba(112, 32, 24, 0.88); color: #f8d4ce; }
 @media (max-width: 720px) {
   #${IGS_HUD_ROOT_ID} .igs-sh-pw-card { grid-template-columns: 1fr; padding: 16px; }
   #${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait { max-width: 220px; margin: 0 auto; }
@@ -322,12 +341,12 @@ export function deriveActiveSystemQuest(state) {
     }
     if (!unlock.unlocked) {
         if (!unlock.hasCompanion && !unlock.hasBase) {
-            return { id: 'q_prologue_both', tag: '序章', title: '独自求生 · 寻找同伴 (0/1) 并寻找根据地' };
+            return { id: 'q_prologue_both', tag: '序章', title: '寻找同伴 (0/1) · 寻找根据地' };
         }
         if (!unlock.hasCompanion && unlock.hasBase) {
-            return { id: 'q_prologue_companion', tag: '寻伴', title: `候选根据地「${state.camp?.name || '已锁定'}」 · 还须寻找同伴 (0/1)` };
+            return { id: 'q_prologue_companion', tag: '寻伴', title: `${state.camp?.name || '候选据点'} · 寻找同伴 (0/1)` };
         }
-        return { id: 'q_prologue_base', tag: '寻址', title: `同伴已入队 (${unlock.companionCount}人) · 寻找根据地解锁建设` };
+        return { id: 'q_prologue_base', tag: '寻址', title: `同伴 (${unlock.companionCount}) · 寻找根据地` };
     }
     const lots = Object.values(state.camp?.lots || {});
     const hasWell = lots.some((l) => l.building?.buildingId === 'well' || l.project?.buildingId === 'well');
@@ -547,18 +566,18 @@ export function createSurvivalIgsHud({
                 const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
                 const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
                 const isErr = prologuePending.status === 'error';
-                const waitBg = matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false });
+                const waitBgUrl = HUD_HERO_BG || matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false })?.url || '';
                 nextHtml = `
               <div class="igs-sh-prologue-wait" data-prologue-status="${isErr ? 'error' : 'generating'}">
-                ${waitBg?.url ? `<img class="igs-sh-pw-bg" src="${escapeHtml(waitBg.url)}" alt="" />` : ''}
+                ${waitBgUrl ? `<img class="igs-sh-pw-bg" src="${escapeHtml(waitBgUrl)}" alt="" />` : ''}
                 <div class="igs-sh-pw-card">
                   <div class="igs-sh-pw-portrait">
                     ${prologuePending.portraitUrl ? `<img src="${escapeHtml(prologuePending.portraitUrl)}" alt="${escapeHtml(p.name || '主角')}" />` : ''}
                   </div>
                   <div class="igs-sh-pw-info">
                     <div class="igs-sh-pw-eyebrow">
-                      <span class="igs-sh-stripe"></span>
-                      <span>序章生成中</span>
+                      ${shelterCrestImg(22, 'igs-sh-crest')}
+                      <span>灰烬纪元 · 第 1 天</span>
                     </div>
                     <h2 class="igs-sh-pw-title">${escapeHtml(p.name || '林野')} · ${escapeHtml(p.occupation || '幸存者')}</h2>
                     <div class="igs-sh-pw-meta">
@@ -566,14 +585,17 @@ export function createSurvivalIgsHud({
                       ${p.trait ? `<div>${escapeHtml(p.trait)}</div>` : ''}
                     </div>
                     ${isErr ? `
-                      <div class="igs-sh-pw-error">生成失败：${escapeHtml(prologuePending.error || '请稍后重试')}</div>
+                      <div class="igs-sh-pw-error">${escapeHtml(prologuePending.error || '未能启程')}</div>
                       <div style="display:flex;gap:8px;flex-wrap:wrap;">
                         <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-prologue">重试</button>
-                        <button type="button" class="igs-sh-btn" data-sh-action="reopen-creator">返回修改</button>
+                        <button type="button" class="igs-sh-btn" data-sh-action="reopen-creator">返回档案</button>
                       </div>
                     ` : `
                       <div class="igs-sh-pw-track"><div class="igs-sh-pw-bar"></div></div>
-                      <div class="igs-sh-pw-status">正在生成序章…</div>
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                        <span class="igs-sh-pw-status">${escapeHtml(p.name || '林野')}正踏入废土…</span>
+                        <button type="button" class="igs-sh-btn" style="height:26px;font-size:11px;opacity:0.75;" data-sh-action="reopen-creator">返回档案</button>
+                      </div>
                     `}
                   </div>
                 </div>
@@ -581,16 +603,29 @@ export function createSurvivalIgsHud({
             `;
             } else {
                 const defaultCampName = lastView?.config?.scenarios?.[auth?.startConfig?.scenario]?.name || '旧砖窖避难所';
+                const pendingLeadText = turnPending
+                    ? (turnPending.status === 'error'
+                        ? `未能进入「${turnPending.title || '现场'}」· ${turnPending.error || '请重试'}`
+                        : (turnPending.activityText
+                            || (turnPending.actorName
+                                ? `${turnPending.actorName}正在处理「${turnPending.title || '营地事务'}」`
+                                : `正在处理「${turnPending.title || '营地事务'}」`)))
+                    : '';
                 nextHtml = `
           ${turnPending ? `
-            <div class="igs-sh-banner" data-turn-pending="${escapeHtml(turnPending.status || 'generating')}" style="${turnPending.status === 'error' ? 'border-color:rgba(223,106,84,0.85);background:rgba(82,24,18,0.94);' : 'border-color:rgba(227,174,47,0.85);background:rgba(38,28,16,0.95);'}">
-              <span>${turnPending.status === 'error'
-                  ? `⚠️ ${escapeHtml(turnPending.title || '生成')}失败：${escapeHtml(turnPending.error || '请重试')}`
-                  : `⏳ 正在生成「${escapeHtml(turnPending.title || '剧情')}」，完成后自动弹出 IGS…`}</span>
-              ${turnPending.status === 'error' && typeof turnPending.onRetry === 'function'
-                  ? '<button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-turn-pending">重试</button>'
-                  : ''}
-              <button type="button" class="igs-sh-btn" data-sh-action="dismiss-turn-pending">关闭</button>
+            <div class="igs-sh-banner" data-turn-pending="${escapeHtml(turnPending.status || 'generating')}">
+              <span class="igs-sh-activity-lead">
+                <span class="igs-sh-activity-dot" aria-hidden="true"></span>
+                <span>${escapeHtml(pendingLeadText)}</span>
+              </span>
+              <span class="igs-sh-banner-actions">
+                ${turnPending.status === 'error' && typeof turnPending.onRetry === 'function'
+                    ? '<button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-turn-pending">重试</button>'
+                    : ''}
+                ${turnPending.status === 'error'
+                    ? '<button type="button" class="igs-sh-btn" data-sh-action="dismiss-turn-pending">关闭</button>'
+                    : '<button type="button" class="igs-sh-btn" style="height:26px;padding:0 9px;font-size:11px;opacity:0.72;" data-sh-action="dismiss-turn-pending" title="收起提示">×</button>'}
+              </span>
             </div>
           ` : ''}
 

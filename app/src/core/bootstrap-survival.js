@@ -736,17 +736,17 @@ export function bootstrapIGS(options = {}) {
                 : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
         },
         onSubmitBackgroundExpeditionTurn: submitBackgroundExpeditionTurn,
-        onSubmitStoryTurn: async ({ playerText, title = '营地深入互动' } = {}) => {
+        onSubmitStoryTurn: async ({ playerText, title = '营地事务', activityText = '', actorName = '', kind = 'story' } = {}) => {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
             const runSubmit = async () => {
                 // 等待新回合彻底生成并发布后再关闭据点与弹出 IGS，绝不提前弹出上一轮不相干的旧对话！
-                survivalIgsHud?.setTurnPending?.({ title, status: 'generating', error: '' });
+                survivalIgsHud?.setTurnPending?.({ title, activityText, actorName, kind, status: 'generating', error: '' });
                 try {
                     const res = await turnComposer.submitTurn({ playerText });
                     if (!res || res.ok === false) {
-                        const errMsg = res?.guidance || res?.message || res?.reason || '零层触发生成失败';
+                        const errMsg = res?.guidance || res?.message || res?.reason || '未能继续推进';
                         console.warn('[IGS Survival] camp story turn rejected:', res);
-                        survivalIgsHud?.setTurnPending?.({ title, status: 'error', error: errMsg, onRetry: runSubmit });
+                        survivalIgsHud?.setTurnPending?.({ title, activityText, actorName, kind, status: 'error', error: errMsg, onRetry: runSubmit });
                         return res;
                     }
                     survivalIgsHud?.setTurnPending?.(null);
@@ -769,9 +769,9 @@ export function bootstrapIGS(options = {}) {
                     void campPanel?.refresh?.().catch(() => {});
                     return res;
                 } catch (err) {
-                    const errMsg = String(err?.message || err || '触发生成异常');
+                    const errMsg = String(err?.message || err || '行动中断');
                     console.warn('[IGS Survival] camp story turn exception:', err);
-                    survivalIgsHud?.setTurnPending?.({ title, status: 'error', error: errMsg, onRetry: runSubmit });
+                    survivalIgsHud?.setTurnPending?.({ title, activityText, actorName, kind, status: 'error', error: errMsg, onRetry: runSubmit });
                     return { ok: false, reason: 'camp-story-turn-exception', message: errMsg };
                 }
             };
@@ -1076,9 +1076,6 @@ export function bootstrapIGS(options = {}) {
                 { label: '成员', percent: Math.min(100, Math.round((members / beds) * 100)), display: `${members}/${beds}人`, colorKey: 'trust' },
             );
         }
-        if (pendingBackfill > 0) {
-            survMetrics.push({ label: '填表', percent: 60, display: `后台×${pendingBackfill}`, colorKey: 'slot-3' });
-        }
         const usedLabels = new Set(existingMetrics.map((m) => m && m.label));
         for (const m of survMetrics) {
             if (!usedLabels.has(m.label)) existingMetrics.push(m);
@@ -1092,16 +1089,12 @@ export function bootstrapIGS(options = {}) {
 
     function resolveSurvivalInputPlaceholder() {
         const preview = readCachedSurvivalPreview();
-        if (!preview) return '输入内容后按 Enter 发送';
+        if (!preview) return '输入行动…';
         const activeLedExp = Object.values(preview.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
         if (activeLedExp) {
-            return `输入「${activeLedExp.destName}」探险小队接下来的指令（按 Enter 发送并返回据点）`;
+            return `向「${activeLedExp.destName}」探险小队下达指令…`;
         }
-        const unlock = getCampUnlockStatus(preview);
-        if (!unlock.unlocked) {
-            return '输入行动（按 Enter 发送）';
-        }
-        return '输入内容后按 Enter 发送';
+        return '输入行动…';
     }
 
     async function submitReaderNativeInput(rawText) {

@@ -777,17 +777,17 @@ function bootstrapIGS(options = {}) {
                 : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
         },
         onSubmitBackgroundExpeditionTurn: submitBackgroundExpeditionTurn,
-        onSubmitStoryTurn: async ({ playerText, title = '营地深入互动' } = {}) => {
+        onSubmitStoryTurn: async ({ playerText, title = '营地事务', activityText = '', actorName = '', kind = 'story' } = {}) => {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
             const runSubmit = async () => {
                 // 等待新回合彻底生成并发布后再关闭据点与弹出 IGS，绝不提前弹出上一轮不相干的旧对话！
-                survivalIgsHud?.setTurnPending?.({ title, status: 'generating', error: '' });
+                survivalIgsHud?.setTurnPending?.({ title, activityText, actorName, kind, status: 'generating', error: '' });
                 try {
                     const res = await turnComposer.submitTurn({ playerText });
                     if (!res || res.ok === false) {
-                        const errMsg = res?.guidance || res?.message || res?.reason || '零层触发生成失败';
+                        const errMsg = res?.guidance || res?.message || res?.reason || '未能继续推进';
                         console.warn('[IGS Survival] camp story turn rejected:', res);
-                        survivalIgsHud?.setTurnPending?.({ title, status: 'error', error: errMsg, onRetry: runSubmit });
+                        survivalIgsHud?.setTurnPending?.({ title, activityText, actorName, kind, status: 'error', error: errMsg, onRetry: runSubmit });
                         return res;
                     }
                     survivalIgsHud?.setTurnPending?.(null);
@@ -810,9 +810,9 @@ function bootstrapIGS(options = {}) {
                     void campPanel?.refresh?.().catch(() => {});
                     return res;
                 } catch (err) {
-                    const errMsg = String(err?.message || err || '触发生成异常');
+                    const errMsg = String(err?.message || err || '行动中断');
                     console.warn('[IGS Survival] camp story turn exception:', err);
-                    survivalIgsHud?.setTurnPending?.({ title, status: 'error', error: errMsg, onRetry: runSubmit });
+                    survivalIgsHud?.setTurnPending?.({ title, activityText, actorName, kind, status: 'error', error: errMsg, onRetry: runSubmit });
                     return { ok: false, reason: 'camp-story-turn-exception', message: errMsg };
                 }
             };
@@ -1117,9 +1117,6 @@ function bootstrapIGS(options = {}) {
                 { label: '成员', percent: Math.min(100, Math.round((members / beds) * 100)), display: `${members}/${beds}人`, colorKey: 'trust' },
             );
         }
-        if (pendingBackfill > 0) {
-            survMetrics.push({ label: '填表', percent: 60, display: `后台×${pendingBackfill}`, colorKey: 'slot-3' });
-        }
         const usedLabels = new Set(existingMetrics.map((m) => m && m.label));
         for (const m of survMetrics) {
             if (!usedLabels.has(m.label)) existingMetrics.push(m);
@@ -1133,16 +1130,12 @@ function bootstrapIGS(options = {}) {
 
     function resolveSurvivalInputPlaceholder() {
         const preview = readCachedSurvivalPreview();
-        if (!preview) return '输入内容后按 Enter 发送';
+        if (!preview) return '输入行动…';
         const activeLedExp = Object.values(preview.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
         if (activeLedExp) {
-            return `输入「${activeLedExp.destName}」探险小队接下来的指令（按 Enter 发送并返回据点）`;
+            return `向「${activeLedExp.destName}」探险小队下达指令…`;
         }
-        const unlock = getCampUnlockStatus(preview);
-        if (!unlock.unlocked) {
-            return '输入行动（按 Enter 发送）';
-        }
-        return '输入内容后按 Enter 发送';
+        return '输入行动…';
     }
 
     async function submitReaderNativeInput(rawText) {
@@ -110763,9 +110756,12 @@ __igsRegister("src/visual/survival/sprite-editor-panel.js", function(module, exp
 // 确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
 const { BASE_TEMPLATE_META } = require("src/survival/sprite/kits.js");
 const { checkPartConstraints, rollRecipe, validateRecipeConstraints } = require("src/survival/sprite/recipe.js");
-const { WASTELAND_HAZARD, wastelandRust, wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
+const { getPbrPedestalUrl, getUiMetalTexUrl, shelterCrestImg } = require("src/visual/survival/camp-panel-icons.js");
 const SPRITE_EDITOR_STYLE_ID = 'igs-survival-sprite-editor-style';
 const SPRITE_EDITOR_ROOT_ID = 'igs-survival-sprite-editor';
+
+const SE_METAL_TEX = getUiMetalTexUrl();
+const SE_PEDESTAL_BG = getPbrPedestalUrl();
 
 const EDITOR_CSS = `
 #${SPRITE_EDITOR_ROOT_ID} {
@@ -110778,23 +110774,29 @@ const EDITOR_CSS = `
   display: none;
   align-items: center;
   justify-content: center;
-  padding: 14px;
-  background: rgba(10, 9, 8, 0.8);
+  padding: 16px;
+  background: rgba(6, 6, 5, 0.86);
+  backdrop-filter: blur(8px);
   box-sizing: border-box;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: #ece3cf;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  color: #eeeae0;
+  text-shadow: none;
 }
 #${SPRITE_EDITOR_ROOT_ID}[data-open="1"] { display: flex; }
 #${SPRITE_EDITOR_ROOT_ID} * { box-sizing: border-box; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-shell {
-  width: min(820px, 100%);
+  width: min(900px, 100%);
   max-height: calc(100dvh - 28px);
   display: flex;
   flex-direction: column;
-  border: 2px solid #161411;
-  border-radius: 3px;
-  background: radial-gradient(ellipse 35% 45% at 100% 100%, ${wastelandRust('.28')}, transparent 70%), linear-gradient(180deg, #302c25, #1e1b17);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(238, 234, 224, 0.32);
+  border-radius: 0;
+  background:
+    linear-gradient(180deg, rgba(16, 15, 14, 0.94), rgba(10, 10, 9, 0.98)),
+    url("${SE_METAL_TEX}") repeat;
+  background-blend-mode: overlay;
+  background-size: auto, 240px 240px;
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.92);
   overflow: hidden;
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-head {
@@ -110802,95 +110804,122 @@ const EDITOR_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid #4a4236;
-  background: rgba(18, 16, 13, 0.8);
+  padding: 12px 18px;
+  border-bottom: 1px solid rgba(238, 234, 224, 0.16);
+  background: #0a0a09;
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-title-row { display: flex; align-items: center; gap: 8px; }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-hazard { width: 16px; height: 9px; background: ${wastelandStripes(4)}; }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-title { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: 0.1em; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-title-row { display: flex; align-items: center; gap: 10px; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-crest { width: 28px; height: 28px; object-fit: contain; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-title {
+  margin: 0;
+  font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #eeeae0;
+}
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-body {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  gap: 14px;
-  padding: 14px;
+  grid-template-columns: 310px minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
   overflow-y: auto;
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-preview-box {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #171512;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid rgba(238, 234, 224, 0.16);
+  background: #0a0a09;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-preview-stage {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border: 1px solid rgba(238, 234, 224, 0.24);
+  background:
+    radial-gradient(ellipse 65% 32% at 50% 88%, rgba(200, 99, 54, 0.24), transparent 72%),
+    linear-gradient(180deg, rgba(10, 10, 9, 0.14), rgba(10, 10, 9, 0.36)),
+    url("${SE_PEDESTAL_BG}") center bottom / cover no-repeat;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-preview-img {
-  width: 224px;
-  height: 280px;
+  width: 96%;
+  height: 92%;
+  margin-bottom: 10px;
   object-fit: contain;
-  border: 1.5px solid #4a4236;
-  border-radius: 2px;
-  background: radial-gradient(circle at 50% 40%, #2d261f, #12100e 78%);
+  object-position: center bottom;
+  filter: drop-shadow(0 12px 20px rgba(0, 0, 0, 0.82));
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-controls { display: flex; flex-direction: column; gap: 10px; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-controls { display: flex; flex-direction: column; gap: 9px; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #27231e;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid rgba(238, 234, 224, 0.16);
+  border-left: 2px solid rgba(238, 234, 224, 0.26);
+  background: rgba(18, 17, 15, 0.82);
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 700; color: #eeeae0; letter-spacing: 0.06em; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-select {
   width: 100%;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #191713;
-  color: #ece3cf;
-  font-size: 12px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(238, 234, 224, 0.26);
+  border-radius: 0;
+  background: #090908;
+  color: #eeeae0;
+  font-size: 12.5px;
 }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-select:focus { outline: none; border-color: #eeeae0; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-swatches { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-swatch {
   width: 22px;
   height: 22px;
-  border-radius: 2px;
-  border: 1.5px solid #161411;
+  border-radius: 0;
+  border: 1.5px solid #090908;
+  box-shadow: 0 0 0 1px rgba(238, 234, 224, 0.28);
   cursor: pointer;
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-swatch[data-active="1"] { border-color: ${WASTELAND_HAZARD}; box-shadow: 0 0 0 1px ${WASTELAND_HAZARD}; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-swatch[data-active="1"] { border-color: #eeeae0; box-shadow: 0 0 0 2px #c86336; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-btn {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #2b2721;
-  color: #ece3cf;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(238, 234, 224, 0.3);
+  border-radius: 0;
+  background: rgba(238, 234, 224, 0.05);
+  color: #eeeae0;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   cursor: pointer;
+  transition: all 0.14s ease;
 }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-btn:hover { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-btn[data-primary="1"] {
-  border-color: rgba(227, 174, 47, 0.72);
-  background: rgba(150, 72, 30, 0.45);
-  color: #ffe8b5;
+  border-color: #eeeae0;
+  border-left: 3px solid #c86336;
+  background: #eeeae0;
+  color: #11110f;
+  font-weight: 800;
 }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-btn[data-primary="1"]:hover { background: #ffffff; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-foot {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 10px 14px;
-  border-top: 1px solid #4a4236;
-  background: rgba(18, 16, 13, 0.85);
+  gap: 10px;
+  padding: 11px 18px;
+  border-top: 1px solid rgba(238, 234, 224, 0.16);
+  background: #0a0a09;
 }
 @media (max-width: 680px) {
   #${SPRITE_EDITOR_ROOT_ID} { padding: 0; }
-  #${SPRITE_EDITOR_ROOT_ID} .igs-se-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; border-radius: 0; }
+  #${SPRITE_EDITOR_ROOT_ID} .igs-se-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; }
   #${SPRITE_EDITOR_ROOT_ID} .igs-se-body { grid-template-columns: 1fr; }
 }
 `.trim();
@@ -111110,22 +111139,24 @@ function createSpriteEditorPanel({
           <div class="igs-se-shell">
             <div class="igs-se-head">
               <div class="igs-se-title-row">
-                <span class="igs-se-hazard"></span>
-                <h3 class="igs-se-title">立绘 · ${escapeHtml(currentSurvivorName || currentSurvivorId)}</h3>
+                ${shelterCrestImg(28, 'igs-se-crest')}
+                <h3 class="igs-se-title">立绘定制 · ${escapeHtml(currentSurvivorName || currentSurvivorId)}</h3>
               </div>
               <button type="button" class="igs-se-btn" data-se-action="close">× 关闭</button>
             </div>
             <div class="igs-se-body">
               <div class="igs-se-preview-box">
-                <img class="igs-se-preview-img" src="${escapeHtml(previewUrl || currentKit.silhouetteUrl || '')}" alt="">
-                ${baseMeta ? `<div style="font-size:11.5px;color:#d6c7a8;text-align:center;">${escapeHtml(baseMeta.shortLabel)}</div>` : ''}
-                <button type="button" class="igs-se-btn" data-se-action="reroll-all">随机</button>
+                <div class="igs-se-preview-stage">
+                  <img class="igs-se-preview-img" src="${escapeHtml(previewUrl || currentKit.silhouetteUrl || '')}" alt="">
+                </div>
+                ${baseMeta ? `<div style="font-size:12px;font-weight:700;color:#cbd5e1;text-align:center;">${escapeHtml(baseMeta.shortLabel)}</div>` : ''}
+                <button type="button" class="igs-se-btn" style="width:100%;" data-se-action="reroll-all">随机外观</button>
               </div>
               <div class="igs-se-controls">${kitRow}${bodyRow}${layerRows}</div>
             </div>
             <div class="igs-se-foot">
               <button type="button" class="igs-se-btn" data-se-action="close">取消</button>
-              <button type="button" class="igs-se-btn" data-primary="1" data-se-action="save">保存</button>
+              <button type="button" class="igs-se-btn" data-primary="1" data-se-action="save">保存外观</button>
             </div>
           </div>
         `;
@@ -111374,6 +111405,241 @@ __igsDefine(exports, "createSpriteEditorPanel", () => createSpriteEditorPanel);
 __igsDefine(exports, "SPRITE_EDITOR_STYLE_ID", () => SPRITE_EDITOR_STYLE_ID);
 __igsDefine(exports, "SPRITE_EDITOR_ROOT_ID", () => SPRITE_EDITOR_ROOT_ID);
 });
+__igsRegister("src/visual/survival/camp-panel-icons.js", function(module, exports, require) {
+// 营地面板 2.5D/3D 等距模型与游戏美术素材表（WebP 厚涂、3D 预渲染等距模型与冷枪铁界面纹理，零 SVG 简笔画）。
+// 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
+
+const CAMP_ART_FILES = Object.freeze({
+    // 2.5D 等距废土营地地形底图（16:9 宽视角）
+    isoTerrain: new URL('./survival-camp/iso-terrain.webp', import.meta.url).href,
+    terrain: new URL('./survival-camp/terrain-map.webp', import.meta.url).href,
+
+    // 定制 UI 质感与主视觉栅格素材（冷枪铁面板底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
+    uiTexGunmetal: new URL('./survival-camp/ui-tex-gunmetal.webp', import.meta.url).href,
+    uiCrestShelter: new URL('./survival-camp/ui-crest-shelter.webp', import.meta.url).href,
+    uiPortraitBackdrop: new URL('./survival-camp/ui-portrait-backdrop.webp', import.meta.url).href,
+    uiPbrPedestal: new URL('./survival-camp/ui-pbr-pedestal-stage.webp', import.meta.url).href,
+    uiWelcomeHero: new URL('./survival-camp/ui-welcome-hero.webp', import.meta.url).href,
+    uiIconExpedition: new URL('./survival-camp/ui-icon-expedition.webp', import.meta.url).href,
+
+    // 探索目的地与开局场景实景原画（由 build-survival.js 自动同步 app/assets/survival-bg/*.webp）
+    bgBrickKiln: new URL('./survival-bg/bg-brick-kiln-camp.webp', import.meta.url).href,
+    bgAshHighway: new URL('./survival-bg/bg-ash-highway.webp', import.meta.url).href,
+    bgRustedOutpost: new URL('./survival-bg/bg-rusted-outpost.webp', import.meta.url).href,
+    bgClinic: new URL('./survival-bg/bg-abandoned-clinic.webp', import.meta.url).href,
+    bgSupermarket: new URL('./survival-bg/bg-ruined-supermarket.webp', import.meta.url).href,
+    bgRaiderAmbush: new URL('./survival-bg/bg-raider-ambush.webp', import.meta.url).href,
+    bgForestRuins: new URL('./survival-bg/bg-forest-ruins.webp', import.meta.url).href,
+    bgColdNight: new URL('./survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
+
+    // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
+    isoHearthLv1: new URL('./survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
+    isoHearthLv2: new URL('./survival-camp/iso-hearth-lv2.webp', import.meta.url).href,
+    isoTentLv1: new URL('./survival-camp/iso-tent-lv1.webp', import.meta.url).href,
+    isoTentLv2: new URL('./survival-camp/iso-tent-lv2.webp', import.meta.url).href,
+    isoWellLv1: new URL('./survival-camp/iso-well-lv1.webp', import.meta.url).href,
+    isoWellLv2: new URL('./survival-camp/iso-well-lv2.webp', import.meta.url).href,
+    isoGardenLv1: new URL('./survival-camp/iso-garden-lv1.webp', import.meta.url).href,
+    isoGardenLv2: new URL('./survival-camp/iso-garden-lv2.webp', import.meta.url).href,
+    isoSalvageLv1: new URL('./survival-camp/iso-salvage-lv1.webp', import.meta.url).href,
+    isoSalvageLv2: new URL('./survival-camp/iso-salvage-lv2.webp', import.meta.url).href,
+    isoMedicalLv1: new URL('./survival-camp/iso-medical-lv1.webp', import.meta.url).href,
+    isoMedicalLv2: new URL('./survival-camp/iso-medical-lv2.webp', import.meta.url).href,
+    isoWallLv1: new URL('./survival-camp/iso-wall-lv1.webp', import.meta.url).href,
+    isoWallLv2: new URL('./survival-camp/iso-wall-lv2.webp', import.meta.url).href,
+    isoWatchtowerLv1: new URL('./survival-camp/iso-watchtower-lv1.webp', import.meta.url).href,
+    isoWatchtowerLv2: new URL('./survival-camp/iso-watchtower-lv2.webp', import.meta.url).href,
+    isoWorkshopLv1: new URL('./survival-camp/iso-workshop-lv1.webp', import.meta.url).href,
+    isoWorkshopLv2: new URL('./survival-camp/iso-workshop-lv2.webp', import.meta.url).href,
+    isoConstruction: new URL('./survival-camp/iso-construction.webp', import.meta.url).href,
+    isoLockedPad: new URL('./survival-camp/iso-locked-pad.webp', import.meta.url).href,
+
+    // 旧版建筑缩略图保留兜底兼容
+    core: new URL('./survival-camp/b-core.webp', import.meta.url).href,
+    shelter: new URL('./survival-camp/b-shelter.webp', import.meta.url).href,
+    well: new URL('./survival-camp/b-well.webp', import.meta.url).href,
+    garden: new URL('./survival-camp/b-garden.webp', import.meta.url).href,
+    medical: new URL('./survival-camp/b-medical.webp', import.meta.url).href,
+    wall: new URL('./survival-camp/b-wall.webp', import.meta.url).href,
+    defense: new URL('./survival-camp/b-defense.webp', import.meta.url).href,
+    facility: new URL('./survival-camp/b-facility.webp', import.meta.url).href,
+
+    // 资源道具图标
+    food: new URL('./survival-camp/res-food.webp', import.meta.url).href,
+    water: new URL('./survival-camp/res-water.webp', import.meta.url).href,
+    wood: new URL('./survival-camp/res-wood.webp', import.meta.url).href,
+    scrap: new URL('./survival-camp/res-scrap.webp', import.meta.url).href,
+    medicine: new URL('./survival-camp/res-medicine.webp', import.meta.url).href,
+    power: new URL('./survival-camp/res-power.webp', import.meta.url).href,
+
+    // HUD 指标与地块状态
+    morale: new URL('./survival-camp/ui-morale.webp', import.meta.url).href,
+    shield: new URL('./survival-camp/ui-defense.webp', import.meta.url).href,
+    bed: new URL('./survival-camp/ui-beds.webp', import.meta.url).href,
+    empty: new URL('./survival-camp/tile-empty.webp', import.meta.url).href,
+    lock: new URL('./survival-camp/tile-locked.webp', import.meta.url).href,
+    hammer: new URL('./survival-camp/ui-build.webp', import.meta.url).href,
+    people: new URL('./survival-camp/ui-worker.webp', import.meta.url).href,
+});
+
+function escapeAttr(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+function getTerrainMapUrl() {
+    return CAMP_ART_FILES.isoTerrain;
+}
+function getIsoTerrainUrl() {
+    return CAMP_ART_FILES.isoTerrain;
+}
+function getConstructionIsoUrl() {
+    return CAMP_ART_FILES.isoConstruction;
+}
+function getLockedPadIsoUrl() {
+    return CAMP_ART_FILES.isoLockedPad;
+}
+function getUiMetalTexUrl() {
+    return CAMP_ART_FILES.uiTexGunmetal;
+}
+function getShelterCrestUrl() {
+    return CAMP_ART_FILES.uiCrestShelter;
+}
+function getPortraitBackdropUrl() {
+    return CAMP_ART_FILES.uiPortraitBackdrop;
+}
+function getPbrPedestalUrl() {
+    return CAMP_ART_FILES.uiPbrPedestal;
+}
+function getWelcomeHeroUrl() {
+    return CAMP_ART_FILES.uiWelcomeHero;
+}
+function getExpeditionIconUrl() {
+    return CAMP_ART_FILES.uiIconExpedition;
+}
+function getDestinationBgUrl(destId = '', destName = '') {
+    const key = `${String(destId || '')} ${String(destName || '')}`.toLowerCase();
+    if (key.includes('clinic') || key.includes('诊所') || key.includes('医院') || key.includes('药')) return CAMP_ART_FILES.bgClinic;
+    if (key.includes('gas') || key.includes('highway') || key.includes('加油') || key.includes('国道')) return CAMP_ART_FILES.bgAshHighway;
+    if (key.includes('hardware') || key.includes('market') || key.includes('五金') || key.includes('超市') || key.includes('商场')) return CAMP_ART_FILES.bgSupermarket;
+    if (key.includes('freight') || key.includes('outpost') || key.includes('高架') || key.includes('货运') || key.includes('哨站')) return CAMP_ART_FILES.bgRustedOutpost;
+    if (key.includes('tower') || key.includes('signal') || key.includes('铁塔') || key.includes('信号') || key.includes('北坡')) return CAMP_ART_FILES.bgRaiderAmbush;
+    if (key.includes('forest') || key.includes('林') || key.includes('水')) return CAMP_ART_FILES.bgForestRuins;
+    return CAMP_ART_FILES.bgRustedOutpost;
+}
+
+// 统一解析 9 类建筑对应的语义键（供 3D 模型素材表与运行动画共用）
+function resolveBuildingKind(buildingId, category = 'facility') {
+    const id = String(buildingId || '').toLowerCase();
+    const cat = String(category || 'facility').toLowerCase();
+    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return 'hearth';
+    if (id.includes('well') || id.includes('water') || id.includes('pump')) return 'well';
+    if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return 'garden';
+    if (id.includes('salvage') || id.includes('lumber') || id.includes('wood') || id.includes('shed')) return 'salvage';
+    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return 'medical';
+    if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return 'wall';
+    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return 'watchtower';
+    if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return 'tent';
+    if (id.includes('workshop') || id.includes('craft') || id.includes('forge') || id.includes('bench') || cat === 'facility') return 'workshop';
+    if (cat === 'production') return 'salvage';
+    return 'workshop';
+}
+
+const ISO_BUILDING_BY_KIND = Object.freeze({
+    hearth: [CAMP_ART_FILES.isoHearthLv1, CAMP_ART_FILES.isoHearthLv2],
+    tent: [CAMP_ART_FILES.isoTentLv1, CAMP_ART_FILES.isoTentLv2],
+    well: [CAMP_ART_FILES.isoWellLv1, CAMP_ART_FILES.isoWellLv2],
+    garden: [CAMP_ART_FILES.isoGardenLv1, CAMP_ART_FILES.isoGardenLv2],
+    salvage: [CAMP_ART_FILES.isoSalvageLv1, CAMP_ART_FILES.isoSalvageLv2],
+    medical: [CAMP_ART_FILES.isoMedicalLv1, CAMP_ART_FILES.isoMedicalLv2],
+    wall: [CAMP_ART_FILES.isoWallLv1, CAMP_ART_FILES.isoWallLv2],
+    watchtower: [CAMP_ART_FILES.isoWatchtowerLv1, CAMP_ART_FILES.isoWatchtowerLv2],
+    workshop: [CAMP_ART_FILES.isoWorkshopLv1, CAMP_ART_FILES.isoWorkshopLv2],
+});
+
+// 按建筑 ID + 等级（Lv.1 / Lv.2+）精确返回透明背景 3D 等距模型 WebP
+function getBuildingIsoArtUrl(buildingId, level = 1, category = 'facility') {
+    const kind = resolveBuildingKind(buildingId, category);
+    const pair = ISO_BUILDING_BY_KIND[kind] || ISO_BUILDING_BY_KIND.workshop;
+    const lv = Math.max(1, Number(level) || 1);
+    return lv >= 2 ? pair[1] : pair[0];
+}
+
+// 详情卡/目录卡也直接使用对应等级的 3D 等距模型，方便升级前后直观对比
+function getBuildingArtUrl(buildingId, category = 'facility', level = 1) {
+    return getBuildingIsoArtUrl(buildingId, level, category);
+}
+function getResourceArtUrl(iconOrId) {
+    const key = String(iconOrId || '').toLowerCase();
+    if (key.includes('food') || key.includes('ration') || key.includes('meal')) return CAMP_ART_FILES.food;
+    if (key.includes('water') || key.includes('aqua')) return CAMP_ART_FILES.water;
+    if (key.includes('wood') || key.includes('lumber') || key.includes('timber')) return CAMP_ART_FILES.wood;
+    if (key.includes('scrap') || key.includes('iron') || key.includes('metal') || key.includes('steel')) return CAMP_ART_FILES.scrap;
+    if (key.includes('med') || key.includes('drug') || key.includes('herb')) return CAMP_ART_FILES.medicine;
+    if (key.includes('power') || key.includes('elec') || key.includes('energy') || key.includes('fuel') || key.includes('battery')) return CAMP_ART_FILES.power;
+    return CAMP_ART_FILES.scrap;
+}
+function getUiArtUrl(kind) {
+    const key = String(kind || '').toLowerCase();
+    if (key === 'camp' || key === 'crest') return CAMP_ART_FILES.uiCrestShelter;
+    if (key === 'expedition' || key === 'compass') return CAMP_ART_FILES.uiIconExpedition;
+    if (CAMP_ART_FILES[key]) return CAMP_ART_FILES[key];
+    return CAMP_ART_FILES.facility;
+}
+
+function renderArtImg(src, size, cls = '', alt = '') {
+    const clsAttr = cls ? ` class="igs-camp-art-img ${escapeAttr(cls)}"` : ' class="igs-camp-art-img"';
+    return `<img${clsAttr} src="${escapeAttr(src)}" width="${size}" height="${size}" alt="${escapeAttr(alt)}" decoding="async" draggable="false">`;
+}
+function shelterCrestImg(size = 28, cls = '') {
+    return renderArtImg(CAMP_ART_FILES.uiCrestShelter, size, cls, '避难所徽章');
+}
+function expeditionIconImg(size = 18, cls = '') {
+    return renderArtImg(CAMP_ART_FILES.uiIconExpedition, size, cls, '探索罗盘');
+}
+function isoBuildingArtImg(buildingId, level = 1, category = 'facility', size = 124, cls = '', alt = '') {
+    return renderArtImg(getBuildingIsoArtUrl(buildingId, level, category), size, cls, alt);
+}
+function buildingArtImg(buildingId, category, size = 48, cls = '', level = 1) {
+    return renderArtImg(getBuildingArtUrl(buildingId, category, level), size, cls);
+}
+function tileArtImg(kind, size = 48, cls = '') {
+    const src = kind === 'locked' ? CAMP_ART_FILES.isoLockedPad : (kind === 'construction' ? CAMP_ART_FILES.isoConstruction : CAMP_ART_FILES.empty);
+    return renderArtImg(src, size, cls);
+}
+function resourceArtImg(iconOrId, size = 18, cls = '') {
+    return renderArtImg(getResourceArtUrl(iconOrId), size, cls);
+}
+function uiArtImg(name, size = 18, cls = '') {
+    return renderArtImg(getUiArtUrl(name), size, cls);
+}
+
+__igsDefine(exports, "getTerrainMapUrl", () => getTerrainMapUrl);
+__igsDefine(exports, "getIsoTerrainUrl", () => getIsoTerrainUrl);
+__igsDefine(exports, "getConstructionIsoUrl", () => getConstructionIsoUrl);
+__igsDefine(exports, "getLockedPadIsoUrl", () => getLockedPadIsoUrl);
+__igsDefine(exports, "getUiMetalTexUrl", () => getUiMetalTexUrl);
+__igsDefine(exports, "getShelterCrestUrl", () => getShelterCrestUrl);
+__igsDefine(exports, "getPortraitBackdropUrl", () => getPortraitBackdropUrl);
+__igsDefine(exports, "getPbrPedestalUrl", () => getPbrPedestalUrl);
+__igsDefine(exports, "getWelcomeHeroUrl", () => getWelcomeHeroUrl);
+__igsDefine(exports, "getExpeditionIconUrl", () => getExpeditionIconUrl);
+__igsDefine(exports, "getDestinationBgUrl", () => getDestinationBgUrl);
+__igsDefine(exports, "resolveBuildingKind", () => resolveBuildingKind);
+__igsDefine(exports, "getBuildingIsoArtUrl", () => getBuildingIsoArtUrl);
+__igsDefine(exports, "getBuildingArtUrl", () => getBuildingArtUrl);
+__igsDefine(exports, "getResourceArtUrl", () => getResourceArtUrl);
+__igsDefine(exports, "getUiArtUrl", () => getUiArtUrl);
+__igsDefine(exports, "shelterCrestImg", () => shelterCrestImg);
+__igsDefine(exports, "expeditionIconImg", () => expeditionIconImg);
+__igsDefine(exports, "isoBuildingArtImg", () => isoBuildingArtImg);
+__igsDefine(exports, "buildingArtImg", () => buildingArtImg);
+__igsDefine(exports, "tileArtImg", () => tileArtImg);
+__igsDefine(exports, "resourceArtImg", () => resourceArtImg);
+__igsDefine(exports, "uiArtImg", () => uiArtImg);
+});
 __igsRegister("src/visual/survival/expedition-panel.js", function(module, exports, require) {
 // 异步外出探索面板（2026-11-25 助手裁决 / 计划第 15 节）：
 // - 探索页独占酒馆零层正文并采用异步流：派遣探索时打包待提交建设 ops 与 expedition-depart op
@@ -111381,115 +111647,42 @@ __igsRegister("src/visual/survival/expedition-panel.js", function(module, export
 // - 生成期间探索卡显示「正在探索…」（玩家可随时切去建设页或基地 NPC 互动，不被阻塞）；
 // - 酒馆生成完毕后切换为「探索完成 · 点击调阅」，点击即打开 IGS 阅读器调阅正文；
 // - 遇敌节点直接提供本地开战入口（combatId、敌人、助战成员）。
-const { WASTELAND_HAZARD, wastelandRust, wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
+const { expeditionIconImg, getUiMetalTexUrl } = require("src/visual/survival/camp-panel-icons.js");
 const EXPEDITION_PANEL_STYLE_ID = 'igs-survival-expedition-panel-style';
 const EXPEDITION_PANEL_ROOT_ID = 'igs-survival-expedition-panel';
 
+const EXP_METAL_TEX = getUiMetalTexUrl();
+
 const PANEL_CSS = `
 #${EXPEDITION_PANEL_ROOT_ID} {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  height: 100dvh;
-  z-index: 2147483065;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 14px;
-  background: rgba(11, 10, 8, 0.8);
-  box-sizing: border-box;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: #ece3cf;
+  position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; z-index: 2147483065;
+  display: none; align-items: center; justify-content: center; padding: 16px;
+  background: rgba(6, 6, 5, 0.86); backdrop-filter: blur(8px); box-sizing: border-box;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif; color: #eeeae0;
 }
 #${EXPEDITION_PANEL_ROOT_ID}[data-open="1"] { display: flex; }
 #${EXPEDITION_PANEL_ROOT_ID} * { box-sizing: border-box; }
 #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell {
-  width: min(860px, 100%);
-  max-height: calc(100dvh - 28px);
-  display: flex;
-  flex-direction: column;
-  border: 2px solid #161411;
-  border-radius: 3px;
-  background: radial-gradient(ellipse 35% 45% at 100% 100%, ${wastelandRust('.28')}, transparent 70%), linear-gradient(180deg, #302c25, #1e1b17);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72);
-  overflow: hidden;
+  width: min(880px, 100%); max-height: calc(100dvh - 28px); display: flex; flex-direction: column;
+  border: 1px solid rgba(238, 234, 224, 0.32); border-radius: 0; background: #121110;
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.92); overflow: hidden;
 }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid #4a4236;
-  background: rgba(18, 16, 13, 0.8);
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-hazard { width: 16px; height: 9px; background: ${wastelandStripes(4)}; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title { margin: 0; font-size: 14.5px; font-weight: 700; letter-spacing: 0.1em; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner {
-  padding: 3px 9px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  font-size: 11.5px;
-  font-weight: 600;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="exploring"] {
-  border-color: rgba(227, 174, 47, 0.8);
-  background: rgba(227, 174, 47, 0.14);
-  color: ${WASTELAND_HAZARD};
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="ready-unread"] {
-  border-color: rgba(103, 211, 135, 0.8);
-  background: rgba(103, 211, 135, 0.16);
-  color: #67d387;
-  cursor: pointer;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-body {
-  padding: 12px 14px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-dest-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 8px;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 9px 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #27231e;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 700; font-size: 13px; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-meta { font-size: 11.5px; color: #b5a88f; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn {
-  height: 27px;
-  padding: 0 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #2b2721;
-  color: #ece3cf;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn[data-primary="1"] {
-  border-color: rgba(227, 174, 47, 0.72);
-  background: rgba(150, 72, 30, 0.44);
-  color: #ffe8b5;
-}
-@media (max-width: 680px) {
-  #${EXPEDITION_PANEL_ROOT_ID} { padding: 0; }
-  #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; border-radius: 0; }
-}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-bottom: 1px solid rgba(238, 234, 224, 0.16); background: #0a0a09; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title { margin: 0; font-family: "Source Han Serif CN", serif; font-size: 16px; font-weight: 700; letter-spacing: 0.12em; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner { padding: 2px 10px; border: 1px solid rgba(238, 234, 224, 0.28); font-size: 11px; font-weight: 700; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="exploring"] { border-color: #d49a4a; color: #d49a4a; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="ready-unread"] { border-color: #eeeae0; background: #eeeae0; color: #11110f; cursor: pointer; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-body { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-dest-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 10px; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card { display: flex; flex-direction: column; gap: 7px; padding: 11px 12px; border: 1px solid rgba(238, 234, 224, 0.18); border-left: 3px solid #c86336; background: #191816; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-family: "Source Han Serif CN", serif; font-weight: 700; font-size: 14px; color: #eeeae0; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-meta { font-size: 12px; color: #8e887d; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn { height: 29px; padding: 0 11px; border: 1px solid rgba(238, 234, 224, 0.3); border-radius: 0; background: rgba(238, 234, 224, 0.05); color: #eeeae0; font-size: 11.5px; font-weight: 700; cursor: pointer; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn[data-primary="1"] { border-color: #eeeae0; border-left: 3px solid #c86336; background: #eeeae0; color: #11110f; font-weight: 800; }
+@media (max-width: 680px) { #${EXPEDITION_PANEL_ROOT_ID} { padding: 0; } #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; } }
 `.trim();
 
 function escapeHtml(text) {
@@ -111626,8 +111819,8 @@ function createExpeditionPanel({
         const isExploring = pillState.phase === 'exploring' || Boolean(turnComposer?.isSubmitting?.());
         const phase = isExploring ? 'exploring' : pillState.phase;
         const bannerText = phase === 'exploring'
-            ? '正在探索…（期间可自由建设与互动）'
-            : (phase === 'ready-unread' ? '探索完成 · 点击调阅正文' : '可派遣探索');
+            ? '探险进行中'
+            : (phase === 'ready-unread' ? '探险归来 · 查看战报' : '待命');
 
         const destinations = lastView?.ok ? (lastView.config?.destinations || []) : [];
         const activeExps = Object.values(lastView?.preview?.expeditions?.byId || {}).filter((e) => e.status === 'active');
@@ -111641,7 +111834,7 @@ function createExpeditionPanel({
             <div class="igs-exp-meta">队员：${escapeHtml(exp.squad.join('、'))}</div>
             ${exp.pendingEncounter ? `
               <div class="igs-exp-actions">
-                <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="start-combat" data-exp-id="${escapeHtml(exp.expId)}">本地开战 · ${escapeHtml(exp.pendingEncounter.enemyName)}</button>
+                <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="start-combat" data-exp-id="${escapeHtml(exp.expId)}">遇敌开战 · ${escapeHtml(exp.pendingEncounter.enemyName)}</button>
               </div>
             ` : ''}
           </div>
@@ -111655,7 +111848,7 @@ function createExpeditionPanel({
             </div>
             <div class="igs-exp-meta">${escapeHtml(d.description || '荒原搜刮点')}</div>
             <div class="igs-exp-actions">
-              <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${isExploring ? 'disabled' : ''}>亲征探索（酒馆正文）</button>
+              <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${isExploring ? 'disabled' : ''}>亲征探索</button>
               <button type="button" class="igs-exp-btn" data-exp-action="depart-delegated" data-dest-id="${escapeHtml(d.id)}">小队代行</button>
             </div>
           </div>
@@ -111665,7 +111858,7 @@ function createExpeditionPanel({
           <div class="igs-exp-shell">
             <div class="igs-exp-head">
               <div class="igs-exp-title-row">
-                <span class="igs-exp-hazard"></span>
+                ${expeditionIconImg(22, '')}
                 <h3 class="igs-exp-title">外出探索</h3>
                 <span class="igs-exp-status-banner" data-phase="${escapeHtml(phase)}" ${phase === 'ready-unread' ? 'data-exp-action="read-body"' : ''}>${escapeHtml(bannerText)}</span>
               </div>
@@ -111745,7 +111938,7 @@ const { BASE_TEMPLATE_META } = require("src/survival/sprite/kits.js");
 const { checkPartConstraints, rollRecipe, validateRecipeConstraints } = require("src/survival/sprite/recipe.js");
 const { describeOccupationStarterPreview } = require("src/survival/survival-starter-deck.js");
 const { describeEffects } = require("src/visual/igs-ui/combat-card-art.js");
-const { WASTELAND_HAZARD, wastelandRust, wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
+const { getPbrPedestalUrl, getUiMetalTexUrl, getWelcomeHeroUrl, shelterCrestImg } = require("src/visual/survival/camp-panel-icons.js");
 const PROTAGONIST_CREATOR_STYLE_ID = 'igs-survival-protagonist-creator-style';
 const PROTAGONIST_CREATOR_ROOT_ID = 'igs-survival-protagonist-creator';
 
@@ -111817,6 +112010,10 @@ const BUST_OPTIONS = Object.freeze([
     { id: 'full', label: '丰满饱满' },
 ]);
 
+const METAL_TEX = getUiMetalTexUrl();
+const PEDESTAL_BG = getPbrPedestalUrl();
+const HERO_BG = getWelcomeHeroUrl();
+
 const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} {
   position: fixed;
@@ -111828,23 +112025,38 @@ const CREATOR_CSS = `
   display: none;
   align-items: center;
   justify-content: center;
-  padding: 14px;
-  background: radial-gradient(circle at 30% 20%, rgba(56, 46, 36, 0.96), rgba(14, 12, 10, 0.97));
+  padding: 16px;
+  background:
+    radial-gradient(ellipse 75% 65% at 50% 35%, rgba(12, 12, 11, 0.78), rgba(6, 6, 5, 0.96)),
+    url("${HERO_BG}") center / cover no-repeat;
+  backdrop-filter: blur(6px);
   box-sizing: border-box;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: #ece3cf;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  color: #eeeae0;
+  text-shadow: none;
+  -webkit-font-smoothing: antialiased;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID}[data-open="1"] { display: flex; }
 #${PROTAGONIST_CREATOR_ROOT_ID} * { box-sizing: border-box; }
+#${PROTAGONIST_CREATOR_ROOT_ID} ::-webkit-scrollbar { width: 5px; height: 5px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} ::-webkit-scrollbar-track { background: rgba(9, 9, 8, 0.5); }
+#${PROTAGONIST_CREATOR_ROOT_ID} ::-webkit-scrollbar-thumb { background: rgba(238, 234, 224, 0.22); }
+#${PROTAGONIST_CREATOR_ROOT_ID} ::-webkit-scrollbar-thumb:hover { background: #c86336; }
+
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-shell {
-  width: min(1080px, 100%);
-  max-height: calc(100dvh - 24px);
+  width: min(1220px, 100%);
+  height: min(840px, calc(100dvh - 28px));
+  max-height: calc(100dvh - 28px);
   display: flex;
   flex-direction: column;
-  border: 2px solid #13110e;
-  border-radius: 3px;
-  background: radial-gradient(ellipse 35% 45% at 100% 100%, ${wastelandRust('.28')}, transparent 70%), linear-gradient(180deg, #302c25 0%, #201d18 100%);
-  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.78);
+  border: 1px solid rgba(238, 234, 224, 0.3);
+  border-radius: 0;
+  background:
+    linear-gradient(180deg, rgba(16, 15, 14, 0.92), rgba(10, 10, 9, 0.96)),
+    url("${METAL_TEX}") repeat;
+  background-blend-mode: overlay;
+  background-size: auto, 260px 260px;
+  box-shadow: 0 32px 84px rgba(0, 0, 0, 0.92);
   overflow: hidden;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-head {
@@ -111852,285 +112064,308 @@ const CREATOR_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 16px;
-  border-bottom: 1px solid #4a4236;
-  background: rgba(16, 14, 11, 0.88);
+  padding: 12px 20px;
+  border-bottom: 1px solid rgba(238, 234, 224, 0.16);
+  background: #0a0a09;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title-wrap { display: flex; align-items: center; gap: 10px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-hazard { width: 20px; height: 10px; background: ${wastelandStripes(4)}; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title { margin: 0; font-size: 16px; font-weight: 800; letter-spacing: 0.12em; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag {
-  padding: 2px 9px;
-  border: 1px solid rgba(227, 174, 47, 0.55);
-  border-radius: 2px;
-  background: rgba(150, 72, 30, 0.25);
-  color: #f3d286;
-  font-size: 11.5px;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title-wrap { display: flex; align-items: center; gap: 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-crest { width: 32px; height: 32px; object-fit: contain; filter: drop-shadow(0 3px 8px rgba(0,0,0,0.8)); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title {
+  margin: 0;
+  font-family: "Source Han Serif CN", "Huiwen Mincho", "Songti SC", Georgia, serif;
+  font-size: 18px;
   font-weight: 700;
+  letter-spacing: 0.18em;
+  color: #eeeae0;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag {
+  padding: 3px 11px;
+  border-left: 2px solid #c86336;
+  background: rgba(238, 234, 224, 0.06);
+  color: #c8c2b6;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-body {
   display: grid;
-  grid-template-columns: 310px minmax(0, 1fr);
-  gap: 16px;
-  padding: 16px;
-  overflow-y: auto;
+  grid-template-columns: 392px minmax(0, 1fr);
+  gap: 0;
   flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
+
+/* 左侧 UE5 3D 转台人物展厅（零圆角、全高震撼立绘比例） */
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding: 16px;
+  border-right: 1px solid rgba(238, 234, 224, 0.16);
+  background: #0b0b0a;
+  min-height: 0;
+  perspective: 900px;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 4 / 5;
-  border: 1.5px solid #4a4236;
-  border-radius: 3px;
+  flex: 1 1 auto;
+  min-height: 360px;
+  border: 1px solid rgba(238, 234, 224, 0.24);
+  border-radius: 0;
   background:
-    radial-gradient(ellipse 75% 65% at 50% 35%, rgba(86, 72, 56, 0.52), rgba(18, 16, 13, 0.96) 75%),
-    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 22px);
+    radial-gradient(ellipse 65% 32% at 50% 88%, rgba(200, 99, 54, 0.24), transparent 72%),
+    linear-gradient(180deg, rgba(10, 10, 9, 0.14) 0%, rgba(10, 10, 9, 0.36) 100%),
+    url("${PEDESTAL_BG}") center bottom / cover no-repeat;
+  box-shadow: inset 0 0 36px rgba(0, 0, 0, 0.6);
   overflow: hidden;
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  transform-style: preserve-3d;
+  transition: transform 0.2s ease;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage img {
-  width: 100%;
-  height: 100%;
+  width: 98%;
+  height: 94%;
   object-fit: contain;
+  object-position: center bottom;
   display: block;
+  margin-bottom: 12px;
+  filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.82));
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage-badge {
   position: absolute;
-  top: 8px;
-  left: 8px;
-  right: 8px;
+  top: 10px;
+  left: 10px;
+  right: 10px;
   display: flex;
   justify-content: space-between;
   gap: 6px;
   pointer-events: none;
+  z-index: 4;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-pill {
-  padding: 2px 7px;
-  border-radius: 2px;
-  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 0;
+  font-size: 10.5px;
   font-weight: 600;
-  background: rgba(14, 12, 10, 0.82);
-  border: 1px solid rgba(181, 168, 143, 0.35);
-  color: #e6dac2;
+  letter-spacing: 0.06em;
+  background: rgba(10, 10, 9, 0.84);
+  border: 1px solid rgba(238, 234, 224, 0.26);
+  color: #c8c2b6;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta {
-  padding: 8px 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: rgba(18, 16, 13, 0.72);
-  font-size: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(238, 234, 224, 0.16);
+  border-left: 3px solid #c86336;
+  background: rgba(18, 17, 15, 0.88);
+  font-size: 11.5px;
   line-height: 1.55;
-  color: #cbbda3;
+  color: #8e887d;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-actions {
-  display: flex;
-  gap: 8px;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta strong {
+  font-family: "Source Han Serif CN", serif;
+  color: #eeeae0;
+  font-size: 15px;
+  letter-spacing: 0.06em;
 }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-actions { display: flex; gap: 8px; }
+
+/* 右侧建筑级配置工作台 */
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-section {
-  padding: 10px 12px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: rgba(28, 24, 20, 0.88);
+  padding: 13px 15px;
+  border: 1px solid rgba(238, 234, 224, 0.16);
+  border-radius: 0;
+  background: rgba(18, 17, 15, 0.78);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sec-title {
-  font-size: 12.5px;
+  font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
+  font-size: 14px;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  color: ${WASTELAND_HAZARD};
+  letter-spacing: 0.12em;
+  color: #eeeae0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(238, 234, 224, 0.14);
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-group-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-left: 2px solid rgba(238, 234, 224, 0.22);
+  background: rgba(10, 10, 9, 0.52);
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sub-label {
   font-size: 11px;
-  color: #b5a88f;
-  margin-top: 2px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #8e887d;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-field-row {
-  display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
-  gap: 10px;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 11.5px;
-  color: #b5a88f;
-}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-field-row { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 10px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; font-weight: 600; color: #8e887d; letter-spacing: 0.06em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input {
-  height: 32px;
-  padding: 0 9px;
-  border: 1px solid #564c3e;
-  border-radius: 2px;
-  background: #161411;
-  color: #f4ecdb;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid rgba(238, 234, 224, 0.26);
+  border-radius: 0;
+  background: #090908;
+  color: #eeeae0;
   font-size: 13px;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input:focus { outline: none; border-color: #eeeae0; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card {
   text-align: left;
-  padding: 8px 10px;
-  border: 1.5px solid #4a4236;
-  border-radius: 2px;
-  background: #221f1a;
-  color: #ece3cf;
+  padding: 10px 12px;
+  border: 1px solid rgba(238, 234, 224, 0.2);
+  border-left: 2px solid rgba(238, 234, 224, 0.28);
+  border-radius: 0;
+  background: rgba(14, 13, 12, 0.85);
+  color: #eeeae0;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+  transition: all 0.14s ease;
 }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card:hover { border-color: rgba(238, 234, 224, 0.56); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] {
-  border-color: ${WASTELAND_HAZARD};
-  background: rgba(150, 72, 30, 0.28);
+  border-color: #eeeae0;
+  border-left: 3px solid #c86336;
+  background: #eeeae0;
+  color: #11110f;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-name { font-size: 13px; font-weight: 700; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11px; color: #f2cf84; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-desc { font-size: 11px; color: #b5a88f; line-height: 1.4; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-name { font-family: "Source Han Serif CN", serif; font-size: 14px; font-weight: 700; letter-spacing: 0.06em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11px; color: #df8a57; font-weight: 600; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] .igs-pc-occ-perk { color: #8c3d1b; }
+
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-preview {
-  margin-top: 2px;
-  padding: 8px 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: rgba(16, 14, 11, 0.72);
+  padding: 9px 11px;
+  border: 1px solid rgba(238, 234, 224, 0.14);
+  background: rgba(10, 10, 9, 0.68);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11.5px;
-  color: #f2cf84;
-  font-weight: 700;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-meta {
-  font-size: 11px;
-  color: #cbbda3;
-  line-height: 1.45;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cards {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12px; color: #eeeae0; font-weight: 700; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-meta { font-size: 11.5px; color: #b4ada0; line-height: 1.5; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cards { display: flex; flex-wrap: wrap; gap: 5px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card {
-  padding: 2px 7px;
-  border: 1px solid #564c3e;
-  border-radius: 2px;
-  background: rgba(38, 33, 27, 0.92);
-  color: #ece3cf;
+  padding: 2px 8px;
+  border: 1px solid rgba(238, 234, 224, 0.22);
+  border-radius: 0;
+  background: #141311;
+  color: #eeeae0;
   font-size: 11px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="attack"] { border-color: rgba(217, 108, 72, 0.65); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="skill"] { border-color: rgba(114, 168, 212, 0.6); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="power"] { border-color: rgba(227, 174, 47, 0.65); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cost {
-  color: #f3d286;
-  font-weight: 800;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-qty {
-  color: #b5a88f;
-  font-size: 10.5px;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="attack"] { border-left: 2px solid #d86657; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="skill"] { border-left: 2px solid #8eb8d0; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="power"] { border-left: 2px solid #d49a4a; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cost { font-family: "IGS Oswald", sans-serif; color: #df8a57; font-weight: 700; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-qty { color: #8e887d; font-size: 10.5px; }
+
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chips { display: flex; flex-wrap: wrap; gap: 5px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip {
   height: 28px;
   padding: 0 10px;
-  border: 1px solid #564c3e;
-  border-radius: 2px;
-  background: #231f1a;
-  color: #e4d9c3;
+  border: 1px solid rgba(238, 234, 224, 0.2);
+  border-radius: 0;
+  background: rgba(16, 15, 14, 0.85);
+  color: #c8c2b6;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition: all 0.12s ease;
 }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip:hover:not(:disabled) { border-color: rgba(238, 234, 224, 0.6); color: #eeeae0; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip[data-active="1"] {
-  border-color: ${WASTELAND_HAZARD};
-  background: rgba(150, 72, 30, 0.44);
-  color: #fff2cf;
+  border-color: #eeeae0;
+  background: #eeeae0;
+  color: #11110f;
+  font-weight: 800;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatches {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip:disabled { opacity: 0.3; cursor: not-allowed; text-decoration: line-through; }
+
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch {
   width: 22px;
   height: 22px;
-  border-radius: 2px;
-  border: 1.5px solid #14120f;
+  border-radius: 0;
+  border: 1.5px solid #090908;
+  box-shadow: 0 0 0 1px rgba(238, 234, 224, 0.26);
   cursor: pointer;
+  transition: transform 0.12s ease;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch[data-active="1"] {
-  border-color: ${WASTELAND_HAZARD};
-  box-shadow: 0 0 0 1.5px ${WASTELAND_HAZARD};
-}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch:hover { transform: scale(1.12); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch[data-active="1"] { border-color: #eeeae0; box-shadow: 0 0 0 2px #c86336; transform: scale(1.1); }
+
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn {
-  height: 34px;
-  padding: 0 14px;
-  border: 1.5px solid #564c3e;
-  border-radius: 2px;
-  background: #2b2721;
-  color: #ece3cf;
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid rgba(238, 234, 224, 0.32);
+  border-radius: 0;
+  background: rgba(238, 234, 224, 0.05);
+  color: #eeeae0;
   font-size: 12.5px;
   font-weight: 700;
+  letter-spacing: 0.08em;
   cursor: pointer;
+  transition: all 0.14s ease;
 }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn:hover:not(:disabled) { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn[data-primary="1"] {
-  border-color: rgba(227, 174, 47, 0.85);
-  background: rgba(150, 72, 30, 0.62);
-  color: #fff0cb;
+  border-color: #eeeae0;
+  border-left: 4px solid #c86336;
+  background: #eeeae0;
+  color: #11110f;
+  font-family: "Source Han Serif CN", serif;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  padding: 0 26px;
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn[data-primary="1"]:hover:not(:disabled) { background: #ffffff; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 11px 16px;
-  border-top: 1px solid #4a4236;
-  background: rgba(16, 14, 11, 0.9);
+  padding: 12px 20px;
+  border-top: 1px solid rgba(238, 234, 224, 0.16);
+  background: #0a0a09;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-status { font-size: 12px; color: #c7baa0; }
-@media (max-width: 780px) {
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-status { font-size: 12px; color: #df8a57; font-weight: 600; }
+@media (max-width: 860px) {
   #${PROTAGONIST_CREATOR_ROOT_ID} { padding: 0; }
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; border-radius: 0; }
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-body { grid-template-columns: 1fr; }
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-field-row { grid-template-columns: 1fr; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-shell { width: 100%; height: 100dvh; max-height: 100dvh; border: 0; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-body { grid-template-columns: 1fr; overflow-y: auto; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col { border-right: 0; border-bottom: 1px solid rgba(238, 234, 224, 0.16); }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage { min-height: 280px; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-field-row,
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { grid-template-columns: 1fr; }
 }
 `.trim();
@@ -112203,6 +112438,7 @@ function createProtagonistCreatorPanel({
             root.addEventListener('click', handleClick);
             root.addEventListener('input', handleInput);
             root.addEventListener('change', handleChange);
+            root.addEventListener('pointermove', handlePointerMove, { passive: true });
             (d.documentElement || d.body).appendChild(root);
         }
         return root;
@@ -112292,11 +112528,6 @@ function createProtagonistCreatorPanel({
         previewSource = res?.source || '';
         const img = root?.querySelector('[data-pc-preview-img]');
         if (img && previewUrl) img.src = previewUrl;
-        const srcBadge = root?.querySelector('[data-pc-source-badge]');
-        if (srcBadge) {
-            const layersCount = Object.values(form.recipe.picks || {}).filter(Boolean).length + (previewWounds ? 1 : 0);
-            srcBadge.textContent = `实时缝合 · ${layersCount} 层`;
-        }
     }
 
     function buildAppearanceSummary() {
@@ -112358,7 +112589,7 @@ function createProtagonistCreatorPanel({
           <div class="igs-pc-shell">
             <div class="igs-pc-head">
               <div class="igs-pc-title-wrap">
-                <span class="igs-pc-hazard"></span>
+                ${shelterCrestImg(32, 'igs-pc-crest')}
                 <h2 class="igs-pc-title">主角档案</h2>
               </div>
               <span class="igs-pc-step-tag">${escapeHtml(scenNames[form.scenario] || form.scenario)} · ${escapeHtml(diffNames[form.difficulty] || form.difficulty)}</span>
@@ -112366,8 +112597,7 @@ function createProtagonistCreatorPanel({
             <div class="igs-pc-body">
               <div class="igs-pc-preview-col">
                 <div class="igs-pc-stage">
-                  <div class="igs-pc-stage-badge">
-                    <span class="igs-pc-pill" data-pc-source-badge>${layersCount} 层</span>
+                  <div class="igs-pc-stage-badge" style="justify-content:flex-end;">
                     <span class="igs-pc-pill">${escapeHtml(baseMeta.faceShape)}</span>
                   </div>
                   <img data-pc-preview-img src="${escapeHtml(previewUrl)}" alt="主角立绘" />
@@ -112377,18 +112607,18 @@ function createProtagonistCreatorPanel({
                   <div>${escapeHtml(buildAppearanceSummary())}</div>
                 </div>
                 <div class="igs-pc-preview-actions">
-                  <button type="button" class="igs-pc-btn" style="flex:1;" data-pc-action="reroll">随机</button>
-                  <button type="button" class="igs-pc-btn" data-pc-action="toggle-wound">${previewWounds ? '关闭战伤' : '战伤预览'}</button>
+                  <button type="button" class="igs-pc-btn" style="flex:1;" data-pc-action="reroll">随机外观</button>
+                  <button type="button" class="igs-pc-btn" data-pc-action="toggle-wound">${previewWounds ? '关闭战伤' : '战伤'}</button>
                 </div>
               </div>
 
               <div class="igs-pc-form-col">
                 <div class="igs-pc-section">
-                  <div class="igs-pc-sec-title"><span>1. 基本信息</span></div>
+                  <div class="igs-pc-sec-title"><span>档案与出身</span></div>
                   <div class="igs-pc-field-row">
                     <label class="igs-pc-label">
                       姓名
-                      <input type="text" class="igs-pc-input" data-pc-input="name" maxlength="24" value="${escapeHtml(form.name)}" placeholder="主角姓名" />
+                      <input type="text" class="igs-pc-input" data-pc-input="name" maxlength="24" value="${escapeHtml(form.name)}" placeholder="代号或姓名" />
                     </label>
                     <label class="igs-pc-label">
                       简述
@@ -112405,11 +112635,11 @@ function createProtagonistCreatorPanel({
                   </div>
                   <div class="igs-pc-deck-preview" data-pc-starter-deck>
                     <div class="igs-pc-deck-head">
-                      <span>初始战斗卡组（${escapeHtml(starterDeckPreview.archetypeLabel)}原型 · ${starterDeckPreview.deckSize} 张）</span>
-                      <span>基础生命 ${starterDeckPreview.hp}</span>
+                      <span>初始卡组 · ${escapeHtml(starterDeckPreview.archetypeLabel)} (${starterDeckPreview.deckSize})</span>
+                      <span>HP ${starterDeckPreview.hp}</span>
                     </div>
                     <div class="igs-pc-deck-meta">
-                      职业被动：<strong>${escapeHtml(starterDeckPreview.classPassiveName)}</strong>（${escapeHtml(starterDeckPreview.classPassiveDesc)}）｜ 人物技能：<strong>${escapeHtml(starterDeckPreview.heroSkillName)}</strong>${heroSkillSummary ? `（${escapeHtml(heroSkillSummary)}）` : ''}
+                      被动：<strong>${escapeHtml(starterDeckPreview.classPassiveName)}</strong> ｜ 技能：<strong>${escapeHtml(starterDeckPreview.heroSkillName)}</strong>${heroSkillSummary ? `（${escapeHtml(heroSkillSummary)}）` : ''}
                     </div>
                     <div class="igs-pc-deck-cards">
                       ${starterDeckPreview.cards.map((c) => `
@@ -112425,74 +112655,81 @@ function createProtagonistCreatorPanel({
 
                 <div class="igs-pc-section">
                   <div class="igs-pc-sec-title">
-                    <span>2. 脸型与体型</span>
+                    <span>素体与身材</span>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                       ${availableKits.length > 0 ? `
-                        <select class="igs-pc-input" style="height:24px;font-size:11.5px;padding:0 6px;" data-pc-select="kitId" title="立绘套件">
+                        <select class="igs-pc-input" style="height:26px;font-size:11.5px;padding:0 8px;" data-pc-select="kitId" title="立绘套件">
                           ${availableKits.map((k) => `<option value="${escapeHtml(k.kitId)}" ${k.kitId === form.kitId ? 'selected' : ''}>${escapeHtml(k.name)}${k.artStyle ? ` (${escapeHtml(k.artStyle)})` : ''}</option>`).join('')}
                         </select>
                       ` : ''}
-                      ${spriteKits ? `<button type="button" class="igs-pc-chip" style="height:24px;font-size:11px;" data-pc-action="toggle-import-kit">${importPanelOpen ? '收起' : '+ 导入套件'}</button>` : ''}
-                      <button type="button" class="igs-pc-chip" style="height:24px;font-size:11px;" data-pc-action="apply-face-pairing">套用推荐</button>
+                      ${spriteKits ? `<button type="button" class="igs-pc-chip" style="height:26px;font-size:11px;" data-pc-action="toggle-import-kit">${importPanelOpen ? '收起' : '+ 外部套件'}</button>` : ''}
+                      <button type="button" class="igs-pc-chip" style="height:26px;font-size:11px;" data-pc-action="apply-face-pairing">推荐搭配</button>
                     </div>
                   </div>
                   ${importPanelOpen ? `
-                    <div style="display:flex;flex-direction:column;gap:6px;padding:8px;border:1px dashed #6a5b44;border-radius:2px;background:rgba(16,14,11,0.75);">
+                    <div class="igs-pc-group-box">
                       <div style="display:flex;gap:6px;">
-                        <input type="text" class="igs-pc-input" style="flex:1;height:28px;font-size:12px;" data-pc-input="importUrl" value="${escapeHtml(importUrlDraft)}" placeholder="sprite-kit.json URL" />
-                        <button type="button" class="igs-pc-btn" style="height:28px;font-size:12px;" data-primary="1" data-pc-action="import-kit-url">加载</button>
+                        <input type="text" class="igs-pc-input" style="flex:1;height:30px;font-size:12px;" data-pc-input="importUrl" value="${escapeHtml(importUrlDraft)}" placeholder="sprite-kit.json URL" />
+                        <button type="button" class="igs-pc-btn" style="height:30px;font-size:12px;padding:0 12px;" data-primary="1" data-pc-action="import-kit-url">载入</button>
                       </div>
-                      ${importStatus ? `<div style="font-size:11.5px;color:#f3d286;">${escapeHtml(importStatus)}</div>` : ''}
+                      ${importStatus ? `<div style="font-size:11.5px;color:#fde68a;">${escapeHtml(importStatus)}</div>` : ''}
                     </div>
                   ` : ''}
                   ${femBases.length ? `
-                    <div class="igs-pc-sub-label">女性</div>
-                    <div class="igs-pc-chips">
-                      ${femBases.map((m) => `
-                        <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="base" data-part="${escapeHtml(m.id)}" data-active="${form.recipe.picks.base === m.id ? '1' : '0'}">${escapeHtml(m.shortLabel)}</button>
-                      `).join('')}
+                    <div class="igs-pc-group-box">
+                      <div class="igs-pc-sub-label">女性素体</div>
+                      <div class="igs-pc-chips">
+                        ${femBases.map((m) => `
+                          <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="base" data-part="${escapeHtml(m.id)}" data-active="${form.recipe.picks.base === m.id ? '1' : '0'}">${escapeHtml(m.shortLabel)}</button>
+                        `).join('')}
+                      </div>
                     </div>
                   ` : ''}
                   ${mascBases.length ? `
-                    <div class="igs-pc-sub-label">男性</div>
-                    <div class="igs-pc-chips">
-                      ${mascBases.map((m) => `
-                        <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="base" data-part="${escapeHtml(m.id)}" data-active="${form.recipe.picks.base === m.id ? '1' : '0'}">${escapeHtml(m.shortLabel)}</button>
-                      `).join('')}
-                    </div>
-                  ` : ''}
-                  <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:4px;">
-                    <div class="igs-pc-chips">
-                      ${HEIGHT_OPTIONS.map((h) => `
-                        <button type="button" class="igs-pc-chip" data-pc-action="pick-height" data-height="${h.id}" data-active="${(form.recipe.body?.height || 'average') === h.id ? '1' : '0'}">身高：${h.label}</button>
-                      `).join('')}
-                    </div>
-                    <div class="igs-pc-chips">
-                      ${BUILD_OPTIONS.map((b) => `
-                        <button type="button" class="igs-pc-chip" data-pc-action="pick-build" data-build="${b.id}" data-active="${(form.recipe.body?.build || 'average') === b.id ? '1' : '0'}">体型：${b.label}</button>
-                      `).join('')}
-                    </div>
-                    ${isFem && !isChild ? `
+                    <div class="igs-pc-group-box">
+                      <div class="igs-pc-sub-label">男性素体</div>
                       <div class="igs-pc-chips">
-                        ${BUST_OPTIONS.map((b) => `
-                          <button type="button" class="igs-pc-chip" data-pc-action="pick-bust" data-bust="${b.id}" data-active="${curBust === b.id ? '1' : '0'}">胸型：${b.label}</button>
+                        ${mascBases.map((m) => `
+                          <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="base" data-part="${escapeHtml(m.id)}" data-active="${form.recipe.picks.base === m.id ? '1' : '0'}">${escapeHtml(m.shortLabel)}</button>
                         `).join('')}
                       </div>
-                    ` : ''}
+                    </div>
+                  ` : ''}
+                  <div class="igs-pc-group-box">
+                    <div class="igs-pc-sub-label">体格参数</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                      <div class="igs-pc-chips">
+                        ${HEIGHT_OPTIONS.map((h) => `
+                          <button type="button" class="igs-pc-chip" data-pc-action="pick-height" data-height="${h.id}" data-active="${(form.recipe.body?.height || 'average') === h.id ? '1' : '0'}">身高 · ${h.label.split('（')[0]}</button>
+                        `).join('')}
+                      </div>
+                      <div class="igs-pc-chips">
+                        ${BUILD_OPTIONS.map((b) => `
+                          <button type="button" class="igs-pc-chip" data-pc-action="pick-build" data-build="${b.id}" data-active="${(form.recipe.body?.build || 'average') === b.id ? '1' : '0'}">${b.label}</button>
+                        `).join('')}
+                      </div>
+                      ${isFem && !isChild ? `
+                        <div class="igs-pc-chips">
+                          ${BUST_OPTIONS.map((b) => `
+                            <button type="button" class="igs-pc-chip" data-pc-action="pick-bust" data-bust="${b.id}" data-active="${curBust === b.id ? '1' : '0'}">${b.label}</button>
+                          `).join('')}
+                        </div>
+                      ` : ''}
+                    </div>
                   </div>
                 </div>
 
                 <div class="igs-pc-section">
-                  <div class="igs-pc-sec-title"><span>3. 发型、服装与配饰</span></div>
+                  <div class="igs-pc-sec-title"><span>发型、服装与配饰</span></div>
                   ${hairLayer ? `
-                    <div style="display:flex;flex-direction:column;gap:6px;">
+                    <div class="igs-pc-group-box">
+                      <div class="igs-pc-sub-label">发型 & 发色</div>
                       <div class="igs-pc-chips">
                         ${hairLayer.parts.map((p) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="hair" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.hair === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
                         `).join('')}
                       </div>
                       <div class="igs-pc-swatches">
-                        <span style="font-size:11.5px;color:#b5a88f;">发色：</span>
                         ${hairColors.map((c) => `
                           <button type="button" class="igs-pc-swatch" data-pc-action="pick-color" data-layer="hair" data-color="${escapeHtml(c)}" data-active="${form.recipe.palette?.hair === c ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>
                         `).join('')}
@@ -112500,17 +112737,17 @@ function createProtagonistCreatorPanel({
                     </div>
                   ` : ''}
                   ${outfitLayer ? `
-                    <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;">
+                    <div class="igs-pc-group-box">
+                      <div class="igs-pc-sub-label">服装 & 服色</div>
                       <div class="igs-pc-chips">
                         <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="" data-active="${!form.recipe.picks.outfit ? '1' : '0'}">贴身背心</button>
                         ${outfitLayer.parts.map((p) => {
                           const allowed = isPartAllowedInCreator(kit, form.recipe.picks, 'outfit', p);
-                          return `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.outfit === p.id ? '1' : '0'}" ${allowed ? '' : 'disabled title="当前素体不可选用此服装"'}>${escapeHtml(p.label)}</button>`;
+                          return `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.outfit === p.id ? '1' : '0'}" ${allowed ? '' : 'disabled title="当前素体不可选用"'}>${escapeHtml(p.label)}</button>`;
                         }).join('')}
                       </div>
                       <div class="igs-pc-swatches">
-                        <span style="font-size:11.5px;color:#b5a88f;">服色：</span>
-                        <button type="button" class="igs-pc-chip" style="height:22px;padding:0 7px;font-size:11px;" data-pc-action="pick-color" data-layer="outfit" data-color="" data-active="${!form.recipe.palette?.outfit ? '1' : '0'}">原色</button>
+                        <button type="button" class="igs-pc-chip" style="height:22px;padding:0 8px;font-size:11px;" data-pc-action="pick-color" data-layer="outfit" data-color="" data-active="${!form.recipe.palette?.outfit ? '1' : '0'}">原色</button>
                         ${outfitColors.map((c) => `
                           <button type="button" class="igs-pc-swatch" data-pc-action="pick-color" data-layer="outfit" data-color="${escapeHtml(c)}" data-active="${form.recipe.palette?.outfit === c ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>
                         `).join('')}
@@ -112518,15 +112755,18 @@ function createProtagonistCreatorPanel({
                     </div>
                   ` : ''}
                   ${gearLayer ? `
-                    <div class="igs-pc-chips" style="margin-top:4px;">
-                      <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="gear" data-part="" data-active="${!form.recipe.picks.gear ? '1' : '0'}">无配饰</button>
-                      ${gearLayer.parts.map((p) => `
-                        <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="gear" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.gear === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
-                      `).join('')}
+                    <div class="igs-pc-group-box">
+                      <div class="igs-pc-sub-label">配饰</div>
+                      <div class="igs-pc-chips">
+                        <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="gear" data-part="" data-active="${!form.recipe.picks.gear ? '1' : '0'}">无配饰</button>
+                        ${gearLayer.parts.map((p) => `
+                          <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="gear" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.gear === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
+                        `).join('')}
+                      </div>
                     </div>
                   ` : ''}
                   ${extraLayers.map((layer) => `
-                    <div style="display:flex;flex-direction:column;gap:4px;margin-top:4px;">
+                    <div class="igs-pc-group-box">
                       <div class="igs-pc-sub-label">${escapeHtml(layer.label)}</div>
                       <div class="igs-pc-chips">
                         ${layer.required ? '' : `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="${escapeHtml(layer.id)}" data-part="" data-active="${!form.recipe.picks[layer.id] ? '1' : '0'}">无</button>`}
@@ -112541,13 +112781,27 @@ function createProtagonistCreatorPanel({
             </div>
             <div class="igs-pc-foot">
               <span class="igs-pc-status" data-pc-status>${escapeHtml(statusMessage)}</span>
-              <div style="display:flex;gap:8px;">
+              <div style="display:flex;gap:10px;">
                 <button type="button" class="igs-pc-btn" data-pc-action="close" ${submitting ? 'disabled' : ''}>返回</button>
-                <button type="button" class="igs-pc-btn" data-primary="1" data-pc-action="confirm" ${submitting ? 'disabled' : ''}>${submitting ? '进入中…' : '确认进入'}</button>
+                <button type="button" class="igs-pc-btn" data-primary="1" data-pc-action="confirm" ${submitting ? 'disabled' : ''}>${submitting ? '启程中…' : '确认进入'}</button>
               </div>
             </div>
           </div>
         `;
+    }
+
+    function handlePointerMove(ev) {
+        const stage = root?.querySelector?.('.igs-pc-stage');
+        if (!stage) return;
+        const r = stage.getBoundingClientRect?.();
+        if (!r || !r.width || !r.height) return;
+        if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) {
+            stage.style.transform = '';
+            return;
+        }
+        const nx = ((ev.clientX - r.left) / r.width) - 0.5;
+        const ny = ((ev.clientY - r.top) / r.height) - 0.5;
+        stage.style.transform = `rotateX(${(-ny * 5.5).toFixed(2)}deg) rotateY(${(nx * 6.5).toFixed(2)}deg)`;
     }
 
     function handleInput(ev) {
@@ -112739,7 +112993,7 @@ function createProtagonistCreatorPanel({
             const baseMeta = getCurrentBaseMeta();
             const occMeta = OCCUPATIONS.find((o) => o.id === form.occupation) || OCCUPATIONS[0];
             submitting = true;
-            statusMessage = '正在自动建立主角缝合立绘…';
+            statusMessage = '启程准备中…';
             render();
             try {
                 let portraitUrl = previewUrl;
@@ -112797,7 +113051,7 @@ function createProtagonistCreatorPanel({
             }
         }
         submitting = false;
-        statusMessage = '实时选择画风套件、多款脸型、年纪、女性身材胸型、发型与修身配套服装，确认后即刻启程。';
+        statusMessage = '';
         const el = ensureMounted();
         if (!el) return { ok: false, reason: 'dom-unavailable' };
         isOpen = true;
@@ -112821,6 +113075,7 @@ function createProtagonistCreatorPanel({
             root.removeEventListener('click', handleClick);
             root.removeEventListener('input', handleInput);
             root.removeEventListener('change', handleChange);
+            root.removeEventListener('pointermove', handlePointerMove);
             root.remove();
             root = null;
         }
@@ -114892,12 +115147,16 @@ __igsRegister("src/visual/survival/survival-igs-hud.js", function(module, export
 // 1. 状态栏与输入框完全复用 IGS 原生 #igs-status-hud 与对话框底部 #igs-input（绝不渲染重复顶栏、左侧立绘条或独立输入框）；
 // 2. 仅在 IGS 原生工具栏 #igs-ctrl-bar 内按需挂载极简生存动作按钮（解锁后的「据点」、寻伴后的「建立据点」、内嵌页的「全屏」、遇敌时的「战斗」）；
 // 3. 保留首回合生成等待过场（prologuePending）、建营解锁瞬间提示条（establishBanner）与手动建营命名弹窗（establishModal）。
-const { wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
 const { getCampUnlockStatus } = require("src/survival/camp-engine.js");
 const { matchSurvivalBackground } = require("src/survival/survival-bg-catalog.js");
+const { getPbrPedestalUrl, getUiMetalTexUrl, getWelcomeHeroUrl, shelterCrestImg } = require("src/visual/survival/camp-panel-icons.js");
 const IGS_HUD_STYLE_ID = 'igs-survival-igs-hud-style';
 const IGS_HUD_ROOT_ID = 'igs-survival-igs-hud';
 const IGS_TOOLBAR_SLOT_ID = 'igs-survival-toolbar-slot';
+
+const HUD_METAL_TEX = getUiMetalTexUrl();
+const HUD_PEDESTAL_BG = getPbrPedestalUrl();
+const HUD_HERO_BG = getWelcomeHeroUrl();
 
 const HUD_CSS = `
 #${IGS_HUD_ROOT_ID} {
@@ -114909,61 +115168,117 @@ const HUD_CSS = `
   z-index: 2147483068;
   pointer-events: none;
   display: none;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: #ece3cf;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  color: #eeeae0;
+  text-shadow: none;
 }
 #${IGS_HUD_ROOT_ID}[data-visible="1"] { display: block; }
 #${IGS_HUD_ROOT_ID} * { box-sizing: border-box; }
 #${IGS_HUD_ROOT_ID} .igs-sh-btn {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid #5c5141;
-  border-radius: 2px;
-  background: #2b2620;
-  color: #ece3cf;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid rgba(238, 234, 224, 0.32);
+  border-radius: 0;
+  background: rgba(16, 15, 14, 0.88);
+  color: #eeeae0;
   font-size: 12px;
   font-weight: 700;
+  letter-spacing: 0.06em;
   cursor: pointer;
   white-space: nowrap;
 }
+#${IGS_HUD_ROOT_ID} .igs-sh-btn:hover { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
 #${IGS_HUD_ROOT_ID} .igs-sh-btn[data-primary="1"] {
-  border-color: rgba(227, 174, 47, 0.82);
-  background: rgba(150, 72, 30, 0.58);
-  color: #fff2ce;
+  border-color: #eeeae0;
+  border-left: 3px solid #c86336;
+  background: #eeeae0;
+  color: #11110f;
+  font-weight: 800;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-btn[data-warn="1"] {
-  border-color: rgba(223, 106, 84, 0.85);
-  background: rgba(136, 42, 30, 0.58);
-  color: #ffdcd4;
+  border-color: #d86657;
+  background: rgba(96, 28, 22, 0.88);
+  color: #f8d4ce;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-stripe {
-  width: 14px;
-  height: 10px;
-  flex-shrink: 0;
-  background: ${wastelandStripes(3)};
-}
+#${IGS_HUD_ROOT_ID} .igs-sh-crest { width: 22px; height: 22px; object-fit: contain; flex-shrink: 0; }
 #${IGS_HUD_ROOT_ID} .igs-sh-banner {
   pointer-events: auto;
   position: absolute;
-  top: 58px;
+  top: 62px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(520px, calc(100vw - 32px));
-  padding: 10px 14px;
-  border: 1.5px solid rgba(103, 211, 135, 0.78);
-  border-radius: 3px;
-  background: rgba(20, 34, 24, 0.94);
+  min-width: 280px;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 14px 10px 15px;
+  border: 1px solid rgba(238, 234, 224, 0.28);
+  border-left: 3px solid #79c793;
+  border-radius: 0;
+  background: rgba(12, 12, 11, 0.94);
+  backdrop-filter: blur(14px);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.62);
+  gap: 14px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.82);
+  overflow: hidden;
 }
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="generating"] {
+  border-color: rgba(238, 234, 224, 0.34);
+  border-left-color: #c86336;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="generating"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, #c86336, #eeeae0, transparent);
+  animation: igsShScan 1.6s ease-in-out infinite;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="error"] {
+  border-color: rgba(216, 102, 87, 0.65);
+  border-left-color: #d86657;
+  background: rgba(34, 14, 12, 0.96);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-activity-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #eeeae0;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-activity-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  background: #c86336;
+  box-shadow: 0 0 10px rgba(200, 99, 54, 0.85);
+  animation: igsShPulse 1.2s ease-in-out infinite;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="error"] .igs-sh-activity-dot {
+  background: #d86657;
+  box-shadow: 0 0 8px rgba(216, 102, 87, 0.8);
+  animation: none;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+@keyframes igsShPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
+@keyframes igsShScan { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
 #${IGS_HUD_ROOT_ID} .igs-sh-modal-backdrop {
   pointer-events: auto;
   position: absolute;
   inset: 0;
-  background: rgba(10, 9, 7, 0.76);
+  background: rgba(6, 6, 5, 0.84);
+  backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -114971,25 +115286,27 @@ const HUD_CSS = `
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-modal {
   width: min(440px, 100%);
-  border: 1.5px solid rgba(227, 174, 47, 0.65);
-  border-radius: 3px;
-  background: #211d18;
-  padding: 16px;
+  border: 1px solid rgba(238, 234, 224, 0.34);
+  border-radius: 0;
+  background: #121110;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.9);
+  padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-modal h3 { margin: 0; font-size: 16px; color: #ffe3a3; }
-#${IGS_HUD_ROOT_ID} .igs-sh-modal label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #c7baa0; }
+#${IGS_HUD_ROOT_ID} .igs-sh-modal h3 { margin: 0; font-family: "Source Han Serif CN", serif; font-size: 17px; font-weight: 700; color: #eeeae0; letter-spacing: 0.1em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-modal label { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; font-weight: 600; color: #8e887d; }
 #${IGS_HUD_ROOT_ID} .igs-sh-modal input {
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #141210;
-  color: #f0e6d2;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid rgba(238, 234, 224, 0.26);
+  border-radius: 0;
+  background: #090908;
+  color: #eeeae0;
   font-size: 13px;
 }
+#${IGS_HUD_ROOT_ID} .igs-sh-modal input:focus { outline: none; border-color: #eeeae0; }
 #${IGS_HUD_ROOT_ID} .igs-sh-prologue-wait {
   pointer-events: auto;
   position: absolute;
@@ -114999,9 +115316,7 @@ const HUD_CSS = `
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background:
-    radial-gradient(ellipse 68% 60% at 50% 42%, rgba(44, 34, 24, 0.72), rgba(14, 12, 10, 0.94)),
-    #12100d;
+  background: #090908;
   overflow: hidden;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-pw-bg {
@@ -115010,114 +115325,68 @@ const HUD_CSS = `
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0.34;
-  filter: saturate(0.85) contrast(1.05);
+  opacity: 0.42;
+  filter: contrast(1.06) saturate(0.85);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-pw-card {
   position: relative;
   z-index: 2;
   width: min(760px, 100%);
   display: grid;
-  grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
-  gap: 20px;
+  grid-template-columns: minmax(210px, 250px) minmax(0, 1fr);
+  gap: 24px;
   align-items: center;
-  padding: 20px 24px;
-  border: 1.5px solid rgba(227, 174, 47, 0.62);
-  border-radius: 4px;
-  background: linear-gradient(180deg, rgba(28, 24, 19, 0.94), rgba(18, 16, 13, 0.96));
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
+  padding: 22px 26px;
+  border: 1px solid rgba(238, 234, 224, 0.34);
+  border-left: 3px solid #c86336;
+  border-radius: 0;
+  background: rgba(12, 12, 11, 0.92);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.9);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait {
-  aspect-ratio: 4 / 5;
-  border: 1.5px solid rgba(227, 174, 47, 0.45);
-  border-radius: 3px;
-  background: radial-gradient(ellipse at 50% 35%, rgba(86, 68, 48, 0.45), rgba(14, 12, 10, 0.95));
+  aspect-ratio: 3 / 4;
+  border: 1px solid rgba(238, 234, 224, 0.26);
+  border-radius: 0;
+  background:
+    radial-gradient(ellipse 65% 32% at 50% 88%, rgba(200, 99, 54, 0.24), transparent 72%),
+    url("${HUD_PEDESTAL_BG}") center bottom / cover no-repeat;
   overflow: hidden;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait img { width: 100%; height: 100%; object-fit: cover; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-info { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 700;
-  color: #ffe3a3;
-  letter-spacing: 0.08em;
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-title { margin: 0; font-size: 21px; font-weight: 800; color: #f6ecd7; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-meta { font-size: 13px; color: #c7baa0; line-height: 1.65; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-track {
-  position: relative;
-  height: 6px;
-  border-radius: 99px;
-  background: rgba(255, 255, 255, 0.1);
-  overflow: hidden;
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-bar {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 42%;
-  border-radius: 99px;
-  background: linear-gradient(90deg, rgba(188, 92, 36, 0.55), #e3ae2f, rgba(188, 92, 36, 0.55));
-  animation: igsShPrologueSlide 1.5s ease-in-out infinite;
-}
-@keyframes igsShPrologueSlide {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(260%); }
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-status { font-size: 12.5px; color: #e9d9b4; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-error {
-  padding: 10px 12px;
-  border: 1px solid rgba(223, 106, 84, 0.72);
-  border-radius: 2px;
-  background: rgba(110, 32, 24, 0.45);
-  color: #ffdcd4;
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-#${IGS_TOOLBAR_SLOT_ID} {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-right: 4px;
-  pointer-events: auto;
-}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait img { width: 96%; height: 92%; margin-bottom: 8px; object-fit: contain; object-position: center bottom; filter: drop-shadow(0 12px 20px rgba(0,0,0,0.82)); }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-info { display: flex; flex-direction: column; gap: 13px; min-width: 0; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; color: #df8a57; letter-spacing: 0.14em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-title { margin: 0; font-family: "Source Han Serif CN", serif; font-size: 24px; font-weight: 700; color: #eeeae0; letter-spacing: 0.08em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-meta { font-size: 13px; color: #9c968b; line-height: 1.65; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-track { position: relative; height: 3px; background: rgba(238, 234, 224, 0.14); overflow: hidden; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-bar { position: absolute; inset: 0 auto 0 0; width: 42%; background: linear-gradient(90deg, transparent, #eeeae0, #c86336, transparent); animation: igsShPrologueSlide 1.5s ease-in-out infinite; }
+@keyframes igsShPrologueSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-status { font-size: 12.5px; color: #c8c2b6; letter-spacing: 0.06em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-error { padding: 10px 12px; border-left: 3px solid #d86657; background: rgba(76, 22, 18, 0.55); color: #f8d4ce; font-size: 12.5px; line-height: 1.5; }
+#${IGS_TOOLBAR_SLOT_ID} { display: inline-flex; align-items: center; gap: 5px; margin-right: 4px; pointer-events: auto; }
 #${IGS_TOOLBAR_SLOT_ID}[hidden] { display: none !important; }
 #${IGS_TOOLBAR_SLOT_ID} .igs-st-btn {
   height: 26px;
-  padding: 0 9px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 6px;
-  background: rgba(18, 16, 13, 0.56);
-  color: rgba(244, 236, 220, 0.92);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding: 0 10px;
+  border: 1px solid rgba(238, 234, 224, 0.3);
+  border-radius: 0;
+  background: rgba(12, 12, 11, 0.78);
+  color: #eeeae0;
+  font-family: "Source Han Sans CN", "PingFang SC", sans-serif;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   cursor: pointer;
   white-space: nowrap;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  backdrop-filter: blur(8px);
+  transition: all 0.14s ease;
 }
-#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn:hover {
-  background: rgba(34, 28, 21, 0.82);
-  border-color: rgba(227, 174, 47, 0.65);
-  color: #fff2ce;
-}
-#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-primary="1"] {
-  border-color: rgba(227, 174, 47, 0.62);
-  background: rgba(124, 62, 26, 0.62);
-  color: #fff0c7;
-}
-#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-warn="1"] {
-  border-color: rgba(223, 106, 84, 0.78);
-  background: rgba(136, 42, 30, 0.72);
-  color: #ffdcd4;
-}
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn:hover { background: #eeeae0; border-color: #eeeae0; color: #11110f; }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-primary="1"] { border-color: #eeeae0; border-left: 2px solid #c86336; background: #eeeae0; color: #11110f; font-weight: 800; }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-warn="1"] { border-color: #d86657; background: rgba(112, 32, 24, 0.88); color: #f8d4ce; }
 @media (max-width: 720px) {
   #${IGS_HUD_ROOT_ID} .igs-sh-pw-card { grid-template-columns: 1fr; padding: 16px; }
   #${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait { max-width: 220px; margin: 0 auto; }
@@ -115209,12 +115478,12 @@ function deriveActiveSystemQuest(state) {
     }
     if (!unlock.unlocked) {
         if (!unlock.hasCompanion && !unlock.hasBase) {
-            return { id: 'q_prologue_both', tag: '序章', title: '独自求生 · 寻找同伴 (0/1) 并寻找根据地' };
+            return { id: 'q_prologue_both', tag: '序章', title: '寻找同伴 (0/1) · 寻找根据地' };
         }
         if (!unlock.hasCompanion && unlock.hasBase) {
-            return { id: 'q_prologue_companion', tag: '寻伴', title: `候选根据地「${state.camp?.name || '已锁定'}」 · 还须寻找同伴 (0/1)` };
+            return { id: 'q_prologue_companion', tag: '寻伴', title: `${state.camp?.name || '候选据点'} · 寻找同伴 (0/1)` };
         }
-        return { id: 'q_prologue_base', tag: '寻址', title: `同伴已入队 (${unlock.companionCount}人) · 寻找根据地解锁建设` };
+        return { id: 'q_prologue_base', tag: '寻址', title: `同伴 (${unlock.companionCount}) · 寻找根据地` };
     }
     const lots = Object.values(state.camp?.lots || {});
     const hasWell = lots.some((l) => l.building?.buildingId === 'well' || l.project?.buildingId === 'well');
@@ -115433,18 +115702,18 @@ function createSurvivalIgsHud({
                 const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
                 const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
                 const isErr = prologuePending.status === 'error';
-                const waitBg = matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false });
+                const waitBgUrl = HUD_HERO_BG || matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false })?.url || '';
                 nextHtml = `
               <div class="igs-sh-prologue-wait" data-prologue-status="${isErr ? 'error' : 'generating'}">
-                ${waitBg?.url ? `<img class="igs-sh-pw-bg" src="${escapeHtml(waitBg.url)}" alt="" />` : ''}
+                ${waitBgUrl ? `<img class="igs-sh-pw-bg" src="${escapeHtml(waitBgUrl)}" alt="" />` : ''}
                 <div class="igs-sh-pw-card">
                   <div class="igs-sh-pw-portrait">
                     ${prologuePending.portraitUrl ? `<img src="${escapeHtml(prologuePending.portraitUrl)}" alt="${escapeHtml(p.name || '主角')}" />` : ''}
                   </div>
                   <div class="igs-sh-pw-info">
                     <div class="igs-sh-pw-eyebrow">
-                      <span class="igs-sh-stripe"></span>
-                      <span>序章生成中</span>
+                      ${shelterCrestImg(22, 'igs-sh-crest')}
+                      <span>灰烬纪元 · 第 1 天</span>
                     </div>
                     <h2 class="igs-sh-pw-title">${escapeHtml(p.name || '林野')} · ${escapeHtml(p.occupation || '幸存者')}</h2>
                     <div class="igs-sh-pw-meta">
@@ -115452,14 +115721,17 @@ function createSurvivalIgsHud({
                       ${p.trait ? `<div>${escapeHtml(p.trait)}</div>` : ''}
                     </div>
                     ${isErr ? `
-                      <div class="igs-sh-pw-error">生成失败：${escapeHtml(prologuePending.error || '请稍后重试')}</div>
+                      <div class="igs-sh-pw-error">${escapeHtml(prologuePending.error || '未能启程')}</div>
                       <div style="display:flex;gap:8px;flex-wrap:wrap;">
                         <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-prologue">重试</button>
-                        <button type="button" class="igs-sh-btn" data-sh-action="reopen-creator">返回修改</button>
+                        <button type="button" class="igs-sh-btn" data-sh-action="reopen-creator">返回档案</button>
                       </div>
                     ` : `
                       <div class="igs-sh-pw-track"><div class="igs-sh-pw-bar"></div></div>
-                      <div class="igs-sh-pw-status">正在生成序章…</div>
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                        <span class="igs-sh-pw-status">${escapeHtml(p.name || '林野')}正踏入废土…</span>
+                        <button type="button" class="igs-sh-btn" style="height:26px;font-size:11px;opacity:0.75;" data-sh-action="reopen-creator">返回档案</button>
+                      </div>
                     `}
                   </div>
                 </div>
@@ -115467,16 +115739,29 @@ function createSurvivalIgsHud({
             `;
             } else {
                 const defaultCampName = lastView?.config?.scenarios?.[auth?.startConfig?.scenario]?.name || '旧砖窖避难所';
+                const pendingLeadText = turnPending
+                    ? (turnPending.status === 'error'
+                        ? `未能进入「${turnPending.title || '现场'}」· ${turnPending.error || '请重试'}`
+                        : (turnPending.activityText
+                            || (turnPending.actorName
+                                ? `${turnPending.actorName}正在处理「${turnPending.title || '营地事务'}」`
+                                : `正在处理「${turnPending.title || '营地事务'}」`)))
+                    : '';
                 nextHtml = `
           ${turnPending ? `
-            <div class="igs-sh-banner" data-turn-pending="${escapeHtml(turnPending.status || 'generating')}" style="${turnPending.status === 'error' ? 'border-color:rgba(223,106,84,0.85);background:rgba(82,24,18,0.94);' : 'border-color:rgba(227,174,47,0.85);background:rgba(38,28,16,0.95);'}">
-              <span>${turnPending.status === 'error'
-                  ? `⚠️ ${escapeHtml(turnPending.title || '生成')}失败：${escapeHtml(turnPending.error || '请重试')}`
-                  : `⏳ 正在生成「${escapeHtml(turnPending.title || '剧情')}」，完成后自动弹出 IGS…`}</span>
-              ${turnPending.status === 'error' && typeof turnPending.onRetry === 'function'
-                  ? '<button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-turn-pending">重试</button>'
-                  : ''}
-              <button type="button" class="igs-sh-btn" data-sh-action="dismiss-turn-pending">关闭</button>
+            <div class="igs-sh-banner" data-turn-pending="${escapeHtml(turnPending.status || 'generating')}">
+              <span class="igs-sh-activity-lead">
+                <span class="igs-sh-activity-dot" aria-hidden="true"></span>
+                <span>${escapeHtml(pendingLeadText)}</span>
+              </span>
+              <span class="igs-sh-banner-actions">
+                ${turnPending.status === 'error' && typeof turnPending.onRetry === 'function'
+                    ? '<button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-turn-pending">重试</button>'
+                    : ''}
+                ${turnPending.status === 'error'
+                    ? '<button type="button" class="igs-sh-btn" data-sh-action="dismiss-turn-pending">关闭</button>'
+                    : '<button type="button" class="igs-sh-btn" style="height:26px;padding:0 9px;font-size:11px;opacity:0.72;" data-sh-action="dismiss-turn-pending" title="收起提示">×</button>'}
+              </span>
             </div>
           ` : ''}
 
@@ -153684,71 +153969,24 @@ const ROOT_ID = 'igs-survival-turn-bar';
 
 const TURN_BAR_CSS = `
 #${ROOT_ID} {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid rgba(180, 155, 118, 0.35);
-  border-radius: 6px;
-  background: rgba(20, 19, 17, 0.92);
-  color: #e8dfd2;
-  font-size: 13px;
-  box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 7px; padding: 10px 12px;
+  border: 1px solid rgba(238, 234, 224, 0.24); border-left: 3px solid #c86336; border-radius: 0;
+  background: #121110; color: #eeeae0; font-size: 13px; box-sizing: border-box;
 }
-#${ROOT_ID} .igs-surv-turn-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-}
-#${ROOT_ID} .igs-surv-pending-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: rgba(196, 132, 58, 0.2);
-  border: 1px solid rgba(196, 132, 58, 0.55);
-  color: #f3c98b;
-  font-weight: 600;
-}
-#${ROOT_ID} .igs-surv-status-note {
-  color: #d6a27a;
-  font-size: 12px;
-}
-#${ROOT_ID} .igs-surv-turn-row {
-  display: flex;
-  gap: 8px;
-  align-items: flex-end;
-}
+#${ROOT_ID} .igs-surv-turn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+#${ROOT_ID} .igs-surv-pending-badge { display: inline-flex; align-items: center; padding: 2px 9px; border: 1px solid rgba(200, 99, 54, 0.55); background: rgba(200, 99, 54, 0.14); color: #df8a57; font-weight: 700; }
+#${ROOT_ID} .igs-surv-status-note { color: #8e887d; font-size: 12px; }
+#${ROOT_ID} .igs-surv-turn-row { display: flex; gap: 8px; align-items: flex-end; }
 #${ROOT_ID} textarea[data-survival-turn-input] {
-  flex: 1;
-  min-height: 44px;
-  max-height: 120px;
-  resize: vertical;
-  padding: 6px 8px;
-  border: 1px solid rgba(180, 155, 118, 0.3);
-  border-radius: 4px;
-  background: rgba(12, 11, 10, 0.85);
-  color: #f2ece2;
-  font: inherit;
-  box-sizing: border-box;
+  flex: 1; min-height: 44px; max-height: 120px; resize: vertical; padding: 7px 10px;
+  border: 1px solid rgba(238, 234, 224, 0.24); border-radius: 0; background: #090908; color: #eeeae0; font: inherit; box-sizing: border-box;
 }
+#${ROOT_ID} textarea[data-survival-turn-input]:focus { outline: none; border-color: #eeeae0; }
 #${ROOT_ID} button[data-survival-turn-submit] {
-  padding: 8px 14px;
-  border: 1px solid rgba(196, 132, 58, 0.7);
-  border-radius: 4px;
-  background: rgba(168, 104, 42, 0.88);
-  color: #fff8ee;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
+  padding: 9px 18px; border: 1px solid #eeeae0; border-left: 3px solid #c86336; border-radius: 0;
+  background: #eeeae0; color: #11110f; font: inherit; font-weight: 800; letter-spacing: 0.08em; cursor: pointer; white-space: nowrap;
 }
-#${ROOT_ID} button[data-survival-turn-submit]:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
+#${ROOT_ID} button[data-survival-turn-submit]:disabled { opacity: 0.4; cursor: not-allowed; }
 `.trim();
 function createTurnInputBar({
     global = globalThis.window || globalThis,
@@ -153851,7 +154089,7 @@ function createTurnInputBar({
             '  <span class="igs-surv-status-note" data-survival-status-note></span>',
             '</div>',
             '<div class="igs-surv-turn-row">',
-            '  <textarea data-survival-turn-input placeholder="输入本轮行动（将附带待提交操作一并提交至零层）"></textarea>',
+            '  <textarea data-survival-turn-input placeholder="输入行动…"></textarea>',
             '  <button type="button" data-survival-turn-submit>提交回合</button>',
             '</div>',
         ].join('');
@@ -154107,95 +154345,61 @@ __igsRegister("src/visual/survival/exploration-status-pill.js", function(module,
 // - 生成完毕且新回合落地后：切换为「探索完成 · 点击调阅」，点击即调用 IGS 废土锈铁阅读器查看本次正文；
 // - 已阅或初始态：显示低调的「阅读正文」胶囊，随时可打开回看，并附带待提交草稿计数提示；
 // - 异常或未启用零层：展示简明引导状态。
+const { getUiMetalTexUrl } = require("src/visual/survival/camp-panel-icons.js");
 const EXPLORATION_PILL_STYLE_ID = 'igs-survival-explore-pill-style';
 const EXPLORATION_PILL_ROOT_ID = 'igs-survival-explore-pill';
+
+const PILL_METAL_TEX = getUiMetalTexUrl();
 
 const EXPLORATION_PILL_CSS = `
 #${EXPLORATION_PILL_ROOT_ID} {
   position: fixed;
-  right: 14px;
+  right: 16px;
   bottom: 84px;
   z-index: 2147482900;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   max-width: min(320px, calc(100vw - 24px));
-  padding: 7px 12px;
-  border: 1px solid rgba(186, 134, 62, 0.52);
-  border-radius: 3px;
-  background: linear-gradient(180deg, rgba(59, 55, 47, 0.95), rgba(34, 31, 26, 0.96));
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 232, 194, 0.1);
-  color: #ece3cf;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding: 7px 13px;
+  border: 1px solid rgba(238, 234, 224, 0.3);
+  border-left: 3px solid #c86336;
+  border-radius: 0;
+  background: rgba(12, 12, 11, 0.94);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
+  color: #eeeae0;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
   font-size: 12px;
   line-height: 1.3;
   cursor: pointer;
   user-select: none;
   box-sizing: border-box;
-  transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 #${EXPLORATION_PILL_ROOT_ID}:hover {
-  border-color: #e3ae2f;
-  transform: translateY(-1px);
+  background: #eeeae0;
+  border-color: #eeeae0;
+  color: #11110f;
 }
-#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] {
-  border-color: rgba(227, 174, 47, 0.85);
-}
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] { border-left-color: #d49a4a; }
 #${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="ready-unread"] {
-  border-color: #e3ae2f;
-  box-shadow: 0 0 0 1px rgba(227, 174, 47, 0.4), 0 6px 18px rgba(0, 0, 0, 0.5);
-  background: linear-gradient(180deg, rgba(84, 64, 34, 0.97), rgba(45, 36, 23, 0.97));
+  border-color: #eeeae0;
+  background: #eeeae0;
+  color: #11110f;
 }
 #${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="attention"] {
-  border-color: rgba(214, 96, 74, 0.85);
-  color: #f6c9be;
+  border-left-color: #d86657;
+  color: #f8d4ce;
 }
-#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  background: #8f826c;
-}
-#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] .igs-surv-pill-dot {
-  background: #e3ae2f;
-  box-shadow: 0 0 8px rgba(227, 174, 47, 0.85);
-  animation: igs-surv-pill-pulse 1.15s ease-in-out infinite;
-}
-#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="ready-unread"] .igs-surv-pill-dot {
-  background: #67d387;
-  box-shadow: 0 0 8px rgba(103, 211, 135, 0.85);
-}
-#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="attention"] .igs-surv-pill-dot {
-  background: #df6a54;
-}
-#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-label {
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-sub {
-  padding: 1px 6px;
-  border-radius: 2px;
-  border: 1px solid rgba(227, 174, 47, 0.35);
-  background: rgba(20, 18, 15, 0.65);
-  color: #e3ae2f;
-  font-size: 11px;
-  white-space: nowrap;
-}
-@keyframes igs-surv-pill-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.4; transform: scale(0.78); }
-}
-@media (max-width: 640px) {
-  #${EXPLORATION_PILL_ROOT_ID} {
-    right: 10px;
-    bottom: 72px;
-    padding: 6px 10px;
-    font-size: 11.5px;
-  }
-}
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-dot { width: 6px; height: 6px; flex: 0 0 auto; background: #8e887d; }
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] .igs-surv-pill-dot { background: #d49a4a; animation: igs-surv-pill-pulse 1.15s ease-in-out infinite; }
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="ready-unread"] .igs-surv-pill-dot { background: #c86336; }
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="attention"] .igs-surv-pill-dot { background: #d86657; }
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-label { font-weight: 700; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-sub { padding: 1px 6px; border: 1px solid rgba(200, 99, 54, 0.5); background: rgba(200, 99, 54, 0.16); color: #df8a57; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+@keyframes igs-surv-pill-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+@media (max-width: 640px) { #${EXPLORATION_PILL_ROOT_ID} { right: 10px; bottom: 72px; padding: 6px 10px; font-size: 11.5px; } }
 `.trim();
 function createExplorationStatusPill({
     global = globalThis.window || globalThis,
@@ -154524,9 +154728,10 @@ const { TIME_SLOTS } = require("src/survival/clock.js");
 const { CAMP_EDICTS, getEdictDef, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { stripThinkBlocksForReader } = require("src/survival/logical-message-view.js");
 const { deriveActiveSystemQuest } = require("src/visual/survival/survival-igs-hud.js");
-const { buildingArtImg, resourceArtImg, tileArtImg, uiArtImg } = require("src/visual/survival/camp-panel-icons.js");
+const { buildingArtImg, expeditionIconImg, getDestinationBgUrl, resourceArtImg, shelterCrestImg, tileArtImg, uiArtImg } = require("src/visual/survival/camp-panel-icons.js");
 const { computeIsoLayout, renderRingMapHtml } = require("src/visual/survival/camp-panel-map.js");
 const { collectActiveExpeditionMemberIds, createCampRoamingController } = require("src/visual/survival/camp-roaming.js");
+const { createCamp3dController } = require("src/visual/survival/camp-3d-atmosphere.js");
 const { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID, CAMP_PANEL_STYLE_ID } = require("src/visual/survival/camp-panel-style.js");
 const ABILITY_LABEL = Object.freeze({
     str: '力量 STR',
@@ -154536,6 +154741,26 @@ const ABILITY_LABEL = Object.freeze({
     wis: '感知 WIS',
     cha: '魅力 CHA',
 });
+
+// 仅把玩家在营地面板中亲手下达、且可直觉撤回的营地调度纳入「本轮调整」撤回条；
+// 战斗快照（combat-panel）、楼层记录（floor-note）、开局建档（start）、纪要/事件日志等内部同步包绝不暴露给玩家看。
+const REVERSIBLE_CAMP_OPS = new Set([
+    'build-start',
+    'build-upgrade',
+    'build-cancel',
+    'assign',
+    'unassign',
+    'clock',
+    'edict',
+    'trade',
+    'recipe-edit',
+    'recruit',
+]);
+
+function filterReversibleCampPendingItems(items) {
+    if (!Array.isArray(items)) return [];
+    return items.filter((item) => item?.op?.op && REVERSIBLE_CAMP_OPS.has(item.op.op));
+}
 
 function escapeHtml(text) {
     return String(text ?? '')
@@ -154677,6 +154902,19 @@ function formatPendingOpLabel(op, config) {
             return `事件处理 · ${op.eventId}`;
         case 'event-ignore':
             return `忽略事件 · ${op.eventId}`;
+        case 'combat-panel':
+            return '战备状态整备';
+        case 'floor-note':
+            return '营地日志记录';
+        case 'recipe-edit':
+            return `外观调整 · ${op.survivorId || '成员'}`;
+        case 'recruit':
+            return `招募同伴 · ${op.survivorId || ''}`.trim();
+        case 'establish-camp':
+        case 'camp-establish':
+            return `建立据点 · ${op.campName || op.name || '避难所'}`;
+        case 'start':
+            return '据点建档';
         default:
             return `${op.op}`;
     }
@@ -154732,11 +154970,13 @@ function createCampPanel({
     let isOpen = false;
     let primaryMode = false;
     let activeTab = 'build'; // 'build' | 'expedition' | 'survivors'
+    let selectedSurvivorId = null;
     let activeChatSurvivorId = null;
     let chatSending = false;
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
+    let activeHandlingEvent = null; // { id, title, badgeLabel, kind, xPct, yPct, npcId }
     let storyTurnInFlight = false;
     let selectedExpSquad = ['lead'];
     const pendingDepartIds = new Set();
@@ -154746,6 +154986,7 @@ function createCampPanel({
     let seenAutoResolvedEvents = null;
     let portraitUrls = new Map();
     const roaming = createCampRoamingController({ tickMs: 240 });
+    const camp3d = createCamp3dController({ global });
     let destroyed = false;
     let selectedLotId = null;
     let lastView = null;
@@ -154758,6 +154999,37 @@ function createCampPanel({
     function isLeadAway(preview) {
         const outIds = collectActiveExpeditionMemberIds(preview?.expeditions);
         return outIds.has('lead');
+    }
+
+    function getLeadName(preview) {
+        return preview?.survivors?.byId?.lead?.name || '营长';
+    }
+
+    function resolveEventMapCoords(ev, camp) {
+        let ex = Number(ev?.xPct) || 50;
+        let ey = Number(ev?.yPct) || 46;
+        if (ev?.anchorType === 'npc' && ev.npcId) {
+            const pos = roaming.getActorPosition(ev.npcId);
+            if (pos) {
+                ex = pos.x;
+                ey = Math.max(16, pos.y - 4);
+            }
+        } else if (ev?.anchorType === 'lot' && ev.anchorId && camp?.lots) {
+            const iso = computeIsoLayout(camp.lots);
+            const hit = iso.placed.find((p) => p.lot.id === ev.anchorId);
+            if (hit) {
+                ex = hit.xPct;
+                ey = Math.max(16, hit.yPct - 4);
+            }
+        }
+        return { x: ex, y: ey };
+    }
+
+    function resolveLotMapCoords(lotId, camp) {
+        if (!lotId || !camp?.lots) return null;
+        const iso = computeIsoLayout(camp.lots);
+        const hit = iso.placed.find((p) => p.lot.id === lotId);
+        return hit ? { x: hit.xPct, y: hit.yPct } : null;
     }
 
     function readSafeAcuTables() {
@@ -155105,13 +155377,55 @@ function createCampPanel({
             const preview = lastView?.preview;
             const ev = eventId ? preview?.events?.byId?.[eventId] : null;
             if (!ev || !preview) return;
+            const leadName = getLeadName(preview);
             if (isLeadAway(preview)) {
-                showToast('主角外出探险中，暂无法亲自处理营地事件', 'bad');
+                showToast(`${leadName}正在外出探险`, 'bad');
+                return;
+            }
+            if (storyTurnInFlight) {
+                showToast(`${leadName}正忙于当前行动，稍后再试`, 'info');
                 return;
             }
             activeEventModalId = null;
-            await enqueueCampOp({ v: 1, op: 'event-trigger', eventId: ev.id, resolution: '前往现场处理' }, '');
+            const evLabel = ev.badgeLabel || ev.title || '营地事件';
+            const evCoords = resolveEventMapCoords(ev, preview.camp);
             const byId = preview.survivors?.byId || {};
+            const taskId = `event_${ev.id}_${Date.now().toString(36)}`;
+
+            // 1. 立即让对应角色跑向事件现场并原地驻留处理，同时在地图上保留「处理中」现场标记，绝不继续乱晃！
+            activeTab = 'build';
+            activeHandlingEvent = {
+                id: ev.id,
+                title: ev.title,
+                badgeLabel: evLabel,
+                kind: ev.kind,
+                xPct: evCoords.x,
+                yPct: evCoords.y,
+                npcId: ev.npcId || null,
+            };
+            roaming.dispatchToTask({
+                taskId,
+                actorIds: ['lead'],
+                survivorsById: byId,
+                targetX: evCoords.x,
+                targetY: Math.min(84, evCoords.y + 4),
+                phase: 'event-handle',
+                walkBubbles: { lead: ev.kind === 'urgent' ? '马上过去！' : '我去看看' },
+                arriveBubbles: { lead: `正在处理「${evLabel}」…` },
+                faceX: evCoords.x,
+            });
+            if (ev.npcId && ev.npcId !== 'lead' && byId[ev.npcId]) {
+                roaming.anchorActorInPlace({
+                    taskId,
+                    actorId: ev.npcId,
+                    survivorsById: byId,
+                    faceX: evCoords.x,
+                    bubble: `${leadName}，快看这边！`,
+                    phase: 'event-handle',
+                });
+            }
+
+            await enqueueCampOp({ v: 1, op: 'event-trigger', eventId: ev.id, resolution: '前往现场处理' }, '');
             const outIds = collectActiveExpeditionMemberIds(preview.expeditions);
             const targetNpc = ev.npcId ? byId[ev.npcId] : null;
             const nearbyNpcs = ev.npcId
@@ -155132,18 +155446,20 @@ function createCampPanel({
                 nearbyNpcs,
                 recalledChroniclesPrompt: recalled.promptBlock,
             });
-            const title = `营地事件 · ${ev.badgeLabel || ev.title}`;
-            if (storyTurnInFlight) {
-                showToast('已有剧情正在生成中，请等待本轮完成后再操作', 'info');
-                return;
-            }
+            const activityText = `${leadName}正在处理「${evLabel}」`;
             storyTurnInFlight = true;
             renderCurrentView();
-            showToast(`正在生成「${ev.badgeLabel || ev.title}」正文，完成后自动弹出 IGS…`, 'info');
             try {
                 if (typeof onSubmitStoryTurn === 'function') {
-                    await Promise.resolve(onSubmitStoryTurn({ playerText: promptText, title }));
+                    await Promise.resolve(onSubmitStoryTurn({
+                        playerText: promptText,
+                        title: evLabel,
+                        activityText,
+                        actorName: leadName,
+                        kind: 'event',
+                    }));
                 } else {
+                    showToast(activityText, 'info');
                     const res = turnComposer && typeof turnComposer.submitTurn === 'function'
                         ? await turnComposer.submitTurn({ playerText: promptText })
                         : { ok: true };
@@ -155153,13 +155469,15 @@ function createCampPanel({
                             await Promise.resolve(onOpenReader());
                         }
                     } else {
-                        showToast(`事件生成失败：${res?.guidance || res?.message || res?.reason || '请重试'}`, 'bad');
+                        showToast(`未能处理「${evLabel}」：${res?.guidance || res?.message || res?.reason || '请重试'}`, 'bad');
                     }
                 }
             } catch (err) {
-                showToast(`事件生成异常：${err?.message || err}`, 'bad');
+                showToast(`现场处理中断：${err?.message || err}`, 'bad');
             } finally {
                 storyTurnInFlight = false;
+                activeHandlingEvent = null;
+                roaming.releaseTask(taskId);
                 if (isOpen) renderCurrentView();
             }
             return;
@@ -155171,7 +155489,7 @@ function createCampPanel({
             const byId = preview?.survivors?.byId || {};
             if (!clickedId || !byId[clickedId]) return;
             if (isLeadAway(preview)) {
-                showToast('主角外出探险中，暂无法与营地成员互动', 'bad');
+                showToast(`${getLeadName(preview)}正在外出探险`, 'bad');
                 return;
             }
             const nearbyFound = roaming.getNearbySurvivors(clickedId, 34)
@@ -155192,6 +155510,8 @@ function createCampPanel({
                 acuTableData: readSafeAcuTables(),
                 limit: 5,
             });
+            // 打招呼弹窗开启期间让该角色短暂驻足，避免在背景中掉头跑开
+            if (primaryId !== 'lead') roaming.pauseActor(primaryId, 30);
             interactState = {
                 targetId: primaryId,
                 nearbyEntries: nearbyEntries.slice(0, 3),
@@ -155213,13 +155533,18 @@ function createCampPanel({
         if (action === 'interact-deep-start') {
             if (!interactState || !lastView?.preview) return;
             const preview = lastView.preview;
+            const leadName = getLeadName(preview);
             if (isLeadAway(preview)) {
-                showToast('主角外出探险中，暂无法与营地成员互动', 'bad');
+                showToast(`${leadName}正在外出探险`, 'bad');
                 return;
             }
             const byId = preview.survivors?.byId || {};
             const targetSurv = byId[interactState.targetId];
             if (!targetSurv) return;
+            if (storyTurnInFlight) {
+                showToast(`${leadName}正忙于当前行动，稍后再试`, 'info');
+                return;
+            }
             const nearbyObjs = (interactState.nearbyEntries || [])
                 .map((entry) => {
                     const s = byId[entry.id];
@@ -155247,18 +155572,48 @@ function createCampPanel({
                 recalledChroniclesPrompt: recalled.promptBlock,
             });
             interactState = null;
-            const title = `与 ${targetSurv.name} 深入互动`;
-            if (storyTurnInFlight) {
-                showToast('已有剧情正在生成中，请等待本轮完成后再操作', 'info');
-                return;
-            }
+
+            // 让主角走到对方身旁，并让对方停步面向主角等待交谈，告别各自乱晃！
+            const taskId = `interact_${targetSurv.id}_${Date.now().toString(36)}`;
+            const targetPos = roaming.getActorPosition(targetSurv.id) || { x: 52, y: 54 };
+            const leadPos = roaming.getActorPosition('lead') || { x: 46, y: 54 };
+            const approachX = Math.max(14, Math.min(86, targetPos.x + (leadPos.x <= targetPos.x ? -8.5 : 8.5)));
+            const approachY = Math.max(20, Math.min(84, targetPos.y + 1.5));
+            roaming.anchorActorInPlace({
+                taskId,
+                actorId: targetSurv.id,
+                survivorsById: byId,
+                faceX: approachX,
+                bubble: '正想找你聊聊',
+                phase: 'interacting',
+            });
+            roaming.dispatchToTask({
+                taskId,
+                actorIds: ['lead'],
+                survivorsById: byId,
+                targetX: approachX,
+                targetY: approachY,
+                phase: 'interacting',
+                walkBubbles: { lead: `${targetSurv.name}，聊几句` },
+                arriveBubbles: { lead: `与${targetSurv.name}交谈中…` },
+                faceX: targetPos.x,
+            });
+
+            const activityText = `${leadName}正与${targetSurv.name}交谈`;
             storyTurnInFlight = true;
             renderCurrentView();
-            showToast(`正在生成「${title}」正文，完成后自动弹出 IGS…`, 'info');
             try {
                 if (typeof onSubmitStoryTurn === 'function') {
-                    await Promise.resolve(onSubmitStoryTurn({ playerText: promptText, title, participants: [targetSurv, ...nearbyObjs] }));
+                    await Promise.resolve(onSubmitStoryTurn({
+                        playerText: promptText,
+                        title: `与${targetSurv.name}交谈`,
+                        activityText,
+                        actorName: leadName,
+                        kind: 'interact',
+                        participants: [targetSurv, ...nearbyObjs],
+                    }));
                 } else {
+                    showToast(activityText, 'info');
                     const res = turnComposer && typeof turnComposer.submitTurn === 'function'
                         ? await turnComposer.submitTurn({ playerText: promptText })
                         : { ok: true };
@@ -155268,13 +155623,14 @@ function createCampPanel({
                             await Promise.resolve(onOpenReader());
                         }
                     } else {
-                        showToast(`互动生成失败：${res?.guidance || res?.message || res?.reason || '请重试'}`, 'bad');
+                        showToast(`未能进入对话：${res?.guidance || res?.message || res?.reason || '请重试'}`, 'bad');
                     }
                 }
             } catch (err) {
-                showToast(`互动生成异常：${err?.message || err}`, 'bad');
+                showToast(`对话中断：${err?.message || err}`, 'bad');
             } finally {
                 storyTurnInFlight = false;
+                roaming.releaseTask(taskId);
                 if (isOpen) renderCurrentView();
             }
             return;
@@ -155326,34 +155682,56 @@ function createCampPanel({
                 if (typeof onOpenReader === 'function') await onOpenReader();
                 return;
             }
-            const campName = lastView?.preview?.camp?.name || '据点';
-            const day = lastView?.preview?.clock?.day || 1;
+            const preview = lastView?.preview;
+            const leadName = getLeadName(preview);
+            const campName = preview?.camp?.name || '据点';
+            const day = preview?.clock?.day || 1;
             const pendingCount = lastView?.pendingItems?.length || 0;
             const text = pendingCount > 0
                 ? `我完成了第 ${day} 天「${campName}」的营地部署与调度，准备查验最新战况与外出探索进展。`
                 : `我巡查完第 ${day} 天「${campName}」的防线与库存，准备展开下一步行动。`;
             if (storyTurnInFlight) {
-                showToast('已有剧情正在生成中，请等待本轮完成后再操作', 'info');
+                showToast(`${leadName}正忙于当前行动，稍后再试`, 'info');
                 return;
             }
+            const taskId = `patrol_${Date.now().toString(36)}`;
+            roaming.dispatchToTask({
+                taskId,
+                actorIds: ['lead'],
+                survivorsById: preview?.survivors?.byId || {},
+                targetX: 50,
+                targetY: 56,
+                phase: 'patrol',
+                walkBubbles: { lead: '巡视一下防线' },
+                arriveBubbles: { lead: `正在巡视「${campName}」…` },
+            });
+            const activityText = `${leadName}正在巡视「${campName}」`;
             storyTurnInFlight = true;
-            showToast('正在同步部署并生成最新剧情，完成后自动弹出 IGS…', 'info');
+            renderCurrentView();
             try {
                 if (typeof onSubmitStoryTurn === 'function') {
-                    await Promise.resolve(onSubmitStoryTurn({ playerText: text, title: `同步 ${campName} 部署并推进剧情` }));
+                    await Promise.resolve(onSubmitStoryTurn({
+                        playerText: text,
+                        title: `巡视「${campName}」`,
+                        activityText,
+                        actorName: leadName,
+                        kind: 'patrol',
+                    }));
                 } else {
+                    showToast(activityText, 'info');
                     const res = await turnComposer.submitTurn({ playerText: text });
                     if (res && res.ok !== false) {
                         close();
                         if (typeof onOpenReader === 'function') await onOpenReader();
                     } else {
-                        showToast(`剧情生成失败：${res?.guidance || res?.message || res?.reason || '请重试'}`, 'bad');
+                        showToast(`巡视未能继续：${res?.guidance || res?.message || res?.reason || '请重试'}`, 'bad');
                     }
                 }
             } catch (err) {
-                showToast(`剧情生成异常：${err?.message || err}`, 'bad');
+                showToast(`巡视中断：${err?.message || err}`, 'bad');
             } finally {
                 storyTurnInFlight = false;
+                roaming.releaseTask(taskId);
                 if (isOpen) renderCurrentView();
             }
             return;
@@ -155502,7 +155880,7 @@ function createCampPanel({
                             st.lastError = turnRes?.guidance || turnRes?.message || turnRes?.reason || '生成失败';
                         }
                         if (isOpen) {
-                            showToast(`探险汇报生成失败：${turnRes?.guidance || turnRes?.reason || '请重试'}`, 'bad');
+                            showToast(`前线暂时失去联络：${turnRes?.guidance || turnRes?.reason || '请重试'}`, 'bad');
                             renderCurrentView();
                         }
                     }
@@ -155542,6 +155920,24 @@ function createCampPanel({
                 });
             } else {
                 showToast('当前远征暂无待开战遭遇', 'bad');
+            }
+            return;
+        }
+        if (action === 'toggle-cam-3d') {
+            const next = !camp3d.isCamera3d();
+            camp3d.setCamera3d(next);
+            const btnEl = root?.querySelector('[data-camp-action="toggle-cam-3d"]');
+            if (btnEl) {
+                btnEl.setAttribute('data-active', next ? '1' : '0');
+                btnEl.textContent = next ? '3D 纵深 · 开' : '3D 纵深 · 关';
+            }
+            return;
+        }
+        if (action === 'select-survivor') {
+            const survivorId = target.getAttribute('data-survivor-id');
+            if (survivorId) {
+                selectedSurvivorId = survivorId;
+                renderCurrentView();
             }
             return;
         }
@@ -155627,7 +156023,7 @@ function createCampPanel({
                     chatDraftText = '';
                     showToast(`${surv?.name || '同伴'}已回应`, 'info');
                 } else {
-                    showToast(res?.message || res?.reason || '副 API 闲聊失败', 'bad');
+                    showToast(res?.message || res?.reason || `${surv?.name || '对方'}暂时没有回应`, 'bad');
                 }
             } finally {
                 chatSending = false;
@@ -155645,7 +156041,11 @@ function createCampPanel({
             const lotId = target.getAttribute('data-lot-id');
             const buildingId = target.getAttribute('data-building-id');
             const name = target.getAttribute('data-building-name') || buildingId;
-            await enqueueCampOp({ v: 1, op: 'build-start', lotId, buildingId }, `已开工：${name}`);
+            const res = await enqueueCampOp({ v: 1, op: 'build-start', lotId, buildingId }, `已开工：${name}`);
+            if (res.ok) {
+                const pos = resolveLotMapCoords(lotId, lastView?.preview?.camp);
+                if (pos) roaming.nudgeActorToward({ actorId: 'lead', targetX: pos.x, targetY: Math.min(82, pos.y + 6), bubble: `开工！建${name}` });
+            }
             return;
         }
         if (action === 'build-upgrade') {
@@ -155654,7 +156054,11 @@ function createCampPanel({
                 || lastView?.preview?.camp?.lots?.[lotId]?.building?.buildingId;
             const nextLevel = Number(target.getAttribute('data-next-level'))
                 || ((lastView?.preview?.camp?.lots?.[lotId]?.building?.level || 1) + 1);
-            await enqueueCampOp({ v: 1, op: 'build-upgrade', lotId, buildingId, level: nextLevel }, '已开始升级');
+            const res = await enqueueCampOp({ v: 1, op: 'build-upgrade', lotId, buildingId, level: nextLevel }, '已开始升级');
+            if (res.ok) {
+                const pos = resolveLotMapCoords(lotId, lastView?.preview?.camp);
+                if (pos) roaming.nudgeActorToward({ actorId: 'lead', targetX: pos.x, targetY: Math.min(82, pos.y + 6), bubble: '扩建施工！' });
+            }
             return;
         }
         if (action === 'set-edict') {
@@ -155795,7 +156199,7 @@ function createCampPanel({
                       </div>
                     `;
                 }).join('')
-                : '<div class="igs-camp-reason">暂无施工人员</div>';
+                : '<div class="igs-camp-muted-note">待派工</div>';
 
             const assignBar = candidates.length
                 ? `
@@ -155862,7 +156266,7 @@ function createCampPanel({
                           </div>
                         `;
                     }).join('')
-                    : '<div class="igs-camp-reason">暂无值守</div>';
+                    : '<div class="igs-camp-muted-note">空岗</div>';
 
                 const assignBar = activeWorkers.length < slots && candidates.length
                     ? `
@@ -156024,7 +156428,7 @@ function createCampPanel({
                 <div class="igs-camp-reason" style="color:#ffd8cc;">${escapeHtml(inc.summary)}</div>
                 <div class="igs-camp-kv-row">
                   <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="incident-combat" data-incident-id="${escapeHtml(inc.id)}">武力平息</button>
-                  <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="incident-resolve" data-incident-id="${escapeHtml(inc.id)}">压制归档</button>
+                  <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="incident-resolve" data-incident-id="${escapeHtml(inc.id)}">强行压制</button>
                 </div>
               </div>
             `).join('')
@@ -156039,32 +156443,32 @@ function createCampPanel({
           ${incidentBlock}
           ${raidBlock}
           <div class="igs-camp-section" data-camp-edict-section="1" data-active-edict="${escapeHtml(activeEdict.id)}">
-            <div class="igs-camp-section-head" style="padding-bottom:0;border-bottom:0;">
+            <div class="igs-camp-section-head">
               <div class="igs-camp-section-title">
                 ${uiArtImg('morale', 20, 'igs-camp-head-art')}
-                <span>法令 · ${escapeHtml(activeEdict.name)}</span>
+                <span>营地法令</span>
               </div>
-              <div class="igs-camp-kv-row">${edictButtons}</div>
+              <span class="igs-camp-tag" data-tone="accent">${escapeHtml(activeEdict.name)}</span>
             </div>
+            <div class="igs-camp-edict-bar">${edictButtons}</div>
           </div>
         `;
     }
 
     function renderPendingDrawerHtml(view) {
-        const items = Array.isArray(view.pendingItems) ? view.pendingItems : [];
-        const rows = items.length
-            ? items.map((item) => `
-              <div class="igs-camp-pending-item" data-camp-pending-id="${escapeHtml(item.id)}">
-                <span>${escapeHtml(formatPendingOpLabel(item.op, view.config))}</span>
-                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="remove-draft" data-draft-id="${escapeHtml(item.id)}">撤销</button>
-              </div>
-            `).join('')
-            : '<div class="igs-camp-kv-row"><span class="igs-camp-tag">无</span></div>';
+        const userItems = filterReversibleCampPendingItems(view.pendingItems);
+        if (!userItems.length) return '';
+        const rows = userItems.map((item) => `
+          <div class="igs-camp-pending-item" data-camp-pending-id="${escapeHtml(item.id)}">
+            <span>${escapeHtml(formatPendingOpLabel(item.op, view.config))}</span>
+            <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="remove-draft" data-draft-id="${escapeHtml(item.id)}">撤回</button>
+          </div>
+        `).join('');
 
         return `
-          <div class="igs-camp-pending-drawer" data-camp-pending-count="${items.length}">
+          <div class="igs-camp-pending-drawer" data-camp-pending-count="${userItems.length}">
             <div class="igs-camp-pending-head">
-              <span class="igs-camp-section-title">待归档（${items.length}）</span>
+              <span class="igs-camp-section-title">本轮调整（${userItems.length}）</span>
             </div>
             <div class="igs-camp-pending-list">${rows}</div>
           </div>
@@ -156089,7 +156493,7 @@ function createCampPanel({
         const activeExps = Object.values(preview?.expeditions?.byId || {}).filter((e) => e.status === 'active');
         const chronicles = Array.isArray(preview?.chronicles) ? [...preview.chronicles].reverse() : [];
         const turns = Array.isArray(snapshot?.turns) ? [...snapshot.turns].reverse() : [];
-        const pendingCount = Array.isArray(view.pendingItems) ? view.pendingItems.length : 0;
+        const pendingCount = filterReversibleCampPendingItems(view.pendingItems).length;
 
         // 保持已选队员列表仅包含当前在营成员
         const validSelected = selectedExpSquad.filter((id) => !outIds.has(id) && byId[id]?.status === 'member');
@@ -156149,25 +156553,33 @@ function createCampPanel({
             }).join('')
             : '<div class="igs-camp-kv-row"><span class="igs-camp-tag">无进行中探险</span></div>';
 
-        const destCards = destinations.map((d) => `
-          <div class="igs-camp-report-card" data-dest-card="${escapeHtml(d.id)}">
-            <div class="igs-camp-section-head">
-              <span class="igs-camp-section-title">${escapeHtml(d.name)}</span>
-              <span class="igs-camp-tag" data-tone="${d.danger === 'low' ? 'good' : (d.danger === 'medium' ? 'accent' : 'bad')}">${escapeHtml(d.danger)} · ${d.travelSlots || 1}段</span>
+        const dangerLabelMap = { low: '低危', medium: '中危', high: '高危', extreme: '极危' };
+        const destCards = destinations.map((d) => {
+            const bgUrl = getDestinationBgUrl(d.id, d.name);
+            return `
+          <div class="igs-camp-report-card igs-camp-dest-card" data-dest-card="${escapeHtml(d.id)}" data-danger="${escapeHtml(d.danger || 'medium')}" style="background-image:url('${escapeHtml(bgUrl)}')">
+            <div class="igs-camp-dest-scrim" aria-hidden="true"></div>
+            <div class="igs-camp-dest-top">
+              <span class="igs-camp-tag" data-tone="${d.danger === 'low' ? 'good' : (d.danger === 'medium' ? 'accent' : 'bad')}">${escapeHtml(dangerLabelMap[d.danger] || d.danger || '中危')} · ${d.travelSlots || 1}段</span>
             </div>
-            <div class="igs-camp-kv-row">
-              <button
-                type="button"
-                class="igs-camp-btn"
-                data-variant="primary"
-                data-size="sm"
-                data-camp-action="exp-depart-squad"
-                data-dest-id="${escapeHtml(d.id)}"
-                ${validSelected.length ? '' : 'disabled'}
-              >集结出发 · ${escapeHtml(selectedModeLabel)}</button>
+            <div class="igs-camp-dest-bottom">
+              <div class="igs-camp-dest-name">${escapeHtml(d.name)}</div>
+              ${d.desc || d.summary ? `<div class="igs-camp-dest-sub">${escapeHtml(d.desc || d.summary)}</div>` : ''}
+              <div class="igs-camp-kv-row" style="margin-top:6px;">
+                <button
+                  type="button"
+                  class="igs-camp-btn"
+                  data-variant="primary"
+                  data-size="sm"
+                  data-camp-action="exp-depart-squad"
+                  data-dest-id="${escapeHtml(d.id)}"
+                  ${validSelected.length ? '' : 'disabled'}
+                >集结出发 · ${escapeHtml(selectedModeLabel)}</button>
+              </div>
             </div>
           </div>
-        `).join('');
+        `;
+        }).join('');
 
         const chronicleCards = chronicles.length
             ? chronicles.slice(0, 12).map((c) => {
@@ -156227,42 +156639,48 @@ function createCampPanel({
                       <span class="igs-camp-section-title">第 #${t.ordinal} 轮</span>
                       <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-report" data-turn-ordinal="${t.ordinal}">阅读</button>
                     </div>
-                    <div class="igs-camp-reason">${escapeHtml(excerpt || '已归档')}</div>
+                    <div class="igs-camp-report-excerpt">${escapeHtml(excerpt || '记录封存')}</div>
                   </div>
                 `;
             }).join('')
             : '<div class="igs-camp-kv-row"><span class="igs-camp-tag">暂无报告</span></div>';
 
         return `
-          <div class="igs-camp-hub-scroll">
-            <div class="igs-camp-section">
-              <div class="igs-camp-section-head">
-                <span class="igs-camp-section-title">探险派遣</span>
-                <span class="igs-camp-tag" data-tone="accent">${escapeHtml(selectedModeLabel)}</span>
+          <div class="igs-camp-hub-scroll igs-camp-hub-backdrop">
+            <div class="igs-camp-warroom">
+              <div class="igs-camp-warroom-col">
+                <div class="igs-camp-section">
+                  <div class="igs-camp-section-head">
+                    <span class="igs-camp-section-title">${expeditionIconImg(20, 'igs-camp-head-art')} <span>探险派遣</span></span>
+                    <span class="igs-camp-tag" data-tone="accent">${escapeHtml(selectedModeLabel)}</span>
+                  </div>
+                  <div class="igs-camp-squad-bar" data-camp-squad-bar>${squadPickerHtml}</div>
+                  <div class="igs-camp-dest-grid">${destCards}</div>
+                </div>
+                <div class="igs-camp-section">
+                  <div class="igs-camp-section-head">
+                    <span class="igs-camp-section-title">${uiArtImg('shield', 20, 'igs-camp-head-art')} <span>进行中探险</span></span>
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="sync-and-open-reader">${pendingCount > 0 ? `巡视据点 (${pendingCount})` : '进入剧情'}</button>
+                  </div>
+                  <div class="igs-camp-stack-list">${activeExpHtml}</div>
+                </div>
               </div>
-              <div class="igs-camp-squad-bar" data-camp-squad-bar>${squadPickerHtml}</div>
-              <div class="igs-camp-hub-grid">${destCards}</div>
-            </div>
-            <div class="igs-camp-section">
-              <div class="igs-camp-section-head">
-                <span class="igs-camp-section-title">进行中探险</span>
-                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="sync-and-open-reader">${pendingCount > 0 ? `同步 (${pendingCount})` : '进入剧情'}</button>
+              <div class="igs-camp-warroom-col">
+                <div class="igs-camp-section">
+                  <div class="igs-camp-section-head">
+                    <span class="igs-camp-section-title">${uiArtImg('morale', 20, 'igs-camp-head-art')} <span>营地纪要</span></span>
+                    <span class="igs-camp-tag">${chronicles.length} 条</span>
+                  </div>
+                  <div class="igs-camp-stack-list">${chronicleCards}</div>
+                </div>
+                <div class="igs-camp-section">
+                  <div class="igs-camp-section-head">
+                    <span class="igs-camp-section-title">${shelterCrestImg(20, 'igs-camp-head-art')} <span>历史卷宗</span></span>
+                    <span class="igs-camp-tag">${turns.length} 份</span>
+                  </div>
+                  <div class="igs-camp-stack-list">${reportCards}</div>
+                </div>
               </div>
-              ${activeExpHtml}
-            </div>
-            <div class="igs-camp-section">
-              <div class="igs-camp-section-head">
-                <span class="igs-camp-section-title">营地纪要</span>
-                <span class="igs-camp-tag">${chronicles.length} 条</span>
-              </div>
-              <div class="igs-camp-hub-grid">${chronicleCards}</div>
-            </div>
-            <div class="igs-camp-section">
-              <div class="igs-camp-section-head">
-                <span class="igs-camp-section-title">历史卷宗</span>
-                <span class="igs-camp-tag">${turns.length} 份</span>
-              </div>
-              <div class="igs-camp-hub-grid">${reportCards}</div>
             </div>
           </div>
         `;
@@ -156277,13 +156695,20 @@ function createCampPanel({
         const buildMap = { slim: '偏瘦', average: '匀称', stocky: '壮硕' };
         const statusMap = { member: '在营', wild: '暂居', hostile: '敌对', dead: '阵亡', unmet: '未结识' };
 
-        const cards = survs.map((s) => {
+        if (!selectedSurvivorId || !preview?.survivors?.byId?.[selectedSurvivorId]) {
+            const firstCompanion = survs.find((s) => s && s.id !== 'lead');
+            selectedSurvivorId = activeChatSurvivorId || firstCompanion?.id || survs[0]?.id || null;
+        }
+        const activeSurv = (selectedSurvivorId && preview?.survivors?.byId?.[selectedSurvivorId]) || survs[0] || null;
+
+        const rosterCards = survs.map((s) => {
             const imgUrl = portraitUrls.get(s.id) || '';
             const hTxt = heightMap[s.recipe?.body?.height] || '中等';
             const bTxt = buildMap[s.recipe?.body?.build] || '匀称';
             const isOut = outIds.has(s.id);
             const stTxt = isOut ? '探险中' : (statusMap[s.status] || s.status);
             const favor = s.dims?.好感 ?? 0;
+            const favorPct = Math.max(0, Math.min(100, Math.round(Number(favor) || 0)));
             const woundsCount = Array.isArray(s.wounds) ? s.wounds.length : 0;
             const woundBadge = woundsCount > 0
                 ? `<span class="igs-camp-tag" data-tone="bad" title="${escapeHtml(s.wounds.map((w) => w?.label || w).filter(Boolean).join('、'))}">负伤×${woundsCount}</span>`
@@ -156291,31 +156716,85 @@ function createCampPanel({
             const canChat = s.id !== 'lead' && !isOut && (s.status === 'member' || s.status === 'wild');
             const traitProfile = s.id !== 'lead' ? deriveNpcBehaviorProfile(s, preview) : null;
             const traitLine = traitProfile?.traitLabels?.length
-                ? `<div class="igs-camp-chr-tags" style="margin-top:2px;">${traitProfile.traitLabels.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}</div>`
+                ? `<div class="igs-camp-chr-tags">${traitProfile.traitLabels.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}</div>`
                 : '';
+            const assignedPost = preview?.camp?.assignments?.[s.id] || '';
+            const postLabel = assignedPost
+                ? (assignedPost.startsWith('build:') ? '施工中' : '岗位值守')
+                : (isOut ? '外出探险' : '自由活动');
+            const isSelected = activeSurv && activeSurv.id === s.id;
             return `
-              <div class="igs-camp-surv-card" data-surv-card="${escapeHtml(s.id)}">
-                <img class="igs-camp-surv-portrait" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(s.name)}" />
-                <div style="display:flex;flex-direction:column;gap:5px;min-width:0;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
-                    <strong style="font-size:13.5px;">${escapeHtml(s.name)}</strong>
-                    <span style="display:inline-flex;align-items:center;gap:4px;">
+              <div class="igs-camp-surv-card" data-surv-card="${escapeHtml(s.id)}" data-is-lead="${s.id === 'lead' ? '1' : '0'}" data-selected="${isSelected ? '1' : '0'}">
+                <button type="button" class="igs-camp-surv-select-hit" data-camp-action="select-survivor" data-survivor-id="${escapeHtml(s.id)}" aria-label="检视 ${escapeHtml(s.name)}">
+                  <div class="igs-camp-surv-portrait-wrap">
+                    <img class="igs-camp-surv-portrait" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(s.name)}" />
+                    <span class="igs-camp-surv-duty-pill">${escapeHtml(postLabel)}</span>
+                  </div>
+                </button>
+                <div class="igs-camp-surv-body">
+                  <div class="igs-camp-surv-head">
+                    <button type="button" class="igs-camp-surv-name-btn" data-camp-action="select-survivor" data-survivor-id="${escapeHtml(s.id)}">
+                      <strong class="igs-camp-surv-name">${escapeHtml(s.name)}</strong>
+                      <span class="igs-camp-surv-role">${escapeHtml(s.roleTitle || (s.id === 'lead' ? '营地领袖' : '幸存者'))}</span>
+                    </button>
+                    <span class="igs-camp-surv-badges">
                       ${woundBadge}
                       <span class="igs-camp-tag" data-tone="${isOut ? 'accent' : (s.status === 'member' ? 'good' : 'accent')}">${escapeHtml(stTxt)}</span>
                     </span>
                   </div>
-                  <div class="igs-camp-reason">${escapeHtml(s.roleTitle || '幸存者')} · ${hTxt}/${bTxt}${s.id !== 'lead' ? ` · 好感 ${favor}` : ''}</div>
+                  <div class="igs-camp-surv-meta">${hTxt} · ${bTxt}${s.id === 'lead' ? ' · 营长核心' : ''}</div>
+                  ${s.id !== 'lead' ? `
+                    <div class="igs-camp-favor-row">
+                      <span class="igs-camp-favor-label">信任</span>
+                      <span class="igs-camp-favor-bar"><span class="igs-camp-favor-fill" style="width:${favorPct}%"></span></span>
+                      <span class="igs-camp-favor-val">${favor}</span>
+                    </div>
+                  ` : ''}
                   ${traitLine}
-                  <div class="igs-camp-kv-row" style="margin-top:auto;">
-                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-sprite-editor" data-survivor-id="${escapeHtml(s.id)}">立绘</button>
+                  <div class="igs-camp-kv-row igs-camp-surv-actions">
                     ${canChat ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(s.id)}" data-location-label="营火旁" ${leadAway ? 'disabled title="主角外出探险中"' : ''}>互动</button>` : ''}
-                    ${canChat ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="主角外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起' : '私聊'}</button>` : ''}
-                    ${s.status === 'wild' ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(s.id)}">招募</button>` : ''}
+                    ${canChat ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="主角外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起私聊' : '私聊'}</button>` : ''}
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-sprite-editor" data-survivor-id="${escapeHtml(s.id)}">立绘定制</button>
+                    ${s.status === 'wild' ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(s.id)}">招募</button>` : ''}
                   </div>
                 </div>
               </div>
             `;
         }).join('');
+
+        let spotlightHtml = '';
+        if (activeSurv) {
+            const spUrl = portraitUrls.get(activeSurv.id) || '';
+            const spOut = outIds.has(activeSurv.id);
+            const spSt = spOut ? '探险中' : (statusMap[activeSurv.status] || activeSurv.status);
+            const spCanChat = activeSurv.id !== 'lead' && !spOut && (activeSurv.status === 'member' || activeSurv.status === 'wild');
+            const spFavor = activeSurv.dims?.好感 ?? 0;
+            const spTraits = activeSurv.id !== 'lead' ? (deriveNpcBehaviorProfile(activeSurv, preview)?.traitLabels || []) : ['据点核心', '指挥决策'];
+            spotlightHtml = `
+              <div class="igs-camp-op-stage">
+                <div class="igs-camp-op-watermark" aria-hidden="true">${escapeHtml(activeSurv.name)}</div>
+                <div class="igs-camp-op-figure-wrap">
+                  ${spUrl ? `<img class="igs-camp-op-figure" src="${escapeHtml(spUrl)}" alt="${escapeHtml(activeSurv.name)}" />` : ''}
+                </div>
+                <div class="igs-camp-op-overlay">
+                  <div class="igs-camp-op-id">
+                    <span class="igs-camp-op-role">${escapeHtml(activeSurv.roleTitle || (activeSurv.id === 'lead' ? '营地领袖' : '幸存者'))}</span>
+                    <h3 class="igs-camp-op-name">${escapeHtml(activeSurv.name)}</h3>
+                  </div>
+                  <div class="igs-camp-op-stats">
+                    <span class="igs-camp-tag" data-tone="${spOut ? 'accent' : 'good'}">${escapeHtml(spSt)}</span>
+                    ${activeSurv.id !== 'lead' ? `<span class="igs-camp-tag" data-tone="accent">好感 ${spFavor}</span>` : ''}
+                    ${spTraits.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}
+                  </div>
+                  <div class="igs-camp-op-actions">
+                    ${spCanChat ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-survivor" data-survivor-id="${escapeHtml(activeSurv.id)}" data-location-label="营火旁" ${leadAway ? 'disabled' : ''}>当面互动</button>` : ''}
+                    ${spCanChat ? `<button type="button" class="igs-camp-btn" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(activeSurv.id)}" ${leadAway ? 'disabled' : ''}>${activeChatSurvivorId === activeSurv.id ? '收起私聊' : '发起私聊'}</button>` : ''}
+                    <button type="button" class="igs-camp-btn" data-camp-action="open-sprite-editor" data-survivor-id="${escapeHtml(activeSurv.id)}">调整立绘</button>
+                  </div>
+                </div>
+              </div>
+            `;
+        }
 
         let chatBoxHtml = '';
         if (!leadAway && activeChatSurvivorId && preview?.survivors?.byId?.[activeChatSurvivorId]) {
@@ -156326,10 +156805,10 @@ function createCampPanel({
               <div class="igs-camp-chat-box" data-camp-npc-chat="${escapeHtml(activeChatSurvivorId)}">
                 <div class="igs-camp-section-head">
                   <span class="igs-camp-section-title">私聊 · ${escapeHtml(targetSurv.name)}</span>
-                  <span class="igs-camp-tag">好感 ${targetSurv.dims?.好感 ?? 0}</span>
+                  <span class="igs-camp-tag" data-tone="accent">好感 ${targetSurv.dims?.好感 ?? 0}</span>
                 </div>
                 <div class="igs-camp-chat-log">
-                  ${msgs.length ? msgs.map((m) => `<div><strong>${m.role === 'user' ? '你' : escapeHtml(targetSurv.name)}：</strong>${escapeHtml(m.text)}</div>`).join('') : ''}
+                  ${msgs.length ? msgs.map((m) => `<div class="igs-camp-chat-msg" data-role="${m.role === 'user' ? 'user' : 'npc'}"><strong>${m.role === 'user' ? '你' : escapeHtml(targetSurv.name)}：</strong>${escapeHtml(m.text)}</div>`).join('') : ''}
                 </div>
                 <div style="display:flex;gap:8px;">
                   <input type="text" class="igs-camp-chat-input" data-camp-chat-input value="${escapeHtml(chatDraftText)}" placeholder="对 ${escapeHtml(targetSurv.name)} 说点什么…" />
@@ -156340,15 +156819,18 @@ function createCampPanel({
         }
 
         return `
-          <div class="igs-camp-hub-scroll">
-            ${leadAway ? '<div class="igs-camp-warn-strip">主角外出探险中，暂无法与营地成员互动。</div>' : ''}
-            ${chatBoxHtml}
-            <div class="igs-camp-section">
-              <div class="igs-camp-section-head">
-                <span class="igs-camp-section-title">营地成员</span>
-                <span class="igs-camp-tag">${survs.length} 人</span>
+          <div class="igs-camp-op-hall">
+            ${spotlightHtml}
+            <div class="igs-camp-op-roster-col">
+              ${leadAway ? '<div class="igs-camp-warn-strip">主角外出探险中</div>' : ''}
+              ${chatBoxHtml}
+              <div class="igs-camp-section" style="flex:1 1 auto;">
+                <div class="igs-camp-section-head">
+                  <span class="igs-camp-section-title">${uiArtImg('people', 20, 'igs-camp-head-art')} <span>在册成员</span></span>
+                  <span class="igs-camp-tag" data-tone="accent">${survs.length} 人</span>
+                </div>
+                <div class="igs-camp-surv-grid">${rosterCards || '<span class="igs-camp-tag">无</span>'}</div>
               </div>
-              <div class="igs-camp-hub-grid">${cards || '<span class="igs-camp-tag">无</span>'}</div>
             </div>
           </div>
         `;
@@ -156364,15 +156846,15 @@ function createCampPanel({
         return `
           <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}">
             <div class="igs-camp-event-modal">
-              <div class="igs-camp-section-head" style="padding:10px 14px;background:rgba(16,14,11,0.9);border-bottom:1px solid #4a4236;">
+              <div class="igs-camp-section-head igs-camp-modal-head">
                 <div class="igs-camp-section-title">
                   <span class="igs-camp-tag" data-tone="${kindTone}">${escapeHtml(kindLabel)}</span>
                   <span>${escapeHtml(ev.title)}</span>
                 </div>
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">× 关闭</button>
               </div>
-              <div style="padding:14px;display:flex;flex-direction:column;gap:12px;">
-                <div style="font-size:13px;line-height:1.55;color:#f1e6d2;">${escapeHtml(ev.summary)}</div>
+              <div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
+                <div style="font-size:13.5px;line-height:1.65;color:#e2e8f0;">${escapeHtml(ev.summary)}</div>
                 <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
                   <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">不管了</button>
@@ -156438,7 +156920,7 @@ function createCampPanel({
         return `
           <div class="igs-camp-interact-backdrop" data-camp-interact-modal="1" data-target-id="${escapeHtml(targetSurv.id)}">
             <div class="igs-camp-interact-modal">
-              <div class="igs-camp-section-head" style="padding:9px 14px;background:rgba(16,14,11,0.88);border-bottom:1px solid #4a4236;">
+              <div class="igs-camp-section-head igs-camp-modal-head">
                 <div class="igs-camp-section-title">
                   <span>${escapeHtml(targetSurv.name)}</span>
                   <span class="igs-camp-tag" data-tone="accent">${escapeHtml(interactState.locationLabel || '营地')}</span>
@@ -156476,7 +156958,7 @@ function createCampPanel({
               <div class="igs-camp-shell">
                 <div class="igs-camp-header">
                   <div class="igs-camp-title-row">
-                    <span class="igs-camp-hazard-bar"></span>
+                    ${shelterCrestImg(28, 'igs-camp-crest')}
                     <h2 class="igs-camp-title">据点主界面</h2>
                   </div>
                   <button type="button" class="igs-camp-btn" data-camp-action="close">× 收起</button>
@@ -156557,8 +157039,10 @@ function createCampPanel({
                           ledExpeditionUiState: ledExpeditionUiObj,
                           delegatedProgressMap: delegatedTimers,
                           specialEvents: activeSpecialEvents,
+                          activeHandlingEvent,
                           getActorPosition: roaming.getActorPosition,
                           isLeadAway: leadAway,
+                          quest,
                       })}
                     </div>
                     <div class="igs-camp-side-pane">
@@ -156579,11 +157063,19 @@ function createCampPanel({
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}">
             <div class="igs-camp-header">
               <div class="igs-camp-title-row">
-                <span class="igs-camp-hazard-bar"></span>
-                <h2 class="igs-camp-title">${escapeHtml(campTitle)}</h2>
-                <span class="igs-camp-clock-badge">第 ${clock.day} 天 · ${escapeHtml(slotName)}</span>
-                <span class="igs-camp-explore-tag" data-busy="${isExploreBusy ? '1' : '0'}"><span class="igs-camp-status-dot"></span>${isRecovery ? '待恢复' : (isExploreBusy ? '探索中 · 建设可用' : '即时演算')}</span>
-                ${pendingBackfill > 0 ? `<span class="igs-camp-tag" data-tone="accent" data-camp-backfill-badge="${pendingBackfill}" title="上一轮正文已发布，正在后台按锚点回填表格；可直接继续下一轮">后台填表 ×${pendingBackfill}</span>` : ''}
+                ${shelterCrestImg(30, 'igs-camp-crest')}
+                <div class="igs-camp-title-meta">
+                  <h2 class="igs-camp-title">${escapeHtml(campTitle)}</h2>
+                  <div class="igs-camp-title-badges">
+                    <span class="igs-camp-clock-badge">第 ${clock.day} 天 · ${escapeHtml(slotName)}</span>
+                    <span class="igs-camp-explore-tag" data-busy="${isExploreBusy ? '1' : '0'}"><span class="igs-camp-status-dot"></span>${isRecovery ? '局势待定' : (isExploreBusy ? '探索中 · 建设可用' : '营地运转')}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="igs-camp-tabs">
+                <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="build" data-active="${activeTab === 'build' ? '1' : '0'}">${shelterCrestImg(16, 'igs-camp-tab-art')}<span>据点</span></button>
+                <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="expedition" data-active="${activeTab === 'expedition' ? '1' : '0'}">${expeditionIconImg(16, 'igs-camp-tab-art')}<span>探索</span><em class="igs-tab-count">${turnCount}</em></button>
+                <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="${activeTab === 'survivors' ? '1' : '0'}">${uiArtImg('people', 16, 'igs-camp-tab-art')}<span>成员</span><em class="igs-tab-count">${survCount}</em></button>
               </div>
               <div class="igs-camp-header-actions">
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="clock-advance" data-steps="1" data-reason="营地休整">休整 +1</button>
@@ -156593,17 +157085,7 @@ function createCampPanel({
               </div>
             </div>
 
-            <div class="igs-camp-subbar">
-              <div class="igs-camp-tabs">
-                <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="build" data-active="${activeTab === 'build' ? '1' : '0'}">据点</button>
-                <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="expedition" data-active="${activeTab === 'expedition' ? '1' : '0'}">探索 (${turnCount})</button>
-                <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="${activeTab === 'survivors' ? '1' : '0'}">成员 (${survCount})</button>
-              </div>
-              <div class="igs-camp-quest-strip">
-                <span class="igs-camp-tag" data-tone="accent">${escapeHtml(quest.tag)}</span>
-                <span>${escapeHtml(quest.title)}</span>
-              </div>
-            </div>
+            ${mainBodyHtml}
 
             <div class="igs-camp-hud">
               <div class="igs-camp-metrics">
@@ -156627,7 +157109,6 @@ function createCampPanel({
               <div class="igs-camp-resources">${resourceChips}</div>
             </div>
 
-            ${mainBodyHtml}
             ${interactModalHtml}
             ${specialEventModalHtml}
 
@@ -156637,9 +157118,17 @@ function createCampPanel({
 
         if (isOpen && activeTab === 'build') {
             const stage = el.querySelector('[data-camp-ring-stage]');
-            if (stage) roaming.start(stage);
+            if (stage) {
+                stage.setAttribute('data-cam-3d', camp3d.isCamera3d() ? '1' : '0');
+                roaming.start(stage);
+            }
         } else {
             roaming.stop();
+        }
+        if (isOpen) {
+            camp3d.attach(el);
+        } else {
+            camp3d.detach();
         }
     }
 
@@ -156657,7 +157146,7 @@ function createCampPanel({
         launcher.setAttribute('data-camp-unlocked', unlocked ? '1' : '0');
         const badge = launcher.querySelector('[data-camp-launcher-badge]');
         if (!badge) return;
-        const count = lastView?.pendingItems?.length || 0;
+        const count = filterReversibleCampPendingItems(lastView?.pendingItems).length;
         if (unlocked && count > 0) {
             badge.textContent = `${count}`;
             badge.style.display = '';
@@ -156681,7 +157170,7 @@ function createCampPanel({
         launcher.setAttribute('data-survival-camp-launcher', '1');
         launcher.style.display = 'none';
         launcher.setAttribute('data-camp-unlocked', '0');
-        launcher.innerHTML = `${uiArtImg('camp', 18, 'igs-camp-hud-art')}<span>营地部署</span><span class="igs-camp-launcher-badge" data-camp-launcher-badge style="display:none"></span>`;
+        launcher.innerHTML = `${shelterCrestImg(20, 'igs-camp-hud-art')}<span>营地部署</span><span class="igs-camp-launcher-badge" data-camp-launcher-badge style="display:none"></span>`;
         launcher.addEventListener('click', () => { void toggle(); });
         host.appendChild(launcher);
         updateLauncherBadge();
@@ -156760,6 +157249,7 @@ function createCampPanel({
         isOpen = false;
         interactState = null;
         roaming.stop();
+        camp3d.detach();
         if (root) root.setAttribute('data-open', '0');
         return { ok: true };
     }
@@ -156800,6 +157290,7 @@ function createCampPanel({
         activeEventModalId = null;
         for (const expId of Array.from(delegatedTimers.keys())) clearDelegatedTimer(expId);
         roaming.destroy();
+        camp3d.destroy();
         if (toastTimer != null) clearTimeout(toastTimer);
         if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } }
         if (typeof offDrafts === 'function') { try { offDrafts(); } catch { /* ignore */ } }
@@ -157159,179 +157650,6 @@ __igsDefine(exports, "buildQuickGreeting", () => buildQuickGreeting);
 __igsDefine(exports, "buildAmbientChatter", () => buildAmbientChatter);
 __igsDefine(exports, "buildDeepInteractionPrompt", () => buildDeepInteractionPrompt);
 });
-__igsRegister("src/visual/survival/camp-panel-icons.js", function(module, exports, require) {
-// 营地面板 2.5D/3D 等距模型与游戏美术素材表（WebP 厚涂与 3D 预渲染等距模型，零 SVG 简笔画）。
-// 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
-
-const CAMP_ART_FILES = Object.freeze({
-    // 2.5D 等距废土营地地形底图（16:9 宽视角）
-    isoTerrain: new URL('./survival-camp/iso-terrain.webp', import.meta.url).href,
-    terrain: new URL('./survival-camp/terrain-map.webp', import.meta.url).href,
-
-    // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
-    isoHearthLv1: new URL('./survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
-    isoHearthLv2: new URL('./survival-camp/iso-hearth-lv2.webp', import.meta.url).href,
-    isoTentLv1: new URL('./survival-camp/iso-tent-lv1.webp', import.meta.url).href,
-    isoTentLv2: new URL('./survival-camp/iso-tent-lv2.webp', import.meta.url).href,
-    isoWellLv1: new URL('./survival-camp/iso-well-lv1.webp', import.meta.url).href,
-    isoWellLv2: new URL('./survival-camp/iso-well-lv2.webp', import.meta.url).href,
-    isoGardenLv1: new URL('./survival-camp/iso-garden-lv1.webp', import.meta.url).href,
-    isoGardenLv2: new URL('./survival-camp/iso-garden-lv2.webp', import.meta.url).href,
-    isoSalvageLv1: new URL('./survival-camp/iso-salvage-lv1.webp', import.meta.url).href,
-    isoSalvageLv2: new URL('./survival-camp/iso-salvage-lv2.webp', import.meta.url).href,
-    isoMedicalLv1: new URL('./survival-camp/iso-medical-lv1.webp', import.meta.url).href,
-    isoMedicalLv2: new URL('./survival-camp/iso-medical-lv2.webp', import.meta.url).href,
-    isoWallLv1: new URL('./survival-camp/iso-wall-lv1.webp', import.meta.url).href,
-    isoWallLv2: new URL('./survival-camp/iso-wall-lv2.webp', import.meta.url).href,
-    isoWatchtowerLv1: new URL('./survival-camp/iso-watchtower-lv1.webp', import.meta.url).href,
-    isoWatchtowerLv2: new URL('./survival-camp/iso-watchtower-lv2.webp', import.meta.url).href,
-    isoWorkshopLv1: new URL('./survival-camp/iso-workshop-lv1.webp', import.meta.url).href,
-    isoWorkshopLv2: new URL('./survival-camp/iso-workshop-lv2.webp', import.meta.url).href,
-    isoConstruction: new URL('./survival-camp/iso-construction.webp', import.meta.url).href,
-    isoLockedPad: new URL('./survival-camp/iso-locked-pad.webp', import.meta.url).href,
-
-    // 旧版建筑缩略图保留兜底兼容
-    core: new URL('./survival-camp/b-core.webp', import.meta.url).href,
-    shelter: new URL('./survival-camp/b-shelter.webp', import.meta.url).href,
-    well: new URL('./survival-camp/b-well.webp', import.meta.url).href,
-    garden: new URL('./survival-camp/b-garden.webp', import.meta.url).href,
-    medical: new URL('./survival-camp/b-medical.webp', import.meta.url).href,
-    wall: new URL('./survival-camp/b-wall.webp', import.meta.url).href,
-    defense: new URL('./survival-camp/b-defense.webp', import.meta.url).href,
-    facility: new URL('./survival-camp/b-facility.webp', import.meta.url).href,
-
-    // 资源道具图标
-    food: new URL('./survival-camp/res-food.webp', import.meta.url).href,
-    water: new URL('./survival-camp/res-water.webp', import.meta.url).href,
-    wood: new URL('./survival-camp/res-wood.webp', import.meta.url).href,
-    scrap: new URL('./survival-camp/res-scrap.webp', import.meta.url).href,
-    medicine: new URL('./survival-camp/res-medicine.webp', import.meta.url).href,
-    power: new URL('./survival-camp/res-power.webp', import.meta.url).href,
-
-    // HUD 指标与地块状态
-    morale: new URL('./survival-camp/ui-morale.webp', import.meta.url).href,
-    shield: new URL('./survival-camp/ui-defense.webp', import.meta.url).href,
-    bed: new URL('./survival-camp/ui-beds.webp', import.meta.url).href,
-    empty: new URL('./survival-camp/tile-empty.webp', import.meta.url).href,
-    lock: new URL('./survival-camp/tile-locked.webp', import.meta.url).href,
-    hammer: new URL('./survival-camp/ui-build.webp', import.meta.url).href,
-    people: new URL('./survival-camp/ui-worker.webp', import.meta.url).href,
-});
-
-function escapeAttr(text) {
-    return String(text ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/"/g, '&quot;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-}
-function getTerrainMapUrl() {
-    return CAMP_ART_FILES.isoTerrain;
-}
-function getIsoTerrainUrl() {
-    return CAMP_ART_FILES.isoTerrain;
-}
-function getConstructionIsoUrl() {
-    return CAMP_ART_FILES.isoConstruction;
-}
-function getLockedPadIsoUrl() {
-    return CAMP_ART_FILES.isoLockedPad;
-}
-
-// 统一解析 9 类建筑对应的语义键（供 3D 模型素材表与运行动画共用）
-function resolveBuildingKind(buildingId, category = 'facility') {
-    const id = String(buildingId || '').toLowerCase();
-    const cat = String(category || 'facility').toLowerCase();
-    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return 'hearth';
-    if (id.includes('well') || id.includes('water') || id.includes('pump')) return 'well';
-    if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return 'garden';
-    if (id.includes('salvage') || id.includes('lumber') || id.includes('wood') || id.includes('shed')) return 'salvage';
-    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return 'medical';
-    if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return 'wall';
-    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return 'watchtower';
-    if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return 'tent';
-    if (id.includes('workshop') || id.includes('craft') || id.includes('forge') || id.includes('bench') || cat === 'facility') return 'workshop';
-    if (cat === 'production') return 'salvage';
-    return 'workshop';
-}
-
-const ISO_BUILDING_BY_KIND = Object.freeze({
-    hearth: [CAMP_ART_FILES.isoHearthLv1, CAMP_ART_FILES.isoHearthLv2],
-    tent: [CAMP_ART_FILES.isoTentLv1, CAMP_ART_FILES.isoTentLv2],
-    well: [CAMP_ART_FILES.isoWellLv1, CAMP_ART_FILES.isoWellLv2],
-    garden: [CAMP_ART_FILES.isoGardenLv1, CAMP_ART_FILES.isoGardenLv2],
-    salvage: [CAMP_ART_FILES.isoSalvageLv1, CAMP_ART_FILES.isoSalvageLv2],
-    medical: [CAMP_ART_FILES.isoMedicalLv1, CAMP_ART_FILES.isoMedicalLv2],
-    wall: [CAMP_ART_FILES.isoWallLv1, CAMP_ART_FILES.isoWallLv2],
-    watchtower: [CAMP_ART_FILES.isoWatchtowerLv1, CAMP_ART_FILES.isoWatchtowerLv2],
-    workshop: [CAMP_ART_FILES.isoWorkshopLv1, CAMP_ART_FILES.isoWorkshopLv2],
-});
-
-// 按建筑 ID + 等级（Lv.1 / Lv.2+）精确返回透明背景 3D 等距模型 WebP
-function getBuildingIsoArtUrl(buildingId, level = 1, category = 'facility') {
-    const kind = resolveBuildingKind(buildingId, category);
-    const pair = ISO_BUILDING_BY_KIND[kind] || ISO_BUILDING_BY_KIND.workshop;
-    const lv = Math.max(1, Number(level) || 1);
-    return lv >= 2 ? pair[1] : pair[0];
-}
-
-// 详情卡/目录卡也直接使用对应等级的 3D 等距模型，方便升级前后直观对比
-function getBuildingArtUrl(buildingId, category = 'facility', level = 1) {
-    return getBuildingIsoArtUrl(buildingId, level, category);
-}
-function getResourceArtUrl(iconOrId) {
-    const key = String(iconOrId || '').toLowerCase();
-    if (key.includes('food') || key.includes('ration') || key.includes('meal')) return CAMP_ART_FILES.food;
-    if (key.includes('water') || key.includes('aqua')) return CAMP_ART_FILES.water;
-    if (key.includes('wood') || key.includes('lumber') || key.includes('timber')) return CAMP_ART_FILES.wood;
-    if (key.includes('scrap') || key.includes('iron') || key.includes('metal') || key.includes('steel')) return CAMP_ART_FILES.scrap;
-    if (key.includes('med') || key.includes('drug') || key.includes('herb')) return CAMP_ART_FILES.medicine;
-    if (key.includes('power') || key.includes('elec') || key.includes('energy') || key.includes('fuel') || key.includes('battery')) return CAMP_ART_FILES.power;
-    return CAMP_ART_FILES.scrap;
-}
-function getUiArtUrl(kind) {
-    const key = String(kind || '').toLowerCase();
-    if (key === 'camp') return CAMP_ART_FILES.isoHearthLv1;
-    if (CAMP_ART_FILES[key]) return CAMP_ART_FILES[key];
-    return CAMP_ART_FILES.facility;
-}
-
-function renderArtImg(src, size, cls = '', alt = '') {
-    const clsAttr = cls ? ` class="igs-camp-art-img ${escapeAttr(cls)}"` : ' class="igs-camp-art-img"';
-    return `<img${clsAttr} src="${escapeAttr(src)}" width="${size}" height="${size}" alt="${escapeAttr(alt)}" decoding="async" draggable="false">`;
-}
-function isoBuildingArtImg(buildingId, level = 1, category = 'facility', size = 124, cls = '', alt = '') {
-    return renderArtImg(getBuildingIsoArtUrl(buildingId, level, category), size, cls, alt);
-}
-function buildingArtImg(buildingId, category, size = 48, cls = '', level = 1) {
-    return renderArtImg(getBuildingArtUrl(buildingId, category, level), size, cls);
-}
-function tileArtImg(kind, size = 48, cls = '') {
-    const src = kind === 'locked' ? CAMP_ART_FILES.isoLockedPad : (kind === 'construction' ? CAMP_ART_FILES.isoConstruction : CAMP_ART_FILES.empty);
-    return renderArtImg(src, size, cls);
-}
-function resourceArtImg(iconOrId, size = 18, cls = '') {
-    return renderArtImg(getResourceArtUrl(iconOrId), size, cls);
-}
-function uiArtImg(name, size = 18, cls = '') {
-    return renderArtImg(getUiArtUrl(name), size, cls);
-}
-
-__igsDefine(exports, "getTerrainMapUrl", () => getTerrainMapUrl);
-__igsDefine(exports, "getIsoTerrainUrl", () => getIsoTerrainUrl);
-__igsDefine(exports, "getConstructionIsoUrl", () => getConstructionIsoUrl);
-__igsDefine(exports, "getLockedPadIsoUrl", () => getLockedPadIsoUrl);
-__igsDefine(exports, "resolveBuildingKind", () => resolveBuildingKind);
-__igsDefine(exports, "getBuildingIsoArtUrl", () => getBuildingIsoArtUrl);
-__igsDefine(exports, "getBuildingArtUrl", () => getBuildingArtUrl);
-__igsDefine(exports, "getResourceArtUrl", () => getResourceArtUrl);
-__igsDefine(exports, "getUiArtUrl", () => getUiArtUrl);
-__igsDefine(exports, "isoBuildingArtImg", () => isoBuildingArtImg);
-__igsDefine(exports, "buildingArtImg", () => buildingArtImg);
-__igsDefine(exports, "tileArtImg", () => tileArtImg);
-__igsDefine(exports, "resourceArtImg", () => resourceArtImg);
-__igsDefine(exports, "uiArtImg", () => uiArtImg);
-});
 __igsRegister("src/visual/survival/camp-panel-map.js", function(module, exports, require) {
 // 营地 2.5D 等距建筑视图渲染器：
 // - 采用 16:9 2.5D 等距废土据点原画底图（iso-terrain.webp）+ 透明 3D 等距建筑模型（含 Lv.1 / Lv.2 升级外观与施工脚手架）；
@@ -157566,8 +157884,10 @@ function renderRingMapHtml({
     ledExpeditionUiState = {},
     delegatedProgressMap = new Map(),
     specialEvents = [],
+    activeHandlingEvent = null,
     getActorPosition = null,
     isLeadAway = false,
+    quest = null,
 } = {}) {
     const bDefs = getBuildingDefsMap(config);
     const layout = computeIsoLayout(camp?.lots || {});
@@ -157576,9 +157896,7 @@ function renderRingMapHtml({
     const slotIdx = Number.isInteger(clock?.slot) ? clock.slot : (Number(clock?.slotIndex) || 0);
     const timePhase = slotIdx === 0 ? 'morning' : (slotIdx === 1 ? 'noon' : (slotIdx === 2 ? 'dusk' : 'night'));
 
-    const outerLockedOverlay = layout.maxRing > unlockedRing
-        ? '<div class="igs-camp-ring-lock-band" aria-hidden="true"><span class="igs-camp-ring-lock-tag">R2 未解锁</span></div>'
-        : '';
+    const outerLockedOverlay = '';
 
     const outOnExpIds = new Set();
     for (const exp of Array.isArray(activeExpeditions) ? activeExpeditions : []) {
@@ -157729,34 +158047,44 @@ function renderRingMapHtml({
     }).join('');
 
     const lotCoordLookup = new Map(layout.placed.map((p) => [p.lot.id, { x: p.xPct, y: p.yPct }]));
-    const eventBubblesHtml = (Array.isArray(specialEvents) ? specialEvents : []).map((ev) => {
+    const visibleEvents = Array.isArray(specialEvents) ? [...specialEvents] : [];
+    if (activeHandlingEvent && !visibleEvents.some((e) => e && e.id === activeHandlingEvent.id)) {
+        visibleEvents.push({ ...activeHandlingEvent, _handling: true });
+    }
+    const eventBubblesHtml = visibleEvents.map((ev) => {
+        const isHandling = Boolean(ev._handling || (activeHandlingEvent && ev.id === activeHandlingEvent.id));
         let ex = Number(ev.xPct) || 50;
         let ey = Number(ev.yPct) || 45;
-        if (ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
+        if (!isHandling && ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
             const pos = getActorPosition(ev.npcId);
             if (pos) {
                 ex = pos.x;
                 ey = Math.max(12, pos.y - 10);
             }
-        } else if (ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
+        } else if (!isHandling && ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
             const lc = lotCoordLookup.get(ev.anchorId);
             ex = lc.x;
             ey = Math.max(12, lc.y - 11);
         }
-        const icon = ev.kind === 'urgent' ? '❗' : (ev.kind === 'npc_visit' ? '✨' : '✦');
+        const icon = isHandling ? '▶' : (ev.kind === 'urgent' ? '!' : '◆');
+        const label = isHandling
+            ? `处理中 · ${ev.badgeLabel || ev.title}`
+            : (ev.badgeLabel || ev.title);
         return `
           <button
             type="button"
             class="igs-iso-event-bubble"
-            data-camp-action="open-special-event"
+            data-camp-action="${isHandling ? '' : 'open-special-event'}"
             data-event-id="${escapeHtml(ev.id)}"
             data-event-kind="${escapeHtml(ev.kind || 'anomaly')}"
+            data-handling="${isHandling ? '1' : '0'}"
             data-lead-away="${isLeadAway ? '1' : '0'}"
-            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${isLeadAway ? 'opacity:0.65;' : ''}"
-            title="${escapeHtml(isLeadAway ? `${ev.title || ev.badgeLabel}（主角外出中）` : (ev.title || ev.badgeLabel))}"
+            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!isHandling && isLeadAway ? 'opacity:0.65;' : ''}"
+            ${isHandling ? 'disabled' : ''}
+            title="${escapeHtml(isHandling ? `正在现场处理：${ev.title || ev.badgeLabel}` : (isLeadAway ? `${ev.title || ev.badgeLabel}（外出中）` : (ev.title || ev.badgeLabel)))}"
           >
             <span class="igs-iso-event-dot" aria-hidden="true">${icon}</span>
-            <span>${escapeHtml(ev.badgeLabel || ev.title)}</span>
+            <span>${escapeHtml(label)}</span>
           </button>
         `;
     }).join('');
@@ -157822,11 +158150,28 @@ function renderRingMapHtml({
         return slots === 0 || (lot.workers?.length || 0) > 0;
     }).length;
 
+    const questPillHtml = quest && quest.title
+        ? `
+          <div class="igs-camp-quest-strip">
+            <span class="igs-camp-tag" data-tone="accent">${escapeHtml(quest.tag || '目标')}</span>
+            <span>${escapeHtml(quest.title)}</span>
+          </div>
+        `
+        : '';
+
     return `
-      <div class="igs-camp-map-legend">
-        <span>R0–R${unlockedRing}</span>
-        <span>运转 ${runningCount}</span>
-        <span>围墙 Lv.${camp?.wallLevel || 0}</span>
+      <div class="igs-camp-map-backdrop" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
+      <div class="igs-camp-map-hud-top">
+        <div class="igs-camp-map-legend">
+          <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong> 辐射环</span>
+          <span class="igs-legend-sep" aria-hidden="true"></span>
+          <span class="igs-legend-item">运转 <strong>${runningCount}</strong></span>
+          <span class="igs-legend-sep" aria-hidden="true"></span>
+          <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
+          <span class="igs-legend-sep" aria-hidden="true"></span>
+          <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换 3D 交互透视视角">3D 纵深 · 开</button>
+        </div>
+        ${questPillHtml}
       </div>
       ${expHudCards ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${expHudCards}</div>` : ''}
       <div class="igs-camp-ring-stage igs-camp-iso-stage" data-camp-ring-stage data-time-phase="${timePhase}">
@@ -157959,10 +158304,11 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
 
         const roamList = collectRoamingSurvivors({ camp, survivors, expeditions });
         const keepIds = new Set(roamList.map((s) => s.id));
+        const LOCKED_PHASES = new Set(['rally', 'depart', 'return', 'event-handle', 'interacting', 'patrol']);
         for (const [existingId, actor] of Array.from(actors.entries())) {
-            // 正在播放「集结 / 离开 / 归队 / 自主处置事件」动画的角色保留至动画结束
-            if (actor.phase === 'rally' || actor.phase === 'depart' || actor.phase === 'return' || actor.phase === 'event-handle') {
-                // 若已经外出探险但处于 return 或 event-handle，立即清理避免残留
+            // 正在播放「集结 / 离开 / 归队 / 处置事件 / 交谈 / 巡视」序列的角色保留至任务结束
+            if (LOCKED_PHASES.has(actor.phase)) {
+                // 若已经外出探险但处于非出征序列，立即清理避免残留
                 if (outOnExp.has(existingId) && actor.phase !== 'rally' && actor.phase !== 'depart') {
                     actors.delete(existingId);
                 }
@@ -158025,6 +158371,7 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
             el.style.zIndex = String(Math.round(20 + actor.y));
             el.setAttribute('data-state', actor.state);
             el.setAttribute('data-phase', actor.phase || 'normal');
+            el.setAttribute('data-arrived', actor.arrived ? '1' : '0');
             el.setAttribute('data-facing', actor.facing);
             const bubbleEl = el.querySelector('[data-roamer-bubble]');
             if (bubbleEl) {
@@ -158047,17 +158394,37 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
             if (actor.bubbleTicks > 0) actor.bubbleTicks -= 1;
             if (actor.chatCooldown > 0) actor.chatCooldown -= 1;
 
-            // 集结 / 离开 / 归队 / 自主处置事件序列采用专属加速寻路，不触发普通随机闲逛
-            if (actor.phase === 'rally' || actor.phase === 'depart' || actor.phase === 'return' || actor.phase === 'event-handle') {
+            // 集结 / 离开 / 归队 / 事件处置 / 深入交谈 / 巡视采用专属加速寻路，抵达后原地保持，绝不乱晃
+            if (
+                actor.phase === 'rally'
+                || actor.phase === 'depart'
+                || actor.phase === 'return'
+                || actor.phase === 'event-handle'
+                || actor.phase === 'interacting'
+                || actor.phase === 'patrol'
+            ) {
                 const dx = actor.targetX - actor.x;
                 const dy = actor.targetY - actor.y;
                 const d = Math.hypot(dx, dy);
-                const speed = actor.phase === 'depart' ? 4.4 : 3.6;
+                const speed = actor.phase === 'depart' ? 4.4 : 4.1;
                 if (d <= speed) {
                     actor.x = actor.targetX;
                     actor.y = actor.targetY;
-                    actor.state = actor.phase === 'rally' || actor.phase === 'event-handle' ? 'idle' : 'walking';
+                    if (!actor.arrived) {
+                        actor.arrived = true;
+                        if (actor.arriveBubble) {
+                            actor.bubble = actor.arriveBubble;
+                            actor.bubbleTicks = Math.max(actor.bubbleTicks, 999);
+                        }
+                        if (Number.isFinite(actor.arriveFaceX)) {
+                            actor.facing = actor.arriveFaceX >= actor.x ? 'right' : 'left';
+                        }
+                    }
+                    actor.state = actor.phase === 'interacting'
+                        ? 'chatting'
+                        : (actor.phase === 'depart' || actor.phase === 'return' ? 'walking' : 'idle');
                 } else {
+                    actor.arrived = false;
                     actor.state = 'walking';
                     actor.x += (dx / d) * speed;
                     actor.y += (dy / d) * speed;
@@ -158367,6 +158734,153 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
         return nearby;
     }
 
+    // 派遣指定角色跑向目标位置并在任务期间驻留现场（如处理突发事件、深入交谈、巡视据点），绝不再随机乱晃
+    function dispatchToTask({
+        taskId,
+        actorIds = [],
+        survivorsById = {},
+        targetX = 50,
+        targetY = 50,
+        phase = 'event-handle',
+        walkBubbles = {},
+        arriveBubbles = {},
+        faceX = null,
+    } = {}) {
+        const ids = Array.from(new Set((Array.isArray(actorIds) ? actorIds : []).filter(Boolean)));
+        if (!ids.length) return;
+        const safeTargetX = Math.max(12, Math.min(88, Number(targetX) || 50));
+        const safeTargetY = Math.max(18, Math.min(86, Number(targetY) || 50));
+        ids.forEach((id, idx) => {
+            const surv = survivorsById[id] || { id, name: id === 'lead' ? '主角' : id, status: 'member', roleTitle: '成员' };
+            const prev = actors.get(id);
+            const st = stationAnchors.get(id);
+            const startX = prev?.x ?? st?.x ?? (46 + idx * 5);
+            const startY = prev?.y ?? st?.y ?? 52;
+            const offsetX = ids.length > 1 ? (idx === 0 ? -3.5 : 3.5) : 0;
+            const destX = Math.max(12, Math.min(88, safeTargetX + offsetX));
+            const destY = safeTargetY;
+            const alreadyNear = Math.hypot(destX - startX, destY - startY) <= 4.1;
+            const walkMsg = typeof walkBubbles === 'string' ? walkBubbles : (walkBubbles[id] || '');
+            const arriveMsg = typeof arriveBubbles === 'string' ? arriveBubbles : (arriveBubbles[id] || walkMsg);
+            actors.set(id, {
+                id,
+                name: surv.name || id,
+                status: surv.status || 'member',
+                roleTitle: surv.roleTitle || '成员',
+                x: startX,
+                y: startY,
+                targetX: destX,
+                targetY: destY,
+                facing: (Number.isFinite(faceX) ? faceX : destX) >= startX ? 'right' : 'left',
+                state: alreadyNear ? (phase === 'interacting' ? 'chatting' : 'idle') : 'walking',
+                phase,
+                taskId: String(taskId || ''),
+                fromStation: Boolean(!prev && st),
+                arrived: alreadyNear,
+                arriveBubble: arriveMsg,
+                arriveFaceX: Number.isFinite(faceX) ? faceX : safeTargetX,
+                pauseTicks: 0,
+                bubble: alreadyNear ? arriveMsg : (walkMsg || arriveMsg),
+                bubbleTicks: 9999,
+                seed: prev?.seed ?? hashText(`${id}|task|${taskId || phase}`),
+                chatCooldown: 999,
+            });
+        });
+        applyDomPositions();
+    }
+
+    // 让指定 NPC 原地停步等待（如事件关联 NPC 或正在深入交谈的对象），避免对话期间掉头乱走
+    function anchorActorInPlace({
+        taskId,
+        actorId,
+        survivorsById = {},
+        faceX = null,
+        bubble = '',
+        phase = 'interacting',
+    } = {}) {
+        if (!actorId) return;
+        const prev = actors.get(actorId);
+        const st = stationAnchors.get(actorId);
+        const pos = prev || st;
+        if (!pos) return;
+        const surv = survivorsById[actorId] || { id: actorId, name: prev?.name || st?.name || actorId, status: 'member', roleTitle: '成员' };
+        const x = Number(pos.x) || 50;
+        const y = Number(pos.y) || 52;
+        actors.set(actorId, {
+            id: actorId,
+            name: surv.name || actorId,
+            status: surv.status || 'member',
+            roleTitle: surv.roleTitle || '成员',
+            x,
+            y,
+            targetX: x,
+            targetY: y,
+            facing: Number.isFinite(faceX) ? (faceX >= x ? 'right' : 'left') : (prev?.facing || 'right'),
+            state: phase === 'interacting' ? 'chatting' : 'idle',
+            phase,
+            taskId: String(taskId || ''),
+            fromStation: Boolean(!prev && st),
+            arrived: true,
+            arriveBubble: bubble,
+            arriveFaceX: Number.isFinite(faceX) ? faceX : null,
+            pauseTicks: 0,
+            bubble,
+            bubbleTicks: 9999,
+            seed: prev?.seed ?? hashText(`${actorId}|anchor|${taskId || phase}`),
+            chatCooldown: 999,
+        });
+        applyDomPositions();
+    }
+
+    // 释放指定任务锁定的角色（恢复自然漫步；若原属建筑值守则移回岗位）
+    function releaseTask(taskId) {
+        const key = String(taskId || '');
+        if (!key) return;
+        for (const [id, actor] of Array.from(actors.entries())) {
+            if (actor.taskId !== key) continue;
+            if (actor.fromStation) {
+                actors.delete(id);
+                continue;
+            }
+            actor.phase = 'normal';
+            actor.taskId = '';
+            actor.arrived = false;
+            actor.arriveBubble = '';
+            actor.arriveFaceX = null;
+            actor.state = 'idle';
+            actor.pauseTicks = 8;
+            actor.bubbleTicks = Math.min(actor.bubbleTicks, 6);
+            actor.chatCooldown = 16;
+        }
+        applyDomPositions();
+    }
+
+    // 轻量引导空闲角色向某个地块走过去看看（用于建造/升级时的生活化小动作，绝不锁死）
+    function nudgeActorToward({ actorId = 'lead', targetX = 50, targetY = 50, bubble = '' } = {}) {
+        const actor = actors.get(actorId);
+        if (!actor || (actor.phase && actor.phase !== 'normal')) return;
+        actor.targetX = Math.max(14, Math.min(86, Number(targetX) || 50));
+        actor.targetY = Math.max(20, Math.min(84, Number(targetY) || 50));
+        actor.pauseTicks = 0;
+        actor.state = 'walking';
+        actor.facing = actor.targetX >= actor.x ? 'right' : 'left';
+        if (bubble) {
+            actor.bubble = bubble;
+            actor.bubbleTicks = 16;
+            actor.chatCooldown = 22;
+        }
+        applyDomPositions();
+    }
+
+    // 打开打招呼弹窗时短暂驻足当前 NPC，避免背后跑开
+    function pauseActor(actorId, ticks = 28) {
+        const actor = actors.get(actorId);
+        if (!actor || (actor.phase && actor.phase !== 'normal')) return;
+        actor.state = 'chatting';
+        actor.pauseTicks = Math.max(actor.pauseTicks || 0, ticks);
+        applyDomPositions();
+    }
+
     return {
         sync,
         start,
@@ -158376,6 +158890,11 @@ function createCampRoamingController({ tickMs = 220 } = {}) {
         playDepartureSequence,
         playReturnSequence,
         playAutonomousEventAction,
+        dispatchToTask,
+        anchorActorInPlace,
+        releaseTask,
+        nudgeActorToward,
+        pauseActor,
         getActorPosition,
         getSnapshot,
         getNearbySurvivors,
@@ -158386,75 +158905,359 @@ __igsDefine(exports, "collectActiveExpeditionMemberIds", () => collectActiveExpe
 __igsDefine(exports, "collectRoamingSurvivors", () => collectRoamingSurvivors);
 __igsDefine(exports, "createCampRoamingController", () => createCampRoamingController);
 });
+__igsRegister("src/visual/survival/camp-3d-atmosphere.js", function(module, exports, require) {
+// 营地 3D 立体纵深视角、动态光照跟随与体积余烬/浮尘粒子渲染器（纯 GPU 3D 变换 + 轻量 Canvas2D，零 SVG，零第三方重型依赖）。
+// - 为 2.5D/3D 据点沙盘提供流畅的鼠标驱动 3D 摄像机视差倾斜（perspective + rotateX/rotateY）与建筑 Z 轴立起纵深；
+// - 叠加 60fps 轻量级体积余烬火星与冷调废土浮尘 Canvas2D 粒子层（随清晨/正午/黄昏/深夜自动切换光效氛围）；
+// - 为 3D 卡片（成员档案、目的地卡、建筑卡、立绘展台）提供实时金属高光追踪（--igs-mx / --igs-my）与柔和 3D 倾斜反馈；
+// - 面板关闭或页面不可见时自动休眠，零后台性能消耗；在无 Canvas/rAF 的 JSDOM 测试环境中安全空跑。
+
+const MAX_EMBERS = 24;
+const MAX_DUST = 28;
+
+function createParticles(width, height, timePhase) {
+    const embers = [];
+    const dust = [];
+    const w = Math.max(320, width || 900);
+    const h = Math.max(200, height || 520);
+    const emberCount = timePhase === 'night' ? MAX_EMBERS : (timePhase === 'dusk' ? 18 : 12);
+
+    for (let i = 0; i < emberCount; i += 1) {
+        embers.push({
+            x: w * (0.28 + Math.random() * 0.44),
+            y: h * (0.32 + Math.random() * 0.56),
+            vx: (Math.random() - 0.42) * 0.28,
+            vy: -(0.28 + Math.random() * 0.62),
+            r: 1.0 + Math.random() * 1.9,
+            life: Math.random(),
+            speed: 0.003 + Math.random() * 0.0055,
+            hue: Math.random() > 0.35 ? 36 : 22,
+        });
+    }
+    for (let i = 0; i < MAX_DUST; i += 1) {
+        dust.push({
+            x: Math.random() * w,
+            y: Math.random() * h,
+            vx: (Math.random() - 0.35) * 0.18,
+            vy: (Math.random() - 0.5) * 0.1,
+            r: 0.9 + Math.random() * 1.8,
+            alpha: 0.08 + Math.random() * 0.22,
+            phase: Math.random() * Math.PI * 2,
+        });
+    }
+    return { embers, dust };
+}
+function createCamp3dController({ global = globalThis.window || globalThis } = {}) {
+    let mountedRoot = null;
+    let mapPane = null;
+    let isoStage = null;
+    let canvas = null;
+    let ctx = null;
+    let rafId = null;
+    let particles = null;
+    let timePhase = 'morning';
+    let targetRx = 3.2;
+    let targetRy = 0;
+    let currentRx = 3.2;
+    let currentRy = 0;
+    let camera3dEnabled = true;
+    let destroyed = false;
+
+    const rAF = typeof global?.requestAnimationFrame === 'function'
+        ? (fn) => global.requestAnimationFrame(fn)
+        : null;
+    const cAF = typeof global?.cancelAnimationFrame === 'function'
+        ? (id) => global.cancelAnimationFrame(id)
+        : null;
+
+    function syncCanvasSize() {
+        if (!canvas || !isoStage) return;
+        const rect = typeof isoStage.getBoundingClientRect === 'function'
+            ? isoStage.getBoundingClientRect()
+            : { width: 0, height: 0 };
+        const w = Math.round(rect.width || 0);
+        const h = Math.round(rect.height || 0);
+        if (w < 40 || h < 40) return;
+        const dpr = Math.min(1.5, Number(global?.devicePixelRatio) || 1);
+        const tw = Math.round(w * dpr);
+        const th = Math.round(h * dpr);
+        if (canvas.width !== tw || canvas.height !== th) {
+            canvas.width = tw;
+            canvas.height = th;
+            particles = createParticles(tw, th, timePhase);
+        }
+    }
+
+    function tick() {
+        if (destroyed || !mountedRoot) {
+            rafId = null;
+            return;
+        }
+        const hidden = Boolean(global?.document?.hidden);
+        if (!hidden && isoStage) {
+            // 丝滑阻尼插值 3D 摄像机倾角
+            const desiredRx = camera3dEnabled ? targetRx : 0;
+            const desiredRy = camera3dEnabled ? targetRy : 0;
+            currentRx += (desiredRx - currentRx) * 0.085;
+            currentRy += (desiredRy - currentRy) * 0.085;
+            isoStage.style.setProperty('--igs-cam-rx', `${currentRx.toFixed(3)}deg`);
+            isoStage.style.setProperty('--igs-cam-ry', `${currentRy.toFixed(3)}deg`);
+
+            if (canvas && ctx) {
+                syncCanvasSize();
+                const w = canvas.width;
+                const h = canvas.height;
+                if (w > 0 && h > 0) {
+                    if (!particles) particles = createParticles(w, h, timePhase);
+                    ctx.clearRect(0, 0, w, h);
+
+                    // 1. 柔和废土浮尘（捕捉冷调天光）
+                    const dustColor = timePhase === 'night'
+                        ? '148, 197, 255'
+                        : (timePhase === 'dusk' ? '253, 186, 116' : '203, 213, 225');
+                    for (const d of particles.dust) {
+                        d.x += d.vx;
+                        d.y += d.vy;
+                        d.phase += 0.018;
+                        if (d.x < -8) d.x = w + 8;
+                        if (d.x > w + 8) d.x = -8;
+                        if (d.y < -8) d.y = h + 8;
+                        if (d.y > h + 8) d.y = -8;
+                        const a = d.alpha * (0.65 + 0.35 * Math.sin(d.phase));
+                        ctx.beginPath();
+                        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+                        ctx.fillStyle = `rgba(${dustColor}, ${a.toFixed(3)})`;
+                        ctx.fill();
+                    }
+
+                    // 2. 中央营火体积火星余烬（带温暖泛光）
+                    for (const e of particles.embers) {
+                        e.life += e.speed;
+                        e.x += e.vx + Math.sin(e.life * 8) * 0.22;
+                        e.y += e.vy;
+                        if (e.life >= 1 || e.y < h * 0.08) {
+                            e.life = 0;
+                            e.x = w * (0.43 + Math.random() * 0.14);
+                            e.y = h * (0.45 + Math.random() * 0.18);
+                            e.vx = (Math.random() - 0.44) * 0.32;
+                            e.vy = -(0.35 + Math.random() * 0.65);
+                        }
+                        const fade = Math.sin(e.life * Math.PI);
+                        const alpha = Math.max(0, Math.min(1, fade * (timePhase === 'night' ? 0.92 : 0.72)));
+                        if (alpha <= 0.02) continue;
+                        ctx.beginPath();
+                        ctx.arc(e.x, e.y, e.r * (0.7 + 0.4 * fade), 0, Math.PI * 2);
+                        ctx.fillStyle = `hsla(${e.hue}, 96%, 64%, ${alpha.toFixed(3)})`;
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.arc(e.x, e.y, e.r * 2.6, 0, Math.PI * 2);
+                        ctx.fillStyle = `hsla(${e.hue}, 95%, 54%, ${(alpha * 0.24).toFixed(3)})`;
+                        ctx.fill();
+                    }
+                }
+            }
+        }
+        if (rAF && mountedRoot && !destroyed) {
+            rafId = rAF(tick);
+        }
+    }
+
+    function handlePointerMove(ev) {
+        if (!mountedRoot || destroyed) return;
+        // 1. 沙盘 3D 摄像机柔和视差
+        if (mapPane && isoStage && camera3dEnabled && mapPane.contains(ev.target)) {
+            const rect = mapPane.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+                const nx = ((ev.clientX - rect.left) / rect.width) - 0.5;  // -0.5..0.5
+                const ny = ((ev.clientY - rect.top) / rect.height) - 0.5;
+                targetRy = Math.max(-5.2, Math.min(5.2, nx * 8.4));
+                targetRx = Math.max(0.8, Math.min(8.2, 4.2 - ny * 5.8));
+            }
+        }
+        // 2. 金属 3D 卡片高光与微倾追踪
+        const card = ev.target?.closest?.('.igs-camp-surv-card, .igs-camp-dest-card, .igs-camp-build-card');
+        if (card) {
+            const r = card.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+                const px = ((ev.clientX - r.left) / r.width) * 100;
+                const py = ((ev.clientY - r.top) / r.height) * 100;
+                card.style.setProperty('--igs-mx', `${px.toFixed(1)}%`);
+                card.style.setProperty('--igs-my', `${py.toFixed(1)}%`);
+            }
+        }
+    }
+
+    function handlePointerLeave() {
+        targetRx = 3.6;
+        targetRy = 0;
+    }
+
+    function attach(rootEl) {
+        detach();
+        if (destroyed || !rootEl) return;
+        mountedRoot = rootEl;
+        mapPane = rootEl.querySelector('.igs-camp-map-pane');
+        isoStage = rootEl.querySelector('[data-camp-ring-stage]');
+        timePhase = isoStage?.getAttribute?.('data-time-phase') || 'morning';
+        targetRx = 3.6;
+        targetRy = 0;
+
+        const ownerDoc = isoStage?.ownerDocument || rootEl?.ownerDocument || global?.document || null;
+        if (isoStage && ownerDoc && typeof ownerDoc.createElement === 'function') {
+            canvas = isoStage.querySelector('canvas.igs-iso-fx-canvas');
+            if (!canvas) {
+                canvas = ownerDoc.createElement('canvas');
+                canvas.className = 'igs-iso-fx-canvas';
+                canvas.width = 960;
+                canvas.height = 540;
+                canvas.setAttribute('aria-hidden', 'true');
+                isoStage.appendChild(canvas);
+            }
+            const win = ownerDoc.defaultView || global;
+            const isJsdom = /jsdom/i.test(String(win?.navigator?.userAgent || global?.navigator?.userAgent || ''));
+            try {
+                ctx = !isJsdom && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+            } catch {
+                ctx = null;
+            }
+            if (ctx) syncCanvasSize();
+        }
+
+        mountedRoot.addEventListener('pointermove', handlePointerMove, { passive: true });
+        if (mapPane) mapPane.addEventListener('pointerleave', handlePointerLeave, { passive: true });
+        if (rAF && isoStage && rafId == null) {
+            rafId = rAF(tick);
+        }
+    }
+
+    function detach() {
+        if (rafId != null && cAF) {
+            cAF(rafId);
+        }
+        rafId = null;
+        if (mountedRoot) {
+            mountedRoot.removeEventListener('pointermove', handlePointerMove);
+        }
+        if (mapPane) {
+            mapPane.removeEventListener('pointerleave', handlePointerLeave);
+        }
+        mountedRoot = null;
+        mapPane = null;
+        isoStage = null;
+        canvas = null;
+        ctx = null;
+        particles = null;
+    }
+
+    function setCamera3d(enabled) {
+        camera3dEnabled = Boolean(enabled);
+        if (isoStage) {
+            isoStage.setAttribute('data-cam-3d', camera3dEnabled ? '1' : '0');
+            if (!camera3dEnabled) {
+                isoStage.style.setProperty('--igs-cam-rx', '0deg');
+                isoStage.style.setProperty('--igs-cam-ry', '0deg');
+            }
+        }
+        return camera3dEnabled;
+    }
+
+    function destroy() {
+        destroyed = true;
+        detach();
+    }
+
+    return {
+        attach,
+        detach,
+        setCamera3d,
+        isCamera3d: () => camera3dEnabled,
+        destroy,
+    };
+}
+
+__igsDefine(exports, "createCamp3dController", () => createCamp3dController);
+});
 __igsRegister("src/visual/survival/camp-panel-style.js", function(module, exports, require) {
-// 营地面板样式：复用 IGS 废土锈铁（wasteland-rust）视觉语言 + 2.5D 等距建筑模型 + 纯 CSS 运转动画 + 派驻头像悬挂 + 闲逛角色 + 点击打招呼/多人互动弹窗（全程零 SVG）。
-const { WASTELAND_HAZARD, wastelandRust, wastelandStripes } = require("src/visual/igs-ui/dialog-theme-wasteland.js");
+// 营地面板样式 V2：冰汽时代 × 明日方舟 × 这是我的战争 建筑级末日工业视觉语言（中性炭灰 × 骨白反白 × 氧化锈铜 × 锐角几何 × 全幅无黑边 3D 沙盘 × UE5 立绘检视厅，零圆角 SaaS 表单，零 SVG）。
+const { getPbrPedestalUrl, getUiMetalTexUrl, getWelcomeHeroUrl } = require("src/visual/survival/camp-panel-icons.js");
 const CAMP_PANEL_STYLE_ID = 'igs-survival-camp-panel-style';
 const CAMP_PANEL_ROOT_ID = 'igs-survival-camp-panel';
 const CAMP_LAUNCHER_ID = 'igs-survival-camp-launcher';
 
-const SOOT = '#161411';
-const PANEL_BG = '#221f1a';
-const CARD_BG = '#2b2721';
-const CARD_HOVER = '#353028';
-const BORDER = '#4a4236';
-const INK = '#ece3cf';
-const MUTED = '#b5a88f';
-const GOOD = '#67d387';
-const WARN = '#e3ae2f';
-const BAD = '#df6a54';
+const ASH_0 = '#090908';
+const ASH_1 = '#121110';
+const ASH_2 = '#191816';
+const ASH_3 = '#23211e';
+const HAIR = 'rgba(238, 234, 224, 0.16)';
+const HAIR_MID = 'rgba(238, 234, 224, 0.30)';
+const HAIR_STRONG = 'rgba(238, 234, 224, 0.56)';
+const BONE = '#eeeae0';
+const BONE_SUB = '#c8c2b6';
+const MUTED = '#8e887d';
+const COPPER = '#c86336';
+const COPPER_LIGHT = '#df8a57';
+const GOOD = '#79c793';
+const WARN = '#d49a4a';
+const BAD = '#d86657';
+
+const FONT_SERIF = '"Source Han Serif CN", "Huiwen Mincho", "Songti SC", Georgia, serif';
+const FONT_NUM = '"IGS Oswald", "Source Han Sans CN", -apple-system, sans-serif';
+const FONT_SANS = '"Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif';
+
+const METAL_TEX = getUiMetalTexUrl();
+const PEDESTAL_BG = getPbrPedestalUrl();
+const HERO_BG = getWelcomeHeroUrl();
 const CAMP_PANEL_CSS = `
-/* 营地悬浮快捷入口（位于探索状态胶囊正上方，绝不被探索 busy 阻断） */
+/* ====== 营地悬浮快捷入口（锐角锻钢标牌） ====== */
 #${CAMP_LAUNCHER_ID} {
   position: fixed;
-  right: 14px;
-  bottom: 124px;
+  right: 16px;
+  bottom: 126px;
   z-index: 2147482900;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 11px;
-  border: 1px solid rgba(186, 134, 62, 0.56);
-  border-radius: 3px;
-  background: linear-gradient(180deg, rgba(59, 55, 47, 0.96), rgba(34, 31, 26, 0.97));
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 232, 194, 0.1);
-  color: ${INK};
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  font-size: 12px;
-  font-weight: 600;
+  gap: 8px;
+  padding: 7px 14px 7px 10px;
+  border: 1px solid ${HAIR_MID};
+  border-left: 3px solid ${COPPER};
+  border-radius: 0;
+  background: linear-gradient(180deg, rgba(24, 23, 21, 0.94), rgba(12, 12, 11, 0.97));
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.65);
+  color: ${BONE};
+  font-family: ${FONT_SANS};
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
   line-height: 1.3;
   cursor: pointer;
   user-select: none;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 #${CAMP_LAUNCHER_ID}:hover {
-  border-color: ${WASTELAND_HAZARD};
-  color: #ffe2a6;
+  background: ${BONE};
+  border-color: ${BONE};
+  color: #11110f;
 }
 #${CAMP_LAUNCHER_ID} .igs-camp-launcher-badge {
-  padding: 1px 5px;
-  border: 1px solid rgba(227, 174, 47, 0.45);
-  border-radius: 2px;
-  background: rgba(20, 18, 15, 0.72);
-  color: ${WASTELAND_HAZARD};
-  font-size: 10.5px;
+  padding: 1px 6px;
+  border: 1px solid ${COPPER};
+  background: rgba(200, 99, 54, 0.22);
+  color: ${COPPER_LIGHT};
+  font-family: ${FONT_NUM};
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 #${CAMP_LAUNCHER_ID} .igs-camp-hud-art {
-  width: 18px;
-  height: 18px;
-  border-radius: 2px;
+  width: 22px;
+  height: 22px;
   object-fit: contain;
-  border: 1px solid rgba(227, 174, 47, 0.35);
-  background: #171512;
 }
 @media (max-width: 640px) {
-  #${CAMP_LAUNCHER_ID} {
-    right: 10px;
-    bottom: 108px;
-    padding: 5px 9px;
-    font-size: 11.5px;
-  }
+  #${CAMP_LAUNCHER_ID} { right: 10px; bottom: 108px; padding: 6px 10px; font-size: 11.5px; }
 }
 
+/* ====== 面板根容器 ====== */
 #${CAMP_PANEL_ROOT_ID} {
   position: fixed;
   inset: 0;
@@ -158466,202 +159269,287 @@ const CAMP_PANEL_CSS = `
   align-items: center;
   justify-content: center;
   padding: 14px;
-  background: rgba(11, 10, 8, 0.8);
+  background: rgba(6, 6, 5, 0.88);
+  backdrop-filter: blur(8px);
   box-sizing: border-box;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: ${INK};
+  font-family: ${FONT_SANS};
+  color: ${BONE};
+  text-shadow: none;
+  -webkit-font-smoothing: antialiased;
 }
-#${CAMP_PANEL_ROOT_ID}[data-open="1"] {
-  display: flex;
-}
-#${CAMP_PANEL_ROOT_ID} * {
-  box-sizing: border-box;
-}
+#${CAMP_PANEL_ROOT_ID}[data-open="1"] { display: flex; }
+#${CAMP_PANEL_ROOT_ID} * { box-sizing: border-box; }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar { width: 5px; height: 5px; }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-track { background: rgba(9, 9, 8, 0.5); }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-thumb { background: rgba(238, 234, 224, 0.22); }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-thumb:hover { background: ${COPPER}; }
+
 #${CAMP_PANEL_ROOT_ID} .igs-camp-art-img {
   display: block;
-  object-fit: cover;
+  object-fit: contain;
   flex: 0 0 auto;
   user-select: none;
   -webkit-user-drag: none;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-crest {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.8));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab-art {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  opacity: 0.88;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-hud-art {
   width: 19px;
   height: 19px;
-  border-radius: 2px;
-  border: 1px solid rgba(214, 198, 160, 0.22);
-  background: #191713;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.7));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-mini-art {
-  width: 16px;
-  height: 16px;
-  border-radius: 2px;
-  border: 1px solid rgba(214, 198, 160, 0.2);
-  background: #191713;
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-head-art {
-  width: 26px;
-  height: 26px;
-  border-radius: 2px;
-  border: 1px solid rgba(227, 174, 47, 0.35);
-  background: radial-gradient(circle at 50% 60%, #2d261d, #171512);
+  width: 22px;
+  height: 22px;
   object-fit: contain;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-card-art {
-  width: 66px;
-  height: 66px;
-  border-radius: 3px;
-  border: 1.5px solid #14120f;
-  box-shadow: inset 0 0 0 1px rgba(255, 232, 190, 0.12), 0 2px 6px rgba(0, 0, 0, 0.45);
-  background: radial-gradient(circle at 50% 68%, #342c22 0%, #171410 78%);
+  width: 64px;
+  height: 64px;
+  border: 1px solid ${HAIR};
+  background: radial-gradient(circle at 50% 68%, rgba(200, 99, 54, 0.14), rgba(10, 10, 9, 0.92) 78%);
   object-fit: contain;
-  padding: 2px;
+  padding: 4px;
 }
 
+/* ====== 主外壳（中性炭黑 + 可见 PBR 金属底纹） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell {
   position: relative;
-  width: min(1240px, 100%);
-  height: min(800px, calc(100vh - 24px));
+  width: min(1400px, 100%);
+  height: min(880px, calc(100vh - 24px));
   display: flex;
   flex-direction: column;
-  border: 2px solid ${SOOT};
-  border-radius: 3px;
-  background:
-    radial-gradient(ellipse 32% 45% at 100% 100%, ${wastelandRust('.3')}, transparent 70%),
-    radial-gradient(ellipse 22% 38% at 0% 0%, ${wastelandRust('.22')}, transparent 70%),
-    linear-gradient(180deg, #302c25 0%, ${PANEL_BG} 36%, #1a1814 100%);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 236, 200, 0.08);
+  border: 1px solid ${HAIR_MID};
+  border-radius: 0;
+  background: ${ASH_0};
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.9);
   overflow: hidden;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-shell::before {
-  content: "";
-  position: absolute;
-  inset: 4px;
-  border: 1px dashed rgba(214, 190, 150, 0.13);
-  border-radius: 2px;
-  pointer-events: none;
-  z-index: 3;
+#${CAMP_PANEL_ROOT_ID}[data-primary="1"] {
+  padding: 0;
+  background: ${ASH_0};
+  backdrop-filter: none;
+}
+#${CAMP_PANEL_ROOT_ID}[data-primary="1"] .igs-camp-shell {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
 }
 
-/* 顶部标题 + 时钟 + 核心状态 */
+/* ====== 顶部冰汽建筑感指挥条（去圆角、去蓝黑、宋体标题 + 工业数字） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-header {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding: 9px 14px;
-  border-bottom: 1px solid ${BORDER};
-  background: rgba(18, 16, 13, 0.78);
+  gap: 12px;
+  min-height: 54px;
+  padding: 0 18px;
+  border-bottom: 1px solid ${HAIR};
+  background:
+    linear-gradient(180deg, rgba(16, 15, 14, 0.86) 0%, rgba(10, 10, 9, 0.92) 100%),
+    url("${METAL_TEX}") repeat;
+  background-blend-mode: multiply;
+  background-size: auto, 280px 280px;
   position: relative;
-  z-index: 2;
+  z-index: 40;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-title-row {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 11px;
   min-width: 0;
-  flex-wrap: wrap;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-hazard-bar {
-  width: 18px;
-  height: 10px;
-  background: ${wastelandStripes(4)};
-  flex: 0 0 auto;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-title-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-title {
   margin: 0;
-  font-size: 15px;
+  font-family: ${FONT_SERIF};
+  font-size: 17px;
   font-weight: 700;
-  letter-spacing: 0.12em;
-  color: ${INK};
+  letter-spacing: 0.14em;
+  color: ${BONE};
   white-space: nowrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-title-badges {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-clock-badge {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
-  border: 1px solid rgba(227, 174, 47, 0.45);
-  border-radius: 2px;
-  background: rgba(227, 174, 47, 0.1);
-  color: ${WASTELAND_HAZARD};
-  font-size: 12px;
+  padding: 2px 9px;
+  border-left: 2px solid ${COPPER};
+  background: rgba(238, 234, 224, 0.06);
+  color: ${BONE};
+  font-family: ${FONT_NUM};
+  font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-explore-tag {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 8px;
-  border: 1px solid rgba(103, 211, 135, 0.45);
-  border-radius: 2px;
-  background: rgba(103, 211, 135, 0.1);
+  padding: 2px 0;
   color: ${GOOD};
-  font-size: 11px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
   white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-status-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
   background: currentColor;
+  box-shadow: 0 0 8px currentColor;
   flex: 0 0 auto;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-explore-tag[data-busy="1"] {
-  border-color: rgba(227, 174, 47, 0.65);
-  background: rgba(227, 174, 47, 0.12);
   color: ${WARN};
 }
+
+/* 中央锐角下划线导航（彻底告别圆角胶囊！） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tabs {
+  display: inline-flex;
+  align-items: stretch;
+  height: 54px;
+  gap: 2px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 18px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: ${MUTED};
+  font-family: ${FONT_SERIF};
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab:hover {
+  color: ${BONE};
+  background: rgba(238, 234, 224, 0.05);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"] {
+  color: ${BONE};
+  border-bottom-color: ${BONE};
+  background: linear-gradient(180deg, transparent 35%, rgba(238, 234, 224, 0.08) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"]::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: -2px;
+  height: 2px;
+  background: linear-gradient(90deg, ${COPPER}, ${BONE} 50%, ${COPPER});
+}
+#${CAMP_PANEL_ROOT_ID} .igs-tab-count {
+  font-style: normal;
+  font-family: ${FONT_NUM};
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: ${MUTED};
+  padding-left: 2px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"] .igs-tab-count {
+  color: ${COPPER_LIGHT};
+}
+
 #${CAMP_PANEL_ROOT_ID} .igs-camp-header-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-/* HUD 指标 + 资源带 */
+/* ====== 底部冰汽风资源与维生条（紧贴底边，工业数字突出） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-hud {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 7px 12px;
-  padding: 7px 14px;
-  border-bottom: 1px solid ${BORDER};
-  background: rgba(26, 23, 19, 0.88);
+  gap: 8px 14px;
+  min-height: 44px;
+  padding: 6px 18px;
+  border-top: 1px solid ${HAIR};
+  background: rgba(11, 11, 10, 0.94);
+  backdrop-filter: blur(14px);
   position: relative;
-  z-index: 2;
+  z-index: 38;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-metrics,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-resources {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px 3px 5px;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: ${CARD_BG};
+  padding: 3px 10px 3px 7px;
+  border-right: 1px solid ${HAIR};
+  background: transparent;
   font-size: 12px;
   line-height: 1.2;
-  color: ${INK};
+  color: ${BONE};
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip:last-child { border-right: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-label {
   color: ${MUTED};
   font-size: 11px;
+  font-weight: 600;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-val {
+  font-family: ${FONT_NUM};
   font-weight: 700;
+  font-size: 14.5px;
+  letter-spacing: 0.03em;
   font-variant-numeric: tabular-nums;
+  color: ${BONE};
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta {
-  font-size: 10.5px;
+  font-family: ${FONT_NUM};
+  font-size: 11px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: ${MUTED};
 }
@@ -158669,10 +159557,9 @@ const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta[data-sign="neg"] { color: ${BAD}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-morale-bar {
   display: inline-block;
-  width: 48px;
-  height: 6px;
-  background: #14120f;
-  border: 1px solid ${SOOT};
+  width: 58px;
+  height: 5px;
+  background: rgba(238, 234, 224, 0.12);
   overflow: hidden;
   vertical-align: middle;
 }
@@ -158680,63 +159567,135 @@ const CAMP_PANEL_CSS = `
   display: block;
   height: 100%;
   background: ${GOOD};
-  transition: width 0.2s ease;
+  transition: width 0.25s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-morale-fill[data-tier="warn"] { background: ${WARN}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-morale-fill[data-tier="bad"] { background: ${BAD}; }
 
-/* 主体双栏（左宽 2.5D 等距沙盘 + 右侧详情） */
+/* ====== 主体全幅 3D 沙盘视口 + 右侧悬浮磨砂建筑抽屉（彻底消除上下黑边空洞！） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-body {
   flex: 1 1 auto;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1.38fr) minmax(340px, 0.72fr);
   position: relative;
   z-index: 2;
   overflow: hidden;
+  background: ${ASH_0};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  background: ${ASH_0};
+  overflow: hidden;
+  container-type: size;
+  perspective: 1450px;
+  perspective-origin: 38% 48%;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-backdrop {
+  position: absolute;
+  inset: -24px;
+  background-size: cover;
+  background-position: 36% center;
+  filter: blur(18px) brightness(0.48) saturate(0.86);
+  pointer-events: none;
+  z-index: 0;
 }
 
-/* 左侧 2.5D 等距基地地形沙盘容器 */
-#${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 10px 12px 12px;
-  border-right: 1px solid ${BORDER};
-  background: radial-gradient(circle at 50% 45%, #241d17 0%, #110f0d 80%);
-  position: relative;
-  min-height: 0;
-  overflow: hidden;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-map-legend {
+/* 沙盘左上角冰汽风悬浮任务与状态丝带（零封闭圆角盒，向右自然羽化！） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top {
   position: absolute;
-  left: 12px;
-  top: 10px;
-  right: 12px;
+  left: 16px;
+  top: 14px;
   z-index: 120;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  padding: 4px 10px;
-  border: 1px solid rgba(74, 66, 54, 0.72);
-  border-radius: 2px;
-  background: rgba(16, 14, 11, 0.8);
-  font-size: 11px;
-  color: ${MUTED};
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
   pointer-events: none;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-legend {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 18px 6px 12px;
+  border-left: 2px solid ${BONE};
+  background: linear-gradient(90deg, rgba(12, 12, 11, 0.86) 0%, rgba(12, 12, 11, 0.65) 75%, transparent 100%);
+  backdrop-filter: blur(8px);
+  font-size: 11.5px;
+  color: ${BONE_SUB};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-legend-item strong {
+  color: ${BONE};
+  font-family: ${FONT_NUM};
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-legend-sep {
+  width: 1px;
+  height: 11px;
+  background: ${HAIR_MID};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cam-pill {
+  padding: 1px 8px;
+  border: 1px solid ${HAIR_MID};
+  border-radius: 0;
+  background: rgba(238, 234, 224, 0.1);
+  color: ${BONE};
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cam-pill[data-active="0"] {
+  background: transparent;
+  color: ${MUTED};
+  border-color: ${HAIR};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cam-pill:hover {
+  background: ${BONE};
+  color: #11110f;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-quest-strip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 26px 6px 12px;
+  border-left: 3px solid ${COPPER};
+  background: linear-gradient(90deg, rgba(14, 13, 12, 0.9) 0%, rgba(14, 13, 12, 0.65) 78%, transparent 100%);
+  backdrop-filter: blur(8px);
+  font-family: ${FONT_SERIF};
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: ${BONE};
+}
+
+/* 全幅适配 3D 等距沙盘（保证所有 7 地块含外环东南 100% 落在左侧可视区，不藏于右侧抽屉后，且四周自然羽化衔接底图！） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage {
-  position: relative;
-  width: 100%;
-  max-width: 820px;
+  position: absolute;
+  top: 50%;
+  left: calc((100% - 360px) * 0.485);
+  z-index: 2;
+  width: min(calc((100cqw - 360px) * 1.32), calc(106cqh * 16 / 9));
+  min-width: 640px;
+  height: auto;
   aspect-ratio: 16 / 9;
-  max-height: calc(100% - 20px);
-  border-radius: 6px;
-  border: 1.5px solid rgba(86, 74, 58, 0.72);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), inset 0 0 42px rgba(0, 0, 0, 0.55);
+  border: 0;
+  border-radius: 0;
   overflow: hidden;
-  background: #13110e;
+  background: ${ASH_0};
+  transform-style: preserve-3d;
+  transform: translate(-50%, -50%) rotateX(var(--igs-cam-rx, 2.8deg)) rotateY(var(--igs-cam-ry, 0deg));
+  will-change: transform;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 4%, #000 96%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 4%, #000 96%, transparent 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage[data-cam-3d="0"] {
+  transform: translate(-50%, -50%);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-terrain-bg {
   position: absolute;
@@ -158748,54 +159707,61 @@ const CAMP_PANEL_CSS = `
   user-select: none;
   transition: filter 0.35s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="morning"] .igs-camp-terrain-bg {
-  filter: brightness(0.98) contrast(1.03) saturate(1.02);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="noon"] .igs-camp-terrain-bg {
-  filter: brightness(1.06) contrast(1.05) saturate(1.06);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="dusk"] .igs-camp-terrain-bg {
-  filter: brightness(0.9) contrast(1.08) sepia(0.14) saturate(1.12);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="night"] .igs-camp-terrain-bg {
-  filter: brightness(0.62) contrast(1.12) hue-rotate(-14deg) saturate(0.85);
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="morning"] .igs-camp-terrain-bg { filter: brightness(0.96) contrast(1.06) saturate(0.98); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="noon"] .igs-camp-terrain-bg { filter: brightness(1.04) contrast(1.06) saturate(1.04); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="dusk"] .igs-camp-terrain-bg { filter: brightness(0.88) contrast(1.1) sepia(0.14) saturate(1.12); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="night"] .igs-camp-terrain-bg { filter: brightness(0.56) contrast(1.15) hue-rotate(-14deg) saturate(0.82); }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-atmosphere {
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 2;
-  background: radial-gradient(ellipse 75% 70% at 50% 48%, transparent 55%, rgba(10, 8, 6, 0.52) 100%);
+  background:
+    radial-gradient(circle 26% at 50% 45%, rgba(235, 160, 74, 0.12), transparent 70%),
+    radial-gradient(ellipse 88% 84% at 50% 48%, transparent 55%, rgba(8, 8, 7, 0.62) 100%);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="night"] .igs-iso-atmosphere {
   background:
-    radial-gradient(circle 28% at 50% 46%, rgba(255, 168, 72, 0.16), transparent 72%),
-    radial-gradient(ellipse 78% 75% at 50% 48%, rgba(12, 20, 40, 0.25) 40%, rgba(6, 10, 20, 0.65) 100%);
+    radial-gradient(circle 30% at 50% 46%, rgba(255, 162, 68, 0.25), transparent 72%),
+    radial-gradient(ellipse 82% 80% at 50% 48%, rgba(10, 14, 24, 0.3) 38%, rgba(5, 6, 9, 0.76) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-fx-canvas {
+  display: block !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 65;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-lock-band {
   position: absolute;
-  right: 10px;
-  bottom: 8px;
-  z-index: 5;
+  right: 380px;
+  bottom: 14px;
+  z-index: 10;
   pointer-events: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-lock-tag {
-  padding: 2px 8px;
-  border: 1px solid rgba(227, 174, 47, 0.45);
-  border-radius: 2px;
-  background: rgba(18, 16, 13, 0.85);
-  color: #d6b877;
-  font-size: 10px;
-  letter-spacing: 0.06em;
+  padding: 3px 10px;
+  border: 1px solid ${HAIR_MID};
+  border-left: 2px solid ${COPPER};
+  background: rgba(11, 11, 10, 0.86);
+  color: ${BONE_SUB};
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-buildings-layer,
 #${CAMP_PANEL_ROOT_ID} .igs-iso-roaming-layer {
   position: absolute;
   inset: 0;
   pointer-events: none;
+  transform-style: preserve-3d;
 }
 
-/* 2.5D 等距地块锚点（包含 3D 建筑 + 上方派驻角色挂牌） */
+/* ====== 3D 地块节点与建筑 ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-iso-lot-anchor {
   position: absolute;
   transform: translate(-50%, -56%);
@@ -158803,6 +159769,7 @@ const CAMP_PANEL_CSS = `
   flex-direction: column;
   align-items: center;
   pointer-events: none;
+  transform-style: preserve-3d;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node {
   position: relative;
@@ -158814,874 +159781,324 @@ const CAMP_PANEL_CSS = `
   padding: 0;
   border: 0;
   background: transparent;
-  color: ${INK};
+  color: ${BONE};
   cursor: pointer;
   text-align: center;
-  transition: transform 0.18s ease, filter 0.18s ease;
+  transform-style: preserve-3d;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node:hover {
-  transform: translateY(-3px) scale(1.035);
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node:hover { transform: translateY(-4px) scale(1.04); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-selected="1"] .igs-iso-plate {
-  border-color: ${WASTELAND_HAZARD};
-  box-shadow: 0 0 0 1.5px rgba(227, 174, 47, 0.6), 0 5px 14px rgba(0, 0, 0, 0.8);
-  background: rgba(42, 32, 20, 0.94);
+  border-color: ${BONE};
+  border-left: 3px solid ${COPPER};
+  background: rgba(20, 19, 17, 0.96);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.86);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-selected="1"] .igs-iso-model-img {
-  filter: drop-shadow(0 0 10px rgba(227, 174, 47, 0.65)) drop-shadow(0 8px 10px rgba(0, 0, 0, 0.62));
+  filter: drop-shadow(0 0 12px rgba(238, 234, 224, 0.45)) drop-shadow(0 10px 14px rgba(0, 0, 0, 0.72));
 }
-
 #${CAMP_PANEL_ROOT_ID} .igs-iso-model-stage {
   position: relative;
-  width: 112px;
-  height: 92px;
+  width: 128px;
+  height: 104px;
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  transform-style: preserve-3d;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] .igs-iso-model-stage {
-  width: 126px;
-  height: 102px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-empty="1"] .igs-iso-model-stage {
-  width: 96px;
-  height: 54px;
-  align-items: center;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] .igs-iso-model-stage { width: 148px; height: 120px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-empty="1"] .igs-iso-model-stage { width: 104px; height: 58px; align-items: center; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-ground-shadow {
   position: absolute;
-  bottom: 4px;
-  left: 50%;
-  width: 78%;
-  height: 24%;
+  bottom: 4px; left: 50%;
+  width: 82%; height: 24%;
   transform: translateX(-50%);
   border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.18) 58%, transparent 78%);
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.68) 0%, rgba(0, 0, 0, 0.2) 58%, transparent 78%);
   pointer-events: none;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-empty="1"] .igs-iso-ground-shadow {
-  display: none;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-empty="1"] .igs-iso-ground-shadow { display: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-model-img {
   position: relative;
   z-index: 2;
   width: auto;
   height: 100%;
-  max-width: 124px;
+  max-width: 142px;
   object-fit: contain;
-  filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.56));
+  filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.65));
   transition: transform 0.2s ease, filter 0.2s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] .igs-iso-model-img {
-  max-width: 138px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-model-img.igs-iso-locked-img {
-  height: 82%;
-  opacity: 0.88;
-  filter: saturate(0.75) drop-shadow(0 4px 6px rgba(0, 0, 0, 0.55));
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-cam-3d="1"] .igs-iso-model-img { transform: translateZ(18px); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] .igs-iso-model-img { max-width: 162px; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-model-img.igs-iso-locked-img { height: 82%; opacity: 0.85; filter: saturate(0.65) drop-shadow(0 5px 8px rgba(0,0,0,0.6)); }
 
-/* 空地等距菱形底座指示器 */
+/* 空地菱形标线 */
 #${CAMP_PANEL_ROOT_ID} .igs-iso-empty-pad {
-  width: 68px;
-  height: 36px;
-  border: 1.5px dashed rgba(227, 174, 47, 0.55);
-  border-radius: 8px;
-  background: radial-gradient(ellipse at center, rgba(227, 174, 47, 0.16), rgba(18, 15, 11, 0.28));
+  width: 74px; height: 38px;
+  border: 1.5px solid rgba(238, 234, 224, 0.45);
+  background: radial-gradient(ellipse at center, rgba(238, 234, 224, 0.16), rgba(10, 10, 9, 0.28));
   display: inline-flex;
   align-items: center;
   justify-content: center;
   transform: perspective(180px) rotateX(48deg) rotateZ(45deg);
-  transition: border-color 0.18s ease, background 0.18s ease;
+  transition: all 0.18s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node:hover .igs-iso-empty-pad,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-selected="1"] .igs-iso-empty-pad {
-  border-color: ${WASTELAND_HAZARD};
-  background: radial-gradient(ellipse at center, rgba(227, 174, 47, 0.34), rgba(227, 174, 47, 0.08));
+  border-color: ${BONE};
+  background: radial-gradient(ellipse at center, rgba(238, 234, 224, 0.34), rgba(200, 99, 54, 0.16));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-empty-plus {
   transform: rotateZ(-45deg);
-  color: ${WASTELAND_HAZARD};
-  font-size: 16px;
-  font-weight: 800;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  color: ${BONE};
+  font-size: 18px;
+  font-weight: 700;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
 }
 
-/* 建筑底座铭牌 */
+/* 锐角建筑底座铭牌 */
 #${CAMP_PANEL_ROOT_ID} .igs-iso-plate {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   gap: 1px;
-  min-width: 72px;
-  max-width: 112px;
-  padding: 2px 7px 3px;
-  border: 1px solid rgba(92, 80, 64, 0.85);
-  border-radius: 3px;
-  background: rgba(20, 17, 13, 0.86);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.7);
+  min-width: 78px;
+  max-width: 122px;
+  padding: 3px 10px 4px;
+  border: 1px solid ${HAIR_MID};
+  border-radius: 0;
+  background: rgba(12, 12, 11, 0.88);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.78);
   margin-top: -4px;
   position: relative;
   z-index: 4;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-cam-3d="1"] .igs-iso-plate { transform: translateZ(28px); }
 #${CAMP_PANEL_ROOT_ID} .igs-lot-lv-badge {
   position: absolute;
-  right: 4px;
-  bottom: 8px;
-  z-index: 6;
-  padding: 0 5px;
-  border-radius: 2px;
-  background: rgba(16, 14, 11, 0.92);
-  border: 1px solid rgba(227, 174, 47, 0.65);
-  color: ${WASTELAND_HAZARD};
-  font-size: 9.5px;
-  font-weight: 800;
-  line-height: 1.35;
+  right: 4px; bottom: 8px; z-index: 6;
+  padding: 1px 6px;
+  background: rgba(12, 12, 11, 0.94);
+  border: 1px solid ${HAIR_STRONG};
+  color: ${BONE};
+  font-family: ${FONT_NUM};
+  font-size: 10px;
+  font-weight: 700;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-lot-lv-badge[data-lv="2"] {
-  background: linear-gradient(180deg, #6b3c14, #2b1808);
-  border-color: #ffd778;
-  color: #fff3c7;
-  box-shadow: 0 0 8px rgba(255, 200, 82, 0.55);
+  background: ${BONE};
+  border-color: ${BONE};
+  color: #11110f;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-lot-badge-icon {
   position: absolute;
-  right: 6px;
-  bottom: 8px;
-  z-index: 6;
-  width: 20px;
-  height: 20px;
-  border-radius: 2px;
-  overflow: hidden;
-  border: 1px solid rgba(227, 174, 47, 0.78);
-  background: #161411;
+  right: 6px; bottom: 8px; z-index: 6;
+  width: 21px; height: 21px;
+  border: 1px solid ${COPPER};
+  background: ${ASH_1};
 }
-#${CAMP_PANEL_ROOT_ID} .igs-lot-badge-icon img {
-  width: 100%;
-  height: 100%;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-badge-icon img { width: 100%; height: 100%; }
 #${CAMP_PANEL_ROOT_ID} .igs-lot-name {
-  font-size: 10.5px;
+  font-family: ${FONT_SERIF};
+  font-size: 11.5px;
   font-weight: 700;
-  line-height: 1.15;
+  letter-spacing: 0.04em;
+  color: ${BONE};
+  line-height: 1.2;
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-lot-meta {
-  font-size: 9px;
-  color: ${MUTED};
-  line-height: 1.1;
-  white-space: nowrap;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-running="1"] .igs-lot-meta {
-  color: #96e4ac;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-lot-progress {
-  width: 100%;
-  height: 4px;
-  margin-top: 2px;
-  background: #14120f;
-  border: 1px solid ${SOOT};
-  overflow: hidden;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-lot-progress-bar {
-  height: 100%;
-  background: ${WASTELAND_HAZARD};
-}
+#${CAMP_PANEL_ROOT_ID} .igs-lot-meta { font-size: 9.5px; color: ${MUTED}; line-height: 1.15; white-space: nowrap; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-running="1"] .igs-lot-meta { color: ${GOOD}; }
+#${CAMP_PANEL_ROOT_ID} .igs-lot-progress { width: 100%; height: 3px; margin-top: 2px; background: rgba(238,234,224,0.14); overflow: hidden; }
+#${CAMP_PANEL_ROOT_ID} .igs-lot-progress-bar { height: 100%; background: ${COPPER}; }
 
 /* ====== 纯 CSS 建筑运行动画（0 SVG） ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-iso-fx {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  pointer-events: none;
-  overflow: visible;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-fx-fire-glow {
-  position: absolute;
-  left: 50%;
-  bottom: 24%;
-  width: 44px;
-  height: 30px;
-  transform: translateX(-50%);
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 178, 66, 0.65) 0%, rgba(255, 102, 24, 0.28) 52%, transparent 75%);
-  animation: igsFxFlicker 1.2s ease-in-out infinite alternate;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-fx-ember {
-  position: absolute;
-  bottom: 34%;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #ffd166;
-  box-shadow: 0 0 6px #ff7b24;
-  animation: igsFxEmberRise 1.9s ease-out infinite;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-fx { position: absolute; inset: 0; z-index: 5; pointer-events: none; overflow: visible; }
+#${CAMP_PANEL_ROOT_ID} .igs-fx-fire-glow { position: absolute; left: 50%; bottom: 24%; width: 52px; height: 34px; transform: translateX(-50%); border-radius: 50%; background: radial-gradient(circle, rgba(255, 178, 66, 0.72) 0%, rgba(255, 102, 24, 0.3) 52%, transparent 75%); animation: igsFxFlicker 1.2s ease-in-out infinite alternate; }
+#${CAMP_PANEL_ROOT_ID} .igs-fx-ember { position: absolute; bottom: 34%; width: 4px; height: 4px; border-radius: 50%; background: #fde047; box-shadow: 0 0 8px #f97316; animation: igsFxEmberRise 1.9s ease-out infinite; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-ember.e1 { left: 46%; animation-delay: 0s; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-ember.e2 { left: 53%; animation-delay: 0.62s; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-ember.e3 { left: 49%; animation-delay: 1.24s; }
-#${CAMP_PANEL_ROOT_ID} .igs-fx-smoke {
-  position: absolute;
-  bottom: 58%;
-  left: 52%;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(220, 215, 206, 0.45), transparent 72%);
-  animation: igsFxSmokeRise 2.8s ease-out infinite;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-fx-smoke { position: absolute; bottom: 58%; left: 52%; width: 14px; height: 14px; border-radius: 50%; background: radial-gradient(circle, rgba(220, 215, 206, 0.42), transparent 72%); animation: igsFxSmokeRise 2.8s ease-out infinite; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-smoke.sm2 { left: 58%; animation-delay: 1.4s; }
-
-#${CAMP_PANEL_ROOT_ID} .igs-fx-water-shimmer {
-  position: absolute;
-  left: 50%;
-  bottom: 28%;
-  width: 34px;
-  height: 14px;
-  transform: translateX(-50%);
-  border-radius: 50%;
-  border: 1.5px solid rgba(110, 212, 255, 0.72);
-  box-shadow: 0 0 10px rgba(90, 200, 255, 0.48);
-  animation: igsFxRipple 2.2s ease-out infinite;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-fx-drop {
-  position: absolute;
-  top: 26%;
-  width: 4px;
-  height: 6px;
-  border-radius: 50%;
-  background: #8ee3ff;
-  animation: igsFxDropFall 1.7s ease-in infinite;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-fx-water-shimmer { position: absolute; left: 50%; bottom: 28%; width: 34px; height: 14px; transform: translateX(-50%); border-radius: 50%; border: 1.5px solid rgba(154, 212, 232, 0.78); animation: igsFxRipple 2.2s ease-out infinite; }
+#${CAMP_PANEL_ROOT_ID} .igs-fx-drop { position: absolute; top: 26%; width: 4px; height: 6px; border-radius: 50%; background: #a8d8ea; animation: igsFxDropFall 1.7s ease-in infinite; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-drop.d1 { left: 47%; animation-delay: 0s; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-drop.d2 { left: 54%; animation-delay: 0.85s; }
-
-#${CAMP_PANEL_ROOT_ID} .igs-fx-sun-aura {
-  position: absolute;
-  left: 50%;
-  bottom: 24%;
-  width: 58px;
-  height: 28px;
-  transform: translateX(-50%);
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(145, 232, 125, 0.34), rgba(255, 224, 128, 0.16) 55%, transparent 78%);
-  animation: igsFxFlicker 2.4s ease-in-out infinite alternate;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-fx-leaf {
-  position: absolute;
-  bottom: 34%;
-  width: 5px;
-  height: 5px;
-  border-radius: 2px 50%;
-  background: #88e684;
-  box-shadow: 0 0 5px rgba(130, 240, 120, 0.65);
-  animation: igsFxEmberRise 2.6s ease-out infinite;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-fx-sun-aura { position: absolute; left: 50%; bottom: 24%; width: 58px; height: 28px; transform: translateX(-50%); border-radius: 50%; background: radial-gradient(circle, rgba(121, 199, 147, 0.34), transparent 76%); animation: igsFxFlicker 2.4s ease-in-out infinite alternate; }
+#${CAMP_PANEL_ROOT_ID} .igs-fx-leaf { position: absolute; bottom: 34%; width: 5px; height: 5px; border-radius: 2px 50%; background: #8ed6a4; animation: igsFxEmberRise 2.6s ease-out infinite; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-leaf.l1 { left: 38%; animation-delay: 0s; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-leaf.l2 { left: 52%; animation-delay: 0.9s; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-leaf.l3 { left: 63%; animation-delay: 1.7s; }
-
-#${CAMP_PANEL_ROOT_ID} .igs-fx-forge-glow {
-  position: absolute;
-  left: 48%;
-  bottom: 26%;
-  width: 38px;
-  height: 22px;
-  transform: translateX(-50%);
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 166, 62, 0.6), transparent 72%);
-  animation: igsFxFlicker 0.9s ease-in-out infinite alternate;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-fx-spark {
-  position: absolute;
-  bottom: 34%;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #ffe17a;
-  box-shadow: 0 0 6px #ff9124;
-  animation: igsFxSparkPop 1.3s ease-out infinite;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-fx-forge-glow { position: absolute; left: 48%; bottom: 26%; width: 38px; height: 22px; transform: translateX(-50%); border-radius: 50%; background: radial-gradient(circle, rgba(223, 138, 87, 0.62), transparent 72%); animation: igsFxFlicker 0.9s ease-in-out infinite alternate; }
+#${CAMP_PANEL_ROOT_ID} .igs-fx-spark { position: absolute; bottom: 34%; width: 4px; height: 4px; border-radius: 50%; background: #ffe4a1; box-shadow: 0 0 6px #d97736; animation: igsFxSparkPop 1.3s ease-out infinite; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-spark.s1 { left: 44%; animation-delay: 0s; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-spark.s2 { left: 58%; animation-delay: 0.65s; }
-
-#${CAMP_PANEL_ROOT_ID} .igs-fx-searchlight {
-  position: absolute;
-  left: 50%;
-  top: 22%;
-  width: 78px;
-  height: 24px;
-  transform-origin: 0% 50%;
-  background: linear-gradient(90deg, rgba(255, 224, 130, 0.62), rgba(255, 210, 110, 0.04));
-  clip-path: polygon(0 42%, 100% 0, 100% 100%, 0 58%);
-  animation: igsFxSearchSweep 3.8s ease-in-out infinite alternate;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-fx-beacon {
-  position: absolute;
-  left: 52%;
-  top: 18%;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #ffcf56;
-  box-shadow: 0 0 10px 3px rgba(255, 200, 74, 0.72);
-  animation: igsFxBeaconPulse 1.6s ease-in-out infinite;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-fx-med-pulse {
-  position: absolute;
-  left: 50%;
-  top: 38%;
-  width: 24px;
-  height: 24px;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  border: 2px solid rgba(114, 232, 166, 0.75);
-  box-shadow: 0 0 10px rgba(103, 211, 135, 0.55);
-  animation: igsFxRipple 2.4s ease-out infinite;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-fx-lantern-glow {
-  position: absolute;
-  left: 44%;
-  bottom: 36%;
-  width: 28px;
-  height: 28px;
-  transform: translateX(-50%);
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 198, 92, 0.65) 0%, rgba(255, 146, 42, 0.16) 56%, transparent 78%);
-  animation: igsFxFlicker 1.8s ease-in-out infinite alternate;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-fx-dust {
-  position: absolute;
-  bottom: 22%;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(214, 190, 148, 0.55), transparent 72%);
-  animation: igsFxSmokeRise 1.6s ease-out infinite;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-fx-searchlight { position: absolute; left: 50%; top: 22%; width: 82px; height: 26px; transform-origin: 0% 50%; background: linear-gradient(90deg, rgba(238, 234, 224, 0.56), rgba(238, 234, 224, 0.02)); clip-path: polygon(0 42%, 100% 0, 100% 100%, 0 58%); animation: igsFxSearchSweep 3.8s ease-in-out infinite alternate; }
+#${CAMP_PANEL_ROOT_ID} .igs-fx-beacon { position: absolute; left: 52%; top: 18%; width: 7px; height: 7px; border-radius: 50%; background: ${BONE}; box-shadow: 0 0 12px 3px rgba(238, 234, 224, 0.68); animation: igsFxBeaconPulse 1.6s ease-in-out infinite; }
+#${CAMP_PANEL_ROOT_ID} .igs-fx-med-pulse { position: absolute; left: 50%; top: 38%; width: 24px; height: 24px; transform: translate(-50%, -50%); border-radius: 50%; border: 1.5px solid rgba(121, 199, 147, 0.78); animation: igsFxRipple 2.4s ease-out infinite; }
+#${CAMP_PANEL_ROOT_ID} .igs-fx-lantern-glow { position: absolute; left: 44%; bottom: 36%; width: 28px; height: 28px; transform: translateX(-50%); border-radius: 50%; background: radial-gradient(circle, rgba(235, 178, 92, 0.62) 0%, transparent 78%); animation: igsFxFlicker 1.8s ease-in-out infinite alternate; }
+#${CAMP_PANEL_ROOT_ID} .igs-fx-dust { position: absolute; bottom: 22%; width: 14px; height: 14px; border-radius: 50%; background: radial-gradient(circle, rgba(214, 206, 194, 0.5), transparent 72%); animation: igsFxSmokeRise 1.6s ease-out infinite; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-dust.d1 { left: 38%; animation-delay: 0s; }
 #${CAMP_PANEL_ROOT_ID} .igs-fx-dust.d2 { left: 60%; animation-delay: 0.75s; }
 
-/* ====== 建筑物中央派驻角色头像 ====== */
+/* ====== 派驻与闲逛幸存者 ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-iso-worker-rail {
-  position: absolute;
-  left: 50%;
-  top: 40%;
-  transform: translate(-50%, -50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  z-index: 16;
-  pointer-events: none;
+  position: absolute; left: 50%; top: 40%;
+  transform: translate(-50%, -50%) translateZ(34px);
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  z-index: 16; pointer-events: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-worker-pin {
-  pointer-events: auto;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  transition: transform 0.14s ease;
+  pointer-events: auto; position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 0; border: 0; background: transparent; cursor: pointer; transition: transform 0.16s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-worker-pin:hover {
-  transform: scale(1.1);
-  z-index: 20;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-worker-pin:hover { transform: scale(1.12); z-index: 20; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-pin-medallion {
-  position: relative;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 2px solid ${WASTELAND_HAZARD};
-  background: radial-gradient(circle at 50% 30%, #3b3126, #14110e);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.82), 0 0 8px rgba(227, 174, 47, 0.35);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  position: relative; width: 38px; height: 38px; border-radius: 50%;
+  border: 2px solid ${BONE};
+  background: ${ASH_2};
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.85);
+  overflow: hidden; display: flex; align-items: center; justify-content: center;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-avatar-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: 50% 14%;
-  display: block;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-avatar-fallback {
-  font-size: 13px;
-  font-weight: 800;
-  color: #ffe7b2;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-pin-dot {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: ${GOOD};
-  border: 1.5px solid #14110e;
-  box-shadow: 0 0 5px ${GOOD};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-pin-dot[data-build="1"] {
-  background: ${WARN};
-  box-shadow: 0 0 5px ${WARN};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-pin-name {
-  padding: 0 5px;
-  border-radius: 2px;
-  background: rgba(16, 14, 11, 0.9);
-  border: 1px solid rgba(227, 174, 47, 0.55);
-  color: #ffebc0;
-  font-size: 9.5px;
-  font-weight: 700;
-  line-height: 1.3;
-  white-space: nowrap;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-avatar-img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 14%; display: block; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-avatar-fallback { font-size: 13px; font-weight: 800; color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-pin-dot { position: absolute; right: 0; bottom: 0; width: 9px; height: 9px; border-radius: 50%; background: ${GOOD}; border: 1.5px solid ${ASH_0}; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-pin-dot[data-build="1"] { background: ${COPPER_LIGHT}; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-pin-name { padding: 1px 6px; background: rgba(11, 11, 10, 0.92); border: 1px solid ${HAIR_MID}; color: ${BONE}; font-size: 9.5px; font-weight: 700; white-space: nowrap; }
 
-/* ====== 营地闲逛幸存者小人 + 微气泡 ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-iso-roamer {
-  position: absolute;
-  transform: translate(-50%, -78%);
-  pointer-events: auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
+  position: absolute; transform: translate(-50%, -78%) translateZ(34px); pointer-events: auto;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 0; border: 0; background: transparent; cursor: pointer;
   transition: left 0.24s linear, top 0.24s linear;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer:hover {
-  z-index: 105 !important;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer:hover .igs-iso-roamer-avatar {
-  border-color: #ffe08a;
-  transform: scale(1.12);
-}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer:hover { z-index: 105 !important; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer:hover .igs-iso-roamer-avatar { border-color: ${BONE}; transform: scale(1.12); }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-bubble {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  left: 50%;
-  transform: translateX(-50%) scale(0.92);
-  padding: 2px 7px;
-  border-radius: 8px;
-  border: 1px solid rgba(227, 174, 47, 0.65);
-  background: rgba(20, 17, 13, 0.94);
-  color: #f6ead1;
-  font-size: 10px;
-  line-height: 1.35;
-  white-space: nowrap;
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.65);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.22s ease, transform 0.22s ease;
+  position: absolute; bottom: calc(100% + 5px); left: 50%; transform: translateX(-50%) scale(0.92);
+  padding: 3px 9px; border: 1px solid ${HAIR_MID}; border-left: 2px solid ${COPPER};
+  background: rgba(12, 12, 11, 0.94); color: ${BONE};
+  font-size: 10.5px; line-height: 1.35; white-space: nowrap; max-width: 170px; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.76); opacity: 0; pointer-events: none; transition: opacity 0.22s ease, transform 0.22s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-bubble[data-show="1"] {
-  opacity: 1;
-  transform: translateX(-50%) scale(1);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-body {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-state="walking"] .igs-iso-roamer-body {
-  animation: igsRoamerWalk 0.55s ease-in-out infinite;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-state="chatting"] .igs-iso-roamer-body {
-  animation: igsPinBob 1.3s ease-in-out infinite;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-bubble[data-show="1"] { opacity: 1; transform: translateX(-50%) scale(1); }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-body { position: relative; display: flex; flex-direction: column; align-items: center; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-state="walking"] .igs-iso-roamer-body { animation: igsRoamerWalk 0.55s ease-in-out infinite; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-state="chatting"] .igs-iso-roamer-body { animation: igsPinBob 1.3s ease-in-out infinite; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-avatar {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  border: 2px solid #7dd3a0;
-  background: radial-gradient(circle at 50% 30%, #3a3228, #15120f);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.72);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  width: 36px; height: 36px; border-radius: 50%;
+  border: 2px solid ${GOOD};
+  background: ${ASH_2}; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.8);
+  overflow: hidden; display: flex; align-items: center; justify-content: center;
   transition: transform 0.16s ease, border-color 0.16s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-is-lead="1"] .igs-iso-roamer-avatar {
-  border-color: ${WASTELAND_HAZARD};
-  box-shadow: 0 0 9px rgba(227, 174, 47, 0.5), 0 3px 8px rgba(0, 0, 0, 0.72);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-shadow {
-  width: 24px;
-  height: 7px;
-  margin-top: -3px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.62), transparent 75%);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-name {
-  padding: 0 5px;
-  border-radius: 2px;
-  background: rgba(15, 13, 10, 0.88);
-  border: 1px solid rgba(125, 211, 160, 0.45);
-  color: #e9f6ec;
-  font-size: 9.5px;
-  font-weight: 700;
-  line-height: 1.25;
-  white-space: nowrap;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-is-lead="1"] .igs-iso-roamer-name {
-  border-color: rgba(227, 174, 47, 0.6);
-  color: #ffe8b0;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="rally"] .igs-iso-roamer-avatar {
-  border-color: ${WASTELAND_HAZARD};
-  box-shadow: 0 0 14px rgba(227, 174, 47, 0.85), 0 3px 8px rgba(0, 0, 0, 0.72);
-  transform: scale(1.1);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="depart"] {
-  transition: left 0.24s linear, top 0.24s linear, opacity 1.15s ease-in;
-  opacity: 0.12;
-  pointer-events: none;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="return"] .igs-iso-roamer-avatar {
-  border-color: ${GOOD};
-  box-shadow: 0 0 12px rgba(103, 211, 135, 0.75);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="event-handle"] .igs-iso-roamer-avatar {
-  border-color: ${WASTELAND_HAZARD};
-  box-shadow: 0 0 14px rgba(227, 174, 47, 0.88), 0 3px 8px rgba(0, 0, 0, 0.72);
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-is-lead="1"] .igs-iso-roamer-avatar { border-color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-shadow { width: 24px; height: 7px; margin-top: -3px; border-radius: 50%; background: radial-gradient(ellipse at center, rgba(0,0,0,0.68), transparent 75%); }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-name { padding: 1px 6px; background: rgba(11, 11, 10, 0.9); border: 1px solid ${HAIR_MID}; color: ${BONE}; font-size: 9.5px; font-weight: 700; white-space: nowrap; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-is-lead="1"] .igs-iso-roamer-name { border-color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="rally"] .igs-iso-roamer-avatar { border-color: ${COPPER_LIGHT}; transform: scale(1.1); }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="depart"] { transition: left 0.24s linear, top 0.24s linear, opacity 1.15s ease-in; opacity: 0.12; pointer-events: none; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="return"] .igs-iso-roamer-avatar { border-color: ${GOOD}; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="event-handle"] .igs-iso-roamer-avatar,
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="interacting"] .igs-iso-roamer-avatar,
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="patrol"] .igs-iso-roamer-avatar {
+  border-color: ${COPPER_LIGHT};
+  box-shadow: 0 0 0 3px rgba(200, 99, 54, 0.34), 0 6px 16px rgba(0, 0, 0, 0.85);
   transform: scale(1.08);
 }
-
-/* ====== 地图探险浮条（探险中 / 小队需要指挥） ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud {
-  position: absolute;
-  top: 10px;
-  right: 12px;
-  z-index: 95;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-  pointer-events: none;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border: 1px solid rgba(227, 174, 47, 0.52);
-  border-radius: 3px;
-  background: rgba(18, 16, 13, 0.9);
-  color: #f0e3c6;
-  font-size: 11.5px;
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="event-handle"] .igs-iso-bubble,
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="interacting"] .igs-iso-bubble,
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-phase="patrol"] .igs-iso-bubble {
+  border-color: ${COPPER_LIGHT};
+  border-left: 3px solid ${COPPER};
+  background: rgba(12, 12, 11, 0.96);
+  color: ${BONE};
   font-weight: 700;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: ${WASTELAND_HAZARD};
-  box-shadow: 0 0 8px ${WASTELAND_HAZARD};
-  animation: igsFxBeaconPulse 1.4s ease-in-out infinite;
+
+/* 地图探险与事件浮标 */
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 14px; right: 376px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
+  border: 1px solid ${HAIR_MID}; border-left: 3px solid ${COPPER};
+  background: rgba(12, 12, 11, 0.9); backdrop-filter: blur(10px);
+  color: ${BONE}; font-size: 11.5px; font-weight: 700;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-dot[data-delegated="1"] {
-  background: #67d387;
-  box-shadow: 0 0 8px #67d387;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-mini-bar {
-  width: 48px;
-  height: 5px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.14);
-  overflow: hidden;
-  display: inline-block;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-mini-bar > span {
-  display: block;
-  height: 100%;
-  background: #67d387;
-  transition: width 0.35s linear;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-dot { width: 7px; height: 7px; background: ${COPPER_LIGHT}; animation: igsFxBeaconPulse 1.4s ease-in-out infinite; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-dot[data-delegated="1"] { background: ${GOOD}; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-mini-bar { width: 50px; height: 4px; background: rgba(238,234,224,0.16); overflow: hidden; display: inline-block; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-mini-bar > span { display: block; height: 100%; background: ${GOOD}; transition: width 0.35s linear; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 13px;
-  border: 1.5px solid #ffd56b;
-  border-radius: 3px;
-  background: linear-gradient(90deg, rgba(168, 86, 26, 0.95), rgba(124, 58, 18, 0.95));
-  color: #fff6dc;
-  font-size: 12px;
-  font-weight: 800;
-  cursor: pointer;
-  box-shadow: 0 0 18px rgba(227, 174, 47, 0.55), 0 6px 16px rgba(0, 0, 0, 0.65);
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px;
+  border: 1px solid ${BONE}; background: ${BONE}; color: #11110f;
+  font-size: 12px; font-weight: 800; cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.72);
   animation: igsCmdGlow 1.7s ease-in-out infinite;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn:hover {
-  filter: brightness(1.12);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pulse {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #ffe690;
-  box-shadow: 0 0 10px #ffe690;
-}
-@keyframes igsCmdGlow {
-  0%, 100% { box-shadow: 0 0 10px rgba(227, 174, 47, 0.42), 0 6px 16px rgba(0, 0, 0, 0.65); }
-  50% { box-shadow: 0 0 22px rgba(255, 212, 92, 0.82), 0 6px 16px rgba(0, 0, 0, 0.65); }
-}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pulse { width: 8px; height: 8px; background: ${COPPER}; }
+@keyframes igsCmdGlow { 0%, 100% { box-shadow: 0 0 10px rgba(238,234,224,0.35), 0 8px 20px rgba(0,0,0,0.7); } 50% { box-shadow: 0 0 22px rgba(238,234,224,0.75), 0 8px 20px rgba(0,0,0,0.7); } }
 
-/* ====== 2.5D 地图特殊事件气泡（紧急 / NPC来访 / 奇遇） ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-iso-events-layer {
-  position: absolute;
-  inset: 0;
-  z-index: 120;
-  pointer-events: none;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-events-layer { position: absolute; inset: 0; z-index: 120; pointer-events: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble {
-  pointer-events: auto;
-  position: absolute;
-  transform: translate(-50%, -100%);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px 4px 7px;
-  border-radius: 14px;
-  border: 1.5px solid #ffd56b;
-  background: rgba(24, 19, 13, 0.95);
-  color: #fff3d2;
-  font-size: 11px;
-  font-weight: 800;
-  white-space: nowrap;
-  cursor: pointer;
-  box-shadow: 0 0 14px rgba(227, 174, 47, 0.55), 0 5px 14px rgba(0, 0, 0, 0.72);
+  pointer-events: auto; position: absolute; transform: translate(-50%, -100%);
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px 5px 9px;
+  border: 1px solid ${BONE}; border-left: 3px solid ${COPPER};
+  background: rgba(14, 13, 12, 0.94); color: ${BONE};
+  font-family: ${FONT_SERIF}; font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em;
+  white-space: nowrap; cursor: pointer;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.8);
   animation: igsPinBob 1.9s ease-in-out infinite;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble:hover {
-  transform: translate(-50%, -108%) scale(1.06);
-  z-index: 140;
-}
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-event-kind="urgent"] {
-  border-color: #ff7c66;
-  background: rgba(74, 20, 16, 0.96);
-  color: #ffe3dc;
-  box-shadow: 0 0 16px rgba(240, 96, 72, 0.7), 0 5px 14px rgba(0, 0, 0, 0.72);
+  border-color: ${BAD}; border-left-color: ${BAD};
+  background: rgba(54, 16, 14, 0.96); color: #fde8e6;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-event-kind="anomaly"] {
-  border-color: #72e0ff;
-  background: rgba(16, 36, 44, 0.96);
-  color: #def8ff;
-  box-shadow: 0 0 15px rgba(96, 214, 255, 0.6), 0 5px 14px rgba(0, 0, 0, 0.72);
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-handling="1"] {
+  border-color: ${COPPER_LIGHT}; border-left-color: ${COPPER};
+  background: rgba(16, 15, 13, 0.95); color: ${BONE};
+  animation: igsCmdGlow 1.7s ease-in-out infinite;
+  cursor: default;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-dot {
-  font-size: 11px;
-  line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; flex: 0 0 auto;
+  background: ${COPPER}; color: #11110f;
+  font-family: ${FONT_NUM}; font-size: 10px; font-weight: 800; line-height: 1;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-event-kind="urgent"] .igs-iso-event-dot {
+  background: ${BAD}; color: #120807;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-handling="1"] .igs-iso-event-dot {
+  background: ${BONE}; color: #11110f;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble:hover:not(:disabled) { transform: translate(-50%, -108%) scale(1.06); z-index: 140; }
 
-/* ====== 探索选人编组条 & 特殊事件卡片 ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px 4px 5px;
-  border: 1px solid ${BORDER};
-  border-radius: 16px;
-  background: #221f1a;
-  color: ${MUTED};
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip[data-selected="1"] {
-  border-color: ${WASTELAND_HAZARD};
-  background: rgba(164, 96, 32, 0.36);
-  color: #fff2ce;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip img {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  object-fit: cover;
-  object-position: 50% 15%;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-modal {
-  width: min(440px, 100%);
-  border: 2px solid ${WASTELAND_HAZARD};
-  border-radius: 4px;
-  background: linear-gradient(180deg, #2d2720 0%, #1b1814 100%);
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.85);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-@keyframes igsFxFlicker {
-  0% { opacity: 0.65; transform: translateX(-50%) scale(0.92); }
-  100% { opacity: 1; transform: translateX(-50%) scale(1.1); }
-}
-@keyframes igsFxEmberRise {
-  0% { opacity: 0; transform: translateY(0) scale(0.7); }
-  25% { opacity: 1; }
-  100% { opacity: 0; transform: translateY(-30px) translateX(5px) scale(0.4); }
-}
-@keyframes igsFxSmokeRise {
-  0% { opacity: 0; transform: translate(-50%, 0) scale(0.6); }
-  30% { opacity: 0.55; }
-  100% { opacity: 0; transform: translate(-35%, -34px) scale(1.85); }
-}
-@keyframes igsFxRipple {
-  0% { opacity: 0.88; transform: translate(-50%, -50%) scale(0.6); }
-  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.55); }
-}
-@keyframes igsFxDropFall {
-  0% { opacity: 0; transform: translateY(0); }
-  25% { opacity: 0.9; }
-  100% { opacity: 0; transform: translateY(20px); }
-}
-@keyframes igsFxSparkPop {
-  0% { opacity: 0; transform: translate(0, 0) scale(0.5); }
-  30% { opacity: 1; transform: translate(5px, -10px) scale(1); }
-  100% { opacity: 0; transform: translate(11px, -22px) scale(0.3); }
-}
-@keyframes igsFxSearchSweep {
-  0% { transform: rotate(-32deg); opacity: 0.45; }
-  50% { opacity: 0.78; }
-  100% { transform: rotate(28deg); opacity: 0.45; }
-}
-@keyframes igsFxBeaconPulse {
-  0%, 100% { opacity: 0.45; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1.22); }
-}
-@keyframes igsPinBob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-3px); }
-}
-@keyframes igsRoamerWalk {
-  0%, 100% { transform: translateY(0) rotate(-2deg); }
-  50% { transform: translateY(-3px) rotate(2deg); }
-}
-
-/* ====== 点击打招呼立绘与多人深入互动弹窗 ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 200;
-  background: rgba(9, 8, 6, 0.78);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal {
-  width: min(760px, 100%);
-  max-height: min(620px, calc(100% - 16px));
-  display: flex;
-  flex-direction: column;
-  border: 2px solid ${WASTELAND_HAZARD};
-  border-radius: 4px;
-  background: linear-gradient(180deg, #2d2720 0%, #1c1814 100%);
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.85);
-  overflow: hidden;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-stage {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 10px;
-  min-height: 225px;
-  padding: 14px 16px 0;
-  background:
-    radial-gradient(ellipse 65% 75% at 50% 45%, rgba(227, 174, 47, 0.16), transparent 72%),
-    linear-gradient(180deg, #2b221a 0%, #161310 100%);
-  border-bottom: 1px solid ${BORDER};
-  overflow: hidden;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-figure {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  position: relative;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-portrait {
-  height: 210px;
-  width: auto;
-  max-width: 195px;
-  object-fit: contain;
-  object-position: bottom center;
-  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.72));
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-figure[data-primary="0"] .igs-camp-interact-portrait {
-  height: 185px;
-  opacity: 0.94;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body {
-  padding: 12px 16px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  overflow-y: auto;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-greet-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-greet-line {
-  padding: 8px 11px;
-  border-left: 3px solid ${WASTELAND_HAZARD};
-  border-radius: 2px;
-  background: rgba(14, 12, 10, 0.72);
-  font-size: 13px;
-  line-height: 1.55;
-  color: #f4ebd8;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-greet-line[data-tone="danger"] {
-  border-left-color: ${BAD};
-  background: rgba(62, 20, 16, 0.45);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-incident-card {
-  border: 1.5px solid rgba(223, 106, 84, 0.85);
-  border-radius: 2px;
-  background: linear-gradient(180deg, rgba(84, 24, 18, 0.52), rgba(34, 14, 12, 0.82));
-  padding: 9px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-/* 右侧详情与待提交区 */
+/* ====== 右侧悬浮烟熏建筑抽屉（半透明叠加于全幅 3D 沙盘之上，可见微弱 PBR 金属肌理） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 360px;
+  z-index: 30;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+  border-left: 1px solid ${HAIR_MID};
+  background:
+    linear-gradient(180deg, rgba(16, 15, 14, 0.84) 0%, rgba(10, 10, 9, 0.9) 100%),
+    url("${METAL_TEX}") repeat;
+  background-blend-mode: overlay;
+  background-size: auto, 240px 240px;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: -14px 0 40px rgba(0, 0, 0, 0.65);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-detail-scroll {
   flex: 1 1 auto;
@@ -159690,525 +160107,508 @@ const CAMP_PANEL_CSS = `
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-section {
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: rgba(24, 21, 17, 0.76);
-  padding: 10px;
+  border: 1px solid ${HAIR};
+  border-radius: 0;
+  background: rgba(18, 17, 15, 0.72);
+  padding: 11px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid rgba(74, 66, 54, 0.6);
+  padding-bottom: 7px;
+  border-bottom: 1px solid ${HAIR};
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-section-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13px;
+  gap: 8px;
+  font-family: ${FONT_SERIF};
+  font-size: 14px;
   font-weight: 700;
-  color: ${INK};
+  letter-spacing: 0.06em;
+  color: ${BONE};
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-feature-banner {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px;
-  border: 1px solid rgba(74, 66, 54, 0.65);
-  border-radius: 2px;
-  background: rgba(18, 16, 13, 0.62);
+  gap: 11px;
+  padding: 8px;
+  border: 1px solid ${HAIR};
+  background: rgba(10, 10, 9, 0.65);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-feature-info {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tag {
-  padding: 1px 6px;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  font-size: 11px;
-  color: ${MUTED};
-  background: rgba(0, 0, 0, 0.3);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tag[data-tone="accent"] {
-  border-color: rgba(227, 174, 47, 0.55);
-  color: ${WASTELAND_HAZARD};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tag[data-tone="bad"] {
-  border-color: rgba(223, 106, 84, 0.55);
-  color: ${BAD};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tag[data-tone="good"] {
-  border-color: rgba(103, 211, 135, 0.55);
-  color: ${GOOD};
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-feature-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 
-/* 可建建筑卡片 */
-#${CAMP_PANEL_ROOT_ID} .igs-camp-build-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid ${HAIR};
+  border-radius: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: ${BONE_SUB};
+  background: rgba(10, 10, 9, 0.6);
+  white-space: nowrap;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tag[data-tone="accent"] { border-color: rgba(200, 99, 54, 0.6); color: ${COPPER_LIGHT}; background: rgba(200, 99, 54, 0.12); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tag[data-tone="bad"] { border-color: rgba(216, 102, 87, 0.6); color: #f1a196; background: rgba(216, 102, 87, 0.14); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tag[data-tone="good"] { border-color: rgba(121, 199, 147, 0.5); color: ${GOOD}; background: rgba(121, 199, 147, 0.12); }
+
+/* 建筑列表行（克制建筑感，告别 6 个亮橙色大按钮！） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-list { display: flex; flex-direction: column; gap: 8px; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-build-card {
+  position: relative;
   display: flex;
   align-items: stretch;
-  gap: 9px;
-  padding: 7px 8px;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: ${CARD_BG};
+  gap: 10px;
+  padding: 9px;
+  border: 1px solid ${HAIR};
+  border-left: 2px solid ${HAIR_MID};
+  background:
+    radial-gradient(circle 160px at var(--igs-mx, 50%) var(--igs-my, 0%), rgba(238, 234, 224, 0.07), transparent 72%),
+    rgba(22, 21, 19, 0.8);
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card[data-disabled="1"] {
-  opacity: 0.62;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card:hover:not([data-disabled="1"]) {
+  border-color: ${HAIR_MID};
+  border-left-color: ${COPPER};
+  background: rgba(30, 28, 25, 0.9);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card-body {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-build-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-build-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 700;
-  color: ${INK};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-kv-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  font-size: 11px;
-  color: ${MUTED};
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card[data-disabled="1"] { opacity: 0.55; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-name { display: inline-flex; align-items: center; gap: 6px; font-family: ${FONT_SERIF}; font-size: 13.5px; font-weight: 700; color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-kv-row { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; color: ${MUTED}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-kv-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 6px 1px 3px;
-  border: 1px solid rgba(74, 66, 54, 0.75);
-  border-radius: 2px;
-  background: rgba(16, 14, 12, 0.62);
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px 1px 3px;
+  border: 1px solid ${HAIR}; background: rgba(10, 10, 9, 0.72); color: ${BONE_SUB};
+  font-family: ${FONT_NUM}; font-variant-numeric: tabular-nums;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-kv-pill[data-lack="1"] {
-  border-color: rgba(223, 106, 84, 0.6);
-  color: ${BAD};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-reason {
-  font-size: 11px;
-  color: ${BAD};
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-kv-pill[data-lack="1"] { border-color: rgba(216, 102, 87, 0.55); color: #f1a196; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-reason { font-size: 11.5px; line-height: 1.45; color: #f1a196; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-muted-note { font-size: 11.5px; line-height: 1.45; color: ${MUTED}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-report-excerpt { font-size: 12px; line-height: 1.65; color: ${BONE_SUB}; }
 
-/* 工人指派行 */
-#${CAMP_PANEL_ROOT_ID} .igs-camp-worker-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-worker-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 8px;
-  border: 1px solid rgba(74, 66, 54, 0.75);
-  border-radius: 2px;
-  background: ${CARD_BG};
-  font-size: 12px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-worker-info {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-assign-bar {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-worker-list { display: flex; flex-direction: column; gap: 6px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-worker-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border: 1px solid ${HAIR}; background: rgba(24, 23, 20, 0.78); font-size: 12px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-worker-info { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-assign-bar { display: flex; gap: 6px; align-items: center; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-select {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: #1a1814;
-  color: ${INK};
-  font-size: 12px;
+  flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 9px;
+  border: 1px solid ${HAIR_MID}; border-radius: 0;
+  background: ${ASH_0}; color: ${BONE}; font-size: 12px;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-select:focus { outline: none; border-color: ${BONE}; }
 
-/* 按钮 */
+/* ====== 硬核建筑反白按钮体系（零圆角、零亮橙渐变） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: ${CARD_BG};
-  color: ${INK};
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid ${HAIR_MID};
+  border-radius: 0;
+  background: rgba(238, 234, 224, 0.04);
+  color: ${BONE};
   font-size: 12px;
   font-weight: 600;
+  letter-spacing: 0.06em;
   cursor: pointer;
   white-space: nowrap;
-  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn:hover:not(:disabled) {
-  border-color: ${WASTELAND_HAZARD};
-  background: ${CARD_HOVER};
-  color: #ffe2a6;
+  border-color: ${BONE};
+  background: rgba(238, 234, 224, 0.14);
+  color: #ffffff;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn:disabled { opacity: 0.36; cursor: not-allowed; }
+
+/* 主操作：冷静的骨白硬边框；悬停/顶栏重点按钮呈高对比骨白实心反白 */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"] {
-  border-color: rgba(227, 174, 47, 0.72);
-  background: rgba(150, 72, 30, 0.44);
-  color: #ffe8b5;
+  border-color: ${HAIR_STRONG};
+  border-left: 2px solid ${COPPER};
+  background: rgba(238, 234, 224, 0.1);
+  color: ${BONE};
+  font-weight: 700;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
-  background: rgba(176, 86, 36, 0.65);
+  border-color: ${BONE};
+  background: ${BONE};
+  color: #11110f;
+}
+/* 顶栏主时间推进按钮 & 成员检视台主按钮采用骨白实心高对比 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"] {
+  border-color: ${BONE};
+  background: ${BONE};
+  color: #11110f;
+  font-weight: 800;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
+  background: #ffffff;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="danger"] {
-  border-color: rgba(223, 106, 84, 0.55);
-  color: #f3b2a5;
+  border-color: rgba(216, 102, 87, 0.6);
+  background: rgba(96, 28, 22, 0.55);
+  color: #f8d4ce;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-size="sm"] {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 11px;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="danger"]:hover:not(:disabled) {
+  background: ${BAD};
+  color: #120807;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-size="sm"] { height: 26px; padding: 0 9px; font-size: 11px; }
 
-/* 底部待提交草稿栏 */
+/* 待归档抽屉 */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-pending-drawer {
-  border-top: 1px solid ${BORDER};
-  background: rgba(19, 17, 14, 0.94);
-  padding: 8px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 158px;
+  border-top: 1px solid ${HAIR};
+  background: rgba(9, 9, 8, 0.94);
+  padding: 9px 14px 10px;
+  display: flex; flex-direction: column; gap: 6px; max-height: 168px;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-pending-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 600;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pending-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-pending-list { display: flex; flex-direction: column; gap: 5px; overflow-y: auto; max-height: 112px; padding-bottom: 2px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-edict-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-pending-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  overflow-y: auto;
-  max-height: 98px;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-edict-bar .igs-camp-btn {
+  width: 100%;
+  padding: 0 6px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-pending-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 8px;
-  border: 1px solid rgba(74, 66, 54, 0.65);
-  border-radius: 2px;
-  background: rgba(44, 40, 34, 0.75);
-  font-size: 11.5px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-toast {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
-  padding: 6px 12px;
-  border: 1px solid ${WASTELAND_HAZARD};
-  border-radius: 2px;
-  background: rgba(26, 23, 19, 0.96);
-  color: ${INK};
-  font-size: 12px;
-  z-index: 260;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.18s ease;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-show="1"] { opacity: 1; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-tone="bad"] {
-  border-color: ${BAD};
-  color: #f6c9be;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 9px; border: 1px solid ${HAIR}; background: rgba(22, 21, 19, 0.78);
+  font-size: 11.5px; color: ${BONE_SUB};
 }
 
-/* 竖屏 / 小屏自适配 */
-@media (max-width: 820px) {
-  #${CAMP_PANEL_ROOT_ID} {
-    padding: 0;
-    align-items: stretch;
-    justify-content: flex-start;
-  }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell {
-    width: 100%;
-    height: 100%;
-    max-height: 100dvh;
-    border-radius: 0;
-    border: 0;
-  }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-body {
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane {
-    flex: 0 0 auto;
-    border-right: 0;
-    border-bottom: 1px solid ${BORDER};
-    padding: 36px 8px 12px;
-  }
-  #${CAMP_PANEL_ROOT_ID} .igs-iso-model-stage {
-    width: 78px;
-    height: 64px;
-  }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] .igs-iso-model-stage {
-    width: 88px;
-    height: 72px;
-  }
-  #${CAMP_PANEL_ROOT_ID} .igs-iso-pin-medallion,
-  #${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-avatar {
-    width: 26px;
-    height: 26px;
-  }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane,
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-detail-scroll,
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-pending-drawer,
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-pending-list {
-    flex: 0 0 auto;
-    max-height: none;
-    overflow: visible;
-  }
+/* ====== 探索页：全幅实景摄影战术侦察台 ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-hub-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 18px 22px;
+  display: flex; flex-direction: column; gap: 16px; position: relative; z-index: 2;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-hub-backdrop {
+  background:
+    linear-gradient(180deg, rgba(10, 10, 9, 0.84) 0%, rgba(10, 10, 9, 0.94) 55%, rgba(9, 9, 8, 0.98) 100%),
+    url("${HERO_BG}") center top / cover no-repeat fixed;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-warroom { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 16px; align-items: start; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-warroom-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 10px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-stack-list { display: flex; flex-direction: column; gap: 10px; }
+
+#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-bar { display: flex; flex-wrap: wrap; gap: 7px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip {
+  display: inline-flex; align-items: center; gap: 7px; padding: 4px 12px 4px 5px;
+  border: 1px solid ${HAIR_MID}; border-radius: 0;
+  background: rgba(14, 13, 12, 0.88); color: ${BONE_SUB};
+  font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip:hover:not(:disabled) { border-color: ${BONE}; color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip[data-selected="1"] {
+  border-color: ${BONE}; background: ${BONE}; color: #11110f; font-weight: 800;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip:disabled { opacity: 0.4; cursor: not-allowed; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip img { width: 22px; height: 22px; object-fit: cover; object-position: 50% 15%; border: 1px solid ${HAIR}; }
+
+#${CAMP_PANEL_ROOT_ID} .igs-camp-report-card {
+  padding: 12px 13px; border: 1px solid ${HAIR}; background: rgba(18, 17, 15, 0.85);
+  display: flex; flex-direction: column; gap: 8px;
 }
 
-/* 据点主界面模式 + 顶栏导航标签 + 系统任务条 + 探索报告 + 幸存者立绘与闲聊 */
-#${CAMP_PANEL_ROOT_ID}[data-primary="1"] {
-  padding: 0;
-  background: #14120f;
-}
-#${CAMP_PANEL_ROOT_ID}[data-primary="1"] .igs-camp-shell {
-  width: 100vw;
-  max-width: 100vw;
-  height: 100vh;
-  height: 100dvh;
-  max-height: 100dvh;
-  border: 0;
-  border-radius: 0;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-subbar {
-  display: flex;
-  align-items: center;
+/* 实景原画目的地侦察卡（告别空白纯字框！） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-card {
+  position: relative;
+  min-height: 152px;
+  padding: 11px 12px;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 14px;
-  border-bottom: 1px solid ${BORDER};
-  background: rgba(18, 16, 13, 0.92);
+  background-size: cover;
+  background-position: center;
+  border: 1px solid ${HAIR_MID};
+  border-left: 3px solid ${COPPER};
+  overflow: hidden;
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-card[data-danger="low"] { border-left-color: ${GOOD}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-card[data-danger="high"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-card[data-danger="extreme"] { border-left-color: ${BAD}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-card:hover { border-color: ${BONE}; transform: translateY(-2px); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-scrim {
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(10, 10, 9, 0.35) 0%, rgba(10, 10, 9, 0.56) 44%, rgba(10, 10, 9, 0.94) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-top,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-bottom { position: relative; z-index: 1; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-top { display: flex; justify-content: flex-end; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-name {
+  font-family: ${FONT_SERIF}; font-size: 16px; font-weight: 700; letter-spacing: 0.06em;
+  color: ${BONE}; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.92);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dest-sub {
+  font-size: 11.5px; color: ${BONE_SUB}; margin-top: 2px; line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+/* ====== 成员页：明日方舟 × UE5 3D 检视厅（左 46% 整高立绘大舞台 + 右 54% 编队档案，彻底消灭大黑空洞！） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-hall {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(380px, 46%) minmax(0, 54%);
+  overflow: hidden;
+  background: ${ASH_0};
   position: relative;
   z-index: 2;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tabs {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-stage {
+  position: relative;
+  min-height: 0;
+  border-right: 1px solid ${HAIR_MID};
+  background:
+    radial-gradient(ellipse 68% 36% at 50% 88%, rgba(200, 99, 54, 0.24), transparent 72%),
+    linear-gradient(180deg, rgba(10, 10, 9, 0.16) 0%, rgba(10, 10, 9, 0.24) 60%, rgba(10, 10, 9, 0.94) 100%),
+    url("${PEDESTAL_BG}") center bottom / cover no-repeat;
+  overflow: hidden;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  justify-content: flex-end;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tab {
-  height: 28px;
-  padding: 0 12px;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: #24201b;
-  color: ${MUTED};
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-watermark {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  z-index: 1;
+  font-family: ${FONT_SERIF};
+  font-size: 88px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: rgba(238, 234, 224, 0.085);
+  text-shadow: none;
+  line-height: 1;
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"] {
-  border-color: ${WASTELAND_HAZARD};
-  background: rgba(150, 72, 30, 0.44);
-  color: #fff2cf;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-quest-strip {
-  font-size: 11.5px;
-  color: #e7d8b8;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-figure-wrap {
+  position: absolute;
+  inset: 14px 16px 116px;
+  z-index: 2;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-warn-strip {
-  padding: 8px 10px;
-  border: 1px solid rgba(227, 174, 47, 0.65);
-  border-radius: 2px;
-  background: rgba(150, 92, 22, 0.24);
-  color: #ffe2a4;
-  font-size: 12px;
-  line-height: 1.5;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-figure {
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.85));
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-hub-scroll {
-  flex: 1 1 auto;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-overlay {
+  position: relative;
+  z-index: 4;
+  padding: 18px 24px 20px;
+  background: linear-gradient(180deg, transparent 0%, rgba(10, 10, 9, 0.88) 38%, rgba(10, 10, 9, 0.98) 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-id { display: flex; flex-direction: column; gap: 2px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-role { font-size: 12px; font-weight: 600; letter-spacing: 0.12em; color: ${COPPER_LIGHT}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-name {
+  margin: 0;
+  font-family: ${FONT_SERIF};
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: ${BONE};
+  line-height: 1.15;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-roster-col {
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 16px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  position: relative;
-  z-index: 2;
+  background:
+    linear-gradient(180deg, rgba(16, 15, 14, 0.88), rgba(10, 10, 9, 0.94)),
+    url("${METAL_TEX}") repeat;
+  background-blend-mode: overlay;
+  background-size: auto, 260px 260px;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-hub-grid {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: 1fr;
   gap: 10px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-card {
+  position: relative;
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: ${CARD_BG};
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 14px;
+  padding: 11px;
+  border: 1px solid ${HAIR};
+  border-left: 3px solid ${HAIR_MID};
+  background: rgba(18, 17, 15, 0.82);
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-portrait {
-  width: 96px;
-  height: 120px;
-  object-fit: contain;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: radial-gradient(circle at 50% 35%, #302820, #13110e 80%);
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-card[data-selected="1"] {
+  border-color: ${HAIR_STRONG};
+  border-left-color: ${COPPER};
+  background: rgba(28, 26, 23, 0.94);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-report-card {
-  padding: 10px 12px;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: ${CARD_BG};
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-card:hover { border-color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-select-hit,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-name-btn {
+  padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; color: inherit;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-box {
-  padding: 10px 12px;
-  border: 1px solid rgba(227, 174, 47, 0.55);
-  border-radius: 2px;
-  background: rgba(18, 16, 13, 0.9);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-name-btn { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-portrait-wrap {
+  position: relative; width: 112px; height: 142px;
+  border: 1px solid ${HAIR};
+  background: url("${PEDESTAL_BG}") center bottom / cover no-repeat;
+  overflow: hidden; display: flex; align-items: flex-end; justify-content: center;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-log {
-  max-height: 170px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  line-height: 1.55;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-portrait { width: 100%; height: 95%; object-fit: contain; object-position: center bottom; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-duty-pill {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 2px 6px; background: rgba(10, 10, 9, 0.86); border-top: 1px solid ${HAIR};
+  color: ${BONE_SUB}; font-size: 10px; font-weight: 600; text-align: center;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-input {
-  flex: 1;
-  height: 32px;
-  padding: 0 9px;
-  border: 1px solid ${BORDER};
-  border-radius: 2px;
-  background: #14120f;
-  color: ${INK};
-  font-size: 12.5px;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-name { font-family: ${FONT_SERIF}; font-size: 16px; font-weight: 700; color: ${BONE}; letter-spacing: 0.06em; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-role { font-size: 11.5px; color: ${COPPER_LIGHT}; font-weight: 600; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-badges { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-meta { font-size: 11.5px; color: ${MUTED}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-favor-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: rgba(10, 10, 9, 0.65); border: 1px solid ${HAIR}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-favor-label { font-size: 11px; color: ${MUTED}; white-space: nowrap; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-favor-bar { flex: 1; height: 4px; background: rgba(238,234,224,0.14); overflow: hidden; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-favor-fill { display: block; height: 100%; background: ${COPPER}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-favor-val { font-family: ${FONT_NUM}; font-size: 12px; font-weight: 700; color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-actions { margin-top: auto; padding-top: 6px; border-top: 1px solid ${HAIR}; gap: 6px; }
+
+/* 私聊盒与纪要 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-box { padding: 12px 14px; border: 1px solid ${HAIR_MID}; border-left: 3px solid ${COPPER}; background: rgba(14, 13, 12, 0.94); display: flex; flex-direction: column; gap: 9px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-log { max-height: 170px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 1.6; color: ${BONE_SUB}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-msg { padding: 6px 10px; background: rgba(24, 23, 20, 0.78); border-left: 2px solid ${HAIR_MID}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-msg[data-role="npc"] { border-left-color: ${COPPER}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-input { flex: 1; height: 34px; padding: 0 10px; border: 1px solid ${HAIR_MID}; border-radius: 0; background: ${ASH_0}; color: ${BONE}; font-size: 12.5px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-input:focus { outline: none; border-color: ${BONE}; }
+
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-card { gap: 7px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-meta { font-size: 11px; color: ${MUTED}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-overview { display: flex; align-items: flex-start; gap: 7px; padding: 7px 10px; border-left: 2px solid ${COPPER}; background: rgba(238, 234, 224, 0.05); color: ${BONE}; font-size: 12.5px; line-height: 1.55; font-weight: 600; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-label { flex-shrink: 0; padding: 1px 6px; border: 1px solid rgba(200, 99, 54, 0.5); color: ${COPPER_LIGHT}; font-size: 10px; font-weight: 700; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-details { font-size: 12px; line-height: 1.58; color: ${BONE_SUB}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-sublabel { color: ${MUTED}; font-weight: 700; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid ${HAIR}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-impact { font-size: 11.5px; color: ${COPPER_LIGHT}; font-weight: 600; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-chip { padding: 1px 7px; border: 1px solid ${HAIR}; background: rgba(12, 12, 11, 0.84); color: ${BONE_SUB}; font-size: 10.5px; font-weight: 600; }
+
+#${CAMP_PANEL_ROOT_ID} .igs-camp-warn-strip { padding: 8px 11px; border: 1px solid rgba(212, 154, 74, 0.5); border-left: 3px solid ${WARN}; background: rgba(66, 44, 18, 0.35); color: ${BONE}; font-size: 12px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-incident-card { border: 1px solid rgba(216, 102, 87, 0.65); border-left: 3px solid ${BAD}; background: rgba(58, 18, 16, 0.55); padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; }
+
+/* ====== 互动与事件弹窗（UE5 3D 检视台 + 锐角建筑框） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-backdrop {
+  position: absolute; inset: 0; z-index: 200;
+  background: rgba(6, 6, 5, 0.82); backdrop-filter: blur(8px);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-card {
-  gap: 7px;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal {
+  width: min(760px, 100%); max-height: min(640px, calc(100% - 16px));
+  display: flex; flex-direction: column;
+  border: 1px solid ${HAIR_STRONG}; border-radius: 0;
+  background: ${ASH_1};
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.92); overflow: hidden;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-meta {
-  font-size: 11px;
-  color: #a69982;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-modal {
+  width: min(460px, 100%);
+  border: 1px solid ${HAIR_STRONG}; border-radius: 0;
+  background: ${ASH_1};
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.92);
+  overflow: hidden; display: flex; flex-direction: column;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-overview {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 6px 8px;
-  border-left: 3px solid ${WASTELAND_HAZARD};
-  border-radius: 2px;
-  background: rgba(227, 174, 47, 0.08);
-  color: #f3e8d2;
-  font-size: 12.2px;
-  line-height: 1.5;
-  font-weight: 600;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-modal-head { padding: 11px 16px; background: ${ASH_0}; border-bottom: 1px solid ${HAIR}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-stage {
+  position: relative; display: flex; align-items: flex-end; justify-content: center; gap: 12px;
+  min-height: 254px; padding: 14px 16px 0;
+  background:
+    radial-gradient(ellipse 55% 65% at 50% 85%, rgba(200, 99, 54, 0.2), transparent 72%),
+    linear-gradient(180deg, rgba(10, 10, 9, 0.18) 0%, rgba(10, 10, 9, 0.62) 100%),
+    url("${PEDESTAL_BG}") center 72% / cover no-repeat;
+  border-bottom: 1px solid ${HAIR}; overflow: hidden;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-label {
-  flex-shrink: 0;
-  padding: 0 5px;
-  border-radius: 2px;
-  background: rgba(227, 174, 47, 0.24);
-  color: #ffe3a3;
-  font-size: 10.5px;
-  font-weight: 800;
-  line-height: 1.6;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-figure { display: flex; flex-direction: column; align-items: center; position: relative; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-portrait { height: 234px; width: auto; max-width: 224px; object-fit: contain; object-position: bottom center; filter: drop-shadow(0 12px 22px rgba(0,0,0,0.82)); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-figure[data-primary="0"] .igs-camp-interact-portrait { height: 196px; opacity: 0.94; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 11px; overflow-y: auto; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-greet-list { display: flex; flex-direction: column; gap: 8px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-greet-line { padding: 10px 13px; border-left: 3px solid ${COPPER}; background: rgba(10, 10, 9, 0.78); font-size: 13.5px; line-height: 1.6; color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-greet-line[data-tone="danger"] { border-left-color: ${BAD}; background: rgba(58, 18, 16, 0.55); }
+
+#${CAMP_PANEL_ROOT_ID} .igs-camp-toast {
+  position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%);
+  padding: 8px 16px; border: 1px solid ${BONE}; border-left: 3px solid ${COPPER};
+  background: rgba(12, 12, 11, 0.96); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.76);
+  color: ${BONE}; font-size: 12.5px; font-weight: 600; z-index: 260; pointer-events: none; opacity: 0; transition: opacity 0.18s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-details {
-  font-size: 11.8px;
-  line-height: 1.55;
-  color: #cfc3ad;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-show="1"] { opacity: 1; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-tone="bad"] { border-color: ${BAD}; border-left-color: ${BAD}; color: #f8d4ce; }
+
+/* ====== 动画关键帧 ====== */
+@keyframes igsFxFlicker { 0% { opacity: 0.65; transform: translateX(-50%) scale(0.92); } 100% { opacity: 1; transform: translateX(-50%) scale(1.1); } }
+@keyframes igsFxEmberRise { 0% { opacity: 0; transform: translateY(0) scale(0.7); } 25% { opacity: 1; } 100% { opacity: 0; transform: translateY(-30px) translateX(5px) scale(0.4); } }
+@keyframes igsFxSmokeRise { 0% { opacity: 0; transform: translate(-50%, 0) scale(0.6); } 30% { opacity: 0.55; } 100% { opacity: 0; transform: translate(-35%, -34px) scale(1.85); } }
+@keyframes igsFxRipple { 0% { opacity: 0.88; transform: translate(-50%, -50%) scale(0.6); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.55); } }
+@keyframes igsFxDropFall { 0% { opacity: 0; transform: translateY(0); } 25% { opacity: 0.9; } 100% { opacity: 0; transform: translateY(20px); } }
+@keyframes igsFxSparkPop { 0% { opacity: 0; transform: translate(0, 0) scale(0.5); } 30% { opacity: 1; transform: translate(5px, -10px) scale(1); } 100% { opacity: 0; transform: translate(11px, -22px) scale(0.3); } }
+@keyframes igsFxSearchSweep { 0% { transform: rotate(-32deg); opacity: 0.45; } 50% { opacity: 0.78; } 100% { transform: rotate(28deg); opacity: 0.45; } }
+@keyframes igsFxBeaconPulse { 0%, 100% { opacity: 0.45; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.22); } }
+@keyframes igsPinBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes igsRoamerWalk { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-3px) rotate(2deg); } }
+
+/* ====== 响应式 ====== */
+@media (max-width: 1080px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-header { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 6px 14px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-tabs { height: 38px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-warroom { grid-template-columns: 1fr; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-hall { grid-template-columns: 1fr; overflow-y: auto; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-stage { min-height: 360px; border-right: 0; border-bottom: 1px solid ${HAIR_MID}; }
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-sublabel {
-  color: #a99c84;
-  font-weight: 700;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding-top: 4px;
-  border-top: 1px dashed rgba(110, 96, 76, 0.45);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-impact {
-  font-size: 11.2px;
-  color: #e4c786;
-  font-weight: 600;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chr-chip {
-  padding: 1px 6px;
-  border-radius: 2px;
-  border: 1px solid rgba(181, 168, 143, 0.32);
-  background: rgba(34, 29, 23, 0.85);
-  color: #d8ccb4;
-  font-size: 10.5px;
-  line-height: 1.45;
+@media (max-width: 820px) {
+  #${CAMP_PANEL_ROOT_ID} { padding: 0; align-items: stretch; justify-content: flex-start; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell { width: 100%; height: 100dvh; max-height: 100dvh; border: 0; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body { display: flex; flex-direction: column; overflow-y: auto; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane { position: relative; inset: auto; flex: 0 0 320px; border-bottom: 1px solid ${HAIR}; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage { position: relative; top: auto; left: auto; width: 100%; height: 100%; min-width: 0; transform: none; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane { position: relative; inset: auto; width: 100%; border-left: 0; }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { right: 12px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-lock-band { right: 12px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-model-stage { width: 78px; height: 64px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] .igs-iso-model-stage { width: 88px; height: 72px; }
 }
 `.trim();
 

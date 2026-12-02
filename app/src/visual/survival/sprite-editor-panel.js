@@ -4,10 +4,13 @@
 
 import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
 import { checkPartConstraints, rollRecipe, validateRecipeConstraints } from '../../survival/sprite/recipe.js';
-import { WASTELAND_HAZARD, wastelandRust, wastelandStripes } from '../igs-ui/dialog-theme-wasteland.js';
+import { getPbrPedestalUrl, getUiMetalTexUrl, shelterCrestImg } from './camp-panel-icons.js';
 
 export const SPRITE_EDITOR_STYLE_ID = 'igs-survival-sprite-editor-style';
 export const SPRITE_EDITOR_ROOT_ID = 'igs-survival-sprite-editor';
+
+const SE_METAL_TEX = getUiMetalTexUrl();
+const SE_PEDESTAL_BG = getPbrPedestalUrl();
 
 const EDITOR_CSS = `
 #${SPRITE_EDITOR_ROOT_ID} {
@@ -20,23 +23,29 @@ const EDITOR_CSS = `
   display: none;
   align-items: center;
   justify-content: center;
-  padding: 14px;
-  background: rgba(10, 9, 8, 0.8);
+  padding: 16px;
+  background: rgba(6, 6, 5, 0.86);
+  backdrop-filter: blur(8px);
   box-sizing: border-box;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: #ece3cf;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  color: #eeeae0;
+  text-shadow: none;
 }
 #${SPRITE_EDITOR_ROOT_ID}[data-open="1"] { display: flex; }
 #${SPRITE_EDITOR_ROOT_ID} * { box-sizing: border-box; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-shell {
-  width: min(820px, 100%);
+  width: min(900px, 100%);
   max-height: calc(100dvh - 28px);
   display: flex;
   flex-direction: column;
-  border: 2px solid #161411;
-  border-radius: 3px;
-  background: radial-gradient(ellipse 35% 45% at 100% 100%, ${wastelandRust('.28')}, transparent 70%), linear-gradient(180deg, #302c25, #1e1b17);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(238, 234, 224, 0.32);
+  border-radius: 0;
+  background:
+    linear-gradient(180deg, rgba(16, 15, 14, 0.94), rgba(10, 10, 9, 0.98)),
+    url("${SE_METAL_TEX}") repeat;
+  background-blend-mode: overlay;
+  background-size: auto, 240px 240px;
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.92);
   overflow: hidden;
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-head {
@@ -44,95 +53,122 @@ const EDITOR_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid #4a4236;
-  background: rgba(18, 16, 13, 0.8);
+  padding: 12px 18px;
+  border-bottom: 1px solid rgba(238, 234, 224, 0.16);
+  background: #0a0a09;
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-title-row { display: flex; align-items: center; gap: 8px; }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-hazard { width: 16px; height: 9px; background: ${wastelandStripes(4)}; }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-title { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: 0.1em; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-title-row { display: flex; align-items: center; gap: 10px; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-crest { width: 28px; height: 28px; object-fit: contain; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-title {
+  margin: 0;
+  font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #eeeae0;
+}
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-body {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  gap: 14px;
-  padding: 14px;
+  grid-template-columns: 310px minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
   overflow-y: auto;
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-preview-box {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #171512;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid rgba(238, 234, 224, 0.16);
+  background: #0a0a09;
+}
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-preview-stage {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border: 1px solid rgba(238, 234, 224, 0.24);
+  background:
+    radial-gradient(ellipse 65% 32% at 50% 88%, rgba(200, 99, 54, 0.24), transparent 72%),
+    linear-gradient(180deg, rgba(10, 10, 9, 0.14), rgba(10, 10, 9, 0.36)),
+    url("${SE_PEDESTAL_BG}") center bottom / cover no-repeat;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-preview-img {
-  width: 224px;
-  height: 280px;
+  width: 96%;
+  height: 92%;
+  margin-bottom: 10px;
   object-fit: contain;
-  border: 1.5px solid #4a4236;
-  border-radius: 2px;
-  background: radial-gradient(circle at 50% 40%, #2d261f, #12100e 78%);
+  object-position: center bottom;
+  filter: drop-shadow(0 12px 20px rgba(0, 0, 0, 0.82));
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-controls { display: flex; flex-direction: column; gap: 10px; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-controls { display: flex; flex-direction: column; gap: 9px; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #27231e;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid rgba(238, 234, 224, 0.16);
+  border-left: 2px solid rgba(238, 234, 224, 0.26);
+  background: rgba(18, 17, 15, 0.82);
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 700; color: #eeeae0; letter-spacing: 0.06em; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-select {
   width: 100%;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #191713;
-  color: #ece3cf;
-  font-size: 12px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(238, 234, 224, 0.26);
+  border-radius: 0;
+  background: #090908;
+  color: #eeeae0;
+  font-size: 12.5px;
 }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-select:focus { outline: none; border-color: #eeeae0; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-swatches { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-swatch {
   width: 22px;
   height: 22px;
-  border-radius: 2px;
-  border: 1.5px solid #161411;
+  border-radius: 0;
+  border: 1.5px solid #090908;
+  box-shadow: 0 0 0 1px rgba(238, 234, 224, 0.28);
   cursor: pointer;
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-swatch[data-active="1"] { border-color: ${WASTELAND_HAZARD}; box-shadow: 0 0 0 1px ${WASTELAND_HAZARD}; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-swatch[data-active="1"] { border-color: #eeeae0; box-shadow: 0 0 0 2px #c86336; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-btn {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #2b2721;
-  color: #ece3cf;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(238, 234, 224, 0.3);
+  border-radius: 0;
+  background: rgba(238, 234, 224, 0.05);
+  color: #eeeae0;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   cursor: pointer;
+  transition: all 0.14s ease;
 }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-btn:hover { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-btn[data-primary="1"] {
-  border-color: rgba(227, 174, 47, 0.72);
-  background: rgba(150, 72, 30, 0.45);
-  color: #ffe8b5;
+  border-color: #eeeae0;
+  border-left: 3px solid #c86336;
+  background: #eeeae0;
+  color: #11110f;
+  font-weight: 800;
 }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-btn[data-primary="1"]:hover { background: #ffffff; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-foot {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 10px 14px;
-  border-top: 1px solid #4a4236;
-  background: rgba(18, 16, 13, 0.85);
+  gap: 10px;
+  padding: 11px 18px;
+  border-top: 1px solid rgba(238, 234, 224, 0.16);
+  background: #0a0a09;
 }
 @media (max-width: 680px) {
   #${SPRITE_EDITOR_ROOT_ID} { padding: 0; }
-  #${SPRITE_EDITOR_ROOT_ID} .igs-se-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; border-radius: 0; }
+  #${SPRITE_EDITOR_ROOT_ID} .igs-se-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; }
   #${SPRITE_EDITOR_ROOT_ID} .igs-se-body { grid-template-columns: 1fr; }
 }
 `.trim();
@@ -353,22 +389,24 @@ export function createSpriteEditorPanel({
           <div class="igs-se-shell">
             <div class="igs-se-head">
               <div class="igs-se-title-row">
-                <span class="igs-se-hazard"></span>
-                <h3 class="igs-se-title">立绘 · ${escapeHtml(currentSurvivorName || currentSurvivorId)}</h3>
+                ${shelterCrestImg(28, 'igs-se-crest')}
+                <h3 class="igs-se-title">立绘定制 · ${escapeHtml(currentSurvivorName || currentSurvivorId)}</h3>
               </div>
               <button type="button" class="igs-se-btn" data-se-action="close">× 关闭</button>
             </div>
             <div class="igs-se-body">
               <div class="igs-se-preview-box">
-                <img class="igs-se-preview-img" src="${escapeHtml(previewUrl || currentKit.silhouetteUrl || '')}" alt="">
-                ${baseMeta ? `<div style="font-size:11.5px;color:#d6c7a8;text-align:center;">${escapeHtml(baseMeta.shortLabel)}</div>` : ''}
-                <button type="button" class="igs-se-btn" data-se-action="reroll-all">随机</button>
+                <div class="igs-se-preview-stage">
+                  <img class="igs-se-preview-img" src="${escapeHtml(previewUrl || currentKit.silhouetteUrl || '')}" alt="">
+                </div>
+                ${baseMeta ? `<div style="font-size:12px;font-weight:700;color:#cbd5e1;text-align:center;">${escapeHtml(baseMeta.shortLabel)}</div>` : ''}
+                <button type="button" class="igs-se-btn" style="width:100%;" data-se-action="reroll-all">随机外观</button>
               </div>
               <div class="igs-se-controls">${kitRow}${bodyRow}${layerRows}</div>
             </div>
             <div class="igs-se-foot">
               <button type="button" class="igs-se-btn" data-se-action="close">取消</button>
-              <button type="button" class="igs-se-btn" data-primary="1" data-se-action="save">保存</button>
+              <button type="button" class="igs-se-btn" data-primary="1" data-se-action="save">保存外观</button>
             </div>
           </div>
         `;

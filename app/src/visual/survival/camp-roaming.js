@@ -117,10 +117,11 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
 
         const roamList = collectRoamingSurvivors({ camp, survivors, expeditions });
         const keepIds = new Set(roamList.map((s) => s.id));
+        const LOCKED_PHASES = new Set(['rally', 'depart', 'return', 'event-handle', 'interacting', 'patrol']);
         for (const [existingId, actor] of Array.from(actors.entries())) {
-            // 正在播放「集结 / 离开 / 归队 / 自主处置事件」动画的角色保留至动画结束
-            if (actor.phase === 'rally' || actor.phase === 'depart' || actor.phase === 'return' || actor.phase === 'event-handle') {
-                // 若已经外出探险但处于 return 或 event-handle，立即清理避免残留
+            // 正在播放「集结 / 离开 / 归队 / 处置事件 / 交谈 / 巡视」序列的角色保留至任务结束
+            if (LOCKED_PHASES.has(actor.phase)) {
+                // 若已经外出探险但处于非出征序列，立即清理避免残留
                 if (outOnExp.has(existingId) && actor.phase !== 'rally' && actor.phase !== 'depart') {
                     actors.delete(existingId);
                 }
@@ -183,6 +184,7 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
             el.style.zIndex = String(Math.round(20 + actor.y));
             el.setAttribute('data-state', actor.state);
             el.setAttribute('data-phase', actor.phase || 'normal');
+            el.setAttribute('data-arrived', actor.arrived ? '1' : '0');
             el.setAttribute('data-facing', actor.facing);
             const bubbleEl = el.querySelector('[data-roamer-bubble]');
             if (bubbleEl) {
@@ -205,17 +207,37 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
             if (actor.bubbleTicks > 0) actor.bubbleTicks -= 1;
             if (actor.chatCooldown > 0) actor.chatCooldown -= 1;
 
-            // 集结 / 离开 / 归队 / 自主处置事件序列采用专属加速寻路，不触发普通随机闲逛
-            if (actor.phase === 'rally' || actor.phase === 'depart' || actor.phase === 'return' || actor.phase === 'event-handle') {
+            // 集结 / 离开 / 归队 / 事件处置 / 深入交谈 / 巡视采用专属加速寻路，抵达后原地保持，绝不乱晃
+            if (
+                actor.phase === 'rally'
+                || actor.phase === 'depart'
+                || actor.phase === 'return'
+                || actor.phase === 'event-handle'
+                || actor.phase === 'interacting'
+                || actor.phase === 'patrol'
+            ) {
                 const dx = actor.targetX - actor.x;
                 const dy = actor.targetY - actor.y;
                 const d = Math.hypot(dx, dy);
-                const speed = actor.phase === 'depart' ? 4.4 : 3.6;
+                const speed = actor.phase === 'depart' ? 4.4 : 4.1;
                 if (d <= speed) {
                     actor.x = actor.targetX;
                     actor.y = actor.targetY;
-                    actor.state = actor.phase === 'rally' || actor.phase === 'event-handle' ? 'idle' : 'walking';
+                    if (!actor.arrived) {
+                        actor.arrived = true;
+                        if (actor.arriveBubble) {
+                            actor.bubble = actor.arriveBubble;
+                            actor.bubbleTicks = Math.max(actor.bubbleTicks, 999);
+                        }
+                        if (Number.isFinite(actor.arriveFaceX)) {
+                            actor.facing = actor.arriveFaceX >= actor.x ? 'right' : 'left';
+                        }
+                    }
+                    actor.state = actor.phase === 'interacting'
+                        ? 'chatting'
+                        : (actor.phase === 'depart' || actor.phase === 'return' ? 'walking' : 'idle');
                 } else {
+                    actor.arrived = false;
                     actor.state = 'walking';
                     actor.x += (dx / d) * speed;
                     actor.y += (dy / d) * speed;
@@ -525,6 +547,153 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
         return nearby;
     }
 
+    // 派遣指定角色跑向目标位置并在任务期间驻留现场（如处理突发事件、深入交谈、巡视据点），绝不再随机乱晃
+    function dispatchToTask({
+        taskId,
+        actorIds = [],
+        survivorsById = {},
+        targetX = 50,
+        targetY = 50,
+        phase = 'event-handle',
+        walkBubbles = {},
+        arriveBubbles = {},
+        faceX = null,
+    } = {}) {
+        const ids = Array.from(new Set((Array.isArray(actorIds) ? actorIds : []).filter(Boolean)));
+        if (!ids.length) return;
+        const safeTargetX = Math.max(12, Math.min(88, Number(targetX) || 50));
+        const safeTargetY = Math.max(18, Math.min(86, Number(targetY) || 50));
+        ids.forEach((id, idx) => {
+            const surv = survivorsById[id] || { id, name: id === 'lead' ? '主角' : id, status: 'member', roleTitle: '成员' };
+            const prev = actors.get(id);
+            const st = stationAnchors.get(id);
+            const startX = prev?.x ?? st?.x ?? (46 + idx * 5);
+            const startY = prev?.y ?? st?.y ?? 52;
+            const offsetX = ids.length > 1 ? (idx === 0 ? -3.5 : 3.5) : 0;
+            const destX = Math.max(12, Math.min(88, safeTargetX + offsetX));
+            const destY = safeTargetY;
+            const alreadyNear = Math.hypot(destX - startX, destY - startY) <= 4.1;
+            const walkMsg = typeof walkBubbles === 'string' ? walkBubbles : (walkBubbles[id] || '');
+            const arriveMsg = typeof arriveBubbles === 'string' ? arriveBubbles : (arriveBubbles[id] || walkMsg);
+            actors.set(id, {
+                id,
+                name: surv.name || id,
+                status: surv.status || 'member',
+                roleTitle: surv.roleTitle || '成员',
+                x: startX,
+                y: startY,
+                targetX: destX,
+                targetY: destY,
+                facing: (Number.isFinite(faceX) ? faceX : destX) >= startX ? 'right' : 'left',
+                state: alreadyNear ? (phase === 'interacting' ? 'chatting' : 'idle') : 'walking',
+                phase,
+                taskId: String(taskId || ''),
+                fromStation: Boolean(!prev && st),
+                arrived: alreadyNear,
+                arriveBubble: arriveMsg,
+                arriveFaceX: Number.isFinite(faceX) ? faceX : safeTargetX,
+                pauseTicks: 0,
+                bubble: alreadyNear ? arriveMsg : (walkMsg || arriveMsg),
+                bubbleTicks: 9999,
+                seed: prev?.seed ?? hashText(`${id}|task|${taskId || phase}`),
+                chatCooldown: 999,
+            });
+        });
+        applyDomPositions();
+    }
+
+    // 让指定 NPC 原地停步等待（如事件关联 NPC 或正在深入交谈的对象），避免对话期间掉头乱走
+    function anchorActorInPlace({
+        taskId,
+        actorId,
+        survivorsById = {},
+        faceX = null,
+        bubble = '',
+        phase = 'interacting',
+    } = {}) {
+        if (!actorId) return;
+        const prev = actors.get(actorId);
+        const st = stationAnchors.get(actorId);
+        const pos = prev || st;
+        if (!pos) return;
+        const surv = survivorsById[actorId] || { id: actorId, name: prev?.name || st?.name || actorId, status: 'member', roleTitle: '成员' };
+        const x = Number(pos.x) || 50;
+        const y = Number(pos.y) || 52;
+        actors.set(actorId, {
+            id: actorId,
+            name: surv.name || actorId,
+            status: surv.status || 'member',
+            roleTitle: surv.roleTitle || '成员',
+            x,
+            y,
+            targetX: x,
+            targetY: y,
+            facing: Number.isFinite(faceX) ? (faceX >= x ? 'right' : 'left') : (prev?.facing || 'right'),
+            state: phase === 'interacting' ? 'chatting' : 'idle',
+            phase,
+            taskId: String(taskId || ''),
+            fromStation: Boolean(!prev && st),
+            arrived: true,
+            arriveBubble: bubble,
+            arriveFaceX: Number.isFinite(faceX) ? faceX : null,
+            pauseTicks: 0,
+            bubble,
+            bubbleTicks: 9999,
+            seed: prev?.seed ?? hashText(`${actorId}|anchor|${taskId || phase}`),
+            chatCooldown: 999,
+        });
+        applyDomPositions();
+    }
+
+    // 释放指定任务锁定的角色（恢复自然漫步；若原属建筑值守则移回岗位）
+    function releaseTask(taskId) {
+        const key = String(taskId || '');
+        if (!key) return;
+        for (const [id, actor] of Array.from(actors.entries())) {
+            if (actor.taskId !== key) continue;
+            if (actor.fromStation) {
+                actors.delete(id);
+                continue;
+            }
+            actor.phase = 'normal';
+            actor.taskId = '';
+            actor.arrived = false;
+            actor.arriveBubble = '';
+            actor.arriveFaceX = null;
+            actor.state = 'idle';
+            actor.pauseTicks = 8;
+            actor.bubbleTicks = Math.min(actor.bubbleTicks, 6);
+            actor.chatCooldown = 16;
+        }
+        applyDomPositions();
+    }
+
+    // 轻量引导空闲角色向某个地块走过去看看（用于建造/升级时的生活化小动作，绝不锁死）
+    function nudgeActorToward({ actorId = 'lead', targetX = 50, targetY = 50, bubble = '' } = {}) {
+        const actor = actors.get(actorId);
+        if (!actor || (actor.phase && actor.phase !== 'normal')) return;
+        actor.targetX = Math.max(14, Math.min(86, Number(targetX) || 50));
+        actor.targetY = Math.max(20, Math.min(84, Number(targetY) || 50));
+        actor.pauseTicks = 0;
+        actor.state = 'walking';
+        actor.facing = actor.targetX >= actor.x ? 'right' : 'left';
+        if (bubble) {
+            actor.bubble = bubble;
+            actor.bubbleTicks = 16;
+            actor.chatCooldown = 22;
+        }
+        applyDomPositions();
+    }
+
+    // 打开打招呼弹窗时短暂驻足当前 NPC，避免背后跑开
+    function pauseActor(actorId, ticks = 28) {
+        const actor = actors.get(actorId);
+        if (!actor || (actor.phase && actor.phase !== 'normal')) return;
+        actor.state = 'chatting';
+        actor.pauseTicks = Math.max(actor.pauseTicks || 0, ticks);
+        applyDomPositions();
+    }
+
     return {
         sync,
         start,
@@ -534,6 +703,11 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
         playDepartureSequence,
         playReturnSequence,
         playAutonomousEventAction,
+        dispatchToTask,
+        anchorActorInPlace,
+        releaseTask,
+        nudgeActorToward,
+        pauseActor,
         getActorPosition,
         getSnapshot,
         getNearbySurvivors,

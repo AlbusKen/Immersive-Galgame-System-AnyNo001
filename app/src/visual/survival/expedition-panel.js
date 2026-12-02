@@ -5,116 +5,43 @@
 // - 酒馆生成完毕后切换为「探索完成 · 点击调阅」，点击即打开 IGS 阅读器调阅正文；
 // - 遇敌节点直接提供本地开战入口（combatId、敌人、助战成员）。
 
-import { WASTELAND_HAZARD, wastelandRust, wastelandStripes } from '../igs-ui/dialog-theme-wasteland.js';
+import { expeditionIconImg, getUiMetalTexUrl } from './camp-panel-icons.js';
 
 export const EXPEDITION_PANEL_STYLE_ID = 'igs-survival-expedition-panel-style';
 export const EXPEDITION_PANEL_ROOT_ID = 'igs-survival-expedition-panel';
 
+const EXP_METAL_TEX = getUiMetalTexUrl();
+
 const PANEL_CSS = `
 #${EXPEDITION_PANEL_ROOT_ID} {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  height: 100dvh;
-  z-index: 2147483065;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 14px;
-  background: rgba(11, 10, 8, 0.8);
-  box-sizing: border-box;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: #ece3cf;
+  position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; z-index: 2147483065;
+  display: none; align-items: center; justify-content: center; padding: 16px;
+  background: rgba(6, 6, 5, 0.86); backdrop-filter: blur(8px); box-sizing: border-box;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif; color: #eeeae0;
 }
 #${EXPEDITION_PANEL_ROOT_ID}[data-open="1"] { display: flex; }
 #${EXPEDITION_PANEL_ROOT_ID} * { box-sizing: border-box; }
 #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell {
-  width: min(860px, 100%);
-  max-height: calc(100dvh - 28px);
-  display: flex;
-  flex-direction: column;
-  border: 2px solid #161411;
-  border-radius: 3px;
-  background: radial-gradient(ellipse 35% 45% at 100% 100%, ${wastelandRust('.28')}, transparent 70%), linear-gradient(180deg, #302c25, #1e1b17);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72);
-  overflow: hidden;
+  width: min(880px, 100%); max-height: calc(100dvh - 28px); display: flex; flex-direction: column;
+  border: 1px solid rgba(238, 234, 224, 0.32); border-radius: 0; background: #121110;
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.92); overflow: hidden;
 }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid #4a4236;
-  background: rgba(18, 16, 13, 0.8);
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-hazard { width: 16px; height: 9px; background: ${wastelandStripes(4)}; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title { margin: 0; font-size: 14.5px; font-weight: 700; letter-spacing: 0.1em; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner {
-  padding: 3px 9px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  font-size: 11.5px;
-  font-weight: 600;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="exploring"] {
-  border-color: rgba(227, 174, 47, 0.8);
-  background: rgba(227, 174, 47, 0.14);
-  color: ${WASTELAND_HAZARD};
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="ready-unread"] {
-  border-color: rgba(103, 211, 135, 0.8);
-  background: rgba(103, 211, 135, 0.16);
-  color: #67d387;
-  cursor: pointer;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-body {
-  padding: 12px 14px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-dest-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 8px;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 9px 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #27231e;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 700; font-size: 13px; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-meta { font-size: 11.5px; color: #b5a88f; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn {
-  height: 27px;
-  padding: 0 10px;
-  border: 1px solid #4a4236;
-  border-radius: 2px;
-  background: #2b2721;
-  color: #ece3cf;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn[data-primary="1"] {
-  border-color: rgba(227, 174, 47, 0.72);
-  background: rgba(150, 72, 30, 0.44);
-  color: #ffe8b5;
-}
-@media (max-width: 680px) {
-  #${EXPEDITION_PANEL_ROOT_ID} { padding: 0; }
-  #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; border-radius: 0; }
-}
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-bottom: 1px solid rgba(238, 234, 224, 0.16); background: #0a0a09; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title { margin: 0; font-family: "Source Han Serif CN", serif; font-size: 16px; font-weight: 700; letter-spacing: 0.12em; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner { padding: 2px 10px; border: 1px solid rgba(238, 234, 224, 0.28); font-size: 11px; font-weight: 700; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="exploring"] { border-color: #d49a4a; color: #d49a4a; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="ready-unread"] { border-color: #eeeae0; background: #eeeae0; color: #11110f; cursor: pointer; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-body { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-dest-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 10px; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card { display: flex; flex-direction: column; gap: 7px; padding: 11px 12px; border: 1px solid rgba(238, 234, 224, 0.18); border-left: 3px solid #c86336; background: #191816; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-family: "Source Han Serif CN", serif; font-weight: 700; font-size: 14px; color: #eeeae0; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-meta { font-size: 12px; color: #8e887d; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn { height: 29px; padding: 0 11px; border: 1px solid rgba(238, 234, 224, 0.3); border-radius: 0; background: rgba(238, 234, 224, 0.05); color: #eeeae0; font-size: 11.5px; font-weight: 700; cursor: pointer; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn[data-primary="1"] { border-color: #eeeae0; border-left: 3px solid #c86336; background: #eeeae0; color: #11110f; font-weight: 800; }
+@media (max-width: 680px) { #${EXPEDITION_PANEL_ROOT_ID} { padding: 0; } #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; } }
 `.trim();
 
 function escapeHtml(text) {
@@ -252,8 +179,8 @@ export function createExpeditionPanel({
         const isExploring = pillState.phase === 'exploring' || Boolean(turnComposer?.isSubmitting?.());
         const phase = isExploring ? 'exploring' : pillState.phase;
         const bannerText = phase === 'exploring'
-            ? '正在探索…（期间可自由建设与互动）'
-            : (phase === 'ready-unread' ? '探索完成 · 点击调阅正文' : '可派遣探索');
+            ? '探险进行中'
+            : (phase === 'ready-unread' ? '探险归来 · 查看战报' : '待命');
 
         const destinations = lastView?.ok ? (lastView.config?.destinations || []) : [];
         const activeExps = Object.values(lastView?.preview?.expeditions?.byId || {}).filter((e) => e.status === 'active');
@@ -267,7 +194,7 @@ export function createExpeditionPanel({
             <div class="igs-exp-meta">队员：${escapeHtml(exp.squad.join('、'))}</div>
             ${exp.pendingEncounter ? `
               <div class="igs-exp-actions">
-                <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="start-combat" data-exp-id="${escapeHtml(exp.expId)}">本地开战 · ${escapeHtml(exp.pendingEncounter.enemyName)}</button>
+                <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="start-combat" data-exp-id="${escapeHtml(exp.expId)}">遇敌开战 · ${escapeHtml(exp.pendingEncounter.enemyName)}</button>
               </div>
             ` : ''}
           </div>
@@ -281,7 +208,7 @@ export function createExpeditionPanel({
             </div>
             <div class="igs-exp-meta">${escapeHtml(d.description || '荒原搜刮点')}</div>
             <div class="igs-exp-actions">
-              <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${isExploring ? 'disabled' : ''}>亲征探索（酒馆正文）</button>
+              <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${isExploring ? 'disabled' : ''}>亲征探索</button>
               <button type="button" class="igs-exp-btn" data-exp-action="depart-delegated" data-dest-id="${escapeHtml(d.id)}">小队代行</button>
             </div>
           </div>
@@ -291,7 +218,7 @@ export function createExpeditionPanel({
           <div class="igs-exp-shell">
             <div class="igs-exp-head">
               <div class="igs-exp-title-row">
-                <span class="igs-exp-hazard"></span>
+                ${expeditionIconImg(22, '')}
                 <h3 class="igs-exp-title">外出探索</h3>
                 <span class="igs-exp-status-banner" data-phase="${escapeHtml(phase)}" ${phase === 'ready-unread' ? 'data-exp-action="read-body"' : ''}>${escapeHtml(bannerText)}</span>
               </div>

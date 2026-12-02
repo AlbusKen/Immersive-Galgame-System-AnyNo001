@@ -1,10 +1,28 @@
-// 营地面板 2.5D/3D 等距模型与游戏美术素材表（WebP 厚涂与 3D 预渲染等距模型，零 SVG 简笔画）。
+// 营地面板 2.5D/3D 等距模型与游戏美术素材表（WebP 厚涂、3D 预渲染等距模型与冷枪铁界面纹理，零 SVG 简笔画）。
 // 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
 
 const CAMP_ART_FILES = Object.freeze({
     // 2.5D 等距废土营地地形底图（16:9 宽视角）
     isoTerrain: new URL('../../../assets/survival-camp/iso-terrain.webp', import.meta.url).href,
     terrain: new URL('../../../assets/survival-camp/terrain-map.webp', import.meta.url).href,
+
+    // 定制 UI 质感与主视觉栅格素材（冷枪铁面板底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
+    uiTexGunmetal: new URL('../../../assets/survival-camp/ui-tex-gunmetal.webp', import.meta.url).href,
+    uiCrestShelter: new URL('../../../assets/survival-camp/ui-crest-shelter.webp', import.meta.url).href,
+    uiPortraitBackdrop: new URL('../../../assets/survival-camp/ui-portrait-backdrop.webp', import.meta.url).href,
+    uiPbrPedestal: new URL('../../../assets/survival-camp/ui-pbr-pedestal-stage.webp', import.meta.url).href,
+    uiWelcomeHero: new URL('../../../assets/survival-camp/ui-welcome-hero.webp', import.meta.url).href,
+    uiIconExpedition: new URL('../../../assets/survival-camp/ui-icon-expedition.webp', import.meta.url).href,
+
+    // 探索目的地与开局场景实景原画（由 build-survival.js 自动同步 app/assets/survival-bg/*.webp）
+    bgBrickKiln: new URL('../../../assets/survival-bg/bg-brick-kiln-camp.webp', import.meta.url).href,
+    bgAshHighway: new URL('../../../assets/survival-bg/bg-ash-highway.webp', import.meta.url).href,
+    bgRustedOutpost: new URL('../../../assets/survival-bg/bg-rusted-outpost.webp', import.meta.url).href,
+    bgClinic: new URL('../../../assets/survival-bg/bg-abandoned-clinic.webp', import.meta.url).href,
+    bgSupermarket: new URL('../../../assets/survival-bg/bg-ruined-supermarket.webp', import.meta.url).href,
+    bgRaiderAmbush: new URL('../../../assets/survival-bg/bg-raider-ambush.webp', import.meta.url).href,
+    bgForestRuins: new URL('../../../assets/survival-bg/bg-forest-ruins.webp', import.meta.url).href,
+    bgColdNight: new URL('../../../assets/survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
 
     // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
     isoHearthLv1: new URL('../../../assets/survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
@@ -80,6 +98,41 @@ export function getLockedPadIsoUrl() {
     return CAMP_ART_FILES.isoLockedPad;
 }
 
+export function getUiMetalTexUrl() {
+    return CAMP_ART_FILES.uiTexGunmetal;
+}
+
+export function getShelterCrestUrl() {
+    return CAMP_ART_FILES.uiCrestShelter;
+}
+
+export function getPortraitBackdropUrl() {
+    return CAMP_ART_FILES.uiPortraitBackdrop;
+}
+
+export function getPbrPedestalUrl() {
+    return CAMP_ART_FILES.uiPbrPedestal;
+}
+
+export function getWelcomeHeroUrl() {
+    return CAMP_ART_FILES.uiWelcomeHero;
+}
+
+export function getExpeditionIconUrl() {
+    return CAMP_ART_FILES.uiIconExpedition;
+}
+
+export function getDestinationBgUrl(destId = '', destName = '') {
+    const key = `${String(destId || '')} ${String(destName || '')}`.toLowerCase();
+    if (key.includes('clinic') || key.includes('诊所') || key.includes('医院') || key.includes('药')) return CAMP_ART_FILES.bgClinic;
+    if (key.includes('gas') || key.includes('highway') || key.includes('加油') || key.includes('国道')) return CAMP_ART_FILES.bgAshHighway;
+    if (key.includes('hardware') || key.includes('market') || key.includes('五金') || key.includes('超市') || key.includes('商场')) return CAMP_ART_FILES.bgSupermarket;
+    if (key.includes('freight') || key.includes('outpost') || key.includes('高架') || key.includes('货运') || key.includes('哨站')) return CAMP_ART_FILES.bgRustedOutpost;
+    if (key.includes('tower') || key.includes('signal') || key.includes('铁塔') || key.includes('信号') || key.includes('北坡')) return CAMP_ART_FILES.bgRaiderAmbush;
+    if (key.includes('forest') || key.includes('林') || key.includes('水')) return CAMP_ART_FILES.bgForestRuins;
+    return CAMP_ART_FILES.bgRustedOutpost;
+}
+
 // 统一解析 9 类建筑对应的语义键（供 3D 模型素材表与运行动画共用）
 export function resolveBuildingKind(buildingId, category = 'facility') {
     const id = String(buildingId || '').toLowerCase();
@@ -135,7 +188,8 @@ export function getResourceArtUrl(iconOrId) {
 
 export function getUiArtUrl(kind) {
     const key = String(kind || '').toLowerCase();
-    if (key === 'camp') return CAMP_ART_FILES.isoHearthLv1;
+    if (key === 'camp' || key === 'crest') return CAMP_ART_FILES.uiCrestShelter;
+    if (key === 'expedition' || key === 'compass') return CAMP_ART_FILES.uiIconExpedition;
     if (CAMP_ART_FILES[key]) return CAMP_ART_FILES[key];
     return CAMP_ART_FILES.facility;
 }
@@ -143,6 +197,14 @@ export function getUiArtUrl(kind) {
 function renderArtImg(src, size, cls = '', alt = '') {
     const clsAttr = cls ? ` class="igs-camp-art-img ${escapeAttr(cls)}"` : ' class="igs-camp-art-img"';
     return `<img${clsAttr} src="${escapeAttr(src)}" width="${size}" height="${size}" alt="${escapeAttr(alt)}" decoding="async" draggable="false">`;
+}
+
+export function shelterCrestImg(size = 28, cls = '') {
+    return renderArtImg(CAMP_ART_FILES.uiCrestShelter, size, cls, '避难所徽章');
+}
+
+export function expeditionIconImg(size = 18, cls = '') {
+    return renderArtImg(CAMP_ART_FILES.uiIconExpedition, size, cls, '探索罗盘');
 }
 
 export function isoBuildingArtImg(buildingId, level = 1, category = 'facility', size = 124, cls = '', alt = '') {

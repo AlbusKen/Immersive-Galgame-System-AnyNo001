@@ -4,95 +4,62 @@
 // - 已阅或初始态：显示低调的「阅读正文」胶囊，随时可打开回看，并附带待提交草稿计数提示；
 // - 异常或未启用零层：展示简明引导状态。
 
+import { getUiMetalTexUrl } from './camp-panel-icons.js';
+
 export const EXPLORATION_PILL_STYLE_ID = 'igs-survival-explore-pill-style';
 export const EXPLORATION_PILL_ROOT_ID = 'igs-survival-explore-pill';
+
+const PILL_METAL_TEX = getUiMetalTexUrl();
 
 const EXPLORATION_PILL_CSS = `
 #${EXPLORATION_PILL_ROOT_ID} {
   position: fixed;
-  right: 14px;
+  right: 16px;
   bottom: 84px;
   z-index: 2147482900;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   max-width: min(320px, calc(100vw - 24px));
-  padding: 7px 12px;
-  border: 1px solid rgba(186, 134, 62, 0.52);
-  border-radius: 3px;
-  background: linear-gradient(180deg, rgba(59, 55, 47, 0.95), rgba(34, 31, 26, 0.96));
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 232, 194, 0.1);
-  color: #ece3cf;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding: 7px 13px;
+  border: 1px solid rgba(238, 234, 224, 0.3);
+  border-left: 3px solid #c86336;
+  border-radius: 0;
+  background: rgba(12, 12, 11, 0.94);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
+  color: #eeeae0;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
   font-size: 12px;
   line-height: 1.3;
   cursor: pointer;
   user-select: none;
   box-sizing: border-box;
-  transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 #${EXPLORATION_PILL_ROOT_ID}:hover {
-  border-color: #e3ae2f;
-  transform: translateY(-1px);
+  background: #eeeae0;
+  border-color: #eeeae0;
+  color: #11110f;
 }
-#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] {
-  border-color: rgba(227, 174, 47, 0.85);
-}
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] { border-left-color: #d49a4a; }
 #${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="ready-unread"] {
-  border-color: #e3ae2f;
-  box-shadow: 0 0 0 1px rgba(227, 174, 47, 0.4), 0 6px 18px rgba(0, 0, 0, 0.5);
-  background: linear-gradient(180deg, rgba(84, 64, 34, 0.97), rgba(45, 36, 23, 0.97));
+  border-color: #eeeae0;
+  background: #eeeae0;
+  color: #11110f;
 }
 #${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="attention"] {
-  border-color: rgba(214, 96, 74, 0.85);
-  color: #f6c9be;
+  border-left-color: #d86657;
+  color: #f8d4ce;
 }
-#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  background: #8f826c;
-}
-#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] .igs-surv-pill-dot {
-  background: #e3ae2f;
-  box-shadow: 0 0 8px rgba(227, 174, 47, 0.85);
-  animation: igs-surv-pill-pulse 1.15s ease-in-out infinite;
-}
-#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="ready-unread"] .igs-surv-pill-dot {
-  background: #67d387;
-  box-shadow: 0 0 8px rgba(103, 211, 135, 0.85);
-}
-#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="attention"] .igs-surv-pill-dot {
-  background: #df6a54;
-}
-#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-label {
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-sub {
-  padding: 1px 6px;
-  border-radius: 2px;
-  border: 1px solid rgba(227, 174, 47, 0.35);
-  background: rgba(20, 18, 15, 0.65);
-  color: #e3ae2f;
-  font-size: 11px;
-  white-space: nowrap;
-}
-@keyframes igs-surv-pill-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.4; transform: scale(0.78); }
-}
-@media (max-width: 640px) {
-  #${EXPLORATION_PILL_ROOT_ID} {
-    right: 10px;
-    bottom: 72px;
-    padding: 6px 10px;
-    font-size: 11.5px;
-  }
-}
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-dot { width: 6px; height: 6px; flex: 0 0 auto; background: #8e887d; }
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] .igs-surv-pill-dot { background: #d49a4a; animation: igs-surv-pill-pulse 1.15s ease-in-out infinite; }
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="ready-unread"] .igs-surv-pill-dot { background: #c86336; }
+#${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="attention"] .igs-surv-pill-dot { background: #d86657; }
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-label { font-weight: 700; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-sub { padding: 1px 6px; border: 1px solid rgba(200, 99, 54, 0.5); background: rgba(200, 99, 54, 0.16); color: #df8a57; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+@keyframes igs-surv-pill-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+@media (max-width: 640px) { #${EXPLORATION_PILL_ROOT_ID} { right: 10px; bottom: 72px; padding: 6px 10px; font-size: 11.5px; } }
 `.trim();
 
 export function createExplorationStatusPill({
