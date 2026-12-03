@@ -9,6 +9,7 @@ import { applyThreatClueOp, ensureLotsDurability } from './threat-intel-engine.j
 import { formatSlotsAndRealTime } from './realtime-clock-engine.js';
 import { DEFAULT_REALTIME_DAY_MS } from './world-clock-sync.js';
 import { applyClockOp } from './clock.js';
+import { previewCampSkillCheck, resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 
 // 威胁原型 ↔ 设施实地排查对应矩阵（推理排除法：查错方向给排除结论不白送线索，查对方向给真线索！）
 const FACILITY_DEDUCTION_MATRIX = Object.freeze({
@@ -95,7 +96,8 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: { food: 2, water: 1 },
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 1,
-            desc: '趁炉火正旺炖一锅浓汤，全员下场作战时更扛揍。',
+            check: { stat: 'wis', dc: 11 },
+            desc: '趁炉火正旺炖一锅浓汤，火候到位可让全员下场作战更扛揍。',
         },
         {
             id: 'gather_kindling',
@@ -124,7 +126,8 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.167, // 1 小时（现实 20 秒）
             dailyLimit: 1,
-            desc: '摸摸被褥潮气与风缝，判断营内是否有霜寒或隐患。',
+            check: { stat: 'wis', dc: 11 },
+            desc: '细摸被褥潮气与风缝，凭眼力判断营内是否有霜寒或隐患。',
         },
     ]),
     well: Object.freeze([
@@ -144,7 +147,8 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.167, // 1 小时（现实 20 秒）
             dailyLimit: 1,
-            desc: '舀一瓢井水闻味验色，排查酸雨沉降与水源污染。',
+            check: { stat: 'int', dc: 11 },
+            desc: '舀一瓢井水闻味验色，化验排查酸雨沉降与水源污染。',
         },
     ]),
     garden: Object.freeze([
@@ -164,6 +168,7 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.167, // 1 小时（现实 20 秒）
             dailyLimit: 1,
+            check: { stat: 'wis', dc: 11 },
             desc: '蹲下察看土面抓痕、酸斑与霜迹，判断逼近危机类型。',
         },
     ]),
@@ -175,7 +180,8 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 1,
-            desc: '翻拣角落堆着的残木与锈铁件，剔出趁手好料。',
+            check: { stat: 'dex', dc: 11 },
+            desc: '翻拣角落堆着的残木与锈铁件，手稳便能剔出整块好料。',
         },
         {
             id: 'sharpen_tools',
@@ -195,6 +201,7 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 1,
+            check: { stat: 'int', dc: 11 },
             desc: '把工坊台面散落的螺母铁片重新归类入库。',
         },
         {
@@ -216,7 +223,8 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 2,
             requiresWounded: true,
-            desc: '用干净敷料替负伤同伴重新清创上药。',
+            check: { stat: 'int', dc: 12 },
+            desc: '用干净敷料替负伤同伴重新清创上药，手法稳妥可彻底愈合。',
         },
         {
             id: 'audit_meds',
@@ -236,6 +244,7 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.333, // 2 小时（现实 40 秒）
             dailyLimit: 1,
+            check: { stat: 'wis', dc: 11 },
             desc: '顺着墙垛走一圈，竖耳细听围墙外的荒原动静。',
         },
         {
@@ -256,6 +265,7 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.333, // 2 小时（现实 40 秒）
             dailyLimit: 1,
+            check: { stat: 'wis', dc: 11 },
             desc: '爬上瞭望台举起望远镜，扫视远方旧国道与雾线。',
         },
         {
@@ -278,7 +288,7 @@ export function ensureBuildingUseLog(camp) {
     return camp.buildingUseLog;
 }
 
-export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALTIME_DAY_MS } = {}) {
+export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALTIME_DAY_MS, getAbilityScore = null } = {}) {
     const camp = state?.camp;
     const lot = camp?.lots?.[lotId];
     if (!lot || !lot.building) return null;
@@ -290,6 +300,8 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
     const log = camp?.buildingUseLog || {};
     const runningQueue = Array.isArray(camp?.workQueue) ? camp.workQueue.filter((j) => j && j.status === 'running') : [];
     const activeLeadBuildingUseJob = runningQueue.find((j) => j.kind === 'building-use') || null;
+    const stationedBonus = Array.isArray(lot.workers) && lot.workers.length > 0 ? 1 : 0;
+    const levelBonus = (Number(lot.building.level) || 1) >= 2 ? 1 : 0;
     const woundedMembers = Object.values(state?.survivors?.byId || {}).filter(
         (s) => s && s.status === 'member' && Array.isArray(s.wounds) && s.wounds.length > 0,
     );
@@ -315,10 +327,19 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
         const afford = hasEnoughResources(camp.resources, resolvedCost);
         const blockedByNoWounded = Boolean(a.requiresWounded && woundedMembers.length === 0);
         const timing = formatSlotsAndRealTime(Number(a.durationSlots) || 0.167, dayMs);
+        const checkPreview = a.check
+            ? previewCampSkillCheck({
+                stat: a.check.stat,
+                dc: a.check.dc,
+                score: resolveProtagonistStatScore(state, a.check.stat, getAbilityScore),
+                bonus: stationedBonus + levelBonus,
+            })
+            : null;
         return {
             ...a,
             cost: resolvedCost,
             timing,
+            checkPreview,
             usedToday,
             limit,
             exhausted,
@@ -400,21 +421,26 @@ export function applyBuildingUseWorkStart(state, config, op = {}) {
     return { ok: true, job, action: act, bName };
 }
 
-export function completeTimedBuildingUseJob(state, config, job) {
+export function completeTimedBuildingUseJob(state, config, job, { getAbilityScore = null, sessionId = 'default' } = {}) {
     if (!job || !job.lotId || !job.actionId) return { ok: false, reason: 'invalid-job' };
     return applyBuildingUseOp(state, config, {
         lotId: job.lotId,
         actionId: job.actionId,
         targetSurvivorId: job.targetSurvivorId || undefined,
-    }, { skipCostDeduction: true, fromTimedWork: true });
+    }, { skipCostDeduction: true, fromTimedWork: true, getAbilityScore, sessionId });
 }
 
-export function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction = false, fromTimedWork = false } = {}) {
+export function applyBuildingUseOp(
+    state,
+    config,
+    op = {},
+    { skipCostDeduction = false, fromTimedWork = false, getAbilityScore = null, sessionId = 'default' } = {},
+) {
     const camp = state?.camp;
     if (!camp) return { ok: false, reason: 'no-camp' };
     const lotId = String(op.lotId || '').trim();
     const actionId = String(op.actionId || '').trim();
-    const view = getBuildingUseView(state, config, lotId);
+    const view = getBuildingUseView(state, config, lotId, { getAbilityScore });
     if (!view) return { ok: false, reason: 'lot-not-built', message: '该处尚无可用设施。' };
 
     const act = view.actions.find((a) => a.id === actionId);
@@ -432,6 +458,19 @@ export function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction =
     const prev = log[key];
     log[key] = { day: curDay, count: (prev && prev.day === curDay ? prev.count : 0) + 1 };
 
+    const stationedBonus = view.stationedIds.length > 0 ? 1 : 0;
+    const levelBonus = view.level >= 2 ? 1 : 0;
+    const checkResult = act.check
+        ? runCampSkillCheck({
+            stat: act.check.stat,
+            dc: act.check.dc,
+            score: resolveProtagonistStatScore(state, act.check.stat, getAbilityScore),
+            bonus: stationedBonus + levelBonus,
+            seed: `${sessionId}|buse|${curDay}|${lotId}|${actionId}|${log[key].count}`,
+        })
+        : null;
+    const checkPassed = !checkResult || checkResult.passed;
+
     let message = `${act.label}完成。`;
     let clueFound = false;
 
@@ -439,9 +478,15 @@ export function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction =
         camp.morale = Math.min(100, (Number(camp.morale) || 60) + 4);
         message = '炉火重新旺了起来，大伙的士气回暖（士气 +4）。';
     } else if (actionId === 'simmer_soup') {
-        camp.battleBuff = { id: 'hot_meal', name: '热汤补给', hpBonus: 12, shieldBonus: 6, source: 'hearth' };
-        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
-        message = '热汤分到每个人手里，下场作战全员获得热餐增益。';
+        if (checkPassed) {
+            camp.battleBuff = { id: 'hot_meal', name: '热汤补给', hpBonus: 12, shieldBonus: 6, source: 'hearth' };
+            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
+            message = '火候拿捏得恰到好处，浓香热汤分到每个人手里，下场作战全员获得强效热餐增益（士气 +2）。';
+        } else {
+            camp.battleBuff = { id: 'hot_meal', name: '清汤热饮', hpBonus: 6, shieldBonus: 2, source: 'hearth' };
+            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+            message = '火候稍欠、汤熬得偏淡，但热乎下肚仍稳了些神，下场作战获得轻度热饮增益（士气 +1）。';
+        }
     } else if (actionId === 'gather_kindling') {
         applyResourceChange(camp, config, 'wood', 3);
         applyResourceChange(camp, config, 'scrap', 2);
@@ -463,12 +508,20 @@ export function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction =
         message = '亲手翻土采摘了一筐鲜菜（口粮 +3）。';
     } else if (actionId === 'salvage_sort') {
         if (view.kind === 'salvage') {
-            applyResourceChange(camp, config, 'wood', 2);
+            if (checkPassed) {
+                applyResourceChange(camp, config, 'wood', 2);
+                applyResourceChange(camp, config, 'scrap', 2);
+                message = '手法利落，拆拣出完整可用的好料（木材 +2、废铁 +2）。';
+            } else {
+                applyResourceChange(camp, config, 'wood', 1);
+                message = '锈死榫头掰断了几处，折腾半天只拆下些零碎木料（木材 +1）。';
+            }
+        } else if (checkPassed) {
             applyResourceChange(camp, config, 'scrap', 2);
-            message = '拆拣出还能用的好料（木材 +2、废铁 +2）。';
+            message = '条理清晰，清点工坊料架补回一批趁手铁件（废铁 +2）。';
         } else {
-            applyResourceChange(camp, config, 'scrap', 2);
-            message = '清点工坊料架补回一批铁件（废铁 +2）。';
+            applyResourceChange(camp, config, 'scrap', 1);
+            message = '料架杂乱锈蚀，只翻出少量勉强能用的废铁（废铁 +1）。';
         }
     } else if (actionId === 'sharpen_tools' || actionId === 'audit_meds' || actionId === 'reinforce_latch') {
         camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
@@ -481,41 +534,57 @@ export function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction =
         const patient = (op.targetSurvivorId && state.survivors?.byId?.[op.targetSurvivorId])
             || members.find((s) => s && s.status === 'member' && Array.isArray(s.wounds) && s.wounds.length > 0);
         if (patient && Array.isArray(patient.wounds) && patient.wounds.length > 0) {
-            patient.wounds = patient.wounds.slice(1);
-            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
-            message = `已替「${patient.name || patient.id}」清创包扎，伤势明显好转（士气 +3）。`;
+            if (checkPassed) {
+                patient.wounds = patient.wounds.slice(1);
+                camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
+                message = `清创手法稳妥，已替「${patient.name || patient.id}」妥善愈合创口（士气 +3）。`;
+            } else {
+                camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+                message = `替「${patient.name || patient.id}」止了血，但创面较深未能彻底拔毒，仍需后续再理（士气 +1）。`;
+            }
         }
     } else if (FACILITY_DEDUCTION_MATRIX[actionId]) {
         const spec = FACILITY_DEDUCTION_MATRIX[actionId];
         const activeThreat = state.threat?.active;
         if (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < activeThreat.maxIntel) {
-            const matched = spec.matches.includes(activeThreat.archetype);
-            if (matched) {
-                const text = spec.hitText[activeThreat.archetype] || '在设施现场捕捉到了逼近危机的关键异常。';
-                const cRes = applyThreatClueOp(state, {
-                    v: 1,
-                    op: 'threat-clue',
-                    threatId: activeThreat.id,
-                    channel: 'facility-check',
-                    clueKey: `fac:${activeThreat.id}:${actionId}`,
-                    sourceName: view.bDef?.name || '设施排查',
-                    text,
-                });
-                if (cRes.ok && !cRes.duplicate) {
-                    clueFound = true;
-                    message = `查获对口线索（${activeThreat.intelLevel}/${activeThreat.maxIntel}）：${text}`;
-                } else {
-                    message = '这处异常先前已经核实过了，需换个方向继续排查。';
-                }
+            if (!checkPassed) {
+                const failFlavor = {
+                    test_water: '井水浑浊难辨，这次化验没能揪出确切异样。',
+                    inspect_soil: '风沙把土面痕迹抹得七零八落，没能辨出有效线索。',
+                    check_bunks: '棚里杂物太多，粗略翻了一遍未能看出端倪。',
+                    patrol_wall: '墙外灰雾低垂、风声呼啸，巡了一圈没听真切动静。',
+                    tower_lookout: '远方沙雾翻涌遮住视线，望远镜里只见一片模糊。',
+                }[actionId] || '细查了一阵却被环境干扰，这次没能发现确切线索。';
+                message = failFlavor;
             } else {
-                if (!Array.isArray(activeThreat.eliminatedArchetypes)) activeThreat.eliminatedArchetypes = [];
-                for (const elim of spec.eliminates || []) {
-                    if (elim !== activeThreat.archetype && !activeThreat.eliminatedArchetypes.includes(elim)) {
-                        activeThreat.eliminatedArchetypes.push(elim);
+                const matched = spec.matches.includes(activeThreat.archetype);
+                if (matched) {
+                    const text = spec.hitText[activeThreat.archetype] || '在设施现场捕捉到了逼近危机的关键异常。';
+                    const cRes = applyThreatClueOp(state, {
+                        v: 1,
+                        op: 'threat-clue',
+                        threatId: activeThreat.id,
+                        channel: 'facility-check',
+                        clueKey: `fac:${activeThreat.id}:${actionId}`,
+                        sourceName: view.bDef?.name || '设施排查',
+                        text,
+                    });
+                    if (cRes.ok && !cRes.duplicate) {
+                        clueFound = true;
+                        message = `查获对口线索（${activeThreat.intelLevel}/${activeThreat.maxIntel}）：${text}`;
+                    } else {
+                        message = '这处异常先前已经核实过了，需换个方向继续排查。';
                     }
+                } else {
+                    if (!Array.isArray(activeThreat.eliminatedArchetypes)) activeThreat.eliminatedArchetypes = [];
+                    for (const elim of spec.eliminates || []) {
+                        if (elim !== activeThreat.archetype && !activeThreat.eliminatedArchetypes.includes(elim)) {
+                            activeThreat.eliminatedArchetypes.push(elim);
+                        }
+                    }
+                    camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+                    message = `${spec.missText}（未得新线索，已收窄排查方向）`;
                 }
-                camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
-                message = `${spec.missText}（未得新线索，已收窄排查方向）`;
             }
         } else {
             camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
@@ -523,6 +592,21 @@ export function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction =
         }
     }
 
-    camp.lastBuildingUseOutcome = { day: curDay, lotId, actionId, message, clueFound };
-    return { ok: true, message, actionId, lotId, clueFound };
+    camp.lastBuildingUseOutcome = {
+        day: curDay,
+        lotId,
+        actionId,
+        label: act.label,
+        buildingName: view.bDef?.name || lotId,
+        message,
+        clueFound,
+        check: checkResult ? {
+            passed: checkResult.passed,
+            tier: checkResult.tier,
+            stat: checkResult.stat,
+            statLabel: checkResult.statLabel,
+            outcomeBadge: checkResult.outcomeBadge,
+        } : null,
+    };
+    return { ok: true, message, actionId, lotId, clueFound, check: camp.lastBuildingUseOutcome.check };
 }

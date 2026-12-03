@@ -10,6 +10,8 @@ import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { describeSpriteRecipe, mergeSpriteDescription, rollRecipe } from './sprite/recipe.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { hasCornerstone } from './camp-orders.js';
+import { applyThreatClueOp } from './threat-intel-engine.js';
+import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
@@ -535,6 +537,72 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
         const boostKey = milestone >= 90 ? 'cha' : (milestone >= 60 ? 'wis' : 'con');
         surv.abilities[boostKey] = Math.min(18, (Number(surv.abilities[boostKey]) || 10) + 1);
         summary = `解锁 ${surv.name} 信任 ${milestone} 羁绊事件（士气+5、${ABILITY_LABEL_MAP[boostKey]}+1）`;
+    } else if (action === 'probe-clue') {
+        if (surv.id === 'lead') {
+            return { ok: false, reason: 'cannot-probe-self', message: '无法对自己打探线索' };
+        }
+        if (surv.actionLog.probeClueDay === currentDay) {
+            return { ok: false, reason: 'already-probed-today', message: `今日已向 ${surv.name} 试探过异动` };
+        }
+        const activeThreat = state.threat?.active;
+        if (!activeThreat || activeThreat.status === 'resolved' || activeThreat.intelLevel >= activeThreat.maxIntel) {
+            return { ok: false, reason: 'no-active-threat-clue', message: '眼下并无待查明的未知危机' };
+        }
+        surv.actionLog.probeClueDay = currentDay;
+        const favor = Number(surv.dims?.好感) || 0;
+        const trustBonus = favor >= 50 ? 3 : (favor >= 25 ? 2 : (favor >= 10 ? 1 : 0));
+        const role = String(surv.roleTitle || '');
+        const checkStat = /医|工|修|技|电/.test(role) ? 'wis' : 'cha';
+        const score = resolveProtagonistStatScore(state, checkStat, ctx?.getAbilityScore || null);
+        const checkRes = runCampSkillCheck({
+            stat: checkStat,
+            dc: 12,
+            score,
+            bonus: trustBonus,
+            seed: `${ctx?.sessionId || state.startConfig?.seed || 'default'}|probe|${currentDay}|${surv.id}|${activeThreat.id}`,
+        });
+        let clueUnlocked = false;
+        let clueText = '';
+        if (checkRes.passed) {
+            const bankItem = activeThreat.clueBank?.[activeThreat.intelLevel];
+            const witnessText = String(bankItem?.text || `「${surv.name}」压低嗓门提起墙外最近反复出现的反常动静。`).trim();
+            const cRes = applyThreatClueOp(state, {
+                v: 1,
+                op: 'threat-clue',
+                threatId: activeThreat.id,
+                channel: 'npc-check',
+                clueKey: `npc_probe:${activeThreat.id}:${surv.id}`,
+                sourceName: surv.name || surv.id,
+                text: witnessText,
+            });
+            if (cRes.ok && !cRes.duplicate) {
+                clueUnlocked = true;
+                clueText = witnessText;
+                addFavor(1);
+            }
+        }
+        const msg = clueUnlocked
+            ? `顺着话头细细套问，「${surv.name}」终于松口吐露了要害风声：${clueText}`
+            : (checkRes.passed
+                ? `「${surv.name}」所知的风声先前已经核实过了，需换个方向继续排查。`
+                : `「${surv.name}」神色含糊地岔开了话题，一时没肯把墙外的异动说透。提升信任或明日再试。`);
+        if (camp) {
+            camp.lastSkillCheckOutcome = {
+                kind: 'npc-probe',
+                day: currentDay,
+                survivorId: surv.id,
+                survivorName: surv.name || surv.id,
+                passed: checkRes.passed,
+                clueUnlocked,
+                clueText,
+                stat: checkRes.stat,
+                statLabel: checkRes.statLabel,
+                outcomeBadge: checkRes.outcomeBadge,
+                message: msg,
+                threatId: activeThreat.id,
+            };
+        }
+        summary = msg;
     } else {
         return { ok: false, reason: 'unknown-survivor-action', message: `未知成员互动指令：${action}` };
     }

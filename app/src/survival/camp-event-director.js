@@ -128,6 +128,26 @@ function sanitizeChoice(rawChoice, idx, { hasNpc = false } = {}) {
     if (raidWeaken > 0) effects.raidWeaken = raidWeaken;
     if (craftItem) effects.craftItem = craftItem;
 
+    // 支持属性过判定抉择（部分线索/高回报选项需过属性判定）
+    let check = null;
+    if (rawChoice.check && typeof rawChoice.check === 'object') {
+        const rawStat = String(rawChoice.check.stat || '').trim().toLowerCase();
+        const validStat = ['str', 'dex', 'con', 'int', 'wis', 'cha'].includes(rawStat) ? rawStat : 'wis';
+        const failRes = sanitizeResourceMap(rawChoice.check.failEffects?.resources, { min: -4, max: 2, maxKeys: 2 });
+        const failMorale = clampInt(rawChoice.check.failEffects?.morale, -4, 2, -1);
+        const failEffects = {};
+        if (Object.keys(failRes).length) failEffects.resources = failRes;
+        if (failMorale !== 0) failEffects.morale = failMorale;
+        check = {
+            stat: validStat,
+            dc: clampInt(rawChoice.check.dc, 10, 15, 12),
+            grantsThreatClue: Boolean(rawChoice.check.grantsThreatClue),
+            ...(cleanText(rawChoice.check.clueText, 96) ? { clueText: cleanText(rawChoice.check.clueText, 96) } : {}),
+            failOutcomeText: cleanText(rawChoice.check.failOutcomeText || '一时没能拿捏准火候，这次试探无功而返。', 160),
+            failEffects,
+        };
+    }
+
     return {
         id,
         label,
@@ -135,6 +155,7 @@ function sanitizeChoice(rawChoice, idx, { hasNpc = false } = {}) {
         outcomeText,
         cost,
         effects,
+        ...(check ? { check } : {}),
     };
 }
 
@@ -326,7 +347,7 @@ export function buildDirectorPromptMessages({
         '强硬规则：',
         '1. 必须高度承接给定过往纪要里的真实人物、伏笔、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板。',
         '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
-        '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）。',
+        '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）；可为其中 1 个涉及察言观色/套话/拆检/追查的选项附加 check 字段（如 {"stat":"wis","dc":12,"grantsThreatClue":true,"failOutcomeText":"失手后的简短叙事","failEffects":{"morale":-1}}，stat 限 str/dex/con/int/wis/cha），让部分线索与高回报需要过判定获得。',
         '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。storyLead 与 outcomeText 只写沉浸式画面与角色对白，严禁夹带“（药品+2）”“承接第X天”等系统注释或数值括号。',
         '5. 请精简思考、直接输出严格合法的紧凑 JSON 对象，不要输出任何解释、XML 标签或 Markdown 以外的多余文字。',
         '输出 JSON 模板：',

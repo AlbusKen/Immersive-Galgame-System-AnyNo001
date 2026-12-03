@@ -902,8 +902,10 @@ function bootstrapIGS(options = {}) {
                     }
                 } catch { /* ignore */ }
             }
-            const res = await turnComposer.submitTurn({
+            const res = await turnComposer.submitTurnQueued({
                 playerText,
+                priority: 'foreground',
+                idleWaitMs: 25000,
                 ...(scopedBrief ? { brief: scopedBrief } : {}),
             });
             if (!res || res.ok === false) {
@@ -932,64 +934,116 @@ function bootstrapIGS(options = {}) {
     }
 
     let immersiveEventInFlight = false;
+    const pregenPromises = new Map(); // eventKey -> Promise（单飞去重，杜绝并发重复提交主库）
     function readLatestTurnFromSnapshot(snap) {
         const turns = Array.isArray(snap?.turns) ? snap.turns : [];
         if (!turns.length) return null;
         return turns[turns.length - 1] || null;
     }
 
-    async function pregenerateImmersiveCampEvent({ force = false } = {}) {
-        if (immersiveEventInFlight) return { ok: false, reason: 'immersive-event-in-flight' };
-        const existing = campEventRunner.getState();
-        if (existing && existing.phase !== 'completed' && !force) {
-            return { ok: false, reason: 'immersive-event-already-active', state: existing };
+    async function pregenerateImmersiveCampEvent({ force = false, linkedEvent = null, priority = 'background' } = {}) {
+        const linkId = linkedEvent?.id ? String(linkedEvent.id).trim() : null;
+        const flightKey = linkId || '__generic__';
+        if (pregenPromises.has(flightKey)) {
+            return pregenPromises.get(flightKey);
         }
-        const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
-        if (!snap || snap.ok !== true || snap.status !== 'published') {
-            return { ok: false, reason: 'zero-layer-not-published' };
-        }
-        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
-            ? await publicApi.replayCampWithDrafts()
-            : null;
-        if (!view?.ok || !view.preview?.camp) return { ok: false, reason: 'camp-unavailable' };
-        const preview = view.preview;
-        if (!getCampUnlockStatus(preview).unlocked) return { ok: false, reason: 'camp-locked' };
-
-        const openingPrompt = buildImmersiveEventOpeningPrompt({ state: preview, config: view.config });
-        const presentNpcs = Object.values(preview.survivors?.byId || {}).filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
-        const anchorNpc = presentNpcs[0] || null;
-        const started = campEventRunner.beginPregenerate({
-            day: preview.clock?.day || 1,
-            npcName: anchorNpc?.name || '',
-            anchorId: 'lot-core',
-            xPct: 50,
-            yPct: 45,
-        });
-        immersiveEventInFlight = true;
-        try {
-            try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-            const res = await turnComposer.submitTurn({ playerText: openingPrompt });
-            if (!res || res.ok === false) {
-                campEventRunner.markPregenerateFailed();
-                return res || { ok: false, reason: 'opening-submit-failed' };
+        if (linkId && !force) {
+            const existingLinked = campEventRunner.getEventState?.(linkId);
+            if (existingLinked && existingLinked.phase === 'opening-ready' && Number.isInteger(existingLinked.openingOrdinal)) {
+                return { ok: true, alreadyReady: true, event: existingLinked };
             }
-            const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
-            const latestTurn = readLatestTurnFromSnapshot(freshSnap);
-            const ready = campEventRunner.markOpeningReady({
-                eventId: started.eventId,
-                turnId: res.headTurnId || latestTurn?.turnId || null,
-                ordinal: Number.isInteger(latestTurn?.ordinal) ? latestTurn.ordinal : (freshSnap?.turns?.length || 1),
-                bodyText: latestTurn?.body || '',
-                intelAdvantageTag: (preview.threat?.active?.intelLevel || 0) >= 2 ? '情报优势' : '',
-            });
-            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
-            return { ok: true, event: ready };
-        } catch (err) {
-            campEventRunner.markPregenerateFailed();
-            return { ok: false, reason: 'opening-exception', message: String(err?.message || err) };
-        } finally {
-            immersiveEventInFlight = false;
+        } else if (!linkId && !force) {
+            const existing = campEventRunner.getState();
+            if (existing && existing.phase !== 'completed') {
+                return { ok: false, reason: 'immersive-event-already-active', state: existing };
+            }
         }
+
+        const run = (async () => {
+            const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
+            if (!snap || snap.ok !== true) {
+                return { ok: false, reason: 'zero-layer-unavailable' };
+            }
+            const originScope = `${snap.sessionId}|${snap.branchId}`;
+            const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+                ? await publicApi.replayCampWithDrafts()
+                : null;
+            if (!view?.ok || !view.preview?.camp) return { ok: false, reason: 'camp-unavailable' };
+            const preview = view.preview;
+            if (!getCampUnlockStatus(preview).unlocked) return { ok: false, reason: 'camp-locked' };
+            const targetEv = linkId ? (preview.events?.byId?.[linkId] || linkedEvent) : null;
+            if (linkId && targetEv && targetEv.status && targetEv.status !== 'active') {
+                return { ok: false, reason: 'linked-event-not-active' };
+            }
+
+            const openingPrompt = buildImmersiveEventOpeningPrompt({
+                state: preview,
+                config: view.config,
+                linkedEvent: targetEv,
+            });
+            const presentNpcs = Object.values(preview.survivors?.byId || {}).filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
+            const anchorNpc = (targetEv?.npcId && preview.survivors?.byId?.[targetEv.npcId]) || presentNpcs[0] || null;
+            const started = campEventRunner.beginPregenerate({
+                linkedEventId: linkId,
+                day: preview.clock?.day || 1,
+                title: targetEv?.title || '',
+                badgeLabel: targetEv?.badgeLabel || '',
+                npcName: targetEv?.npcName || anchorNpc?.name || '',
+                anchorId: targetEv?.anchorId || 'lot-core',
+                xPct: Number.isFinite(Number(targetEv?.xPct)) ? Number(targetEv.xPct) : 50,
+                yPct: Number.isFinite(Number(targetEv?.yPct)) ? Number(targetEv.yPct) : 45,
+            });
+            immersiveEventInFlight = true;
+            try {
+                try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+                const res = await turnComposer.submitTurnQueued({
+                    playerText: openingPrompt,
+                    priority: priority === 'foreground' ? 'foreground' : 'background',
+                    idleWaitMs: priority === 'foreground' ? 25000 : 15000,
+                    shouldProceed: () => {
+                        if (state.destroyed) return false;
+                        const curSnap = logicalSource.getCached();
+                        if (curSnap && curSnap.ok === true && `${curSnap.sessionId}|${curSnap.branchId}` !== originScope) {
+                            return false;
+                        }
+                        if (linkId) {
+                            const latestEv = campPanel?.getState?.()?.lastView?.preview?.events?.byId?.[linkId];
+                            if (latestEv && latestEv.status !== 'active') return false;
+                        }
+                        return true;
+                    },
+                });
+                if (!res || res.ok === false) {
+                    campEventRunner.markPregenerateFailed(linkId);
+                    return res || { ok: false, reason: 'opening-submit-failed' };
+                }
+                const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
+                const latestTurn = readLatestTurnFromSnapshot(freshSnap);
+                const ready = campEventRunner.markOpeningReady({
+                    eventId: started.eventId,
+                    linkedEventId: linkId,
+                    turnId: res.headTurnId || latestTurn?.turnId || null,
+                    ordinal: Number.isInteger(latestTurn?.ordinal) ? latestTurn.ordinal : (freshSnap?.turns?.length || 1),
+                    bodyText: latestTurn?.body || '',
+                    intelAdvantageTag: (preview.threat?.active?.intelLevel || 0) >= 2 ? '情报优势' : '',
+                });
+                try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+                return { ok: true, event: ready };
+            } catch (err) {
+                campEventRunner.markPregenerateFailed(linkId);
+                return { ok: false, reason: 'opening-exception', message: String(err?.message || err) };
+            } finally {
+                immersiveEventInFlight = false;
+            }
+        })();
+
+        pregenPromises.set(flightKey, run);
+        run.finally(() => {
+            if (pregenPromises.get(flightKey) === run) {
+                pregenPromises.delete(flightKey);
+            }
+        });
+        return run;
     }
 
     async function submitImmersiveCampEventOutcome(action) {
@@ -1000,7 +1054,7 @@ function bootstrapIGS(options = {}) {
             : null;
         const preview = view?.ok ? view.preview : null;
 
-        // 1. 立即关闭 IGS 并回到据点，主角棋子锚定现场显示「▶ 主角正在处理：…」，绝不让玩家在 IGS 里干等！
+        // 1. 立即关闭 IGS 并回到据点，主角棋子锚定现场锁定显示「▶ 处理中…」，绝不让玩家在 IGS 里干等！
         survivalIgsHud?.setEventStageOverlay?.(null);
         try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
         campEventRunner.beginProcessingOutcome({ eventId: cur.eventId, action });
@@ -1015,7 +1069,11 @@ function bootstrapIGS(options = {}) {
         immersiveEventInFlight = true;
         try {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-            const res = await turnComposer.submitTurn({ playerText: outcomePrompt });
+            const res = await turnComposer.submitTurnQueued({
+                playerText: outcomePrompt,
+                priority: 'foreground',
+                idleWaitMs: 25000,
+            });
             if (!res || res.ok === false) {
                 const errMsg = res?.guidance || res?.message || res?.reason || '主AI 结算请求未完成';
                 campEventRunner.markOutcomeError({ eventId: cur.eventId, error: errMsg });
@@ -1042,7 +1100,10 @@ function bootstrapIGS(options = {}) {
         }
     }
 
-    async function openImmersiveCampEvent(mode = 'opening') {
+    async function openImmersiveCampEvent(mode = 'opening', linkedEventId = null) {
+        if (linkedEventId && mode === 'opening') {
+            campEventRunner.activateLinkedEvent?.(linkedEventId);
+        }
         const cur = campEventRunner.getState();
         if (!cur) return { ok: false, reason: 'no-active-immersive-event' };
         if (mode === 'outcome' && cur.phase === 'outcome-ready') {
@@ -1102,6 +1163,7 @@ function bootstrapIGS(options = {}) {
         onPregenerateImmersiveEvent: pregenerateImmersiveCampEvent,
         onOpenImmersiveEvent: openImmersiveCampEvent,
         onRetryImmersiveEvent: () => openImmersiveCampEvent('retry'),
+        ...(Number.isFinite(options.eventPregenDelayMs) ? { eventPregenDelayMs: options.eventPregenDelayMs } : {}),
         turnComposer,
         readAcuTables: () => {
             try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
@@ -1128,7 +1190,7 @@ function bootstrapIGS(options = {}) {
                 // 等待新回合彻底生成并发布后再关闭据点与弹出 IGS，绝不提前弹出上一轮不相干的旧对话！
                 survivalIgsHud?.setTurnPending?.({ title, activityText, actorName, kind, status: 'generating', error: '' });
                 try {
-                    const res = await turnComposer.submitTurn({ playerText });
+                    const res = await turnComposer.submitTurnQueued({ playerText, priority: 'foreground', idleWaitMs: 25000 });
                     if (!res || res.ok === false) {
                         const errMsg = res?.guidance || res?.message || res?.reason || '未能继续推进';
                         console.warn('[IGS Survival] camp story turn rejected:', res);
@@ -97522,7 +97584,31 @@ function createDraftsStore(options = {}) {
         : (typeof globalThis !== 'undefined' && globalThis.indexedDB ? globalThis.indexedDB : null);
     const backend = options.backend || (idb && typeof idb.open === 'function' ? createIndexedDbBackend(idb) : createMemoryBackend());
     const listeners = new Set();
+    const scopeLocks = new Map(); // key -> Promise tail，保证同一作用域 IndexedDB 读改写严格串行无竞态丢单
     let itemSeq = 0;
+
+    function withScopeLock(key, task) {
+        const lockKey = String(key || '__global__');
+        const prev = scopeLocks.get(lockKey) || Promise.resolve();
+        const run = prev.then(task, task);
+        const tail = run.catch(() => {});
+        scopeLocks.set(lockKey, tail);
+        tail.finally(() => {
+            if (scopeLocks.get(lockKey) === tail) {
+                scopeLocks.delete(lockKey);
+            }
+        });
+        return run;
+    }
+
+    function withMultiScopeLock(keys, task) {
+        const uniqueSorted = Array.from(new Set(keys.filter(Boolean).map(String))).sort();
+        const runAt = (idx) => {
+            if (idx >= uniqueSorted.length) return task();
+            return withScopeLock(uniqueSorted[idx], () => runAt(idx + 1));
+        };
+        return runAt(0);
+    }
 
     function notify(event) {
         for (const fn of [...listeners]) {
@@ -97530,7 +97616,7 @@ function createDraftsStore(options = {}) {
         }
     }
 
-    async function load(scope) {
+    async function loadUnlocked(scope) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope', draft: null };
         try {
@@ -97545,83 +97631,146 @@ function createDraftsStore(options = {}) {
         }
     }
 
+    async function load(scope) {
+        return loadUnlocked(scope);
+    }
+
     async function enqueueOp(scope, rawOp, meta = null) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope' };
         const checked = validateOp(rawOp);
         if (!checked.ok) return checked;
 
-        const loaded = await load(scope);
-        if (!loaded.ok) return loaded;
-        const draft = loaded.draft;
-        const id = `d_${Date.now().toString(36)}_${++itemSeq}`;
-        draft.items.push({
-            id,
-            op: checked.value,
-            addedAt: Date.now(),
-            ...(meta && typeof meta === 'object' ? { meta: structuredClone(meta) } : {}),
+        return withScopeLock(key, async () => {
+            const loaded = await loadUnlocked(scope);
+            if (!loaded.ok) return loaded;
+            const draft = loaded.draft;
+            const id = `d_${Date.now().toString(36)}_${++itemSeq}`;
+            draft.items.push({
+                id,
+                op: checked.value,
+                addedAt: Date.now(),
+                ...(meta && typeof meta === 'object' ? { meta: structuredClone(meta) } : {}),
+            });
+            draft.updatedAt = Date.now();
+            try {
+                await backend.put(key, draft);
+            } catch (error) {
+                return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
+            }
+            notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
+            return { ok: true, id, key, count: draft.items.length, draft: structuredClone(draft) };
         });
-        draft.updatedAt = Date.now();
-        try {
-            await backend.put(key, draft);
-        } catch (error) {
-            return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
-        }
-        notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
-        return { ok: true, id, key, count: draft.items.length, draft: structuredClone(draft) };
     }
 
     async function removeOp(scope, opId) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope' };
-        const loaded = await load(scope);
-        if (!loaded.ok) return loaded;
-        const draft = loaded.draft;
-        const before = draft.items.length;
-        draft.items = draft.items.filter((item) => item.id !== opId);
-        if (draft.items.length === before) return { ok: true, removed: false, count: before };
-        draft.updatedAt = Date.now();
-        try {
-            if (draft.items.length === 0 && !draft.batchId) {
-                await backend.delete(key);
-            } else {
-                await backend.put(key, draft);
+        return withScopeLock(key, async () => {
+            const loaded = await loadUnlocked(scope);
+            if (!loaded.ok) return loaded;
+            const draft = loaded.draft;
+            const before = draft.items.length;
+            draft.items = draft.items.filter((item) => item.id !== opId);
+            if (draft.items.length === before) return { ok: true, removed: false, count: before };
+            draft.updatedAt = Date.now();
+            try {
+                if (draft.items.length === 0 && !draft.batchId) {
+                    await backend.delete(key);
+                } else {
+                    await backend.put(key, draft);
+                }
+            } catch (error) {
+                return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
             }
-        } catch (error) {
-            return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
-        }
-        notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
-        return { ok: true, removed: true, count: draft.items.length };
+            notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
+            return { ok: true, removed: true, count: draft.items.length };
+        });
     }
 
     async function ensureBatchId(scope, explicitBatchId = null) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope' };
-        const loaded = await load(scope);
-        if (!loaded.ok) return loaded;
-        const draft = loaded.draft;
-        const batchId = explicitBatchId || draft.batchId || generateBatchId();
-        draft.batchId = batchId;
-        draft.updatedAt = Date.now();
-        try {
-            await backend.put(key, draft);
-        } catch (error) {
-            return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
-        }
-        notify({ kind: 'batch-assigned', key, batchId, count: draft.items.length, draft: structuredClone(draft) });
-        return { ok: true, key, batchId, draft: structuredClone(draft) };
+        return withScopeLock(key, async () => {
+            const loaded = await loadUnlocked(scope);
+            if (!loaded.ok) return loaded;
+            const draft = loaded.draft;
+            const batchId = explicitBatchId || draft.batchId || generateBatchId();
+            draft.batchId = batchId;
+            draft.updatedAt = Date.now();
+            try {
+                await backend.put(key, draft);
+            } catch (error) {
+                return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
+            }
+            notify({ kind: 'batch-assigned', key, batchId, count: draft.items.length, draft: structuredClone(draft) });
+            return { ok: true, key, batchId, draft: structuredClone(draft) };
+        });
     }
 
     async function clear(scope) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope' };
-        try {
-            await backend.delete(key);
-        } catch (error) {
-            return { ok: false, reason: 'draft-delete-failed', message: String(error?.message || error) };
+        return withScopeLock(key, async () => {
+            try {
+                await backend.delete(key);
+            } catch (error) {
+                return { ok: false, reason: 'draft-delete-failed', message: String(error?.message || error) };
+            }
+            notify({ kind: 'cleared', key, count: 0 });
+            return { ok: true, key };
+        });
+    }
+
+    // 原子化清理已发布草稿并无缝迁移并发期间新产生的营地操作到新 headTurnId（彻底杜绝并发覆盖丢单）
+    async function reconcilePublished({ scopes = [], submittedIdMap = new Map(), nextScope = null, fromHeadTurnId = 'root' } = {}) {
+        const scopeMap = new Map();
+        for (const s of Array.isArray(scopes) ? scopes : []) {
+            const k = draftScopeKey(s);
+            if (k) scopeMap.set(k, s);
         }
-        notify({ kind: 'cleared', key, count: 0 });
-        return { ok: true, key };
+        const nextKey = nextScope ? draftScopeKey(nextScope) : '';
+        const lockKeys = [...scopeMap.keys(), ...(nextKey ? [nextKey] : [])];
+        if (!lockKeys.length) return { ok: true, carriedCount: 0 };
+
+        return withMultiScopeLock(lockKeys, async () => {
+            const survivors = [];
+            for (const [sKey, s] of scopeMap.entries()) {
+                const submittedIds = submittedIdMap instanceof Map ? (submittedIdMap.get(sKey) || new Set()) : new Set();
+                const latest = await loadUnlocked(s);
+                const latestItems = latest?.ok && Array.isArray(latest.draft?.items) ? latest.draft.items : [];
+                for (const item of latestItems) {
+                    if (item && (!item.id || !submittedIds.has(item.id))) {
+                        survivors.push(item);
+                    }
+                }
+                await backend.delete(sKey);
+                notify({ kind: 'cleared', key: sKey, count: 0 });
+            }
+            if (survivors.length > 0 && nextKey && nextScope) {
+                const loadedNext = await loadUnlocked(nextScope);
+                if (loadedNext.ok && loadedNext.draft) {
+                    const nextDraft = loadedNext.draft;
+                    for (const item of survivors) {
+                        const checked = validateOp(item.op);
+                        if (!checked.ok) continue;
+                        nextDraft.items.push({
+                            id: `d_${Date.now().toString(36)}_${++itemSeq}`,
+                            op: checked.value,
+                            addedAt: Number(item.addedAt) || Date.now(),
+                            meta: {
+                                ...(item.meta && typeof item.meta === 'object' ? structuredClone(item.meta) : {}),
+                                carriedOverFrom: fromHeadTurnId || 'root',
+                            },
+                        });
+                    }
+                    nextDraft.updatedAt = Date.now();
+                    await backend.put(nextKey, nextDraft);
+                    notify({ kind: 'changed', key: nextKey, count: nextDraft.items.length, draft: structuredClone(nextDraft) });
+                }
+            }
+            return { ok: true, carriedCount: survivors.length };
+        });
     }
 
     async function listScopes() {
@@ -97645,6 +97794,7 @@ function createDraftsStore(options = {}) {
         removeOp,
         ensureBatchId,
         clear,
+        reconcilePublished,
         listScopes,
         subscribe,
     };
@@ -97975,6 +98125,7 @@ const OP_SPECS = Object.freeze({
                 if (!isOptionalString(c.desc, 120) || !isOptionalString(c.outcomeText, 240)) return 'choices';
                 if (c.cost !== undefined && !isPlainObject(c.cost)) return 'choices';
                 if (c.effects !== undefined && !isPlainObject(c.effects)) return 'choices';
+                if (c.check !== undefined && !isPlainObject(c.check)) return 'choices';
             }
             if (raw.onIgnore !== undefined && !isPlainObject(raw.onIgnore)) return 'onIgnore';
             return null;
@@ -98033,7 +98184,7 @@ const OP_SPECS = Object.freeze({
         allowed: ['v', 'op', 'survivorId', 'action', 'resource', 'amount', 'milestone'],
         validate(raw) {
             if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
-            if (!['treat', 'gift', 'spar', 'inspire', 'bond-milestone'].includes(raw.action)) return 'action';
+            if (!['treat', 'gift', 'spar', 'inspire', 'bond-milestone', 'probe-clue'].includes(raw.action)) return 'action';
             if (!isOptionalString(raw.resource, 64)) return 'resource';
             if (raw.amount !== undefined && !isPosInt(raw.amount, 1, 10)) return 'amount';
             if (raw.milestone !== undefined && !isPosInt(raw.milestone, 1, 100)) return 'milestone';
@@ -98624,7 +98775,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return applySurvivorRecipeEdit(state, op, ctx);
         }
         if (op.op === 'survivor-action') {
-            const res = applySurvivorAction(state, config, op, ctx);
+            const res = applySurvivorAction(state, config, op, { ...ctx, sessionId, getAbilityScore });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -98732,7 +98883,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'camp-work-complete') {
             const res = applyCampWorkCompleteOp(state, op, {
-                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job),
+                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
             });
             if (res.ok) {
                 recomputeCampDerived(state.camp, config, campCtx);
@@ -98765,7 +98916,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return res;
         }
         if (op.op === 'building-use') {
-            const res = applyBuildingUseOp(state, config, op);
+            const res = applyBuildingUseOp(state, config, op, { getAbilityScore, sessionId });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -98804,7 +98955,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             ensureLotsDurability(state.camp);
             // 同步推进实时作业队列、末世农牧生长与左上角未知威胁倒计时（与现实时间流逝完全等价！）
             advanceWorkQueueBySlots(state, step.advanced, {
-                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job),
+                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
             });
             advanceHomesteadBySlots(state, step.advanced);
             if (getCampUnlockStatus(state).unlocked) {
@@ -103381,6 +103532,8 @@ const { buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprit
 const { describeSpriteRecipe, mergeSpriteDescription, rollRecipe } = require("src/survival/sprite/recipe.js");
 const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
 const { hasCornerstone } = require("src/survival/camp-orders.js");
+const { applyThreatClueOp } = require("src/survival/threat-intel-engine.js");
+const { resolveProtagonistStatScore, runCampSkillCheck } = require("src/survival/camp-skill-check.js");
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
     const id = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
@@ -103899,6 +104052,72 @@ function applySurvivorAction(state, config, op, ctx = {}) {
         const boostKey = milestone >= 90 ? 'cha' : (milestone >= 60 ? 'wis' : 'con');
         surv.abilities[boostKey] = Math.min(18, (Number(surv.abilities[boostKey]) || 10) + 1);
         summary = `解锁 ${surv.name} 信任 ${milestone} 羁绊事件（士气+5、${ABILITY_LABEL_MAP[boostKey]}+1）`;
+    } else if (action === 'probe-clue') {
+        if (surv.id === 'lead') {
+            return { ok: false, reason: 'cannot-probe-self', message: '无法对自己打探线索' };
+        }
+        if (surv.actionLog.probeClueDay === currentDay) {
+            return { ok: false, reason: 'already-probed-today', message: `今日已向 ${surv.name} 试探过异动` };
+        }
+        const activeThreat = state.threat?.active;
+        if (!activeThreat || activeThreat.status === 'resolved' || activeThreat.intelLevel >= activeThreat.maxIntel) {
+            return { ok: false, reason: 'no-active-threat-clue', message: '眼下并无待查明的未知危机' };
+        }
+        surv.actionLog.probeClueDay = currentDay;
+        const favor = Number(surv.dims?.好感) || 0;
+        const trustBonus = favor >= 50 ? 3 : (favor >= 25 ? 2 : (favor >= 10 ? 1 : 0));
+        const role = String(surv.roleTitle || '');
+        const checkStat = /医|工|修|技|电/.test(role) ? 'wis' : 'cha';
+        const score = resolveProtagonistStatScore(state, checkStat, ctx?.getAbilityScore || null);
+        const checkRes = runCampSkillCheck({
+            stat: checkStat,
+            dc: 12,
+            score,
+            bonus: trustBonus,
+            seed: `${ctx?.sessionId || state.startConfig?.seed || 'default'}|probe|${currentDay}|${surv.id}|${activeThreat.id}`,
+        });
+        let clueUnlocked = false;
+        let clueText = '';
+        if (checkRes.passed) {
+            const bankItem = activeThreat.clueBank?.[activeThreat.intelLevel];
+            const witnessText = String(bankItem?.text || `「${surv.name}」压低嗓门提起墙外最近反复出现的反常动静。`).trim();
+            const cRes = applyThreatClueOp(state, {
+                v: 1,
+                op: 'threat-clue',
+                threatId: activeThreat.id,
+                channel: 'npc-check',
+                clueKey: `npc_probe:${activeThreat.id}:${surv.id}`,
+                sourceName: surv.name || surv.id,
+                text: witnessText,
+            });
+            if (cRes.ok && !cRes.duplicate) {
+                clueUnlocked = true;
+                clueText = witnessText;
+                addFavor(1);
+            }
+        }
+        const msg = clueUnlocked
+            ? `顺着话头细细套问，「${surv.name}」终于松口吐露了要害风声：${clueText}`
+            : (checkRes.passed
+                ? `「${surv.name}」所知的风声先前已经核实过了，需换个方向继续排查。`
+                : `「${surv.name}」神色含糊地岔开了话题，一时没肯把墙外的异动说透。提升信任或明日再试。`);
+        if (camp) {
+            camp.lastSkillCheckOutcome = {
+                kind: 'npc-probe',
+                day: currentDay,
+                survivorId: surv.id,
+                survivorName: surv.name || surv.id,
+                passed: checkRes.passed,
+                clueUnlocked,
+                clueText,
+                stat: checkRes.stat,
+                statLabel: checkRes.statLabel,
+                outcomeBadge: checkRes.outcomeBadge,
+                message: msg,
+                threatId: activeThreat.id,
+            };
+        }
+        summary = msg;
     } else {
         return { ok: false, reason: 'unknown-survivor-action', message: `未知成员互动指令：${action}` };
     }
@@ -108269,6 +108488,1844 @@ __igsDefine(exports, "mergeSpriteDescription", () => mergeSpriteDescription);
 __igsDefine(exports, "inferBodyMetrics", () => inferBodyMetrics);
 __igsDefine(exports, "rollRecipe", () => rollRecipe);
 });
+__igsRegister("src/survival/threat-intel-engine.js", function(module, exports, require) {
+// 未知威胁迷雾（动态 1~9 条线索：0/N → N/N）+ 深度见招拆招反制布置 + 实时作业队列 + 设施耐久纯函数引擎（M1 核心）
+// 设计原则：
+// 1. 左上角默认仅显示「未知威胁迫近」与模糊征兆；真实类型、靶心、弱点全部被迷雾遮蔽；
+// 2. 线索总量 maxIntel 按事件/威胁体量由 AI 或规模动态定为 1~9（小型急患 1~2 条、中型 3~5 条、大型尸潮/总攻 6~9 条）；
+// 3. 玩家必须通过和专长幸存者闲聊、IGS 剧情追问、外勤物证、或主动侦查（60s 作业）逐步撕开迷雾；
+// 4. 10 项针对性反制布置全部走真实作业队列（30s~60s，与现游同步时钟联动，且点「休整/结束今日」完全等价）；
+// 5. 严禁导入 visual / host / core，绝不调用 Date.now()，100% 确定性回放兼容。
+const { createSeededRng, hashSeed32 } = require("src/survival/day-settle.js");
+const { resolveCampResourceId } = require("src/survival/survivor-engine.js");
+const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
+const { formatSlotsAndRealTime } = require("src/survival/realtime-clock-engine.js");
+const { DEFAULT_REALTIME_DAY_MS } = require("src/survival/world-clock-sync.js");
+const THREAT_ARCHETYPES = Object.freeze({
+    acid_rain: Object.freeze({
+        id: 'acid_rain',
+        categoryLabel: '腐蚀性酸雨 / 毒雾天灾',
+        shortCategory: '酸雨毒雾',
+        isCombatThreat: false,
+        defaultCounters: ['acid_tarps', 'charcoal_filter', 'gasmask_serum'],
+        defaultWeakness: '防酸油布封顶可保农田与屋顶，活性炭滤芯可防井水变毒，防毒面具护住户外人员。',
+        deskIcon: '雨',
+    }),
+    deep_freeze: Object.freeze({
+        id: 'deep_freeze',
+        categoryLabel: '血雾极寒 / 暴风霜冻',
+        shortCategory: '极寒霜冻',
+        isCombatThreat: false,
+        defaultCounters: ['hearth_bellows', 'thermal_curtains'],
+        defaultWeakness: '火塘鼓风旺火扩大热圈，宿舍与农牧棚加挂保温棉帘可大幅免除冻损与冻伤。',
+        deskIcon: '寒',
+    }),
+    zombie_horde: Object.freeze({
+        id: 'zombie_horde',
+        categoryLabel: '丧尸尸潮 / 特殊感染者',
+        shortCategory: '丧尸尸潮',
+        isCombatThreat: true,
+        defaultCounters: ['silent_lockdown', 'flame_barrels', 'gasmask_serum'],
+        defaultWeakness: '静默控噪可削减尸群规模，墙外火油桶与铁蒺藜可重创尸群，防毒面具防酸液喷吐。',
+        deskIcon: '尸',
+    }),
+    mutant_beasts: Object.freeze({
+        id: 'mutant_beasts',
+        categoryLabel: '变异兽群夜袭（腐狼 / 铁甲巨彘 / 毒蝎）',
+        shortCategory: '变异兽袭',
+        isCombatThreat: true,
+        defaultCounters: ['beast_traps_bait', 'spotlight_torches', 'gasmask_serum'],
+        defaultWeakness: '强光火把阵能驱散盲区并致盲腐狼，捕兽铁夹与血饵可设伏反杀暴赚兽肉与硬皮。',
+        deskIcon: '兽',
+    }),
+    raider_ambush: Object.freeze({
+        id: 'raider_ambush',
+        categoryLabel: '铁锈帮掠夺者 / 血雾狂徒',
+        shortCategory: '武装掠夺',
+        isCombatThreat: true,
+        defaultCounters: ['cellar_stash', 'flame_barrels', 'spotlight_torches'],
+        defaultWeakness: '地窖暗仓藏货加绊雷警报可破暗算，强光照明消除偷袭先手，墙外火油桶打乱敌阵。',
+        deskIcon: '匪',
+    }),
+    camp_hazard: Object.freeze({
+        id: 'camp_hazard',
+        categoryLabel: '营地内部灾害（失火 / 腐气瘟疫）',
+        shortCategory: '营内急患',
+        isCombatThreat: false,
+        defaultCounters: ['charcoal_filter', 'gasmask_serum', 'acid_tarps'],
+        defaultWeakness: '提前蓄水滤清与隔离消毒可零损压灭苗头，放任不管将连片焚毁设施或引发传染。',
+        deskIcon: '灾',
+    }),
+});
+const SUPPORTED_THREAT_ARCHETYPES = Object.freeze(Object.keys(THREAT_ARCHETYPES));
+
+// 10 项深度针对性反制布置（按 8 分钟 = 24 小时统一尺子换算：1 时段 = 6 小时 = 120 秒，1 小时 = 20 秒）
+const COUNTER_PREP_CATALOG = Object.freeze([
+    {
+        id: 'acid_tarps',
+        name: '防酸油布封顶',
+        shortTag: '护田护屋 · 克酸雨',
+        description: '赶制焦油防酸棚布覆盖菜圃与露天设施，阻断强酸腐蚀与作物绝收。',
+        cost: { wood: 4, scrap: 2 },
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
+        counters: ['acid_rain', 'camp_hazard'],
+        combatBonus: '防腐蚀掩体',
+    },
+    {
+        id: 'charcoal_filter',
+        name: '活性炭净水滤芯',
+        shortTag: '防毒水 · 酸雨反蓄净水',
+        description: '为集水井换装多层木炭与砂石滤芯，防止酸雨污染水源，反倒借暴雨蓄满净水。',
+        cost: { wood: 3, scrap: 3 },
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
+        counters: ['acid_rain', 'camp_hazard'],
+        combatBonus: '应急净水补给',
+    },
+    {
+        id: 'hearth_bellows',
+        name: '火塘鼓风过载',
+        shortTag: '扩暖圈 · 克极寒霜冻',
+        description: '加装手摇铁皮鼓风机并备足硬柴，寒潮夜将热圈推至外环，保住全员体温。',
+        cost: { wood: 6, scrap: 2 },
+        durationSlots: 0.67, // 4 小时（现实 1 分 20 秒）
+        counters: ['deep_freeze'],
+        combatBonus: '热浪驱寒',
+    },
+    {
+        id: 'thermal_curtains',
+        name: '保温棉帘与草垫',
+        shortTag: '护居所农牧 · 克霜冻',
+        description: '用厚帆布与干草封堵棚屋缝隙与菜圃温床，大幅减缓极寒冻损与夜间掉士气。',
+        cost: { wood: 5, food: 2 },
+        durationSlots: 0.58, // 3.5 小时（现实 1 分 10 秒）
+        counters: ['deep_freeze'],
+        combatBonus: '稳固士气',
+    },
+    {
+        id: 'silent_lockdown',
+        name: '静默控噪戒严',
+        shortTag: '瞬切降噪 · 削减尸潮波次',
+        description: '全营熄灭高噪音重工并改低烟暗火，大幅削弱对尸潮的吸引，来袭敌数直接减少！',
+        cost: {},
+        durationSlots: 0, // 即时切换指令
+        instant: true,
+        counters: ['zombie_horde'],
+        combatBonus: '削减来袭尸群数量 -1',
+    },
+    {
+        id: 'flame_barrels',
+        name: '墙外火油桶与铁蒺藜',
+        shortTag: '先手重创 · 赐 0费火油王牌卡',
+        description: '在围墙外沿埋设钉板与废油燃烧桶，开战先手炸残敌群并塞入 0 费【引燃火油桶】王牌卡！',
+        cost: { scrap: 5, wood: 4 },
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
+        counters: ['zombie_horde', 'raider_ambush'],
+        combatBonus: '开局全体陷阱伤 + 0费【引燃火油桶】',
+    },
+    {
+        id: 'beast_traps_bait',
+        name: '捕兽铁夹与血饵设伏',
+        shortTag: '反杀变异兽 · 获 0费血饵王牌卡',
+        description: '在农牧外沿布下弹簧铁夹与诱兽血饵，开战削残变异兽，胜后额外割回大批兽肉与硬皮！',
+        cost: { scrap: 4, food: 3 },
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
+        counters: ['mutant_beasts'],
+        combatBonus: '开局陷阱破甲 + 0费【血饵反杀】 + 胜后丰厚猎获',
+    },
+    {
+        id: 'spotlight_torches',
+        name: '强光火把防线',
+        shortTag: '破夜袭盲区 · 获 0费强光王牌卡',
+        description: '沿外环架设反射镜探照灯与浸油火把，彻底驱散【漆黑盲区】诅咒并致盲夜袭敌人！',
+        cost: { wood: 5, scrap: 2 },
+        durationSlots: 0.33, // 2 小时（现实 40 秒）
+        counters: ['mutant_beasts', 'raider_ambush'],
+        combatBonus: '免疫漆黑盲区 + 0费【强光致盲】',
+    },
+    {
+        id: 'gasmask_serum',
+        name: '防毒面具与抗毒血清',
+        shortTag: '免疫毒雾/酸液 · 防感染',
+        description: '赶制滤毒面罩并配好草药抗毒血清，完全免疫【腐蚀浓雾】废牌与酸液/毒蝎侵蚀！',
+        cost: { medicine: 2, scrap: 3 },
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
+        counters: ['acid_rain', 'zombie_horde', 'mutant_beasts', 'camp_hazard'],
+        combatBonus: '免疫腐蚀浓雾废牌 + 防化护盾',
+    },
+    {
+        id: 'cellar_stash',
+        name: '暗仓藏货与绊雷警报',
+        shortTag: '防洗劫 · 获 0费绊雷王牌卡',
+        description: '将贵重粮药转入砖窑暗格并在必经之路布设拉弦绊雷，开战重创领头劫匪且保住库存！',
+        cost: { wood: 4, scrap: 4 },
+        durationSlots: 0.42, // 2.5 小时（现实 50 秒）
+        counters: ['raider_ambush'],
+        combatBonus: '防掠夺损失 + 0费【绊雷伏击】',
+    },
+]);
+const SUPPORTED_COUNTER_PREP_IDS = Object.freeze(COUNTER_PREP_CATALOG.map((c) => c.id));
+function getCounterPrepDef(prepId) {
+    return COUNTER_PREP_CATALOG.find((c) => c.id === prepId) || null;
+}
+function createInitialThreatState() {
+    return {
+        active: null,
+        history: [],
+        lastPlannedDay: 0,
+        lastResolution: null,
+    };
+}
+function ensureLotsDurability(camp) {
+    if (!camp || typeof camp !== 'object' || !camp.lots) return;
+    for (const lot of Object.values(camp.lots)) {
+        if (!lot) continue;
+        if (!Number.isFinite(Number(lot.durability))) {
+            lot.durability = 100;
+        }
+    }
+    if (!Array.isArray(camp.deployedPreps)) camp.deployedPreps = [];
+    if (!Array.isArray(camp.workQueue)) camp.workQueue = [];
+}
+
+function resolvePrepCost(costObj, camp, config) {
+    const out = {};
+    for (const [k, v] of Object.entries(costObj || {})) {
+        const resId = k === 'medicine'
+            ? resolveCampResourceId(camp, config, ['medicine', 'meds'], '药品')
+            : k;
+        out[resId] = Number(v) || 0;
+    }
+    return out;
+}
+
+// 确定性兜底未知威胁生成器（当离线或尚未收到 AI 世界导演计划时自动无缝兜底；AI 上线后可随时写入自定义压境威胁）
+const FALLBACK_THREAT_SEEDS = Object.freeze([
+    {
+        archetype: 'mutant_beasts',
+        title: '灰皮腐狼群夜袭',
+        omen: '林间飞鸟绝迹，入夜后东侧荒地隐约飘来腥锈味与低沉喘息……',
+        targetLabel: '外环菜圃与棚屋边缘',
+        severity: 22,
+        weaknessText: '腐狼畏惧强光照明与血饵铁夹陷阱；若在漆黑中盲目接战极易遭扑咬重伤。',
+        clueBank: [
+            { channel: 'npc-chat', specialty: 'scout', text: '巡逻踩到一串带黑绿腐液的三趾兽印，看步距是一群饿红眼的灰皮腐狼正绕着营地踩点。' },
+            { channel: 'recon', specialty: 'watch', text: '外环铁丝网挂着成撮灰黑鬃毛，它们显然盯上了气味最浓的菜圃与东侧外环。' },
+            { channel: 'igs-event', specialty: 'any', text: '仔细比对痕迹确认：这群腐狼专趁黑夜扑袭，但极怕强光火把阵，且会被血饵引上捕兽铁夹！' },
+        ],
+    },
+    {
+        archetype: 'acid_rain',
+        title: '黄绿强酸腐蚀暴雨',
+        omen: '天际堆积着发绿的铁灰云团，集水井打上来的井水隐约带着发涩的金属焦味……',
+        targetLabel: '菜圃、集水井与露天屋顶',
+        severity: 24,
+        weaknessText: '防酸油布可护住菜圃与屋顶，活性炭滤芯能防止水井中毒并反蓄净水，防毒面具防酸雾灼肺。',
+        clueBank: [
+            { channel: 'npc-chat', specialty: 'medic', text: '试过井边积水，酸得发舌——北边飘来的不是普通暴雨，是能啃穿铁皮与菜苗的腐蚀酸雨！' },
+            { channel: 'recon', specialty: 'watch', text: '高处望去，酸云正压向砖窑，露天菜圃、集水井和拆柴棚屋顶都将首当其冲。' },
+            { channel: 'igs-event', specialty: 'any', text: '老手提醒：若不提前盖油布、换炭芯、备面罩，这场酸雨能让户外设施耐久暴跌、井水彻底变毒！' },
+        ],
+    },
+    {
+        archetype: 'zombie_horde',
+        title: '游荡尸群与酸液感染者压境',
+        omen: '旧国道方向传来断续拖沓的拖拽声与金属刮擦声，营地里的狗毛全炸了起来……',
+        targetLabel: '锈铁围墙正面与外环阵地',
+        severity: 26,
+        weaknessText: '静默控噪可甩开近半尸群；墙外火油桶铁蒺藜能烧残先头腐尸；防毒面具防酸液喷吐。',
+        clueBank: [
+            { channel: 'npc-chat', specialty: 'engineer', text: '这动静不是野兽，是旧高速那边游荡过来的腐尸群，听着还混着吐酸水的畸变感染者！' },
+            { channel: 'recon', specialty: 'watch', text: '望远镜看清了：黑压压的尸群正被营地烟火与敲打声吸引，直扑围墙正面。' },
+            { channel: 'igs-event', specialty: 'any', text: '老兵指出破局点：立刻开启静默控噪少引尸群，在墙外埋火油桶铁蒺藜，守卫务必配防毒面具！' },
+        ],
+    },
+    {
+        archetype: 'deep_freeze',
+        title: '血雾极寒霜冻寒潮',
+        omen: '气温正反常骤降，砖窑外墙结出一层暗红霜花，哈气瞬间成冰……',
+        targetLabel: '外环农田与帐篷居所',
+        severity: 23,
+        weaknessText: '火塘加装鼓风机切旺火过载，配合宿舍/农田保温棉帘，才能扛住极寒不冻毁庄稼与伤员。',
+        clueBank: [
+            { channel: 'npc-chat', specialty: 'engineer', text: '老砖窑烟囱倒灌冷风，气压骤降得吓人——一场要命的血雾极寒霜冻马上砸下来！' },
+            { channel: 'recon', specialty: 'watch', text: '北坡林线已经全白，这股寒潮专冻火塘热圈以外的菜圃与单薄帆布帐篷。' },
+            { channel: 'igs-event', specialty: 'any', text: '必须提前装鼓风机猛烧旺火并挂满保温棉帘，否则明早外环庄稼冻绝、半数人冻伤瘫痪！' },
+        ],
+    },
+    {
+        archetype: 'raider_ambush',
+        title: '铁锈帮摸黑踩点掠夺',
+        omen: '黄昏时分远山坡闪过两下望远镜反光，随后林间多了几枚带锈铁印记的烟头……',
+        targetLabel: '物资库房与外环防线',
+        severity: 25,
+        weaknessText: '把稀缺药粮转入暗仓并埋设绊雷警报，再架起强光火把破除偷袭先手，即可反制劫匪。',
+        clueBank: [
+            { channel: 'npc-chat', specialty: 'scout', text: '那些烟头是用废报纸卷的劣质旱烟——铁锈帮的探子已经摸到砖窑外围踩点，准备趁夜下手！' },
+            { channel: 'recon', specialty: 'watch', text: '他们人手不多但心黑手辣，显然冲着咱们的粮仓、药箱和拆柴场工具来的。' },
+            { channel: 'igs-event', specialty: 'any', text: '截获的消息坐实：劫匪习惯摸黑突袭，提前暗仓藏货+墙外绊雷+强光火把阵能把他们炸个措手不及！' },
+        ],
+    },
+]);
+function clampMaxIntel(raw, severity = 22) {
+    const n = Math.round(Number(raw));
+    if (Number.isInteger(n) && n >= 1 && n <= 9) return n;
+    const sev = Number(severity) || 22;
+    if (sev <= 16) return 1;
+    if (sev <= 20) return 2;
+    if (sev <= 25) return 3;
+    if (sev <= 31) return 5;
+    if (sev <= 38) return 7;
+    return 9;
+}
+
+// 按情报完成占比动态划分 4 阶揭盲阶段（适配任意 1~9 条线索总量）：
+// stage 0: 完全未知 (0%)；stage 1: 疑似大类 (>0%)；stage 2: 锁定真名与靶心 (>=55% 或仅差1条)；stage 3: 完全识破 (100%)
+function computeIntelStage(intelLevel, maxIntel = 3) {
+    const maxN = clampMaxIntel(maxIntel, 22);
+    const cur = Math.max(0, Math.min(maxN, Math.round(Number(intelLevel) || 0)));
+    if (cur <= 0) return { stage: 0, intelLevel: 0, maxIntel: maxN, ratio: 0 };
+    if (cur >= maxN) return { stage: 3, intelLevel: maxN, maxIntel: maxN, ratio: 1 };
+    const ratio = cur / maxN;
+    const stage = (ratio >= 0.55 || (maxN >= 2 && cur >= maxN - 1)) ? 2 : 1;
+    return { stage, intelLevel: cur, maxIntel: maxN, ratio: Number(ratio.toFixed(3)) };
+}
+function generateFallbackThreatPlan(state, { sessionId = 'default' } = {}) {
+    const day = Math.max(1, Number(state?.clock?.day) || 1);
+    const completedCount = Array.isArray(state?.threat?.history) ? state.threat.history.length : 0;
+    const rng = createSeededRng(hashSeed32(`${sessionId}|threat_seed|d${day}|c${completedCount}`));
+    const lastArchetype = state?.threat?.history?.[completedCount - 1]?.archetype || '';
+    const candidates = FALLBACK_THREAT_SEEDS.filter((t) => t.archetype !== lastArchetype);
+    const pick = candidates[Math.floor(rng.next() * candidates.length)] || FALLBACK_THREAT_SEEDS[0];
+    const arch = THREAT_ARCHETYPES[pick.archetype] || THREAT_ARCHETYPES.mutant_beasts;
+    const severity = Math.min(54, Math.round(pick.severity + Math.max(0, day - 4) * 0.85 + Math.floor(rng.next() * 7) - 3));
+    const maxIntel = clampMaxIntel(null, severity);
+    const countdownSlots = Math.max(4, Math.min(16, 4 + maxIntel + Math.floor(rng.next() * 3)));
+    const builtLotIds = Object.values(state?.camp?.lots || {})
+        .filter((l) => l && l.building && l.ring > 0)
+        .map((l) => l.id);
+    const targetLots = builtLotIds.slice(0, Math.min(2, builtLotIds.length));
+
+    return {
+        id: `thr_d${day}_${completedCount + 1}_${hashSeed32(`${sessionId}|${day}|${pick.archetype}`).toString(36).slice(0, 4)}`,
+        archetype: arch.id,
+        title: pick.title,
+        omen: pick.omen,
+        targetLabel: pick.targetLabel,
+        targetLots,
+        severity,
+        maxIntel,
+        countdownSlots,
+        totalSlots: countdownSlots,
+        counterIds: [...arch.defaultCounters],
+        weaknessText: pick.weaknessText,
+        isCombatThreat: arch.isCombatThreat,
+        clueBank: pick.clueBank.map((c) => ({ ...c })),
+        aiGenerated: false,
+        spawnedDay: day,
+    };
+}
+function getReconCluesCap(maxIntel = 3) {
+    const maxN = clampMaxIntel(maxIntel, 22);
+    return Math.min(2, Math.max(1, Math.floor(maxN / 2)));
+}
+
+// 按压境威胁揭盲阶段与真实类型返回贴合情境的操作按钮文案（0/N 迷雾绝不剧透是否开战，天灾绝不显示「迎击」）
+function getThreatActionLabels(threatHud = null) {
+    if (!threatHud) {
+        return {
+            stripLabel: '布防',
+            primaryLabel: '应对',
+            secondaryLabel: '',
+            showSecondary: false,
+            canDirectCombat: false,
+            isUnknown: true,
+        };
+    }
+    if (!threatHud.arrived) {
+        return {
+            stripLabel: null,
+            primaryLabel: '筹备布防',
+            secondaryLabel: '',
+            showSecondary: false,
+            canDirectCombat: false,
+            isUnknown: (Number(threatHud.intelStage) || 0) === 0,
+        };
+    }
+    const stage = Number(threatHud.intelStage) || 0;
+    if (stage === 0) {
+        return {
+            stripLabel: '遭遇',
+            primaryLabel: '直面遭遇',
+            secondaryLabel: '凭现有防线硬扛',
+            showSecondary: true,
+            canDirectCombat: Boolean(threatHud.isCombatThreat),
+            isUnknown: true,
+        };
+    }
+    const arch = String(threatHud.archetype || '');
+    if (threatHud.isCombatThreat) {
+        if (arch === 'mutant_beasts') {
+            return {
+                stripLabel: '驱猎',
+                primaryLabel: '⚔ 亲赴驱猎',
+                secondaryLabel: '依托陷阱驱离',
+                showSecondary: true,
+                canDirectCombat: true,
+                isUnknown: false,
+            };
+        }
+        if (arch === 'raider_ambush') {
+            return {
+                stripLabel: '交锋',
+                primaryLabel: '⚔ 亲自交锋',
+                secondaryLabel: '依托工事周旋',
+                showSecondary: true,
+                canDirectCombat: true,
+                isUnknown: false,
+            };
+        }
+        return {
+            stripLabel: '迎战',
+            primaryLabel: '⚔ 亲率迎战',
+            secondaryLabel: '依托防线阻击',
+            showSecondary: true,
+            canDirectCombat: true,
+            isUnknown: false,
+        };
+    }
+    if (arch === 'acid_rain') {
+        return {
+            stripLabel: '抗灾',
+            primaryLabel: '硬抗酸雨',
+            secondaryLabel: '',
+            showSecondary: false,
+            canDirectCombat: false,
+            isUnknown: false,
+        };
+    }
+    if (arch === 'deep_freeze') {
+        return {
+            stripLabel: '御寒',
+            primaryLabel: '挺过寒潮',
+            secondaryLabel: '',
+            showSecondary: false,
+            canDirectCombat: false,
+            isUnknown: false,
+        };
+    }
+    return {
+        stripLabel: '抢险',
+        primaryLabel: '紧急抢险',
+        secondaryLabel: '',
+        showSecondary: false,
+        canDirectCombat: false,
+        isUnknown: false,
+    };
+}
+
+// 活跃威胁在营地各实景分区地面留下的实体异常物证（主角必须走近勘查，才能攒齐深层线索）
+const THREAT_GROUND_TRACES = Object.freeze({
+    acid_rain: Object.freeze([
+        {
+            key: 'acid_puddle',
+            preferredZone: 'kiln_yard',
+            xPct: 37,
+            yPct: 56,
+            label: '泛绿水洼',
+            sourceName: '现场水渍勘查',
+            clueText: '院角铁皮接到的浅水泛出刺眼黄绿，蘸指微灼——高空正压来腐蚀性酸雨云！',
+        },
+        {
+            key: 'acid_leaf',
+            preferredZone: 'farm_slope',
+            xPct: 42,
+            yPct: 64,
+            label: '焦斑菜叶',
+            sourceName: '农坡叶片验看',
+            clueText: '露天菜叶与杂草边缘布满细密焦蚀孔洞，不提前盖防酸棚布必然整片绝收。',
+        },
+    ]),
+    deep_freeze: Object.freeze([
+        {
+            key: 'red_frost',
+            preferredZone: 'kiln_yard',
+            xPct: 62,
+            yPct: 54,
+            label: '暗红壁霜',
+            sourceName: '砖墙凝霜验看',
+            clueText: '砖窑背阴处反常结出带血锈色的脆霜，呼气即成冰渣——极寒寒潮正在迫近！',
+        },
+        {
+            key: 'frozen_trench',
+            preferredZone: 'farm_slope',
+            xPct: 58,
+            yPct: 62,
+            label: '冻裂泥沟',
+            sourceName: '农坡地温勘查',
+            clueText: '灌溉浅沟已冻成硬冰，热圈外的菜畦与单薄帆布棚将在寒潮中首当其冲。',
+        },
+    ]),
+    mutant_beasts: Object.freeze([
+        {
+            key: 'claw_prints',
+            preferredZone: 'farm_slope',
+            xPct: 38,
+            yPct: 48,
+            label: '三趾血爪印',
+            sourceName: '地面兽痕勘查',
+            clueText: '湿泥里深陷一串带黑绿腐液的三趾爪印，步距紧促——变异猎手群盯上了营地！',
+        },
+        {
+            key: 'wire_fur',
+            preferredZone: 'outer_wall',
+            xPct: 54,
+            yPct: 58,
+            label: '铁网硬鬃',
+            sourceName: '外围铁网查验',
+            clueText: '锈铁丝网上刮着几撮腥臭灰黑硬毛，它们专挑暗处盲区摸进来扑咬。',
+        },
+    ]),
+    zombie_horde: Object.freeze([
+        {
+            key: 'drag_marks',
+            preferredZone: 'outer_wall',
+            xPct: 48,
+            yPct: 60,
+            label: '墙外拖拽痕',
+            sourceName: '墙根痕迹勘查',
+            clueText: '墙外灰土留着杂乱沉重的拖沓脚印与腐血渣，旧国道游荡尸群正被烟火声吸引过来！',
+        },
+        {
+            key: 'acid_scorch',
+            preferredZone: 'wasteland_gate',
+            xPct: 52,
+            yPct: 58,
+            label: '酸液腐蚀斑',
+            sourceName: '荒原路口勘查',
+            clueText: '路口石墩溅着冒白烟的暗绿酸斑——来袭尸群里混有吐酸的特殊感染者！',
+        },
+    ]),
+    raider_ambush: Object.freeze([
+        {
+            key: 'rust_cigarette',
+            preferredZone: 'kiln_yard',
+            xPct: 60,
+            yPct: 64,
+            label: '废报烟蒂',
+            sourceName: '营边烟蒂勘查',
+            clueText: '墙角暗影里躺着两枚旧报纸卷的劣质旱烟蒂，还带着余温——有掠夺者探子刚摸过点！',
+        },
+        {
+            key: 'rust_mark',
+            preferredZone: 'wasteland_gate',
+            xPct: 44,
+            yPct: 60,
+            label: '锈铁刻痕',
+            sourceName: '路口暗记勘查',
+            clueText: '木桩背面新刻着铁锈帮惯用的三道斜杠踩点记号，他们准备摸黑从薄弱处下手！',
+        },
+    ]),
+    camp_hazard: Object.freeze([
+        {
+            key: 'charred_wire',
+            preferredZone: 'kiln_yard',
+            xPct: 43,
+            yPct: 58,
+            label: '焦糊线渣',
+            sourceName: '线路隐患排查',
+            clueText: '棚架走线处散着发黑的焦糊绝缘皮与霉味，不及时排查清理很快会引发连片事故。',
+        },
+        {
+            key: 'tainted_straw',
+            preferredZone: 'farm_slope',
+            xPct: 50,
+            yPct: 50,
+            label: '腥臭潮草',
+            sourceName: '堆料异味排查',
+            clueText: '背阴草垛渗出浑浊酸腐污水，正顺着地势往储水与生活区蔓延。',
+        },
+    ]),
+});
+function listZoneThreatTraces(state, zoneId = 'kiln_yard') {
+    const active = state?.threat?.active;
+    if (!active || active.status === 'resolved') return [];
+    const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
+    if ((Number(active.intelLevel) || 0) >= maxIntel) return [];
+    const templates = THREAT_GROUND_TRACES[active.archetype] || THREAT_GROUND_TRACES.mutant_beasts;
+    const foundKeys = new Set((active.cluesFound || []).map((c) => c?.clueKey).filter(Boolean));
+    const zonesById = state?.zones?.byId || {};
+    const out = [];
+    for (let i = 0; i < templates.length; i += 1) {
+        const tpl = templates[i];
+        const clueKey = `trace:${active.id}:${tpl.key}`;
+        if (foundKeys.has(clueKey)) continue;
+        // 优先落在预设分区；若该分区尚未解锁则自动回落到已解锁的 kiln_yard（第一条）或 wasteland_gate（第二条）
+        let targetZone = tpl.preferredZone;
+        if (!zonesById[targetZone]?.unlocked) {
+            targetZone = i === 0 ? 'kiln_yard' : (zonesById.wasteland_gate?.unlocked ? 'wasteland_gate' : 'kiln_yard');
+        }
+        if (targetZone !== zoneId) continue;
+        // 若回落到内院，微调坐标防止两条重叠
+        const xPct = targetZone === tpl.preferredZone ? tpl.xPct : (i === 0 ? 37 : 61);
+        const yPct = targetZone === tpl.preferredZone ? tpl.yPct : (i === 0 ? 57 : 61);
+        out.push({
+            traceId: tpl.key,
+            clueKey,
+            threatId: active.id,
+            zoneId: targetZone,
+            label: tpl.label,
+            sourceName: tpl.sourceName,
+            clueText: tpl.clueText,
+            xPct,
+            yPct,
+        });
+    }
+    return out;
+}
+function applyThreatPlanOp(state, op) {
+    if (!state || typeof state !== 'object') return { ok: false, reason: 'state-missing' };
+    if (!state.threat || typeof state.threat !== 'object') state.threat = createInitialThreatState();
+    const arch = THREAT_ARCHETYPES[op?.archetype] || THREAT_ARCHETYPES.mutant_beasts;
+    const severity = Math.max(10, Math.min(60, Math.round(Number(op?.severity) || 22)));
+    const maxIntel = clampMaxIntel(op?.maxIntel, severity);
+    const totalSlots = Math.max(2, Math.min(20, Math.round(Number(op?.countdownSlots) || (4 + maxIntel))));
+    const counterIds = (Array.isArray(op?.counterIds) ? op.counterIds : arch.defaultCounters)
+        .filter((id) => SUPPORTED_COUNTER_PREP_IDS.includes(id));
+    const finalCounters = counterIds.length ? counterIds.slice(0, 4) : [...arch.defaultCounters];
+    const clueBank = Array.isArray(op?.clueBank) && op.clueBank.length
+        ? op.clueBank.slice(0, 9).map((c, idx) => ({
+            channel: ['npc-chat', 'recon', 'igs-event', 'expedition'].includes(c?.channel) ? c.channel : (['npc-chat', 'recon', 'igs-event', 'expedition'][idx % 4] || 'recon'),
+            specialty: String(c?.specialty || 'any').slice(0, 24),
+            text: String(c?.text || '').trim().slice(0, 180),
+        })).filter((c) => c.text)
+        : (FALLBACK_THREAT_SEEDS.find((s) => s.archetype === arch.id)?.clueBank || FALLBACK_THREAT_SEEDS[0].clueBank).map((c) => ({ ...c }));
+
+    state.threat.active = {
+        id: String(op?.threatId || `thr_d${state.clock?.day || 1}_op`).slice(0, 64),
+        archetype: arch.id,
+        title: String(op?.title || arch.categoryLabel).trim().slice(0, 48),
+        omen: String(op?.omen || '林间异象频发，似乎有什么东西正在向旧砖窑逼近……').trim().slice(0, 160),
+        targetLabel: String(op?.targetLabel || '营地外环与关键设施').trim().slice(0, 64),
+        targetLots: Array.isArray(op?.targetLots) ? op.targetLots.slice(0, 4).map(String) : [],
+        severity,
+        maxIntel,
+        countdownSlots: totalSlots,
+        totalSlots,
+        intelLevel: 0,
+        cluesFound: [],
+        eliminatedArchetypes: [],
+        clueBank,
+        counterIds: finalCounters,
+        weaknessText: String(op?.weaknessText || arch.defaultWeakness).trim().slice(0, 180),
+        isCombatThreat: Boolean(op?.isCombatThreat !== undefined ? op.isCombatThreat : arch.isCombatThreat),
+        aiGenerated: Boolean(op?.aiGenerated),
+        spawnedDay: Number(state.clock?.day) || 1,
+        status: 'approaching', // 'approaching' | 'arrived' | 'resolved'
+    };
+    state.threat.lastPlannedDay = Number(state.clock?.day) || 1;
+    return { ok: true, threat: state.threat.active };
+}
+function ensureActiveThreat(state, { sessionId = 'default' } = {}) {
+    if (!state || typeof state !== 'object') return null;
+    if (!state.threat || typeof state.threat !== 'object') state.threat = createInitialThreatState();
+    if (state.threat.active && state.threat.active.status !== 'resolved') return state.threat.active;
+    const plan = generateFallbackThreatPlan(state, { sessionId });
+    applyThreatPlanOp(state, {
+        threatId: plan.id,
+        archetype: plan.archetype,
+        title: plan.title,
+        omen: plan.omen,
+        targetLabel: plan.targetLabel,
+        targetLots: plan.targetLots,
+        severity: plan.severity,
+        maxIntel: plan.maxIntel,
+        countdownSlots: plan.countdownSlots,
+        counterIds: plan.counterIds,
+        weaknessText: plan.weaknessText,
+        isCombatThreat: plan.isCombatThreat,
+        clueBank: plan.clueBank,
+        aiGenerated: false,
+    });
+    return state.threat.active;
+}
+
+// 推进威胁倒计时（每次 clock 推进 deltaSlots 时调用；归零后转为 'arrived' 压境态等待处置）
+function tickThreatCountdown(state, deltaSlots = 1) {
+    const active = state?.threat?.active;
+    if (!active || active.status !== 'approaching') return { arrived: false, threat: active || null };
+    const step = Math.max(0, Number(deltaSlots) || 0);
+    active.countdownSlots = Math.max(0, Math.round((Number(active.countdownSlots) - step) * 100) / 100);
+    if (active.countdownSlots <= 0) {
+        active.countdownSlots = 0;
+        active.status = 'arrived';
+        return { arrived: true, threat: active };
+    }
+    return { arrived: false, threat: active };
+}
+
+// 解锁 1 条迷雾线索（支持动态 maxIntel 1~9；来自 NPC 闲聊 / IGS 事件 / 外勤物证 / 主动侦查）
+function applyThreatClueOp(state, op) {
+    const active = state?.threat?.active;
+    if (!active || active.status === 'resolved') {
+        return { ok: false, reason: 'no-active-threat', message: '当前暂无迫近的未知威胁' };
+    }
+    if (op?.threatId && op.threatId !== active.id) {
+        return { ok: false, reason: 'threat-id-mismatch' };
+    }
+    const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
+    active.maxIntel = maxIntel;
+    const channel = String(op?.channel || 'recon').trim();
+    const sourceName = String(op?.sourceName || '侦查线索').trim().slice(0, 40);
+    const clueKey = String(op?.clueKey || '').trim().slice(0, 64);
+    if (clueKey && active.cluesFound.some((c) => c.clueKey === clueKey)) {
+        return { ok: true, duplicate: true, intelLevel: active.intelLevel, maxIntel, threat: active };
+    }
+    const alreadySameSource = active.cluesFound.some((c) => c.channel === channel && c.sourceName === sourceName && channel === 'npc-chat' && maxIntel <= 3);
+    if (alreadySameSource) {
+        return { ok: true, duplicate: true, intelLevel: active.intelLevel, maxIntel, threat: active };
+    }
+    if (active.intelLevel >= maxIntel) {
+        return { ok: true, maxed: true, intelLevel: maxIntel, maxIntel, threat: active };
+    }
+    const nextIdx = active.intelLevel;
+    const bank = Array.isArray(active.clueBank) ? active.clueBank : [];
+    const bankItem = bank[nextIdx]
+        || bank[nextIdx % Math.max(1, bank.length)]
+        || null;
+    const stageInfoNext = computeIntelStage(active.intelLevel + 1, maxIntel);
+    let fallbackText = `经由${sourceName}进一步核实了迫近威胁的动向（线索 ${active.intelLevel + 1}/${maxIntel}）。`;
+    if (bankItem && !active.cluesFound.some((c) => c.text === bankItem.text)) {
+        fallbackText = bankItem.text;
+    } else if (stageInfoNext.stage >= 3) {
+        fallbackText = `拼合全部线索彻底看穿破绽：${active.weaknessText}`;
+    } else if (stageInfoNext.stage >= 2) {
+        fallbackText = `${sourceName}确认目标直指「${active.targetLabel}」，必须抓紧针对布防！`;
+    }
+    const clueText = String(op?.text || fallbackText).trim().slice(0, 180);
+    active.intelLevel = Math.min(maxIntel, active.intelLevel + 1);
+    const clueEntry = {
+        level: active.intelLevel,
+        maxIntel,
+        channel,
+        sourceName,
+        ...(clueKey ? { clueKey } : {}),
+        text: clueText,
+        day: Number(state.clock?.day) || 1,
+        slotName: state.clock?.slotName || '白天',
+    };
+    active.cluesFound.push(clueEntry);
+
+    appendChronicleEntry(state, {
+        id: `chr_clue_${active.id}_l${active.intelLevel}`,
+        kind: 'event',
+        day: clueEntry.day,
+        slotName: clueEntry.slotName,
+        title: `第${clueEntry.day}天·撕开威胁迷雾 [${active.intelLevel}/${maxIntel}]`,
+        overview: `${sourceName}带回关键线索：${clueText}`,
+        details: clueText,
+        impact: active.intelLevel >= maxIntel
+            ? `已完全识破「${active.title}」弱点，解锁全部针对反制！`
+            : `威胁情报推进至 ${active.intelLevel}/${maxIntel}`,
+        participants: sourceName ? [sourceName] : [],
+        location: state.camp?.name || '据点',
+        outcome: `intel-${active.intelLevel}-of-${maxIntel}`,
+        tags: ['情报线索', '威胁迷雾'],
+    });
+    return { ok: true, intelLevel: active.intelLevel, maxIntel, clue: clueEntry, threat: active };
+}
+
+// 发起实时作业队列任务（反制准备 prep / 设施抢修 repair / 主动侦查 recon）
+function applyCampWorkStartOp(state, config, op) {
+    const camp = state?.camp;
+    if (!camp) return { ok: false, reason: 'camp-missing' };
+    ensureLotsDurability(camp);
+
+    const kind = String(op?.kind || '').trim();
+    const targetId = String(op?.targetId || '').trim();
+    const day = Number(state.clock?.day) || 1;
+    const jobId = String(op?.jobId || `job_${kind}_${targetId}_${day}_${camp.workQueue.length + 1}`).slice(0, 80);
+
+    if (camp.workQueue.some((j) => j && j.status === 'running' && j.kind === kind && j.targetId === targetId)) {
+        return { ok: false, reason: 'work-already-running', message: '该项作业已在进行中' };
+    }
+
+    if (kind === 'prep') {
+        const def = getCounterPrepDef(targetId);
+        if (!def) return { ok: false, reason: 'unknown-counter-prep', message: `未知反制布置：${targetId}` };
+        if (camp.deployedPreps.includes(def.id)) {
+            if (def.instant) {
+                // 即时指令（如静默控噪）支持再次点击关闭
+                camp.deployedPreps = camp.deployedPreps.filter((id) => id !== def.id);
+                return { ok: true, toggledOff: true, prepId: def.id };
+            }
+            return { ok: false, reason: 'prep-already-deployed', message: `「${def.name}」已布置就绪` };
+        }
+        const cost = resolvePrepCost(def.cost, camp, config);
+        for (const [resId, need] of Object.entries(cost)) {
+            if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
+                return { ok: false, reason: 'insufficient-resources', missing: resId, need, message: `资源不足（缺少 ${resId}）` };
+            }
+        }
+        for (const [resId, need] of Object.entries(cost)) {
+            camp.resources[resId] = Math.max(0, Math.round(((Number(camp.resources[resId]) || 0) - need) * 100) / 100);
+        }
+        if (def.instant || def.durationSlots <= 0) {
+            camp.deployedPreps.push(def.id);
+            return { ok: true, instant: true, prepId: def.id, def };
+        }
+        const job = {
+            id: jobId,
+            kind: 'prep',
+            targetId: def.id,
+            label: `布防·${def.name}`,
+            durationSlots: def.durationSlots,
+            progressSlots: 0,
+            status: 'running',
+            startedDay: day,
+        };
+        camp.workQueue.push(job);
+        return { ok: true, job, def };
+    }
+
+    if (kind === 'repair') {
+        const lot = camp.lots?.[targetId];
+        if (!lot || !lot.building) return { ok: false, reason: 'lot-no-building', message: '该地块暂无可检修建筑' };
+        if ((Number(lot.durability) || 100) >= 98) return { ok: false, reason: 'already-intact', message: '该设施状态完好，无需检修' };
+        const cost = resolvePrepCost({ wood: 3, scrap: 2 }, camp, config);
+        for (const [resId, need] of Object.entries(cost)) {
+            if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
+                return { ok: false, reason: 'insufficient-resources', missing: resId, need, message: '抢修需要木材 3、废铁 2' };
+            }
+        }
+        for (const [resId, need] of Object.entries(cost)) {
+            camp.resources[resId] = Math.max(0, Math.round(((Number(camp.resources[resId]) || 0) - need) * 100) / 100);
+        }
+        const job = {
+            id: jobId,
+            kind: 'repair',
+            targetId,
+            label: `抢修·${lot.label || targetId}`,
+            durationSlots: 0.25, // 1.5 小时（现实 30 秒）
+            progressSlots: 0,
+            status: 'running',
+            startedDay: day,
+        };
+        camp.workQueue.push(job);
+        return { ok: true, job };
+    }
+
+    if (kind === 'recon') {
+        const active = state?.threat?.active;
+        if (!active || active.status === 'resolved') return { ok: false, reason: 'no-active-threat', message: '当前无未知威胁需侦查' };
+        const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
+        if (active.intelLevel >= maxIntel) return { ok: false, reason: 'intel-already-full', message: '已完全识破当前威胁，无需继续侦查' };
+        const reconCap = getReconCluesCap(maxIntel);
+        const reconCount = (active.cluesFound || []).filter((c) => c && c.channel === 'recon').length;
+        if (reconCount >= reconCap) {
+            return {
+                ok: false,
+                reason: 'recon-cap-reached',
+                message: '外围浅层踪迹已摸排殆尽，需结合营内实景痕迹、对口设施验看或同伴交谈拼合深层线索',
+            };
+        }
+        const cost = resolvePrepCost({ food: 1, water: 1 }, camp, config);
+        for (const [resId, need] of Object.entries(cost)) {
+            if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
+                return { ok: false, reason: 'insufficient-resources', missing: resId, need, message: '轻装侦查需要携带口粮 1、净水 1' };
+            }
+        }
+        for (const [resId, need] of Object.entries(cost)) {
+            camp.resources[resId] = Math.max(0, Math.round(((Number(camp.resources[resId]) || 0) - need) * 100) / 100);
+        }
+        const job = {
+            id: jobId,
+            kind: 'recon',
+            targetId: active.id,
+            label: '外围侦查·摸排异象',
+            durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
+            progressSlots: 0,
+            status: 'running',
+            startedDay: day,
+            actorName: String(op?.actorName || '营地斥候').slice(0, 32),
+        };
+        camp.workQueue.push(job);
+        return { ok: true, job };
+    }
+
+    return { ok: false, reason: 'unsupported-work-kind', message: `不支持的作业类型：${kind}` };
+}
+
+function finalizeWorkJob(state, job, hooks = {}) {
+    const camp = state?.camp;
+    if (!camp || !job || job.status === 'done') return null;
+    job.status = 'done';
+    job.progressSlots = job.durationSlots;
+
+    if (job.kind === 'prep') {
+        if (!camp.deployedPreps.includes(job.targetId)) {
+            camp.deployedPreps.push(job.targetId);
+        }
+        const def = getCounterPrepDef(job.targetId);
+        appendChronicleEntry(state, {
+            id: `chr_prep_${job.id}`,
+            kind: 'note',
+            day: Number(state.clock?.day) || 1,
+            title: `布防就绪：「${def?.name || job.targetId}」`,
+            overview: `已在据点完成针对性布置「${def?.name || job.targetId}」（${def?.shortTag || ''}）。`,
+            details: def?.description || '',
+            impact: def?.combatBonus || '反制布置已生效',
+            participants: [],
+            location: camp.name || '据点',
+            outcome: 'prep-ready',
+            tags: ['反制布防'],
+        });
+        return { kind: 'prep', targetId: job.targetId, label: def?.name || job.label };
+    }
+
+    if (job.kind === 'repair') {
+        const lot = camp.lots?.[job.targetId];
+        if (lot) {
+            lot.durability = Math.min(100, (Number(lot.durability) || 0) + 45);
+        }
+        return { kind: 'repair', targetId: job.targetId, label: job.label, durability: lot?.durability ?? 100 };
+    }
+
+    if (job.kind === 'recon') {
+        const clueRes = applyThreatClueOp(state, {
+            threatId: job.targetId,
+            channel: 'recon',
+            sourceName: job.actorName || '外围哨探',
+        });
+        return { kind: 'recon', targetId: job.targetId, label: job.label, clueRes };
+    }
+
+    if (job.kind === 'building-use' && typeof hooks.onBuildingUseComplete === 'function') {
+        const useRes = hooks.onBuildingUseComplete(state, job);
+        return { kind: 'building-use', targetId: job.targetId, label: job.label, useRes };
+    }
+
+    return null;
+}
+
+// 显式完工一条作业（供实时进度条到点结算触发确定性 op）
+function applyCampWorkCompleteOp(state, op, hooks = {}) {
+    const camp = state?.camp;
+    if (!camp) return { ok: false, reason: 'camp-missing' };
+    ensureLotsDurability(camp);
+    const jobId = String(op?.jobId || '').trim();
+    const job = camp.workQueue.find((j) => j && j.id === jobId && j.status === 'running');
+    if (!job) return { ok: false, reason: 'work-job-not-found' };
+    const result = finalizeWorkJob(state, job, hooks);
+    camp.workQueue = camp.workQueue.filter((j) => j && j.status === 'running');
+    return { ok: true, result };
+}
+
+// 随手动/实时推进 N 个游戏时段同步推进全部作业队列（确保点「休整 +1」或「结束今日」与现实经过完全等价！）
+function advanceWorkQueueBySlots(state, deltaSlots = 1, hooks = {}) {
+    const camp = state?.camp;
+    if (!camp || !Array.isArray(camp.workQueue) || !camp.workQueue.length) return [];
+    const step = Math.max(0, Number(deltaSlots) || 0);
+    if (step <= 0) return [];
+    const completed = [];
+    for (const job of camp.workQueue) {
+        if (!job || job.status !== 'running') continue;
+        job.progressSlots = Math.round(((Number(job.progressSlots) || 0) + step) * 1000) / 1000;
+        if (job.progressSlots + 1e-6 >= (Number(job.durationSlots) || 0.2)) {
+            const res = finalizeWorkJob(state, job, hooks);
+            if (res) completed.push(res);
+        }
+    }
+    camp.workQueue = camp.workQueue.filter((j) => j && j.status === 'running');
+    return completed;
+}
+
+// 迷雾裁剪后的左上角威胁视图（严格保证 0/N 时绝不剧透威胁真名与弱点！按 1~9 动态线索总量比例揭盲）
+function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSlotRatio = 0, sessionId = 'default' } = {}) {
+    let active = state?.threat?.active;
+    if (!active || active.status === 'resolved') {
+        if (!state?.camp || state.camp.established === false) return null;
+        const previewPlan = generateFallbackThreatPlan(state, { sessionId });
+        active = {
+            ...previewPlan,
+            intelLevel: 0,
+            cluesFound: [],
+            status: 'approaching',
+            _ephemeralPreview: true,
+        };
+    }
+
+    const arch = THREAT_ARCHETYPES[active.archetype] || THREAT_ARCHETYPES.mutant_beasts;
+    const { stage, intelLevel, maxIntel, ratio: intelRatio } = computeIntelStage(active.intelLevel, active.maxIntel || 3);
+    const exactRemainingSlots = active.status === 'arrived'
+        ? 0
+        : Math.max(0, (Number(active.countdownSlots) || 0) - Math.max(0, Math.min(0.99, Number(subSlotRatio) || 0)));
+    const timing = formatSlotsAndRealTime(exactRemainingSlots, dayMs);
+
+    const deployed = Array.isArray(state?.camp?.deployedPreps) ? state.camp.deployedPreps : [];
+    const recommendedIds = Array.isArray(active.counterIds) ? active.counterIds : [];
+    const matchedIds = recommendedIds.filter((id) => deployed.includes(id));
+
+    let displayTitle = '未知威胁迫近';
+    let displaySubtitle = active.omen || '异象频现，尚未查明来者何物……';
+    let urgencyTier = 'normal';
+    if (active.status === 'arrived') urgencyTier = 'arrived';
+    else if (exactRemainingSlots <= 2) urgencyTier = 'critical';
+    else if (exactRemainingSlots <= 4) urgencyTier = 'warn';
+
+    if (stage === 1) {
+        displayTitle = `疑似：${arch.shortCategory}`;
+        displaySubtitle = active.cluesFound?.[active.cluesFound.length - 1]?.text || active.omen;
+    } else if (stage === 2) {
+        displayTitle = `确认：${active.title}`;
+        displaySubtitle = `目标锁定：${active.targetLabel}`;
+    } else if (stage >= 3) {
+        displayTitle = `已识破：${active.title}`;
+        displaySubtitle = active.weaknessText || `目标：${active.targetLabel}`;
+    }
+
+    const reconCap = getReconCluesCap(maxIntel);
+    const reconUsed = (active.cluesFound || []).filter((c) => c && c.channel === 'recon').length;
+    const eliminatedLabels = Array.isArray(active.eliminatedArchetypes)
+        ? active.eliminatedArchetypes.map((id) => THREAT_ARCHETYPES[id]?.shortCategory).filter(Boolean)
+        : [];
+    const hudView = {
+        id: active.id,
+        status: active.status,
+        arrived: active.status === 'arrived',
+        intelStage: stage,
+        intelLevel,
+        maxIntel,
+        intelRatio,
+        displayTitle,
+        displaySubtitle,
+        omen: active.omen,
+        urgencyTier,
+        timing,
+        // 仅在对应情报比例解锁后才向 UI 暴露对应字段
+        revealedCategory: stage >= 1 ? arch.categoryLabel : null,
+        revealedTitle: stage >= 2 ? active.title : null,
+        revealedTarget: stage >= 2 ? active.targetLabel : null,
+        revealedTargetLots: stage >= 2 ? (active.targetLots || []) : [],
+        revealedWeakness: stage >= 3 ? active.weaknessText : null,
+        recommendedPreps: stage >= 1
+            ? recommendedIds.map((id) => {
+                const def = getCounterPrepDef(id);
+                return def ? {
+                    ...def,
+                    deployed: deployed.includes(id),
+                    running: (state?.camp?.workQueue || []).some((j) => j && j.status === 'running' && j.kind === 'prep' && j.targetId === id),
+                } : null;
+            }).filter(Boolean)
+            : [],
+        matchedCount: matchedIds.length,
+        recommendedCount: recommendedIds.length,
+        deployedPreps: [...deployed],
+        cluesFound: [...(active.cluesFound || [])],
+        eliminatedLabels,
+        reconUsed,
+        reconCap,
+        reconRemaining: Math.max(0, reconCap - reconUsed),
+        isCombatThreat: Boolean(active.isCombatThreat),
+        deskMarkerLabel: stage === 0 ? '?' : (stage === 1 ? `${arch.deskIcon}?` : arch.deskIcon),
+        archetype: active.archetype,
+    };
+    hudView.actionLabels = getThreatActionLabels(hudView);
+    return hudView;
+}
+
+// 为 NPC「聊一聊」构造暗藏线索提示词：只有当聊到异常/防务/外界动静时自然吐露并输出 [clue:unlock]
+function buildNpcThreatCluePromptBlock(state, survivor) {
+    const active = state?.threat?.active;
+    if (!active || active.status === 'resolved') return '';
+    const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
+    if (active.intelLevel >= maxIntel) return '';
+    const bank = Array.isArray(active.clueBank) ? active.clueBank : [];
+    const nextClue = bank[active.intelLevel] || bank[active.intelLevel % Math.max(1, bank.length)] || null;
+    const clueHint = nextClue?.text || `关于「${active.title}」瞄准「${active.targetLabel}」的新迹象`;
+    const npcName = survivor?.name || '同伴';
+    return [
+        `【幕后暗线·未知威胁线索（当前进度 ${active.intelLevel}/${maxIntel}；切勿生硬念稿，仅在对话自然涉及外界动静/异常天气/安全防务/近期担忧时由${npcName}按口吻透露）】`,
+        `当前未完全查明的逼近危机异象：${active.omen}`,
+        `你隐约察觉到的关键线索内容：${clueHint}`,
+        `规则：若你在本轮回复中自然向营长透露了上述关键征兆/线索，请在回复最末尾附加隐藏标记 [clue:unlock]（玩家不可见，系统将自动记入威胁情报板）；若只是普通闲聊未谈及安全/异常则不要输出该标记。`,
+    ].join('\n');
+}
+
+__igsDefine(exports, "getCounterPrepDef", () => getCounterPrepDef);
+__igsDefine(exports, "createInitialThreatState", () => createInitialThreatState);
+__igsDefine(exports, "ensureLotsDurability", () => ensureLotsDurability);
+__igsDefine(exports, "clampMaxIntel", () => clampMaxIntel);
+__igsDefine(exports, "computeIntelStage", () => computeIntelStage);
+__igsDefine(exports, "generateFallbackThreatPlan", () => generateFallbackThreatPlan);
+__igsDefine(exports, "getReconCluesCap", () => getReconCluesCap);
+__igsDefine(exports, "getThreatActionLabels", () => getThreatActionLabels);
+__igsDefine(exports, "listZoneThreatTraces", () => listZoneThreatTraces);
+__igsDefine(exports, "applyThreatPlanOp", () => applyThreatPlanOp);
+__igsDefine(exports, "ensureActiveThreat", () => ensureActiveThreat);
+__igsDefine(exports, "tickThreatCountdown", () => tickThreatCountdown);
+__igsDefine(exports, "applyThreatClueOp", () => applyThreatClueOp);
+__igsDefine(exports, "applyCampWorkStartOp", () => applyCampWorkStartOp);
+__igsDefine(exports, "applyCampWorkCompleteOp", () => applyCampWorkCompleteOp);
+__igsDefine(exports, "advanceWorkQueueBySlots", () => advanceWorkQueueBySlots);
+__igsDefine(exports, "getThreatHudView", () => getThreatHudView);
+__igsDefine(exports, "buildNpcThreatCluePromptBlock", () => buildNpcThreatCluePromptBlock);
+__igsDefine(exports, "THREAT_ARCHETYPES", () => THREAT_ARCHETYPES);
+__igsDefine(exports, "SUPPORTED_THREAT_ARCHETYPES", () => SUPPORTED_THREAT_ARCHETYPES);
+__igsDefine(exports, "COUNTER_PREP_CATALOG", () => COUNTER_PREP_CATALOG);
+__igsDefine(exports, "SUPPORTED_COUNTER_PREP_IDS", () => SUPPORTED_COUNTER_PREP_IDS);
+});
+__igsRegister("src/survival/realtime-clock-engine.js", function(module, exports, require) {
+// 现游双向同步统一时钟引擎（纯函数 + 作用域锚点）：
+// 核心规则（2026-12-03 助手终版裁决）：
+// 1. 现实时间与游戏时间按同一把尺子同步推进（默认 现实 10 分钟 = 游戏 1 整天，即 2 分 30 秒 = 1 时段）；
+// 2. 只有存在「正在进行的项目」（建造/升级且有人手、工坊/反制/抢修/侦查队列、或外出委派搜刮）时，才随现实时间推进；
+// 3. 项目全部完工、或左上角「未知威胁倒计时」归零瞬间，自动停表（绝不离线空耗粮水或直接炸家！）；
+// 4. 游戏内手动点击「休整 +1」或「结束今日 (+N)」与现实经过对应时长完全等价；
+// 5. 根据当前时段与段内进度连续计算四段阳光光影（清晨→白天→黄昏→夜晚）。
+// 严禁导入 visual / host / core。
+const { SLOTS_PER_DAY } = require("src/survival/clock.js");
+const { DEFAULT_REALTIME_DAY_MS, clampRealtimeDayMs } = require("src/survival/world-clock-sync.js");
+const REALTIME_ANCHOR_STORAGE_PREFIX = 'igs_surv_rt_clock_anchor_v1:';
+
+function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+}
+function formatDurationMmSs(ms) {
+    const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+// 24 小时游戏时计换算：4 时段 = 24 小时（清晨 06:00 → 正午 12:00 → 黄昏 18:00 → 深夜 00:00 → 次日 06:00）
+// 默认 8 分钟 = 1 游戏日，即现实每 1 秒 = 游戏 3 分钟，每 20 秒 = 游戏 1 小时。
+function computeGameClock24h(clock = {}, subSlotRatio = 0) {
+    const day = Math.max(1, Number(clock?.day) || 1);
+    const rawSlot = Number.isInteger(clock?.slot)
+        ? clock.slot
+        : (Number.isInteger(clock?.slotIndex) ? clock.slotIndex : 0);
+    const slot = ((rawSlot % SLOTS_PER_DAY) + SLOTS_PER_DAY) % SLOTS_PER_DAY;
+    const ratio = clamp(Number(subSlotRatio) || 0, 0, 0.9999);
+    const dayFraction = (slot + ratio) / SLOTS_PER_DAY; // 0.0 (06:00) .. 1.0 (次日 06:00)
+    const elapsedGameMin = Math.floor(dayFraction * 1440);
+    const minutesOfDay = (6 * 60 + elapsedGameMin) % 1440;
+    const hour = Math.floor(minutesOfDay / 60);
+    const minute = minutesOfDay % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    const hhmm = `${pad(hour)}:${pad(minute)}`;
+    const phaseKey = slot === 0 ? 'morning' : (slot === 1 ? 'noon' : (slot === 2 ? 'dusk' : 'night'));
+    const phaseLabel = hour >= 5 && hour < 11
+        ? '清晨'
+        : (hour >= 11 && hour < 17 ? '正午' : (hour >= 17 && hour < 21 ? '黄昏' : '深夜'));
+    // 表盘角度：06:00 为 0deg，顺时针一圈 360deg 走完 24 小时
+    const dialDeg = Math.round(dayFraction * 360);
+    const dayProgressPct = Math.round(dayFraction * 1000) / 10;
+    return {
+        day,
+        slot,
+        hour,
+        minute,
+        hhmm,
+        phaseKey,
+        phaseLabel,
+        dialDeg,
+        dayProgressPct,
+        dayFraction,
+    };
+}
+function formatSlotsAndRealTime(slots, dayMs = DEFAULT_REALTIME_DAY_MS) {
+    const safeSlots = Math.max(0, Number(slots) || 0);
+    const slotMs = clampRealtimeDayMs(dayMs) / SLOTS_PER_DAY;
+    const totalHours = Math.round(safeSlots * 6 * 10) / 10;
+    const days = Math.floor(totalHours / 24);
+    const remHours = Math.round((totalHours - days * 24) * 10) / 10;
+    let gameText;
+    if (days > 0) {
+        gameText = remHours > 0 ? `${days}天${remHours}小时` : `${days}天`;
+    } else if (totalHours >= 1) {
+        gameText = `${totalHours}小时`;
+    } else {
+        gameText = `${Math.max(15, Math.round(totalHours * 60))}分钟`;
+    }
+    const realText = formatDurationMmSs(safeSlots * slotMs);
+    return {
+        slots: safeSlots,
+        days,
+        remSlots: Math.ceil(safeSlots) % SLOTS_PER_DAY,
+        totalHours,
+        gameText,
+        realText,
+        realMs: Math.round(safeSlots * slotMs),
+    };
+}
+
+// 盘点当前营地所有「正在运行、应驱动现实时间推进」的活跃项目
+function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_MS) {
+    const cleanDayMs = clampRealtimeDayMs(dayMs);
+    const slotMs = cleanDayMs / SLOTS_PER_DAY;
+    const tasks = [];
+    const camp = state?.camp;
+
+    // 1. 有工人值守的建造 / 升级工程（1 游戏日 = 4 时段 = dayMs，按 buildPower 精确折算剩余工期）
+    for (const lot of Object.values(camp?.lots || {})) {
+        const proj = lot?.project;
+        if (!proj) continue;
+        const workers = Array.isArray(proj.workers) ? proj.workers.length : 0;
+        if (workers <= 0) continue; // 缺工停工的工程不驱动实时时钟
+        const buildDays = Math.max(1, Number(proj.buildDays) || 1);
+        const progress = Math.max(0, Number(proj.progress) || 0);
+        const buildPower = Math.max(0.5, Number(proj.buildPower) || 1);
+        const remDays = Math.max(0.25, (buildDays - progress) / buildPower);
+        // 每天跨午夜推进一次 buildDays：准确剩余时段 = 当前日剩余时段 + (ceil(remDays) - 1) * 4
+        const curSlot = Number.isInteger(state?.clock?.slot) ? state.clock.slot : 0;
+        const slotsToNextDawn = Math.max(1, SLOTS_PER_DAY - curSlot);
+        const remBuildDaysInt = Math.max(1, Math.ceil(remDays));
+        const remSlots = slotsToNextDawn + (remBuildDaysInt - 1) * SLOTS_PER_DAY;
+        const totalBuildSlots = Math.max(remSlots, Math.ceil(buildDays / buildPower) * SLOTS_PER_DAY);
+        tasks.push({
+            id: `build:${lot.id}`,
+            kind: proj.kind === 'upgrade' ? 'upgrade' : 'build',
+            lotId: lot.id,
+            label: `${lot.label || lot.id}·${proj.kind === 'upgrade' ? '扩建' : '施工'}`,
+            totalMs: totalBuildSlots * slotMs,
+            remainingMs: remSlots * slotMs,
+            remainingSlots: remSlots,
+            progressRatio: clamp(1 - remSlots / totalBuildSlots, 0, 0.99),
+        });
+    }
+
+    // 2. 工坊 / 反制布置 / 设施抢修 / 主动侦查 实时作业队列（30s ~ 180s+）
+    const queue = Array.isArray(camp?.workQueue) ? camp.workQueue : [];
+    for (const job of queue) {
+        if (!job || job.status !== 'running') continue;
+        const totalSlots = Math.max(0.05, Number(job.durationSlots) || 0.3);
+        const doneSlots = Math.max(0, Number(job.progressSlots) || 0);
+        const remSlots = Math.max(0, totalSlots - doneSlots);
+        if (remSlots <= 1e-6) continue;
+        tasks.push({
+            id: job.id,
+            kind: job.kind || 'prep',
+            targetId: job.targetId || null,
+            label: job.label || job.id,
+            totalMs: Math.round(totalSlots * slotMs),
+            remainingMs: Math.round(remSlots * slotMs),
+            remainingSlots: remSlots,
+            progressRatio: clamp(doneSlots / totalSlots, 0, 0.99),
+        });
+    }
+
+    // 3. 委派外出搜刮小队（不含主线带队等待 AI 的小队）
+    const totalSlotsNow = Number(state?.clock?.totalSlots) || 0;
+    for (const exp of Object.values(state?.expeditions?.byId || {})) {
+        if (!exp || exp.status !== 'active' || exp.mode !== 'delegated') continue;
+        const dueSlot = Number(exp.dueTotalSlots);
+        const remSlots = Number.isFinite(dueSlot)
+            ? Math.max(1, dueSlot - totalSlotsNow)
+            : Math.max(1, Number(exp.travelSlots) || 2);
+        tasks.push({
+            id: `exp:${exp.expId}`,
+            kind: 'expedition',
+            expId: exp.expId,
+            label: `外勤搜刮·${exp.destName || exp.destId || '荒原'}`,
+            totalMs: Math.max(1, Number(exp.travelSlots) || 2) * slotMs,
+            remainingMs: Math.round(remSlots * slotMs),
+            remainingSlots: remSlots,
+            progressRatio: 0.2,
+        });
+    }
+
+    return tasks;
+}
+
+// 核心计算：给定上次 UTC 锚点与当前国际校准 UTC 时间，计算应推进的游戏时段、段内进度与完工项
+// 铁律：无活跃项目 → 0 推进；全部项目完工 或 威胁倒计时归零 → 立即停表截断！
+function computeSyncedRealtimeAdvance({
+    state,
+    anchorUtcMs,
+    nowUtcMs,
+    dayMs = DEFAULT_REALTIME_DAY_MS,
+    carriedSubSlotMs = 0,
+} = {}) {
+    const cleanDayMs = clampRealtimeDayMs(dayMs);
+    const slotMs = cleanDayMs / SLOTS_PER_DAY;
+    const tasks = listActiveRealtimeProjects(state, cleanDayMs);
+
+    if (!tasks.length) {
+        return {
+            active: false,
+            runningCount: 0,
+            tasks: [],
+            rawElapsedMs: 0,
+            effectiveElapsedMs: 0,
+            advanceSlots: 0,
+            nextSubSlotMs: 0,
+            subSlotRatio: 0,
+            completedQueueJobs: [],
+            stoppedBy: 'idle',
+            slotMs,
+            dayMs: cleanDayMs,
+        };
+    }
+
+    const safeAnchor = Number.isFinite(Number(anchorUtcMs)) ? Number(anchorUtcMs) : Number(nowUtcMs) || 0;
+    const safeNow = Math.max(safeAnchor, Number(nowUtcMs) || safeAnchor);
+    const rawElapsedMs = Math.max(0, safeNow - safeAnchor);
+
+    // 停表上限 1：所有正在进行中的项目中最晚结束的那一项（全部做完即停表！）
+    const maxProjectRemainingMs = tasks.reduce((acc, t) => Math.max(acc, t.remainingMs), 0);
+
+    // 停表上限 2：左上角「未知威胁倒计时」归零瞬间自动截断（绝不离线悄无声息炸家！）
+    const activeThreat = state?.threat?.active;
+    const threatCapMs = (activeThreat && activeThreat.status === 'approaching' && Number.isFinite(Number(activeThreat.countdownSlots)))
+        ? Math.max(0, Number(activeThreat.countdownSlots) * slotMs)
+        : Infinity;
+
+    const maxRunnableMs = Math.min(maxProjectRemainingMs, threatCapMs);
+    const effectiveElapsedMs = Math.min(rawElapsedMs, maxRunnableMs);
+
+    let stoppedBy = null;
+    if (rawElapsedMs >= maxRunnableMs && maxRunnableMs >= 0) {
+        stoppedBy = threatCapMs <= maxProjectRemainingMs ? 'threat-due' : 'all-complete';
+    }
+
+    const totalAccumMs = Math.max(0, Number(carriedSubSlotMs) || 0) + effectiveElapsedMs;
+    const advanceSlots = Math.floor(totalAccumMs / slotMs);
+    // 严格保留本时段已走过的游戏分钟数：哪怕短时布防/设施操作刚好完工停表，24小时时计也绝不倒跳回整点！
+    const nextSubSlotMs = Math.round(totalAccumMs % slotMs);
+    const subSlotRatio = clamp(nextSubSlotMs / slotMs, 0, 0.999);
+    const elapsedSlotsFloat = effectiveElapsedMs / slotMs;
+
+    // 找出本轮经过的实时时间内已自然完工的短时作业队列项（30s~90s 无需跨整段即可完工！）
+    const completedQueueJobs = [];
+    const liveTasks = tasks.map((t) => {
+        const remAfter = Math.max(0, t.remainingMs - effectiveElapsedMs);
+        const pct = t.totalMs > 0 ? clamp(1 - remAfter / t.totalMs, 0, 1) : 1;
+        if (t.kind !== 'build' && t.kind !== 'upgrade' && t.kind !== 'expedition' && remAfter <= 50) {
+            completedQueueJobs.push(t.id);
+        }
+        return {
+            ...t,
+            liveRemainingMs: remAfter,
+            liveRemainingText: formatDurationMmSs(remAfter),
+            liveProgressPct: Math.round(pct * 100),
+            doneNow: remAfter <= 50,
+        };
+    });
+
+    return {
+        active: true,
+        runningCount: liveTasks.length,
+        tasks: liveTasks,
+        rawElapsedMs,
+        effectiveElapsedMs,
+        elapsedSlotsFloat,
+        advanceSlots,
+        nextSubSlotMs,
+        subSlotRatio,
+        completedQueueJobs,
+        stoppedBy,
+        slotMs,
+        dayMs: cleanDayMs,
+    };
+}
+
+// 根据当前时段（0..3）与段内进度（0..1）生成四段连续日光与油画氛围光影参数
+function computeSunlightLighting(slot = 0, subSlotRatio = 0) {
+    const safeSlot = Number.isInteger(slot) && slot >= 0 && slot < SLOTS_PER_DAY ? slot : 0;
+    const p = clamp(Number(subSlotRatio) || 0, 0, 1);
+    if (safeSlot === 0) {
+        // 清晨：冷蓝晨雾渐退，斜射金桃色朝阳光柱增强
+        return {
+            phase: 'morning',
+            label: '清晨微曦',
+            sunAngleDeg: Math.round(18 + p * 22),
+            warmth: Number((0.25 + p * 0.28).toFixed(2)),
+            brightness: Number((0.94 + p * 0.12).toFixed(2)),
+            rayOpacity: Number((0.22 + p * 0.18).toFixed(2)),
+            mistOpacity: Number((0.36 - p * 0.18).toFixed(2)),
+            hearthGlow: Number((0.18 - p * 0.1).toFixed(2)),
+            skyTint: 'rgba(244, 198, 134, 0.16)',
+        };
+    }
+    if (safeSlot === 1) {
+        // 白天：明朗废土天光，正午高角度投光
+        return {
+            phase: 'noon',
+            label: '苍白天光',
+            sunAngleDeg: Math.round(52 + p * 24),
+            warmth: Number((0.12 + p * 0.08).toFixed(2)),
+            brightness: Number((1.06 + Math.sin(p * Math.PI) * 0.05).toFixed(2)),
+            rayOpacity: Number((0.16 + Math.sin(p * Math.PI) * 0.08).toFixed(2)),
+            mistOpacity: 0.1,
+            hearthGlow: 0.08,
+            skyTint: 'rgba(222, 232, 240, 0.10)',
+        };
+    }
+    if (safeSlot === 2) {
+        // 黄昏：浓郁铁锈橙红斜阳，火塘暖光渐起
+        return {
+            phase: 'dusk',
+            label: '铁锈残阳',
+            sunAngleDeg: Math.round(140 + p * 26),
+            warmth: Number((0.55 + p * 0.35).toFixed(2)),
+            brightness: Number((0.96 - p * 0.16).toFixed(2)),
+            rayOpacity: Number((0.28 + p * 0.14).toFixed(2)),
+            mistOpacity: Number((0.14 + p * 0.14).toFixed(2)),
+            hearthGlow: Number((0.22 + p * 0.35).toFixed(2)),
+            skyTint: 'rgba(232, 118, 56, 0.24)',
+        };
+    }
+    // 夜晚：普鲁士蓝深宵，火塘余烬呼吸主导视野
+    return {
+        phase: 'night',
+        label: '深宵寒夜',
+        sunAngleDeg: 0,
+        warmth: 0,
+        brightness: 0.88,
+        rayOpacity: 0,
+        mistOpacity: 0.42,
+        hearthGlow: Number((0.76 + Math.sin(p * Math.PI) * 0.14).toFixed(2)),
+        skyTint: 'rgba(18, 34, 58, 0.30)',
+    };
+}
+
+// 作用域持久化：保存当前会话/分支的实时时钟锚点（用于离线重启恢复精确流逝时间）
+function loadRealtimeAnchor(scopeKey, storage = globalThis?.localStorage) {
+    try {
+        if (!storage || typeof storage.getItem !== 'function') return null;
+        const raw = storage.getItem(`${REALTIME_ANCHOR_STORAGE_PREFIX}${String(scopeKey || 'default')}`);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!Number.isFinite(Number(parsed?.anchorUtcMs))) return null;
+        return {
+            anchorUtcMs: Number(parsed.anchorUtcMs),
+            carriedSubSlotMs: Math.max(0, Number(parsed.carriedSubSlotMs) || 0),
+            lastTotalSlots: Number(parsed.lastTotalSlots) || 0,
+            wasActive: Boolean(parsed.wasActive),
+        };
+    } catch {
+        return null;
+    }
+}
+function saveRealtimeAnchor(scopeKey, data, storage = globalThis?.localStorage) {
+    try {
+        if (!storage || typeof storage.setItem !== 'function') return;
+        storage.setItem(`${REALTIME_ANCHOR_STORAGE_PREFIX}${String(scopeKey || 'default')}`, JSON.stringify({
+            anchorUtcMs: Number(data?.anchorUtcMs) || 0,
+            carriedSubSlotMs: Math.max(0, Number(data?.carriedSubSlotMs) || 0),
+            lastTotalSlots: Number(data?.lastTotalSlots) || 0,
+            wasActive: Boolean(data?.wasActive),
+        }));
+    } catch { /* ignore */ }
+}
+
+__igsDefine(exports, "formatDurationMmSs", () => formatDurationMmSs);
+__igsDefine(exports, "computeGameClock24h", () => computeGameClock24h);
+__igsDefine(exports, "formatSlotsAndRealTime", () => formatSlotsAndRealTime);
+__igsDefine(exports, "listActiveRealtimeProjects", () => listActiveRealtimeProjects);
+__igsDefine(exports, "computeSyncedRealtimeAdvance", () => computeSyncedRealtimeAdvance);
+__igsDefine(exports, "computeSunlightLighting", () => computeSunlightLighting);
+__igsDefine(exports, "loadRealtimeAnchor", () => loadRealtimeAnchor);
+__igsDefine(exports, "saveRealtimeAnchor", () => saveRealtimeAnchor);
+__igsDefine(exports, "REALTIME_ANCHOR_STORAGE_PREFIX", () => REALTIME_ANCHOR_STORAGE_PREFIX);
+});
+__igsRegister("src/survival/world-clock-sync.js", function(module, exports, require) {
+// 国际标准时间（UTC）校准引擎（M1 底座）：
+// 1. 优先对接原生 CORS 国际标准时间源（timeapi.io），附网络往返半程延迟补偿（RTT / 2）；
+// 2. 联网受限时降级读取 SillyTavern 宿主 HTTP HEAD Date 响应头；
+// 3. 引入 performance.now() 单调时钟防篡改锚点：若检测到本机系统时间被手动拨动 > 15s，自动触发重校且禁止时间倒流；
+// 4. 统一管理「现实时间 ↔ 游戏日」换算比例（默认 10 分钟 = 1 游戏日，即 2 分 30 秒 = 1 个时段，支持自由切换）。
+// 严禁导入 visual / host / core。
+const REALTIME_DAY_MS_STORAGE_KEY = 'igs_surv_realtime_day_ms_v2';
+const UTC_ANCHOR_STORAGE_KEY = 'igs_surv_utc_sync_anchor_v1';
+const DEFAULT_REALTIME_DAY_MS = 8 * 60 * 1000; // 默认：现实 8 分钟 = 游戏 1 整天（24 小时；120 秒 / 时段；1 秒 = 3 游戏分钟）
+const REALTIME_DAY_MS_PRESETS = Object.freeze([
+    { id: 'fast', label: '4 分钟 / 天', dayMs: 4 * 60 * 1000 },
+    { id: 'standard', label: '8 分钟 / 天', dayMs: 8 * 60 * 1000 },
+    { id: 'relaxed', label: '10 分钟 / 天', dayMs: 10 * 60 * 1000 },
+    { id: 'slow', label: '15 分钟 / 天', dayMs: 15 * 60 * 1000 },
+]);
+
+const PRIMARY_UTC_ENDPOINT = 'https://timeapi.io/api/Time/current/zone?timeZone=UTC';
+const SYNC_TIMEOUT_MS = 3500;
+const RESYNC_INTERVAL_MS = 8 * 60 * 1000;
+const CLOCK_TAMPER_THRESHOLD_MS = 15 * 1000;
+
+function safeStorageGet(storage, key) {
+    try { return storage && typeof storage.getItem === 'function' ? storage.getItem(key) : null; }
+    catch { return null; }
+}
+
+function safeStorageSet(storage, key, value) {
+    try { if (storage && typeof storage.setItem === 'function') storage.setItem(key, value); }
+    catch { /* ignore quota */ }
+}
+function clampRealtimeDayMs(rawMs) {
+    const num = Number(rawMs);
+    if (!Number.isFinite(num)) return DEFAULT_REALTIME_DAY_MS;
+    return Math.min(60 * 60 * 1000, Math.max(60 * 1000, Math.round(num)));
+}
+function readRealtimeDayMs(storage = globalThis?.localStorage) {
+    const raw = safeStorageGet(storage, REALTIME_DAY_MS_STORAGE_KEY);
+    if (!raw) return DEFAULT_REALTIME_DAY_MS;
+    return clampRealtimeDayMs(Number(raw));
+}
+function writeRealtimeDayMs(dayMs, storage = globalThis?.localStorage) {
+    const clean = clampRealtimeDayMs(dayMs);
+    safeStorageSet(storage, REALTIME_DAY_MS_STORAGE_KEY, String(clean));
+    return clean;
+}
+
+function parseUtcIso(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    // timeapi.io 有时返回不含尾部 Z 的 UTC dateTime（如 "2026-12-03T01:30:12.123456"）
+    const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text) ? text : `${text}Z`;
+    const parsed = Date.parse(normalized);
+    return Number.isFinite(parsed) && parsed > 1_600_000_000_000 ? parsed : null;
+}
+
+async function fetchWithTimeout(fetchImpl, url, opts = {}, timeoutMs = SYNC_TIMEOUT_MS) {
+    if (typeof fetchImpl !== 'function') throw new Error('fetch-unavailable');
+    const hasAbort = typeof AbortController === 'function';
+    const ctrl = hasAbort ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch { /* ignore */ } }, timeoutMs) : null;
+    try {
+        return await fetchImpl(url, {
+            ...opts,
+            cache: 'no-store',
+            ...(ctrl ? { signal: ctrl.signal } : {}),
+        });
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+function createWorldClockSync({
+    fetchImpl = typeof fetch === 'function' ? fetch.bind(globalThis) : null,
+    storage = globalThis?.localStorage || null,
+    nowLocal = () => Date.now(),
+    perfNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0),
+    primaryUrl = PRIMARY_UTC_ENDPOINT,
+    hostFallbackUrl = '/',
+    timeoutMs = SYNC_TIMEOUT_MS,
+} = {}) {
+    let offsetMs = 0;
+    let source = 'local-unverified';
+    let lastSyncedPerfMs = perfNow();
+    let lastSyncedLocalMs = nowLocal();
+    let lastSyncedUtcMs = lastSyncedLocalMs;
+    let maxObservedUtcMs = lastSyncedLocalMs;
+    let syncPromise = null;
+    let dayMs = readRealtimeDayMs(storage);
+
+    // 恢复上次已持久化的国际校准锚点（用于离线重启瞬间保持偏移与防倒退下界）
+    try {
+        const saved = safeStorageGet(storage, UTC_ANCHOR_STORAGE_KEY);
+        if (saved) {
+            const parsed = JSON.parse(saved);
+            if (Number.isFinite(Number(parsed?.offsetMs)) && Math.abs(Number(parsed.offsetMs)) < 365 * 86400 * 1000) {
+                offsetMs = Number(parsed.offsetMs);
+            }
+            if (Number.isFinite(Number(parsed?.maxObservedUtcMs))) {
+                maxObservedUtcMs = Math.max(maxObservedUtcMs, Number(parsed.maxObservedUtcMs));
+            }
+            if (typeof parsed?.source === 'string' && parsed.source) {
+                source = `${parsed.source}:cached`;
+            }
+        }
+    } catch { /* ignore malformed cache */ }
+
+    function persistAnchor() {
+        safeStorageSet(storage, UTC_ANCHOR_STORAGE_KEY, JSON.stringify({
+            offsetMs,
+            maxObservedUtcMs,
+            source: source.replace(/:cached$/, ''),
+            updatedAt: nowLocal(),
+        }));
+    }
+
+    function applyRemoteSample(remoteUtcMs, sampleSource) {
+        const localNow = nowLocal();
+        const perf = perfNow();
+        offsetMs = Math.round(remoteUtcMs - localNow);
+        source = sampleSource;
+        lastSyncedPerfMs = perf;
+        lastSyncedLocalMs = localNow;
+        lastSyncedUtcMs = Math.round(remoteUtcMs);
+        maxObservedUtcMs = Math.max(maxObservedUtcMs, lastSyncedUtcMs);
+        persistAnchor();
+        return {
+            ok: true,
+            utcMs: lastSyncedUtcMs,
+            offsetMs,
+            source,
+        };
+    }
+
+    async function sync({ force = false } = {}) {
+        const perf = perfNow();
+        if (!force && source && !source.startsWith('local') && !source.endsWith(':cached')
+            && (perf - lastSyncedPerfMs) < RESYNC_INTERVAL_MS) {
+            return { ok: true, utcMs: nowUtcMs(), offsetMs, source, cached: true };
+        }
+        if (syncPromise) return syncPromise;
+
+        syncPromise = (async () => {
+            // Tier 1: 国际标准时间源 timeapi.io（原生 CORS + RTT 半程补偿）
+            if (fetchImpl && primaryUrl) {
+                try {
+                    const t0 = perfNow();
+                    const res = await fetchWithTimeout(fetchImpl, primaryUrl, { method: 'GET' }, timeoutMs);
+                    const t1 = perfNow();
+                    if (res && res.ok) {
+                        const data = await res.json();
+                        const rawMs = Number.isFinite(Number(data?.unixTime))
+                            ? Number(data.unixTime) * 1000
+                            : parseUtcIso(data?.dateTime);
+                        if (rawMs) {
+                            const rttHalf = Math.max(0, Math.min(2000, Math.round((t1 - t0) / 2)));
+                            return applyRemoteSample(rawMs + rttHalf, 'utc-timeapi');
+                        }
+                    }
+                } catch { /* fall through to Tier 2 */ }
+            }
+
+            // Tier 2: SillyTavern 同源服务器 HTTP Date 头（离线/无外网时仍可防本机前端改表）
+            if (fetchImpl && hostFallbackUrl) {
+                try {
+                    const t0 = perfNow();
+                    const res = await fetchWithTimeout(fetchImpl, hostFallbackUrl, { method: 'HEAD' }, Math.min(2500, timeoutMs));
+                    const t1 = perfNow();
+                    const dateHdr = res?.headers?.get?.('date') || res?.headers?.get?.('Date');
+                    const parsed = dateHdr ? Date.parse(dateHdr) : NaN;
+                    if (Number.isFinite(parsed) && parsed > 1_600_000_000_000) {
+                        const rttHalf = Math.max(0, Math.min(2000, Math.round((t1 - t0) / 2)));
+                        return applyRemoteSample(parsed + rttHalf, 'host-http-date');
+                    }
+                } catch { /* fall through to Tier 3 */ }
+            }
+
+            // Tier 3: 单调保护的本地降级（不阻断离线游玩）
+            const fallbackUtc = nowUtcMs();
+            return {
+                ok: false,
+                utcMs: fallbackUtc,
+                offsetMs,
+                source,
+                reason: 'utc-network-unavailable',
+            };
+        })().finally(() => {
+            syncPromise = null;
+        });
+
+        return syncPromise;
+    }
+
+    function detectClockTamper() {
+        const perfDelta = Math.max(0, perfNow() - lastSyncedPerfMs);
+        const localDelta = nowLocal() - lastSyncedLocalMs;
+        return Math.abs(localDelta - perfDelta) > CLOCK_TAMPER_THRESHOLD_MS;
+    }
+
+    function nowUtcMs() {
+        const localNow = nowLocal();
+        const perfDelta = Math.max(0, perfNow() - lastSyncedPerfMs);
+        const localDelta = localNow - lastSyncedLocalMs;
+        let candidate;
+        // 若本机时间相对 performance.now() 异常跳变（用户改系统时间或休眠唤醒），优先以单调增量推算并后台触发重校
+        if (Math.abs(localDelta - perfDelta) > CLOCK_TAMPER_THRESHOLD_MS) {
+            candidate = Math.round(lastSyncedUtcMs + perfDelta);
+            if (!syncPromise && fetchImpl) {
+                void sync({ force: true }).catch(() => {});
+            }
+        } else {
+            candidate = Math.round(localNow + offsetMs);
+        }
+        // 严格单调不倒退
+        if (candidate < maxObservedUtcMs) {
+            candidate = maxObservedUtcMs;
+        } else {
+            maxObservedUtcMs = candidate;
+        }
+        return candidate;
+    }
+
+    function getDayMs() {
+        return dayMs;
+    }
+
+    function setDayMs(nextMs) {
+        dayMs = writeRealtimeDayMs(nextMs, storage);
+        return dayMs;
+    }
+
+    function getStatus() {
+        return {
+            utcMs: nowUtcMs(),
+            offsetMs,
+            source,
+            verified: source === 'utc-timeapi' || source === 'host-http-date',
+            tamperDetected: detectClockTamper(),
+            dayMs,
+            slotMs: Math.round(dayMs / 4),
+        };
+    }
+
+    return {
+        sync,
+        nowUtcMs,
+        getDayMs,
+        setDayMs,
+        getStatus,
+        detectClockTamper,
+    };
+}
+
+__igsDefine(exports, "clampRealtimeDayMs", () => clampRealtimeDayMs);
+__igsDefine(exports, "readRealtimeDayMs", () => readRealtimeDayMs);
+__igsDefine(exports, "writeRealtimeDayMs", () => writeRealtimeDayMs);
+__igsDefine(exports, "createWorldClockSync", () => createWorldClockSync);
+__igsDefine(exports, "REALTIME_DAY_MS_STORAGE_KEY", () => REALTIME_DAY_MS_STORAGE_KEY);
+__igsDefine(exports, "UTC_ANCHOR_STORAGE_KEY", () => UTC_ANCHOR_STORAGE_KEY);
+__igsDefine(exports, "DEFAULT_REALTIME_DAY_MS", () => DEFAULT_REALTIME_DAY_MS);
+__igsDefine(exports, "REALTIME_DAY_MS_PRESETS", () => REALTIME_DAY_MS_PRESETS);
+});
+__igsRegister("src/survival/camp-skill-check.js", function(module, exports, require) {
+// 营地统一属性过判定引擎（纯函数、确定性、零外部依赖）：
+// 覆盖三大场景：
+// 1. 设施使用过判定（化验水质 / 勘察泥垄 / 棚内套话 / 登墙巡哨 / 瞭望远眺 / 清创包扎 / 拆拣细活 / 熬制热汤）；
+// 2. 同伴互动探问线索过判定（魅力套话 / 感知察言观色 + 好感信任加值）；
+// 3. 营地特殊事件抉择过判定（部分高收益或线索抉择需过属性判定，成功给奖励/线索，失手走合理受挫结局）。
+// 严禁在玩家文案中泄露原始骰点/DC 机制词，统一用沉浸式把握度标签呈现。
+const SKILL_STAT_LABELS = Object.freeze({
+    str: '力量',
+    dex: '敏捷',
+    con: '体质',
+    int: '智力',
+    wis: '感知',
+    cha: '魅力',
+});
+
+const VALID_STATS = new Set(Object.keys(SKILL_STAT_LABELS));
+
+function hashFnv1a(text) {
+    let h = 2166136261 >>> 0;
+    const str = String(text ?? '');
+    for (let i = 0; i < str.length; i += 1) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    // Murmur3 32-bit avalanche finalizer — 消除 FNV-1a 末尾公共后缀（如 |11）导致的低位偏斜
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35) >>> 0;
+    h ^= h >>> 16;
+    return h >>> 0;
+}
+function normalizeSkillStat(raw) {
+    const k = String(raw || '').trim().toLowerCase();
+    return VALID_STATS.has(k) ? k : 'wis';
+}
+function getSkillStatLabel(stat) {
+    return SKILL_STAT_LABELS[normalizeSkillStat(stat)] || '感知';
+}
+function resolveProtagonistStatScore(state, stat, getAbilityScore = null) {
+    const key = normalizeSkillStat(stat);
+    if (typeof getAbilityScore === 'function') {
+        try {
+            const v = Number(getAbilityScore('lead', key));
+            if (Number.isFinite(v) && v >= 1 && v <= 30) return Math.round(v);
+        } catch { /* fall through */ }
+    }
+    const lead = state?.survivors?.byId?.lead;
+    const direct = Number(lead?.attributes?.[key] ?? lead?.stats?.[key]);
+    if (Number.isFinite(direct) && direct >= 1 && direct <= 30) return Math.round(direct);
+    const occ = String(state?.startConfig?.protagonist?.occupation || lead?.roleTitle || '').trim();
+    const occMap = {
+        退役工兵: { str: 14, dex: 12, con: 14, int: 13, wis: 11, cha: 10 },
+        急诊医生: { str: 10, dex: 12, con: 11, int: 15, wis: 14, cha: 12 },
+        拾荒向导: { str: 11, dex: 14, con: 12, int: 11, wis: 15, cha: 11 },
+        旧电台主播: { str: 9, dex: 11, con: 11, int: 13, wis: 13, cha: 15 },
+    };
+    if (occMap[occ] && Number.isFinite(occMap[occ][key])) return occMap[occ][key];
+    return 11;
+}
+function abilityModifier(score) {
+    const s = Number.isFinite(Number(score)) ? Number(score) : 10;
+    return Math.floor((s - 10) / 2);
+}
+
+// 计算某次过判定的沉浸式把握度预览（供按钮标签展示，绝不暴露 DC/d20 字样）
+function previewCampSkillCheck({ stat = 'wis', dc = 12, score = 11, bonus = 0 } = {}) {
+    const normStat = normalizeSkillStat(stat);
+    const statLabel = getSkillStatLabel(normStat);
+    const mod = abilityModifier(score);
+    const needRoll = Math.max(1, Math.min(21, Math.round(Number(dc) || 12) - mod - Math.round(Number(bonus) || 0)));
+    // d20 中满足 roll >= needRoll 的概率（保留 1 必定失手、20 必定成功的自然张力）
+    const successFaces = Math.max(1, Math.min(19, 21 - needRoll));
+    const chancePct = Math.round((successFaces / 20) * 100);
+
+    let graspLabel = '颇有变数';
+    let graspTone = 'accent';
+    if (chancePct >= 75) {
+        graspLabel = '十拿九稳';
+        graspTone = 'good';
+    } else if (chancePct >= 55) {
+        graspLabel = '把握较大';
+        graspTone = 'good';
+    } else if (chancePct < 38) {
+        graspLabel = '风险颇高';
+        graspTone = 'bad';
+    }
+
+    return {
+        stat: normStat,
+        statLabel,
+        score: Math.round(Number(score) || 10),
+        mod,
+        bonus: Math.round(Number(bonus) || 0),
+        dc: Math.round(Number(dc) || 12),
+        chancePct,
+        graspLabel,
+        graspTone,
+        badgeText: `${statLabel}判定 · ${graspLabel}`,
+    };
+}
+
+// 执行确定性属性过判定（回放完全一致，且掷点不依赖 score 以保证属性越高严格单调更稳）
+function runCampSkillCheck({ stat = 'wis', dc = 12, score = 11, bonus = 0, seed = '' } = {}) {
+    const prev = previewCampSkillCheck({ stat, dc, score, bonus });
+    const h = hashFnv1a(`${seed}|${prev.stat}|${prev.dc}`);
+    const roll = (h % 20) + 1;
+    const total = roll + prev.mod + prev.bonus;
+    const passed = roll === 20 || (roll !== 1 && total >= prev.dc);
+    const tier = roll === 20
+        ? 'crit_pass'
+        : (roll === 1 ? 'crit_fail' : (passed ? 'pass' : 'fail'));
+    const outcomeBadge = passed
+        ? (tier === 'crit_pass' ? `${prev.statLabel}大成` : `${prev.statLabel}判定通过`)
+        : `${prev.statLabel}判定失手`;
+    return {
+        ...prev,
+        roll,
+        total,
+        passed,
+        tier,
+        outcomeBadge,
+    };
+}
+
+__igsDefine(exports, "normalizeSkillStat", () => normalizeSkillStat);
+__igsDefine(exports, "getSkillStatLabel", () => getSkillStatLabel);
+__igsDefine(exports, "resolveProtagonistStatScore", () => resolveProtagonistStatScore);
+__igsDefine(exports, "abilityModifier", () => abilityModifier);
+__igsDefine(exports, "previewCampSkillCheck", () => previewCampSkillCheck);
+__igsDefine(exports, "runCampSkillCheck", () => runCampSkillCheck);
+__igsDefine(exports, "SKILL_STAT_LABELS", () => SKILL_STAT_LABELS);
+});
 __igsRegister("src/survival/camp-arsenal.js", function(module, exports, require) {
 // 据点后勤反哺战斗纯函数引擎（Phase 2：借《生息演算》&《最后的咒语》）：
 // 1. 战前热餐（hot_meal）：消耗口粮+净水，赋予下一场战斗全员最大生命 +14 且首回合能量 +1 的一次性备战增益；
@@ -110088,1710 +112145,6 @@ __igsDefine(exports, "listZoneClueMarkers", () => listZoneClueMarkers);
 __igsDefine(exports, "listActiveQuests", () => listActiveQuests);
 __igsDefine(exports, "QUEST_CHAIN_ARCHETYPES", () => QUEST_CHAIN_ARCHETYPES);
 });
-__igsRegister("src/survival/threat-intel-engine.js", function(module, exports, require) {
-// 未知威胁迷雾（动态 1~9 条线索：0/N → N/N）+ 深度见招拆招反制布置 + 实时作业队列 + 设施耐久纯函数引擎（M1 核心）
-// 设计原则：
-// 1. 左上角默认仅显示「未知威胁迫近」与模糊征兆；真实类型、靶心、弱点全部被迷雾遮蔽；
-// 2. 线索总量 maxIntel 按事件/威胁体量由 AI 或规模动态定为 1~9（小型急患 1~2 条、中型 3~5 条、大型尸潮/总攻 6~9 条）；
-// 3. 玩家必须通过和专长幸存者闲聊、IGS 剧情追问、外勤物证、或主动侦查（60s 作业）逐步撕开迷雾；
-// 4. 10 项针对性反制布置全部走真实作业队列（30s~60s，与现游同步时钟联动，且点「休整/结束今日」完全等价）；
-// 5. 严禁导入 visual / host / core，绝不调用 Date.now()，100% 确定性回放兼容。
-const { createSeededRng, hashSeed32 } = require("src/survival/day-settle.js");
-const { resolveCampResourceId } = require("src/survival/survivor-engine.js");
-const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
-const { formatSlotsAndRealTime } = require("src/survival/realtime-clock-engine.js");
-const { DEFAULT_REALTIME_DAY_MS } = require("src/survival/world-clock-sync.js");
-const THREAT_ARCHETYPES = Object.freeze({
-    acid_rain: Object.freeze({
-        id: 'acid_rain',
-        categoryLabel: '腐蚀性酸雨 / 毒雾天灾',
-        shortCategory: '酸雨毒雾',
-        isCombatThreat: false,
-        defaultCounters: ['acid_tarps', 'charcoal_filter', 'gasmask_serum'],
-        defaultWeakness: '防酸油布封顶可保农田与屋顶，活性炭滤芯可防井水变毒，防毒面具护住户外人员。',
-        deskIcon: '雨',
-    }),
-    deep_freeze: Object.freeze({
-        id: 'deep_freeze',
-        categoryLabel: '血雾极寒 / 暴风霜冻',
-        shortCategory: '极寒霜冻',
-        isCombatThreat: false,
-        defaultCounters: ['hearth_bellows', 'thermal_curtains'],
-        defaultWeakness: '火塘鼓风旺火扩大热圈，宿舍与农牧棚加挂保温棉帘可大幅免除冻损与冻伤。',
-        deskIcon: '寒',
-    }),
-    zombie_horde: Object.freeze({
-        id: 'zombie_horde',
-        categoryLabel: '丧尸尸潮 / 特殊感染者',
-        shortCategory: '丧尸尸潮',
-        isCombatThreat: true,
-        defaultCounters: ['silent_lockdown', 'flame_barrels', 'gasmask_serum'],
-        defaultWeakness: '静默控噪可削减尸群规模，墙外火油桶与铁蒺藜可重创尸群，防毒面具防酸液喷吐。',
-        deskIcon: '尸',
-    }),
-    mutant_beasts: Object.freeze({
-        id: 'mutant_beasts',
-        categoryLabel: '变异兽群夜袭（腐狼 / 铁甲巨彘 / 毒蝎）',
-        shortCategory: '变异兽袭',
-        isCombatThreat: true,
-        defaultCounters: ['beast_traps_bait', 'spotlight_torches', 'gasmask_serum'],
-        defaultWeakness: '强光火把阵能驱散盲区并致盲腐狼，捕兽铁夹与血饵可设伏反杀暴赚兽肉与硬皮。',
-        deskIcon: '兽',
-    }),
-    raider_ambush: Object.freeze({
-        id: 'raider_ambush',
-        categoryLabel: '铁锈帮掠夺者 / 血雾狂徒',
-        shortCategory: '武装掠夺',
-        isCombatThreat: true,
-        defaultCounters: ['cellar_stash', 'flame_barrels', 'spotlight_torches'],
-        defaultWeakness: '地窖暗仓藏货加绊雷警报可破暗算，强光照明消除偷袭先手，墙外火油桶打乱敌阵。',
-        deskIcon: '匪',
-    }),
-    camp_hazard: Object.freeze({
-        id: 'camp_hazard',
-        categoryLabel: '营地内部灾害（失火 / 腐气瘟疫）',
-        shortCategory: '营内急患',
-        isCombatThreat: false,
-        defaultCounters: ['charcoal_filter', 'gasmask_serum', 'acid_tarps'],
-        defaultWeakness: '提前蓄水滤清与隔离消毒可零损压灭苗头，放任不管将连片焚毁设施或引发传染。',
-        deskIcon: '灾',
-    }),
-});
-const SUPPORTED_THREAT_ARCHETYPES = Object.freeze(Object.keys(THREAT_ARCHETYPES));
-
-// 10 项深度针对性反制布置（按 8 分钟 = 24 小时统一尺子换算：1 时段 = 6 小时 = 120 秒，1 小时 = 20 秒）
-const COUNTER_PREP_CATALOG = Object.freeze([
-    {
-        id: 'acid_tarps',
-        name: '防酸油布封顶',
-        shortTag: '护田护屋 · 克酸雨',
-        description: '赶制焦油防酸棚布覆盖菜圃与露天设施，阻断强酸腐蚀与作物绝收。',
-        cost: { wood: 4, scrap: 2 },
-        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
-        counters: ['acid_rain', 'camp_hazard'],
-        combatBonus: '防腐蚀掩体',
-    },
-    {
-        id: 'charcoal_filter',
-        name: '活性炭净水滤芯',
-        shortTag: '防毒水 · 酸雨反蓄净水',
-        description: '为集水井换装多层木炭与砂石滤芯，防止酸雨污染水源，反倒借暴雨蓄满净水。',
-        cost: { wood: 3, scrap: 3 },
-        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
-        counters: ['acid_rain', 'camp_hazard'],
-        combatBonus: '应急净水补给',
-    },
-    {
-        id: 'hearth_bellows',
-        name: '火塘鼓风过载',
-        shortTag: '扩暖圈 · 克极寒霜冻',
-        description: '加装手摇铁皮鼓风机并备足硬柴，寒潮夜将热圈推至外环，保住全员体温。',
-        cost: { wood: 6, scrap: 2 },
-        durationSlots: 0.67, // 4 小时（现实 1 分 20 秒）
-        counters: ['deep_freeze'],
-        combatBonus: '热浪驱寒',
-    },
-    {
-        id: 'thermal_curtains',
-        name: '保温棉帘与草垫',
-        shortTag: '护居所农牧 · 克霜冻',
-        description: '用厚帆布与干草封堵棚屋缝隙与菜圃温床，大幅减缓极寒冻损与夜间掉士气。',
-        cost: { wood: 5, food: 2 },
-        durationSlots: 0.58, // 3.5 小时（现实 1 分 10 秒）
-        counters: ['deep_freeze'],
-        combatBonus: '稳固士气',
-    },
-    {
-        id: 'silent_lockdown',
-        name: '静默控噪戒严',
-        shortTag: '瞬切降噪 · 削减尸潮波次',
-        description: '全营熄灭高噪音重工并改低烟暗火，大幅削弱对尸潮的吸引，来袭敌数直接减少！',
-        cost: {},
-        durationSlots: 0, // 即时切换指令
-        instant: true,
-        counters: ['zombie_horde'],
-        combatBonus: '削减来袭尸群数量 -1',
-    },
-    {
-        id: 'flame_barrels',
-        name: '墙外火油桶与铁蒺藜',
-        shortTag: '先手重创 · 赐 0费火油王牌卡',
-        description: '在围墙外沿埋设钉板与废油燃烧桶，开战先手炸残敌群并塞入 0 费【引燃火油桶】王牌卡！',
-        cost: { scrap: 5, wood: 4 },
-        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
-        counters: ['zombie_horde', 'raider_ambush'],
-        combatBonus: '开局全体陷阱伤 + 0费【引燃火油桶】',
-    },
-    {
-        id: 'beast_traps_bait',
-        name: '捕兽铁夹与血饵设伏',
-        shortTag: '反杀变异兽 · 获 0费血饵王牌卡',
-        description: '在农牧外沿布下弹簧铁夹与诱兽血饵，开战削残变异兽，胜后额外割回大批兽肉与硬皮！',
-        cost: { scrap: 4, food: 3 },
-        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
-        counters: ['mutant_beasts'],
-        combatBonus: '开局陷阱破甲 + 0费【血饵反杀】 + 胜后丰厚猎获',
-    },
-    {
-        id: 'spotlight_torches',
-        name: '强光火把防线',
-        shortTag: '破夜袭盲区 · 获 0费强光王牌卡',
-        description: '沿外环架设反射镜探照灯与浸油火把，彻底驱散【漆黑盲区】诅咒并致盲夜袭敌人！',
-        cost: { wood: 5, scrap: 2 },
-        durationSlots: 0.33, // 2 小时（现实 40 秒）
-        counters: ['mutant_beasts', 'raider_ambush'],
-        combatBonus: '免疫漆黑盲区 + 0费【强光致盲】',
-    },
-    {
-        id: 'gasmask_serum',
-        name: '防毒面具与抗毒血清',
-        shortTag: '免疫毒雾/酸液 · 防感染',
-        description: '赶制滤毒面罩并配好草药抗毒血清，完全免疫【腐蚀浓雾】废牌与酸液/毒蝎侵蚀！',
-        cost: { medicine: 2, scrap: 3 },
-        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
-        counters: ['acid_rain', 'zombie_horde', 'mutant_beasts', 'camp_hazard'],
-        combatBonus: '免疫腐蚀浓雾废牌 + 防化护盾',
-    },
-    {
-        id: 'cellar_stash',
-        name: '暗仓藏货与绊雷警报',
-        shortTag: '防洗劫 · 获 0费绊雷王牌卡',
-        description: '将贵重粮药转入砖窑暗格并在必经之路布设拉弦绊雷，开战重创领头劫匪且保住库存！',
-        cost: { wood: 4, scrap: 4 },
-        durationSlots: 0.42, // 2.5 小时（现实 50 秒）
-        counters: ['raider_ambush'],
-        combatBonus: '防掠夺损失 + 0费【绊雷伏击】',
-    },
-]);
-const SUPPORTED_COUNTER_PREP_IDS = Object.freeze(COUNTER_PREP_CATALOG.map((c) => c.id));
-function getCounterPrepDef(prepId) {
-    return COUNTER_PREP_CATALOG.find((c) => c.id === prepId) || null;
-}
-function createInitialThreatState() {
-    return {
-        active: null,
-        history: [],
-        lastPlannedDay: 0,
-        lastResolution: null,
-    };
-}
-function ensureLotsDurability(camp) {
-    if (!camp || typeof camp !== 'object' || !camp.lots) return;
-    for (const lot of Object.values(camp.lots)) {
-        if (!lot) continue;
-        if (!Number.isFinite(Number(lot.durability))) {
-            lot.durability = 100;
-        }
-    }
-    if (!Array.isArray(camp.deployedPreps)) camp.deployedPreps = [];
-    if (!Array.isArray(camp.workQueue)) camp.workQueue = [];
-}
-
-function resolvePrepCost(costObj, camp, config) {
-    const out = {};
-    for (const [k, v] of Object.entries(costObj || {})) {
-        const resId = k === 'medicine'
-            ? resolveCampResourceId(camp, config, ['medicine', 'meds'], '药品')
-            : k;
-        out[resId] = Number(v) || 0;
-    }
-    return out;
-}
-
-// 确定性兜底未知威胁生成器（当离线或尚未收到 AI 世界导演计划时自动无缝兜底；AI 上线后可随时写入自定义压境威胁）
-const FALLBACK_THREAT_SEEDS = Object.freeze([
-    {
-        archetype: 'mutant_beasts',
-        title: '灰皮腐狼群夜袭',
-        omen: '林间飞鸟绝迹，入夜后东侧荒地隐约飘来腥锈味与低沉喘息……',
-        targetLabel: '外环菜圃与棚屋边缘',
-        severity: 22,
-        weaknessText: '腐狼畏惧强光照明与血饵铁夹陷阱；若在漆黑中盲目接战极易遭扑咬重伤。',
-        clueBank: [
-            { channel: 'npc-chat', specialty: 'scout', text: '巡逻踩到一串带黑绿腐液的三趾兽印，看步距是一群饿红眼的灰皮腐狼正绕着营地踩点。' },
-            { channel: 'recon', specialty: 'watch', text: '外环铁丝网挂着成撮灰黑鬃毛，它们显然盯上了气味最浓的菜圃与东侧外环。' },
-            { channel: 'igs-event', specialty: 'any', text: '仔细比对痕迹确认：这群腐狼专趁黑夜扑袭，但极怕强光火把阵，且会被血饵引上捕兽铁夹！' },
-        ],
-    },
-    {
-        archetype: 'acid_rain',
-        title: '黄绿强酸腐蚀暴雨',
-        omen: '天际堆积着发绿的铁灰云团，集水井打上来的井水隐约带着发涩的金属焦味……',
-        targetLabel: '菜圃、集水井与露天屋顶',
-        severity: 24,
-        weaknessText: '防酸油布可护住菜圃与屋顶，活性炭滤芯能防止水井中毒并反蓄净水，防毒面具防酸雾灼肺。',
-        clueBank: [
-            { channel: 'npc-chat', specialty: 'medic', text: '试过井边积水，酸得发舌——北边飘来的不是普通暴雨，是能啃穿铁皮与菜苗的腐蚀酸雨！' },
-            { channel: 'recon', specialty: 'watch', text: '高处望去，酸云正压向砖窑，露天菜圃、集水井和拆柴棚屋顶都将首当其冲。' },
-            { channel: 'igs-event', specialty: 'any', text: '老手提醒：若不提前盖油布、换炭芯、备面罩，这场酸雨能让户外设施耐久暴跌、井水彻底变毒！' },
-        ],
-    },
-    {
-        archetype: 'zombie_horde',
-        title: '游荡尸群与酸液感染者压境',
-        omen: '旧国道方向传来断续拖沓的拖拽声与金属刮擦声，营地里的狗毛全炸了起来……',
-        targetLabel: '锈铁围墙正面与外环阵地',
-        severity: 26,
-        weaknessText: '静默控噪可甩开近半尸群；墙外火油桶铁蒺藜能烧残先头腐尸；防毒面具防酸液喷吐。',
-        clueBank: [
-            { channel: 'npc-chat', specialty: 'engineer', text: '这动静不是野兽，是旧高速那边游荡过来的腐尸群，听着还混着吐酸水的畸变感染者！' },
-            { channel: 'recon', specialty: 'watch', text: '望远镜看清了：黑压压的尸群正被营地烟火与敲打声吸引，直扑围墙正面。' },
-            { channel: 'igs-event', specialty: 'any', text: '老兵指出破局点：立刻开启静默控噪少引尸群，在墙外埋火油桶铁蒺藜，守卫务必配防毒面具！' },
-        ],
-    },
-    {
-        archetype: 'deep_freeze',
-        title: '血雾极寒霜冻寒潮',
-        omen: '气温正反常骤降，砖窑外墙结出一层暗红霜花，哈气瞬间成冰……',
-        targetLabel: '外环农田与帐篷居所',
-        severity: 23,
-        weaknessText: '火塘加装鼓风机切旺火过载，配合宿舍/农田保温棉帘，才能扛住极寒不冻毁庄稼与伤员。',
-        clueBank: [
-            { channel: 'npc-chat', specialty: 'engineer', text: '老砖窑烟囱倒灌冷风，气压骤降得吓人——一场要命的血雾极寒霜冻马上砸下来！' },
-            { channel: 'recon', specialty: 'watch', text: '北坡林线已经全白，这股寒潮专冻火塘热圈以外的菜圃与单薄帆布帐篷。' },
-            { channel: 'igs-event', specialty: 'any', text: '必须提前装鼓风机猛烧旺火并挂满保温棉帘，否则明早外环庄稼冻绝、半数人冻伤瘫痪！' },
-        ],
-    },
-    {
-        archetype: 'raider_ambush',
-        title: '铁锈帮摸黑踩点掠夺',
-        omen: '黄昏时分远山坡闪过两下望远镜反光，随后林间多了几枚带锈铁印记的烟头……',
-        targetLabel: '物资库房与外环防线',
-        severity: 25,
-        weaknessText: '把稀缺药粮转入暗仓并埋设绊雷警报，再架起强光火把破除偷袭先手，即可反制劫匪。',
-        clueBank: [
-            { channel: 'npc-chat', specialty: 'scout', text: '那些烟头是用废报纸卷的劣质旱烟——铁锈帮的探子已经摸到砖窑外围踩点，准备趁夜下手！' },
-            { channel: 'recon', specialty: 'watch', text: '他们人手不多但心黑手辣，显然冲着咱们的粮仓、药箱和拆柴场工具来的。' },
-            { channel: 'igs-event', specialty: 'any', text: '截获的消息坐实：劫匪习惯摸黑突袭，提前暗仓藏货+墙外绊雷+强光火把阵能把他们炸个措手不及！' },
-        ],
-    },
-]);
-function clampMaxIntel(raw, severity = 22) {
-    const n = Math.round(Number(raw));
-    if (Number.isInteger(n) && n >= 1 && n <= 9) return n;
-    const sev = Number(severity) || 22;
-    if (sev <= 16) return 1;
-    if (sev <= 20) return 2;
-    if (sev <= 25) return 3;
-    if (sev <= 31) return 5;
-    if (sev <= 38) return 7;
-    return 9;
-}
-
-// 按情报完成占比动态划分 4 阶揭盲阶段（适配任意 1~9 条线索总量）：
-// stage 0: 完全未知 (0%)；stage 1: 疑似大类 (>0%)；stage 2: 锁定真名与靶心 (>=55% 或仅差1条)；stage 3: 完全识破 (100%)
-function computeIntelStage(intelLevel, maxIntel = 3) {
-    const maxN = clampMaxIntel(maxIntel, 22);
-    const cur = Math.max(0, Math.min(maxN, Math.round(Number(intelLevel) || 0)));
-    if (cur <= 0) return { stage: 0, intelLevel: 0, maxIntel: maxN, ratio: 0 };
-    if (cur >= maxN) return { stage: 3, intelLevel: maxN, maxIntel: maxN, ratio: 1 };
-    const ratio = cur / maxN;
-    const stage = (ratio >= 0.55 || (maxN >= 2 && cur >= maxN - 1)) ? 2 : 1;
-    return { stage, intelLevel: cur, maxIntel: maxN, ratio: Number(ratio.toFixed(3)) };
-}
-function generateFallbackThreatPlan(state, { sessionId = 'default' } = {}) {
-    const day = Math.max(1, Number(state?.clock?.day) || 1);
-    const completedCount = Array.isArray(state?.threat?.history) ? state.threat.history.length : 0;
-    const rng = createSeededRng(hashSeed32(`${sessionId}|threat_seed|d${day}|c${completedCount}`));
-    const lastArchetype = state?.threat?.history?.[completedCount - 1]?.archetype || '';
-    const candidates = FALLBACK_THREAT_SEEDS.filter((t) => t.archetype !== lastArchetype);
-    const pick = candidates[Math.floor(rng.next() * candidates.length)] || FALLBACK_THREAT_SEEDS[0];
-    const arch = THREAT_ARCHETYPES[pick.archetype] || THREAT_ARCHETYPES.mutant_beasts;
-    const severity = Math.min(54, Math.round(pick.severity + Math.max(0, day - 4) * 0.85 + Math.floor(rng.next() * 7) - 3));
-    const maxIntel = clampMaxIntel(null, severity);
-    const countdownSlots = Math.max(4, Math.min(16, 4 + maxIntel + Math.floor(rng.next() * 3)));
-    const builtLotIds = Object.values(state?.camp?.lots || {})
-        .filter((l) => l && l.building && l.ring > 0)
-        .map((l) => l.id);
-    const targetLots = builtLotIds.slice(0, Math.min(2, builtLotIds.length));
-
-    return {
-        id: `thr_d${day}_${completedCount + 1}_${hashSeed32(`${sessionId}|${day}|${pick.archetype}`).toString(36).slice(0, 4)}`,
-        archetype: arch.id,
-        title: pick.title,
-        omen: pick.omen,
-        targetLabel: pick.targetLabel,
-        targetLots,
-        severity,
-        maxIntel,
-        countdownSlots,
-        totalSlots: countdownSlots,
-        counterIds: [...arch.defaultCounters],
-        weaknessText: pick.weaknessText,
-        isCombatThreat: arch.isCombatThreat,
-        clueBank: pick.clueBank.map((c) => ({ ...c })),
-        aiGenerated: false,
-        spawnedDay: day,
-    };
-}
-function getReconCluesCap(maxIntel = 3) {
-    const maxN = clampMaxIntel(maxIntel, 22);
-    return Math.min(2, Math.max(1, Math.floor(maxN / 2)));
-}
-
-// 按压境威胁揭盲阶段与真实类型返回贴合情境的操作按钮文案（0/N 迷雾绝不剧透是否开战，天灾绝不显示「迎击」）
-function getThreatActionLabels(threatHud = null) {
-    if (!threatHud) {
-        return {
-            stripLabel: '布防',
-            primaryLabel: '应对',
-            secondaryLabel: '',
-            showSecondary: false,
-            canDirectCombat: false,
-            isUnknown: true,
-        };
-    }
-    if (!threatHud.arrived) {
-        return {
-            stripLabel: null,
-            primaryLabel: '筹备布防',
-            secondaryLabel: '',
-            showSecondary: false,
-            canDirectCombat: false,
-            isUnknown: (Number(threatHud.intelStage) || 0) === 0,
-        };
-    }
-    const stage = Number(threatHud.intelStage) || 0;
-    if (stage === 0) {
-        return {
-            stripLabel: '遭遇',
-            primaryLabel: '直面遭遇',
-            secondaryLabel: '凭现有防线硬扛',
-            showSecondary: true,
-            canDirectCombat: Boolean(threatHud.isCombatThreat),
-            isUnknown: true,
-        };
-    }
-    const arch = String(threatHud.archetype || '');
-    if (threatHud.isCombatThreat) {
-        if (arch === 'mutant_beasts') {
-            return {
-                stripLabel: '驱猎',
-                primaryLabel: '⚔ 亲赴驱猎',
-                secondaryLabel: '依托陷阱驱离',
-                showSecondary: true,
-                canDirectCombat: true,
-                isUnknown: false,
-            };
-        }
-        if (arch === 'raider_ambush') {
-            return {
-                stripLabel: '交锋',
-                primaryLabel: '⚔ 亲自交锋',
-                secondaryLabel: '依托工事周旋',
-                showSecondary: true,
-                canDirectCombat: true,
-                isUnknown: false,
-            };
-        }
-        return {
-            stripLabel: '迎战',
-            primaryLabel: '⚔ 亲率迎战',
-            secondaryLabel: '依托防线阻击',
-            showSecondary: true,
-            canDirectCombat: true,
-            isUnknown: false,
-        };
-    }
-    if (arch === 'acid_rain') {
-        return {
-            stripLabel: '抗灾',
-            primaryLabel: '硬抗酸雨',
-            secondaryLabel: '',
-            showSecondary: false,
-            canDirectCombat: false,
-            isUnknown: false,
-        };
-    }
-    if (arch === 'deep_freeze') {
-        return {
-            stripLabel: '御寒',
-            primaryLabel: '挺过寒潮',
-            secondaryLabel: '',
-            showSecondary: false,
-            canDirectCombat: false,
-            isUnknown: false,
-        };
-    }
-    return {
-        stripLabel: '抢险',
-        primaryLabel: '紧急抢险',
-        secondaryLabel: '',
-        showSecondary: false,
-        canDirectCombat: false,
-        isUnknown: false,
-    };
-}
-
-// 活跃威胁在营地各实景分区地面留下的实体异常物证（主角必须走近勘查，才能攒齐深层线索）
-const THREAT_GROUND_TRACES = Object.freeze({
-    acid_rain: Object.freeze([
-        {
-            key: 'acid_puddle',
-            preferredZone: 'kiln_yard',
-            xPct: 37,
-            yPct: 56,
-            label: '泛绿水洼',
-            sourceName: '现场水渍勘查',
-            clueText: '院角铁皮接到的浅水泛出刺眼黄绿，蘸指微灼——高空正压来腐蚀性酸雨云！',
-        },
-        {
-            key: 'acid_leaf',
-            preferredZone: 'farm_slope',
-            xPct: 42,
-            yPct: 64,
-            label: '焦斑菜叶',
-            sourceName: '农坡叶片验看',
-            clueText: '露天菜叶与杂草边缘布满细密焦蚀孔洞，不提前盖防酸棚布必然整片绝收。',
-        },
-    ]),
-    deep_freeze: Object.freeze([
-        {
-            key: 'red_frost',
-            preferredZone: 'kiln_yard',
-            xPct: 62,
-            yPct: 54,
-            label: '暗红壁霜',
-            sourceName: '砖墙凝霜验看',
-            clueText: '砖窑背阴处反常结出带血锈色的脆霜，呼气即成冰渣——极寒寒潮正在迫近！',
-        },
-        {
-            key: 'frozen_trench',
-            preferredZone: 'farm_slope',
-            xPct: 58,
-            yPct: 62,
-            label: '冻裂泥沟',
-            sourceName: '农坡地温勘查',
-            clueText: '灌溉浅沟已冻成硬冰，热圈外的菜畦与单薄帆布棚将在寒潮中首当其冲。',
-        },
-    ]),
-    mutant_beasts: Object.freeze([
-        {
-            key: 'claw_prints',
-            preferredZone: 'farm_slope',
-            xPct: 38,
-            yPct: 48,
-            label: '三趾血爪印',
-            sourceName: '地面兽痕勘查',
-            clueText: '湿泥里深陷一串带黑绿腐液的三趾爪印，步距紧促——变异猎手群盯上了营地！',
-        },
-        {
-            key: 'wire_fur',
-            preferredZone: 'outer_wall',
-            xPct: 54,
-            yPct: 58,
-            label: '铁网硬鬃',
-            sourceName: '外围铁网查验',
-            clueText: '锈铁丝网上刮着几撮腥臭灰黑硬毛，它们专挑暗处盲区摸进来扑咬。',
-        },
-    ]),
-    zombie_horde: Object.freeze([
-        {
-            key: 'drag_marks',
-            preferredZone: 'outer_wall',
-            xPct: 48,
-            yPct: 60,
-            label: '墙外拖拽痕',
-            sourceName: '墙根痕迹勘查',
-            clueText: '墙外灰土留着杂乱沉重的拖沓脚印与腐血渣，旧国道游荡尸群正被烟火声吸引过来！',
-        },
-        {
-            key: 'acid_scorch',
-            preferredZone: 'wasteland_gate',
-            xPct: 52,
-            yPct: 58,
-            label: '酸液腐蚀斑',
-            sourceName: '荒原路口勘查',
-            clueText: '路口石墩溅着冒白烟的暗绿酸斑——来袭尸群里混有吐酸的特殊感染者！',
-        },
-    ]),
-    raider_ambush: Object.freeze([
-        {
-            key: 'rust_cigarette',
-            preferredZone: 'kiln_yard',
-            xPct: 60,
-            yPct: 64,
-            label: '废报烟蒂',
-            sourceName: '营边烟蒂勘查',
-            clueText: '墙角暗影里躺着两枚旧报纸卷的劣质旱烟蒂，还带着余温——有掠夺者探子刚摸过点！',
-        },
-        {
-            key: 'rust_mark',
-            preferredZone: 'wasteland_gate',
-            xPct: 44,
-            yPct: 60,
-            label: '锈铁刻痕',
-            sourceName: '路口暗记勘查',
-            clueText: '木桩背面新刻着铁锈帮惯用的三道斜杠踩点记号，他们准备摸黑从薄弱处下手！',
-        },
-    ]),
-    camp_hazard: Object.freeze([
-        {
-            key: 'charred_wire',
-            preferredZone: 'kiln_yard',
-            xPct: 43,
-            yPct: 58,
-            label: '焦糊线渣',
-            sourceName: '线路隐患排查',
-            clueText: '棚架走线处散着发黑的焦糊绝缘皮与霉味，不及时排查清理很快会引发连片事故。',
-        },
-        {
-            key: 'tainted_straw',
-            preferredZone: 'farm_slope',
-            xPct: 50,
-            yPct: 50,
-            label: '腥臭潮草',
-            sourceName: '堆料异味排查',
-            clueText: '背阴草垛渗出浑浊酸腐污水，正顺着地势往储水与生活区蔓延。',
-        },
-    ]),
-});
-function listZoneThreatTraces(state, zoneId = 'kiln_yard') {
-    const active = state?.threat?.active;
-    if (!active || active.status === 'resolved') return [];
-    const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
-    if ((Number(active.intelLevel) || 0) >= maxIntel) return [];
-    const templates = THREAT_GROUND_TRACES[active.archetype] || THREAT_GROUND_TRACES.mutant_beasts;
-    const foundKeys = new Set((active.cluesFound || []).map((c) => c?.clueKey).filter(Boolean));
-    const zonesById = state?.zones?.byId || {};
-    const out = [];
-    for (let i = 0; i < templates.length; i += 1) {
-        const tpl = templates[i];
-        const clueKey = `trace:${active.id}:${tpl.key}`;
-        if (foundKeys.has(clueKey)) continue;
-        // 优先落在预设分区；若该分区尚未解锁则自动回落到已解锁的 kiln_yard（第一条）或 wasteland_gate（第二条）
-        let targetZone = tpl.preferredZone;
-        if (!zonesById[targetZone]?.unlocked) {
-            targetZone = i === 0 ? 'kiln_yard' : (zonesById.wasteland_gate?.unlocked ? 'wasteland_gate' : 'kiln_yard');
-        }
-        if (targetZone !== zoneId) continue;
-        // 若回落到内院，微调坐标防止两条重叠
-        const xPct = targetZone === tpl.preferredZone ? tpl.xPct : (i === 0 ? 37 : 61);
-        const yPct = targetZone === tpl.preferredZone ? tpl.yPct : (i === 0 ? 57 : 61);
-        out.push({
-            traceId: tpl.key,
-            clueKey,
-            threatId: active.id,
-            zoneId: targetZone,
-            label: tpl.label,
-            sourceName: tpl.sourceName,
-            clueText: tpl.clueText,
-            xPct,
-            yPct,
-        });
-    }
-    return out;
-}
-function applyThreatPlanOp(state, op) {
-    if (!state || typeof state !== 'object') return { ok: false, reason: 'state-missing' };
-    if (!state.threat || typeof state.threat !== 'object') state.threat = createInitialThreatState();
-    const arch = THREAT_ARCHETYPES[op?.archetype] || THREAT_ARCHETYPES.mutant_beasts;
-    const severity = Math.max(10, Math.min(60, Math.round(Number(op?.severity) || 22)));
-    const maxIntel = clampMaxIntel(op?.maxIntel, severity);
-    const totalSlots = Math.max(2, Math.min(20, Math.round(Number(op?.countdownSlots) || (4 + maxIntel))));
-    const counterIds = (Array.isArray(op?.counterIds) ? op.counterIds : arch.defaultCounters)
-        .filter((id) => SUPPORTED_COUNTER_PREP_IDS.includes(id));
-    const finalCounters = counterIds.length ? counterIds.slice(0, 4) : [...arch.defaultCounters];
-    const clueBank = Array.isArray(op?.clueBank) && op.clueBank.length
-        ? op.clueBank.slice(0, 9).map((c, idx) => ({
-            channel: ['npc-chat', 'recon', 'igs-event', 'expedition'].includes(c?.channel) ? c.channel : (['npc-chat', 'recon', 'igs-event', 'expedition'][idx % 4] || 'recon'),
-            specialty: String(c?.specialty || 'any').slice(0, 24),
-            text: String(c?.text || '').trim().slice(0, 180),
-        })).filter((c) => c.text)
-        : (FALLBACK_THREAT_SEEDS.find((s) => s.archetype === arch.id)?.clueBank || FALLBACK_THREAT_SEEDS[0].clueBank).map((c) => ({ ...c }));
-
-    state.threat.active = {
-        id: String(op?.threatId || `thr_d${state.clock?.day || 1}_op`).slice(0, 64),
-        archetype: arch.id,
-        title: String(op?.title || arch.categoryLabel).trim().slice(0, 48),
-        omen: String(op?.omen || '林间异象频发，似乎有什么东西正在向旧砖窑逼近……').trim().slice(0, 160),
-        targetLabel: String(op?.targetLabel || '营地外环与关键设施').trim().slice(0, 64),
-        targetLots: Array.isArray(op?.targetLots) ? op.targetLots.slice(0, 4).map(String) : [],
-        severity,
-        maxIntel,
-        countdownSlots: totalSlots,
-        totalSlots,
-        intelLevel: 0,
-        cluesFound: [],
-        eliminatedArchetypes: [],
-        clueBank,
-        counterIds: finalCounters,
-        weaknessText: String(op?.weaknessText || arch.defaultWeakness).trim().slice(0, 180),
-        isCombatThreat: Boolean(op?.isCombatThreat !== undefined ? op.isCombatThreat : arch.isCombatThreat),
-        aiGenerated: Boolean(op?.aiGenerated),
-        spawnedDay: Number(state.clock?.day) || 1,
-        status: 'approaching', // 'approaching' | 'arrived' | 'resolved'
-    };
-    state.threat.lastPlannedDay = Number(state.clock?.day) || 1;
-    return { ok: true, threat: state.threat.active };
-}
-function ensureActiveThreat(state, { sessionId = 'default' } = {}) {
-    if (!state || typeof state !== 'object') return null;
-    if (!state.threat || typeof state.threat !== 'object') state.threat = createInitialThreatState();
-    if (state.threat.active && state.threat.active.status !== 'resolved') return state.threat.active;
-    const plan = generateFallbackThreatPlan(state, { sessionId });
-    applyThreatPlanOp(state, {
-        threatId: plan.id,
-        archetype: plan.archetype,
-        title: plan.title,
-        omen: plan.omen,
-        targetLabel: plan.targetLabel,
-        targetLots: plan.targetLots,
-        severity: plan.severity,
-        maxIntel: plan.maxIntel,
-        countdownSlots: plan.countdownSlots,
-        counterIds: plan.counterIds,
-        weaknessText: plan.weaknessText,
-        isCombatThreat: plan.isCombatThreat,
-        clueBank: plan.clueBank,
-        aiGenerated: false,
-    });
-    return state.threat.active;
-}
-
-// 推进威胁倒计时（每次 clock 推进 deltaSlots 时调用；归零后转为 'arrived' 压境态等待处置）
-function tickThreatCountdown(state, deltaSlots = 1) {
-    const active = state?.threat?.active;
-    if (!active || active.status !== 'approaching') return { arrived: false, threat: active || null };
-    const step = Math.max(0, Number(deltaSlots) || 0);
-    active.countdownSlots = Math.max(0, Math.round((Number(active.countdownSlots) - step) * 100) / 100);
-    if (active.countdownSlots <= 0) {
-        active.countdownSlots = 0;
-        active.status = 'arrived';
-        return { arrived: true, threat: active };
-    }
-    return { arrived: false, threat: active };
-}
-
-// 解锁 1 条迷雾线索（支持动态 maxIntel 1~9；来自 NPC 闲聊 / IGS 事件 / 外勤物证 / 主动侦查）
-function applyThreatClueOp(state, op) {
-    const active = state?.threat?.active;
-    if (!active || active.status === 'resolved') {
-        return { ok: false, reason: 'no-active-threat', message: '当前暂无迫近的未知威胁' };
-    }
-    if (op?.threatId && op.threatId !== active.id) {
-        return { ok: false, reason: 'threat-id-mismatch' };
-    }
-    const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
-    active.maxIntel = maxIntel;
-    const channel = String(op?.channel || 'recon').trim();
-    const sourceName = String(op?.sourceName || '侦查线索').trim().slice(0, 40);
-    const clueKey = String(op?.clueKey || '').trim().slice(0, 64);
-    if (clueKey && active.cluesFound.some((c) => c.clueKey === clueKey)) {
-        return { ok: true, duplicate: true, intelLevel: active.intelLevel, maxIntel, threat: active };
-    }
-    const alreadySameSource = active.cluesFound.some((c) => c.channel === channel && c.sourceName === sourceName && channel === 'npc-chat' && maxIntel <= 3);
-    if (alreadySameSource) {
-        return { ok: true, duplicate: true, intelLevel: active.intelLevel, maxIntel, threat: active };
-    }
-    if (active.intelLevel >= maxIntel) {
-        return { ok: true, maxed: true, intelLevel: maxIntel, maxIntel, threat: active };
-    }
-    const nextIdx = active.intelLevel;
-    const bank = Array.isArray(active.clueBank) ? active.clueBank : [];
-    const bankItem = bank[nextIdx]
-        || bank[nextIdx % Math.max(1, bank.length)]
-        || null;
-    const stageInfoNext = computeIntelStage(active.intelLevel + 1, maxIntel);
-    let fallbackText = `经由${sourceName}进一步核实了迫近威胁的动向（线索 ${active.intelLevel + 1}/${maxIntel}）。`;
-    if (bankItem && !active.cluesFound.some((c) => c.text === bankItem.text)) {
-        fallbackText = bankItem.text;
-    } else if (stageInfoNext.stage >= 3) {
-        fallbackText = `拼合全部线索彻底看穿破绽：${active.weaknessText}`;
-    } else if (stageInfoNext.stage >= 2) {
-        fallbackText = `${sourceName}确认目标直指「${active.targetLabel}」，必须抓紧针对布防！`;
-    }
-    const clueText = String(op?.text || fallbackText).trim().slice(0, 180);
-    active.intelLevel = Math.min(maxIntel, active.intelLevel + 1);
-    const clueEntry = {
-        level: active.intelLevel,
-        maxIntel,
-        channel,
-        sourceName,
-        ...(clueKey ? { clueKey } : {}),
-        text: clueText,
-        day: Number(state.clock?.day) || 1,
-        slotName: state.clock?.slotName || '白天',
-    };
-    active.cluesFound.push(clueEntry);
-
-    appendChronicleEntry(state, {
-        id: `chr_clue_${active.id}_l${active.intelLevel}`,
-        kind: 'event',
-        day: clueEntry.day,
-        slotName: clueEntry.slotName,
-        title: `第${clueEntry.day}天·撕开威胁迷雾 [${active.intelLevel}/${maxIntel}]`,
-        overview: `${sourceName}带回关键线索：${clueText}`,
-        details: clueText,
-        impact: active.intelLevel >= maxIntel
-            ? `已完全识破「${active.title}」弱点，解锁全部针对反制！`
-            : `威胁情报推进至 ${active.intelLevel}/${maxIntel}`,
-        participants: sourceName ? [sourceName] : [],
-        location: state.camp?.name || '据点',
-        outcome: `intel-${active.intelLevel}-of-${maxIntel}`,
-        tags: ['情报线索', '威胁迷雾'],
-    });
-    return { ok: true, intelLevel: active.intelLevel, maxIntel, clue: clueEntry, threat: active };
-}
-
-// 发起实时作业队列任务（反制准备 prep / 设施抢修 repair / 主动侦查 recon）
-function applyCampWorkStartOp(state, config, op) {
-    const camp = state?.camp;
-    if (!camp) return { ok: false, reason: 'camp-missing' };
-    ensureLotsDurability(camp);
-
-    const kind = String(op?.kind || '').trim();
-    const targetId = String(op?.targetId || '').trim();
-    const day = Number(state.clock?.day) || 1;
-    const jobId = String(op?.jobId || `job_${kind}_${targetId}_${day}_${camp.workQueue.length + 1}`).slice(0, 80);
-
-    if (camp.workQueue.some((j) => j && j.status === 'running' && j.kind === kind && j.targetId === targetId)) {
-        return { ok: false, reason: 'work-already-running', message: '该项作业已在进行中' };
-    }
-
-    if (kind === 'prep') {
-        const def = getCounterPrepDef(targetId);
-        if (!def) return { ok: false, reason: 'unknown-counter-prep', message: `未知反制布置：${targetId}` };
-        if (camp.deployedPreps.includes(def.id)) {
-            if (def.instant) {
-                // 即时指令（如静默控噪）支持再次点击关闭
-                camp.deployedPreps = camp.deployedPreps.filter((id) => id !== def.id);
-                return { ok: true, toggledOff: true, prepId: def.id };
-            }
-            return { ok: false, reason: 'prep-already-deployed', message: `「${def.name}」已布置就绪` };
-        }
-        const cost = resolvePrepCost(def.cost, camp, config);
-        for (const [resId, need] of Object.entries(cost)) {
-            if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
-                return { ok: false, reason: 'insufficient-resources', missing: resId, need, message: `资源不足（缺少 ${resId}）` };
-            }
-        }
-        for (const [resId, need] of Object.entries(cost)) {
-            camp.resources[resId] = Math.max(0, Math.round(((Number(camp.resources[resId]) || 0) - need) * 100) / 100);
-        }
-        if (def.instant || def.durationSlots <= 0) {
-            camp.deployedPreps.push(def.id);
-            return { ok: true, instant: true, prepId: def.id, def };
-        }
-        const job = {
-            id: jobId,
-            kind: 'prep',
-            targetId: def.id,
-            label: `布防·${def.name}`,
-            durationSlots: def.durationSlots,
-            progressSlots: 0,
-            status: 'running',
-            startedDay: day,
-        };
-        camp.workQueue.push(job);
-        return { ok: true, job, def };
-    }
-
-    if (kind === 'repair') {
-        const lot = camp.lots?.[targetId];
-        if (!lot || !lot.building) return { ok: false, reason: 'lot-no-building', message: '该地块暂无可检修建筑' };
-        if ((Number(lot.durability) || 100) >= 98) return { ok: false, reason: 'already-intact', message: '该设施状态完好，无需检修' };
-        const cost = resolvePrepCost({ wood: 3, scrap: 2 }, camp, config);
-        for (const [resId, need] of Object.entries(cost)) {
-            if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
-                return { ok: false, reason: 'insufficient-resources', missing: resId, need, message: '抢修需要木材 3、废铁 2' };
-            }
-        }
-        for (const [resId, need] of Object.entries(cost)) {
-            camp.resources[resId] = Math.max(0, Math.round(((Number(camp.resources[resId]) || 0) - need) * 100) / 100);
-        }
-        const job = {
-            id: jobId,
-            kind: 'repair',
-            targetId,
-            label: `抢修·${lot.label || targetId}`,
-            durationSlots: 0.25, // 1.5 小时（现实 30 秒）
-            progressSlots: 0,
-            status: 'running',
-            startedDay: day,
-        };
-        camp.workQueue.push(job);
-        return { ok: true, job };
-    }
-
-    if (kind === 'recon') {
-        const active = state?.threat?.active;
-        if (!active || active.status === 'resolved') return { ok: false, reason: 'no-active-threat', message: '当前无未知威胁需侦查' };
-        const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
-        if (active.intelLevel >= maxIntel) return { ok: false, reason: 'intel-already-full', message: '已完全识破当前威胁，无需继续侦查' };
-        const reconCap = getReconCluesCap(maxIntel);
-        const reconCount = (active.cluesFound || []).filter((c) => c && c.channel === 'recon').length;
-        if (reconCount >= reconCap) {
-            return {
-                ok: false,
-                reason: 'recon-cap-reached',
-                message: '外围浅层踪迹已摸排殆尽，需结合营内实景痕迹、对口设施验看或同伴交谈拼合深层线索',
-            };
-        }
-        const cost = resolvePrepCost({ food: 1, water: 1 }, camp, config);
-        for (const [resId, need] of Object.entries(cost)) {
-            if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
-                return { ok: false, reason: 'insufficient-resources', missing: resId, need, message: '轻装侦查需要携带口粮 1、净水 1' };
-            }
-        }
-        for (const [resId, need] of Object.entries(cost)) {
-            camp.resources[resId] = Math.max(0, Math.round(((Number(camp.resources[resId]) || 0) - need) * 100) / 100);
-        }
-        const job = {
-            id: jobId,
-            kind: 'recon',
-            targetId: active.id,
-            label: '外围侦查·摸排异象',
-            durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
-            progressSlots: 0,
-            status: 'running',
-            startedDay: day,
-            actorName: String(op?.actorName || '营地斥候').slice(0, 32),
-        };
-        camp.workQueue.push(job);
-        return { ok: true, job };
-    }
-
-    return { ok: false, reason: 'unsupported-work-kind', message: `不支持的作业类型：${kind}` };
-}
-
-function finalizeWorkJob(state, job, hooks = {}) {
-    const camp = state?.camp;
-    if (!camp || !job || job.status === 'done') return null;
-    job.status = 'done';
-    job.progressSlots = job.durationSlots;
-
-    if (job.kind === 'prep') {
-        if (!camp.deployedPreps.includes(job.targetId)) {
-            camp.deployedPreps.push(job.targetId);
-        }
-        const def = getCounterPrepDef(job.targetId);
-        appendChronicleEntry(state, {
-            id: `chr_prep_${job.id}`,
-            kind: 'note',
-            day: Number(state.clock?.day) || 1,
-            title: `布防就绪：「${def?.name || job.targetId}」`,
-            overview: `已在据点完成针对性布置「${def?.name || job.targetId}」（${def?.shortTag || ''}）。`,
-            details: def?.description || '',
-            impact: def?.combatBonus || '反制布置已生效',
-            participants: [],
-            location: camp.name || '据点',
-            outcome: 'prep-ready',
-            tags: ['反制布防'],
-        });
-        return { kind: 'prep', targetId: job.targetId, label: def?.name || job.label };
-    }
-
-    if (job.kind === 'repair') {
-        const lot = camp.lots?.[job.targetId];
-        if (lot) {
-            lot.durability = Math.min(100, (Number(lot.durability) || 0) + 45);
-        }
-        return { kind: 'repair', targetId: job.targetId, label: job.label, durability: lot?.durability ?? 100 };
-    }
-
-    if (job.kind === 'recon') {
-        const clueRes = applyThreatClueOp(state, {
-            threatId: job.targetId,
-            channel: 'recon',
-            sourceName: job.actorName || '外围哨探',
-        });
-        return { kind: 'recon', targetId: job.targetId, label: job.label, clueRes };
-    }
-
-    if (job.kind === 'building-use' && typeof hooks.onBuildingUseComplete === 'function') {
-        const useRes = hooks.onBuildingUseComplete(state, job);
-        return { kind: 'building-use', targetId: job.targetId, label: job.label, useRes };
-    }
-
-    return null;
-}
-
-// 显式完工一条作业（供实时进度条到点结算触发确定性 op）
-function applyCampWorkCompleteOp(state, op, hooks = {}) {
-    const camp = state?.camp;
-    if (!camp) return { ok: false, reason: 'camp-missing' };
-    ensureLotsDurability(camp);
-    const jobId = String(op?.jobId || '').trim();
-    const job = camp.workQueue.find((j) => j && j.id === jobId && j.status === 'running');
-    if (!job) return { ok: false, reason: 'work-job-not-found' };
-    const result = finalizeWorkJob(state, job, hooks);
-    camp.workQueue = camp.workQueue.filter((j) => j && j.status === 'running');
-    return { ok: true, result };
-}
-
-// 随手动/实时推进 N 个游戏时段同步推进全部作业队列（确保点「休整 +1」或「结束今日」与现实经过完全等价！）
-function advanceWorkQueueBySlots(state, deltaSlots = 1, hooks = {}) {
-    const camp = state?.camp;
-    if (!camp || !Array.isArray(camp.workQueue) || !camp.workQueue.length) return [];
-    const step = Math.max(0, Number(deltaSlots) || 0);
-    if (step <= 0) return [];
-    const completed = [];
-    for (const job of camp.workQueue) {
-        if (!job || job.status !== 'running') continue;
-        job.progressSlots = Math.round(((Number(job.progressSlots) || 0) + step) * 1000) / 1000;
-        if (job.progressSlots + 1e-6 >= (Number(job.durationSlots) || 0.2)) {
-            const res = finalizeWorkJob(state, job, hooks);
-            if (res) completed.push(res);
-        }
-    }
-    camp.workQueue = camp.workQueue.filter((j) => j && j.status === 'running');
-    return completed;
-}
-
-// 迷雾裁剪后的左上角威胁视图（严格保证 0/N 时绝不剧透威胁真名与弱点！按 1~9 动态线索总量比例揭盲）
-function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSlotRatio = 0, sessionId = 'default' } = {}) {
-    let active = state?.threat?.active;
-    if (!active || active.status === 'resolved') {
-        if (!state?.camp || state.camp.established === false) return null;
-        const previewPlan = generateFallbackThreatPlan(state, { sessionId });
-        active = {
-            ...previewPlan,
-            intelLevel: 0,
-            cluesFound: [],
-            status: 'approaching',
-            _ephemeralPreview: true,
-        };
-    }
-
-    const arch = THREAT_ARCHETYPES[active.archetype] || THREAT_ARCHETYPES.mutant_beasts;
-    const { stage, intelLevel, maxIntel, ratio: intelRatio } = computeIntelStage(active.intelLevel, active.maxIntel || 3);
-    const exactRemainingSlots = active.status === 'arrived'
-        ? 0
-        : Math.max(0, (Number(active.countdownSlots) || 0) - Math.max(0, Math.min(0.99, Number(subSlotRatio) || 0)));
-    const timing = formatSlotsAndRealTime(exactRemainingSlots, dayMs);
-
-    const deployed = Array.isArray(state?.camp?.deployedPreps) ? state.camp.deployedPreps : [];
-    const recommendedIds = Array.isArray(active.counterIds) ? active.counterIds : [];
-    const matchedIds = recommendedIds.filter((id) => deployed.includes(id));
-
-    let displayTitle = '未知威胁迫近';
-    let displaySubtitle = active.omen || '异象频现，尚未查明来者何物……';
-    let urgencyTier = 'normal';
-    if (active.status === 'arrived') urgencyTier = 'arrived';
-    else if (exactRemainingSlots <= 2) urgencyTier = 'critical';
-    else if (exactRemainingSlots <= 4) urgencyTier = 'warn';
-
-    if (stage === 1) {
-        displayTitle = `疑似：${arch.shortCategory}`;
-        displaySubtitle = active.cluesFound?.[active.cluesFound.length - 1]?.text || active.omen;
-    } else if (stage === 2) {
-        displayTitle = `确认：${active.title}`;
-        displaySubtitle = `目标锁定：${active.targetLabel}`;
-    } else if (stage >= 3) {
-        displayTitle = `已识破：${active.title}`;
-        displaySubtitle = active.weaknessText || `目标：${active.targetLabel}`;
-    }
-
-    const reconCap = getReconCluesCap(maxIntel);
-    const reconUsed = (active.cluesFound || []).filter((c) => c && c.channel === 'recon').length;
-    const eliminatedLabels = Array.isArray(active.eliminatedArchetypes)
-        ? active.eliminatedArchetypes.map((id) => THREAT_ARCHETYPES[id]?.shortCategory).filter(Boolean)
-        : [];
-    const hudView = {
-        id: active.id,
-        status: active.status,
-        arrived: active.status === 'arrived',
-        intelStage: stage,
-        intelLevel,
-        maxIntel,
-        intelRatio,
-        displayTitle,
-        displaySubtitle,
-        omen: active.omen,
-        urgencyTier,
-        timing,
-        // 仅在对应情报比例解锁后才向 UI 暴露对应字段
-        revealedCategory: stage >= 1 ? arch.categoryLabel : null,
-        revealedTitle: stage >= 2 ? active.title : null,
-        revealedTarget: stage >= 2 ? active.targetLabel : null,
-        revealedTargetLots: stage >= 2 ? (active.targetLots || []) : [],
-        revealedWeakness: stage >= 3 ? active.weaknessText : null,
-        recommendedPreps: stage >= 1
-            ? recommendedIds.map((id) => {
-                const def = getCounterPrepDef(id);
-                return def ? {
-                    ...def,
-                    deployed: deployed.includes(id),
-                    running: (state?.camp?.workQueue || []).some((j) => j && j.status === 'running' && j.kind === 'prep' && j.targetId === id),
-                } : null;
-            }).filter(Boolean)
-            : [],
-        matchedCount: matchedIds.length,
-        recommendedCount: recommendedIds.length,
-        deployedPreps: [...deployed],
-        cluesFound: [...(active.cluesFound || [])],
-        eliminatedLabels,
-        reconUsed,
-        reconCap,
-        reconRemaining: Math.max(0, reconCap - reconUsed),
-        isCombatThreat: Boolean(active.isCombatThreat),
-        deskMarkerLabel: stage === 0 ? '?' : (stage === 1 ? `${arch.deskIcon}?` : arch.deskIcon),
-        archetype: active.archetype,
-    };
-    hudView.actionLabels = getThreatActionLabels(hudView);
-    return hudView;
-}
-
-// 为 NPC「聊一聊」构造暗藏线索提示词：只有当聊到异常/防务/外界动静时自然吐露并输出 [clue:unlock]
-function buildNpcThreatCluePromptBlock(state, survivor) {
-    const active = state?.threat?.active;
-    if (!active || active.status === 'resolved') return '';
-    const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
-    if (active.intelLevel >= maxIntel) return '';
-    const bank = Array.isArray(active.clueBank) ? active.clueBank : [];
-    const nextClue = bank[active.intelLevel] || bank[active.intelLevel % Math.max(1, bank.length)] || null;
-    const clueHint = nextClue?.text || `关于「${active.title}」瞄准「${active.targetLabel}」的新迹象`;
-    const npcName = survivor?.name || '同伴';
-    return [
-        `【幕后暗线·未知威胁线索（当前进度 ${active.intelLevel}/${maxIntel}；切勿生硬念稿，仅在对话自然涉及外界动静/异常天气/安全防务/近期担忧时由${npcName}按口吻透露）】`,
-        `当前未完全查明的逼近危机异象：${active.omen}`,
-        `你隐约察觉到的关键线索内容：${clueHint}`,
-        `规则：若你在本轮回复中自然向营长透露了上述关键征兆/线索，请在回复最末尾附加隐藏标记 [clue:unlock]（玩家不可见，系统将自动记入威胁情报板）；若只是普通闲聊未谈及安全/异常则不要输出该标记。`,
-    ].join('\n');
-}
-
-__igsDefine(exports, "getCounterPrepDef", () => getCounterPrepDef);
-__igsDefine(exports, "createInitialThreatState", () => createInitialThreatState);
-__igsDefine(exports, "ensureLotsDurability", () => ensureLotsDurability);
-__igsDefine(exports, "clampMaxIntel", () => clampMaxIntel);
-__igsDefine(exports, "computeIntelStage", () => computeIntelStage);
-__igsDefine(exports, "generateFallbackThreatPlan", () => generateFallbackThreatPlan);
-__igsDefine(exports, "getReconCluesCap", () => getReconCluesCap);
-__igsDefine(exports, "getThreatActionLabels", () => getThreatActionLabels);
-__igsDefine(exports, "listZoneThreatTraces", () => listZoneThreatTraces);
-__igsDefine(exports, "applyThreatPlanOp", () => applyThreatPlanOp);
-__igsDefine(exports, "ensureActiveThreat", () => ensureActiveThreat);
-__igsDefine(exports, "tickThreatCountdown", () => tickThreatCountdown);
-__igsDefine(exports, "applyThreatClueOp", () => applyThreatClueOp);
-__igsDefine(exports, "applyCampWorkStartOp", () => applyCampWorkStartOp);
-__igsDefine(exports, "applyCampWorkCompleteOp", () => applyCampWorkCompleteOp);
-__igsDefine(exports, "advanceWorkQueueBySlots", () => advanceWorkQueueBySlots);
-__igsDefine(exports, "getThreatHudView", () => getThreatHudView);
-__igsDefine(exports, "buildNpcThreatCluePromptBlock", () => buildNpcThreatCluePromptBlock);
-__igsDefine(exports, "THREAT_ARCHETYPES", () => THREAT_ARCHETYPES);
-__igsDefine(exports, "SUPPORTED_THREAT_ARCHETYPES", () => SUPPORTED_THREAT_ARCHETYPES);
-__igsDefine(exports, "COUNTER_PREP_CATALOG", () => COUNTER_PREP_CATALOG);
-__igsDefine(exports, "SUPPORTED_COUNTER_PREP_IDS", () => SUPPORTED_COUNTER_PREP_IDS);
-});
-__igsRegister("src/survival/realtime-clock-engine.js", function(module, exports, require) {
-// 现游双向同步统一时钟引擎（纯函数 + 作用域锚点）：
-// 核心规则（2026-12-03 助手终版裁决）：
-// 1. 现实时间与游戏时间按同一把尺子同步推进（默认 现实 10 分钟 = 游戏 1 整天，即 2 分 30 秒 = 1 时段）；
-// 2. 只有存在「正在进行的项目」（建造/升级且有人手、工坊/反制/抢修/侦查队列、或外出委派搜刮）时，才随现实时间推进；
-// 3. 项目全部完工、或左上角「未知威胁倒计时」归零瞬间，自动停表（绝不离线空耗粮水或直接炸家！）；
-// 4. 游戏内手动点击「休整 +1」或「结束今日 (+N)」与现实经过对应时长完全等价；
-// 5. 根据当前时段与段内进度连续计算四段阳光光影（清晨→白天→黄昏→夜晚）。
-// 严禁导入 visual / host / core。
-const { SLOTS_PER_DAY } = require("src/survival/clock.js");
-const { DEFAULT_REALTIME_DAY_MS, clampRealtimeDayMs } = require("src/survival/world-clock-sync.js");
-const REALTIME_ANCHOR_STORAGE_PREFIX = 'igs_surv_rt_clock_anchor_v1:';
-
-function clamp(v, lo, hi) {
-    return Math.min(hi, Math.max(lo, v));
-}
-function formatDurationMmSs(ms) {
-    const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const secs = totalSec % 60;
-    const pad = (n) => String(n).padStart(2, '0');
-    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
-}
-
-// 24 小时游戏时计换算：4 时段 = 24 小时（清晨 06:00 → 正午 12:00 → 黄昏 18:00 → 深夜 00:00 → 次日 06:00）
-// 默认 8 分钟 = 1 游戏日，即现实每 1 秒 = 游戏 3 分钟，每 20 秒 = 游戏 1 小时。
-function computeGameClock24h(clock = {}, subSlotRatio = 0) {
-    const day = Math.max(1, Number(clock?.day) || 1);
-    const rawSlot = Number.isInteger(clock?.slot)
-        ? clock.slot
-        : (Number.isInteger(clock?.slotIndex) ? clock.slotIndex : 0);
-    const slot = ((rawSlot % SLOTS_PER_DAY) + SLOTS_PER_DAY) % SLOTS_PER_DAY;
-    const ratio = clamp(Number(subSlotRatio) || 0, 0, 0.9999);
-    const dayFraction = (slot + ratio) / SLOTS_PER_DAY; // 0.0 (06:00) .. 1.0 (次日 06:00)
-    const elapsedGameMin = Math.floor(dayFraction * 1440);
-    const minutesOfDay = (6 * 60 + elapsedGameMin) % 1440;
-    const hour = Math.floor(minutesOfDay / 60);
-    const minute = minutesOfDay % 60;
-    const pad = (n) => String(n).padStart(2, '0');
-    const hhmm = `${pad(hour)}:${pad(minute)}`;
-    const phaseKey = slot === 0 ? 'morning' : (slot === 1 ? 'noon' : (slot === 2 ? 'dusk' : 'night'));
-    const phaseLabel = hour >= 5 && hour < 11
-        ? '清晨'
-        : (hour >= 11 && hour < 17 ? '正午' : (hour >= 17 && hour < 21 ? '黄昏' : '深夜'));
-    // 表盘角度：06:00 为 0deg，顺时针一圈 360deg 走完 24 小时
-    const dialDeg = Math.round(dayFraction * 360);
-    const dayProgressPct = Math.round(dayFraction * 1000) / 10;
-    return {
-        day,
-        slot,
-        hour,
-        minute,
-        hhmm,
-        phaseKey,
-        phaseLabel,
-        dialDeg,
-        dayProgressPct,
-        dayFraction,
-    };
-}
-function formatSlotsAndRealTime(slots, dayMs = DEFAULT_REALTIME_DAY_MS) {
-    const safeSlots = Math.max(0, Number(slots) || 0);
-    const slotMs = clampRealtimeDayMs(dayMs) / SLOTS_PER_DAY;
-    const totalHours = Math.round(safeSlots * 6 * 10) / 10;
-    const days = Math.floor(totalHours / 24);
-    const remHours = Math.round((totalHours - days * 24) * 10) / 10;
-    let gameText;
-    if (days > 0) {
-        gameText = remHours > 0 ? `${days}天${remHours}小时` : `${days}天`;
-    } else if (totalHours >= 1) {
-        gameText = `${totalHours}小时`;
-    } else {
-        gameText = `${Math.max(15, Math.round(totalHours * 60))}分钟`;
-    }
-    const realText = formatDurationMmSs(safeSlots * slotMs);
-    return {
-        slots: safeSlots,
-        days,
-        remSlots: Math.ceil(safeSlots) % SLOTS_PER_DAY,
-        totalHours,
-        gameText,
-        realText,
-        realMs: Math.round(safeSlots * slotMs),
-    };
-}
-
-// 盘点当前营地所有「正在运行、应驱动现实时间推进」的活跃项目
-function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_MS) {
-    const cleanDayMs = clampRealtimeDayMs(dayMs);
-    const slotMs = cleanDayMs / SLOTS_PER_DAY;
-    const tasks = [];
-    const camp = state?.camp;
-
-    // 1. 有工人值守的建造 / 升级工程（1 游戏日 = 4 时段 = dayMs，按 buildPower 精确折算剩余工期）
-    for (const lot of Object.values(camp?.lots || {})) {
-        const proj = lot?.project;
-        if (!proj) continue;
-        const workers = Array.isArray(proj.workers) ? proj.workers.length : 0;
-        if (workers <= 0) continue; // 缺工停工的工程不驱动实时时钟
-        const buildDays = Math.max(1, Number(proj.buildDays) || 1);
-        const progress = Math.max(0, Number(proj.progress) || 0);
-        const buildPower = Math.max(0.5, Number(proj.buildPower) || 1);
-        const remDays = Math.max(0.25, (buildDays - progress) / buildPower);
-        // 每天跨午夜推进一次 buildDays：准确剩余时段 = 当前日剩余时段 + (ceil(remDays) - 1) * 4
-        const curSlot = Number.isInteger(state?.clock?.slot) ? state.clock.slot : 0;
-        const slotsToNextDawn = Math.max(1, SLOTS_PER_DAY - curSlot);
-        const remBuildDaysInt = Math.max(1, Math.ceil(remDays));
-        const remSlots = slotsToNextDawn + (remBuildDaysInt - 1) * SLOTS_PER_DAY;
-        const totalBuildSlots = Math.max(remSlots, Math.ceil(buildDays / buildPower) * SLOTS_PER_DAY);
-        tasks.push({
-            id: `build:${lot.id}`,
-            kind: proj.kind === 'upgrade' ? 'upgrade' : 'build',
-            lotId: lot.id,
-            label: `${lot.label || lot.id}·${proj.kind === 'upgrade' ? '扩建' : '施工'}`,
-            totalMs: totalBuildSlots * slotMs,
-            remainingMs: remSlots * slotMs,
-            remainingSlots: remSlots,
-            progressRatio: clamp(1 - remSlots / totalBuildSlots, 0, 0.99),
-        });
-    }
-
-    // 2. 工坊 / 反制布置 / 设施抢修 / 主动侦查 实时作业队列（30s ~ 180s+）
-    const queue = Array.isArray(camp?.workQueue) ? camp.workQueue : [];
-    for (const job of queue) {
-        if (!job || job.status !== 'running') continue;
-        const totalSlots = Math.max(0.05, Number(job.durationSlots) || 0.3);
-        const doneSlots = Math.max(0, Number(job.progressSlots) || 0);
-        const remSlots = Math.max(0, totalSlots - doneSlots);
-        if (remSlots <= 1e-6) continue;
-        tasks.push({
-            id: job.id,
-            kind: job.kind || 'prep',
-            targetId: job.targetId || null,
-            label: job.label || job.id,
-            totalMs: Math.round(totalSlots * slotMs),
-            remainingMs: Math.round(remSlots * slotMs),
-            remainingSlots: remSlots,
-            progressRatio: clamp(doneSlots / totalSlots, 0, 0.99),
-        });
-    }
-
-    // 3. 委派外出搜刮小队（不含主线带队等待 AI 的小队）
-    const totalSlotsNow = Number(state?.clock?.totalSlots) || 0;
-    for (const exp of Object.values(state?.expeditions?.byId || {})) {
-        if (!exp || exp.status !== 'active' || exp.mode !== 'delegated') continue;
-        const dueSlot = Number(exp.dueTotalSlots);
-        const remSlots = Number.isFinite(dueSlot)
-            ? Math.max(1, dueSlot - totalSlotsNow)
-            : Math.max(1, Number(exp.travelSlots) || 2);
-        tasks.push({
-            id: `exp:${exp.expId}`,
-            kind: 'expedition',
-            expId: exp.expId,
-            label: `外勤搜刮·${exp.destName || exp.destId || '荒原'}`,
-            totalMs: Math.max(1, Number(exp.travelSlots) || 2) * slotMs,
-            remainingMs: Math.round(remSlots * slotMs),
-            remainingSlots: remSlots,
-            progressRatio: 0.2,
-        });
-    }
-
-    return tasks;
-}
-
-// 核心计算：给定上次 UTC 锚点与当前国际校准 UTC 时间，计算应推进的游戏时段、段内进度与完工项
-// 铁律：无活跃项目 → 0 推进；全部项目完工 或 威胁倒计时归零 → 立即停表截断！
-function computeSyncedRealtimeAdvance({
-    state,
-    anchorUtcMs,
-    nowUtcMs,
-    dayMs = DEFAULT_REALTIME_DAY_MS,
-    carriedSubSlotMs = 0,
-} = {}) {
-    const cleanDayMs = clampRealtimeDayMs(dayMs);
-    const slotMs = cleanDayMs / SLOTS_PER_DAY;
-    const tasks = listActiveRealtimeProjects(state, cleanDayMs);
-
-    if (!tasks.length) {
-        return {
-            active: false,
-            runningCount: 0,
-            tasks: [],
-            rawElapsedMs: 0,
-            effectiveElapsedMs: 0,
-            advanceSlots: 0,
-            nextSubSlotMs: 0,
-            subSlotRatio: 0,
-            completedQueueJobs: [],
-            stoppedBy: 'idle',
-            slotMs,
-            dayMs: cleanDayMs,
-        };
-    }
-
-    const safeAnchor = Number.isFinite(Number(anchorUtcMs)) ? Number(anchorUtcMs) : Number(nowUtcMs) || 0;
-    const safeNow = Math.max(safeAnchor, Number(nowUtcMs) || safeAnchor);
-    const rawElapsedMs = Math.max(0, safeNow - safeAnchor);
-
-    // 停表上限 1：所有正在进行中的项目中最晚结束的那一项（全部做完即停表！）
-    const maxProjectRemainingMs = tasks.reduce((acc, t) => Math.max(acc, t.remainingMs), 0);
-
-    // 停表上限 2：左上角「未知威胁倒计时」归零瞬间自动截断（绝不离线悄无声息炸家！）
-    const activeThreat = state?.threat?.active;
-    const threatCapMs = (activeThreat && activeThreat.status === 'approaching' && Number.isFinite(Number(activeThreat.countdownSlots)))
-        ? Math.max(0, Number(activeThreat.countdownSlots) * slotMs)
-        : Infinity;
-
-    const maxRunnableMs = Math.min(maxProjectRemainingMs, threatCapMs);
-    const effectiveElapsedMs = Math.min(rawElapsedMs, maxRunnableMs);
-
-    let stoppedBy = null;
-    if (rawElapsedMs >= maxRunnableMs && maxRunnableMs >= 0) {
-        stoppedBy = threatCapMs <= maxProjectRemainingMs ? 'threat-due' : 'all-complete';
-    }
-
-    const totalAccumMs = Math.max(0, Number(carriedSubSlotMs) || 0) + effectiveElapsedMs;
-    const advanceSlots = Math.floor(totalAccumMs / slotMs);
-    // 严格保留本时段已走过的游戏分钟数：哪怕短时布防/设施操作刚好完工停表，24小时时计也绝不倒跳回整点！
-    const nextSubSlotMs = Math.round(totalAccumMs % slotMs);
-    const subSlotRatio = clamp(nextSubSlotMs / slotMs, 0, 0.999);
-    const elapsedSlotsFloat = effectiveElapsedMs / slotMs;
-
-    // 找出本轮经过的实时时间内已自然完工的短时作业队列项（30s~90s 无需跨整段即可完工！）
-    const completedQueueJobs = [];
-    const liveTasks = tasks.map((t) => {
-        const remAfter = Math.max(0, t.remainingMs - effectiveElapsedMs);
-        const pct = t.totalMs > 0 ? clamp(1 - remAfter / t.totalMs, 0, 1) : 1;
-        if (t.kind !== 'build' && t.kind !== 'upgrade' && t.kind !== 'expedition' && remAfter <= 50) {
-            completedQueueJobs.push(t.id);
-        }
-        return {
-            ...t,
-            liveRemainingMs: remAfter,
-            liveRemainingText: formatDurationMmSs(remAfter),
-            liveProgressPct: Math.round(pct * 100),
-            doneNow: remAfter <= 50,
-        };
-    });
-
-    return {
-        active: true,
-        runningCount: liveTasks.length,
-        tasks: liveTasks,
-        rawElapsedMs,
-        effectiveElapsedMs,
-        elapsedSlotsFloat,
-        advanceSlots,
-        nextSubSlotMs,
-        subSlotRatio,
-        completedQueueJobs,
-        stoppedBy,
-        slotMs,
-        dayMs: cleanDayMs,
-    };
-}
-
-// 根据当前时段（0..3）与段内进度（0..1）生成四段连续日光与油画氛围光影参数
-function computeSunlightLighting(slot = 0, subSlotRatio = 0) {
-    const safeSlot = Number.isInteger(slot) && slot >= 0 && slot < SLOTS_PER_DAY ? slot : 0;
-    const p = clamp(Number(subSlotRatio) || 0, 0, 1);
-    if (safeSlot === 0) {
-        // 清晨：冷蓝晨雾渐退，斜射金桃色朝阳光柱增强
-        return {
-            phase: 'morning',
-            label: '清晨微曦',
-            sunAngleDeg: Math.round(18 + p * 22),
-            warmth: Number((0.25 + p * 0.28).toFixed(2)),
-            brightness: Number((0.94 + p * 0.12).toFixed(2)),
-            rayOpacity: Number((0.22 + p * 0.18).toFixed(2)),
-            mistOpacity: Number((0.36 - p * 0.18).toFixed(2)),
-            hearthGlow: Number((0.18 - p * 0.1).toFixed(2)),
-            skyTint: 'rgba(244, 198, 134, 0.16)',
-        };
-    }
-    if (safeSlot === 1) {
-        // 白天：明朗废土天光，正午高角度投光
-        return {
-            phase: 'noon',
-            label: '苍白天光',
-            sunAngleDeg: Math.round(52 + p * 24),
-            warmth: Number((0.12 + p * 0.08).toFixed(2)),
-            brightness: Number((1.06 + Math.sin(p * Math.PI) * 0.05).toFixed(2)),
-            rayOpacity: Number((0.16 + Math.sin(p * Math.PI) * 0.08).toFixed(2)),
-            mistOpacity: 0.1,
-            hearthGlow: 0.08,
-            skyTint: 'rgba(222, 232, 240, 0.10)',
-        };
-    }
-    if (safeSlot === 2) {
-        // 黄昏：浓郁铁锈橙红斜阳，火塘暖光渐起
-        return {
-            phase: 'dusk',
-            label: '铁锈残阳',
-            sunAngleDeg: Math.round(140 + p * 26),
-            warmth: Number((0.55 + p * 0.35).toFixed(2)),
-            brightness: Number((0.96 - p * 0.16).toFixed(2)),
-            rayOpacity: Number((0.28 + p * 0.14).toFixed(2)),
-            mistOpacity: Number((0.14 + p * 0.14).toFixed(2)),
-            hearthGlow: Number((0.22 + p * 0.35).toFixed(2)),
-            skyTint: 'rgba(232, 118, 56, 0.24)',
-        };
-    }
-    // 夜晚：普鲁士蓝深宵，火塘余烬呼吸主导视野
-    return {
-        phase: 'night',
-        label: '深宵寒夜',
-        sunAngleDeg: 0,
-        warmth: 0,
-        brightness: 0.88,
-        rayOpacity: 0,
-        mistOpacity: 0.42,
-        hearthGlow: Number((0.76 + Math.sin(p * Math.PI) * 0.14).toFixed(2)),
-        skyTint: 'rgba(18, 34, 58, 0.30)',
-    };
-}
-
-// 作用域持久化：保存当前会话/分支的实时时钟锚点（用于离线重启恢复精确流逝时间）
-function loadRealtimeAnchor(scopeKey, storage = globalThis?.localStorage) {
-    try {
-        if (!storage || typeof storage.getItem !== 'function') return null;
-        const raw = storage.getItem(`${REALTIME_ANCHOR_STORAGE_PREFIX}${String(scopeKey || 'default')}`);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (!Number.isFinite(Number(parsed?.anchorUtcMs))) return null;
-        return {
-            anchorUtcMs: Number(parsed.anchorUtcMs),
-            carriedSubSlotMs: Math.max(0, Number(parsed.carriedSubSlotMs) || 0),
-            lastTotalSlots: Number(parsed.lastTotalSlots) || 0,
-            wasActive: Boolean(parsed.wasActive),
-        };
-    } catch {
-        return null;
-    }
-}
-function saveRealtimeAnchor(scopeKey, data, storage = globalThis?.localStorage) {
-    try {
-        if (!storage || typeof storage.setItem !== 'function') return;
-        storage.setItem(`${REALTIME_ANCHOR_STORAGE_PREFIX}${String(scopeKey || 'default')}`, JSON.stringify({
-            anchorUtcMs: Number(data?.anchorUtcMs) || 0,
-            carriedSubSlotMs: Math.max(0, Number(data?.carriedSubSlotMs) || 0),
-            lastTotalSlots: Number(data?.lastTotalSlots) || 0,
-            wasActive: Boolean(data?.wasActive),
-        }));
-    } catch { /* ignore */ }
-}
-
-__igsDefine(exports, "formatDurationMmSs", () => formatDurationMmSs);
-__igsDefine(exports, "computeGameClock24h", () => computeGameClock24h);
-__igsDefine(exports, "formatSlotsAndRealTime", () => formatSlotsAndRealTime);
-__igsDefine(exports, "listActiveRealtimeProjects", () => listActiveRealtimeProjects);
-__igsDefine(exports, "computeSyncedRealtimeAdvance", () => computeSyncedRealtimeAdvance);
-__igsDefine(exports, "computeSunlightLighting", () => computeSunlightLighting);
-__igsDefine(exports, "loadRealtimeAnchor", () => loadRealtimeAnchor);
-__igsDefine(exports, "saveRealtimeAnchor", () => saveRealtimeAnchor);
-__igsDefine(exports, "REALTIME_ANCHOR_STORAGE_PREFIX", () => REALTIME_ANCHOR_STORAGE_PREFIX);
-});
-__igsRegister("src/survival/world-clock-sync.js", function(module, exports, require) {
-// 国际标准时间（UTC）校准引擎（M1 底座）：
-// 1. 优先对接原生 CORS 国际标准时间源（timeapi.io），附网络往返半程延迟补偿（RTT / 2）；
-// 2. 联网受限时降级读取 SillyTavern 宿主 HTTP HEAD Date 响应头；
-// 3. 引入 performance.now() 单调时钟防篡改锚点：若检测到本机系统时间被手动拨动 > 15s，自动触发重校且禁止时间倒流；
-// 4. 统一管理「现实时间 ↔ 游戏日」换算比例（默认 10 分钟 = 1 游戏日，即 2 分 30 秒 = 1 个时段，支持自由切换）。
-// 严禁导入 visual / host / core。
-const REALTIME_DAY_MS_STORAGE_KEY = 'igs_surv_realtime_day_ms_v2';
-const UTC_ANCHOR_STORAGE_KEY = 'igs_surv_utc_sync_anchor_v1';
-const DEFAULT_REALTIME_DAY_MS = 8 * 60 * 1000; // 默认：现实 8 分钟 = 游戏 1 整天（24 小时；120 秒 / 时段；1 秒 = 3 游戏分钟）
-const REALTIME_DAY_MS_PRESETS = Object.freeze([
-    { id: 'fast', label: '4 分钟 / 天', dayMs: 4 * 60 * 1000 },
-    { id: 'standard', label: '8 分钟 / 天', dayMs: 8 * 60 * 1000 },
-    { id: 'relaxed', label: '10 分钟 / 天', dayMs: 10 * 60 * 1000 },
-    { id: 'slow', label: '15 分钟 / 天', dayMs: 15 * 60 * 1000 },
-]);
-
-const PRIMARY_UTC_ENDPOINT = 'https://timeapi.io/api/Time/current/zone?timeZone=UTC';
-const SYNC_TIMEOUT_MS = 3500;
-const RESYNC_INTERVAL_MS = 8 * 60 * 1000;
-const CLOCK_TAMPER_THRESHOLD_MS = 15 * 1000;
-
-function safeStorageGet(storage, key) {
-    try { return storage && typeof storage.getItem === 'function' ? storage.getItem(key) : null; }
-    catch { return null; }
-}
-
-function safeStorageSet(storage, key, value) {
-    try { if (storage && typeof storage.setItem === 'function') storage.setItem(key, value); }
-    catch { /* ignore quota */ }
-}
-function clampRealtimeDayMs(rawMs) {
-    const num = Number(rawMs);
-    if (!Number.isFinite(num)) return DEFAULT_REALTIME_DAY_MS;
-    return Math.min(60 * 60 * 1000, Math.max(60 * 1000, Math.round(num)));
-}
-function readRealtimeDayMs(storage = globalThis?.localStorage) {
-    const raw = safeStorageGet(storage, REALTIME_DAY_MS_STORAGE_KEY);
-    if (!raw) return DEFAULT_REALTIME_DAY_MS;
-    return clampRealtimeDayMs(Number(raw));
-}
-function writeRealtimeDayMs(dayMs, storage = globalThis?.localStorage) {
-    const clean = clampRealtimeDayMs(dayMs);
-    safeStorageSet(storage, REALTIME_DAY_MS_STORAGE_KEY, String(clean));
-    return clean;
-}
-
-function parseUtcIso(raw) {
-    const text = String(raw || '').trim();
-    if (!text) return null;
-    // timeapi.io 有时返回不含尾部 Z 的 UTC dateTime（如 "2026-12-03T01:30:12.123456"）
-    const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text) ? text : `${text}Z`;
-    const parsed = Date.parse(normalized);
-    return Number.isFinite(parsed) && parsed > 1_600_000_000_000 ? parsed : null;
-}
-
-async function fetchWithTimeout(fetchImpl, url, opts = {}, timeoutMs = SYNC_TIMEOUT_MS) {
-    if (typeof fetchImpl !== 'function') throw new Error('fetch-unavailable');
-    const hasAbort = typeof AbortController === 'function';
-    const ctrl = hasAbort ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch { /* ignore */ } }, timeoutMs) : null;
-    try {
-        return await fetchImpl(url, {
-            ...opts,
-            cache: 'no-store',
-            ...(ctrl ? { signal: ctrl.signal } : {}),
-        });
-    } finally {
-        if (timer) clearTimeout(timer);
-    }
-}
-function createWorldClockSync({
-    fetchImpl = typeof fetch === 'function' ? fetch.bind(globalThis) : null,
-    storage = globalThis?.localStorage || null,
-    nowLocal = () => Date.now(),
-    perfNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0),
-    primaryUrl = PRIMARY_UTC_ENDPOINT,
-    hostFallbackUrl = '/',
-    timeoutMs = SYNC_TIMEOUT_MS,
-} = {}) {
-    let offsetMs = 0;
-    let source = 'local-unverified';
-    let lastSyncedPerfMs = perfNow();
-    let lastSyncedLocalMs = nowLocal();
-    let lastSyncedUtcMs = lastSyncedLocalMs;
-    let maxObservedUtcMs = lastSyncedLocalMs;
-    let syncPromise = null;
-    let dayMs = readRealtimeDayMs(storage);
-
-    // 恢复上次已持久化的国际校准锚点（用于离线重启瞬间保持偏移与防倒退下界）
-    try {
-        const saved = safeStorageGet(storage, UTC_ANCHOR_STORAGE_KEY);
-        if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Number.isFinite(Number(parsed?.offsetMs)) && Math.abs(Number(parsed.offsetMs)) < 365 * 86400 * 1000) {
-                offsetMs = Number(parsed.offsetMs);
-            }
-            if (Number.isFinite(Number(parsed?.maxObservedUtcMs))) {
-                maxObservedUtcMs = Math.max(maxObservedUtcMs, Number(parsed.maxObservedUtcMs));
-            }
-            if (typeof parsed?.source === 'string' && parsed.source) {
-                source = `${parsed.source}:cached`;
-            }
-        }
-    } catch { /* ignore malformed cache */ }
-
-    function persistAnchor() {
-        safeStorageSet(storage, UTC_ANCHOR_STORAGE_KEY, JSON.stringify({
-            offsetMs,
-            maxObservedUtcMs,
-            source: source.replace(/:cached$/, ''),
-            updatedAt: nowLocal(),
-        }));
-    }
-
-    function applyRemoteSample(remoteUtcMs, sampleSource) {
-        const localNow = nowLocal();
-        const perf = perfNow();
-        offsetMs = Math.round(remoteUtcMs - localNow);
-        source = sampleSource;
-        lastSyncedPerfMs = perf;
-        lastSyncedLocalMs = localNow;
-        lastSyncedUtcMs = Math.round(remoteUtcMs);
-        maxObservedUtcMs = Math.max(maxObservedUtcMs, lastSyncedUtcMs);
-        persistAnchor();
-        return {
-            ok: true,
-            utcMs: lastSyncedUtcMs,
-            offsetMs,
-            source,
-        };
-    }
-
-    async function sync({ force = false } = {}) {
-        const perf = perfNow();
-        if (!force && source && !source.startsWith('local') && !source.endsWith(':cached')
-            && (perf - lastSyncedPerfMs) < RESYNC_INTERVAL_MS) {
-            return { ok: true, utcMs: nowUtcMs(), offsetMs, source, cached: true };
-        }
-        if (syncPromise) return syncPromise;
-
-        syncPromise = (async () => {
-            // Tier 1: 国际标准时间源 timeapi.io（原生 CORS + RTT 半程补偿）
-            if (fetchImpl && primaryUrl) {
-                try {
-                    const t0 = perfNow();
-                    const res = await fetchWithTimeout(fetchImpl, primaryUrl, { method: 'GET' }, timeoutMs);
-                    const t1 = perfNow();
-                    if (res && res.ok) {
-                        const data = await res.json();
-                        const rawMs = Number.isFinite(Number(data?.unixTime))
-                            ? Number(data.unixTime) * 1000
-                            : parseUtcIso(data?.dateTime);
-                        if (rawMs) {
-                            const rttHalf = Math.max(0, Math.min(2000, Math.round((t1 - t0) / 2)));
-                            return applyRemoteSample(rawMs + rttHalf, 'utc-timeapi');
-                        }
-                    }
-                } catch { /* fall through to Tier 2 */ }
-            }
-
-            // Tier 2: SillyTavern 同源服务器 HTTP Date 头（离线/无外网时仍可防本机前端改表）
-            if (fetchImpl && hostFallbackUrl) {
-                try {
-                    const t0 = perfNow();
-                    const res = await fetchWithTimeout(fetchImpl, hostFallbackUrl, { method: 'HEAD' }, Math.min(2500, timeoutMs));
-                    const t1 = perfNow();
-                    const dateHdr = res?.headers?.get?.('date') || res?.headers?.get?.('Date');
-                    const parsed = dateHdr ? Date.parse(dateHdr) : NaN;
-                    if (Number.isFinite(parsed) && parsed > 1_600_000_000_000) {
-                        const rttHalf = Math.max(0, Math.min(2000, Math.round((t1 - t0) / 2)));
-                        return applyRemoteSample(parsed + rttHalf, 'host-http-date');
-                    }
-                } catch { /* fall through to Tier 3 */ }
-            }
-
-            // Tier 3: 单调保护的本地降级（不阻断离线游玩）
-            const fallbackUtc = nowUtcMs();
-            return {
-                ok: false,
-                utcMs: fallbackUtc,
-                offsetMs,
-                source,
-                reason: 'utc-network-unavailable',
-            };
-        })().finally(() => {
-            syncPromise = null;
-        });
-
-        return syncPromise;
-    }
-
-    function detectClockTamper() {
-        const perfDelta = Math.max(0, perfNow() - lastSyncedPerfMs);
-        const localDelta = nowLocal() - lastSyncedLocalMs;
-        return Math.abs(localDelta - perfDelta) > CLOCK_TAMPER_THRESHOLD_MS;
-    }
-
-    function nowUtcMs() {
-        const localNow = nowLocal();
-        const perfDelta = Math.max(0, perfNow() - lastSyncedPerfMs);
-        const localDelta = localNow - lastSyncedLocalMs;
-        let candidate;
-        // 若本机时间相对 performance.now() 异常跳变（用户改系统时间或休眠唤醒），优先以单调增量推算并后台触发重校
-        if (Math.abs(localDelta - perfDelta) > CLOCK_TAMPER_THRESHOLD_MS) {
-            candidate = Math.round(lastSyncedUtcMs + perfDelta);
-            if (!syncPromise && fetchImpl) {
-                void sync({ force: true }).catch(() => {});
-            }
-        } else {
-            candidate = Math.round(localNow + offsetMs);
-        }
-        // 严格单调不倒退
-        if (candidate < maxObservedUtcMs) {
-            candidate = maxObservedUtcMs;
-        } else {
-            maxObservedUtcMs = candidate;
-        }
-        return candidate;
-    }
-
-    function getDayMs() {
-        return dayMs;
-    }
-
-    function setDayMs(nextMs) {
-        dayMs = writeRealtimeDayMs(nextMs, storage);
-        return dayMs;
-    }
-
-    function getStatus() {
-        return {
-            utcMs: nowUtcMs(),
-            offsetMs,
-            source,
-            verified: source === 'utc-timeapi' || source === 'host-http-date',
-            tamperDetected: detectClockTamper(),
-            dayMs,
-            slotMs: Math.round(dayMs / 4),
-        };
-    }
-
-    return {
-        sync,
-        nowUtcMs,
-        getDayMs,
-        setDayMs,
-        getStatus,
-        detectClockTamper,
-    };
-}
-
-__igsDefine(exports, "clampRealtimeDayMs", () => clampRealtimeDayMs);
-__igsDefine(exports, "readRealtimeDayMs", () => readRealtimeDayMs);
-__igsDefine(exports, "writeRealtimeDayMs", () => writeRealtimeDayMs);
-__igsDefine(exports, "createWorldClockSync", () => createWorldClockSync);
-__igsDefine(exports, "REALTIME_DAY_MS_STORAGE_KEY", () => REALTIME_DAY_MS_STORAGE_KEY);
-__igsDefine(exports, "UTC_ANCHOR_STORAGE_KEY", () => UTC_ANCHOR_STORAGE_KEY);
-__igsDefine(exports, "DEFAULT_REALTIME_DAY_MS", () => DEFAULT_REALTIME_DAY_MS);
-__igsDefine(exports, "REALTIME_DAY_MS_PRESETS", () => REALTIME_DAY_MS_PRESETS);
-});
 __igsRegister("src/survival/zone-map-engine.js", function(module, exports, require) {
 // 动态多区域连通营地拓扑引擎（纯函数，无宿主/UI 依赖）。
 // 核心设计：
@@ -112545,6 +112898,8 @@ const { resolveCampResourceId } = require("src/survival/survivor-engine.js");
 const { spawnWastelandVisitor } = require("src/survival/expedition-planner.js");
 const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
 const { applyAutonomousEventResolution, evaluateAutonomousEventHandling } = require("src/survival/camp-npc-autonomy.js");
+const { applyThreatClueOp } = require("src/survival/threat-intel-engine.js");
+const { resolveProtagonistStatScore, runCampSkillCheck } = require("src/survival/camp-skill-check.js");
 function hashFnv1a(str) {
     let h = 2166136261 >>> 0;
     const text = String(str ?? '');
@@ -112619,9 +112974,17 @@ const URGENT_TEMPLATES = Object.freeze([
             },
             {
                 id: 'silent_watch',
-                label: '静默暗哨记录动向',
-                desc: '零消耗 → 摸清敌情，下次袭击威胁 -2',
+                label: '静默暗哨追踪动向',
+                desc: '感知判定 → 摸清外围异动并挖出逼近线索，下次袭击威胁 -2',
                 effects: { morale: 1, raidWeaken: 2 },
+                check: {
+                    stat: 'wis',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '伏在墙影中听清了外围异动来路，顺藤摸瓜拼出一条逼近危机的关键线索。',
+                    failOutcomeText: '夜风灌耳、废墟影子晃成一片，蹲了半晌只见黑影缩回暗处，没能辨明来者底细。',
+                    failEffects: { morale: -1 },
+                },
             },
         ],
     },
@@ -112703,10 +113066,18 @@ const URGENT_TEMPLATES = Object.freeze([
             },
             {
                 id: 'bribe_intel',
-                label: '抛粮套取主攻路线',
-                desc: '口粮 -3 → 摸清进攻路线，下次袭击威胁 -5',
+                label: '周旋套取外围风声',
+                desc: '口粮 -3 · 魅力判定 → 摸清进攻路线并套出逼近危机线索',
                 cost: { food: 3 },
-                effects: { raidWeaken: 5, morale: -1 },
+                effects: { raidWeaken: 5, morale: 1 },
+                check: {
+                    stat: 'cha',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '几句软硬兼施的话把探子绕得漏了口风，说出了荒原近期异动的要害风声。',
+                    failOutcomeText: '探子拎着干粮嬉皮笑脸胡扯了几句空话便溜之大吉，什么实底都没套着。',
+                    failEffects: { morale: -2 },
+                },
             },
         ],
     },
@@ -112847,9 +113218,17 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
         choices: [
             {
                 id: 'listen_warm',
-                label: '耐心倾听并安抚',
-                desc: '零消耗 → 对方好感 +5、营地士气 +3',
+                label: '察言观色顺藤追问',
+                desc: '感知判定 → 稳住情绪、好感 +5，并听出对方察觉到的营外异常线索',
                 effects: { favorDelta: 5, morale: 3 },
+                check: {
+                    stat: 'wis',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '顺着对方欲言又止的细节细细追问，果然听出了外围逼近危机的蛛丝马迹。',
+                    failOutcomeText: '对方只是长叹了口气，把心事又咽回肚里，只道最近风头不对，没说出具体眉目。',
+                    failEffects: { favorDelta: 2, morale: 1 },
+                },
             },
             {
                 id: 'toast_water',
@@ -112876,9 +113255,17 @@ const ANOMALY_TEMPLATES = Object.freeze([
         choices: [
             {
                 id: 'decode_raider',
-                label: '破译铁锈帮加密频段',
-                desc: '零消耗 → 摸清动向，下次袭击威胁 -4、士气 +2',
+                label: '精细调频破译信号',
+                desc: '智力判定 → 破译杂音中的方位与警讯，挖出逼近线索',
                 effects: { raidWeaken: 4, morale: 2 },
+                check: {
+                    stat: 'int',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '反复校准电容旋钮后，从电流爆音里截获了一段指向营地周边的清晰告警线索。',
+                    failOutcomeText: '旋钮刚转过半格，老旧电容便滋啦烧断一截，电台只剩尖锐白噪，没能译出内容。',
+                    failEffects: { morale: -1 },
+                },
             },
             {
                 id: 'broadcast_beacon',
@@ -112922,10 +113309,18 @@ const ANOMALY_TEMPLATES = Object.freeze([
             },
             {
                 id: 'buy_intel',
-                label: '用口粮买下铁锈帮情报',
-                desc: '口粮 -2 → 下次袭击威胁 -5、士气 +2',
+                label: '老练议价套取荒原情报',
+                desc: '口粮 -2 · 魅力判定 → 套出外围逼近线索，下次袭击威胁 -5',
                 cost: { food: 2 },
                 effects: { raidWeaken: 5, morale: 2 },
+                check: {
+                    stat: 'cha',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '行商见你懂行，压低嗓门把沿途见到的异象与动向一五一十透给了你。',
+                    failOutcomeText: '行商收了口粮只含糊嘟囔了几句路况，转身背起箱子走了，没换到多少真情报。',
+                    failEffects: { raidWeaken: 1 },
+                },
             },
         ],
     },
@@ -112942,9 +113337,15 @@ const ANOMALY_TEMPLATES = Object.freeze([
         choices: [
             {
                 id: 'pry_supplies',
-                label: '撬开取出罐头与金属件',
-                desc: '零消耗 → 废铁 +4、口粮 +3',
+                label: '巧手撬锁取出整箱补给',
+                desc: '敏捷判定 → 无损撬出废铁 +4、口粮 +3',
                 effects: { resources: { scrap: 4, food: 3 } },
+                check: {
+                    stat: 'dex',
+                    dc: 11,
+                    failOutcomeText: '撬棍一滑震落了半块碎砖，好几罐旧罐头被砸瘪漏气，只抢出一点废铁。',
+                    failEffects: { resources: { scrap: 2 } },
+                },
             },
             {
                 id: 'salvage_grenade',
@@ -113254,8 +113655,39 @@ function applyEventResolveOp(state, config, op, ctx = {}) {
         impactBits.push(`${resDefs.get(resKey)?.name || resKey}-${need}`);
     }
 
-    // 2. 结算收益与后果
-    const eff = choice.effects || {};
+    // 2. 属性过判定（若该选项需要过属性判定：通过拿完整收益+潜在线索，失手走受挫后果）
+    let checkOutcome = null;
+    let clueUnlocked = false;
+    let clueTextUnlocked = '';
+    if (choice.check && typeof choice.check === 'object') {
+        const day = Number(state.clock?.day) || ev.day || 1;
+        const score = resolveProtagonistStatScore(state, choice.check.stat, ctx?.getAbilityScore || null);
+        const npcBonus = (ev.npcId && choice.check.stat === 'cha')
+            ? ((Number(state.survivors?.byId?.[ev.npcId]?.dims?.好感) || 0) >= 35 ? 2 : 0)
+            : 0;
+        const resCheck = runCampSkillCheck({
+            stat: choice.check.stat,
+            dc: Number(choice.check.dc) || 12,
+            score,
+            bonus: npcBonus,
+            seed: `${ctx?.sessionId || state.startConfig?.seed || 'default'}|evchk|${day}|${ev.id}|${choice.id}`,
+        });
+        checkOutcome = {
+            passed: resCheck.passed,
+            tier: resCheck.tier,
+            stat: resCheck.stat,
+            statLabel: resCheck.statLabel,
+            outcomeBadge: resCheck.outcomeBadge,
+            clueUnlocked: false,
+            clueText: '',
+        };
+    }
+
+    // 3. 结算收益与后果（过判定失手则采用 failEffects）
+    const checkFailed = Boolean(checkOutcome && !checkOutcome.passed);
+    const eff = checkFailed
+        ? (choice.check?.failEffects && typeof choice.check.failEffects === 'object' ? choice.check.failEffects : { morale: -1 })
+        : (choice.effects || {});
     for (const [rawKey, rawDelta] of Object.entries(eff.resources || {})) {
         const delta = Number(rawDelta) || 0;
         if (delta === 0) continue;
@@ -113317,20 +113749,52 @@ function applyEventResolveOp(state, config, op, ctx = {}) {
         }
     }
 
+    // 4. 过判定成功且该选项可挖出压境线索时，自动入账 1 条真实威胁线索
+    if (!checkFailed && choice.check?.grantsThreatClue) {
+        const activeThreat = state.threat?.active;
+        if (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < activeThreat.maxIntel) {
+            const nextBank = activeThreat.clueBank?.[activeThreat.intelLevel];
+            const clueText = String(nextBank?.text || choice.check.clueText || '在事件现场顺藤摸瓜挖出一条压境威胁线索。').trim();
+            const cRes = applyThreatClueOp(state, {
+                v: 1,
+                op: 'threat-clue',
+                threatId: activeThreat.id,
+                channel: 'event-check',
+                clueKey: `ev_chk:${activeThreat.id}:${ev.id}:${choice.id}`,
+                sourceName: ev.badgeLabel || ev.title || '事件探查',
+                text: clueText,
+            });
+            if (cRes.ok && !cRes.duplicate) {
+                clueUnlocked = true;
+                clueTextUnlocked = clueText;
+                if (checkOutcome) {
+                    checkOutcome.clueUnlocked = true;
+                    checkOutcome.clueText = clueText;
+                }
+                impactBits.push(`查获威胁线索 (${activeThreat.intelLevel}/${activeThreat.maxIntel})`);
+            }
+        }
+    }
+
     ev.status = 'resolved';
     ev.resolution = choice.label;
     ev.chosenId = choice.id;
-    ev.outcomeText = String(choice.outcomeText || '').trim();
+    ev.checkOutcome = checkOutcome;
+    const baseOutcomeText = checkFailed
+        ? String(choice.check?.failOutcomeText || `尝试「${choice.label}」时未能如愿，只得草草收场。`).trim()
+        : String(choice.outcomeText || (clueUnlocked ? clueTextUnlocked : '')).trim();
+    ev.outcomeText = baseOutcomeText;
     state.events.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
 
-    const impactText = impactBits.join('、') || '稳妥处置';
+    const impactText = impactBits.join('、') || (checkFailed ? '无功而返' : '稳妥处置');
     const day = state.clock?.day || ev.day || 1;
-    const summaryLine = `[事件决策] ${ev.title} → 「${choice.label}」（${impactText}）`;
+    const checkSummaryTag = checkOutcome ? `[${checkOutcome.outcomeBadge}] ` : '';
+    const summaryLine = `[事件决策] ${checkSummaryTag}${ev.title} → 「${choice.label}」（${impactText}）`;
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(summaryLine);
 
-    const detailBody = choice.outcomeText
-        ? `${choice.outcomeText} 决策变动：${impactText}。`
+    const detailBody = baseOutcomeText
+        ? `${baseOutcomeText} 决策变动：${impactText}。`
         : `${ev.summary || ev.title} 决策结果：${impactText}。`;
 
     appendChronicleEntry(state, {
@@ -113339,17 +113803,17 @@ function applyEventResolveOp(state, config, op, ctx = {}) {
         day,
         slotName: state.clock?.slotName || '',
         title: `第${day}天·处置「${ev.badgeLabel || ev.title}」`,
-        overview: `面对「${ev.title}」，营长当机立断选择「${choice.label}」。`,
+        overview: `面对「${ev.title}」，营长当机立断选择「${choice.label}」${checkOutcome ? `（${checkOutcome.outcomeBadge}）` : ''}。`,
         details: detailBody,
         impact: impactText,
         participants: [ev.npcName, spawnedVisitor?.name].filter(Boolean),
         location: camp?.name || '据点',
-        outcome: 'resolved',
-        tags: ['即时决策', ev.kind === 'urgent' ? '突发险情' : (ev.kind === 'npc_visit' ? '同伴往来' : '营地事件')],
+        outcome: checkFailed ? 'check_failed' : 'resolved',
+        tags: ['即时决策', ...(checkOutcome ? [checkOutcome.outcomeBadge] : []), ev.kind === 'urgent' ? '突发险情' : (ev.kind === 'npc_visit' ? '同伴往来' : '营地事件')],
         source: ev.aiGenerated ? 'ai-director-event' : 'special-event',
     });
 
-    return { ok: true, event: ev, choice, impactText, outcomeText: ev.outcomeText, spawnedVisitor };
+    return { ok: true, event: ev, choice, impactText, outcomeText: ev.outcomeText, spawnedVisitor, checkOutcome };
 }
 
 // 注入 AI 静默导演预生成的动态事件（确定性落盘，可无缝替代当日尚未触碰的静态占位事件）
@@ -115276,6 +115740,7 @@ const { applyThreatClueOp, ensureLotsDurability } = require("src/survival/threat
 const { formatSlotsAndRealTime } = require("src/survival/realtime-clock-engine.js");
 const { DEFAULT_REALTIME_DAY_MS } = require("src/survival/world-clock-sync.js");
 const { applyClockOp } = require("src/survival/clock.js");
+const { previewCampSkillCheck, resolveProtagonistStatScore, runCampSkillCheck } = require("src/survival/camp-skill-check.js");
 // 威胁原型 ↔ 设施实地排查对应矩阵（推理排除法：查错方向给排除结论不白送线索，查对方向给真线索！）
 const FACILITY_DEDUCTION_MATRIX = Object.freeze({
     test_water: {
@@ -115360,7 +115825,8 @@ const BUILDING_USE_CATALOG = Object.freeze({
             cost: { food: 2, water: 1 },
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 1,
-            desc: '趁炉火正旺炖一锅浓汤，全员下场作战时更扛揍。',
+            check: { stat: 'wis', dc: 11 },
+            desc: '趁炉火正旺炖一锅浓汤，火候到位可让全员下场作战更扛揍。',
         },
         {
             id: 'gather_kindling',
@@ -115389,7 +115855,8 @@ const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.167, // 1 小时（现实 20 秒）
             dailyLimit: 1,
-            desc: '摸摸被褥潮气与风缝，判断营内是否有霜寒或隐患。',
+            check: { stat: 'wis', dc: 11 },
+            desc: '细摸被褥潮气与风缝，凭眼力判断营内是否有霜寒或隐患。',
         },
     ]),
     well: Object.freeze([
@@ -115409,7 +115876,8 @@ const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.167, // 1 小时（现实 20 秒）
             dailyLimit: 1,
-            desc: '舀一瓢井水闻味验色，排查酸雨沉降与水源污染。',
+            check: { stat: 'int', dc: 11 },
+            desc: '舀一瓢井水闻味验色，化验排查酸雨沉降与水源污染。',
         },
     ]),
     garden: Object.freeze([
@@ -115429,6 +115897,7 @@ const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.167, // 1 小时（现实 20 秒）
             dailyLimit: 1,
+            check: { stat: 'wis', dc: 11 },
             desc: '蹲下察看土面抓痕、酸斑与霜迹，判断逼近危机类型。',
         },
     ]),
@@ -115440,7 +115909,8 @@ const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 1,
-            desc: '翻拣角落堆着的残木与锈铁件，剔出趁手好料。',
+            check: { stat: 'dex', dc: 11 },
+            desc: '翻拣角落堆着的残木与锈铁件，手稳便能剔出整块好料。',
         },
         {
             id: 'sharpen_tools',
@@ -115460,6 +115930,7 @@ const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 1,
+            check: { stat: 'int', dc: 11 },
             desc: '把工坊台面散落的螺母铁片重新归类入库。',
         },
         {
@@ -115481,7 +115952,8 @@ const BUILDING_USE_CATALOG = Object.freeze({
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 2,
             requiresWounded: true,
-            desc: '用干净敷料替负伤同伴重新清创上药。',
+            check: { stat: 'int', dc: 12 },
+            desc: '用干净敷料替负伤同伴重新清创上药，手法稳妥可彻底愈合。',
         },
         {
             id: 'audit_meds',
@@ -115501,6 +115973,7 @@ const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.333, // 2 小时（现实 40 秒）
             dailyLimit: 1,
+            check: { stat: 'wis', dc: 11 },
             desc: '顺着墙垛走一圈，竖耳细听围墙外的荒原动静。',
         },
         {
@@ -115521,6 +115994,7 @@ const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.333, // 2 小时（现实 40 秒）
             dailyLimit: 1,
+            check: { stat: 'wis', dc: 11 },
             desc: '爬上瞭望台举起望远镜，扫视远方旧国道与雾线。',
         },
         {
@@ -115541,7 +116015,7 @@ function ensureBuildingUseLog(camp) {
     }
     return camp.buildingUseLog;
 }
-function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALTIME_DAY_MS } = {}) {
+function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALTIME_DAY_MS, getAbilityScore = null } = {}) {
     const camp = state?.camp;
     const lot = camp?.lots?.[lotId];
     if (!lot || !lot.building) return null;
@@ -115553,6 +116027,8 @@ function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALTIME_DAY
     const log = camp?.buildingUseLog || {};
     const runningQueue = Array.isArray(camp?.workQueue) ? camp.workQueue.filter((j) => j && j.status === 'running') : [];
     const activeLeadBuildingUseJob = runningQueue.find((j) => j.kind === 'building-use') || null;
+    const stationedBonus = Array.isArray(lot.workers) && lot.workers.length > 0 ? 1 : 0;
+    const levelBonus = (Number(lot.building.level) || 1) >= 2 ? 1 : 0;
     const woundedMembers = Object.values(state?.survivors?.byId || {}).filter(
         (s) => s && s.status === 'member' && Array.isArray(s.wounds) && s.wounds.length > 0,
     );
@@ -115578,10 +116054,19 @@ function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALTIME_DAY
         const afford = hasEnoughResources(camp.resources, resolvedCost);
         const blockedByNoWounded = Boolean(a.requiresWounded && woundedMembers.length === 0);
         const timing = formatSlotsAndRealTime(Number(a.durationSlots) || 0.167, dayMs);
+        const checkPreview = a.check
+            ? previewCampSkillCheck({
+                stat: a.check.stat,
+                dc: a.check.dc,
+                score: resolveProtagonistStatScore(state, a.check.stat, getAbilityScore),
+                bonus: stationedBonus + levelBonus,
+            })
+            : null;
         return {
             ...a,
             cost: resolvedCost,
             timing,
+            checkPreview,
             usedToday,
             limit,
             exhausted,
@@ -115662,20 +116147,25 @@ function applyBuildingUseWorkStart(state, config, op = {}) {
     camp.workQueue.push(job);
     return { ok: true, job, action: act, bName };
 }
-function completeTimedBuildingUseJob(state, config, job) {
+function completeTimedBuildingUseJob(state, config, job, { getAbilityScore = null, sessionId = 'default' } = {}) {
     if (!job || !job.lotId || !job.actionId) return { ok: false, reason: 'invalid-job' };
     return applyBuildingUseOp(state, config, {
         lotId: job.lotId,
         actionId: job.actionId,
         targetSurvivorId: job.targetSurvivorId || undefined,
-    }, { skipCostDeduction: true, fromTimedWork: true });
+    }, { skipCostDeduction: true, fromTimedWork: true, getAbilityScore, sessionId });
 }
-function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction = false, fromTimedWork = false } = {}) {
+function applyBuildingUseOp(
+    state,
+    config,
+    op = {},
+    { skipCostDeduction = false, fromTimedWork = false, getAbilityScore = null, sessionId = 'default' } = {},
+) {
     const camp = state?.camp;
     if (!camp) return { ok: false, reason: 'no-camp' };
     const lotId = String(op.lotId || '').trim();
     const actionId = String(op.actionId || '').trim();
-    const view = getBuildingUseView(state, config, lotId);
+    const view = getBuildingUseView(state, config, lotId, { getAbilityScore });
     if (!view) return { ok: false, reason: 'lot-not-built', message: '该处尚无可用设施。' };
 
     const act = view.actions.find((a) => a.id === actionId);
@@ -115693,6 +116183,19 @@ function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction = false,
     const prev = log[key];
     log[key] = { day: curDay, count: (prev && prev.day === curDay ? prev.count : 0) + 1 };
 
+    const stationedBonus = view.stationedIds.length > 0 ? 1 : 0;
+    const levelBonus = view.level >= 2 ? 1 : 0;
+    const checkResult = act.check
+        ? runCampSkillCheck({
+            stat: act.check.stat,
+            dc: act.check.dc,
+            score: resolveProtagonistStatScore(state, act.check.stat, getAbilityScore),
+            bonus: stationedBonus + levelBonus,
+            seed: `${sessionId}|buse|${curDay}|${lotId}|${actionId}|${log[key].count}`,
+        })
+        : null;
+    const checkPassed = !checkResult || checkResult.passed;
+
     let message = `${act.label}完成。`;
     let clueFound = false;
 
@@ -115700,9 +116203,15 @@ function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction = false,
         camp.morale = Math.min(100, (Number(camp.morale) || 60) + 4);
         message = '炉火重新旺了起来，大伙的士气回暖（士气 +4）。';
     } else if (actionId === 'simmer_soup') {
-        camp.battleBuff = { id: 'hot_meal', name: '热汤补给', hpBonus: 12, shieldBonus: 6, source: 'hearth' };
-        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
-        message = '热汤分到每个人手里，下场作战全员获得热餐增益。';
+        if (checkPassed) {
+            camp.battleBuff = { id: 'hot_meal', name: '热汤补给', hpBonus: 12, shieldBonus: 6, source: 'hearth' };
+            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
+            message = '火候拿捏得恰到好处，浓香热汤分到每个人手里，下场作战全员获得强效热餐增益（士气 +2）。';
+        } else {
+            camp.battleBuff = { id: 'hot_meal', name: '清汤热饮', hpBonus: 6, shieldBonus: 2, source: 'hearth' };
+            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+            message = '火候稍欠、汤熬得偏淡，但热乎下肚仍稳了些神，下场作战获得轻度热饮增益（士气 +1）。';
+        }
     } else if (actionId === 'gather_kindling') {
         applyResourceChange(camp, config, 'wood', 3);
         applyResourceChange(camp, config, 'scrap', 2);
@@ -115724,12 +116233,20 @@ function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction = false,
         message = '亲手翻土采摘了一筐鲜菜（口粮 +3）。';
     } else if (actionId === 'salvage_sort') {
         if (view.kind === 'salvage') {
-            applyResourceChange(camp, config, 'wood', 2);
+            if (checkPassed) {
+                applyResourceChange(camp, config, 'wood', 2);
+                applyResourceChange(camp, config, 'scrap', 2);
+                message = '手法利落，拆拣出完整可用的好料（木材 +2、废铁 +2）。';
+            } else {
+                applyResourceChange(camp, config, 'wood', 1);
+                message = '锈死榫头掰断了几处，折腾半天只拆下些零碎木料（木材 +1）。';
+            }
+        } else if (checkPassed) {
             applyResourceChange(camp, config, 'scrap', 2);
-            message = '拆拣出还能用的好料（木材 +2、废铁 +2）。';
+            message = '条理清晰，清点工坊料架补回一批趁手铁件（废铁 +2）。';
         } else {
-            applyResourceChange(camp, config, 'scrap', 2);
-            message = '清点工坊料架补回一批铁件（废铁 +2）。';
+            applyResourceChange(camp, config, 'scrap', 1);
+            message = '料架杂乱锈蚀，只翻出少量勉强能用的废铁（废铁 +1）。';
         }
     } else if (actionId === 'sharpen_tools' || actionId === 'audit_meds' || actionId === 'reinforce_latch') {
         camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
@@ -115742,41 +116259,57 @@ function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction = false,
         const patient = (op.targetSurvivorId && state.survivors?.byId?.[op.targetSurvivorId])
             || members.find((s) => s && s.status === 'member' && Array.isArray(s.wounds) && s.wounds.length > 0);
         if (patient && Array.isArray(patient.wounds) && patient.wounds.length > 0) {
-            patient.wounds = patient.wounds.slice(1);
-            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
-            message = `已替「${patient.name || patient.id}」清创包扎，伤势明显好转（士气 +3）。`;
+            if (checkPassed) {
+                patient.wounds = patient.wounds.slice(1);
+                camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
+                message = `清创手法稳妥，已替「${patient.name || patient.id}」妥善愈合创口（士气 +3）。`;
+            } else {
+                camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+                message = `替「${patient.name || patient.id}」止了血，但创面较深未能彻底拔毒，仍需后续再理（士气 +1）。`;
+            }
         }
     } else if (FACILITY_DEDUCTION_MATRIX[actionId]) {
         const spec = FACILITY_DEDUCTION_MATRIX[actionId];
         const activeThreat = state.threat?.active;
         if (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < activeThreat.maxIntel) {
-            const matched = spec.matches.includes(activeThreat.archetype);
-            if (matched) {
-                const text = spec.hitText[activeThreat.archetype] || '在设施现场捕捉到了逼近危机的关键异常。';
-                const cRes = applyThreatClueOp(state, {
-                    v: 1,
-                    op: 'threat-clue',
-                    threatId: activeThreat.id,
-                    channel: 'facility-check',
-                    clueKey: `fac:${activeThreat.id}:${actionId}`,
-                    sourceName: view.bDef?.name || '设施排查',
-                    text,
-                });
-                if (cRes.ok && !cRes.duplicate) {
-                    clueFound = true;
-                    message = `查获对口线索（${activeThreat.intelLevel}/${activeThreat.maxIntel}）：${text}`;
-                } else {
-                    message = '这处异常先前已经核实过了，需换个方向继续排查。';
-                }
+            if (!checkPassed) {
+                const failFlavor = {
+                    test_water: '井水浑浊难辨，这次化验没能揪出确切异样。',
+                    inspect_soil: '风沙把土面痕迹抹得七零八落，没能辨出有效线索。',
+                    check_bunks: '棚里杂物太多，粗略翻了一遍未能看出端倪。',
+                    patrol_wall: '墙外灰雾低垂、风声呼啸，巡了一圈没听真切动静。',
+                    tower_lookout: '远方沙雾翻涌遮住视线，望远镜里只见一片模糊。',
+                }[actionId] || '细查了一阵却被环境干扰，这次没能发现确切线索。';
+                message = failFlavor;
             } else {
-                if (!Array.isArray(activeThreat.eliminatedArchetypes)) activeThreat.eliminatedArchetypes = [];
-                for (const elim of spec.eliminates || []) {
-                    if (elim !== activeThreat.archetype && !activeThreat.eliminatedArchetypes.includes(elim)) {
-                        activeThreat.eliminatedArchetypes.push(elim);
+                const matched = spec.matches.includes(activeThreat.archetype);
+                if (matched) {
+                    const text = spec.hitText[activeThreat.archetype] || '在设施现场捕捉到了逼近危机的关键异常。';
+                    const cRes = applyThreatClueOp(state, {
+                        v: 1,
+                        op: 'threat-clue',
+                        threatId: activeThreat.id,
+                        channel: 'facility-check',
+                        clueKey: `fac:${activeThreat.id}:${actionId}`,
+                        sourceName: view.bDef?.name || '设施排查',
+                        text,
+                    });
+                    if (cRes.ok && !cRes.duplicate) {
+                        clueFound = true;
+                        message = `查获对口线索（${activeThreat.intelLevel}/${activeThreat.maxIntel}）：${text}`;
+                    } else {
+                        message = '这处异常先前已经核实过了，需换个方向继续排查。';
                     }
+                } else {
+                    if (!Array.isArray(activeThreat.eliminatedArchetypes)) activeThreat.eliminatedArchetypes = [];
+                    for (const elim of spec.eliminates || []) {
+                        if (elim !== activeThreat.archetype && !activeThreat.eliminatedArchetypes.includes(elim)) {
+                            activeThreat.eliminatedArchetypes.push(elim);
+                        }
+                    }
+                    camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+                    message = `${spec.missText}（未得新线索，已收窄排查方向）`;
                 }
-                camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
-                message = `${spec.missText}（未得新线索，已收窄排查方向）`;
             }
         } else {
             camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
@@ -115784,8 +116317,23 @@ function applyBuildingUseOp(state, config, op = {}, { skipCostDeduction = false,
         }
     }
 
-    camp.lastBuildingUseOutcome = { day: curDay, lotId, actionId, message, clueFound };
-    return { ok: true, message, actionId, lotId, clueFound };
+    camp.lastBuildingUseOutcome = {
+        day: curDay,
+        lotId,
+        actionId,
+        label: act.label,
+        buildingName: view.bDef?.name || lotId,
+        message,
+        clueFound,
+        check: checkResult ? {
+            passed: checkResult.passed,
+            tier: checkResult.tier,
+            stat: checkResult.stat,
+            statLabel: checkResult.statLabel,
+            outcomeBadge: checkResult.outcomeBadge,
+        } : null,
+    };
+    return { ok: true, message, actionId, lotId, clueFound, check: camp.lastBuildingUseOutcome.check };
 }
 
 __igsDefine(exports, "ensureBuildingUseLog", () => ensureBuildingUseLog);
@@ -116968,6 +117516,9 @@ function createTurnComposer({
     defaultTimeoutMs = 300000,
 } = {}) {
     let submitting = false;
+    const fgQueue = [];
+    const bgQueue = [];
+    let draining = false;
 
     async function readGateSnapshot() {
         if (!logicalSource || typeof logicalSource.read !== 'function') {
@@ -117166,15 +117717,65 @@ function createTurnComposer({
         });
     }
 
-    async function submitTurn({ playerText = '', brief = '', extraOps = [], timeoutMs = defaultTimeoutMs } = {}) {
-        if (submitting) {
-            return {
-                ok: false,
-                reason: 'turn-submit-in-flight',
-                guidance: '上一条提交正在处理中，请稍候。',
-                draftPreserved: true,
-            };
+    async function waitForGatePublished({ waitForIdle = false, idleWaitMs = 20000, shouldProceed = null } = {}) {
+        const checkShouldProceed = () => {
+            if (typeof shouldProceed !== 'function') return true;
+            try { return Boolean(shouldProceed()); } catch { return true; }
+        };
+        if (!checkShouldProceed()) {
+            return { ok: false, reason: 'cancelled-before-submit', draftPreserved: true };
         }
+        let gate = await readGateSnapshot();
+        if (gate.ok || !waitForIdle) return gate;
+        if (gate.reason !== 'zero-layer-busy' && gate.reason !== 'zero-layer-preparing') return gate;
+
+        const deadline = Date.now() + Math.max(200, Number(idleWaitMs) || 20000);
+        while (Date.now() < deadline) {
+            if (!checkShouldProceed()) {
+                return { ok: false, reason: 'cancelled-before-submit', draftPreserved: true };
+            }
+            await new Promise((resolve) => {
+                let done = false;
+                let unsub = null;
+                let timer = null;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    if (timer != null) clearTimeout(timer);
+                    if (typeof unsub === 'function') {
+                        try { unsub(); } catch { /* ignore */ }
+                    }
+                    resolve();
+                };
+                if (typeof logicalSource?.subscribe === 'function') {
+                    unsub = logicalSource.subscribe((ev) => {
+                        if (!ev || ev.status === 'published' || ev.kind === 'scope-invalidated') {
+                            finish();
+                        }
+                    });
+                }
+                timer = setTimeout(finish, Math.min(240, Math.max(40, Number(pollIntervalMs) || 120)));
+                timer?.unref?.();
+            });
+            if (!checkShouldProceed()) {
+                return { ok: false, reason: 'cancelled-before-submit', draftPreserved: true };
+            }
+            gate = await readGateSnapshot();
+            if (gate.ok) return gate;
+            if (gate.reason !== 'zero-layer-busy' && gate.reason !== 'zero-layer-preparing') return gate;
+        }
+        return gate;
+    }
+
+    async function executeSubmitTurn({
+        playerText = '',
+        brief = '',
+        extraOps = [],
+        timeoutMs = defaultTimeoutMs,
+        waitForIdle = false,
+        idleWaitMs = 20000,
+        shouldProceed = null,
+    } = {}) {
         if (typeof submitZeroLayerInput !== 'function') {
             return {
                 ok: false,
@@ -117186,7 +117787,7 @@ function createTurnComposer({
 
         submitting = true;
         try {
-            const gate = await readGateSnapshot();
+            const gate = await waitForGatePublished({ waitForIdle, idleWaitMs, shouldProceed });
             if (!gate.ok) return gate;
 
             const snap = gate.snapshot;
@@ -117261,38 +117862,48 @@ function createTurnComposer({
                 return waited;
             }
 
-            // 确认已发布后，只清除本次实际打包进 <surv-turn> 的草稿条目；
-            // 若等待生成期间玩家在营地又新增了建设/派工/法令/跨日草稿，则保留并顺延迁移到新 headTurnId，绝不回滚覆盖！
-            if (draftsStore && typeof draftsStore.clear === 'function') {
+            // 确认已发布后，原子化只清除本次实际打包进 <surv-turn> 的草稿条目，并发期间新增营地操作无缝迁移到新 headTurnId！
+            if (draftsStore) {
                 const scopesToClear = new Map();
                 scopesToClear.set(draftScopeKey(scope), scope);
                 for (const s of pending.scopes || []) {
                     scopesToClear.set(draftScopeKey(s), s);
                 }
                 const submittedIdMap = pending.itemsByScopeKey instanceof Map ? pending.itemsByScopeKey : new Map();
-                const concurrentSurvivors = [];
-                for (const [sKey, s] of scopesToClear.entries()) {
-                    const submittedIds = submittedIdMap.get(sKey) || new Set();
-                    if (typeof draftsStore.load === 'function') {
-                        const latestDraft = await draftsStore.load(s);
-                        const latestItems = latestDraft?.ok && Array.isArray(latestDraft.draft?.items)
-                            ? latestDraft.draft.items
-                            : [];
-                        for (const item of latestItems) {
-                            if (item && (!item.id || !submittedIds.has(item.id))) {
-                                concurrentSurvivors.push(item);
+                const nextScope = waited.headTurnId
+                    ? { sessionId: scope.sessionId, branchId: scope.branchId, headTurnId: waited.headTurnId }
+                    : null;
+                if (typeof draftsStore.reconcilePublished === 'function') {
+                    await draftsStore.reconcilePublished({
+                        scopes: Array.from(scopesToClear.values()),
+                        submittedIdMap,
+                        nextScope,
+                        fromHeadTurnId: scope.headTurnId || 'root',
+                    });
+                } else if (typeof draftsStore.clear === 'function') {
+                    const concurrentSurvivors = [];
+                    for (const [sKey, s] of scopesToClear.entries()) {
+                        const submittedIds = submittedIdMap.get(sKey) || new Set();
+                        if (typeof draftsStore.load === 'function') {
+                            const latestDraft = await draftsStore.load(s);
+                            const latestItems = latestDraft?.ok && Array.isArray(latestDraft.draft?.items)
+                                ? latestDraft.draft.items
+                                : [];
+                            for (const item of latestItems) {
+                                if (item && (!item.id || !submittedIds.has(item.id))) {
+                                    concurrentSurvivors.push(item);
+                                }
                             }
                         }
+                        await draftsStore.clear(s);
                     }
-                    await draftsStore.clear(s);
-                }
-                if (concurrentSurvivors.length > 0 && waited.headTurnId && typeof draftsStore.enqueueOp === 'function') {
-                    const nextScope = { sessionId: scope.sessionId, branchId: scope.branchId, headTurnId: waited.headTurnId };
-                    for (const survivorItem of concurrentSurvivors) {
-                        await draftsStore.enqueueOp(nextScope, survivorItem.op, {
-                            ...(survivorItem.meta && typeof survivorItem.meta === 'object' ? survivorItem.meta : {}),
-                            carriedOverFrom: scope.headTurnId || 'root',
-                        });
+                    if (concurrentSurvivors.length > 0 && nextScope && typeof draftsStore.enqueueOp === 'function') {
+                        for (const survivorItem of concurrentSurvivors) {
+                            await draftsStore.enqueueOp(nextScope, survivorItem.op, {
+                                ...(survivorItem.meta && typeof survivorItem.meta === 'object' ? survivorItem.meta : {}),
+                                carriedOverFrom: scope.headTurnId || 'root',
+                            });
+                        }
                     }
                 }
             }
@@ -117314,11 +117925,70 @@ function createTurnComposer({
         }
     }
 
+    async function drainQueue() {
+        if (draining) return;
+        draining = true;
+        try {
+            while (fgQueue.length > 0 || bgQueue.length > 0) {
+                const entry = fgQueue.length > 0 ? fgQueue.shift() : bgQueue.shift();
+                if (!entry) continue;
+                try {
+                    const res = await executeSubmitTurn(entry.opts);
+                    entry.resolve(res);
+                } catch (err) {
+                    entry.resolve({
+                        ok: false,
+                        reason: 'submit-queue-exception',
+                        message: String(err?.message || err),
+                        draftPreserved: true,
+                    });
+                }
+            }
+        } finally {
+            draining = false;
+        }
+    }
+
+    async function submitTurn(opts = {}) {
+        const { queue = false, priority = 'foreground' } = opts || {};
+        if (!queue) {
+            if (submitting || draining) {
+                return {
+                    ok: false,
+                    reason: 'turn-submit-in-flight',
+                    guidance: '上一条提交正在处理中，请稍候。',
+                    draftPreserved: true,
+                };
+            }
+            return executeSubmitTurn(opts);
+        }
+        return new Promise((resolve) => {
+            const lane = priority === 'background' ? bgQueue : fgQueue;
+            lane.push({ opts, resolve });
+            void drainQueue();
+        });
+    }
+
+    function submitTurnQueued(opts = {}) {
+        return submitTurn({
+            queue: true,
+            waitForIdle: true,
+            priority: 'foreground',
+            ...(opts && typeof opts === 'object' ? opts : {}),
+        });
+    }
+
     return {
         composeTurnInput,
         getPendingSummary,
         submitTurn,
-        isSubmitting: () => submitting,
+        submitTurnQueued,
+        isSubmitting: () => submitting || draining,
+        getQueueStats: () => ({
+            submitting: submitting || draining,
+            foregroundPending: fgQueue.length,
+            backgroundPending: bgQueue.length,
+        }),
     };
 }
 
@@ -117794,6 +118464,26 @@ function sanitizeChoice(rawChoice, idx, { hasNpc = false } = {}) {
     if (raidWeaken > 0) effects.raidWeaken = raidWeaken;
     if (craftItem) effects.craftItem = craftItem;
 
+    // 支持属性过判定抉择（部分线索/高回报选项需过属性判定）
+    let check = null;
+    if (rawChoice.check && typeof rawChoice.check === 'object') {
+        const rawStat = String(rawChoice.check.stat || '').trim().toLowerCase();
+        const validStat = ['str', 'dex', 'con', 'int', 'wis', 'cha'].includes(rawStat) ? rawStat : 'wis';
+        const failRes = sanitizeResourceMap(rawChoice.check.failEffects?.resources, { min: -4, max: 2, maxKeys: 2 });
+        const failMorale = clampInt(rawChoice.check.failEffects?.morale, -4, 2, -1);
+        const failEffects = {};
+        if (Object.keys(failRes).length) failEffects.resources = failRes;
+        if (failMorale !== 0) failEffects.morale = failMorale;
+        check = {
+            stat: validStat,
+            dc: clampInt(rawChoice.check.dc, 10, 15, 12),
+            grantsThreatClue: Boolean(rawChoice.check.grantsThreatClue),
+            ...(cleanText(rawChoice.check.clueText, 96) ? { clueText: cleanText(rawChoice.check.clueText, 96) } : {}),
+            failOutcomeText: cleanText(rawChoice.check.failOutcomeText || '一时没能拿捏准火候，这次试探无功而返。', 160),
+            failEffects,
+        };
+    }
+
     return {
         id,
         label,
@@ -117801,6 +118491,7 @@ function sanitizeChoice(rawChoice, idx, { hasNpc = false } = {}) {
         outcomeText,
         cost,
         effects,
+        ...(check ? { check } : {}),
     };
 }
 
@@ -117992,7 +118683,7 @@ function buildDirectorPromptMessages({
         '强硬规则：',
         '1. 必须高度承接给定过往纪要里的真实人物、伏笔、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板。',
         '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
-        '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）。',
+        '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）；可为其中 1 个涉及察言观色/套话/拆检/追查的选项附加 check 字段（如 {"stat":"wis","dc":12,"grantsThreatClue":true,"failOutcomeText":"失手后的简短叙事","failEffects":{"morale":-1}}，stat 限 str/dex/con/int/wis/cha），让部分线索与高回报需要过判定获得。',
         '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。storyLead 与 outcomeText 只写沉浸式画面与角色对白，严禁夹带“（药品+2）”“承接第X天”等系统注释或数值括号。',
         '5. 请精简思考、直接输出严格合法的紧凑 JSON 对象，不要输出任何解释、XML 标签或 Markdown 以外的多余文字。',
         '输出 JSON 模板：',
@@ -118981,8 +119672,8 @@ function extractOutcomeSettlementLines(bodyText) {
     return lines;
 }
 
-// 构造阶段 0（主AI后台静默预生成完整 IGS 事件开篇）提示词
-function buildImmersiveEventOpeningPrompt({ state, config = null } = {}) {
+// 构造阶段 0（主AI后台静默预生成完整 IGS 事件开篇；支持绑定营地地图具体特殊事件 linkedEvent）
+function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = null } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '白天';
     const camp = state?.camp || {};
@@ -119000,18 +119691,29 @@ function buildImmersiveEventOpeningPrompt({ state, config = null } = {}) {
     const damaged = Object.values(camp.lots || {})
         .filter((l) => l && l.building && (Number(l.durability) || 100) < 75)
         .map((l) => `${l.label}(耐久${l.durability}%)`);
+    const linkedBlock = linkedEvent
+        ? [
+            `【指定展开的营地事件（务必围绕此事写开篇）】`,
+            `事件标题：${linkedEvent.title || linkedEvent.badgeLabel || '营地事件'}`,
+            linkedEvent.npcName ? `主要牵涉同伴：${linkedEvent.npcName}` : '',
+            linkedEvent.summary ? `事由概要：${linkedEvent.summary}` : '',
+            linkedEvent.storyLead && linkedEvent.storyLead !== linkedEvent.summary ? `现场起势：${linkedEvent.storyLead}` : '',
+            linkedEvent.memoryHook ? `关联前文伏笔：${linkedEvent.memoryHook}` : '',
+        ].filter(Boolean).join('\n')
+        : '';
 
     return [
         `[营地沉浸事件·开篇预生成｜第${day}天·${slotName}｜据点「${camp.name || '旧砖窑避难所'}」]`,
         `当前士气 ${camp.morale ?? 60}/100，在营人员：${npcList || '暂无其他同伴'}。`,
         damaged.length ? `受损设施：${damaged.join('、')}。` : '',
+        linkedBlock,
         clueHook,
         advantageHint,
         '【演出硬性要求】',
         '1. 这是一场即将弹在据点地图上的完整沉浸式事件开篇：请直接用标准 IGS 舞台标签创作（[igs-scene:场景|时间|天气]、[igs-char:角色全名|表情|对白]、[igs-thought:主角|表情|心里话] 与生动细腻的环境/冲突描写），把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**',
         '2. 严禁虚构不在名单中的营地成员。',
         '3. 务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个有真实代价与取舍的选项）：',
-        '[surv:event-choices|12字内事件标题|6字内地图标|选项1标题::选项1简短说明与风险|选项2标题::选项2简短说明与风险|选项3标题::选项3简短说明与风险]',
+        `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|选项1标题::选项1简短说明与风险|选项2标题::选项2简短说明与风险|选项3标题::选项3简短说明与风险]`,
     ].filter(Boolean).join('\n');
 }
 
@@ -119029,6 +119731,9 @@ function buildImmersiveEventOutcomePrompt({ event, action, state } = {}) {
     const cluePrompt = (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < (activeThreat.maxIntel || 3))
         ? `若营长的追问/调查合情合理地摸清了迫近危机的蛛丝马迹（参考线索：${activeThreat.clueBank?.[activeThreat.intelLevel]?.text || activeThreat.targetLabel}），请在文末附加 [surv:clue|igs-event|25字内精炼线索结论|${event?.npcName || '现场调查'}]。`
         : '';
+    const resolveTagPrompt = event?.linkedEventId
+        ? `并在文末附带 [surv:event-resolve|${event.linkedEventId}|简短结果] 以结案当前地图事件。`
+        : '';
 
     return [
         `[营地沉浸事件·结局结算｜「${event?.title || '营地事件'}」｜第${day}天·${slotName}]`,
@@ -119037,7 +119742,7 @@ function buildImmersiveEventOutcomePrompt({ event, action, state } = {}) {
         cluePrompt,
         '【演出硬性要求】',
         '1. 请承接上一轮事件开篇，直接用标准 IGS 舞台标签（[igs-scene:]、[igs-char:]、[igs-thought:]）写出主角介入处理的全过程、人物当场反应与尘埃落定的完整结局。',
-        '2. 根据处置好坏，在文末合理输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|微涨/上升/微降|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），不要再输出 [surv:event-choices]。',
+        `2. 根据处置好坏，在文末合理输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|微涨/上升/微降|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），不要再输出 [surv:event-choices]。${resolveTagPrompt}`,
     ].filter(Boolean).join('\n');
 }
 
@@ -119048,6 +119753,7 @@ function createCampEventRunner({
 } = {}) {
     let loadedScope = null;
     let current = null;
+    let readyByEventId = {}; // linkedEventId -> pre-generated opening record（支持地图多个事件各自提前就绪、点一下 0ms 秒进 IGS）
     const listeners = new Set();
 
     function resolveScope() {
@@ -119065,10 +119771,15 @@ function createCampEventRunner({
     function persist(scopeKey) {
         if (!storage || typeof storage.setItem !== 'function' || !scopeKey) return;
         try {
-            if (!current) {
+            const hasReady = Object.keys(readyByEventId || {}).length > 0;
+            if (!current && !hasReady) {
                 storage.removeItem(`${STORAGE_PREFIX}${scopeKey}`);
             } else {
-                storage.setItem(`${STORAGE_PREFIX}${scopeKey}`, JSON.stringify({ v: 1, event: current }));
+                storage.setItem(`${STORAGE_PREFIX}${scopeKey}`, JSON.stringify({
+                    v: 2,
+                    event: current,
+                    readyByEventId,
+                }));
             }
         } catch { /* ignore */ }
     }
@@ -119078,11 +119789,21 @@ function createCampEventRunner({
         if (scopeKey === loadedScope) return scopeKey;
         loadedScope = scopeKey;
         current = null;
+        readyByEventId = {};
         if (!storage || typeof storage.getItem !== 'function') return scopeKey;
         try {
             const raw = storage.getItem(`${STORAGE_PREFIX}${scopeKey}`);
             if (!raw) return scopeKey;
             const parsed = JSON.parse(raw);
+            if (parsed && parsed.readyByEventId && typeof parsed.readyByEventId === 'object') {
+                const cleaned = {};
+                for (const [k, rec] of Object.entries(parsed.readyByEventId)) {
+                    if (rec && rec.phase === 'opening-ready' && Number.isInteger(rec.openingOrdinal)) {
+                        cleaned[k] = { ...rec };
+                    }
+                }
+                readyByEventId = cleaned;
+            }
             if (parsed && parsed.event && typeof parsed.event === 'object') {
                 current = { ...parsed.event };
                 // 页面刷新后若曾中断在 pregenerating，重置为空闲；若中断在 processing，标为 error 保留原文供一键重试！
@@ -119094,7 +119815,10 @@ function createCampEventRunner({
                     current.lastError = '页面刷新中断了上次结算请求，点击即可用原方案重试。';
                 }
             }
-        } catch { current = null; }
+        } catch {
+            current = null;
+            readyByEventId = {};
+        }
         return scopeKey;
     }
 
@@ -119103,19 +119827,30 @@ function createCampEventRunner({
         return current ? structuredClone(current) : null;
     }
 
+    function getEventState(linkedEventId) {
+        ensureLoaded();
+        const key = String(linkedEventId || '').trim();
+        if (!key) return null;
+        if (current && current.linkedEventId === key) return structuredClone(current);
+        if (readyByEventId[key]) return structuredClone(readyByEventId[key]);
+        return null;
+    }
+
     function isProtagonistBusy() {
         ensureLoaded();
         return Boolean(current && current.phase === 'processing');
     }
 
-    function beginPregenerate({ eventId, day = 1, xPct = 49.5, yPct = 44.0, anchorId = 'lot-core', npcName = '' } = {}) {
+    function beginPregenerate({ eventId, linkedEventId = null, day = 1, title = '', badgeLabel = '', xPct = 49.5, yPct = 44.0, anchorId = 'lot-core', npcName = '' } = {}) {
         const scopeKey = ensureLoaded();
-        current = {
-            eventId: String(eventId || `imev_d${day}_${Date.now().toString(36).slice(-4)}`),
+        const linkKey = linkedEventId ? String(linkedEventId).trim() : null;
+        const rec = {
+            eventId: String(eventId || (linkKey ? `imev_${linkKey}` : `imev_d${day}_${Date.now().toString(36).slice(-4)}`)),
+            linkedEventId: linkKey,
             phase: 'pregenerating',
             day: Number(day) || 1,
-            title: '正在酝酿营地事件',
-            badgeLabel: '事件酝酿',
+            title: title || '正在酝酿营地事件',
+            badgeLabel: badgeLabel || (title ? String(title).slice(0, 8) : '事件酝酿'),
             anchorType: npcName ? 'npc' : 'lot',
             anchorId: anchorId || 'lot-core',
             npcName: npcName || '',
@@ -119132,23 +119867,31 @@ function createCampEventRunner({
             retryStage: '',
             updatedAt: Date.now(),
         };
+        if (linkKey) {
+            readyByEventId[linkKey] = rec;
+            if (!current) current = rec;
+        } else {
+            current = rec;
+        }
         persist(scopeKey);
         notify();
-        return getState();
+        return structuredClone(rec);
     }
 
-    function markOpeningReady({ eventId, turnId, ordinal, bodyText, intelAdvantageTag = '' } = {}) {
+    function markOpeningReady({ eventId, linkedEventId = null, turnId, ordinal, bodyText, intelAdvantageTag = '' } = {}) {
         const scopeKey = ensureLoaded();
-        if (!current || (eventId && current.eventId !== eventId)) return null;
+        const linkKey = linkedEventId ? String(linkedEventId).trim() : (current?.linkedEventId || null);
+        const base = (linkKey && readyByEventId[linkKey]) || (current && (!eventId || current.eventId === eventId) ? current : null);
+        if (!base) return null;
         const parsed = parseImmersiveEventOpening(bodyText, {
-            fallbackTitle: current.title === '正在酝酿营地事件' ? '营地突发事件' : current.title,
+            fallbackTitle: base.title === '正在酝酿营地事件' ? '营地突发事件' : base.title,
             intelAdvantageTag,
         });
-        current = {
-            ...current,
+        const ready = {
+            ...base,
             phase: 'opening-ready',
-            title: parsed.title,
-            badgeLabel: parsed.badgeLabel,
+            title: base.linkedEventId && base.title && base.title !== '正在酝酿营地事件' ? base.title : parsed.title,
+            badgeLabel: base.linkedEventId && base.badgeLabel && base.badgeLabel !== '事件酝酿' ? base.badgeLabel : parsed.badgeLabel,
             choices: parsed.choices,
             openingTurnId: turnId || null,
             openingOrdinal: Number.isInteger(ordinal) ? ordinal : null,
@@ -119156,16 +119899,56 @@ function createCampEventRunner({
             retryStage: '',
             updatedAt: Date.now(),
         };
+        if (linkKey) {
+            readyByEventId[linkKey] = ready;
+            if (!current || current.eventId === ready.eventId || current.linkedEventId === linkKey) {
+                current = ready;
+            }
+        } else {
+            current = ready;
+        }
+        persist(scopeKey);
+        notify();
+        return structuredClone(ready);
+    }
+
+    function markPregenerateFailed(linkedEventId = null) {
+        const scopeKey = ensureLoaded();
+        const linkKey = linkedEventId ? String(linkedEventId).trim() : null;
+        if (linkKey && readyByEventId[linkKey]?.phase === 'pregenerating') {
+            delete readyByEventId[linkKey];
+        }
+        if (current && current.phase === 'pregenerating' && (!linkKey || current.linkedEventId === linkKey)) {
+            current = null;
+        }
+        persist(scopeKey);
+        notify();
+    }
+
+    function activateLinkedEvent(linkedEventId) {
+        const scopeKey = ensureLoaded();
+        const key = String(linkedEventId || '').trim();
+        if (!key || !readyByEventId[key]) return null;
+        current = structuredClone(readyByEventId[key]);
         persist(scopeKey);
         notify();
         return getState();
     }
 
-    function markPregenerateFailed() {
+    function clearLinkedEvent(linkedEventId) {
         const scopeKey = ensureLoaded();
-        if (current && current.phase === 'pregenerating') {
-            // 阶段 0 未生成完前不向地图弹窗报错，静默回退为空闲
+        const key = String(linkedEventId || '').trim();
+        if (!key) return;
+        let changed = false;
+        if (readyByEventId[key]) {
+            delete readyByEventId[key];
+            changed = true;
+        }
+        if (current && current.linkedEventId === key && current.phase !== 'processing') {
             current = null;
+            changed = true;
+        }
+        if (changed) {
             persist(scopeKey);
             notify();
         }
@@ -119231,6 +120014,9 @@ function createCampEventRunner({
         const scopeKey = ensureLoaded();
         if (!current || (eventId && current.eventId !== eventId)) return null;
         const done = { ...current, phase: 'completed', updatedAt: Date.now() };
+        if (current.linkedEventId && readyByEventId[current.linkedEventId]) {
+            delete readyByEventId[current.linkedEventId];
+        }
         current = null;
         persist(scopeKey);
         notify();
@@ -119245,10 +120031,13 @@ function createCampEventRunner({
 
     return {
         getState,
+        getEventState,
         isProtagonistBusy,
         beginPregenerate,
         markOpeningReady,
         markPregenerateFailed,
+        activateLinkedEvent,
+        clearLinkedEvent,
         beginProcessingOutcome,
         markOutcomeReady,
         markOutcomeError,
@@ -166227,6 +167016,7 @@ const { getBuildingUseView } = require("src/survival/building-use-engine.js");
 const { buildNpcThreatCluePromptBlock, COUNTER_PREP_CATALOG, ensureActiveThreat, getThreatActionLabels, getThreatHudView, listZoneThreatTraces } = require("src/survival/threat-intel-engine.js");
 const { buildContextualFallbackChatterPool } = require("src/survival/camp-chatter-director.js");
 const { buildCombatTacticalPackage, evaluateThreatReadiness } = require("src/survival/tactical-check-engine.js");
+const { previewCampSkillCheck, resolveProtagonistStatScore } = require("src/survival/camp-skill-check.js");
 const { EXTERNAL_EXPEDITION_ZONE_ID, getLotsForZone, getZoneBiomePreset, getZoneById, getZonePortalsView, listExpandableFrontiers, listUnlockedZones } = require("src/survival/zone-map-engine.js");
 const { listActiveQuests, listUnlockedQuestDestinations, listZoneClueMarkers, pickRecommendedQuestArchetype } = require("src/survival/quest-chain-engine.js");
 const { CROP_CATALOG, getCropDef, getLivestockDef, LIVESTOCK_CATALOG, listHomesteadForZone } = require("src/survival/homestead-engine.js");
@@ -166501,6 +167291,7 @@ function createCampPanel({
     onPregenerateImmersiveEvent = null,
     onOpenImmersiveEvent = null,
     onRetryImmersiveEvent = null,
+    eventPregenDelayMs = 1800,
     turnComposer = null,
     readAcuTables = null,
     getRecentMainTurns = null,
@@ -166528,6 +167319,9 @@ function createCampPanel({
     let activeEventModalId = null;
     let resolvedEventOutcome = null; // { kind, title, badgeLabel, badgeTone, subtitle, imageUrl, imagePosition, outcomeText, detailLines, chips }
     let activeLeadBuildingUseTaskId = null;
+    let activeLeadEventLockTaskId = null;
+    let eventPregenTimer = null;
+    const attemptedPregenEventIds = new Set();
     let activeCornerstoneOrderId = null;
     let fullMoonModalOpen = false;
     let fullMoonAutoShown = false;
@@ -166602,8 +167396,9 @@ function createCampPanel({
         const preview = lastView?.preview;
         const byId = preview?.survivors?.byId || {};
         if (!clickedId || !byId[clickedId]) return false;
-        if (isLeadAway(preview)) {
-            showToast(`${getLeadName(preview)}正在外出探险`, 'bad');
+        const busyLock = getProtagonistBusyLock(preview);
+        if (busyLock) {
+            showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
             return false;
         }
         const nearbyFound = roaming.getNearbySurvivors(clickedId, 34)
@@ -167008,14 +167803,87 @@ function createCampPanel({
         return queue.find((j) => j && j.status === 'running' && j.kind === 'building-use') || null;
     }
 
-    function getLeadBusyBuildingUseMessage(preview) {
+    // 统一主角忙碌互斥锁：只要主角外出探险 / 正在处理特殊事件或沉浸事件 / 正在使用设施，一律禁止四处乱走或并发做事！
+    function getProtagonistBusyLock(preview) {
+        const leadName = getLeadName(preview);
+        if (isLeadAway(preview)) {
+            return {
+                kind: 'expedition',
+                label: '外出探险',
+                message: `${leadName}正在外出探险，暂无法在营内行动`,
+            };
+        }
+        const imEv = eventRunner?.getState?.() || null;
+        if (imEv && imEv.phase === 'processing') {
+            const lbl = imEv.badgeLabel || imEv.title || '营地事件';
+            return {
+                kind: 'immersive-event',
+                taskId: `im_proc_${imEv.eventId}`,
+                x: Number.isFinite(Number(imEv.xPct)) ? Number(imEv.xPct) : 50,
+                y: Number.isFinite(Number(imEv.yPct)) ? Number(imEv.yPct) : 45,
+                label: lbl,
+                message: `${leadName}正在现场处理「${lbl}」，待告一段落后方可离开`,
+            };
+        }
+        if (activeHandlingEvent || storyTurnInFlight) {
+            const lbl = activeHandlingEvent?.badgeLabel || activeHandlingEvent?.title || '营地事件';
+            return {
+                kind: 'special-event',
+                taskId: `ev_handle_${activeHandlingEvent?.id || 'story'}`,
+                x: Number.isFinite(Number(activeHandlingEvent?.xPct)) ? Number(activeHandlingEvent.xPct) : 50,
+                y: Number.isFinite(Number(activeHandlingEvent?.yPct)) ? Number(activeHandlingEvent.yPct) : 48,
+                label: lbl,
+                message: `${leadName}正在现场处理「${lbl}」，待处理完毕后方可离开`,
+            };
+        }
         const job = getActiveLeadBuildingUseJob(preview);
-        if (!job) return '';
-        return `${getLeadName(preview)}正在「${job.label || '使用设施'}」，待完成后方可离开`;
+        if (job) {
+            return {
+                kind: 'building-use',
+                taskId: job.id,
+                lotId: job.lotId,
+                label: job.label || '使用设施',
+                message: `${leadName}正在「${job.label || '使用设施'}」，待完成后方可离开`,
+            };
+        }
+        return null;
+    }
+
+    function getLeadBusyBuildingUseMessage(preview) {
+        const lock = getProtagonistBusyLock(preview);
+        return lock ? lock.message : '';
     }
 
     function syncProtagonistBuildingUseLock(view, activeZone = null) {
         const preview = view?.preview;
+        const lock = getProtagonistBusyLock(preview);
+
+        // 1. 同步「事件处理中」现场锚定锁（沉浸事件结算中 / 特殊事件处理中）
+        if (lock && (lock.kind === 'immersive-event' || lock.kind === 'special-event')) {
+            if (!activeZone || activeZone.id === 'kiln_yard' || lock.kind === 'special-event') {
+                const leadActor = roaming.getSnapshot().find((a) => a.id === 'lead');
+                if (activeLeadEventLockTaskId !== lock.taskId || !leadActor || leadActor.phase !== 'event-handle') {
+                    activeLeadEventLockTaskId = lock.taskId;
+                    roaming.dispatchToTask({
+                        taskId: lock.taskId,
+                        actorIds: ['lead'],
+                        survivorsById: preview?.survivors?.byId || {},
+                        targetX: lock.x,
+                        targetY: Math.min(82, lock.y + 4),
+                        phase: 'event-handle',
+                        walkBubbles: { lead: '过去处理…' },
+                        arriveBubbles: { lead: `▶ 处理「${lock.label}」…` },
+                        faceX: lock.x,
+                    });
+                }
+            }
+        } else if (activeLeadEventLockTaskId) {
+            const prevEvTask = activeLeadEventLockTaskId;
+            activeLeadEventLockTaskId = null;
+            roaming.releaseTask(prevEvTask);
+        }
+
+        // 2. 同步「设施使用中」现场锚定锁
         const activeJob = getActiveLeadBuildingUseJob(preview);
         if (!activeJob) {
             if (activeLeadBuildingUseTaskId) {
@@ -167047,6 +167915,42 @@ function createCampPanel({
                 faceX: tx,
             });
         }
+    }
+
+    function scheduleSpecialEventPregen(view) {
+        if (destroyed || !isOpen || typeof onPregenerateImmersiveEvent !== 'function') return;
+        const preview = view?.preview;
+        if (!preview?.camp || preview.camp.established === false) return;
+        if (storyTurnInFlight || activeHandlingEvent || eventRunner?.isProtagonistBusy?.()) return;
+        const activeList = listActiveSpecialEvents(preview);
+        const nextEv = activeList.find((ev) => {
+            if (!ev || ev.status !== 'active') return false;
+            if (attemptedPregenEventIds.has(ev.id)) return false;
+            const st = eventRunner?.getEventState?.(ev.id);
+            return !st || st.phase === 'completed';
+        });
+        if (!nextEv) return;
+        if (eventPregenTimer != null) return;
+        const delayMs = Math.max(200, Number(eventPregenDelayMs) || 1800);
+        eventPregenTimer = setTimeout(() => {
+            eventPregenTimer = null;
+            if (destroyed || !isOpen || storyTurnInFlight || activeHandlingEvent) return;
+            const freshPreview = lastView?.preview;
+            const freshEv = freshPreview?.events?.byId?.[nextEv.id];
+            if (!freshEv || freshEv.status !== 'active') return;
+            const cachedSnap = logicalSource?.getCached?.();
+            if (cachedSnap && cachedSnap.ok === true && cachedSnap.status !== 'published') return;
+            attemptedPregenEventIds.add(freshEv.id);
+            void Promise.resolve(onPregenerateImmersiveEvent({
+                linkedEvent: freshEv,
+                priority: 'background',
+            })).then((res) => {
+                if (res?.ok && isOpen && !destroyed) {
+                    renderCurrentView();
+                }
+            }).catch(() => {});
+        }, delayMs);
+        eventPregenTimer?.unref?.();
     }
 
     const OUTCOME_RES_LABEL = Object.freeze({
@@ -167196,9 +168100,10 @@ function createCampPanel({
         };
     }
 
-    function buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr) {
+    function buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr, resolvedEv = null) {
         const title = evBefore?.title || '营地事件';
-        const outcomeRaw = String(choiceBefore?.outcomeText || '').trim();
+        const chk = resolvedEv?.checkOutcome || null;
+        const outcomeRaw = String(resolvedEv?.outcomeText || choiceBefore?.outcomeText || '').trim();
         const fallbackBody = [chr?.overview, chr?.details].filter(Boolean).join(' ')
             || String(choiceBefore?.desc || evBefore?.summary || '营地已按你的决断完成处置。').trim();
         const impactParts = String(chr?.impact || '')
@@ -167207,22 +168112,52 @@ function createCampPanel({
             .filter(Boolean);
         const chips = impactParts.map((text) => ({
             label: text,
-            tone: /-[0-9]|受损|失|伤|降/.test(text) ? 'bad' : (/\+[0-9]|回暖|稳|获|增/.test(text) ? 'good' : 'accent'),
+            tone: /-[0-9]|受损|失|伤|降|无功/.test(text) ? 'bad' : (/\+[0-9]|回暖|稳|获|增|线索/.test(text) ? 'good' : 'accent'),
         }));
+        const detailLines = [];
+        if (chk?.clueUnlocked && chk.clueText) {
+            detailLines.push(`查获威胁线索：${chk.clueText}`);
+        }
         const art = getOutcomeIllustrationSpec({
             kind: evBefore?.kind || 'event',
             title: `${title} ${evBefore?.summary || ''} ${outcomeRaw}`,
         });
+        const badgeLabel = chk ? chk.outcomeBadge : '处置落定';
+        const badgeTone = chk
+            ? (chk.passed ? 'good' : 'bad')
+            : (chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good') ? 'accent' : 'good');
         return {
             kind: 'event',
             title,
-            badgeLabel: '处置落定',
-            badgeTone: chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good') ? 'accent' : 'good',
+            badgeLabel,
+            badgeTone,
             subtitle: choiceBefore?.label ? `抉择 · ${choiceBefore.label}` : '营地处置回执',
             imageUrl: art.url,
             imagePosition: art.focalPos,
             outcomeText: outcomeRaw || fallbackBody,
-            detailLines: [],
+            detailLines,
+            chips,
+        };
+    }
+
+    function buildSkillCheckOutcomeModal({ title, subtitle = '', outcomeBadge = '判定结果', passed = true, message = '', clueText = '', extraChips = [], artQuery = '' } = {}) {
+        const art = getOutcomeIllustrationSpec({ kind: 'event', title: artQuery || title });
+        const detailLines = clueText ? [`查获线索：${clueText}`] : [];
+        const chips = [
+            { label: outcomeBadge, tone: passed ? 'good' : 'bad' },
+            ...(clueText ? [{ label: '威胁情报 +1', tone: 'good' }] : []),
+            ...extraChips,
+        ];
+        return {
+            kind: 'event',
+            title: title || '实地查探',
+            badgeLabel: outcomeBadge,
+            badgeTone: passed ? 'good' : 'bad',
+            subtitle,
+            imageUrl: art.url,
+            imagePosition: art.focalPos,
+            outcomeText: message,
+            detailLines,
             chips,
         };
     }
@@ -167323,8 +168258,8 @@ function createCampPanel({
             selectedLotId = selectLot;
             const lx = Number(target.getAttribute('data-lot-x'));
             const ly = Number(target.getAttribute('data-lot-y'));
-            const leadBusyJob = getActiveLeadBuildingUseJob(lastView?.preview);
-            if (mapViewMode === 'oil' && Number.isFinite(lx) && Number.isFinite(ly) && !isLeadAway(lastView?.preview) && !leadBusyJob) {
+            const leadBusyLock = getProtagonistBusyLock(lastView?.preview);
+            if (mapViewMode === 'oil' && Number.isFinite(lx) && Number.isFinite(ly) && !leadBusyLock) {
                 roaming.moveLeadTo(lx, Math.min(82, ly + 6), { arriveThreshold: 8 });
             }
             activeDrawer = 'lot';
@@ -167592,8 +168527,8 @@ function createCampPanel({
                 activeDrawer = 'homestead';
                 renderCurrentView();
             };
-            const leadBusyJob = getActiveLeadBuildingUseJob(lastView?.preview);
-            if (mapViewMode === 'oil' && !isLeadAway(lastView?.preview) && !leadBusyJob) {
+            const leadBusyLock = getProtagonistBusyLock(lastView?.preview);
+            if (mapViewMode === 'oil' && !leadBusyLock) {
                 spawnWalkRipple(hx, hy);
                 const mv = roaming.moveLeadTo(hx, hy, { arriveThreshold: 11, onArrive: openFn });
                 if (!mv.ok) openFn();
@@ -167603,6 +168538,13 @@ function createCampPanel({
             return;
         }
         if (action === 'homestead-act') {
+            if (mapViewMode === 'oil') {
+                const busyMsg = getLeadBusyBuildingUseMessage(lastView?.preview);
+                if (busyMsg) {
+                    showToast(busyMsg, 'info');
+                    return;
+                }
+            }
             const hsAction = target.getAttribute('data-hs-action') || '';
             const targetId = target.getAttribute('data-target-id') || '';
             const itemId = target.getAttribute('data-item-id') || '';
@@ -167810,6 +168752,13 @@ function createCampPanel({
         }
         if (action === 'open-immersive-event') {
             const mode = target.getAttribute('data-mode') === 'outcome' ? 'outcome' : 'opening';
+            if (mode === 'opening') {
+                const busyLock = getProtagonistBusyLock(lastView?.preview);
+                if (busyLock && busyLock.kind !== 'immersive-event') {
+                    showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
+                    return;
+                }
+            }
             if (typeof onOpenImmersiveEvent === 'function') {
                 await onOpenImmersiveEvent(mode);
             }
@@ -167846,8 +168795,9 @@ function createCampPanel({
             const eventId = target.getAttribute('data-event-id');
             const preview = lastView?.preview;
             if (!eventId || !preview?.events?.byId?.[eventId]) return;
-            if (isLeadAway(preview)) {
-                showToast('主角外出探险中，暂无法亲自处理营地事件', 'bad');
+            const busyLock = getProtagonistBusyLock(preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             activeEventModalId = eventId;
@@ -167859,6 +168809,7 @@ function createCampPanel({
             if (!eventId) return;
             const evBefore = lastView?.preview?.events?.byId?.[eventId];
             activeEventModalId = null;
+            eventRunner?.clearLinkedEvent?.(eventId);
             const res = await enqueueCampOp({ v: 1, op: 'event-ignore', eventId }, '');
             if (res.ok) {
                 const updatedEv = lastView?.preview?.events?.byId?.[eventId];
@@ -167872,6 +168823,11 @@ function createCampPanel({
             const eventId = target.getAttribute('data-event-id') || activeEventModalId;
             const choiceId = target.getAttribute('data-choice-id');
             if (!eventId || !choiceId) return;
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock) {
+                showToast(busyLock.message, 'info');
+                return;
+            }
             const evBefore = lastView?.preview?.events?.byId?.[eventId] || null;
             const choiceBefore = evBefore ? (getEventChoices(evBefore).find((c) => c.id === choiceId) || null) : null;
             activeEventModalId = null;
@@ -167883,12 +168839,14 @@ function createCampPanel({
                 activeEventModalId = eventId;
                 renderCurrentView();
             } else {
+                eventRunner?.clearLinkedEvent?.(eventId);
+                const resolvedEv = lastView?.preview?.events?.byId?.[eventId] || null;
                 const chr = (lastView?.preview?.chronicles || []).find(
                     (c) => c && (c.id === `chr_ev_res_${eventId}_${choiceId}` || c.id === `chr_ev_${eventId}`),
                 ) || [...(lastView?.preview?.chronicles || [])].reverse().find(
                     (c) => c && evBefore?.title && String(c.title || '').includes(evBefore.title),
                 );
-                resolvedEventOutcome = buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr);
+                resolvedEventOutcome = buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr, resolvedEv);
                 renderCurrentView();
             }
             return;
@@ -167960,20 +168918,25 @@ function createCampPanel({
             const ev = eventId ? preview?.events?.byId?.[eventId] : null;
             if (!ev || !preview) return;
             const leadName = getLeadName(preview);
-            if (isLeadAway(preview)) {
-                showToast(`${leadName}正在外出探险`, 'bad');
-                return;
-            }
-            const busyMsg = getLeadBusyBuildingUseMessage(preview);
-            if (busyMsg) {
-                showToast(busyMsg, 'info');
-                return;
-            }
-            if (storyTurnInFlight) {
-                showToast(`${leadName}正忙于当前行动，稍后再试`, 'info');
+            const busyLock = getProtagonistBusyLock(preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             activeEventModalId = null;
+
+            // 0 秒秒进 IGS：若该事件已在后台预生成完毕，直接激活并瞬间打开 IGS 全屏沉浸体验！
+            const pregenState = eventRunner?.getEventState?.(ev.id) || null;
+            if (
+                pregenState
+                && pregenState.phase === 'opening-ready'
+                && Number.isInteger(pregenState.openingOrdinal)
+                && typeof onOpenImmersiveEvent === 'function'
+            ) {
+                await onOpenImmersiveEvent('opening', ev.id);
+                return;
+            }
+
             const evLabel = ev.badgeLabel || ev.title || '营地事件';
             const evCoords = resolveEventMapCoords(ev, preview.camp);
             const byId = preview.survivors?.byId || {};
@@ -168010,6 +168973,30 @@ function createCampPanel({
                     bubble: `${leadName}，快看这边！`,
                     phase: 'event-handle',
                 });
+            }
+
+            // 若后台预生成恰好正在收尾（phase === 'pregenerating'），复用同一单飞 Promise 等其落盘后立刻打开 IGS，零重复请求！
+            if (
+                pregenState
+                && pregenState.phase === 'pregenerating'
+                && typeof onPregenerateImmersiveEvent === 'function'
+                && typeof onOpenImmersiveEvent === 'function'
+            ) {
+                storyTurnInFlight = true;
+                renderCurrentView();
+                showToast(`正在展开「${evLabel}」现场，马上进入剧情…`, 'info');
+                try {
+                    const preRes = await onPregenerateImmersiveEvent({ linkedEvent: ev, priority: 'foreground' });
+                    if (preRes?.ok && preRes.event?.phase === 'opening-ready') {
+                        await onOpenImmersiveEvent('opening', ev.id);
+                        return;
+                    }
+                } finally {
+                    storyTurnInFlight = false;
+                    activeHandlingEvent = null;
+                    roaming.releaseTask(taskId);
+                    if (isOpen) renderCurrentView();
+                }
             }
 
             await enqueueCampOp({ v: 1, op: 'event-trigger', eventId: ev.id, resolution: '前往现场处理' }, '');
@@ -168090,15 +169077,49 @@ function createCampPanel({
         if (action === 'interact-survivor') {
             const clickedId = target.getAttribute('data-survivor-id');
             const locLabel = target.getAttribute('data-location-label') || '营地';
-            const leadBusyJob = getActiveLeadBuildingUseJob(lastView?.preview);
+            const leadBusyLock = getProtagonistBusyLock(lastView?.preview);
+            if (leadBusyLock) {
+                showToast(leadBusyLock.message, 'info');
+                return;
+            }
             const npcPos = clickedId && clickedId !== 'lead' ? roaming.getActorPosition(clickedId) : null;
-            if (npcPos && mapViewMode === 'oil' && !isLeadAway(lastView?.preview) && !leadBusyJob) {
+            if (npcPos && mapViewMode === 'oil') {
                 roaming.pauseActor(clickedId, 40);
                 const standX = npcPos.x > 50 ? Math.max(16, npcPos.x - 5) : Math.min(84, npcPos.x + 5);
                 const standY = Math.min(84, npcPos.y + 1.5);
                 roaming.moveLeadTo(standX, standY, { faceX: npcPos.x, arriveThreshold: 6 });
             }
             await openQuickInteractModal(clickedId, locLabel, '');
+            return;
+        }
+        if (action === 'probe-survivor-clue') {
+            const survivorId = target.getAttribute('data-survivor-id') || interactState?.targetId;
+            if (!survivorId) return;
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock) {
+                showToast(busyLock.message, 'info');
+                return;
+            }
+            if (lastView?.preview && !lastView.preview.threat?.active) {
+                await materializeThreatPlanIfMissing(lastView);
+            }
+            const res = await enqueueCampOp({ v: 1, op: 'survivor-action', survivorId, action: 'probe-clue' }, '');
+            if (res.ok) {
+                interactState = null;
+                const chk = lastView?.preview?.camp?.lastSkillCheckOutcome;
+                if (chk && chk.kind === 'npc-probe') {
+                    resolvedEventOutcome = buildSkillCheckOutcomeModal({
+                        title: `向「${chk.survivorName}」打探异动`,
+                        subtitle: `${chk.statLabel}判定 · 营地探听`,
+                        outcomeBadge: chk.outcomeBadge,
+                        passed: chk.passed,
+                        message: chk.message,
+                        clueText: chk.clueUnlocked ? chk.clueText : '',
+                        artQuery: `${chk.survivorName} ${chk.clueText || '旧砖窑'}`,
+                    });
+                }
+                renderCurrentView();
+            }
             return;
         }
         if (action === 'interact-cycle-greeting') {
@@ -168590,8 +169611,9 @@ function createCampPanel({
             return;
         }
         if (action === 'toggle-interact-menu') {
-            if (isLeadAway(lastView?.preview)) {
-                showToast('主角外出探险中，暂无法执行据点成员互动', 'bad');
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             const survivorId = target.getAttribute('data-survivor-id');
@@ -168609,8 +169631,9 @@ function createCampPanel({
             return;
         }
         if (action === 'survivor-do-action') {
-            if (isLeadAway(lastView?.preview)) {
-                showToast('主角外出探险中，暂无法执行据点成员互动', 'bad');
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             const survivorId = target.getAttribute('data-survivor-id');
@@ -168642,8 +169665,9 @@ function createCampPanel({
             return;
         }
         if (action === 'trigger-bond-event') {
-            if (isLeadAway(lastView?.preview)) {
-                showToast('主角外出探险中，暂无法触发羁绊事件', 'bad');
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             const survivorId = target.getAttribute('data-survivor-id');
@@ -168662,8 +169686,9 @@ function createCampPanel({
             return;
         }
         if (action === 'escalate-chat-to-event') {
-            if (isLeadAway(lastView?.preview)) {
-                showToast('主角外出探险中，暂无法切入剧情事件', 'bad');
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             const survivorId = target.getAttribute('data-survivor-id') || activeChatSurvivorId;
@@ -168682,8 +169707,9 @@ function createCampPanel({
             return;
         }
         if (action === 'open-npc-chat') {
-            if (isLeadAway(lastView?.preview)) {
-                showToast('主角外出探险中，暂无法与营地成员对话', 'bad');
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             const survivorId = target.getAttribute('data-survivor-id');
@@ -168694,8 +169720,9 @@ function createCampPanel({
             return;
         }
         if (action === 'send-npc-chat') {
-            if (isLeadAway(lastView?.preview)) {
-                showToast('主角外出探险中，暂无法与营地成员私聊', 'bad');
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             if (!activeChatSurvivorId || chatSending || !survivorNpcChat) return;
@@ -169980,7 +171007,13 @@ function createCampPanel({
         if (!ev || ev.status !== 'active') return '';
         const kindLabel = ev.kind === 'urgent' ? '紧急事件' : (ev.kind === 'npc_visit' ? '同伴来访' : '营地奇遇');
         const kindTone = ev.kind === 'urgent' ? 'bad' : 'accent';
-        const leadAway = isLeadAway(view.preview);
+        const leadBusyLock = getProtagonistBusyLock(view.preview);
+        const leadAway = Boolean(leadBusyLock);
+        const pregenState = eventRunner?.getEventState?.(ev.id) || null;
+        const pregenReady = Boolean(pregenState && pregenState.phase === 'opening-ready' && Number.isInteger(pregenState.openingOrdinal));
+        const pregenBusy = Boolean(pregenState && pregenState.phase === 'pregenerating');
+        const activeThreat = view.preview.threat?.active || null;
+        const threatNeedsClue = Boolean(activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < activeThreat.maxIntel);
         const campRes = view.preview.camp?.resources || {};
         const choices = getEventChoices(ev);
         const choiceButtonsHtml = choices.length
@@ -170002,6 +171035,17 @@ function createCampPanel({
                             canAfford = false;
                         }
                     }
+                    const checkPrev = ch.check
+                        ? previewCampSkillCheck({
+                            stat: ch.check.stat,
+                            dc: Number(ch.check.dc) || 12,
+                            score: resolveProtagonistStatScore(view.preview, ch.check.stat, getAbilityScore),
+                            bonus: (ev.npcId && ch.check.stat === 'cha' && (Number(view.preview.survivors?.byId?.[ev.npcId]?.dims?.好感) || 0) >= 35) ? 2 : 0,
+                        })
+                        : null;
+                    const checkBadgeHtml = checkPrev
+                        ? `<span class="igs-camp-tag" data-tone="${escapeHtml(checkPrev.graspTone)}" style="flex-shrink:0;">${escapeHtml(checkPrev.badgeText)}${ch.check.grantsThreatClue && threatNeedsClue ? ' · 可挖线索' : ''}</span>`
+                        : '';
                     const costBadgeHtml = ev.aiGenerated
                         ? (costLabels.length
                             ? `<span class="igs-camp-tag" data-tone="${canAfford ? 'accent' : 'bad'}" style="margin-left:auto;flex-shrink:0;">耗 ${escapeHtml(costLabels.join(' · '))}</span>`
@@ -170016,8 +171060,9 @@ function createCampPanel({
                         data-choice-id="${escapeHtml(ch.id)}"
                         ${canAfford ? '' : 'disabled'}
                       >
-                        <span class="igs-camp-event-choice-title" style="display:flex;align-items:center;gap:8px;width:100%;">
+                        <span class="igs-camp-event-choice-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;">
                           <span>${escapeHtml(ch.label)}${canAfford ? '' : '（物资不足）'}</span>
+                          ${checkBadgeHtml}
                           ${costBadgeHtml}
                         </span>
                         <span class="igs-camp-event-choice-desc">${escapeHtml(ch.desc || '')}</span>
@@ -170031,6 +171076,10 @@ function createCampPanel({
         const storyBody = ev.storyLead && ev.storyLead !== ev.summary
             ? `<div class="igs-camp-event-story" data-ai-story-lead="1">${escapeHtml(ev.storyLead)}</div>`
             : `<div style="font-size:13.5px;line-height:1.65;color:#e2e8f0;">${escapeHtml(ev.summary)}</div>`;
+
+        const handleBtnLabel = leadAway
+            ? (leadBusyLock?.kind === 'expedition' ? '主角外出中' : '主角忙碌中')
+            : (pregenReady ? '⚡ 亲自处理（秒进剧情）→' : (pregenBusy ? '亲自处理（准备中…）→' : '进入剧情亲自处理 →'));
 
         return `
           <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}" data-ai-event="${ev.aiGenerated ? '1' : '0'}">
@@ -170050,7 +171099,7 @@ function createCampPanel({
                     <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
                     <button type="button" class="igs-camp-btn" data-variant="${ev.kind === 'npc_visit' ? '' : 'danger'}" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">${ev.kind === 'npc_visit' ? '改日再聊' : '不管了'}</button>
                   </div>
-                  <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="trigger-special-event" data-event-id="${escapeHtml(ev.id)}" ${leadAway ? 'disabled' : ''}>${leadAway ? '主角外出中' : '进入剧情亲自处理 →'}</button>
+                  <button type="button" class="igs-camp-btn" data-variant="${pregenReady && !leadAway ? 'primary' : ''}" data-pregen-ready="${pregenReady ? '1' : '0'}" data-size="sm" data-camp-action="trigger-special-event" data-event-id="${escapeHtml(ev.id)}" ${leadAway ? 'disabled' : ''}>${escapeHtml(handleBtnLabel)}</button>
                 </div>
               </div>
             </div>
@@ -170255,12 +171304,25 @@ function createCampPanel({
                     await enqueueCampOp({ v: 1, op: 'clock', advance: step, reason: '现实时间同步推进' }, '');
                     remSlots -= step;
                 }
-                // 为刚自然完工的设施操作 / 布防 / 侦查给出清晰结果回执
+                // 为刚自然完工的设施操作 / 布防 / 侦查给出清晰结果回执（含属性过判定时弹出带插图回执弹窗）
                 if (!allowOfflineBanner && completedMeta.length > 0) {
                     const lastJob = completedMeta[completedMeta.length - 1];
                     const useOut = lastView?.preview?.camp?.lastBuildingUseOutcome;
                     if (lastJob.kind === 'building-use' && useOut && useOut.actionId === lastJob.actionId) {
-                        showToast(useOut.message || `${lastJob.label}已完成`, 'info');
+                        if (useOut.check && (useOut.clueFound || !useOut.check.passed)) {
+                            resolvedEventOutcome = buildSkillCheckOutcomeModal({
+                                title: `${useOut.buildingName || '营地设施'} · ${useOut.label || lastJob.label}`,
+                                subtitle: `${useOut.check.statLabel}判定 · 设施操作`,
+                                outcomeBadge: useOut.check.outcomeBadge,
+                                passed: useOut.check.passed,
+                                message: useOut.message,
+                                clueText: useOut.clueFound ? useOut.message : '',
+                                artQuery: `${useOut.buildingName || ''} ${useOut.label || ''}`,
+                            });
+                            renderCurrentView();
+                        } else {
+                            showToast(useOut.check ? `【${useOut.check.outcomeBadge}】${useOut.message}` : (useOut.message || `${lastJob.label}已完成`), 'info');
+                        }
                     } else {
                         showToast(`已完成：${lastJob.label}`, 'info');
                     }
@@ -170377,8 +171439,9 @@ function createCampPanel({
             `;
         }
         const dayMs = clockSync.getDayMs();
-        const useView = getBuildingUseView(preview, config, lot.id, { dayMs });
+        const useView = getBuildingUseView(preview, config, lot.id, { dayMs, getAbilityScore });
         if (!useView) return '';
+        const leadBusyLock = getProtagonistBusyLock(preview);
         const liveTaskMap = new Map((latestRtAdvance?.tasks || []).map((t) => [t.id, t]));
         const bName = useView.bDef?.name || lot.building.buildingId;
         const outIds = collectActiveExpeditionMemberIds(preview?.expeditions);
@@ -170420,15 +171483,21 @@ function createCampPanel({
             const liveTask = act.runningJobId ? liveTaskMap.get(act.runningJobId) : null;
             const livePct = liveTask ? liveTask.liveProgressPct : 4;
             const liveRem = liveTask ? liveTask.liveRemainingText : (act.timing?.realText || '00:20');
+            const blockedByEvent = Boolean(leadBusyLock && leadBusyLock.kind !== 'building-use' && !act.running);
+            const isDisabled = act.disabled || blockedByEvent;
+            const disabledLabel = blockedByEvent ? '主角忙碌中' : (act.disabledReason || '不可用');
             return `
               <div class="igs-threat-card igs-oil-use-card" data-adv="${act.running ? 'advantage' : (act.exhausted ? '' : 'advantage')}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                   <strong style="font-size:13px;color:#f4ead6;">${escapeHtml(act.label)}</strong>
                   <span style="font-size:10.5px;color:#b8aa92;">${escapeHtml(durText)}</span>
                 </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                  <span style="font-size:11.5px;color:#b8afa0;line-height:1.45;">${escapeHtml(act.desc)}</span>
-                  <span class="igs-camp-tag" data-tone="${act.disabled ? '' : 'accent'}" style="flex-shrink:0;">${escapeHtml(act.effectTag)}</span>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span style="font-size:11.5px;color:#b8afa0;line-height:1.45;flex:1 1 160px;">${escapeHtml(act.desc)}</span>
+                  <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;flex-shrink:0;">
+                    ${act.checkPreview ? `<span class="igs-camp-tag" data-tone="${escapeHtml(act.checkPreview.graspTone)}">${escapeHtml(act.checkPreview.badgeText)}</span>` : ''}
+                    <span class="igs-camp-tag" data-tone="${isDisabled ? '' : 'accent'}">${escapeHtml(act.effectTag)}</span>
+                  </div>
                 </div>
                 ${act.running && act.runningJobId ? `
                   <div class="igs-work-row" style="margin-top:2px;">
@@ -170444,13 +171513,13 @@ function createCampPanel({
                   <button
                     type="button"
                     class="igs-camp-btn"
-                    data-variant="${act.disabled ? '' : 'primary'}"
+                    data-variant="${isDisabled ? '' : 'primary'}"
                     data-size="sm"
                     data-camp-action="building-use"
                     data-lot-id="${escapeHtml(lot.id)}"
                     data-use-id="${escapeHtml(act.id)}"
-                    ${act.disabled ? 'disabled' : ''}
-                  >${escapeHtml(act.disabled ? (act.disabledReason || '不可用') : '执行')}</button>
+                    ${isDisabled ? 'disabled' : ''}
+                  >${escapeHtml(isDisabled ? disabledLabel : '执行')}</button>
                 </div>
               </div>
             `;
@@ -170982,6 +172051,24 @@ function createCampPanel({
                 </div>
                 <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="interact-cycle-greeting">换一句</button>
+                  ${(() => {
+                      if (isSelfOnly) return '';
+                      const activeThr = preview.threat?.active;
+                      const canProbe = Boolean(activeThr && activeThr.status !== 'resolved' && activeThr.intelLevel < activeThr.maxIntel);
+                      if (!canProbe) return '';
+                      const curDay = Number(preview.clock?.day) || 1;
+                      const probedToday = targetSurv.actionLog?.probeClueDay === curDay;
+                      const favor = Number(targetSurv.dims?.好感) || 0;
+                      const trustBonus = favor >= 50 ? 3 : (favor >= 25 ? 2 : (favor >= 10 ? 1 : 0));
+                      const stat = /医|工|修|技|电/.test(String(targetSurv.roleTitle || '')) ? 'wis' : 'cha';
+                      const prev = previewCampSkillCheck({
+                          stat,
+                          dc: 12,
+                          score: resolveProtagonistStatScore(preview, stat, getAbilityScore),
+                          bonus: trustBonus,
+                      });
+                      return `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="probe-survivor-clue" data-survivor-id="${escapeHtml(targetSurv.id)}" ${probedToday ? 'disabled' : ''}>${probedToday ? '今日已试探' : `打探异动（${escapeHtml(prev.badgeText)}）`}</button>`;
+                  })()}
                   ${isSelfOnly
                       ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="sync-and-open-reader">巡视据点</button>`
                       : `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-deep-start">触发事件</button>`}
@@ -171440,6 +172527,7 @@ function createCampPanel({
             void maybeDeployPreparedEvent(view).catch(() => {});
             triggerSilentEventPrefetch(view);
             syncDynamicRoamerChatter(view);
+            scheduleSpecialEventPregen(view);
         }
         return view;
     }
@@ -171502,6 +172590,10 @@ function createCampPanel({
         isOpen = false;
         interactState = null;
         stopRtHeartbeat();
+        if (eventPregenTimer != null) {
+            clearTimeout(eventPregenTimer);
+            eventPregenTimer = null;
+        }
         roaming.stop();
         camp3d.detach();
         if (root) root.setAttribute('data-open', '0');
@@ -171522,6 +172614,7 @@ function createCampPanel({
             day: lastView?.preview?.clock?.day ?? null,
             slotIndex: lastView?.preview?.clock?.slotIndex ?? null,
             morale: lastView?.preview?.camp?.morale ?? null,
+            lastView,
         };
     }
 
@@ -171560,10 +172653,15 @@ function createCampPanel({
         destroyed = true;
         isOpen = false;
         stopRtHeartbeat();
+        if (eventPregenTimer != null) {
+            clearTimeout(eventPregenTimer);
+            eventPregenTimer = null;
+        }
         interactState = null;
         activeEventModalId = null;
         resolvedEventOutcome = null;
         activeLeadBuildingUseTaskId = null;
+        activeLeadEventLockTaskId = null;
         activeCornerstoneOrderId = null;
         fullMoonModalOpen = false;
         for (const expId of Array.from(delegatedTimers.keys())) clearDelegatedTimer(expId);
@@ -172696,30 +173794,36 @@ function renderRingMapHtml({
     const questPinsHtml = isDesk
         ? ''
         : (Array.isArray(clueMarkers) ? clueMarkers : [])
-            .map((c) => `
+            .map((c, idx) => `
               <button
                 type="button"
-                class="igs-zone-clue-pin"
+                class="igs-zone-clue-pin igs-clue-sparkle"
+                data-sparkle-kind="quest"
                 data-camp-action="inspect-clue"
                 data-quest-id="${escapeHtml(c.questId)}"
                 data-step-id="${escapeHtml(c.stepId)}"
                 data-clue-x="${Number(c.xPct || 50).toFixed(1)}"
                 data-clue-y="${Number(c.yPct || 55).toFixed(1)}"
-                style="left:${Number(c.xPct || 50).toFixed(1)}%;top:${Number(c.yPct || 55).toFixed(1)}%;"
-                title="${escapeHtml(c.markerLabel)}"
+                style="left:${Number(c.xPct || 50).toFixed(1)}%;top:${Number(c.yPct || 55).toFixed(1)}%;--igs-sparkle-delay:${((idx * 0.65) % 2.4).toFixed(2)}s;"
+                aria-label="可疑微光 · ${escapeHtml(c.markerLabel)}"
+                title="地面似乎有东西反光…"
               >
-                <span class="igs-clue-beacon" aria-hidden="true">◈</span>
-                <span class="igs-clue-label">${escapeHtml(c.markerLabel)}</span>
+                <span class="igs-sparkle-star" aria-hidden="true">
+                  <span class="igs-sparkle-core"></span>
+                  <span class="igs-sparkle-ray igs-sparkle-ray-h"></span>
+                  <span class="igs-sparkle-ray igs-sparkle-ray-v"></span>
+                </span>
               </button>
             `)
             .join('');
     const threatTracePinsHtml = isDesk
         ? ''
         : (Array.isArray(threatTraces) ? threatTraces : [])
-            .map((tr) => `
+            .map((tr, idx) => `
               <button
                 type="button"
-                class="igs-zone-clue-pin igs-threat-trace-pin"
+                class="igs-zone-clue-pin igs-threat-trace-pin igs-clue-sparkle"
+                data-sparkle-kind="threat"
                 data-camp-action="inspect-threat-trace"
                 data-threat-id="${escapeHtml(tr.threatId)}"
                 data-trace-id="${escapeHtml(tr.traceId)}"
@@ -172729,11 +173833,15 @@ function renderRingMapHtml({
                 data-trace-text="${escapeHtml(tr.clueText)}"
                 data-clue-x="${Number(tr.xPct || 44).toFixed(1)}"
                 data-clue-y="${Number(tr.yPct || 58).toFixed(1)}"
-                style="left:${Number(tr.xPct || 44).toFixed(1)}%;top:${Number(tr.yPct || 58).toFixed(1)}%;"
-                title="${escapeHtml(`异常痕迹 · ${tr.label}`)}"
+                style="left:${Number(tr.xPct || 44).toFixed(1)}%;top:${Number(tr.yPct || 58).toFixed(1)}%;--igs-sparkle-delay:${(((idx + 1) * 0.85) % 2.6).toFixed(2)}s;"
+                aria-label="可疑微光 · ${escapeHtml(tr.label)}"
+                title="隐约有些反常的痕迹…"
               >
-                <span class="igs-clue-beacon" aria-hidden="true">✦</span>
-                <span class="igs-clue-label">${escapeHtml(tr.label)}</span>
+                <span class="igs-sparkle-star" aria-hidden="true">
+                  <span class="igs-sparkle-core"></span>
+                  <span class="igs-sparkle-ray igs-sparkle-ray-h"></span>
+                  <span class="igs-sparkle-ray igs-sparkle-ray-v"></span>
+                </span>
               </button>
             `)
             .join('');
@@ -176833,40 +177941,73 @@ const CAMP_PANEL_CSS = `
   font-size: 11px;
   animation: igsFxBeaconPulse 1.6s ease-in-out infinite;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-zone-clue-pin {
+/* RPG Maker 风格不起眼微光星点线索（零文字横幅、零 SVG，纯 CSS 四角星芒轻柔闪烁） */
+#${CAMP_PANEL_ROOT_ID} .igs-zone-clue-pin,
+#${CAMP_PANEL_ROOT_ID} .igs-clue-sparkle {
   pointer-events: auto;
   position: absolute;
   transform: translate(-50%, -50%);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border: 1px solid rgba(245, 196, 94, 0.9);
-  background: linear-gradient(135deg, rgba(64, 44, 16, 0.94), rgba(22, 17, 11, 0.94));
-  color: #fff2cf;
-  font-size: 11.5px;
-  font-weight: 700;
+  justify-content: center;
   cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 0 18px rgba(245, 196, 94, 0.52), 0 6px 14px rgba(0, 0, 0, 0.65);
-  animation: igsPinBob 2s ease-in-out infinite;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-zone-clue-pin:hover {
-  border-color: #ffe39a;
-  transform: translate(-50%, -56%) scale(1.06);
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-star {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  display: block;
+  opacity: 0.42;
+  animation: igsSparkleTwinkle 3.1s ease-in-out var(--igs-sparkle-delay, 0s) infinite;
+  transition: transform 0.18s ease, opacity 0.18s ease, filter 0.18s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-clue-beacon {
-  color: #ffd06b;
-  font-size: 12px;
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 248, 224, 0.96);
+  box-shadow: 0 0 6px rgba(255, 232, 168, 0.85), 0 0 11px rgba(255, 214, 130, 0.35);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin {
-  border-color: rgba(224, 92, 68, 0.86);
-  background: linear-gradient(180deg, rgba(64, 18, 14, 0.92), rgba(26, 10, 9, 0.94));
-  color: #ffd8ce;
-  box-shadow: 0 0 18px rgba(224, 92, 68, 0.52), 0 6px 14px rgba(0, 0, 0, 0.68);
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-ray {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin .igs-clue-beacon {
-  color: #ff8a6b;
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-ray-h {
+  width: 14px;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 246, 214, 0.92) 50%, transparent 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-ray-v {
+  width: 1.5px;
+  height: 14px;
+  background: linear-gradient(180deg, transparent 0%, rgba(255, 246, 214, 0.92) 50%, transparent 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin .igs-sparkle-core {
+  background: rgba(255, 234, 198, 0.94);
+  box-shadow: 0 0 6px rgba(242, 186, 118, 0.78), 0 0 10px rgba(226, 134, 86, 0.28);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin .igs-sparkle-ray-h {
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 226, 178, 0.88) 50%, transparent 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin .igs-sparkle-ray-v {
+  background: linear-gradient(180deg, transparent 0%, rgba(255, 226, 178, 0.88) 50%, transparent 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clue-sparkle:hover .igs-sparkle-star {
+  opacity: 1;
+  transform: scale(1.28) rotate(15deg);
+  filter: drop-shadow(0 0 6px rgba(255, 232, 168, 0.9));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-homestead-node {
   pointer-events: auto;
@@ -177511,6 +178652,13 @@ const CAMP_PANEL_CSS = `
 @keyframes igsFxSearchSweep { 0% { transform: rotate(-32deg); opacity: 0.45; } 50% { opacity: 0.78; } 100% { transform: rotate(28deg); opacity: 0.45; } }
 @keyframes igsFxBeaconPulse { 0%, 100% { opacity: 0.45; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.22); } }
 @keyframes igsPinBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes igsSparkleTwinkle {
+  0%, 100% { opacity: 0.14; transform: scale(0.58) rotate(0deg); }
+  22% { opacity: 0.86; transform: scale(1.02) rotate(0deg); }
+  38% { opacity: 0.24; transform: scale(0.72) rotate(12deg); }
+  58% { opacity: 0.94; transform: scale(1.08) rotate(0deg); }
+  76% { opacity: 0.18; transform: scale(0.62) rotate(-8deg); }
+}
 @keyframes igsRoamerWalk { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-3px) rotate(2deg); } }
 
 /* ====== 响应式 ====== */

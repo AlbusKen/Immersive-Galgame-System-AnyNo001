@@ -121,7 +121,31 @@ export function createDraftsStore(options = {}) {
         : (typeof globalThis !== 'undefined' && globalThis.indexedDB ? globalThis.indexedDB : null);
     const backend = options.backend || (idb && typeof idb.open === 'function' ? createIndexedDbBackend(idb) : createMemoryBackend());
     const listeners = new Set();
+    const scopeLocks = new Map(); // key -> Promise tail，保证同一作用域 IndexedDB 读改写严格串行无竞态丢单
     let itemSeq = 0;
+
+    function withScopeLock(key, task) {
+        const lockKey = String(key || '__global__');
+        const prev = scopeLocks.get(lockKey) || Promise.resolve();
+        const run = prev.then(task, task);
+        const tail = run.catch(() => {});
+        scopeLocks.set(lockKey, tail);
+        tail.finally(() => {
+            if (scopeLocks.get(lockKey) === tail) {
+                scopeLocks.delete(lockKey);
+            }
+        });
+        return run;
+    }
+
+    function withMultiScopeLock(keys, task) {
+        const uniqueSorted = Array.from(new Set(keys.filter(Boolean).map(String))).sort();
+        const runAt = (idx) => {
+            if (idx >= uniqueSorted.length) return task();
+            return withScopeLock(uniqueSorted[idx], () => runAt(idx + 1));
+        };
+        return runAt(0);
+    }
 
     function notify(event) {
         for (const fn of [...listeners]) {
@@ -129,7 +153,7 @@ export function createDraftsStore(options = {}) {
         }
     }
 
-    async function load(scope) {
+    async function loadUnlocked(scope) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope', draft: null };
         try {
@@ -144,83 +168,146 @@ export function createDraftsStore(options = {}) {
         }
     }
 
+    async function load(scope) {
+        return loadUnlocked(scope);
+    }
+
     async function enqueueOp(scope, rawOp, meta = null) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope' };
         const checked = validateOp(rawOp);
         if (!checked.ok) return checked;
 
-        const loaded = await load(scope);
-        if (!loaded.ok) return loaded;
-        const draft = loaded.draft;
-        const id = `d_${Date.now().toString(36)}_${++itemSeq}`;
-        draft.items.push({
-            id,
-            op: checked.value,
-            addedAt: Date.now(),
-            ...(meta && typeof meta === 'object' ? { meta: structuredClone(meta) } : {}),
+        return withScopeLock(key, async () => {
+            const loaded = await loadUnlocked(scope);
+            if (!loaded.ok) return loaded;
+            const draft = loaded.draft;
+            const id = `d_${Date.now().toString(36)}_${++itemSeq}`;
+            draft.items.push({
+                id,
+                op: checked.value,
+                addedAt: Date.now(),
+                ...(meta && typeof meta === 'object' ? { meta: structuredClone(meta) } : {}),
+            });
+            draft.updatedAt = Date.now();
+            try {
+                await backend.put(key, draft);
+            } catch (error) {
+                return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
+            }
+            notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
+            return { ok: true, id, key, count: draft.items.length, draft: structuredClone(draft) };
         });
-        draft.updatedAt = Date.now();
-        try {
-            await backend.put(key, draft);
-        } catch (error) {
-            return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
-        }
-        notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
-        return { ok: true, id, key, count: draft.items.length, draft: structuredClone(draft) };
     }
 
     async function removeOp(scope, opId) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope' };
-        const loaded = await load(scope);
-        if (!loaded.ok) return loaded;
-        const draft = loaded.draft;
-        const before = draft.items.length;
-        draft.items = draft.items.filter((item) => item.id !== opId);
-        if (draft.items.length === before) return { ok: true, removed: false, count: before };
-        draft.updatedAt = Date.now();
-        try {
-            if (draft.items.length === 0 && !draft.batchId) {
-                await backend.delete(key);
-            } else {
-                await backend.put(key, draft);
+        return withScopeLock(key, async () => {
+            const loaded = await loadUnlocked(scope);
+            if (!loaded.ok) return loaded;
+            const draft = loaded.draft;
+            const before = draft.items.length;
+            draft.items = draft.items.filter((item) => item.id !== opId);
+            if (draft.items.length === before) return { ok: true, removed: false, count: before };
+            draft.updatedAt = Date.now();
+            try {
+                if (draft.items.length === 0 && !draft.batchId) {
+                    await backend.delete(key);
+                } else {
+                    await backend.put(key, draft);
+                }
+            } catch (error) {
+                return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
             }
-        } catch (error) {
-            return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
-        }
-        notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
-        return { ok: true, removed: true, count: draft.items.length };
+            notify({ kind: 'changed', key, count: draft.items.length, draft: structuredClone(draft) });
+            return { ok: true, removed: true, count: draft.items.length };
+        });
     }
 
     async function ensureBatchId(scope, explicitBatchId = null) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope' };
-        const loaded = await load(scope);
-        if (!loaded.ok) return loaded;
-        const draft = loaded.draft;
-        const batchId = explicitBatchId || draft.batchId || generateBatchId();
-        draft.batchId = batchId;
-        draft.updatedAt = Date.now();
-        try {
-            await backend.put(key, draft);
-        } catch (error) {
-            return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
-        }
-        notify({ kind: 'batch-assigned', key, batchId, count: draft.items.length, draft: structuredClone(draft) });
-        return { ok: true, key, batchId, draft: structuredClone(draft) };
+        return withScopeLock(key, async () => {
+            const loaded = await loadUnlocked(scope);
+            if (!loaded.ok) return loaded;
+            const draft = loaded.draft;
+            const batchId = explicitBatchId || draft.batchId || generateBatchId();
+            draft.batchId = batchId;
+            draft.updatedAt = Date.now();
+            try {
+                await backend.put(key, draft);
+            } catch (error) {
+                return { ok: false, reason: 'draft-write-failed', message: String(error?.message || error) };
+            }
+            notify({ kind: 'batch-assigned', key, batchId, count: draft.items.length, draft: structuredClone(draft) });
+            return { ok: true, key, batchId, draft: structuredClone(draft) };
+        });
     }
 
     async function clear(scope) {
         const key = draftScopeKey(scope);
         if (!key) return { ok: false, reason: 'invalid-draft-scope' };
-        try {
-            await backend.delete(key);
-        } catch (error) {
-            return { ok: false, reason: 'draft-delete-failed', message: String(error?.message || error) };
+        return withScopeLock(key, async () => {
+            try {
+                await backend.delete(key);
+            } catch (error) {
+                return { ok: false, reason: 'draft-delete-failed', message: String(error?.message || error) };
+            }
+            notify({ kind: 'cleared', key, count: 0 });
+            return { ok: true, key };
+        });
+    }
+
+    // 原子化清理已发布草稿并无缝迁移并发期间新产生的营地操作到新 headTurnId（彻底杜绝并发覆盖丢单）
+    async function reconcilePublished({ scopes = [], submittedIdMap = new Map(), nextScope = null, fromHeadTurnId = 'root' } = {}) {
+        const scopeMap = new Map();
+        for (const s of Array.isArray(scopes) ? scopes : []) {
+            const k = draftScopeKey(s);
+            if (k) scopeMap.set(k, s);
         }
-        notify({ kind: 'cleared', key, count: 0 });
-        return { ok: true, key };
+        const nextKey = nextScope ? draftScopeKey(nextScope) : '';
+        const lockKeys = [...scopeMap.keys(), ...(nextKey ? [nextKey] : [])];
+        if (!lockKeys.length) return { ok: true, carriedCount: 0 };
+
+        return withMultiScopeLock(lockKeys, async () => {
+            const survivors = [];
+            for (const [sKey, s] of scopeMap.entries()) {
+                const submittedIds = submittedIdMap instanceof Map ? (submittedIdMap.get(sKey) || new Set()) : new Set();
+                const latest = await loadUnlocked(s);
+                const latestItems = latest?.ok && Array.isArray(latest.draft?.items) ? latest.draft.items : [];
+                for (const item of latestItems) {
+                    if (item && (!item.id || !submittedIds.has(item.id))) {
+                        survivors.push(item);
+                    }
+                }
+                await backend.delete(sKey);
+                notify({ kind: 'cleared', key: sKey, count: 0 });
+            }
+            if (survivors.length > 0 && nextKey && nextScope) {
+                const loadedNext = await loadUnlocked(nextScope);
+                if (loadedNext.ok && loadedNext.draft) {
+                    const nextDraft = loadedNext.draft;
+                    for (const item of survivors) {
+                        const checked = validateOp(item.op);
+                        if (!checked.ok) continue;
+                        nextDraft.items.push({
+                            id: `d_${Date.now().toString(36)}_${++itemSeq}`,
+                            op: checked.value,
+                            addedAt: Number(item.addedAt) || Date.now(),
+                            meta: {
+                                ...(item.meta && typeof item.meta === 'object' ? structuredClone(item.meta) : {}),
+                                carriedOverFrom: fromHeadTurnId || 'root',
+                            },
+                        });
+                    }
+                    nextDraft.updatedAt = Date.now();
+                    await backend.put(nextKey, nextDraft);
+                    notify({ kind: 'changed', key: nextKey, count: nextDraft.items.length, draft: structuredClone(nextDraft) });
+                }
+            }
+            return { ok: true, carriedCount: survivors.length };
+        });
     }
 
     async function listScopes() {
@@ -244,6 +331,7 @@ export function createDraftsStore(options = {}) {
         removeOp,
         ensureBatchId,
         clear,
+        reconcilePublished,
         listScopes,
         subscribe,
     };

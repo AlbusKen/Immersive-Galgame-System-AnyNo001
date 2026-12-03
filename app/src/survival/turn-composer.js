@@ -146,6 +146,9 @@ export function createTurnComposer({
     defaultTimeoutMs = 300000,
 } = {}) {
     let submitting = false;
+    const fgQueue = [];
+    const bgQueue = [];
+    let draining = false;
 
     async function readGateSnapshot() {
         if (!logicalSource || typeof logicalSource.read !== 'function') {
@@ -344,15 +347,65 @@ export function createTurnComposer({
         });
     }
 
-    async function submitTurn({ playerText = '', brief = '', extraOps = [], timeoutMs = defaultTimeoutMs } = {}) {
-        if (submitting) {
-            return {
-                ok: false,
-                reason: 'turn-submit-in-flight',
-                guidance: '上一条提交正在处理中，请稍候。',
-                draftPreserved: true,
-            };
+    async function waitForGatePublished({ waitForIdle = false, idleWaitMs = 20000, shouldProceed = null } = {}) {
+        const checkShouldProceed = () => {
+            if (typeof shouldProceed !== 'function') return true;
+            try { return Boolean(shouldProceed()); } catch { return true; }
+        };
+        if (!checkShouldProceed()) {
+            return { ok: false, reason: 'cancelled-before-submit', draftPreserved: true };
         }
+        let gate = await readGateSnapshot();
+        if (gate.ok || !waitForIdle) return gate;
+        if (gate.reason !== 'zero-layer-busy' && gate.reason !== 'zero-layer-preparing') return gate;
+
+        const deadline = Date.now() + Math.max(200, Number(idleWaitMs) || 20000);
+        while (Date.now() < deadline) {
+            if (!checkShouldProceed()) {
+                return { ok: false, reason: 'cancelled-before-submit', draftPreserved: true };
+            }
+            await new Promise((resolve) => {
+                let done = false;
+                let unsub = null;
+                let timer = null;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    if (timer != null) clearTimeout(timer);
+                    if (typeof unsub === 'function') {
+                        try { unsub(); } catch { /* ignore */ }
+                    }
+                    resolve();
+                };
+                if (typeof logicalSource?.subscribe === 'function') {
+                    unsub = logicalSource.subscribe((ev) => {
+                        if (!ev || ev.status === 'published' || ev.kind === 'scope-invalidated') {
+                            finish();
+                        }
+                    });
+                }
+                timer = setTimeout(finish, Math.min(240, Math.max(40, Number(pollIntervalMs) || 120)));
+                timer?.unref?.();
+            });
+            if (!checkShouldProceed()) {
+                return { ok: false, reason: 'cancelled-before-submit', draftPreserved: true };
+            }
+            gate = await readGateSnapshot();
+            if (gate.ok) return gate;
+            if (gate.reason !== 'zero-layer-busy' && gate.reason !== 'zero-layer-preparing') return gate;
+        }
+        return gate;
+    }
+
+    async function executeSubmitTurn({
+        playerText = '',
+        brief = '',
+        extraOps = [],
+        timeoutMs = defaultTimeoutMs,
+        waitForIdle = false,
+        idleWaitMs = 20000,
+        shouldProceed = null,
+    } = {}) {
         if (typeof submitZeroLayerInput !== 'function') {
             return {
                 ok: false,
@@ -364,7 +417,7 @@ export function createTurnComposer({
 
         submitting = true;
         try {
-            const gate = await readGateSnapshot();
+            const gate = await waitForGatePublished({ waitForIdle, idleWaitMs, shouldProceed });
             if (!gate.ok) return gate;
 
             const snap = gate.snapshot;
@@ -439,38 +492,48 @@ export function createTurnComposer({
                 return waited;
             }
 
-            // 确认已发布后，只清除本次实际打包进 <surv-turn> 的草稿条目；
-            // 若等待生成期间玩家在营地又新增了建设/派工/法令/跨日草稿，则保留并顺延迁移到新 headTurnId，绝不回滚覆盖！
-            if (draftsStore && typeof draftsStore.clear === 'function') {
+            // 确认已发布后，原子化只清除本次实际打包进 <surv-turn> 的草稿条目，并发期间新增营地操作无缝迁移到新 headTurnId！
+            if (draftsStore) {
                 const scopesToClear = new Map();
                 scopesToClear.set(draftScopeKey(scope), scope);
                 for (const s of pending.scopes || []) {
                     scopesToClear.set(draftScopeKey(s), s);
                 }
                 const submittedIdMap = pending.itemsByScopeKey instanceof Map ? pending.itemsByScopeKey : new Map();
-                const concurrentSurvivors = [];
-                for (const [sKey, s] of scopesToClear.entries()) {
-                    const submittedIds = submittedIdMap.get(sKey) || new Set();
-                    if (typeof draftsStore.load === 'function') {
-                        const latestDraft = await draftsStore.load(s);
-                        const latestItems = latestDraft?.ok && Array.isArray(latestDraft.draft?.items)
-                            ? latestDraft.draft.items
-                            : [];
-                        for (const item of latestItems) {
-                            if (item && (!item.id || !submittedIds.has(item.id))) {
-                                concurrentSurvivors.push(item);
+                const nextScope = waited.headTurnId
+                    ? { sessionId: scope.sessionId, branchId: scope.branchId, headTurnId: waited.headTurnId }
+                    : null;
+                if (typeof draftsStore.reconcilePublished === 'function') {
+                    await draftsStore.reconcilePublished({
+                        scopes: Array.from(scopesToClear.values()),
+                        submittedIdMap,
+                        nextScope,
+                        fromHeadTurnId: scope.headTurnId || 'root',
+                    });
+                } else if (typeof draftsStore.clear === 'function') {
+                    const concurrentSurvivors = [];
+                    for (const [sKey, s] of scopesToClear.entries()) {
+                        const submittedIds = submittedIdMap.get(sKey) || new Set();
+                        if (typeof draftsStore.load === 'function') {
+                            const latestDraft = await draftsStore.load(s);
+                            const latestItems = latestDraft?.ok && Array.isArray(latestDraft.draft?.items)
+                                ? latestDraft.draft.items
+                                : [];
+                            for (const item of latestItems) {
+                                if (item && (!item.id || !submittedIds.has(item.id))) {
+                                    concurrentSurvivors.push(item);
+                                }
                             }
                         }
+                        await draftsStore.clear(s);
                     }
-                    await draftsStore.clear(s);
-                }
-                if (concurrentSurvivors.length > 0 && waited.headTurnId && typeof draftsStore.enqueueOp === 'function') {
-                    const nextScope = { sessionId: scope.sessionId, branchId: scope.branchId, headTurnId: waited.headTurnId };
-                    for (const survivorItem of concurrentSurvivors) {
-                        await draftsStore.enqueueOp(nextScope, survivorItem.op, {
-                            ...(survivorItem.meta && typeof survivorItem.meta === 'object' ? survivorItem.meta : {}),
-                            carriedOverFrom: scope.headTurnId || 'root',
-                        });
+                    if (concurrentSurvivors.length > 0 && nextScope && typeof draftsStore.enqueueOp === 'function') {
+                        for (const survivorItem of concurrentSurvivors) {
+                            await draftsStore.enqueueOp(nextScope, survivorItem.op, {
+                                ...(survivorItem.meta && typeof survivorItem.meta === 'object' ? survivorItem.meta : {}),
+                                carriedOverFrom: scope.headTurnId || 'root',
+                            });
+                        }
                     }
                 }
             }
@@ -492,10 +555,69 @@ export function createTurnComposer({
         }
     }
 
+    async function drainQueue() {
+        if (draining) return;
+        draining = true;
+        try {
+            while (fgQueue.length > 0 || bgQueue.length > 0) {
+                const entry = fgQueue.length > 0 ? fgQueue.shift() : bgQueue.shift();
+                if (!entry) continue;
+                try {
+                    const res = await executeSubmitTurn(entry.opts);
+                    entry.resolve(res);
+                } catch (err) {
+                    entry.resolve({
+                        ok: false,
+                        reason: 'submit-queue-exception',
+                        message: String(err?.message || err),
+                        draftPreserved: true,
+                    });
+                }
+            }
+        } finally {
+            draining = false;
+        }
+    }
+
+    async function submitTurn(opts = {}) {
+        const { queue = false, priority = 'foreground' } = opts || {};
+        if (!queue) {
+            if (submitting || draining) {
+                return {
+                    ok: false,
+                    reason: 'turn-submit-in-flight',
+                    guidance: '上一条提交正在处理中，请稍候。',
+                    draftPreserved: true,
+                };
+            }
+            return executeSubmitTurn(opts);
+        }
+        return new Promise((resolve) => {
+            const lane = priority === 'background' ? bgQueue : fgQueue;
+            lane.push({ opts, resolve });
+            void drainQueue();
+        });
+    }
+
+    function submitTurnQueued(opts = {}) {
+        return submitTurn({
+            queue: true,
+            waitForIdle: true,
+            priority: 'foreground',
+            ...(opts && typeof opts === 'object' ? opts : {}),
+        });
+    }
+
     return {
         composeTurnInput,
         getPendingSummary,
         submitTurn,
-        isSubmitting: () => submitting,
+        submitTurnQueued,
+        isSubmitting: () => submitting || draining,
+        getQueueStats: () => ({
+            submitting: submitting || draining,
+            foregroundPending: fgQueue.length,
+            backgroundPending: bgQueue.length,
+        }),
     };
 }

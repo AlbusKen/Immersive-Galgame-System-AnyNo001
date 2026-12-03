@@ -438,7 +438,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return applySurvivorRecipeEdit(state, op, ctx);
         }
         if (op.op === 'survivor-action') {
-            const res = applySurvivorAction(state, config, op, ctx);
+            const res = applySurvivorAction(state, config, op, { ...ctx, sessionId, getAbilityScore });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -546,7 +546,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'camp-work-complete') {
             const res = applyCampWorkCompleteOp(state, op, {
-                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job),
+                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
             });
             if (res.ok) {
                 recomputeCampDerived(state.camp, config, campCtx);
@@ -579,7 +579,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return res;
         }
         if (op.op === 'building-use') {
-            const res = applyBuildingUseOp(state, config, op);
+            const res = applyBuildingUseOp(state, config, op, { getAbilityScore, sessionId });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -618,7 +618,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             ensureLotsDurability(state.camp);
             // 同步推进实时作业队列、末世农牧生长与左上角未知威胁倒计时（与现实时间流逝完全等价！）
             advanceWorkQueueBySlots(state, step.advanced, {
-                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job),
+                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
             });
             advanceHomesteadBySlots(state, step.advanced);
             if (getCampUnlockStatus(state).unlocked) {

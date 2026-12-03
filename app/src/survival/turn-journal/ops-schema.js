@@ -285,6 +285,7 @@ const OP_SPECS = Object.freeze({
                 if (!isOptionalString(c.desc, 120) || !isOptionalString(c.outcomeText, 240)) return 'choices';
                 if (c.cost !== undefined && !isPlainObject(c.cost)) return 'choices';
                 if (c.effects !== undefined && !isPlainObject(c.effects)) return 'choices';
+                if (c.check !== undefined && !isPlainObject(c.check)) return 'choices';
             }
             if (raw.onIgnore !== undefined && !isPlainObject(raw.onIgnore)) return 'onIgnore';
             return null;
@@ -343,7 +344,7 @@ const OP_SPECS = Object.freeze({
         allowed: ['v', 'op', 'survivorId', 'action', 'resource', 'amount', 'milestone'],
         validate(raw) {
             if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
-            if (!['treat', 'gift', 'spar', 'inspire', 'bond-milestone'].includes(raw.action)) return 'action';
+            if (!['treat', 'gift', 'spar', 'inspire', 'bond-milestone', 'probe-clue'].includes(raw.action)) return 'action';
             if (!isOptionalString(raw.resource, 64)) return 'resource';
             if (raw.amount !== undefined && !isPosInt(raw.amount, 1, 10)) return 'amount';
             if (raw.milestone !== undefined && !isPosInt(raw.milestone, 1, 100)) return 'milestone';

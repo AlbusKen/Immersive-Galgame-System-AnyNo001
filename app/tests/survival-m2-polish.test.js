@@ -13,6 +13,10 @@ import {
     listZoneThreatTraces,
 } from '../src/survival/threat-intel-engine.js';
 import { getBuildingUseView } from '../src/survival/building-use-engine.js';
+import { createDraftsStore, draftScopeKey } from '../src/survival/turn-journal/drafts-store.js';
+import { createTurnComposer } from '../src/survival/turn-composer.js';
+import { createCampEventRunner } from '../src/survival/camp-event-runner.js';
+import { previewCampSkillCheck } from '../src/survival/camp-skill-check.js';
 import {
     buildChatterPromptMessages,
     buildContextualFallbackChatterPool,
@@ -138,17 +142,17 @@ test('Earned threat clues: archetype-matched facility deduction, elimination hin
     ];
     const t1 = makeTurn(1, baseOps);
 
-    // 1. 查错方向：对「丧尸尸潮」去验看水井 → 0 线索，且排除「酸雨毒雾」！
+    // 1. 查错方向：对「丧尸尸潮」去验看水井（高智力通过检定）→ 0 线索，且排除「酸雨毒雾」！
     const { preview: wrongCheck } = replayWithPendingDrafts([t1], [
         { v: 1, op: 'building-use', lotId: 'lot-1b', actionId: 'test_water' },
-    ], cfg, { sessionId: 's-clue' });
+    ], cfg, { sessionId: 's-clue-2', getAbilityScore: () => 18 });
     assert.equal(wrongCheck.threat.active.intelLevel, 0, 'unrelated facility check must NOT award free clue');
     assert.ok(wrongCheck.threat.active.eliminatedArchetypes.includes('acid_rain'), 'wrong facility check should record elimination deduction');
 
-    // 2. 查对方向：对「丧尸尸潮」登墙巡哨 → 真实获得 1 条对口线索！
+    // 2. 查对方向：对「丧尸尸潮」登墙巡哨（高感知通过检定）→ 真实获得 1 条对口线索！
     const { preview: rightCheck } = replayWithPendingDrafts([t1], [
         { v: 1, op: 'building-use', lotId: 'lot-1d', actionId: 'patrol_wall' },
-    ], cfg, { sessionId: 's-clue' });
+    ], cfg, { sessionId: 's-clue-2', getAbilityScore: () => 18 });
     assert.equal(rightCheck.threat.active.intelLevel, 1, 'matching facility check yields real clue');
 
     // 3. 实景地面异常物证：建成围墙后已解锁外墙带与荒原路口，尸潮痕迹真实落在对应解锁分区，勘查后消失且推进线索！
@@ -158,7 +162,7 @@ test('Earned threat clues: archetype-matched facility deduction, elimination hin
     const { preview: afterTrace } = replayWithPendingDrafts([t1], [
         { v: 1, op: 'building-use', lotId: 'lot-1d', actionId: 'patrol_wall' },
         { v: 1, op: 'threat-clue', threatId: 'thr_zomb_5', channel: 'field-trace', clueKey: tr.clueKey, sourceName: tr.sourceName, text: tr.clueText },
-    ], cfg, { sessionId: 's-clue' });
+    ], cfg, { sessionId: 's-clue-2', getAbilityScore: () => 18 });
     assert.equal(afterTrace.threat.active.intelLevel, 2);
     assert.equal(listZoneThreatTraces(afterTrace, 'outer_wall').some((x) => x.clueKey === tr.clueKey), false, 'inspected ground trace disappears');
 
@@ -383,4 +387,374 @@ test('Outcome modal artwork specs & expedition destination card focal framing', 
 
     assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-dest-media'), 'destination card uses dedicated unobstructed 16:9 media wrapper');
     assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-outcome-modal'), 'outcome modal styles included');
+});
+
+test('RPG Maker twinkling star sparkle clues: Oil map renders subtle sparkles without loud text pills and zero SVG', () => {
+    const cfg = buildSampleSurvivalConfig();
+    const st = replayJournal([
+        makeTurn(1, [
+            { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'sparkle-clue' },
+            { v: 1, op: 'build-start', lotId: 'lot-1d', buildingId: 'wall' },
+            { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1d' },
+            { v: 1, op: 'clock', advance: 4, reason: '日1' },
+            { v: 1, op: 'clock', advance: 4, reason: '完工' },
+            {
+                v: 1,
+                op: 'threat-plan',
+                threatId: 'thr_sparkle',
+                archetype: 'zombie_horde',
+                title: '游荡尸群压境',
+                omen: '旧国道方向传来断续拖沓声……',
+                severity: 26,
+                maxIntel: 5,
+                countdownSlots: 8,
+                isCombatThreat: true,
+            },
+        ]),
+    ], cfg, { sessionId: 's-sparkle' });
+
+    const traces = listZoneThreatTraces(st, 'outer_wall');
+    assert.ok(traces.length >= 1, 'outer_wall should have at least one threat trace');
+
+    const oilHtml = renderRingMapHtml({
+        camp: st.camp,
+        config: cfg,
+        survivors: st.survivors,
+        clock: st.clock,
+        viewMode: 'oil',
+        activeZone: st.zones.byId.outer_wall,
+        unlockedZones: listUnlockedZones(st),
+        threatTraces: traces,
+    });
+    assert.ok(oilHtml.includes('igs-zone-clue-pin') && oilHtml.includes('igs-clue-sparkle'), 'oil map renders subtle RPG Maker sparkle clue pin');
+    assert.ok(oilHtml.includes('igs-sparkle-star'), 'sparkle pin contains 4-point star glimmer element');
+    assert.equal(oilHtml.includes('igs-clue-label'), false, 'loud bordered clue text pill must be removed');
+    assert.equal(oilHtml.includes('<svg'), false, 'sparkle clue must use zero inline SVG');
+    assert.ok(CAMP_PANEL_CSS.includes('@keyframes igsSparkleTwinkle'), 'CSS includes organic star twinkle animation');
+
+    const deskHtml = renderRingMapHtml({
+        camp: st.camp,
+        config: cfg,
+        survivors: st.survivors,
+        clock: st.clock,
+        viewMode: 'desk',
+        activeZone: st.zones.byId.outer_wall,
+        unlockedZones: listUnlockedZones(st),
+        threatTraces: traces,
+    });
+    assert.equal(deskHtml.includes('igs-clue-sparkle'), false, 'desk mode must not render ground sparkles');
+});
+
+test('Unified skill checks: facility use, companion clue probing, and special-event choices evaluate deterministically with diegetic copy', () => {
+    const cfg = buildSampleSurvivalConfig();
+    const baseTurn = makeTurn(1, [
+        {
+            v: 1,
+            op: 'start',
+            scenario: 'shelter',
+            difficulty: 'standard',
+            seed: 'skill-check-all',
+            protagonist: { name: '林野', occupation: '退役工兵' },
+        },
+        { v: 1, op: 'build-start', lotId: 'lot-1d', buildingId: 'wall' },
+        { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1d' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'build:lot-1d' },
+        { v: 1, op: 'clock', advance: 4, reason: '日1' },
+        { v: 1, op: 'clock', advance: 4, reason: '落成围墙' },
+        {
+            v: 1,
+            op: 'threat-plan',
+            threatId: 'thr_check_1',
+            archetype: 'raider_ambush',
+            title: '铁锈帮摸点',
+            omen: '山坡树影间闪过望远镜反光……',
+            severity: 25,
+            maxIntel: 4,
+            countdownSlots: 8,
+            isCombatThreat: true,
+        },
+        {
+            v: 1,
+            op: 'event-spawn',
+            eventId: 'ev_check_scout',
+            day: 3,
+            kind: 'urgent',
+            badgeLabel: '可疑足迹',
+            title: '围墙外的可疑脚印',
+            summary: '土坡边留着两排崭新的军靴压痕，似乎有人在暗处记下换班时刻。',
+            anchorId: 'lot-1d',
+            choices: [
+                {
+                    id: 'track_boots',
+                    label: '细辨足迹与烟蒂来路',
+                    outcomeText: '你顺着鞋底花纹摸清了对方人数与潜伏方位，拼出关键预警线索！',
+                    effects: { morale: 3 },
+                    check: {
+                        stat: 'wis',
+                        dc: 12,
+                        grantsThreatClue: true,
+                        clueText: '围墙外发现军靴压痕与铁锈帮常用的劣质烟蒂。',
+                        failOutcomeText: '风沙已经吹散大半印痕，未能辨明来历，反倒惊动了外围暗哨。',
+                        failEffects: { morale: -2 },
+                    },
+                },
+            ],
+        },
+    ]);
+
+    const baseState = replayJournal([baseTurn], cfg, { sessionId: 's-chk' });
+
+    // 1. 检定预览严格去元叙事化（不得暴露 DC / 2d20 / 掷骰等桌面术语）
+    const pv = previewCampSkillCheck({ stat: 'wis', dc: 12, getAbilityScore: () => 16 });
+    assert.ok(pv.badgeText.includes('感知判定'));
+    assert.equal(/DC|2d20|d20|掷骰/i.test(pv.badgeText), false, 'check badge must stay strictly diegetic');
+
+    const wallView = getBuildingUseView(baseState, cfg, 'lot-1d', {
+        dayMs: DEFAULT_REALTIME_DAY_MS,
+        getAbilityScore: () => 16,
+    });
+    const patrol = wallView.actions.find((a) => a.id === 'patrol_wall');
+    assert.ok(patrol.checkPreview, 'skilled facility action exposes diegetic checkPreview');
+    assert.ok(patrol.checkPreview.badgeText.includes('感知判定'));
+
+    // 2. 设施使用判定：极低属性检定失败时不得白送线索；高属性通过时获得真实线索
+    const lowWall = replayWithPendingDrafts([baseTurn], [
+        { v: 1, op: 'building-use', lotId: 'lot-1d', actionId: 'patrol_wall' },
+    ], cfg, { sessionId: 's-chk', getAbilityScore: () => 1 });
+    assert.equal(lowWall.preview.camp.lastBuildingUseOutcome.check.passed, false);
+    assert.equal(lowWall.preview.threat.active.intelLevel, 0, 'failed patrol check must NOT grant threat clue');
+
+    const highWall = replayWithPendingDrafts([baseTurn], [
+        { v: 1, op: 'building-use', lotId: 'lot-1d', actionId: 'patrol_wall' },
+    ], cfg, { sessionId: 's-chk', getAbilityScore: () => 24 });
+    assert.equal(highWall.preview.camp.lastBuildingUseOutcome.check.passed, true);
+    assert.equal(highWall.preview.threat.active.intelLevel, 1, 'passed patrol check grants real threat clue');
+
+    // 3. 同伴打探异动判定（probe-clue）：高魅力/感知通过 -> 解锁真实线索，且同日重复打探被拒；低属性失败 -> 不给线索
+    const lowProbe = replayWithPendingDrafts([baseTurn], [
+        { v: 1, op: 'survivor-action', survivorId: 'm1', action: 'probe-clue' },
+    ], cfg, { sessionId: 's-chk', getAbilityScore: () => 1 });
+    assert.equal(lowProbe.preview.camp.lastSkillCheckOutcome.passed, false);
+    assert.equal(lowProbe.preview.threat.active.intelLevel, 0);
+
+    const highProbe = replayWithPendingDrafts([baseTurn], [
+        { v: 1, op: 'survivor-action', survivorId: 'm1', action: 'probe-clue' },
+        { v: 1, op: 'survivor-action', survivorId: 'm1', action: 'probe-clue' },
+    ], cfg, { sessionId: 's-chk', getAbilityScore: () => 24 });
+    assert.equal(highProbe.preview.camp.lastSkillCheckOutcome.passed, true);
+    assert.equal(highProbe.preview.threat.active.intelLevel, 1, 'successful companion probe unlocks real threat clue');
+    assert.ok(highProbe.pendingRejected.some((r) => r.reason === 'already-probed-today'), 'cannot spam probe-clue same day');
+
+    // 4. 特殊事件检定选项：高感知通过获得奖励+线索；低感知失败走 failOutcomeText 与 failEffects
+    const highEv = replayWithPendingDrafts([baseTurn], [
+        { v: 1, op: 'event-resolve', eventId: 'ev_check_scout', choiceId: 'track_boots' },
+    ], cfg, { sessionId: 's-chk-ev', getAbilityScore: () => 24 });
+    assert.equal(highEv.preview.events.byId.ev_check_scout.checkOutcome.passed, true);
+    assert.equal(highEv.preview.threat.active.intelLevel, 1, 'passed event check grants threat clue');
+
+    const lowEv = replayWithPendingDrafts([baseTurn], [
+        { v: 1, op: 'event-resolve', eventId: 'ev_check_scout', choiceId: 'track_boots' },
+    ], cfg, { sessionId: 's-chk-ev', getAbilityScore: () => 1 });
+    assert.equal(lowEv.preview.events.byId.ev_check_scout.checkOutcome.passed, false);
+    assert.equal(lowEv.preview.threat.active.intelLevel, 0, 'failed event check grants zero clue');
+    assert.ok(lowEv.preview.events.byId.ev_check_scout.outcomeText.includes('风沙已经吹散'));
+});
+
+test('Serialized DB concurrency: atomic drafts-store locking + priority turn-composer queue prevents overlapping zero-layer writes', async () => {
+    // 1. drafts-store 并发入队不丢数据 + reconcilePublished 原子迁移生成期间并发新增草稿
+    const drafts = createDraftsStore({ indexedDB: null });
+    const scopeA = { sessionId: 'sess_conc', branchId: 'main', headTurnId: 't1' };
+    const scopeB = { sessionId: 'sess_conc', branchId: 'main', headTurnId: 't2' };
+
+    const enqResults = await Promise.all([
+        drafts.enqueueOp(scopeA, { v: 1, op: 'clock', advance: 1, reason: 'op1' }),
+        drafts.enqueueOp(scopeA, { v: 1, op: 'clock', advance: 1, reason: 'op2' }),
+        drafts.enqueueOp(scopeA, { v: 1, op: 'clock', advance: 1, reason: 'op3' }),
+    ]);
+    assert.ok(enqResults.every((r) => r.ok));
+    const loadedA = await drafts.load(scopeA);
+    assert.equal(loadedA.draft.items.length, 3, 'concurrent enqueueOp calls must never overwrite each other');
+
+    // 假设 op1+op2 已随回合提交，op3 是提交期间用户新点的操作：reconcilePublished 必须只删 op1/op2，并把 op3 迁移到 t2！
+    const committedIds = [loadedA.draft.items[0].id, loadedA.draft.items[1].id];
+    const submittedIdMap = new Map([[draftScopeKey(scopeA), new Set(committedIds)]]);
+    const rec = await drafts.reconcilePublished({
+        scopes: [scopeA],
+        submittedIdMap,
+        nextScope: scopeB,
+        fromHeadTurnId: 't1',
+    });
+    assert.equal(rec.ok, true);
+    assert.equal(rec.carriedCount, 1);
+    assert.equal((await drafts.load(scopeA)).draft.items.length, 0);
+    const loadedB = await drafts.load(scopeB);
+    assert.equal(loadedB.draft.items.length, 1);
+    assert.equal(loadedB.draft.items[0].op.reason, 'op3');
+
+    // 2. turn-composer 优先级串行队列：并发提交绝不重叠、前台插队优先于后台预生成、失效任务 pre-flight 取消、busy 自动排队等 published
+    let currentHead = 't1';
+    let currentStatus = 'published';
+    let inFlightSubmits = 0;
+    let maxConcurrentSubmits = 0;
+    const executedOrder = [];
+    const subListeners = new Set();
+
+    const makeSnap = () => ({
+        ok: true,
+        status: currentStatus,
+        sessionId: 'sess_q',
+        branchId: 'main',
+        headTurnId: currentHead,
+        turns: [{ turnId: currentHead, ordinal: 1, input: '', body: '' }],
+    });
+
+    const logicalSource = {
+        getCached: () => makeSnap(),
+        async read() { return makeSnap(); },
+        subscribe(fn) {
+            subListeners.add(fn);
+            return () => subListeners.delete(fn);
+        },
+        _emit() {
+            const s = makeSnap();
+            for (const fn of [...subListeners]) fn(s);
+        },
+    };
+
+    const submitResolvers = [];
+    const composer = createTurnComposer({
+        logicalSource,
+        draftsStore: drafts,
+        submitZeroLayerInput(text) {
+            inFlightSubmits += 1;
+            maxConcurrentSubmits = Math.max(maxConcurrentSubmits, inFlightSubmits);
+            const tag = text.includes('JOB_1') ? 'JOB_1'
+                : text.includes('FG_URGENT') ? 'FG_URGENT'
+                    : text.includes('BG_VALID') ? 'BG_VALID' : 'OTHER';
+            executedOrder.push(tag);
+            return new Promise((resolve) => {
+                submitResolvers.push(() => {
+                    inFlightSubmits -= 1;
+                    currentHead = `t_${executedOrder.length + 1}`;
+                    currentStatus = 'published';
+                    logicalSource._emit();
+                    resolve({ ok: true, turnId: currentHead });
+                });
+            });
+        },
+    });
+
+    // 启动 1 号任务占住唯一执行槽位，随后依次压入：后台已过时任务、后台有效任务、前台紧急任务
+    const p1 = composer.submitTurnQueued({ playerText: 'JOB_1', priority: 'background' });
+    await new Promise((r) => setTimeout(r, 15));
+    const pBgStale = composer.submitTurnQueued({ playerText: 'BG_STALE', priority: 'background', shouldProceed: () => false });
+    const pBgValid = composer.submitTurnQueued({ playerText: 'BG_VALID', priority: 'background' });
+    const pFg = composer.submitTurnQueued({ playerText: 'FG_URGENT', priority: 'foreground' });
+
+    // 放行 JOB_1 -> 下一个必须优先执行 FG_URGENT（前台插队！），随后 BG_STALE 被预检取消，最后才轮到 BG_VALID
+    while (submitResolvers.length === 0) await new Promise((r) => setTimeout(r, 5));
+    submitResolvers.shift()();
+    await p1;
+
+    while (submitResolvers.length === 0) await new Promise((r) => setTimeout(r, 5));
+    submitResolvers.shift()();
+    const resFg = await pFg;
+    const resStale = await pBgStale;
+
+    while (submitResolvers.length === 0) await new Promise((r) => setTimeout(r, 5));
+    submitResolvers.shift()();
+    const resBg = await pBgValid;
+
+    assert.equal(maxConcurrentSubmits, 1, 'serialized queue must never allow concurrent zero-layer DB writes');
+    assert.deepEqual(executedOrder, ['JOB_1', 'FG_URGENT', 'BG_VALID'], 'foreground preempts background and stale job cancels cleanly');
+    assert.equal(resFg.ok, true);
+    assert.equal(resStale.ok, false);
+    assert.equal(resStale.reason, 'cancelled-before-submit');
+    assert.equal(resBg.ok, true);
+
+    // 验证 busy -> published 响应式排队等待（不报错直接等零层空闲后落盘）
+    currentStatus = 'busy';
+    const pWaitBusy = composer.submitTurnQueued({ playerText: 'BG_VALID', priority: 'background', idleWaitMs: 2000 });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(submitResolvers.length, 0, 'must wait while zero-layer status is busy');
+    currentStatus = 'published';
+    logicalSource._emit();
+    while (submitResolvers.length === 0) await new Promise((r) => setTimeout(r, 5));
+    submitResolvers.shift()();
+    const resBusy = await pWaitBusy;
+    assert.equal(resBusy.ok, true, 'queued submit resumes automatically once zero-layer returns to published');
+});
+
+test('Pre-generated event instant IGS entry & unified protagonist event-handle movement lock', () => {
+    const mem = new Map();
+    const storage = {
+        getItem: (k) => mem.get(k) ?? null,
+        setItem: (k, v) => mem.set(k, String(v)),
+    };
+    const runner = createCampEventRunner({
+        storage,
+        getScopeKey: () => 'sess_ev|main',
+    });
+
+    // 1. 后台按 linkedEventId 预生成开篇完成后，立即通过 getEventState 查询到 opening-ready，并支持 0ms 激活秒进 IGS
+    const started = runner.beginPregenerate({
+        linkedEventId: 'ev_raider_01',
+        day: 5,
+        title: '铁锈帮侦察兵试探',
+        badgeLabel: '铁锈帮试探',
+        xPct: 68,
+        yPct: 44,
+    });
+    assert.equal(runner.getEventState('ev_raider_01').phase, 'pregenerating');
+
+    runner.markOpeningReady({
+        eventId: started.eventId,
+        linkedEventId: 'ev_raider_01',
+        turnId: 't_open_9',
+        ordinal: 9,
+        bodyText: '[igs-scene:旧砖窖营火|黄昏|风沙]',
+    });
+    const ready = runner.getEventState('ev_raider_01');
+    assert.equal(ready.phase, 'opening-ready');
+    assert.equal(ready.openingOrdinal, 9);
+
+    const activated = runner.activateLinkedEvent('ev_raider_01');
+    assert.equal(activated.linkedEventId, 'ev_raider_01');
+    assert.equal(runner.getState().openingOrdinal, 9);
+
+    // 2. 提交选项后进入 processing 阶段：isProtagonistBusy 立刻变 true，同时漫游控制器在 event-handle 阶段锁死主角移动
+    runner.beginProcessingOutcome({ choiceText: '拆穿对方虚张声势' });
+    assert.equal(runner.isProtagonistBusy(), true, 'protagonist must be locked while event outcome is processing');
+
+    const cfg = buildSampleSurvivalConfig();
+    const st = replayJournal([
+        makeTurn(1, [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'ev-lock' }]),
+    ], cfg, { sessionId: 's-ev-lock' });
+    const ctrl = createCampRoamingController({ tickMs: 200 });
+    ctrl.sync({
+        camp: st.camp,
+        clock: st.clock,
+        survivors: st.survivors,
+        expeditions: st.expeditions,
+        activeZoneId: 'kiln_yard',
+        unlockedZones: listUnlockedZones(st),
+    });
+    ctrl.dispatchToTask({
+        taskId: 'im_proc_ev1',
+        actorIds: ['lead'],
+        survivorsById: st.survivors.byId,
+        targetX: 68,
+        targetY: 48,
+        phase: 'event-handle',
+        arriveBubbles: { lead: '▶ 处理「铁锈帮试探」…' },
+    });
+    assert.equal(ctrl.moveLeadTo(25, 65).ok, false, 'protagonist cannot wander while handling event');
+    assert.equal(ctrl.moveLeadTo(25, 65).reason, 'busy');
+
+    // 3. 结算就绪并释放后，主角解除锁定
+    runner.markOutcomeReady({ turnId: 't_out_10', ordinal: 10, bodyText: '侦察兵被你当场震慑退走。' });
+    assert.equal(runner.isProtagonistBusy(), false);
+    ctrl.releaseTask('im_proc_ev1');
+    assert.equal(ctrl.moveLeadTo(25, 65).ok, true, 'protagonist regains movement control once event completes');
+    ctrl.destroy();
 });

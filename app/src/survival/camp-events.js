@@ -8,6 +8,8 @@ import { resolveCampResourceId } from './survivor-engine.js';
 import { spawnWastelandVisitor } from './expedition-planner.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { applyAutonomousEventResolution, evaluateAutonomousEventHandling } from './camp-npc-autonomy.js';
+import { applyThreatClueOp } from './threat-intel-engine.js';
+import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 
 function hashFnv1a(str) {
     let h = 2166136261 >>> 0;
@@ -84,9 +86,17 @@ const URGENT_TEMPLATES = Object.freeze([
             },
             {
                 id: 'silent_watch',
-                label: '静默暗哨记录动向',
-                desc: '零消耗 → 摸清敌情，下次袭击威胁 -2',
+                label: '静默暗哨追踪动向',
+                desc: '感知判定 → 摸清外围异动并挖出逼近线索，下次袭击威胁 -2',
                 effects: { morale: 1, raidWeaken: 2 },
+                check: {
+                    stat: 'wis',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '伏在墙影中听清了外围异动来路，顺藤摸瓜拼出一条逼近危机的关键线索。',
+                    failOutcomeText: '夜风灌耳、废墟影子晃成一片，蹲了半晌只见黑影缩回暗处，没能辨明来者底细。',
+                    failEffects: { morale: -1 },
+                },
             },
         ],
     },
@@ -168,10 +178,18 @@ const URGENT_TEMPLATES = Object.freeze([
             },
             {
                 id: 'bribe_intel',
-                label: '抛粮套取主攻路线',
-                desc: '口粮 -3 → 摸清进攻路线，下次袭击威胁 -5',
+                label: '周旋套取外围风声',
+                desc: '口粮 -3 · 魅力判定 → 摸清进攻路线并套出逼近危机线索',
                 cost: { food: 3 },
-                effects: { raidWeaken: 5, morale: -1 },
+                effects: { raidWeaken: 5, morale: 1 },
+                check: {
+                    stat: 'cha',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '几句软硬兼施的话把探子绕得漏了口风，说出了荒原近期异动的要害风声。',
+                    failOutcomeText: '探子拎着干粮嬉皮笑脸胡扯了几句空话便溜之大吉，什么实底都没套着。',
+                    failEffects: { morale: -2 },
+                },
             },
         ],
     },
@@ -312,9 +330,17 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
         choices: [
             {
                 id: 'listen_warm',
-                label: '耐心倾听并安抚',
-                desc: '零消耗 → 对方好感 +5、营地士气 +3',
+                label: '察言观色顺藤追问',
+                desc: '感知判定 → 稳住情绪、好感 +5，并听出对方察觉到的营外异常线索',
                 effects: { favorDelta: 5, morale: 3 },
+                check: {
+                    stat: 'wis',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '顺着对方欲言又止的细节细细追问，果然听出了外围逼近危机的蛛丝马迹。',
+                    failOutcomeText: '对方只是长叹了口气，把心事又咽回肚里，只道最近风头不对，没说出具体眉目。',
+                    failEffects: { favorDelta: 2, morale: 1 },
+                },
             },
             {
                 id: 'toast_water',
@@ -341,9 +367,17 @@ const ANOMALY_TEMPLATES = Object.freeze([
         choices: [
             {
                 id: 'decode_raider',
-                label: '破译铁锈帮加密频段',
-                desc: '零消耗 → 摸清动向，下次袭击威胁 -4、士气 +2',
+                label: '精细调频破译信号',
+                desc: '智力判定 → 破译杂音中的方位与警讯，挖出逼近线索',
                 effects: { raidWeaken: 4, morale: 2 },
+                check: {
+                    stat: 'int',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '反复校准电容旋钮后，从电流爆音里截获了一段指向营地周边的清晰告警线索。',
+                    failOutcomeText: '旋钮刚转过半格，老旧电容便滋啦烧断一截，电台只剩尖锐白噪，没能译出内容。',
+                    failEffects: { morale: -1 },
+                },
             },
             {
                 id: 'broadcast_beacon',
@@ -387,10 +421,18 @@ const ANOMALY_TEMPLATES = Object.freeze([
             },
             {
                 id: 'buy_intel',
-                label: '用口粮买下铁锈帮情报',
-                desc: '口粮 -2 → 下次袭击威胁 -5、士气 +2',
+                label: '老练议价套取荒原情报',
+                desc: '口粮 -2 · 魅力判定 → 套出外围逼近线索，下次袭击威胁 -5',
                 cost: { food: 2 },
                 effects: { raidWeaken: 5, morale: 2 },
+                check: {
+                    stat: 'cha',
+                    dc: 12,
+                    grantsThreatClue: true,
+                    clueText: '行商见你懂行，压低嗓门把沿途见到的异象与动向一五一十透给了你。',
+                    failOutcomeText: '行商收了口粮只含糊嘟囔了几句路况，转身背起箱子走了，没换到多少真情报。',
+                    failEffects: { raidWeaken: 1 },
+                },
             },
         ],
     },
@@ -407,9 +449,15 @@ const ANOMALY_TEMPLATES = Object.freeze([
         choices: [
             {
                 id: 'pry_supplies',
-                label: '撬开取出罐头与金属件',
-                desc: '零消耗 → 废铁 +4、口粮 +3',
+                label: '巧手撬锁取出整箱补给',
+                desc: '敏捷判定 → 无损撬出废铁 +4、口粮 +3',
                 effects: { resources: { scrap: 4, food: 3 } },
+                check: {
+                    stat: 'dex',
+                    dc: 11,
+                    failOutcomeText: '撬棍一滑震落了半块碎砖，好几罐旧罐头被砸瘪漏气，只抢出一点废铁。',
+                    failEffects: { resources: { scrap: 2 } },
+                },
             },
             {
                 id: 'salvage_grenade',
@@ -722,8 +770,39 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         impactBits.push(`${resDefs.get(resKey)?.name || resKey}-${need}`);
     }
 
-    // 2. 结算收益与后果
-    const eff = choice.effects || {};
+    // 2. 属性过判定（若该选项需要过属性判定：通过拿完整收益+潜在线索，失手走受挫后果）
+    let checkOutcome = null;
+    let clueUnlocked = false;
+    let clueTextUnlocked = '';
+    if (choice.check && typeof choice.check === 'object') {
+        const day = Number(state.clock?.day) || ev.day || 1;
+        const score = resolveProtagonistStatScore(state, choice.check.stat, ctx?.getAbilityScore || null);
+        const npcBonus = (ev.npcId && choice.check.stat === 'cha')
+            ? ((Number(state.survivors?.byId?.[ev.npcId]?.dims?.好感) || 0) >= 35 ? 2 : 0)
+            : 0;
+        const resCheck = runCampSkillCheck({
+            stat: choice.check.stat,
+            dc: Number(choice.check.dc) || 12,
+            score,
+            bonus: npcBonus,
+            seed: `${ctx?.sessionId || state.startConfig?.seed || 'default'}|evchk|${day}|${ev.id}|${choice.id}`,
+        });
+        checkOutcome = {
+            passed: resCheck.passed,
+            tier: resCheck.tier,
+            stat: resCheck.stat,
+            statLabel: resCheck.statLabel,
+            outcomeBadge: resCheck.outcomeBadge,
+            clueUnlocked: false,
+            clueText: '',
+        };
+    }
+
+    // 3. 结算收益与后果（过判定失手则采用 failEffects）
+    const checkFailed = Boolean(checkOutcome && !checkOutcome.passed);
+    const eff = checkFailed
+        ? (choice.check?.failEffects && typeof choice.check.failEffects === 'object' ? choice.check.failEffects : { morale: -1 })
+        : (choice.effects || {});
     for (const [rawKey, rawDelta] of Object.entries(eff.resources || {})) {
         const delta = Number(rawDelta) || 0;
         if (delta === 0) continue;
@@ -785,20 +864,52 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         }
     }
 
+    // 4. 过判定成功且该选项可挖出压境线索时，自动入账 1 条真实威胁线索
+    if (!checkFailed && choice.check?.grantsThreatClue) {
+        const activeThreat = state.threat?.active;
+        if (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < activeThreat.maxIntel) {
+            const nextBank = activeThreat.clueBank?.[activeThreat.intelLevel];
+            const clueText = String(nextBank?.text || choice.check.clueText || '在事件现场顺藤摸瓜挖出一条压境威胁线索。').trim();
+            const cRes = applyThreatClueOp(state, {
+                v: 1,
+                op: 'threat-clue',
+                threatId: activeThreat.id,
+                channel: 'event-check',
+                clueKey: `ev_chk:${activeThreat.id}:${ev.id}:${choice.id}`,
+                sourceName: ev.badgeLabel || ev.title || '事件探查',
+                text: clueText,
+            });
+            if (cRes.ok && !cRes.duplicate) {
+                clueUnlocked = true;
+                clueTextUnlocked = clueText;
+                if (checkOutcome) {
+                    checkOutcome.clueUnlocked = true;
+                    checkOutcome.clueText = clueText;
+                }
+                impactBits.push(`查获威胁线索 (${activeThreat.intelLevel}/${activeThreat.maxIntel})`);
+            }
+        }
+    }
+
     ev.status = 'resolved';
     ev.resolution = choice.label;
     ev.chosenId = choice.id;
-    ev.outcomeText = String(choice.outcomeText || '').trim();
+    ev.checkOutcome = checkOutcome;
+    const baseOutcomeText = checkFailed
+        ? String(choice.check?.failOutcomeText || `尝试「${choice.label}」时未能如愿，只得草草收场。`).trim()
+        : String(choice.outcomeText || (clueUnlocked ? clueTextUnlocked : '')).trim();
+    ev.outcomeText = baseOutcomeText;
     state.events.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
 
-    const impactText = impactBits.join('、') || '稳妥处置';
+    const impactText = impactBits.join('、') || (checkFailed ? '无功而返' : '稳妥处置');
     const day = state.clock?.day || ev.day || 1;
-    const summaryLine = `[事件决策] ${ev.title} → 「${choice.label}」（${impactText}）`;
+    const checkSummaryTag = checkOutcome ? `[${checkOutcome.outcomeBadge}] ` : '';
+    const summaryLine = `[事件决策] ${checkSummaryTag}${ev.title} → 「${choice.label}」（${impactText}）`;
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(summaryLine);
 
-    const detailBody = choice.outcomeText
-        ? `${choice.outcomeText} 决策变动：${impactText}。`
+    const detailBody = baseOutcomeText
+        ? `${baseOutcomeText} 决策变动：${impactText}。`
         : `${ev.summary || ev.title} 决策结果：${impactText}。`;
 
     appendChronicleEntry(state, {
@@ -807,17 +918,17 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         day,
         slotName: state.clock?.slotName || '',
         title: `第${day}天·处置「${ev.badgeLabel || ev.title}」`,
-        overview: `面对「${ev.title}」，营长当机立断选择「${choice.label}」。`,
+        overview: `面对「${ev.title}」，营长当机立断选择「${choice.label}」${checkOutcome ? `（${checkOutcome.outcomeBadge}）` : ''}。`,
         details: detailBody,
         impact: impactText,
         participants: [ev.npcName, spawnedVisitor?.name].filter(Boolean),
         location: camp?.name || '据点',
-        outcome: 'resolved',
-        tags: ['即时决策', ev.kind === 'urgent' ? '突发险情' : (ev.kind === 'npc_visit' ? '同伴往来' : '营地事件')],
+        outcome: checkFailed ? 'check_failed' : 'resolved',
+        tags: ['即时决策', ...(checkOutcome ? [checkOutcome.outcomeBadge] : []), ev.kind === 'urgent' ? '突发险情' : (ev.kind === 'npc_visit' ? '同伴往来' : '营地事件')],
         source: ev.aiGenerated ? 'ai-director-event' : 'special-event',
     });
 
-    return { ok: true, event: ev, choice, impactText, outcomeText: ev.outcomeText, spawnedVisitor };
+    return { ok: true, event: ev, choice, impactText, outcomeText: ev.outcomeText, spawnedVisitor, checkOutcome };
 }
 
 // 注入 AI 静默导演预生成的动态事件（确定性落盘，可无缝替代当日尚未触碰的静态占位事件）

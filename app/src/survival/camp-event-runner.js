@@ -119,8 +119,8 @@ export function extractOutcomeSettlementLines(bodyText) {
     return lines;
 }
 
-// 构造阶段 0（主AI后台静默预生成完整 IGS 事件开篇）提示词
-export function buildImmersiveEventOpeningPrompt({ state, config = null } = {}) {
+// 构造阶段 0（主AI后台静默预生成完整 IGS 事件开篇；支持绑定营地地图具体特殊事件 linkedEvent）
+export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = null } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '白天';
     const camp = state?.camp || {};
@@ -138,18 +138,29 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null } = {}) 
     const damaged = Object.values(camp.lots || {})
         .filter((l) => l && l.building && (Number(l.durability) || 100) < 75)
         .map((l) => `${l.label}(耐久${l.durability}%)`);
+    const linkedBlock = linkedEvent
+        ? [
+            `【指定展开的营地事件（务必围绕此事写开篇）】`,
+            `事件标题：${linkedEvent.title || linkedEvent.badgeLabel || '营地事件'}`,
+            linkedEvent.npcName ? `主要牵涉同伴：${linkedEvent.npcName}` : '',
+            linkedEvent.summary ? `事由概要：${linkedEvent.summary}` : '',
+            linkedEvent.storyLead && linkedEvent.storyLead !== linkedEvent.summary ? `现场起势：${linkedEvent.storyLead}` : '',
+            linkedEvent.memoryHook ? `关联前文伏笔：${linkedEvent.memoryHook}` : '',
+        ].filter(Boolean).join('\n')
+        : '';
 
     return [
         `[营地沉浸事件·开篇预生成｜第${day}天·${slotName}｜据点「${camp.name || '旧砖窑避难所'}」]`,
         `当前士气 ${camp.morale ?? 60}/100，在营人员：${npcList || '暂无其他同伴'}。`,
         damaged.length ? `受损设施：${damaged.join('、')}。` : '',
+        linkedBlock,
         clueHook,
         advantageHint,
         '【演出硬性要求】',
         '1. 这是一场即将弹在据点地图上的完整沉浸式事件开篇：请直接用标准 IGS 舞台标签创作（[igs-scene:场景|时间|天气]、[igs-char:角色全名|表情|对白]、[igs-thought:主角|表情|心里话] 与生动细腻的环境/冲突描写），把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**',
         '2. 严禁虚构不在名单中的营地成员。',
         '3. 务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个有真实代价与取舍的选项）：',
-        '[surv:event-choices|12字内事件标题|6字内地图标|选项1标题::选项1简短说明与风险|选项2标题::选项2简短说明与风险|选项3标题::选项3简短说明与风险]',
+        `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|选项1标题::选项1简短说明与风险|选项2标题::选项2简短说明与风险|选项3标题::选项3简短说明与风险]`,
     ].filter(Boolean).join('\n');
 }
 
@@ -167,6 +178,9 @@ export function buildImmersiveEventOutcomePrompt({ event, action, state } = {}) 
     const cluePrompt = (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < (activeThreat.maxIntel || 3))
         ? `若营长的追问/调查合情合理地摸清了迫近危机的蛛丝马迹（参考线索：${activeThreat.clueBank?.[activeThreat.intelLevel]?.text || activeThreat.targetLabel}），请在文末附加 [surv:clue|igs-event|25字内精炼线索结论|${event?.npcName || '现场调查'}]。`
         : '';
+    const resolveTagPrompt = event?.linkedEventId
+        ? `并在文末附带 [surv:event-resolve|${event.linkedEventId}|简短结果] 以结案当前地图事件。`
+        : '';
 
     return [
         `[营地沉浸事件·结局结算｜「${event?.title || '营地事件'}」｜第${day}天·${slotName}]`,
@@ -175,7 +189,7 @@ export function buildImmersiveEventOutcomePrompt({ event, action, state } = {}) 
         cluePrompt,
         '【演出硬性要求】',
         '1. 请承接上一轮事件开篇，直接用标准 IGS 舞台标签（[igs-scene:]、[igs-char:]、[igs-thought:]）写出主角介入处理的全过程、人物当场反应与尘埃落定的完整结局。',
-        '2. 根据处置好坏，在文末合理输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|微涨/上升/微降|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），不要再输出 [surv:event-choices]。',
+        `2. 根据处置好坏，在文末合理输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|微涨/上升/微降|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），不要再输出 [surv:event-choices]。${resolveTagPrompt}`,
     ].filter(Boolean).join('\n');
 }
 
@@ -186,6 +200,7 @@ export function createCampEventRunner({
 } = {}) {
     let loadedScope = null;
     let current = null;
+    let readyByEventId = {}; // linkedEventId -> pre-generated opening record（支持地图多个事件各自提前就绪、点一下 0ms 秒进 IGS）
     const listeners = new Set();
 
     function resolveScope() {
@@ -203,10 +218,15 @@ export function createCampEventRunner({
     function persist(scopeKey) {
         if (!storage || typeof storage.setItem !== 'function' || !scopeKey) return;
         try {
-            if (!current) {
+            const hasReady = Object.keys(readyByEventId || {}).length > 0;
+            if (!current && !hasReady) {
                 storage.removeItem(`${STORAGE_PREFIX}${scopeKey}`);
             } else {
-                storage.setItem(`${STORAGE_PREFIX}${scopeKey}`, JSON.stringify({ v: 1, event: current }));
+                storage.setItem(`${STORAGE_PREFIX}${scopeKey}`, JSON.stringify({
+                    v: 2,
+                    event: current,
+                    readyByEventId,
+                }));
             }
         } catch { /* ignore */ }
     }
@@ -216,11 +236,21 @@ export function createCampEventRunner({
         if (scopeKey === loadedScope) return scopeKey;
         loadedScope = scopeKey;
         current = null;
+        readyByEventId = {};
         if (!storage || typeof storage.getItem !== 'function') return scopeKey;
         try {
             const raw = storage.getItem(`${STORAGE_PREFIX}${scopeKey}`);
             if (!raw) return scopeKey;
             const parsed = JSON.parse(raw);
+            if (parsed && parsed.readyByEventId && typeof parsed.readyByEventId === 'object') {
+                const cleaned = {};
+                for (const [k, rec] of Object.entries(parsed.readyByEventId)) {
+                    if (rec && rec.phase === 'opening-ready' && Number.isInteger(rec.openingOrdinal)) {
+                        cleaned[k] = { ...rec };
+                    }
+                }
+                readyByEventId = cleaned;
+            }
             if (parsed && parsed.event && typeof parsed.event === 'object') {
                 current = { ...parsed.event };
                 // 页面刷新后若曾中断在 pregenerating，重置为空闲；若中断在 processing，标为 error 保留原文供一键重试！
@@ -232,7 +262,10 @@ export function createCampEventRunner({
                     current.lastError = '页面刷新中断了上次结算请求，点击即可用原方案重试。';
                 }
             }
-        } catch { current = null; }
+        } catch {
+            current = null;
+            readyByEventId = {};
+        }
         return scopeKey;
     }
 
@@ -241,19 +274,30 @@ export function createCampEventRunner({
         return current ? structuredClone(current) : null;
     }
 
+    function getEventState(linkedEventId) {
+        ensureLoaded();
+        const key = String(linkedEventId || '').trim();
+        if (!key) return null;
+        if (current && current.linkedEventId === key) return structuredClone(current);
+        if (readyByEventId[key]) return structuredClone(readyByEventId[key]);
+        return null;
+    }
+
     function isProtagonistBusy() {
         ensureLoaded();
         return Boolean(current && current.phase === 'processing');
     }
 
-    function beginPregenerate({ eventId, day = 1, xPct = 49.5, yPct = 44.0, anchorId = 'lot-core', npcName = '' } = {}) {
+    function beginPregenerate({ eventId, linkedEventId = null, day = 1, title = '', badgeLabel = '', xPct = 49.5, yPct = 44.0, anchorId = 'lot-core', npcName = '' } = {}) {
         const scopeKey = ensureLoaded();
-        current = {
-            eventId: String(eventId || `imev_d${day}_${Date.now().toString(36).slice(-4)}`),
+        const linkKey = linkedEventId ? String(linkedEventId).trim() : null;
+        const rec = {
+            eventId: String(eventId || (linkKey ? `imev_${linkKey}` : `imev_d${day}_${Date.now().toString(36).slice(-4)}`)),
+            linkedEventId: linkKey,
             phase: 'pregenerating',
             day: Number(day) || 1,
-            title: '正在酝酿营地事件',
-            badgeLabel: '事件酝酿',
+            title: title || '正在酝酿营地事件',
+            badgeLabel: badgeLabel || (title ? String(title).slice(0, 8) : '事件酝酿'),
             anchorType: npcName ? 'npc' : 'lot',
             anchorId: anchorId || 'lot-core',
             npcName: npcName || '',
@@ -270,23 +314,31 @@ export function createCampEventRunner({
             retryStage: '',
             updatedAt: Date.now(),
         };
+        if (linkKey) {
+            readyByEventId[linkKey] = rec;
+            if (!current) current = rec;
+        } else {
+            current = rec;
+        }
         persist(scopeKey);
         notify();
-        return getState();
+        return structuredClone(rec);
     }
 
-    function markOpeningReady({ eventId, turnId, ordinal, bodyText, intelAdvantageTag = '' } = {}) {
+    function markOpeningReady({ eventId, linkedEventId = null, turnId, ordinal, bodyText, intelAdvantageTag = '' } = {}) {
         const scopeKey = ensureLoaded();
-        if (!current || (eventId && current.eventId !== eventId)) return null;
+        const linkKey = linkedEventId ? String(linkedEventId).trim() : (current?.linkedEventId || null);
+        const base = (linkKey && readyByEventId[linkKey]) || (current && (!eventId || current.eventId === eventId) ? current : null);
+        if (!base) return null;
         const parsed = parseImmersiveEventOpening(bodyText, {
-            fallbackTitle: current.title === '正在酝酿营地事件' ? '营地突发事件' : current.title,
+            fallbackTitle: base.title === '正在酝酿营地事件' ? '营地突发事件' : base.title,
             intelAdvantageTag,
         });
-        current = {
-            ...current,
+        const ready = {
+            ...base,
             phase: 'opening-ready',
-            title: parsed.title,
-            badgeLabel: parsed.badgeLabel,
+            title: base.linkedEventId && base.title && base.title !== '正在酝酿营地事件' ? base.title : parsed.title,
+            badgeLabel: base.linkedEventId && base.badgeLabel && base.badgeLabel !== '事件酝酿' ? base.badgeLabel : parsed.badgeLabel,
             choices: parsed.choices,
             openingTurnId: turnId || null,
             openingOrdinal: Number.isInteger(ordinal) ? ordinal : null,
@@ -294,16 +346,56 @@ export function createCampEventRunner({
             retryStage: '',
             updatedAt: Date.now(),
         };
+        if (linkKey) {
+            readyByEventId[linkKey] = ready;
+            if (!current || current.eventId === ready.eventId || current.linkedEventId === linkKey) {
+                current = ready;
+            }
+        } else {
+            current = ready;
+        }
+        persist(scopeKey);
+        notify();
+        return structuredClone(ready);
+    }
+
+    function markPregenerateFailed(linkedEventId = null) {
+        const scopeKey = ensureLoaded();
+        const linkKey = linkedEventId ? String(linkedEventId).trim() : null;
+        if (linkKey && readyByEventId[linkKey]?.phase === 'pregenerating') {
+            delete readyByEventId[linkKey];
+        }
+        if (current && current.phase === 'pregenerating' && (!linkKey || current.linkedEventId === linkKey)) {
+            current = null;
+        }
+        persist(scopeKey);
+        notify();
+    }
+
+    function activateLinkedEvent(linkedEventId) {
+        const scopeKey = ensureLoaded();
+        const key = String(linkedEventId || '').trim();
+        if (!key || !readyByEventId[key]) return null;
+        current = structuredClone(readyByEventId[key]);
         persist(scopeKey);
         notify();
         return getState();
     }
 
-    function markPregenerateFailed() {
+    function clearLinkedEvent(linkedEventId) {
         const scopeKey = ensureLoaded();
-        if (current && current.phase === 'pregenerating') {
-            // 阶段 0 未生成完前不向地图弹窗报错，静默回退为空闲
+        const key = String(linkedEventId || '').trim();
+        if (!key) return;
+        let changed = false;
+        if (readyByEventId[key]) {
+            delete readyByEventId[key];
+            changed = true;
+        }
+        if (current && current.linkedEventId === key && current.phase !== 'processing') {
             current = null;
+            changed = true;
+        }
+        if (changed) {
             persist(scopeKey);
             notify();
         }
@@ -369,6 +461,9 @@ export function createCampEventRunner({
         const scopeKey = ensureLoaded();
         if (!current || (eventId && current.eventId !== eventId)) return null;
         const done = { ...current, phase: 'completed', updatedAt: Date.now() };
+        if (current.linkedEventId && readyByEventId[current.linkedEventId]) {
+            delete readyByEventId[current.linkedEventId];
+        }
         current = null;
         persist(scopeKey);
         notify();
@@ -383,10 +478,13 @@ export function createCampEventRunner({
 
     return {
         getState,
+        getEventState,
         isProtagonistBusy,
         beginPregenerate,
         markOpeningReady,
         markPregenerateFailed,
+        activateLinkedEvent,
+        clearLinkedEvent,
         beginProcessingOutcome,
         markOutcomeReady,
         markOutcomeError,

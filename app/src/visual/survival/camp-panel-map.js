@@ -767,30 +767,36 @@ export function renderRingMapHtml({
     const questPinsHtml = isDesk
         ? ''
         : (Array.isArray(clueMarkers) ? clueMarkers : [])
-            .map((c) => `
+            .map((c, idx) => `
               <button
                 type="button"
-                class="igs-zone-clue-pin"
+                class="igs-zone-clue-pin igs-clue-sparkle"
+                data-sparkle-kind="quest"
                 data-camp-action="inspect-clue"
                 data-quest-id="${escapeHtml(c.questId)}"
                 data-step-id="${escapeHtml(c.stepId)}"
                 data-clue-x="${Number(c.xPct || 50).toFixed(1)}"
                 data-clue-y="${Number(c.yPct || 55).toFixed(1)}"
-                style="left:${Number(c.xPct || 50).toFixed(1)}%;top:${Number(c.yPct || 55).toFixed(1)}%;"
-                title="${escapeHtml(c.markerLabel)}"
+                style="left:${Number(c.xPct || 50).toFixed(1)}%;top:${Number(c.yPct || 55).toFixed(1)}%;--igs-sparkle-delay:${((idx * 0.65) % 2.4).toFixed(2)}s;"
+                aria-label="可疑微光 · ${escapeHtml(c.markerLabel)}"
+                title="地面似乎有东西反光…"
               >
-                <span class="igs-clue-beacon" aria-hidden="true">◈</span>
-                <span class="igs-clue-label">${escapeHtml(c.markerLabel)}</span>
+                <span class="igs-sparkle-star" aria-hidden="true">
+                  <span class="igs-sparkle-core"></span>
+                  <span class="igs-sparkle-ray igs-sparkle-ray-h"></span>
+                  <span class="igs-sparkle-ray igs-sparkle-ray-v"></span>
+                </span>
               </button>
             `)
             .join('');
     const threatTracePinsHtml = isDesk
         ? ''
         : (Array.isArray(threatTraces) ? threatTraces : [])
-            .map((tr) => `
+            .map((tr, idx) => `
               <button
                 type="button"
-                class="igs-zone-clue-pin igs-threat-trace-pin"
+                class="igs-zone-clue-pin igs-threat-trace-pin igs-clue-sparkle"
+                data-sparkle-kind="threat"
                 data-camp-action="inspect-threat-trace"
                 data-threat-id="${escapeHtml(tr.threatId)}"
                 data-trace-id="${escapeHtml(tr.traceId)}"
@@ -800,11 +806,15 @@ export function renderRingMapHtml({
                 data-trace-text="${escapeHtml(tr.clueText)}"
                 data-clue-x="${Number(tr.xPct || 44).toFixed(1)}"
                 data-clue-y="${Number(tr.yPct || 58).toFixed(1)}"
-                style="left:${Number(tr.xPct || 44).toFixed(1)}%;top:${Number(tr.yPct || 58).toFixed(1)}%;"
-                title="${escapeHtml(`异常痕迹 · ${tr.label}`)}"
+                style="left:${Number(tr.xPct || 44).toFixed(1)}%;top:${Number(tr.yPct || 58).toFixed(1)}%;--igs-sparkle-delay:${(((idx + 1) * 0.85) % 2.6).toFixed(2)}s;"
+                aria-label="可疑微光 · ${escapeHtml(tr.label)}"
+                title="隐约有些反常的痕迹…"
               >
-                <span class="igs-clue-beacon" aria-hidden="true">✦</span>
-                <span class="igs-clue-label">${escapeHtml(tr.label)}</span>
+                <span class="igs-sparkle-star" aria-hidden="true">
+                  <span class="igs-sparkle-core"></span>
+                  <span class="igs-sparkle-ray igs-sparkle-ray-h"></span>
+                  <span class="igs-sparkle-ray igs-sparkle-ray-v"></span>
+                </span>
               </button>
             `)
             .join('');

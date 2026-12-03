@@ -865,8 +865,10 @@ export function bootstrapIGS(options = {}) {
                     }
                 } catch { /* ignore */ }
             }
-            const res = await turnComposer.submitTurn({
+            const res = await turnComposer.submitTurnQueued({
                 playerText,
+                priority: 'foreground',
+                idleWaitMs: 25000,
                 ...(scopedBrief ? { brief: scopedBrief } : {}),
             });
             if (!res || res.ok === false) {
@@ -895,64 +897,116 @@ export function bootstrapIGS(options = {}) {
     }
 
     let immersiveEventInFlight = false;
+    const pregenPromises = new Map(); // eventKey -> Promise（单飞去重，杜绝并发重复提交主库）
     function readLatestTurnFromSnapshot(snap) {
         const turns = Array.isArray(snap?.turns) ? snap.turns : [];
         if (!turns.length) return null;
         return turns[turns.length - 1] || null;
     }
 
-    async function pregenerateImmersiveCampEvent({ force = false } = {}) {
-        if (immersiveEventInFlight) return { ok: false, reason: 'immersive-event-in-flight' };
-        const existing = campEventRunner.getState();
-        if (existing && existing.phase !== 'completed' && !force) {
-            return { ok: false, reason: 'immersive-event-already-active', state: existing };
+    async function pregenerateImmersiveCampEvent({ force = false, linkedEvent = null, priority = 'background' } = {}) {
+        const linkId = linkedEvent?.id ? String(linkedEvent.id).trim() : null;
+        const flightKey = linkId || '__generic__';
+        if (pregenPromises.has(flightKey)) {
+            return pregenPromises.get(flightKey);
         }
-        const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
-        if (!snap || snap.ok !== true || snap.status !== 'published') {
-            return { ok: false, reason: 'zero-layer-not-published' };
-        }
-        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
-            ? await publicApi.replayCampWithDrafts()
-            : null;
-        if (!view?.ok || !view.preview?.camp) return { ok: false, reason: 'camp-unavailable' };
-        const preview = view.preview;
-        if (!getCampUnlockStatus(preview).unlocked) return { ok: false, reason: 'camp-locked' };
-
-        const openingPrompt = buildImmersiveEventOpeningPrompt({ state: preview, config: view.config });
-        const presentNpcs = Object.values(preview.survivors?.byId || {}).filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
-        const anchorNpc = presentNpcs[0] || null;
-        const started = campEventRunner.beginPregenerate({
-            day: preview.clock?.day || 1,
-            npcName: anchorNpc?.name || '',
-            anchorId: 'lot-core',
-            xPct: 50,
-            yPct: 45,
-        });
-        immersiveEventInFlight = true;
-        try {
-            try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-            const res = await turnComposer.submitTurn({ playerText: openingPrompt });
-            if (!res || res.ok === false) {
-                campEventRunner.markPregenerateFailed();
-                return res || { ok: false, reason: 'opening-submit-failed' };
+        if (linkId && !force) {
+            const existingLinked = campEventRunner.getEventState?.(linkId);
+            if (existingLinked && existingLinked.phase === 'opening-ready' && Number.isInteger(existingLinked.openingOrdinal)) {
+                return { ok: true, alreadyReady: true, event: existingLinked };
             }
-            const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
-            const latestTurn = readLatestTurnFromSnapshot(freshSnap);
-            const ready = campEventRunner.markOpeningReady({
-                eventId: started.eventId,
-                turnId: res.headTurnId || latestTurn?.turnId || null,
-                ordinal: Number.isInteger(latestTurn?.ordinal) ? latestTurn.ordinal : (freshSnap?.turns?.length || 1),
-                bodyText: latestTurn?.body || '',
-                intelAdvantageTag: (preview.threat?.active?.intelLevel || 0) >= 2 ? '情报优势' : '',
-            });
-            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
-            return { ok: true, event: ready };
-        } catch (err) {
-            campEventRunner.markPregenerateFailed();
-            return { ok: false, reason: 'opening-exception', message: String(err?.message || err) };
-        } finally {
-            immersiveEventInFlight = false;
+        } else if (!linkId && !force) {
+            const existing = campEventRunner.getState();
+            if (existing && existing.phase !== 'completed') {
+                return { ok: false, reason: 'immersive-event-already-active', state: existing };
+            }
         }
+
+        const run = (async () => {
+            const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
+            if (!snap || snap.ok !== true) {
+                return { ok: false, reason: 'zero-layer-unavailable' };
+            }
+            const originScope = `${snap.sessionId}|${snap.branchId}`;
+            const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+                ? await publicApi.replayCampWithDrafts()
+                : null;
+            if (!view?.ok || !view.preview?.camp) return { ok: false, reason: 'camp-unavailable' };
+            const preview = view.preview;
+            if (!getCampUnlockStatus(preview).unlocked) return { ok: false, reason: 'camp-locked' };
+            const targetEv = linkId ? (preview.events?.byId?.[linkId] || linkedEvent) : null;
+            if (linkId && targetEv && targetEv.status && targetEv.status !== 'active') {
+                return { ok: false, reason: 'linked-event-not-active' };
+            }
+
+            const openingPrompt = buildImmersiveEventOpeningPrompt({
+                state: preview,
+                config: view.config,
+                linkedEvent: targetEv,
+            });
+            const presentNpcs = Object.values(preview.survivors?.byId || {}).filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
+            const anchorNpc = (targetEv?.npcId && preview.survivors?.byId?.[targetEv.npcId]) || presentNpcs[0] || null;
+            const started = campEventRunner.beginPregenerate({
+                linkedEventId: linkId,
+                day: preview.clock?.day || 1,
+                title: targetEv?.title || '',
+                badgeLabel: targetEv?.badgeLabel || '',
+                npcName: targetEv?.npcName || anchorNpc?.name || '',
+                anchorId: targetEv?.anchorId || 'lot-core',
+                xPct: Number.isFinite(Number(targetEv?.xPct)) ? Number(targetEv.xPct) : 50,
+                yPct: Number.isFinite(Number(targetEv?.yPct)) ? Number(targetEv.yPct) : 45,
+            });
+            immersiveEventInFlight = true;
+            try {
+                try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+                const res = await turnComposer.submitTurnQueued({
+                    playerText: openingPrompt,
+                    priority: priority === 'foreground' ? 'foreground' : 'background',
+                    idleWaitMs: priority === 'foreground' ? 25000 : 15000,
+                    shouldProceed: () => {
+                        if (state.destroyed) return false;
+                        const curSnap = logicalSource.getCached();
+                        if (curSnap && curSnap.ok === true && `${curSnap.sessionId}|${curSnap.branchId}` !== originScope) {
+                            return false;
+                        }
+                        if (linkId) {
+                            const latestEv = campPanel?.getState?.()?.lastView?.preview?.events?.byId?.[linkId];
+                            if (latestEv && latestEv.status !== 'active') return false;
+                        }
+                        return true;
+                    },
+                });
+                if (!res || res.ok === false) {
+                    campEventRunner.markPregenerateFailed(linkId);
+                    return res || { ok: false, reason: 'opening-submit-failed' };
+                }
+                const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
+                const latestTurn = readLatestTurnFromSnapshot(freshSnap);
+                const ready = campEventRunner.markOpeningReady({
+                    eventId: started.eventId,
+                    linkedEventId: linkId,
+                    turnId: res.headTurnId || latestTurn?.turnId || null,
+                    ordinal: Number.isInteger(latestTurn?.ordinal) ? latestTurn.ordinal : (freshSnap?.turns?.length || 1),
+                    bodyText: latestTurn?.body || '',
+                    intelAdvantageTag: (preview.threat?.active?.intelLevel || 0) >= 2 ? '情报优势' : '',
+                });
+                try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+                return { ok: true, event: ready };
+            } catch (err) {
+                campEventRunner.markPregenerateFailed(linkId);
+                return { ok: false, reason: 'opening-exception', message: String(err?.message || err) };
+            } finally {
+                immersiveEventInFlight = false;
+            }
+        })();
+
+        pregenPromises.set(flightKey, run);
+        run.finally(() => {
+            if (pregenPromises.get(flightKey) === run) {
+                pregenPromises.delete(flightKey);
+            }
+        });
+        return run;
     }
 
     async function submitImmersiveCampEventOutcome(action) {
@@ -963,7 +1017,7 @@ export function bootstrapIGS(options = {}) {
             : null;
         const preview = view?.ok ? view.preview : null;
 
-        // 1. 立即关闭 IGS 并回到据点，主角棋子锚定现场显示「▶ 主角正在处理：…」，绝不让玩家在 IGS 里干等！
+        // 1. 立即关闭 IGS 并回到据点，主角棋子锚定现场锁定显示「▶ 处理中…」，绝不让玩家在 IGS 里干等！
         survivalIgsHud?.setEventStageOverlay?.(null);
         try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
         campEventRunner.beginProcessingOutcome({ eventId: cur.eventId, action });
@@ -978,7 +1032,11 @@ export function bootstrapIGS(options = {}) {
         immersiveEventInFlight = true;
         try {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-            const res = await turnComposer.submitTurn({ playerText: outcomePrompt });
+            const res = await turnComposer.submitTurnQueued({
+                playerText: outcomePrompt,
+                priority: 'foreground',
+                idleWaitMs: 25000,
+            });
             if (!res || res.ok === false) {
                 const errMsg = res?.guidance || res?.message || res?.reason || '主AI 结算请求未完成';
                 campEventRunner.markOutcomeError({ eventId: cur.eventId, error: errMsg });
@@ -1005,7 +1063,10 @@ export function bootstrapIGS(options = {}) {
         }
     }
 
-    async function openImmersiveCampEvent(mode = 'opening') {
+    async function openImmersiveCampEvent(mode = 'opening', linkedEventId = null) {
+        if (linkedEventId && mode === 'opening') {
+            campEventRunner.activateLinkedEvent?.(linkedEventId);
+        }
         const cur = campEventRunner.getState();
         if (!cur) return { ok: false, reason: 'no-active-immersive-event' };
         if (mode === 'outcome' && cur.phase === 'outcome-ready') {
@@ -1065,6 +1126,7 @@ export function bootstrapIGS(options = {}) {
         onPregenerateImmersiveEvent: pregenerateImmersiveCampEvent,
         onOpenImmersiveEvent: openImmersiveCampEvent,
         onRetryImmersiveEvent: () => openImmersiveCampEvent('retry'),
+        ...(Number.isFinite(options.eventPregenDelayMs) ? { eventPregenDelayMs: options.eventPregenDelayMs } : {}),
         turnComposer,
         readAcuTables: () => {
             try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
@@ -1091,7 +1153,7 @@ export function bootstrapIGS(options = {}) {
                 // 等待新回合彻底生成并发布后再关闭据点与弹出 IGS，绝不提前弹出上一轮不相干的旧对话！
                 survivalIgsHud?.setTurnPending?.({ title, activityText, actorName, kind, status: 'generating', error: '' });
                 try {
-                    const res = await turnComposer.submitTurn({ playerText });
+                    const res = await turnComposer.submitTurnQueued({ playerText, priority: 'foreground', idleWaitMs: 25000 });
                     if (!res || res.ok === false) {
                         const errMsg = res?.guidance || res?.message || res?.reason || '未能继续推进';
                         console.warn('[IGS Survival] camp story turn rejected:', res);

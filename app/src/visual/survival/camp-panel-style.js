@@ -2571,40 +2571,73 @@ export const CAMP_PANEL_CSS = `
   font-size: 11px;
   animation: igsFxBeaconPulse 1.6s ease-in-out infinite;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-zone-clue-pin {
+/* RPG Maker 风格不起眼微光星点线索（零文字横幅、零 SVG，纯 CSS 四角星芒轻柔闪烁） */
+#${CAMP_PANEL_ROOT_ID} .igs-zone-clue-pin,
+#${CAMP_PANEL_ROOT_ID} .igs-clue-sparkle {
   pointer-events: auto;
   position: absolute;
   transform: translate(-50%, -50%);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border: 1px solid rgba(245, 196, 94, 0.9);
-  background: linear-gradient(135deg, rgba(64, 44, 16, 0.94), rgba(22, 17, 11, 0.94));
-  color: #fff2cf;
-  font-size: 11.5px;
-  font-weight: 700;
+  justify-content: center;
   cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 0 18px rgba(245, 196, 94, 0.52), 0 6px 14px rgba(0, 0, 0, 0.65);
-  animation: igsPinBob 2s ease-in-out infinite;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-zone-clue-pin:hover {
-  border-color: #ffe39a;
-  transform: translate(-50%, -56%) scale(1.06);
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-star {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  display: block;
+  opacity: 0.42;
+  animation: igsSparkleTwinkle 3.1s ease-in-out var(--igs-sparkle-delay, 0s) infinite;
+  transition: transform 0.18s ease, opacity 0.18s ease, filter 0.18s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-clue-beacon {
-  color: #ffd06b;
-  font-size: 12px;
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 248, 224, 0.96);
+  box-shadow: 0 0 6px rgba(255, 232, 168, 0.85), 0 0 11px rgba(255, 214, 130, 0.35);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin {
-  border-color: rgba(224, 92, 68, 0.86);
-  background: linear-gradient(180deg, rgba(64, 18, 14, 0.92), rgba(26, 10, 9, 0.94));
-  color: #ffd8ce;
-  box-shadow: 0 0 18px rgba(224, 92, 68, 0.52), 0 6px 14px rgba(0, 0, 0, 0.68);
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-ray {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin .igs-clue-beacon {
-  color: #ff8a6b;
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-ray-h {
+  width: 14px;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 246, 214, 0.92) 50%, transparent 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-sparkle-ray-v {
+  width: 1.5px;
+  height: 14px;
+  background: linear-gradient(180deg, transparent 0%, rgba(255, 246, 214, 0.92) 50%, transparent 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin .igs-sparkle-core {
+  background: rgba(255, 234, 198, 0.94);
+  box-shadow: 0 0 6px rgba(242, 186, 118, 0.78), 0 0 10px rgba(226, 134, 86, 0.28);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin .igs-sparkle-ray-h {
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 226, 178, 0.88) 50%, transparent 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-trace-pin .igs-sparkle-ray-v {
+  background: linear-gradient(180deg, transparent 0%, rgba(255, 226, 178, 0.88) 50%, transparent 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clue-sparkle:hover .igs-sparkle-star {
+  opacity: 1;
+  transform: scale(1.28) rotate(15deg);
+  filter: drop-shadow(0 0 6px rgba(255, 232, 168, 0.9));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-homestead-node {
   pointer-events: auto;
@@ -3249,6 +3282,13 @@ export const CAMP_PANEL_CSS = `
 @keyframes igsFxSearchSweep { 0% { transform: rotate(-32deg); opacity: 0.45; } 50% { opacity: 0.78; } 100% { transform: rotate(28deg); opacity: 0.45; } }
 @keyframes igsFxBeaconPulse { 0%, 100% { opacity: 0.45; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.22); } }
 @keyframes igsPinBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes igsSparkleTwinkle {
+  0%, 100% { opacity: 0.14; transform: scale(0.58) rotate(0deg); }
+  22% { opacity: 0.86; transform: scale(1.02) rotate(0deg); }
+  38% { opacity: 0.24; transform: scale(0.72) rotate(12deg); }
+  58% { opacity: 0.94; transform: scale(1.08) rotate(0deg); }
+  76% { opacity: 0.18; transform: scale(0.62) rotate(-8deg); }
+}
 @keyframes igsRoamerWalk { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-3px) rotate(2deg); } }
 
 /* ====== 响应式 ====== */
