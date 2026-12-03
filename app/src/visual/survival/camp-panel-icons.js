@@ -26,6 +26,9 @@ const CAMP_ART_FILES = Object.freeze({
     bgRaiderAmbush: new URL('../../../assets/survival-bg/bg-raider-ambush.webp', import.meta.url).href,
     bgForestRuins: new URL('../../../assets/survival-bg/bg-forest-ruins.webp', import.meta.url).href,
     bgColdNight: new URL('../../../assets/survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
+    evtAcidRain: new URL('../../../assets/survival-bg/evt-acid-rain.webp', import.meta.url).href,
+    evtZombieDefense: new URL('../../../assets/survival-bg/evt-zombie-defense.webp', import.meta.url).href,
+    evtBeastHunt: new URL('../../../assets/survival-bg/evt-beast-hunt.webp', import.meta.url).href,
 
     // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
     isoHearthLv1: new URL('../../../assets/survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
@@ -149,15 +152,67 @@ export function getExpeditionIconUrl() {
     return CAMP_ART_FILES.uiIconExpedition;
 }
 
-export function getDestinationBgUrl(destId = '', destName = '') {
+export function getDestinationBgSpec(destId = '', destName = '') {
     const key = `${String(destId || '')} ${String(destName || '')}`.toLowerCase();
-    if (key.includes('clinic') || key.includes('诊所') || key.includes('医院') || key.includes('药')) return CAMP_ART_FILES.bgClinic;
-    if (key.includes('gas') || key.includes('highway') || key.includes('加油') || key.includes('国道')) return CAMP_ART_FILES.bgAshHighway;
-    if (key.includes('hardware') || key.includes('market') || key.includes('五金') || key.includes('超市') || key.includes('商场')) return CAMP_ART_FILES.bgSupermarket;
-    if (key.includes('freight') || key.includes('outpost') || key.includes('高架') || key.includes('货运') || key.includes('哨站')) return CAMP_ART_FILES.bgRustedOutpost;
-    if (key.includes('tower') || key.includes('signal') || key.includes('铁塔') || key.includes('信号') || key.includes('北坡')) return CAMP_ART_FILES.bgRaiderAmbush;
-    if (key.includes('forest') || key.includes('林') || key.includes('水')) return CAMP_ART_FILES.bgForestRuins;
-    return CAMP_ART_FILES.bgRustedOutpost;
+    if (key.includes('clinic') || key.includes('诊所') || key.includes('医院') || key.includes('药')) {
+        return { url: CAMP_ART_FILES.bgClinic, focalPos: '52% 62%' };
+    }
+    if (key.includes('gas') || key.includes('highway') || key.includes('加油') || key.includes('国道')) {
+        return { url: CAMP_ART_FILES.bgAshHighway, focalPos: '54% 56%' };
+    }
+    if (key.includes('hardware') || key.includes('market') || key.includes('五金') || key.includes('超市') || key.includes('商场')) {
+        return { url: CAMP_ART_FILES.bgSupermarket, focalPos: '46% 62%' };
+    }
+    if (key.includes('freight') || key.includes('outpost') || key.includes('高架') || key.includes('货运') || key.includes('哨站')) {
+        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 54%' };
+    }
+    if (key.includes('tower') || key.includes('signal') || key.includes('铁塔') || key.includes('信号') || key.includes('北坡')) {
+        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '58% 66%' };
+    }
+    if (key.includes('forest') || key.includes('林') || key.includes('水')) {
+        return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 58%' };
+    }
+    return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 54%' };
+}
+
+export function getDestinationBgUrl(destId = '', destName = '') {
+    return getDestinationBgSpec(destId, destName).url;
+}
+
+export function getOutcomeIllustrationSpec({ kind = 'event', archetype = '', title = '' } = {}) {
+    const arch = String(archetype || '').toLowerCase();
+    const text = `${arch} ${String(title || '')}`.toLowerCase();
+    if (arch === 'acid_rain' || /酸雨|酸蚀|酸雾/.test(text)) {
+        return { url: CAMP_ART_FILES.evtAcidRain, focalPos: '54% 52%' };
+    }
+    if (arch === 'zombie_horde' || /尸潮|丧尸|感染|尸群/.test(text)) {
+        return { url: CAMP_ART_FILES.evtZombieDefense, focalPos: '50% 52%' };
+    }
+    if (arch === 'mutant_beasts' || arch === 'mutant_beast' || /兽群|狼群|变异兽|猎犬|野兽|夜袭血迹/.test(text)) {
+        return { url: CAMP_ART_FILES.evtBeastHunt, focalPos: '54% 58%' };
+    }
+    if (arch === 'deep_freeze' || /寒潮|暴雪|冰霜|严寒|风雪|冻/.test(text)) {
+        return { url: CAMP_ART_FILES.bgColdNight, focalPos: '56% 54%' };
+    }
+    if (arch === 'raider_ambush' || kind === 'raid' || /铁锈帮|掠夺|突袭|伏击|来袭|强盗|火拼|叛/.test(text)) {
+        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '56% 64%' };
+    }
+    if (/药|诊所|伤|疫|病|医疗|急救/.test(text)) {
+        return { url: CAMP_ART_FILES.bgClinic, focalPos: '52% 60%' };
+    }
+    if (/水|井|林|农|菜|田|畜/.test(text)) {
+        return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 56%' };
+    }
+    if (/物资|粮|超市|货架|仓库|窃|争食/.test(text)) {
+        return { url: CAMP_ART_FILES.bgSupermarket, focalPos: '46% 60%' };
+    }
+    if (/国道|公路|哨站|废铁|工厂|工坊|坍塌|抢险/.test(text)) {
+        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 52%' };
+    }
+    if (kind === 'incident') {
+        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '56% 62%' };
+    }
+    return { url: CAMP_ART_FILES.bgBrickKiln, focalPos: '50% 62%' };
 }
 
 // 统一解析 9 类建筑对应的语义键（供 3D 模型素材表与运行动画共用）

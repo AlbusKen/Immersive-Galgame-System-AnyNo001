@@ -289,6 +289,7 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
     const curDay = Number(state?.clock?.day) || 1;
     const log = camp?.buildingUseLog || {};
     const runningQueue = Array.isArray(camp?.workQueue) ? camp.workQueue.filter((j) => j && j.status === 'running') : [];
+    const activeLeadBuildingUseJob = runningQueue.find((j) => j.kind === 'building-use') || null;
     const woundedMembers = Object.values(state?.survivors?.byId || {}).filter(
         (s) => s && s.status === 'member' && Array.isArray(s.wounds) && s.wounds.length > 0,
     );
@@ -300,6 +301,7 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
         const limit = Number(a.dailyLimit) || 1;
         const exhausted = usedToday >= limit;
         const runningJob = runningQueue.find((j) => j.kind === 'building-use' && j.targetId === key) || null;
+        const blockedByLeadBusy = Boolean(activeLeadBuildingUseJob && !runningJob);
         // 兼容 meds / medicine 资源键名
         const resolvedCost = {};
         for (const [resId, amt] of Object.entries(a.cost || {})) {
@@ -322,14 +324,17 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
             exhausted,
             running: Boolean(runningJob),
             runningJobId: runningJob?.id || null,
+            blockedByLeadBusy,
             canAfford: afford.ok,
             blockedByNoWounded,
-            disabled: exhausted || !afford.ok || blockedByNoWounded || Boolean(runningJob),
+            disabled: exhausted || !afford.ok || blockedByNoWounded || Boolean(runningJob) || blockedByLeadBusy,
             disabledReason: runningJob
                 ? '进行中…'
-                : (exhausted
-                    ? '今日已用'
-                    : (blockedByNoWounded ? '全员无伤' : (!afford.ok ? '物资不足' : ''))),
+                : (blockedByLeadBusy
+                    ? '主角忙碌中'
+                    : (exhausted
+                        ? '今日已用'
+                        : (blockedByNoWounded ? '全员无伤' : (!afford.ok ? '物资不足' : '')))),
         };
     });
 
@@ -362,6 +367,14 @@ export function applyBuildingUseWorkStart(state, config, op = {}) {
     const act = view.actions.find((a) => a.id === actionId);
     if (!act) return { ok: false, reason: 'unknown-building-action', message: '未找到该设施的使用功能。' };
     if (act.running) return { ok: false, reason: 'work-already-running', message: `正在进行「${act.label}」` };
+    const existingLeadJob = (camp.workQueue || []).find((j) => j && j.status === 'running' && j.kind === 'building-use');
+    if (existingLeadJob) {
+        return {
+            ok: false,
+            reason: 'protagonist-busy-building-use',
+            message: `主角正在进行「${existingLeadJob.label || '设施事务'}」，待完成后再操作`,
+        };
+    }
     if (act.exhausted) return { ok: false, reason: 'daily-limit-reached', message: '今日已操作过该项功能。' };
     if (act.blockedByNoWounded) return { ok: false, reason: 'no-wounded', message: '营地眼下无人负伤。' };
     if (!act.canAfford) return { ok: false, reason: 'insufficient-resources', message: '所需物资不足。' };

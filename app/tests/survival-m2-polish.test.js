@@ -18,7 +18,12 @@ import {
     buildContextualFallbackChatterPool,
     createCampChatterDirector,
 } from '../src/survival/camp-chatter-director.js';
-import { getHomesteadArtUrl } from '../src/visual/survival/camp-panel-icons.js';
+import {
+    getDestinationBgSpec,
+    getHomesteadArtUrl,
+    getOutcomeIllustrationSpec,
+} from '../src/visual/survival/camp-panel-icons.js';
+import { CAMP_PANEL_CSS } from '../src/visual/survival/camp-panel-style.js';
 import { renderRingMapHtml } from '../src/visual/survival/camp-panel-map.js';
 import { createCampRoamingController } from '../src/visual/survival/camp-roaming.js';
 import { listHomesteadForZone } from '../src/survival/homestead-engine.js';
@@ -283,4 +288,99 @@ test('AI-driven roamer chatter director: generates fog-safe dynamic lines via se
     // 离线兜底台词随营地状态变化
     const fb = buildContextualFallbackChatterPool(st);
     assert.ok(fb.solo.m1.length >= 3);
+});
+
+test('Homestead z-index stacking & protagonist facility-use movement lock', () => {
+    // 1. CSS 层级：小人漫游层（z-index: 48）必须严格高于农牧种养层（z-index: 16），且悬停农田不得越层遮挡小人
+    const roamingZMatch = CAMP_PANEL_CSS.match(/\.igs-iso-roaming-layer\s*\{\s*z-index:\s*(\d+)/);
+    const homesteadZMatch = CAMP_PANEL_CSS.match(/\.igs-homestead-layer\s*\{\s*z-index:\s*(\d+)/);
+    assert.ok(roamingZMatch && homesteadZMatch, 'explicit z-index must be declared for roaming and homestead layers');
+    assert.ok(Number(roamingZMatch[1]) > Number(homesteadZMatch[1]), 'roamers must paint cleanly ABOVE homestead beds/pens');
+    assert.equal(CAMP_PANEL_CSS.includes('z-index: 88 !important'), false, 'homestead hover must not leapfrog roamers');
+
+    // 2. 设施使用互斥锁：主角正在帐篷小憩期间，不得并发启动第二项设施使用，且漫游控制器禁止自由移动直到完工释放
+    const cfg = buildSampleSurvivalConfig();
+    const t1 = makeTurn(1, [
+        {
+            v: 1,
+            op: 'start',
+            scenario: 'shelter',
+            difficulty: 'standard',
+            seed: 'lead-lock',
+            protagonist: { name: '林野', occupation: '退役工兵' },
+        },
+        { v: 1, op: 'build-start', lotId: 'lot-1b', buildingId: 'well' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'build:lot-1b' },
+        { v: 1, op: 'clock', advance: 4, reason: '日1' },
+        { v: 1, op: 'clock', advance: 4, reason: '落成水井' },
+    ]);
+    const started = replayWithPendingDrafts([t1], [
+        { v: 1, op: 'camp-work-start', kind: 'building-use', targetId: 'lot-1b:draw_water', jobId: 'job_nap_1' },
+        { v: 1, op: 'camp-work-start', kind: 'building-use', targetId: 'lot-core:stoke_fire', jobId: 'job_fire_2' },
+    ], cfg, { sessionId: 's-lock' });
+    assert.ok(started.pendingRejected.some((r) => r.reason === 'protagonist-busy-building-use'), 'concurrent building-use rejected');
+
+    const hearthView = getBuildingUseView(started.preview, cfg, 'lot-core', { dayMs: DEFAULT_REALTIME_DAY_MS });
+    const stoke = hearthView.actions.find((a) => a.id === 'stoke_fire');
+    assert.equal(stoke.blockedByLeadBusy, true);
+    assert.equal(stoke.disabled, true);
+    assert.equal(stoke.disabledReason, '主角忙碌中');
+
+    // 漫游控制器在 building-use 阶段锁定主角棋子，禁止 moveLeadTo 自由移动；任务释放后恢复可控
+    const ctrl = createCampRoamingController({ tickMs: 200 });
+    ctrl.sync({
+        camp: started.preview.camp,
+        clock: started.preview.clock,
+        survivors: started.preview.survivors,
+        expeditions: started.preview.expeditions,
+        activeZoneId: 'kiln_yard',
+        unlockedZones: listUnlockedZones(started.preview),
+    });
+    ctrl.dispatchToTask({
+        taskId: 'job_nap_1',
+        actorIds: ['lead'],
+        survivorsById: started.preview.survivors.byId,
+        targetX: 38,
+        targetY: 54,
+        phase: 'building-use',
+        arriveBubbles: { lead: '▶ 棚内小憩…' },
+    });
+    const blockedMove = ctrl.moveLeadTo(70, 62);
+    assert.equal(blockedMove.ok, false);
+    assert.equal(blockedMove.reason, 'busy');
+
+    ctrl.releaseTask('job_nap_1');
+    const freeMove = ctrl.moveLeadTo(70, 62);
+    assert.equal(freeMove.ok, true);
+    ctrl.destroy();
+});
+
+test('Outcome modal artwork specs & expedition destination card focal framing', () => {
+    // 1. 危机/袭击/事件结算插图按题材精准分流
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'acid_rain' }).url.includes('evt-acid-rain.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'zombie_horde' }).url.includes('evt-zombie-defense.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'mutant_beasts' }).url.includes('evt-beast-hunt.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'deep_freeze' }).url.includes('bg-cold-night-shelter.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'raid', title: '铁锈帮夜袭' }).url.includes('bg-raider-ambush.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '旧砖窑篝火晚会' }).url.includes('bg-brick-kiln-camp.webp'));
+
+    // 2. 探险目的地卡片聚焦点按实景原画主体定制，且 16:9 独立画幅无遮挡
+    const clinic = getDestinationBgSpec('dest_clinic', '废墟社区诊所');
+    assert.ok(clinic.url.includes('bg-abandoned-clinic.webp'));
+    assert.equal(clinic.focalPos, '52% 62%');
+
+    const highway = getDestinationBgSpec('dest_gas', '旧国道加油站');
+    assert.ok(highway.url.includes('bg-ash-highway.webp'));
+    assert.equal(highway.focalPos, '54% 56%');
+
+    const market = getDestinationBgSpec('dest_market', '废弃超市');
+    assert.ok(market.url.includes('bg-ruined-supermarket.webp'));
+    assert.equal(market.focalPos, '46% 62%');
+
+    const tower = getDestinationBgSpec('dest_tower', '北坡信号铁塔');
+    assert.ok(tower.url.includes('bg-raider-ambush.webp'));
+    assert.equal(tower.focalPos, '58% 66%');
+
+    assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-dest-media'), 'destination card uses dedicated unobstructed 16:9 media wrapper');
+    assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-outcome-modal'), 'outcome modal styles included');
 });

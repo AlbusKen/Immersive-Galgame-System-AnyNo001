@@ -477,16 +477,19 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     state.threat.active = null;
 
     const dmgSummary = damagedLots.length
-        ? `设施耐久受损：${damagedLots.map((d) => `${d.label}(${d.durability}%)`).join('、')}`
+        ? `设施受损：${damagedLots.map((d) => `${d.label}（完好度 ${d.durability}%）`).join('、')}`
         : '所有设施完好无损';
+    const advLabel = readiness.advantageMode === 'advantage'
+        ? '布防克制周全'
+        : (readiness.advantageMode === 'disadvantage' ? '仓促迎击' : '正面抗衡');
     appendChronicleEntry(state, {
         id: `chr_threat_${active.id}_d${day}`,
         kind: 'event',
         day,
         slotName: state.clock?.slotName || '夜晚',
         title: `第${day}天·危机落幕「${active.title}」· ${checkResult.tierLabel}`,
-        overview: `${checkResult.breakdownText}。${dmgSummary}。`,
-        details: `${readiness.summary} ${dmgSummary}`,
+        overview: `面对「${active.title}」（${advLabel}），最终${checkResult.tierLabel}。${dmgSummary}。`,
+        details: `${dmgSummary}${homesteadImpact.notes?.length ? `；农牧坡：${homesteadImpact.notes.join('；')}` : ''}`,
         impact: `士气 ${moraleDelta >= 0 ? `+${moraleDelta}` : moraleDelta}${wounds.length ? ` · 伤员 ${wounds.map((w) => w.name).join('/')}` : ''}`,
         participants: wounds.map((w) => w.name),
         location: camp.name || '据点',

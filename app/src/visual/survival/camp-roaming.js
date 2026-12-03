@@ -187,7 +187,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
             if (typeof onArrive === 'function') onArrive();
             return { ok: false, reason: 'no-lead' };
         }
-        if (['event-handle', 'rally', 'depart', 'return'].includes(lead.phase)) {
+        if (['event-handle', 'rally', 'depart', 'return', 'building-use', 'interacting'].includes(lead.phase)) {
             return { ok: false, reason: 'busy' };
         }
         const dest = clampLeadPos(xPct, yPct, ignoreBounds);
@@ -270,7 +270,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
             return !zId || zId === currentZoneId;
         });
         const keepIds = new Set(roamList.map((s) => s.id));
-        const LOCKED_PHASES = new Set(['rally', 'depart', 'return', 'event-handle', 'interacting', 'patrol', 'player-idle', 'player-walk']);
+        const LOCKED_PHASES = new Set(['rally', 'depart', 'return', 'event-handle', 'interacting', 'patrol', 'building-use', 'player-idle', 'player-walk']);
         for (const [existingId, actor] of Array.from(actors.entries())) {
             if (existingId === 'lead') {
                 if (outOnExp.has('lead') && actor.phase !== 'rally' && actor.phase !== 'depart') {
@@ -427,7 +427,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
                 continue;
             }
 
-            // 集结 / 离开 / 归队 / 事件处置 / 深入交谈 / 巡视采用专属加速寻路，抵达后原地保持，绝不乱晃
+            // 集结 / 离开 / 归队 / 事件处置 / 深入交谈 / 巡视 / 设施使用采用专属加速寻路，抵达后原地保持，绝不乱晃
             if (
                 actor.phase === 'rally'
                 || actor.phase === 'depart'
@@ -435,6 +435,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
                 || actor.phase === 'event-handle'
                 || actor.phase === 'interacting'
                 || actor.phase === 'patrol'
+                || actor.phase === 'building-use'
             ) {
                 const dx = actor.targetX - actor.x;
                 const dy = actor.targetY - actor.y;

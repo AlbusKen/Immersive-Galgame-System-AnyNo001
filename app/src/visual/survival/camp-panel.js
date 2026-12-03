@@ -79,7 +79,8 @@ import { deriveActiveSystemQuest } from './survival-igs-hud.js';
 import {
     buildingArtImg,
     expeditionIconImg,
-    getDestinationBgUrl,
+    getDestinationBgSpec,
+    getOutcomeIllustrationSpec,
     resourceArtImg,
     shelterCrestImg,
     tileArtImg,
@@ -381,7 +382,8 @@ export function createCampPanel({
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
-    let resolvedEventOutcome = null; // { title, badgeLabel, choiceLabel, outcomeText, impactText }
+    let resolvedEventOutcome = null; // { kind, title, badgeLabel, badgeTone, subtitle, imageUrl, imagePosition, outcomeText, detailLines, chips }
+    let activeLeadBuildingUseTaskId = null;
     let activeCornerstoneOrderId = null;
     let fullMoonModalOpen = false;
     let fullMoonAutoShown = false;
@@ -857,6 +859,230 @@ export function createCampPanel({
         return { ok: true, id: res.id };
     }
 
+    function getActiveLeadBuildingUseJob(preview) {
+        const queue = Array.isArray(preview?.camp?.workQueue) ? preview.camp.workQueue : [];
+        return queue.find((j) => j && j.status === 'running' && j.kind === 'building-use') || null;
+    }
+
+    function getLeadBusyBuildingUseMessage(preview) {
+        const job = getActiveLeadBuildingUseJob(preview);
+        if (!job) return '';
+        return `${getLeadName(preview)}正在「${job.label || '使用设施'}」，待完成后方可离开`;
+    }
+
+    function syncProtagonistBuildingUseLock(view, activeZone = null) {
+        const preview = view?.preview;
+        const activeJob = getActiveLeadBuildingUseJob(preview);
+        if (!activeJob) {
+            if (activeLeadBuildingUseTaskId) {
+                const prevTaskId = activeLeadBuildingUseTaskId;
+                activeLeadBuildingUseTaskId = null;
+                roaming.releaseTask(prevTaskId);
+            }
+            return;
+        }
+        const lot = activeJob.lotId ? preview?.camp?.lots?.[activeJob.lotId] : null;
+        const jobZoneId = String(lot?.zoneId || 'kiln_yard');
+        if (activeZone && activeZone.id !== jobZoneId) return;
+        const pos = resolveLotMapCoords(activeJob.lotId, preview?.camp);
+        const tx = pos?.x ?? 50;
+        const ty = Math.min(82, (pos?.y ?? 52) + 5);
+        const shortLabel = String(activeJob.label || '设施事务').split('·').pop() || '设施事务';
+        const leadActor = roaming.getSnapshot().find((a) => a.id === 'lead');
+        if (activeLeadBuildingUseTaskId !== activeJob.id || !leadActor || leadActor.phase !== 'building-use') {
+            activeLeadBuildingUseTaskId = activeJob.id;
+            roaming.dispatchToTask({
+                taskId: activeJob.id,
+                actorIds: ['lead'],
+                survivorsById: preview?.survivors?.byId || {},
+                targetX: tx,
+                targetY: ty,
+                phase: 'building-use',
+                walkBubbles: { lead: `前往${shortLabel}…` },
+                arriveBubbles: { lead: `▶ ${shortLabel}…` },
+                faceX: tx,
+            });
+        }
+    }
+
+    const OUTCOME_RES_LABEL = Object.freeze({
+        food: '口粮',
+        water: '净水',
+        wood: '木材',
+        scrap: '废铁',
+        meds: '药品',
+        medicine: '药品',
+        power: '电力',
+    });
+
+    function buildResourceAndMoraleChips({ resourceDeltas = null, moraleDelta = 0, wounds = [], deaths = [], damagedLots = null } = {}) {
+        const chips = [];
+        const mDelta = Math.round(Number(moraleDelta) || 0);
+        if (mDelta !== 0) {
+            chips.push({ label: `士气 ${mDelta > 0 ? `+${mDelta}` : mDelta}`, tone: mDelta > 0 ? 'good' : 'bad' });
+        }
+        for (const [k, rawVal] of Object.entries(resourceDeltas || {})) {
+            const val = Math.round(Number(rawVal) || 0);
+            if (!val) continue;
+            const label = OUTCOME_RES_LABEL[k] || k;
+            chips.push({ label: `${label} ${val > 0 ? `+${val}` : val}`, tone: val > 0 ? 'good' : 'bad' });
+        }
+        if (Array.isArray(damagedLots)) {
+            if (damagedLots.length > 0) {
+                chips.push({ label: `设施受损 ×${damagedLots.length}`, tone: 'bad' });
+            } else {
+                chips.push({ label: '营地设施完好', tone: 'good' });
+            }
+        }
+        if (Array.isArray(wounds) && wounds.length > 0) {
+            chips.push({ label: `负伤 ${wounds.length} 人`, tone: 'bad' });
+        }
+        if (Array.isArray(deaths) && deaths.length > 0) {
+            chips.push({ label: `阵亡 ${deaths.length} 人`, tone: 'bad' });
+        }
+        return chips;
+    }
+
+    function buildThreatOutcomeModal(rec, actionLabel = '依托防线应对') {
+        if (!rec) return null;
+        const tier = rec.checkResult?.tier || 'clean_hold';
+        const tierMetaMap = {
+            perfect_counter: { badge: '完胜化解', tone: 'good', lead: '事先布置的反制措施精准奏效，营地几乎未受波及，还趁势收拢了一批可用物资。' },
+            clean_hold: { badge: '稳妥守住', tone: 'good', lead: '防线顶住了这波正面冲击，只有零星擦损，整体局势安稳可控。' },
+            costly_hold: { badge: '苦战险守', tone: 'accent', lead: '全员咬紧牙关总算扛了下来，但外围工事和建材付出了不小代价。' },
+            breached: { badge: '防线受损', tone: 'bad', lead: '防御缺口被撕开一角，物资与设施遭到波及，还出现了伤员。' },
+            catastrophic_collapse: { badge: '防线重创', tone: 'bad', lead: '仓促迎击之下防线大面积失守，营地设施与人手都蒙受惨重损失。' },
+        };
+        const tMeta = tierMetaMap[tier] || tierMetaMap.clean_hold;
+        const advLabel = rec.advantageMode === 'advantage'
+            ? '克制周全'
+            : (rec.advantageMode === 'disadvantage' ? '仓促应对' : '正面抗衡');
+        const archFlavor = {
+            acid_rain: '腐蚀性酸雨持续冲刷营地顶棚与水井，雨水在焦土上嘶嘶作响。',
+            deep_freeze: '刺骨寒潮顺着风口灌入庭院，火塘与棉被经受了彻夜考验。',
+            zombie_horde: '游荡尸群沿着墙外铁丝网反复扑撞，守卫与掩体迎来了最漫长的一夜。',
+            mutant_beasts: '变异兽群借着雾色扑向栅栏与畜棚，荒原上回荡着低沉嘶吼。',
+            raider_ambush: '掠夺者借夜色抵近营地外线，枪火与呐喊在掩体间来回炸响。',
+        }[rec.archetype] || '这场压境风波终于落下帷幕。';
+        const detailLines = [];
+        if (Array.isArray(rec.damagedLots) && rec.damagedLots.length > 0) {
+            detailLines.push(`受损设施：${rec.damagedLots.map((d) => `${d.label || d.lotId}（完好度 ${d.durability}%）`).join('、')}`);
+        } else {
+            detailLines.push('设施状况：营地所有建筑安然无恙。');
+        }
+        if (Array.isArray(rec.homesteadNotes) && rec.homesteadNotes.length > 0) {
+            for (const note of rec.homesteadNotes.slice(0, 3)) {
+                detailLines.push(`农牧坡：${note}`);
+            }
+        }
+        if (Array.isArray(rec.wounds) && rec.wounds.length > 0) {
+            detailLines.push(`负伤同伴：${rec.wounds.map((w) => w.name || w.survivorId).join('、')}`);
+        }
+        const art = getOutcomeIllustrationSpec({ kind: 'threat', archetype: rec.archetype, title: rec.title });
+        return {
+            kind: 'threat',
+            title: rec.title || '压境危机落幕',
+            badgeLabel: tMeta.badge,
+            badgeTone: tMeta.tone,
+            subtitle: `${actionLabel} · ${advLabel}`,
+            imageUrl: art.url,
+            imagePosition: art.focalPos,
+            outcomeText: `${archFlavor}${tMeta.lead}`,
+            detailLines,
+            chips: buildResourceAndMoraleChips({
+                resourceDeltas: rec.resourceDeltas,
+                moraleDelta: rec.moraleDelta,
+                wounds: rec.wounds,
+                damagedLots: rec.damagedLots || [],
+            }),
+        };
+    }
+
+    function buildRaidOutcomeModal(raid) {
+        if (!raid) return null;
+        const outcome = raid.outcome || 'contested';
+        const meta = outcome === 'repelled'
+            ? { badge: '击退来袭', tone: 'good', text: `营地依托现有防线稳稳挡住了「${raid.title || '来袭之敌'}」，敌人丢下零散补给退回荒原。` }
+            : (outcome === 'contested'
+                ? { badge: '险守防线', tone: 'accent', text: `守卫者与「${raid.title || '来袭之敌'}」在墙外苦战一场，总算保住了营地核心，但消耗了不少修缮料材。` }
+                : { badge: '防线被破', tone: 'bad', text: `「${raid.title || '来袭之敌'}」冲破外围掩体掠走了一批物资，营地付出了惨痛代价。` });
+        const detailLines = [];
+        if (Array.isArray(raid.wounds) && raid.wounds.length > 0) {
+            detailLines.push(`负伤守卫：${raid.wounds.map((w) => w.name || w.survivorId).join('、')}`);
+        }
+        if (Array.isArray(raid.deaths) && raid.deaths.length > 0) {
+            detailLines.push(`阵亡记录：${raid.deaths.length} 名守卫在阵地上牺牲`);
+        }
+        const art = getOutcomeIllustrationSpec({ kind: 'raid', title: raid.title });
+        return {
+            kind: 'raid',
+            title: raid.title || '营地袭防战报',
+            badgeLabel: meta.badge,
+            badgeTone: meta.tone,
+            subtitle: '依托防线迎击',
+            imageUrl: art.url,
+            imagePosition: art.focalPos,
+            outcomeText: meta.text,
+            detailLines,
+            chips: buildResourceAndMoraleChips({
+                resourceDeltas: raid.resourceDeltas,
+                moraleDelta: raid.moraleDelta,
+                wounds: raid.wounds,
+                deaths: raid.deaths,
+            }),
+        };
+    }
+
+    function buildIncidentOutcomeModal(inc) {
+        if (!inc) return null;
+        const art = getOutcomeIllustrationSpec({ kind: 'incident', title: inc.title });
+        return {
+            kind: 'incident',
+            title: inc.title || '营地骚动平息',
+            badgeLabel: '局势平息',
+            badgeTone: 'good',
+            subtitle: '现场强力处置',
+            imageUrl: art.url,
+            imagePosition: art.focalPos,
+            outcomeText: inc.summary
+                ? `「${inc.title}」的骚动已被迅速压下，营地秩序重回正轨。原委：${inc.summary}`
+                : '这场内部骚动已被迅速平息，大伙重新回到各自岗位。',
+            detailLines: [],
+            chips: [{ label: '营地恢复秩序', tone: 'good' }],
+        };
+    }
+
+    function buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr) {
+        const title = evBefore?.title || '营地事件';
+        const outcomeRaw = String(choiceBefore?.outcomeText || '').trim();
+        const fallbackBody = [chr?.overview, chr?.details].filter(Boolean).join(' ')
+            || String(choiceBefore?.desc || evBefore?.summary || '营地已按你的决断完成处置。').trim();
+        const impactParts = String(chr?.impact || '')
+            .split(/[、·，,]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const chips = impactParts.map((text) => ({
+            label: text,
+            tone: /-[0-9]|受损|失|伤|降/.test(text) ? 'bad' : (/\+[0-9]|回暖|稳|获|增/.test(text) ? 'good' : 'accent'),
+        }));
+        const art = getOutcomeIllustrationSpec({
+            kind: evBefore?.kind || 'event',
+            title: `${title} ${evBefore?.summary || ''} ${outcomeRaw}`,
+        });
+        return {
+            kind: 'event',
+            title,
+            badgeLabel: '处置落定',
+            badgeTone: chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good') ? 'accent' : 'good',
+            subtitle: choiceBefore?.label ? `抉择 · ${choiceBefore.label}` : '营地处置回执',
+            imageUrl: art.url,
+            imagePosition: art.focalPos,
+            outcomeText: outcomeRaw || fallbackBody,
+            detailLines: [],
+            chips,
+        };
+    }
+
     function spawnWalkRipple(xPct, yPct) {
         const layer = root?.querySelector?.('[data-walk-ripple-layer]');
         if (!layer || !global?.document) return;
@@ -902,14 +1128,24 @@ export function createCampPanel({
                 renderCurrentView();
                 return;
             }
+            if (event.target?.hasAttribute?.('data-camp-event-outcome-modal')) {
+                resolvedEventOutcome = null;
+                renderCurrentView();
+                return;
+            }
             if (event.target?.hasAttribute?.('data-camp-clue-modal')) {
                 activeClueNotice = null;
                 renderCurrentView();
                 return;
             }
-            // 油画实景点击空地：控制主角棋子自由平滑走动过去（同时收起打开的抽屉）
+            // 油画实景点击空地：控制主角棋子自由平滑走动过去（同时收起打开的抽屉；使用设施期间禁止移动！）
             const walkStage = event.target?.closest?.('[data-camp-walk-surface="1"]');
             if (walkStage && mapViewMode === 'oil' && activeTab === 'build') {
+                const busyMsg = getLeadBusyBuildingUseMessage(lastView?.preview);
+                if (busyMsg) {
+                    showToast(busyMsg, 'info');
+                    return;
+                }
                 const hadDrawer = Boolean(activeDrawer);
                 if (hadDrawer) {
                     activeDrawer = null;
@@ -943,7 +1179,8 @@ export function createCampPanel({
             selectedLotId = selectLot;
             const lx = Number(target.getAttribute('data-lot-x'));
             const ly = Number(target.getAttribute('data-lot-y'));
-            if (mapViewMode === 'oil' && Number.isFinite(lx) && Number.isFinite(ly) && !isLeadAway(lastView?.preview)) {
+            const leadBusyJob = getActiveLeadBuildingUseJob(lastView?.preview);
+            if (mapViewMode === 'oil' && Number.isFinite(lx) && Number.isFinite(ly) && !isLeadAway(lastView?.preview) && !leadBusyJob) {
                 roaming.moveLeadTo(lx, Math.min(82, ly + 6), { arriveThreshold: 8 });
             }
             activeDrawer = 'lot';
@@ -963,30 +1200,52 @@ export function createCampPanel({
                 showToast(`${getLeadName(preview)}正在外出探险`, 'bad');
                 return;
             }
+            const busyMsg = getLeadBusyBuildingUseMessage(preview);
+            if (busyMsg) {
+                showToast(busyMsg, 'info');
+                return;
+            }
             const useView = getBuildingUseView(preview, lastView?.config, lotId, { dayMs: clockSync.getDayMs() });
             const act = useView?.actions?.find((a) => a.id === actionId);
             if (!act) return;
             if (['test_water', 'inspect_soil', 'check_bunks', 'patrol_wall', 'tower_lookout'].includes(actionId) && preview && !preview.threat?.active) {
                 await materializeThreatPlanIfMissing(lastView);
             }
+            const jobId = `job_use_${lotId}_${actionId}_${Date.now().toString(36).slice(-4)}`;
             const res = await enqueueCampOp({
                 v: 1,
                 op: 'camp-work-start',
                 kind: 'building-use',
                 targetId: `${lotId}:${actionId}`,
-                jobId: `job_use_${lotId}_${actionId}_${Date.now().toString(36).slice(-4)}`,
+                jobId,
             }, '');
             if (res?.ok !== false) {
                 kickstartRealtimeClockAnchor(lastView);
                 const pos = resolveLotMapCoords(lotId, lastView?.preview?.camp);
                 if (pos && mapViewMode === 'oil') {
-                    roaming.moveLeadTo(pos.x, Math.min(82, pos.y + 6), { bubble: `${act.label}…`, arriveThreshold: 8 });
+                    activeLeadBuildingUseTaskId = jobId;
+                    roaming.dispatchToTask({
+                        taskId: jobId,
+                        actorIds: ['lead'],
+                        survivorsById: lastView?.preview?.survivors?.byId || {},
+                        targetX: pos.x,
+                        targetY: Math.min(82, pos.y + 5),
+                        phase: 'building-use',
+                        walkBubbles: { lead: `前往${act.label}…` },
+                        arriveBubbles: { lead: `▶ ${act.label}…` },
+                        faceX: pos.x,
+                    });
                 }
                 showToast(`开始「${act.label}」（${act.timing.gameText} · ${act.timing.realText}）`, 'info');
             }
             return;
         }
         if (action === 'inspect-threat-trace') {
+            const busyMsg = getLeadBusyBuildingUseMessage(lastView?.preview);
+            if (busyMsg) {
+                showToast(busyMsg, 'info');
+                return;
+            }
             const traceId = target.getAttribute('data-trace-id') || '';
             const clueKey = target.getAttribute('data-clue-key') || '';
             const label = target.getAttribute('data-trace-label') || '异常痕迹';
@@ -1064,11 +1323,21 @@ export function createCampPanel({
         if (action === 'switch-zone') {
             const nextZoneId = target.getAttribute('data-zone-id') || 'kiln_yard';
             if (nextZoneId !== activeZoneId) {
+                const busyMsg = mapViewMode === 'oil' ? getLeadBusyBuildingUseMessage(lastView?.preview) : '';
+                if (busyMsg) {
+                    showToast(busyMsg, 'info');
+                    return;
+                }
                 switchToZone(nextZoneId);
             }
             return;
         }
         if (action === 'walk-portal') {
+            const busyMsg = getLeadBusyBuildingUseMessage(lastView?.preview);
+            if (busyMsg) {
+                showToast(busyMsg, 'info');
+                return;
+            }
             const toZone = target.getAttribute('data-to-zone') || '';
             const isExt = target.getAttribute('data-is-external') === '1' || toZone === EXTERNAL_EXPEDITION_ZONE_ID;
             const px = Number(target.getAttribute('data-portal-x')) || 50;
@@ -1096,6 +1365,11 @@ export function createCampPanel({
             return;
         }
         if (action === 'inspect-clue') {
+            const busyMsg = getLeadBusyBuildingUseMessage(lastView?.preview);
+            if (busyMsg) {
+                showToast(busyMsg, 'info');
+                return;
+            }
             const questId = target.getAttribute('data-quest-id') || '';
             const stepId = target.getAttribute('data-step-id') || '';
             const cx = Number(target.getAttribute('data-clue-x')) || 50;
@@ -1174,7 +1448,8 @@ export function createCampPanel({
                 activeDrawer = 'homestead';
                 renderCurrentView();
             };
-            if (mapViewMode === 'oil' && !isLeadAway(lastView?.preview)) {
+            const leadBusyJob = getActiveLeadBuildingUseJob(lastView?.preview);
+            if (mapViewMode === 'oil' && !isLeadAway(lastView?.preview) && !leadBusyJob) {
                 spawnWalkRipple(hx, hy);
                 const mv = roaming.moveLeadTo(hx, hy, { arriveThreshold: 11, onArrive: openFn });
                 if (!mv.ok) openFn();
@@ -1265,8 +1540,14 @@ export function createCampPanel({
             const preview = lastView?.preview;
             const activeThreat = preview?.threat?.active;
             if (!activeThreat) return;
+            const btnLabel = String(target.textContent || '直面遭遇').trim() || '直面遭遇';
             // 0/N 迷雾「直面遭遇」：点击后才按真实威胁类型分流——战斗型进伏击战，天灾型走抗灾应对，事前绝不剧透！
             if (activeThreat.isCombatThreat && typeof onStartLocalCombat === 'function') {
+                const busyMsg = getLeadBusyBuildingUseMessage(preview);
+                if (busyMsg) {
+                    showToast(busyMsg, 'info');
+                    return;
+                }
                 if (eventRunner?.isProtagonistBusy?.()) {
                     showToast('主角正忙于营地事务，可先凭现有防线硬扛', 'bad');
                     return;
@@ -1282,12 +1563,21 @@ export function createCampPanel({
                     tacticalPackage,
                 });
             } else {
-                await enqueueCampOp({
+                const res = await enqueueCampOp({
                     v: 1,
                     op: 'threat-resolve',
                     threatId: activeThreat.id,
                     mode: 'check',
-                }, '已完成压境危机应对');
+                }, '');
+                if (res?.ok !== false) {
+                    const lastRec = lastView?.preview?.threat?.lastResolution;
+                    if (lastRec && lastRec.id === activeThreat.id) {
+                        resolvedEventOutcome = buildThreatOutcomeModal(lastRec, btnLabel);
+                        renderCurrentView();
+                    } else {
+                        showToast('已完成压境危机应对', 'info');
+                    }
+                }
             }
             return;
         }
@@ -1297,20 +1587,35 @@ export function createCampPanel({
             }
             const threatId = lastView?.preview?.threat?.active?.id || target.getAttribute('data-threat-id') || '';
             if (!threatId) return;
-            await enqueueCampOp({
+            const btnLabel = String(target.textContent || '依托防线阻击').trim() || '依托防线阻击';
+            const res = await enqueueCampOp({
                 v: 1,
                 op: 'threat-resolve',
                 threatId,
                 mode: 'check',
-            }, '已完成压境威胁应对判定');
+            }, '');
+            if (res?.ok !== false) {
+                const lastRec = lastView?.preview?.threat?.lastResolution;
+                if (lastRec && (lastRec.id === threatId || lastRec.title)) {
+                    resolvedEventOutcome = buildThreatOutcomeModal(lastRec, btnLabel);
+                    renderCurrentView();
+                } else {
+                    showToast('已完成压境危机应对', 'info');
+                }
+            }
             return;
         }
         if (action === 'fight-threat-combat') {
             const preview = lastView?.preview;
             const activeThreat = preview?.threat?.active;
             if (!activeThreat) return;
+            const busyMsg = getLeadBusyBuildingUseMessage(preview);
+            if (busyMsg) {
+                showToast(busyMsg, 'info');
+                return;
+            }
             if (eventRunner?.isProtagonistBusy?.()) {
-                showToast('主角正在处理营地沉浸事件，待处理完再出战或先改用防线判定！', 'bad');
+                showToast('主角正在处理营地事务，可先依托防线硬扛', 'bad');
                 return;
             }
             if (typeof onStartLocalCombat === 'function') {
@@ -1426,23 +1731,20 @@ export function createCampPanel({
             const evBefore = lastView?.preview?.events?.byId?.[eventId] || null;
             const choiceBefore = evBefore ? (getEventChoices(evBefore).find((c) => c.id === choiceId) || null) : null;
             activeEventModalId = null;
-            const hasNarrativeOutcome = Boolean(choiceBefore?.outcomeText && String(choiceBefore.outcomeText).trim());
             const res = await enqueueCampOp(
                 { v: 1, op: 'event-resolve', eventId, choiceId },
-                hasNarrativeOutcome ? '' : '已即时处置该事件',
+                '',
             );
             if (!res.ok) {
                 activeEventModalId = eventId;
                 renderCurrentView();
-            } else if (hasNarrativeOutcome) {
-                const chr = (lastView?.preview?.chronicles || []).find((c) => c && c.id === `chr_ev_res_${eventId}_${choiceId}`);
-                resolvedEventOutcome = {
-                    title: evBefore?.title || '营地事件',
-                    badgeLabel: evBefore?.badgeLabel || '',
-                    choiceLabel: choiceBefore.label,
-                    outcomeText: String(choiceBefore.outcomeText).trim(),
-                    impactText: chr?.impact || '',
-                };
+            } else {
+                const chr = (lastView?.preview?.chronicles || []).find(
+                    (c) => c && (c.id === `chr_ev_res_${eventId}_${choiceId}` || c.id === `chr_ev_${eventId}`),
+                ) || [...(lastView?.preview?.chronicles || [])].reverse().find(
+                    (c) => c && evBefore?.title && String(c.title || '').includes(evBefore.title),
+                );
+                resolvedEventOutcome = buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr);
                 renderCurrentView();
             }
             return;
@@ -1516,6 +1818,11 @@ export function createCampPanel({
             const leadName = getLeadName(preview);
             if (isLeadAway(preview)) {
                 showToast(`${leadName}正在外出探险`, 'bad');
+                return;
+            }
+            const busyMsg = getLeadBusyBuildingUseMessage(preview);
+            if (busyMsg) {
+                showToast(busyMsg, 'info');
                 return;
             }
             if (storyTurnInFlight) {
@@ -1639,8 +1946,9 @@ export function createCampPanel({
         if (action === 'interact-survivor') {
             const clickedId = target.getAttribute('data-survivor-id');
             const locLabel = target.getAttribute('data-location-label') || '营地';
+            const leadBusyJob = getActiveLeadBuildingUseJob(lastView?.preview);
             const npcPos = clickedId && clickedId !== 'lead' ? roaming.getActorPosition(clickedId) : null;
-            if (npcPos && mapViewMode === 'oil' && !isLeadAway(lastView?.preview)) {
+            if (npcPos && mapViewMode === 'oil' && !isLeadAway(lastView?.preview) && !leadBusyJob) {
                 roaming.pauseActor(clickedId, 40);
                 const standX = npcPos.x > 50 ? Math.max(16, npcPos.x - 5) : Math.min(84, npcPos.x + 5);
                 const standY = Math.min(84, npcPos.y + 1.5);
@@ -1661,6 +1969,11 @@ export function createCampPanel({
             const leadName = getLeadName(preview);
             if (isLeadAway(preview)) {
                 showToast(`${leadName}正在外出探险`, 'bad');
+                return;
+            }
+            const busyMsg = getLeadBusyBuildingUseMessage(preview);
+            if (busyMsg) {
+                showToast(busyMsg, 'info');
                 return;
             }
             const byId = preview.survivors?.byId || {};
@@ -1782,7 +2095,12 @@ export function createCampPanel({
         if (action === 'incident-resolve') {
             const incidentId = target.getAttribute('data-incident-id');
             if (!incidentId) return;
-            await enqueueCampOp({ v: 1, op: 'incident-resolve', incidentId, resolution: 'suppressed' }, '已平息营地危机并稳住局势');
+            const incBefore = (lastView?.preview?.camp?.incidents || []).find((x) => x && x.id === incidentId) || null;
+            const res = await enqueueCampOp({ v: 1, op: 'incident-resolve', incidentId, resolution: 'suppressed' }, '');
+            if (res?.ok !== false) {
+                resolvedEventOutcome = buildIncidentOutcomeModal(incBefore || { id: incidentId, title: '营地危机' });
+                renderCurrentView();
+            }
             return;
         }
         if (action === 'incident-combat') {
@@ -1950,6 +2268,13 @@ export function createCampPanel({
             if (hasLead && outIds.has('lead')) {
                 showToast('主角已在探险途中', 'bad');
                 return;
+            }
+            if (hasLead) {
+                const busyMsg = getLeadBusyBuildingUseMessage(preview);
+                if (busyMsg) {
+                    showToast(busyMsg, 'info');
+                    return;
+                }
             }
             const mode = hasLead ? 'led' : 'delegated';
             const leader = hasLead ? 'lead' : squad[0];
@@ -2379,7 +2704,16 @@ export function createCampPanel({
         if (action === 'raid-auto') {
             const raidId = target.getAttribute('data-raid-id');
             if (!raidId) return;
-            await enqueueCampOp({ v: 1, op: 'raid-respond', raidId, mode: 'defend-auto' }, '已下达防线迎击指令');
+            const res = await enqueueCampOp({ v: 1, op: 'raid-respond', raidId, mode: 'defend-auto' }, '');
+            if (res?.ok !== false) {
+                const resolvedRaid = lastView?.preview?.raids?.byId?.[raidId] || null;
+                if (resolvedRaid) {
+                    resolvedEventOutcome = buildRaidOutcomeModal(resolvedRaid);
+                    renderCurrentView();
+                } else {
+                    showToast('防线迎击已完成结算', 'info');
+                }
+            }
             return;
         }
         if (action === 'raid-fight') {
@@ -3049,18 +3383,23 @@ export function createCampPanel({
         const dangerLabelMap = { low: '低危', medium: '中危', high: '高危', extreme: '极危' };
         const expDayMs = clockSync.getDayMs();
         const destCards = destinations.map((d) => {
-            const bgUrl = getDestinationBgUrl(d.id, d.name);
+            const bgSpec = getDestinationBgSpec(d.id, d.name);
             const isQuestRescue = Boolean(d.isQuestRescue);
             const travelTiming = formatSlotsAndRealTime(Math.max(1, Number(d.travelSlots) || 1), expDayMs);
             return `
-          <div class="igs-camp-report-card igs-camp-dest-card" data-dest-card="${escapeHtml(d.id)}" data-danger="${escapeHtml(d.danger || 'medium')}" data-quest-rescue="${isQuestRescue ? '1' : '0'}" style="background-image:url('${escapeHtml(bgUrl)}')">
-            <div class="igs-camp-dest-scrim" aria-hidden="true"></div>
-            <div class="igs-camp-dest-top">
-              <span class="igs-camp-tag" data-tone="${isQuestRescue ? 'bad' : (d.danger === 'low' ? 'good' : (d.danger === 'medium' ? 'accent' : 'bad'))}">${isQuestRescue ? `⚡ 限时搜救 · 剩 ${d.remainDays ?? 1} 天 · ${escapeHtml(travelTiming.gameText)}` : `${escapeHtml(dangerLabelMap[d.danger] || d.danger || '中危')} · ${escapeHtml(travelTiming.gameText)} (${escapeHtml(travelTiming.realText)})`}</span>
+          <div class="igs-camp-report-card igs-camp-dest-card" data-dest-card="${escapeHtml(d.id)}" data-danger="${escapeHtml(d.danger || 'medium')}" data-quest-rescue="${isQuestRescue ? '1' : '0'}">
+            <div class="igs-camp-dest-media">
+              <img class="igs-camp-dest-img" src="${escapeHtml(bgSpec.url)}" alt="${escapeHtml(d.name)}" style="object-position:${escapeHtml(bgSpec.focalPos)};" loading="lazy" decoding="async" draggable="false" />
+              <div class="igs-camp-dest-scrim" aria-hidden="true"></div>
+              <div class="igs-camp-dest-top">
+                <span class="igs-camp-tag" data-tone="${isQuestRescue ? 'bad' : (d.danger === 'low' ? 'good' : (d.danger === 'medium' ? 'accent' : 'bad'))}">${isQuestRescue ? `⚡ 限时搜救 · 剩 ${d.remainDays ?? 1} 天 · ${escapeHtml(travelTiming.gameText)}` : `${escapeHtml(dangerLabelMap[d.danger] || d.danger || '中危')} · ${escapeHtml(travelTiming.gameText)} (${escapeHtml(travelTiming.realText)})`}</span>
+              </div>
             </div>
             <div class="igs-camp-dest-bottom">
-              <div class="igs-camp-dest-name">${escapeHtml(d.name)}</div>
-              ${d.desc || d.summary ? `<div class="igs-camp-dest-sub">${escapeHtml(d.desc || d.summary)}</div>` : ''}
+              <div>
+                <div class="igs-camp-dest-name">${escapeHtml(d.name)}</div>
+                ${d.desc || d.summary ? `<div class="igs-camp-dest-sub">${escapeHtml(d.desc || d.summary)}</div>` : ''}
+              </div>
               <div class="igs-camp-kv-row" style="margin-top:6px;">
                 <button
                   type="button"
@@ -3448,24 +3787,44 @@ export function createCampPanel({
     function renderSpecialEventModalHtml(view) {
         if (resolvedEventOutcome && !activeEventModalId) {
             const out = resolvedEventOutcome;
+            const tone = out.badgeTone || 'good';
+            const artFallback = getOutcomeIllustrationSpec({ kind: out.kind || 'event', title: out.title });
+            const heroUrl = out.imageUrl || artFallback.url;
+            const heroPos = out.imagePosition || artFallback.focalPos || '50% 54%';
+            const subtitle = out.subtitle || (out.choiceLabel ? `抉择 · ${out.choiceLabel}` : '');
+            const detailLines = Array.isArray(out.detailLines) ? out.detailLines.filter(Boolean) : [];
+            const chips = Array.isArray(out.chips) && out.chips.length
+                ? out.chips
+                : (out.impactText ? [{ label: out.impactText, tone: 'accent' }] : []);
             return `
               <div class="igs-camp-interact-backdrop" data-camp-event-outcome-modal="1">
-                <div class="igs-camp-event-modal">
-                  <div class="igs-camp-section-head igs-camp-modal-head">
-                    <div class="igs-camp-section-title">
-                      <span class="igs-camp-tag" data-tone="good">处置落定</span>
-                      <span>${escapeHtml(out.title)}</span>
+                <div class="igs-camp-outcome-modal" data-tone="${escapeHtml(tone)}" data-outcome-kind="${escapeHtml(out.kind || 'event')}">
+                  <div class="igs-camp-outcome-hero">
+                    <img class="igs-camp-outcome-hero-img" src="${escapeHtml(heroUrl)}" alt="${escapeHtml(out.title)}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
+                    <div class="igs-camp-outcome-hero-vignette" aria-hidden="true"></div>
+                    <div class="igs-camp-outcome-hero-bar">
+                      <span class="igs-camp-tag" data-tone="${escapeHtml(tone)}">${escapeHtml(out.badgeLabel || '处置落定')}</span>
+                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-event-outcome">× 关闭</button>
                     </div>
-                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-event-outcome">× 关闭</button>
+                    <div class="igs-camp-outcome-hero-title">
+                      <h3>${escapeHtml(out.title || '营地战报')}</h3>
+                      ${subtitle ? `<div class="igs-camp-outcome-hero-sub">${escapeHtml(subtitle)}</div>` : ''}
+                    </div>
                   </div>
-                  <div style="padding:16px;display:flex;flex-direction:column;gap:12px;">
-                    <div class="igs-camp-event-outcome-card">
-                      <div style="font-size:12px;color:#b8d8c2;font-weight:700;">抉择：${escapeHtml(out.choiceLabel)}</div>
-                      <div style="font-size:13.5px;line-height:1.7;color:#ece7dc;">${escapeHtml(out.outcomeText)}</div>
-                      ${out.impactText ? `<div class="igs-camp-kv-row"><span class="igs-camp-tag" data-tone="accent">${escapeHtml(out.impactText)}</span></div>` : ''}
-                    </div>
-                    <div style="display:flex;justify-content:flex-end;">
-                      <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="close-event-outcome">收下</button>
+                  <div class="igs-camp-outcome-body">
+                    <div class="igs-camp-outcome-text">${escapeHtml(out.outcomeText || '')}</div>
+                    ${detailLines.length ? `
+                      <div class="igs-camp-outcome-notes">
+                        ${detailLines.map((line) => `<div>• ${escapeHtml(line)}</div>`).join('')}
+                      </div>
+                    ` : ''}
+                    ${chips.length ? `
+                      <div class="igs-camp-outcome-chips">
+                        ${chips.map((c) => `<span class="igs-camp-tag" data-tone="${escapeHtml(c.tone || 'accent')}">${escapeHtml(c.label)}</span>`).join('')}
+                      </div>
+                    ` : ''}
+                    <div class="igs-camp-outcome-foot">
+                      <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="close-event-outcome">收下报告</button>
                     </div>
                   </div>
                 </div>
@@ -4562,7 +4921,7 @@ export function createCampPanel({
         const isoLayout = computeIsoLayout(zoneLots, mapViewMode);
         const lotCoords = new Map(isoLayout.placed.map((p) => [p.lot.id, { xPct: p.xPct, yPct: p.yPct, lotLabel: p.lot.label || p.lot.id }]));
         roaming.setZone({ zoneId: activeZone.id, waypoints: activeZonePreset.waypoints, walkBounds: activeZonePreset.walkBounds });
-        const roamerSnapshot = activeTab === 'build'
+        let roamerSnapshot = activeTab === 'build'
             ? roaming.sync({
                 camp,
                 clock,
@@ -4573,6 +4932,10 @@ export function createCampPanel({
                 unlockedZones,
             })
             : [];
+        if (activeTab === 'build') {
+            syncProtagonistBuildingUseLock(lastView, activeZone);
+            roamerSnapshot = roaming.getSnapshot();
+        }
         const activeExpeditions = Object.values(preview?.expeditions?.byId || {}).filter((e) => e && e.status === 'active');
         const mapExpeditions = pendingDepartIds.size > 0
             ? [...activeExpeditions, { expId: '__pending_depart__', status: 'active', squad: Array.from(pendingDepartIds) }]
@@ -5056,6 +5419,7 @@ export function createCampPanel({
         interactState = null;
         activeEventModalId = null;
         resolvedEventOutcome = null;
+        activeLeadBuildingUseTaskId = null;
         activeCornerstoneOrderId = null;
         fullMoonModalOpen = false;
         for (const expId of Array.from(delegatedTimers.keys())) clearDelegatedTimer(expId);

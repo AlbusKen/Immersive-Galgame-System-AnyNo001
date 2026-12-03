@@ -1004,14 +1004,14 @@ export function renderRingMapHtml({
         <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="sync" draggable="false">
         <div class="igs-iso-atmosphere igs-painterly-atmosphere" aria-hidden="true"></div>
         ${outerLockedOverlay}
-        <div class="igs-iso-buildings-layer">${nodes}</div>
+        <div class="igs-walk-ripple-layer" data-walk-ripple-layer aria-hidden="true"></div>
         ${homesteadLayerHtml}
+        <div class="igs-iso-buildings-layer">${nodes}</div>
         ${deskThreatOverlayHtml}
+        ${roamerNodes ? `<div class="igs-iso-roaming-layer" data-camp-roaming-layer>${roamerNodes}</div>` : ''}
         ${portalSignsHtml ? `<div class="igs-zone-portals-layer">${portalSignsHtml}</div>` : ''}
         ${cluePinsHtml ? `<div class="igs-zone-clues-layer">${cluePinsHtml}</div>` : ''}
-        ${roamerNodes ? `<div class="igs-iso-roaming-layer" data-camp-roaming-layer>${roamerNodes}</div>` : ''}
         ${allEventBubblesHtml ? `<div class="igs-iso-events-layer" data-camp-events-layer>${allEventBubblesHtml}</div>` : ''}
-        <div class="igs-walk-ripple-layer" data-walk-ripple-layer aria-hidden="true"></div>
       </div>
     `;
 }
