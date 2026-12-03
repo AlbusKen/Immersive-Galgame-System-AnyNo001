@@ -318,6 +318,10 @@ export function renderRingMapHtml({
         const bDef = lot.building ? bDefs.get(lot.building.buildingId) : null;
         const pDef = proj ? bDefs.get(proj.buildingId) : null;
         const isEmpty = !lot.building && !proj;
+        // 严格功能分离：油画实景不渲染空地建设位与封锁废墟位，只呈现已建成（或施工中）的实景建筑供主角走近使用！
+        if (!isDesk && (isLocked || isEmpty)) {
+            return '';
+        }
         const curLevel = lot.building?.level || 1;
         const kind = lot.building
             ? resolveBuildingKind(lot.building.buildingId, bDef?.category)
@@ -428,6 +432,9 @@ export function renderRingMapHtml({
               type="button"
               class="igs-camp-lot-node igs-painterly-lot-node"
               data-camp-select-lot="${escapeHtml(lot.id)}"
+              data-lot-x="${xPct.toFixed(1)}"
+              data-lot-y="${yPct.toFixed(1)}"
+              data-oil-use="${!isDesk ? '1' : '0'}"
               data-ring="${lot.ring}"
               data-selected="${isSelected ? '1' : '0'}"
               data-locked="${isLocked ? '1' : '0'}"
@@ -583,8 +590,9 @@ export function renderRingMapHtml({
         `;
     }).join('');
 
-    const runningCount = layout.placed.filter(({ lot }) => {
-        if (!lot.building) return false;
+    // 统计全营地（跨所有已解锁分区）正在运转的设施总数，切去农牧坡/外墙带时不误归零
+    const runningCount = Object.values(camp?.lots || {}).filter((lot) => {
+        if (!lot || !lot.building) return false;
         const bDef = bDefs.get(lot.building.buildingId);
         const slots = Number(bDef?.levels?.[(lot.building.level || 1) - 1]?.workerSlots) || 0;
         return slots === 0 || (lot.workers?.length || 0) > 0;
@@ -708,7 +716,7 @@ export function renderRingMapHtml({
                   >${hasCue ? '<span class="igs-zone-clue-dot" aria-hidden="true"></span>' : ''}${escapeHtml(z.shortName || z.name)}</button>
                 `;
             }).join('')}
-            ${Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0
+            ${isDesk && Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0
                 ? `<button type="button" class="igs-zone-tab-pill igs-zone-expand-pill" data-camp-action="open-drawer" data-drawer="zones" title="拓疆开辟新连通分区">+ 拓疆</button>`
                 : ''}
           </div>

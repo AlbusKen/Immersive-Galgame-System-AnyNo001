@@ -114,6 +114,7 @@ import {
     createInitialHomesteadState,
     ensureHomesteadState,
 } from '../homestead-engine.js';
+import { applyBuildingUseOp } from '../building-use-engine.js';
 
 const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|clue)\|([^\]]+)\]/gi;
 
@@ -569,6 +570,11 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
+        if (op.op === 'building-use') {
+            const res = applyBuildingUseOp(state, config, op);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
         if (op.op === 'combat-report') {
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
             // 战后统一消耗战前热餐 Buff、战术包消耗品与战斗中用掉的急救药品
@@ -637,6 +643,8 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             settleDueDelegatedExpeditions(state, config, { getAbilityScore });
             evaluatePersonalQuests(state);
             recomputeCampDerived(state.camp, config, campCtx);
+            syncZonesWithCampState(state);
+            ensureHomesteadState(state);
             return { ok: true };
         }
     }

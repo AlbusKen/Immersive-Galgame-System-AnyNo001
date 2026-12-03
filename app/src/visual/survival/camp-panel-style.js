@@ -2654,6 +2654,358 @@ export const CAMP_PANEL_CSS = `
   color: #ffe2da;
 }
 
+/* ====== V3 同行标杆级视觉重构：冰汽时代铸铁黄铜 × 极乐迪斯科案卷 × 暗黑地牢压凹槽（布局不变、零 SVG） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell {
+  border: 1px solid rgba(204, 164, 108, 0.34);
+  box-shadow:
+    0 32px 84px rgba(0, 0, 0, 0.94),
+    inset 0 0 0 1px rgba(255, 228, 176, 0.08),
+    inset 0 1px 0 rgba(242, 202, 134, 0.24);
+  background:
+    linear-gradient(180deg, rgba(16, 15, 13, 0.97), rgba(10, 10, 9, 0.99)),
+    url('${METAL_TEX}') center / 360px 360px repeat;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header {
+  background:
+    linear-gradient(180deg, rgba(31, 27, 23, 0.96) 0%, rgba(18, 16, 14, 0.98) 100%),
+    url('${METAL_TEX}') center / 320px 320px repeat;
+  border-bottom: 1px solid rgba(206, 164, 104, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 228, 176, 0.14),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.65),
+    0 6px 20px rgba(0, 0, 0, 0.52);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-title {
+  font-family: ${FONT_SERIF};
+  letter-spacing: 0.1em;
+  color: #f4ead6;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.78);
+}
+
+/* 冰汽时代风 24 小时黄铜机械时计 */
+#${CAMP_PANEL_ROOT_ID} .igs-clock-chronometer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 9px 2px 4px;
+  border: 1px solid rgba(206, 164, 104, 0.38);
+  background: linear-gradient(180deg, rgba(24, 20, 16, 0.95), rgba(12, 11, 10, 0.96));
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 224, 168, 0.1);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-chronometer[data-running="1"] {
+  border-color: rgba(240, 186, 94, 0.72);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.7), 0 0 12px rgba(226, 152, 62, 0.24);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-dial {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(214, 172, 106, 0.8);
+  background: conic-gradient(
+    from 0deg,
+    rgba(232, 172, 86, 0.52) 0deg 90deg,
+    rgba(210, 222, 232, 0.38) 90deg 180deg,
+    rgba(218, 108, 52, 0.56) 180deg 270deg,
+    rgba(36, 58, 92, 0.68) 270deg 360deg
+  );
+  box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.82);
+  flex: 0 0 auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-dial::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #f5cf84;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 4px rgba(245, 207, 132, 0.9);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-dial-hand {
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  width: 1.5px;
+  height: 9px;
+  background: #fff2cf;
+  transform-origin: 50% 9px;
+  transform: translateX(-50%) rotate(var(--igs-dial-deg, 0deg));
+  transition: transform 0.6s linear;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.1;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-day {
+  font-family: ${FONT_SERIF};
+  font-size: 11px;
+  font-weight: 700;
+  color: #d7ccb8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-hhmm {
+  font-family: ${FONT_NUM};
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #f6d58f;
+  font-variant-numeric: tabular-nums;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-phase {
+  font-size: 10.5px;
+  color: #a99e8d;
+}
+
+/* 锻铁与古铜按钮系统：彻底淘汰惨白网页方块 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn {
+  border: 1px solid rgba(206, 168, 114, 0.28);
+  background: linear-gradient(180deg, rgba(36, 32, 27, 0.94) 0%, rgba(20, 18, 16, 0.96) 100%);
+  color: #ece3d2;
+  box-shadow: inset 0 1px 0 rgba(255, 228, 180, 0.1), 0 2px 6px rgba(0, 0, 0, 0.48);
+  letter-spacing: 0.05em;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn:hover:not(:disabled) {
+  border-color: rgba(236, 188, 112, 0.72);
+  background: linear-gradient(180deg, rgba(54, 46, 36, 0.96) 0%, rgba(28, 24, 20, 0.98) 100%);
+  color: #fff6e4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"] {
+  border: 1px solid rgba(244, 198, 124, 0.74);
+  background: linear-gradient(180deg, #b85e31 0%, #7d3618 100%);
+  color: #fff6e6;
+  font-weight: 700;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 228, 178, 0.36),
+    inset 0 -1px 0 rgba(48, 16, 6, 0.65),
+    0 4px 14px rgba(0, 0, 0, 0.56);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
+  border-color: #f9d594;
+  background: linear-gradient(180deg, #cf6c39 0%, #92411e 100%);
+  color: #fffaf0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="danger"] {
+  border-color: rgba(218, 102, 87, 0.62);
+  background: linear-gradient(180deg, rgba(114, 34, 26, 0.92), rgba(62, 18, 15, 0.95));
+  color: #ffe3dc;
+}
+
+/* 顶栏铭牌页签 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab {
+  font-family: ${FONT_SERIF};
+  letter-spacing: 0.08em;
+  border-bottom: 2px solid transparent;
+  color: #a99f8f;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"] {
+  color: #f9ebd0;
+  border-bottom-color: #df9a4f;
+  background: linear-gradient(180deg, rgba(206, 126, 58, 0.14), rgba(206, 126, 58, 0.03));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-switch {
+  border: 1px solid rgba(206, 164, 104, 0.38);
+  background: rgba(12, 11, 10, 0.88);
+  padding: 2px;
+  gap: 2px;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill {
+  font-family: ${FONT_SERIF};
+  letter-spacing: 0.07em;
+  color: #b5ab9a;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-active="1"] {
+  background: linear-gradient(180deg, #b56534, #7c3d1b);
+  color: #fff6e5;
+  box-shadow: inset 0 1px 0 rgba(255, 224, 168, 0.34);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-legend {
+  border: 1px solid rgba(206, 164, 104, 0.28);
+  background: linear-gradient(90deg, rgba(18, 16, 14, 0.94), rgba(14, 13, 12, 0.82));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 224, 172, 0.1);
+}
+
+/* 右侧战地手札抽屉与压凹铁木卡片 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
+  border: 1px solid rgba(206, 164, 104, 0.34);
+  border-left: 2px solid rgba(212, 154, 82, 0.62);
+  background:
+    linear-gradient(180deg, rgba(22, 19, 16, 0.97) 0%, rgba(13, 12, 11, 0.98) 100%),
+    url('${METAL_TEX}') center / 340px 340px repeat;
+  box-shadow:
+    -20px 0 56px rgba(0, 0, 0, 0.88),
+    inset 1px 0 0 rgba(255, 226, 174, 0.14);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-bar {
+  background: linear-gradient(180deg, rgba(32, 27, 22, 0.96), rgba(18, 16, 14, 0.98));
+  border-bottom: 1px solid rgba(206, 164, 104, 0.28);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab {
+  font-family: ${FONT_SERIF};
+  border: 1px solid transparent;
+  color: #a89d8c;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab[data-active="1"] {
+  border-color: rgba(218, 162, 92, 0.56);
+  background: linear-gradient(180deg, rgba(168, 92, 42, 0.32), rgba(74, 40, 18, 0.24));
+  color: #fae9c8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-section-title {
+  font-family: ${FONT_SERIF};
+  font-size: 12.5px;
+  letter-spacing: 0.08em;
+  color: #e6cfa2;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-card,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-report-card {
+  border: 1px solid rgba(206, 168, 114, 0.22);
+  border-left: 3px solid rgba(204, 124, 62, 0.72);
+  background: linear-gradient(180deg, rgba(25, 22, 19, 0.92), rgba(15, 14, 12, 0.94));
+  box-shadow: inset 0 1px 0 rgba(255, 226, 176, 0.07), 0 4px 12px rgba(0, 0, 0, 0.42);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-card[data-adv="advantage"] {
+  border-left-color: #7eb88c;
+  background: linear-gradient(180deg, rgba(22, 34, 26, 0.92), rgba(14, 22, 17, 0.94));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-card[data-adv="disadvantage"] {
+  border-left-color: #d65b4c;
+  background: linear-gradient(180deg, rgba(44, 19, 16, 0.92), rgba(24, 12, 11, 0.94));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-feature-banner {
+  border: 1px solid rgba(206, 164, 104, 0.28);
+  background: linear-gradient(135deg, rgba(34, 28, 22, 0.92), rgba(16, 14, 12, 0.95));
+  box-shadow: inset 0 1px 0 rgba(255, 226, 174, 0.1);
+}
+
+/* 油画实景建筑「现场使用 & 驻守人员」专属内景样式 */
+#${CAMP_PANEL_ROOT_ID} .igs-oil-use-crew {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid rgba(206, 164, 104, 0.28);
+  background: linear-gradient(90deg, rgba(32, 27, 21, 0.94), rgba(18, 16, 14, 0.92));
+  color: #f0e5d2;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-card:hover {
+  border-color: rgba(244, 198, 120, 0.78);
+  background: linear-gradient(90deg, rgba(50, 39, 27, 0.96), rgba(24, 20, 16, 0.95));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(226, 180, 108, 0.76);
+  overflow: hidden;
+  background: #1a1714;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 18%;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-avatar em {
+  font-style: normal;
+  font-family: ${FONT_SERIF};
+  font-size: 14px;
+  font-weight: 700;
+  color: #e6caa0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta strong {
+  font-family: ${FONT_SERIF};
+  font-size: 13px;
+  color: #f6ebd8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta span {
+  font-size: 10.5px;
+  color: #a99e8d;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-talk {
+  font-size: 11px;
+  font-weight: 700;
+  color: #e4b46b;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-empty {
+  padding: 9px 11px;
+  border: 1px dashed rgba(206, 168, 114, 0.22);
+  background: rgba(14, 13, 12, 0.62);
+  font-size: 11.5px;
+  color: #938a7c;
+  text-align: center;
+}
+
+/* 底栏铸铁物理分栏与压凹资源槽 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-hud {
+  background:
+    linear-gradient(180deg, rgba(22, 19, 16, 0.98) 0%, rgba(11, 10, 9, 0.99) 100%),
+    url('${METAL_TEX}') center / 340px 340px repeat;
+  border-top: 1px solid rgba(206, 164, 104, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 228, 176, 0.14),
+    0 -8px 26px rgba(0, 0, 0, 0.68);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-metrics {
+  padding-right: 12px;
+  border-right: 1px solid rgba(206, 164, 104, 0.24);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
+  padding: 4px 8px;
+  border: 1px solid rgba(206, 168, 114, 0.18);
+  background: linear-gradient(180deg, rgba(10, 9, 8, 0.82), rgba(20, 18, 15, 0.72));
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
+  border: 1px solid rgba(206, 164, 104, 0.34);
+  background: linear-gradient(180deg, rgba(35, 30, 24, 0.95), rgba(18, 16, 14, 0.97));
+  color: #ede2ce;
+  font-family: ${FONT_SERIF};
+  letter-spacing: 0.06em;
+  box-shadow: inset 0 1px 0 rgba(255, 226, 174, 0.12), 0 2px 6px rgba(0, 0, 0, 0.52);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn:hover,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-active="1"] {
+  border-color: rgba(242, 192, 112, 0.82);
+  background: linear-gradient(180deg, rgba(128, 68, 30, 0.86), rgba(56, 30, 14, 0.94));
+  color: #fff5e3;
+}
+
 /* ====== 动画关键帧 ====== */
 @keyframes igsFxFlicker { 0% { opacity: 0.65; transform: translateX(-50%) scale(0.92); } 100% { opacity: 1; transform: translateX(-50%) scale(1.1); } }
 @keyframes igsFxEmberRise { 0% { opacity: 0; transform: translateY(0) scale(0.7); } 25% { opacity: 1; } 100% { opacity: 0; transform: translateY(-30px) translateX(5px) scale(0.4); } }

@@ -809,7 +809,8 @@ export function bootstrapIGS(options = {}) {
             }
         } catch { heroLedgerView = null; }
 
-        const activeThreatForCombat = (effectiveKind === 'raid' || encounter?.threatId)
+        // 仅在主动迎击左上角「未知威胁」时挂接威胁专属战术包；剧本主线袭击（如铁锈帮总攻）保持自身标题与敌阵，绝不串台！
+        const activeThreatForCombat = encounter?.threatId
             ? (preview?.threat?.active || null)
             : null;
         const tacticalPackage = encounter?.tacticalPackage

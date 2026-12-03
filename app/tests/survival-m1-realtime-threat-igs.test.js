@@ -66,7 +66,7 @@ test('M1-1 world-clock-sync: defaults to 10min/day, calibrates UTC with RTT, fal
     });
 
     assert.equal(syncer.getDayMs(), DEFAULT_REALTIME_DAY_MS);
-    assert.equal(syncer.getDayMs(), 10 * 60 * 1000);
+    assert.equal(syncer.getDayMs(), 8 * 60 * 1000);
 
     const res = await syncer.sync({ force: true });
     assert.equal(res.ok, true);

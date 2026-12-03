@@ -180,7 +180,7 @@ test('M2-4 wasteland farming, livestock ranching, manure loop & hardcore acid-ra
     assert.equal(hs1.beds.length, 3);
     assert.equal(hs1.pens.length, 2);
 
-    // 在空畦播种止血苦艾 + 浇水 + 施粪肥 + 盖防酸棚布 + 清粪集肥 -> 推进时间至成熟并收获药品！
+    // 在空畦播种止血苦艾 + 浇水 + 施粪肥 + 盖防酸棚布 + 清粪集肥 -> 推进 2.5 天至成熟并收获药品！
     const medsBefore = st1.camp.resources.meds;
     const { preview: st2 } = replayWithPendingDrafts([t1], [
         { v: 1, op: 'homestead-action', action: 'clean-pen', targetId: 'pen_1' },
@@ -188,7 +188,8 @@ test('M2-4 wasteland farming, livestock ranching, manure loop & hardcore acid-ra
         { v: 1, op: 'homestead-action', action: 'fertilize', targetId: 'bed_2' },
         { v: 1, op: 'homestead-action', action: 'tarp', targetId: 'bed_2' },
         { v: 1, op: 'clock', advance: 4, reason: '农牧生长一日' },
-        { v: 1, op: 'clock', advance: 2, reason: '苦艾成熟' },
+        { v: 1, op: 'homestead-action', action: 'water', targetId: 'bed_2' },
+        { v: 1, op: 'clock', advance: 4, reason: '农牧生长二日' },
         { v: 1, op: 'homestead-action', action: 'harvest-crop', targetId: 'bed_2' },
     ], cfg, { sessionId: 's-farm' });
 

@@ -289,7 +289,9 @@ test('2.5D camp panel UI: steady non-shaking buildings, centered worker avatar, 
         const roamers = panel.querySelectorAll('[data-camp-roamer-id]');
         assert.ok(roamers.length >= 2, `unassigned survivors & visitors roam on map, got ${roamers.length}`);
 
-        // 2. 在 lot-1b 建帆布帐篷并派驻老陶施工 -> 建筑中央出现老陶头像，且老陶停止闲逛
+        // 2. 切至布防图纸在 lot-1b 建帆布帐篷并派驻老陶施工 -> 切回油画实景后建筑中央出现老陶头像，且老陶停止闲逛
+        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        await new Promise((r) => setTimeout(r, 15));
         panel.querySelector('[data-camp-select-lot="lot-1b"]').click();
         await new Promise((r) => setTimeout(r, 20));
         panel.querySelector('[data-camp-action="build-start"][data-lot-id="lot-1b"][data-building-id="tent"]').click();
@@ -299,13 +301,15 @@ test('2.5D camp panel UI: steady non-shaking buildings, centered worker avatar, 
         selectEl.value = 'm1';
         panel.querySelector('[data-camp-action="assign-worker"][data-post="build:lot-1b"]').click();
         await new Promise((r) => setTimeout(r, 25));
+        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="oil"]').click();
+        await new Promise((r) => setTimeout(r, 15));
 
         const workerPin = panel.querySelector('.igs-iso-worker-pin[data-survivor-id="m1"]');
         assert.ok(workerPin, 'assigned worker portrait pin should render centered on building');
         assert.equal(panel.querySelector('[data-camp-roamer-id="m1"]'), null, 'assigned worker should stop roaming');
         assert.ok(panel.querySelector('[data-camp-roamer-id="w_suhe"]'), 'unassigned visitor continues roaming');
 
-        // 2b. 跨日竣工帐篷扩容床位 -> 招募苏禾 -> 将老陶派驻 lot-1a、苏禾派驻相邻 lot-1d（距离 31.9 <= 34，自然在不远处）
+        // 2b. 跨日竣工帐篷扩容床位 -> 招募苏禾 -> 切至布防图纸将老陶派驻 lot-1a、苏禾派驻相邻 lot-1d
         panel.querySelector('[data-camp-action="clock-advance"][data-steps="4"]').click();
         await new Promise((r) => setTimeout(r, 25));
         panel.querySelector('[data-camp-action="switch-tab"][data-tab="survivors"]').click();
@@ -314,6 +318,8 @@ test('2.5D camp panel UI: steady non-shaking buildings, centered worker avatar, 
         await new Promise((r) => setTimeout(r, 25));
         panel.querySelector('[data-camp-action="switch-tab"][data-tab="build"]').click();
         await new Promise((r) => setTimeout(r, 20));
+        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        await new Promise((r) => setTimeout(r, 15));
 
         panel.querySelector('[data-camp-select-lot="lot-1a"]').click();
         await new Promise((r) => setTimeout(r, 20));
@@ -334,6 +340,8 @@ test('2.5D camp panel UI: steady non-shaking buildings, centered worker avatar, 
         selectD.value = 'w_suhe';
         panel.querySelector('[data-camp-action="assign-worker"][data-post="build:lot-1d"]').click();
         await new Promise((r) => setTimeout(r, 25));
+        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="oil"]').click();
+        await new Promise((r) => setTimeout(r, 15));
 
         // 3. 点击建筑中央的老陶头像 -> 弹出立绘 + 打招呼，绝无手动勾选同行人按钮，自动感知附近角色「苏禾」
         const pinLaotao = panel.querySelector('.igs-iso-worker-pin[data-survivor-id="m1"]');

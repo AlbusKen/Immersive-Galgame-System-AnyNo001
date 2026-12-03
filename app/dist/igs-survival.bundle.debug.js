@@ -846,7 +846,8 @@ function bootstrapIGS(options = {}) {
             }
         } catch { heroLedgerView = null; }
 
-        const activeThreatForCombat = (effectiveKind === 'raid' || encounter?.threatId)
+        // 仅在主动迎击左上角「未知威胁」时挂接威胁专属战术包；剧本主线袭击（如铁锈帮总攻）保持自身标题与敌阵，绝不串台！
+        const activeThreatForCombat = encounter?.threatId
             ? (preview?.threat?.active || null)
             : null;
         const tacticalPackage = encounter?.tacticalPackage
@@ -98183,6 +98184,15 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'building-use': {
+        allowed: ['v', 'op', 'lotId', 'actionId', 'targetSurvivorId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (!isNonEmptyString(raw.actionId, 48)) return 'actionId';
+            if (raw.targetSurvivorId !== undefined && !isNonEmptyString(raw.targetSurvivorId, 64)) return 'targetSurvivorId';
+            return null;
+        },
+    },
 });
 const SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
 function validateOp(raw) {
@@ -98286,6 +98296,7 @@ const { resolveThreatArrivalOp } = require("src/survival/tactical-check-engine.j
 const { applyZoneExpandOp, createInitialZonesState, syncZonesWithCampState } = require("src/survival/zone-map-engine.js");
 const { applyQuestResolveOp, applyQuestStartOp, applyQuestStepOp, createInitialQuestsState, settleExpiredQuests } = require("src/survival/quest-chain-engine.js");
 const { advanceHomesteadBySlots, applyHomesteadActionOp, createInitialHomesteadState, ensureHomesteadState } = require("src/survival/homestead-engine.js");
+const { applyBuildingUseOp } = require("src/survival/building-use-engine.js");
 const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|clue)\|([^\]]+)\]/gi;
 
 const DEFAULT_STARTER_COMPANIONS = Object.freeze([
@@ -98739,6 +98750,11 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
+        if (op.op === 'building-use') {
+            const res = applyBuildingUseOp(state, config, op);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
         if (op.op === 'combat-report') {
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
             // 战后统一消耗战前热餐 Buff、战术包消耗品与战斗中用掉的急救药品
@@ -98807,6 +98823,8 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             settleDueDelegatedExpeditions(state, config, { getAbilityScore });
             evaluatePersonalQuests(state);
             recomputeCampDerived(state.camp, config, campCtx);
+            syncZonesWithCampState(state);
+            ensureHomesteadState(state);
             return { ok: true };
         }
     }
@@ -110125,7 +110143,7 @@ const THREAT_ARCHETYPES = Object.freeze({
 });
 const SUPPORTED_THREAT_ARCHETYPES = Object.freeze(Object.keys(THREAT_ARCHETYPES));
 
-// 10 项深度见招拆招反制布置（durationSlots 按默认 10 分钟/天 = 150 秒/时段换算：0.3 段 = 45 秒，0.4 段 = 60 秒）
+// 10 项深度针对性反制布置（按 8 分钟 = 24 小时统一尺子换算：1 时段 = 6 小时 = 120 秒，1 小时 = 20 秒）
 const COUNTER_PREP_CATALOG = Object.freeze([
     {
         id: 'acid_tarps',
@@ -110133,7 +110151,7 @@ const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '护田护屋 · 克酸雨',
         description: '赶制焦油防酸棚布覆盖菜圃与露天设施，阻断强酸腐蚀与作物绝收。',
         cost: { wood: 4, scrap: 2 },
-        durationSlots: 0.3, // 默认约 45 秒
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['acid_rain', 'camp_hazard'],
         combatBonus: '防腐蚀掩体',
     },
@@ -110143,7 +110161,7 @@ const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '防毒水 · 酸雨反蓄净水',
         description: '为集水井换装多层木炭与砂石滤芯，防止酸雨污染水源，反倒借暴雨蓄满净水。',
         cost: { wood: 3, scrap: 3 },
-        durationSlots: 0.3,
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['acid_rain', 'camp_hazard'],
         combatBonus: '应急净水补给',
     },
@@ -110153,7 +110171,7 @@ const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '扩暖圈 · 克极寒霜冻',
         description: '加装手摇铁皮鼓风机并备足硬柴，寒潮夜将热圈推至外环，保住全员体温。',
         cost: { wood: 6, scrap: 2 },
-        durationSlots: 0.27, // 约 40 秒
+        durationSlots: 0.67, // 4 小时（现实 1 分 20 秒）
         counters: ['deep_freeze'],
         combatBonus: '热浪驱寒',
     },
@@ -110163,7 +110181,7 @@ const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '护居所农牧 · 克霜冻',
         description: '用厚帆布与干草封堵棚屋缝隙与菜圃温床，大幅减缓极寒冻损与夜间掉士气。',
         cost: { wood: 5, food: 2 },
-        durationSlots: 0.33, // 约 50 秒
+        durationSlots: 0.58, // 3.5 小时（现实 1 分 10 秒）
         counters: ['deep_freeze'],
         combatBonus: '稳固士气',
     },
@@ -110184,7 +110202,7 @@ const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '先手重创 · 赐 0费火油王牌卡',
         description: '在围墙外沿埋设钉板与废油燃烧桶，开战先手炸残敌群并塞入 0 费【引燃火油桶】王牌卡！',
         cost: { scrap: 5, wood: 4 },
-        durationSlots: 0.4, // 约 60 秒
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['zombie_horde', 'raider_ambush'],
         combatBonus: '开局全体陷阱伤 + 0费【引燃火油桶】',
     },
@@ -110194,7 +110212,7 @@ const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '反杀变异兽 · 获 0费血饵王牌卡',
         description: '在农牧外沿布下弹簧铁夹与诱兽血饵，开战削残变异兽，胜后额外割回大批兽肉与硬皮！',
         cost: { scrap: 4, food: 3 },
-        durationSlots: 0.4, // 约 60 秒
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['mutant_beasts'],
         combatBonus: '开局陷阱破甲 + 0费【血饵反杀】 + 胜后丰厚猎获',
     },
@@ -110204,7 +110222,7 @@ const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '破夜袭盲区 · 获 0费强光王牌卡',
         description: '沿外环架设反射镜探照灯与浸油火把，彻底驱散【漆黑盲区】诅咒并致盲夜袭敌人！',
         cost: { wood: 5, scrap: 2 },
-        durationSlots: 0.3, // 约 45 秒
+        durationSlots: 0.33, // 2 小时（现实 40 秒）
         counters: ['mutant_beasts', 'raider_ambush'],
         combatBonus: '免疫漆黑盲区 + 0费【强光致盲】',
     },
@@ -110214,7 +110232,7 @@ const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '免疫毒雾/酸液 · 防感染',
         description: '赶制滤毒面罩并配好草药抗毒血清，完全免疫【腐蚀浓雾】废牌与酸液/毒蝎侵蚀！',
         cost: { medicine: 2, scrap: 3 },
-        durationSlots: 0.4, // 约 60 秒
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['acid_rain', 'zombie_horde', 'mutant_beasts', 'camp_hazard'],
         combatBonus: '免疫腐蚀浓雾废牌 + 防化护盾',
     },
@@ -110224,7 +110242,7 @@ const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '防洗劫 · 获 0费绊雷王牌卡',
         description: '将贵重粮药转入砖窑暗格并在必经之路布设拉弦绊雷，开战重创领头劫匪且保住库存！',
         cost: { wood: 4, scrap: 4 },
-        durationSlots: 0.33, // 约 50 秒
+        durationSlots: 0.42, // 2.5 小时（现实 50 秒）
         counters: ['raider_ambush'],
         combatBonus: '防掠夺损失 + 0费【绊雷伏击】',
     },
@@ -110607,7 +110625,7 @@ function applyCampWorkStartOp(state, config, op) {
             kind: 'repair',
             targetId,
             label: `抢修·${lot.label || targetId}`,
-            durationSlots: 0.2, // 默认 30 秒
+            durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             progressSlots: 0,
             status: 'running',
             startedDay: day,
@@ -110635,7 +110653,7 @@ function applyCampWorkStartOp(state, config, op) {
             kind: 'recon',
             targetId: active.id,
             label: '外围侦查·摸排异象',
-            durationSlots: 0.4, // 默认 60 秒
+            durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
             progressSlots: 0,
             status: 'running',
             startedDay: day,
@@ -110872,20 +110890,63 @@ function formatDurationMmSs(ms) {
     const pad = (n) => String(n).padStart(2, '0');
     return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
+
+// 24 小时游戏时计换算：4 时段 = 24 小时（清晨 06:00 → 正午 12:00 → 黄昏 18:00 → 深夜 00:00 → 次日 06:00）
+// 默认 8 分钟 = 1 游戏日，即现实每 1 秒 = 游戏 3 分钟，每 20 秒 = 游戏 1 小时。
+function computeGameClock24h(clock = {}, subSlotRatio = 0) {
+    const day = Math.max(1, Number(clock?.day) || 1);
+    const rawSlot = Number.isInteger(clock?.slot)
+        ? clock.slot
+        : (Number.isInteger(clock?.slotIndex) ? clock.slotIndex : 0);
+    const slot = ((rawSlot % SLOTS_PER_DAY) + SLOTS_PER_DAY) % SLOTS_PER_DAY;
+    const ratio = clamp(Number(subSlotRatio) || 0, 0, 0.9999);
+    const dayFraction = (slot + ratio) / SLOTS_PER_DAY; // 0.0 (06:00) .. 1.0 (次日 06:00)
+    const elapsedGameMin = Math.floor(dayFraction * 1440);
+    const minutesOfDay = (6 * 60 + elapsedGameMin) % 1440;
+    const hour = Math.floor(minutesOfDay / 60);
+    const minute = minutesOfDay % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    const hhmm = `${pad(hour)}:${pad(minute)}`;
+    const phaseKey = slot === 0 ? 'morning' : (slot === 1 ? 'noon' : (slot === 2 ? 'dusk' : 'night'));
+    const phaseLabel = hour >= 5 && hour < 11
+        ? '清晨'
+        : (hour >= 11 && hour < 17 ? '正午' : (hour >= 17 && hour < 21 ? '黄昏' : '深夜'));
+    // 表盘角度：06:00 为 0deg，顺时针一圈 360deg 走完 24 小时
+    const dialDeg = Math.round(dayFraction * 360);
+    const dayProgressPct = Math.round(dayFraction * 1000) / 10;
+    return {
+        day,
+        slot,
+        hour,
+        minute,
+        hhmm,
+        phaseKey,
+        phaseLabel,
+        dialDeg,
+        dayProgressPct,
+        dayFraction,
+    };
+}
 function formatSlotsAndRealTime(slots, dayMs = DEFAULT_REALTIME_DAY_MS) {
     const safeSlots = Math.max(0, Number(slots) || 0);
     const slotMs = clampRealtimeDayMs(dayMs) / SLOTS_PER_DAY;
-    const wholeSlots = Math.ceil(safeSlots - 1e-6);
-    const days = Math.floor(wholeSlots / SLOTS_PER_DAY);
-    const remSlots = wholeSlots % SLOTS_PER_DAY;
-    const gameText = days > 0
-        ? (remSlots > 0 ? `${days}天 ${remSlots}时段` : `${days}整天`)
-        : `${remSlots}时段`;
+    const totalHours = Math.round(safeSlots * 6 * 10) / 10;
+    const days = Math.floor(totalHours / 24);
+    const remHours = Math.round((totalHours - days * 24) * 10) / 10;
+    let gameText;
+    if (days > 0) {
+        gameText = remHours > 0 ? `${days}天${remHours}小时` : `${days}天`;
+    } else if (totalHours >= 1) {
+        gameText = `${totalHours}小时`;
+    } else {
+        gameText = `${Math.max(15, Math.round(totalHours * 60))}分钟`;
+    }
     const realText = formatDurationMmSs(safeSlots * slotMs);
     return {
         slots: safeSlots,
         days,
-        remSlots,
+        remSlots: Math.ceil(safeSlots) % SLOTS_PER_DAY,
+        totalHours,
         gameText,
         realText,
         realMs: Math.round(safeSlots * slotMs),
@@ -111150,6 +111211,7 @@ function saveRealtimeAnchor(scopeKey, data, storage = globalThis?.localStorage) 
 }
 
 __igsDefine(exports, "formatDurationMmSs", () => formatDurationMmSs);
+__igsDefine(exports, "computeGameClock24h", () => computeGameClock24h);
 __igsDefine(exports, "formatSlotsAndRealTime", () => formatSlotsAndRealTime);
 __igsDefine(exports, "listActiveRealtimeProjects", () => listActiveRealtimeProjects);
 __igsDefine(exports, "computeSyncedRealtimeAdvance", () => computeSyncedRealtimeAdvance);
@@ -111165,13 +111227,13 @@ __igsRegister("src/survival/world-clock-sync.js", function(module, exports, requ
 // 3. 引入 performance.now() 单调时钟防篡改锚点：若检测到本机系统时间被手动拨动 > 15s，自动触发重校且禁止时间倒流；
 // 4. 统一管理「现实时间 ↔ 游戏日」换算比例（默认 10 分钟 = 1 游戏日，即 2 分 30 秒 = 1 个时段，支持自由切换）。
 // 严禁导入 visual / host / core。
-const REALTIME_DAY_MS_STORAGE_KEY = 'igs_surv_realtime_day_ms_v1';
+const REALTIME_DAY_MS_STORAGE_KEY = 'igs_surv_realtime_day_ms_v2';
 const UTC_ANCHOR_STORAGE_KEY = 'igs_surv_utc_sync_anchor_v1';
-const DEFAULT_REALTIME_DAY_MS = 10 * 60 * 1000; // 默认：现实 10 分钟 = 游戏 1 整天（150 秒 / 时段）
+const DEFAULT_REALTIME_DAY_MS = 8 * 60 * 1000; // 默认：现实 8 分钟 = 游戏 1 整天（24 小时；120 秒 / 时段；1 秒 = 3 游戏分钟）
 const REALTIME_DAY_MS_PRESETS = Object.freeze([
     { id: 'fast', label: '4 分钟 / 天', dayMs: 4 * 60 * 1000 },
-    { id: 'brisk', label: '8 分钟 / 天', dayMs: 8 * 60 * 1000 },
-    { id: 'standard', label: '10 分钟 / 天', dayMs: 10 * 60 * 1000 },
+    { id: 'standard', label: '8 分钟 / 天', dayMs: 8 * 60 * 1000 },
+    { id: 'relaxed', label: '10 分钟 / 天', dayMs: 10 * 60 * 1000 },
     { id: 'slow', label: '15 分钟 / 天', dayMs: 15 * 60 * 1000 },
 ]);
 
@@ -114392,55 +114454,55 @@ const CROP_CATALOG = Object.freeze([
     {
         id: 'gray_potato',
         name: '耐旱灰薯',
-        growSlots: 4, // 1 游戏日 = 10 分钟真实作业
+        growSlots: 8, // 2 天（48 小时，现实 16 分钟）
         seedCost: { water: 1 },
         yieldResource: 'food',
-        baseYield: 6,
-        fertilizedBonus: 3,
+        baseYield: 8,
+        fertilizedBonus: 4,
         waterNeed: 1,
         acidResilience: 0.45,
         coldResilience: 0.65,
-        shortTag: '耐旱稳产',
+        shortTag: '2天 · 耐旱稳产',
     },
     {
         id: 'mutant_cabbage',
         name: '变异甘蓝',
-        growSlots: 6,
+        growSlots: 12, // 3 天（72 小时，现实 24 分钟）
         seedCost: { water: 2 },
         yieldResource: 'food',
-        baseYield: 10,
-        fertilizedBonus: 4,
+        baseYield: 14,
+        fertilizedBonus: 6,
         waterNeed: 2,
         acidResilience: 0.25,
         coldResilience: 0.4,
-        shortTag: '高产喜水',
+        shortTag: '3天 · 高产喜水',
     },
     {
         id: 'hemostatic_mugwort',
         name: '止血苦艾',
-        growSlots: 6,
+        growSlots: 10, // 2.5 天（60 小时，现实 20 分钟）
         seedCost: { water: 2 },
         yieldResource: 'meds',
-        baseYield: 3,
+        baseYield: 4,
         fertilizedBonus: 2,
         waterNeed: 1,
         acidResilience: 0.35,
         coldResilience: 0.5,
-        shortTag: '制止血药',
+        shortTag: '2.5天 · 制止血药',
     },
     {
         id: 'energy_beet',
         name: '高能甜菜',
-        growSlots: 8,
+        growSlots: 16, // 4 天（96 小时，现实 32 分钟）
         seedCost: { water: 2, food: 1 },
         yieldResource: 'food',
-        baseYield: 14,
-        fertilizedBonus: 6,
-        moraleOnHarvest: 3,
+        baseYield: 20,
+        fertilizedBonus: 8,
+        moraleOnHarvest: 4,
         waterNeed: 2,
         acidResilience: 0.15,
         coldResilience: 0.2,
-        shortTag: '丰收提士气',
+        shortTag: '4天 · 丰收提士气',
     },
 ]);
 const LIVESTOCK_CATALOG = Object.freeze([
@@ -114450,12 +114512,12 @@ const LIVESTOCK_CATALOG = Object.freeze([
         buyCost: { food: 3, wood: 4 },
         maxCount: 4,
         dailyFeed: 1,
-        cycleSlots: 4, // 每 1 天产蛋+粪肥
+        cycleSlots: 4, // 每 1 天（24 小时）产蛋+粪肥
         yieldResource: 'food',
         yieldPerHead: 2,
         manurePerCycle: 2,
         predatorRisk: 0.45,
-        shortTag: '快产蛋肥',
+        shortTag: '24小时 · 产蛋集肥',
     },
     {
         id: 'ash_rabbit',
@@ -114463,12 +114525,12 @@ const LIVESTOCK_CATALOG = Object.freeze([
         buyCost: { food: 4, wood: 5 },
         maxCount: 4,
         dailyFeed: 1,
-        cycleSlots: 5,
+        cycleSlots: 6, // 每 1.5 天（36 小时）
         yieldResource: 'food',
         yieldPerHead: 3,
         manurePerCycle: 2,
         predatorRisk: 0.5,
-        shortTag: '肉量充沛',
+        shortTag: '36小时 · 肉量充沛',
     },
     {
         id: 'wasteland_goat',
@@ -114476,13 +114538,13 @@ const LIVESTOCK_CATALOG = Object.freeze([
         buyCost: { food: 6, wood: 8, scrap: 3 },
         maxCount: 2,
         dailyFeed: 2,
-        cycleSlots: 6,
+        cycleSlots: 8, // 每 2 天（48 小时）
         yieldResource: 'food',
-        yieldPerHead: 5,
+        yieldPerHead: 6,
         moraleBonus: 2,
         manurePerCycle: 4,
         predatorRisk: 0.35,
-        shortTag: '产奶重肥',
+        shortTag: '48小时 · 产奶重肥',
     },
 ]);
 
@@ -114630,12 +114692,13 @@ function advanceHomesteadBySlots(state, slots = 1) {
 
     for (const bed of Object.values(hs.beds)) {
         if (!bed || !bed.cropId) continue;
+        if (bed.zoneId && state?.zones?.byId?.[bed.zoneId] && !state.zones.byId[bed.zoneId].unlocked) continue;
         const def = getCropDef(bed.cropId);
         if (!def) continue;
-        // 水分自然流失
-        bed.moisture = Math.max(0, Math.round((bed.moisture ?? 60) - delta * (8 + def.waterNeed * 4)));
+        // 水分自然流失（按 2~4 天作物周期校准：约 26%~34%/日，两天一浇水即可稳健生长，久旱 4 天以上枯死）
+        bed.moisture = Math.max(0, Math.round((bed.moisture ?? 70) - delta * (4.5 + def.waterNeed * 2)));
         if (bed.moisture <= 10) {
-            bed.health = Math.max(0, Math.round((bed.health ?? 100) - delta * 14));
+            bed.health = Math.max(0, Math.round((bed.health ?? 100) - delta * 8));
             if (bed.health <= 0) {
                 bed.cropId = null;
                 bed.progressSlots = 0;
@@ -114644,16 +114707,17 @@ function advanceHomesteadBySlots(state, slots = 1) {
                 continue;
             }
         }
-        const moistureFactor = bed.moisture >= 40 ? 1 : (bed.moisture >= 15 ? 0.55 : 0.15);
+        const moistureFactor = bed.moisture >= 35 ? 1 : (bed.moisture >= 15 ? 0.6 : 0.2);
         const fertFactor = bed.fertilized ? 1.25 : 1;
         bed.progressSlots = Math.min(def.growSlots, Math.round(((bed.progressSlots || 0) + delta * moistureFactor * fertFactor) * 100) / 100);
     }
 
     for (const pen of Object.values(hs.pens)) {
         if (!pen || !pen.speciesId || (Number(pen.count) || 0) <= 0) continue;
+        if (pen.zoneId && state?.zones?.byId?.[pen.zoneId] && !state.zones.byId[pen.zoneId].unlocked) continue;
         const def = getLivestockDef(pen.speciesId);
         if (!def) continue;
-        pen.hygiene = Math.max(0, Math.round((pen.hygiene ?? 80) - delta * (6 + pen.count * 2)));
+        pen.hygiene = Math.max(0, Math.round((pen.hygiene ?? 80) - delta * (3.5 + pen.count * 1.2)));
         if (pen.hygiene <= 15 && !pen.sick) {
             pen.sick = true;
             events.push(`${pen.label}粪污堆积过久，${def.name}出现畜疫征兆，急需清粪！`);
@@ -114683,6 +114747,7 @@ function applyHomesteadDisasterImpact(state, { disasterKind = 'acid_rain', sever
         const hasCampTarp = prepSet.has('acid_tarps') || prepSet.has('thermal_curtains');
         for (const bed of Object.values(hs.beds)) {
             if (!bed || !bed.cropId) continue;
+            if (bed.zoneId && state?.zones?.byId?.[bed.zoneId] && !state.zones.byId[bed.zoneId].unlocked) continue;
             const def = getCropDef(bed.cropId);
             if (!def) continue;
             const protectedBed = Boolean(bed.tarpCovered || hasCampTarp);
@@ -114705,6 +114770,7 @@ function applyHomesteadDisasterImpact(state, { disasterKind = 'acid_rain', sever
         const hasCampPerimeter = prepSet.has('fuel_barrels') || prepSet.has('perimeter_flares') || prepSet.has('barricade_spikes');
         for (const pen of Object.values(hs.pens)) {
             if (!pen || !pen.speciesId || (Number(pen.count) || 0) <= 0) continue;
+            if (pen.zoneId && state?.zones?.byId?.[pen.zoneId] && !state.zones.byId[pen.zoneId].unlocked) continue;
             const def = getLivestockDef(pen.speciesId);
             if (pen.guarded || hasCampPerimeter) {
                 pen.guarded = false; // 护栏经受一次冲击耗损
@@ -114884,6 +114950,372 @@ __igsDefine(exports, "applyHomesteadDisasterImpact", () => applyHomesteadDisaste
 __igsDefine(exports, "applyHomesteadActionOp", () => applyHomesteadActionOp);
 __igsDefine(exports, "CROP_CATALOG", () => CROP_CATALOG);
 __igsDefine(exports, "LIVESTOCK_CATALOG", () => LIVESTOCK_CATALOG);
+});
+__igsRegister("src/survival/building-use-engine.js", function(module, exports, require) {
+// 油画实景建筑「现场使用功能」纯函数引擎（与布防图纸的建造/升级/修缮严格解耦）。
+// 原则：
+// 1. 在油画实景走近任意已建成建筑，只呈现驻守人员与该建筑真实可用的日常/生存互动功能；
+// 2. 所有使用功能均通过校验后的 building-use op 重放落盘，具备每日冷却与真实资源/士气/疗伤/情报/热餐收益；
+// 3. 绝不在此暴露空地建造、建筑升级、拆除或调岗等指挥桌工程操作。
+const { applyResourceChange, deductResources, getBuildingDefsMap, hasEnoughResources } = require("src/survival/camp-engine.js");
+const { applyThreatClueOp } = require("src/survival/threat-intel-engine.js");
+const { applyClockOp } = require("src/survival/clock.js");
+function resolveKind(buildingId, category = 'facility') {
+    const id = String(buildingId || '').toLowerCase();
+    const cat = String(category || 'facility').toLowerCase();
+    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return 'hearth';
+    if (id.includes('well') || id.includes('water') || id.includes('pump')) return 'well';
+    if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return 'garden';
+    if (id.includes('salvage') || id.includes('lumber') || id.includes('wood') || id.includes('shed')) return 'salvage';
+    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return 'medical';
+    if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return 'wall';
+    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return 'watchtower';
+    if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return 'tent';
+    if (id.includes('workshop') || id.includes('craft') || id.includes('forge') || id.includes('bench') || cat === 'facility') return 'workshop';
+    return 'workshop';
+}
+const BUILDING_USE_CATALOG = Object.freeze({
+    hearth: Object.freeze([
+        {
+            id: 'stoke_fire',
+            label: '添柴围炉',
+            effectTag: '士气 +4',
+            cost: { wood: 1 },
+            dailyLimit: 1,
+            desc: '往火塘里再压一把干柴，驱散夜寒、安抚人心。',
+        },
+        {
+            id: 'simmer_soup',
+            label: '熬一锅热汤',
+            effectTag: '下战热餐增益',
+            cost: { food: 2, water: 1 },
+            dailyLimit: 1,
+            desc: '趁炉火正旺炖一锅浓汤，全员下场迎击时更扛揍。',
+        },
+        {
+            id: 'gather_kindling',
+            label: '院边拆捡柴铁',
+            effectTag: '木材 +3 · 废铁 +2',
+            cost: {},
+            dailyLimit: 1,
+            desc: '趁空档绕着旧砖窑外沿拆几块旧木板与锈铁片救急。',
+        },
+    ]),
+    tent: Object.freeze([
+        {
+            id: 'short_nap',
+            label: '棚内小憩',
+            effectTag: '休整 6 小时 · 士气 +2',
+            cost: {},
+            dailyLimit: 2,
+            desc: '钻进帆布棚合眼歇一阵，缓一口紧绷的神经。',
+        },
+        {
+            id: 'check_bunks',
+            label: '查验铺盖防潮',
+            effectTag: '察觉寒潮/异象',
+            cost: {},
+            dailyLimit: 1,
+            desc: '摸摸被褥潮气与风缝，顺手留意营地里的动静。',
+        },
+    ]),
+    well: Object.freeze([
+        {
+            id: 'draw_water',
+            label: '亲手摇水',
+            effectTag: '净水 +2',
+            cost: {},
+            dailyLimit: 1,
+            desc: '摇动铁辘轳多打两桶清水补进水缸。',
+        },
+        {
+            id: 'test_water',
+            label: '验看水质',
+            effectTag: '查探酸雨/污染线索',
+            cost: {},
+            dailyLimit: 1,
+            desc: '舀一瓢井水闻味验色，及早防备酸雨与水源污染。',
+        },
+    ]),
+    garden: Object.freeze([
+        {
+            id: 'tend_garden',
+            label: '翻土采摘',
+            effectTag: '口粮 +3',
+            cost: { water: 1 },
+            dailyLimit: 1,
+            desc: '给菜畦浇水除草，顺手摘回一筐能下锅的鲜菜。',
+        },
+        {
+            id: 'inspect_soil',
+            label: '细查泥垄',
+            effectTag: '查探异兽/天灾痕迹',
+            cost: {},
+            dailyLimit: 1,
+            desc: '蹲下察看土面抓痕与酸斑，摸清外围风向。',
+        },
+    ]),
+    salvage: Object.freeze([
+        {
+            id: 'salvage_sort',
+            label: '亲手拆拣',
+            effectTag: '木材 +2 · 废铁 +2',
+            cost: {},
+            dailyLimit: 1,
+            desc: '翻拣角落堆着的残木与锈铁件，剔出趁手好料。',
+        },
+        {
+            id: 'sharpen_tools',
+            label: '打磨工具',
+            effectTag: '士气 +2',
+            cost: {},
+            dailyLimit: 1,
+            desc: '把钝掉的斧锯重新开刃，大伙干活都顺手些。',
+        },
+    ]),
+    workshop: Object.freeze([
+        {
+            id: 'salvage_sort',
+            label: '清点料架',
+            effectTag: '废铁 +2',
+            cost: {},
+            dailyLimit: 1,
+            desc: '把工坊台面散落的螺母铁片重新归类入库。',
+        },
+        {
+            id: 'sharpen_tools',
+            label: '校修器械',
+            effectTag: '士气 +2',
+            cost: {},
+            dailyLimit: 1,
+            desc: '顺手紧固工坊虎钳与器具，整备战备台。',
+        },
+    ]),
+    medical: Object.freeze([
+        {
+            id: 'treat_wounded',
+            label: '清创包扎',
+            effectTag: '治愈 1 名伤员 · 士气 +3',
+            cost: { meds: 1 },
+            dailyLimit: 2,
+            requiresWounded: true,
+            desc: '用干净敷料替负伤同伴重新清创上药。',
+        },
+        {
+            id: 'audit_meds',
+            label: '盘点药柜',
+            effectTag: '士气 +2',
+            cost: {},
+            dailyLimit: 1,
+            desc: '核对绷带与抗生素余量，安稳伤员情绪。',
+        },
+    ]),
+    wall: Object.freeze([
+        {
+            id: 'patrol_wall',
+            label: '登墙巡哨',
+            effectTag: '侦获外围线索',
+            cost: {},
+            dailyLimit: 1,
+            desc: '顺着墙垛走一圈，竖耳细听围墙外的荒原动静。',
+        },
+        {
+            id: 'reinforce_latch',
+            label: '巡检门闩',
+            effectTag: '士气 +2',
+            cost: {},
+            dailyLimit: 1,
+            desc: '把铁栅与门闩逐一敲紧，让守夜人心里有底。',
+        },
+    ]),
+    watchtower: Object.freeze([
+        {
+            id: 'tower_lookout',
+            label: '登塔远眺',
+            effectTag: '侦获威胁线索',
+            cost: {},
+            dailyLimit: 1,
+            desc: '爬上瞭望台举起望远镜，扫视远方旧国道与雾线。',
+        },
+        {
+            id: 'sweep_light',
+            label: '校准探照灯',
+            effectTag: '士气 +3',
+            cost: { scrap: 1 },
+            dailyLimit: 1,
+            desc: '清理灯罩灰垢并校准照射死角，提前震慑夜行者。',
+        },
+    ]),
+});
+function ensureBuildingUseLog(camp) {
+    if (!camp || typeof camp !== 'object') return {};
+    if (!camp.buildingUseLog || typeof camp.buildingUseLog !== 'object') {
+        camp.buildingUseLog = {};
+    }
+    return camp.buildingUseLog;
+}
+function getBuildingUseView(state, config, lotId) {
+    const camp = state?.camp;
+    const lot = camp?.lots?.[lotId];
+    if (!lot || !lot.building) return null;
+    const bDefs = getBuildingDefsMap(config);
+    const bDef = bDefs.get(lot.building.buildingId);
+    const kind = resolveKind(lot.building.buildingId, bDef?.category);
+    const actionsRaw = BUILDING_USE_CATALOG[kind] || BUILDING_USE_CATALOG.workshop;
+    const curDay = Number(state?.clock?.day) || 1;
+    const log = camp?.buildingUseLog || {};
+    const woundedMembers = Object.values(state?.survivors?.byId || {}).filter(
+        (s) => s && s.status === 'member' && Array.isArray(s.wounds) && s.wounds.length > 0,
+    );
+
+    const actions = actionsRaw.map((a) => {
+        const key = `${lotId}:${a.id}`;
+        const rec = log[key];
+        const usedToday = rec && rec.day === curDay ? (Number(rec.count) || 0) : 0;
+        const limit = Number(a.dailyLimit) || 1;
+        const exhausted = usedToday >= limit;
+        // 兼容 meds / medicine 资源键名
+        const resolvedCost = {};
+        for (const [resId, amt] of Object.entries(a.cost || {})) {
+            if (resId === 'meds' && !Object.prototype.hasOwnProperty.call(camp.resources || {}, 'meds')
+                && Object.prototype.hasOwnProperty.call(camp.resources || {}, 'medicine')) {
+                resolvedCost.medicine = amt;
+            } else {
+                resolvedCost[resId] = amt;
+            }
+        }
+        const afford = hasEnoughResources(camp.resources, resolvedCost);
+        const blockedByNoWounded = Boolean(a.requiresWounded && woundedMembers.length === 0);
+        return {
+            ...a,
+            cost: resolvedCost,
+            usedToday,
+            limit,
+            exhausted,
+            canAfford: afford.ok,
+            blockedByNoWounded,
+            disabled: exhausted || !afford.ok || blockedByNoWounded,
+            disabledReason: exhausted
+                ? '今日已用'
+                : (blockedByNoWounded ? '全员无伤' : (!afford.ok ? '物资不足' : '')),
+        };
+    });
+
+    return {
+        lot,
+        bDef,
+        kind,
+        level: lot.building.level || 1,
+        durability: Number.isFinite(Number(lot.durability)) ? Math.round(Number(lot.durability)) : 100,
+        stationedIds: Array.isArray(lot.workers) ? lot.workers.slice() : [],
+        actions,
+        supportsCraft: kind === 'workshop' || kind === 'salvage',
+        woundedCount: woundedMembers.length,
+    };
+}
+function applyBuildingUseOp(state, config, op = {}) {
+    const camp = state?.camp;
+    if (!camp) return { ok: false, reason: 'no-camp' };
+    const lotId = String(op.lotId || '').trim();
+    const actionId = String(op.actionId || '').trim();
+    const view = getBuildingUseView(state, config, lotId);
+    if (!view) return { ok: false, reason: 'lot-not-built', message: '该处尚无可用设施。' };
+
+    const act = view.actions.find((a) => a.id === actionId);
+    if (!act) return { ok: false, reason: 'unknown-building-action', message: '未找到该设施的使用功能。' };
+    if (act.exhausted) return { ok: false, reason: 'daily-limit-reached', message: '今日已操作过该项功能。' };
+    if (act.blockedByNoWounded) return { ok: false, reason: 'no-wounded', message: '营地眼下无人负伤。' };
+    if (!act.canAfford) return { ok: false, reason: 'insufficient-resources', message: '所需物资不足。' };
+
+    deductResources(camp, act.cost);
+    const curDay = Number(state?.clock?.day) || 1;
+    const log = ensureBuildingUseLog(camp);
+    const key = `${lotId}:${actionId}`;
+    const prev = log[key];
+    log[key] = { day: curDay, count: (prev && prev.day === curDay ? prev.count : 0) + 1 };
+
+    let message = `${act.label}完成。`;
+
+    if (actionId === 'stoke_fire') {
+        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 4);
+        message = '炉火重新旺了起来，大伙的士气回暖（士气 +4）。';
+    } else if (actionId === 'simmer_soup') {
+        camp.battleBuff = { id: 'hot_meal', name: '热汤补给', hpBonus: 12, shieldBonus: 6, source: 'hearth' };
+        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
+        message = '热汤分到每个人手里，下场迎击全员获得热餐增益。';
+    } else if (actionId === 'gather_kindling') {
+        applyResourceChange(camp, config, 'wood', 3);
+        applyResourceChange(camp, config, 'scrap', 2);
+        message = '绕着旧砖窑边角拆捡了一捆干木与废铁（木材 +3、废铁 +2）。';
+    } else if (actionId === 'short_nap') {
+        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
+        const step = applyClockOp(state.clock, { v: 1, op: 'clock', advance: 1, reason: '棚内小憩' });
+        if (step.ok) state.clock = step.clock;
+        message = '在帐篷里合眼歇了一阵，精神稍缓（士气 +2，过去 6 小时）。';
+    } else if (actionId === 'draw_water') {
+        applyResourceChange(camp, config, 'water', 2);
+        message = '手摇井辘轳多提了两桶清水（净水 +2）。';
+    } else if (actionId === 'tend_garden') {
+        applyResourceChange(camp, config, 'food', 3);
+        message = '亲手翻土采摘了一筐鲜菜（口粮 +3）。';
+    } else if (actionId === 'salvage_sort') {
+        if (view.kind === 'salvage') {
+            applyResourceChange(camp, config, 'wood', 2);
+            applyResourceChange(camp, config, 'scrap', 2);
+            message = '拆拣出还能用的好料（木材 +2、废铁 +2）。';
+        } else {
+            applyResourceChange(camp, config, 'scrap', 2);
+            message = '清点工坊料架补回一批铁件（废铁 +2）。';
+        }
+    } else if (actionId === 'sharpen_tools' || actionId === 'audit_meds' || actionId === 'reinforce_latch') {
+        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
+        message = `${act.label}完毕，大伙安心不少（士气 +2）。`;
+    } else if (actionId === 'sweep_light') {
+        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
+        message = '探照灯死角已校准，夜防更有把握（士气 +3）。';
+    } else if (actionId === 'treat_wounded') {
+        const members = Object.values(state?.survivors?.byId || {});
+        const patient = (op.targetSurvivorId && state.survivors?.byId?.[op.targetSurvivorId])
+            || members.find((s) => s && s.status === 'member' && Array.isArray(s.wounds) && s.wounds.length > 0);
+        if (patient && Array.isArray(patient.wounds) && patient.wounds.length > 0) {
+            patient.wounds = patient.wounds.slice(1);
+            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
+            message = `已替「${patient.name || patient.id}」清创包扎，伤势明显好转（士气 +3）。`;
+        }
+    } else if (['test_water', 'inspect_soil', 'check_bunks', 'patrol_wall', 'tower_lookout'].includes(actionId)) {
+        const clueTextMap = {
+            test_water: '井水泛起细微酸涩浮沫，空气里飘着刺鼻硫味。',
+            inspect_soil: '菜垄边沿泥土留着深陷的杂乱痕印与焦黄叶斑。',
+            check_bunks: '半夜风从木缝钻进来冷得反常，营里的狗一直朝外低吠。',
+            patrol_wall: '墙垛外荒草起伏，远处暗影里有成群移动的轮廓。',
+            tower_lookout: '顺着望远镜扫过旧国道，清晰捕捉到了迫近目标的动向。',
+        };
+        if (state.threat?.active && state.threat.active.intelLevel < state.threat.active.maxIntel) {
+            const cRes = applyThreatClueOp(state, {
+                v: 1,
+                op: 'threat-clue',
+                channel: 'recon',
+                sourceName: view.bDef?.name || '营地巡查',
+                text: clueTextMap[actionId] || '在设施现场发现了逼近威胁的痕迹。',
+            });
+            if (cRes.ok) {
+                message = `查获新线索（${state.threat.active.intelLevel}/${state.threat.active.maxIntel}）：${clueTextMap[actionId]}`;
+            } else {
+                message = '仔细查探了一圈，眼下暂无新的异样。';
+            }
+        } else {
+            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+            message = '四周仔细巡查了一遍，情况都在掌握之中（士气 +1）。';
+        }
+    }
+
+    return { ok: true, message, actionId, lotId };
+}
+
+__igsDefine(exports, "ensureBuildingUseLog", () => ensureBuildingUseLog);
+__igsDefine(exports, "getBuildingUseView", () => getBuildingUseView);
+__igsDefine(exports, "applyBuildingUseOp", () => applyBuildingUseOp);
+__igsDefine(exports, "BUILDING_USE_CATALOG", () => BUILDING_USE_CATALOG);
 });
 __igsRegister("src/survival/config/load.js", function(module, exports, require) {
 // survival_config 卡片加载器（计划第 10 节）：
@@ -164802,7 +165234,8 @@ const { TIME_SLOTS } = require("src/survival/clock.js");
 const { CAMP_EDICTS, getEdictDef, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { stripThinkBlocksForReader } = require("src/survival/logical-message-view.js");
 const { createWorldClockSync, DEFAULT_REALTIME_DAY_MS, REALTIME_DAY_MS_PRESETS } = require("src/survival/world-clock-sync.js");
-const { computeSyncedRealtimeAdvance, formatDurationMmSs, loadRealtimeAnchor, saveRealtimeAnchor } = require("src/survival/realtime-clock-engine.js");
+const { computeGameClock24h, computeSyncedRealtimeAdvance, formatDurationMmSs, formatSlotsAndRealTime, loadRealtimeAnchor, saveRealtimeAnchor } = require("src/survival/realtime-clock-engine.js");
+const { getBuildingUseView } = require("src/survival/building-use-engine.js");
 const { buildNpcThreatCluePromptBlock, COUNTER_PREP_CATALOG, ensureActiveThreat, getThreatHudView } = require("src/survival/threat-intel-engine.js");
 const { buildCombatTacticalPackage, evaluateThreatReadiness } = require("src/survival/tactical-check-engine.js");
 const { EXTERNAL_EXPEDITION_ZONE_ID, getLotsForZone, getZoneBiomePreset, getZoneById, getZonePortalsView, listExpandableFrontiers, listUnlockedZones } = require("src/survival/zone-map-engine.js");
@@ -165082,7 +165515,7 @@ function createCampPanel({
     readAcuTables = null,
     getRecentMainTurns = null,
     onRecordMemoryRecall = null,
-    delegatedSlotMs = 14000,
+    delegatedSlotMs = null,
     departureAnimMs = null,
     onOpenReader = null,
     onSubmitStoryTurn = null,
@@ -165321,7 +165754,10 @@ function createCampPanel({
         if (!exp || exp.status !== 'active' || exp.mode !== 'delegated') return;
         if (delegatedTimers.has(exp.expId)) return;
         const slots = Math.max(1, Number(exp.travelSlots) || 1);
-        const durationMs = Math.max(40, slots * Math.max(20, Number(delegatedSlotMs) || 14000));
+        const slotMs = Number.isFinite(Number(delegatedSlotMs)) && Number(delegatedSlotMs) > 0
+            ? Number(delegatedSlotMs)
+            : Math.round(clockSync.getDayMs() / 4);
+        const durationMs = Math.max(40, slots * Math.max(20, slotMs));
         const startedAt = Date.now();
         const entry = {
             startedAt,
@@ -165658,6 +166094,11 @@ function createCampPanel({
         const selectLot = target.getAttribute('data-camp-select-lot');
         if (selectLot) {
             selectedLotId = selectLot;
+            const lx = Number(target.getAttribute('data-lot-x'));
+            const ly = Number(target.getAttribute('data-lot-y'));
+            if (mapViewMode === 'oil' && Number.isFinite(lx) && Number.isFinite(ly) && !isLeadAway(lastView?.preview)) {
+                roaming.moveLeadTo(lx, Math.min(82, ly + 6), { arriveThreshold: 8 });
+            }
             activeDrawer = 'lot';
             renderCurrentView();
             return;
@@ -165665,6 +166106,14 @@ function createCampPanel({
 
         const action = target.getAttribute('data-camp-action');
         if (!action) return;
+
+        if (action === 'building-use') {
+            const lotId = target.getAttribute('data-lot-id') || selectedLotId || '';
+            const actionId = target.getAttribute('data-use-id') || '';
+            if (!lotId || !actionId) return;
+            await enqueueCampOp({ v: 1, op: 'building-use', lotId, actionId }, '设施操作完成');
+            return;
+        }
 
         if (action === 'toggle-drawer') {
             const nextTab = target.getAttribute('data-drawer') || 'lot';
@@ -165886,15 +166335,21 @@ function createCampPanel({
                 ...(kind === 'recon' ? { actorName: activeLead?.name || '营地斥候' } : {}),
             }, '');
             if (res?.ok !== false) {
-                // 启动实时项目瞬间重置锚点，立刻开始按国际标准时间同步推进！
+                // 启动实时项目瞬间保留本时段已走过的分钟数（严禁时钟倒跳回整点！），立刻按 8 分钟 = 24 小时续跑
                 const sk = resolveRtScopeKey(lastView);
+                const curTotalSlots = Number(lastView?.preview?.clock?.totalSlots) || 0;
+                const prevSaved = loadRealtimeAnchor(sk, getSafeLocalStorage());
+                const slotMsNow = clockSync.getDayMs() / 4;
+                const carriedNow = (prevSaved && prevSaved.lastTotalSlots === curTotalSlots)
+                    ? Math.max(Number(prevSaved.carriedSubSlotMs) || 0, Math.round((latestRtAdvance?.subSlotRatio || 0) * slotMsNow))
+                    : Math.round((latestRtAdvance?.subSlotRatio || 0) * slotMsNow);
                 saveRealtimeAnchor(sk, {
                     anchorUtcMs: clockSync.nowUtcMs(),
-                    carriedSubSlotMs: 0,
-                    lastTotalSlots: Number(lastView?.preview?.clock?.totalSlots) || 0,
+                    carriedSubSlotMs: Math.min(Math.max(0, Math.round(slotMsNow - 1000)), carriedNow),
+                    lastTotalSlots: curTotalSlots,
                     wasActive: true,
                 }, getSafeLocalStorage());
-                showToast(kind === 'recon' ? '已派出外围侦查（约 60 秒后带回线索）' : (kind === 'repair' ? '已启动设施抢修（约 30 秒完工）' : '已启动针对性布防作业'), 'info');
+                showToast(kind === 'recon' ? '已派出外围侦查（3小时 · 1分钟后带回线索）' : (kind === 'repair' ? '已启动设施抢修（1.5小时 · 30秒完工）' : '已启动针对性布防作业'), 'info');
             }
             return;
         }
@@ -166932,13 +167387,24 @@ function createCampPanel({
             const steps = Math.max(1, Math.min(4, Number(target.getAttribute('data-steps')) || 1));
             const reason = target.getAttribute('data-reason') || (steps === 1 ? '营地休整' : '结束今日');
             const prevDay = Number(lastView?.preview?.clock?.day) || 1;
-            const res = await enqueueCampOp({ v: 1, op: 'clock', advance: steps, reason }, `${reason}（+${steps} 段）`);
+            const prevTotalSlots = Number(lastView?.preview?.clock?.totalSlots) || 0;
+            const res = await enqueueCampOp({ v: 1, op: 'clock', advance: steps, reason }, `${reason}（+${steps * 6} 小时）`);
             if (res.ok && lastView?.ok) {
+                // 手动跳时段后立刻同步刷新实时锚点与段内偏移，杜绝与 1 秒心跳竞态导致时钟卡滞
+                const nextTotalSlots = Number(lastView.preview?.clock?.totalSlots) || (prevTotalSlots + steps);
+                latestRtAdvance = null;
+                saveRealtimeAnchor(resolveRtScopeKey(lastView), {
+                    anchorUtcMs: clockSync.nowUtcMs(),
+                    carriedSubSlotMs: 0,
+                    lastTotalSlots: nextTotalSlots,
+                    wasActive: false,
+                }, getSafeLocalStorage());
                 const nextDay = Number(lastView.preview?.clock?.day) || prevDay;
                 if (nextDay > prevDay) {
                     await maybeDeployPreparedEvent(lastView);
                 }
                 triggerSilentEventPrefetch(lastView);
+                renderCurrentView();
             }
             return;
         }
@@ -167312,12 +167778,14 @@ function createCampPanel({
                         { day: clock.day },
                     );
                     const effects = summarizeEffects(lv1, resDefs);
+                    const buildTiming = lv1.buildDays === 0 ? null : formatSlotsAndRealTime(lv1.buildDays * 4, clockSync.getDayMs());
+                    const buildTimeLabel = buildTiming ? `${buildTiming.gameText} · ${buildTiming.realText}` : '即时';
                     return `
                       <div class="igs-camp-build-card" data-disabled="${probe.ok ? '0' : '1'}" data-camp-build-option="${escapeHtml(bDef.id)}">
                         ${buildingArtImg(bDef.id, bDef.category, 60, 'igs-camp-card-art')}
                         <div class="igs-camp-build-card-body">
                           <div class="igs-camp-build-top">
-                            <span class="igs-camp-build-name">${escapeHtml(bDef.name)} <span class="igs-camp-tag">${lv1.buildDays === 0 ? '即时' : `${lv1.buildDays}天`}</span></span>
+                            <span class="igs-camp-build-name">${escapeHtml(bDef.name)} <span class="igs-camp-tag">${escapeHtml(buildTimeLabel)}</span></span>
                             <button
                               type="button"
                               class="igs-camp-btn"
@@ -167619,14 +168087,16 @@ function createCampPanel({
             : '<div class="igs-camp-kv-row"><span class="igs-camp-tag">无进行中探险</span></div>';
 
         const dangerLabelMap = { low: '低危', medium: '中危', high: '高危', extreme: '极危' };
+        const expDayMs = clockSync.getDayMs();
         const destCards = destinations.map((d) => {
             const bgUrl = getDestinationBgUrl(d.id, d.name);
             const isQuestRescue = Boolean(d.isQuestRescue);
+            const travelTiming = formatSlotsAndRealTime(Math.max(1, Number(d.travelSlots) || 1), expDayMs);
             return `
           <div class="igs-camp-report-card igs-camp-dest-card" data-dest-card="${escapeHtml(d.id)}" data-danger="${escapeHtml(d.danger || 'medium')}" data-quest-rescue="${isQuestRescue ? '1' : '0'}" style="background-image:url('${escapeHtml(bgUrl)}')">
             <div class="igs-camp-dest-scrim" aria-hidden="true"></div>
             <div class="igs-camp-dest-top">
-              <span class="igs-camp-tag" data-tone="${isQuestRescue ? 'bad' : (d.danger === 'low' ? 'good' : (d.danger === 'medium' ? 'accent' : 'bad'))}">${isQuestRescue ? `⚡ 限时搜救 · 剩 ${d.remainDays ?? 1} 天` : `${escapeHtml(dangerLabelMap[d.danger] || d.danger || '中危')} · ${d.travelSlots || 1}段`}</span>
+              <span class="igs-camp-tag" data-tone="${isQuestRescue ? 'bad' : (d.danger === 'low' ? 'good' : (d.danger === 'medium' ? 'accent' : 'bad'))}">${isQuestRescue ? `⚡ 限时搜救 · 剩 ${d.remainDays ?? 1} 天 · ${escapeHtml(travelTiming.gameText)}` : `${escapeHtml(dangerLabelMap[d.danger] || d.danger || '中危')} · ${escapeHtml(travelTiming.gameText)} (${escapeHtml(travelTiming.realText)})`}</span>
             </div>
             <div class="igs-camp-dest-bottom">
               <div class="igs-camp-dest-name">${escapeHtml(d.name)}</div>
@@ -168246,9 +168716,12 @@ function createCampPanel({
         latestRtAdvance = adv;
 
         if (!adv.active) {
+            const preservedSubMs = (saved && saved.lastTotalSlots === curTotalSlots)
+                ? Math.max(Number(saved.carriedSubSlotMs) || 0, Math.round((latestRtAdvance?.subSlotRatio || 0) * (dayMs / 4)))
+                : 0;
             saveRealtimeAnchor(scopeKey, {
                 anchorUtcMs: nowUtc,
-                carriedSubSlotMs: 0,
+                carriedSubSlotMs: preservedSubMs,
                 lastTotalSlots: curTotalSlots,
                 wasActive: false,
             }, getSafeLocalStorage());
@@ -168258,6 +168731,8 @@ function createCampPanel({
                 rtEl.style.display = 'none';
                 rtEl.textContent = '';
             }
+            const chronoEl = root?.querySelector('[data-live-clock-chronometer="1"]');
+            if (chronoEl) chronoEl.setAttribute('data-running', '0');
             return;
         }
 
@@ -168293,7 +168768,19 @@ function createCampPanel({
             return;
         }
 
-        // 未跨整段且无完工项：仅做轻量局部 DOM 进度条与倒计时刷新（零重排、不打断输入！）
+        // 未跨整段且无完工项：局部实时刷新 24 小时机械时计、进度条与倒计时（零重排、不打断输入！）
+        const liveClock24 = computeGameClock24h(preview.clock, adv.subSlotRatio);
+        const chronoEl = root?.querySelector('[data-live-clock-chronometer="1"]');
+        if (chronoEl) {
+            chronoEl.setAttribute('data-running', '1');
+            chronoEl.setAttribute('data-phase', liveClock24.phaseKey);
+        }
+        const hhmmEl = root?.querySelector('[data-live-clock-hhmm="1"]');
+        if (hhmmEl) hhmmEl.textContent = liveClock24.hhmm;
+        const phaseEl = root?.querySelector('[data-live-clock-phase="1"]');
+        if (phaseEl) phaseEl.textContent = liveClock24.phaseLabel;
+        const dialEl = root?.querySelector('[data-live-clock-dial="1"]');
+        if (dialEl) dialEl.style.setProperty('--igs-dial-deg', `${liveClock24.dialDeg}deg`);
         const rtEl = root?.querySelector('[data-live-rt-pill="1"]');
         if (rtEl) {
             rtEl.setAttribute('data-running', '1');
@@ -168350,6 +168837,142 @@ function createCampPanel({
                 aiGenerated: false,
             }, '');
         }
+    }
+
+    function renderOilBuildingUseHtml(view) {
+        const preview = view?.preview;
+        const camp = preview?.camp;
+        const config = view?.config;
+        if (!preview || !camp) return '';
+        const resDefs = getResourceDefsMap(config);
+        const byId = preview?.survivors?.byId || {};
+        const zoneLots = Object.values(getLotsForZone(camp, activeZoneId));
+        let lot = selectedLotId ? camp.lots?.[selectedLotId] : null;
+        if (!lot || !lot.building) {
+            lot = zoneLots.find((l) => l && l.building) || Object.values(camp.lots || {}).find((l) => l && l.building) || null;
+        }
+        if (!lot || !lot.building) {
+            return `
+              <div class="igs-threat-drawer">
+                <div class="igs-threat-card">
+                  <div style="font-size:12px;color:#c8bfb1;">此区域眼下尚无建成设施。</div>
+                </div>
+              </div>
+            `;
+        }
+        const useView = getBuildingUseView(preview, config, lot.id);
+        if (!useView) return '';
+        const bName = useView.bDef?.name || lot.building.buildingId;
+        const outIds = collectActiveExpeditionMemberIds(preview?.expeditions);
+        const stationed = useView.stationedIds
+            .filter((id) => !outIds.has(id))
+            .map((id) => byId[id] || { id, name: id === 'lead' ? '营长' : id, roleTitle: '成员' });
+
+        const stationedHtml = stationed.length
+            ? `
+              <div class="igs-oil-use-crew">
+                ${stationed.map((s) => {
+                    const url = portraitUrls.get(s.id) || '';
+                    return `
+                      <button
+                        type="button"
+                        class="igs-oil-crew-card"
+                        data-camp-action="interact-survivor"
+                        data-survivor-id="${escapeHtml(s.id)}"
+                        data-location-label="${escapeHtml(bName)}"
+                      >
+                        <span class="igs-oil-crew-avatar">
+                          ${url ? `<img src="${escapeHtml(url)}" alt="${escapeHtml(s.name)}">` : `<em>${escapeHtml((s.name || '?').slice(0, 1))}</em>`}
+                        </span>
+                        <span class="igs-oil-crew-meta">
+                          <strong>${escapeHtml(s.name || s.id)}</strong>
+                          <span>${escapeHtml(s.roleTitle || '值守中')}</span>
+                        </span>
+                        <span class="igs-oil-crew-talk">攀谈 →</span>
+                      </button>
+                    `;
+                }).join('')}
+              </div>
+            `
+            : `<div class="igs-oil-crew-empty">此刻无人值守</div>`;
+
+        const actionCardsHtml = useView.actions.map((act) => {
+            const hasCost = Object.keys(act.cost || {}).length > 0;
+            return `
+              <div class="igs-threat-card igs-oil-use-card" data-adv="${act.exhausted ? '' : 'advantage'}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <strong style="font-size:13px;color:#f4ead6;">${escapeHtml(act.label)}</strong>
+                  <span class="igs-camp-tag" data-tone="${act.disabled ? '' : 'accent'}">${escapeHtml(act.effectTag)}</span>
+                </div>
+                <div style="font-size:11.5px;color:#b8afa0;line-height:1.45;">${escapeHtml(act.desc)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px;">
+                  <div class="igs-camp-kv-row">${hasCost ? renderCostPills(act.cost, camp.resources, resDefs) : '<span class="igs-camp-kv-pill">无消耗</span>'}</div>
+                  <button
+                    type="button"
+                    class="igs-camp-btn"
+                    data-variant="${act.disabled ? '' : 'primary'}"
+                    data-size="sm"
+                    data-camp-action="building-use"
+                    data-lot-id="${escapeHtml(lot.id)}"
+                    data-use-id="${escapeHtml(act.id)}"
+                    ${act.disabled ? 'disabled' : ''}
+                  >${escapeHtml(act.disabled ? (act.disabledReason || '不可用') : '执行')}</button>
+                </div>
+              </div>
+            `;
+        }).join('');
+
+        // 工坊/拆柴棚现场提供随手制作战备物资入口
+        let craftHtml = '';
+        if (useView.supportsCraft) {
+            const quickRecipes = CAMP_CRAFT_RECIPES.slice(0, 3).map((rec) => {
+                const check = canCraftRecipe(camp, config, rec.id);
+                const cost = resolveRecipeCost(camp, config, rec);
+                return `
+                  <div class="igs-threat-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                      <strong style="font-size:12.5px;color:#eeeae0;">${escapeHtml(rec.name)}</strong>
+                      <span class="igs-camp-tag">${escapeHtml(rec.shortTag || '战备')}</span>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <div class="igs-camp-kv-row">${renderCostPills(cost, camp.resources, resDefs)}</div>
+                      <button type="button" class="igs-camp-btn" data-size="sm" data-variant="${check.ok ? 'primary' : ''}" data-camp-action="craft-item" data-recipe-id="${escapeHtml(rec.id)}" ${check.ok ? '' : 'disabled'}>敲制</button>
+                    </div>
+                  </div>
+                `;
+            }).join('');
+            craftHtml = `
+              <div class="igs-camp-section-head" style="margin-top:8px;">
+                <span class="igs-camp-section-title">现场造物</span>
+              </div>
+              ${quickRecipes}
+            `;
+        }
+
+        const durColor = useView.durability < 50 ? '#ef7f6e' : (useView.durability < 85 ? '#e8bc6e' : '#96cba2');
+        return `
+          <div class="igs-threat-drawer igs-oil-use-drawer">
+            <div class="igs-camp-feature-banner">
+              ${buildingArtImg(lot.building.buildingId, useView.bDef?.category, 66, 'igs-camp-card-art', useView.level)}
+              <div class="igs-camp-feature-info">
+                <div style="font-family:var(--igs-serif,serif);font-size:15px;font-weight:700;color:#f4ead6;">${escapeHtml(bName)} · Lv.${useView.level}</div>
+                <div class="igs-camp-kv-row" style="margin-top:4px;">
+                  <span class="igs-camp-tag" style="color:${durColor};">完好度 ${useView.durability}%</span>
+                  ${lot.project ? `<span class="igs-camp-tag" data-tone="accent">扩建施工中</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="igs-camp-section-head" style="margin-top:6px;">
+              <span class="igs-camp-section-title">驻守人员 (${stationed.length})</span>
+            </div>
+            ${stationedHtml}
+            <div class="igs-camp-section-head" style="margin-top:8px;">
+              <span class="igs-camp-section-title">设施使用</span>
+            </div>
+            ${actionCardsHtml}
+            ${craftHtml}
+          </div>
+        `;
     }
 
     function renderZonesDrawerHtml(view) {
@@ -168628,8 +169251,8 @@ function createCampPanel({
             const isDeployed = deployed.has(def.id);
             const isRunning = runningJobs.some((j) => j.kind === 'prep' && j.targetId === def.id);
             const isRec = Boolean(threatHud?.recommendedPreps?.some((r) => r.id === def.id));
-            const sec = Math.round((def.durationSlots || 0) * (dayMs / 4) / 1000);
-            const durLabel = def.instant ? '即时' : `${sec}s`;
+            const prepTiming = def.instant ? null : formatSlotsAndRealTime(def.durationSlots || 0, dayMs);
+            const durLabel = prepTiming ? `${prepTiming.gameText} · ${prepTiming.realText}` : '即时';
             return `
               <div class="igs-threat-card" data-adv="${isDeployed ? 'advantage' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
@@ -168904,7 +169527,13 @@ function createCampPanel({
         const bag = camp?.tacticalBag || {};
         const tacticalTotal = Object.values(bag).reduce((acc, n) => acc + Math.max(0, Number(n) || 0), 0)
             + (camp?.battleBuff?.id ? 1 : 0);
-        const unassignedProjectLot = Object.values(camp?.lots || {}).find((l) => l && l.project && (!l.workers || l.workers.length === 0));
+        // 检查施工项目是否真的缺人（施工工人挂在 lot.project.workers 而非生产岗位 lot.workers！）
+        const unassignedProjectLot = Object.values(camp?.lots || {}).find((l) => {
+            if (!l || !l.project || l.project.status !== 'building') return false;
+            const pWorkers = Array.isArray(l.project.workers) ? l.project.workers : [];
+            const lWorkers = !l.building && Array.isArray(l.workers) ? l.workers : [];
+            return pWorkers.length === 0 && lWorkers.length === 0;
+        });
         const rtDayMs = clockSync.getDayMs();
         const threatHud = getThreatHudView(preview, { dayMs: rtDayMs, subSlotRatio: latestRtAdvance?.subSlotRatio || 0 });
         const realtimeInfo = {
@@ -168972,11 +169601,11 @@ function createCampPanel({
                     <div class="igs-camp-side-pane" data-open="${drawerOpen ? '1' : '0'}" data-drawer-tab="${escapeHtml(drawerTab)}">
                       <div class="igs-camp-drawer-bar">
                         <div class="igs-camp-drawer-tabs">
-                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">地块</button>
+                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">${mapViewMode === 'desk' ? '地块' : '设施'}</button>
                           ${activeZone?.hasHomestead ? `<button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="homestead" data-active="${drawerTab === 'homestead' ? '1' : '0'}">农牧</button>` : ''}
                           ${mapViewMode === 'desk' ? `<button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="threat" data-active="${drawerTab === 'threat' ? '1' : '0'}">布防${threatHud?.arrived ? ' !' : ''}</button>` : ''}
                           <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="quests" data-active="${drawerTab === 'quests' ? '1' : '0'}">调查${activeQuests.length ? ` (${activeQuests.length})` : ''}</button>
-                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="zones" data-active="${drawerTab === 'zones' ? '1' : '0'}">分区</button>
+                          ${mapViewMode === 'desk' ? `<button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="zones" data-active="${drawerTab === 'zones' ? '1' : '0'}">拓疆</button>` : ''}
                           <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="orders" data-active="${drawerTab === 'orders' ? '1' : '0'}">指令${ordersReadyCount > 0 ? ` (${ordersReadyCount})` : ''}</button>
                           <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="edicts" data-active="${drawerTab === 'edicts' ? '1' : '0'}">法令${edictsUrgentCount > 0 ? ' !' : ''}</button>
                           <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="arsenal" data-active="${drawerTab === 'arsenal' ? '1' : '0'}">战备</button>
@@ -168985,9 +169614,9 @@ function createCampPanel({
                       </div>
                       <div class="igs-camp-detail-scroll">
                         <div class="igs-camp-drawer-pane" data-drawer-pane="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">
-                          ${renderUnassignedBuildWarningHtml(lastView)}
-                          ${renderFullMoonBannerHtml(lastView)}
-                          ${renderLotDetailHtml(lastView)}
+                          ${mapViewMode === 'desk'
+                              ? `${renderUnassignedBuildWarningHtml(lastView)}${renderFullMoonBannerHtml(lastView)}${renderLotDetailHtml(lastView)}`
+                              : `${renderFullMoonBannerHtml(lastView)}${renderOilBuildingUseHtml(lastView)}`}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="homestead" data-active="${drawerTab === 'homestead' ? '1' : '0'}">
                           ${renderHomesteadDrawerHtml(lastView)}
@@ -169064,16 +169693,34 @@ function createCampPanel({
             `
             : '';
 
+        const savedAnchorForRender = loadRealtimeAnchor(resolveRtScopeKey(lastView), getSafeLocalStorage());
+        const curSlotsForRender = Number(clock?.totalSlots) || 0;
+        const renderSubSlotRatio = latestRtAdvance?.active
+            ? (latestRtAdvance.subSlotRatio || 0)
+            : ((savedAnchorForRender && savedAnchorForRender.lastTotalSlots === curSlotsForRender)
+                ? Math.min(0.999, Math.max(0, (Number(savedAnchorForRender.carriedSubSlotMs) || 0) / Math.max(1, rtDayMs / 4)))
+                : 0);
+        const clock24 = computeGameClock24h(clock, renderSubSlotRatio);
+        const dayRemainHours = remainingSlotsToday * 6;
         el.innerHTML = `
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}">
             <div class="igs-camp-header">
               <div class="igs-camp-title-row">
-                ${shelterCrestImg(30, 'igs-camp-crest')}
+                ${shelterCrestImg(32, 'igs-camp-crest')}
                 <div class="igs-camp-title-meta">
                   <h2 class="igs-camp-title">${escapeHtml(campTitle)}</h2>
                   <div class="igs-camp-title-badges">
-                    <span class="igs-camp-clock-badge">第 ${clock.day} 天 · ${escapeHtml(slotName)}</span>
-                    <span class="igs-camp-explore-tag" data-busy="${isExploreBusy ? '1' : '0'}"><span class="igs-camp-status-dot"></span>${isRecovery ? '局势待定' : (isExploreBusy ? '探索中 · 建设可用' : '营地运转')}</span>
+                    <div class="igs-clock-chronometer" data-live-clock-chronometer="1" data-running="${realtimeInfo.active ? '1' : '0'}" data-phase="${escapeHtml(clock24.phaseKey)}">
+                      <span class="igs-clock-dial" data-live-clock-dial="1" style="--igs-dial-deg:${clock24.dialDeg}deg;" aria-hidden="true">
+                        <span class="igs-clock-dial-hand"></span>
+                      </span>
+                      <span class="igs-clock-readout">
+                        <strong class="igs-clock-day">第 ${clock24.day} 天</strong>
+                        <em class="igs-clock-hhmm" data-live-clock-hhmm="1">${escapeHtml(clock24.hhmm)}</em>
+                        <span class="igs-clock-phase" data-live-clock-phase="1">${escapeHtml(clock24.phaseLabel)}</span>
+                      </span>
+                    </div>
+                    <span class="igs-camp-explore-tag" data-busy="${isExploreBusy ? '1' : '0'}"><span class="igs-camp-status-dot"></span>${isRecovery ? '局势待定' : (isExploreBusy ? '探索中' : '营地运转')}</span>
                   </div>
                 </div>
               </div>
@@ -169083,8 +169730,8 @@ function createCampPanel({
                 <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="${activeTab === 'survivors' ? '1' : '0'}">${uiArtImg('people', 16, 'igs-camp-tab-art')}<span>成员</span><em class="igs-tab-count">${survCount}</em></button>
               </div>
               <div class="igs-camp-header-actions">
-                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="clock-advance" data-steps="1" data-reason="营地休整">休整 +1</button>
-                <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日">结束今日 (+${remainingSlotsToday})</button>
+                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="clock-advance" data-steps="1" data-reason="营地休整">休整 +6h</button>
+                <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日">结束今日 (+${dayRemainHours}h)</button>
                 ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-reader">剧情</button>' : ''}
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close">${primaryMode ? '返回酒馆' : '× 关闭'}</button>
               </div>
@@ -170020,6 +170667,10 @@ function renderRingMapHtml({
         const bDef = lot.building ? bDefs.get(lot.building.buildingId) : null;
         const pDef = proj ? bDefs.get(proj.buildingId) : null;
         const isEmpty = !lot.building && !proj;
+        // 严格功能分离：油画实景不渲染空地建设位与封锁废墟位，只呈现已建成（或施工中）的实景建筑供主角走近使用！
+        if (!isDesk && (isLocked || isEmpty)) {
+            return '';
+        }
         const curLevel = lot.building?.level || 1;
         const kind = lot.building
             ? resolveBuildingKind(lot.building.buildingId, bDef?.category)
@@ -170130,6 +170781,9 @@ function renderRingMapHtml({
               type="button"
               class="igs-camp-lot-node igs-painterly-lot-node"
               data-camp-select-lot="${escapeHtml(lot.id)}"
+              data-lot-x="${xPct.toFixed(1)}"
+              data-lot-y="${yPct.toFixed(1)}"
+              data-oil-use="${!isDesk ? '1' : '0'}"
               data-ring="${lot.ring}"
               data-selected="${isSelected ? '1' : '0'}"
               data-locked="${isLocked ? '1' : '0'}"
@@ -170285,8 +170939,9 @@ function renderRingMapHtml({
         `;
     }).join('');
 
-    const runningCount = layout.placed.filter(({ lot }) => {
-        if (!lot.building) return false;
+    // 统计全营地（跨所有已解锁分区）正在运转的设施总数，切去农牧坡/外墙带时不误归零
+    const runningCount = Object.values(camp?.lots || {}).filter((lot) => {
+        if (!lot || !lot.building) return false;
         const bDef = bDefs.get(lot.building.buildingId);
         const slots = Number(bDef?.levels?.[(lot.building.level || 1) - 1]?.workerSlots) || 0;
         return slots === 0 || (lot.workers?.length || 0) > 0;
@@ -170410,7 +171065,7 @@ function renderRingMapHtml({
                   >${hasCue ? '<span class="igs-zone-clue-dot" aria-hidden="true"></span>' : ''}${escapeHtml(z.shortName || z.name)}</button>
                 `;
             }).join('')}
-            ${Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0
+            ${isDesk && Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0
                 ? `<button type="button" class="igs-zone-tab-pill igs-zone-expand-pill" data-camp-action="open-drawer" data-drawer="zones" title="拓疆开辟新连通分区">+ 拓疆</button>`
                 : ''}
           </div>
@@ -174564,6 +175219,358 @@ const CAMP_PANEL_CSS = `
   background: rgba(164, 42, 32, 0.28);
   font-size: 12px;
   color: #ffe2da;
+}
+
+/* ====== V3 同行标杆级视觉重构：冰汽时代铸铁黄铜 × 极乐迪斯科案卷 × 暗黑地牢压凹槽（布局不变、零 SVG） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell {
+  border: 1px solid rgba(204, 164, 108, 0.34);
+  box-shadow:
+    0 32px 84px rgba(0, 0, 0, 0.94),
+    inset 0 0 0 1px rgba(255, 228, 176, 0.08),
+    inset 0 1px 0 rgba(242, 202, 134, 0.24);
+  background:
+    linear-gradient(180deg, rgba(16, 15, 13, 0.97), rgba(10, 10, 9, 0.99)),
+    url('${METAL_TEX}') center / 360px 360px repeat;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header {
+  background:
+    linear-gradient(180deg, rgba(31, 27, 23, 0.96) 0%, rgba(18, 16, 14, 0.98) 100%),
+    url('${METAL_TEX}') center / 320px 320px repeat;
+  border-bottom: 1px solid rgba(206, 164, 104, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 228, 176, 0.14),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.65),
+    0 6px 20px rgba(0, 0, 0, 0.52);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-title {
+  font-family: ${FONT_SERIF};
+  letter-spacing: 0.1em;
+  color: #f4ead6;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.78);
+}
+
+/* 冰汽时代风 24 小时黄铜机械时计 */
+#${CAMP_PANEL_ROOT_ID} .igs-clock-chronometer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 9px 2px 4px;
+  border: 1px solid rgba(206, 164, 104, 0.38);
+  background: linear-gradient(180deg, rgba(24, 20, 16, 0.95), rgba(12, 11, 10, 0.96));
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 224, 168, 0.1);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-chronometer[data-running="1"] {
+  border-color: rgba(240, 186, 94, 0.72);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.7), 0 0 12px rgba(226, 152, 62, 0.24);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-dial {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(214, 172, 106, 0.8);
+  background: conic-gradient(
+    from 0deg,
+    rgba(232, 172, 86, 0.52) 0deg 90deg,
+    rgba(210, 222, 232, 0.38) 90deg 180deg,
+    rgba(218, 108, 52, 0.56) 180deg 270deg,
+    rgba(36, 58, 92, 0.68) 270deg 360deg
+  );
+  box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.82);
+  flex: 0 0 auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-dial::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #f5cf84;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 4px rgba(245, 207, 132, 0.9);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-dial-hand {
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  width: 1.5px;
+  height: 9px;
+  background: #fff2cf;
+  transform-origin: 50% 9px;
+  transform: translateX(-50%) rotate(var(--igs-dial-deg, 0deg));
+  transition: transform 0.6s linear;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.1;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-day {
+  font-family: ${FONT_SERIF};
+  font-size: 11px;
+  font-weight: 700;
+  color: #d7ccb8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-hhmm {
+  font-family: ${FONT_NUM};
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #f6d58f;
+  font-variant-numeric: tabular-nums;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-clock-phase {
+  font-size: 10.5px;
+  color: #a99e8d;
+}
+
+/* 锻铁与古铜按钮系统：彻底淘汰惨白网页方块 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn {
+  border: 1px solid rgba(206, 168, 114, 0.28);
+  background: linear-gradient(180deg, rgba(36, 32, 27, 0.94) 0%, rgba(20, 18, 16, 0.96) 100%);
+  color: #ece3d2;
+  box-shadow: inset 0 1px 0 rgba(255, 228, 180, 0.1), 0 2px 6px rgba(0, 0, 0, 0.48);
+  letter-spacing: 0.05em;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn:hover:not(:disabled) {
+  border-color: rgba(236, 188, 112, 0.72);
+  background: linear-gradient(180deg, rgba(54, 46, 36, 0.96) 0%, rgba(28, 24, 20, 0.98) 100%);
+  color: #fff6e4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"] {
+  border: 1px solid rgba(244, 198, 124, 0.74);
+  background: linear-gradient(180deg, #b85e31 0%, #7d3618 100%);
+  color: #fff6e6;
+  font-weight: 700;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 228, 178, 0.36),
+    inset 0 -1px 0 rgba(48, 16, 6, 0.65),
+    0 4px 14px rgba(0, 0, 0, 0.56);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
+  border-color: #f9d594;
+  background: linear-gradient(180deg, #cf6c39 0%, #92411e 100%);
+  color: #fffaf0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="danger"] {
+  border-color: rgba(218, 102, 87, 0.62);
+  background: linear-gradient(180deg, rgba(114, 34, 26, 0.92), rgba(62, 18, 15, 0.95));
+  color: #ffe3dc;
+}
+
+/* 顶栏铭牌页签 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab {
+  font-family: ${FONT_SERIF};
+  letter-spacing: 0.08em;
+  border-bottom: 2px solid transparent;
+  color: #a99f8f;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"] {
+  color: #f9ebd0;
+  border-bottom-color: #df9a4f;
+  background: linear-gradient(180deg, rgba(206, 126, 58, 0.14), rgba(206, 126, 58, 0.03));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-switch {
+  border: 1px solid rgba(206, 164, 104, 0.38);
+  background: rgba(12, 11, 10, 0.88);
+  padding: 2px;
+  gap: 2px;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill {
+  font-family: ${FONT_SERIF};
+  letter-spacing: 0.07em;
+  color: #b5ab9a;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-active="1"] {
+  background: linear-gradient(180deg, #b56534, #7c3d1b);
+  color: #fff6e5;
+  box-shadow: inset 0 1px 0 rgba(255, 224, 168, 0.34);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-legend {
+  border: 1px solid rgba(206, 164, 104, 0.28);
+  background: linear-gradient(90deg, rgba(18, 16, 14, 0.94), rgba(14, 13, 12, 0.82));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 224, 172, 0.1);
+}
+
+/* 右侧战地手札抽屉与压凹铁木卡片 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
+  border: 1px solid rgba(206, 164, 104, 0.34);
+  border-left: 2px solid rgba(212, 154, 82, 0.62);
+  background:
+    linear-gradient(180deg, rgba(22, 19, 16, 0.97) 0%, rgba(13, 12, 11, 0.98) 100%),
+    url('${METAL_TEX}') center / 340px 340px repeat;
+  box-shadow:
+    -20px 0 56px rgba(0, 0, 0, 0.88),
+    inset 1px 0 0 rgba(255, 226, 174, 0.14);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-bar {
+  background: linear-gradient(180deg, rgba(32, 27, 22, 0.96), rgba(18, 16, 14, 0.98));
+  border-bottom: 1px solid rgba(206, 164, 104, 0.28);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab {
+  font-family: ${FONT_SERIF};
+  border: 1px solid transparent;
+  color: #a89d8c;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab[data-active="1"] {
+  border-color: rgba(218, 162, 92, 0.56);
+  background: linear-gradient(180deg, rgba(168, 92, 42, 0.32), rgba(74, 40, 18, 0.24));
+  color: #fae9c8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-section-title {
+  font-family: ${FONT_SERIF};
+  font-size: 12.5px;
+  letter-spacing: 0.08em;
+  color: #e6cfa2;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-card,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-report-card {
+  border: 1px solid rgba(206, 168, 114, 0.22);
+  border-left: 3px solid rgba(204, 124, 62, 0.72);
+  background: linear-gradient(180deg, rgba(25, 22, 19, 0.92), rgba(15, 14, 12, 0.94));
+  box-shadow: inset 0 1px 0 rgba(255, 226, 176, 0.07), 0 4px 12px rgba(0, 0, 0, 0.42);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-card[data-adv="advantage"] {
+  border-left-color: #7eb88c;
+  background: linear-gradient(180deg, rgba(22, 34, 26, 0.92), rgba(14, 22, 17, 0.94));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-card[data-adv="disadvantage"] {
+  border-left-color: #d65b4c;
+  background: linear-gradient(180deg, rgba(44, 19, 16, 0.92), rgba(24, 12, 11, 0.94));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-feature-banner {
+  border: 1px solid rgba(206, 164, 104, 0.28);
+  background: linear-gradient(135deg, rgba(34, 28, 22, 0.92), rgba(16, 14, 12, 0.95));
+  box-shadow: inset 0 1px 0 rgba(255, 226, 174, 0.1);
+}
+
+/* 油画实景建筑「现场使用 & 驻守人员」专属内景样式 */
+#${CAMP_PANEL_ROOT_ID} .igs-oil-use-crew {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid rgba(206, 164, 104, 0.28);
+  background: linear-gradient(90deg, rgba(32, 27, 21, 0.94), rgba(18, 16, 14, 0.92));
+  color: #f0e5d2;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-card:hover {
+  border-color: rgba(244, 198, 120, 0.78);
+  background: linear-gradient(90deg, rgba(50, 39, 27, 0.96), rgba(24, 20, 16, 0.95));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(226, 180, 108, 0.76);
+  overflow: hidden;
+  background: #1a1714;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 18%;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-avatar em {
+  font-style: normal;
+  font-family: ${FONT_SERIF};
+  font-size: 14px;
+  font-weight: 700;
+  color: #e6caa0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta strong {
+  font-family: ${FONT_SERIF};
+  font-size: 13px;
+  color: #f6ebd8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta span {
+  font-size: 10.5px;
+  color: #a99e8d;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-talk {
+  font-size: 11px;
+  font-weight: 700;
+  color: #e4b46b;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-empty {
+  padding: 9px 11px;
+  border: 1px dashed rgba(206, 168, 114, 0.22);
+  background: rgba(14, 13, 12, 0.62);
+  font-size: 11.5px;
+  color: #938a7c;
+  text-align: center;
+}
+
+/* 底栏铸铁物理分栏与压凹资源槽 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-hud {
+  background:
+    linear-gradient(180deg, rgba(22, 19, 16, 0.98) 0%, rgba(11, 10, 9, 0.99) 100%),
+    url('${METAL_TEX}') center / 340px 340px repeat;
+  border-top: 1px solid rgba(206, 164, 104, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 228, 176, 0.14),
+    0 -8px 26px rgba(0, 0, 0, 0.68);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-metrics {
+  padding-right: 12px;
+  border-right: 1px solid rgba(206, 164, 104, 0.24);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
+  padding: 4px 8px;
+  border: 1px solid rgba(206, 168, 114, 0.18);
+  background: linear-gradient(180deg, rgba(10, 9, 8, 0.82), rgba(20, 18, 15, 0.72));
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
+  border: 1px solid rgba(206, 164, 104, 0.34);
+  background: linear-gradient(180deg, rgba(35, 30, 24, 0.95), rgba(18, 16, 14, 0.97));
+  color: #ede2ce;
+  font-family: ${FONT_SERIF};
+  letter-spacing: 0.06em;
+  box-shadow: inset 0 1px 0 rgba(255, 226, 174, 0.12), 0 2px 6px rgba(0, 0, 0, 0.52);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn:hover,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-active="1"] {
+  border-color: rgba(242, 192, 112, 0.82);
+  background: linear-gradient(180deg, rgba(128, 68, 30, 0.86), rgba(56, 30, 14, 0.94));
+  color: #fff5e3;
 }
 
 /* ====== 动画关键帧 ====== */

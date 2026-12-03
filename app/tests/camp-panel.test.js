@@ -96,6 +96,12 @@ test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match
         assert.ok(panel);
         assert.equal(panel.getAttribute('data-open'), '1');
 
+        // 打开面板后默认油画实景（仅展示已建成建筑，隐藏空地与锁定废墟位）；切至「布防图纸」进行全环地块建设
+        assert.equal(panel.querySelectorAll('.igs-camp-lot-node[data-locked="1"]').length, 0, 'oil mode hides locked build pads');
+        assert.equal(panel.querySelectorAll('.igs-camp-lot-node[data-empty="1"]').length, 0, 'oil mode hides empty build pads');
+        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        await new Promise((r) => setTimeout(r, 15));
+
         // 校验环形地块：core、lot-1a..1d 解锁，lot-2a/2b 未解锁；且全部采用正规 WebP 美术素材，零 SVG 简笔画
         const lockedNodes = panel.querySelectorAll('.igs-camp-lot-node[data-locked="1"]');
         assert.equal(lockedNodes.length, 2, 'ring 2 lots should be locked initially');
@@ -196,11 +202,12 @@ test('camp-panel: remains fully interactive during zero-layer busy exploration a
         await appApi.openCampPanel({ lotId: 'lot-1b' });
         const panel = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
 
-        // 零层 busy 期展示非阻塞提示，但依然允许开工与取消施工，且不渲染右下角撤回抽屉
+        // 零层 busy 期展示非阻塞提示，切至布防图纸后依然允许开工与取消施工，且不渲染右下角撤回抽屉
         const exploreBadge = panel.querySelector('.igs-camp-explore-tag');
         assert.equal(exploreBadge?.getAttribute('data-busy'), '1');
-        assert.ok(exploreBadge?.textContent.includes('建设可用'));
         assert.equal(panel.querySelector('.igs-camp-pending-drawer'), null);
+        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        await new Promise((r) => setTimeout(r, 15));
 
         const buildWellBtn = panel.querySelector('[data-camp-action="build-start"][data-lot-id="lot-1b"][data-building-id="well"]');
         assert.ok(buildWellBtn);

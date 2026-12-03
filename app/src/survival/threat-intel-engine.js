@@ -71,7 +71,7 @@ export const THREAT_ARCHETYPES = Object.freeze({
 
 export const SUPPORTED_THREAT_ARCHETYPES = Object.freeze(Object.keys(THREAT_ARCHETYPES));
 
-// 10 项深度见招拆招反制布置（durationSlots 按默认 10 分钟/天 = 150 秒/时段换算：0.3 段 = 45 秒，0.4 段 = 60 秒）
+// 10 项深度针对性反制布置（按 8 分钟 = 24 小时统一尺子换算：1 时段 = 6 小时 = 120 秒，1 小时 = 20 秒）
 export const COUNTER_PREP_CATALOG = Object.freeze([
     {
         id: 'acid_tarps',
@@ -79,7 +79,7 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '护田护屋 · 克酸雨',
         description: '赶制焦油防酸棚布覆盖菜圃与露天设施，阻断强酸腐蚀与作物绝收。',
         cost: { wood: 4, scrap: 2 },
-        durationSlots: 0.3, // 默认约 45 秒
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['acid_rain', 'camp_hazard'],
         combatBonus: '防腐蚀掩体',
     },
@@ -89,7 +89,7 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '防毒水 · 酸雨反蓄净水',
         description: '为集水井换装多层木炭与砂石滤芯，防止酸雨污染水源，反倒借暴雨蓄满净水。',
         cost: { wood: 3, scrap: 3 },
-        durationSlots: 0.3,
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['acid_rain', 'camp_hazard'],
         combatBonus: '应急净水补给',
     },
@@ -99,7 +99,7 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '扩暖圈 · 克极寒霜冻',
         description: '加装手摇铁皮鼓风机并备足硬柴，寒潮夜将热圈推至外环，保住全员体温。',
         cost: { wood: 6, scrap: 2 },
-        durationSlots: 0.27, // 约 40 秒
+        durationSlots: 0.67, // 4 小时（现实 1 分 20 秒）
         counters: ['deep_freeze'],
         combatBonus: '热浪驱寒',
     },
@@ -109,7 +109,7 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '护居所农牧 · 克霜冻',
         description: '用厚帆布与干草封堵棚屋缝隙与菜圃温床，大幅减缓极寒冻损与夜间掉士气。',
         cost: { wood: 5, food: 2 },
-        durationSlots: 0.33, // 约 50 秒
+        durationSlots: 0.58, // 3.5 小时（现实 1 分 10 秒）
         counters: ['deep_freeze'],
         combatBonus: '稳固士气',
     },
@@ -130,7 +130,7 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '先手重创 · 赐 0费火油王牌卡',
         description: '在围墙外沿埋设钉板与废油燃烧桶，开战先手炸残敌群并塞入 0 费【引燃火油桶】王牌卡！',
         cost: { scrap: 5, wood: 4 },
-        durationSlots: 0.4, // 约 60 秒
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['zombie_horde', 'raider_ambush'],
         combatBonus: '开局全体陷阱伤 + 0费【引燃火油桶】',
     },
@@ -140,7 +140,7 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '反杀变异兽 · 获 0费血饵王牌卡',
         description: '在农牧外沿布下弹簧铁夹与诱兽血饵，开战削残变异兽，胜后额外割回大批兽肉与硬皮！',
         cost: { scrap: 4, food: 3 },
-        durationSlots: 0.4, // 约 60 秒
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['mutant_beasts'],
         combatBonus: '开局陷阱破甲 + 0费【血饵反杀】 + 胜后丰厚猎获',
     },
@@ -150,7 +150,7 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '破夜袭盲区 · 获 0费强光王牌卡',
         description: '沿外环架设反射镜探照灯与浸油火把，彻底驱散【漆黑盲区】诅咒并致盲夜袭敌人！',
         cost: { wood: 5, scrap: 2 },
-        durationSlots: 0.3, // 约 45 秒
+        durationSlots: 0.33, // 2 小时（现实 40 秒）
         counters: ['mutant_beasts', 'raider_ambush'],
         combatBonus: '免疫漆黑盲区 + 0费【强光致盲】',
     },
@@ -160,7 +160,7 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '免疫毒雾/酸液 · 防感染',
         description: '赶制滤毒面罩并配好草药抗毒血清，完全免疫【腐蚀浓雾】废牌与酸液/毒蝎侵蚀！',
         cost: { medicine: 2, scrap: 3 },
-        durationSlots: 0.4, // 约 60 秒
+        durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['acid_rain', 'zombie_horde', 'mutant_beasts', 'camp_hazard'],
         combatBonus: '免疫腐蚀浓雾废牌 + 防化护盾',
     },
@@ -170,7 +170,7 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
         shortTag: '防洗劫 · 获 0费绊雷王牌卡',
         description: '将贵重粮药转入砖窑暗格并在必经之路布设拉弦绊雷，开战重创领头劫匪且保住库存！',
         cost: { wood: 4, scrap: 4 },
-        durationSlots: 0.33, // 约 50 秒
+        durationSlots: 0.42, // 2.5 小时（现实 50 秒）
         counters: ['raider_ambush'],
         combatBonus: '防掠夺损失 + 0费【绊雷伏击】',
     },
@@ -561,7 +561,7 @@ export function applyCampWorkStartOp(state, config, op) {
             kind: 'repair',
             targetId,
             label: `抢修·${lot.label || targetId}`,
-            durationSlots: 0.2, // 默认 30 秒
+            durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             progressSlots: 0,
             status: 'running',
             startedDay: day,
@@ -589,7 +589,7 @@ export function applyCampWorkStartOp(state, config, op) {
             kind: 'recon',
             targetId: active.id,
             label: '外围侦查·摸排异象',
-            durationSlots: 0.4, // 默认 60 秒
+            durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
             progressSlots: 0,
             status: 'running',
             startedDay: day,

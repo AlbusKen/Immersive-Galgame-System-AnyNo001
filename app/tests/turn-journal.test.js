@@ -214,6 +214,7 @@ test('ops-schema.js: validates all 17 v1 ops and rejects unknown fields, unknown
         { v: 1, op: 'quest-step', questId: 'qc_1', stepId: 's1' },
         { v: 1, op: 'quest-resolve', questId: 'qc_1', outcome: 'good' },
         { v: 1, op: 'homestead-action', action: 'water', targetId: 'bed_1' },
+        { v: 1, op: 'building-use', lotId: 'lot-core', actionId: 'stoke_fire' },
     ];
     assert.equal(allValid.length, SUPPORTED_OPS.length);
     const batchRes = validateOps(allValid);

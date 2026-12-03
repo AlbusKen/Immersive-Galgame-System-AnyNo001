@@ -11,55 +11,55 @@ export const CROP_CATALOG = Object.freeze([
     {
         id: 'gray_potato',
         name: '耐旱灰薯',
-        growSlots: 4, // 1 游戏日 = 10 分钟真实作业
+        growSlots: 8, // 2 天（48 小时，现实 16 分钟）
         seedCost: { water: 1 },
         yieldResource: 'food',
-        baseYield: 6,
-        fertilizedBonus: 3,
+        baseYield: 8,
+        fertilizedBonus: 4,
         waterNeed: 1,
         acidResilience: 0.45,
         coldResilience: 0.65,
-        shortTag: '耐旱稳产',
+        shortTag: '2天 · 耐旱稳产',
     },
     {
         id: 'mutant_cabbage',
         name: '变异甘蓝',
-        growSlots: 6,
+        growSlots: 12, // 3 天（72 小时，现实 24 分钟）
         seedCost: { water: 2 },
         yieldResource: 'food',
-        baseYield: 10,
-        fertilizedBonus: 4,
+        baseYield: 14,
+        fertilizedBonus: 6,
         waterNeed: 2,
         acidResilience: 0.25,
         coldResilience: 0.4,
-        shortTag: '高产喜水',
+        shortTag: '3天 · 高产喜水',
     },
     {
         id: 'hemostatic_mugwort',
         name: '止血苦艾',
-        growSlots: 6,
+        growSlots: 10, // 2.5 天（60 小时，现实 20 分钟）
         seedCost: { water: 2 },
         yieldResource: 'meds',
-        baseYield: 3,
+        baseYield: 4,
         fertilizedBonus: 2,
         waterNeed: 1,
         acidResilience: 0.35,
         coldResilience: 0.5,
-        shortTag: '制止血药',
+        shortTag: '2.5天 · 制止血药',
     },
     {
         id: 'energy_beet',
         name: '高能甜菜',
-        growSlots: 8,
+        growSlots: 16, // 4 天（96 小时，现实 32 分钟）
         seedCost: { water: 2, food: 1 },
         yieldResource: 'food',
-        baseYield: 14,
-        fertilizedBonus: 6,
-        moraleOnHarvest: 3,
+        baseYield: 20,
+        fertilizedBonus: 8,
+        moraleOnHarvest: 4,
         waterNeed: 2,
         acidResilience: 0.15,
         coldResilience: 0.2,
-        shortTag: '丰收提士气',
+        shortTag: '4天 · 丰收提士气',
     },
 ]);
 
@@ -70,12 +70,12 @@ export const LIVESTOCK_CATALOG = Object.freeze([
         buyCost: { food: 3, wood: 4 },
         maxCount: 4,
         dailyFeed: 1,
-        cycleSlots: 4, // 每 1 天产蛋+粪肥
+        cycleSlots: 4, // 每 1 天（24 小时）产蛋+粪肥
         yieldResource: 'food',
         yieldPerHead: 2,
         manurePerCycle: 2,
         predatorRisk: 0.45,
-        shortTag: '快产蛋肥',
+        shortTag: '24小时 · 产蛋集肥',
     },
     {
         id: 'ash_rabbit',
@@ -83,12 +83,12 @@ export const LIVESTOCK_CATALOG = Object.freeze([
         buyCost: { food: 4, wood: 5 },
         maxCount: 4,
         dailyFeed: 1,
-        cycleSlots: 5,
+        cycleSlots: 6, // 每 1.5 天（36 小时）
         yieldResource: 'food',
         yieldPerHead: 3,
         manurePerCycle: 2,
         predatorRisk: 0.5,
-        shortTag: '肉量充沛',
+        shortTag: '36小时 · 肉量充沛',
     },
     {
         id: 'wasteland_goat',
@@ -96,13 +96,13 @@ export const LIVESTOCK_CATALOG = Object.freeze([
         buyCost: { food: 6, wood: 8, scrap: 3 },
         maxCount: 2,
         dailyFeed: 2,
-        cycleSlots: 6,
+        cycleSlots: 8, // 每 2 天（48 小时）
         yieldResource: 'food',
-        yieldPerHead: 5,
+        yieldPerHead: 6,
         moraleBonus: 2,
         manurePerCycle: 4,
         predatorRisk: 0.35,
-        shortTag: '产奶重肥',
+        shortTag: '48小时 · 产奶重肥',
     },
 ]);
 
@@ -255,12 +255,13 @@ export function advanceHomesteadBySlots(state, slots = 1) {
 
     for (const bed of Object.values(hs.beds)) {
         if (!bed || !bed.cropId) continue;
+        if (bed.zoneId && state?.zones?.byId?.[bed.zoneId] && !state.zones.byId[bed.zoneId].unlocked) continue;
         const def = getCropDef(bed.cropId);
         if (!def) continue;
-        // 水分自然流失
-        bed.moisture = Math.max(0, Math.round((bed.moisture ?? 60) - delta * (8 + def.waterNeed * 4)));
+        // 水分自然流失（按 2~4 天作物周期校准：约 26%~34%/日，两天一浇水即可稳健生长，久旱 4 天以上枯死）
+        bed.moisture = Math.max(0, Math.round((bed.moisture ?? 70) - delta * (4.5 + def.waterNeed * 2)));
         if (bed.moisture <= 10) {
-            bed.health = Math.max(0, Math.round((bed.health ?? 100) - delta * 14));
+            bed.health = Math.max(0, Math.round((bed.health ?? 100) - delta * 8));
             if (bed.health <= 0) {
                 bed.cropId = null;
                 bed.progressSlots = 0;
@@ -269,16 +270,17 @@ export function advanceHomesteadBySlots(state, slots = 1) {
                 continue;
             }
         }
-        const moistureFactor = bed.moisture >= 40 ? 1 : (bed.moisture >= 15 ? 0.55 : 0.15);
+        const moistureFactor = bed.moisture >= 35 ? 1 : (bed.moisture >= 15 ? 0.6 : 0.2);
         const fertFactor = bed.fertilized ? 1.25 : 1;
         bed.progressSlots = Math.min(def.growSlots, Math.round(((bed.progressSlots || 0) + delta * moistureFactor * fertFactor) * 100) / 100);
     }
 
     for (const pen of Object.values(hs.pens)) {
         if (!pen || !pen.speciesId || (Number(pen.count) || 0) <= 0) continue;
+        if (pen.zoneId && state?.zones?.byId?.[pen.zoneId] && !state.zones.byId[pen.zoneId].unlocked) continue;
         const def = getLivestockDef(pen.speciesId);
         if (!def) continue;
-        pen.hygiene = Math.max(0, Math.round((pen.hygiene ?? 80) - delta * (6 + pen.count * 2)));
+        pen.hygiene = Math.max(0, Math.round((pen.hygiene ?? 80) - delta * (3.5 + pen.count * 1.2)));
         if (pen.hygiene <= 15 && !pen.sick) {
             pen.sick = true;
             events.push(`${pen.label}粪污堆积过久，${def.name}出现畜疫征兆，急需清粪！`);
@@ -308,6 +310,7 @@ export function applyHomesteadDisasterImpact(state, { disasterKind = 'acid_rain'
         const hasCampTarp = prepSet.has('acid_tarps') || prepSet.has('thermal_curtains');
         for (const bed of Object.values(hs.beds)) {
             if (!bed || !bed.cropId) continue;
+            if (bed.zoneId && state?.zones?.byId?.[bed.zoneId] && !state.zones.byId[bed.zoneId].unlocked) continue;
             const def = getCropDef(bed.cropId);
             if (!def) continue;
             const protectedBed = Boolean(bed.tarpCovered || hasCampTarp);
@@ -330,6 +333,7 @@ export function applyHomesteadDisasterImpact(state, { disasterKind = 'acid_rain'
         const hasCampPerimeter = prepSet.has('fuel_barrels') || prepSet.has('perimeter_flares') || prepSet.has('barricade_spikes');
         for (const pen of Object.values(hs.pens)) {
             if (!pen || !pen.speciesId || (Number(pen.count) || 0) <= 0) continue;
+            if (pen.zoneId && state?.zones?.byId?.[pen.zoneId] && !state.zones.byId[pen.zoneId].unlocked) continue;
             const def = getLivestockDef(pen.speciesId);
             if (pen.guarded || hasCampPerimeter) {
                 pen.guarded = false; // 护栏经受一次冲击耗损

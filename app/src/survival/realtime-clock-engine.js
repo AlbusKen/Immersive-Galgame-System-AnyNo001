@@ -25,20 +25,63 @@ export function formatDurationMmSs(ms) {
     return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
+// 24 小时游戏时计换算：4 时段 = 24 小时（清晨 06:00 → 正午 12:00 → 黄昏 18:00 → 深夜 00:00 → 次日 06:00）
+// 默认 8 分钟 = 1 游戏日，即现实每 1 秒 = 游戏 3 分钟，每 20 秒 = 游戏 1 小时。
+export function computeGameClock24h(clock = {}, subSlotRatio = 0) {
+    const day = Math.max(1, Number(clock?.day) || 1);
+    const rawSlot = Number.isInteger(clock?.slot)
+        ? clock.slot
+        : (Number.isInteger(clock?.slotIndex) ? clock.slotIndex : 0);
+    const slot = ((rawSlot % SLOTS_PER_DAY) + SLOTS_PER_DAY) % SLOTS_PER_DAY;
+    const ratio = clamp(Number(subSlotRatio) || 0, 0, 0.9999);
+    const dayFraction = (slot + ratio) / SLOTS_PER_DAY; // 0.0 (06:00) .. 1.0 (次日 06:00)
+    const elapsedGameMin = Math.floor(dayFraction * 1440);
+    const minutesOfDay = (6 * 60 + elapsedGameMin) % 1440;
+    const hour = Math.floor(minutesOfDay / 60);
+    const minute = minutesOfDay % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    const hhmm = `${pad(hour)}:${pad(minute)}`;
+    const phaseKey = slot === 0 ? 'morning' : (slot === 1 ? 'noon' : (slot === 2 ? 'dusk' : 'night'));
+    const phaseLabel = hour >= 5 && hour < 11
+        ? '清晨'
+        : (hour >= 11 && hour < 17 ? '正午' : (hour >= 17 && hour < 21 ? '黄昏' : '深夜'));
+    // 表盘角度：06:00 为 0deg，顺时针一圈 360deg 走完 24 小时
+    const dialDeg = Math.round(dayFraction * 360);
+    const dayProgressPct = Math.round(dayFraction * 1000) / 10;
+    return {
+        day,
+        slot,
+        hour,
+        minute,
+        hhmm,
+        phaseKey,
+        phaseLabel,
+        dialDeg,
+        dayProgressPct,
+        dayFraction,
+    };
+}
+
 export function formatSlotsAndRealTime(slots, dayMs = DEFAULT_REALTIME_DAY_MS) {
     const safeSlots = Math.max(0, Number(slots) || 0);
     const slotMs = clampRealtimeDayMs(dayMs) / SLOTS_PER_DAY;
-    const wholeSlots = Math.ceil(safeSlots - 1e-6);
-    const days = Math.floor(wholeSlots / SLOTS_PER_DAY);
-    const remSlots = wholeSlots % SLOTS_PER_DAY;
-    const gameText = days > 0
-        ? (remSlots > 0 ? `${days}天 ${remSlots}时段` : `${days}整天`)
-        : `${remSlots}时段`;
+    const totalHours = Math.round(safeSlots * 6 * 10) / 10;
+    const days = Math.floor(totalHours / 24);
+    const remHours = Math.round((totalHours - days * 24) * 10) / 10;
+    let gameText;
+    if (days > 0) {
+        gameText = remHours > 0 ? `${days}天${remHours}小时` : `${days}天`;
+    } else if (totalHours >= 1) {
+        gameText = `${totalHours}小时`;
+    } else {
+        gameText = `${Math.max(15, Math.round(totalHours * 60))}分钟`;
+    }
     const realText = formatDurationMmSs(safeSlots * slotMs);
     return {
         slots: safeSlots,
         days,
-        remSlots,
+        remSlots: Math.ceil(safeSlots) % SLOTS_PER_DAY,
+        totalHours,
         gameText,
         realText,
         realMs: Math.round(safeSlots * slotMs),

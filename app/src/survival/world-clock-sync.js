@@ -5,14 +5,14 @@
 // 4. 统一管理「现实时间 ↔ 游戏日」换算比例（默认 10 分钟 = 1 游戏日，即 2 分 30 秒 = 1 个时段，支持自由切换）。
 // 严禁导入 visual / host / core。
 
-export const REALTIME_DAY_MS_STORAGE_KEY = 'igs_surv_realtime_day_ms_v1';
+export const REALTIME_DAY_MS_STORAGE_KEY = 'igs_surv_realtime_day_ms_v2';
 export const UTC_ANCHOR_STORAGE_KEY = 'igs_surv_utc_sync_anchor_v1';
 
-export const DEFAULT_REALTIME_DAY_MS = 10 * 60 * 1000; // 默认：现实 10 分钟 = 游戏 1 整天（150 秒 / 时段）
+export const DEFAULT_REALTIME_DAY_MS = 8 * 60 * 1000; // 默认：现实 8 分钟 = 游戏 1 整天（24 小时；120 秒 / 时段；1 秒 = 3 游戏分钟）
 export const REALTIME_DAY_MS_PRESETS = Object.freeze([
     { id: 'fast', label: '4 分钟 / 天', dayMs: 4 * 60 * 1000 },
-    { id: 'brisk', label: '8 分钟 / 天', dayMs: 8 * 60 * 1000 },
-    { id: 'standard', label: '10 分钟 / 天', dayMs: 10 * 60 * 1000 },
+    { id: 'standard', label: '8 分钟 / 天', dayMs: 8 * 60 * 1000 },
+    { id: 'relaxed', label: '10 分钟 / 天', dayMs: 10 * 60 * 1000 },
     { id: 'slow', label: '15 分钟 / 天', dayMs: 15 * 60 * 1000 },
 ]);
 

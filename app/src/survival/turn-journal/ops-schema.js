@@ -502,6 +502,15 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'building-use': {
+        allowed: ['v', 'op', 'lotId', 'actionId', 'targetSurvivorId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (!isNonEmptyString(raw.actionId, 48)) return 'actionId';
+            if (raw.targetSurvivorId !== undefined && !isNonEmptyString(raw.targetSurvivorId, 64)) return 'targetSurvivorId';
+            return null;
+        },
+    },
 });
 
 export const SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
