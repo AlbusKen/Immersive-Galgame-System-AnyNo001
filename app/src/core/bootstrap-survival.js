@@ -30,10 +30,15 @@ import { createCampEventDirector } from '../survival/camp-event-director.js';
 import { createCampChatterDirector } from '../survival/camp-chatter-director.js';
 import { createWorldClockSync } from '../survival/world-clock-sync.js';
 import {
+    buildCustomEventSecondaryMessages,
     buildImmersiveEventOpeningPrompt,
     buildImmersiveEventOutcomePrompt,
     createCampEventRunner,
+    extractOutcomeNarrativeExcerpt,
+    parseCustomEventSecondaryResult,
+    resolvePresetChoicePayload,
 } from '../survival/camp-event-runner.js';
+import { getOutcomeIllustrationSpec } from '../visual/survival/camp-panel-icons.js';
 import { buildCombatTacticalPackage } from '../survival/tactical-check-engine.js';
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
@@ -1020,6 +1025,7 @@ export function bootstrapIGS(options = {}) {
                     const ready = campEventRunner.markOpeningReady({
                         eventId: started.eventId,
                         linkedEventId: linkId,
+                        linkedChoices: Array.isArray(targetEv?.choices) ? targetEv.choices : null,
                         staged: true,
                         openingInput: openingPrompt,
                         openingBody: previewRes.body,
@@ -1065,6 +1071,7 @@ export function bootstrapIGS(options = {}) {
                 const ready = campEventRunner.markOpeningReady({
                     eventId: started.eventId,
                     linkedEventId: linkId,
+                    linkedChoices: Array.isArray(targetEv?.choices) ? targetEv.choices : null,
                     turnId: res.headTurnId || matchedTurn?.turnId || null,
                     ordinal: Number.isInteger(matchedTurn?.ordinal) ? matchedTurn.ordinal : (freshSnap?.turns?.length || 1),
                     bodyText: matchedTurn?.body || '',
@@ -1090,28 +1097,384 @@ export function bootstrapIGS(options = {}) {
         return run;
     }
 
-    async function submitImmersiveCampEventOutcome(action) {
-        const cur = campEventRunner.getState();
-        if (!cur || !action) return { ok: false, reason: 'no-active-immersive-event' };
+    function formatPresetEffectsChips(effects = {}, cost = {}) {
+        const RES_CN = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
+        const CRAFT_CN = { frag_grenade: '废土破片雷', caltrops: '铁蒺藜阵', stim_shot: '肾上腺素针', smoke_bomb: '烟雾遮蔽弹' };
+        const chips = [];
+        for (const [k, raw] of Object.entries(cost || {})) {
+            const amt = Math.round(Number(raw) || 0);
+            if (amt > 0) chips.push({ label: `${RES_CN[k] || k} -${amt}`, tone: 'bad' });
+        }
+        for (const [k, raw] of Object.entries(effects?.resources || {})) {
+            const delta = Math.round(Number(raw) || 0);
+            if (delta !== 0) chips.push({ label: `${RES_CN[k] || k} ${delta > 0 ? `+${delta}` : delta}`, tone: delta > 0 ? 'good' : 'bad' });
+        }
+        const mDelta = Math.round(Number(effects?.morale) || 0);
+        if (mDelta !== 0) chips.push({ label: `士气 ${mDelta > 0 ? `+${mDelta}` : mDelta}`, tone: mDelta > 0 ? 'good' : 'bad' });
+        const fDelta = Math.round(Number(effects?.favorDelta) || 0);
+        if (fDelta !== 0) chips.push({ label: `同伴好感 ${fDelta > 0 ? `+${fDelta}` : fDelta}`, tone: fDelta > 0 ? 'good' : 'bad' });
+        const allF = Math.round(Number(effects?.allMemberFavorDelta) || 0);
+        if (allF !== 0) chips.push({ label: `全员好感 ${allF > 0 ? `+${allF}` : allF}`, tone: allF > 0 ? 'good' : 'bad' });
+        const rw = Math.round(Number(effects?.raidWeaken) || 0);
+        if (rw > 0) chips.push({ label: `下次袭击威胁 -${rw}`, tone: 'good' });
+        if (effects?.craftItem) chips.push({ label: `战术包 +${CRAFT_CN[effects.craftItem] || effects.craftItem}`, tone: 'good' });
+        return chips;
+    }
+
+    function buildOutcomeChipsFromImpact(impactText, fallbackEffects = null, fallbackCost = null) {
+        const parts = String(impactText || '')
+            .split(/[、·，,]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        if (parts.length) {
+            return parts.map((text) => ({
+                label: text,
+                tone: /威胁\s*[-－]/.test(text)
+                    ? 'good'
+                    : (/-[0-9]|受损|失|伤|降|无功/.test(text)
+                        ? 'bad'
+                        : (/\+[0-9]|回暖|稳|获|增|线索/.test(text) ? 'good' : 'accent')),
+            }));
+        }
+        return formatPresetEffectsChips(fallbackEffects, fallbackCost);
+    }
+
+    function buildOutcomeChipsFromSettlementLines(lines = []) {
+        const chips = [];
+        const detailLines = [];
+        for (const ln of Array.isArray(lines) ? lines : []) {
+            const text = String(ln?.text || '').trim();
+            if (!text) continue;
+            if (ln.kind === 'clue') {
+                detailLines.push(text);
+                chips.push({ label: '威胁情报 +1', tone: 'good' });
+            } else if (ln.kind === 'incident') {
+                detailLines.push(text);
+                chips.push({ label: text, tone: 'bad' });
+            } else {
+                const isNeg = /-[0-9]|下降|微降|大降|骤降|减少|受损/.test(text);
+                const isPos = /\+[0-9]|上升|微涨|大涨|飙升|回升|增加/.test(text);
+                chips.push({ label: text, tone: isNeg ? 'bad' : (isPos ? 'good' : 'accent') });
+            }
+        }
+        return { chips, detailLines };
+    }
+
+    function presentEventOutcomeModal(rawPayload) {
+        if (!rawPayload || typeof rawPayload !== 'object') return;
+        const art = getOutcomeIllustrationSpec({
+            kind: rawPayload.kind || 'event',
+            title: `${rawPayload.title || ''} ${rawPayload.outcomeText || ''}`,
+        });
+        const modal = {
+            ...rawPayload,
+            imageUrl: rawPayload.imageUrl || art.url,
+            imagePosition: rawPayload.imagePosition || art.focalPos,
+        };
+        const campOpenNow = Boolean(campPanel?.getState?.()?.open);
+        if (campOpenNow && typeof campPanel?.showEventOutcomeModal === 'function') {
+            survivalIgsHud?.dismissOutcomeModal?.();
+            campPanel.showEventOutcomeModal(modal);
+            return;
+        }
+        if (typeof survivalIgsHud?.showOutcomeModal === 'function') {
+            survivalIgsHud.showOutcomeModal({
+                ...modal,
+                onClose: () => {
+                    if (modal.immersiveEventId) campEventRunner.completeEvent(modal.immersiveEventId);
+                },
+                onOpenStory: async () => {
+                    const curIm = campEventRunner.getState();
+                    if (modal.immersiveEventId && curIm && curIm.eventId === modal.immersiveEventId && curIm.phase === 'outcome-ready') {
+                        await openImmersiveCampEvent('outcome');
+                    } else if (Number.isInteger(modal.storyOutcomeOrdinal) && modal.storyOutcomeOrdinal >= 1) {
+                        if (modal.immersiveEventId) campEventRunner.completeEvent(modal.immersiveEventId);
+                        await publicApi?.openViewerFromMessage?.(modal.storyOutcomeOrdinal, 'web', { skipTitle: true });
+                    }
+                },
+            });
+        }
+    }
+
+    async function runSecondaryCustomOutcome({ cur, linkedEv, action, preview, scope }) {
+        if (!secondaryLlm || typeof secondaryLlm.request !== 'function') {
+            return { ok: false, reason: 'secondary-llm-unavailable' };
+        }
+        const messages = buildCustomEventSecondaryMessages({
+            event: cur,
+            linkedEvent: linkedEv,
+            actionText: action?.text || action?.label || '',
+            state: preview,
+        });
+        const secRes = await secondaryLlm.request({ messages }, {
+            presetName: readSecondaryPresetName(),
+            leaseKey: 'camp-custom-event',
+            max_tokens: 2048,
+        });
+        const rawText = String(typeof secRes === 'string' ? secRes : (secRes?.text || secRes?.content || '')).trim();
+        const parsed = parseCustomEventSecondaryResult(rawText, {
+            event: cur,
+            actionText: action?.text || action?.label || '',
+            campResources: preview?.camp?.resources || null,
+            hasNpc: Boolean(linkedEv?.npcId),
+        });
+        if (!parsed.ok) return parsed;
+
+        const effectiveScope = scope || await resolveCurrentDraftScope();
+        let matchedChr = null;
+        if (linkedEv && linkedEv.status === 'active' && effectiveScope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+            const customChoiceId = `custom_ai_${Date.now().toString(36).slice(-4)}`;
+            await draftsStore.enqueueOp(effectiveScope, {
+                v: 1,
+                op: 'event-resolve',
+                eventId: linkedEv.id,
+                choiceId: customChoiceId,
+                presetChoice: {
+                    id: customChoiceId,
+                    label: String(action?.label || action?.text || '自定义处置').trim().slice(0, 48),
+                    desc: String(action?.text || '').trim().slice(0, 180),
+                    outcomeText: parsed.outcomeText,
+                    cost: {},
+                    effects: parsed.effects || {},
+                },
+            }, { source: 'immersive-event-custom-ai' }).catch(() => {});
+            const afterView = await publicApi.replayCampWithDrafts({ force: true }).catch(() => null);
+            const chrs = Array.isArray(afterView?.preview?.chronicles) ? afterView.preview.chronicles : [];
+            matchedChr = chrs.find((c) => c && c.id === `chr_ev_res_${linkedEv.id}_${customChoiceId}`)
+                || [...chrs].reverse().find((c) => c && cur.title && String(c.title || '').includes(cur.title))
+                || null;
+        } else if (effectiveScope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+            const day = Number(preview?.clock?.day) || cur.day || 1;
+            const chipsText = formatPresetEffectsChips(parsed.effects, {}).map((c) => c.label).join('、') || '动态推演落定';
+            await draftsStore.enqueueOp(effectiveScope, {
+                v: 1,
+                op: 'chronicle-add',
+                chronicleId: `chr_im_custom_${cur.eventId}_${Date.now().toString(36).slice(-4)}`,
+                kind: 'event',
+                title: `第${day}天·处置「${String(cur.badgeLabel || cur.title || '营地事件').slice(0, 24)}」`,
+                overview: `面对「${cur.title}」，营长采取自定义行动「${String(action?.text || action?.label || '').slice(0, 48)}」。`,
+                details: parsed.outcomeText,
+                impact: chipsText,
+                summary: `【第${day}天｜动态推演】${cur.title}：${parsed.outcomeText}`.slice(0, 460),
+                participants: cur.npcName ? [cur.npcName] : [],
+                location: preview?.camp?.name || '据点',
+                outcome: 'resolved',
+                tags: ['自定义行动', '营地事件'],
+            }, { source: 'immersive-event-custom-ai' }).catch(() => {});
+        }
+
+        const detailLines = [];
+        const activeThreat = preview?.threat?.active;
+        if (parsed.clueText && activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < (activeThreat.maxIntel || 3)
+            && effectiveScope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+            await draftsStore.enqueueOp(effectiveScope, {
+                v: 1,
+                op: 'threat-clue',
+                threatId: activeThreat.id,
+                channel: 'custom-event',
+                clueKey: `custom_ev:${activeThreat.id}:${cur.eventId}`,
+                sourceName: cur.badgeLabel || cur.title || '现场处置',
+                text: parsed.clueText,
+            }, { source: 'immersive-event-custom-ai' }).catch(() => {});
+            detailLines.push(`查获威胁线索：${parsed.clueText}`);
+        }
+
+        campEventRunner.completeEvent(cur.eventId);
+        try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+        const chips = buildOutcomeChipsFromImpact(matchedChr?.impact, parsed.effects, {});
+        if (detailLines.length && !chips.some((c) => /线索|情报/.test(c.label))) {
+            chips.push({ label: '威胁情报 +1', tone: 'good' });
+        }
+        const art = getOutcomeIllustrationSpec({
+            kind: linkedEv?.kind || 'event',
+            title: `${cur.title || ''} ${parsed.outcomeText}`,
+        });
+        const outcomeModal = {
+            kind: linkedEv?.kind || 'event',
+            title: cur.title || linkedEv?.title || '营地事件',
+            badgeLabel: parsed.badgeLabel || '动态推演落定',
+            badgeTone: parsed.tone || 'good',
+            subtitle: `自定义行动 · ${String(action?.text || action?.label || '').trim().slice(0, 36)}`,
+            imageUrl: art.url,
+            imagePosition: art.focalPos,
+            outcomeText: parsed.outcomeText,
+            detailLines,
+            chips: chips.length ? chips : [{ label: '现场处置已尘埃落定', tone: 'good' }],
+        };
+        presentEventOutcomeModal(outcomeModal);
+        return { ok: true, mode: 'custom-secondary', outcomeModal, event: cur };
+    }
+
+    async function submitImmersiveCampEventOutcome(action, { linkedEventOverride = null, preferSecondary = false } = {}) {
+        if (!action) return { ok: false, reason: 'missing-event-action' };
         const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? await publicApi.replayCampWithDrafts()
             : null;
         const preview = view?.ok ? view.preview : null;
+        let cur = campEventRunner.getState();
 
-        // 1. 立即关闭 IGS 并回到据点，主角棋子锚定现场锁定显示「▶ 处理中…」，绝不让玩家在 IGS 里干等！
+        // 若从据点事件弹窗直接提交自定义动作且尚未进入 IGS 开篇，直接为该事件建档进入 AI 动态处理态
+        if (action.kind === 'custom' && linkedEventOverride && (!cur || cur.linkedEventId !== linkedEventOverride.id)) {
+            cur = campEventRunner.beginCustomProcessingForEvent({
+                linkedEvent: linkedEventOverride,
+                action,
+                day: preview?.clock?.day || 1,
+            });
+        }
+        if (!cur) return { ok: false, reason: 'no-active-immersive-event' };
+
+        const linkedEv = (cur.linkedEventId && preview?.events?.byId?.[cur.linkedEventId]) || linkedEventOverride || null;
+
+        // ============================================================
+        // 分支 A：预选项（kind !== 'custom'）—— 0ms 即时预制结果结算 + 主界面插图弹窗（绝不慢速重调 AI！）
+        // ============================================================
+        if (action.kind !== 'custom') {
+            const preset = resolvePresetChoicePayload({
+                event: cur,
+                action,
+                linkedEvent: linkedEv,
+                campResources: preview?.camp?.resources || null,
+            });
+            const scope = view?.scope || await resolveCurrentDraftScope();
+            let resolvedEv = null;
+            let matchedChr = null;
+
+            if (linkedEv && linkedEv.status === 'active' && scope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+                const opPayload = {
+                    v: 1,
+                    op: 'event-resolve',
+                    eventId: linkedEv.id,
+                    choiceId: preset.choiceId,
+                    ...(preset.presetChoice ? { presetChoice: preset.presetChoice } : {}),
+                    ...(preset.outcomeTextOverride ? { outcomeTextOverride: preset.outcomeTextOverride } : {}),
+                };
+                const prevRejCount = Array.isArray(view?.pendingRejected) ? view.pendingRejected.length : 0;
+                const enq = await draftsStore.enqueueOp(scope, opPayload, { source: 'immersive-event-preset' });
+                if (!enq || enq.ok === false) {
+                    try { globalObject?.toastr?.warning?.(enq?.message || enq?.reason || '该选项暂不可执行', '无法执行'); } catch { /* ignore */ }
+                    return enq || { ok: false, reason: 'preset-enqueue-failed' };
+                }
+                const afterView = await publicApi.replayCampWithDrafts({ force: true }).catch(() => null);
+                const nextRej = Array.isArray(afterView?.pendingRejected) ? afterView.pendingRejected : [];
+                if (nextRej.length > prevRejCount) {
+                    const added = nextRej.slice(prevRejCount);
+                    const rej = [...added].reverse().find((r) => r && r.op?.op === 'event-resolve') || added[added.length - 1];
+                    if (rej) {
+                        if (enq.id) await draftsStore.removeOp(scope, enq.id).catch(() => {});
+                        try { globalObject?.toastr?.warning?.(rej.message || rej.reason || '物资不足或条件未满足', '无法执行'); } catch { /* ignore */ }
+                        return { ok: false, reason: rej.reason || 'preset-rejected', message: rej.message };
+                    }
+                }
+                resolvedEv = afterView?.preview?.events?.byId?.[linkedEv.id] || null;
+                const chrs = Array.isArray(afterView?.preview?.chronicles) ? afterView.preview.chronicles : [];
+                matchedChr = chrs.find((c) => c && (c.id === `chr_ev_res_${linkedEv.id}_${preset.choiceId}` || c.id === `chr_ev_${linkedEv.id}`))
+                    || [...chrs].reverse().find((c) => c && cur.title && String(c.title || '').includes(cur.title))
+                    || null;
+            } else if (scope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+                // 独立沉浸事件（无关联地图特殊事件）：记入编年史留档
+                const day = Number(preview?.clock?.day) || cur.day || 1;
+                const chipsText = formatPresetEffectsChips(preset.effects, preset.cost).map((c) => c.label).join('、') || '稳妥处置';
+                await draftsStore.enqueueOp(scope, {
+                    v: 1,
+                    op: 'chronicle-add',
+                    chronicleId: `chr_im_preset_${cur.eventId}_${Date.now().toString(36).slice(-4)}`,
+                    kind: 'event',
+                    title: `第${day}天·处置「${String(cur.badgeLabel || cur.title || '营地事件').slice(0, 24)}」`,
+                    overview: `面对「${cur.title}」，营长选择「${preset.label}」。`,
+                    details: preset.outcomeText,
+                    impact: chipsText,
+                    summary: `【第${day}天｜事件预制结果】${cur.title} → 「${preset.label}」：${preset.outcomeText}`.slice(0, 460),
+                    participants: cur.npcName ? [cur.npcName] : [],
+                    location: preview?.camp?.name || '据点',
+                    outcome: 'resolved',
+                    tags: ['预选决断', '营地事件'],
+                }, { source: 'immersive-event-preset' }).catch(() => {});
+            }
+
+            campEventRunner.completeEvent(cur.eventId);
+            survivalIgsHud?.setEventStageOverlay?.(null);
+
+            const chk = resolvedEv?.checkOutcome || null;
+            const chips = buildOutcomeChipsFromImpact(matchedChr?.impact, preset.effects, preset.cost);
+            const detailLines = [];
+            if (chk?.clueUnlocked && chk.clueText) {
+                detailLines.push(`查获威胁线索：${chk.clueText}`);
+            }
+            const outcomeText = String(resolvedEv?.outcomeText || preset.outcomeText || '').trim();
+            const art = getOutcomeIllustrationSpec({
+                kind: linkedEv?.kind || 'event',
+                title: `${cur.title || ''} ${linkedEv?.summary || ''} ${outcomeText}`,
+            });
+            const badgeLabel = chk
+                ? chk.outcomeBadge
+                : (preset.intelAdvantage ? '先手破局' : '处置落定');
+            const badgeTone = chk
+                ? (chk.passed ? 'good' : 'bad')
+                : (chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good') ? 'accent' : 'good');
+            const outcomeModal = {
+                kind: linkedEv?.kind || 'event',
+                title: cur.title || linkedEv?.title || '营地事件',
+                badgeLabel,
+                badgeTone,
+                subtitle: `预选决断 · ${preset.label}`,
+                imageUrl: art.url,
+                imagePosition: art.focalPos,
+                outcomeText,
+                detailLines,
+                chips: chips.length ? chips : [{ label: '事态已落定', tone: 'good' }],
+            };
+
+            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+            const openCampRes = await campPanel?.open?.({ primaryMode: true, outcomeModal }).catch(() => ({ ok: false }));
+            if (openCampRes && openCampRes.ok !== false && campPanel?.getState?.()?.open) {
+                campPanel.showEventOutcomeModal?.(outcomeModal);
+            } else {
+                presentEventOutcomeModal(outcomeModal);
+            }
+            try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            return { ok: true, mode: 'preset', outcomeModal, event: resolvedEv || cur };
+        }
+
+        // ============================================================
+        // 分支 B：自定义动作（kind === 'custom'）—— AI 动态推演结果 + 完成后自动弹窗（并可一键查看完整剧情）
+        // ============================================================
         survivalIgsHud?.setEventStageOverlay?.(null);
         try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
-        campEventRunner.beginProcessingOutcome({ eventId: cur.eventId, action });
+        if (cur.phase !== 'processing') {
+            campEventRunner.beginProcessingOutcome({ eventId: cur.eventId, action });
+        }
         try { await campPanel?.open?.({ primaryMode: true }); } catch { /* ignore */ }
         try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+        try {
+            globalObject?.toastr?.info?.(
+                `主角正在按你的方案现场处置「${cur.title}」，AI 动态推演完成后将自动弹出结果报告…`,
+                '自定义行动推演中',
+            );
+        } catch { /* ignore */ }
 
         const outcomePrompt = buildImmersiveEventOutcomePrompt({
             event: cur,
             action,
             state: preview,
+            linkedEvent: linkedEv,
         });
         immersiveEventInFlight = true;
         try {
+            // 从据点事件弹窗直接触发自定义动作时，优先走轻量化副 API 快速动态推演（3~8s 出结果+插图弹窗，零 38 轮历史截断风险）
+            if (preferSecondary && secondaryLlm && typeof secondaryLlm.request === 'function') {
+                const secFast = await runSecondaryCustomOutcome({
+                    cur,
+                    linkedEv,
+                    action,
+                    preview,
+                    scope: view?.scope || null,
+                }).catch((err) => ({ ok: false, reason: 'secondary-exception', message: String(err?.message || err) }));
+                if (secFast && secFast.ok) {
+                    return secFast;
+                }
+                console.warn('[IGS Survival] secondary custom event eval failed, falling back to main zero-layer:', secFast);
+            }
+
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
             const canConcurrent = typeof globalObject?.AutoCardUpdaterAPI?.submitZeroLayerConcurrent === 'function';
             const res = await turnComposer.submitTurnQueued({
@@ -1122,23 +1485,94 @@ export function bootstrapIGS(options = {}) {
                 idleWaitMs: 180000,
             });
             if (!res || res.ok === false) {
+                // 若主模型在长上下文 <think> 中因长度截断或异常未闭合，无缝降级用副 API 完成动态推演并自动弹出插图结果窗！
+                if (!preferSecondary && secondaryLlm && typeof secondaryLlm.request === 'function') {
+                    console.warn('[IGS Survival] main custom event turn failed, falling back to secondaryLlm:', res);
+                    const secFallback = await runSecondaryCustomOutcome({
+                        cur,
+                        linkedEv,
+                        action,
+                        preview,
+                        scope: view?.scope || null,
+                    }).catch(() => null);
+                    if (secFallback && secFallback.ok) {
+                        return secFallback;
+                    }
+                }
                 const errMsg = res?.guidance || res?.message || res?.reason || '主AI 结算请求未完成';
                 campEventRunner.markOutcomeError({ eventId: cur.eventId, error: errMsg });
                 try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+                try { globalObject?.toastr?.error?.(errMsg, '动态推演中断'); } catch { /* ignore */ }
                 return res || { ok: false, reason: 'outcome-submit-failed' };
             }
             const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
-            const latestTurn = readLatestTurnFromSnapshot(freshSnap);
+            const matchedTurn = (res.headTurnId && Array.isArray(freshSnap?.turns))
+                ? (freshSnap.turns.find((t) => t && t.turnId === res.headTurnId) || readLatestTurnFromSnapshot(freshSnap))
+                : readLatestTurnFromSnapshot(freshSnap);
+            const outcomeOrdinal = Number.isInteger(matchedTurn?.ordinal)
+                ? matchedTurn.ordinal
+                : (freshSnap?.turns?.length || 1);
+            const bodyText = String(matchedTurn?.body || '');
             const ready = campEventRunner.markOutcomeReady({
                 eventId: cur.eventId,
-                turnId: res.headTurnId || latestTurn?.turnId || null,
-                ordinal: Number.isInteger(latestTurn?.ordinal) ? latestTurn.ordinal : (freshSnap?.turns?.length || 1),
-                bodyText: latestTurn?.body || '',
+                turnId: res.headTurnId || matchedTurn?.turnId || null,
+                ordinal: outcomeOrdinal,
+                bodyText,
             });
+
+            // 兜底防残留：若 AI 正文未输出 [surv:event-resolve|...]，主动落盘结案该地图事件避免死挂
+            let postView = await publicApi.replayCampWithDrafts({ force: true }).catch(() => null);
+            if (cur.linkedEventId && postView?.preview?.events?.byId?.[cur.linkedEventId]?.status === 'active') {
+                const postScope = postView?.scope || await resolveCurrentDraftScope();
+                if (postScope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+                    await draftsStore.enqueueOp(postScope, {
+                        v: 1,
+                        op: 'event-trigger',
+                        eventId: cur.linkedEventId,
+                        resolution: `自定义行动：${String(action.label || action.text || '亲自处理').slice(0, 48)}`,
+                    }, { source: 'immersive-event-custom-done' }).catch(() => {});
+                    postView = await publicApi.replayCampWithDrafts({ force: true }).catch(() => postView);
+                }
+            }
+
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
-            try { globalObject?.toastr?.success?.(`「${cur.title}」已处理完毕，点击地图高亮标即可进入 IGS 阅读结局！`, '事件结局就绪'); } catch { /* ignore */ }
-            return { ok: true, event: ready };
+            const { chips, detailLines } = buildOutcomeChipsFromSettlementLines(ready?.settlementLines || []);
+            const narrative = ready?.outcomeNarrative || extractOutcomeNarrativeExcerpt(bodyText, 340);
+            const hasBadOnly = chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good');
+            const art = getOutcomeIllustrationSpec({
+                kind: linkedEv?.kind || 'event',
+                title: `${cur.title || ''} ${narrative}`,
+            });
+            const outcomeModal = {
+                kind: linkedEv?.kind || 'event',
+                title: cur.title || linkedEv?.title || '营地事件',
+                badgeLabel: '动态推演落定',
+                badgeTone: hasBadOnly ? 'accent' : 'good',
+                subtitle: `自定义行动 · ${String(action.text || action.label || '').trim().slice(0, 36)}`,
+                imageUrl: art.url,
+                imagePosition: art.focalPos,
+                outcomeText: narrative,
+                detailLines,
+                chips: chips.length ? chips : [{ label: '现场处置已尘埃落定', tone: 'good' }],
+                storyOutcomeOrdinal: outcomeOrdinal,
+                immersiveEventId: cur.eventId,
+            };
+            presentEventOutcomeModal(outcomeModal);
+            return { ok: true, mode: 'custom', event: ready, outcomeModal };
         } catch (err) {
+            if (!preferSecondary && secondaryLlm && typeof secondaryLlm.request === 'function') {
+                console.warn('[IGS Survival] main custom event threw, falling back to secondaryLlm:', err);
+                const secFallback = await runSecondaryCustomOutcome({
+                    cur,
+                    linkedEv,
+                    action,
+                    preview,
+                    scope: view?.scope || null,
+                }).catch(() => null);
+                if (secFallback && secFallback.ok) {
+                    return secFallback;
+                }
+            }
             campEventRunner.markOutcomeError({ eventId: cur.eventId, error: String(err?.message || err) });
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
             return { ok: false, reason: 'outcome-exception', message: String(err?.message || err) };
@@ -1226,12 +1660,30 @@ export function bootstrapIGS(options = {}) {
                     };
                 }
             }
+            // 将营地关联事件的实时 cost / outcomeText 同步补全到 IGS 末页预选项上，确保物资校验与预制结果准确无误
+            const liveView = await publicApi?.replayCampWithDrafts?.().catch(() => null);
+            const liveEv = cur.linkedEventId ? liveView?.preview?.events?.byId?.[cur.linkedEventId] : null;
+            const liveLinkedChoices = Array.isArray(liveEv?.choices) ? liveEv.choices : [];
+            const enrichedChoices = (Array.isArray(cur.choices) ? cur.choices : []).map((ch) => {
+                const matched = (ch?.linkedChoiceId && liveLinkedChoices.find((lc) => lc && lc.id === ch.linkedChoiceId))
+                    || liveLinkedChoices.find((lc) => lc && lc.label && ch?.label && lc.label === ch.label)
+                    || null;
+                if (!matched) return ch;
+                return {
+                    ...ch,
+                    linkedChoiceId: matched.id,
+                    cost: ch.cost || (matched.cost ? { ...matched.cost } : null),
+                    effects: ch.effects || (matched.effects ? structuredClone(matched.effects) : null),
+                    check: ch.check || (matched.check ? structuredClone(matched.check) : null),
+                    presetOutcome: ch.presetOutcome || matched.outcomeText || '',
+                };
+            });
             survivalIgsHud?.setEventStageOverlay?.({
                 mode: 'opening',
                 eventId: cur.eventId,
                 title: cur.title,
                 targetOrdinal: Number.isInteger(openOrdinal) && openOrdinal >= 1 ? openOrdinal : null,
-                choices: cur.choices || [],
+                choices: enrichedChoices,
                 onSubmitAction: (action) => submitImmersiveCampEventOutcome(action),
             });
             // 先切换全屏阅读器加载新楼层，再关闭据点遮罩，彻底消除关闭瞬间闪现上一幕旧文案的问题！
@@ -1243,7 +1695,9 @@ export function bootstrapIGS(options = {}) {
             return openRes;
         }
         if (cur.phase === 'error' && cur.chosenAction) {
-            return submitImmersiveCampEventOutcome(cur.chosenAction);
+            return submitImmersiveCampEventOutcome(cur.chosenAction, {
+                preferSecondary: cur.chosenAction.kind === 'custom',
+            });
         }
         return { ok: false, reason: 'event-not-openable', phase: cur.phase };
     }
@@ -1266,6 +1720,10 @@ export function bootstrapIGS(options = {}) {
         onPregenerateImmersiveEvent: pregenerateImmersiveCampEvent,
         onOpenImmersiveEvent: openImmersiveCampEvent,
         onRetryImmersiveEvent: () => openImmersiveCampEvent('retry'),
+        onSubmitCustomEventAction: ({ event, text }) => submitImmersiveCampEventOutcome(
+            { kind: 'custom', choiceId: 'custom', label: String(text || '').trim().slice(0, 24), desc: '', text: String(text || '').trim() },
+            { linkedEventOverride: event || null, preferSecondary: true },
+        ),
         ...(Number.isFinite(options.eventPregenDelayMs) ? { eventPregenDelayMs: options.eventPregenDelayMs } : {}),
         turnComposer,
         readAcuTables: () => {

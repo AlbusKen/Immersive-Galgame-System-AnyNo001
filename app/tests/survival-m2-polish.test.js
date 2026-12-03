@@ -18,7 +18,17 @@ import {
 import { getBuildingUseView } from '../src/survival/building-use-engine.js';
 import { createDraftsStore, draftScopeKey } from '../src/survival/turn-journal/drafts-store.js';
 import { compactPendingDraftOps, createTurnComposer } from '../src/survival/turn-composer.js';
-import { createCampEventRunner } from '../src/survival/camp-event-runner.js';
+import {
+    buildCustomEventSecondaryMessages,
+    buildImmersiveEventOpeningPrompt,
+    createCampEventRunner,
+    extractOutcomeNarrativeExcerpt,
+    parseCustomEventSecondaryResult,
+    parseImmersiveEventOpening,
+    resolvePresetChoicePayload,
+} from '../src/survival/camp-event-runner.js';
+import { applyEventResolveOp, rollDailySpecialEvent } from '../src/survival/camp-events.js';
+import { createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { createCampEventDirector } from '../src/survival/camp-event-director.js';
 import { previewCampSkillCheck } from '../src/survival/camp-skill-check.js';
 import {
@@ -1285,4 +1295,215 @@ test('Established prologue camp never re-locks if sole companion dies, and IGS e
         .map((m) => `${m[1]},${m[2]}`);
     assert.equal(coords.length, 2);
     assert.notEqual(coords[0], coords[1], 'same-anchor event bubbles must stagger so lower bubble is never occluded');
+});
+
+test('Preset choices resolve immediately with pre-authored outcomes + modal, and custom actions render AI dynamic outcome modal', async () => {
+    const cfg = buildSampleSurvivalConfig();
+    const t1 = makeTurn(1, [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'preset-modal-test', protagonist: { name: '林野', occupation: '医生' } },
+    ], '旧砖窖生起火塘。');
+    const state = replayJournal([t1], cfg, { sessionId: 'sess-preset-modal' });
+    const ev = rollDailySpecialEvent(state, cfg, { sessionId: 'sess-preset-modal', day: 2, force: true });
+    assert.ok(ev && Array.isArray(ev.choices) && ev.choices.length >= 2, 'rolled static event has preset choices');
+    for (const ch of ev.choices) {
+        assert.ok(String(ch.outcomeText || '').trim().length >= 16, `static template choice ${ch.id} must have rich pre-authored outcomeText`);
+    }
+
+    // 1. 开篇预生提示词携带既有预选项，parseImmersiveEventOpening 完整解析 4 段预制结果且不截断 >96 字说明
+    const openingPrompt = buildImmersiveEventOpeningPrompt({ state, config: cfg, linkedEvent: ev });
+    assert.match(openingPrompt, /本事件既有预选项/, 'opening prompt forwards linkedEvent preset choices');
+    const longDesc = '凭已确认的踩点情报，断掉旧铁丝网的锈口做反打工工事，把废铁磨成尖桩埋进网外枯草（耗废铁3），趁对方站在闸口注意力全在谈判时先废掉他们的观察位，再回头谈价；这是唯一能真正削弱这趟踩点的机会，绝不能半途而废。';
+    assert.ok(longDesc.length > 100, 'fixture itself exceeds old 96-char limit');
+    const parsed = parseImmersiveEventOpening(
+        `[igs-scene:北侧闸口|黄昏|阴天]\n铁桶敲响。\n[surv:event-choices|${ev.title}|${ev.badgeLabel}|${ev.choices[0].label}::${longDesc}::你当场拍板压住阵脚，对方见势不妙狼狈撤退，营地防线士气大振。::废铁+3,士气+4|情报反制伏击::借情报先手设伏::尖桩瞬间刺穿潜伏斥候退路，对方仓皇逃窜并丢下补给箱。::废铁-2,士气+3,威胁-4]`,
+        { fallbackTitle: ev.title, linkedChoices: ev.choices },
+    );
+    assert.equal(parsed.choices.length, 2);
+    assert.equal(parsed.choices[0].linkedChoiceId, ev.choices[0].id, 'matches linkedEvent preset choice by label');
+    assert.ok(parsed.choices[0].desc.length > 100, 'desc > 96 chars is no longer prematurely clipped');
+    assert.match(parsed.choices[0].presetOutcome, /当场拍板压住阵脚/, 'parses pre-authored presetOutcome');
+    assert.equal(parsed.choices[1].intelAdvantage, true, 'detects intel advantage option');
+    assert.equal(parsed.choices[1].effects?.raidWeaken, 4, 'parses presetEffectsSpec raidWeaken');
+
+    // 2. 匹配关联预选项与内联 IGS 预选项（含旧缓存无 presetOutcome 选项）均可 0ms 确定性走 event-resolve 结算
+    const resolvedLinked = resolvePresetChoicePayload({
+        event: { title: ev.title, linkedEventId: ev.id },
+        action: parsed.choices[0],
+        linkedEvent: ev,
+        campResources: state.camp.resources,
+    });
+    assert.equal(resolvedLinked.matchedLinkedChoiceId, ev.choices[0].id);
+    assert.match(resolvedLinked.outcomeText, /当场拍板压住阵脚/);
+
+    const legacyCachedAction = {
+        kind: 'choice',
+        choiceId: 'imc_3',
+        label: '先钉住那三十米外的眼睛',
+        desc: '凭已确认的情报先手反制观察位（耗废铁2），削弱对方踩点',
+        intelAdvantage: true,
+    };
+    const resolvedInline = resolvePresetChoicePayload({
+        event: { title: ev.title, linkedEventId: ev.id },
+        action: legacyCachedAction,
+        linkedEvent: ev,
+        campResources: state.camp.resources,
+    });
+    assert.equal(resolvedInline.matchedLinkedChoiceId, null);
+    assert.ok(resolvedInline.presetChoice && resolvedInline.outcomeText.length >= 16);
+    const applyRes = applyEventResolveOp(state, cfg, {
+        v: 1,
+        op: 'event-resolve',
+        eventId: ev.id,
+        choiceId: resolvedInline.choiceId,
+        presetChoice: resolvedInline.presetChoice,
+    }, { sessionId: 'sess-preset-modal', turnId: 't_1', ordinal: 1 });
+    assert.equal(applyRes.ok, true, 'event-resolve accepts clamped inline presetChoice');
+    assert.equal(state.events.byId[ev.id].status, 'resolved');
+    assert.ok(state.camp.nextRaidWeaken > 0 || state.camp.morale !== 60, 'inline preset choice applies real game-state settlement');
+
+    // 3. extractOutcomeNarrativeExcerpt 干净剥离思考与标签供 AI 动态推演结果弹窗展示
+    const excerpt = extractOutcomeNarrativeExcerpt(
+        '<think>先想想怎么写</think>[igs-scene:北闸口|黄昏|阴天]\n[igs-char:老陶|警觉|他们退了！]\n两名探子见埋伏暴露，丢下铁桶缩回枯草深处。[surv:res|废铁|+2][surv:morale|+3][surv:event-resolve|ev_1|击退]',
+    );
+    assert.equal(excerpt.includes('<think>'), false);
+    assert.equal(excerpt.includes('[igs-'), false);
+    assert.equal(excerpt.includes('[surv:'), false);
+    assert.match(excerpt, /老陶：「他们退了！」/);
+    assert.match(excerpt, /丢下铁桶缩回枯草深处/);
+
+    // 4. CampPanel 与 SurvivalIgsHud 均支持插图结果弹窗（含预选结果与自定义 AI 动态推演结果 + 查看完整剧情按钮）
+    const dom = new JSDOM(`<!doctype html><html><body>
+      <div id="igs-overlay" class="open"><div id="igs-ctrl-bar"></div><div id="igs-bg"></div></div>
+    </body></html>`);
+    let capturedCustomAction = null;
+    let openedStoryOrdinal = null;
+    const stateForPanel = replayJournal([t1], cfg, { sessionId: 'sess-panel-modal' });
+    const activeEv = rollDailySpecialEvent(stateForPanel, cfg, { sessionId: 'sess-panel-modal', day: 2, force: true });
+    const panel = createCampPanel({
+        global: dom.window,
+        replayCampWithDrafts: async () => ({
+            ok: true,
+            config: cfg,
+            authoritative: stateForPanel,
+            preview: stateForPanel,
+            scope: { sessionId: 'sess-panel-modal', branchId: 'main', headTurnId: 't_1' },
+            snapshot: { status: 'published', turns: [t1] },
+            pendingItems: [],
+        }),
+        onOpenReader: ({ ordinal }) => { openedStoryOrdinal = ordinal; },
+        onSubmitCustomEventAction: async (payload) => { capturedCustomAction = payload; },
+    });
+    await panel.open({
+        primaryMode: true,
+        outcomeModal: {
+            kind: 'urgent',
+            title: activeEv.title,
+            badgeLabel: '先手破局',
+            badgeTone: 'good',
+            subtitle: '预选决断 · 亮枪驱离',
+            outcomeText: '枪口抵上铁丝网，两名斥候丢下铁桶抱头鼠窜。',
+            chips: [{ label: '废铁 +3', tone: 'good' }, { label: '士气 +4', tone: 'good' }],
+        },
+    });
+    const presetModal = dom.window.document.querySelector('[data-camp-event-outcome-modal="1"]');
+    assert.ok(presetModal, 'campPanel.open({ outcomeModal }) immediately displays illustrated preset outcome modal');
+    assert.match(presetModal.textContent, /枪口抵上铁丝网/);
+    assert.equal(presetModal.innerHTML.includes('<svg'), false, 'zero inline SVG in outcome modal');
+
+    // 显示 AI 动态推演结果弹窗（带「查看完整剧情 →」按钮）
+    panel.showEventOutcomeModal({
+        kind: 'urgent',
+        title: activeEv.title,
+        badgeLabel: '动态推演落定',
+        badgeTone: 'good',
+        subtitle: '自定义行动 · 设空城计惊退斥候',
+        outcomeText: excerpt,
+        chips: [{ label: '废铁 +2', tone: 'good' }],
+        storyOutcomeOrdinal: 9,
+    });
+    const storyBtn = dom.window.document.querySelector('[data-camp-action="open-outcome-story"]');
+    assert.ok(storyBtn, 'AI dynamic outcome modal shows button to open full IGS story');
+    storyBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(openedStoryOrdinal, 9, 'clicking open-outcome-story opens the generated AI outcome turn');
+
+    // 在据点事件弹窗直接输入自定义动作触发 AI 动态推演
+    dom.window.document.querySelector('[data-camp-action="close-event-outcome"]')?.click();
+    const bubbleBtn = dom.window.document.querySelector(`[data-camp-action="open-special-event"][data-event-id="${activeEv.id}"]`);
+    assert.ok(bubbleBtn, 'active special event bubble exists on camp map');
+    bubbleBtn.click();
+    const customInput = dom.window.document.querySelector('[data-camp-event-custom-input="1"]');
+    assert.ok(customInput, 'camp special event modal provides custom action input');
+    customInput.value = '拉响防空警报假装援军抵达';
+    customInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    dom.window.document.querySelector('[data-camp-action="resolve-special-event-custom"]')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(capturedCustomAction?.text, '拉响防空警报假装援军抵达');
+    panel.destroy();
+
+    // SurvivalIgsHud 也支持在玩家切离据点时直接弹出 AI 动态结果插图弹窗
+    let hudSubmittedChoice = null;
+    const hud = createSurvivalIgsHud({
+        global: dom.window,
+        replayCampWithDrafts: async () => ({ ok: true, authoritative: stateForPanel, preview: stateForPanel, snapshot: { status: 'published', turns: [t1] } }),
+    });
+    hud.setEventStageOverlay({
+        mode: 'opening',
+        eventId: 'imev_preset',
+        title: activeEv.title,
+        targetOrdinal: 1,
+        choices: parsed.choices,
+        onSubmitAction: async (act) => { hudSubmittedChoice = act; return { ok: true }; },
+    });
+    hud.setReaderLastPage(true, { messageId: 1 });
+    dom.window.document.querySelector('#igs-overlay #igs-survival-event-dock-slot [data-sh-action="pick-event-choice"]')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(hudSubmittedChoice?.kind, 'choice');
+    assert.equal(hudSubmittedChoice?.linkedChoiceId, ev.choices[0].id);
+    assert.match(hudSubmittedChoice?.presetOutcome || '', /当场拍板压住阵脚/);
+
+    hud.showOutcomeModal({
+        title: activeEv.title,
+        badgeLabel: '动态推演落定',
+        subtitle: '自定义行动 · 虚晃一枪',
+        outcomeText: excerpt,
+        chips: [{ label: '士气 +3', tone: 'good' }],
+        storyOutcomeOrdinal: 10,
+    });
+    const hudModal = dom.window.document.querySelector('[data-sh-outcome-modal="1"]');
+    assert.ok(hudModal, 'survivalIgsHud.showOutcomeModal displays illustrated modal when camp panel is closed');
+    assert.match(hudModal.textContent, /动态推演落定/);
+    hud.destroy();
+
+    // 5. 副 API 动态推演解析 + 多事件状态隔离（绝不把旧事件残留为 processing 串台）
+    const secMsgs = buildCustomEventSecondaryMessages({
+        event: { title: activeEv.title },
+        linkedEvent: activeEv,
+        actionText: '拿木棍擦掉地上粉笔箭头并布下响铃线',
+        state: stateForPanel,
+    });
+    assert.equal(secMsgs.length, 2);
+    assert.match(secMsgs[1].content, /拿木棍擦掉地上粉笔箭头/);
+    const secParsed = parseCustomEventSecondaryResult(
+        '<think>简短思考</think>```json\n{"badgeLabel":"反制得手","tone":"good","outcomeText":"你擦去地上的粉笔记号并在暗角拉上铜铃线，夜里摸近的探子踢响警铃后仓皇逃窜，留下两捆废铁。","effects":{"resources":{"scrap":2,"water":-99},"morale":3,"raidWeaken":3},"clueText":"对方习惯在旧井北侧做标记"}\n```',
+        { event: activeEv, actionText: '擦掉记号', campResources: { water: 1, scrap: 5 }, hasNpc: false },
+    );
+    assert.equal(secParsed.ok, true);
+    assert.equal(secParsed.badgeLabel, '反制得手');
+    assert.equal(secParsed.effects.resources.scrap, 2);
+    assert.equal(secParsed.effects.resources.water, -1, 'negative resource delta clamped to available stock');
+    assert.equal(secParsed.effects.raidWeaken, 3);
+    assert.equal(secParsed.clueText, '对方习惯在旧井北侧做标记');
+
+    // 验证多事件切换处理时 readyByEventId 不被 processing 污染，旧事件绝不残留「处理中」
+    const memMap = new Map();
+    const isoStorage = { getItem: (k) => (memMap.has(k) ? memMap.get(k) : null), setItem: (k, v) => memMap.set(k, String(v)), removeItem: (k) => memMap.delete(k) };
+    const isoRunner = createCampEventRunner({ storage: isoStorage, getScopeKey: () => 'iso|main' });
+    isoRunner.beginPregenerate({ linkedEventId: 'ev_1', stageOnly: true, title: '板车来客' });
+    isoRunner.markOpeningReady({ linkedEventId: 'ev_1', staged: true, openingBody: '[igs-scene:门口]\n来了。[surv:event-choices|板车来客|板车来客|迎接::说明::结果]' });
+    isoRunner.beginCustomProcessingForEvent({ linkedEvent: { id: 'ev_1', title: '板车来客' }, action: { text: '测试1' } });
+    isoRunner.markOutcomeError({ eventId: isoRunner.getState().eventId, error: '中断' });
+    isoRunner.beginCustomProcessingForEvent({ linkedEvent: { id: 'ev_2', title: '粉笔未干' }, action: { text: '测试2' } });
+    assert.equal(isoRunner.getEventState('ev_1')?.phase, 'opening-ready', 'switching to ev_2 must NOT leave ev_1 stuck in processing');
+    assert.equal(isoRunner.getEventState('ev_2')?.phase, 'processing');
 });

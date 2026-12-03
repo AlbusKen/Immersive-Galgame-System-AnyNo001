@@ -363,6 +363,7 @@ export function createCampPanel({
     onPregenerateImmersiveEvent = null,
     onOpenImmersiveEvent = null,
     onRetryImmersiveEvent = null,
+    onSubmitCustomEventAction = null,
     eventPregenDelayMs = 1800,
     turnComposer = null,
     readAcuTables = null,
@@ -389,7 +390,8 @@ export function createCampPanel({
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
-    let resolvedEventOutcome = null; // { kind, title, badgeLabel, badgeTone, subtitle, imageUrl, imagePosition, outcomeText, detailLines, chips }
+    const eventCustomDraftById = new Map();
+    let resolvedEventOutcome = null; // { kind, title, badgeLabel, badgeTone, subtitle, imageUrl, imagePosition, outcomeText, detailLines, chips, storyOutcomeOrdinal?, immersiveEventId? }
     let activeLeadBuildingUseTaskId = null;
     let activeLeadEventLockTaskId = null;
     let eventPregenTimer = null;
@@ -815,9 +817,18 @@ export function createCampPanel({
             root.setAttribute('data-primary', '0');
             root.addEventListener('click', handleClick);
             root.addEventListener('input', handleInput);
+            root.addEventListener('keydown', handleKeydown);
             (d.documentElement || d.body).appendChild(root);
         }
         return root;
+    }
+
+    function handleKeydown(event) {
+        if (event.key === 'Enter' && event.target?.matches?.('[data-camp-event-custom-input]')) {
+            event.preventDefault();
+            const btn = root?.querySelector?.('[data-camp-action="resolve-special-event-custom"]');
+            if (btn && !btn.disabled) btn.click();
+        }
     }
 
     function handleInput(event) {
@@ -829,6 +840,12 @@ export function createCampPanel({
         const topicEl = event.target?.closest?.('[data-camp-interact-topic]');
         if (topicEl && interactState) {
             interactState.customTopic = String(topicEl.value || '');
+            return;
+        }
+        const customEvEl = event.target?.closest?.('[data-camp-event-custom-input]');
+        if (customEvEl) {
+            const evId = customEvEl.getAttribute('data-event-id') || activeEventModalId || '';
+            if (evId) eventCustomDraftById.set(evId, String(customEvEl.value || ''));
         }
     }
 
@@ -1292,7 +1309,9 @@ export function createCampPanel({
             .filter(Boolean);
         const chips = impactParts.map((text) => ({
             label: text,
-            tone: /-[0-9]|受损|失|伤|降|无功/.test(text) ? 'bad' : (/\+[0-9]|回暖|稳|获|增|线索/.test(text) ? 'good' : 'accent'),
+            tone: /威胁\s*[-－]/.test(text)
+                ? 'good'
+                : (/-[0-9]|受损|失|伤|降|无功/.test(text) ? 'bad' : (/\+[0-9]|回暖|稳|获|增|线索/.test(text) ? 'good' : 'accent')),
         }));
         const detailLines = [];
         if (chk?.clueUnlocked && chk.clueText) {
@@ -1387,7 +1406,11 @@ export function createCampPanel({
                 return;
             }
             if (event.target?.hasAttribute?.('data-camp-event-outcome-modal')) {
+                const prevOut = resolvedEventOutcome;
                 resolvedEventOutcome = null;
+                if (prevOut?.immersiveEventId) {
+                    eventRunner?.completeEvent?.(prevOut.immersiveEventId);
+                }
                 renderCurrentView();
                 return;
             }
@@ -1977,8 +2000,27 @@ export function createCampPanel({
             return;
         }
         if (action === 'close-event-outcome') {
+            const prevOut = resolvedEventOutcome;
+            resolvedEventOutcome = null;
+            if (prevOut?.immersiveEventId) {
+                eventRunner?.completeEvent?.(prevOut.immersiveEventId);
+            }
+            renderCurrentView();
+            return;
+        }
+        if (action === 'open-outcome-story') {
+            const prevOut = resolvedEventOutcome;
+            const ord = Number(target.getAttribute('data-turn-ordinal')) || Number(prevOut?.storyOutcomeOrdinal) || 0;
+            const imEvId = target.getAttribute('data-immersive-event-id') || prevOut?.immersiveEventId || '';
             resolvedEventOutcome = null;
             renderCurrentView();
+            const curIm = eventRunner?.getState?.();
+            if (imEvId && curIm && curIm.eventId === imEvId && curIm.phase === 'outcome-ready' && typeof onOpenImmersiveEvent === 'function') {
+                await onOpenImmersiveEvent('outcome');
+            } else if (ord >= 1 && typeof onOpenReader === 'function') {
+                if (imEvId) eventRunner?.completeEvent?.(imEvId);
+                await onOpenReader({ ordinal: ord });
+            }
             return;
         }
         if (action === 'open-special-event') {
@@ -1991,6 +2033,7 @@ export function createCampPanel({
                 showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
+            resolvedEventOutcome = null;
             activeEventModalId = eventId;
             // 若玩家点开事件卡时该事件尚未开始预生成（如刚遭遇重试或首次打开），立即抢先触发并发预生成
             if (
@@ -2065,6 +2108,35 @@ export function createCampPanel({
                 );
                 resolvedEventOutcome = buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr, resolvedEv);
                 renderCurrentView();
+            }
+            return;
+        }
+        if (action === 'resolve-special-event-custom') {
+            const eventId = target.getAttribute('data-event-id') || activeEventModalId;
+            const preview = lastView?.preview;
+            const ev = eventId ? preview?.events?.byId?.[eventId] : null;
+            if (!eventId || !ev) return;
+            const busyLock = getProtagonistBusyLock(preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
+                return;
+            }
+            const inputEl = root?.querySelector?.(`[data-camp-event-custom-input][data-event-id="${eventId}"]`)
+                || root?.querySelector?.('[data-camp-event-custom-input]');
+            const customText = String(inputEl?.value ?? eventCustomDraftById.get(eventId) ?? '').trim();
+            if (!customText) {
+                showToast('请先输入你想采取的自定义行动', 'info');
+                try { inputEl?.focus?.(); } catch { /* ignore */ }
+                return;
+            }
+            eventCustomDraftById.delete(eventId);
+            activeEventModalId = null;
+            resolvedEventOutcome = null;
+            renderCurrentView();
+            if (typeof onSubmitCustomEventAction === 'function') {
+                void Promise.resolve(onSubmitCustomEventAction({ event: ev, text: customText })).catch(() => {});
+            } else {
+                showToast('当前未启用 AI 动态处置接口', 'bad');
             }
             return;
         }
@@ -4370,7 +4442,10 @@ export function createCampPanel({
                         ${chips.map((c) => `<span class="igs-camp-tag" data-tone="${escapeHtml(c.tone || 'accent')}">${escapeHtml(c.label)}</span>`).join('')}
                       </div>
                     ` : ''}
-                    <div class="igs-camp-outcome-foot">
+                    <div class="igs-camp-outcome-foot" style="gap:8px;">
+                      ${Number.isInteger(out.storyOutcomeOrdinal) && out.storyOutcomeOrdinal >= 1
+                          ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-outcome-story" data-turn-ordinal="${out.storyOutcomeOrdinal}" data-immersive-event-id="${escapeHtml(out.immersiveEventId || '')}">查看完整剧情 →</button>`
+                          : ''}
                       <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="close-event-outcome">收下报告</button>
                     </div>
                   </div>
@@ -4466,6 +4541,31 @@ export function createCampPanel({
         const handleBtnLabel = leadAway
             ? (leadBusyLock?.kind === 'expedition' ? '主角外出中' : '主角忙碌中')
             : (pregenReady ? '⚡ 亲自处理（秒进剧情）→' : (pregenBusy ? '亲自处理（准备中…）→' : '进入剧情亲自处理 →'));
+        const customDraft = eventCustomDraftById.get(ev.id) || '';
+        const customRowHtml = typeof onSubmitCustomEventAction === 'function'
+            ? `
+                <div style="display:flex;align-items:center;gap:8px;padding-top:4px;">
+                  <input
+                    type="text"
+                    class="igs-camp-chat-input"
+                    data-camp-event-custom-input="1"
+                    data-event-id="${escapeHtml(ev.id)}"
+                    value="${escapeHtml(customDraft)}"
+                    placeholder="或者输入自定义动作（由 AI 动态推演结果并弹窗）…"
+                    maxlength="240"
+                    ${leadAway ? 'disabled' : ''}
+                  />
+                  <button
+                    type="button"
+                    class="igs-camp-btn"
+                    data-size="sm"
+                    data-camp-action="resolve-special-event-custom"
+                    data-event-id="${escapeHtml(ev.id)}"
+                    ${leadAway ? 'disabled' : ''}
+                  >AI 动态处理</button>
+                </div>
+              `
+            : '';
 
         return `
           <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}" data-ai-event="${ev.aiGenerated ? '1' : '0'}">
@@ -4480,6 +4580,7 @@ export function createCampPanel({
               <div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
                 ${storyBody}
                 ${choiceButtonsHtml}
+                ${customRowHtml}
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(238,234,224,0.12);">
                   <div style="display:flex;gap:8px;">
                     <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
@@ -6093,6 +6194,10 @@ export function createCampPanel({
         }
         if (openOptions.tab) activeTab = String(openOptions.tab);
         if (openOptions.primaryMode !== undefined) primaryMode = Boolean(openOptions.primaryMode);
+        if (openOptions.outcomeModal && typeof openOptions.outcomeModal === 'object') {
+            activeEventModalId = null;
+            resolvedEventOutcome = { ...openOptions.outcomeModal };
+        }
         if (openOptions && typeof openOptions === 'object') {
             stickyReplayOptions = {};
             if (openOptions.config) stickyReplayOptions.config = openOptions.config;
@@ -6230,6 +6335,7 @@ export function createCampPanel({
         if (root) {
             root.removeEventListener('click', handleClick);
             root.removeEventListener('input', handleInput);
+            root.removeEventListener('keydown', handleKeydown);
             root.remove();
             root = null;
         }
@@ -6239,12 +6345,25 @@ export function createCampPanel({
         }
     }
 
+    function showEventOutcomeModal(payload) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        if (payload && typeof payload === 'object') {
+            activeEventModalId = null;
+            resolvedEventOutcome = { ...payload };
+        } else {
+            resolvedEventOutcome = null;
+        }
+        if (isOpen) renderCurrentView();
+        return { ok: true, visible: Boolean(resolvedEventOutcome), campOpen: isOpen };
+    }
+
     return {
         open,
         close,
         toggle,
         refresh,
         mountLauncher,
+        showEventOutcomeModal,
         markExpeditionCommandSubmitted,
         markExpeditionTurnReady,
         getState,

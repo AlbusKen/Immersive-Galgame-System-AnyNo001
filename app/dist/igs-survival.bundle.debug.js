@@ -85,7 +85,8 @@ const { createCampNpcInteraction } = require("src/survival/camp-npc-interaction.
 const { createCampEventDirector } = require("src/survival/camp-event-director.js");
 const { createCampChatterDirector } = require("src/survival/camp-chatter-director.js");
 const { createWorldClockSync } = require("src/survival/world-clock-sync.js");
-const { buildImmersiveEventOpeningPrompt, buildImmersiveEventOutcomePrompt, createCampEventRunner } = require("src/survival/camp-event-runner.js");
+const { buildCustomEventSecondaryMessages, buildImmersiveEventOpeningPrompt, buildImmersiveEventOutcomePrompt, createCampEventRunner, extractOutcomeNarrativeExcerpt, parseCustomEventSecondaryResult, resolvePresetChoicePayload } = require("src/survival/camp-event-runner.js");
+const { getOutcomeIllustrationSpec } = require("src/visual/survival/camp-panel-icons.js");
 const { buildCombatTacticalPackage } = require("src/survival/tactical-check-engine.js");
 const { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
 const { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } = require("src/survival/edict-raid-engine.js");
@@ -1057,6 +1058,7 @@ function bootstrapIGS(options = {}) {
                     const ready = campEventRunner.markOpeningReady({
                         eventId: started.eventId,
                         linkedEventId: linkId,
+                        linkedChoices: Array.isArray(targetEv?.choices) ? targetEv.choices : null,
                         staged: true,
                         openingInput: openingPrompt,
                         openingBody: previewRes.body,
@@ -1102,6 +1104,7 @@ function bootstrapIGS(options = {}) {
                 const ready = campEventRunner.markOpeningReady({
                     eventId: started.eventId,
                     linkedEventId: linkId,
+                    linkedChoices: Array.isArray(targetEv?.choices) ? targetEv.choices : null,
                     turnId: res.headTurnId || matchedTurn?.turnId || null,
                     ordinal: Number.isInteger(matchedTurn?.ordinal) ? matchedTurn.ordinal : (freshSnap?.turns?.length || 1),
                     bodyText: matchedTurn?.body || '',
@@ -1127,28 +1130,384 @@ function bootstrapIGS(options = {}) {
         return run;
     }
 
-    async function submitImmersiveCampEventOutcome(action) {
-        const cur = campEventRunner.getState();
-        if (!cur || !action) return { ok: false, reason: 'no-active-immersive-event' };
+    function formatPresetEffectsChips(effects = {}, cost = {}) {
+        const RES_CN = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
+        const CRAFT_CN = { frag_grenade: '废土破片雷', caltrops: '铁蒺藜阵', stim_shot: '肾上腺素针', smoke_bomb: '烟雾遮蔽弹' };
+        const chips = [];
+        for (const [k, raw] of Object.entries(cost || {})) {
+            const amt = Math.round(Number(raw) || 0);
+            if (amt > 0) chips.push({ label: `${RES_CN[k] || k} -${amt}`, tone: 'bad' });
+        }
+        for (const [k, raw] of Object.entries(effects?.resources || {})) {
+            const delta = Math.round(Number(raw) || 0);
+            if (delta !== 0) chips.push({ label: `${RES_CN[k] || k} ${delta > 0 ? `+${delta}` : delta}`, tone: delta > 0 ? 'good' : 'bad' });
+        }
+        const mDelta = Math.round(Number(effects?.morale) || 0);
+        if (mDelta !== 0) chips.push({ label: `士气 ${mDelta > 0 ? `+${mDelta}` : mDelta}`, tone: mDelta > 0 ? 'good' : 'bad' });
+        const fDelta = Math.round(Number(effects?.favorDelta) || 0);
+        if (fDelta !== 0) chips.push({ label: `同伴好感 ${fDelta > 0 ? `+${fDelta}` : fDelta}`, tone: fDelta > 0 ? 'good' : 'bad' });
+        const allF = Math.round(Number(effects?.allMemberFavorDelta) || 0);
+        if (allF !== 0) chips.push({ label: `全员好感 ${allF > 0 ? `+${allF}` : allF}`, tone: allF > 0 ? 'good' : 'bad' });
+        const rw = Math.round(Number(effects?.raidWeaken) || 0);
+        if (rw > 0) chips.push({ label: `下次袭击威胁 -${rw}`, tone: 'good' });
+        if (effects?.craftItem) chips.push({ label: `战术包 +${CRAFT_CN[effects.craftItem] || effects.craftItem}`, tone: 'good' });
+        return chips;
+    }
+
+    function buildOutcomeChipsFromImpact(impactText, fallbackEffects = null, fallbackCost = null) {
+        const parts = String(impactText || '')
+            .split(/[、·，,]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        if (parts.length) {
+            return parts.map((text) => ({
+                label: text,
+                tone: /威胁\s*[-－]/.test(text)
+                    ? 'good'
+                    : (/-[0-9]|受损|失|伤|降|无功/.test(text)
+                        ? 'bad'
+                        : (/\+[0-9]|回暖|稳|获|增|线索/.test(text) ? 'good' : 'accent')),
+            }));
+        }
+        return formatPresetEffectsChips(fallbackEffects, fallbackCost);
+    }
+
+    function buildOutcomeChipsFromSettlementLines(lines = []) {
+        const chips = [];
+        const detailLines = [];
+        for (const ln of Array.isArray(lines) ? lines : []) {
+            const text = String(ln?.text || '').trim();
+            if (!text) continue;
+            if (ln.kind === 'clue') {
+                detailLines.push(text);
+                chips.push({ label: '威胁情报 +1', tone: 'good' });
+            } else if (ln.kind === 'incident') {
+                detailLines.push(text);
+                chips.push({ label: text, tone: 'bad' });
+            } else {
+                const isNeg = /-[0-9]|下降|微降|大降|骤降|减少|受损/.test(text);
+                const isPos = /\+[0-9]|上升|微涨|大涨|飙升|回升|增加/.test(text);
+                chips.push({ label: text, tone: isNeg ? 'bad' : (isPos ? 'good' : 'accent') });
+            }
+        }
+        return { chips, detailLines };
+    }
+
+    function presentEventOutcomeModal(rawPayload) {
+        if (!rawPayload || typeof rawPayload !== 'object') return;
+        const art = getOutcomeIllustrationSpec({
+            kind: rawPayload.kind || 'event',
+            title: `${rawPayload.title || ''} ${rawPayload.outcomeText || ''}`,
+        });
+        const modal = {
+            ...rawPayload,
+            imageUrl: rawPayload.imageUrl || art.url,
+            imagePosition: rawPayload.imagePosition || art.focalPos,
+        };
+        const campOpenNow = Boolean(campPanel?.getState?.()?.open);
+        if (campOpenNow && typeof campPanel?.showEventOutcomeModal === 'function') {
+            survivalIgsHud?.dismissOutcomeModal?.();
+            campPanel.showEventOutcomeModal(modal);
+            return;
+        }
+        if (typeof survivalIgsHud?.showOutcomeModal === 'function') {
+            survivalIgsHud.showOutcomeModal({
+                ...modal,
+                onClose: () => {
+                    if (modal.immersiveEventId) campEventRunner.completeEvent(modal.immersiveEventId);
+                },
+                onOpenStory: async () => {
+                    const curIm = campEventRunner.getState();
+                    if (modal.immersiveEventId && curIm && curIm.eventId === modal.immersiveEventId && curIm.phase === 'outcome-ready') {
+                        await openImmersiveCampEvent('outcome');
+                    } else if (Number.isInteger(modal.storyOutcomeOrdinal) && modal.storyOutcomeOrdinal >= 1) {
+                        if (modal.immersiveEventId) campEventRunner.completeEvent(modal.immersiveEventId);
+                        await publicApi?.openViewerFromMessage?.(modal.storyOutcomeOrdinal, 'web', { skipTitle: true });
+                    }
+                },
+            });
+        }
+    }
+
+    async function runSecondaryCustomOutcome({ cur, linkedEv, action, preview, scope }) {
+        if (!secondaryLlm || typeof secondaryLlm.request !== 'function') {
+            return { ok: false, reason: 'secondary-llm-unavailable' };
+        }
+        const messages = buildCustomEventSecondaryMessages({
+            event: cur,
+            linkedEvent: linkedEv,
+            actionText: action?.text || action?.label || '',
+            state: preview,
+        });
+        const secRes = await secondaryLlm.request({ messages }, {
+            presetName: readSecondaryPresetName(),
+            leaseKey: 'camp-custom-event',
+            max_tokens: 2048,
+        });
+        const rawText = String(typeof secRes === 'string' ? secRes : (secRes?.text || secRes?.content || '')).trim();
+        const parsed = parseCustomEventSecondaryResult(rawText, {
+            event: cur,
+            actionText: action?.text || action?.label || '',
+            campResources: preview?.camp?.resources || null,
+            hasNpc: Boolean(linkedEv?.npcId),
+        });
+        if (!parsed.ok) return parsed;
+
+        const effectiveScope = scope || await resolveCurrentDraftScope();
+        let matchedChr = null;
+        if (linkedEv && linkedEv.status === 'active' && effectiveScope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+            const customChoiceId = `custom_ai_${Date.now().toString(36).slice(-4)}`;
+            await draftsStore.enqueueOp(effectiveScope, {
+                v: 1,
+                op: 'event-resolve',
+                eventId: linkedEv.id,
+                choiceId: customChoiceId,
+                presetChoice: {
+                    id: customChoiceId,
+                    label: String(action?.label || action?.text || '自定义处置').trim().slice(0, 48),
+                    desc: String(action?.text || '').trim().slice(0, 180),
+                    outcomeText: parsed.outcomeText,
+                    cost: {},
+                    effects: parsed.effects || {},
+                },
+            }, { source: 'immersive-event-custom-ai' }).catch(() => {});
+            const afterView = await publicApi.replayCampWithDrafts({ force: true }).catch(() => null);
+            const chrs = Array.isArray(afterView?.preview?.chronicles) ? afterView.preview.chronicles : [];
+            matchedChr = chrs.find((c) => c && c.id === `chr_ev_res_${linkedEv.id}_${customChoiceId}`)
+                || [...chrs].reverse().find((c) => c && cur.title && String(c.title || '').includes(cur.title))
+                || null;
+        } else if (effectiveScope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+            const day = Number(preview?.clock?.day) || cur.day || 1;
+            const chipsText = formatPresetEffectsChips(parsed.effects, {}).map((c) => c.label).join('、') || '动态推演落定';
+            await draftsStore.enqueueOp(effectiveScope, {
+                v: 1,
+                op: 'chronicle-add',
+                chronicleId: `chr_im_custom_${cur.eventId}_${Date.now().toString(36).slice(-4)}`,
+                kind: 'event',
+                title: `第${day}天·处置「${String(cur.badgeLabel || cur.title || '营地事件').slice(0, 24)}」`,
+                overview: `面对「${cur.title}」，营长采取自定义行动「${String(action?.text || action?.label || '').slice(0, 48)}」。`,
+                details: parsed.outcomeText,
+                impact: chipsText,
+                summary: `【第${day}天｜动态推演】${cur.title}：${parsed.outcomeText}`.slice(0, 460),
+                participants: cur.npcName ? [cur.npcName] : [],
+                location: preview?.camp?.name || '据点',
+                outcome: 'resolved',
+                tags: ['自定义行动', '营地事件'],
+            }, { source: 'immersive-event-custom-ai' }).catch(() => {});
+        }
+
+        const detailLines = [];
+        const activeThreat = preview?.threat?.active;
+        if (parsed.clueText && activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < (activeThreat.maxIntel || 3)
+            && effectiveScope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+            await draftsStore.enqueueOp(effectiveScope, {
+                v: 1,
+                op: 'threat-clue',
+                threatId: activeThreat.id,
+                channel: 'custom-event',
+                clueKey: `custom_ev:${activeThreat.id}:${cur.eventId}`,
+                sourceName: cur.badgeLabel || cur.title || '现场处置',
+                text: parsed.clueText,
+            }, { source: 'immersive-event-custom-ai' }).catch(() => {});
+            detailLines.push(`查获威胁线索：${parsed.clueText}`);
+        }
+
+        campEventRunner.completeEvent(cur.eventId);
+        try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+        const chips = buildOutcomeChipsFromImpact(matchedChr?.impact, parsed.effects, {});
+        if (detailLines.length && !chips.some((c) => /线索|情报/.test(c.label))) {
+            chips.push({ label: '威胁情报 +1', tone: 'good' });
+        }
+        const art = getOutcomeIllustrationSpec({
+            kind: linkedEv?.kind || 'event',
+            title: `${cur.title || ''} ${parsed.outcomeText}`,
+        });
+        const outcomeModal = {
+            kind: linkedEv?.kind || 'event',
+            title: cur.title || linkedEv?.title || '营地事件',
+            badgeLabel: parsed.badgeLabel || '动态推演落定',
+            badgeTone: parsed.tone || 'good',
+            subtitle: `自定义行动 · ${String(action?.text || action?.label || '').trim().slice(0, 36)}`,
+            imageUrl: art.url,
+            imagePosition: art.focalPos,
+            outcomeText: parsed.outcomeText,
+            detailLines,
+            chips: chips.length ? chips : [{ label: '现场处置已尘埃落定', tone: 'good' }],
+        };
+        presentEventOutcomeModal(outcomeModal);
+        return { ok: true, mode: 'custom-secondary', outcomeModal, event: cur };
+    }
+
+    async function submitImmersiveCampEventOutcome(action, { linkedEventOverride = null, preferSecondary = false } = {}) {
+        if (!action) return { ok: false, reason: 'missing-event-action' };
         const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? await publicApi.replayCampWithDrafts()
             : null;
         const preview = view?.ok ? view.preview : null;
+        let cur = campEventRunner.getState();
 
-        // 1. 立即关闭 IGS 并回到据点，主角棋子锚定现场锁定显示「▶ 处理中…」，绝不让玩家在 IGS 里干等！
+        // 若从据点事件弹窗直接提交自定义动作且尚未进入 IGS 开篇，直接为该事件建档进入 AI 动态处理态
+        if (action.kind === 'custom' && linkedEventOverride && (!cur || cur.linkedEventId !== linkedEventOverride.id)) {
+            cur = campEventRunner.beginCustomProcessingForEvent({
+                linkedEvent: linkedEventOverride,
+                action,
+                day: preview?.clock?.day || 1,
+            });
+        }
+        if (!cur) return { ok: false, reason: 'no-active-immersive-event' };
+
+        const linkedEv = (cur.linkedEventId && preview?.events?.byId?.[cur.linkedEventId]) || linkedEventOverride || null;
+
+        // ============================================================
+        // 分支 A：预选项（kind !== 'custom'）—— 0ms 即时预制结果结算 + 主界面插图弹窗（绝不慢速重调 AI！）
+        // ============================================================
+        if (action.kind !== 'custom') {
+            const preset = resolvePresetChoicePayload({
+                event: cur,
+                action,
+                linkedEvent: linkedEv,
+                campResources: preview?.camp?.resources || null,
+            });
+            const scope = view?.scope || await resolveCurrentDraftScope();
+            let resolvedEv = null;
+            let matchedChr = null;
+
+            if (linkedEv && linkedEv.status === 'active' && scope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+                const opPayload = {
+                    v: 1,
+                    op: 'event-resolve',
+                    eventId: linkedEv.id,
+                    choiceId: preset.choiceId,
+                    ...(preset.presetChoice ? { presetChoice: preset.presetChoice } : {}),
+                    ...(preset.outcomeTextOverride ? { outcomeTextOverride: preset.outcomeTextOverride } : {}),
+                };
+                const prevRejCount = Array.isArray(view?.pendingRejected) ? view.pendingRejected.length : 0;
+                const enq = await draftsStore.enqueueOp(scope, opPayload, { source: 'immersive-event-preset' });
+                if (!enq || enq.ok === false) {
+                    try { globalObject?.toastr?.warning?.(enq?.message || enq?.reason || '该选项暂不可执行', '无法执行'); } catch { /* ignore */ }
+                    return enq || { ok: false, reason: 'preset-enqueue-failed' };
+                }
+                const afterView = await publicApi.replayCampWithDrafts({ force: true }).catch(() => null);
+                const nextRej = Array.isArray(afterView?.pendingRejected) ? afterView.pendingRejected : [];
+                if (nextRej.length > prevRejCount) {
+                    const added = nextRej.slice(prevRejCount);
+                    const rej = [...added].reverse().find((r) => r && r.op?.op === 'event-resolve') || added[added.length - 1];
+                    if (rej) {
+                        if (enq.id) await draftsStore.removeOp(scope, enq.id).catch(() => {});
+                        try { globalObject?.toastr?.warning?.(rej.message || rej.reason || '物资不足或条件未满足', '无法执行'); } catch { /* ignore */ }
+                        return { ok: false, reason: rej.reason || 'preset-rejected', message: rej.message };
+                    }
+                }
+                resolvedEv = afterView?.preview?.events?.byId?.[linkedEv.id] || null;
+                const chrs = Array.isArray(afterView?.preview?.chronicles) ? afterView.preview.chronicles : [];
+                matchedChr = chrs.find((c) => c && (c.id === `chr_ev_res_${linkedEv.id}_${preset.choiceId}` || c.id === `chr_ev_${linkedEv.id}`))
+                    || [...chrs].reverse().find((c) => c && cur.title && String(c.title || '').includes(cur.title))
+                    || null;
+            } else if (scope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+                // 独立沉浸事件（无关联地图特殊事件）：记入编年史留档
+                const day = Number(preview?.clock?.day) || cur.day || 1;
+                const chipsText = formatPresetEffectsChips(preset.effects, preset.cost).map((c) => c.label).join('、') || '稳妥处置';
+                await draftsStore.enqueueOp(scope, {
+                    v: 1,
+                    op: 'chronicle-add',
+                    chronicleId: `chr_im_preset_${cur.eventId}_${Date.now().toString(36).slice(-4)}`,
+                    kind: 'event',
+                    title: `第${day}天·处置「${String(cur.badgeLabel || cur.title || '营地事件').slice(0, 24)}」`,
+                    overview: `面对「${cur.title}」，营长选择「${preset.label}」。`,
+                    details: preset.outcomeText,
+                    impact: chipsText,
+                    summary: `【第${day}天｜事件预制结果】${cur.title} → 「${preset.label}」：${preset.outcomeText}`.slice(0, 460),
+                    participants: cur.npcName ? [cur.npcName] : [],
+                    location: preview?.camp?.name || '据点',
+                    outcome: 'resolved',
+                    tags: ['预选决断', '营地事件'],
+                }, { source: 'immersive-event-preset' }).catch(() => {});
+            }
+
+            campEventRunner.completeEvent(cur.eventId);
+            survivalIgsHud?.setEventStageOverlay?.(null);
+
+            const chk = resolvedEv?.checkOutcome || null;
+            const chips = buildOutcomeChipsFromImpact(matchedChr?.impact, preset.effects, preset.cost);
+            const detailLines = [];
+            if (chk?.clueUnlocked && chk.clueText) {
+                detailLines.push(`查获威胁线索：${chk.clueText}`);
+            }
+            const outcomeText = String(resolvedEv?.outcomeText || preset.outcomeText || '').trim();
+            const art = getOutcomeIllustrationSpec({
+                kind: linkedEv?.kind || 'event',
+                title: `${cur.title || ''} ${linkedEv?.summary || ''} ${outcomeText}`,
+            });
+            const badgeLabel = chk
+                ? chk.outcomeBadge
+                : (preset.intelAdvantage ? '先手破局' : '处置落定');
+            const badgeTone = chk
+                ? (chk.passed ? 'good' : 'bad')
+                : (chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good') ? 'accent' : 'good');
+            const outcomeModal = {
+                kind: linkedEv?.kind || 'event',
+                title: cur.title || linkedEv?.title || '营地事件',
+                badgeLabel,
+                badgeTone,
+                subtitle: `预选决断 · ${preset.label}`,
+                imageUrl: art.url,
+                imagePosition: art.focalPos,
+                outcomeText,
+                detailLines,
+                chips: chips.length ? chips : [{ label: '事态已落定', tone: 'good' }],
+            };
+
+            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+            const openCampRes = await campPanel?.open?.({ primaryMode: true, outcomeModal }).catch(() => ({ ok: false }));
+            if (openCampRes && openCampRes.ok !== false && campPanel?.getState?.()?.open) {
+                campPanel.showEventOutcomeModal?.(outcomeModal);
+            } else {
+                presentEventOutcomeModal(outcomeModal);
+            }
+            try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            return { ok: true, mode: 'preset', outcomeModal, event: resolvedEv || cur };
+        }
+
+        // ============================================================
+        // 分支 B：自定义动作（kind === 'custom'）—— AI 动态推演结果 + 完成后自动弹窗（并可一键查看完整剧情）
+        // ============================================================
         survivalIgsHud?.setEventStageOverlay?.(null);
         try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
-        campEventRunner.beginProcessingOutcome({ eventId: cur.eventId, action });
+        if (cur.phase !== 'processing') {
+            campEventRunner.beginProcessingOutcome({ eventId: cur.eventId, action });
+        }
         try { await campPanel?.open?.({ primaryMode: true }); } catch { /* ignore */ }
         try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+        try {
+            globalObject?.toastr?.info?.(
+                `主角正在按你的方案现场处置「${cur.title}」，AI 动态推演完成后将自动弹出结果报告…`,
+                '自定义行动推演中',
+            );
+        } catch { /* ignore */ }
 
         const outcomePrompt = buildImmersiveEventOutcomePrompt({
             event: cur,
             action,
             state: preview,
+            linkedEvent: linkedEv,
         });
         immersiveEventInFlight = true;
         try {
+            // 从据点事件弹窗直接触发自定义动作时，优先走轻量化副 API 快速动态推演（3~8s 出结果+插图弹窗，零 38 轮历史截断风险）
+            if (preferSecondary && secondaryLlm && typeof secondaryLlm.request === 'function') {
+                const secFast = await runSecondaryCustomOutcome({
+                    cur,
+                    linkedEv,
+                    action,
+                    preview,
+                    scope: view?.scope || null,
+                }).catch((err) => ({ ok: false, reason: 'secondary-exception', message: String(err?.message || err) }));
+                if (secFast && secFast.ok) {
+                    return secFast;
+                }
+                console.warn('[IGS Survival] secondary custom event eval failed, falling back to main zero-layer:', secFast);
+            }
+
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
             const canConcurrent = typeof globalObject?.AutoCardUpdaterAPI?.submitZeroLayerConcurrent === 'function';
             const res = await turnComposer.submitTurnQueued({
@@ -1159,23 +1518,94 @@ function bootstrapIGS(options = {}) {
                 idleWaitMs: 180000,
             });
             if (!res || res.ok === false) {
+                // 若主模型在长上下文 <think> 中因长度截断或异常未闭合，无缝降级用副 API 完成动态推演并自动弹出插图结果窗！
+                if (!preferSecondary && secondaryLlm && typeof secondaryLlm.request === 'function') {
+                    console.warn('[IGS Survival] main custom event turn failed, falling back to secondaryLlm:', res);
+                    const secFallback = await runSecondaryCustomOutcome({
+                        cur,
+                        linkedEv,
+                        action,
+                        preview,
+                        scope: view?.scope || null,
+                    }).catch(() => null);
+                    if (secFallback && secFallback.ok) {
+                        return secFallback;
+                    }
+                }
                 const errMsg = res?.guidance || res?.message || res?.reason || '主AI 结算请求未完成';
                 campEventRunner.markOutcomeError({ eventId: cur.eventId, error: errMsg });
                 try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+                try { globalObject?.toastr?.error?.(errMsg, '动态推演中断'); } catch { /* ignore */ }
                 return res || { ok: false, reason: 'outcome-submit-failed' };
             }
             const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
-            const latestTurn = readLatestTurnFromSnapshot(freshSnap);
+            const matchedTurn = (res.headTurnId && Array.isArray(freshSnap?.turns))
+                ? (freshSnap.turns.find((t) => t && t.turnId === res.headTurnId) || readLatestTurnFromSnapshot(freshSnap))
+                : readLatestTurnFromSnapshot(freshSnap);
+            const outcomeOrdinal = Number.isInteger(matchedTurn?.ordinal)
+                ? matchedTurn.ordinal
+                : (freshSnap?.turns?.length || 1);
+            const bodyText = String(matchedTurn?.body || '');
             const ready = campEventRunner.markOutcomeReady({
                 eventId: cur.eventId,
-                turnId: res.headTurnId || latestTurn?.turnId || null,
-                ordinal: Number.isInteger(latestTurn?.ordinal) ? latestTurn.ordinal : (freshSnap?.turns?.length || 1),
-                bodyText: latestTurn?.body || '',
+                turnId: res.headTurnId || matchedTurn?.turnId || null,
+                ordinal: outcomeOrdinal,
+                bodyText,
             });
+
+            // 兜底防残留：若 AI 正文未输出 [surv:event-resolve|...]，主动落盘结案该地图事件避免死挂
+            let postView = await publicApi.replayCampWithDrafts({ force: true }).catch(() => null);
+            if (cur.linkedEventId && postView?.preview?.events?.byId?.[cur.linkedEventId]?.status === 'active') {
+                const postScope = postView?.scope || await resolveCurrentDraftScope();
+                if (postScope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
+                    await draftsStore.enqueueOp(postScope, {
+                        v: 1,
+                        op: 'event-trigger',
+                        eventId: cur.linkedEventId,
+                        resolution: `自定义行动：${String(action.label || action.text || '亲自处理').slice(0, 48)}`,
+                    }, { source: 'immersive-event-custom-done' }).catch(() => {});
+                    postView = await publicApi.replayCampWithDrafts({ force: true }).catch(() => postView);
+                }
+            }
+
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
-            try { globalObject?.toastr?.success?.(`「${cur.title}」已处理完毕，点击地图高亮标即可进入 IGS 阅读结局！`, '事件结局就绪'); } catch { /* ignore */ }
-            return { ok: true, event: ready };
+            const { chips, detailLines } = buildOutcomeChipsFromSettlementLines(ready?.settlementLines || []);
+            const narrative = ready?.outcomeNarrative || extractOutcomeNarrativeExcerpt(bodyText, 340);
+            const hasBadOnly = chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good');
+            const art = getOutcomeIllustrationSpec({
+                kind: linkedEv?.kind || 'event',
+                title: `${cur.title || ''} ${narrative}`,
+            });
+            const outcomeModal = {
+                kind: linkedEv?.kind || 'event',
+                title: cur.title || linkedEv?.title || '营地事件',
+                badgeLabel: '动态推演落定',
+                badgeTone: hasBadOnly ? 'accent' : 'good',
+                subtitle: `自定义行动 · ${String(action.text || action.label || '').trim().slice(0, 36)}`,
+                imageUrl: art.url,
+                imagePosition: art.focalPos,
+                outcomeText: narrative,
+                detailLines,
+                chips: chips.length ? chips : [{ label: '现场处置已尘埃落定', tone: 'good' }],
+                storyOutcomeOrdinal: outcomeOrdinal,
+                immersiveEventId: cur.eventId,
+            };
+            presentEventOutcomeModal(outcomeModal);
+            return { ok: true, mode: 'custom', event: ready, outcomeModal };
         } catch (err) {
+            if (!preferSecondary && secondaryLlm && typeof secondaryLlm.request === 'function') {
+                console.warn('[IGS Survival] main custom event threw, falling back to secondaryLlm:', err);
+                const secFallback = await runSecondaryCustomOutcome({
+                    cur,
+                    linkedEv,
+                    action,
+                    preview,
+                    scope: view?.scope || null,
+                }).catch(() => null);
+                if (secFallback && secFallback.ok) {
+                    return secFallback;
+                }
+            }
             campEventRunner.markOutcomeError({ eventId: cur.eventId, error: String(err?.message || err) });
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
             return { ok: false, reason: 'outcome-exception', message: String(err?.message || err) };
@@ -1263,12 +1693,30 @@ function bootstrapIGS(options = {}) {
                     };
                 }
             }
+            // 将营地关联事件的实时 cost / outcomeText 同步补全到 IGS 末页预选项上，确保物资校验与预制结果准确无误
+            const liveView = await publicApi?.replayCampWithDrafts?.().catch(() => null);
+            const liveEv = cur.linkedEventId ? liveView?.preview?.events?.byId?.[cur.linkedEventId] : null;
+            const liveLinkedChoices = Array.isArray(liveEv?.choices) ? liveEv.choices : [];
+            const enrichedChoices = (Array.isArray(cur.choices) ? cur.choices : []).map((ch) => {
+                const matched = (ch?.linkedChoiceId && liveLinkedChoices.find((lc) => lc && lc.id === ch.linkedChoiceId))
+                    || liveLinkedChoices.find((lc) => lc && lc.label && ch?.label && lc.label === ch.label)
+                    || null;
+                if (!matched) return ch;
+                return {
+                    ...ch,
+                    linkedChoiceId: matched.id,
+                    cost: ch.cost || (matched.cost ? { ...matched.cost } : null),
+                    effects: ch.effects || (matched.effects ? structuredClone(matched.effects) : null),
+                    check: ch.check || (matched.check ? structuredClone(matched.check) : null),
+                    presetOutcome: ch.presetOutcome || matched.outcomeText || '',
+                };
+            });
             survivalIgsHud?.setEventStageOverlay?.({
                 mode: 'opening',
                 eventId: cur.eventId,
                 title: cur.title,
                 targetOrdinal: Number.isInteger(openOrdinal) && openOrdinal >= 1 ? openOrdinal : null,
-                choices: cur.choices || [],
+                choices: enrichedChoices,
                 onSubmitAction: (action) => submitImmersiveCampEventOutcome(action),
             });
             // 先切换全屏阅读器加载新楼层，再关闭据点遮罩，彻底消除关闭瞬间闪现上一幕旧文案的问题！
@@ -1280,7 +1728,9 @@ function bootstrapIGS(options = {}) {
             return openRes;
         }
         if (cur.phase === 'error' && cur.chosenAction) {
-            return submitImmersiveCampEventOutcome(cur.chosenAction);
+            return submitImmersiveCampEventOutcome(cur.chosenAction, {
+                preferSecondary: cur.chosenAction.kind === 'custom',
+            });
         }
         return { ok: false, reason: 'event-not-openable', phase: cur.phase };
     }
@@ -1303,6 +1753,10 @@ function bootstrapIGS(options = {}) {
         onPregenerateImmersiveEvent: pregenerateImmersiveCampEvent,
         onOpenImmersiveEvent: openImmersiveCampEvent,
         onRetryImmersiveEvent: () => openImmersiveCampEvent('retry'),
+        onSubmitCustomEventAction: ({ event, text }) => submitImmersiveCampEventOutcome(
+            { kind: 'custom', choiceId: 'custom', label: String(text || '').trim().slice(0, 24), desc: '', text: String(text || '').trim() },
+            { linkedEventOverride: event || null, preferSecondary: true },
+        ),
         ...(Number.isFinite(options.eventPregenDelayMs) ? { eventPregenDelayMs: options.eventPregenDelayMs } : {}),
         turnComposer,
         readAcuTables: () => {
@@ -98271,10 +98725,19 @@ const OP_SPECS = Object.freeze({
         },
     },
     'event-resolve': {
-        allowed: ['v', 'op', 'eventId', 'choiceId'],
+        allowed: ['v', 'op', 'eventId', 'choiceId', 'presetChoice', 'outcomeTextOverride'],
         validate(raw) {
             if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
             if (!isNonEmptyString(raw.choiceId, 64)) return 'choiceId';
+            if (!isOptionalString(raw.outcomeTextOverride, 320)) return 'outcomeTextOverride';
+            if (raw.presetChoice !== undefined) {
+                const pc = raw.presetChoice;
+                if (!isPlainObject(pc) || !isNonEmptyString(pc.label, 64)) return 'presetChoice';
+                if (!isOptionalString(pc.desc, 200) || !isOptionalString(pc.outcomeText, 320)) return 'presetChoice';
+                if (pc.cost !== undefined && !isPlainObject(pc.cost)) return 'presetChoice';
+                if (pc.effects !== undefined && !isPlainObject(pc.effects)) return 'presetChoice';
+                if (pc.check !== undefined && !isPlainObject(pc.check)) return 'presetChoice';
+            }
             return null;
         },
     },
@@ -114164,6 +114627,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'weld_patch',
                 label: '耗废铁焊接加固',
                 desc: '废铁 -2 → 保住水源，净水 +2、士气 +2',
+                outcomeText: '你用废铁皮压住裂口、焊死接口，渗水当场止住，还顺手接回了桶底积存的清流，众人悬着的心落了地。',
                 cost: { scrap: 2 },
                 effects: { resources: { water: 2 }, morale: 2 },
             },
@@ -114171,6 +114635,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'quick_tie',
                 label: '布条紧急绑扎',
                 desc: '零消耗 → 勉强止漏，损失净水 -1',
+                outcomeText: '湿布缠紧接口勉强压住了水线，虽白白淌走了一小桶净水，好歹没让整座储水桶报废。',
                 effects: { resources: { water: -1 } },
             },
         ],
@@ -114190,6 +114655,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'warning_flare',
                 label: '布设绊雷驱逐',
                 desc: '废铁 -1 → 士气 +3、下次袭击威胁 -3',
+                outcomeText: '铁丝绊响警铃在墙外骤然炸开，几道黑影狼狈窜入碎砖深处，营地防线威慑立竿见影。',
                 cost: { scrap: 1 },
                 effects: { morale: 3, raidWeaken: 3 },
             },
@@ -114197,6 +114663,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'silent_watch',
                 label: '静默暗哨追踪动向',
                 desc: '感知判定 → 摸清外围异动并挖出逼近线索，下次袭击威胁 -2',
+                outcomeText: '你屏息伏在墙影里盯清了外围黑影的往返路线，不仅摸准了来路，还提前敲定了一处反制伏击位。',
                 effects: { morale: 1, raidWeaken: 2 },
                 check: {
                     stat: 'wis',
@@ -114224,6 +114691,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'rescue_in',
                 label: '耗药救治并留宿外围',
                 desc: '药品 -1 → 士气 +4，接纳 1 名在野访客（高好感可招募）',
+                outcomeText: '清创包扎后，伤员总算缓过一口气，感激地留在外围棚下休养，营地众人的心气也暖了起来。',
                 cost: { medicine: 1 },
                 effects: { morale: 4, spawnVisitor: { initialFavor: 18, sourceNote: '南门救治伤员' } },
             },
@@ -114231,6 +114699,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'give_food',
                 label: '递上口粮指明安全路',
                 desc: '口粮 -2 → 士气 +2、废铁 +2（对方以零件致谢）',
+                outcomeText: '你从门缝递出两份干粮并指了条避风路，对方留下包里的两块好零件致谢，拖着伤腿消失在路尽头。',
                 cost: { food: 2 },
                 effects: { resources: { scrap: 2 }, morale: 2 },
             },
@@ -114238,6 +114707,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'turn_away',
                 label: '紧闭栅门戒备驱离',
                 desc: '零消耗 → 规避隐患，士气 -2',
+                outcomeText: '栅门背后的枪栓声逼退了门外哀求，营地虽避开了潜在风险，但院里一整晚都格外沉闷。',
                 effects: { morale: -2 },
             },
         ],
@@ -114257,6 +114727,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'douse_water',
                 label: '提水彻底浇灭',
                 desc: '净水 -2 → 保住全部木材，士气 +2',
+                outcomeText: '两桶冷水当头泼下，浓烟嘶嘶散尽，整垛干柴毫发无损，大伙见火情秒控都松了口气。',
                 cost: { water: 2 },
                 effects: { morale: 2 },
             },
@@ -114264,6 +114735,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'pull_logs',
                 label: '抢搬外层干柴隔离',
                 desc: '零消耗 → 烧损木材 -2，士气 +1',
+                outcomeText: '你带人踩着火星抢扒出防火隔离带，虽烧毁了两根边缘木料，总算没让火势波及工棚。',
                 effects: { resources: { wood: -2 }, morale: 1 },
             },
         ],
@@ -114283,12 +114755,14 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'drive_out',
                 label: '亮枪强硬驱离并缴械',
                 desc: '零消耗 → 废铁 +3、士气 +4（震慑铁锈帮）',
+                outcomeText: '枪口抵上铁丝网的刹那，两名斥候顿时泄了气，丢下敲打的铁桶与撬棍抱头鼠窜，营地士气大振。',
                 effects: { resources: { scrap: 3 }, morale: 4 },
             },
             {
                 id: 'bribe_intel',
                 label: '周旋套取外围风声',
                 desc: '口粮 -3 · 魅力判定 → 摸清进攻路线并套出逼近危机线索',
+                outcomeText: '你扔出几袋干粮稳住对方，几句软硬兼施便套出了铁锈帮近期的踩点路线与外围异动。',
                 cost: { food: 3 },
                 effects: { raidWeaken: 5, morale: 1 },
                 check: {
@@ -114317,6 +114791,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'med_purify',
                 label: '投放净水消毒片',
                 desc: '药品 -1 → 净水 +5、士气 +3',
+                outcomeText: '药片化开后灰渣迅速沉底，整池蓄水重新变得清冽甘甜，大伙终于能放心大口喝水了。',
                 cost: { medicine: 1 },
                 effects: { resources: { water: 5 }, morale: 3 },
             },
@@ -114324,6 +114799,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'boil_wood',
                 label: '生火煮沸沉淀过滤',
                 desc: '木材 -3 → 净水 +3、士气 +1',
+                outcomeText: '大锅连轴烧开再过两层纱布，费了不少柴火，好歹抢救出几大桶可以安全饮用的净水。',
                 cost: { wood: 3 },
                 effects: { resources: { water: 3 }, morale: 1 },
             },
@@ -114344,6 +114820,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'weld_caltrops',
                 label: '钢筋抢修并焊制铁蒺藜',
                 desc: '木材 -3、废铁 -2 → 士气 +4，获「铁蒺藜阵×1」入战术包',
+                outcomeText: '暴雨落定前，外围斜撑全部打牢，余下的钢筋还被焊成了一整袋锋利的铁蒺藜收进战备包。',
                 cost: { wood: 3, scrap: 2 },
                 effects: { morale: 4, craftItem: 'caltrops' },
             },
@@ -114351,6 +114828,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'tarp_cover',
                 label: '拉帆布简易防雨',
                 desc: '木材 -1 → 平安度过暴雨',
+                outcomeText: '防雨帆布扯紧压上压石，呼啸的雷雨掠过棚顶，营地有惊无险地扛过了这一夜。',
                 cost: { wood: 1 },
                 effects: { morale: 1 },
             },
@@ -114371,6 +114849,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'host_traveler',
                 label: '腾出角落并提供水粮',
                 desc: '口粮 -2、净水 -2 → 士气 +4，结识 1 名可招募新访客',
+                outcomeText: '旅人捧着热粥在棚角避过沙暴，对据点的规矩与热忱赞不绝口，愿意暂时留在外围帮手。',
                 cost: { food: 2, water: 2 },
                 effects: { morale: 4, spawnVisitor: { initialFavor: 16, sourceNote: '风沙夜收留旅人' } },
             },
@@ -114378,6 +114857,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'trade_shelter',
                 label: '以避风换取废墟废料',
                 desc: '净水 -1 → 废铁 +4、木材 +3',
+                outcomeText: '一笔干脆利落的避风交易：对方喝完一壶净水，风停后照约留下了背篓里的废铁与好木料。',
                 cost: { water: 1 },
                 effects: { resources: { scrap: 4, wood: 3 }, morale: 1 },
             },
@@ -114398,12 +114878,14 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
                 id: 'tea_break',
                 label: '坐下喝口热茶聊聊',
                 desc: '零消耗 → 对方好感 +4、营地士气 +2',
+                outcomeText: '火塘火星噼啪作响，你们捧着热茶聊起灾变前的旧日见闻，紧绷的神经舒缓了不少。',
                 effects: { favorDelta: 4, morale: 2 },
             },
             {
                 id: 'share_ration',
                 label: '顺手分份加餐干粮',
                 desc: '口粮 -1 → 对方好感 +7、营地士气 +3',
+                outcomeText: '你把烤热的一份干粮掰成两半递过去，对方眉眼舒展开来，话匣子一下打开，彼此更显亲近。',
                 cost: { food: 1 },
                 effects: { favorDelta: 7, morale: 3 },
             },
@@ -114420,12 +114902,14 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
                 id: 'salvage_parts',
                 label: '一起拆解整理入库',
                 desc: '零消耗 → 废铁 +3、对方好感 +4',
+                outcomeText: '两人蹲在工作台前齐手拆开旧机壳，挑出几枚锃亮的金属零件归入库房，默契又添一分。',
                 effects: { resources: { scrap: 3 }, favorDelta: 4 },
             },
             {
                 id: 'gift_keep',
                 label: '让对方留作纪念',
                 desc: '零消耗 → 对方好感 +6、营地士气 +2',
+                outcomeText: '对方小心地把旧物件擦净收进衣袋，笑着说在这片灰土里难得还能留住一点念想。',
                 effects: { favorDelta: 6, morale: 2 },
             },
         ],
@@ -114441,6 +114925,7 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
                 id: 'listen_warm',
                 label: '察言观色顺藤追问',
                 desc: '感知判定 → 稳住情绪、好感 +5，并听出对方察觉到的营外异常线索',
+                outcomeText: '你没有急着打断，顺着话尾轻声宽慰，对方终于敞开心扉，还道出了近日巡逻时察觉的隐秘动静。',
                 effects: { favorDelta: 5, morale: 3 },
                 check: {
                     stat: 'wis',
@@ -114455,6 +114940,7 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
                 id: 'toast_water',
                 label: '递杯净水许下承诺',
                 desc: '净水 -1 → 对方好感 +8、营地士气 +3',
+                outcomeText: '一杯清水落肚，你郑重许下守住据点的承诺，对方眼中阴霾尽散，对你的信任愈发笃定。',
                 cost: { water: 1 },
                 effects: { favorDelta: 8, morale: 3 },
             },
@@ -114478,6 +114964,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'decode_raider',
                 label: '精细调频破译信号',
                 desc: '智力判定 → 破译杂音中的方位与警讯，挖出逼近线索',
+                outcomeText: '指尖微调旋钮稳住波段，一段夹杂方位代号的告警从滋啦电流里清晰浮现，给防务赢得了宝贵先手。',
                 effects: { raidWeaken: 4, morale: 2 },
                 check: {
                     stat: 'int',
@@ -114492,6 +114979,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'broadcast_beacon',
                 label: '回发营地坐标引导游民',
                 desc: '净水 -1 → 吸引 1 名在野访客前来投靠（好感 15）',
+                outcomeText: '短波呼号传出不久，荒原尽头便走来一名寻声而至的流浪幸存者，在外围放下行囊请求落脚。',
                 cost: { water: 1 },
                 effects: { morale: 2, spawnVisitor: { initialFavor: 15, sourceNote: '电台呼号引导' } },
             },
@@ -114499,6 +114987,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'strip_radio',
                 label: '拆解备用电子元件',
                 desc: '零消耗 → 废铁 +4、电力 +1',
+                outcomeText: '你果断拧开旧收音机外壳，拆出完好的铜线圈与蓄电电容，为工坊添了一批紧缺零件。',
                 effects: { resources: { scrap: 4, power: 1 } },
             },
         ],
@@ -114518,6 +115007,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'buy_meds',
                 label: '以废铁换购野战药品',
                 desc: '废铁 -4 → 药品 +2',
+                outcomeText: '行商掂了掂废铁成色，爽快拆开铁皮箱递来两盒封口完好的野战抗菌药，双方两讫。',
                 cost: { scrap: 4 },
                 effects: { resources: { medicine: 2 } },
             },
@@ -114525,6 +115015,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'buy_rations',
                 label: '以木材换购口粮净水',
                 desc: '木材 -4 → 口粮 +4、净水 +3',
+                outcomeText: '整捆干木换回满满一袋压缩口粮与三壶净水，据点储粮压力顿时轻了不少。',
                 cost: { wood: 4 },
                 effects: { resources: { food: 4, water: 3 } },
             },
@@ -114532,6 +115023,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'buy_intel',
                 label: '老练议价套取荒原情报',
                 desc: '口粮 -2 · 魅力判定 → 套出外围逼近线索，下次袭击威胁 -5',
+                outcomeText: '几句行话一搭，行商见你是内行，收下口粮后低声把沿途见到的险情与匪帮落脚点全盘托出。',
                 cost: { food: 2 },
                 effects: { raidWeaken: 5, morale: 2 },
                 check: {
@@ -114560,6 +115052,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'pry_supplies',
                 label: '巧手撬锁取出整箱补给',
                 desc: '敏捷判定 → 无损撬出废铁 +4、口粮 +3',
+                outcomeText: '细铁丝轻挑弹子，锈锁咔哒弹开，暗格里尘封的完好罐头与厚铁件被整箱请了出来。',
                 effects: { resources: { scrap: 4, food: 3 } },
                 check: {
                     stat: 'dex',
@@ -114572,6 +115065,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'salvage_grenade',
                 label: '组装盒内黑火药雷管',
                 desc: '废铁 -1 → 获「废土破片雷×1」入战术包',
+                outcomeText: '盒内防潮纸包着干燥雷管，你顺手焊上铁壳，稳妥制出一枚废土破片雷收入战术包。',
                 cost: { scrap: 1 },
                 effects: { craftItem: 'frag_grenade', morale: 2 },
             },
@@ -114592,6 +115086,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'pay_map',
                 label: '付酬买下完整布防图',
                 desc: '口粮 -2、废铁 -2 → 下次袭击威胁 -6、士气 +3',
+                outcomeText: '展开手绘布防图，对方先锋的集结点与暗哨盲区一目了然，据点防务瞬间占据先手。',
                 cost: { food: 2, scrap: 2 },
                 effects: { raidWeaken: 6, morale: 3 },
             },
@@ -114599,6 +115094,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'trade_stim',
                 label: '换购一支军用肾上腺素针',
                 desc: '废铁 -3 → 获「肾上腺素针×1」入战术包',
+                outcomeText: '线人掀开大衣内袋取出一支封存完好的军用强心针交到你手上，危急时刻足以救命。',
                 cost: { scrap: 3 },
                 effects: { craftItem: 'stim_shot' },
             },
@@ -114619,12 +115115,14 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'pack_frag',
                 label: '改制废土破片雷入包',
                 desc: '零消耗 → 获「废土破片雷×1」入战术包、废铁 +2',
+                outcomeText: '铁箱里的火工引信仍旧干爽，你挑出最稳妥的一组改制成破片雷，连同厚箱皮一并收回。',
                 effects: { craftItem: 'frag_grenade', resources: { scrap: 2 } },
             },
             {
                 id: 'salvage_all',
                 label: '全套拆作营地建材',
                 desc: '零消耗 → 废铁 +5、木材 +3',
+                outcomeText: '整口军绿箱连同衬木被利落拆解入库，沉甸甸的优质钢板和干木料让工棚收获颇丰。',
                 effects: { resources: { scrap: 5, wood: 3 } },
             },
         ],
@@ -114644,6 +115142,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'invite_tech',
                 label: '资助零件邀其暂留营地',
                 desc: '废铁 -3 → 电力 +2，结识 1 名可招募新访客',
+                outcomeText: '技师接过零件三两下就理顺了接线盒，蓄电效率立涨，也欣然答应在营地外围暂住几日。',
                 cost: { scrap: 3 },
                 effects: { resources: { power: 2 }, morale: 2, spawnVisitor: { initialFavor: 16, sourceNote: '营火结识技师' } },
             },
@@ -114651,6 +115150,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'trade_smoke',
                 label: '以口粮换取烟雾遮蔽弹',
                 desc: '口粮 -2 → 获「烟雾遮蔽弹×1」入战术包',
+                outcomeText: '两份口粮换来一枚沉甸甸的烟雾遮蔽弹，技师还顺口教了你拉环延时的小窍门。',
                 cost: { food: 2 },
                 effects: { craftItem: 'smoke_bomb' },
             },
@@ -114671,6 +115171,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'warm_broth',
                 label: '煮一锅热汤犒劳全员',
                 desc: '口粮 -1、净水 -1 → 全员好感 +4、营地士气 +5',
+                outcomeText: '一锅热气腾腾的杂菜汤顺着火光分到每个人手里，夜风虽冷，火塘边却久违地响起了笑声。',
                 cost: { food: 1, water: 1 },
                 effects: { allMemberFavorDelta: 4, morale: 5 },
             },
@@ -114678,6 +115179,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'patrol_logs',
                 label: '顺路巡逻整理外围柴垛',
                 desc: '零消耗 → 木材 +2、营地士气 +2',
+                outcomeText: '大伙趁着火光把外围散落的旧木料归拢成垛，既添了存柴，也让巡夜防务更显踏实。',
                 effects: { resources: { wood: 2 }, morale: 2 },
             },
         ],
@@ -114836,7 +115338,76 @@ const CRAFT_ITEM_LABEL_MAP = Object.freeze({
     smoke_bomb: '烟雾遮蔽弹',
 });
 
-// Phase 5：零等待多选事件决策结算（event-resolve op）
+const PRESET_ALLOWED_RESOURCES = new Set(['wood', 'food', 'water', 'scrap', 'medicine', 'meds', 'power']);
+const PRESET_ALLOWED_CRAFT_ITEMS = new Set(['frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb']);
+
+function clampInt(val, min, max, fallback = 0) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeInlinePresetChoice(rawChoice, fallbackId = 'preset_1') {
+    if (!rawChoice || typeof rawChoice !== 'object') return null;
+    const label = String(rawChoice.label || '').trim().slice(0, 64);
+    if (!label) return null;
+    const cost = {};
+    for (const [k, v] of Object.entries(rawChoice.cost || {})) {
+        const key = String(k || '').trim().toLowerCase();
+        if (!PRESET_ALLOWED_RESOURCES.has(key)) continue;
+        const amt = clampInt(v, 0, 6, 0);
+        if (amt > 0) cost[key] = amt;
+    }
+    const rawEff = rawChoice.effects && typeof rawChoice.effects === 'object' ? rawChoice.effects : {};
+    const resources = {};
+    for (const [k, v] of Object.entries(rawEff.resources || {})) {
+        const key = String(k || '').trim().toLowerCase();
+        if (!PRESET_ALLOWED_RESOURCES.has(key)) continue;
+        const delta = clampInt(v, -5, 8, 0);
+        if (delta !== 0) resources[key] = delta;
+    }
+    const effects = {};
+    if (Object.keys(resources).length) effects.resources = resources;
+    const morale = clampInt(rawEff.morale, -6, 8, 0);
+    if (morale !== 0) effects.morale = morale;
+    const favorDelta = clampInt(rawEff.favorDelta, -10, 12, 0);
+    if (favorDelta !== 0) effects.favorDelta = favorDelta;
+    const allMemberFavorDelta = clampInt(rawEff.allMemberFavorDelta, -4, 6, 0);
+    if (allMemberFavorDelta !== 0) effects.allMemberFavorDelta = allMemberFavorDelta;
+    const raidWeaken = clampInt(rawEff.raidWeaken, 0, 6, 0);
+    if (raidWeaken > 0) effects.raidWeaken = raidWeaken;
+    const rawCraft = String(rawEff.craftItem || '').trim().toLowerCase();
+    if (PRESET_ALLOWED_CRAFT_ITEMS.has(rawCraft)) effects.craftItem = rawCraft;
+
+    let check = null;
+    if (rawChoice.check && typeof rawChoice.check === 'object') {
+        const stat = ['str', 'dex', 'con', 'int', 'wis', 'cha'].includes(String(rawChoice.check.stat || '').toLowerCase())
+            ? String(rawChoice.check.stat).toLowerCase()
+            : 'wis';
+        check = {
+            stat,
+            dc: clampInt(rawChoice.check.dc, 10, 15, 12),
+            grantsThreatClue: Boolean(rawChoice.check.grantsThreatClue),
+            ...(rawChoice.check.clueText ? { clueText: String(rawChoice.check.clueText).trim().slice(0, 120) } : {}),
+            failOutcomeText: String(rawChoice.check.failOutcomeText || '一时没能拿捏准火候，这次试探无功而返。').trim().slice(0, 180),
+            failEffects: rawChoice.check.failEffects && typeof rawChoice.check.failEffects === 'object'
+                ? { morale: clampInt(rawChoice.check.failEffects.morale, -4, 2, -1) }
+                : { morale: -1 },
+        };
+    }
+
+    return {
+        id: String(rawChoice.id || fallbackId).trim().slice(0, 64) || fallbackId,
+        label,
+        desc: String(rawChoice.desc || '').trim().slice(0, 200),
+        outcomeText: String(rawChoice.outcomeText || '').trim().slice(0, 320),
+        cost,
+        effects,
+        ...(check ? { check } : {}),
+    };
+}
+
+// Phase 5：零等待多选事件决策结算（event-resolve op；同时支持 IGS 沉浸事件预选项的预制结果内联结算）
 function applyEventResolveOp(state, config, op, ctx = {}) {
     if (!state.events) state.events = createInitialEventsState();
     const ev = state.events.byId[op.eventId];
@@ -114844,7 +115415,10 @@ function applyEventResolveOp(state, config, op, ctx = {}) {
     if (ev.status !== 'active') return { ok: true, event: ev, alreadyHandled: true };
 
     const choices = getEventChoices(ev);
-    const choice = choices.find((c) => c.id === op.choiceId) || null;
+    let choice = choices.find((c) => c.id === op.choiceId) || null;
+    if (!choice && op.presetChoice && typeof op.presetChoice === 'object') {
+        choice = sanitizeInlinePresetChoice(op.presetChoice, op.choiceId);
+    }
     if (!choice) {
         return { ok: false, reason: 'event-choice-not-found', message: `未找到事件选项：${op.choiceId}` };
     }
@@ -115001,9 +115575,10 @@ function applyEventResolveOp(state, config, op, ctx = {}) {
     ev.resolution = choice.label;
     ev.chosenId = choice.id;
     ev.checkOutcome = checkOutcome;
+    const overrideOutcome = String(op.outcomeTextOverride || '').trim().slice(0, 320);
     const baseOutcomeText = checkFailed
         ? String(choice.check?.failOutcomeText || `尝试「${choice.label}」时未能如愿，只得草草收场。`).trim()
-        : String(choice.outcomeText || (clueUnlocked ? clueTextUnlocked : '')).trim();
+        : String(overrideOutcome || choice.outcomeText || (clueUnlocked ? clueTextUnlocked : '')).trim();
     ev.outcomeText = baseOutcomeText;
     state.events.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
 
@@ -120955,8 +121530,151 @@ function cleanText(raw, maxLen = 160) {
         .slice(0, maxLen);
 }
 
-// 从主AI生成的完整 IGS 开篇正文中解析事件标题、气泡短标与 2~3 个结构化末页选项
-function parseImmersiveEventOpening(bodyText, { fallbackTitle = '营地突发事件', intelAdvantageTag = '' } = {}) {
+const RES_CN_TO_KEY = Object.freeze({
+    木材: 'wood',
+    木料: 'wood',
+    木头: 'wood',
+    木: 'wood',
+    口粮: 'food',
+    干粮: 'food',
+    粮食: 'food',
+    食物: 'food',
+    粮: 'food',
+    净水: 'water',
+    清水: 'water',
+    饮水: 'water',
+    水: 'water',
+    废铁: 'scrap',
+    零件: 'scrap',
+    铁料: 'scrap',
+    铁: 'scrap',
+    药品: 'medicine',
+    药物: 'medicine',
+    药片: 'medicine',
+    药: 'medicine',
+    电力: 'power',
+    电: 'power',
+});
+
+const CN_NUM_MAP = Object.freeze({
+    一: 1, 两: 2, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6,
+});
+
+function clampPresetNum(val, min, max) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+// 解析预选项附带的简短结算摘要（如「废铁-3,士气+3,威胁-3」）或从文案中保守提取确定性数值变动
+function parsePresetEffectsSpec(rawSpec = '', { allowFreeTextInfer = false, campResources = null } = {}) {
+    const text = String(rawSpec || '').trim();
+    const cost = {};
+    const resources = {};
+    let morale = 0;
+    let favorDelta = 0;
+    let raidWeaken = 0;
+
+    if (!text) return { cost, effects: {} };
+
+    // 1. 显式数值对：口粮-2 / 废铁+3 / 士气+4 / 好感+5 / 威胁-3 / 耗废铁3
+    const explicitResRe = /(木材|木料|木头|口粮|干粮|粮食|食物|净水|清水|饮水|废铁|零件|铁料|药品|药物|电力)\s*([+-＋－])\s*(\d+)/g;
+    let m;
+    while ((m = explicitResRe.exec(text)) !== null) {
+        const key = RES_CN_TO_KEY[m[1]];
+        const sign = (m[2] === '-' || m[2] === '－') ? -1 : 1;
+        const amt = clampPresetNum(m[3], 0, 6);
+        if (key && amt > 0) {
+            resources[key] = clampPresetNum((resources[key] || 0) + sign * amt, -5, 6);
+        }
+    }
+    const spendRe = /(?:消耗|耗去|耗|付出|交出|拿走|递出)\s*(木材|木料|口粮|干粮|净水|废铁|零件|药品|电力)\s*[×xX*]?\s*(\d+)/g;
+    while ((m = spendRe.exec(text)) !== null) {
+        const key = RES_CN_TO_KEY[m[1]];
+        const amt = clampPresetNum(m[2], 0, 5);
+        if (key && amt > 0 && resources[key] == null) {
+            resources[key] = -amt;
+        }
+    }
+    const moraleRe = /士气\s*([+-＋－])\s*(\d+)/g;
+    while ((m = moraleRe.exec(text)) !== null) {
+        const sign = (m[1] === '-' || m[1] === '－') ? -1 : 1;
+        morale = clampPresetNum(morale + sign * Number(m[2]), -5, 6);
+    }
+    const favorRe = /(?:好感|信任)\s*([+-＋－])\s*(\d+)/g;
+    while ((m = favorRe.exec(text)) !== null) {
+        const sign = (m[1] === '-' || m[1] === '－') ? -1 : 1;
+        favorDelta = clampPresetNum(favorDelta + sign * Number(m[2]), -8, 10);
+    }
+    const raidRe = /(?:袭击威胁|来袭威胁|威胁)\s*[-－]\s*(\d+)/g;
+    while ((m = raidRe.exec(text)) !== null) {
+        raidWeaken = clampPresetNum(raidWeaken + Number(m[1]), 0, 6);
+    }
+
+    // 2. 兼容旧缓存无显式 +/- 时的中文量词（如「两根口粮一罐水」「拿药换命」）
+    if (allowFreeTextInfer) {
+        const cnQtyRe = /([一两二三四五六\d])\s*(?:根|份|袋|罐|桶|瓶|盒|颗|块|把)?\s*(口粮|干粮|净水|清水|废铁|零件|木材|药品|药)/g;
+        while ((m = cnQtyRe.exec(text)) !== null) {
+            const rawNum = CN_NUM_MAP[m[1]] || Number(m[1]) || 0;
+            const key = RES_CN_TO_KEY[m[2]];
+            const amt = clampPresetNum(rawNum, 0, 4);
+            if (key && amt > 0 && resources[key] == null) {
+                const isGive = /(?:换|交出|拿|给|耗|付|抵|递)/.test(text);
+                if (isGive) resources[key] = -amt;
+            }
+        }
+        if (/(?:拿药|交出药品|分出药品)/.test(text) && resources.medicine == null) {
+            resources.medicine = -1;
+        }
+        if (morale === 0) {
+            if (/(?:先手|优势|反制|震慑|钉住|稳住|振奋|士气回升)/.test(text)) morale = 2;
+            else if (/(?:换他们走|喘息|妥协|暂退|吃亏)/.test(text)) morale = -1;
+        }
+        if (raidWeaken === 0 && /(?:先手|优势|反制|削弱|观察位|踩点|伏击)/.test(text)) {
+            raidWeaken = 3;
+        }
+    }
+
+    // 保守钳制负消耗：若传入当前库存，绝不因自由文案推断导致扣成负数或拒收阻塞
+    if (campResources && typeof campResources === 'object') {
+        for (const [k, delta] of Object.entries(resources)) {
+            if (delta < 0) {
+                const have = Math.max(0, Math.floor(Number(campResources[k] ?? (k === 'medicine' ? campResources.meds : 0)) || 0));
+                if (have <= 0) delete resources[k];
+                else resources[k] = -Math.min(have, Math.abs(delta));
+            }
+        }
+    }
+
+    const effects = {};
+    if (Object.keys(resources).length) effects.resources = resources;
+    if (morale !== 0) effects.morale = morale;
+    if (favorDelta !== 0) effects.favorDelta = favorDelta;
+    if (raidWeaken > 0) effects.raidWeaken = raidWeaken;
+    return { cost, effects };
+}
+
+function normalizeChoiceMatchText(raw) {
+    return String(raw || '').replace(/[\s·：:，,。！？!?"'“”‘’()（）[\]【】]/g, '').toLowerCase();
+}
+
+function matchLinkedChoice(parsedLabel, linkedChoices, idx) {
+    if (!Array.isArray(linkedChoices) || !linkedChoices.length) return null;
+    const norm = normalizeChoiceMatchText(parsedLabel);
+    if (norm) {
+        const exact = linkedChoices.find((c) => normalizeChoiceMatchText(c?.label) === norm);
+        if (exact) return exact;
+        const partial = linkedChoices.find((c) => {
+            const cn = normalizeChoiceMatchText(c?.label);
+            return cn && (cn.includes(norm) || norm.includes(cn));
+        });
+        if (partial) return partial;
+    }
+    return null;
+}
+
+// 从主AI生成的完整 IGS 开篇正文中解析事件标题、气泡短标与 2~3 个结构化末页预选项（含预制结果）
+function parseImmersiveEventOpening(bodyText, { fallbackTitle = '营地突发事件', intelAdvantageTag = '', linkedChoices = null } = {}) {
     const raw = String(bodyText || '');
     const tagMatch = EVENT_CHOICES_TAG_RE.exec(raw);
     let title = fallbackTitle;
@@ -120966,7 +121684,7 @@ function parseImmersiveEventOpening(bodyText, { fallbackTitle = '营地突发事
     if (tagMatch && tagMatch[1]) {
         const parts = tagMatch[1].split('|').map((s) => s.trim()).filter(Boolean);
         if (parts.length >= 2) {
-            // 格式：[surv:event-choices|事件标题|6字短标|选项1::说明|选项2::说明|选项3::说明]
+            // 格式：[surv:event-choices|事件标题|6字短标|选项1::说明::预制结果文案::结算摘要|...]
             const looksLikeChoice = (s) => s.includes('::');
             let idx = 0;
             if (!looksLikeChoice(parts[0])) {
@@ -120981,51 +121699,225 @@ function parseImmersiveEventOpening(bodyText, { fallbackTitle = '营地突发事
             }
             for (let i = idx; i < parts.length && choices.length < 4; i += 1) {
                 const seg = parts[i];
-                const [rawLabel, ...descRest] = seg.split('::');
-                const label = cleanText(rawLabel, 36);
+                const segParts = seg.split('::');
+                const label = cleanText(segParts[0], 40);
                 if (!label) continue;
-                const desc = cleanText(descRest.join('：'), 96);
+                const desc = cleanText(segParts[1] || '', 160);
+                const rawPresetOutcome = cleanText(segParts[2] || '', 260)
+                    .replace(/[（(][^）)]*[+\-＋－]\d+[^）)]*[）)]\s*$/g, '')
+                    .trim();
+                const presetEffectsSpec = cleanText(segParts[3] || '', 120);
+                const matchedLinked = matchLinkedChoice(label, linkedChoices, choices.length);
+                const parsedEff = presetEffectsSpec ? parsePresetEffectsSpec(presetEffectsSpec) : null;
                 const isAdvantage = /情报|优势|反制|先手|识破/.test(`${label} ${desc}`);
                 choices.push({
-                    id: `imc_${choices.length + 1}`,
+                    id: matchedLinked?.id || `imc_${choices.length + 1}`,
+                    linkedChoiceId: matchedLinked?.id || null,
                     label,
-                    desc,
+                    desc: desc || cleanText(matchedLinked?.desc || '', 160),
+                    presetOutcome: rawPresetOutcome || cleanText(matchedLinked?.outcomeText || '', 260),
+                    presetEffectsSpec,
+                    ...(matchedLinked?.cost && Object.keys(matchedLinked.cost).length ? { cost: { ...matchedLinked.cost } } : {}),
+                    ...(matchedLinked?.effects && Object.keys(matchedLinked.effects).length
+                        ? { effects: structuredClone(matchedLinked.effects) }
+                        : (parsedEff && Object.keys(parsedEff.effects || {}).length ? { effects: parsedEff.effects } : {})),
+                    ...(matchedLinked?.check ? { check: structuredClone(matchedLinked.check) } : {}),
                     intelAdvantage: isAdvantage,
                 });
             }
         }
     }
 
-    // 兜底：若主AI未严格输出 [surv:event-choices]，尝试抽取末尾编号行
+    // 兜底：若主AI未严格输出 [surv:event-choices]，优先继承 linkedChoices，其次尝试抽取末尾编号行
+    if (!choices.length && Array.isArray(linkedChoices) && linkedChoices.length) {
+        for (let i = 0; i < linkedChoices.length && choices.length < 4; i += 1) {
+            const lc = linkedChoices[i];
+            if (!lc || !lc.label) continue;
+            choices.push({
+                id: lc.id || `imc_${i + 1}`,
+                linkedChoiceId: lc.id || null,
+                label: cleanText(lc.label, 40),
+                desc: cleanText(lc.desc || '', 160),
+                presetOutcome: cleanText(lc.outcomeText || '', 260),
+                presetEffectsSpec: '',
+                ...(lc.cost && Object.keys(lc.cost).length ? { cost: { ...lc.cost } } : {}),
+                ...(lc.effects && Object.keys(lc.effects).length ? { effects: structuredClone(lc.effects) } : {}),
+                ...(lc.check ? { check: structuredClone(lc.check) } : {}),
+                intelAdvantage: Boolean(lc.check?.grantsThreatClue),
+            });
+        }
+    }
+
     if (!choices.length) {
         const stripped = raw.replace(/<think>[\s\S]*?<\/think>/gi, '');
         const lines = stripped.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-8);
         for (const line of lines) {
             const m = /^(?:[1-4]|[A-D])[.、)\]]\s*(.+)$/.exec(line);
             if (!m) continue;
-            const full = cleanText(m[1], 88);
+            const full = cleanText(m[1], 120);
             if (full.length < 3) continue;
             const [lbl, ...rest] = full.split(/[：:—-]/);
             choices.push({
                 id: `imc_${choices.length + 1}`,
-                label: (lbl || full).trim().slice(0, 32),
-                desc: rest.join('：').trim().slice(0, 84),
+                linkedChoiceId: null,
+                label: (lbl || full).trim().slice(0, 40),
+                desc: rest.join('：').trim().slice(0, 140),
+                presetOutcome: '',
+                presetEffectsSpec: '',
                 intelAdvantage: /情报|优势|反制/.test(full),
             });
             if (choices.length >= 3) break;
         }
     }
 
-    // 最终安全兜底：保证末页始终有 2 个清晰可选方案 + 自由输入框
+    // 最终安全兜底：保证末页始终有 2 个清晰可选方案（带预制结果）+ 自由输入框
     if (!choices.length) {
         choices.push(
-            { id: 'imc_1', label: '稳妥调解并排查隐情', desc: '先安抚现场情绪，顺带追问背后的异常线索。', intelAdvantage: Boolean(intelAdvantageTag) },
-            { id: 'imc_2', label: '强硬拍板立刻收场', desc: '以营长威信压下事态，把精力留给据点防务。', intelAdvantage: false },
+            {
+                id: 'imc_1',
+                linkedChoiceId: null,
+                label: '稳妥调解并排查隐情',
+                desc: '先安抚现场情绪，顺带追问背后的异常线索。',
+                presetOutcome: '你先稳住现场众人的情绪，按部就班查清了事情原委。风波平息后，营地秩序迅速恢复如常。',
+                presetEffectsSpec: '士气+2',
+                effects: { morale: 2 },
+                intelAdvantage: Boolean(intelAdvantageTag),
+            },
+            {
+                id: 'imc_2',
+                linkedChoiceId: null,
+                label: '强硬拍板立刻收场',
+                desc: '以营长威信压下事态，把精力留给据点防务。',
+                presetOutcome: '你当机立断拍板收场，以营长威信迅速止住了争执，众人很快重新回到各自岗位。',
+                presetEffectsSpec: '士气+1',
+                effects: { morale: 1 },
+                intelAdvantage: false,
+            },
         );
     }
 
     if (!badgeLabel) badgeLabel = title.slice(0, 8);
     return { title, badgeLabel, choices };
+}
+
+// 为任意预选项（含新版预制文案与旧缓存选项）构造确定性的即时结算载荷，绝不触发慢速 AI 重跑
+function resolvePresetChoicePayload({ event = null, action = null, linkedEvent = null, campResources = null } = {}) {
+    const label = cleanText(action?.label || action?.text || '立即处置', 48) || '立即处置';
+    const desc = cleanText(action?.desc || '', 160);
+    const linkedChoices = Array.isArray(linkedEvent?.choices) ? linkedEvent.choices : [];
+    const directLinked = (action?.linkedChoiceId && linkedChoices.find((c) => c && c.id === action.linkedChoiceId))
+        || (action?.choiceId && linkedChoices.find((c) => c && c.id === action.choiceId))
+        || matchLinkedChoice(label, linkedChoices, Number(action?.choiceIdx) || 0);
+
+    const explicitPresetOutcome = cleanText(action?.presetOutcome || '', 280);
+    const linkedOutcome = cleanText(directLinked?.outcomeText || '', 280);
+
+    // 若精准匹配到营地事件既有选项，直接复用其确定性 cost/effects/check，并优先使用更贴合现场的预制结果文案
+    if (directLinked) {
+        const outcomeText = explicitPresetOutcome
+            || linkedOutcome
+            || `你拍板采取「${label}」，现场迅速按你的部署落定。${desc ? desc.replace(/。$/, '') + '。' : ''}`;
+        return {
+            matchedLinkedChoiceId: directLinked.id,
+            choiceId: directLinked.id,
+            label: directLinked.label || label,
+            desc: desc || directLinked.desc || '',
+            outcomeText,
+            outcomeTextOverride: explicitPresetOutcome || '',
+            presetChoice: null,
+            effects: directLinked.effects || {},
+            cost: directLinked.cost || {},
+            intelAdvantage: Boolean(action?.intelAdvantage),
+        };
+    }
+
+    // 否则（AI 额外给出的情报优势选项 / 旧缓存预生选项 / 独立沉浸事件）：使用预制文案 + 保守确定性结算
+    const parsed = action?.effects && Object.keys(action.effects).length
+        ? { cost: action.cost && typeof action.cost === 'object' ? { ...action.cost } : {}, effects: structuredClone(action.effects) }
+        : parsePresetEffectsSpec(
+            action?.presetEffectsSpec || `${label} ${desc}`,
+            { allowFreeTextInfer: true, campResources },
+        );
+    const hasAnyEffect = Boolean(
+        Object.keys(parsed.effects?.resources || {}).length
+        || Number(parsed.effects?.morale)
+        || Number(parsed.effects?.favorDelta)
+        || Number(parsed.effects?.raidWeaken),
+    );
+    if (!hasAnyEffect) {
+        parsed.effects = { ...(parsed.effects || {}), morale: action?.intelAdvantage ? 3 : 1 };
+        if (action?.intelAdvantage) parsed.effects.raidWeaken = 3;
+    }
+
+    const evTitle = cleanText(event?.title || linkedEvent?.title || '营地事件', 40);
+    const fallbackNarrative = action?.intelAdvantage
+        ? `你借已掌握的情报占得先手，果断执行「${label}」。对手措手不及、仓促退去，营地守住了主动权。`
+        : (desc
+            ? `面对「${evTitle}」，你当机立断采取「${label}」。${desc.replace(/[。！!？?]+$/, '')}，现场很快按此落定。`
+            : `面对「${evTitle}」，你当机立断采取「${label}」，迅速稳住了现场局势。`);
+    const outcomeText = explicitPresetOutcome || fallbackNarrative;
+    const inlineId = cleanText(action?.choiceId || `preset_${Date.now().toString(36).slice(-4)}`, 48).replace(/[^a-zA-Z0-9_-]/g, '') || 'preset_1';
+
+    return {
+        matchedLinkedChoiceId: null,
+        choiceId: inlineId,
+        label,
+        desc,
+        outcomeText,
+        outcomeTextOverride: '',
+        presetChoice: {
+            id: inlineId,
+            label,
+            desc,
+            outcomeText,
+            cost: parsed.cost || {},
+            effects: parsed.effects || {},
+        },
+        effects: parsed.effects || {},
+        cost: parsed.cost || {},
+        intelAdvantage: Boolean(action?.intelAdvantage),
+    };
+}
+
+// 从主AI生成的完整 IGS 结局正文中抽取干净可读的弹窗叙事摘要（剥离思考与舞台标签，保留对白与关键动作）
+function extractOutcomeNarrativeExcerpt(bodyText, maxLen = 340) {
+    const raw = String(bodyText || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+        .replace(/<surv-turn\b[^>]*>[\s\S]*?<\/surv-turn\s*>/gi, '')
+        .replace(/\[igs-scene:[^\]]*\]/gi, '')
+        .replace(/\[igs-fx:[^\]]*\]/gi, '')
+        .replace(/\[igs-bg:[^\]]*\]/gi, '')
+        .replace(/\[igs-bgm:[^\]]*\]/gi, '')
+        .replace(/\[igs-char:([^|\]]+)\|[^|\]]*\|([^\]]+)\]/gi, '$1：「$2」')
+        .replace(/\[igs-thought:([^|\]]+)\|[^|\]]*\|([^\]]+)\]/gi, '（$2）')
+        .replace(/\[igs-[^\]]+\]/gi, '')
+        .replace(/\[surv:[^\]]+\]/gi, '')
+        .replace(/<[^>]+>/g, '');
+
+    const paragraphs = raw
+        .split(/\r?\n+/)
+        .map((line) => line.replace(/\s+/g, ' ').trim())
+        .filter((line) => line.length >= 2);
+    if (!paragraphs.length) return '现场事态已按你的方案处理完毕，营地重新恢复运转。';
+
+    let out = '';
+    for (const p of paragraphs) {
+        const candidate = out ? `${out}\n${p}` : p;
+        if (candidate.length <= maxLen) {
+            out = candidate;
+            continue;
+        }
+        if (!out) {
+            const cut = p.slice(0, maxLen);
+            const stopIdx = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('！'), cut.lastIndexOf('？'), cut.lastIndexOf('」'));
+            out = stopIdx >= Math.floor(maxLen * 0.55) ? cut.slice(0, stopIdx + 1) : `${cut.trim()}…`;
+        } else {
+            out = `${out}…`;
+        }
+        break;
+    }
+    return out;
 }
 
 // 从主AI生成的完整 IGS 结局正文中提取清晰可读的结算回执芯片
@@ -121072,6 +121964,13 @@ function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = 
             return dur < 75;
         })
         .map((l) => `${l.label}(耐久${Number.isFinite(Number(l.durability)) ? Math.round(Number(l.durability)) : 100}%)`);
+    const linkedChoices = Array.isArray(linkedEvent?.choices) ? linkedEvent.choices : [];
+    const linkedChoicesLines = linkedChoices.length
+        ? [
+            '【本事件既有预选项（开篇请自然铺垫到这些抉择，文末 [surv:event-choices] 优先沿用这些预选项并补写生动预制结果文案）】',
+            ...linkedChoices.map((c, idx) => `- 预选项${idx + 1}：${c.label}${c.desc ? `（${c.desc}）` : ''}`),
+        ].join('\n')
+        : '';
     const linkedBlock = linkedEvent
         ? [
             `【指定展开的营地事件（务必围绕此事写开篇）】`,
@@ -121080,6 +121979,7 @@ function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = 
             linkedEvent.summary ? `事由概要：${linkedEvent.summary}` : '',
             linkedEvent.storyLead && linkedEvent.storyLead !== linkedEvent.summary ? `现场起势：${linkedEvent.storyLead}` : '',
             linkedEvent.memoryHook ? `关联前文伏笔：${linkedEvent.memoryHook}` : '',
+            linkedChoicesLines,
         ].filter(Boolean).join('\n')
         : '';
 
@@ -121093,21 +121993,35 @@ function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = 
         '【演出硬性要求】',
         '1. 这是一场即将弹在据点地图上的完整沉浸式事件开篇：请直接用标准 IGS 舞台标签创作（[igs-scene:场景|时间|天气]、[igs-char:角色全名|表情|对白]、[igs-thought:主角|表情|心里话] 与生动细腻的环境/冲突描写），把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**',
         '2. 严禁虚构不在名单中的营地成员。',
-        '3. 务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个有真实代价与取舍的选项）：',
-        `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|选项1标题::选项1简短说明与风险|选项2标题::选项2简短说明与风险|选项3标题::选项3简短说明与风险]`,
+        '3. 务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个预选项，**每一项都必须附带选择后即时弹窗展示的 50~100 字生动预制结果文案与简短数值变动**，使用 `::` 分隔）：',
+        `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|选项1标题::选项1简短说明与风险::选择选项1后50~100字生动结果画面::资源或士气变动如口粮-2,士气+2|选项2标题::选项2简短说明与风险::选择选项2后50~100字生动结果画面::士气+3]`,
     ].filter(Boolean).join('\n');
 }
 
 // 构造阶段 3（玩家在 IGS 末页选定方案或自由输入后，主AI后台生成完整结局）提示词
-function buildImmersiveEventOutcomePrompt({ event, action, state } = {}) {
+function buildImmersiveEventOutcomePrompt({ event, action, state, linkedEvent = null } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '白天';
     const camp = state?.camp || {};
+    const members = Object.values(state?.survivors?.byId || {})
+        .filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
+    const npcLine = members.length
+        ? members.map((s) => `${s.name}（${s.roleTitle || '成员'}，好感${s.dims?.好感 ?? 0}）`).join('、')
+        : '仅营长一人留守（其余同伴均不在场，严禁安排已离队或阵亡角色出场）';
+    const res = camp.resources || {};
+    const resLine = `口粮${Math.floor(Number(res.food) || 0)}、净水${Math.floor(Number(res.water) || 0)}、木材${Math.floor(Number(res.wood) || 0)}、废铁${Math.floor(Number(res.scrap) || 0)}、药品${Math.floor(Number(res.medicine ?? res.meds) || 0)}、电力${Math.floor(Number(res.power) || 0)}`;
     const activeThreat = state?.threat?.active;
     const readiness = activeThreat ? evaluateThreatReadiness(activeThreat, camp) : null;
     const actionLine = action?.kind === 'custom'
         ? `营长没有采用预设选项，而是亲自采取了自定义方案：「${action.text}」`
         : `营长做出了决断：「${action?.label || action?.text || '介入处置'}」${action?.desc ? `（${action.desc}）` : ''}`;
+    const evContextLines = linkedEvent && !event?.openingTurnId
+        ? [
+            linkedEvent.summary ? `事件背景：${linkedEvent.summary}` : '',
+            linkedEvent.storyLead && linkedEvent.storyLead !== linkedEvent.summary ? `现场起势：${linkedEvent.storyLead}` : '',
+            linkedEvent.npcName ? `牵涉同伴：${linkedEvent.npcName}` : '',
+        ].filter(Boolean).join('\n')
+        : '';
 
     const cluePrompt = (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < (activeThreat.maxIntel || 3))
         ? `若营长的追问/调查合情合理地摸清了迫近危机的蛛丝马迹（参考线索：${activeThreat.clueBank?.[activeThreat.intelLevel]?.text || activeThreat.targetLabel}），请在文末附加 [surv:clue|igs-event|25字内精炼线索结论|${event?.npcName || '现场调查'}]。`
@@ -121118,13 +122032,159 @@ function buildImmersiveEventOutcomePrompt({ event, action, state } = {}) {
 
     return [
         `[营地沉浸事件·结局结算｜「${event?.title || '营地事件'}」｜第${day}天·${slotName}]`,
+        `【当前权威实时状态（一切人数与库存严格以此为准，切勿纠结前文旧状态）】在营同伴：${npcLine}；当前库存：${resLine}；士气：${camp.morale ?? 60}/100。`,
+        evContextLines,
         actionLine,
         readiness ? `当前据点备战态势参考：${readiness.label}（${readiness.summary}）。若玩家方案善用了已有布防或情报应给予明显优势回报；若盲目硬干则承担真实代价。` : '',
         cluePrompt,
         '【演出硬性要求】',
-        '1. 请承接上一轮事件开篇，直接用标准 IGS 舞台标签（[igs-scene:]、[igs-char:]、[igs-thought:]）写出主角介入处理的全过程、人物当场反应与尘埃落定的完整结局。',
+        '1. 请承接当前营地事件现场，直接用标准 IGS 舞台标签（[igs-scene:]、[igs-char:]、[igs-thought:]）写出主角按此方案介入处理的全过程、现场反应与尘埃落定的完整结局。',
         `2. 根据处置好坏，在文末合理输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|微涨/上升/微降|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），不要再输出 [surv:event-choices]。${resolveTagPrompt}`,
+        '3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出 180~320 字紧凑结局正文与结算标签。',
     ].filter(Boolean).join('\n');
+}
+
+// 构造副 API（secondaryLlm）快速动态推演自定义行动的精简提示词（零历史包袱、防 <think> 截断、3~8 秒内出结果弹窗）
+function buildCustomEventSecondaryMessages({ event = null, linkedEvent = null, actionText = '', state = null } = {}) {
+    const day = Number(state?.clock?.day) || 1;
+    const slotName = state?.clock?.slotName || '白天';
+    const camp = state?.camp || {};
+    const res = camp.resources || {};
+    const resLine = `口粮${Math.floor(Number(res.food) || 0)}、净水${Math.floor(Number(res.water) || 0)}、木材${Math.floor(Number(res.wood) || 0)}、废铁${Math.floor(Number(res.scrap) || 0)}、药品${Math.floor(Number(res.medicine ?? res.meds) || 0)}、电力${Math.floor(Number(res.power) || 0)}`;
+    const members = Object.values(state?.survivors?.byId || {})
+        .filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
+    const npcLine = members.length
+        ? members.map((s) => `${s.name}（${s.roleTitle || '成员'}，好感${s.dims?.好感 ?? 0}）`).join('、')
+        : '当前仅营长 1 人留守（严禁虚构其他在营同伴）';
+    const leadName = state?.survivors?.byId?.lead?.name || '营长';
+    const activeThreat = state?.threat?.active;
+    const readiness = activeThreat ? evaluateThreatReadiness(activeThreat, camp) : null;
+    const clueHint = (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < (activeThreat.maxIntel || 3))
+        ? `若行动合情合理地探出了外围异动线索（参考：${activeThreat.clueBank?.[activeThreat.intelLevel]?.text || activeThreat.targetLabel}），可填 25 字内 clueText；否则留空串。`
+        : 'clueText 留空串。';
+
+    const systemPrompt = [
+        '你是末日生存游戏《末日求生卡》的即时事件裁判，负责针对营长的【自定义行动】进行合情合理的动态结果推演，并输出用于结果弹窗的结构化 JSON。',
+        '强硬规则：',
+        '1. 严格以给定的当前在营人数与物资库存为准，严禁虚构不在名单里的营地成员。',
+        '2. 巧妙、谨慎、借势的行动给予正向收益或削弱威胁；鲁莽、空手套白狼或代价明显的行动给予真实损耗或小幅挫败。',
+        '3. outcomeText 写成 90~180 字有画面感的现场经过与落定结果，严禁出现“（士气+2）”“系统结算”等数值括号或元叙事。',
+        '4. 资源 key 仅限 wood / food / water / scrap / medicine / power，单资源变动范围 -4~+6，morale 范围 -5~+6，favorDelta 范围 -8~+10（无牵涉同伴时为 0），raidWeaken 范围 0~5。',
+        '5. 请极度精简思考（不超过 80 字），直接输出严格合法的紧凑 JSON 对象，不要输出任何额外说明。',
+        'JSON 模板：',
+        '{"badgeLabel":"4~6字结果徽标如巧计稳局/涉险得手/小有损耗","tone":"good|accent|bad","outcomeText":"90~180字生动结果描写","effects":{"resources":{"scrap":0,"food":0},"morale":2,"favorDelta":0,"raidWeaken":0},"clueText":""}',
+    ].join('\n');
+
+    const userPrompt = [
+        `第 ${day} 天·${slotName}｜据点「${camp.name || '避难所'}」｜营长：${leadName}｜士气 ${camp.morale ?? 60}/100｜防御 ${camp.defense ?? 0}`,
+        `当前在营同伴：${npcLine}`,
+        `当前库存：${resLine}`,
+        readiness ? `防务态势：${readiness.label}（${readiness.summary}）` : '',
+        `事件标题：${event?.title || linkedEvent?.title || '营地事件'}`,
+        linkedEvent?.summary ? `事件概要：${linkedEvent.summary}` : '',
+        linkedEvent?.storyLead && linkedEvent.storyLead !== linkedEvent.summary ? `现场起势：${linkedEvent.storyLead}` : '',
+        (event?.npcName || linkedEvent?.npcName) ? `牵涉角色：${event?.npcName || linkedEvent?.npcName}` : '',
+        `营长的自定义行动：「${cleanText(actionText, 240)}」`,
+        clueHint,
+        '请直接输出该自定义行动的动态推演结果 JSON。',
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+    ];
+}
+
+// 容错解析副 API 返回的自定义行动动态推演 JSON 并严格钳位数值
+function parseCustomEventSecondaryResult(rawText, { event = null, actionText = '', campResources = null, hasNpc = false } = {}) {
+    let text = String(rawText ?? '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+        .trim();
+    if (!text) return { ok: false, reason: 'empty-secondary-response' };
+
+    const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence && fence[1]) text = fence[1].trim();
+    let parsed = null;
+    const firstBrace = text.indexOf('{');
+    const lastBrace = text.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+        const candidate = text.slice(firstBrace, lastBrace + 1);
+        try {
+            parsed = JSON.parse(candidate);
+        } catch {
+            try {
+                parsed = JSON.parse(candidate.replace(/,\s*([}\]])/g, '$1'));
+            } catch {
+                parsed = null;
+            }
+        }
+    }
+
+    if (!parsed || typeof parsed !== 'object') {
+        // 若副模型输出了纯中文结果段落但漏了外层 JSON，兜底抽取正文与保守变动，避免白跑一次请求
+        const fallbackProse = extractOutcomeNarrativeExcerpt(text, 260);
+        if (!fallbackProse || fallbackProse.length < 16 || /[{}\[\]]/.test(fallbackProse.slice(0, 20))) {
+            return { ok: false, reason: 'invalid-secondary-json' };
+        }
+        const inferred = parsePresetEffectsSpec(fallbackProse, { allowFreeTextInfer: true, campResources });
+        return {
+            ok: true,
+            badgeLabel: '动态推演落定',
+            tone: 'good',
+            outcomeText: fallbackProse,
+            effects: Object.keys(inferred.effects || {}).length ? inferred.effects : { morale: 1 },
+            clueText: '',
+        };
+    }
+
+    const rawOutcome = cleanText(parsed.outcomeText || parsed.result || parsed.narrative || '', 300)
+        .replace(/[（(][^）)]*[+\-＋－]\d+[^）)]*[）)]\s*$/g, '')
+        .trim();
+    if (rawOutcome.length < 10) {
+        return { ok: false, reason: 'empty-outcome-text' };
+    }
+
+    const ALLOWED_RES = new Set(['wood', 'food', 'water', 'scrap', 'medicine', 'power']);
+    const rawEff = parsed.effects && typeof parsed.effects === 'object' ? parsed.effects : {};
+    const resources = {};
+    for (const [rawKey, rawVal] of Object.entries(rawEff.resources || {})) {
+        const key = rawKey === 'meds' ? 'medicine' : String(rawKey || '').trim().toLowerCase();
+        if (!ALLOWED_RES.has(key)) continue;
+        let delta = clampPresetNum(rawVal, -4, 6);
+        if (delta < 0 && campResources && typeof campResources === 'object') {
+            const have = Math.max(0, Math.floor(Number(campResources[key] ?? (key === 'medicine' ? campResources.meds : 0)) || 0));
+            delta = have <= 0 ? 0 : -Math.min(have, Math.abs(delta));
+        }
+        if (delta !== 0) resources[key] = delta;
+    }
+
+    const effects = {};
+    if (Object.keys(resources).length) effects.resources = resources;
+    const morale = clampPresetNum(rawEff.morale, -5, 6);
+    if (morale !== 0) effects.morale = morale;
+    const favorDelta = hasNpc ? clampPresetNum(rawEff.favorDelta, -8, 10) : 0;
+    if (favorDelta !== 0) effects.favorDelta = favorDelta;
+    const raidWeaken = clampPresetNum(rawEff.raidWeaken, 0, 5);
+    if (raidWeaken > 0) effects.raidWeaken = raidWeaken;
+    if (!Object.keys(effects).length) {
+        effects.morale = parsed.tone === 'bad' ? -1 : 1;
+    }
+
+    const badgeLabel = cleanText(parsed.badgeLabel || '动态推演落定', 12) || '动态推演落定';
+    const tone = ['good', 'accent', 'bad'].includes(String(parsed.tone || '').toLowerCase())
+        ? String(parsed.tone).toLowerCase()
+        : (morale < 0 ? 'accent' : 'good');
+    const clueText = cleanText(parsed.clueText || '', 80);
+
+    return {
+        ok: true,
+        badgeLabel,
+        tone,
+        outcomeText: rawOutcome,
+        effects,
+        clueText,
+    };
 }
 
 // 持久化双阶段沉浸式事件状态机
@@ -121277,6 +122337,7 @@ function createCampEventRunner({
     function markOpeningReady({
         eventId,
         linkedEventId = null,
+        linkedChoices = null,
         turnId = null,
         ordinal = null,
         openingInput = '',
@@ -121295,6 +122356,7 @@ function createCampEventRunner({
         const parsed = parseImmersiveEventOpening(effectiveBody, {
             fallbackTitle: base.title === '正在酝酿营地事件' ? '营地突发事件' : base.title,
             intelAdvantageTag,
+            linkedChoices,
         });
         const isStaged = Boolean(staged && !Number.isInteger(ordinal) && effectiveBody.trim());
         const ready = {
@@ -121391,6 +122453,55 @@ function createCampEventRunner({
         }
     }
 
+    function beginCustomProcessingForEvent({ linkedEvent, action, day = 1 } = {}) {
+        const scopeKey = ensureLoaded();
+        const linkKey = linkedEvent?.id ? String(linkedEvent.id).trim() : null;
+        const base = (linkKey && readyByEventId[linkKey]) || (current && linkKey && current.linkedEventId === linkKey ? current : null);
+        const rec = {
+            ...(base || {
+                eventId: linkKey ? `imev_${linkKey}` : `imev_custom_${Date.now().toString(36).slice(-4)}`,
+                linkedEventId: linkKey,
+                stageOnly: false,
+                staged: false,
+                day: Number(day) || Number(linkedEvent?.day) || 1,
+                title: linkedEvent?.title || linkedEvent?.badgeLabel || '营地事件',
+                badgeLabel: linkedEvent?.badgeLabel || String(linkedEvent?.title || '营地事件').slice(0, 8),
+                anchorType: linkedEvent?.npcId ? 'npc' : (linkedEvent?.anchorType || 'lot'),
+                anchorId: linkedEvent?.anchorId || 'lot-core',
+                npcName: linkedEvent?.npcName || '',
+                xPct: Number.isFinite(Number(linkedEvent?.xPct)) ? Number(linkedEvent.xPct) : 50,
+                yPct: Number.isFinite(Number(linkedEvent?.yPct)) ? Number(linkedEvent.yPct) : 45,
+                openingTurnId: null,
+                openingOrdinal: null,
+                openingInput: '',
+                openingBody: '',
+                expectedSessionId: null,
+                expectedBranchId: null,
+                choices: [],
+                outcomeTurnId: null,
+                outcomeOrdinal: null,
+                outcomeNarrative: '',
+                settlementLines: [],
+            }),
+            phase: 'processing',
+            chosenAction: {
+                kind: 'custom',
+                choiceId: 'custom',
+                label: String(action?.label || action?.text || '亲自处置').trim().slice(0, 48),
+                desc: '',
+                text: String(action?.text || action?.label || '').trim().slice(0, 320),
+            },
+            lastError: '',
+            retryStage: '',
+            updatedAt: Date.now(),
+        };
+        current = rec;
+        // 绝不把 processing 态写入 readyByEventId（readyByEventId 仅存 opening-ready / pregenerating 缓存），杜绝切事件时旧气泡残留「▶ 处理中」串台！
+        persist(scopeKey);
+        notify();
+        return getState();
+    }
+
     function beginProcessingOutcome({ eventId, action } = {}) {
         const scopeKey = ensureLoaded();
         if (!current || (eventId && current.eventId !== eventId)) return null;
@@ -121417,16 +122528,21 @@ function createCampEventRunner({
         const scopeKey = ensureLoaded();
         if (!current || (eventId && current.eventId !== eventId)) return null;
         const settlementLines = extractOutcomeSettlementLines(bodyText);
+        const outcomeNarrative = extractOutcomeNarrativeExcerpt(bodyText, 340);
         current = {
             ...current,
             phase: 'outcome-ready',
             outcomeTurnId: turnId || null,
             outcomeOrdinal: Number.isInteger(ordinal) ? ordinal : null,
+            outcomeNarrative,
             settlementLines,
             lastError: '',
             retryStage: '',
             updatedAt: Date.now(),
         };
+        if (current.linkedEventId && readyByEventId[current.linkedEventId]) {
+            delete readyByEventId[current.linkedEventId];
+        }
         persist(scopeKey);
         notify();
         return getState();
@@ -121477,6 +122593,7 @@ function createCampEventRunner({
         markPregenerateFailed,
         activateLinkedEvent,
         clearLinkedEvent,
+        beginCustomProcessingForEvent,
         beginProcessingOutcome,
         markOutcomeReady,
         markOutcomeError,
@@ -121485,11 +122602,413 @@ function createCampEventRunner({
     };
 }
 
+__igsDefine(exports, "parsePresetEffectsSpec", () => parsePresetEffectsSpec);
 __igsDefine(exports, "parseImmersiveEventOpening", () => parseImmersiveEventOpening);
+__igsDefine(exports, "resolvePresetChoicePayload", () => resolvePresetChoicePayload);
+__igsDefine(exports, "extractOutcomeNarrativeExcerpt", () => extractOutcomeNarrativeExcerpt);
 __igsDefine(exports, "extractOutcomeSettlementLines", () => extractOutcomeSettlementLines);
 __igsDefine(exports, "buildImmersiveEventOpeningPrompt", () => buildImmersiveEventOpeningPrompt);
 __igsDefine(exports, "buildImmersiveEventOutcomePrompt", () => buildImmersiveEventOutcomePrompt);
+__igsDefine(exports, "buildCustomEventSecondaryMessages", () => buildCustomEventSecondaryMessages);
+__igsDefine(exports, "parseCustomEventSecondaryResult", () => parseCustomEventSecondaryResult);
 __igsDefine(exports, "createCampEventRunner", () => createCampEventRunner);
+});
+__igsRegister("src/visual/survival/camp-panel-icons.js", function(module, exports, require) {
+// 营地面板 2.5D/3D 等距模型与游戏美术素材表（WebP 厚涂、3D 预渲染等距模型与冷枪铁界面纹理，零 SVG 简笔画）。
+// 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
+
+const CAMP_ART_FILES = Object.freeze({
+    // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图 + 7 大地形双态底图）
+    isoTerrain: new URL('./survival-camp/iso-terrain.webp', import.meta.url).href,
+    isoTerrainNight: new URL('./survival-camp/iso-terrain-night.webp', import.meta.url).href,
+    zoneFarmOil: new URL('./survival-camp/zone-farm-oil.webp', import.meta.url).href,
+    zoneFarmDesk: new URL('./survival-camp/zone-farm-desk.webp', import.meta.url).href,
+    zoneGateOil: new URL('./survival-camp/zone-gate-oil.webp', import.meta.url).href,
+    zoneGateDesk: new URL('./survival-camp/zone-gate-desk.webp', import.meta.url).href,
+    zoneWallOil: new URL('./survival-camp/zone-wall-oil.webp', import.meta.url).href,
+    zoneWallDesk: new URL('./survival-camp/zone-wall-desk.webp', import.meta.url).href,
+    zoneScrapyardOil: new URL('./survival-camp/zone-scrapyard-oil.webp', import.meta.url).href,
+    zoneScrapyardDesk: new URL('./survival-camp/zone-scrapyard-desk.webp', import.meta.url).href,
+    zoneRiverOil: new URL('./survival-camp/zone-river-oil.webp', import.meta.url).href,
+    zoneRiverDesk: new URL('./survival-camp/zone-river-desk.webp', import.meta.url).href,
+    zoneSubstationOil: new URL('./survival-camp/zone-substation-oil.webp', import.meta.url).href,
+    zoneSubstationDesk: new URL('./survival-camp/zone-substation-desk.webp', import.meta.url).href,
+    terrain: new URL('./survival-camp/terrain-map.webp', import.meta.url).href,
+
+    // 定制 UI 质感与主视觉栅格素材（冷枪铁面板底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
+    uiTexGunmetal: new URL('./survival-camp/ui-tex-gunmetal.webp', import.meta.url).href,
+    uiCrestShelter: new URL('./survival-camp/ui-crest-shelter.webp', import.meta.url).href,
+    uiPortraitBackdrop: new URL('./survival-camp/ui-portrait-backdrop.webp', import.meta.url).href,
+    uiPbrPedestal: new URL('./survival-camp/ui-pbr-pedestal-stage.webp', import.meta.url).href,
+    uiWelcomeHero: new URL('./survival-camp/ui-welcome-hero.webp', import.meta.url).href,
+    uiIconExpedition: new URL('./survival-camp/ui-icon-expedition.webp', import.meta.url).href,
+
+    // 探索目的地与开局场景实景原画（由 build-survival.js 自动同步 app/assets/survival-bg/*.webp）
+    bgBrickKiln: new URL('./survival-bg/bg-brick-kiln-camp.webp', import.meta.url).href,
+    bgAshHighway: new URL('./survival-bg/bg-ash-highway.webp', import.meta.url).href,
+    bgRustedOutpost: new URL('./survival-bg/bg-rusted-outpost.webp', import.meta.url).href,
+    bgClinic: new URL('./survival-bg/bg-abandoned-clinic.webp', import.meta.url).href,
+    bgSupermarket: new URL('./survival-bg/bg-ruined-supermarket.webp', import.meta.url).href,
+    bgRaiderAmbush: new URL('./survival-bg/bg-raider-ambush.webp', import.meta.url).href,
+    bgForestRuins: new URL('./survival-bg/bg-forest-ruins.webp', import.meta.url).href,
+    bgColdNight: new URL('./survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
+    evtAcidRain: new URL('./survival-bg/evt-acid-rain.webp', import.meta.url).href,
+    evtZombieDefense: new URL('./survival-bg/evt-zombie-defense.webp', import.meta.url).href,
+    evtBeastHunt: new URL('./survival-bg/evt-beast-hunt.webp', import.meta.url).href,
+
+    // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
+    isoHearthLv1: new URL('./survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
+    isoHearthLv2: new URL('./survival-camp/iso-hearth-lv2.webp', import.meta.url).href,
+    isoTentLv1: new URL('./survival-camp/iso-tent-lv1.webp', import.meta.url).href,
+    isoTentLv2: new URL('./survival-camp/iso-tent-lv2.webp', import.meta.url).href,
+    isoWellLv1: new URL('./survival-camp/iso-well-lv1.webp', import.meta.url).href,
+    isoWellLv2: new URL('./survival-camp/iso-well-lv2.webp', import.meta.url).href,
+    isoGardenLv1: new URL('./survival-camp/iso-garden-lv1.webp', import.meta.url).href,
+    isoGardenLv2: new URL('./survival-camp/iso-garden-lv2.webp', import.meta.url).href,
+    isoSalvageLv1: new URL('./survival-camp/iso-salvage-lv1.webp', import.meta.url).href,
+    isoSalvageLv2: new URL('./survival-camp/iso-salvage-lv2.webp', import.meta.url).href,
+    isoMedicalLv1: new URL('./survival-camp/iso-medical-lv1.webp', import.meta.url).href,
+    isoMedicalLv2: new URL('./survival-camp/iso-medical-lv2.webp', import.meta.url).href,
+    isoWallLv1: new URL('./survival-camp/iso-wall-lv1.webp', import.meta.url).href,
+    isoWallLv2: new URL('./survival-camp/iso-wall-lv2.webp', import.meta.url).href,
+    isoWatchtowerLv1: new URL('./survival-camp/iso-watchtower-lv1.webp', import.meta.url).href,
+    isoWatchtowerLv2: new URL('./survival-camp/iso-watchtower-lv2.webp', import.meta.url).href,
+    isoWorkshopLv1: new URL('./survival-camp/iso-workshop-lv1.webp', import.meta.url).href,
+    isoWorkshopLv2: new URL('./survival-camp/iso-workshop-lv2.webp', import.meta.url).href,
+    isoConstruction: new URL('./survival-camp/iso-construction.webp', import.meta.url).href,
+    isoLockedPad: new URL('./survival-camp/iso-locked-pad.webp', import.meta.url).href,
+
+    // 方案 3 融合态：营长指挥桌手绘牛皮纸布防图 + 正片叠底（multiply）炭笔建筑草图
+    deskMapBg: new URL('./survival-camp/desk-map-bg.webp', import.meta.url).href,
+    deskSketchHearth: new URL('./survival-camp/desk-sketch-hearth.webp', import.meta.url).href,
+    deskSketchTent: new URL('./survival-camp/desk-sketch-tent.webp', import.meta.url).href,
+    deskSketchWell: new URL('./survival-camp/desk-sketch-well.webp', import.meta.url).href,
+    deskSketchGarden: new URL('./survival-camp/desk-sketch-garden.webp', import.meta.url).href,
+    deskSketchSalvage: new URL('./survival-camp/desk-sketch-salvage.webp', import.meta.url).href,
+    deskSketchMedical: new URL('./survival-camp/desk-sketch-medical.webp', import.meta.url).href,
+    deskSketchWorkshop: new URL('./survival-camp/desk-sketch-workshop.webp', import.meta.url).href,
+    deskSketchWall: new URL('./survival-camp/desk-sketch-wall.webp', import.meta.url).href,
+    deskSketchWatchtower: new URL('./survival-camp/desk-sketch-watchtower.webp', import.meta.url).href,
+    deskSketchConstruction: new URL('./survival-camp/desk-sketch-construction.webp', import.meta.url).href,
+    deskSketchPen: new URL('./survival-camp/desk-sketch-pen.webp', import.meta.url).href,
+
+    // 末世农牧种养专属 45° 厚涂油画透明立牌（空畦 / 生长菜畦 / 防酸棚布菜畦 / 空畜栏 / 棚鸡 / 灰兔 / 荒原山羊）
+    hsCropEmpty: new URL('./survival-camp/hs-crop-empty.webp', import.meta.url).href,
+    hsCropGrowing: new URL('./survival-camp/hs-crop-growing.webp', import.meta.url).href,
+    hsCropTarp: new URL('./survival-camp/hs-crop-tarp.webp', import.meta.url).href,
+    hsPenEmpty: new URL('./survival-camp/hs-pen-empty.webp', import.meta.url).href,
+    hsPenChicken: new URL('./survival-camp/hs-pen-chicken.webp', import.meta.url).href,
+    hsPenRabbit: new URL('./survival-camp/hs-pen-rabbit.webp', import.meta.url).href,
+    hsPenGoat: new URL('./survival-camp/hs-pen-goat.webp', import.meta.url).href,
+
+    // 旧版建筑缩略图保留兜底兼容
+    core: new URL('./survival-camp/b-core.webp', import.meta.url).href,
+    shelter: new URL('./survival-camp/b-shelter.webp', import.meta.url).href,
+    well: new URL('./survival-camp/b-well.webp', import.meta.url).href,
+    garden: new URL('./survival-camp/b-garden.webp', import.meta.url).href,
+    medical: new URL('./survival-camp/b-medical.webp', import.meta.url).href,
+    wall: new URL('./survival-camp/b-wall.webp', import.meta.url).href,
+    defense: new URL('./survival-camp/b-defense.webp', import.meta.url).href,
+    facility: new URL('./survival-camp/b-facility.webp', import.meta.url).href,
+
+    // 资源道具图标
+    food: new URL('./survival-camp/res-food.webp', import.meta.url).href,
+    water: new URL('./survival-camp/res-water.webp', import.meta.url).href,
+    wood: new URL('./survival-camp/res-wood.webp', import.meta.url).href,
+    scrap: new URL('./survival-camp/res-scrap.webp', import.meta.url).href,
+    medicine: new URL('./survival-camp/res-medicine.webp', import.meta.url).href,
+    power: new URL('./survival-camp/res-power.webp', import.meta.url).href,
+
+    // HUD 指标与地块状态
+    morale: new URL('./survival-camp/ui-morale.webp', import.meta.url).href,
+    shield: new URL('./survival-camp/ui-defense.webp', import.meta.url).href,
+    bed: new URL('./survival-camp/ui-beds.webp', import.meta.url).href,
+    empty: new URL('./survival-camp/tile-empty.webp', import.meta.url).href,
+    lock: new URL('./survival-camp/tile-locked.webp', import.meta.url).href,
+    hammer: new URL('./survival-camp/ui-build.webp', import.meta.url).href,
+    people: new URL('./survival-camp/ui-worker.webp', import.meta.url).href,
+});
+
+function escapeAttr(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+function getTerrainMapUrl() {
+    return CAMP_ART_FILES.isoTerrain;
+}
+function getIsoTerrainUrl(timePhase = 'dusk') {
+    if (timePhase === 'night') return CAMP_ART_FILES.isoTerrainNight;
+    return CAMP_ART_FILES.isoTerrain;
+}
+function getConstructionIsoUrl() {
+    return CAMP_ART_FILES.isoConstruction;
+}
+function getLockedPadIsoUrl() {
+    return CAMP_ART_FILES.isoLockedPad;
+}
+function getUiMetalTexUrl() {
+    return CAMP_ART_FILES.uiTexGunmetal;
+}
+function getShelterCrestUrl() {
+    return CAMP_ART_FILES.uiCrestShelter;
+}
+function getPortraitBackdropUrl() {
+    return CAMP_ART_FILES.uiPortraitBackdrop;
+}
+function getPbrPedestalUrl() {
+    return CAMP_ART_FILES.uiPbrPedestal;
+}
+function getWelcomeHeroUrl() {
+    return CAMP_ART_FILES.uiWelcomeHero;
+}
+function getExpeditionIconUrl() {
+    return CAMP_ART_FILES.uiIconExpedition;
+}
+function getDestinationBgSpec(destId = '', destName = '') {
+    const key = `${String(destId || '')} ${String(destName || '')}`.toLowerCase();
+    if (key.includes('clinic') || key.includes('诊所') || key.includes('医院') || key.includes('药')) {
+        return { url: CAMP_ART_FILES.bgClinic, focalPos: '52% 62%' };
+    }
+    if (key.includes('gas') || key.includes('highway') || key.includes('加油') || key.includes('国道')) {
+        return { url: CAMP_ART_FILES.bgAshHighway, focalPos: '54% 56%' };
+    }
+    if (key.includes('hardware') || key.includes('五金') || key.includes('机电') || key.includes('厂') || key.includes('车场')) {
+        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 56%' };
+    }
+    if (key.includes('market') || key.includes('超市') || key.includes('商场')) {
+        return { url: CAMP_ART_FILES.bgSupermarket, focalPos: '46% 62%' };
+    }
+    if (key.includes('freight') || key.includes('outpost') || key.includes('高架') || key.includes('货运') || key.includes('哨站')) {
+        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 54%' };
+    }
+    if (key.includes('tower') || key.includes('signal') || key.includes('铁塔') || key.includes('信号') || key.includes('北坡')) {
+        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '58% 66%' };
+    }
+    if (key.includes('forest') || key.includes('林') || key.includes('水')) {
+        return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 58%' };
+    }
+    return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 54%' };
+}
+function getDestinationBgUrl(destId = '', destName = '') {
+    return getDestinationBgSpec(destId, destName).url;
+}
+function getOutcomeIllustrationSpec({ kind = 'event', archetype = '', title = '' } = {}) {
+    const arch = String(archetype || '').toLowerCase();
+    const text = `${arch} ${String(title || '')}`.toLowerCase();
+    if (arch === 'acid_rain' || /酸雨|酸蚀|酸雾/.test(text)) {
+        return { url: CAMP_ART_FILES.evtAcidRain, focalPos: '54% 52%' };
+    }
+    if (arch === 'zombie_horde' || /尸潮|丧尸|感染|尸群/.test(text)) {
+        return { url: CAMP_ART_FILES.evtZombieDefense, focalPos: '50% 52%' };
+    }
+    if (arch === 'mutant_beasts' || arch === 'mutant_beast' || /兽群|狼群|变异兽|猎犬|野兽|夜袭血迹/.test(text)) {
+        return { url: CAMP_ART_FILES.evtBeastHunt, focalPos: '54% 58%' };
+    }
+    if (arch === 'deep_freeze' || /寒潮|暴雪|冰霜|严寒|风雪|冻/.test(text)) {
+        return { url: CAMP_ART_FILES.bgColdNight, focalPos: '56% 54%' };
+    }
+    if (arch === 'raider_ambush' || kind === 'raid' || /铁锈帮|掠夺|突袭|伏击|来袭|强盗|火拼|叛/.test(text)) {
+        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '56% 64%' };
+    }
+    if (/药|诊所|伤|疫|病|医疗|急救/.test(text)) {
+        return { url: CAMP_ART_FILES.bgClinic, focalPos: '52% 60%' };
+    }
+    if (/水|井|林|农|菜|田|畜/.test(text)) {
+        return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 56%' };
+    }
+    if (/物资|粮|超市|货架|仓库|窃|争食/.test(text)) {
+        return { url: CAMP_ART_FILES.bgSupermarket, focalPos: '46% 60%' };
+    }
+    if (/国道|公路|哨站|废铁|工厂|工坊|坍塌|抢险/.test(text)) {
+        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 52%' };
+    }
+    if (kind === 'incident') {
+        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '56% 62%' };
+    }
+    return { url: CAMP_ART_FILES.bgBrickKiln, focalPos: '50% 62%' };
+}
+
+// 统一解析 9 类建筑对应的语义键（供 3D 模型素材表与运行动画共用）
+function resolveBuildingKind(buildingId, category = 'facility') {
+    const id = String(buildingId || '').toLowerCase();
+    const cat = String(category || 'facility').toLowerCase();
+    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return 'hearth';
+    if (id.includes('well') || id.includes('water') || id.includes('pump')) return 'well';
+    if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return 'garden';
+    if (id.includes('salvage') || id.includes('lumber') || id.includes('wood') || id.includes('shed')) return 'salvage';
+    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return 'medical';
+    if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return 'wall';
+    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return 'watchtower';
+    if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return 'tent';
+    if (id.includes('workshop') || id.includes('craft') || id.includes('forge') || id.includes('bench') || cat === 'facility') return 'workshop';
+    if (cat === 'production') return 'salvage';
+    return 'workshop';
+}
+
+const ISO_BUILDING_BY_KIND = Object.freeze({
+    hearth: [CAMP_ART_FILES.isoHearthLv1, CAMP_ART_FILES.isoHearthLv2],
+    tent: [CAMP_ART_FILES.isoTentLv1, CAMP_ART_FILES.isoTentLv2],
+    well: [CAMP_ART_FILES.isoWellLv1, CAMP_ART_FILES.isoWellLv2],
+    garden: [CAMP_ART_FILES.isoGardenLv1, CAMP_ART_FILES.isoGardenLv2],
+    salvage: [CAMP_ART_FILES.isoSalvageLv1, CAMP_ART_FILES.isoSalvageLv2],
+    medical: [CAMP_ART_FILES.isoMedicalLv1, CAMP_ART_FILES.isoMedicalLv2],
+    wall: [CAMP_ART_FILES.isoWallLv1, CAMP_ART_FILES.isoWallLv2],
+    watchtower: [CAMP_ART_FILES.isoWatchtowerLv1, CAMP_ART_FILES.isoWatchtowerLv2],
+    workshop: [CAMP_ART_FILES.isoWorkshopLv1, CAMP_ART_FILES.isoWorkshopLv2],
+});
+
+// 按建筑 ID + 等级（Lv.1 / Lv.2+）精确返回透明背景 3D 等距模型 WebP
+function getBuildingIsoArtUrl(buildingId, level = 1, category = 'facility') {
+    const kind = resolveBuildingKind(buildingId, category);
+    const pair = ISO_BUILDING_BY_KIND[kind] || ISO_BUILDING_BY_KIND.workshop;
+    const lv = Math.max(1, Number(level) || 1);
+    return lv >= 2 ? pair[1] : pair[0];
+}
+
+const DESK_SKETCH_BY_KIND = Object.freeze({
+    hearth: CAMP_ART_FILES.deskSketchHearth,
+    tent: CAMP_ART_FILES.deskSketchTent,
+    well: CAMP_ART_FILES.deskSketchWell,
+    garden: CAMP_ART_FILES.deskSketchGarden,
+    salvage: CAMP_ART_FILES.deskSketchSalvage,
+    medical: CAMP_ART_FILES.deskSketchMedical,
+    wall: CAMP_ART_FILES.deskSketchWall,
+    watchtower: CAMP_ART_FILES.deskSketchWatchtower,
+    workshop: CAMP_ART_FILES.deskSketchWorkshop,
+});
+function getDeskMapBgUrl() {
+    return CAMP_ART_FILES.deskMapBg;
+}
+
+// 按分区地貌与双态（oil/desk）返回专属底图 URL（7 大地形全部拥有独立油画与炭笔图纸底图）
+function getZoneTerrainUrl(zone = null, viewMode = 'oil', timePhase = 'dusk') {
+    const biome = String(zone?.biome || 'yard');
+    const isDesk = viewMode === 'desk';
+    if (biome === 'farm') {
+        return isDesk ? CAMP_ART_FILES.zoneFarmDesk : CAMP_ART_FILES.zoneFarmOil;
+    }
+    if (biome === 'wall') {
+        return isDesk ? CAMP_ART_FILES.zoneWallDesk : CAMP_ART_FILES.zoneWallOil;
+    }
+    if (biome === 'gate') {
+        return isDesk ? CAMP_ART_FILES.zoneGateDesk : CAMP_ART_FILES.zoneGateOil;
+    }
+    if (biome === 'scrapyard') {
+        return isDesk ? CAMP_ART_FILES.zoneScrapyardDesk : CAMP_ART_FILES.zoneScrapyardOil;
+    }
+    if (biome === 'river') {
+        return isDesk ? CAMP_ART_FILES.zoneRiverDesk : CAMP_ART_FILES.zoneRiverOil;
+    }
+    if (biome === 'substation') {
+        return isDesk ? CAMP_ART_FILES.zoneSubstationDesk : CAMP_ART_FILES.zoneSubstationOil;
+    }
+    return isDesk ? CAMP_ART_FILES.deskMapBg : getIsoTerrainUrl(timePhase);
+}
+function getDeskSketchUrl(buildingId, category = 'facility', isConstruction = false) {
+    if (isConstruction) return CAMP_ART_FILES.deskSketchConstruction;
+    const kind = resolveBuildingKind(buildingId, category);
+    return DESK_SKETCH_BY_KIND[kind] || CAMP_ART_FILES.deskSketchWorkshop;
+}
+
+// 末世农牧菜畦与畜棚专属美术素材（油画实景透明立牌 × 布防图纸正片叠底炭笔草图）
+function getHomesteadArtUrl(kind = 'bed', item = null, viewMode = 'oil') {
+    const isDesk = viewMode === 'desk';
+    if (kind === 'pen') {
+        if (isDesk) return CAMP_ART_FILES.deskSketchPen;
+        const count = Number(item?.count) || 0;
+        const sp = String(item?.speciesId || '');
+        if (count > 0 && sp === 'coop_chicken') return CAMP_ART_FILES.hsPenChicken;
+        if (count > 0 && sp === 'ash_rabbit') return CAMP_ART_FILES.hsPenRabbit;
+        if (count > 0 && sp === 'wasteland_goat') return CAMP_ART_FILES.hsPenGoat;
+        return CAMP_ART_FILES.hsPenEmpty;
+    }
+    if (isDesk) return CAMP_ART_FILES.deskSketchGarden;
+    if (item?.tarpCovered) return CAMP_ART_FILES.hsCropTarp;
+    if (item?.cropId) return CAMP_ART_FILES.hsCropGrowing;
+    return CAMP_ART_FILES.hsCropEmpty;
+}
+
+// 详情卡/目录卡也直接使用对应等级的 3D 等距模型，方便升级前后直观对比
+function getBuildingArtUrl(buildingId, category = 'facility', level = 1) {
+    return getBuildingIsoArtUrl(buildingId, level, category);
+}
+function getResourceArtUrl(iconOrId) {
+    const key = String(iconOrId || '').toLowerCase();
+    if (key.includes('food') || key.includes('ration') || key.includes('meal')) return CAMP_ART_FILES.food;
+    if (key.includes('water') || key.includes('aqua')) return CAMP_ART_FILES.water;
+    if (key.includes('wood') || key.includes('lumber') || key.includes('timber')) return CAMP_ART_FILES.wood;
+    if (key.includes('scrap') || key.includes('iron') || key.includes('metal') || key.includes('steel')) return CAMP_ART_FILES.scrap;
+    if (key.includes('med') || key.includes('drug') || key.includes('herb')) return CAMP_ART_FILES.medicine;
+    if (key.includes('power') || key.includes('elec') || key.includes('energy') || key.includes('fuel') || key.includes('battery')) return CAMP_ART_FILES.power;
+    return CAMP_ART_FILES.scrap;
+}
+function getUiArtUrl(kind) {
+    const key = String(kind || '').toLowerCase();
+    if (key === 'camp' || key === 'crest') return CAMP_ART_FILES.uiCrestShelter;
+    if (key === 'expedition' || key === 'compass') return CAMP_ART_FILES.uiIconExpedition;
+    if (CAMP_ART_FILES[key]) return CAMP_ART_FILES[key];
+    return CAMP_ART_FILES.facility;
+}
+
+function renderArtImg(src, size, cls = '', alt = '') {
+    const clsAttr = cls ? ` class="igs-camp-art-img ${escapeAttr(cls)}"` : ' class="igs-camp-art-img"';
+    return `<img${clsAttr} src="${escapeAttr(src)}" width="${size}" height="${size}" alt="${escapeAttr(alt)}" decoding="async" draggable="false">`;
+}
+function shelterCrestImg(size = 28, cls = '') {
+    return renderArtImg(CAMP_ART_FILES.uiCrestShelter, size, cls, '避难所徽章');
+}
+function expeditionIconImg(size = 18, cls = '') {
+    return renderArtImg(CAMP_ART_FILES.uiIconExpedition, size, cls, '探索罗盘');
+}
+function isoBuildingArtImg(buildingId, level = 1, category = 'facility', size = 124, cls = '', alt = '') {
+    return renderArtImg(getBuildingIsoArtUrl(buildingId, level, category), size, cls, alt);
+}
+function buildingArtImg(buildingId, category, size = 48, cls = '', level = 1) {
+    return renderArtImg(getBuildingArtUrl(buildingId, category, level), size, cls);
+}
+function tileArtImg(kind, size = 48, cls = '') {
+    const src = kind === 'locked' ? CAMP_ART_FILES.isoLockedPad : (kind === 'construction' ? CAMP_ART_FILES.isoConstruction : CAMP_ART_FILES.empty);
+    return renderArtImg(src, size, cls);
+}
+function resourceArtImg(iconOrId, size = 18, cls = '') {
+    return renderArtImg(getResourceArtUrl(iconOrId), size, cls);
+}
+function uiArtImg(name, size = 18, cls = '') {
+    return renderArtImg(getUiArtUrl(name), size, cls);
+}
+
+__igsDefine(exports, "getTerrainMapUrl", () => getTerrainMapUrl);
+__igsDefine(exports, "getIsoTerrainUrl", () => getIsoTerrainUrl);
+__igsDefine(exports, "getConstructionIsoUrl", () => getConstructionIsoUrl);
+__igsDefine(exports, "getLockedPadIsoUrl", () => getLockedPadIsoUrl);
+__igsDefine(exports, "getUiMetalTexUrl", () => getUiMetalTexUrl);
+__igsDefine(exports, "getShelterCrestUrl", () => getShelterCrestUrl);
+__igsDefine(exports, "getPortraitBackdropUrl", () => getPortraitBackdropUrl);
+__igsDefine(exports, "getPbrPedestalUrl", () => getPbrPedestalUrl);
+__igsDefine(exports, "getWelcomeHeroUrl", () => getWelcomeHeroUrl);
+__igsDefine(exports, "getExpeditionIconUrl", () => getExpeditionIconUrl);
+__igsDefine(exports, "getDestinationBgSpec", () => getDestinationBgSpec);
+__igsDefine(exports, "getDestinationBgUrl", () => getDestinationBgUrl);
+__igsDefine(exports, "getOutcomeIllustrationSpec", () => getOutcomeIllustrationSpec);
+__igsDefine(exports, "resolveBuildingKind", () => resolveBuildingKind);
+__igsDefine(exports, "getBuildingIsoArtUrl", () => getBuildingIsoArtUrl);
+__igsDefine(exports, "getDeskMapBgUrl", () => getDeskMapBgUrl);
+__igsDefine(exports, "getZoneTerrainUrl", () => getZoneTerrainUrl);
+__igsDefine(exports, "getDeskSketchUrl", () => getDeskSketchUrl);
+__igsDefine(exports, "getHomesteadArtUrl", () => getHomesteadArtUrl);
+__igsDefine(exports, "getBuildingArtUrl", () => getBuildingArtUrl);
+__igsDefine(exports, "getResourceArtUrl", () => getResourceArtUrl);
+__igsDefine(exports, "getUiArtUrl", () => getUiArtUrl);
+__igsDefine(exports, "shelterCrestImg", () => shelterCrestImg);
+__igsDefine(exports, "expeditionIconImg", () => expeditionIconImg);
+__igsDefine(exports, "isoBuildingArtImg", () => isoBuildingArtImg);
+__igsDefine(exports, "buildingArtImg", () => buildingArtImg);
+__igsDefine(exports, "tileArtImg", () => tileArtImg);
+__igsDefine(exports, "resourceArtImg", () => resourceArtImg);
+__igsDefine(exports, "uiArtImg", () => uiArtImg);
 });
 __igsRegister("src/survival/sprite/cache.js", function(module, exports, require) {
 // 拼装立绘合成缓存（计划第 14 节）：
@@ -123936,403 +125455,6 @@ function createSpriteEditorPanel({
 __igsDefine(exports, "createSpriteEditorPanel", () => createSpriteEditorPanel);
 __igsDefine(exports, "SPRITE_EDITOR_STYLE_ID", () => SPRITE_EDITOR_STYLE_ID);
 __igsDefine(exports, "SPRITE_EDITOR_ROOT_ID", () => SPRITE_EDITOR_ROOT_ID);
-});
-__igsRegister("src/visual/survival/camp-panel-icons.js", function(module, exports, require) {
-// 营地面板 2.5D/3D 等距模型与游戏美术素材表（WebP 厚涂、3D 预渲染等距模型与冷枪铁界面纹理，零 SVG 简笔画）。
-// 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
-
-const CAMP_ART_FILES = Object.freeze({
-    // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图 + 7 大地形双态底图）
-    isoTerrain: new URL('./survival-camp/iso-terrain.webp', import.meta.url).href,
-    isoTerrainNight: new URL('./survival-camp/iso-terrain-night.webp', import.meta.url).href,
-    zoneFarmOil: new URL('./survival-camp/zone-farm-oil.webp', import.meta.url).href,
-    zoneFarmDesk: new URL('./survival-camp/zone-farm-desk.webp', import.meta.url).href,
-    zoneGateOil: new URL('./survival-camp/zone-gate-oil.webp', import.meta.url).href,
-    zoneGateDesk: new URL('./survival-camp/zone-gate-desk.webp', import.meta.url).href,
-    zoneWallOil: new URL('./survival-camp/zone-wall-oil.webp', import.meta.url).href,
-    zoneWallDesk: new URL('./survival-camp/zone-wall-desk.webp', import.meta.url).href,
-    zoneScrapyardOil: new URL('./survival-camp/zone-scrapyard-oil.webp', import.meta.url).href,
-    zoneScrapyardDesk: new URL('./survival-camp/zone-scrapyard-desk.webp', import.meta.url).href,
-    zoneRiverOil: new URL('./survival-camp/zone-river-oil.webp', import.meta.url).href,
-    zoneRiverDesk: new URL('./survival-camp/zone-river-desk.webp', import.meta.url).href,
-    zoneSubstationOil: new URL('./survival-camp/zone-substation-oil.webp', import.meta.url).href,
-    zoneSubstationDesk: new URL('./survival-camp/zone-substation-desk.webp', import.meta.url).href,
-    terrain: new URL('./survival-camp/terrain-map.webp', import.meta.url).href,
-
-    // 定制 UI 质感与主视觉栅格素材（冷枪铁面板底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
-    uiTexGunmetal: new URL('./survival-camp/ui-tex-gunmetal.webp', import.meta.url).href,
-    uiCrestShelter: new URL('./survival-camp/ui-crest-shelter.webp', import.meta.url).href,
-    uiPortraitBackdrop: new URL('./survival-camp/ui-portrait-backdrop.webp', import.meta.url).href,
-    uiPbrPedestal: new URL('./survival-camp/ui-pbr-pedestal-stage.webp', import.meta.url).href,
-    uiWelcomeHero: new URL('./survival-camp/ui-welcome-hero.webp', import.meta.url).href,
-    uiIconExpedition: new URL('./survival-camp/ui-icon-expedition.webp', import.meta.url).href,
-
-    // 探索目的地与开局场景实景原画（由 build-survival.js 自动同步 app/assets/survival-bg/*.webp）
-    bgBrickKiln: new URL('./survival-bg/bg-brick-kiln-camp.webp', import.meta.url).href,
-    bgAshHighway: new URL('./survival-bg/bg-ash-highway.webp', import.meta.url).href,
-    bgRustedOutpost: new URL('./survival-bg/bg-rusted-outpost.webp', import.meta.url).href,
-    bgClinic: new URL('./survival-bg/bg-abandoned-clinic.webp', import.meta.url).href,
-    bgSupermarket: new URL('./survival-bg/bg-ruined-supermarket.webp', import.meta.url).href,
-    bgRaiderAmbush: new URL('./survival-bg/bg-raider-ambush.webp', import.meta.url).href,
-    bgForestRuins: new URL('./survival-bg/bg-forest-ruins.webp', import.meta.url).href,
-    bgColdNight: new URL('./survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
-    evtAcidRain: new URL('./survival-bg/evt-acid-rain.webp', import.meta.url).href,
-    evtZombieDefense: new URL('./survival-bg/evt-zombie-defense.webp', import.meta.url).href,
-    evtBeastHunt: new URL('./survival-bg/evt-beast-hunt.webp', import.meta.url).href,
-
-    // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
-    isoHearthLv1: new URL('./survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
-    isoHearthLv2: new URL('./survival-camp/iso-hearth-lv2.webp', import.meta.url).href,
-    isoTentLv1: new URL('./survival-camp/iso-tent-lv1.webp', import.meta.url).href,
-    isoTentLv2: new URL('./survival-camp/iso-tent-lv2.webp', import.meta.url).href,
-    isoWellLv1: new URL('./survival-camp/iso-well-lv1.webp', import.meta.url).href,
-    isoWellLv2: new URL('./survival-camp/iso-well-lv2.webp', import.meta.url).href,
-    isoGardenLv1: new URL('./survival-camp/iso-garden-lv1.webp', import.meta.url).href,
-    isoGardenLv2: new URL('./survival-camp/iso-garden-lv2.webp', import.meta.url).href,
-    isoSalvageLv1: new URL('./survival-camp/iso-salvage-lv1.webp', import.meta.url).href,
-    isoSalvageLv2: new URL('./survival-camp/iso-salvage-lv2.webp', import.meta.url).href,
-    isoMedicalLv1: new URL('./survival-camp/iso-medical-lv1.webp', import.meta.url).href,
-    isoMedicalLv2: new URL('./survival-camp/iso-medical-lv2.webp', import.meta.url).href,
-    isoWallLv1: new URL('./survival-camp/iso-wall-lv1.webp', import.meta.url).href,
-    isoWallLv2: new URL('./survival-camp/iso-wall-lv2.webp', import.meta.url).href,
-    isoWatchtowerLv1: new URL('./survival-camp/iso-watchtower-lv1.webp', import.meta.url).href,
-    isoWatchtowerLv2: new URL('./survival-camp/iso-watchtower-lv2.webp', import.meta.url).href,
-    isoWorkshopLv1: new URL('./survival-camp/iso-workshop-lv1.webp', import.meta.url).href,
-    isoWorkshopLv2: new URL('./survival-camp/iso-workshop-lv2.webp', import.meta.url).href,
-    isoConstruction: new URL('./survival-camp/iso-construction.webp', import.meta.url).href,
-    isoLockedPad: new URL('./survival-camp/iso-locked-pad.webp', import.meta.url).href,
-
-    // 方案 3 融合态：营长指挥桌手绘牛皮纸布防图 + 正片叠底（multiply）炭笔建筑草图
-    deskMapBg: new URL('./survival-camp/desk-map-bg.webp', import.meta.url).href,
-    deskSketchHearth: new URL('./survival-camp/desk-sketch-hearth.webp', import.meta.url).href,
-    deskSketchTent: new URL('./survival-camp/desk-sketch-tent.webp', import.meta.url).href,
-    deskSketchWell: new URL('./survival-camp/desk-sketch-well.webp', import.meta.url).href,
-    deskSketchGarden: new URL('./survival-camp/desk-sketch-garden.webp', import.meta.url).href,
-    deskSketchSalvage: new URL('./survival-camp/desk-sketch-salvage.webp', import.meta.url).href,
-    deskSketchMedical: new URL('./survival-camp/desk-sketch-medical.webp', import.meta.url).href,
-    deskSketchWorkshop: new URL('./survival-camp/desk-sketch-workshop.webp', import.meta.url).href,
-    deskSketchWall: new URL('./survival-camp/desk-sketch-wall.webp', import.meta.url).href,
-    deskSketchWatchtower: new URL('./survival-camp/desk-sketch-watchtower.webp', import.meta.url).href,
-    deskSketchConstruction: new URL('./survival-camp/desk-sketch-construction.webp', import.meta.url).href,
-    deskSketchPen: new URL('./survival-camp/desk-sketch-pen.webp', import.meta.url).href,
-
-    // 末世农牧种养专属 45° 厚涂油画透明立牌（空畦 / 生长菜畦 / 防酸棚布菜畦 / 空畜栏 / 棚鸡 / 灰兔 / 荒原山羊）
-    hsCropEmpty: new URL('./survival-camp/hs-crop-empty.webp', import.meta.url).href,
-    hsCropGrowing: new URL('./survival-camp/hs-crop-growing.webp', import.meta.url).href,
-    hsCropTarp: new URL('./survival-camp/hs-crop-tarp.webp', import.meta.url).href,
-    hsPenEmpty: new URL('./survival-camp/hs-pen-empty.webp', import.meta.url).href,
-    hsPenChicken: new URL('./survival-camp/hs-pen-chicken.webp', import.meta.url).href,
-    hsPenRabbit: new URL('./survival-camp/hs-pen-rabbit.webp', import.meta.url).href,
-    hsPenGoat: new URL('./survival-camp/hs-pen-goat.webp', import.meta.url).href,
-
-    // 旧版建筑缩略图保留兜底兼容
-    core: new URL('./survival-camp/b-core.webp', import.meta.url).href,
-    shelter: new URL('./survival-camp/b-shelter.webp', import.meta.url).href,
-    well: new URL('./survival-camp/b-well.webp', import.meta.url).href,
-    garden: new URL('./survival-camp/b-garden.webp', import.meta.url).href,
-    medical: new URL('./survival-camp/b-medical.webp', import.meta.url).href,
-    wall: new URL('./survival-camp/b-wall.webp', import.meta.url).href,
-    defense: new URL('./survival-camp/b-defense.webp', import.meta.url).href,
-    facility: new URL('./survival-camp/b-facility.webp', import.meta.url).href,
-
-    // 资源道具图标
-    food: new URL('./survival-camp/res-food.webp', import.meta.url).href,
-    water: new URL('./survival-camp/res-water.webp', import.meta.url).href,
-    wood: new URL('./survival-camp/res-wood.webp', import.meta.url).href,
-    scrap: new URL('./survival-camp/res-scrap.webp', import.meta.url).href,
-    medicine: new URL('./survival-camp/res-medicine.webp', import.meta.url).href,
-    power: new URL('./survival-camp/res-power.webp', import.meta.url).href,
-
-    // HUD 指标与地块状态
-    morale: new URL('./survival-camp/ui-morale.webp', import.meta.url).href,
-    shield: new URL('./survival-camp/ui-defense.webp', import.meta.url).href,
-    bed: new URL('./survival-camp/ui-beds.webp', import.meta.url).href,
-    empty: new URL('./survival-camp/tile-empty.webp', import.meta.url).href,
-    lock: new URL('./survival-camp/tile-locked.webp', import.meta.url).href,
-    hammer: new URL('./survival-camp/ui-build.webp', import.meta.url).href,
-    people: new URL('./survival-camp/ui-worker.webp', import.meta.url).href,
-});
-
-function escapeAttr(text) {
-    return String(text ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/"/g, '&quot;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-}
-function getTerrainMapUrl() {
-    return CAMP_ART_FILES.isoTerrain;
-}
-function getIsoTerrainUrl(timePhase = 'dusk') {
-    if (timePhase === 'night') return CAMP_ART_FILES.isoTerrainNight;
-    return CAMP_ART_FILES.isoTerrain;
-}
-function getConstructionIsoUrl() {
-    return CAMP_ART_FILES.isoConstruction;
-}
-function getLockedPadIsoUrl() {
-    return CAMP_ART_FILES.isoLockedPad;
-}
-function getUiMetalTexUrl() {
-    return CAMP_ART_FILES.uiTexGunmetal;
-}
-function getShelterCrestUrl() {
-    return CAMP_ART_FILES.uiCrestShelter;
-}
-function getPortraitBackdropUrl() {
-    return CAMP_ART_FILES.uiPortraitBackdrop;
-}
-function getPbrPedestalUrl() {
-    return CAMP_ART_FILES.uiPbrPedestal;
-}
-function getWelcomeHeroUrl() {
-    return CAMP_ART_FILES.uiWelcomeHero;
-}
-function getExpeditionIconUrl() {
-    return CAMP_ART_FILES.uiIconExpedition;
-}
-function getDestinationBgSpec(destId = '', destName = '') {
-    const key = `${String(destId || '')} ${String(destName || '')}`.toLowerCase();
-    if (key.includes('clinic') || key.includes('诊所') || key.includes('医院') || key.includes('药')) {
-        return { url: CAMP_ART_FILES.bgClinic, focalPos: '52% 62%' };
-    }
-    if (key.includes('gas') || key.includes('highway') || key.includes('加油') || key.includes('国道')) {
-        return { url: CAMP_ART_FILES.bgAshHighway, focalPos: '54% 56%' };
-    }
-    if (key.includes('hardware') || key.includes('五金') || key.includes('机电') || key.includes('厂') || key.includes('车场')) {
-        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 56%' };
-    }
-    if (key.includes('market') || key.includes('超市') || key.includes('商场')) {
-        return { url: CAMP_ART_FILES.bgSupermarket, focalPos: '46% 62%' };
-    }
-    if (key.includes('freight') || key.includes('outpost') || key.includes('高架') || key.includes('货运') || key.includes('哨站')) {
-        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 54%' };
-    }
-    if (key.includes('tower') || key.includes('signal') || key.includes('铁塔') || key.includes('信号') || key.includes('北坡')) {
-        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '58% 66%' };
-    }
-    if (key.includes('forest') || key.includes('林') || key.includes('水')) {
-        return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 58%' };
-    }
-    return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 54%' };
-}
-function getDestinationBgUrl(destId = '', destName = '') {
-    return getDestinationBgSpec(destId, destName).url;
-}
-function getOutcomeIllustrationSpec({ kind = 'event', archetype = '', title = '' } = {}) {
-    const arch = String(archetype || '').toLowerCase();
-    const text = `${arch} ${String(title || '')}`.toLowerCase();
-    if (arch === 'acid_rain' || /酸雨|酸蚀|酸雾/.test(text)) {
-        return { url: CAMP_ART_FILES.evtAcidRain, focalPos: '54% 52%' };
-    }
-    if (arch === 'zombie_horde' || /尸潮|丧尸|感染|尸群/.test(text)) {
-        return { url: CAMP_ART_FILES.evtZombieDefense, focalPos: '50% 52%' };
-    }
-    if (arch === 'mutant_beasts' || arch === 'mutant_beast' || /兽群|狼群|变异兽|猎犬|野兽|夜袭血迹/.test(text)) {
-        return { url: CAMP_ART_FILES.evtBeastHunt, focalPos: '54% 58%' };
-    }
-    if (arch === 'deep_freeze' || /寒潮|暴雪|冰霜|严寒|风雪|冻/.test(text)) {
-        return { url: CAMP_ART_FILES.bgColdNight, focalPos: '56% 54%' };
-    }
-    if (arch === 'raider_ambush' || kind === 'raid' || /铁锈帮|掠夺|突袭|伏击|来袭|强盗|火拼|叛/.test(text)) {
-        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '56% 64%' };
-    }
-    if (/药|诊所|伤|疫|病|医疗|急救/.test(text)) {
-        return { url: CAMP_ART_FILES.bgClinic, focalPos: '52% 60%' };
-    }
-    if (/水|井|林|农|菜|田|畜/.test(text)) {
-        return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 56%' };
-    }
-    if (/物资|粮|超市|货架|仓库|窃|争食/.test(text)) {
-        return { url: CAMP_ART_FILES.bgSupermarket, focalPos: '46% 60%' };
-    }
-    if (/国道|公路|哨站|废铁|工厂|工坊|坍塌|抢险/.test(text)) {
-        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 52%' };
-    }
-    if (kind === 'incident') {
-        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '56% 62%' };
-    }
-    return { url: CAMP_ART_FILES.bgBrickKiln, focalPos: '50% 62%' };
-}
-
-// 统一解析 9 类建筑对应的语义键（供 3D 模型素材表与运行动画共用）
-function resolveBuildingKind(buildingId, category = 'facility') {
-    const id = String(buildingId || '').toLowerCase();
-    const cat = String(category || 'facility').toLowerCase();
-    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return 'hearth';
-    if (id.includes('well') || id.includes('water') || id.includes('pump')) return 'well';
-    if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return 'garden';
-    if (id.includes('salvage') || id.includes('lumber') || id.includes('wood') || id.includes('shed')) return 'salvage';
-    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return 'medical';
-    if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return 'wall';
-    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return 'watchtower';
-    if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return 'tent';
-    if (id.includes('workshop') || id.includes('craft') || id.includes('forge') || id.includes('bench') || cat === 'facility') return 'workshop';
-    if (cat === 'production') return 'salvage';
-    return 'workshop';
-}
-
-const ISO_BUILDING_BY_KIND = Object.freeze({
-    hearth: [CAMP_ART_FILES.isoHearthLv1, CAMP_ART_FILES.isoHearthLv2],
-    tent: [CAMP_ART_FILES.isoTentLv1, CAMP_ART_FILES.isoTentLv2],
-    well: [CAMP_ART_FILES.isoWellLv1, CAMP_ART_FILES.isoWellLv2],
-    garden: [CAMP_ART_FILES.isoGardenLv1, CAMP_ART_FILES.isoGardenLv2],
-    salvage: [CAMP_ART_FILES.isoSalvageLv1, CAMP_ART_FILES.isoSalvageLv2],
-    medical: [CAMP_ART_FILES.isoMedicalLv1, CAMP_ART_FILES.isoMedicalLv2],
-    wall: [CAMP_ART_FILES.isoWallLv1, CAMP_ART_FILES.isoWallLv2],
-    watchtower: [CAMP_ART_FILES.isoWatchtowerLv1, CAMP_ART_FILES.isoWatchtowerLv2],
-    workshop: [CAMP_ART_FILES.isoWorkshopLv1, CAMP_ART_FILES.isoWorkshopLv2],
-});
-
-// 按建筑 ID + 等级（Lv.1 / Lv.2+）精确返回透明背景 3D 等距模型 WebP
-function getBuildingIsoArtUrl(buildingId, level = 1, category = 'facility') {
-    const kind = resolveBuildingKind(buildingId, category);
-    const pair = ISO_BUILDING_BY_KIND[kind] || ISO_BUILDING_BY_KIND.workshop;
-    const lv = Math.max(1, Number(level) || 1);
-    return lv >= 2 ? pair[1] : pair[0];
-}
-
-const DESK_SKETCH_BY_KIND = Object.freeze({
-    hearth: CAMP_ART_FILES.deskSketchHearth,
-    tent: CAMP_ART_FILES.deskSketchTent,
-    well: CAMP_ART_FILES.deskSketchWell,
-    garden: CAMP_ART_FILES.deskSketchGarden,
-    salvage: CAMP_ART_FILES.deskSketchSalvage,
-    medical: CAMP_ART_FILES.deskSketchMedical,
-    wall: CAMP_ART_FILES.deskSketchWall,
-    watchtower: CAMP_ART_FILES.deskSketchWatchtower,
-    workshop: CAMP_ART_FILES.deskSketchWorkshop,
-});
-function getDeskMapBgUrl() {
-    return CAMP_ART_FILES.deskMapBg;
-}
-
-// 按分区地貌与双态（oil/desk）返回专属底图 URL（7 大地形全部拥有独立油画与炭笔图纸底图）
-function getZoneTerrainUrl(zone = null, viewMode = 'oil', timePhase = 'dusk') {
-    const biome = String(zone?.biome || 'yard');
-    const isDesk = viewMode === 'desk';
-    if (biome === 'farm') {
-        return isDesk ? CAMP_ART_FILES.zoneFarmDesk : CAMP_ART_FILES.zoneFarmOil;
-    }
-    if (biome === 'wall') {
-        return isDesk ? CAMP_ART_FILES.zoneWallDesk : CAMP_ART_FILES.zoneWallOil;
-    }
-    if (biome === 'gate') {
-        return isDesk ? CAMP_ART_FILES.zoneGateDesk : CAMP_ART_FILES.zoneGateOil;
-    }
-    if (biome === 'scrapyard') {
-        return isDesk ? CAMP_ART_FILES.zoneScrapyardDesk : CAMP_ART_FILES.zoneScrapyardOil;
-    }
-    if (biome === 'river') {
-        return isDesk ? CAMP_ART_FILES.zoneRiverDesk : CAMP_ART_FILES.zoneRiverOil;
-    }
-    if (biome === 'substation') {
-        return isDesk ? CAMP_ART_FILES.zoneSubstationDesk : CAMP_ART_FILES.zoneSubstationOil;
-    }
-    return isDesk ? CAMP_ART_FILES.deskMapBg : getIsoTerrainUrl(timePhase);
-}
-function getDeskSketchUrl(buildingId, category = 'facility', isConstruction = false) {
-    if (isConstruction) return CAMP_ART_FILES.deskSketchConstruction;
-    const kind = resolveBuildingKind(buildingId, category);
-    return DESK_SKETCH_BY_KIND[kind] || CAMP_ART_FILES.deskSketchWorkshop;
-}
-
-// 末世农牧菜畦与畜棚专属美术素材（油画实景透明立牌 × 布防图纸正片叠底炭笔草图）
-function getHomesteadArtUrl(kind = 'bed', item = null, viewMode = 'oil') {
-    const isDesk = viewMode === 'desk';
-    if (kind === 'pen') {
-        if (isDesk) return CAMP_ART_FILES.deskSketchPen;
-        const count = Number(item?.count) || 0;
-        const sp = String(item?.speciesId || '');
-        if (count > 0 && sp === 'coop_chicken') return CAMP_ART_FILES.hsPenChicken;
-        if (count > 0 && sp === 'ash_rabbit') return CAMP_ART_FILES.hsPenRabbit;
-        if (count > 0 && sp === 'wasteland_goat') return CAMP_ART_FILES.hsPenGoat;
-        return CAMP_ART_FILES.hsPenEmpty;
-    }
-    if (isDesk) return CAMP_ART_FILES.deskSketchGarden;
-    if (item?.tarpCovered) return CAMP_ART_FILES.hsCropTarp;
-    if (item?.cropId) return CAMP_ART_FILES.hsCropGrowing;
-    return CAMP_ART_FILES.hsCropEmpty;
-}
-
-// 详情卡/目录卡也直接使用对应等级的 3D 等距模型，方便升级前后直观对比
-function getBuildingArtUrl(buildingId, category = 'facility', level = 1) {
-    return getBuildingIsoArtUrl(buildingId, level, category);
-}
-function getResourceArtUrl(iconOrId) {
-    const key = String(iconOrId || '').toLowerCase();
-    if (key.includes('food') || key.includes('ration') || key.includes('meal')) return CAMP_ART_FILES.food;
-    if (key.includes('water') || key.includes('aqua')) return CAMP_ART_FILES.water;
-    if (key.includes('wood') || key.includes('lumber') || key.includes('timber')) return CAMP_ART_FILES.wood;
-    if (key.includes('scrap') || key.includes('iron') || key.includes('metal') || key.includes('steel')) return CAMP_ART_FILES.scrap;
-    if (key.includes('med') || key.includes('drug') || key.includes('herb')) return CAMP_ART_FILES.medicine;
-    if (key.includes('power') || key.includes('elec') || key.includes('energy') || key.includes('fuel') || key.includes('battery')) return CAMP_ART_FILES.power;
-    return CAMP_ART_FILES.scrap;
-}
-function getUiArtUrl(kind) {
-    const key = String(kind || '').toLowerCase();
-    if (key === 'camp' || key === 'crest') return CAMP_ART_FILES.uiCrestShelter;
-    if (key === 'expedition' || key === 'compass') return CAMP_ART_FILES.uiIconExpedition;
-    if (CAMP_ART_FILES[key]) return CAMP_ART_FILES[key];
-    return CAMP_ART_FILES.facility;
-}
-
-function renderArtImg(src, size, cls = '', alt = '') {
-    const clsAttr = cls ? ` class="igs-camp-art-img ${escapeAttr(cls)}"` : ' class="igs-camp-art-img"';
-    return `<img${clsAttr} src="${escapeAttr(src)}" width="${size}" height="${size}" alt="${escapeAttr(alt)}" decoding="async" draggable="false">`;
-}
-function shelterCrestImg(size = 28, cls = '') {
-    return renderArtImg(CAMP_ART_FILES.uiCrestShelter, size, cls, '避难所徽章');
-}
-function expeditionIconImg(size = 18, cls = '') {
-    return renderArtImg(CAMP_ART_FILES.uiIconExpedition, size, cls, '探索罗盘');
-}
-function isoBuildingArtImg(buildingId, level = 1, category = 'facility', size = 124, cls = '', alt = '') {
-    return renderArtImg(getBuildingIsoArtUrl(buildingId, level, category), size, cls, alt);
-}
-function buildingArtImg(buildingId, category, size = 48, cls = '', level = 1) {
-    return renderArtImg(getBuildingArtUrl(buildingId, category, level), size, cls);
-}
-function tileArtImg(kind, size = 48, cls = '') {
-    const src = kind === 'locked' ? CAMP_ART_FILES.isoLockedPad : (kind === 'construction' ? CAMP_ART_FILES.isoConstruction : CAMP_ART_FILES.empty);
-    return renderArtImg(src, size, cls);
-}
-function resourceArtImg(iconOrId, size = 18, cls = '') {
-    return renderArtImg(getResourceArtUrl(iconOrId), size, cls);
-}
-function uiArtImg(name, size = 18, cls = '') {
-    return renderArtImg(getUiArtUrl(name), size, cls);
-}
-
-__igsDefine(exports, "getTerrainMapUrl", () => getTerrainMapUrl);
-__igsDefine(exports, "getIsoTerrainUrl", () => getIsoTerrainUrl);
-__igsDefine(exports, "getConstructionIsoUrl", () => getConstructionIsoUrl);
-__igsDefine(exports, "getLockedPadIsoUrl", () => getLockedPadIsoUrl);
-__igsDefine(exports, "getUiMetalTexUrl", () => getUiMetalTexUrl);
-__igsDefine(exports, "getShelterCrestUrl", () => getShelterCrestUrl);
-__igsDefine(exports, "getPortraitBackdropUrl", () => getPortraitBackdropUrl);
-__igsDefine(exports, "getPbrPedestalUrl", () => getPbrPedestalUrl);
-__igsDefine(exports, "getWelcomeHeroUrl", () => getWelcomeHeroUrl);
-__igsDefine(exports, "getExpeditionIconUrl", () => getExpeditionIconUrl);
-__igsDefine(exports, "getDestinationBgSpec", () => getDestinationBgSpec);
-__igsDefine(exports, "getDestinationBgUrl", () => getDestinationBgUrl);
-__igsDefine(exports, "getOutcomeIllustrationSpec", () => getOutcomeIllustrationSpec);
-__igsDefine(exports, "resolveBuildingKind", () => resolveBuildingKind);
-__igsDefine(exports, "getBuildingIsoArtUrl", () => getBuildingIsoArtUrl);
-__igsDefine(exports, "getDeskMapBgUrl", () => getDeskMapBgUrl);
-__igsDefine(exports, "getZoneTerrainUrl", () => getZoneTerrainUrl);
-__igsDefine(exports, "getDeskSketchUrl", () => getDeskSketchUrl);
-__igsDefine(exports, "getHomesteadArtUrl", () => getHomesteadArtUrl);
-__igsDefine(exports, "getBuildingArtUrl", () => getBuildingArtUrl);
-__igsDefine(exports, "getResourceArtUrl", () => getResourceArtUrl);
-__igsDefine(exports, "getUiArtUrl", () => getUiArtUrl);
-__igsDefine(exports, "shelterCrestImg", () => shelterCrestImg);
-__igsDefine(exports, "expeditionIconImg", () => expeditionIconImg);
-__igsDefine(exports, "isoBuildingArtImg", () => isoBuildingArtImg);
-__igsDefine(exports, "buildingArtImg", () => buildingArtImg);
-__igsDefine(exports, "tileArtImg", () => tileArtImg);
-__igsDefine(exports, "resourceArtImg", () => resourceArtImg);
-__igsDefine(exports, "uiArtImg", () => uiArtImg);
 });
 __igsRegister("src/visual/survival/expedition-panel.js", function(module, exports, require) {
 // 异步外出探索面板（2026-11-25 助手裁决 / 计划第 15 节）：
@@ -127856,7 +128978,7 @@ __igsRegister("src/visual/survival/survival-igs-hud.js", function(module, export
 // 3. 保留首回合生成等待过场（prologuePending）、建营解锁瞬间提示条（establishBanner）与手动建营命名弹窗（establishModal）。
 const { getCampUnlockStatus } = require("src/survival/camp-engine.js");
 const { matchSurvivalBackground } = require("src/survival/survival-bg-catalog.js");
-const { getPbrPedestalUrl, getUiMetalTexUrl, getWelcomeHeroUrl, shelterCrestImg } = require("src/visual/survival/camp-panel-icons.js");
+const { getOutcomeIllustrationSpec, getPbrPedestalUrl, getUiMetalTexUrl, getWelcomeHeroUrl, shelterCrestImg } = require("src/visual/survival/camp-panel-icons.js");
 const IGS_HUD_STYLE_ID = 'igs-survival-igs-hud-style';
 const IGS_HUD_ROOT_ID = 'igs-survival-igs-hud';
 const IGS_TOOLBAR_SLOT_ID = 'igs-survival-toolbar-slot';
@@ -128110,6 +129232,140 @@ const HUD_CSS = `
 }
 @keyframes igsShPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
 @keyframes igsShScan { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn:disabled, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  transform: none;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-cost-tag, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-cost-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(238, 234, 224, 0.1);
+  color: #d6cbb8;
+  border: 1px solid rgba(238, 234, 224, 0.24);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-cost-tag[data-lack="1"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-cost-tag[data-lack="1"] {
+  background: rgba(120, 32, 24, 0.45);
+  color: #f8b4a8;
+  border-color: rgba(216, 102, 87, 0.55);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-modal {
+  width: min(540px, 94vw);
+  border: 1px solid rgba(214, 174, 114, 0.58);
+  background: linear-gradient(180deg, rgba(22, 19, 16, 0.98), rgba(12, 11, 10, 0.99));
+  box-shadow: 0 32px 84px rgba(0, 0, 0, 0.94);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-hero {
+  position: relative;
+  height: 176px;
+  overflow: hidden;
+  background: #141210;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-hero img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-vignette {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(10, 9, 8, 0.28) 0%, rgba(10, 9, 8, 0.88) 100%);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-bar {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-badge {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid rgba(132, 196, 152, 0.65);
+  background: rgba(16, 36, 24, 0.88);
+  color: #a4e2b8;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-badge[data-tone="bad"] {
+  border-color: rgba(216, 102, 87, 0.72);
+  background: rgba(54, 18, 14, 0.9);
+  color: #f8b4a8;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-badge[data-tone="accent"] {
+  border-color: rgba(232, 174, 88, 0.72);
+  background: rgba(46, 32, 14, 0.9);
+  color: #f3c474;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-title {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 10px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-title h3 {
+  margin: 0;
+  font-family: "Source Han Serif CN", serif;
+  font-size: 17px;
+  font-weight: 700;
+  color: #f6efe2;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #d0c4b0;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-body {
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-text {
+  font-size: 13px;
+  line-height: 1.65;
+  color: #e8e1d5;
+  white-space: pre-wrap;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-notes {
+  padding: 8px 10px;
+  border-left: 2px solid rgba(214, 168, 98, 0.65);
+  background: rgba(238, 234, 224, 0.05);
+  font-size: 12px;
+  line-height: 1.5;
+  color: #d4c8b2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(206, 168, 114, 0.16);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip[data-tone="good"] {
+  border-color: rgba(121, 199, 147, 0.55);
+  color: #9de0b2;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip[data-tone="bad"] {
+  border-color: rgba(216, 102, 87, 0.62);
+  color: #f8b4a8;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip[data-tone="accent"] {
+  border-color: rgba(232, 174, 88, 0.62);
+  color: #f4c878;
+}
 #${IGS_HUD_ROOT_ID} .igs-sh-modal-backdrop {
   pointer-events: auto;
   position: absolute;
@@ -128388,6 +129644,7 @@ function createSurvivalIgsHud({
     let prologuePending = null;
     let turnPending = null;
     let eventStageOverlay = null;
+    let outcomeModal = null;
     let readerIsLastPage = true;
     let currentReaderMessageId = null;
     const dismissedCombatIds = new Set();
@@ -128611,21 +129868,39 @@ function createSurvivalIgsHud({
             // 将事件选项浮层与遭遇战提示直接挂入 #igs-overlay 内部（与据点工具栏按钮同层），自动继承 --igs-dialog-h 并杜绝跨层隐藏！
             let dockHtml = '';
             if (showEventDock && eventStageOverlay?.mode === 'opening') {
+                const hasCampRes = Boolean(auth?.camp?.resources && typeof auth.camp.resources === 'object');
+                const campRes = hasCampRes ? auth.camp.resources : {};
+                const RES_LABELS = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
                 dockHtml = `
             <div class="igs-sh-event-dock" data-sh-event-dock="opening">
               <div class="igs-sh-event-head">
                 <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
+                <span class="igs-sh-event-hint">预选项即时弹窗结算 · 自定义由 AI 动态推演</span>
               </div>
               <div class="igs-sh-choices">
-                ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => `
-                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}">
-                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}</div>
+                ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => {
+                    let canAfford = true;
+                    const costBits = [];
+                    for (const [rk, rawNeed] of Object.entries(c?.cost || {})) {
+                        const need = Number(rawNeed) || 0;
+                        if (need <= 0) continue;
+                        const have = Number(campRes[rk] ?? (rk === 'medicine' ? campRes.meds : (rk === 'meds' ? campRes.medicine : 0))) || 0;
+                        costBits.push(`${RES_LABELS[rk] || rk}${need}`);
+                        if (hasCampRes && have + 1e-9 < need) canAfford = false;
+                    }
+                    const costTagHtml = costBits.length
+                        ? `<span class="igs-sh-choice-cost-tag" data-lack="${canAfford ? '0' : '1'}">耗 ${escapeHtml(costBits.join('·'))}</span>`
+                        : '';
+                    return `
+                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}" ${canAfford ? '' : 'disabled'}>
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : '（物资不足）'}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
                     ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
                   </button>
-                `).join('')}
+                `;
+                }).join('')}
               </div>
               <div class="igs-sh-custom-row">
-                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
+                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的自定义决断（AI 动态推演）…" maxlength="260">
                 <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
               </div>
             </div>
@@ -128669,7 +129944,7 @@ function createSurvivalIgsHud({
             }
             syncNativeEventDockSlot(ov, dockHtml);
 
-            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen);
+            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || outcomeModal);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -128777,6 +130052,53 @@ function createSurvivalIgsHud({
               </div>
             </div>
           ` : ''}
+
+          ${outcomeModal ? (() => {
+              const out = outcomeModal;
+              const tone = out.badgeTone || 'good';
+              const artFallback = getOutcomeIllustrationSpec({ kind: out.kind || 'event', title: out.title });
+              const heroUrl = out.imageUrl || artFallback.url;
+              const heroPos = out.imagePosition || artFallback.focalPos || '50% 54%';
+              const detailLines = Array.isArray(out.detailLines) ? out.detailLines.filter(Boolean) : [];
+              const chips = Array.isArray(out.chips) ? out.chips.filter(Boolean) : [];
+              return `
+            <div class="igs-sh-modal-backdrop" data-sh-outcome-modal="1">
+              <div class="igs-sh-outcome-modal" data-tone="${escapeHtml(tone)}">
+                <div class="igs-sh-outcome-hero">
+                  <img src="${escapeHtml(heroUrl)}" alt="${escapeHtml(out.title || '事件结果')}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
+                  <div class="igs-sh-outcome-vignette" aria-hidden="true"></div>
+                  <div class="igs-sh-outcome-bar">
+                    <span class="igs-sh-outcome-badge" data-tone="${escapeHtml(tone)}">${escapeHtml(out.badgeLabel || '处置落定')}</span>
+                    <button type="button" class="igs-sh-btn" data-sh-action="close-outcome-modal">× 关闭</button>
+                  </div>
+                  <div class="igs-sh-outcome-title">
+                    <h3>${escapeHtml(out.title || '营地战报')}</h3>
+                    ${out.subtitle ? `<div class="igs-sh-outcome-sub">${escapeHtml(out.subtitle)}</div>` : ''}
+                  </div>
+                </div>
+                <div class="igs-sh-outcome-body">
+                  <div class="igs-sh-outcome-text">${escapeHtml(out.outcomeText || '')}</div>
+                  ${detailLines.length ? `
+                    <div class="igs-sh-outcome-notes">
+                      ${detailLines.map((line) => `<div>• ${escapeHtml(line)}</div>`).join('')}
+                    </div>
+                  ` : ''}
+                  ${chips.length ? `
+                    <div class="igs-sh-settle-list">
+                      ${chips.map((c) => `<span class="igs-sh-settle-chip" data-tone="${escapeHtml(c.tone || 'accent')}">${escapeHtml(c.label || '')}</span>`).join('')}
+                    </div>
+                  ` : ''}
+                  <div class="igs-sh-outcome-foot">
+                    ${Number.isInteger(out.storyOutcomeOrdinal) && out.storyOutcomeOrdinal >= 1
+                        ? '<button type="button" class="igs-sh-btn" data-sh-action="open-outcome-story">查看完整剧情 →</button>'
+                        : ''}
+                    <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="close-outcome-modal">收下报告</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+              `;
+          })() : ''}
         `;
             }
             if (el.innerHTML !== nextHtml) {
@@ -128789,7 +130111,15 @@ function createSurvivalIgsHud({
 
     async function handleActionClick(ev) {
         const btn = ev.target?.closest?.('[data-sh-action]');
-        if (!btn) return;
+        if (!btn) {
+            if (ev.target?.hasAttribute?.('data-sh-outcome-modal') && outcomeModal) {
+                const prev = outcomeModal;
+                outcomeModal = null;
+                render();
+                if (typeof prev.onClose === 'function') await prev.onClose();
+            }
+            return;
+        }
         ev.preventDefault();
         ev.stopPropagation();
         const action = btn.getAttribute('data-sh-action');
@@ -128876,13 +130206,46 @@ function createSurvivalIgsHud({
         }
         if (action === 'pick-event-choice') {
             const idx = Number(btn.getAttribute('data-choice-idx'));
-            const choice = eventStageOverlay?.choices?.[idx] || null;
-            const fn = eventStageOverlay?.onSubmitAction;
+            const prevOverlay = eventStageOverlay;
+            const choice = prevOverlay?.choices?.[idx] || null;
+            const fn = prevOverlay?.onSubmitAction;
             if (choice && typeof fn === 'function') {
                 eventStageOverlay = null;
                 render();
-                await fn({ kind: 'choice', choiceId: choice.id, label: choice.label, desc: choice.desc, text: choice.label });
+                const res = await fn({
+                    kind: 'choice',
+                    choiceIdx: idx,
+                    choiceId: choice.id,
+                    linkedChoiceId: choice.linkedChoiceId || null,
+                    label: choice.label,
+                    desc: choice.desc || '',
+                    presetOutcome: choice.presetOutcome || '',
+                    presetEffectsSpec: choice.presetEffectsSpec || '',
+                    cost: choice.cost || null,
+                    effects: choice.effects || null,
+                    check: choice.check || null,
+                    intelAdvantage: Boolean(choice.intelAdvantage),
+                    text: choice.label,
+                });
+                if (res && res.ok === false && !eventStageOverlay) {
+                    eventStageOverlay = prevOverlay;
+                    render();
+                }
             }
+            return;
+        }
+        if (action === 'close-outcome-modal') {
+            const prev = outcomeModal;
+            outcomeModal = null;
+            render();
+            if (prev && typeof prev.onClose === 'function') await prev.onClose();
+            return;
+        }
+        if (action === 'open-outcome-story') {
+            const prev = outcomeModal;
+            outcomeModal = null;
+            render();
+            if (prev && typeof prev.onOpenStory === 'function') await prev.onOpenStory(prev);
             return;
         }
         if (action === 'submit-event-custom') {
@@ -129068,20 +130431,35 @@ function createSurvivalIgsHud({
         if (eventStageOverlay || changed) render();
     }
 
+    function showOutcomeModal(next) {
+        outcomeModal = next && typeof next === 'object' ? { ...next } : null;
+        render();
+        return { ok: true, visible: Boolean(outcomeModal) };
+    }
+
+    function dismissOutcomeModal() {
+        outcomeModal = null;
+        render();
+        return { ok: true };
+    }
+
     return {
         refresh,
         setProloguePending,
         setTurnPending,
         setEventStageOverlay,
+        showOutcomeModal,
+        dismissOutcomeModal,
         setReaderLastPage,
         getEventStageOverlay: () => eventStageOverlay,
         destroy,
         getState: () => ({
-            visible: Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || eventStageOverlay),
+            visible: Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || eventStageOverlay || outcomeModal),
             established: wasEstablished,
             prologuePending: Boolean(prologuePending),
             turnPending: Boolean(turnPending),
             eventStageActive: Boolean(eventStageOverlay),
+            outcomeModalActive: Boolean(outcomeModal),
         }),
     };
 }
@@ -168946,6 +170324,7 @@ function createCampPanel({
     onPregenerateImmersiveEvent = null,
     onOpenImmersiveEvent = null,
     onRetryImmersiveEvent = null,
+    onSubmitCustomEventAction = null,
     eventPregenDelayMs = 1800,
     turnComposer = null,
     readAcuTables = null,
@@ -168972,7 +170351,8 @@ function createCampPanel({
     let chatDraftText = '';
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
-    let resolvedEventOutcome = null; // { kind, title, badgeLabel, badgeTone, subtitle, imageUrl, imagePosition, outcomeText, detailLines, chips }
+    const eventCustomDraftById = new Map();
+    let resolvedEventOutcome = null; // { kind, title, badgeLabel, badgeTone, subtitle, imageUrl, imagePosition, outcomeText, detailLines, chips, storyOutcomeOrdinal?, immersiveEventId? }
     let activeLeadBuildingUseTaskId = null;
     let activeLeadEventLockTaskId = null;
     let eventPregenTimer = null;
@@ -169398,9 +170778,18 @@ function createCampPanel({
             root.setAttribute('data-primary', '0');
             root.addEventListener('click', handleClick);
             root.addEventListener('input', handleInput);
+            root.addEventListener('keydown', handleKeydown);
             (d.documentElement || d.body).appendChild(root);
         }
         return root;
+    }
+
+    function handleKeydown(event) {
+        if (event.key === 'Enter' && event.target?.matches?.('[data-camp-event-custom-input]')) {
+            event.preventDefault();
+            const btn = root?.querySelector?.('[data-camp-action="resolve-special-event-custom"]');
+            if (btn && !btn.disabled) btn.click();
+        }
     }
 
     function handleInput(event) {
@@ -169412,6 +170801,12 @@ function createCampPanel({
         const topicEl = event.target?.closest?.('[data-camp-interact-topic]');
         if (topicEl && interactState) {
             interactState.customTopic = String(topicEl.value || '');
+            return;
+        }
+        const customEvEl = event.target?.closest?.('[data-camp-event-custom-input]');
+        if (customEvEl) {
+            const evId = customEvEl.getAttribute('data-event-id') || activeEventModalId || '';
+            if (evId) eventCustomDraftById.set(evId, String(customEvEl.value || ''));
         }
     }
 
@@ -169875,7 +171270,9 @@ function createCampPanel({
             .filter(Boolean);
         const chips = impactParts.map((text) => ({
             label: text,
-            tone: /-[0-9]|受损|失|伤|降|无功/.test(text) ? 'bad' : (/\+[0-9]|回暖|稳|获|增|线索/.test(text) ? 'good' : 'accent'),
+            tone: /威胁\s*[-－]/.test(text)
+                ? 'good'
+                : (/-[0-9]|受损|失|伤|降|无功/.test(text) ? 'bad' : (/\+[0-9]|回暖|稳|获|增|线索/.test(text) ? 'good' : 'accent')),
         }));
         const detailLines = [];
         if (chk?.clueUnlocked && chk.clueText) {
@@ -169970,7 +171367,11 @@ function createCampPanel({
                 return;
             }
             if (event.target?.hasAttribute?.('data-camp-event-outcome-modal')) {
+                const prevOut = resolvedEventOutcome;
                 resolvedEventOutcome = null;
+                if (prevOut?.immersiveEventId) {
+                    eventRunner?.completeEvent?.(prevOut.immersiveEventId);
+                }
                 renderCurrentView();
                 return;
             }
@@ -170560,8 +171961,27 @@ function createCampPanel({
             return;
         }
         if (action === 'close-event-outcome') {
+            const prevOut = resolvedEventOutcome;
+            resolvedEventOutcome = null;
+            if (prevOut?.immersiveEventId) {
+                eventRunner?.completeEvent?.(prevOut.immersiveEventId);
+            }
+            renderCurrentView();
+            return;
+        }
+        if (action === 'open-outcome-story') {
+            const prevOut = resolvedEventOutcome;
+            const ord = Number(target.getAttribute('data-turn-ordinal')) || Number(prevOut?.storyOutcomeOrdinal) || 0;
+            const imEvId = target.getAttribute('data-immersive-event-id') || prevOut?.immersiveEventId || '';
             resolvedEventOutcome = null;
             renderCurrentView();
+            const curIm = eventRunner?.getState?.();
+            if (imEvId && curIm && curIm.eventId === imEvId && curIm.phase === 'outcome-ready' && typeof onOpenImmersiveEvent === 'function') {
+                await onOpenImmersiveEvent('outcome');
+            } else if (ord >= 1 && typeof onOpenReader === 'function') {
+                if (imEvId) eventRunner?.completeEvent?.(imEvId);
+                await onOpenReader({ ordinal: ord });
+            }
             return;
         }
         if (action === 'open-special-event') {
@@ -170574,6 +171994,7 @@ function createCampPanel({
                 showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
+            resolvedEventOutcome = null;
             activeEventModalId = eventId;
             // 若玩家点开事件卡时该事件尚未开始预生成（如刚遭遇重试或首次打开），立即抢先触发并发预生成
             if (
@@ -170648,6 +172069,35 @@ function createCampPanel({
                 );
                 resolvedEventOutcome = buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr, resolvedEv);
                 renderCurrentView();
+            }
+            return;
+        }
+        if (action === 'resolve-special-event-custom') {
+            const eventId = target.getAttribute('data-event-id') || activeEventModalId;
+            const preview = lastView?.preview;
+            const ev = eventId ? preview?.events?.byId?.[eventId] : null;
+            if (!eventId || !ev) return;
+            const busyLock = getProtagonistBusyLock(preview);
+            if (busyLock) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
+                return;
+            }
+            const inputEl = root?.querySelector?.(`[data-camp-event-custom-input][data-event-id="${eventId}"]`)
+                || root?.querySelector?.('[data-camp-event-custom-input]');
+            const customText = String(inputEl?.value ?? eventCustomDraftById.get(eventId) ?? '').trim();
+            if (!customText) {
+                showToast('请先输入你想采取的自定义行动', 'info');
+                try { inputEl?.focus?.(); } catch { /* ignore */ }
+                return;
+            }
+            eventCustomDraftById.delete(eventId);
+            activeEventModalId = null;
+            resolvedEventOutcome = null;
+            renderCurrentView();
+            if (typeof onSubmitCustomEventAction === 'function') {
+                void Promise.resolve(onSubmitCustomEventAction({ event: ev, text: customText })).catch(() => {});
+            } else {
+                showToast('当前未启用 AI 动态处置接口', 'bad');
             }
             return;
         }
@@ -172953,7 +174403,10 @@ function createCampPanel({
                         ${chips.map((c) => `<span class="igs-camp-tag" data-tone="${escapeHtml(c.tone || 'accent')}">${escapeHtml(c.label)}</span>`).join('')}
                       </div>
                     ` : ''}
-                    <div class="igs-camp-outcome-foot">
+                    <div class="igs-camp-outcome-foot" style="gap:8px;">
+                      ${Number.isInteger(out.storyOutcomeOrdinal) && out.storyOutcomeOrdinal >= 1
+                          ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-outcome-story" data-turn-ordinal="${out.storyOutcomeOrdinal}" data-immersive-event-id="${escapeHtml(out.immersiveEventId || '')}">查看完整剧情 →</button>`
+                          : ''}
                       <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="close-event-outcome">收下报告</button>
                     </div>
                   </div>
@@ -173049,6 +174502,31 @@ function createCampPanel({
         const handleBtnLabel = leadAway
             ? (leadBusyLock?.kind === 'expedition' ? '主角外出中' : '主角忙碌中')
             : (pregenReady ? '⚡ 亲自处理（秒进剧情）→' : (pregenBusy ? '亲自处理（准备中…）→' : '进入剧情亲自处理 →'));
+        const customDraft = eventCustomDraftById.get(ev.id) || '';
+        const customRowHtml = typeof onSubmitCustomEventAction === 'function'
+            ? `
+                <div style="display:flex;align-items:center;gap:8px;padding-top:4px;">
+                  <input
+                    type="text"
+                    class="igs-camp-chat-input"
+                    data-camp-event-custom-input="1"
+                    data-event-id="${escapeHtml(ev.id)}"
+                    value="${escapeHtml(customDraft)}"
+                    placeholder="或者输入自定义动作（由 AI 动态推演结果并弹窗）…"
+                    maxlength="240"
+                    ${leadAway ? 'disabled' : ''}
+                  />
+                  <button
+                    type="button"
+                    class="igs-camp-btn"
+                    data-size="sm"
+                    data-camp-action="resolve-special-event-custom"
+                    data-event-id="${escapeHtml(ev.id)}"
+                    ${leadAway ? 'disabled' : ''}
+                  >AI 动态处理</button>
+                </div>
+              `
+            : '';
 
         return `
           <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}" data-ai-event="${ev.aiGenerated ? '1' : '0'}">
@@ -173063,6 +174541,7 @@ function createCampPanel({
               <div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
                 ${storyBody}
                 ${choiceButtonsHtml}
+                ${customRowHtml}
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(238,234,224,0.12);">
                   <div style="display:flex;gap:8px;">
                     <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
@@ -174676,6 +176155,10 @@ function createCampPanel({
         }
         if (openOptions.tab) activeTab = String(openOptions.tab);
         if (openOptions.primaryMode !== undefined) primaryMode = Boolean(openOptions.primaryMode);
+        if (openOptions.outcomeModal && typeof openOptions.outcomeModal === 'object') {
+            activeEventModalId = null;
+            resolvedEventOutcome = { ...openOptions.outcomeModal };
+        }
         if (openOptions && typeof openOptions === 'object') {
             stickyReplayOptions = {};
             if (openOptions.config) stickyReplayOptions.config = openOptions.config;
@@ -174813,6 +176296,7 @@ function createCampPanel({
         if (root) {
             root.removeEventListener('click', handleClick);
             root.removeEventListener('input', handleInput);
+            root.removeEventListener('keydown', handleKeydown);
             root.remove();
             root = null;
         }
@@ -174822,12 +176306,25 @@ function createCampPanel({
         }
     }
 
+    function showEventOutcomeModal(payload) {
+        if (destroyed) return { ok: false, reason: 'destroyed' };
+        if (payload && typeof payload === 'object') {
+            activeEventModalId = null;
+            resolvedEventOutcome = { ...payload };
+        } else {
+            resolvedEventOutcome = null;
+        }
+        if (isOpen) renderCurrentView();
+        return { ok: true, visible: Boolean(resolvedEventOutcome), campOpen: isOpen };
+    }
+
     return {
         open,
         close,
         toggle,
         refresh,
         mountLauncher,
+        showEventOutcomeModal,
         markExpeditionCommandSubmitted,
         markExpeditionTurnReady,
         getState,

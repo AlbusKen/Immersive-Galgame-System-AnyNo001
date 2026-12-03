@@ -55,6 +55,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'weld_patch',
                 label: '耗废铁焊接加固',
                 desc: '废铁 -2 → 保住水源，净水 +2、士气 +2',
+                outcomeText: '你用废铁皮压住裂口、焊死接口，渗水当场止住，还顺手接回了桶底积存的清流，众人悬着的心落了地。',
                 cost: { scrap: 2 },
                 effects: { resources: { water: 2 }, morale: 2 },
             },
@@ -62,6 +63,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'quick_tie',
                 label: '布条紧急绑扎',
                 desc: '零消耗 → 勉强止漏，损失净水 -1',
+                outcomeText: '湿布缠紧接口勉强压住了水线，虽白白淌走了一小桶净水，好歹没让整座储水桶报废。',
                 effects: { resources: { water: -1 } },
             },
         ],
@@ -81,6 +83,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'warning_flare',
                 label: '布设绊雷驱逐',
                 desc: '废铁 -1 → 士气 +3、下次袭击威胁 -3',
+                outcomeText: '铁丝绊响警铃在墙外骤然炸开，几道黑影狼狈窜入碎砖深处，营地防线威慑立竿见影。',
                 cost: { scrap: 1 },
                 effects: { morale: 3, raidWeaken: 3 },
             },
@@ -88,6 +91,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'silent_watch',
                 label: '静默暗哨追踪动向',
                 desc: '感知判定 → 摸清外围异动并挖出逼近线索，下次袭击威胁 -2',
+                outcomeText: '你屏息伏在墙影里盯清了外围黑影的往返路线，不仅摸准了来路，还提前敲定了一处反制伏击位。',
                 effects: { morale: 1, raidWeaken: 2 },
                 check: {
                     stat: 'wis',
@@ -115,6 +119,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'rescue_in',
                 label: '耗药救治并留宿外围',
                 desc: '药品 -1 → 士气 +4，接纳 1 名在野访客（高好感可招募）',
+                outcomeText: '清创包扎后，伤员总算缓过一口气，感激地留在外围棚下休养，营地众人的心气也暖了起来。',
                 cost: { medicine: 1 },
                 effects: { morale: 4, spawnVisitor: { initialFavor: 18, sourceNote: '南门救治伤员' } },
             },
@@ -122,6 +127,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'give_food',
                 label: '递上口粮指明安全路',
                 desc: '口粮 -2 → 士气 +2、废铁 +2（对方以零件致谢）',
+                outcomeText: '你从门缝递出两份干粮并指了条避风路，对方留下包里的两块好零件致谢，拖着伤腿消失在路尽头。',
                 cost: { food: 2 },
                 effects: { resources: { scrap: 2 }, morale: 2 },
             },
@@ -129,6 +135,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'turn_away',
                 label: '紧闭栅门戒备驱离',
                 desc: '零消耗 → 规避隐患，士气 -2',
+                outcomeText: '栅门背后的枪栓声逼退了门外哀求，营地虽避开了潜在风险，但院里一整晚都格外沉闷。',
                 effects: { morale: -2 },
             },
         ],
@@ -148,6 +155,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'douse_water',
                 label: '提水彻底浇灭',
                 desc: '净水 -2 → 保住全部木材，士气 +2',
+                outcomeText: '两桶冷水当头泼下，浓烟嘶嘶散尽，整垛干柴毫发无损，大伙见火情秒控都松了口气。',
                 cost: { water: 2 },
                 effects: { morale: 2 },
             },
@@ -155,6 +163,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'pull_logs',
                 label: '抢搬外层干柴隔离',
                 desc: '零消耗 → 烧损木材 -2，士气 +1',
+                outcomeText: '你带人踩着火星抢扒出防火隔离带，虽烧毁了两根边缘木料，总算没让火势波及工棚。',
                 effects: { resources: { wood: -2 }, morale: 1 },
             },
         ],
@@ -174,12 +183,14 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'drive_out',
                 label: '亮枪强硬驱离并缴械',
                 desc: '零消耗 → 废铁 +3、士气 +4（震慑铁锈帮）',
+                outcomeText: '枪口抵上铁丝网的刹那，两名斥候顿时泄了气，丢下敲打的铁桶与撬棍抱头鼠窜，营地士气大振。',
                 effects: { resources: { scrap: 3 }, morale: 4 },
             },
             {
                 id: 'bribe_intel',
                 label: '周旋套取外围风声',
                 desc: '口粮 -3 · 魅力判定 → 摸清进攻路线并套出逼近危机线索',
+                outcomeText: '你扔出几袋干粮稳住对方，几句软硬兼施便套出了铁锈帮近期的踩点路线与外围异动。',
                 cost: { food: 3 },
                 effects: { raidWeaken: 5, morale: 1 },
                 check: {
@@ -208,6 +219,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'med_purify',
                 label: '投放净水消毒片',
                 desc: '药品 -1 → 净水 +5、士气 +3',
+                outcomeText: '药片化开后灰渣迅速沉底，整池蓄水重新变得清冽甘甜，大伙终于能放心大口喝水了。',
                 cost: { medicine: 1 },
                 effects: { resources: { water: 5 }, morale: 3 },
             },
@@ -215,6 +227,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'boil_wood',
                 label: '生火煮沸沉淀过滤',
                 desc: '木材 -3 → 净水 +3、士气 +1',
+                outcomeText: '大锅连轴烧开再过两层纱布，费了不少柴火，好歹抢救出几大桶可以安全饮用的净水。',
                 cost: { wood: 3 },
                 effects: { resources: { water: 3 }, morale: 1 },
             },
@@ -235,6 +248,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'weld_caltrops',
                 label: '钢筋抢修并焊制铁蒺藜',
                 desc: '木材 -3、废铁 -2 → 士气 +4，获「铁蒺藜阵×1」入战术包',
+                outcomeText: '暴雨落定前，外围斜撑全部打牢，余下的钢筋还被焊成了一整袋锋利的铁蒺藜收进战备包。',
                 cost: { wood: 3, scrap: 2 },
                 effects: { morale: 4, craftItem: 'caltrops' },
             },
@@ -242,6 +256,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'tarp_cover',
                 label: '拉帆布简易防雨',
                 desc: '木材 -1 → 平安度过暴雨',
+                outcomeText: '防雨帆布扯紧压上压石，呼啸的雷雨掠过棚顶，营地有惊无险地扛过了这一夜。',
                 cost: { wood: 1 },
                 effects: { morale: 1 },
             },
@@ -262,6 +277,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'host_traveler',
                 label: '腾出角落并提供水粮',
                 desc: '口粮 -2、净水 -2 → 士气 +4，结识 1 名可招募新访客',
+                outcomeText: '旅人捧着热粥在棚角避过沙暴，对据点的规矩与热忱赞不绝口，愿意暂时留在外围帮手。',
                 cost: { food: 2, water: 2 },
                 effects: { morale: 4, spawnVisitor: { initialFavor: 16, sourceNote: '风沙夜收留旅人' } },
             },
@@ -269,6 +285,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 id: 'trade_shelter',
                 label: '以避风换取废墟废料',
                 desc: '净水 -1 → 废铁 +4、木材 +3',
+                outcomeText: '一笔干脆利落的避风交易：对方喝完一壶净水，风停后照约留下了背篓里的废铁与好木料。',
                 cost: { water: 1 },
                 effects: { resources: { scrap: 4, wood: 3 }, morale: 1 },
             },
@@ -289,12 +306,14 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
                 id: 'tea_break',
                 label: '坐下喝口热茶聊聊',
                 desc: '零消耗 → 对方好感 +4、营地士气 +2',
+                outcomeText: '火塘火星噼啪作响，你们捧着热茶聊起灾变前的旧日见闻，紧绷的神经舒缓了不少。',
                 effects: { favorDelta: 4, morale: 2 },
             },
             {
                 id: 'share_ration',
                 label: '顺手分份加餐干粮',
                 desc: '口粮 -1 → 对方好感 +7、营地士气 +3',
+                outcomeText: '你把烤热的一份干粮掰成两半递过去，对方眉眼舒展开来，话匣子一下打开，彼此更显亲近。',
                 cost: { food: 1 },
                 effects: { favorDelta: 7, morale: 3 },
             },
@@ -311,12 +330,14 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
                 id: 'salvage_parts',
                 label: '一起拆解整理入库',
                 desc: '零消耗 → 废铁 +3、对方好感 +4',
+                outcomeText: '两人蹲在工作台前齐手拆开旧机壳，挑出几枚锃亮的金属零件归入库房，默契又添一分。',
                 effects: { resources: { scrap: 3 }, favorDelta: 4 },
             },
             {
                 id: 'gift_keep',
                 label: '让对方留作纪念',
                 desc: '零消耗 → 对方好感 +6、营地士气 +2',
+                outcomeText: '对方小心地把旧物件擦净收进衣袋，笑着说在这片灰土里难得还能留住一点念想。',
                 effects: { favorDelta: 6, morale: 2 },
             },
         ],
@@ -332,6 +353,7 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
                 id: 'listen_warm',
                 label: '察言观色顺藤追问',
                 desc: '感知判定 → 稳住情绪、好感 +5，并听出对方察觉到的营外异常线索',
+                outcomeText: '你没有急着打断，顺着话尾轻声宽慰，对方终于敞开心扉，还道出了近日巡逻时察觉的隐秘动静。',
                 effects: { favorDelta: 5, morale: 3 },
                 check: {
                     stat: 'wis',
@@ -346,6 +368,7 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
                 id: 'toast_water',
                 label: '递杯净水许下承诺',
                 desc: '净水 -1 → 对方好感 +8、营地士气 +3',
+                outcomeText: '一杯清水落肚，你郑重许下守住据点的承诺，对方眼中阴霾尽散，对你的信任愈发笃定。',
                 cost: { water: 1 },
                 effects: { favorDelta: 8, morale: 3 },
             },
@@ -369,6 +392,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'decode_raider',
                 label: '精细调频破译信号',
                 desc: '智力判定 → 破译杂音中的方位与警讯，挖出逼近线索',
+                outcomeText: '指尖微调旋钮稳住波段，一段夹杂方位代号的告警从滋啦电流里清晰浮现，给防务赢得了宝贵先手。',
                 effects: { raidWeaken: 4, morale: 2 },
                 check: {
                     stat: 'int',
@@ -383,6 +407,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'broadcast_beacon',
                 label: '回发营地坐标引导游民',
                 desc: '净水 -1 → 吸引 1 名在野访客前来投靠（好感 15）',
+                outcomeText: '短波呼号传出不久，荒原尽头便走来一名寻声而至的流浪幸存者，在外围放下行囊请求落脚。',
                 cost: { water: 1 },
                 effects: { morale: 2, spawnVisitor: { initialFavor: 15, sourceNote: '电台呼号引导' } },
             },
@@ -390,6 +415,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'strip_radio',
                 label: '拆解备用电子元件',
                 desc: '零消耗 → 废铁 +4、电力 +1',
+                outcomeText: '你果断拧开旧收音机外壳，拆出完好的铜线圈与蓄电电容，为工坊添了一批紧缺零件。',
                 effects: { resources: { scrap: 4, power: 1 } },
             },
         ],
@@ -409,6 +435,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'buy_meds',
                 label: '以废铁换购野战药品',
                 desc: '废铁 -4 → 药品 +2',
+                outcomeText: '行商掂了掂废铁成色，爽快拆开铁皮箱递来两盒封口完好的野战抗菌药，双方两讫。',
                 cost: { scrap: 4 },
                 effects: { resources: { medicine: 2 } },
             },
@@ -416,6 +443,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'buy_rations',
                 label: '以木材换购口粮净水',
                 desc: '木材 -4 → 口粮 +4、净水 +3',
+                outcomeText: '整捆干木换回满满一袋压缩口粮与三壶净水，据点储粮压力顿时轻了不少。',
                 cost: { wood: 4 },
                 effects: { resources: { food: 4, water: 3 } },
             },
@@ -423,6 +451,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'buy_intel',
                 label: '老练议价套取荒原情报',
                 desc: '口粮 -2 · 魅力判定 → 套出外围逼近线索，下次袭击威胁 -5',
+                outcomeText: '几句行话一搭，行商见你是内行，收下口粮后低声把沿途见到的险情与匪帮落脚点全盘托出。',
                 cost: { food: 2 },
                 effects: { raidWeaken: 5, morale: 2 },
                 check: {
@@ -451,6 +480,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'pry_supplies',
                 label: '巧手撬锁取出整箱补给',
                 desc: '敏捷判定 → 无损撬出废铁 +4、口粮 +3',
+                outcomeText: '细铁丝轻挑弹子，锈锁咔哒弹开，暗格里尘封的完好罐头与厚铁件被整箱请了出来。',
                 effects: { resources: { scrap: 4, food: 3 } },
                 check: {
                     stat: 'dex',
@@ -463,6 +493,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'salvage_grenade',
                 label: '组装盒内黑火药雷管',
                 desc: '废铁 -1 → 获「废土破片雷×1」入战术包',
+                outcomeText: '盒内防潮纸包着干燥雷管，你顺手焊上铁壳，稳妥制出一枚废土破片雷收入战术包。',
                 cost: { scrap: 1 },
                 effects: { craftItem: 'frag_grenade', morale: 2 },
             },
@@ -483,6 +514,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'pay_map',
                 label: '付酬买下完整布防图',
                 desc: '口粮 -2、废铁 -2 → 下次袭击威胁 -6、士气 +3',
+                outcomeText: '展开手绘布防图，对方先锋的集结点与暗哨盲区一目了然，据点防务瞬间占据先手。',
                 cost: { food: 2, scrap: 2 },
                 effects: { raidWeaken: 6, morale: 3 },
             },
@@ -490,6 +522,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'trade_stim',
                 label: '换购一支军用肾上腺素针',
                 desc: '废铁 -3 → 获「肾上腺素针×1」入战术包',
+                outcomeText: '线人掀开大衣内袋取出一支封存完好的军用强心针交到你手上，危急时刻足以救命。',
                 cost: { scrap: 3 },
                 effects: { craftItem: 'stim_shot' },
             },
@@ -510,12 +543,14 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'pack_frag',
                 label: '改制废土破片雷入包',
                 desc: '零消耗 → 获「废土破片雷×1」入战术包、废铁 +2',
+                outcomeText: '铁箱里的火工引信仍旧干爽，你挑出最稳妥的一组改制成破片雷，连同厚箱皮一并收回。',
                 effects: { craftItem: 'frag_grenade', resources: { scrap: 2 } },
             },
             {
                 id: 'salvage_all',
                 label: '全套拆作营地建材',
                 desc: '零消耗 → 废铁 +5、木材 +3',
+                outcomeText: '整口军绿箱连同衬木被利落拆解入库，沉甸甸的优质钢板和干木料让工棚收获颇丰。',
                 effects: { resources: { scrap: 5, wood: 3 } },
             },
         ],
@@ -535,6 +570,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'invite_tech',
                 label: '资助零件邀其暂留营地',
                 desc: '废铁 -3 → 电力 +2，结识 1 名可招募新访客',
+                outcomeText: '技师接过零件三两下就理顺了接线盒，蓄电效率立涨，也欣然答应在营地外围暂住几日。',
                 cost: { scrap: 3 },
                 effects: { resources: { power: 2 }, morale: 2, spawnVisitor: { initialFavor: 16, sourceNote: '营火结识技师' } },
             },
@@ -542,6 +578,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'trade_smoke',
                 label: '以口粮换取烟雾遮蔽弹',
                 desc: '口粮 -2 → 获「烟雾遮蔽弹×1」入战术包',
+                outcomeText: '两份口粮换来一枚沉甸甸的烟雾遮蔽弹，技师还顺口教了你拉环延时的小窍门。',
                 cost: { food: 2 },
                 effects: { craftItem: 'smoke_bomb' },
             },
@@ -562,6 +599,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'warm_broth',
                 label: '煮一锅热汤犒劳全员',
                 desc: '口粮 -1、净水 -1 → 全员好感 +4、营地士气 +5',
+                outcomeText: '一锅热气腾腾的杂菜汤顺着火光分到每个人手里，夜风虽冷，火塘边却久违地响起了笑声。',
                 cost: { food: 1, water: 1 },
                 effects: { allMemberFavorDelta: 4, morale: 5 },
             },
@@ -569,6 +607,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 id: 'patrol_logs',
                 label: '顺路巡逻整理外围柴垛',
                 desc: '零消耗 → 木材 +2、营地士气 +2',
+                outcomeText: '大伙趁着火光把外围散落的旧木料归拢成垛，既添了存柴，也让巡夜防务更显踏实。',
                 effects: { resources: { wood: 2 }, morale: 2 },
             },
         ],
@@ -730,7 +769,76 @@ const CRAFT_ITEM_LABEL_MAP = Object.freeze({
     smoke_bomb: '烟雾遮蔽弹',
 });
 
-// Phase 5：零等待多选事件决策结算（event-resolve op）
+const PRESET_ALLOWED_RESOURCES = new Set(['wood', 'food', 'water', 'scrap', 'medicine', 'meds', 'power']);
+const PRESET_ALLOWED_CRAFT_ITEMS = new Set(['frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb']);
+
+function clampInt(val, min, max, fallback = 0) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeInlinePresetChoice(rawChoice, fallbackId = 'preset_1') {
+    if (!rawChoice || typeof rawChoice !== 'object') return null;
+    const label = String(rawChoice.label || '').trim().slice(0, 64);
+    if (!label) return null;
+    const cost = {};
+    for (const [k, v] of Object.entries(rawChoice.cost || {})) {
+        const key = String(k || '').trim().toLowerCase();
+        if (!PRESET_ALLOWED_RESOURCES.has(key)) continue;
+        const amt = clampInt(v, 0, 6, 0);
+        if (amt > 0) cost[key] = amt;
+    }
+    const rawEff = rawChoice.effects && typeof rawChoice.effects === 'object' ? rawChoice.effects : {};
+    const resources = {};
+    for (const [k, v] of Object.entries(rawEff.resources || {})) {
+        const key = String(k || '').trim().toLowerCase();
+        if (!PRESET_ALLOWED_RESOURCES.has(key)) continue;
+        const delta = clampInt(v, -5, 8, 0);
+        if (delta !== 0) resources[key] = delta;
+    }
+    const effects = {};
+    if (Object.keys(resources).length) effects.resources = resources;
+    const morale = clampInt(rawEff.morale, -6, 8, 0);
+    if (morale !== 0) effects.morale = morale;
+    const favorDelta = clampInt(rawEff.favorDelta, -10, 12, 0);
+    if (favorDelta !== 0) effects.favorDelta = favorDelta;
+    const allMemberFavorDelta = clampInt(rawEff.allMemberFavorDelta, -4, 6, 0);
+    if (allMemberFavorDelta !== 0) effects.allMemberFavorDelta = allMemberFavorDelta;
+    const raidWeaken = clampInt(rawEff.raidWeaken, 0, 6, 0);
+    if (raidWeaken > 0) effects.raidWeaken = raidWeaken;
+    const rawCraft = String(rawEff.craftItem || '').trim().toLowerCase();
+    if (PRESET_ALLOWED_CRAFT_ITEMS.has(rawCraft)) effects.craftItem = rawCraft;
+
+    let check = null;
+    if (rawChoice.check && typeof rawChoice.check === 'object') {
+        const stat = ['str', 'dex', 'con', 'int', 'wis', 'cha'].includes(String(rawChoice.check.stat || '').toLowerCase())
+            ? String(rawChoice.check.stat).toLowerCase()
+            : 'wis';
+        check = {
+            stat,
+            dc: clampInt(rawChoice.check.dc, 10, 15, 12),
+            grantsThreatClue: Boolean(rawChoice.check.grantsThreatClue),
+            ...(rawChoice.check.clueText ? { clueText: String(rawChoice.check.clueText).trim().slice(0, 120) } : {}),
+            failOutcomeText: String(rawChoice.check.failOutcomeText || '一时没能拿捏准火候，这次试探无功而返。').trim().slice(0, 180),
+            failEffects: rawChoice.check.failEffects && typeof rawChoice.check.failEffects === 'object'
+                ? { morale: clampInt(rawChoice.check.failEffects.morale, -4, 2, -1) }
+                : { morale: -1 },
+        };
+    }
+
+    return {
+        id: String(rawChoice.id || fallbackId).trim().slice(0, 64) || fallbackId,
+        label,
+        desc: String(rawChoice.desc || '').trim().slice(0, 200),
+        outcomeText: String(rawChoice.outcomeText || '').trim().slice(0, 320),
+        cost,
+        effects,
+        ...(check ? { check } : {}),
+    };
+}
+
+// Phase 5：零等待多选事件决策结算（event-resolve op；同时支持 IGS 沉浸事件预选项的预制结果内联结算）
 export function applyEventResolveOp(state, config, op, ctx = {}) {
     if (!state.events) state.events = createInitialEventsState();
     const ev = state.events.byId[op.eventId];
@@ -738,7 +846,10 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     if (ev.status !== 'active') return { ok: true, event: ev, alreadyHandled: true };
 
     const choices = getEventChoices(ev);
-    const choice = choices.find((c) => c.id === op.choiceId) || null;
+    let choice = choices.find((c) => c.id === op.choiceId) || null;
+    if (!choice && op.presetChoice && typeof op.presetChoice === 'object') {
+        choice = sanitizeInlinePresetChoice(op.presetChoice, op.choiceId);
+    }
     if (!choice) {
         return { ok: false, reason: 'event-choice-not-found', message: `未找到事件选项：${op.choiceId}` };
     }
@@ -895,9 +1006,10 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     ev.resolution = choice.label;
     ev.chosenId = choice.id;
     ev.checkOutcome = checkOutcome;
+    const overrideOutcome = String(op.outcomeTextOverride || '').trim().slice(0, 320);
     const baseOutcomeText = checkFailed
         ? String(choice.check?.failOutcomeText || `尝试「${choice.label}」时未能如愿，只得草草收场。`).trim()
-        : String(choice.outcomeText || (clueUnlocked ? clueTextUnlocked : '')).trim();
+        : String(overrideOutcome || choice.outcomeText || (clueUnlocked ? clueTextUnlocked : '')).trim();
     ev.outcomeText = baseOutcomeText;
     state.events.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
 

@@ -251,10 +251,19 @@ const OP_SPECS = Object.freeze({
         },
     },
     'event-resolve': {
-        allowed: ['v', 'op', 'eventId', 'choiceId'],
+        allowed: ['v', 'op', 'eventId', 'choiceId', 'presetChoice', 'outcomeTextOverride'],
         validate(raw) {
             if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
             if (!isNonEmptyString(raw.choiceId, 64)) return 'choiceId';
+            if (!isOptionalString(raw.outcomeTextOverride, 320)) return 'outcomeTextOverride';
+            if (raw.presetChoice !== undefined) {
+                const pc = raw.presetChoice;
+                if (!isPlainObject(pc) || !isNonEmptyString(pc.label, 64)) return 'presetChoice';
+                if (!isOptionalString(pc.desc, 200) || !isOptionalString(pc.outcomeText, 320)) return 'presetChoice';
+                if (pc.cost !== undefined && !isPlainObject(pc.cost)) return 'presetChoice';
+                if (pc.effects !== undefined && !isPlainObject(pc.effects)) return 'presetChoice';
+                if (pc.check !== undefined && !isPlainObject(pc.check)) return 'presetChoice';
+            }
             return null;
         },
     },
