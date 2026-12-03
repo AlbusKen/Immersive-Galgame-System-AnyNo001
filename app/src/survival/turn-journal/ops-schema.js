@@ -413,12 +413,13 @@ const OP_SPECS = Object.freeze({
         },
     },
     'threat-clue': {
-        allowed: ['v', 'op', 'threatId', 'channel', 'text', 'sourceName'],
+        allowed: ['v', 'op', 'threatId', 'channel', 'text', 'sourceName', 'clueKey'],
         validate(raw) {
             if (raw.threatId !== undefined && !isNonEmptyString(raw.threatId, 64)) return 'threatId';
-            if (!['npc-chat', 'igs-event', 'expedition', 'recon'].includes(raw.channel)) return 'channel';
+            if (!['npc-chat', 'igs-event', 'expedition', 'recon', 'field-trace', 'facility-check'].includes(raw.channel)) return 'channel';
             if (!isOptionalString(raw.text, 220)) return 'text';
             if (!isOptionalString(raw.sourceName, 48)) return 'sourceName';
+            if (raw.clueKey !== undefined && !isNonEmptyString(raw.clueKey, 64)) return 'clueKey';
             return null;
         },
     },
@@ -431,12 +432,13 @@ const OP_SPECS = Object.freeze({
         },
     },
     'camp-work-start': {
-        allowed: ['v', 'op', 'kind', 'targetId', 'jobId', 'actorName'],
+        allowed: ['v', 'op', 'kind', 'targetId', 'jobId', 'actorName', 'targetSurvivorId'],
         validate(raw) {
-            if (!['prep', 'repair', 'recon'].includes(raw.kind)) return 'kind';
-            if (!isNonEmptyString(raw.targetId, 64)) return 'targetId';
+            if (!['prep', 'repair', 'recon', 'building-use'].includes(raw.kind)) return 'kind';
+            if (!isNonEmptyString(raw.targetId, 96)) return 'targetId';
             if (raw.jobId !== undefined && !isNonEmptyString(raw.jobId, 80)) return 'jobId';
             if (!isOptionalString(raw.actorName, 40)) return 'actorName';
+            if (raw.targetSurvivorId !== undefined && !isNonEmptyString(raw.targetSurvivorId, 64)) return 'targetSurvivorId';
             return null;
         },
     },

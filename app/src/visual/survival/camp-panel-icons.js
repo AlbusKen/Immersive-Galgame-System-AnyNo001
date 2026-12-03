@@ -61,6 +61,16 @@ const CAMP_ART_FILES = Object.freeze({
     deskSketchWall: new URL('../../../assets/survival-camp/desk-sketch-wall.webp', import.meta.url).href,
     deskSketchWatchtower: new URL('../../../assets/survival-camp/desk-sketch-watchtower.webp', import.meta.url).href,
     deskSketchConstruction: new URL('../../../assets/survival-camp/desk-sketch-construction.webp', import.meta.url).href,
+    deskSketchPen: new URL('../../../assets/survival-camp/desk-sketch-pen.webp', import.meta.url).href,
+
+    // 末世农牧种养专属 45° 厚涂油画透明立牌（空畦 / 生长菜畦 / 防酸棚布菜畦 / 空畜栏 / 棚鸡 / 灰兔 / 荒原山羊）
+    hsCropEmpty: new URL('../../../assets/survival-camp/hs-crop-empty.webp', import.meta.url).href,
+    hsCropGrowing: new URL('../../../assets/survival-camp/hs-crop-growing.webp', import.meta.url).href,
+    hsCropTarp: new URL('../../../assets/survival-camp/hs-crop-tarp.webp', import.meta.url).href,
+    hsPenEmpty: new URL('../../../assets/survival-camp/hs-pen-empty.webp', import.meta.url).href,
+    hsPenChicken: new URL('../../../assets/survival-camp/hs-pen-chicken.webp', import.meta.url).href,
+    hsPenRabbit: new URL('../../../assets/survival-camp/hs-pen-rabbit.webp', import.meta.url).href,
+    hsPenGoat: new URL('../../../assets/survival-camp/hs-pen-goat.webp', import.meta.url).href,
 
     // 旧版建筑缩略图保留兜底兼容
     core: new URL('../../../assets/survival-camp/b-core.webp', import.meta.url).href,
@@ -225,6 +235,24 @@ export function getDeskSketchUrl(buildingId, category = 'facility', isConstructi
     if (isConstruction) return CAMP_ART_FILES.deskSketchConstruction;
     const kind = resolveBuildingKind(buildingId, category);
     return DESK_SKETCH_BY_KIND[kind] || CAMP_ART_FILES.deskSketchWorkshop;
+}
+
+// 末世农牧菜畦与畜棚专属美术素材（油画实景透明立牌 × 布防图纸正片叠底炭笔草图）
+export function getHomesteadArtUrl(kind = 'bed', item = null, viewMode = 'oil') {
+    const isDesk = viewMode === 'desk';
+    if (kind === 'pen') {
+        if (isDesk) return CAMP_ART_FILES.deskSketchPen;
+        const count = Number(item?.count) || 0;
+        const sp = String(item?.speciesId || '');
+        if (count > 0 && sp === 'coop_chicken') return CAMP_ART_FILES.hsPenChicken;
+        if (count > 0 && sp === 'ash_rabbit') return CAMP_ART_FILES.hsPenRabbit;
+        if (count > 0 && sp === 'wasteland_goat') return CAMP_ART_FILES.hsPenGoat;
+        return CAMP_ART_FILES.hsPenEmpty;
+    }
+    if (isDesk) return CAMP_ART_FILES.deskSketchGarden;
+    if (item?.tarpCovered) return CAMP_ART_FILES.hsCropTarp;
+    if (item?.cropId) return CAMP_ART_FILES.hsCropGrowing;
+    return CAMP_ART_FILES.hsCropEmpty;
 }
 
 // 详情卡/目录卡也直接使用对应等级的 3D 等距模型，方便升级前后直观对比

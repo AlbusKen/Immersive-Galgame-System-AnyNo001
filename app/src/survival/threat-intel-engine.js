@@ -343,6 +343,266 @@ export function generateFallbackThreatPlan(state, { sessionId = 'default' } = {}
     };
 }
 
+export function getReconCluesCap(maxIntel = 3) {
+    const maxN = clampMaxIntel(maxIntel, 22);
+    return Math.min(2, Math.max(1, Math.floor(maxN / 2)));
+}
+
+// 按压境威胁揭盲阶段与真实类型返回贴合情境的操作按钮文案（0/N 迷雾绝不剧透是否开战，天灾绝不显示「迎击」）
+export function getThreatActionLabels(threatHud = null) {
+    if (!threatHud) {
+        return {
+            stripLabel: '布防',
+            primaryLabel: '应对',
+            secondaryLabel: '',
+            showSecondary: false,
+            canDirectCombat: false,
+            isUnknown: true,
+        };
+    }
+    if (!threatHud.arrived) {
+        return {
+            stripLabel: null,
+            primaryLabel: '筹备布防',
+            secondaryLabel: '',
+            showSecondary: false,
+            canDirectCombat: false,
+            isUnknown: (Number(threatHud.intelStage) || 0) === 0,
+        };
+    }
+    const stage = Number(threatHud.intelStage) || 0;
+    if (stage === 0) {
+        return {
+            stripLabel: '遭遇',
+            primaryLabel: '直面遭遇',
+            secondaryLabel: '凭现有防线硬扛',
+            showSecondary: true,
+            canDirectCombat: Boolean(threatHud.isCombatThreat),
+            isUnknown: true,
+        };
+    }
+    const arch = String(threatHud.archetype || '');
+    if (threatHud.isCombatThreat) {
+        if (arch === 'mutant_beasts') {
+            return {
+                stripLabel: '驱猎',
+                primaryLabel: '⚔ 亲赴驱猎',
+                secondaryLabel: '依托陷阱驱离',
+                showSecondary: true,
+                canDirectCombat: true,
+                isUnknown: false,
+            };
+        }
+        if (arch === 'raider_ambush') {
+            return {
+                stripLabel: '交锋',
+                primaryLabel: '⚔ 亲自交锋',
+                secondaryLabel: '依托工事周旋',
+                showSecondary: true,
+                canDirectCombat: true,
+                isUnknown: false,
+            };
+        }
+        return {
+            stripLabel: '迎战',
+            primaryLabel: '⚔ 亲率迎战',
+            secondaryLabel: '依托防线阻击',
+            showSecondary: true,
+            canDirectCombat: true,
+            isUnknown: false,
+        };
+    }
+    if (arch === 'acid_rain') {
+        return {
+            stripLabel: '抗灾',
+            primaryLabel: '硬抗酸雨',
+            secondaryLabel: '',
+            showSecondary: false,
+            canDirectCombat: false,
+            isUnknown: false,
+        };
+    }
+    if (arch === 'deep_freeze') {
+        return {
+            stripLabel: '御寒',
+            primaryLabel: '挺过寒潮',
+            secondaryLabel: '',
+            showSecondary: false,
+            canDirectCombat: false,
+            isUnknown: false,
+        };
+    }
+    return {
+        stripLabel: '抢险',
+        primaryLabel: '紧急抢险',
+        secondaryLabel: '',
+        showSecondary: false,
+        canDirectCombat: false,
+        isUnknown: false,
+    };
+}
+
+// 活跃威胁在营地各实景分区地面留下的实体异常物证（主角必须走近勘查，才能攒齐深层线索）
+const THREAT_GROUND_TRACES = Object.freeze({
+    acid_rain: Object.freeze([
+        {
+            key: 'acid_puddle',
+            preferredZone: 'kiln_yard',
+            xPct: 37,
+            yPct: 56,
+            label: '泛绿水洼',
+            sourceName: '现场水渍勘查',
+            clueText: '院角铁皮接到的浅水泛出刺眼黄绿，蘸指微灼——高空正压来腐蚀性酸雨云！',
+        },
+        {
+            key: 'acid_leaf',
+            preferredZone: 'farm_slope',
+            xPct: 42,
+            yPct: 64,
+            label: '焦斑菜叶',
+            sourceName: '农坡叶片验看',
+            clueText: '露天菜叶与杂草边缘布满细密焦蚀孔洞，不提前盖防酸棚布必然整片绝收。',
+        },
+    ]),
+    deep_freeze: Object.freeze([
+        {
+            key: 'red_frost',
+            preferredZone: 'kiln_yard',
+            xPct: 62,
+            yPct: 54,
+            label: '暗红壁霜',
+            sourceName: '砖墙凝霜验看',
+            clueText: '砖窑背阴处反常结出带血锈色的脆霜，呼气即成冰渣——极寒寒潮正在迫近！',
+        },
+        {
+            key: 'frozen_trench',
+            preferredZone: 'farm_slope',
+            xPct: 58,
+            yPct: 62,
+            label: '冻裂泥沟',
+            sourceName: '农坡地温勘查',
+            clueText: '灌溉浅沟已冻成硬冰，热圈外的菜畦与单薄帆布棚将在寒潮中首当其冲。',
+        },
+    ]),
+    mutant_beasts: Object.freeze([
+        {
+            key: 'claw_prints',
+            preferredZone: 'farm_slope',
+            xPct: 38,
+            yPct: 48,
+            label: '三趾血爪印',
+            sourceName: '地面兽痕勘查',
+            clueText: '湿泥里深陷一串带黑绿腐液的三趾爪印，步距紧促——变异猎手群盯上了营地！',
+        },
+        {
+            key: 'wire_fur',
+            preferredZone: 'outer_wall',
+            xPct: 54,
+            yPct: 58,
+            label: '铁网硬鬃',
+            sourceName: '外围铁网查验',
+            clueText: '锈铁丝网上刮着几撮腥臭灰黑硬毛，它们专挑暗处盲区摸进来扑咬。',
+        },
+    ]),
+    zombie_horde: Object.freeze([
+        {
+            key: 'drag_marks',
+            preferredZone: 'outer_wall',
+            xPct: 48,
+            yPct: 60,
+            label: '墙外拖拽痕',
+            sourceName: '墙根痕迹勘查',
+            clueText: '墙外灰土留着杂乱沉重的拖沓脚印与腐血渣，旧国道游荡尸群正被烟火声吸引过来！',
+        },
+        {
+            key: 'acid_scorch',
+            preferredZone: 'wasteland_gate',
+            xPct: 52,
+            yPct: 58,
+            label: '酸液腐蚀斑',
+            sourceName: '荒原路口勘查',
+            clueText: '路口石墩溅着冒白烟的暗绿酸斑——来袭尸群里混有吐酸的特殊感染者！',
+        },
+    ]),
+    raider_ambush: Object.freeze([
+        {
+            key: 'rust_cigarette',
+            preferredZone: 'kiln_yard',
+            xPct: 60,
+            yPct: 64,
+            label: '废报烟蒂',
+            sourceName: '营边烟蒂勘查',
+            clueText: '墙角暗影里躺着两枚旧报纸卷的劣质旱烟蒂，还带着余温——有掠夺者探子刚摸过点！',
+        },
+        {
+            key: 'rust_mark',
+            preferredZone: 'wasteland_gate',
+            xPct: 44,
+            yPct: 60,
+            label: '锈铁刻痕',
+            sourceName: '路口暗记勘查',
+            clueText: '木桩背面新刻着铁锈帮惯用的三道斜杠踩点记号，他们准备摸黑从薄弱处下手！',
+        },
+    ]),
+    camp_hazard: Object.freeze([
+        {
+            key: 'charred_wire',
+            preferredZone: 'kiln_yard',
+            xPct: 43,
+            yPct: 58,
+            label: '焦糊线渣',
+            sourceName: '线路隐患排查',
+            clueText: '棚架走线处散着发黑的焦糊绝缘皮与霉味，不及时排查清理很快会引发连片事故。',
+        },
+        {
+            key: 'tainted_straw',
+            preferredZone: 'farm_slope',
+            xPct: 50,
+            yPct: 50,
+            label: '腥臭潮草',
+            sourceName: '堆料异味排查',
+            clueText: '背阴草垛渗出浑浊酸腐污水，正顺着地势往储水与生活区蔓延。',
+        },
+    ]),
+});
+
+export function listZoneThreatTraces(state, zoneId = 'kiln_yard') {
+    const active = state?.threat?.active;
+    if (!active || active.status === 'resolved') return [];
+    const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
+    if ((Number(active.intelLevel) || 0) >= maxIntel) return [];
+    const templates = THREAT_GROUND_TRACES[active.archetype] || THREAT_GROUND_TRACES.mutant_beasts;
+    const foundKeys = new Set((active.cluesFound || []).map((c) => c?.clueKey).filter(Boolean));
+    const zonesById = state?.zones?.byId || {};
+    const out = [];
+    for (let i = 0; i < templates.length; i += 1) {
+        const tpl = templates[i];
+        const clueKey = `trace:${active.id}:${tpl.key}`;
+        if (foundKeys.has(clueKey)) continue;
+        // 优先落在预设分区；若该分区尚未解锁则自动回落到已解锁的 kiln_yard（第一条）或 wasteland_gate（第二条）
+        let targetZone = tpl.preferredZone;
+        if (!zonesById[targetZone]?.unlocked) {
+            targetZone = i === 0 ? 'kiln_yard' : (zonesById.wasteland_gate?.unlocked ? 'wasteland_gate' : 'kiln_yard');
+        }
+        if (targetZone !== zoneId) continue;
+        // 若回落到内院，微调坐标防止两条重叠
+        const xPct = targetZone === tpl.preferredZone ? tpl.xPct : (i === 0 ? 37 : 61);
+        const yPct = targetZone === tpl.preferredZone ? tpl.yPct : (i === 0 ? 57 : 61);
+        out.push({
+            traceId: tpl.key,
+            clueKey,
+            threatId: active.id,
+            zoneId: targetZone,
+            label: tpl.label,
+            sourceName: tpl.sourceName,
+            clueText: tpl.clueText,
+            xPct,
+            yPct,
+        });
+    }
+    return out;
+}
+
 export function applyThreatPlanOp(state, op) {
     if (!state || typeof state !== 'object') return { ok: false, reason: 'state-missing' };
     if (!state.threat || typeof state.threat !== 'object') state.threat = createInitialThreatState();
@@ -374,6 +634,7 @@ export function applyThreatPlanOp(state, op) {
         totalSlots,
         intelLevel: 0,
         cluesFound: [],
+        eliminatedArchetypes: [],
         clueBank,
         counterIds: finalCounters,
         weaknessText: String(op?.weaknessText || arch.defaultWeakness).trim().slice(0, 180),
@@ -437,6 +698,10 @@ export function applyThreatClueOp(state, op) {
     active.maxIntel = maxIntel;
     const channel = String(op?.channel || 'recon').trim();
     const sourceName = String(op?.sourceName || '侦查线索').trim().slice(0, 40);
+    const clueKey = String(op?.clueKey || '').trim().slice(0, 64);
+    if (clueKey && active.cluesFound.some((c) => c.clueKey === clueKey)) {
+        return { ok: true, duplicate: true, intelLevel: active.intelLevel, maxIntel, threat: active };
+    }
     const alreadySameSource = active.cluesFound.some((c) => c.channel === channel && c.sourceName === sourceName && channel === 'npc-chat' && maxIntel <= 3);
     if (alreadySameSource) {
         return { ok: true, duplicate: true, intelLevel: active.intelLevel, maxIntel, threat: active };
@@ -465,6 +730,7 @@ export function applyThreatClueOp(state, op) {
         maxIntel,
         channel,
         sourceName,
+        ...(clueKey ? { clueKey } : {}),
         text: clueText,
         day: Number(state.clock?.day) || 1,
         slotName: state.clock?.slotName || '白天',
@@ -575,6 +841,15 @@ export function applyCampWorkStartOp(state, config, op) {
         if (!active || active.status === 'resolved') return { ok: false, reason: 'no-active-threat', message: '当前无未知威胁需侦查' };
         const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
         if (active.intelLevel >= maxIntel) return { ok: false, reason: 'intel-already-full', message: '已完全识破当前威胁，无需继续侦查' };
+        const reconCap = getReconCluesCap(maxIntel);
+        const reconCount = (active.cluesFound || []).filter((c) => c && c.channel === 'recon').length;
+        if (reconCount >= reconCap) {
+            return {
+                ok: false,
+                reason: 'recon-cap-reached',
+                message: '外围浅层踪迹已摸排殆尽，需结合营内实景痕迹、对口设施验看或同伴交谈拼合深层线索',
+            };
+        }
         const cost = resolvePrepCost({ food: 1, water: 1 }, camp, config);
         for (const [resId, need] of Object.entries(cost)) {
             if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
@@ -602,7 +877,7 @@ export function applyCampWorkStartOp(state, config, op) {
     return { ok: false, reason: 'unsupported-work-kind', message: `不支持的作业类型：${kind}` };
 }
 
-function finalizeWorkJob(state, job) {
+function finalizeWorkJob(state, job, hooks = {}) {
     const camp = state?.camp;
     if (!camp || !job || job.status === 'done') return null;
     job.status = 'done';
@@ -646,24 +921,29 @@ function finalizeWorkJob(state, job) {
         return { kind: 'recon', targetId: job.targetId, label: job.label, clueRes };
     }
 
+    if (job.kind === 'building-use' && typeof hooks.onBuildingUseComplete === 'function') {
+        const useRes = hooks.onBuildingUseComplete(state, job);
+        return { kind: 'building-use', targetId: job.targetId, label: job.label, useRes };
+    }
+
     return null;
 }
 
 // 显式完工一条作业（供实时进度条到点结算触发确定性 op）
-export function applyCampWorkCompleteOp(state, op) {
+export function applyCampWorkCompleteOp(state, op, hooks = {}) {
     const camp = state?.camp;
     if (!camp) return { ok: false, reason: 'camp-missing' };
     ensureLotsDurability(camp);
     const jobId = String(op?.jobId || '').trim();
     const job = camp.workQueue.find((j) => j && j.id === jobId && j.status === 'running');
     if (!job) return { ok: false, reason: 'work-job-not-found' };
-    const result = finalizeWorkJob(state, job);
+    const result = finalizeWorkJob(state, job, hooks);
     camp.workQueue = camp.workQueue.filter((j) => j && j.status === 'running');
     return { ok: true, result };
 }
 
 // 随手动/实时推进 N 个游戏时段同步推进全部作业队列（确保点「休整 +1」或「结束今日」与现实经过完全等价！）
-export function advanceWorkQueueBySlots(state, deltaSlots = 1) {
+export function advanceWorkQueueBySlots(state, deltaSlots = 1, hooks = {}) {
     const camp = state?.camp;
     if (!camp || !Array.isArray(camp.workQueue) || !camp.workQueue.length) return [];
     const step = Math.max(0, Number(deltaSlots) || 0);
@@ -673,7 +953,7 @@ export function advanceWorkQueueBySlots(state, deltaSlots = 1) {
         if (!job || job.status !== 'running') continue;
         job.progressSlots = Math.round(((Number(job.progressSlots) || 0) + step) * 1000) / 1000;
         if (job.progressSlots + 1e-6 >= (Number(job.durationSlots) || 0.2)) {
-            const res = finalizeWorkJob(state, job);
+            const res = finalizeWorkJob(state, job, hooks);
             if (res) completed.push(res);
         }
     }
@@ -725,7 +1005,12 @@ export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSl
         displaySubtitle = active.weaknessText || `目标：${active.targetLabel}`;
     }
 
-    return {
+    const reconCap = getReconCluesCap(maxIntel);
+    const reconUsed = (active.cluesFound || []).filter((c) => c && c.channel === 'recon').length;
+    const eliminatedLabels = Array.isArray(active.eliminatedArchetypes)
+        ? active.eliminatedArchetypes.map((id) => THREAT_ARCHETYPES[id]?.shortCategory).filter(Boolean)
+        : [];
+    const hudView = {
         id: active.id,
         status: active.status,
         arrived: active.status === 'arrived',
@@ -758,10 +1043,16 @@ export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSl
         recommendedCount: recommendedIds.length,
         deployedPreps: [...deployed],
         cluesFound: [...(active.cluesFound || [])],
+        eliminatedLabels,
+        reconUsed,
+        reconCap,
+        reconRemaining: Math.max(0, reconCap - reconUsed),
         isCombatThreat: Boolean(active.isCombatThreat),
         deskMarkerLabel: stage === 0 ? '?' : (stage === 1 ? `${arch.deskIcon}?` : arch.deskIcon),
         archetype: active.archetype,
     };
+    hudView.actionLabels = getThreatActionLabels(hudView);
+    return hudView;
 }
 
 // 为 NPC「聊一聊」构造暗藏线索提示词：只有当聊到异常/防务/外界动静时自然吐露并输出 [clue:unlock]

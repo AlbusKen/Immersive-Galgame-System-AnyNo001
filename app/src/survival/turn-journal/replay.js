@@ -114,7 +114,11 @@ import {
     createInitialHomesteadState,
     ensureHomesteadState,
 } from '../homestead-engine.js';
-import { applyBuildingUseOp } from '../building-use-engine.js';
+import {
+    applyBuildingUseOp,
+    applyBuildingUseWorkStart,
+    completeTimedBuildingUseJob,
+} from '../building-use-engine.js';
 
 const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|clue)\|([^\]]+)\]/gi;
 
@@ -531,7 +535,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return res;
         }
         if (op.op === 'camp-work-start') {
-            const res = applyCampWorkStartOp(state, config, op);
+            const res = op.kind === 'building-use'
+                ? applyBuildingUseWorkStart(state, config, op)
+                : applyCampWorkStartOp(state, config, op);
             if (res.ok) {
                 state.camp.ops.push({ ...op, turnId, ordinal });
                 recomputeCampDerived(state.camp, config, campCtx);
@@ -539,7 +545,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return res;
         }
         if (op.op === 'camp-work-complete') {
-            const res = applyCampWorkCompleteOp(state, op);
+            const res = applyCampWorkCompleteOp(state, op, {
+                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job),
+            });
             if (res.ok) {
                 recomputeCampDerived(state.camp, config, campCtx);
             }
@@ -609,7 +617,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.clock = step.clock;
             ensureLotsDurability(state.camp);
             // 同步推进实时作业队列、末世农牧生长与左上角未知威胁倒计时（与现实时间流逝完全等价！）
-            advanceWorkQueueBySlots(state, step.advanced);
+            advanceWorkQueueBySlots(state, step.advanced, {
+                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job),
+            });
             advanceHomesteadBySlots(state, step.advanced);
             if (getCampUnlockStatus(state).unlocked) {
                 ensureActiveThreat(state, { sessionId });

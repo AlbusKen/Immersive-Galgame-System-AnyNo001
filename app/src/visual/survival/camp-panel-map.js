@@ -6,10 +6,12 @@
 import { getBuildingDefsMap } from '../../survival/camp-engine.js';
 import { getLotsForZone } from '../../survival/zone-map-engine.js';
 import { getCropDef, getLivestockDef } from '../../survival/homestead-engine.js';
+import { getThreatActionLabels } from '../../survival/threat-intel-engine.js';
 import {
     getConstructionIsoUrl,
     getDeskMapBgUrl,
     getDeskSketchUrl,
+    getHomesteadArtUrl,
     getIsoTerrainUrl,
     getLockedPadIsoUrl,
     getZoneTerrainUrl,
@@ -281,9 +283,11 @@ export function renderRingMapHtml({
     unlockedZones = [],
     portals = [],
     clueMarkers = [],
+    threatTraces = [],
     homesteadData = null,
     activeQuests = [],
     expandableFrontiers = [],
+    liveTaskMap = null,
 } = {}) {
     const mode = viewMode === 'desk' ? 'desk' : 'oil';
     const isDesk = mode === 'desk';
@@ -358,8 +362,12 @@ export function renderRingMapHtml({
                 modelHtml = `<img class="igs-camp-art-img igs-iso-model-img igs-iso-model-building" src="${escapeHtml(getConstructionIsoUrl())}" width="118" height="118" alt="施工中" decoding="async" draggable="false">`;
             }
             nameText = `${pDef?.name || proj.buildingId}${proj.kind === 'upgrade' ? ` ↑${toRomanLevel(proj.targetLevel)}` : ''}`;
-            metaText = `${proj.kind === 'upgrade' ? '扩建' : '施工'} ${proj.progress}/${proj.buildDays}天 · ${workers}人`;
-            progressHtml = `<div class="igs-lot-progress"><div class="igs-lot-progress-bar" style="width:${pct}%"></div></div>`;
+            const liveBuildTask = liveTaskMap instanceof Map ? liveTaskMap.get(`build:${lot.id}`) : null;
+            const livePct = liveBuildTask ? liveBuildTask.liveProgressPct : pct;
+            metaText = workers > 0
+                ? `${proj.kind === 'upgrade' ? '扩建' : '施工'} ${livePct}%${liveBuildTask ? ` · 剩 ${liveBuildTask.liveRemainingText}` : ` · ${workers}人`}`
+                : `待派工 · ${proj.progress}/${proj.buildDays}天`;
+            progressHtml = `<div class="igs-lot-progress"><div class="igs-lot-progress-bar" data-live-job-bar="build:${escapeHtml(lot.id)}" style="width:${livePct}%"></div></div>`;
             if (!isDesk) fxHtml = renderBuildingFxHtml(kind, { building: true, level: proj.targetLevel || 1 });
         } else if (lot.building) {
             const lvDef = bDef?.levels?.[curLevel - 1];
@@ -755,8 +763,8 @@ export function renderRingMapHtml({
             })
             .join('');
 
-    // 油画实景地面可调查物证（主角走过去实地勘查推进寻人/追猎任务链）
-    const cluePinsHtml = isDesk
+    // 油画实景地面可调查物证（寻人/追猎任务链 + 活跃压境威胁的实体异常痕迹）
+    const questPinsHtml = isDesk
         ? ''
         : (Array.isArray(clueMarkers) ? clueMarkers : [])
             .map((c) => `
@@ -776,11 +784,55 @@ export function renderRingMapHtml({
               </button>
             `)
             .join('');
+    const threatTracePinsHtml = isDesk
+        ? ''
+        : (Array.isArray(threatTraces) ? threatTraces : [])
+            .map((tr) => `
+              <button
+                type="button"
+                class="igs-zone-clue-pin igs-threat-trace-pin"
+                data-camp-action="inspect-threat-trace"
+                data-threat-id="${escapeHtml(tr.threatId)}"
+                data-trace-id="${escapeHtml(tr.traceId)}"
+                data-clue-key="${escapeHtml(tr.clueKey)}"
+                data-trace-label="${escapeHtml(tr.label)}"
+                data-trace-source="${escapeHtml(tr.sourceName)}"
+                data-trace-text="${escapeHtml(tr.clueText)}"
+                data-clue-x="${Number(tr.xPct || 44).toFixed(1)}"
+                data-clue-y="${Number(tr.yPct || 58).toFixed(1)}"
+                style="left:${Number(tr.xPct || 44).toFixed(1)}%;top:${Number(tr.yPct || 58).toFixed(1)}%;"
+                title="${escapeHtml(`异常痕迹 · ${tr.label}`)}"
+              >
+                <span class="igs-clue-beacon" aria-hidden="true">✦</span>
+                <span class="igs-clue-label">${escapeHtml(tr.label)}</span>
+              </button>
+            `)
+            .join('');
+    const cluePinsHtml = `${questPinsHtml}${threatTracePinsHtml}`;
 
-    // 农牧分区专属菜畦与畜棚交互节点（油画实景可走近照料收获，布防图纸展示防酸棚布/防狼栅布防态势）
+    // 农牧分区专属菜畦与畜棚交互节点（油画实景 45° 厚涂油画透明立牌 × 布防图纸炭笔透明草图；旧档坐标自动拉宽防遮挡）
     let homesteadLayerHtml = '';
     if (homesteadData && (homesteadData.beds?.length || homesteadData.pens?.length)) {
-        const bedNodes = (homesteadData.beds || []).map((bed) => {
+        const resolveHsCoords = (item, kind, idx) => {
+            const rx = Number(item?.xPct);
+            const ry = Number(item?.yPct);
+            if (kind === 'bed') {
+                const slots = [
+                    { x: 28, y: 55 },
+                    { x: 47, y: 56 },
+                    { x: 67, y: 55 },
+                ];
+                if (idx < slots.length && (!Number.isFinite(rx) || ry === 58)) return slots[idx];
+                return { x: Number.isFinite(rx) ? rx : 47, y: Number.isFinite(ry) ? ry : 56 };
+            }
+            const penSlots = [
+                { x: 47, y: 33 },
+                { x: 37, y: 74 },
+            ];
+            if (idx < penSlots.length && (!Number.isFinite(rx) || ry === 37 || ry === 72 || ry === 76)) return penSlots[idx];
+            return { x: Number.isFinite(rx) ? rx : 50, y: Number.isFinite(ry) ? ry : 40 };
+        };
+        const bedNodes = (homesteadData.beds || []).map((bed, idx) => {
             const def = bed.cropId ? getCropDef(bed.cropId) : null;
             const pct = def ? Math.min(100, Math.round(((Number(bed.progressSlots) || 0) / Math.max(1, def.growSlots)) * 100)) : 0;
             const ripe = Boolean(def && pct >= 100);
@@ -789,51 +841,69 @@ export function renderRingMapHtml({
             const sub = isDesk
                 ? (bed.tarpCovered ? '防酸棚 · 护妥' : (def ? '无棚布 · 易损' : '空畦'))
                 : (ripe ? '成熟可收' : (def ? `${pct}%${dry ? ' · 缺水' : ''}${bed.tarpCovered ? ' · 棚' : ''}` : '空畦 · 播种'));
+            const artUrl = getHomesteadArtUrl('bed', bed, mode);
+            const pipStatus = ripe ? 'run' : (dry ? 'idle' : (def ? 'build' : 'empty'));
+            const pos = resolveHsCoords(bed, 'bed', idx);
             return `
               <button
                 type="button"
                 class="igs-homestead-node"
                 data-hs-kind="bed"
                 data-hs-id="${escapeHtml(bed.id)}"
-                data-hs-x="${Number(bed.xPct || 48).toFixed(1)}"
-                data-hs-y="${Number(bed.yPct || 58).toFixed(1)}"
+                data-hs-x="${pos.x.toFixed(1)}"
+                data-hs-y="${pos.y.toFixed(1)}"
                 data-camp-action="open-homestead-item"
                 data-ripe="${ripe ? '1' : '0'}"
                 data-warn="${dry || (!bed.tarpCovered && def && isDesk) ? '1' : '0'}"
                 data-view-mode="${mode}"
-                style="left:${Number(bed.xPct || 48).toFixed(1)}%;top:${Number(bed.yPct || 58).toFixed(1)}%;"
+                style="left:${pos.x.toFixed(1)}%;top:${pos.y.toFixed(1)}%;z-index:${Math.round(12 + pos.y)};"
                 title="${escapeHtml(`${bed.label} · ${title}`)}"
               >
-                <span class="igs-hs-title">${escapeHtml(title)}</span>
-                <span class="igs-hs-meta">${escapeHtml(sub)}</span>
-                ${def ? `<span class="igs-hs-bar"><span style="width:${pct}%"></span></span>` : ''}
+                <span class="igs-hs-sprite-wrap">
+                  <img class="igs-camp-art-img igs-hs-sprite ${isDesk ? 'igs-desk-sketch-img' : ''}" src="${escapeHtml(artUrl)}" width="136" height="136" alt="${escapeHtml(title)}" decoding="async" draggable="false">
+                  <span class="igs-oil-pip igs-hs-pip" data-status="${pipStatus}" aria-hidden="true"></span>
+                </span>
+                <span class="igs-hs-plate">
+                  <span class="igs-hs-title">${escapeHtml(title)}</span>
+                  <span class="igs-hs-meta">${escapeHtml(sub)}</span>
+                  ${def ? `<span class="igs-hs-bar"><span style="width:${pct}%"></span></span>` : ''}
+                </span>
               </button>
             `;
         }).join('');
-        const penNodes = (homesteadData.pens || []).map((pen) => {
+        const penNodes = (homesteadData.pens || []).map((pen, idx) => {
             const def = pen.speciesId ? getLivestockDef(pen.speciesId) : null;
             const hasStock = Boolean(def && (Number(pen.count) || 0) > 0);
             const title = hasStock ? `${def.name} ×${pen.count}` : pen.label;
             const sub = isDesk
                 ? (pen.guarded ? '防狼刺栅 · 护妥' : (hasStock ? '未加固 · 易遭夜袭' : '空栏'))
                 : (pen.readyHarvest ? '畜产可收' : (pen.sick ? '疫病 · 急需清粪' : (hasStock ? `${pen.fed ? '已喂' : '待喂'} · 洁 ${pen.hygiene}%` : '空栏 · 引种')));
+            const artUrl = getHomesteadArtUrl('pen', pen, mode);
+            const pipStatus = pen.readyHarvest ? 'run' : (pen.sick || (hasStock && !pen.fed) ? 'idle' : (hasStock ? 'build' : 'empty'));
+            const pos = resolveHsCoords(pen, 'pen', idx);
             return `
               <button
                 type="button"
                 class="igs-homestead-node"
                 data-hs-kind="pen"
                 data-hs-id="${escapeHtml(pen.id)}"
-                data-hs-x="${Number(pen.xPct || 50).toFixed(1)}"
-                data-hs-y="${Number(pen.yPct || 40).toFixed(1)}"
+                data-hs-x="${pos.x.toFixed(1)}"
+                data-hs-y="${pos.y.toFixed(1)}"
                 data-camp-action="open-homestead-item"
                 data-ripe="${pen.readyHarvest ? '1' : '0'}"
                 data-warn="${pen.sick || (!pen.guarded && hasStock && isDesk) || (hasStock && !pen.fed && !isDesk) ? '1' : '0'}"
                 data-view-mode="${mode}"
-                style="left:${Number(pen.xPct || 50).toFixed(1)}%;top:${Number(pen.yPct || 40).toFixed(1)}%;"
+                style="left:${pos.x.toFixed(1)}%;top:${pos.y.toFixed(1)}%;z-index:${Math.round(12 + pos.y)};"
                 title="${escapeHtml(`${pen.label} · ${title}`)}"
               >
-                <span class="igs-hs-title">${escapeHtml(title)}</span>
-                <span class="igs-hs-meta">${escapeHtml(sub)}</span>
+                <span class="igs-hs-sprite-wrap">
+                  <img class="igs-camp-art-img igs-hs-sprite ${isDesk ? 'igs-desk-sketch-img' : ''}" src="${escapeHtml(artUrl)}" width="144" height="144" alt="${escapeHtml(title)}" decoding="async" draggable="false">
+                  <span class="igs-oil-pip igs-hs-pip" data-status="${pipStatus}" aria-hidden="true"></span>
+                </span>
+                <span class="igs-hs-plate">
+                  <span class="igs-hs-title">${escapeHtml(title)}</span>
+                  <span class="igs-hs-meta">${escapeHtml(sub)}</span>
+                </span>
               </button>
             `;
         }).join('');
@@ -863,6 +933,10 @@ export function renderRingMapHtml({
         `;
     }
 
+    const threatActionLabels = threatHud ? (threatHud.actionLabels || getThreatActionLabels(threatHud)) : null;
+    const threatStripBtnLabel = threatHud?.arrived
+        ? (threatActionLabels?.stripLabel || '遭遇')
+        : (isDesk ? '布防' : '布防图 →');
     const threatStripHtml = threatHud
         ? `
           <div class="igs-threat-strip" data-camp-threat-strip="1" data-urgency="${escapeHtml(threatHud.urgencyTier || 'normal')}" data-intel-stage="${threatHud.intelStage || 0}">
@@ -874,14 +948,14 @@ export function renderRingMapHtml({
             </div>
             <div class="igs-threat-strip-sub">
               <span class="igs-threat-omen">${escapeHtml(threatHud.displaySubtitle)}</span>
-              <button type="button" class="igs-threat-action-btn" data-camp-action="open-desk-threat">${threatHud.arrived ? '迎击' : (isDesk ? '布防' : '布防图 →')}</button>
+              <button type="button" class="igs-threat-action-btn" data-camp-action="open-desk-threat">${escapeHtml(threatStripBtnLabel)}</button>
             </div>
           </div>
         `
         : '';
 
     const rtBadgeHtml = realtimeInfo && realtimeInfo.active
-        ? `<span class="igs-legend-sep" aria-hidden="true"></span><span class="igs-rt-pill" data-live-rt-pill="1" data-running="1">施工 ${realtimeInfo.runningCount}</span>`
+        ? `<span class="igs-legend-sep" aria-hidden="true"></span><span class="igs-rt-pill" data-live-rt-pill="1" data-running="1">作业 ${realtimeInfo.runningCount}</span>`
         : `<span class="igs-rt-pill" data-live-rt-pill="1" data-running="0" style="display:none;"></span>`;
 
     const questPillHtml = !threatStripHtml && !questCaseStripHtml && quest && quest.title

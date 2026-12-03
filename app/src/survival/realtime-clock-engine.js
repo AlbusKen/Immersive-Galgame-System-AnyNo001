@@ -95,7 +95,7 @@ export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_M
     const tasks = [];
     const camp = state?.camp;
 
-    // 1. 有工人值守的建造 / 升级工程（1 游戏日 = 4 时段 = dayMs）
+    // 1. 有工人值守的建造 / 升级工程（1 游戏日 = 4 时段 = dayMs，按 buildPower 精确折算剩余工期）
     for (const lot of Object.values(camp?.lots || {})) {
         const proj = lot?.project;
         if (!proj) continue;
@@ -103,21 +103,23 @@ export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_M
         if (workers <= 0) continue; // 缺工停工的工程不驱动实时时钟
         const buildDays = Math.max(1, Number(proj.buildDays) || 1);
         const progress = Math.max(0, Number(proj.progress) || 0);
-        const remDays = Math.max(0.25, buildDays - progress);
+        const buildPower = Math.max(0.5, Number(proj.buildPower) || 1);
+        const remDays = Math.max(0.25, (buildDays - progress) / buildPower);
         // 每天跨午夜推进一次 buildDays：准确剩余时段 = 当前日剩余时段 + (ceil(remDays) - 1) * 4
         const curSlot = Number.isInteger(state?.clock?.slot) ? state.clock.slot : 0;
         const slotsToNextDawn = Math.max(1, SLOTS_PER_DAY - curSlot);
         const remBuildDaysInt = Math.max(1, Math.ceil(remDays));
         const remSlots = slotsToNextDawn + (remBuildDaysInt - 1) * SLOTS_PER_DAY;
+        const totalBuildSlots = Math.max(remSlots, Math.ceil(buildDays / buildPower) * SLOTS_PER_DAY);
         tasks.push({
             id: `build:${lot.id}`,
             kind: proj.kind === 'upgrade' ? 'upgrade' : 'build',
             lotId: lot.id,
             label: `${lot.label || lot.id}·${proj.kind === 'upgrade' ? '扩建' : '施工'}`,
-            totalMs: buildDays * cleanDayMs,
+            totalMs: totalBuildSlots * slotMs,
             remainingMs: remSlots * slotMs,
             remainingSlots: remSlots,
-            progressRatio: clamp(progress / buildDays, 0, 0.99),
+            progressRatio: clamp(1 - remSlots / totalBuildSlots, 0, 0.99),
         });
     }
 
@@ -217,7 +219,8 @@ export function computeSyncedRealtimeAdvance({
 
     const totalAccumMs = Math.max(0, Number(carriedSubSlotMs) || 0) + effectiveElapsedMs;
     const advanceSlots = Math.floor(totalAccumMs / slotMs);
-    const nextSubSlotMs = stoppedBy ? 0 : Math.round(totalAccumMs % slotMs);
+    // 严格保留本时段已走过的游戏分钟数：哪怕短时布防/设施操作刚好完工停表，24小时时计也绝不倒跳回整点！
+    const nextSubSlotMs = Math.round(totalAccumMs % slotMs);
     const subSlotRatio = clamp(nextSubSlotMs / slotMs, 0, 0.999);
     const elapsedSlotsFloat = effectiveElapsedMs / slotMs;
 

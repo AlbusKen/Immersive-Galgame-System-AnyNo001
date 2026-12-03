@@ -77,6 +77,46 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
     let currentWaypoints = ISO_WALK_WAYPOINTS;
     let currentWalkBounds = { minX: 16, maxX: 84, minY: 26, maxY: 80 };
     let pendingLeadArriveCb = null;
+    let dynamicChatterPool = null; // { solo: { [id]: string[] }, pairs: [{ a, b, lineA, lineB }] }
+    const lastSpokenByActor = new Map();
+
+    function setChatterPool(pool) {
+        if (pool && typeof pool === 'object') {
+            dynamicChatterPool = pool;
+        }
+    }
+
+    function pickDynamicSoloLine(actor, seed) {
+        const pool = dynamicChatterPool?.solo;
+        const list = Array.isArray(pool?.[actor?.id]) && pool[actor.id].length
+            ? pool[actor.id]
+            : null;
+        if (list) {
+            const last = lastSpokenByActor.get(actor.id) || '';
+            const candidates = list.length > 1 ? list.filter((x) => x !== last) : list;
+            const chosen = candidates[Math.abs(Math.floor(seed)) % candidates.length] || list[0];
+            lastSpokenByActor.set(actor.id, chosen);
+            return chosen;
+        }
+        const msg = buildAmbientChatter({ speaker: actor, camp: lastCamp || {}, clock: lastClock, seed });
+        return msg.speakerText;
+    }
+
+    function pickDynamicPairLines(a, b, seed) {
+        const pairs = Array.isArray(dynamicChatterPool?.pairs) ? dynamicChatterPool.pairs : [];
+        const matched = pairs.filter(
+            (p) => p && ((p.a === a.id && p.b === b.id) || (p.a === b.id && p.b === a.id)),
+        );
+        const list = matched.length ? matched : pairs;
+        if (list.length) {
+            const pick = list[Math.abs(Math.floor(seed)) % list.length];
+            if (pick.a === b.id && pick.b === a.id) {
+                return { speakerText: pick.lineB, listenerText: pick.lineA };
+            }
+            return { speakerText: pick.lineA, listenerText: pick.lineB };
+        }
+        return buildAmbientChatter({ speaker: a, listener: b, camp: lastCamp || {}, clock: lastClock, seed });
+    }
 
     function clampLeadPos(x, y, ignoreBounds = false) {
         if (ignoreBounds) {
@@ -290,7 +330,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
             const wpList = Array.isArray(currentWaypoints) && currentWaypoints.length ? currentWaypoints : ISO_WALK_WAYPOINTS;
             const startWp = wpList[(h + idx * 3) % wpList.length];
             const nextWp = pickWaypoint(h + 5, startWp);
-            const initChatter = buildAmbientChatter({ speaker: surv, camp, clock: lastClock, seed: h });
+            const initText = pickDynamicSoloLine(surv, h);
             actors.set(surv.id, {
                 id: surv.id,
                 name: surv.name || surv.id,
@@ -304,7 +344,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
                 state: idx === 0 ? 'idle' : 'walking',
                 phase: 'normal',
                 pauseTicks: idx === 0 ? 5 : 0,
-                bubble: idx < 1 ? initChatter.speakerText : '',
+                bubble: idx < 1 ? initText : '',
                 bubbleTicks: idx < 1 ? 14 : 0,
                 seed: h,
                 chatCooldown: 8,
@@ -447,11 +487,10 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
                 actor.y = actor.targetY;
                 actor.state = 'idle';
                 actor.pauseTicks = 8 + (actor.seed % 10);
-                if (actor.chatCooldown === 0 && (actor.seed + globalTick) % 3 === 0) {
-                    const msg = buildAmbientChatter({ speaker: actor, camp: lastCamp || {}, clock: lastClock, seed: actor.seed + globalTick });
-                    actor.bubble = msg.speakerText;
-                    actor.bubbleTicks = 15;
-                    actor.chatCooldown = 24;
+                if (actor.chatCooldown === 0 && (actor.seed + globalTick) % 2 === 0) {
+                    actor.bubble = pickDynamicSoloLine(actor, actor.seed + globalTick);
+                    actor.bubbleTicks = 16;
+                    actor.chatCooldown = 22;
                 }
             } else {
                 actor.state = 'walking';
@@ -470,7 +509,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
                 const b = normalList[j];
                 if (b.chatCooldown > 0) continue;
                 if (dist(a, b) <= 13) {
-                    const pair = buildAmbientChatter({ speaker: a, listener: b, camp: lastCamp || {}, clock: lastClock, seed: globalTick + i * 7 + j });
+                    const pair = pickDynamicPairLines(a, b, globalTick + i * 7 + j);
                     a.state = 'chatting';
                     b.state = 'chatting';
                     a.pauseTicks = 14;
@@ -883,6 +922,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
     return {
         sync,
         setZone,
+        setChatterPool,
         moveLeadTo,
         getLeadPosition,
         start,

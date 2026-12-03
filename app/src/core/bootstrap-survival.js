@@ -27,6 +27,7 @@ import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
 import { createCampEventDirector } from '../survival/camp-event-director.js';
+import { createCampChatterDirector } from '../survival/camp-chatter-director.js';
 import { createWorldClockSync } from '../survival/world-clock-sync.js';
 import {
     buildImmersiveEventOpeningPrompt,
@@ -725,6 +726,12 @@ export function bootstrapIGS(options = {}) {
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
     });
+    const campChatterDirector = options.campChatterDirector || createCampChatterDirector({
+        secondaryLlm,
+        getPresetName: readSecondaryPresetName,
+        storage: safeLocalStorage,
+        getScopeKey: resolveSyncScopeKey,
+    });
     const worldClockSync = options.worldClockSync || createWorldClockSync({
         fetchImpl: globalObject && typeof globalObject.fetch === 'function' ? globalObject.fetch.bind(globalObject) : null,
         storage: safeLocalStorage,
@@ -1052,6 +1059,7 @@ export function bootstrapIGS(options = {}) {
         spriteEditor,
         survivorNpcChat,
         eventDirector: campEventDirector,
+        chatterDirector: campChatterDirector,
         worldClockSync,
         eventRunner: campEventRunner,
         onPregenerateImmersiveEvent: pregenerateImmersiveCampEvent,
