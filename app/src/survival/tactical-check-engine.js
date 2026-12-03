@@ -130,19 +130,19 @@ export function evaluateThreatReadiness(threat, camp) {
 
     let advantageMode = 'normal';
     let prepBonus = Math.round(intelRatio * 6) + matchedPreps.length * 3;
-    let label = '正面均势 (1d20)';
-    let summary = `情报 ${intelLevel}/${maxIntel}，已落成针对布置 ${matchedPreps.length}/${recommended.length} 项。`;
+    let label = '正面迎战';
+    let summary = `情报 ${intelLevel}/${maxIntel} · 已布防 ${matchedPreps.length}/${recommended.length}`;
 
     if ((intelStage >= 2 && matchedPreps.length >= 2) || (intelStage >= 3 && matchedPreps.length >= 1)) {
         advantageMode = 'advantage';
         prepBonus += (maxIntel >= 5 && intelStage >= 3 ? 3 : 2);
-        label = '天罗地网 · 优势 (2d20取高)';
-        summary = `已提前识破「${threat.title}」（情报 ${intelLevel}/${maxIntel}）并布下 ${matchedPreps.length} 项反制工事，判定掷双骰取高 (+${prepBonus})，战斗获先手王牌！`;
+        label = '占尽先机';
+        summary = `已识破「${threat.title}」并完成 ${matchedPreps.length} 项克制工事，迎击占优。`;
     } else if (intelLevel === 0 && matchedPreps.length === 0) {
         advantageMode = 'disadvantage';
         prepBonus = -4;
-        label = '一无所知 · 措手不及大劣势 (2d20取低)';
-        summary = `对压境威胁毫无察觉（0/${maxIntel}）且零针对布防，判定陷入 2d20 取低 (-4)，战斗将遭敌方偷袭先手并被塞入干扰废牌！`;
+        label = '毫无防备';
+        summary = `敌情不明且缺乏针对工事，迎击将陷入劣势。`;
     }
 
     return {

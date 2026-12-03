@@ -788,36 +788,34 @@ export function createSurvivalIgsHud({
           ${showEventDock && eventStageOverlay?.mode === 'opening' ? `
             <div class="igs-sh-event-dock" data-sh-event-dock="opening">
               <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">◆ 营地事件决断 · ${escapeHtml(eventStageOverlay.title || '营地事件')}</div>
-                <div class="igs-sh-event-hint">选定或自定义发送后即刻返回据点处理，等待期可照常经营</div>
+                <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
               </div>
               <div class="igs-sh-choices">
                 ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => `
                   <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}">
-                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">情报/备战优势</span>' : ''}</div>
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}</div>
                     ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
                   </button>
                 `).join('')}
               </div>
               <div class="igs-sh-custom-row">
-                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="都不满意？直接写下你的自定义处置方案，发送后立刻回据点推进…" maxlength="260">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">自定义处置 →</button>
+                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
               </div>
             </div>
           ` : ''}
           ${showEventDock && eventStageOverlay?.mode === 'outcome' ? `
             <div class="igs-sh-event-dock" data-sh-event-dock="outcome">
               <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">★ 结局结算回执 · ${escapeHtml(eventStageOverlay.title || '营地事件')}</div>
-                <div class="igs-sh-event-hint">本次处置已由主AI结算归档</div>
+                <div class="igs-sh-event-title">★ ${escapeHtml(eventStageOverlay.title || '事态落定')}</div>
               </div>
               <div class="igs-sh-settle-list">
                 ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
                     ? eventStageOverlay.settlementLines.map((ln) => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')
-                    : '<span class="igs-sh-settle-chip">事态已尘埃落定，已记入营地编年史</span>')}
+                    : '<span class="igs-sh-settle-chip">事态已尘埃落定</span>')}
               </div>
               <div class="igs-sh-custom-row" style="justify-content:flex-end;">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">确认结果并返回据点</button>
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">返回据点</button>
               </div>
             </div>
           ` : ''}

@@ -667,20 +667,20 @@ export function renderRingMapHtml({
             <div class="igs-threat-strip-main">
               <span class="igs-threat-badge">${threatHud.arrived ? '⚡ 压境' : '⚠ 预警'}</span>
               <span class="igs-threat-title">${escapeHtml(threatHud.displayTitle)}</span>
-              <span class="igs-threat-countdown" data-live-threat-countdown="1">${threatHud.arrived ? '已抵近防线！' : `剩余 ${escapeHtml(threatHud.timing.gameText)} (≈${escapeHtml(threatHud.timing.realText)})`}</span>
-              <span class="igs-threat-intel-pill">情报 ${threatHud.intelLevel}/${threatHud.maxIntel}</span>
+              <span class="igs-threat-countdown" data-live-threat-countdown="1">${threatHud.arrived ? '已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realText)}`}</span>
+              <span class="igs-threat-intel-pill">${threatHud.intelLevel}/${threatHud.maxIntel}</span>
             </div>
             <div class="igs-threat-strip-sub">
               <span class="igs-threat-omen">${escapeHtml(threatHud.displaySubtitle)}</span>
-              <button type="button" class="igs-threat-action-btn" data-camp-action="open-desk-threat">${threatHud.arrived ? '切布防处置 →' : (isDesk ? '情报 / 布防' : '去布防图纸 →')}</button>
+              <button type="button" class="igs-threat-action-btn" data-camp-action="open-desk-threat">${threatHud.arrived ? '迎击' : (isDesk ? '布防' : '布防图 →')}</button>
             </div>
           </div>
         `
         : '';
 
-    const rtBadgeHtml = realtimeInfo
-        ? `<span class="igs-legend-sep" aria-hidden="true"></span><span class="igs-rt-pill" data-live-rt-pill="1" data-running="${realtimeInfo.active ? '1' : '0'}" title="${escapeHtml(realtimeInfo.tooltip || '有进行中项目时按国际标准时间同步推进游戏时段')}">${realtimeInfo.active ? `⏱ 推进中(${realtimeInfo.runningCount})` : '⏸ 待机停表'}</span>`
-        : '';
+    const rtBadgeHtml = realtimeInfo && realtimeInfo.active
+        ? `<span class="igs-legend-sep" aria-hidden="true"></span><span class="igs-rt-pill" data-live-rt-pill="1" data-running="1">施工 ${realtimeInfo.runningCount}</span>`
+        : `<span class="igs-rt-pill" data-live-rt-pill="1" data-running="0" style="display:none;"></span>`;
 
     const questPillHtml = !threatStripHtml && quest && quest.title
         ? `

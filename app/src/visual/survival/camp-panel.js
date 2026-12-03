@@ -3293,7 +3293,8 @@ export function createCampPanel({
             const rtEl = root?.querySelector('[data-live-rt-pill="1"]');
             if (rtEl) {
                 rtEl.setAttribute('data-running', '0');
-                rtEl.textContent = '⏸ 待机停表';
+                rtEl.style.display = 'none';
+                rtEl.textContent = '';
             }
             return;
         }
@@ -3319,9 +3320,9 @@ export function createCampPanel({
                 }, global?.localStorage);
                 if (allowOfflineBanner && adv.effectiveElapsedMs >= 45000) {
                     const stopText = adv.stoppedBy === 'threat-due'
-                        ? '已于危机压境瞬间自动停表待你处置'
-                        : (adv.stoppedBy === 'all-complete' ? '全部项目已完工并自动停表' : '剩余工程仍在继续推进');
-                    offlineCatchupBanner = `国际标准时间已校准（离线经过 ${formatDurationMmSs(adv.effectiveElapsedMs)}）：同步推进 ${adv.advanceSlots} 时段、完工 ${adv.completedQueueJobs.length} 项布防/抢修，${stopText}。`;
+                        ? '威胁已抵近防线'
+                        : (adv.stoppedBy === 'all-complete' ? '全部工程已完工' : '其余工程仍在推进');
+                    offlineCatchupBanner = `离开 ${formatDurationMmSs(adv.effectiveElapsedMs)}：推进 ${adv.advanceSlots} 时段，完工 ${adv.completedQueueJobs.length} 项 · ${stopText}`;
                     renderCurrentView();
                 }
             } finally {
@@ -3334,12 +3335,13 @@ export function createCampPanel({
         const rtEl = root?.querySelector('[data-live-rt-pill="1"]');
         if (rtEl) {
             rtEl.setAttribute('data-running', '1');
-            rtEl.textContent = `⏱ 推进中(${adv.runningCount})`;
+            rtEl.style.display = '';
+            rtEl.textContent = `施工 ${adv.runningCount}`;
         }
         const thHud = getThreatHudView(preview, { dayMs, subSlotRatio: adv.subSlotRatio });
         const cdEl = root?.querySelector('[data-live-threat-countdown="1"]');
         if (cdEl && thHud) {
-            cdEl.textContent = thHud.arrived ? '已抵近防线！' : `剩余 ${thHud.timing.gameText} (≈${thHud.timing.realText})`;
+            cdEl.textContent = thHud.arrived ? '已抵近防线' : `${thHud.timing.gameText} · ${thHud.timing.realText}`;
         }
         for (const t of adv.tasks || []) {
             const bar = root?.querySelector(`[data-live-job-bar="${t.id}"]`);
@@ -3395,7 +3397,6 @@ export function createCampPanel({
         if (!preview || !camp) return '';
         const resDefs = getResourceDefsMap(config);
         const dayMs = clockSync.getDayMs();
-        const clockStatus = clockSync.getStatus();
         const activeThreat = preview.threat?.active || null;
         const threatHud = getThreatHudView(preview, { dayMs, subSlotRatio: latestRtAdvance?.subSlotRatio || 0 });
         const readiness = activeThreat ? evaluateThreatReadiness(activeThreat, camp) : null;
@@ -3403,7 +3404,6 @@ export function createCampPanel({
         const runningJobs = (camp.workQueue || []).filter((j) => j && j.status === 'running');
         const liveTaskMap = new Map((latestRtAdvance?.tasks || []).map((t) => [t.id, t]));
         const reconRunning = runningJobs.some((j) => j.kind === 'recon');
-        const imEv = eventRunner?.getState?.() || null;
 
         const damagedLots = Object.values(camp.lots || {})
             .filter((l) => l && l.building && (Number(l.durability ?? 100) < 98));
@@ -3413,14 +3413,14 @@ export function createCampPanel({
             const isRunning = runningJobs.some((j) => j.kind === 'prep' && j.targetId === def.id);
             const isRec = Boolean(threatHud?.recommendedPreps?.some((r) => r.id === def.id));
             const sec = Math.round((def.durationSlots || 0) * (dayMs / 4) / 1000);
-            const durLabel = def.instant ? '瞬切生效' : `约 ${sec} 秒`;
+            const durLabel = def.instant ? '即时' : `${sec}s`;
             return `
               <div class="igs-threat-card" data-adv="${isDeployed ? 'advantage' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                  <strong style="font-size:12.5px;color:#eeeae0;">${escapeHtml(def.name)}${isRec ? ' <span class="igs-camp-tag" data-tone="good">推荐克制</span>' : ''}</strong>
-                  <span style="font-size:10.5px;color:#b8aea0;">${durLabel}</span>
+                  <strong style="font-size:12.5px;color:#eeeae0;">${escapeHtml(def.name)}${isRec ? ' <span class="igs-camp-tag" data-tone="good">克制</span>' : ''}</strong>
+                  <span style="font-size:10.5px;color:#9e9587;">${durLabel}</span>
                 </div>
-                <div style="font-size:11px;color:#c5bba9;line-height:1.4;">${escapeHtml(def.shortTag)} · ${escapeHtml(def.combatBonus)}</div>
+                <div style="font-size:11px;color:#bdb3a3;line-height:1.35;">${escapeHtml(def.shortTag)}</div>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                   <div style="display:flex;gap:4px;flex-wrap:wrap;">${renderCostPills(def.cost, camp.resources, resDefs)}</div>
                   <button
@@ -3432,35 +3432,36 @@ export function createCampPanel({
                     data-work-kind="prep"
                     data-target-id="${escapeHtml(def.id)}"
                     ${isRunning || (isDeployed && !def.instant) ? 'disabled' : ''}
-                  >${isRunning ? '布置中…' : (isDeployed ? (def.instant ? '已开启 · 关闭' : '✓ 已就绪') : (def.instant ? '开启戒严' : '开始布置'))}</button>
+                  >${isRunning ? '施工中' : (isDeployed ? (def.instant ? '解除' : '就绪') : (def.instant ? '开启' : '布置'))}</button>
                 </div>
               </div>
             `;
         }).join('');
 
         return `
-          <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;flex-direction:column;gap:10px;">
             <div class="igs-threat-card" data-adv="${readiness?.advantageMode || ''}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <strong style="font-size:13.5px;color:#eeeae0;">${threatHud ? escapeHtml(threatHud.displayTitle) : '当前暂无压境威胁'}</strong>
-                ${threatHud ? `<span class="igs-camp-tag" data-tone="${threatHud.arrived ? 'bad' : 'accent'}">情报 ${threatHud.intelLevel}/${threatHud.maxIntel}</span>` : ''}
+                <strong style="font-size:13.5px;color:#eeeae0;">${threatHud ? escapeHtml(threatHud.displayTitle) : '防线平静'}</strong>
+                ${threatHud ? `<span class="igs-camp-tag" data-tone="${threatHud.arrived ? 'bad' : 'accent'}">线索 ${threatHud.intelLevel}/${threatHud.maxIntel}</span>` : ''}
               </div>
               ${threatHud ? `
-                <div style="font-size:11.5px;color:#cfc5b3;line-height:1.5;">${escapeHtml(threatHud.displaySubtitle)}</div>
-                <div style="font-size:11px;color:#f3c474;">${threatHud.arrived ? '⚡ 威胁已抵近防线！' : `预计压境：${escapeHtml(threatHud.timing.gameText)}（现实 ≈ ${escapeHtml(threatHud.timing.realText)}）`}</div>
-                ${readiness ? `<div style="font-size:11px;color:${readiness.advantageMode === 'advantage' ? '#8de0a8' : (readiness.advantageMode === 'disadvantage' ? '#ff9c90' : '#d6cbb8')};">战前态势：<strong>${escapeHtml(readiness.label)}</strong></div>` : ''}
+                <div style="font-size:11.5px;color:#cfc5b3;line-height:1.45;">${escapeHtml(threatHud.displaySubtitle)}</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;">
+                  <span style="color:#f3c474;">${threatHud.arrived ? '⚡ 已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realText)}`}</span>
+                  ${readiness ? `<span style="color:${readiness.advantageMode === 'advantage' ? '#8de0a8' : (readiness.advantageMode === 'disadvantage' ? '#ff9c90' : '#d6cbb8')};font-weight:700;">${escapeHtml(readiness.label)}</span>` : ''}
+                </div>
                 ${threatHud.cluesFound.length ? `
                   <div style="display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid rgba(238,234,224,0.12);">
-                    ${threatHud.cluesFound.map((c) => `<div style="font-size:11px;color:#e6dcc8;">✦ [${escapeHtml(c.sourceName)}] ${escapeHtml(c.text)}</div>`).join('')}
+                    ${threatHud.cluesFound.map((c) => `<div style="font-size:11px;color:#e6dcc8;">✦ ${escapeHtml(c.sourceName)}：${escapeHtml(c.text)}</div>`).join('')}
                   </div>
-                ` : '<div style="font-size:11px;color:#9f9585;">线索未明：可前往「成员」与有经验同伴闲聊打探异象、在 IGS 事件追问，或立刻派人外围侦查！</div>'}
+                ` : ''}
                 <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:4px;">
                   ${threatHud.arrived ? `
-                    ${threatHud.isCombatThreat ? `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="fight-threat-combat">⚔ 亲自迎战（卡牌战斗）</button>` : ''}
-                    <button type="button" class="igs-camp-btn" data-size="sm" data-variant="${threatHud.isCombatThreat ? '' : 'primary'}" data-camp-action="resolve-threat-check" data-threat-id="${escapeHtml(threatHud.id)}">🎲 按当前布防迎击判定</button>
+                    ${threatHud.isCombatThreat ? `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="fight-threat-combat">⚔ 亲自迎击</button>` : ''}
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-variant="${threatHud.isCombatThreat ? '' : 'primary'}" data-camp-action="resolve-threat-check" data-threat-id="${escapeHtml(threatHud.id)}">依托防线</button>
                   ` : `
-                    <button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="start-camp-work" data-work-kind="recon" data-target-id="${escapeHtml(threatHud.id)}" ${reconRunning || threatHud.intelLevel >= threatHud.maxIntel ? 'disabled' : ''}>${threatHud.intelLevel >= threatHud.maxIntel ? '✓ 情报已完全识破' : (reconRunning ? '侦查进行中…' : '外围侦查（约 60s · 粮1水1）')}</button>
-                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="refresh-ai-threat" title="由 AI 动态世界导演重新推演下一波压境危机">AI 重演威胁</button>
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="start-camp-work" data-work-kind="recon" data-target-id="${escapeHtml(threatHud.id)}" ${reconRunning || threatHud.intelLevel >= threatHud.maxIntel ? 'disabled' : ''}>${threatHud.intelLevel >= threatHud.maxIntel ? '线索已明' : (reconRunning ? '侦查中…' : '外围侦查 · 粮1水1')}</button>
                   `}
                 </div>
               ` : ''}
@@ -3468,7 +3469,7 @@ export function createCampPanel({
 
             ${runningJobs.length ? `
               <div style="display:flex;flex-direction:column;gap:6px;">
-                <div style="font-size:11.5px;font-weight:700;color:#e8c488;">进行中的实时作业（与游戏时段双向同步）</div>
+                <div style="font-size:11.5px;font-weight:700;color:#e8c488;">施工队列</div>
                 ${runningJobs.map((job) => {
                     const live = liveTaskMap.get(job.id);
                     const pct = live ? live.liveProgressPct : Math.round(((job.progressSlots || 0) / Math.max(0.05, job.durationSlots || 0.3)) * 100);
@@ -3477,7 +3478,7 @@ export function createCampPanel({
                       <div class="igs-work-row">
                         <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#eeeae0;">
                           <span>${escapeHtml(job.label)}</span>
-                          <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · 剩 ${escapeHtml(remTxt)}</span>
+                          <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · ${escapeHtml(remTxt)}</span>
                         </div>
                         <div class="igs-work-bar-track"><div class="igs-work-bar-fill" data-live-job-bar="${escapeHtml(job.id)}" style="width:${pct}%"></div></div>
                       </div>
@@ -3488,53 +3489,21 @@ export function createCampPanel({
 
             ${damagedLots.length ? `
               <div style="display:flex;flex-direction:column;gap:6px;">
-                <div style="font-size:11.5px;font-weight:700;color:#ff9c90;">受损设施抢修（约 30s · 木3 铁2）</div>
+                <div style="font-size:11.5px;font-weight:700;color:#ff9c90;">设施修缮</div>
                 ${damagedLots.map((lot) => {
                     const repRunning = runningJobs.some((j) => j.kind === 'repair' && j.targetId === lot.id);
                     return `
                       <div class="igs-work-row" style="flex-direction:row;justify-content:space-between;align-items:center;">
-                        <span style="font-size:11.5px;color:#eeeae0;">${escapeHtml(lot.label || lot.id)} · 耐久 ${Math.round(lot.durability)}%</span>
-                        <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${repRunning ? 'disabled' : ''}>${repRunning ? '抢修中…' : '抢修'}</button>
+                        <span style="font-size:11.5px;color:#eeeae0;">${escapeHtml(lot.label || lot.id)} · ${Math.round(lot.durability)}%</span>
+                        <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${repRunning ? 'disabled' : ''}>${repRunning ? '抢修中' : '抢修 · 木3铁2'}</button>
                       </div>
                     `;
                 }).join('')}
               </div>
             ` : ''}
 
-            <div class="igs-threat-card">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <strong style="font-size:12px;color:#eeeae0;">主AI 双阶段沉浸式 IGS 事件</strong>
-                <span style="font-size:10.5px;color:#b8aea0;">${imEv ? escapeHtml(imEv.phase) : '待命'}</span>
-              </div>
-              <div style="font-size:11px;color:#bfb5a4;line-height:1.45;">
-                ${!imEv ? '点击下方可立刻通知主AI在后台预生成完整 IGS 事件开篇，生成完毕后再弹出地图标；期间照常经营。'
-                    : (imEv.phase === 'pregenerating' ? '主AI 正在后台静默创作完整 IGS 事件开篇，就绪后自动弹出…'
-                        : (imEv.phase === 'opening-ready' ? `「${escapeHtml(imEv.title)}」开篇已就绪，点击地图标或下方按钮 0 秒进入 IGS！`
-                            : (imEv.phase === 'processing' ? `主角正在现场处理「${escapeHtml(imEv.title)}」（${escapeHtml(imEv.chosenAction?.label || '')}），请趁等待期推进布防与侦查！`
-                                : (imEv.phase === 'outcome-ready' ? `「${escapeHtml(imEv.title)}」结局与结算已就绪，点击立刻阅读！` : escapeHtml(imEv.lastError || '处理中断，可重试')))))}
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                ${!imEv ? `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="trigger-immersive-event">✦ 后台筹备主AI沉浸事件</button>` : ''}
-                ${imEv?.phase === 'opening-ready' ? `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="open-immersive-event" data-mode="opening">◆ 0秒进入事件开篇</button>` : ''}
-                ${imEv?.phase === 'outcome-ready' ? `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="open-immersive-event" data-mode="outcome">★ 查看事件结局与结算</button>` : ''}
-                ${imEv?.phase === 'error' ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="retry-immersive-event">↻ 用原方案重试</button>` : ''}
-              </div>
-            </div>
-
-            <div class="igs-threat-card">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <strong style="font-size:12px;color:#eeeae0;">现游同步时钟比例（国际标准时间）</strong>
-                <span style="font-size:10px;color:${clockStatus.verified ? '#8de0a8' : '#d6cbb8'};">${clockStatus.verified ? '✓ UTC 已校准' : '单调本地保护'}</span>
-              </div>
-              <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                ${REALTIME_DAY_MS_PRESETS.map((p) => `
-                  <button type="button" class="igs-camp-btn" data-size="sm" data-variant="${dayMs === p.dayMs ? 'primary' : ''}" data-camp-action="set-realtime-day-ms" data-day-ms="${p.dayMs}">${escapeHtml(p.label)}</button>
-                `).join('')}
-              </div>
-            </div>
-
-            <div style="font-size:12px;font-weight:700;color:#eeeae0;margin-top:2px;">深度针对性反制布置（见招拆招）</div>
-            <div style="display:flex;flex-direction:column;gap:8px;">${prepCardsHtml}</div>
+            <div style="font-size:11.5px;font-weight:700;color:#d6cbb8;margin-top:2px;">防务工事</div>
+            <div style="display:flex;flex-direction:column;gap:7px;">${prepCardsHtml}</div>
           </div>
         `;
     }
