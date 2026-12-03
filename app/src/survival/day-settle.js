@@ -10,6 +10,7 @@
 // 确定性种子：sessionId|day（派生各阶段子种子），结果完全由重放得出，不落库。
 
 import { hasCornerstone } from './camp-orders.js';
+import { getBiomeResourceMultiplier } from './zone-biome-rules.js';
 
 export const DAY_SETTLE_ORDER = Object.freeze([
     'build',
@@ -135,8 +136,10 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
         if (!prod) continue;
         const effMult = Number.isFinite(lot.efficiencyMult) ? lot.efficiencyMult : 1;
         const mult = Math.max(0, effMult * resourceMult * (1 - moralePenalty));
+        const lotBiome = lot.biome || 'yard';
         for (const [resId, baseAmt] of Object.entries(prod)) {
-            const gain = Math.round(baseAmt * mult * 100) / 100;
+            const biomeMult = getBiomeResourceMultiplier(lotBiome, resId);
+            const gain = Math.round(baseAmt * mult * biomeMult * 100) / 100;
             if (gain <= 0) continue;
             const res = applyResourceDelta(state.camp.resources, resDefs, resId, gain);
             produced[resId] = Math.round(((produced[resId] || 0) + res.delta) * 100) / 100;

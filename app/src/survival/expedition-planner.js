@@ -385,6 +385,15 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         expId: op.expId,
         destId: dest.id,
         destName: dest.name,
+        destDescription: String(dest.description || '').trim(),
+        questId: dest.questId || null,
+        questTitle: String(dest.questTitle || '').trim(),
+        questKind: String(dest.questKind || '').trim(),
+        questShortLabel: String(dest.questShortLabel || '').trim(),
+        victimName: String(dest.victimName || '').trim(),
+        questSummary: String(dest.questSummary || '').trim(),
+        questClues: Array.isArray(dest.cluesLog) ? dest.cluesLog.slice(0, 6) : [],
+        isQuestRescue: Boolean(dest.isQuestRescue || dest.questId),
         leader: op.leader,
         squad,
         mode: isDelegated ? 'delegated' : 'led',
@@ -394,6 +403,7 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         departedOrdinal: Number.isInteger(ctx.ordinal) ? ctx.ordinal : 0,
         lastStoryTurnId: null,
         storyTurns: 0,
+        elapsedSlots: 0,
         departedSlot: nowSlot,
         etaSlot,
         travelSlots: Math.max(1, dest.travelSlots || 1),
@@ -540,13 +550,34 @@ export function applyCombatReportOp(state, config, op, ctx = {}) {
         }
     }
 
-    // 2) 若 combatId 命中任何活跃探索的 enemy 节点，推进节点并发放战利品
+    // 2) 若 combatId 命中任何活跃探索的 enemy 节点（或正文触发的 story_ 遭遇），推进节点并发放战利品
     let matchedExp = null;
     for (const exp of Object.values(state.expeditions?.byId || {})) {
         if (exp.status !== 'active') continue;
         const node = exp.nodes[exp.currentNodeIndex];
-        if (!node || node.kind !== 'enemy' || node.combatId !== op.combatId) continue;
+        const isPlannedMatch = Boolean(node && node.kind === 'enemy' && node.combatId === op.combatId);
+        const isStoryCombatMatch = Boolean(
+            !isPlannedMatch
+            && exp.mode === 'led'
+            && String(op.combatId || '').startsWith('story_'),
+        );
+        if (!isPlannedMatch && !isStoryCombatMatch) continue;
         matchedExp = exp;
+        if (isStoryCombatMatch) {
+            exp.lastStoryCombatId = op.combatId;
+            if (exp.pendingEncounter && exp.pendingEncounter.combatId === op.combatId) {
+                exp.pendingEncounter = null;
+            }
+            if (!state.pendingBriefLines) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(
+                op.outcome === 'victory'
+                    ? `在${exp.destName}的遭遇战中击溃敌军（战报 ${op.reportId}），小队继续推进任务。`
+                    : (op.outcome === 'flee'
+                        ? `在${exp.destName}与敌交锋后及时脱身撤出险境（战报 ${op.reportId}）。`
+                        : `在${exp.destName}的遭遇战中受挫（战报 ${op.reportId}），亟需整顿或撤离。`),
+            );
+            break;
+        }
         node.resolved = true;
         node.outcome = op.outcome;
         node.reportId = op.reportId;
@@ -702,7 +733,9 @@ export function applyExpeditionReturnOp(state, config, op, { getAbilityScore = n
 
 function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', returnNote = '', bonusLoot = null } = {}) {
     const resDefs = getResourceDefsMap(config);
-    const dest = (config?.destinations || []).find((d) => d.id === exp.destId);
+    const dest = (config?.destinations || []).find((d) => d.id === exp.destId)
+        || listUnlockedQuestDestinations(state).find((d) => d.id === exp.destId)
+        || null;
     const settledLoot = {};
 
     if (bonusLoot && typeof bonusLoot === 'object') {
@@ -770,8 +803,55 @@ export function applyBodyExpeditionReturnTags(state, config, tags) {
     return { settled };
 }
 
-// 7. 为主角带队探险构造严格上下文隔离的 <surv-turn> 简报（绝不混入据点内其他事件/留守人员/其他小队上下文）
-export function formatExpeditionScopedBrief(state, expedition, config = {}, maxLen = 520) {
+// 解析某次探险关联的跨区调查/营救/追猎任务目标与已获线索（同时兼容老档运行时回查 state.quests）
+export function resolveExpeditionQuestContext(state = null, expedition = null, dest = null) {
+    const questsById = state?.quests?.byId || {};
+    const matchedQuest = (expedition?.questId && questsById[expedition.questId])
+        || (dest?.questId && questsById[dest.questId])
+        || Object.values(questsById).find(
+            (q) => q && q.expeditionDest?.id && (q.expeditionDest.id === expedition?.destId || q.expeditionDest.id === dest?.id),
+        )
+        || null;
+
+    const isQuest = Boolean(
+        matchedQuest
+        || expedition?.isQuestRescue
+        || expedition?.questId
+        || dest?.isQuestRescue
+        || dest?.questId
+        || /^\[(搜救|营救|追猎|截停|电波)\]/.test(String(expedition?.destName || dest?.name || '')),
+    );
+    const questTitle = String(matchedQuest?.title || expedition?.questTitle || dest?.questTitle || '').trim();
+    const questShortLabel = String(matchedQuest?.shortLabel || expedition?.questShortLabel || dest?.questShortLabel || (isQuest ? '营救/调查' : '')).trim();
+    const victimName = String(matchedQuest?.victimName || expedition?.victimName || dest?.victimName || '').trim();
+    const questSummary = String(matchedQuest?.summary || expedition?.questSummary || dest?.questSummary || '').trim();
+    const destDescription = String(dest?.description || expedition?.destDescription || matchedQuest?.expeditionDest?.description || '').trim();
+    const completedStepClues = matchedQuest && Array.isArray(matchedQuest.steps)
+        ? matchedQuest.steps.filter((s) => s && s.completed && s.discoveryText).map((s) => String(s.discoveryText).trim())
+        : [];
+    const rawClues = (Array.isArray(expedition?.questClues) && expedition.questClues.length)
+        ? expedition.questClues
+        : (Array.isArray(dest?.cluesLog) && dest.cluesLog.length
+            ? dest.cluesLog
+            : (Array.isArray(matchedQuest?.cluesLog) && matchedQuest.cluesLog.length ? matchedQuest.cluesLog : completedStepClues));
+    const clues = rawClues.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 5);
+    const deadlineDay = Number(matchedQuest?.deadlineDay) || null;
+
+    return {
+        isQuest,
+        questId: matchedQuest?.id || expedition?.questId || dest?.questId || null,
+        questTitle,
+        questShortLabel,
+        victimName,
+        questSummary,
+        destDescription,
+        clues,
+        deadlineDay,
+    };
+}
+
+// 7. 为主角带队探险构造严格上下文隔离的 <surv-turn> 简报（绝不混入据点内其他事件/留守人员/其他小队上下文，但完整携带任务目标！）
+export function formatExpeditionScopedBrief(state, expedition, config = {}, maxLen = 580) {
     if (!expedition) return '';
     const day = state?.clock?.day || 1;
     const slotName = state?.clock?.slotName || '白天';
@@ -780,6 +860,7 @@ export function formatExpeditionScopedBrief(state, expedition, config = {}, maxL
         || listUnlockedQuestDestinations(state).find((d) => d.id === expedition.destId)
         || null;
     const destName = dest?.name || expedition.destName || '外部废墟';
+    const questCtx = resolveExpeditionQuestContext(state, expedition, dest);
     const squadIds = Array.from(new Set((Array.isArray(expedition.squad) ? expedition.squad : ['lead']).filter(Boolean)));
     const squadMembers = squadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });
     const count = squadMembers.length;
@@ -787,20 +868,35 @@ export function formatExpeditionScopedBrief(state, expedition, config = {}, maxL
     const rosterText = squadMembers
         .map((s) => `${s.name || s.id}(${s.roleTitle || (s.id === 'lead' ? '主角' : '队员')})`)
         .join('、');
+    const elapsedSlots = Number(expedition.elapsedSlots) || 0;
+    const elapsedHours = elapsedSlots * 6;
 
     const parts = [
-        `【外部探险独立上下文】当前时间：第 ${day} 天${slotName}`,
+        `【外部探险独立上下文】当前时间：第 ${day} 天${slotName}${elapsedHours > 0 ? `（已离营 ${elapsedHours} 小时）` : ''}`,
         `目的地：「${destName}」（任务 ${expedition.expId}，危险度 ${dest?.danger || expedition.danger || 'normal'}）`,
+    ];
+    if (questCtx.isQuest || questCtx.questTitle || questCtx.questSummary) {
+        const missionBits = [
+            questCtx.questTitle ? `核心任务「${questCtx.questTitle}」` : '专项营救/调查任务',
+            questCtx.victimName ? `目标对象：${questCtx.victimName}` : '',
+            questCtx.questSummary ? `起因：${questCtx.questSummary.slice(0, 80)}` : '',
+            questCtx.clues.length ? `已知线索：${questCtx.clues[questCtx.clues.length - 1].slice(0, 90)}` : '',
+        ].filter(Boolean);
+        parts.push(`★出征任务目标（必须围绕展开）：${missionBits.join('｜')}`);
+    } else if (questCtx.destDescription) {
+        parts.push(`探险目标：${questCtx.destDescription.slice(0, 80)}`);
+    }
+    parts.push(
         count <= 1
             ? `实际参与人数：共 1 人（仅主角「${lead?.name || '主角'}」独行，无其他同行队友）`
             : `实际参与人数：共 ${count} 人（仅以下成员在场：${rosterText}）`,
-    ];
-    if (lead?.appearance) parts.push(`主角外貌：${lead.appearance}`);
+    );
+    if (lead?.appearance) parts.push(`主角外貌：${lead.appearance.slice(0, 60)}`);
     const squadWounds = squadMembers
         .filter((s) => Array.isArray(s.wounds) && s.wounds.length > 0)
         .map((s) => `${s.name}:${s.wounds.map((w) => w.label || w).join('/')}`);
     if (squadWounds.length) parts.push(`队员伤势：${squadWounds.join('；')}`);
-    const meds = Number(state?.camp?.resources?.medicine) || 0;
+    const meds = Number(state?.camp?.resources?.medicine ?? state?.camp?.resources?.meds) || 0;
     parts.push(`随队便携急救药：${Math.min(3, Math.max(0, meds))} 份`);
     parts.push('严格隔离：本轮仅写本次探险与上述在场成员，禁止引入据点内其他突发事件或留守人员上下文');
 
@@ -808,19 +904,21 @@ export function formatExpeditionScopedBrief(state, expedition, config = {}, maxL
     return text.length > maxLen ? text.slice(0, maxLen) : text;
 }
 
-// 8. 构建主角带队探险出发 & 后续指挥正文提示词（精确声明参与人数 + 严格上下文隔离 + 每轮正常填表）
+// 8. 构建主角带队探险出发 & 后续指挥正文提示词（精确声明参与人数 + 强制任务目标锁定 + 严格上下文隔离 + 探险耗时推进）
 export function buildLedExpeditionDepartPrompt({
     expedition,
     squadMembers = [],
     dest = null,
     camp = {},
     clock = {},
+    state = null,
     recalledChroniclesPrompt = '',
 } = {}) {
     const campName = camp?.name || '据点';
     const day = clock?.day || 1;
     const slotName = clock?.slotName || '白天';
     const destName = dest?.name || expedition?.destName || '周边废墟';
+    const questCtx = resolveExpeditionQuestContext(state, expedition, dest);
     const normalizedMembers = [];
     const seen = new Set();
     for (const raw of Array.isArray(squadMembers) ? squadMembers : []) {
@@ -840,24 +938,48 @@ export function buildLedExpeditionDepartPrompt({
         })
         .join('\n');
 
+    const missionBriefInline = questCtx.questTitle
+        ? `为了执行「${questCtx.questTitle}」${questCtx.victimName ? `（搜寻/营救对象：${questCtx.victimName}）` : ''}紧急任务，`
+        : '';
+
     const introLine = count <= 1
-        ? `我独自一人从「${campName}」出发，前往「${destName}」展开实地探险。`
-        : `我在「${campName}」集结共 ${count} 人小队（我带队，同行：${companions.map((s) => s.name || s.id).join('、')}）出发，前往「${destName}」展开实地探险。`;
+        ? `${missionBriefInline}我独自一人从「${campName}」出发，前往「${destName}」展开实地行动。`
+        : `${missionBriefInline}我在「${campName}」集结共 ${count} 人小队（我带队，同行：${companions.map((s) => s.name || s.id).join('、')}）出发，前往「${destName}」展开实地行动。`;
 
     const rosterHeader = count <= 1
         ? `本次出征实际参与人数：共 1 人（仅主角「${lead.name || '主角'}」1 人独行，没有任何同行队友，严禁虚构其他同伴随行）：`
         : `本次出征实际参与人数：共 ${count} 人（含主角在内严格仅以下 ${count} 人在场，其他留守据点的幸存者均未随行）：`;
+
+    const missionBlockLines = [];
+    if (questCtx.isQuest || questCtx.questTitle || questCtx.questSummary) {
+        missionBlockLines.push(`【本次出征核心任务目标（全队对话与行动必须始终紧扣此目标，严禁忘记此行目的！）】`);
+        if (questCtx.questTitle) {
+            missionBlockLines.push(`- 任务名称：${questCtx.questTitle}${questCtx.questShortLabel ? `（${questCtx.questShortLabel}）` : ''}${questCtx.victimName ? `｜关键对象：${questCtx.victimName}` : ''}`);
+        }
+        if (questCtx.questSummary) {
+            missionBlockLines.push(`- 事态起因：${questCtx.questSummary}`);
+        }
+        if (questCtx.destDescription) {
+            missionBlockLines.push(`- 现场情报：${questCtx.destDescription}`);
+        }
+        if (questCtx.clues.length) {
+            missionBlockLines.push(`- 出发前已在营地查明的前置线索：\n  ${questCtx.clues.map((c, idx) => `${idx + 1}) ${c}`).join('\n  ')}`);
+        }
+        missionBlockLines.push(`- 叙事硬要求：同行成员在途中与抵达现场后，必须围绕上述线索与营救/调查目标展开讨论、勘查与搜寻，绝不可写得像漫无目的的普通拾荒！`);
+    } else if (questCtx.destDescription) {
+        missionBlockLines.push(`地点特征与探险目的：${questCtx.destDescription}`);
+    }
 
     return [
         introLine,
         '',
         `[主角带队探险 · 出发 · 第 ${day} 天 ${slotName}]`,
         `任务编号：${expedition?.expId || ''}｜目的地：${destName}（危险度：${dest?.danger || 'low'}）`,
-        dest?.description ? `地点特征：${dest.description}` : '',
+        ...missionBlockLines,
         `${rosterHeader}\n${memberLines}`,
         String(recalledChroniclesPrompt || '').trim(),
         `上下文隔离规则：本轮只聚焦本次「${destName}」外部探险本身与上述 ${count} 名实际参与人员的行动；不要带入或混写据点内其他突发事件、其他小队探险或留守营地人员的无关剧情。`,
-        `输出规则：本轮只写小队抵达并展开初步探索时遇到的局面，在关键抉择处收尾等待营长下一步指令；**除非小队已经决定返回且成功抵达据点，否则不要输出 [surv:exp-return|...]**。凡同伴开口均用 [igs-char:角色全名|表情|对白]。若中途获得/消耗物资按实际附 [surv:res|资源|±数量|原因]；若爆发战斗可附 [igs-combat-start|遭遇名|敌人名×数量|normal]；仅当最终成功返回据点时才附 [surv:exp-return|${expedition?.expId || 'exp'}|返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]。`,
+        `输出规则：本轮只写小队抵达并展开初步搜寻/探索时遇到的局面，在关键抉择处收尾等待营长下一步指令；**除非小队已经决定返回且成功抵达据点，否则不要输出 [surv:exp-return|...]**。凡同伴开口均用 [igs-char:角色全名|表情|对白]。请按本次赶路与探查实际耗时在文末附 [surv:time|+1段|赶路与初步勘查]（每段=6小时，长途或鏖战可写 +2段）。若中途获得/消耗物资按实际附 [surv:res|资源|±数量|原因]；若现场明确爆发敌对冲突需要交战，请在文末附 [igs-combat-start|遭遇名|敌人名×数量|normal]（玩家看完本轮剧情后会弹窗确认进入战斗）；仅当最终成功返回据点时才附 [surv:exp-return|${expedition?.expId || 'exp'}|返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]。`,
     ].filter(Boolean).join('\n');
 }
 
@@ -867,12 +989,15 @@ export function buildLedExpeditionCommandPrompt({
     commandText = '',
     camp = {},
     clock = {},
+    state = null,
+    dest = null,
     recalledChroniclesPrompt = '',
 } = {}) {
     const campName = camp?.name || '据点';
     const day = clock?.day || 1;
     const slotName = clock?.slotName || '白天';
-    const destName = expedition?.destName || '废墟';
+    const destName = expedition?.destName || dest?.name || '废墟';
+    const questCtx = resolveExpeditionQuestContext(state, expedition, dest);
     const normalizedMembers = [];
     const seen = new Set();
     for (const raw of Array.isArray(squadMembers) ? squadMembers : []) {
@@ -887,14 +1012,32 @@ export function buildLedExpeditionCommandPrompt({
     const rosterSpec = count <= 1
         ? `实际在场人数：共 1 人（仅主角「${names}」独行，无其他同行队友）`
         : `实际在场人数：共 ${count} 人（仅限：${names}，其他留守人员不在现场）`;
+    const elapsedSlots = Number(expedition?.elapsedSlots) || 0;
+    const elapsedText = elapsedSlots > 0 ? `｜已离营耗时：${elapsedSlots * 6} 小时` : '';
+
+    const missionBlockLines = [];
+    if (questCtx.isQuest || questCtx.questTitle || questCtx.questSummary) {
+        missionBlockLines.push(`【本次出征核心任务目标（持续锁定，严禁偏题或遗忘！）】`);
+        if (questCtx.questTitle) {
+            missionBlockLines.push(`- 正在执行：${questCtx.questTitle}${questCtx.victimName ? `（核心目标：${questCtx.victimName}）` : ''}`);
+        }
+        if (questCtx.questSummary) missionBlockLines.push(`- 事态起因：${questCtx.questSummary}`);
+        if (questCtx.destDescription) missionBlockLines.push(`- 地点现场：${questCtx.destDescription}`);
+        if (questCtx.clues.length) {
+            missionBlockLines.push(`- 已知线索摘要：${questCtx.clues.slice(-3).join('；')}`);
+        }
+    } else if (questCtx.destDescription) {
+        missionBlockLines.push(`地点特征：${questCtx.destDescription}`);
+    }
 
     return [
-        String(commandText || '').trim() || `我指挥小队继续谨慎探索「${destName}」。`,
+        String(commandText || '').trim() || `我指挥小队继续谨慎推进「${destName}」任务。`,
         '',
         `[主角带队探险 · 指挥推进 · 第 ${day} 天 ${slotName}]`,
-        `任务编号：${expedition?.expId || ''}｜当前所在外部地点：${destName}（尚未返回「${campName}」）｜${rosterSpec}`,
+        `任务编号：${expedition?.expId || ''}｜当前所在外部地点：${destName}（尚未返回「${campName}」）${elapsedText}｜${rosterSpec}`,
+        ...missionBlockLines,
         String(recalledChroniclesPrompt || '').trim(),
-        `强空间锁定与上下文隔离：本轮剧情必须发生在「${destName}」现场（[igs-scene:${destName}|${slotName}|...]），严禁在未撤离前突然切回「${campName}」描写留守营地人员或营地杂事！严格限定上述 ${count} 人在场。`,
-        `输出规则：承接上一轮探险局势执行营长指令；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
+        `强空间锁定与上下文隔离：本轮剧情必须发生在「${destName}」现场（[igs-scene:${destName}|${slotName}|...]），严禁在未撤离前突然切回「${campName}」描写留守营地人员或营地杂事！严格限定上述 ${count} 人在场，所有对话与动作须紧扣上述任务目标。`,
+        `输出规则：承接上一轮探险局势执行营长指令；请按本轮搜寻/交锋/跋涉实际耗时在文末附 [surv:time|+1段|原因]（每段=6小时，耗时较长可写 +2段），基地时间将严格随探险耗时同步流逝。若现场爆发需要进入战斗的敌对冲突，请附 [igs-combat-start|遭遇名|敌人名×数量|normal]；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
     ].filter(Boolean).join('\n');
 }

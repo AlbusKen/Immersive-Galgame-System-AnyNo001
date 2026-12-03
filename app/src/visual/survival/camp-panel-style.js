@@ -184,12 +184,13 @@ export const CAMP_PANEL_CSS = `
 
 /* ====== 顶部冰汽建筑感指挥条（去圆角、去蓝黑、宋体标题 + 工业数字） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-header {
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 12px;
-  min-height: 54px;
-  padding: 0 18px;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 12px;
   border-bottom: 1px solid ${HAIR};
   background:
     linear-gradient(180deg, rgba(16, 15, 14, 0.86) 0%, rgba(10, 10, 9, 0.92) 100%),
@@ -322,60 +323,67 @@ export const CAMP_PANEL_CSS = `
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
-/* ====== 底部冰汽风资源与维生条（紧贴底边，工业数字突出） ====== */
+/* ====== 底部冰汽风资源与维生条（单行紧贴底边，720p/800p 绝不换行挤占或裁切画面与按钮！） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-hud {
+  flex: 0 0 auto;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 14px;
-  min-height: 44px;
-  padding: 6px 18px;
+  gap: 6px 8px;
+  min-height: 40px;
+  padding: 4px 10px;
   border-top: 1px solid ${HAIR};
   background: rgba(11, 11, 10, 0.94);
   backdrop-filter: blur(14px);
   position: relative;
   z-index: 38;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-metrics,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-resources {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  flex-shrink: 0;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 10px 3px 7px;
+  gap: 3px;
+  padding: 2px 6px 2px 5px;
   border-right: 1px solid ${HAIR};
   background: transparent;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.2;
   color: ${BONE};
+  white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip:last-child { border-right: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-label {
   color: ${MUTED};
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-val {
   font-family: ${FONT_NUM};
   font-weight: 700;
-  font-size: 14.5px;
-  letter-spacing: 0.03em;
+  font-size: 13.5px;
+  letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
   color: ${BONE};
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta {
   font-family: ${FONT_NUM};
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: ${MUTED};
@@ -384,7 +392,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta[data-sign="neg"] { color: ${BAD}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-morale-bar {
   display: inline-block;
-  width: 58px;
+  width: 36px;
   height: 5px;
   background: rgba(238, 234, 224, 0.12);
   overflow: hidden;
@@ -530,14 +538,16 @@ export const CAMP_PANEL_CSS = `
   color: ${BONE};
 }
 
-/* 全幅无缝 45° 电影级写实厚涂等距据点舞台（彻底消除上下黑边与无用微视差晃动，100% 满屏沉浸！） */
+/* 16:9 完整包含自适应等距据点舞台（彻底杜绝 720p/800p 上下左右画面与路标按钮裁切！） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage {
   position: absolute;
   top: 50%;
   left: 50%;
   z-index: 2;
-  width: max(100cqw, min(calc(100cqh * 16 / 9), 134cqw));
-  min-width: 640px;
+  width: min(100cqw, calc(100cqh * 16 / 9));
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
   height: auto;
   aspect-ratio: 16 / 9;
   border: 0;
@@ -545,6 +555,7 @@ export const CAMP_PANEL_CSS = `
   overflow: hidden;
   background: ${ASH_0};
   transform: translate(-50%, -50%);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.85);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage[data-cam-3d="0"] {
   transform: translate(-50%, -50%);
@@ -732,7 +743,9 @@ export const CAMP_PANEL_CSS = `
   filter: blur(22px) brightness(0.32) saturate(0.85);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] {
-  width: max(100cqw, min(calc(100cqh * 16 / 9), 116cqw));
+  width: min(100cqw, calc(100cqh * 16 / 9));
+  max-width: 100%;
+  max-height: 100%;
   background: #140f0a;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.92);
 }
@@ -1245,11 +1258,11 @@ export const CAMP_PANEL_CSS = `
 /* ====== 右侧冰汽风按需滑出毛玻璃抽屉（默认收起，点建筑或底部功能坞才滑出，彻底解放 100% 满屏营地！） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
   position: absolute;
-  top: 14px;
-  right: 14px;
-  bottom: 14px;
-  width: 356px;
-  z-index: 35;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+  width: min(360px, calc(100% - 20px));
+  z-index: 160;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1312,21 +1325,26 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 5px;
   margin-left: auto;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  white-space: nowrap;
+  gap: 4px;
+  padding: 4px 8px;
   border: 1px solid ${HAIR_MID};
   background: rgba(24, 22, 19, 0.9);
   color: ${BONE_SUB};
   font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   cursor: pointer;
   transition: all 0.14s ease;
 }
@@ -2463,11 +2481,136 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-camp-walk-surface="1"] {
   cursor: pointer;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"][data-zone-biome="wall"] .igs-camp-terrain-bg {
-  filter: saturate(0.84) contrast(1.06) hue-rotate(-8deg);
+#${CAMP_PANEL_ROOT_ID} .igs-zone-biome-strip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 3px 9px;
+  border-left: 2px solid #df9b52;
+  background: rgba(14, 13, 12, 0.82);
+  backdrop-filter: blur(8px);
+  max-width: min(560px, calc(100vw - 40px));
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"][data-zone-biome="gate"] .igs-camp-terrain-bg {
-  filter: saturate(0.78) brightness(0.96) contrast(1.04) hue-rotate(8deg);
+#${CAMP_PANEL_ROOT_ID} .igs-biome-label {
+  font-family: ${FONT_SERIF};
+  font-size: 11px;
+  font-weight: 700;
+  color: #f3d8a8;
+  letter-spacing: 0.06em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-biome-badge {
+  padding: 1px 6px;
+  border: 1px solid rgba(232, 174, 88, 0.34);
+  background: rgba(232, 174, 88, 0.1);
+  color: #e6d7b8;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: ${FONT_SERIF};
+  font-size: 13.5px;
+  font-weight: 700;
+  color: ${BONE};
+  letter-spacing: 0.06em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-archive-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  background: rgba(6, 6, 5, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-archive-modal {
+  width: min(680px, 100%);
+  max-height: min(82dvh, 660px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(212, 170, 108, 0.44);
+  border-top: 2px solid ${COPPER};
+  background: linear-gradient(180deg, rgba(22, 19, 16, 0.98), rgba(12, 11, 10, 0.99));
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.92);
+  overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-archive-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid ${HAIR};
+  background: rgba(14, 13, 12, 0.9);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-archive-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-item {
+  width: 100%;
+  text-align: left;
+  padding: 10px 13px;
+  border: 1px solid rgba(238, 234, 224, 0.16);
+  border-left: 3px solid rgba(206, 152, 92, 0.55);
+  background: rgba(24, 22, 19, 0.88);
+  color: ${BONE};
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-item:hover {
+  border-color: rgba(242, 190, 112, 0.72);
+  border-left-color: #df8a57;
+  background: rgba(42, 34, 26, 0.94);
+  transform: translateX(2px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-title {
+  font-family: ${FONT_SERIF};
+  font-size: 13px;
+  font-weight: 700;
+  color: #f4ebd8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #b7aa94;
+  flex-shrink: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-excerpt {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #c2b8a8;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-switcher {
   pointer-events: auto;
@@ -3248,11 +3391,11 @@ export const CAMP_PANEL_CSS = `
     0 -8px 26px rgba(0, 0, 0, 0.68);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-metrics {
-  padding-right: 12px;
+  padding-right: 8px;
   border-right: 1px solid rgba(206, 164, 104, 0.24);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
-  padding: 4px 8px;
+  padding: 3px 6px;
   border: 1px solid rgba(206, 168, 114, 0.18);
   background: linear-gradient(180deg, rgba(10, 9, 8, 0.82), rgba(20, 18, 15, 0.72));
   box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.72);

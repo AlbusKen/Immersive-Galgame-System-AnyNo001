@@ -10,6 +10,7 @@ import {
     settleOverdueRaidsAuto,
 } from './edict-raid-engine.js';
 import { hasCornerstone } from './camp-orders.js';
+import { getZoneBiomeRule, isBuildingAllowedInBiome } from './zone-biome-rules.js';
 
 export const DEFAULT_ABILITY_SCORE = 10;
 
@@ -215,10 +216,11 @@ export function recomputeCampDerived(camp, config, context = {}) {
                 if (Number.isInteger(eff.unlock?.ring)) {
                     unlockedRing = Math.max(unlockedRing, eff.unlock.ring);
                 }
+                const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
                 beds += Number(eff.capacity?.beds) || 0;
-                defense += Number(eff.defense) || 0;
-                healPower += Number(eff.heal) || 0;
-                moraleBonus += Number(eff.morale) || 0;
+                defense += Math.round((Number(eff.defense) || 0) * (Number(biomeRule.defenseMult) || 1));
+                healPower += Math.round((Number(eff.heal) || 0) * (Number(biomeRule.healMult) || 1));
+                moraleBonus += (Number(eff.morale) || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
 
                 // 岗位效率 = 基础 × 六维倍率 × 法令修正 × 基石班组修正（按槽位占比汇总）
                 const slots = Number(lvDef.workerSlots) || 0;
@@ -266,7 +268,11 @@ export function recomputeCampDerived(camp, config, context = {}) {
     camp.moraleBonus = moraleBonus;
 
     for (const lot of Object.values(camp.lots || {})) {
-        lot.unlocked = lot.ring <= unlockedRing;
+        if (lot.zoneId && lot.zoneId !== 'kiln_yard') {
+            lot.unlocked = true;
+        } else {
+            lot.unlocked = lot.ring <= unlockedRing;
+        }
     }
 
     return camp;
@@ -323,6 +329,12 @@ export function applyBuildStart(camp, config, op, context = {}) {
     if (!bDef) return { ok: false, reason: 'building-not-found', message: `未知建筑：${op.buildingId}` };
     if (bDef.ring !== null && bDef.ring !== undefined && bDef.ring !== lot.ring) {
         return { ok: false, reason: 'building-ring-mismatch', message: `${bDef.name} 只能建造在第 ${bDef.ring} 环` };
+    }
+    if (lot.biome) {
+        const biomeCheck = isBuildingAllowedInBiome(lot.biome, bDef);
+        if (!biomeCheck.ok) {
+            return { ok: false, reason: biomeCheck.reason, message: biomeCheck.message };
+        }
     }
     if (Number.isInteger(bDef.maxCount) && countBuildingInstances(camp, bDef.id) >= bDef.maxCount) {
         return { ok: false, reason: 'building-max-count', message: `${bDef.name} 已达建造上限（${bDef.maxCount}）` };

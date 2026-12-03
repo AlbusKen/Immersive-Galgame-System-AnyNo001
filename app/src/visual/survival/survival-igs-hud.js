@@ -408,7 +408,49 @@ function escapeHtml(text) {
 }
 
 function extractPendingStoryCombat(view, activeLedExp = null) {
-    if (activeLedExp?.pendingEncounter) {
+    const body = String(view?.snapshot?.currentBody || '');
+    const reports = view?.preview?.combatLedger?.reports || view?.authoritative?.combatLedger?.reports || [];
+    const settledIds = new Set(reports.map((r) => String(r?.combatId || '')));
+    const turnId = String(view?.snapshot?.headTurnId || view?.snapshot?.turns?.slice(-1)?.[0]?.turnId || 'latest');
+
+    // 1. 优先识别本轮 IGS 剧情正文明确输出的 [igs-combat-start|...] 遭遇标签
+    if (body) {
+        const mStart = /\[igs-combat-start\|([^\]]+)\]/.exec(body);
+        if (mStart) {
+            const parts = mStart[1].split('|').map((s) => s.trim()).filter(Boolean);
+            const title = parts[0] || '荒原遇敌';
+            const enemyRaw = parts[1] || '废土暴徒';
+            const tierRaw = parts[2] || 'normal';
+            const combatId = `story_${turnId}_${title.slice(0, 16)}`;
+            if (!settledIds.has(combatId)) {
+                const threat = /boss|首领/i.test(tierRaw) ? 38 : (/elite|精英/i.test(tierRaw) ? 26 : 18);
+                const enemyList = enemyRaw.split(/[、,，+]/).map((seg) => seg.trim()).filter(Boolean).flatMap((seg) => {
+                    const mc = /^(.+?)[×xX*]\s*(\d+)$/.exec(seg);
+                    const name = (mc ? mc[1] : seg).trim();
+                    const count = mc ? Math.min(3, Math.max(1, Number(mc[2]) || 1)) : 1;
+                    return Array.from({ length: count }, () => ({ name, threat }));
+                });
+                return {
+                    kind: 'expedition',
+                    combatId,
+                    encounterTitle: title,
+                    enemyName: enemyList[0]?.name || enemyRaw,
+                    enemies: enemyList.length ? enemyList : null,
+                    threat,
+                    expId: activeLedExp?.expId || null,
+                    squad: activeLedExp?.squad || ['lead'],
+                    destName: activeLedExp?.destName || '',
+                };
+            }
+        }
+    }
+
+    // 2. 规划遭遇战节点仅在已展开至少 1 轮 IGS 探险剧情后才允许在 IGS 剧情页弹窗触发（绝不在据点抢跑！）
+    if (
+        activeLedExp?.pendingEncounter
+        && (Number(activeLedExp.storyTurns) || 0) >= 1
+        && !settledIds.has(String(activeLedExp.pendingEncounter.combatId || ''))
+    ) {
         return {
             ...activeLedExp.pendingEncounter,
             kind: 'expedition',
@@ -416,39 +458,6 @@ function extractPendingStoryCombat(view, activeLedExp = null) {
             squad: Array.isArray(activeLedExp.squad) ? activeLedExp.squad : ['lead'],
             destName: activeLedExp.destName || '',
         };
-    }
-    const body = String(view?.snapshot?.currentBody || '');
-    if (!body) return null;
-    const reports = view?.preview?.combatLedger?.reports || view?.authoritative?.combatLedger?.reports || [];
-    const settledIds = new Set(reports.map((r) => String(r?.combatId || '')));
-    const turnId = String(view?.snapshot?.headTurnId || view?.snapshot?.turns?.slice(-1)?.[0]?.turnId || 'latest');
-
-    const mStart = /\[igs-combat-start\|([^\]]+)\]/.exec(body);
-    if (mStart) {
-        const parts = mStart[1].split('|').map((s) => s.trim()).filter(Boolean);
-        const title = parts[0] || '荒原遇敌';
-        const enemyRaw = parts[1] || '废土暴徒';
-        const tierRaw = parts[2] || 'normal';
-        const combatId = `story_${turnId}_${title.slice(0, 16)}`;
-        if (!settledIds.has(combatId)) {
-            const threat = /boss|首领/i.test(tierRaw) ? 38 : (/elite|精英/i.test(tierRaw) ? 26 : 18);
-            const enemyList = enemyRaw.split(/[、,，+]/).map((seg) => seg.trim()).filter(Boolean).flatMap((seg) => {
-                const mc = /^(.+?)[×xX*]\s*(\d+)$/.exec(seg);
-                const name = (mc ? mc[1] : seg).trim();
-                const count = mc ? Math.min(3, Math.max(1, Number(mc[2]) || 1)) : 1;
-                return Array.from({ length: count }, () => ({ name, threat }));
-            });
-            return {
-                kind: 'expedition',
-                combatId,
-                encounterTitle: title,
-                enemyName: enemyList[0]?.name || enemyRaw,
-                enemies: enemyList.length ? enemyList : null,
-                threat,
-                squad: activeLedExp?.squad || ['lead'],
-                destName: activeLedExp?.destName || '',
-            };
-        }
     }
     return null;
 }
@@ -523,6 +532,7 @@ export function createSurvivalIgsHud({
     let turnPending = null;
     let eventStageOverlay = null;
     let readerIsLastPage = true;
+    const dismissedCombatIds = new Set();
     let autoJumpTimer = null;
     let observer = null;
     let offSource = null;
@@ -676,8 +686,19 @@ export function createSurvivalIgsHud({
                 removeToolbarSlot();
             }
 
+            const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
+            const pendingStoryCombat = extractPendingStoryCombat(lastView, activeLedExp);
             const showEventDock = Boolean(eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage);
-            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || showEventDock);
+            const showCombatPrompt = Boolean(
+                pendingStoryCombat
+                && typeof onStartCombat === 'function'
+                && ov
+                && !isEmbeddedOverlay(ov)
+                && readerIsLastPage
+                && !showEventDock
+                && !dismissedCombatIds.has(String(pendingStoryCombat.combatId || '')),
+            );
+            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || showEventDock || showCombatPrompt);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -804,6 +825,25 @@ export function createSurvivalIgsHud({
               </div>
             </div>
           ` : ''}
+          ${showCombatPrompt && pendingStoryCombat ? `
+            <div class="igs-sh-event-dock" data-sh-combat-prompt="1" style="border-left-color:#d86657;">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title" style="color:#f8d4ce;">⚔ 遭遇敌情 · ${escapeHtml(pendingStoryCombat.encounterTitle || '荒原遇敌')}</div>
+                <span class="igs-sh-event-hint">${escapeHtml(pendingStoryCombat.destName || '探险现场')}</span>
+              </div>
+              <div style="font-size:12.5px;line-height:1.6;color:#ded7c8;">
+                前方出现敌对目标：<strong style="color:#f5d8b2;">${escapeHtml(
+                    Array.isArray(pendingStoryCombat.enemies) && pendingStoryCombat.enemies.length
+                        ? pendingStoryCombat.enemies.map((e) => e.name).join('、')
+                        : (pendingStoryCombat.enemyName || '废土敌对目标'),
+                )}</strong>。剧情已推进至交战节点，是否立即进入战斗？
+              </div>
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-sh-action="dismiss-combat-prompt" data-combat-id="${escapeHtml(pendingStoryCombat.combatId || '')}">暂缓，留在剧情</button>
+                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 立即迎战 →</button>
+              </div>
+            </div>
+          ` : ''}
           ${showEventDock && eventStageOverlay?.mode === 'outcome' ? `
             <div class="igs-sh-event-dock" data-sh-event-dock="outcome">
               <div class="igs-sh-event-head">
@@ -840,10 +880,18 @@ export function createSurvivalIgsHud({
             if (typeof onEnterFullscreen === 'function') await onEnterFullscreen();
             return;
         }
+        if (action === 'dismiss-combat-prompt') {
+            const cId = String(btn.getAttribute('data-combat-id') || '').trim();
+            if (cId) dismissedCombatIds.add(cId);
+            render();
+            return;
+        }
         if (action === 'start-story-combat') {
             const auth = lastView?.preview || lastView?.authoritative || null;
             const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
             const encounter = extractPendingStoryCombat(lastView, activeLedExp);
+            if (encounter?.combatId) dismissedCombatIds.add(String(encounter.combatId));
+            render();
             if (encounter && typeof onStartCombat === 'function') {
                 await onStartCombat(encounter);
             }

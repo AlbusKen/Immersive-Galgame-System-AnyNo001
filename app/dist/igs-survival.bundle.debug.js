@@ -90,6 +90,7 @@ const { buildCombatTacticalPackage } = require("src/survival/tactical-check-engi
 const { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
 const { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } = require("src/survival/expedition-planner.js");
+const { listUnlockedQuestDestinations } = require("src/survival/quest-chain-engine.js");
 const { createSpriteCache } = require("src/survival/sprite/cache.js");
 const { createSurvivalSpriteProvider } = require("src/survival/sprite/provider.js");
 const { createSpriteKitRegistry } = require("src/survival/sprite/kit-loader.js");
@@ -1580,12 +1581,17 @@ function bootstrapIGS(options = {}) {
                 promptBlock: expRecalled.promptBlock,
                 diagnostics: expRecalled.diagnostics,
             });
+            const expDest = (expConfig?.destinations || []).find((d) => d.id === activeLedExp.destId)
+                || listUnlockedQuestDestinations(auth).find((d) => d.id === activeLedExp.destId)
+                || null;
             const promptText = buildLedExpeditionCommandPrompt({
                 expedition: { ...activeLedExp, squad: squadIds },
                 squadMembers,
                 commandText: text,
                 camp: auth?.camp || {},
                 clock: auth?.clock || {},
+                state: auth,
+                dest: expDest,
                 recalledChroniclesPrompt: expRecalled.promptBlock,
             });
             const scopedBrief = formatExpeditionScopedBrief(auth, { ...activeLedExp, squad: squadIds }, expConfig);
@@ -2287,7 +2293,7 @@ function bootstrapIGS(options = {}) {
                 if (state.destroyed || pendingProtagonist) return;
                 const unlock = view?.ok ? getCampUnlockStatus(view.preview || view.authoritative) : { unlocked: false };
                 // 序章尚未解锁据点时：直接进入全屏 IGS（绝不出现据点界面）；
-                // 已解锁据点后再次进入聊天：直接把酒馆开场白楼层切换为内嵌 IGS 楼层页面（无需手动单独启动 IGS）！
+                // 已建立据点后默认进入角色卡：后台将开场白楼层切为内嵌 IGS（方便退出据点时无缝承接），并优先直接打开据点主界面！
                 const targetMode = unlock.unlocked ? 'embedded' : 'web';
                 if (view?.ok && view.preview?.survivors?.byId) {
                     for (const s of Object.values(view.preview.survivors.byId)) {
@@ -2296,6 +2302,9 @@ function bootstrapIGS(options = {}) {
                 }
                 if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
                     await publicApi.openLatestAvailable(targetMode, { skipTitle: true });
+                }
+                if (unlock.unlocked && !state.destroyed && !pendingProtagonist && campPanel && typeof campPanel.open === 'function') {
+                    await campPanel.open({ primaryMode: true }).catch(() => {});
                 }
                 void survivalIgsHud?.refresh?.().catch(() => {});
                 void campPanel?.refresh?.().catch(() => {});
@@ -99311,27 +99320,50 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 .replace(/\s+/g, ' ')
                 .trim()
                 .slice(0, 120);
-            for (const exp of Object.values(state.expeditions?.byId || {})) {
-                if (exp && exp.status === 'active' && exp.mode === 'led') {
-                    exp.lastStoryTurnId = entry.turnId;
-                    exp.storyTurns = (exp.storyTurns || 0) + 1;
-                    if (cleanStoryBeat) {
-                        if (!Array.isArray(exp.storyLogs)) exp.storyLogs = [];
-                        if (exp.storyLogs.length < 6) exp.storyLogs.push(cleanStoryBeat);
-                    }
+            const isLedExpeditionStoryTurn = /\[主角带队探险/.test(String(entry.playerText || entry.input || ''));
+            const activeLedList = Object.values(state.expeditions?.byId || {}).filter(
+                (exp) => exp && exp.status === 'active' && exp.mode === 'led',
+            );
+            for (const exp of activeLedList) {
+                exp.lastStoryTurnId = entry.turnId;
+                exp.storyTurns = (exp.storyTurns || 0) + 1;
+                if (cleanStoryBeat) {
+                    if (!Array.isArray(exp.storyLogs)) exp.storyLogs = [];
+                    if (exp.storyLogs.length < 6) exp.storyLogs.push(cleanStoryBeat);
                 }
             }
+
+            let timeOutcome = null;
             if (turnTimeTags.length) {
-                const timeOutcome = applyBodyTimeTags(state.clock, turnTimeTags);
+                timeOutcome = applyBodyTimeTags(state.clock, turnTimeTags);
+            } else if (isLedExpeditionStoryTurn) {
+                // 主角带队探险期间：基地不自行推进时间，每轮探险剧情若正文未显式声明耗时则默认按 +1 时段（6小时）推进基地时间
+                const autoClock = applyClockOp(state.clock, { op: 'clock', advance: 1, reason: '带队探险耗时' });
+                if (autoClock && autoClock.ok !== false) {
+                    timeOutcome = {
+                        clock: autoClock.clock,
+                        advanced: autoClock.advanced || 1,
+                        crossedDays: autoClock.crossedDays || [],
+                        diagnostics: [],
+                    };
+                }
+            }
+
+            if (timeOutcome) {
                 state.clock = timeOutcome.clock;
                 if (timeOutcome.advanced > 0) {
+                    advanceWorkQueueBySlots(state, config, timeOutcome.advanced, { getAbilityScore, sessionId });
                     advanceHomesteadBySlots(state, timeOutcome.advanced);
+                    tickThreatCountdown(state, timeOutcome.advanced);
+                    for (const exp of activeLedList) {
+                        exp.elapsedSlots = (Number(exp.elapsedSlots) || 0) + timeOutcome.advanced;
+                    }
                 }
                 settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
-                for (const d of timeOutcome.diagnostics) {
+                for (const d of timeOutcome.diagnostics || []) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
-                for (const settledDay of timeOutcome.crossedDays) {
+                for (const settledDay of timeOutcome.crossedDays || []) {
                     const nextDay = settledDay + 1;
                     settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
                     settleExpiredQuests(state, config, nextDay);
@@ -99788,6 +99820,7 @@ __igsRegister("src/survival/camp-engine.js", function(module, exports, require) 
 const { formatDaySettleBrief, settleDay } = require("src/survival/day-settle.js");
 const { getEdictDef, listPendingRaids, registerEndlessAct2Raids, registerTimelineRaids, settleOverdueRaidsAuto } = require("src/survival/edict-raid-engine.js");
 const { hasCornerstone } = require("src/survival/camp-orders.js");
+const { getZoneBiomeRule, isBuildingAllowedInBiome } = require("src/survival/zone-biome-rules.js");
 const DEFAULT_ABILITY_SCORE = 10;
 
 function clamp(v, lo, hi) {
@@ -99986,10 +100019,11 @@ function recomputeCampDerived(camp, config, context = {}) {
                 if (Number.isInteger(eff.unlock?.ring)) {
                     unlockedRing = Math.max(unlockedRing, eff.unlock.ring);
                 }
+                const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
                 beds += Number(eff.capacity?.beds) || 0;
-                defense += Number(eff.defense) || 0;
-                healPower += Number(eff.heal) || 0;
-                moraleBonus += Number(eff.morale) || 0;
+                defense += Math.round((Number(eff.defense) || 0) * (Number(biomeRule.defenseMult) || 1));
+                healPower += Math.round((Number(eff.heal) || 0) * (Number(biomeRule.healMult) || 1));
+                moraleBonus += (Number(eff.morale) || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
 
                 // 岗位效率 = 基础 × 六维倍率 × 法令修正 × 基石班组修正（按槽位占比汇总）
                 const slots = Number(lvDef.workerSlots) || 0;
@@ -100037,7 +100071,11 @@ function recomputeCampDerived(camp, config, context = {}) {
     camp.moraleBonus = moraleBonus;
 
     for (const lot of Object.values(camp.lots || {})) {
-        lot.unlocked = lot.ring <= unlockedRing;
+        if (lot.zoneId && lot.zoneId !== 'kiln_yard') {
+            lot.unlocked = true;
+        } else {
+            lot.unlocked = lot.ring <= unlockedRing;
+        }
     }
 
     return camp;
@@ -100093,6 +100131,12 @@ function applyBuildStart(camp, config, op, context = {}) {
     if (!bDef) return { ok: false, reason: 'building-not-found', message: `未知建筑：${op.buildingId}` };
     if (bDef.ring !== null && bDef.ring !== undefined && bDef.ring !== lot.ring) {
         return { ok: false, reason: 'building-ring-mismatch', message: `${bDef.name} 只能建造在第 ${bDef.ring} 环` };
+    }
+    if (lot.biome) {
+        const biomeCheck = isBuildingAllowedInBiome(lot.biome, bDef);
+        if (!biomeCheck.ok) {
+            return { ok: false, reason: biomeCheck.reason, message: biomeCheck.message };
+        }
     }
     if (Number.isInteger(bDef.maxCount) && countBuildingInstances(camp, bDef.id) >= bDef.maxCount) {
         return { ok: false, reason: 'building-max-count', message: `${bDef.name} 已达建造上限（${bDef.maxCount}）` };
@@ -100807,6 +100851,7 @@ __igsRegister("src/survival/day-settle.js", function(module, exports, require) {
 //   7. random-events（随机事件）
 // 确定性种子：sessionId|day（派生各阶段子种子），结果完全由重放得出，不落库。
 const { hasCornerstone } = require("src/survival/camp-orders.js");
+const { getBiomeResourceMultiplier } = require("src/survival/zone-biome-rules.js");
 const DAY_SETTLE_ORDER = Object.freeze([
     'build',
     'produce',
@@ -100930,8 +100975,10 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
         if (!prod) continue;
         const effMult = Number.isFinite(lot.efficiencyMult) ? lot.efficiencyMult : 1;
         const mult = Math.max(0, effMult * resourceMult * (1 - moralePenalty));
+        const lotBiome = lot.biome || 'yard';
         for (const [resId, baseAmt] of Object.entries(prod)) {
-            const gain = Math.round(baseAmt * mult * 100) / 100;
+            const biomeMult = getBiomeResourceMultiplier(lotBiome, resId);
+            const gain = Math.round(baseAmt * mult * biomeMult * 100) / 100;
             if (gain <= 0) continue;
             const res = applyResourceDelta(state.camp.resources, resDefs, resId, gain);
             produced[resId] = Math.round(((produced[resId] || 0) + res.delta) * 100) / 100;
@@ -102987,6 +103034,165 @@ __igsDefine(exports, "buildWeightedQuery", () => buildWeightedQuery);
 __igsDefine(exports, "recallCampMemories", () => recallCampMemories);
 __igsDefine(exports, "SALIENCE_LEVELS", () => SALIENCE_LEVELS);
 __igsDefine(exports, "WASTELAND_CONCEPT_SLOTS", () => WASTELAND_CONCEPT_SLOTS);
+});
+__igsRegister("src/survival/zone-biome-rules.js", function(module, exports, require) {
+// 多地形专属设施准入与差异化产出规则库（纯函数、零外部依赖，杜绝循环引用）。
+// 设计参考同行经典方案：
+// - Frostpunk 内环避风枢纽（yard）
+// - State of Decay 2 公路哨卡与电网地标（gate / substation）
+// - Against the Storm + Endzone 肥土农牧与湿润河岸水脉（farm / river）
+// - RimWorld 隘口高坡防线（wall）与 Surviving the Aftermath 工业废车拆解沟（scrapyard）
+function resolveBuildingSemanticKind(buildingId, category = 'facility') {
+    const id = String(buildingId || '').toLowerCase();
+    const cat = String(category || 'facility').toLowerCase();
+    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return 'hearth';
+    if (id.includes('well') || id.includes('water') || id.includes('pump') || id.includes('purif')) return 'well';
+    if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return 'garden';
+    if (id.includes('salvage') || id.includes('lumber') || id.includes('wood') || id.includes('shed') || id.includes('scrap')) return 'salvage';
+    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return 'medical';
+    if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return 'wall';
+    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return 'watchtower';
+    if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return 'tent';
+    if (id.includes('workshop') || id.includes('craft') || id.includes('forge') || id.includes('bench') || id.includes('power') || id.includes('gen') || cat === 'facility') return 'workshop';
+    if (cat === 'production') return 'salvage';
+    return 'workshop';
+}
+
+const KIND_LABELS = Object.freeze({
+    hearth: '核心火塘',
+    tent: '居所帐篷',
+    well: '取水设施',
+    garden: '农耕菜圃',
+    salvage: '拆解/采料棚',
+    medical: '医务救护',
+    wall: '防线围墙',
+    watchtower: '警戒哨塔',
+    workshop: '工坊/能源设施',
+});
+const ZONE_BIOME_RULES = Object.freeze({
+    yard: Object.freeze({
+        biome: 'yard',
+        label: '旧砖窑内院',
+        tagline: '避风核心枢纽 · 全类基础生活设施',
+        allowedKinds: Object.freeze(['hearth', 'tent', 'well', 'garden', 'salvage', 'medical', 'wall', 'watchtower', 'workshop']),
+        resourceMults: Object.freeze({}),
+        defenseMult: 1.0,
+        healMult: 1.0,
+        moraleBonusPerBuilding: 0,
+        traitBadges: Object.freeze(['核心枢纽 · 全类起手设施', '基准产出 ×1.0']),
+        allowHint: '避风内院可修建全部基础生活、医疗、水粮与初期工事；外扩专精地形可获更高专项产出。',
+    }),
+    gate: Object.freeze({
+        biome: 'gate',
+        label: '荒原公路口',
+        tagline: '前哨哨卡与残骸公路 · 警戒与路边拆拾',
+        allowedKinds: Object.freeze(['wall', 'watchtower', 'salvage', 'workshop', 'medical']),
+        resourceMults: Object.freeze({ scrap: 1.25, wood: 1.1 }),
+        defenseMult: 1.25,
+        healMult: 1.0,
+        moraleBonusPerBuilding: 0,
+        traitBadges: Object.freeze(['防御 +25%', '废铁 +25%', '禁建农田/水井/帐篷']),
+        allowHint: '硬质残破柏油路：适合哨塔、路障围墙、拆料整备与前沿急救；无法开垦菜圃或掘井。',
+    }),
+    farm: Object.freeze({
+        biome: 'farm',
+        label: '向阳农牧坡',
+        tagline: '疏松向阳肥土 · 废土农牧口粮命脉',
+        allowedKinds: Object.freeze(['garden', 'well', 'tent', 'medical']),
+        resourceMults: Object.freeze({ food: 1.4, water: 1.1 }),
+        defenseMult: 0.85,
+        healMult: 1.1,
+        moraleBonusPerBuilding: 1,
+        traitBadges: Object.freeze(['口粮 +40%', '净水 +10%', '禁建重工事/工坊']),
+        allowHint: '向阳缓坡沃土：极适合菜圃、水井与农牧棚舍，口粮大增产；土质松软不可修建围墙、哨塔或重工坊。',
+    }),
+    wall: Object.freeze({
+        biome: 'wall',
+        label: '高坡外墙防线',
+        tagline: '制高堑壕土坡 · 正面铁壁防线',
+        allowedKinds: Object.freeze(['wall', 'watchtower', 'workshop', 'medical']),
+        resourceMults: Object.freeze({ scrap: 1.15, wood: 1.15 }),
+        defenseMult: 1.4,
+        healMult: 1.0,
+        moraleBonusPerBuilding: 0,
+        traitBadges: Object.freeze(['防御 +40%', '修械产出 +15%', '禁建农田/水井/帐篷']),
+        allowHint: '高坡坚硬砾石地基：围墙与哨塔防御收益 +40%，适合配套修械工坊与战地急救；不适合耕种或居住。',
+    }),
+    scrapyard: Object.freeze({
+        biome: 'scrapyard',
+        label: '工业废车场',
+        tagline: '钢架车骸拆解沟 · 废铁木材与零件圣地',
+        allowedKinds: Object.freeze(['salvage', 'workshop', 'wall', 'watchtower']),
+        resourceMults: Object.freeze({ scrap: 1.5, wood: 1.25, power: 1.2 }),
+        defenseMult: 1.1,
+        healMult: 0.9,
+        moraleBonusPerBuilding: 0,
+        traitBadges: Object.freeze(['废铁 +50%', '木材 +25%', '电力 +20%']),
+        allowHint: '遍地报废卡车与钢梁：拆解棚与工坊产出暴涨；油污锈蚀严重，不可修建菜圃、帐篷或医务站。',
+    }),
+    river: Object.freeze({
+        biome: 'river',
+        label: '地下水脉河滩',
+        tagline: '浅溪淤泥冲积滩 · 净水与湿润沃土核心',
+        allowedKinds: Object.freeze(['well', 'garden', 'salvage']),
+        resourceMults: Object.freeze({ water: 1.5, food: 1.25, wood: 1.1 }),
+        defenseMult: 0.85,
+        healMult: 1.0,
+        moraleBonusPerBuilding: 0,
+        traitBadges: Object.freeze(['净水 +50%', '口粮 +25%', '禁建重防/住棚']),
+        allowHint: '贴近地下水脉与冲积肥泥：水井产出 +50%、菜圃 +25%；河滩低洼湿滑，不可架设围墙、哨塔或帐篷。',
+    }),
+    substation: Object.freeze({
+        biome: 'substation',
+        label: '废弃变电站基座',
+        tagline: '高压钢筋混凝土台座 · 后期能源与重防核心',
+        allowedKinds: Object.freeze(['workshop', 'salvage', 'watchtower', 'wall']),
+        resourceMults: Object.freeze({ power: 1.6, scrap: 1.25 }),
+        defenseMult: 1.25,
+        healMult: 1.0,
+        moraleBonusPerBuilding: 0,
+        traitBadges: Object.freeze(['电力 +60%', '废铁 +25%', '防御 +25%']),
+        allowHint: '坚固钢筋水泥配电地基：工坊/电力设施产出 +60%、工事防御 +25%；全硬质水泥面无法掘井或种菜。',
+    }),
+});
+function getZoneBiomeRule(biome = 'yard') {
+    const key = String(biome || 'yard').trim().toLowerCase();
+    return ZONE_BIOME_RULES[key] || ZONE_BIOME_RULES.yard;
+}
+function isBuildingAllowedInBiome(biome = 'yard', bDef = null) {
+    if (!bDef) return { ok: true, kind: 'workshop', rule: getZoneBiomeRule(biome) };
+    const rule = getZoneBiomeRule(biome);
+    const kind = resolveBuildingSemanticKind(bDef.id, bDef.category);
+    if (rule.allowedKinds.includes(kind)) {
+        return { ok: true, kind, rule };
+    }
+    const kindName = KIND_LABELS[kind] || bDef.name || kind;
+    return {
+        ok: false,
+        reason: 'building-biome-disallowed',
+        kind,
+        rule,
+        message: `「${rule.label}」地形不适合修建${kindName}（${rule.allowHint}）`,
+    };
+}
+function getBiomeResourceMultiplier(biome = 'yard', resId = '') {
+    const rule = getZoneBiomeRule(biome);
+    const key = String(resId || '').trim().toLowerCase();
+    const normalized = key === 'meds' ? 'medicine' : key;
+    const m = rule.resourceMults?.[key] ?? rule.resourceMults?.[normalized];
+    return Number.isFinite(Number(m)) ? Number(m) : 1;
+}
+function formatBiomeTraitSummary(biome = 'yard') {
+    const rule = getZoneBiomeRule(biome);
+    return `${rule.label} · ${(rule.traitBadges || []).join(' · ')}`;
+}
+
+__igsDefine(exports, "resolveBuildingSemanticKind", () => resolveBuildingSemanticKind);
+__igsDefine(exports, "getZoneBiomeRule", () => getZoneBiomeRule);
+__igsDefine(exports, "isBuildingAllowedInBiome", () => isBuildingAllowedInBiome);
+__igsDefine(exports, "getBiomeResourceMultiplier", () => getBiomeResourceMultiplier);
+__igsDefine(exports, "formatBiomeTraitSummary", () => formatBiomeTraitSummary);
+__igsDefine(exports, "ZONE_BIOME_RULES", () => ZONE_BIOME_RULES);
 });
 __igsRegister("src/survival/edict-raid-engine.js", function(module, exports, require) {
 // 生存版法令与袭击引擎（计划第 19 节 P5，纯函数）：
@@ -109720,7 +109926,7 @@ function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_MS) {
     const totalSlotsNow = Number(state?.clock?.totalSlots) || 0;
     for (const exp of Object.values(state?.expeditions?.byId || {})) {
         if (!exp || exp.status !== 'active' || exp.mode !== 'delegated') continue;
-        const dueSlot = Number(exp.dueTotalSlots);
+        const dueSlot = Number.isFinite(Number(exp.etaSlot)) ? Number(exp.etaSlot) : Number(exp.dueTotalSlots);
         const remSlots = Number.isFinite(dueSlot)
             ? Math.max(1, dueSlot - totalSlotsNow)
             : Math.max(1, Number(exp.travelSlots) || 2);
@@ -109740,7 +109946,7 @@ function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_MS) {
 }
 
 // 核心计算：给定上次 UTC 锚点与当前国际校准 UTC 时间，计算应推进的游戏时段、段内进度与完工项
-// 铁律：无活跃项目 → 0 推进；全部项目完工 或 威胁倒计时归零 → 立即停表截断！
+// 铁律：主角带队外出探险期间停表锁定（仅随探险剧情推进时间）；无活跃项目 → 0 推进；全部项目完工或威胁归零 → 停表！
 function computeSyncedRealtimeAdvance({
     state,
     anchorUtcMs,
@@ -109750,6 +109956,26 @@ function computeSyncedRealtimeAdvance({
 } = {}) {
     const cleanDayMs = clampRealtimeDayMs(dayMs);
     const slotMs = cleanDayMs / SLOTS_PER_DAY;
+    const hasActiveLedExpedition = Object.values(state?.expeditions?.byId || {}).some(
+        (e) => e && e.status === 'active' && e.mode === 'led',
+    );
+    if (hasActiveLedExpedition) {
+        return {
+            active: false,
+            pausedByLeadExpedition: true,
+            runningCount: 0,
+            tasks: [],
+            rawElapsedMs: 0,
+            effectiveElapsedMs: 0,
+            advanceSlots: 0,
+            nextSubSlotMs: 0,
+            subSlotRatio: 0,
+            completedQueueJobs: [],
+            stoppedBy: 'lead-expedition',
+            slotMs,
+            dayMs: cleanDayMs,
+        };
+    }
     const tasks = listActiveRealtimeProjects(state, cleanDayMs);
 
     if (!tasks.length) {
@@ -110926,6 +111152,15 @@ function applyExpeditionDepart(state, config, op, ctx = {}) {
         expId: op.expId,
         destId: dest.id,
         destName: dest.name,
+        destDescription: String(dest.description || '').trim(),
+        questId: dest.questId || null,
+        questTitle: String(dest.questTitle || '').trim(),
+        questKind: String(dest.questKind || '').trim(),
+        questShortLabel: String(dest.questShortLabel || '').trim(),
+        victimName: String(dest.victimName || '').trim(),
+        questSummary: String(dest.questSummary || '').trim(),
+        questClues: Array.isArray(dest.cluesLog) ? dest.cluesLog.slice(0, 6) : [],
+        isQuestRescue: Boolean(dest.isQuestRescue || dest.questId),
         leader: op.leader,
         squad,
         mode: isDelegated ? 'delegated' : 'led',
@@ -110935,6 +111170,7 @@ function applyExpeditionDepart(state, config, op, ctx = {}) {
         departedOrdinal: Number.isInteger(ctx.ordinal) ? ctx.ordinal : 0,
         lastStoryTurnId: null,
         storyTurns: 0,
+        elapsedSlots: 0,
         departedSlot: nowSlot,
         etaSlot,
         travelSlots: Math.max(1, dest.travelSlots || 1),
@@ -111080,13 +111316,34 @@ function applyCombatReportOp(state, config, op, ctx = {}) {
         }
     }
 
-    // 2) 若 combatId 命中任何活跃探索的 enemy 节点，推进节点并发放战利品
+    // 2) 若 combatId 命中任何活跃探索的 enemy 节点（或正文触发的 story_ 遭遇），推进节点并发放战利品
     let matchedExp = null;
     for (const exp of Object.values(state.expeditions?.byId || {})) {
         if (exp.status !== 'active') continue;
         const node = exp.nodes[exp.currentNodeIndex];
-        if (!node || node.kind !== 'enemy' || node.combatId !== op.combatId) continue;
+        const isPlannedMatch = Boolean(node && node.kind === 'enemy' && node.combatId === op.combatId);
+        const isStoryCombatMatch = Boolean(
+            !isPlannedMatch
+            && exp.mode === 'led'
+            && String(op.combatId || '').startsWith('story_'),
+        );
+        if (!isPlannedMatch && !isStoryCombatMatch) continue;
         matchedExp = exp;
+        if (isStoryCombatMatch) {
+            exp.lastStoryCombatId = op.combatId;
+            if (exp.pendingEncounter && exp.pendingEncounter.combatId === op.combatId) {
+                exp.pendingEncounter = null;
+            }
+            if (!state.pendingBriefLines) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(
+                op.outcome === 'victory'
+                    ? `在${exp.destName}的遭遇战中击溃敌军（战报 ${op.reportId}），小队继续推进任务。`
+                    : (op.outcome === 'flee'
+                        ? `在${exp.destName}与敌交锋后及时脱身撤出险境（战报 ${op.reportId}）。`
+                        : `在${exp.destName}的遭遇战中受挫（战报 ${op.reportId}），亟需整顿或撤离。`),
+            );
+            break;
+        }
         node.resolved = true;
         node.outcome = op.outcome;
         node.reportId = op.reportId;
@@ -111242,7 +111499,9 @@ function applyExpeditionReturnOp(state, config, op, { getAbilityScore = null } =
 
 function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', returnNote = '', bonusLoot = null } = {}) {
     const resDefs = getResourceDefsMap(config);
-    const dest = (config?.destinations || []).find((d) => d.id === exp.destId);
+    const dest = (config?.destinations || []).find((d) => d.id === exp.destId)
+        || listUnlockedQuestDestinations(state).find((d) => d.id === exp.destId)
+        || null;
     const settledLoot = {};
 
     if (bonusLoot && typeof bonusLoot === 'object') {
@@ -111310,8 +111569,55 @@ function applyBodyExpeditionReturnTags(state, config, tags) {
     return { settled };
 }
 
-// 7. 为主角带队探险构造严格上下文隔离的 <surv-turn> 简报（绝不混入据点内其他事件/留守人员/其他小队上下文）
-function formatExpeditionScopedBrief(state, expedition, config = {}, maxLen = 520) {
+// 解析某次探险关联的跨区调查/营救/追猎任务目标与已获线索（同时兼容老档运行时回查 state.quests）
+function resolveExpeditionQuestContext(state = null, expedition = null, dest = null) {
+    const questsById = state?.quests?.byId || {};
+    const matchedQuest = (expedition?.questId && questsById[expedition.questId])
+        || (dest?.questId && questsById[dest.questId])
+        || Object.values(questsById).find(
+            (q) => q && q.expeditionDest?.id && (q.expeditionDest.id === expedition?.destId || q.expeditionDest.id === dest?.id),
+        )
+        || null;
+
+    const isQuest = Boolean(
+        matchedQuest
+        || expedition?.isQuestRescue
+        || expedition?.questId
+        || dest?.isQuestRescue
+        || dest?.questId
+        || /^\[(搜救|营救|追猎|截停|电波)\]/.test(String(expedition?.destName || dest?.name || '')),
+    );
+    const questTitle = String(matchedQuest?.title || expedition?.questTitle || dest?.questTitle || '').trim();
+    const questShortLabel = String(matchedQuest?.shortLabel || expedition?.questShortLabel || dest?.questShortLabel || (isQuest ? '营救/调查' : '')).trim();
+    const victimName = String(matchedQuest?.victimName || expedition?.victimName || dest?.victimName || '').trim();
+    const questSummary = String(matchedQuest?.summary || expedition?.questSummary || dest?.questSummary || '').trim();
+    const destDescription = String(dest?.description || expedition?.destDescription || matchedQuest?.expeditionDest?.description || '').trim();
+    const completedStepClues = matchedQuest && Array.isArray(matchedQuest.steps)
+        ? matchedQuest.steps.filter((s) => s && s.completed && s.discoveryText).map((s) => String(s.discoveryText).trim())
+        : [];
+    const rawClues = (Array.isArray(expedition?.questClues) && expedition.questClues.length)
+        ? expedition.questClues
+        : (Array.isArray(dest?.cluesLog) && dest.cluesLog.length
+            ? dest.cluesLog
+            : (Array.isArray(matchedQuest?.cluesLog) && matchedQuest.cluesLog.length ? matchedQuest.cluesLog : completedStepClues));
+    const clues = rawClues.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 5);
+    const deadlineDay = Number(matchedQuest?.deadlineDay) || null;
+
+    return {
+        isQuest,
+        questId: matchedQuest?.id || expedition?.questId || dest?.questId || null,
+        questTitle,
+        questShortLabel,
+        victimName,
+        questSummary,
+        destDescription,
+        clues,
+        deadlineDay,
+    };
+}
+
+// 7. 为主角带队探险构造严格上下文隔离的 <surv-turn> 简报（绝不混入据点内其他事件/留守人员/其他小队上下文，但完整携带任务目标！）
+function formatExpeditionScopedBrief(state, expedition, config = {}, maxLen = 580) {
     if (!expedition) return '';
     const day = state?.clock?.day || 1;
     const slotName = state?.clock?.slotName || '白天';
@@ -111320,6 +111626,7 @@ function formatExpeditionScopedBrief(state, expedition, config = {}, maxLen = 52
         || listUnlockedQuestDestinations(state).find((d) => d.id === expedition.destId)
         || null;
     const destName = dest?.name || expedition.destName || '外部废墟';
+    const questCtx = resolveExpeditionQuestContext(state, expedition, dest);
     const squadIds = Array.from(new Set((Array.isArray(expedition.squad) ? expedition.squad : ['lead']).filter(Boolean)));
     const squadMembers = squadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });
     const count = squadMembers.length;
@@ -111327,20 +111634,35 @@ function formatExpeditionScopedBrief(state, expedition, config = {}, maxLen = 52
     const rosterText = squadMembers
         .map((s) => `${s.name || s.id}(${s.roleTitle || (s.id === 'lead' ? '主角' : '队员')})`)
         .join('、');
+    const elapsedSlots = Number(expedition.elapsedSlots) || 0;
+    const elapsedHours = elapsedSlots * 6;
 
     const parts = [
-        `【外部探险独立上下文】当前时间：第 ${day} 天${slotName}`,
+        `【外部探险独立上下文】当前时间：第 ${day} 天${slotName}${elapsedHours > 0 ? `（已离营 ${elapsedHours} 小时）` : ''}`,
         `目的地：「${destName}」（任务 ${expedition.expId}，危险度 ${dest?.danger || expedition.danger || 'normal'}）`,
+    ];
+    if (questCtx.isQuest || questCtx.questTitle || questCtx.questSummary) {
+        const missionBits = [
+            questCtx.questTitle ? `核心任务「${questCtx.questTitle}」` : '专项营救/调查任务',
+            questCtx.victimName ? `目标对象：${questCtx.victimName}` : '',
+            questCtx.questSummary ? `起因：${questCtx.questSummary.slice(0, 80)}` : '',
+            questCtx.clues.length ? `已知线索：${questCtx.clues[questCtx.clues.length - 1].slice(0, 90)}` : '',
+        ].filter(Boolean);
+        parts.push(`★出征任务目标（必须围绕展开）：${missionBits.join('｜')}`);
+    } else if (questCtx.destDescription) {
+        parts.push(`探险目标：${questCtx.destDescription.slice(0, 80)}`);
+    }
+    parts.push(
         count <= 1
             ? `实际参与人数：共 1 人（仅主角「${lead?.name || '主角'}」独行，无其他同行队友）`
             : `实际参与人数：共 ${count} 人（仅以下成员在场：${rosterText}）`,
-    ];
-    if (lead?.appearance) parts.push(`主角外貌：${lead.appearance}`);
+    );
+    if (lead?.appearance) parts.push(`主角外貌：${lead.appearance.slice(0, 60)}`);
     const squadWounds = squadMembers
         .filter((s) => Array.isArray(s.wounds) && s.wounds.length > 0)
         .map((s) => `${s.name}:${s.wounds.map((w) => w.label || w).join('/')}`);
     if (squadWounds.length) parts.push(`队员伤势：${squadWounds.join('；')}`);
-    const meds = Number(state?.camp?.resources?.medicine) || 0;
+    const meds = Number(state?.camp?.resources?.medicine ?? state?.camp?.resources?.meds) || 0;
     parts.push(`随队便携急救药：${Math.min(3, Math.max(0, meds))} 份`);
     parts.push('严格隔离：本轮仅写本次探险与上述在场成员，禁止引入据点内其他突发事件或留守人员上下文');
 
@@ -111348,19 +111670,21 @@ function formatExpeditionScopedBrief(state, expedition, config = {}, maxLen = 52
     return text.length > maxLen ? text.slice(0, maxLen) : text;
 }
 
-// 8. 构建主角带队探险出发 & 后续指挥正文提示词（精确声明参与人数 + 严格上下文隔离 + 每轮正常填表）
+// 8. 构建主角带队探险出发 & 后续指挥正文提示词（精确声明参与人数 + 强制任务目标锁定 + 严格上下文隔离 + 探险耗时推进）
 function buildLedExpeditionDepartPrompt({
     expedition,
     squadMembers = [],
     dest = null,
     camp = {},
     clock = {},
+    state = null,
     recalledChroniclesPrompt = '',
 } = {}) {
     const campName = camp?.name || '据点';
     const day = clock?.day || 1;
     const slotName = clock?.slotName || '白天';
     const destName = dest?.name || expedition?.destName || '周边废墟';
+    const questCtx = resolveExpeditionQuestContext(state, expedition, dest);
     const normalizedMembers = [];
     const seen = new Set();
     for (const raw of Array.isArray(squadMembers) ? squadMembers : []) {
@@ -111380,24 +111704,48 @@ function buildLedExpeditionDepartPrompt({
         })
         .join('\n');
 
+    const missionBriefInline = questCtx.questTitle
+        ? `为了执行「${questCtx.questTitle}」${questCtx.victimName ? `（搜寻/营救对象：${questCtx.victimName}）` : ''}紧急任务，`
+        : '';
+
     const introLine = count <= 1
-        ? `我独自一人从「${campName}」出发，前往「${destName}」展开实地探险。`
-        : `我在「${campName}」集结共 ${count} 人小队（我带队，同行：${companions.map((s) => s.name || s.id).join('、')}）出发，前往「${destName}」展开实地探险。`;
+        ? `${missionBriefInline}我独自一人从「${campName}」出发，前往「${destName}」展开实地行动。`
+        : `${missionBriefInline}我在「${campName}」集结共 ${count} 人小队（我带队，同行：${companions.map((s) => s.name || s.id).join('、')}）出发，前往「${destName}」展开实地行动。`;
 
     const rosterHeader = count <= 1
         ? `本次出征实际参与人数：共 1 人（仅主角「${lead.name || '主角'}」1 人独行，没有任何同行队友，严禁虚构其他同伴随行）：`
         : `本次出征实际参与人数：共 ${count} 人（含主角在内严格仅以下 ${count} 人在场，其他留守据点的幸存者均未随行）：`;
+
+    const missionBlockLines = [];
+    if (questCtx.isQuest || questCtx.questTitle || questCtx.questSummary) {
+        missionBlockLines.push(`【本次出征核心任务目标（全队对话与行动必须始终紧扣此目标，严禁忘记此行目的！）】`);
+        if (questCtx.questTitle) {
+            missionBlockLines.push(`- 任务名称：${questCtx.questTitle}${questCtx.questShortLabel ? `（${questCtx.questShortLabel}）` : ''}${questCtx.victimName ? `｜关键对象：${questCtx.victimName}` : ''}`);
+        }
+        if (questCtx.questSummary) {
+            missionBlockLines.push(`- 事态起因：${questCtx.questSummary}`);
+        }
+        if (questCtx.destDescription) {
+            missionBlockLines.push(`- 现场情报：${questCtx.destDescription}`);
+        }
+        if (questCtx.clues.length) {
+            missionBlockLines.push(`- 出发前已在营地查明的前置线索：\n  ${questCtx.clues.map((c, idx) => `${idx + 1}) ${c}`).join('\n  ')}`);
+        }
+        missionBlockLines.push(`- 叙事硬要求：同行成员在途中与抵达现场后，必须围绕上述线索与营救/调查目标展开讨论、勘查与搜寻，绝不可写得像漫无目的的普通拾荒！`);
+    } else if (questCtx.destDescription) {
+        missionBlockLines.push(`地点特征与探险目的：${questCtx.destDescription}`);
+    }
 
     return [
         introLine,
         '',
         `[主角带队探险 · 出发 · 第 ${day} 天 ${slotName}]`,
         `任务编号：${expedition?.expId || ''}｜目的地：${destName}（危险度：${dest?.danger || 'low'}）`,
-        dest?.description ? `地点特征：${dest.description}` : '',
+        ...missionBlockLines,
         `${rosterHeader}\n${memberLines}`,
         String(recalledChroniclesPrompt || '').trim(),
         `上下文隔离规则：本轮只聚焦本次「${destName}」外部探险本身与上述 ${count} 名实际参与人员的行动；不要带入或混写据点内其他突发事件、其他小队探险或留守营地人员的无关剧情。`,
-        `输出规则：本轮只写小队抵达并展开初步探索时遇到的局面，在关键抉择处收尾等待营长下一步指令；**除非小队已经决定返回且成功抵达据点，否则不要输出 [surv:exp-return|...]**。凡同伴开口均用 [igs-char:角色全名|表情|对白]。若中途获得/消耗物资按实际附 [surv:res|资源|±数量|原因]；若爆发战斗可附 [igs-combat-start|遭遇名|敌人名×数量|normal]；仅当最终成功返回据点时才附 [surv:exp-return|${expedition?.expId || 'exp'}|返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]。`,
+        `输出规则：本轮只写小队抵达并展开初步搜寻/探索时遇到的局面，在关键抉择处收尾等待营长下一步指令；**除非小队已经决定返回且成功抵达据点，否则不要输出 [surv:exp-return|...]**。凡同伴开口均用 [igs-char:角色全名|表情|对白]。请按本次赶路与探查实际耗时在文末附 [surv:time|+1段|赶路与初步勘查]（每段=6小时，长途或鏖战可写 +2段）。若中途获得/消耗物资按实际附 [surv:res|资源|±数量|原因]；若现场明确爆发敌对冲突需要交战，请在文末附 [igs-combat-start|遭遇名|敌人名×数量|normal]（玩家看完本轮剧情后会弹窗确认进入战斗）；仅当最终成功返回据点时才附 [surv:exp-return|${expedition?.expId || 'exp'}|返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]。`,
     ].filter(Boolean).join('\n');
 }
 function buildLedExpeditionCommandPrompt({
@@ -111406,12 +111754,15 @@ function buildLedExpeditionCommandPrompt({
     commandText = '',
     camp = {},
     clock = {},
+    state = null,
+    dest = null,
     recalledChroniclesPrompt = '',
 } = {}) {
     const campName = camp?.name || '据点';
     const day = clock?.day || 1;
     const slotName = clock?.slotName || '白天';
-    const destName = expedition?.destName || '废墟';
+    const destName = expedition?.destName || dest?.name || '废墟';
+    const questCtx = resolveExpeditionQuestContext(state, expedition, dest);
     const normalizedMembers = [];
     const seen = new Set();
     for (const raw of Array.isArray(squadMembers) ? squadMembers : []) {
@@ -111426,15 +111777,33 @@ function buildLedExpeditionCommandPrompt({
     const rosterSpec = count <= 1
         ? `实际在场人数：共 1 人（仅主角「${names}」独行，无其他同行队友）`
         : `实际在场人数：共 ${count} 人（仅限：${names}，其他留守人员不在现场）`;
+    const elapsedSlots = Number(expedition?.elapsedSlots) || 0;
+    const elapsedText = elapsedSlots > 0 ? `｜已离营耗时：${elapsedSlots * 6} 小时` : '';
+
+    const missionBlockLines = [];
+    if (questCtx.isQuest || questCtx.questTitle || questCtx.questSummary) {
+        missionBlockLines.push(`【本次出征核心任务目标（持续锁定，严禁偏题或遗忘！）】`);
+        if (questCtx.questTitle) {
+            missionBlockLines.push(`- 正在执行：${questCtx.questTitle}${questCtx.victimName ? `（核心目标：${questCtx.victimName}）` : ''}`);
+        }
+        if (questCtx.questSummary) missionBlockLines.push(`- 事态起因：${questCtx.questSummary}`);
+        if (questCtx.destDescription) missionBlockLines.push(`- 地点现场：${questCtx.destDescription}`);
+        if (questCtx.clues.length) {
+            missionBlockLines.push(`- 已知线索摘要：${questCtx.clues.slice(-3).join('；')}`);
+        }
+    } else if (questCtx.destDescription) {
+        missionBlockLines.push(`地点特征：${questCtx.destDescription}`);
+    }
 
     return [
-        String(commandText || '').trim() || `我指挥小队继续谨慎探索「${destName}」。`,
+        String(commandText || '').trim() || `我指挥小队继续谨慎推进「${destName}」任务。`,
         '',
         `[主角带队探险 · 指挥推进 · 第 ${day} 天 ${slotName}]`,
-        `任务编号：${expedition?.expId || ''}｜当前所在外部地点：${destName}（尚未返回「${campName}」）｜${rosterSpec}`,
+        `任务编号：${expedition?.expId || ''}｜当前所在外部地点：${destName}（尚未返回「${campName}」）${elapsedText}｜${rosterSpec}`,
+        ...missionBlockLines,
         String(recalledChroniclesPrompt || '').trim(),
-        `强空间锁定与上下文隔离：本轮剧情必须发生在「${destName}」现场（[igs-scene:${destName}|${slotName}|...]），严禁在未撤离前突然切回「${campName}」描写留守营地人员或营地杂事！严格限定上述 ${count} 人在场。`,
-        `输出规则：承接上一轮探险局势执行营长指令；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
+        `强空间锁定与上下文隔离：本轮剧情必须发生在「${destName}」现场（[igs-scene:${destName}|${slotName}|...]），严禁在未撤离前突然切回「${campName}」描写留守营地人员或营地杂事！严格限定上述 ${count} 人在场，所有对话与动作须紧扣上述任务目标。`,
+        `输出规则：承接上一轮探险局势执行营长指令；请按本轮搜寻/交锋/跋涉实际耗时在文末附 [surv:time|+1段|原因]（每段=6小时，耗时较长可写 +2段），基地时间将严格随探险耗时同步流逝。若现场爆发需要进入战斗的敌对冲突，请附 [igs-combat-start|遭遇名|敌人名×数量|normal]；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
     ].filter(Boolean).join('\n');
 }
 
@@ -111449,6 +111818,7 @@ __igsDefine(exports, "settleSingleDelegatedExpedition", () => settleSingleDelega
 __igsDefine(exports, "settleDueDelegatedExpeditions", () => settleDueDelegatedExpeditions);
 __igsDefine(exports, "applyExpeditionReturnOp", () => applyExpeditionReturnOp);
 __igsDefine(exports, "applyBodyExpeditionReturnTags", () => applyBodyExpeditionReturnTags);
+__igsDefine(exports, "resolveExpeditionQuestContext", () => resolveExpeditionQuestContext);
 __igsDefine(exports, "formatExpeditionScopedBrief", () => formatExpeditionScopedBrief);
 __igsDefine(exports, "buildLedExpeditionDepartPrompt", () => buildLedExpeditionDepartPrompt);
 __igsDefine(exports, "buildLedExpeditionCommandPrompt", () => buildLedExpeditionCommandPrompt);
@@ -112056,10 +112426,19 @@ function listUnlockedQuestDestinations(state) {
         const q = quests.byId[id];
         if (!q || q.status !== 'expedition_unlocked' || !q.expeditionDest) continue;
         const remainDays = Math.max(0, (Number(q.deadlineDay) || curDay) - curDay);
+        const completedSteps = (Array.isArray(q.steps) ? q.steps : [])
+            .filter((s) => s && s.completed)
+            .map((s) => String(s.discoveryText || '').trim())
+            .filter(Boolean);
         out.push({
             ...q.expeditionDest,
             questId: q.id,
             questTitle: q.title,
+            questKind: q.kind || 'missing_person',
+            questShortLabel: q.shortLabel || '搜救',
+            victimName: q.victimName || '',
+            questSummary: q.summary || '',
+            cluesLog: Array.isArray(q.cluesLog) && q.cluesLog.length ? q.cluesLog.slice() : completedSteps,
             remainDays,
             urgent: remainDays <= 1,
         });
@@ -112153,6 +112532,8 @@ __igsRegister("src/survival/zone-map-engine.js", function(module, exports, requi
 // 2. 向后兼容：原有存档的所有地块（lot-core / lot-1a..2b）默认归属 kiln_yard，既有测试与旧存档零破坏；
 // 3. 每个分区自带双态视觉元数据（油画实景 / 布防图纸底图键）、可行走区边界、路标坐标与分区专属地块模板。
 const { deductResources, hasEnoughResources } = require("src/survival/camp-engine.js");
+const __igsReExportSource1 = require("src/survival/zone-biome-rules.js");
+__igsReExport(exports, __igsReExportSource1, [["ZONE_BIOME_RULES","ZONE_BIOME_RULES"],["resolveBuildingSemanticKind","resolveBuildingSemanticKind"],["getZoneBiomeRule","getZoneBiomeRule"],["isBuildingAllowedInBiome","isBuildingAllowedInBiome"],["getBiomeResourceMultiplier","getBiomeResourceMultiplier"],["formatBiomeTraitSummary","formatBiomeTraitSummary"]]);
 const EXTERNAL_EXPEDITION_ZONE_ID = '__expedition__';
 
 const OPPOSITE_EDGE = Object.freeze({
@@ -112280,14 +112661,84 @@ const ZONE_BIOME_PRESETS = Object.freeze({
             { id: 'gate-n', x: 52, y: 34 },
         ],
         lotCoordsOil: [
-            { xPct: 29, yPct: 52 },
-            { xPct: 72, yPct: 50 },
-            { xPct: 34, yPct: 70 },
+            { xPct: 24, yPct: 48 },
+            { xPct: 76, yPct: 48 },
+            { xPct: 26, yPct: 68 },
         ],
         lotCoordsDesk: [
-            { xPct: 37, yPct: 50 },
-            { xPct: 64, yPct: 48 },
-            { xPct: 40, yPct: 68 },
+            { xPct: 25, yPct: 48 },
+            { xPct: 75, yPct: 48 },
+            { xPct: 27, yPct: 68 },
+        ],
+    },
+    scrapyard: {
+        biome: 'scrapyard',
+        oilArtKey: 'zoneScrapyardOil',
+        oilNightArtKey: 'zoneScrapyardOil',
+        deskArtKey: 'zoneScrapyardDesk',
+        walkBounds: { minX: 16, maxX: 84, minY: 26, maxY: 78 },
+        waypoints: [
+            { id: 'scrap-c', x: 50, y: 52 },
+            { id: 'scrap-w', x: 30, y: 50 },
+            { id: 'scrap-e', x: 70, y: 50 },
+            { id: 'scrap-n', x: 50, y: 34 },
+            { id: 'scrap-s', x: 48, y: 68 },
+        ],
+        lotCoordsOil: [
+            { xPct: 30, yPct: 44 },
+            { xPct: 70, yPct: 44 },
+            { xPct: 50, yPct: 66 },
+        ],
+        lotCoordsDesk: [
+            { xPct: 31, yPct: 44 },
+            { xPct: 69, yPct: 44 },
+            { xPct: 50, yPct: 66 },
+        ],
+    },
+    river: {
+        biome: 'river',
+        oilArtKey: 'zoneRiverOil',
+        oilNightArtKey: 'zoneRiverOil',
+        deskArtKey: 'zoneRiverDesk',
+        walkBounds: { minX: 14, maxX: 86, minY: 32, maxY: 82 },
+        waypoints: [
+            { id: 'riv-c', x: 50, y: 56 },
+            { id: 'riv-w', x: 28, y: 58 },
+            { id: 'riv-e', x: 74, y: 54 },
+            { id: 'riv-s', x: 52, y: 74 },
+        ],
+        lotCoordsOil: [
+            { xPct: 30, yPct: 48 },
+            { xPct: 70, yPct: 46 },
+            { xPct: 52, yPct: 68 },
+        ],
+        lotCoordsDesk: [
+            { xPct: 31, yPct: 48 },
+            { xPct: 69, yPct: 46 },
+            { xPct: 52, yPct: 68 },
+        ],
+    },
+    substation: {
+        biome: 'substation',
+        oilArtKey: 'zoneSubstationOil',
+        oilNightArtKey: 'zoneSubstationOil',
+        deskArtKey: 'zoneSubstationDesk',
+        walkBounds: { minX: 18, maxX: 84, minY: 26, maxY: 80 },
+        waypoints: [
+            { id: 'sub-c', x: 52, y: 52 },
+            { id: 'sub-nw', x: 38, y: 40 },
+            { id: 'sub-ne', x: 68, y: 40 },
+            { id: 'sub-s', x: 54, y: 68 },
+        ],
+        lotCoordsOil: [
+            { xPct: 34, yPct: 46 },
+            { xPct: 68, yPct: 44 },
+            { xPct: 52, yPct: 68 },
+        ],
+        lotCoordsDesk: [
+            { xPct: 35, yPct: 46 },
+            { xPct: 67, yPct: 44 },
+            { xPct: 52, yPct: 68 },
         ],
     },
 });
@@ -112327,8 +112778,8 @@ const BUILTIN_ZONE_CATALOG = Object.freeze([
             { toZoneId: 'kiln_yard', edge: 'south', x: 50, y: 85, spawnX: 62, spawnY: 28 },
         ],
         zoneLots: [
-            { id: 'z-gate-1', ring: 1, label: '北门哨卡位', xOil: 29, yOil: 52, xDesk: 37, yDesk: 50 },
-            { id: 'z-gate-2', ring: 2, label: '路障掩体位', xOil: 72, yOil: 50, xDesk: 64, yDesk: 48 },
+            { id: 'z-gate-1', ring: 1, label: '北门哨卡位', xOil: 23, yOil: 50, xDesk: 24, yDesk: 50 },
+            { id: 'z-gate-2', ring: 2, label: '路障掩体位', xOil: 77, yOil: 50, xDesk: 76, yDesk: 50 },
         ],
     },
     {
@@ -112372,52 +112823,52 @@ const BUILTIN_ZONE_CATALOG = Object.freeze([
             { toZoneId: 'substation_ruin', edge: 'south', x: 52, y: 85, spawnX: 50, spawnY: 22 },
         ],
         zoneLots: [
-            { id: 'z-wall-1', ring: 2, label: '南防堡垒位', xOil: 30, yOil: 48, xDesk: 38, yDesk: 47 },
-            { id: 'z-wall-2', ring: 2, label: '南坡哨位', xOil: 70, yOil: 48, xDesk: 65, yDesk: 47 },
-            { id: 'z-wall-3', ring: 2, label: '工防修械位', xOil: 50, yOil: 63, xDesk: 52, yDesk: 65 },
+            { id: 'z-wall-1', ring: 2, label: '南防堡垒位', xOil: 25, yOil: 44, xDesk: 26, yDesk: 44 },
+            { id: 'z-wall-2', ring: 2, label: '南坡哨位', xOil: 74, yOil: 42, xDesk: 73, yDesk: 42 },
+            { id: 'z-wall-3', ring: 2, label: '工防修械位', xOil: 52, yOil: 56, xDesk: 52, yDesk: 56 },
         ],
     },
     {
         id: 'west_scrapyard',
         name: '西侧废车场',
         shortName: '废车场',
-        biome: 'wall',
+        biome: 'scrapyard',
         kind: 'frontier',
         defaultUnlocked: false,
         order: 4,
         parentZoneId: 'kiln_yard',
         parentEdge: 'west',
-        description: '锈蚀货车与钢架林立的废料沟，清障后可大批量扩建工坊与仓储。',
+        description: '锈蚀货车与钢架林立的废料沟，拆解棚与工坊废铁产出 +50%、木材 +25%（不适合农耕或住人）。',
         expandCost: { wood: 12, scrap: 8 },
         expandSeconds: 50,
         portals: [
             { toZoneId: 'kiln_yard', edge: 'east', x: 89, y: 52, spawnX: 16, spawnY: 52 },
         ],
         zoneLots: [
-            { id: 'z-scrap-1', ring: 2, label: '拆解坪东', xOil: 34, yOil: 46, xDesk: 40, yDesk: 45 },
-            { id: 'z-scrap-2', ring: 2, label: '拆解坪西', xOil: 66, yOil: 48, xDesk: 62, yDesk: 47 },
-            { id: 'z-scrap-3', ring: 2, label: '废车棚位', xOil: 50, yOil: 65, xDesk: 51, yDesk: 64 },
+            { id: 'z-scrap-1', ring: 2, label: '拆解坪东', xOil: 30, yOil: 45, xDesk: 31, yDesk: 45 },
+            { id: 'z-scrap-2', ring: 2, label: '拆解坪西', xOil: 68, yOil: 45, xDesk: 67, yDesk: 45 },
+            { id: 'z-scrap-3', ring: 2, label: '废车棚位', xOil: 50, yOil: 65, xDesk: 50, yDesk: 65 },
         ],
     },
     {
         id: 'river_bank',
         name: '东谷干涸河滩',
         shortName: '干河滩',
-        biome: 'farm',
+        biome: 'river',
         kind: 'frontier',
         defaultUnlocked: false,
         order: 5,
         parentZoneId: 'farm_slope',
         parentEdge: 'east',
-        description: '尚存地下水脉的淤泥河滩，适合扩建新田畦与深层汲水点。',
+        description: '尚存地下水脉的淤泥河滩，水井产出 +50%、菜圃 +25%（低洼湿滑不可建重工事）。',
         expandCost: { wood: 14, scrap: 10 },
         expandSeconds: 55,
         portals: [
             { toZoneId: 'farm_slope', edge: 'west', x: 11, y: 52, spawnX: 83, spawnY: 50 },
         ],
         zoneLots: [
-            { id: 'z-river-1', ring: 2, label: '河滩水井位', xOil: 33, yOil: 40, xDesk: 39, yDesk: 40 },
-            { id: 'z-river-2', ring: 2, label: '淤泥垦殖位', xOil: 68, yOil: 42, xDesk: 63, yDesk: 42 },
+            { id: 'z-river-1', ring: 2, label: '河滩水井位', xOil: 30, yOil: 48, xDesk: 31, yDesk: 48 },
+            { id: 'z-river-2', ring: 2, label: '淤泥垦殖位', xOil: 70, yOil: 46, xDesk: 69, yDesk: 46 },
         ],
         hasHomestead: true,
     },
@@ -112425,22 +112876,22 @@ const BUILTIN_ZONE_CATALOG = Object.freeze([
         id: 'substation_ruin',
         name: '南郊废弃变电站',
         shortName: '变电站',
-        biome: 'wall',
+        biome: 'substation',
         kind: 'frontier',
         defaultUnlocked: false,
         order: 6,
         parentZoneId: 'outer_wall',
         parentEdge: 'south',
-        description: '残存高压铁架与水泥掩体的旧电厂边角，是扩建外环重防线与发电站的上佳地基。',
+        description: '残存高压铁架与水泥掩体的旧电厂基座，电力产出 +60%、废铁 +25%、防御 +25%（全硬质水泥面无法农耕掘井）。',
         expandCost: { wood: 16, scrap: 14 },
         expandSeconds: 60,
         portals: [
             { toZoneId: 'outer_wall', edge: 'north', x: 50, y: 18, spawnX: 52, spawnY: 78 },
         ],
         zoneLots: [
-            { id: 'z-sub-1', ring: 2, label: '配电室基座', xOil: 32, yOil: 46, xDesk: 39, yDesk: 45 },
-            { id: 'z-sub-2', ring: 2, label: '铁塔哨台位', xOil: 68, yOil: 46, xDesk: 63, yDesk: 45 },
-            { id: 'z-sub-3', ring: 2, label: '外环截击位', xOil: 50, yOil: 66, xDesk: 51, yDesk: 65 },
+            { id: 'z-sub-1', ring: 2, label: '配电室基座', xOil: 34, yOil: 46, xDesk: 35, yDesk: 46 },
+            { id: 'z-sub-2', ring: 2, label: '铁塔哨台位', xOil: 68, yOil: 44, xDesk: 67, yDesk: 44 },
+            { id: 'z-sub-3', ring: 2, label: '外环截击位', xOil: 52, yOil: 68, xDesk: 52, yDesk: 68 },
         ],
     },
 ]);
@@ -112451,9 +112902,9 @@ const DYNAMIC_FRONTIER_NAMES = Object.freeze([
     { name: '外环林缘垦区', shortName: '林缘区', biome: 'farm' },
     { name: '旧窑外壕哨段', shortName: '外壕段', biome: 'wall' },
     { name: '碎石坡补给坪', shortName: '碎石坡', biome: 'gate' },
-    { name: '残垣仓库新院', shortName: '残垣院', biome: 'yard' },
-    { name: '荒谷蓄水台地', shortName: '蓄水台', biome: 'farm' },
-    { name: '铁道边防外翼', shortName: '铁道翼', biome: 'wall' },
+    { name: '残钢车骸沟', shortName: '车骸沟', biome: 'scrapyard' },
+    { name: '荒谷浅滩水脉', shortName: '浅滩谷', biome: 'river' },
+    { name: '铁塔高压外翼', shortName: '铁塔翼', biome: 'substation' },
 ]);
 
 function clonePortal(p) {
@@ -112528,6 +112979,12 @@ function materializeZoneLotsIntoCamp(state, zoneId) {
         if (!def || !def.id) return;
         if (state.camp.lots[def.id]) {
             if (!state.camp.lots[def.id].zoneId) state.camp.lots[def.id].zoneId = zoneId;
+            state.camp.lots[def.id].biome = zone.biome || 'yard';
+            // 同步新版宽视野坐标，避免老存档继续挤在旧坐标上
+            if (Number.isFinite(def.xOil)) state.camp.lots[def.id].xOil = def.xOil;
+            if (Number.isFinite(def.yOil)) state.camp.lots[def.id].yOil = def.yOil;
+            if (Number.isFinite(def.xDesk)) state.camp.lots[def.id].xDesk = def.xDesk;
+            if (Number.isFinite(def.yDesk)) state.camp.lots[def.id].yDesk = def.yDesk;
             return;
         }
         const oilFallback = preset.lotCoordsOil[idx % preset.lotCoordsOil.length] || { xPct: 50, yPct: 50 };
@@ -112535,6 +112992,7 @@ function materializeZoneLotsIntoCamp(state, zoneId) {
         state.camp.lots[def.id] = {
             id: def.id,
             zoneId,
+            biome: zone.biome || 'yard',
             ring: Number.isInteger(def.ring) ? def.ring : 2,
             label: def.label || `${zone.shortName}营位${idx + 1}`,
             angle: idx * 90,
@@ -112573,6 +113031,12 @@ function syncZonesWithCampState(state) {
     for (const tpl of BUILTIN_ZONE_CATALOG) {
         const rec = zones.byId[tpl.id];
         if (!rec) continue;
+        // 老存档自动迁移到专属地形（废车场->scrapyard / 干河滩->river / 变电站->substation）与新版宽阔坐标
+        if (tpl.biome && rec.biome !== tpl.biome) rec.biome = tpl.biome;
+        if (tpl.description) rec.description = tpl.description;
+        if (Array.isArray(tpl.zoneLots) && tpl.zoneLots.length) {
+            rec.zoneLots = tpl.zoneLots.map((l) => ({ ...l }));
+        }
         if (tpl.defaultUnlocked) rec.unlocked = true;
         if (!rec.unlocked && tpl.autoUnlockRule) {
             const r = tpl.autoUnlockRule;
@@ -112587,12 +113051,17 @@ function syncZonesWithCampState(state) {
         }
     }
 
-    // 同步任何自定义/动态拓疆分区的地块
+    // 同步任何自定义/动态拓疆分区的地块，并确保全营地块全部标明所属 biome
     for (const zId of zones.order) {
         const rec = zones.byId[zId];
         if (rec && rec.unlocked) {
             materializeZoneLotsIntoCamp(state, zId);
         }
+    }
+    for (const lot of Object.values(camp.lots || {})) {
+        if (!lot) continue;
+        const z = zones.byId[lot.zoneId || 'kiln_yard'];
+        lot.biome = z?.biome || 'yard';
     }
 
     if (!zones.activeZoneId || !zones.byId[zones.activeZoneId]?.unlocked) {
@@ -122503,11 +122972,21 @@ __igsRegister("src/visual/survival/camp-panel-icons.js", function(module, export
 // 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
 
 const CAMP_ART_FILES = Object.freeze({
-    // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图 + 动态分区厚涂底图）
+    // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图 + 7 大地形双态底图）
     isoTerrain: new URL('./survival-camp/iso-terrain.webp', import.meta.url).href,
     isoTerrainNight: new URL('./survival-camp/iso-terrain-night.webp', import.meta.url).href,
     zoneFarmOil: new URL('./survival-camp/zone-farm-oil.webp', import.meta.url).href,
     zoneFarmDesk: new URL('./survival-camp/zone-farm-desk.webp', import.meta.url).href,
+    zoneGateOil: new URL('./survival-camp/zone-gate-oil.webp', import.meta.url).href,
+    zoneGateDesk: new URL('./survival-camp/zone-gate-desk.webp', import.meta.url).href,
+    zoneWallOil: new URL('./survival-camp/zone-wall-oil.webp', import.meta.url).href,
+    zoneWallDesk: new URL('./survival-camp/zone-wall-desk.webp', import.meta.url).href,
+    zoneScrapyardOil: new URL('./survival-camp/zone-scrapyard-oil.webp', import.meta.url).href,
+    zoneScrapyardDesk: new URL('./survival-camp/zone-scrapyard-desk.webp', import.meta.url).href,
+    zoneRiverOil: new URL('./survival-camp/zone-river-oil.webp', import.meta.url).href,
+    zoneRiverDesk: new URL('./survival-camp/zone-river-desk.webp', import.meta.url).href,
+    zoneSubstationOil: new URL('./survival-camp/zone-substation-oil.webp', import.meta.url).href,
+    zoneSubstationDesk: new URL('./survival-camp/zone-substation-desk.webp', import.meta.url).href,
     terrain: new URL('./survival-camp/terrain-map.webp', import.meta.url).href,
 
     // 定制 UI 质感与主视觉栅格素材（冷枪铁面板底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
@@ -122755,7 +123234,7 @@ function getDeskMapBgUrl() {
     return CAMP_ART_FILES.deskMapBg;
 }
 
-// 按分区地貌与双态（oil/desk）返回专属底图 URL（无专用分图时安全回落对应厚涂/羊皮纸母版）
+// 按分区地貌与双态（oil/desk）返回专属底图 URL（7 大地形全部拥有独立油画与炭笔图纸底图）
 function getZoneTerrainUrl(zone = null, viewMode = 'oil', timePhase = 'dusk') {
     const biome = String(zone?.biome || 'yard');
     const isDesk = viewMode === 'desk';
@@ -122763,12 +123242,19 @@ function getZoneTerrainUrl(zone = null, viewMode = 'oil', timePhase = 'dusk') {
         return isDesk ? CAMP_ART_FILES.zoneFarmDesk : CAMP_ART_FILES.zoneFarmOil;
     }
     if (biome === 'wall') {
-        if (isDesk) return CAMP_ART_FILES.zoneWallDesk || CAMP_ART_FILES.zoneFarmDesk;
-        return CAMP_ART_FILES.zoneWallOil || CAMP_ART_FILES.zoneFarmOil;
+        return isDesk ? CAMP_ART_FILES.zoneWallDesk : CAMP_ART_FILES.zoneWallOil;
     }
     if (biome === 'gate') {
-        if (isDesk) return CAMP_ART_FILES.zoneGateDesk || CAMP_ART_FILES.zoneFarmDesk;
-        return CAMP_ART_FILES.zoneGateOil || CAMP_ART_FILES.zoneFarmOil;
+        return isDesk ? CAMP_ART_FILES.zoneGateDesk : CAMP_ART_FILES.zoneGateOil;
+    }
+    if (biome === 'scrapyard') {
+        return isDesk ? CAMP_ART_FILES.zoneScrapyardDesk : CAMP_ART_FILES.zoneScrapyardOil;
+    }
+    if (biome === 'river') {
+        return isDesk ? CAMP_ART_FILES.zoneRiverDesk : CAMP_ART_FILES.zoneRiverOil;
+    }
+    if (biome === 'substation') {
+        return isDesk ? CAMP_ART_FILES.zoneSubstationDesk : CAMP_ART_FILES.zoneSubstationOil;
     }
     return isDesk ? CAMP_ART_FILES.deskMapBg : getIsoTerrainUrl(timePhase);
 }
@@ -126781,7 +127267,49 @@ function escapeHtml(text) {
 }
 
 function extractPendingStoryCombat(view, activeLedExp = null) {
-    if (activeLedExp?.pendingEncounter) {
+    const body = String(view?.snapshot?.currentBody || '');
+    const reports = view?.preview?.combatLedger?.reports || view?.authoritative?.combatLedger?.reports || [];
+    const settledIds = new Set(reports.map((r) => String(r?.combatId || '')));
+    const turnId = String(view?.snapshot?.headTurnId || view?.snapshot?.turns?.slice(-1)?.[0]?.turnId || 'latest');
+
+    // 1. 优先识别本轮 IGS 剧情正文明确输出的 [igs-combat-start|...] 遭遇标签
+    if (body) {
+        const mStart = /\[igs-combat-start\|([^\]]+)\]/.exec(body);
+        if (mStart) {
+            const parts = mStart[1].split('|').map((s) => s.trim()).filter(Boolean);
+            const title = parts[0] || '荒原遇敌';
+            const enemyRaw = parts[1] || '废土暴徒';
+            const tierRaw = parts[2] || 'normal';
+            const combatId = `story_${turnId}_${title.slice(0, 16)}`;
+            if (!settledIds.has(combatId)) {
+                const threat = /boss|首领/i.test(tierRaw) ? 38 : (/elite|精英/i.test(tierRaw) ? 26 : 18);
+                const enemyList = enemyRaw.split(/[、,，+]/).map((seg) => seg.trim()).filter(Boolean).flatMap((seg) => {
+                    const mc = /^(.+?)[×xX*]\s*(\d+)$/.exec(seg);
+                    const name = (mc ? mc[1] : seg).trim();
+                    const count = mc ? Math.min(3, Math.max(1, Number(mc[2]) || 1)) : 1;
+                    return Array.from({ length: count }, () => ({ name, threat }));
+                });
+                return {
+                    kind: 'expedition',
+                    combatId,
+                    encounterTitle: title,
+                    enemyName: enemyList[0]?.name || enemyRaw,
+                    enemies: enemyList.length ? enemyList : null,
+                    threat,
+                    expId: activeLedExp?.expId || null,
+                    squad: activeLedExp?.squad || ['lead'],
+                    destName: activeLedExp?.destName || '',
+                };
+            }
+        }
+    }
+
+    // 2. 规划遭遇战节点仅在已展开至少 1 轮 IGS 探险剧情后才允许在 IGS 剧情页弹窗触发（绝不在据点抢跑！）
+    if (
+        activeLedExp?.pendingEncounter
+        && (Number(activeLedExp.storyTurns) || 0) >= 1
+        && !settledIds.has(String(activeLedExp.pendingEncounter.combatId || ''))
+    ) {
         return {
             ...activeLedExp.pendingEncounter,
             kind: 'expedition',
@@ -126789,39 +127317,6 @@ function extractPendingStoryCombat(view, activeLedExp = null) {
             squad: Array.isArray(activeLedExp.squad) ? activeLedExp.squad : ['lead'],
             destName: activeLedExp.destName || '',
         };
-    }
-    const body = String(view?.snapshot?.currentBody || '');
-    if (!body) return null;
-    const reports = view?.preview?.combatLedger?.reports || view?.authoritative?.combatLedger?.reports || [];
-    const settledIds = new Set(reports.map((r) => String(r?.combatId || '')));
-    const turnId = String(view?.snapshot?.headTurnId || view?.snapshot?.turns?.slice(-1)?.[0]?.turnId || 'latest');
-
-    const mStart = /\[igs-combat-start\|([^\]]+)\]/.exec(body);
-    if (mStart) {
-        const parts = mStart[1].split('|').map((s) => s.trim()).filter(Boolean);
-        const title = parts[0] || '荒原遇敌';
-        const enemyRaw = parts[1] || '废土暴徒';
-        const tierRaw = parts[2] || 'normal';
-        const combatId = `story_${turnId}_${title.slice(0, 16)}`;
-        if (!settledIds.has(combatId)) {
-            const threat = /boss|首领/i.test(tierRaw) ? 38 : (/elite|精英/i.test(tierRaw) ? 26 : 18);
-            const enemyList = enemyRaw.split(/[、,，+]/).map((seg) => seg.trim()).filter(Boolean).flatMap((seg) => {
-                const mc = /^(.+?)[×xX*]\s*(\d+)$/.exec(seg);
-                const name = (mc ? mc[1] : seg).trim();
-                const count = mc ? Math.min(3, Math.max(1, Number(mc[2]) || 1)) : 1;
-                return Array.from({ length: count }, () => ({ name, threat }));
-            });
-            return {
-                kind: 'expedition',
-                combatId,
-                encounterTitle: title,
-                enemyName: enemyList[0]?.name || enemyRaw,
-                enemies: enemyList.length ? enemyList : null,
-                threat,
-                squad: activeLedExp?.squad || ['lead'],
-                destName: activeLedExp?.destName || '',
-            };
-        }
     }
     return null;
 }
@@ -126894,6 +127389,7 @@ function createSurvivalIgsHud({
     let turnPending = null;
     let eventStageOverlay = null;
     let readerIsLastPage = true;
+    const dismissedCombatIds = new Set();
     let autoJumpTimer = null;
     let observer = null;
     let offSource = null;
@@ -127047,8 +127543,19 @@ function createSurvivalIgsHud({
                 removeToolbarSlot();
             }
 
+            const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
+            const pendingStoryCombat = extractPendingStoryCombat(lastView, activeLedExp);
             const showEventDock = Boolean(eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage);
-            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || showEventDock);
+            const showCombatPrompt = Boolean(
+                pendingStoryCombat
+                && typeof onStartCombat === 'function'
+                && ov
+                && !isEmbeddedOverlay(ov)
+                && readerIsLastPage
+                && !showEventDock
+                && !dismissedCombatIds.has(String(pendingStoryCombat.combatId || '')),
+            );
+            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || showEventDock || showCombatPrompt);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -127175,6 +127682,25 @@ function createSurvivalIgsHud({
               </div>
             </div>
           ` : ''}
+          ${showCombatPrompt && pendingStoryCombat ? `
+            <div class="igs-sh-event-dock" data-sh-combat-prompt="1" style="border-left-color:#d86657;">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title" style="color:#f8d4ce;">⚔ 遭遇敌情 · ${escapeHtml(pendingStoryCombat.encounterTitle || '荒原遇敌')}</div>
+                <span class="igs-sh-event-hint">${escapeHtml(pendingStoryCombat.destName || '探险现场')}</span>
+              </div>
+              <div style="font-size:12.5px;line-height:1.6;color:#ded7c8;">
+                前方出现敌对目标：<strong style="color:#f5d8b2;">${escapeHtml(
+                    Array.isArray(pendingStoryCombat.enemies) && pendingStoryCombat.enemies.length
+                        ? pendingStoryCombat.enemies.map((e) => e.name).join('、')
+                        : (pendingStoryCombat.enemyName || '废土敌对目标'),
+                )}</strong>。剧情已推进至交战节点，是否立即进入战斗？
+              </div>
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-sh-action="dismiss-combat-prompt" data-combat-id="${escapeHtml(pendingStoryCombat.combatId || '')}">暂缓，留在剧情</button>
+                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 立即迎战 →</button>
+              </div>
+            </div>
+          ` : ''}
           ${showEventDock && eventStageOverlay?.mode === 'outcome' ? `
             <div class="igs-sh-event-dock" data-sh-event-dock="outcome">
               <div class="igs-sh-event-head">
@@ -127211,10 +127737,18 @@ function createSurvivalIgsHud({
             if (typeof onEnterFullscreen === 'function') await onEnterFullscreen();
             return;
         }
+        if (action === 'dismiss-combat-prompt') {
+            const cId = String(btn.getAttribute('data-combat-id') || '').trim();
+            if (cId) dismissedCombatIds.add(cId);
+            render();
+            return;
+        }
         if (action === 'start-story-combat') {
             const auth = lastView?.preview || lastView?.authoritative || null;
             const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
             const encounter = extractPendingStoryCombat(lastView, activeLedExp);
+            if (encounter?.combatId) dismissedCombatIds.add(String(encounter.combatId));
+            render();
             if (encounter && typeof onStartCombat === 'function') {
                 await onStartCombat(encounter);
             }
@@ -167017,7 +167551,7 @@ const { buildNpcThreatCluePromptBlock, COUNTER_PREP_CATALOG, ensureActiveThreat,
 const { buildContextualFallbackChatterPool } = require("src/survival/camp-chatter-director.js");
 const { buildCombatTacticalPackage, evaluateThreatReadiness } = require("src/survival/tactical-check-engine.js");
 const { previewCampSkillCheck, resolveProtagonistStatScore } = require("src/survival/camp-skill-check.js");
-const { EXTERNAL_EXPEDITION_ZONE_ID, getLotsForZone, getZoneBiomePreset, getZoneById, getZonePortalsView, listExpandableFrontiers, listUnlockedZones } = require("src/survival/zone-map-engine.js");
+const { EXTERNAL_EXPEDITION_ZONE_ID, getBiomeResourceMultiplier, getLotsForZone, getZoneBiomePreset, getZoneBiomeRule, getZoneById, getZonePortalsView, isBuildingAllowedInBiome, listExpandableFrontiers, listUnlockedZones } = require("src/survival/zone-map-engine.js");
 const { listActiveQuests, listUnlockedQuestDestinations, listZoneClueMarkers, pickRecommendedQuestArchetype } = require("src/survival/quest-chain-engine.js");
 const { CROP_CATALOG, getCropDef, getLivestockDef, LIVESTOCK_CATALOG, listHomesteadForZone } = require("src/survival/homestead-engine.js");
 const { deriveActiveSystemQuest } = require("src/visual/survival/survival-igs-hud.js");
@@ -167108,9 +167642,10 @@ function estimateDailyNet(camp, config, difficultyId = null) {
         const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
         if (!lvDef) continue;
         const mult = (Number(lot.efficiencyMult) || 0) * resMult * workFactor;
+        const lotBiome = lot.biome || 'yard';
         for (const [resId, amt] of Object.entries(lvDef.effects?.produce || {})) {
             if (Object.prototype.hasOwnProperty.call(net, resId)) {
-                net[resId] += (Number(amt) || 0) * mult;
+                net[resId] += (Number(amt) || 0) * mult * getBiomeResourceMultiplier(lotBiome, resId);
             }
         }
         for (const [resId, amt] of Object.entries(lvDef.upkeep || {})) {
@@ -167339,6 +167874,7 @@ function createCampPanel({
     let prevActiveExpIds = new Set();
     let seenAutoResolvedEvents = null;
     let activeDrawer = null; // null | 'lot' | 'orders' | 'edicts' | 'arsenal' | 'threat' | 'zones' | 'quests' | 'homestead'
+    let storyArchiveOpen = false;
     let activeZoneId = 'kiln_yard';
     let selectedHomesteadItem = null; // { kind: 'bed'|'pen', id }
     let activeClueNotice = null; // { title, markerLabel, discoveryText, nextHint, unlockedExpedition }
@@ -168217,6 +168753,11 @@ function createCampPanel({
                 renderCurrentView();
                 return;
             }
+            if (event.target?.hasAttribute?.('data-camp-story-archive-modal')) {
+                storyArchiveOpen = false;
+                renderCurrentView();
+                return;
+            }
             // 油画实景点击空地：控制主角棋子自由平滑走动过去（同时收起打开的抽屉；使用设施期间禁止移动！）
             const walkStage = event.target?.closest?.('[data-camp-walk-surface="1"]');
             if (walkStage && mapViewMode === 'oil' && activeTab === 'build') {
@@ -168402,9 +168943,10 @@ function createCampPanel({
         if (action === 'switch-zone') {
             const nextZoneId = target.getAttribute('data-zone-id') || 'kiln_yard';
             if (nextZoneId !== activeZoneId) {
-                const busyMsg = mapViewMode === 'oil' ? getLeadBusyBuildingUseMessage(lastView?.preview) : '';
-                if (busyMsg) {
-                    showToast(busyMsg, 'info');
+                // 主角外出探险时允许自由切换分区视角（远程巡看并调度留守人员施工/升级），仅在营内正操作设施或处理事件时锁定切区
+                const busyLock = mapViewMode === 'oil' ? getProtagonistBusyLock(lastView?.preview) : null;
+                if (busyLock && busyLock.kind !== 'expedition') {
+                    showToast(busyLock.message, 'info');
                     return;
                 }
                 switchToZone(nextZoneId);
@@ -168412,9 +168954,9 @@ function createCampPanel({
             return;
         }
         if (action === 'walk-portal') {
-            const busyMsg = getLeadBusyBuildingUseMessage(lastView?.preview);
-            if (busyMsg) {
-                showToast(busyMsg, 'info');
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock && busyLock.kind !== 'expedition') {
+                showToast(busyLock.message, 'info');
                 return;
             }
             const toZone = target.getAttribute('data-to-zone') || '';
@@ -168538,14 +169080,18 @@ function createCampPanel({
             return;
         }
         if (action === 'homestead-act') {
-            if (mapViewMode === 'oil') {
-                const busyMsg = getLeadBusyBuildingUseMessage(lastView?.preview);
-                if (busyMsg) {
-                    showToast(busyMsg, 'info');
-                    return;
-                }
-            }
             const hsAction = target.getAttribute('data-hs-action') || '';
+            const isDeskFortify = mapViewMode === 'desk' && (hsAction === 'tarp' || hsAction === 'fence');
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock && !isDeskFortify) {
+                showToast(
+                    busyLock.kind === 'expedition'
+                        ? `${getLeadName(lastView?.preview)}正在外出探险，暂无法亲自打理农牧（可在布防图安排棚布/刺栅防线）`
+                        : busyLock.message,
+                    busyLock.kind === 'expedition' ? 'bad' : 'info',
+                );
+                return;
+            }
             const targetId = target.getAttribute('data-target-id') || '';
             const itemId = target.getAttribute('data-item-id') || '';
             if (!hsAction || !targetId) return;
@@ -169304,7 +169850,26 @@ function createCampPanel({
             renderCurrentView();
             return;
         }
+        if (action === 'open-story-archive') {
+            storyArchiveOpen = true;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'close-story-archive') {
+            storyArchiveOpen = false;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'open-story-turn') {
+            const turnOrd = Number(target.getAttribute('data-turn-ordinal'));
+            storyArchiveOpen = false;
+            if (typeof onOpenReader === 'function') {
+                await onOpenReader(Number.isInteger(turnOrd) && turnOrd >= 1 ? { ordinal: turnOrd } : {});
+            }
+            return;
+        }
         if (action === 'open-reader') {
+            storyArchiveOpen = false;
             if (typeof onOpenReader === 'function') await onOpenReader();
             return;
         }
@@ -169529,6 +170094,7 @@ function createCampPanel({
                     dest,
                     camp: preview.camp,
                     clock: preview.clock,
+                    state: preview,
                     recalledChroniclesPrompt: expRecalled.promptBlock,
                 });
                 const runBgTurn = typeof onSubmitBackgroundExpeditionTurn === 'function'
@@ -169563,8 +170129,13 @@ function createCampPanel({
         if (action === 'exp-return-now') {
             const expId = target.getAttribute('data-exp-id');
             if (!expId) return;
+            const expObj = lastView?.preview?.expeditions?.byId?.[expId];
+            if (expObj && expObj.mode === 'led') {
+                showToast('主角带队探险须在剧情现场推进至返营，无法在据点强制结算', 'info');
+                return;
+            }
             clearDelegatedTimer(expId);
-            await enqueueCampOp({ v: 1, op: 'expedition-return', expId, outcome: 'returned' }, '已结算探险归队与收益');
+            await enqueueCampOp({ v: 1, op: 'expedition-return', expId, outcome: 'returned' }, '已结算外派小队归队与收益');
             return;
         }
         if (action === 'exp-choice') {
@@ -169576,18 +170147,13 @@ function createCampPanel({
             return;
         }
         if (action === 'exp-combat') {
+            // 铁律：探险战斗一律在 IGS 剧情页阅读后弹窗确认触发，绝不在据点直接开战！
             const expId = target.getAttribute('data-exp-id');
-            const exp = lastView?.preview?.expeditions?.byId?.[expId];
-            if (exp?.pendingEncounter && typeof onStartLocalCombat === 'function') {
-                await onStartLocalCombat({
-                    ...exp.pendingEncounter,
-                    kind: 'expedition',
-                    expId: exp.expId,
-                    squad: Array.isArray(exp.squad) ? exp.squad : ['lead'],
-                    destName: exp.destName || '',
-                });
+            if (typeof onOpenReader === 'function') {
+                close();
+                await onOpenReader({ expeditionId: expId || undefined });
             } else {
-                showToast('当前远征暂无待开战遭遇', 'bad');
+                showToast('请先进入探险剧情现场，再由剧情触发战斗', 'info');
             }
             return;
         }
@@ -169818,6 +170384,10 @@ function createCampPanel({
             return;
         }
         if (action === 'clock-advance') {
+            if (isLeadAway(lastView?.preview)) {
+                showToast(`${getLeadName(lastView?.preview)}正在带队探险，基地时间严格随探险剧情推进`, 'info');
+                return;
+            }
             const steps = Math.max(1, Math.min(4, Number(target.getAttribute('data-steps')) || 1));
             const reason = target.getAttribute('data-reason') || (steps === 1 ? '营地休整' : '结束今日');
             const prevDay = Number(lastView?.preview?.clock?.day) || 1;
@@ -170229,54 +170799,84 @@ function createCampPanel({
             `);
         }
 
-        // 4. 空地块：列出本环可建造建筑目录（带 60×60 建筑厚涂原画缩略图）
+        // 4. 空地块：按当前地形（biome）筛选专属可建建筑目录，并直观标注地形差异化产出加成！
         if (!lot.building && !lot.project) {
-            const buildCards = (config.buildings || [])
-                .filter((bDef) => bDef.ring == null || bDef.ring === lot.ring)
-                .map((bDef) => {
-                    const lv1 = bDef.levels?.[0];
-                    if (!lv1) return '';
-                    const probe = applyBuildStart(
-                        cloneCampForProbe(camp),
-                        config,
-                        { v: 1, op: 'build-start', lotId: lot.id, buildingId: bDef.id },
-                        { day: clock.day },
-                    );
-                    const effects = summarizeEffects(lv1, resDefs);
-                    const buildTiming = lv1.buildDays === 0 ? null : formatSlotsAndRealTime(lv1.buildDays * 4, clockSync.getDayMs());
-                    const buildTimeLabel = buildTiming ? `${buildTiming.gameText} · ${buildTiming.realText}` : '即时';
-                    return `
-                      <div class="igs-camp-build-card" data-disabled="${probe.ok ? '0' : '1'}" data-camp-build-option="${escapeHtml(bDef.id)}">
-                        ${buildingArtImg(bDef.id, bDef.category, 60, 'igs-camp-card-art')}
-                        <div class="igs-camp-build-card-body">
-                          <div class="igs-camp-build-top">
-                            <span class="igs-camp-build-name">${escapeHtml(bDef.name)} <span class="igs-camp-tag">${escapeHtml(buildTimeLabel)}</span></span>
-                            <button
-                              type="button"
-                              class="igs-camp-btn"
-                              data-variant="primary"
-                              data-size="sm"
-                              data-camp-action="build-start"
-                              data-lot-id="${escapeHtml(lot.id)}"
-                              data-building-id="${escapeHtml(bDef.id)}"
-                              data-building-name="${escapeHtml(bDef.name)}"
-                              ${probe.ok ? '' : 'disabled'}
-                            >建造</button>
-                          </div>
-                          <div class="igs-camp-kv-row">${renderCostPills(lv1.cost, camp.resources, resDefs)}</div>
-                          <div class="igs-camp-kv-row">${effects.map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}</div>
-                          ${probe.ok ? '' : `<div class="igs-camp-reason">${escapeHtml(probe.message || probe.reason)}</div>`}
-                        </div>
+            const lotBiome = lot.biome || getZoneById(preview, lot.zoneId || activeZoneId)?.biome || 'yard';
+            const biomeRule = getZoneBiomeRule(lotBiome);
+            const ringCandidates = (config.buildings || []).filter((bDef) => bDef.ring == null || bDef.ring === lot.ring);
+            const allowedCandidates = [];
+            const restrictedNames = [];
+            for (const bDef of ringCandidates) {
+                const check = isBuildingAllowedInBiome(lotBiome, bDef);
+                if (check.ok) allowedCandidates.push(bDef);
+                else restrictedNames.push(bDef.name || bDef.id);
+            }
+
+            const buildCards = allowedCandidates.map((bDef) => {
+                const lv1 = bDef.levels?.[0];
+                if (!lv1) return '';
+                const probe = applyBuildStart(
+                    cloneCampForProbe(camp),
+                    config,
+                    { v: 1, op: 'build-start', lotId: lot.id, buildingId: bDef.id },
+                    { day: clock.day },
+                );
+                const effects = summarizeEffects(lv1, resDefs);
+                const biomeBonusTags = [];
+                for (const [resId, baseAmt] of Object.entries(lv1.effects?.produce || {})) {
+                    const bm = getBiomeResourceMultiplier(lotBiome, resId);
+                    if (bm > 1.001) {
+                        const rName = resDefs.get(resId)?.name || resId;
+                        const boosted = round1((Number(baseAmt) || 0) * bm);
+                        biomeBonusTags.push(`${rName}地形加成 → +${boosted}/日 (+${Math.round((bm - 1) * 100)}%)`);
+                    }
+                }
+                if ((Number(lv1.effects?.defense) || 0) > 0 && (Number(biomeRule.defenseMult) || 1) > 1.001) {
+                    const boostedDef = Math.round(Number(lv1.effects.defense) * biomeRule.defenseMult);
+                    biomeBonusTags.push(`防御地形加成 → +${boostedDef} (+${Math.round((biomeRule.defenseMult - 1) * 100)}%)`);
+                }
+                const buildTiming = lv1.buildDays === 0 ? null : formatSlotsAndRealTime(lv1.buildDays * 4, clockSync.getDayMs());
+                const buildTimeLabel = buildTiming ? `${buildTiming.gameText} · ${buildTiming.realText}` : '即时';
+                return `
+                  <div class="igs-camp-build-card" data-disabled="${probe.ok ? '0' : '1'}" data-camp-build-option="${escapeHtml(bDef.id)}">
+                    ${buildingArtImg(bDef.id, bDef.category, 60, 'igs-camp-card-art')}
+                    <div class="igs-camp-build-card-body">
+                      <div class="igs-camp-build-top">
+                        <span class="igs-camp-build-name">${escapeHtml(bDef.name)} <span class="igs-camp-tag">${escapeHtml(buildTimeLabel)}</span></span>
+                        <button
+                          type="button"
+                          class="igs-camp-btn"
+                          data-variant="primary"
+                          data-size="sm"
+                          data-camp-action="build-start"
+                          data-lot-id="${escapeHtml(lot.id)}"
+                          data-building-id="${escapeHtml(bDef.id)}"
+                          data-building-name="${escapeHtml(bDef.name)}"
+                          ${probe.ok ? '' : 'disabled'}
+                        >建造</button>
                       </div>
-                    `;
-                }).join('');
+                      <div class="igs-camp-kv-row">${renderCostPills(lv1.cost, camp.resources, resDefs)}</div>
+                      <div class="igs-camp-kv-row">
+                        ${effects.map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}
+                        ${biomeBonusTags.map((t) => `<span class="igs-camp-tag" data-tone="good">${escapeHtml(t)}</span>`).join('')}
+                      </div>
+                      ${probe.ok ? '' : `<div class="igs-camp-reason">${escapeHtml(probe.message || probe.reason)}</div>`}
+                    </div>
+                  </div>
+                `;
+            }).join('');
 
             blocks.push(`
               <div class="igs-camp-section">
                 ${lotHeader}
-                <div class="igs-camp-build-list">
-                  ${buildCards || '<div class="igs-camp-reason">该环暂无可建建筑</div>'}
+                <div class="igs-camp-kv-row" style="margin-bottom:6px;padding:6px 8px;border-left:2px solid #df9b52;background:rgba(223,155,82,0.08);">
+                  <span class="igs-camp-tag" data-tone="accent">${escapeHtml(biomeRule.label)}</span>
+                  ${(biomeRule.traitBadges || []).map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}
                 </div>
+                <div class="igs-camp-build-list">
+                  ${buildCards || '<div class="igs-camp-reason">该地形暂无适配建筑</div>'}
+                </div>
+                ${restrictedNames.length ? `<div class="igs-camp-reason" style="margin-top:6px;">受地形限制，本区不适宜修建：${escapeHtml(restrictedNames.join('、'))}</div>` : ''}
               </div>
             `);
         }
@@ -170525,24 +171125,22 @@ function createCampPanel({
                 const names = (exp.squad || []).map((id) => byId[id]?.name || (id === 'lead' ? '主角' : id)).join('、');
                 const uiSt = ledExpUi.get(exp.expId) || {};
                 const prog = delegatedTimers.get(exp.expId);
+                const elapsedHours = Math.max(0, (Number(exp.elapsedSlots) || 0) * 6);
+                const hasStoryEncounter = Boolean(exp.mode === 'led' && exp.pendingEncounter && (Number(exp.storyTurns) || 0) >= 1);
                 return `
                   <div class="igs-camp-report-card" data-active-exp="${escapeHtml(exp.expId)}">
                     <div class="igs-camp-section-head">
                       <span class="igs-camp-section-title">${escapeHtml(exp.destName)} · ${escapeHtml(names)}</span>
-                      <span class="igs-camp-tag" data-tone="${uiSt.needsCommand ? 'good' : 'accent'}">${exp.mode === 'led' ? (uiSt.needsCommand ? '需要指挥' : '探险中') : `探险中${prog ? ` ${prog.pct}%` : ''}`}</span>
+                      <span class="igs-camp-tag" data-tone="${uiSt.needsCommand || hasStoryEncounter ? 'good' : 'accent'}">${exp.mode === 'led' ? `${hasStoryEncounter ? '剧情遭遇' : (uiSt.needsCommand ? '需要指挥' : '带队探险中')}${elapsedHours > 0 ? ` · 已离营 ${elapsedHours}h` : ''}` : `外派中${prog ? ` ${prog.pct}%` : ''}`}</span>
                     </div>
-                    ${exp.pendingEncounter ? `
-                      <div class="igs-camp-reason">遇敌：<strong>${escapeHtml(exp.pendingEncounter.enemyName)}</strong>（威胁 ${exp.pendingEncounter.threat || 18}）</div>
+                    ${exp.questTitle ? `<div class="igs-camp-reason" style="color:#f0cf92;">★ 任务目标：${escapeHtml(exp.questTitle)}${exp.victimName ? `（${escapeHtml(exp.victimName)}）` : ''}</div>` : ''}
+                    ${exp.mode === 'led' ? `
+                      <div class="igs-camp-reason">基地时间随探险剧情推进；须在剧情中决断返营后小队方可归队。</div>
                       <div class="igs-camp-kv-row">
-                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="exp-combat" data-exp-id="${escapeHtml(exp.expId)}">开战</button>
+                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(exp.expId)}">${hasStoryEncounter ? '⚔ 进入剧情遭遇 →' : (uiSt.needsCommand ? '⚡ 小队需要指挥 →' : '进入探险剧情现场 →')}</button>
                       </div>
                     ` : `
                       <div class="igs-camp-kv-row">
-                        ${exp.mode === 'led'
-                            ? (uiSt.needsCommand
-                                ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(exp.expId)}">⚡ 小队需要指挥</button>`
-                                : `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(exp.expId)}">查看探险</button>`)
-                            : ''}
                         <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="exp-return-now" data-exp-id="${escapeHtml(exp.expId)}">立即结算归队</button>
                       </div>
                     `}
@@ -170557,6 +171155,7 @@ function createCampPanel({
             const bgSpec = getDestinationBgSpec(d.id, d.name);
             const isQuestRescue = Boolean(d.isQuestRescue);
             const travelTiming = formatSlotsAndRealTime(Math.max(1, Number(d.travelSlots) || 1), expDayMs);
+            const descText = d.description || d.desc || d.summary || '';
             return `
           <div class="igs-camp-report-card igs-camp-dest-card" data-dest-card="${escapeHtml(d.id)}" data-danger="${escapeHtml(d.danger || 'medium')}" data-quest-rescue="${isQuestRescue ? '1' : '0'}">
             <div class="igs-camp-dest-media">
@@ -170569,7 +171168,7 @@ function createCampPanel({
             <div class="igs-camp-dest-bottom">
               <div>
                 <div class="igs-camp-dest-name">${escapeHtml(d.name)}</div>
-                ${d.desc || d.summary ? `<div class="igs-camp-dest-sub">${escapeHtml(d.desc || d.summary)}</div>` : ''}
+                ${descText ? `<div class="igs-camp-dest-sub">${escapeHtml(descText)}</div>` : ''}
               </div>
               <div class="igs-camp-kv-row" style="margin-top:6px;">
                 <button
@@ -171807,6 +172406,78 @@ function createCampPanel({
         `;
     }
 
+    function renderStoryArchiveModalHtml(view) {
+        if (!storyArchiveOpen) return '';
+        const turns = Array.isArray(view?.snapshot?.turns) ? view.snapshot.turns : [];
+        const items = turns.slice().reverse().map((t, revIdx) => {
+            const ordinal = Number.isInteger(t?.ordinal) ? t.ordinal : (turns.length - revIdx);
+            const rawBody = String(t?.body || '');
+            const rawInput = String(t?.input || '');
+            const sceneM = /\[igs-scene:([^|\]]+)(?:\|([^|\]]+))?(?:\|([^\]]+))?\]/i.exec(rawBody);
+            const sceneTitle = sceneM ? String(sceneM[1] || '').trim() : '';
+            const timeLabel = sceneM ? String(sceneM[2] || '').trim() : '';
+            const dayM = /第\s*(\d+)\s*天/.exec(`${rawInput} ${rawBody}`);
+            const dayTag = dayM ? `第 ${dayM[1]} 天` : '';
+            let kindTag = '主线剧情';
+            if (ordinal === 1) kindTag = '序幕启程';
+            else if (/\[主角带队探险/.test(rawInput)) kindTag = '带队探险';
+            else if (/营地事件|特殊事件|沉浸式/.test(rawInput)) kindTag = '营地事件';
+            else if (/羁绊|畅聊|谈谈|互动/.test(rawInput)) kindTag = '同伴互动';
+            const cleanBody = stripThinkBlocksForReader(rawBody)
+                .replace(/\[igs-scene:[^\]]*\]/gi, '')
+                .replace(/\[igs-fx:[^\]]*\]/gi, '')
+                .replace(/\[igs-char:([^|\]]+)\|[^|\]]*\|([^\]]+)\]/gi, '$1：「$2」')
+                .replace(/\[igs-thought:([^|\]]+)\|[^|\]]*\|([^\]]+)\]/gi, '（$1）$2')
+                .replace(/\[igs-[^\]]+\]/gi, '')
+                .replace(/\[surv:[^\]]+\]/gi, '')
+                .replace(/<[^>]+>/g, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+            const excerpt = cleanBody.slice(0, 120) || '（点击进入阅读本幕正文）';
+            const title = sceneTitle
+                ? `第 ${ordinal} 幕 · ${sceneTitle}`
+                : `第 ${ordinal} 幕 · ${kindTag}`;
+            return `
+              <button
+                type="button"
+                class="igs-story-chapter-item"
+                data-camp-action="open-story-turn"
+                data-turn-ordinal="${ordinal}"
+              >
+                <div class="igs-story-chapter-top">
+                  <span class="igs-story-chapter-title">${escapeHtml(title)}</span>
+                  <span class="igs-story-chapter-meta">
+                    <span class="igs-camp-tag" data-tone="${kindTag === '带队探险' ? 'accent' : (ordinal === turns.length ? 'good' : '')}">${escapeHtml(kindTag)}</span>
+                    ${dayTag || timeLabel ? `<span>${escapeHtml([dayTag, timeLabel].filter(Boolean).join(' · '))}</span>` : ''}
+                    <span>阅览 →</span>
+                  </span>
+                </div>
+                <div class="igs-story-chapter-excerpt">${escapeHtml(excerpt)}</div>
+              </button>
+            `;
+        }).join('');
+
+        return `
+          <div class="igs-story-archive-backdrop" data-camp-story-archive-modal="1">
+            <div class="igs-story-archive-modal" role="dialog" aria-label="过往剧情目录">
+              <div class="igs-story-archive-head">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <strong style="font-size:14.5px;color:#f4ead6;letter-spacing:0.08em;">过往剧情目录</strong>
+                  <span class="igs-camp-tag">共 ${turns.length} 幕</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  ${turns.length ? '<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-reader">继续最新剧情 →</button>' : ''}
+                  <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-story-archive">× 关闭</button>
+                </div>
+              </div>
+              <div class="igs-story-archive-list">
+                ${items || '<div class="igs-camp-reason" style="padding:20px;text-align:center;">尚无已记录的过往剧情章节</div>'}
+              </div>
+            </div>
+          </div>
+        `;
+    }
+
     function renderClueNoticeModalHtml() {
         if (!activeClueNotice) return '';
         const n = activeClueNotice;
@@ -172126,13 +172797,14 @@ function createCampPanel({
             const val = Number(camp.resources?.[r.id]) || 0;
             const delta = Number(dailyNet[r.id]) || 0;
             const sign = delta > 0 ? 'pos' : (delta < 0 ? 'neg' : 'zero');
-            const deltaText = delta === 0 ? '±0/日' : `${delta > 0 ? '+' : ''}${formatNumber(delta)}/日`;
+            const deltaText = delta === 0 ? '' : `${delta > 0 ? '+' : ''}${formatNumber(delta)}/日`;
+            const tip = `${r.name}：${formatNumber(val)}（日净 ${delta === 0 ? '±0' : `${delta > 0 ? '+' : ''}${formatNumber(delta)}`}）`;
             return `
-              <div class="igs-camp-chip" data-camp-res="${escapeHtml(r.id)}">
-                ${resourceArtImg(r.icon || r.id, 18, 'igs-camp-hud-art')}
+              <div class="igs-camp-chip" data-camp-res="${escapeHtml(r.id)}" title="${escapeHtml(tip)}">
+                ${resourceArtImg(r.icon || r.id, 16, 'igs-camp-hud-art')}
                 <span class="igs-chip-label">${escapeHtml(r.name)}</span>
                 <span class="igs-chip-val">${formatNumber(val)}</span>
-                <span class="igs-chip-delta" data-sign="${sign}">${deltaText}</span>
+                ${deltaText ? `<span class="igs-chip-delta" data-sign="${sign}">${deltaText}</span>` : ''}
               </div>
             `;
         }).join('');
@@ -172257,25 +172929,40 @@ function createCampPanel({
                         </div>
                       ` : ''}
                     </div>
-                    <div class="igs-camp-side-pane" data-open="${drawerOpen ? '1' : '0'}" data-drawer-tab="${escapeHtml(drawerTab)}">
+                    <div class="igs-camp-side-pane" data-open="${drawerOpen ? '1' : '0'}" data-drawer-tab="${escapeHtml(drawerTab)}" data-single-facility="${drawerTab === 'lot' ? '1' : '0'}">
                       <div class="igs-camp-drawer-bar">
-                        <div class="igs-camp-drawer-tabs">
-                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">${mapViewMode === 'desk' ? '地块' : '设施'}</button>
-                          ${activeZone?.hasHomestead ? `<button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="homestead" data-active="${drawerTab === 'homestead' ? '1' : '0'}">农牧</button>` : ''}
-                          ${mapViewMode === 'desk' ? `<button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="threat" data-active="${drawerTab === 'threat' ? '1' : '0'}">布防${threatHud?.arrived ? ' !' : ''}</button>` : ''}
-                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="quests" data-active="${drawerTab === 'quests' ? '1' : '0'}">调查${activeQuests.length ? ` (${activeQuests.length})` : ''}</button>
-                          ${mapViewMode === 'desk' ? `<button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="zones" data-active="${drawerTab === 'zones' ? '1' : '0'}">拓疆</button>` : ''}
-                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="orders" data-active="${drawerTab === 'orders' ? '1' : '0'}">指令${ordersReadyCount > 0 ? ` (${ordersReadyCount})` : ''}</button>
-                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="edicts" data-active="${drawerTab === 'edicts' ? '1' : '0'}">法令${edictsUrgentCount > 0 ? ' !' : ''}</button>
-                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="arsenal" data-active="${drawerTab === 'arsenal' ? '1' : '0'}">战备</button>
-                        </div>
+                        ${drawerTab === 'lot'
+                            ? (() => {
+                                const selLot = selectedLotId ? camp?.lots?.[selectedLotId] : null;
+                                const bDefsMap = getBuildingDefsMap(lastView?.config || {});
+                                const selBDef = selLot?.building ? bDefsMap.get(selLot.building.buildingId) : null;
+                                const selProjDef = selLot?.project ? bDefsMap.get(selLot.project.buildingId) : null;
+                                const lotBiomeRule = getZoneBiomeRule(selLot?.biome || activeZone?.biome || 'yard');
+                                const facTitle = selLot?.building
+                                    ? `${selBDef?.name || selLot.building.buildingId} · Lv.${selLot.building.level || 1}`
+                                    : (selLot?.project
+                                        ? `${selProjDef?.name || selLot.project.buildingId} · 施工中`
+                                        : `${selLot?.label || '空置地块'} · ${lotBiomeRule.label}`);
+                                return `<span class="igs-camp-drawer-title">${escapeHtml(facTitle)}</span>`;
+                            })()
+                            : `
+                              <div class="igs-camp-drawer-tabs">
+                                ${activeZone?.hasHomestead ? `<button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="homestead" data-active="${drawerTab === 'homestead' ? '1' : '0'}">农牧</button>` : ''}
+                                ${mapViewMode === 'desk' ? `<button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="threat" data-active="${drawerTab === 'threat' ? '1' : '0'}">布防${threatHud?.arrived ? ' !' : ''}</button>` : ''}
+                                <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="quests" data-active="${drawerTab === 'quests' ? '1' : '0'}">调查${activeQuests.length ? ` (${activeQuests.length})` : ''}</button>
+                                ${mapViewMode === 'desk' ? `<button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="zones" data-active="${drawerTab === 'zones' ? '1' : '0'}">拓疆</button>` : ''}
+                                <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="orders" data-active="${drawerTab === 'orders' ? '1' : '0'}">指令${ordersReadyCount > 0 ? ` (${ordersReadyCount})` : ''}</button>
+                                <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="edicts" data-active="${drawerTab === 'edicts' ? '1' : '0'}">法令${edictsUrgentCount > 0 ? ' !' : ''}</button>
+                                <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="arsenal" data-active="${drawerTab === 'arsenal' ? '1' : '0'}">战备</button>
+                              </div>
+                            `}
                         <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-drawer">× 收起</button>
                       </div>
                       <div class="igs-camp-detail-scroll">
                         <div class="igs-camp-drawer-pane" data-drawer-pane="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">
                           ${mapViewMode === 'desk'
-                              ? `${renderUnassignedBuildWarningHtml(lastView)}${renderFullMoonBannerHtml(lastView)}${renderLotDetailHtml(lastView)}`
-                              : `${renderFullMoonBannerHtml(lastView)}${renderOilBuildingUseHtml(lastView)}`}
+                              ? renderLotDetailHtml(lastView)
+                              : renderOilBuildingUseHtml(lastView)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="homestead" data-active="${drawerTab === 'homestead' ? '1' : '0'}">
                           ${renderHomesteadDrawerHtml(lastView)}
@@ -172309,6 +172996,7 @@ function createCampPanel({
         const cornerstoneModalHtml = renderCornerstoneModalHtml(lastView);
         const fullMoonModalHtml = renderFullMoonModalHtml(lastView);
         const clueNoticeModalHtml = renderClueNoticeModalHtml();
+        const storyArchiveModalHtml = renderStoryArchiveModalHtml(lastView);
 
         const dockHtml = activeTab === 'build'
             ? `
@@ -172320,28 +173008,28 @@ function createCampPanel({
                       : `<span class="igs-camp-dock-badge">0</span>`}
                 </button>
                 ${mapViewMode === 'desk'
-                    ? `<button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="threat" data-active="${activeDrawer === 'threat' ? '1' : '0'}">
-                        <span>情报布防</span>
+                    ? `<button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="threat" data-active="${activeDrawer === 'threat' ? '1' : '0'}" title="情报与防务工事">
+                        <span>布防</span>
                         ${threatHud?.arrived
-                            ? `<span class="igs-camp-dock-badge" data-tone="bad">⚡ 压境</span>`
+                            ? `<span class="igs-camp-dock-badge" data-tone="bad">⚡</span>`
                             : `<span class="igs-camp-dock-badge" data-tone="${threatHud && threatHud.intelLevel > 0 ? 'accent' : ''}">${threatHud ? `${threatHud.intelLevel}/${threatHud.maxIntel}` : '0'}</span>`}
                       </button>`
-                    : `<button type="button" class="igs-camp-dock-btn" data-camp-action="open-desk-threat">
-                        <span>布防图纸</span>
+                    : `<button type="button" class="igs-camp-dock-btn" data-camp-action="open-desk-threat" title="切换至布防图纸安排修缮与工事">
+                        <span>布防</span>
                         ${threatHud?.arrived
-                            ? `<span class="igs-camp-dock-badge" data-tone="bad">⚡ 压境</span>`
+                            ? `<span class="igs-camp-dock-badge" data-tone="bad">⚡</span>`
                             : `<span class="igs-camp-dock-badge">${threatHud ? `${threatHud.intelLevel}/${threatHud.maxIntel}` : '0'}</span>`}
                       </button>`}
-                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="orders" data-active="${activeDrawer === 'orders' ? '1' : '0'}">
+                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="orders" data-active="${activeDrawer === 'orders' ? '1' : '0'}" title="${ordersReadyCount > 0 ? `有 ${ordersReadyCount} 项指令可领取` : '营地指令与基石'}">
                   <span>指令</span>
                   ${ordersReadyCount > 0
-                      ? `<span class="igs-camp-dock-badge" data-tone="accent">可领 ${ordersReadyCount}</span>`
+                      ? `<span class="igs-camp-dock-badge" data-tone="accent">${ordersReadyCount}</span>`
                       : `<span class="igs-camp-dock-badge">${(preview?.orders?.cornerstones || []).length}</span>`}
                 </button>
                 <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="edicts" data-active="${activeDrawer === 'edicts' ? '1' : '0'}">
                   <span>法令</span>
                   ${edictsUrgentCount > 0
-                      ? `<span class="igs-camp-dock-badge" data-tone="bad">! ${edictsUrgentCount}</span>`
+                      ? `<span class="igs-camp-dock-badge" data-tone="bad">!${edictsUrgentCount}</span>`
                       : `<span class="igs-camp-dock-badge">${escapeHtml(getEdictDef(camp?.activeEdict).name.slice(0, 2))}</span>`}
                 </button>
                 <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="arsenal" data-active="${activeDrawer === 'arsenal' ? '1' : '0'}">
@@ -172389,9 +173077,13 @@ function createCampPanel({
                 <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="${activeTab === 'survivors' ? '1' : '0'}">${uiArtImg('people', 16, 'igs-camp-tab-art')}<span>成员</span><em class="igs-tab-count">${survCount}</em></button>
               </div>
               <div class="igs-camp-header-actions">
-                <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="clock-advance" data-steps="1" data-reason="营地休整">休整 +6h</button>
-                <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日">结束今日 (+${dayRemainHours}h)</button>
-                ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-reader">剧情</button>' : ''}
+                ${leadAway
+                    ? `<span class="igs-camp-tag" data-tone="accent" title="主角带队探险期间，基地时间随探险剧情自动推进">⏱ 随探险推进</span>`
+                    : `
+                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="clock-advance" data-steps="1" data-reason="营地休整">休整 +6h</button>
+                      <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日">结束今日 (+${dayRemainHours}h)</button>
+                    `}
+                ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-story-archive" title="浏览过往剧情目录">剧情</button>' : ''}
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close">${primaryMode ? '返回酒馆' : '× 关闭'}</button>
               </div>
             </div>
@@ -172401,18 +173093,18 @@ function createCampPanel({
             <div class="igs-camp-hud">
               <div class="igs-camp-metrics">
                 <div class="igs-camp-chip" data-camp-metric="morale">
-                  ${uiArtImg('morale', 18, 'igs-camp-hud-art')}
+                  ${uiArtImg('morale', 16, 'igs-camp-hud-art')}
                   <span class="igs-chip-label">士气</span>
                   <span class="igs-chip-val">${morale}</span>
                   <span class="igs-camp-morale-bar"><span class="igs-camp-morale-fill" data-tier="${moraleTier}" style="width:${morale}%"></span></span>
                 </div>
                 <div class="igs-camp-chip" data-camp-metric="defense">
-                  ${uiArtImg('shield', 18, 'igs-camp-hud-art')}
+                  ${uiArtImg('shield', 16, 'igs-camp-hud-art')}
                   <span class="igs-chip-label">防御</span>
                   <span class="igs-chip-val">${formatNumber(camp.defense)}</span>
                 </div>
                 <div class="igs-camp-chip" data-camp-metric="beds">
-                  ${uiArtImg('bed', 18, 'igs-camp-hud-art')}
+                  ${uiArtImg('bed', 16, 'igs-camp-hud-art')}
                   <span class="igs-chip-label">床位</span>
                   <span class="igs-chip-val">${camp.memberCount}/${camp.beds}</span>
                 </div>
@@ -172426,6 +173118,7 @@ function createCampPanel({
             ${cornerstoneModalHtml}
             ${fullMoonModalHtml}
             ${clueNoticeModalHtml}
+            ${storyArchiveModalHtml}
 
             <div class="igs-camp-toast" data-camp-toast data-show="0"></div>
           </div>
@@ -172589,6 +173282,7 @@ function createCampPanel({
     function close() {
         isOpen = false;
         interactState = null;
+        storyArchiveOpen = false;
         stopRtHeartbeat();
         if (eventPregenTimer != null) {
             clearTimeout(eventPregenTimer);
@@ -173045,6 +173739,7 @@ __igsRegister("src/visual/survival/camp-panel-map.js", function(module, exports,
 // - 全程零 SVG，完整保留幸存者漫步互动、派驻值守、突发事件气泡与昼夜氛围。
 const { getBuildingDefsMap } = require("src/survival/camp-engine.js");
 const { getLotsForZone } = require("src/survival/zone-map-engine.js");
+const { getZoneBiomeRule } = require("src/survival/zone-biome-rules.js");
 const { getCropDef, getLivestockDef } = require("src/survival/homestead-engine.js");
 const { getThreatActionLabels } = require("src/survival/threat-intel-engine.js");
 const { getConstructionIsoUrl, getDeskMapBgUrl, getDeskSketchUrl, getHomesteadArtUrl, getIsoTerrainUrl, getLockedPadIsoUrl, getZoneTerrainUrl, isoBuildingArtImg, resolveBuildingKind, uiArtImg } = require("src/visual/survival/camp-panel-icons.js");
@@ -173062,26 +173757,26 @@ function toRomanLevel(lv) {
     return n === 1 ? 'Ⅰ' : (n === 2 ? 'Ⅱ' : (n === 3 ? 'Ⅲ' : `Lv.${n}`));
 }
 
-// 方案 1（油画刮刀旧砖窑庭院）精准坐标表（全部落于木栅庭院内部，互距 >= 16.3%，零重叠）
+// 新版宽视角油画旧砖窑庭院（1376×768）精准坐标表（开阔中庭，相邻间距 >= 20%，彻底杜绝误触遮挡）
 const OIL_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 49.5, yPct: 50.5 },
-    'lot-1b': { xPct: 55.5, yPct: 34.0 },
-    'lot-1a': { xPct: 71.0, yPct: 45.0 },
-    'lot-1d': { xPct: 65.5, yPct: 63.0 },
-    'lot-2b': { xPct: 49.5, yPct: 69.5 },
-    'lot-2a': { xPct: 34.0, yPct: 64.5 },
-    'lot-1c': { xPct: 29.5, yPct: 48.0 },
+    'lot-core': { xPct: 50.5, yPct: 51.0 },
+    'lot-1b': { xPct: 56.0, yPct: 28.0 },
+    'lot-1a': { xPct: 74.5, yPct: 42.0 },
+    'lot-1d': { xPct: 73.0, yPct: 64.0 },
+    'lot-2b': { xPct: 50.5, yPct: 73.5 },
+    'lot-2a': { xPct: 28.0, yPct: 66.5 },
+    'lot-1c': { xPct: 25.5, yPct: 46.5 },
 });
 
-// 方案 3（营长指挥桌牛皮纸布防图）精准坐标表（全部落于红铅笔防线环内，零触碰砖窑、罗盘与防线弧）
+// 新版宽视角牛皮纸布防图与油画 100% 对齐坐标表
 const DESK_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 52.5, yPct: 52.5 },
-    'lot-1b': { xPct: 54.0, yPct: 30.5 },
-    'lot-1a': { xPct: 65.5, yPct: 40.5 },
-    'lot-1d': { xPct: 64.5, yPct: 58.5 },
-    'lot-2b': { xPct: 54.0, yPct: 72.5 },
-    'lot-2a': { xPct: 42.5, yPct: 68.5 },
-    'lot-1c': { xPct: 35.5, yPct: 57.0 },
+    'lot-core': { xPct: 50.5, yPct: 51.0 },
+    'lot-1b': { xPct: 56.0, yPct: 28.0 },
+    'lot-1a': { xPct: 74.5, yPct: 42.0 },
+    'lot-1d': { xPct: 73.0, yPct: 64.0 },
+    'lot-2b': { xPct: 50.5, yPct: 73.5 },
+    'lot-2a': { xPct: 28.0, yPct: 66.5 },
+    'lot-1c': { xPct: 25.5, yPct: 46.5 },
 });
 
 // 保留原有 computeRingLayout 导出以兼容单测与自定义环图需求
@@ -173449,9 +174144,9 @@ function renderRingMapHtml({
 
         let widthPct;
         if (isDesk) {
-            widthPct = isEmpty ? 7.2 : (isLocked ? 7.8 : (kind === 'hearth' ? 12.0 : 10.8));
+            widthPct = isEmpty ? 5.6 : (isLocked ? 6.6 : (kind === 'hearth' ? 9.8 : 8.8));
         } else {
-            widthPct = isEmpty ? 8.8 : (isLocked ? 15.2 : (kind === 'hearth' ? 21.4 : (kind === 'watchtower' ? 19.6 : 18.6)));
+            widthPct = isEmpty ? 6.2 : (isLocked ? 9.5 : (kind === 'hearth' ? 12.8 : (kind === 'watchtower' ? 11.8 : 11.2)));
         }
         const nodeZ = isSelected ? 90 : zIndex;
         return `
@@ -173578,40 +174273,37 @@ function renderRingMapHtml({
             const uiSt = ledExpeditionUiState?.[exp.expId] || {};
             const needsCmd = Boolean(uiSt.needsCommand);
             const isRallying = Boolean(uiSt.rallying);
-            const combatBtn = exp.pendingEncounter
-                ? `
-                  <button
-                    type="button"
-                    class="igs-iso-exp-cmd-btn"
-                    data-camp-action="exp-combat"
-                    data-exp-id="${escapeHtml(exp.expId)}"
-                    style="border-color:rgba(223,106,84,0.92);background:linear-gradient(135deg,rgba(148,34,24,0.96),rgba(78,20,16,0.96));color:#ffe2da;"
-                  >
-                    <span class="igs-iso-exp-pulse" style="background:#ff7661;" aria-hidden="true"></span>
-                    <span>⚔ 遇敌开战 · ${escapeHtml(exp.pendingEncounter.enemyName || exp.destName)}</span>
-                  </button>
-                `
-                : '';
-            if (needsCmd) {
+            const elapsedHours = Math.max(0, (Number(exp.elapsedSlots) || 0) * 6);
+            const elapsedTag = elapsedHours > 0 ? ` · 已离营 ${elapsedHours}h` : '';
+            const hasEncounter = Boolean(exp.pendingEncounter && (Number(exp.storyTurns) || 0) >= 1);
+            // 铁律：探险遭遇战一律先进入 IGS 剧情页，由剧情结束后弹窗触发战斗，绝不在据点直接开战！
+            if (needsCmd || hasEncounter) {
                 return `
                   <button
                     type="button"
                     class="igs-iso-exp-cmd-btn"
                     data-camp-action="command-expedition"
                     data-exp-id="${escapeHtml(exp.expId)}"
+                    ${hasEncounter ? 'style="border-color:rgba(223,106,84,0.92);background:linear-gradient(135deg,rgba(128,36,24,0.95),rgba(58,20,16,0.95));color:#ffe4dc;"' : ''}
                   >
-                    <span class="igs-iso-exp-pulse" aria-hidden="true"></span>
-                    <span>小队需要指挥 · ${escapeHtml(exp.destName)}</span>
+                    <span class="igs-iso-exp-pulse" ${hasEncounter ? 'style="background:#ff7661;"' : ''} aria-hidden="true"></span>
+                    <span>${hasEncounter ? '⚔ 剧情遭遇 · 进入现场' : '小队需要指挥'} · ${escapeHtml(exp.destName)}${escapeHtml(elapsedTag)}</span>
                   </button>
-                  ${combatBtn}
                 `;
             }
             return `
-              <div class="igs-iso-exp-pill" data-exp-mode="led" data-exp-id="${escapeHtml(exp.expId)}">
+              <button
+                type="button"
+                class="igs-iso-exp-pill"
+                data-camp-action="command-expedition"
+                data-exp-mode="led"
+                data-exp-id="${escapeHtml(exp.expId)}"
+                style="cursor:pointer;"
+                title="点击切入探险剧情现场"
+              >
                 <span class="igs-iso-exp-dot" aria-hidden="true"></span>
-                <span>${isRallying ? '集结出发' : '探险中'} · ${escapeHtml(exp.destName)}</span>
-              </div>
-              ${combatBtn}
+                <span>${isRallying ? '集结出发' : '带队探险中'} · ${escapeHtml(exp.destName)}${escapeHtml(elapsedTag)}</span>
+              </button>
             `;
         }
         const prog = delegatedProgressMap instanceof Map ? delegatedProgressMap.get(exp.expId) : null;
@@ -174004,6 +174696,16 @@ function renderRingMapHtml({
         `
         : '';
 
+    const biomeRule = getZoneBiomeRule(zoneBiome);
+    const biomeTraitStripHtml = biomeRule && zoneBiome !== 'yard'
+        ? `
+          <div class="igs-zone-biome-strip" data-zone-biome="${escapeHtml(zoneBiome)}" title="${escapeHtml(biomeRule.allowHint || '')}">
+            <span class="igs-biome-label">${escapeHtml(biomeRule.label)}</span>
+            ${(biomeRule.traitBadges || []).map((b) => `<span class="igs-biome-badge">${escapeHtml(b)}</span>`).join('')}
+          </div>
+        `
+        : '';
+
     const rightHudHtml = `${urgentAlertHtml || ''}${expHudCards || ''}`;
 
     return `
@@ -174023,6 +174725,7 @@ function renderRingMapHtml({
           ${rtBadgeHtml}
         </div>
         ${zoneTabsHtml}
+        ${biomeTraitStripHtml}
         ${threatStripHtml}
         ${questCaseStripHtml}
         ${questPillHtml}
@@ -175554,12 +176257,13 @@ const CAMP_PANEL_CSS = `
 
 /* ====== 顶部冰汽建筑感指挥条（去圆角、去蓝黑、宋体标题 + 工业数字） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-header {
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 12px;
-  min-height: 54px;
-  padding: 0 18px;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 12px;
   border-bottom: 1px solid ${HAIR};
   background:
     linear-gradient(180deg, rgba(16, 15, 14, 0.86) 0%, rgba(10, 10, 9, 0.92) 100%),
@@ -175692,60 +176396,67 @@ const CAMP_PANEL_CSS = `
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
-/* ====== 底部冰汽风资源与维生条（紧贴底边，工业数字突出） ====== */
+/* ====== 底部冰汽风资源与维生条（单行紧贴底边，720p/800p 绝不换行挤占或裁切画面与按钮！） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-hud {
+  flex: 0 0 auto;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 14px;
-  min-height: 44px;
-  padding: 6px 18px;
+  gap: 6px 8px;
+  min-height: 40px;
+  padding: 4px 10px;
   border-top: 1px solid ${HAIR};
   background: rgba(11, 11, 10, 0.94);
   backdrop-filter: blur(14px);
   position: relative;
   z-index: 38;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-metrics,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-resources {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  flex-shrink: 0;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 10px 3px 7px;
+  gap: 3px;
+  padding: 2px 6px 2px 5px;
   border-right: 1px solid ${HAIR};
   background: transparent;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.2;
   color: ${BONE};
+  white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip:last-child { border-right: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-label {
   color: ${MUTED};
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-val {
   font-family: ${FONT_NUM};
   font-weight: 700;
-  font-size: 14.5px;
-  letter-spacing: 0.03em;
+  font-size: 13.5px;
+  letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
   color: ${BONE};
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta {
   font-family: ${FONT_NUM};
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: ${MUTED};
@@ -175754,7 +176465,7 @@ const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta[data-sign="neg"] { color: ${BAD}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-morale-bar {
   display: inline-block;
-  width: 58px;
+  width: 36px;
   height: 5px;
   background: rgba(238, 234, 224, 0.12);
   overflow: hidden;
@@ -175900,14 +176611,16 @@ const CAMP_PANEL_CSS = `
   color: ${BONE};
 }
 
-/* 全幅无缝 45° 电影级写实厚涂等距据点舞台（彻底消除上下黑边与无用微视差晃动，100% 满屏沉浸！） */
+/* 16:9 完整包含自适应等距据点舞台（彻底杜绝 720p/800p 上下左右画面与路标按钮裁切！） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage {
   position: absolute;
   top: 50%;
   left: 50%;
   z-index: 2;
-  width: max(100cqw, min(calc(100cqh * 16 / 9), 134cqw));
-  min-width: 640px;
+  width: min(100cqw, calc(100cqh * 16 / 9));
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
   height: auto;
   aspect-ratio: 16 / 9;
   border: 0;
@@ -175915,6 +176628,7 @@ const CAMP_PANEL_CSS = `
   overflow: hidden;
   background: ${ASH_0};
   transform: translate(-50%, -50%);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.85);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage[data-cam-3d="0"] {
   transform: translate(-50%, -50%);
@@ -176102,7 +176816,9 @@ const CAMP_PANEL_CSS = `
   filter: blur(22px) brightness(0.32) saturate(0.85);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] {
-  width: max(100cqw, min(calc(100cqh * 16 / 9), 116cqw));
+  width: min(100cqw, calc(100cqh * 16 / 9));
+  max-width: 100%;
+  max-height: 100%;
   background: #140f0a;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.92);
 }
@@ -176615,11 +177331,11 @@ const CAMP_PANEL_CSS = `
 /* ====== 右侧冰汽风按需滑出毛玻璃抽屉（默认收起，点建筑或底部功能坞才滑出，彻底解放 100% 满屏营地！） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
   position: absolute;
-  top: 14px;
-  right: 14px;
-  bottom: 14px;
-  width: 356px;
-  z-index: 35;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+  width: min(360px, calc(100% - 20px));
+  z-index: 160;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -176682,21 +177398,26 @@ const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 5px;
   margin-left: auto;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  white-space: nowrap;
+  gap: 4px;
+  padding: 4px 8px;
   border: 1px solid ${HAIR_MID};
   background: rgba(24, 22, 19, 0.9);
   color: ${BONE_SUB};
   font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   cursor: pointer;
   transition: all 0.14s ease;
 }
@@ -177833,11 +178554,136 @@ const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-camp-walk-surface="1"] {
   cursor: pointer;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"][data-zone-biome="wall"] .igs-camp-terrain-bg {
-  filter: saturate(0.84) contrast(1.06) hue-rotate(-8deg);
+#${CAMP_PANEL_ROOT_ID} .igs-zone-biome-strip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 3px 9px;
+  border-left: 2px solid #df9b52;
+  background: rgba(14, 13, 12, 0.82);
+  backdrop-filter: blur(8px);
+  max-width: min(560px, calc(100vw - 40px));
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"][data-zone-biome="gate"] .igs-camp-terrain-bg {
-  filter: saturate(0.78) brightness(0.96) contrast(1.04) hue-rotate(8deg);
+#${CAMP_PANEL_ROOT_ID} .igs-biome-label {
+  font-family: ${FONT_SERIF};
+  font-size: 11px;
+  font-weight: 700;
+  color: #f3d8a8;
+  letter-spacing: 0.06em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-biome-badge {
+  padding: 1px 6px;
+  border: 1px solid rgba(232, 174, 88, 0.34);
+  background: rgba(232, 174, 88, 0.1);
+  color: #e6d7b8;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: ${FONT_SERIF};
+  font-size: 13.5px;
+  font-weight: 700;
+  color: ${BONE};
+  letter-spacing: 0.06em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-archive-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  background: rgba(6, 6, 5, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-archive-modal {
+  width: min(680px, 100%);
+  max-height: min(82dvh, 660px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(212, 170, 108, 0.44);
+  border-top: 2px solid ${COPPER};
+  background: linear-gradient(180deg, rgba(22, 19, 16, 0.98), rgba(12, 11, 10, 0.99));
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.92);
+  overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-archive-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid ${HAIR};
+  background: rgba(14, 13, 12, 0.9);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-archive-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-item {
+  width: 100%;
+  text-align: left;
+  padding: 10px 13px;
+  border: 1px solid rgba(238, 234, 224, 0.16);
+  border-left: 3px solid rgba(206, 152, 92, 0.55);
+  background: rgba(24, 22, 19, 0.88);
+  color: ${BONE};
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-item:hover {
+  border-color: rgba(242, 190, 112, 0.72);
+  border-left-color: #df8a57;
+  background: rgba(42, 34, 26, 0.94);
+  transform: translateX(2px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-title {
+  font-family: ${FONT_SERIF};
+  font-size: 13px;
+  font-weight: 700;
+  color: #f4ebd8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #b7aa94;
+  flex-shrink: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-chapter-excerpt {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #c2b8a8;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-switcher {
   pointer-events: auto;
@@ -178618,11 +179464,11 @@ const CAMP_PANEL_CSS = `
     0 -8px 26px rgba(0, 0, 0, 0.68);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-metrics {
-  padding-right: 12px;
+  padding-right: 8px;
   border-right: 1px solid rgba(206, 164, 104, 0.24);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
-  padding: 4px 8px;
+  padding: 3px 6px;
   border: 1px solid rgba(206, 168, 114, 0.18);
   background: linear-gradient(180deg, rgba(10, 9, 8, 0.82), rgba(20, 18, 15, 0.72));
   box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.72);

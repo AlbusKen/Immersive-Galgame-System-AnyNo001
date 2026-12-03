@@ -5,6 +5,7 @@
 
 import { getBuildingDefsMap } from '../../survival/camp-engine.js';
 import { getLotsForZone } from '../../survival/zone-map-engine.js';
+import { getZoneBiomeRule } from '../../survival/zone-biome-rules.js';
 import { getCropDef, getLivestockDef } from '../../survival/homestead-engine.js';
 import { getThreatActionLabels } from '../../survival/threat-intel-engine.js';
 import {
@@ -34,26 +35,26 @@ function toRomanLevel(lv) {
     return n === 1 ? 'Ⅰ' : (n === 2 ? 'Ⅱ' : (n === 3 ? 'Ⅲ' : `Lv.${n}`));
 }
 
-// 方案 1（油画刮刀旧砖窑庭院）精准坐标表（全部落于木栅庭院内部，互距 >= 16.3%，零重叠）
+// 新版宽视角油画旧砖窑庭院（1376×768）精准坐标表（开阔中庭，相邻间距 >= 20%，彻底杜绝误触遮挡）
 const OIL_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 49.5, yPct: 50.5 },
-    'lot-1b': { xPct: 55.5, yPct: 34.0 },
-    'lot-1a': { xPct: 71.0, yPct: 45.0 },
-    'lot-1d': { xPct: 65.5, yPct: 63.0 },
-    'lot-2b': { xPct: 49.5, yPct: 69.5 },
-    'lot-2a': { xPct: 34.0, yPct: 64.5 },
-    'lot-1c': { xPct: 29.5, yPct: 48.0 },
+    'lot-core': { xPct: 50.5, yPct: 51.0 },
+    'lot-1b': { xPct: 56.0, yPct: 28.0 },
+    'lot-1a': { xPct: 74.5, yPct: 42.0 },
+    'lot-1d': { xPct: 73.0, yPct: 64.0 },
+    'lot-2b': { xPct: 50.5, yPct: 73.5 },
+    'lot-2a': { xPct: 28.0, yPct: 66.5 },
+    'lot-1c': { xPct: 25.5, yPct: 46.5 },
 });
 
-// 方案 3（营长指挥桌牛皮纸布防图）精准坐标表（全部落于红铅笔防线环内，零触碰砖窑、罗盘与防线弧）
+// 新版宽视角牛皮纸布防图与油画 100% 对齐坐标表
 const DESK_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 52.5, yPct: 52.5 },
-    'lot-1b': { xPct: 54.0, yPct: 30.5 },
-    'lot-1a': { xPct: 65.5, yPct: 40.5 },
-    'lot-1d': { xPct: 64.5, yPct: 58.5 },
-    'lot-2b': { xPct: 54.0, yPct: 72.5 },
-    'lot-2a': { xPct: 42.5, yPct: 68.5 },
-    'lot-1c': { xPct: 35.5, yPct: 57.0 },
+    'lot-core': { xPct: 50.5, yPct: 51.0 },
+    'lot-1b': { xPct: 56.0, yPct: 28.0 },
+    'lot-1a': { xPct: 74.5, yPct: 42.0 },
+    'lot-1d': { xPct: 73.0, yPct: 64.0 },
+    'lot-2b': { xPct: 50.5, yPct: 73.5 },
+    'lot-2a': { xPct: 28.0, yPct: 66.5 },
+    'lot-1c': { xPct: 25.5, yPct: 46.5 },
 });
 
 // 保留原有 computeRingLayout 导出以兼容单测与自定义环图需求
@@ -422,9 +423,9 @@ export function renderRingMapHtml({
 
         let widthPct;
         if (isDesk) {
-            widthPct = isEmpty ? 7.2 : (isLocked ? 7.8 : (kind === 'hearth' ? 12.0 : 10.8));
+            widthPct = isEmpty ? 5.6 : (isLocked ? 6.6 : (kind === 'hearth' ? 9.8 : 8.8));
         } else {
-            widthPct = isEmpty ? 8.8 : (isLocked ? 15.2 : (kind === 'hearth' ? 21.4 : (kind === 'watchtower' ? 19.6 : 18.6)));
+            widthPct = isEmpty ? 6.2 : (isLocked ? 9.5 : (kind === 'hearth' ? 12.8 : (kind === 'watchtower' ? 11.8 : 11.2)));
         }
         const nodeZ = isSelected ? 90 : zIndex;
         return `
@@ -551,40 +552,37 @@ export function renderRingMapHtml({
             const uiSt = ledExpeditionUiState?.[exp.expId] || {};
             const needsCmd = Boolean(uiSt.needsCommand);
             const isRallying = Boolean(uiSt.rallying);
-            const combatBtn = exp.pendingEncounter
-                ? `
-                  <button
-                    type="button"
-                    class="igs-iso-exp-cmd-btn"
-                    data-camp-action="exp-combat"
-                    data-exp-id="${escapeHtml(exp.expId)}"
-                    style="border-color:rgba(223,106,84,0.92);background:linear-gradient(135deg,rgba(148,34,24,0.96),rgba(78,20,16,0.96));color:#ffe2da;"
-                  >
-                    <span class="igs-iso-exp-pulse" style="background:#ff7661;" aria-hidden="true"></span>
-                    <span>⚔ 遇敌开战 · ${escapeHtml(exp.pendingEncounter.enemyName || exp.destName)}</span>
-                  </button>
-                `
-                : '';
-            if (needsCmd) {
+            const elapsedHours = Math.max(0, (Number(exp.elapsedSlots) || 0) * 6);
+            const elapsedTag = elapsedHours > 0 ? ` · 已离营 ${elapsedHours}h` : '';
+            const hasEncounter = Boolean(exp.pendingEncounter && (Number(exp.storyTurns) || 0) >= 1);
+            // 铁律：探险遭遇战一律先进入 IGS 剧情页，由剧情结束后弹窗触发战斗，绝不在据点直接开战！
+            if (needsCmd || hasEncounter) {
                 return `
                   <button
                     type="button"
                     class="igs-iso-exp-cmd-btn"
                     data-camp-action="command-expedition"
                     data-exp-id="${escapeHtml(exp.expId)}"
+                    ${hasEncounter ? 'style="border-color:rgba(223,106,84,0.92);background:linear-gradient(135deg,rgba(128,36,24,0.95),rgba(58,20,16,0.95));color:#ffe4dc;"' : ''}
                   >
-                    <span class="igs-iso-exp-pulse" aria-hidden="true"></span>
-                    <span>小队需要指挥 · ${escapeHtml(exp.destName)}</span>
+                    <span class="igs-iso-exp-pulse" ${hasEncounter ? 'style="background:#ff7661;"' : ''} aria-hidden="true"></span>
+                    <span>${hasEncounter ? '⚔ 剧情遭遇 · 进入现场' : '小队需要指挥'} · ${escapeHtml(exp.destName)}${escapeHtml(elapsedTag)}</span>
                   </button>
-                  ${combatBtn}
                 `;
             }
             return `
-              <div class="igs-iso-exp-pill" data-exp-mode="led" data-exp-id="${escapeHtml(exp.expId)}">
+              <button
+                type="button"
+                class="igs-iso-exp-pill"
+                data-camp-action="command-expedition"
+                data-exp-mode="led"
+                data-exp-id="${escapeHtml(exp.expId)}"
+                style="cursor:pointer;"
+                title="点击切入探险剧情现场"
+              >
                 <span class="igs-iso-exp-dot" aria-hidden="true"></span>
-                <span>${isRallying ? '集结出发' : '探险中'} · ${escapeHtml(exp.destName)}</span>
-              </div>
-              ${combatBtn}
+                <span>${isRallying ? '集结出发' : '带队探险中'} · ${escapeHtml(exp.destName)}${escapeHtml(elapsedTag)}</span>
+              </button>
             `;
         }
         const prog = delegatedProgressMap instanceof Map ? delegatedProgressMap.get(exp.expId) : null;
@@ -977,6 +975,16 @@ export function renderRingMapHtml({
         `
         : '';
 
+    const biomeRule = getZoneBiomeRule(zoneBiome);
+    const biomeTraitStripHtml = biomeRule && zoneBiome !== 'yard'
+        ? `
+          <div class="igs-zone-biome-strip" data-zone-biome="${escapeHtml(zoneBiome)}" title="${escapeHtml(biomeRule.allowHint || '')}">
+            <span class="igs-biome-label">${escapeHtml(biomeRule.label)}</span>
+            ${(biomeRule.traitBadges || []).map((b) => `<span class="igs-biome-badge">${escapeHtml(b)}</span>`).join('')}
+          </div>
+        `
+        : '';
+
     const rightHudHtml = `${urgentAlertHtml || ''}${expHudCards || ''}`;
 
     return `
@@ -996,6 +1004,7 @@ export function renderRingMapHtml({
           ${rtBadgeHtml}
         </div>
         ${zoneTabsHtml}
+        ${biomeTraitStripHtml}
         ${threatStripHtml}
         ${questCaseStripHtml}
         ${questPillHtml}

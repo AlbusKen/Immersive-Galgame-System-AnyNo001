@@ -975,27 +975,50 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 .replace(/\s+/g, ' ')
                 .trim()
                 .slice(0, 120);
-            for (const exp of Object.values(state.expeditions?.byId || {})) {
-                if (exp && exp.status === 'active' && exp.mode === 'led') {
-                    exp.lastStoryTurnId = entry.turnId;
-                    exp.storyTurns = (exp.storyTurns || 0) + 1;
-                    if (cleanStoryBeat) {
-                        if (!Array.isArray(exp.storyLogs)) exp.storyLogs = [];
-                        if (exp.storyLogs.length < 6) exp.storyLogs.push(cleanStoryBeat);
-                    }
+            const isLedExpeditionStoryTurn = /\[主角带队探险/.test(String(entry.playerText || entry.input || ''));
+            const activeLedList = Object.values(state.expeditions?.byId || {}).filter(
+                (exp) => exp && exp.status === 'active' && exp.mode === 'led',
+            );
+            for (const exp of activeLedList) {
+                exp.lastStoryTurnId = entry.turnId;
+                exp.storyTurns = (exp.storyTurns || 0) + 1;
+                if (cleanStoryBeat) {
+                    if (!Array.isArray(exp.storyLogs)) exp.storyLogs = [];
+                    if (exp.storyLogs.length < 6) exp.storyLogs.push(cleanStoryBeat);
                 }
             }
+
+            let timeOutcome = null;
             if (turnTimeTags.length) {
-                const timeOutcome = applyBodyTimeTags(state.clock, turnTimeTags);
+                timeOutcome = applyBodyTimeTags(state.clock, turnTimeTags);
+            } else if (isLedExpeditionStoryTurn) {
+                // 主角带队探险期间：基地不自行推进时间，每轮探险剧情若正文未显式声明耗时则默认按 +1 时段（6小时）推进基地时间
+                const autoClock = applyClockOp(state.clock, { op: 'clock', advance: 1, reason: '带队探险耗时' });
+                if (autoClock && autoClock.ok !== false) {
+                    timeOutcome = {
+                        clock: autoClock.clock,
+                        advanced: autoClock.advanced || 1,
+                        crossedDays: autoClock.crossedDays || [],
+                        diagnostics: [],
+                    };
+                }
+            }
+
+            if (timeOutcome) {
                 state.clock = timeOutcome.clock;
                 if (timeOutcome.advanced > 0) {
+                    advanceWorkQueueBySlots(state, config, timeOutcome.advanced, { getAbilityScore, sessionId });
                     advanceHomesteadBySlots(state, timeOutcome.advanced);
+                    tickThreatCountdown(state, timeOutcome.advanced);
+                    for (const exp of activeLedList) {
+                        exp.elapsedSlots = (Number(exp.elapsedSlots) || 0) + timeOutcome.advanced;
+                    }
                 }
                 settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
-                for (const d of timeOutcome.diagnostics) {
+                for (const d of timeOutcome.diagnostics || []) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
-                for (const settledDay of timeOutcome.crossedDays) {
+                for (const settledDay of timeOutcome.crossedDays || []) {
                     const nextDay = settledDay + 1;
                     settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
                     settleExpiredQuests(state, config, nextDay);

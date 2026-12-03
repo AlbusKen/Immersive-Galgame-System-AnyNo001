@@ -6,6 +6,14 @@
 // 3. 每个分区自带双态视觉元数据（油画实景 / 布防图纸底图键）、可行走区边界、路标坐标与分区专属地块模板。
 
 import { deductResources, hasEnoughResources } from './camp-engine.js';
+export {
+    ZONE_BIOME_RULES,
+    resolveBuildingSemanticKind,
+    getZoneBiomeRule,
+    isBuildingAllowedInBiome,
+    getBiomeResourceMultiplier,
+    formatBiomeTraitSummary,
+} from './zone-biome-rules.js';
 
 export const EXTERNAL_EXPEDITION_ZONE_ID = '__expedition__';
 
@@ -135,14 +143,84 @@ export const ZONE_BIOME_PRESETS = Object.freeze({
             { id: 'gate-n', x: 52, y: 34 },
         ],
         lotCoordsOil: [
-            { xPct: 29, yPct: 52 },
-            { xPct: 72, yPct: 50 },
-            { xPct: 34, yPct: 70 },
+            { xPct: 24, yPct: 48 },
+            { xPct: 76, yPct: 48 },
+            { xPct: 26, yPct: 68 },
         ],
         lotCoordsDesk: [
-            { xPct: 37, yPct: 50 },
-            { xPct: 64, yPct: 48 },
-            { xPct: 40, yPct: 68 },
+            { xPct: 25, yPct: 48 },
+            { xPct: 75, yPct: 48 },
+            { xPct: 27, yPct: 68 },
+        ],
+    },
+    scrapyard: {
+        biome: 'scrapyard',
+        oilArtKey: 'zoneScrapyardOil',
+        oilNightArtKey: 'zoneScrapyardOil',
+        deskArtKey: 'zoneScrapyardDesk',
+        walkBounds: { minX: 16, maxX: 84, minY: 26, maxY: 78 },
+        waypoints: [
+            { id: 'scrap-c', x: 50, y: 52 },
+            { id: 'scrap-w', x: 30, y: 50 },
+            { id: 'scrap-e', x: 70, y: 50 },
+            { id: 'scrap-n', x: 50, y: 34 },
+            { id: 'scrap-s', x: 48, y: 68 },
+        ],
+        lotCoordsOil: [
+            { xPct: 30, yPct: 44 },
+            { xPct: 70, yPct: 44 },
+            { xPct: 50, yPct: 66 },
+        ],
+        lotCoordsDesk: [
+            { xPct: 31, yPct: 44 },
+            { xPct: 69, yPct: 44 },
+            { xPct: 50, yPct: 66 },
+        ],
+    },
+    river: {
+        biome: 'river',
+        oilArtKey: 'zoneRiverOil',
+        oilNightArtKey: 'zoneRiverOil',
+        deskArtKey: 'zoneRiverDesk',
+        walkBounds: { minX: 14, maxX: 86, minY: 32, maxY: 82 },
+        waypoints: [
+            { id: 'riv-c', x: 50, y: 56 },
+            { id: 'riv-w', x: 28, y: 58 },
+            { id: 'riv-e', x: 74, y: 54 },
+            { id: 'riv-s', x: 52, y: 74 },
+        ],
+        lotCoordsOil: [
+            { xPct: 30, yPct: 48 },
+            { xPct: 70, yPct: 46 },
+            { xPct: 52, yPct: 68 },
+        ],
+        lotCoordsDesk: [
+            { xPct: 31, yPct: 48 },
+            { xPct: 69, yPct: 46 },
+            { xPct: 52, yPct: 68 },
+        ],
+    },
+    substation: {
+        biome: 'substation',
+        oilArtKey: 'zoneSubstationOil',
+        oilNightArtKey: 'zoneSubstationOil',
+        deskArtKey: 'zoneSubstationDesk',
+        walkBounds: { minX: 18, maxX: 84, minY: 26, maxY: 80 },
+        waypoints: [
+            { id: 'sub-c', x: 52, y: 52 },
+            { id: 'sub-nw', x: 38, y: 40 },
+            { id: 'sub-ne', x: 68, y: 40 },
+            { id: 'sub-s', x: 54, y: 68 },
+        ],
+        lotCoordsOil: [
+            { xPct: 34, yPct: 46 },
+            { xPct: 68, yPct: 44 },
+            { xPct: 52, yPct: 68 },
+        ],
+        lotCoordsDesk: [
+            { xPct: 35, yPct: 46 },
+            { xPct: 67, yPct: 44 },
+            { xPct: 52, yPct: 68 },
         ],
     },
 });
@@ -182,8 +260,8 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
             { toZoneId: 'kiln_yard', edge: 'south', x: 50, y: 85, spawnX: 62, spawnY: 28 },
         ],
         zoneLots: [
-            { id: 'z-gate-1', ring: 1, label: '北门哨卡位', xOil: 29, yOil: 52, xDesk: 37, yDesk: 50 },
-            { id: 'z-gate-2', ring: 2, label: '路障掩体位', xOil: 72, yOil: 50, xDesk: 64, yDesk: 48 },
+            { id: 'z-gate-1', ring: 1, label: '北门哨卡位', xOil: 23, yOil: 50, xDesk: 24, yDesk: 50 },
+            { id: 'z-gate-2', ring: 2, label: '路障掩体位', xOil: 77, yOil: 50, xDesk: 76, yDesk: 50 },
         ],
     },
     {
@@ -227,52 +305,52 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
             { toZoneId: 'substation_ruin', edge: 'south', x: 52, y: 85, spawnX: 50, spawnY: 22 },
         ],
         zoneLots: [
-            { id: 'z-wall-1', ring: 2, label: '南防堡垒位', xOil: 30, yOil: 48, xDesk: 38, yDesk: 47 },
-            { id: 'z-wall-2', ring: 2, label: '南坡哨位', xOil: 70, yOil: 48, xDesk: 65, yDesk: 47 },
-            { id: 'z-wall-3', ring: 2, label: '工防修械位', xOil: 50, yOil: 63, xDesk: 52, yDesk: 65 },
+            { id: 'z-wall-1', ring: 2, label: '南防堡垒位', xOil: 25, yOil: 44, xDesk: 26, yDesk: 44 },
+            { id: 'z-wall-2', ring: 2, label: '南坡哨位', xOil: 74, yOil: 42, xDesk: 73, yDesk: 42 },
+            { id: 'z-wall-3', ring: 2, label: '工防修械位', xOil: 52, yOil: 56, xDesk: 52, yDesk: 56 },
         ],
     },
     {
         id: 'west_scrapyard',
         name: '西侧废车场',
         shortName: '废车场',
-        biome: 'wall',
+        biome: 'scrapyard',
         kind: 'frontier',
         defaultUnlocked: false,
         order: 4,
         parentZoneId: 'kiln_yard',
         parentEdge: 'west',
-        description: '锈蚀货车与钢架林立的废料沟，清障后可大批量扩建工坊与仓储。',
+        description: '锈蚀货车与钢架林立的废料沟，拆解棚与工坊废铁产出 +50%、木材 +25%（不适合农耕或住人）。',
         expandCost: { wood: 12, scrap: 8 },
         expandSeconds: 50,
         portals: [
             { toZoneId: 'kiln_yard', edge: 'east', x: 89, y: 52, spawnX: 16, spawnY: 52 },
         ],
         zoneLots: [
-            { id: 'z-scrap-1', ring: 2, label: '拆解坪东', xOil: 34, yOil: 46, xDesk: 40, yDesk: 45 },
-            { id: 'z-scrap-2', ring: 2, label: '拆解坪西', xOil: 66, yOil: 48, xDesk: 62, yDesk: 47 },
-            { id: 'z-scrap-3', ring: 2, label: '废车棚位', xOil: 50, yOil: 65, xDesk: 51, yDesk: 64 },
+            { id: 'z-scrap-1', ring: 2, label: '拆解坪东', xOil: 30, yOil: 45, xDesk: 31, yDesk: 45 },
+            { id: 'z-scrap-2', ring: 2, label: '拆解坪西', xOil: 68, yOil: 45, xDesk: 67, yDesk: 45 },
+            { id: 'z-scrap-3', ring: 2, label: '废车棚位', xOil: 50, yOil: 65, xDesk: 50, yDesk: 65 },
         ],
     },
     {
         id: 'river_bank',
         name: '东谷干涸河滩',
         shortName: '干河滩',
-        biome: 'farm',
+        biome: 'river',
         kind: 'frontier',
         defaultUnlocked: false,
         order: 5,
         parentZoneId: 'farm_slope',
         parentEdge: 'east',
-        description: '尚存地下水脉的淤泥河滩，适合扩建新田畦与深层汲水点。',
+        description: '尚存地下水脉的淤泥河滩，水井产出 +50%、菜圃 +25%（低洼湿滑不可建重工事）。',
         expandCost: { wood: 14, scrap: 10 },
         expandSeconds: 55,
         portals: [
             { toZoneId: 'farm_slope', edge: 'west', x: 11, y: 52, spawnX: 83, spawnY: 50 },
         ],
         zoneLots: [
-            { id: 'z-river-1', ring: 2, label: '河滩水井位', xOil: 33, yOil: 40, xDesk: 39, yDesk: 40 },
-            { id: 'z-river-2', ring: 2, label: '淤泥垦殖位', xOil: 68, yOil: 42, xDesk: 63, yDesk: 42 },
+            { id: 'z-river-1', ring: 2, label: '河滩水井位', xOil: 30, yOil: 48, xDesk: 31, yDesk: 48 },
+            { id: 'z-river-2', ring: 2, label: '淤泥垦殖位', xOil: 70, yOil: 46, xDesk: 69, yDesk: 46 },
         ],
         hasHomestead: true,
     },
@@ -280,22 +358,22 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
         id: 'substation_ruin',
         name: '南郊废弃变电站',
         shortName: '变电站',
-        biome: 'wall',
+        biome: 'substation',
         kind: 'frontier',
         defaultUnlocked: false,
         order: 6,
         parentZoneId: 'outer_wall',
         parentEdge: 'south',
-        description: '残存高压铁架与水泥掩体的旧电厂边角，是扩建外环重防线与发电站的上佳地基。',
+        description: '残存高压铁架与水泥掩体的旧电厂基座，电力产出 +60%、废铁 +25%、防御 +25%（全硬质水泥面无法农耕掘井）。',
         expandCost: { wood: 16, scrap: 14 },
         expandSeconds: 60,
         portals: [
             { toZoneId: 'outer_wall', edge: 'north', x: 50, y: 18, spawnX: 52, spawnY: 78 },
         ],
         zoneLots: [
-            { id: 'z-sub-1', ring: 2, label: '配电室基座', xOil: 32, yOil: 46, xDesk: 39, yDesk: 45 },
-            { id: 'z-sub-2', ring: 2, label: '铁塔哨台位', xOil: 68, yOil: 46, xDesk: 63, yDesk: 45 },
-            { id: 'z-sub-3', ring: 2, label: '外环截击位', xOil: 50, yOil: 66, xDesk: 51, yDesk: 65 },
+            { id: 'z-sub-1', ring: 2, label: '配电室基座', xOil: 34, yOil: 46, xDesk: 35, yDesk: 46 },
+            { id: 'z-sub-2', ring: 2, label: '铁塔哨台位', xOil: 68, yOil: 44, xDesk: 67, yDesk: 44 },
+            { id: 'z-sub-3', ring: 2, label: '外环截击位', xOil: 52, yOil: 68, xDesk: 52, yDesk: 68 },
         ],
     },
 ]);
@@ -306,9 +384,9 @@ const DYNAMIC_FRONTIER_NAMES = Object.freeze([
     { name: '外环林缘垦区', shortName: '林缘区', biome: 'farm' },
     { name: '旧窑外壕哨段', shortName: '外壕段', biome: 'wall' },
     { name: '碎石坡补给坪', shortName: '碎石坡', biome: 'gate' },
-    { name: '残垣仓库新院', shortName: '残垣院', biome: 'yard' },
-    { name: '荒谷蓄水台地', shortName: '蓄水台', biome: 'farm' },
-    { name: '铁道边防外翼', shortName: '铁道翼', biome: 'wall' },
+    { name: '残钢车骸沟', shortName: '车骸沟', biome: 'scrapyard' },
+    { name: '荒谷浅滩水脉', shortName: '浅滩谷', biome: 'river' },
+    { name: '铁塔高压外翼', shortName: '铁塔翼', biome: 'substation' },
 ]);
 
 function clonePortal(p) {
@@ -385,6 +463,12 @@ export function materializeZoneLotsIntoCamp(state, zoneId) {
         if (!def || !def.id) return;
         if (state.camp.lots[def.id]) {
             if (!state.camp.lots[def.id].zoneId) state.camp.lots[def.id].zoneId = zoneId;
+            state.camp.lots[def.id].biome = zone.biome || 'yard';
+            // 同步新版宽视野坐标，避免老存档继续挤在旧坐标上
+            if (Number.isFinite(def.xOil)) state.camp.lots[def.id].xOil = def.xOil;
+            if (Number.isFinite(def.yOil)) state.camp.lots[def.id].yOil = def.yOil;
+            if (Number.isFinite(def.xDesk)) state.camp.lots[def.id].xDesk = def.xDesk;
+            if (Number.isFinite(def.yDesk)) state.camp.lots[def.id].yDesk = def.yDesk;
             return;
         }
         const oilFallback = preset.lotCoordsOil[idx % preset.lotCoordsOil.length] || { xPct: 50, yPct: 50 };
@@ -392,6 +476,7 @@ export function materializeZoneLotsIntoCamp(state, zoneId) {
         state.camp.lots[def.id] = {
             id: def.id,
             zoneId,
+            biome: zone.biome || 'yard',
             ring: Number.isInteger(def.ring) ? def.ring : 2,
             label: def.label || `${zone.shortName}营位${idx + 1}`,
             angle: idx * 90,
@@ -430,6 +515,12 @@ export function syncZonesWithCampState(state) {
     for (const tpl of BUILTIN_ZONE_CATALOG) {
         const rec = zones.byId[tpl.id];
         if (!rec) continue;
+        // 老存档自动迁移到专属地形（废车场->scrapyard / 干河滩->river / 变电站->substation）与新版宽阔坐标
+        if (tpl.biome && rec.biome !== tpl.biome) rec.biome = tpl.biome;
+        if (tpl.description) rec.description = tpl.description;
+        if (Array.isArray(tpl.zoneLots) && tpl.zoneLots.length) {
+            rec.zoneLots = tpl.zoneLots.map((l) => ({ ...l }));
+        }
         if (tpl.defaultUnlocked) rec.unlocked = true;
         if (!rec.unlocked && tpl.autoUnlockRule) {
             const r = tpl.autoUnlockRule;
@@ -444,12 +535,17 @@ export function syncZonesWithCampState(state) {
         }
     }
 
-    // 同步任何自定义/动态拓疆分区的地块
+    // 同步任何自定义/动态拓疆分区的地块，并确保全营地块全部标明所属 biome
     for (const zId of zones.order) {
         const rec = zones.byId[zId];
         if (rec && rec.unlocked) {
             materializeZoneLotsIntoCamp(state, zId);
         }
+    }
+    for (const lot of Object.values(camp.lots || {})) {
+        if (!lot) continue;
+        const z = zones.byId[lot.zoneId || 'kiln_yard'];
+        lot.biome = z?.biome || 'yard';
     }
 
     if (!zones.activeZoneId || !zones.byId[zones.activeZoneId]?.unlocked) {

@@ -26,12 +26,20 @@ import {
     getDestinationBgSpec,
     getHomesteadArtUrl,
     getOutcomeIllustrationSpec,
+    getZoneTerrainUrl,
 } from '../src/visual/survival/camp-panel-icons.js';
 import { CAMP_PANEL_CSS } from '../src/visual/survival/camp-panel-style.js';
 import { renderRingMapHtml } from '../src/visual/survival/camp-panel-map.js';
 import { createCampRoamingController } from '../src/visual/survival/camp-roaming.js';
 import { listHomesteadForZone } from '../src/survival/homestead-engine.js';
 import { listUnlockedZones } from '../src/survival/zone-map-engine.js';
+import {
+    buildLedExpeditionCommandPrompt,
+    buildLedExpeditionDepartPrompt,
+    formatExpeditionScopedBrief,
+} from '../src/survival/expedition-planner.js';
+import { listUnlockedQuestDestinations } from '../src/survival/quest-chain-engine.js';
+import { isBuildingAllowedInBiome } from '../src/survival/zone-biome-rules.js';
 
 function makeTurn(ordinal, ops = [], body = '营地一切如常。') {
     return {
@@ -757,4 +765,174 @@ test('Pre-generated event instant IGS entry & unified protagonist event-handle m
     ctrl.releaseTask('im_proc_ev1');
     assert.equal(ctrl.moveLeadTo(25, 65).ok, true, 'protagonist regains movement control once event completes');
     ctrl.destroy();
+});
+
+test('Quest rescue expedition carries full objective & clues in all prompts, locks camp realtime clock, and advances base time from story turns', () => {
+    const cfg = buildSampleSurvivalConfig();
+    // 1. 开启「失踪的小安」跨区任务并查完所有步骤解锁外部搜救点
+    const t1 = makeTurn(1, [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'quest-exp-time', protagonist: { name: '林野', occupation: '退役工兵' } },
+        { v: 1, op: 'quest-start', archetypeId: 'missing_child' },
+    ]);
+    const s1 = replayJournal([t1], cfg, { sessionId: 's-qexp' });
+    const q = Object.values(s1.quests.byId)[0];
+    assert.ok(q && q.steps.length >= 2);
+    const stepOps = q.steps.map((st) => ({ v: 1, op: 'quest-step', questId: q.id, stepId: st.id }));
+    const t2 = makeTurn(2, stepOps);
+    const s2 = replayJournal([t1, t2], cfg, { sessionId: 's-qexp' });
+    const questDests = listUnlockedQuestDestinations(s2);
+    assert.equal(questDests.length, 1);
+    const rescueDest = questDests[0];
+    assert.ok(rescueDest.questTitle.includes('失踪'));
+    assert.ok(rescueDest.cluesLog.length >= 1, 'unlocked quest destination exposes discovered camp clues');
+
+    // 2. 带队出发执行搜救任务
+    const t3 = makeTurn(3, [
+        { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'tent' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'build:lot-1a' },
+        { v: 1, op: 'expedition-depart', expId: 'exp_rescue_1', leader: 'lead', squad: ['lead'], destId: rescueDest.id },
+    ]);
+    const s3 = replayJournal([t1, t2, t3], cfg, { sessionId: 's-qexp' });
+    const exp = s3.expeditions.byId.exp_rescue_1;
+    assert.ok(exp && exp.questTitle.includes('失踪'));
+    assert.ok(exp.questClues.length >= 1, 'expedition persists discovered quest clues');
+
+    // 3. 出发提示词、后续指挥提示词、以及隔离简报都必须完整携带任务名、失踪目标与线索（绝不忘掉来干嘛！）
+    const brief = formatExpeditionScopedBrief(s3, exp, cfg);
+    const departPrompt = buildLedExpeditionDepartPrompt({
+        expedition: exp,
+        squadMembers: [s3.survivors.byId.lead],
+        dest: rescueDest,
+        camp: s3.camp,
+        clock: s3.clock,
+        state: s3,
+    });
+    const cmdPrompt = buildLedExpeditionCommandPrompt({
+        expedition: exp,
+        squadMembers: [s3.survivors.byId.lead],
+        commandText: '先贴着加油站墙根绕过去听动静',
+        camp: s3.camp,
+        clock: s3.clock,
+        state: s3,
+        dest: rescueDest,
+    });
+    assert.ok(brief.includes(exp.questTitle), 'scoped brief includes quest title');
+    assert.ok(departPrompt.includes(exp.questTitle) && departPrompt.includes('小安'), 'depart prompt enforces rescue mission & victim');
+    assert.ok(departPrompt.includes('前置线索'), 'depart prompt includes camp clues');
+    assert.ok(cmdPrompt.includes(exp.questTitle) && cmdPrompt.includes('小安'), 'follow-up command prompt retains rescue mission & victim');
+
+    // 4. 主角带队外出期间：基地实时同步时钟必须彻底停表锁定！
+    const rtLocked = computeSyncedRealtimeAdvance({
+        state: s3,
+        anchorUtcMs: 1_760_000_000_000,
+        nowUtcMs: 1_760_000_600_000, // 哪怕过了 10 分钟
+        dayMs: DEFAULT_REALTIME_DAY_MS,
+    });
+    assert.equal(rtLocked.active, false);
+    assert.equal(rtLocked.pausedByLeadExpedition, true);
+    assert.equal(rtLocked.advanceSlots, 0, 'camp realtime clock must NEVER advance while lead is away');
+
+    // 5. 每轮探险剧情推进（即便 AI 漏写 [surv:time]）自动同步推进基地时间 +1 时段并累计离营耗时
+    const slotBefore = s3.clock.totalSlots;
+    const t4 = {
+        turnId: 't_4',
+        parentTurnId: 't_3',
+        ordinal: 4,
+        input: cmdPrompt,
+        body: '[igs-scene:旧公路加油站|下午|阴] 我们摸到加油站后墙，听见铁皮棚里传来微弱的哭声。',
+    };
+    const s4 = replayJournal([t1, t2, t3, t4], cfg, { sessionId: 's-qexp' });
+    assert.equal(s4.clock.totalSlots, slotBefore + 1, 'led expedition story turn advances base clock by 1 slot');
+    assert.equal(s4.expeditions.byId.exp_rescue_1.elapsedSlots, 1);
+
+    // 6. 据点地图 HUD 绝不直接渲染 exp-combat 按钮（即使存在 pendingEncounter 也一律走 command-expedition 先看 IGS 剧情）
+    const mapHtml = renderRingMapHtml({
+        camp: s4.camp,
+        config: cfg,
+        survivors: s4.survivors,
+        clock: s4.clock,
+        viewMode: 'oil',
+        activeZone: s4.zones.byId.kiln_yard,
+        unlockedZones: listUnlockedZones(s4),
+        activeExpeditions: [{ ...s4.expeditions.byId.exp_rescue_1, pendingEncounter: { combatId: 'c1', enemyName: '腐犬', threat: 20 } }],
+    });
+    assert.equal(mapHtml.includes('data-camp-action="exp-combat"'), false, 'camp map must NEVER trigger expedition combat directly');
+    assert.ok(mapHtml.includes('data-camp-action="command-expedition"'), 'camp map routes expedition encounter into IGS story first');
+});
+
+test('Multi-terrain maps, biome-exclusive building placement, differentiated daily yields, and viewport-fit proportions', () => {
+    // 1. 7 大地形全部拥有专属油画 + 炭笔图纸 WebP（不再互相混用）
+    const biomes = ['yard', 'farm', 'gate', 'wall', 'scrapyard', 'river', 'substation'];
+    const oilUrls = new Set();
+    const deskUrls = new Set();
+    for (const biome of biomes) {
+        const oil = getZoneTerrainUrl({ biome }, 'oil', 'noon');
+        const desk = getZoneTerrainUrl({ biome }, 'desk', 'noon');
+        assert.ok(oil.endsWith('.webp'), `${biome} oil url is webp`);
+        assert.ok(desk.endsWith('.webp'), `${biome} desk url is webp`);
+        oilUrls.add(oil);
+        deskUrls.add(desk);
+    }
+    assert.equal(oilUrls.size, 7, 'all 7 biomes must have distinct dedicated Oil terrain artwork');
+    assert.equal(deskUrls.size, 7, 'all 7 biomes must have distinct dedicated Desk blueprint artwork');
+
+    // 2. 地形建筑准入规则校验
+    const cfg = buildSampleSurvivalConfig();
+    const wallDef = cfg.buildings.find((b) => b.id === 'wall');
+    const farmDef = cfg.buildings.find((b) => b.id === 'farm');
+    const wellDef = cfg.buildings.find((b) => b.id === 'well');
+    const tentDef = cfg.buildings.find((b) => b.id === 'tent');
+
+    assert.equal(isBuildingAllowedInBiome('farm', farmDef).ok, true);
+    assert.equal(isBuildingAllowedInBiome('farm', wallDef).ok, false, 'cannot build heavy wall on soft farm slope');
+    assert.equal(isBuildingAllowedInBiome('wall', wallDef).ok, true);
+    assert.equal(isBuildingAllowedInBiome('wall', farmDef).ok, false, 'cannot build farm on rocky wall defense ridge');
+    assert.equal(isBuildingAllowedInBiome('scrapyard', tentDef).ok, false, 'cannot build sleeping tent in toxic scrapyard');
+    assert.equal(isBuildingAllowedInBiome('river', wellDef).ok, true);
+    assert.equal(isBuildingAllowedInBiome('river', wallDef).ok, false, 'cannot build heavy wall on muddy riverbank');
+    assert.equal(isBuildingAllowedInBiome('substation', farmDef).ok, false, 'cannot farm on solid concrete substation');
+
+    // 3. 引擎端真实拦截禁建 + 跨日结算地形差异化产出（农牧坡菜圃口粮 +40%、干河滩水井净水 +50%）
+    const baseSetup = makeTurn(1, [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'biome-yield', protagonist: { name: '林野', occupation: '退役工兵' } },
+        { v: 1, op: 'zone-expand', zoneId: 'farm_slope', free: true },
+        { v: 1, op: 'zone-expand', zoneId: 'river_bank', free: true },
+        { v: 1, op: 'zone-expand', zoneId: 'outer_wall', free: true },
+    ]);
+    const badBuild = replayWithPendingDrafts([baseSetup], [
+        { v: 1, op: 'build-start', lotId: 'z-farm-1', buildingId: 'wall' },
+    ], cfg, { sessionId: 's-biome' });
+    assert.ok(badBuild.pendingRejected.some((r) => r.reason === 'building-biome-disallowed'), 'engine rejects wall on farm_slope');
+
+    // 同等条件下对比：在 kiln_yard 建水井 vs 在 river_bank 建水井（河滩 +50% 净水产出！）
+    const tYardWell = makeTurn(2, [
+        { v: 1, op: 'build-start', lotId: 'lot-1b', buildingId: 'well' },
+        { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1b' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'build:lot-1b' },
+        { v: 1, op: 'clock', advance: 4, reason: '施工1' },
+        { v: 1, op: 'clock', advance: 4, reason: '完工' },
+        { v: 1, op: 'assign', survivorId: 'lead', post: 'lot-1b' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'lot-1b' },
+        { v: 1, op: 'clock', advance: 4, reason: '结算产出' },
+    ]);
+    const tRiverWell = makeTurn(2, [
+        { v: 1, op: 'build-start', lotId: 'z-river-1', buildingId: 'well' },
+        { v: 1, op: 'assign', survivorId: 'lead', post: 'build:z-river-1' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'build:z-river-1' },
+        { v: 1, op: 'clock', advance: 4, reason: '施工1' },
+        { v: 1, op: 'clock', advance: 4, reason: '完工' },
+        { v: 1, op: 'assign', survivorId: 'lead', post: 'z-river-1' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'z-river-1' },
+        { v: 1, op: 'clock', advance: 4, reason: '结算产出' },
+    ]);
+    const stYard = replayJournal([baseSetup, tYardWell], cfg, { sessionId: 's-by1', getAbilityScore: () => 10 });
+    const stRiver = replayJournal([baseSetup, tRiverWell], cfg, { sessionId: 's-by1', getAbilityScore: () => 10 });
+    const yardWaterProduced = stYard.dayReports.at(-1)?.produce?.produced?.water || 0;
+    const riverWaterProduced = stRiver.dayReports.at(-1)?.produce?.produced?.water || 0;
+    assert.ok(riverWaterProduced > yardWaterProduced * 1.4, `river_bank well (${riverWaterProduced}) must outproduce yard well (${yardWaterProduced}) by +50%`);
+
+    // 4. 完整视口自适应 CSS 与防误触建筑比例检查
+    assert.ok(CAMP_PANEL_CSS.includes('width: min(100cqw, calc(100cqh * 16 / 9))'), 'stage uses full-contain fit to prevent 720p/800p cropping');
+    assert.equal(CAMP_PANEL_CSS.includes('width: max(100cqw'), false, 'legacy cover-cropping width must be removed');
+    assert.ok(CAMP_PANEL_CSS.includes('z-index: 160;'), 'facility drawer paints cleanly above map HUD bubbles');
 });

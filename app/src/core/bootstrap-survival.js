@@ -38,6 +38,7 @@ import { buildCombatTacticalPackage } from '../survival/tactical-check-engine.js
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '../survival/expedition-planner.js';
+import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
 import { createSpriteKitRegistry } from '../survival/sprite/kit-loader.js';
@@ -1543,12 +1544,17 @@ export function bootstrapIGS(options = {}) {
                 promptBlock: expRecalled.promptBlock,
                 diagnostics: expRecalled.diagnostics,
             });
+            const expDest = (expConfig?.destinations || []).find((d) => d.id === activeLedExp.destId)
+                || listUnlockedQuestDestinations(auth).find((d) => d.id === activeLedExp.destId)
+                || null;
             const promptText = buildLedExpeditionCommandPrompt({
                 expedition: { ...activeLedExp, squad: squadIds },
                 squadMembers,
                 commandText: text,
                 camp: auth?.camp || {},
                 clock: auth?.clock || {},
+                state: auth,
+                dest: expDest,
                 recalledChroniclesPrompt: expRecalled.promptBlock,
             });
             const scopedBrief = formatExpeditionScopedBrief(auth, { ...activeLedExp, squad: squadIds }, expConfig);
@@ -2250,7 +2256,7 @@ export function bootstrapIGS(options = {}) {
                 if (state.destroyed || pendingProtagonist) return;
                 const unlock = view?.ok ? getCampUnlockStatus(view.preview || view.authoritative) : { unlocked: false };
                 // 序章尚未解锁据点时：直接进入全屏 IGS（绝不出现据点界面）；
-                // 已解锁据点后再次进入聊天：直接把酒馆开场白楼层切换为内嵌 IGS 楼层页面（无需手动单独启动 IGS）！
+                // 已建立据点后默认进入角色卡：后台将开场白楼层切为内嵌 IGS（方便退出据点时无缝承接），并优先直接打开据点主界面！
                 const targetMode = unlock.unlocked ? 'embedded' : 'web';
                 if (view?.ok && view.preview?.survivors?.byId) {
                     for (const s of Object.values(view.preview.survivors.byId)) {
@@ -2259,6 +2265,9 @@ export function bootstrapIGS(options = {}) {
                 }
                 if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
                     await publicApi.openLatestAvailable(targetMode, { skipTitle: true });
+                }
+                if (unlock.unlocked && !state.destroyed && !pendingProtagonist && campPanel && typeof campPanel.open === 'function') {
+                    await campPanel.open({ primaryMode: true }).catch(() => {});
                 }
                 void survivalIgsHud?.refresh?.().catch(() => {});
                 void campPanel?.refresh?.().catch(() => {});

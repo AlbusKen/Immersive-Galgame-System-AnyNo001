@@ -147,7 +147,7 @@ export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_M
     const totalSlotsNow = Number(state?.clock?.totalSlots) || 0;
     for (const exp of Object.values(state?.expeditions?.byId || {})) {
         if (!exp || exp.status !== 'active' || exp.mode !== 'delegated') continue;
-        const dueSlot = Number(exp.dueTotalSlots);
+        const dueSlot = Number.isFinite(Number(exp.etaSlot)) ? Number(exp.etaSlot) : Number(exp.dueTotalSlots);
         const remSlots = Number.isFinite(dueSlot)
             ? Math.max(1, dueSlot - totalSlotsNow)
             : Math.max(1, Number(exp.travelSlots) || 2);
@@ -167,7 +167,7 @@ export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_M
 }
 
 // 核心计算：给定上次 UTC 锚点与当前国际校准 UTC 时间，计算应推进的游戏时段、段内进度与完工项
-// 铁律：无活跃项目 → 0 推进；全部项目完工 或 威胁倒计时归零 → 立即停表截断！
+// 铁律：主角带队外出探险期间停表锁定（仅随探险剧情推进时间）；无活跃项目 → 0 推进；全部项目完工或威胁归零 → 停表！
 export function computeSyncedRealtimeAdvance({
     state,
     anchorUtcMs,
@@ -177,6 +177,26 @@ export function computeSyncedRealtimeAdvance({
 } = {}) {
     const cleanDayMs = clampRealtimeDayMs(dayMs);
     const slotMs = cleanDayMs / SLOTS_PER_DAY;
+    const hasActiveLedExpedition = Object.values(state?.expeditions?.byId || {}).some(
+        (e) => e && e.status === 'active' && e.mode === 'led',
+    );
+    if (hasActiveLedExpedition) {
+        return {
+            active: false,
+            pausedByLeadExpedition: true,
+            runningCount: 0,
+            tasks: [],
+            rawElapsedMs: 0,
+            effectiveElapsedMs: 0,
+            advanceSlots: 0,
+            nextSubSlotMs: 0,
+            subSlotRatio: 0,
+            completedQueueJobs: [],
+            stoppedBy: 'lead-expedition',
+            slotMs,
+            dayMs: cleanDayMs,
+        };
+    }
     const tasks = listActiveRealtimeProjects(state, cleanDayMs);
 
     if (!tasks.length) {

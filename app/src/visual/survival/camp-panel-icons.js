@@ -2,11 +2,21 @@
 // 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
 
 const CAMP_ART_FILES = Object.freeze({
-    // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图 + 动态分区厚涂底图）
+    // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图 + 7 大地形双态底图）
     isoTerrain: new URL('../../../assets/survival-camp/iso-terrain.webp', import.meta.url).href,
     isoTerrainNight: new URL('../../../assets/survival-camp/iso-terrain-night.webp', import.meta.url).href,
     zoneFarmOil: new URL('../../../assets/survival-camp/zone-farm-oil.webp', import.meta.url).href,
     zoneFarmDesk: new URL('../../../assets/survival-camp/zone-farm-desk.webp', import.meta.url).href,
+    zoneGateOil: new URL('../../../assets/survival-camp/zone-gate-oil.webp', import.meta.url).href,
+    zoneGateDesk: new URL('../../../assets/survival-camp/zone-gate-desk.webp', import.meta.url).href,
+    zoneWallOil: new URL('../../../assets/survival-camp/zone-wall-oil.webp', import.meta.url).href,
+    zoneWallDesk: new URL('../../../assets/survival-camp/zone-wall-desk.webp', import.meta.url).href,
+    zoneScrapyardOil: new URL('../../../assets/survival-camp/zone-scrapyard-oil.webp', import.meta.url).href,
+    zoneScrapyardDesk: new URL('../../../assets/survival-camp/zone-scrapyard-desk.webp', import.meta.url).href,
+    zoneRiverOil: new URL('../../../assets/survival-camp/zone-river-oil.webp', import.meta.url).href,
+    zoneRiverDesk: new URL('../../../assets/survival-camp/zone-river-desk.webp', import.meta.url).href,
+    zoneSubstationOil: new URL('../../../assets/survival-camp/zone-substation-oil.webp', import.meta.url).href,
+    zoneSubstationDesk: new URL('../../../assets/survival-camp/zone-substation-desk.webp', import.meta.url).href,
     terrain: new URL('../../../assets/survival-camp/terrain-map.webp', import.meta.url).href,
 
     // 定制 UI 质感与主视觉栅格素材（冷枪铁面板底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
@@ -268,7 +278,7 @@ export function getDeskMapBgUrl() {
     return CAMP_ART_FILES.deskMapBg;
 }
 
-// 按分区地貌与双态（oil/desk）返回专属底图 URL（无专用分图时安全回落对应厚涂/羊皮纸母版）
+// 按分区地貌与双态（oil/desk）返回专属底图 URL（7 大地形全部拥有独立油画与炭笔图纸底图）
 export function getZoneTerrainUrl(zone = null, viewMode = 'oil', timePhase = 'dusk') {
     const biome = String(zone?.biome || 'yard');
     const isDesk = viewMode === 'desk';
@@ -276,12 +286,19 @@ export function getZoneTerrainUrl(zone = null, viewMode = 'oil', timePhase = 'du
         return isDesk ? CAMP_ART_FILES.zoneFarmDesk : CAMP_ART_FILES.zoneFarmOil;
     }
     if (biome === 'wall') {
-        if (isDesk) return CAMP_ART_FILES.zoneWallDesk || CAMP_ART_FILES.zoneFarmDesk;
-        return CAMP_ART_FILES.zoneWallOil || CAMP_ART_FILES.zoneFarmOil;
+        return isDesk ? CAMP_ART_FILES.zoneWallDesk : CAMP_ART_FILES.zoneWallOil;
     }
     if (biome === 'gate') {
-        if (isDesk) return CAMP_ART_FILES.zoneGateDesk || CAMP_ART_FILES.zoneFarmDesk;
-        return CAMP_ART_FILES.zoneGateOil || CAMP_ART_FILES.zoneFarmOil;
+        return isDesk ? CAMP_ART_FILES.zoneGateDesk : CAMP_ART_FILES.zoneGateOil;
+    }
+    if (biome === 'scrapyard') {
+        return isDesk ? CAMP_ART_FILES.zoneScrapyardDesk : CAMP_ART_FILES.zoneScrapyardOil;
+    }
+    if (biome === 'river') {
+        return isDesk ? CAMP_ART_FILES.zoneRiverDesk : CAMP_ART_FILES.zoneRiverOil;
+    }
+    if (biome === 'substation') {
+        return isDesk ? CAMP_ART_FILES.zoneSubstationDesk : CAMP_ART_FILES.zoneSubstationOil;
     }
     return isDesk ? CAMP_ART_FILES.deskMapBg : getIsoTerrainUrl(timePhase);
 }

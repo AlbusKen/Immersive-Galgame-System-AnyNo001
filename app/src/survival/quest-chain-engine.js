@@ -604,10 +604,19 @@ export function listUnlockedQuestDestinations(state) {
         const q = quests.byId[id];
         if (!q || q.status !== 'expedition_unlocked' || !q.expeditionDest) continue;
         const remainDays = Math.max(0, (Number(q.deadlineDay) || curDay) - curDay);
+        const completedSteps = (Array.isArray(q.steps) ? q.steps : [])
+            .filter((s) => s && s.completed)
+            .map((s) => String(s.discoveryText || '').trim())
+            .filter(Boolean);
         out.push({
             ...q.expeditionDest,
             questId: q.id,
             questTitle: q.title,
+            questKind: q.kind || 'missing_person',
+            questShortLabel: q.shortLabel || '搜救',
+            victimName: q.victimName || '',
+            questSummary: q.summary || '',
+            cluesLog: Array.isArray(q.cluesLog) && q.cluesLog.length ? q.cluesLog.slice() : completedSteps,
             remainDays,
             urgent: remainDays <= 1,
         });
