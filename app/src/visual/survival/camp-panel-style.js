@@ -485,6 +485,35 @@ export const CAMP_PANEL_CSS = `
   background: ${BONE};
   color: #11110f;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid ${HAIR_MID};
+  background: rgba(12, 11, 10, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill {
+  padding: 2px 9px;
+  border: 0;
+  background: transparent;
+  color: ${MUTED};
+  font-family: ${FONT_SERIF};
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill:hover {
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-active="1"] {
+  background: ${BONE};
+  color: #11110f;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-mode="desk"][data-active="1"] {
+  background: #d8c39b;
+  color: #21150a;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-quest-strip {
   pointer-events: auto;
   display: inline-flex;
@@ -501,13 +530,13 @@ export const CAMP_PANEL_CSS = `
   color: ${BONE};
 }
 
-/* 全幅适配 3D 等距沙盘（保证所有 7 地块含外环东南 100% 落在左侧可视区，不藏于右侧抽屉后，且四周自然羽化衔接底图！） */
+/* 全幅无缝 45° 电影级写实厚涂等距据点舞台（彻底消除上下黑边，零常驻右栏，100% 满屏沉浸！） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage {
   position: absolute;
   top: 50%;
-  left: calc((100% - 360px) * 0.485);
+  left: 50%;
   z-index: 2;
-  width: min(calc((100cqw - 360px) * 1.32), calc(106cqh * 16 / 9));
+  width: max(100cqw, min(calc(100cqh * 16 / 9), 134cqw));
   min-width: 640px;
   height: auto;
   aspect-ratio: 16 / 9;
@@ -516,13 +545,309 @@ export const CAMP_PANEL_CSS = `
   overflow: hidden;
   background: ${ASH_0};
   transform-style: preserve-3d;
-  transform: translate(-50%, -50%) rotateX(var(--igs-cam-rx, 2.8deg)) rotateY(var(--igs-cam-ry, 0deg));
+  transform: translate(-50%, -50%) rotateX(var(--igs-cam-rx, 1.4deg)) rotateY(var(--igs-cam-ry, 0deg));
   will-change: transform;
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 4%, #000 96%, transparent 100%);
-  mask-image: linear-gradient(180deg, transparent 0%, #000 4%, #000 96%, transparent 100%);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage[data-cam-3d="0"] {
   transform: translate(-50%, -50%);
+}
+/* 45° 电影级厚涂融地建筑与无框轻质标签 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-camp-terrain-bg {
+  filter: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="morning"] .igs-camp-terrain-bg {
+  filter: brightness(1.03) contrast(1.02) saturate(0.96);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="noon"] .igs-camp-terrain-bg {
+  filter: brightness(1.08) contrast(1.04) saturate(1.02);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="dusk"] .igs-camp-terrain-bg {
+  filter: brightness(0.96) contrast(1.06) sepia(0.1) saturate(1.12);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="night"] .igs-camp-terrain-bg {
+  filter: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-atmosphere {
+  background:
+    radial-gradient(circle 22% at 50% 50%, rgba(255, 166, 78, 0.08), transparent 72%),
+    radial-gradient(ellipse 94% 92% at 50% 50%, transparent 60%, rgba(6, 6, 5, 0.42) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="night"] .igs-painterly-atmosphere {
+  background:
+    radial-gradient(circle 28% at 50% 50%, rgba(255, 146, 52, 0.2), transparent 70%),
+    radial-gradient(ellipse 90% 88% at 50% 50%, transparent 50%, rgba(4, 6, 12, 0.56) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-anchor {
+  transform: translate(-50%, -56%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node {
+  width: 100%;
+  gap: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node:hover {
+  transform: translateY(-2px) scale(1.025);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-model-stage {
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 1 / 1;
+  align-items: center;
+  justify-content: center;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-empty="1"] .igs-painterly-model-stage {
+  aspect-ratio: 1.9 / 1;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-model-img {
+  width: 100%;
+  height: 100%;
+  max-width: none !important;
+  object-fit: contain;
+  filter: none;
+  transition: transform 0.22s ease, filter 0.24s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-cam-3d="1"] .igs-iso-model-img {
+  transform: translateZ(12px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="night"] .igs-iso-model-img {
+  filter: brightness(0.68) contrast(1.1) saturate(0.88) hue-rotate(-8deg);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="night"] .igs-painterly-lot-node[data-building-kind="hearth"] .igs-iso-model-img {
+  filter: brightness(0.96) contrast(1.12) saturate(1.14) drop-shadow(0 0 18px rgba(255, 136, 44, 0.32));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node:hover .igs-iso-model-img {
+  filter: brightness(1.1) drop-shadow(0 0 12px rgba(238, 234, 224, 0.3));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-selected="1"] .igs-iso-model-img {
+  filter: brightness(1.12) drop-shadow(0 0 16px rgba(223, 138, 87, 0.62));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-model-img.igs-iso-locked-img {
+  height: 100%;
+  opacity: 0.92;
+  filter: none;
+}
+/* 极简无框《极乐迪斯科》微光圆点 + 悬停优雅浮现宋体引注（默认零常驻黑框与角标，95% 纯粹欣赏油画！） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-top: -12%;
+  border-radius: 50%;
+  border: 1.5px solid rgba(238, 234, 224, 0.85);
+  background: rgba(16, 15, 13, 0.72);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.9);
+  position: relative;
+  z-index: 6;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, opacity 0.18s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="run"] {
+  border-color: #f4c67a;
+  background: rgba(235, 148, 56, 0.92);
+  box-shadow: 0 0 10px rgba(245, 162, 68, 0.78), 0 0 0 3px rgba(245, 162, 68, 0.16);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="build"] {
+  border-color: #f6b26b;
+  background: ${COPPER};
+  box-shadow: 0 0 12px rgba(223, 138, 87, 0.86);
+  animation: igsFxBeaconPulse 1.5s ease-in-out infinite;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="idle"] {
+  border-color: rgba(238, 234, 224, 0.56);
+  background: rgba(120, 128, 136, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="empty"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="locked"] {
+  opacity: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node:hover .igs-oil-pip,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-selected="1"] .igs-oil-pip {
+  transform: scale(1.25);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-plate {
+  position: absolute;
+  left: 50%;
+  bottom: 4%;
+  min-width: 0;
+  max-width: 168px;
+  margin-top: 0;
+  padding: 3px 10px 4px;
+  border: 0;
+  border-left: 2px solid ${COPPER_LIGHT};
+  background: linear-gradient(90deg, rgba(12, 11, 10, 0.92) 0%, rgba(12, 11, 10, 0.8) 80%, rgba(12, 11, 10, 0.3) 100%);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.78);
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  pointer-events: none;
+  z-index: 12;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-empty="1"] .igs-painterly-plate {
+  bottom: -22px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node:hover .igs-painterly-plate,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-selected="1"] .igs-painterly-plate,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-building-project="1"] .igs-painterly-plate {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-lot-name {
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-lot-meta {
+  font-size: 9.5px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-empty-pad.igs-oil-survey-mark {
+  width: 44px;
+  height: 24px;
+  border: 1px dashed rgba(238, 234, 224, 0.48);
+  background: radial-gradient(ellipse at center, rgba(223, 138, 87, 0.14), rgba(10, 10, 9, 0.16));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-pin-medallion {
+  width: 28px;
+  height: 28px;
+  border-width: 1.5px;
+  border-color: rgba(228, 206, 174, 0.88);
+  opacity: 0.9;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-pin-name {
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-worker-pin:hover .igs-iso-pin-name {
+  opacity: 1;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-roamer-avatar {
+  width: 28px;
+  height: 28px;
+  border-width: 1.5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-roamer-name {
+  opacity: 0.85;
+  font-size: 9px;
+}
+
+/* ====== 方案 3 融合态：营长指挥桌手绘牛皮纸布防图（multiply 正片叠底吃进纸纹 + 红铅笔勘测标） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-backdrop[data-view-mode="desk"] {
+  filter: blur(22px) brightness(0.32) saturate(0.85);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] {
+  width: max(100cqw, min(calc(100cqh * 16 / 9), 116cqw));
+  background: #140f0a;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.92);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-camp-terrain-bg {
+  filter: none !important;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-atmosphere {
+  background: radial-gradient(ellipse 92% 92% at 50% 50%, transparent 66%, rgba(8, 5, 3, 0.45) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-anchor {
+  transform: translate(-50%, -52%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-desk-sketch-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0.92;
+  filter: drop-shadow(0 1px 0 rgba(255, 240, 210, 0.16));
+  transition: transform 0.2s ease, opacity 0.2s ease, filter 0.2s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-desk-sketch-img,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-selected="1"] .igs-desk-sketch-img {
+  opacity: 1;
+  transform: scale(1.06);
+  filter: contrast(1.22) drop-shadow(0 0 6px rgba(158, 36, 24, 0.34));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-desk-empty-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(154, 44, 34, 0.62);
+  background: rgba(154, 44, 34, 0.05);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(146, 38, 28, 0.85);
+  font-family: ${FONT_SERIF};
+  font-size: 16px;
+  font-weight: 700;
+  transition: all 0.16s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-desk-empty-mark,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-selected="1"] .igs-desk-empty-mark {
+  border-color: #9e2318;
+  background: rgba(158, 35, 24, 0.14);
+  transform: scale(1.1);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-desk-locked-mark {
+  width: 44px;
+  height: 44px;
+  border: 1px solid rgba(112, 54, 40, 0.42);
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent 0 6px,
+    rgba(130, 42, 32, 0.22) 6px 8px
+  );
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(120, 38, 28, 0.78);
+  font-size: 16px;
+  font-weight: 700;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-oil-pip {
+  display: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-plate {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  opacity: 0.94;
+  transform: none;
+  margin-top: -6%;
+  padding: 1px 8px 2px;
+  border: 0;
+  border-bottom: 1px solid rgba(140, 44, 32, 0.36);
+  background: radial-gradient(ellipse 98% 92% at 50% 50%, rgba(235, 214, 174, 0.88) 45%, rgba(235, 214, 174, 0.45) 78%, transparent 100%);
+  backdrop-filter: none;
+  box-shadow: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-painterly-plate,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-selected="1"] .igs-painterly-plate {
+  opacity: 1;
+  transform: none;
+  border-bottom: 2px solid #9c251b;
+  background: rgba(242, 224, 188, 0.92);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-lot-name {
+  color: #26180d;
+  text-shadow: none;
+  font-size: 10.5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-lot-meta {
+  color: #6b4228;
+  text-shadow: none;
+  font-size: 9px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-running="1"] .igs-lot-meta {
+  color: #8c281c;
+  font-weight: 700;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-iso-pin-medallion,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-iso-roamer-avatar {
+  width: 24px;
+  height: 24px;
+  border: 2px solid #7d5630;
+  box-shadow: 0 3px 8px rgba(32, 18, 8, 0.65);
+  filter: sepia(0.28) contrast(1.06);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-iso-roamer-name {
+  background: rgba(235, 217, 182, 0.88);
+  border: 1px solid rgba(92, 60, 32, 0.52);
+  color: #26170b;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-terrain-bg {
   position: absolute;
@@ -848,8 +1173,20 @@ export const CAMP_PANEL_CSS = `
   font-weight: 700;
 }
 
-/* 地图探险与事件浮标（下移避开左上角信息条与事件导演胶囊） */
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 56px; right: 376px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
+/* 地图探险与紧急警报浮标（默认贴右上角，右抽屉滑出时自动左移避让） */
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 14px; right: 16px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud { right: 382px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill {
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px;
+  border: 1px solid ${BAD}; border-left: 3px solid ${BAD};
+  background: rgba(58, 16, 14, 0.94); backdrop-filter: blur(10px);
+  color: #ffe2dc; font-size: 11.5px; font-weight: 800; cursor: pointer;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill[data-tone="warn"] {
+  border-color: ${COPPER_LIGHT}; border-left-color: ${COPPER};
+  background: rgba(44, 28, 12, 0.92); color: #f8dfb4;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
   border: 1px solid ${HAIR_MID}; border-left: 3px solid ${COPPER};
@@ -905,27 +1242,125 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble:hover:not(:disabled) { transform: translate(-50%, -108%) scale(1.06); z-index: 140; }
 
-/* ====== 右侧悬浮烟熏建筑抽屉（半透明叠加于全幅 3D 沙盘之上，可见微弱 PBR 金属肌理） ====== */
+/* ====== 右侧冰汽风按需滑出毛玻璃抽屉（默认收起，点建筑或底部功能坞才滑出，彻底解放 100% 满屏营地！） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 360px;
-  z-index: 30;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
+  width: 356px;
+  z-index: 35;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border-left: 1px solid ${HAIR_MID};
+  border: 1px solid ${HAIR_MID};
+  border-left: 2px solid ${COPPER};
   background:
-    linear-gradient(180deg, rgba(16, 15, 14, 0.84) 0%, rgba(10, 10, 9, 0.9) 100%),
+    linear-gradient(180deg, rgba(16, 15, 14, 0.88) 0%, rgba(10, 10, 9, 0.93) 100%),
     url("${METAL_TEX}") repeat;
   background-blend-mode: overlay;
   background-size: auto, 240px 240px;
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  box-shadow: -14px 0 40px rgba(0, 0, 0, 0.65);
+  box-shadow: -14px 10px 40px rgba(0, 0, 0, 0.72);
+  transform: translateX(0);
+  opacity: 1;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane[data-open="0"] {
+  transform: translateX(calc(100% + 28px));
+  opacity: 0;
+  pointer-events: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid ${HAIR};
+  background: rgba(10, 10, 9, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab {
+  padding: 4px 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: ${MUTED};
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab:hover { color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab[data-active="1"] {
+  border-color: ${HAIR_MID};
+  border-bottom-color: ${COPPER};
+  background: rgba(238, 234, 224, 0.08);
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-pane[data-active="0"] {
+  display: none;
+}
+/* 底部冰汽风功能坞（指令 / 法令 / 战备） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 1px solid ${HAIR_MID};
+  background: rgba(24, 22, 19, 0.9);
+  color: ${BONE_SUB};
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn:hover {
+  border-color: ${BONE};
+  color: ${BONE};
+  background: rgba(40, 35, 28, 0.95);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-active="1"] {
+  border-color: ${COPPER_LIGHT};
+  border-bottom: 2px solid ${COPPER_LIGHT};
+  background: rgba(58, 42, 24, 0.95);
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  background: rgba(238, 234, 224, 0.14);
+  color: ${BONE};
+  font-family: ${FONT_NUM};
+  font-size: 10px;
+  font-weight: 800;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-badge[data-tone="accent"] {
+  background: ${COPPER};
+  color: #11110f;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-badge[data-tone="bad"] {
+  background: ${BAD};
+  color: #fff;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-detail-scroll {
   flex: 1 1 auto;
@@ -1669,10 +2104,8 @@ export const CAMP_PANEL_CSS = `
 @media (max-width: 820px) {
   #${CAMP_PANEL_ROOT_ID} { padding: 0; align-items: stretch; justify-content: flex-start; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell { width: 100%; height: 100dvh; max-height: 100dvh; border: 0; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-body { display: flex; flex-direction: column; overflow-y: auto; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane { position: relative; inset: auto; flex: 0 0 320px; border-bottom: 1px solid ${HAIR}; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage { position: relative; top: auto; left: auto; width: 100%; height: 100%; min-width: 0; transform: none; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane { position: relative; inset: auto; width: 100%; border-left: 0; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane { width: min(356px, calc(100vw - 20px)); top: 10px; right: 10px; bottom: 10px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud { right: 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { right: 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-lock-band { right: 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-iso-model-stage { width: 78px; height: 64px; }

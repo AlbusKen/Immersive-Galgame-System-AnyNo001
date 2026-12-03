@@ -2,8 +2,9 @@
 // 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
 
 const CAMP_ART_FILES = Object.freeze({
-    // 2.5D 等距废土营地地形底图（16:9 宽视角）
+    // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图）
     isoTerrain: new URL('../../../assets/survival-camp/iso-terrain.webp', import.meta.url).href,
+    isoTerrainNight: new URL('../../../assets/survival-camp/iso-terrain-night.webp', import.meta.url).href,
     terrain: new URL('../../../assets/survival-camp/terrain-map.webp', import.meta.url).href,
 
     // 定制 UI 质感与主视觉栅格素材（冷枪铁面板底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
@@ -46,6 +47,19 @@ const CAMP_ART_FILES = Object.freeze({
     isoConstruction: new URL('../../../assets/survival-camp/iso-construction.webp', import.meta.url).href,
     isoLockedPad: new URL('../../../assets/survival-camp/iso-locked-pad.webp', import.meta.url).href,
 
+    // 方案 3 融合态：营长指挥桌手绘牛皮纸布防图 + 正片叠底（multiply）炭笔建筑草图
+    deskMapBg: new URL('../../../assets/survival-camp/desk-map-bg.webp', import.meta.url).href,
+    deskSketchHearth: new URL('../../../assets/survival-camp/desk-sketch-hearth.webp', import.meta.url).href,
+    deskSketchTent: new URL('../../../assets/survival-camp/desk-sketch-tent.webp', import.meta.url).href,
+    deskSketchWell: new URL('../../../assets/survival-camp/desk-sketch-well.webp', import.meta.url).href,
+    deskSketchGarden: new URL('../../../assets/survival-camp/desk-sketch-garden.webp', import.meta.url).href,
+    deskSketchSalvage: new URL('../../../assets/survival-camp/desk-sketch-salvage.webp', import.meta.url).href,
+    deskSketchMedical: new URL('../../../assets/survival-camp/desk-sketch-medical.webp', import.meta.url).href,
+    deskSketchWorkshop: new URL('../../../assets/survival-camp/desk-sketch-workshop.webp', import.meta.url).href,
+    deskSketchWall: new URL('../../../assets/survival-camp/desk-sketch-wall.webp', import.meta.url).href,
+    deskSketchWatchtower: new URL('../../../assets/survival-camp/desk-sketch-watchtower.webp', import.meta.url).href,
+    deskSketchConstruction: new URL('../../../assets/survival-camp/desk-sketch-construction.webp', import.meta.url).href,
+
     // 旧版建筑缩略图保留兜底兼容
     core: new URL('../../../assets/survival-camp/b-core.webp', import.meta.url).href,
     shelter: new URL('../../../assets/survival-camp/b-shelter.webp', import.meta.url).href,
@@ -86,7 +100,8 @@ export function getTerrainMapUrl() {
     return CAMP_ART_FILES.isoTerrain;
 }
 
-export function getIsoTerrainUrl() {
+export function getIsoTerrainUrl(timePhase = 'dusk') {
+    if (timePhase === 'night') return CAMP_ART_FILES.isoTerrainNight;
     return CAMP_ART_FILES.isoTerrain;
 }
 
@@ -168,6 +183,28 @@ export function getBuildingIsoArtUrl(buildingId, level = 1, category = 'facility
     const pair = ISO_BUILDING_BY_KIND[kind] || ISO_BUILDING_BY_KIND.workshop;
     const lv = Math.max(1, Number(level) || 1);
     return lv >= 2 ? pair[1] : pair[0];
+}
+
+const DESK_SKETCH_BY_KIND = Object.freeze({
+    hearth: CAMP_ART_FILES.deskSketchHearth,
+    tent: CAMP_ART_FILES.deskSketchTent,
+    well: CAMP_ART_FILES.deskSketchWell,
+    garden: CAMP_ART_FILES.deskSketchGarden,
+    salvage: CAMP_ART_FILES.deskSketchSalvage,
+    medical: CAMP_ART_FILES.deskSketchMedical,
+    wall: CAMP_ART_FILES.deskSketchWall,
+    watchtower: CAMP_ART_FILES.deskSketchWatchtower,
+    workshop: CAMP_ART_FILES.deskSketchWorkshop,
+});
+
+export function getDeskMapBgUrl() {
+    return CAMP_ART_FILES.deskMapBg;
+}
+
+export function getDeskSketchUrl(buildingId, category = 'facility', isConstruction = false) {
+    if (isConstruction) return CAMP_ART_FILES.deskSketchConstruction;
+    const kind = resolveBuildingKind(buildingId, category);
+    return DESK_SKETCH_BY_KIND[kind] || CAMP_ART_FILES.deskSketchWorkshop;
 }
 
 // 详情卡/目录卡也直接使用对应等级的 3D 等距模型，方便升级前后直观对比

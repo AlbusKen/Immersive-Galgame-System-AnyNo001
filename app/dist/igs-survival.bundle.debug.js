@@ -115628,8 +115628,9 @@ __igsRegister("src/visual/survival/camp-panel-icons.js", function(module, export
 // 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
 
 const CAMP_ART_FILES = Object.freeze({
-    // 2.5D 等距废土营地地形底图（16:9 宽视角）
+    // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图）
     isoTerrain: new URL('./survival-camp/iso-terrain.webp', import.meta.url).href,
+    isoTerrainNight: new URL('./survival-camp/iso-terrain-night.webp', import.meta.url).href,
     terrain: new URL('./survival-camp/terrain-map.webp', import.meta.url).href,
 
     // 定制 UI 质感与主视觉栅格素材（冷枪铁面板底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
@@ -115672,6 +115673,19 @@ const CAMP_ART_FILES = Object.freeze({
     isoConstruction: new URL('./survival-camp/iso-construction.webp', import.meta.url).href,
     isoLockedPad: new URL('./survival-camp/iso-locked-pad.webp', import.meta.url).href,
 
+    // 方案 3 融合态：营长指挥桌手绘牛皮纸布防图 + 正片叠底（multiply）炭笔建筑草图
+    deskMapBg: new URL('./survival-camp/desk-map-bg.webp', import.meta.url).href,
+    deskSketchHearth: new URL('./survival-camp/desk-sketch-hearth.webp', import.meta.url).href,
+    deskSketchTent: new URL('./survival-camp/desk-sketch-tent.webp', import.meta.url).href,
+    deskSketchWell: new URL('./survival-camp/desk-sketch-well.webp', import.meta.url).href,
+    deskSketchGarden: new URL('./survival-camp/desk-sketch-garden.webp', import.meta.url).href,
+    deskSketchSalvage: new URL('./survival-camp/desk-sketch-salvage.webp', import.meta.url).href,
+    deskSketchMedical: new URL('./survival-camp/desk-sketch-medical.webp', import.meta.url).href,
+    deskSketchWorkshop: new URL('./survival-camp/desk-sketch-workshop.webp', import.meta.url).href,
+    deskSketchWall: new URL('./survival-camp/desk-sketch-wall.webp', import.meta.url).href,
+    deskSketchWatchtower: new URL('./survival-camp/desk-sketch-watchtower.webp', import.meta.url).href,
+    deskSketchConstruction: new URL('./survival-camp/desk-sketch-construction.webp', import.meta.url).href,
+
     // 旧版建筑缩略图保留兜底兼容
     core: new URL('./survival-camp/b-core.webp', import.meta.url).href,
     shelter: new URL('./survival-camp/b-shelter.webp', import.meta.url).href,
@@ -115710,7 +115724,8 @@ function escapeAttr(text) {
 function getTerrainMapUrl() {
     return CAMP_ART_FILES.isoTerrain;
 }
-function getIsoTerrainUrl() {
+function getIsoTerrainUrl(timePhase = 'dusk') {
+    if (timePhase === 'night') return CAMP_ART_FILES.isoTerrainNight;
     return CAMP_ART_FILES.isoTerrain;
 }
 function getConstructionIsoUrl() {
@@ -115785,6 +115800,26 @@ function getBuildingIsoArtUrl(buildingId, level = 1, category = 'facility') {
     return lv >= 2 ? pair[1] : pair[0];
 }
 
+const DESK_SKETCH_BY_KIND = Object.freeze({
+    hearth: CAMP_ART_FILES.deskSketchHearth,
+    tent: CAMP_ART_FILES.deskSketchTent,
+    well: CAMP_ART_FILES.deskSketchWell,
+    garden: CAMP_ART_FILES.deskSketchGarden,
+    salvage: CAMP_ART_FILES.deskSketchSalvage,
+    medical: CAMP_ART_FILES.deskSketchMedical,
+    wall: CAMP_ART_FILES.deskSketchWall,
+    watchtower: CAMP_ART_FILES.deskSketchWatchtower,
+    workshop: CAMP_ART_FILES.deskSketchWorkshop,
+});
+function getDeskMapBgUrl() {
+    return CAMP_ART_FILES.deskMapBg;
+}
+function getDeskSketchUrl(buildingId, category = 'facility', isConstruction = false) {
+    if (isConstruction) return CAMP_ART_FILES.deskSketchConstruction;
+    const kind = resolveBuildingKind(buildingId, category);
+    return DESK_SKETCH_BY_KIND[kind] || CAMP_ART_FILES.deskSketchWorkshop;
+}
+
 // 详情卡/目录卡也直接使用对应等级的 3D 等距模型，方便升级前后直观对比
 function getBuildingArtUrl(buildingId, category = 'facility', level = 1) {
     return getBuildingIsoArtUrl(buildingId, level, category);
@@ -115847,6 +115882,8 @@ __igsDefine(exports, "getExpeditionIconUrl", () => getExpeditionIconUrl);
 __igsDefine(exports, "getDestinationBgUrl", () => getDestinationBgUrl);
 __igsDefine(exports, "resolveBuildingKind", () => resolveBuildingKind);
 __igsDefine(exports, "getBuildingIsoArtUrl", () => getBuildingIsoArtUrl);
+__igsDefine(exports, "getDeskMapBgUrl", () => getDeskMapBgUrl);
+__igsDefine(exports, "getDeskSketchUrl", () => getDeskSketchUrl);
 __igsDefine(exports, "getBuildingArtUrl", () => getBuildingArtUrl);
 __igsDefine(exports, "getResourceArtUrl", () => getResourceArtUrl);
 __igsDefine(exports, "getUiArtUrl", () => getUiArtUrl);
@@ -159983,6 +160020,19 @@ function createCampPanel({
     const delegatedTimers = new Map(); // expId -> { startedAt, durationMs, pct, tickTimer, doneTimer, settling }
     let prevActiveExpIds = new Set();
     let seenAutoResolvedEvents = null;
+    let activeDrawer = null; // null | 'lot' | 'orders' | 'edicts' | 'arsenal'
+    const CAMP_VIEW_MODE_KEY = 'igs_surv_camp_view_mode_v1';
+    function readCampViewMode() {
+        try {
+            const v = global?.localStorage?.getItem?.(CAMP_VIEW_MODE_KEY);
+            if (v === 'desk') return 'desk';
+        } catch { /* ignore */ }
+        return 'oil';
+    }
+    function writeCampViewMode(next) {
+        try { global?.localStorage?.setItem?.(CAMP_VIEW_MODE_KEY, next === 'desk' ? 'desk' : 'oil'); } catch { /* ignore */ }
+    }
+    let mapViewMode = readCampViewMode(); // 'oil' | 'desk'
     let portraitUrls = new Map();
     const roaming = createCampRoamingController({ tickMs: 240 });
     const camp3d = createCamp3dController({ global });
@@ -160419,6 +160469,11 @@ function createCampPanel({
                 renderCurrentView();
                 return;
             }
+            if (activeDrawer && event.target?.closest?.('.igs-camp-map-pane')) {
+                activeDrawer = null;
+                renderCurrentView();
+                return;
+            }
             if (event.target === root) close();
             return;
         }
@@ -160426,12 +160481,41 @@ function createCampPanel({
         const selectLot = target.getAttribute('data-camp-select-lot');
         if (selectLot) {
             selectedLotId = selectLot;
+            activeDrawer = 'lot';
             renderCurrentView();
             return;
         }
 
         const action = target.getAttribute('data-camp-action');
         if (!action) return;
+
+        if (action === 'toggle-drawer') {
+            const nextTab = target.getAttribute('data-drawer') || 'lot';
+            activeDrawer = activeDrawer === nextTab ? null : nextTab;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'open-drawer') {
+            activeDrawer = target.getAttribute('data-drawer') || 'lot';
+            const lotHint = target.getAttribute('data-lot-id');
+            if (lotHint) selectedLotId = lotHint;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'close-drawer') {
+            activeDrawer = null;
+            renderCurrentView();
+            return;
+        }
+        if (action === 'switch-map-mode') {
+            const nextMode = target.getAttribute('data-mode') === 'desk' ? 'desk' : 'oil';
+            if (nextMode !== mapViewMode) {
+                mapViewMode = nextMode;
+                writeCampViewMode(mapViewMode);
+                renderCurrentView();
+            }
+            return;
+        }
 
         if (action === 'close') {
             close();
@@ -161159,7 +161243,7 @@ function createCampPanel({
             const btnEl = root?.querySelector('[data-camp-action="toggle-cam-3d"]');
             if (btnEl) {
                 btnEl.setAttribute('data-active', next ? '1' : '0');
-                btnEl.textContent = next ? '3D 纵深 · 开' : '3D 纵深 · 关';
+                btnEl.textContent = next ? '微视差 · 开' : '微视差 · 关';
             }
             return;
         }
@@ -162758,7 +162842,7 @@ function createCampPanel({
             `;
         }).join('');
 
-        const isoLayout = computeIsoLayout(camp?.lots || {});
+        const isoLayout = computeIsoLayout(camp?.lots || {}, mapViewMode);
         const lotCoords = new Map(isoLayout.placed.map((p) => [p.lot.id, { xPct: p.xPct, yPct: p.yPct, lotLabel: p.lot.label || p.lot.id }]));
         const roamerSnapshot = activeTab === 'build'
             ? roaming.sync({ camp, clock, survivors: preview.survivors, expeditions: preview.expeditions, lotCoords })
@@ -162771,18 +162855,41 @@ function createCampPanel({
         for (const [k, v] of ledExpUi.entries()) ledExpeditionUiObj[k] = { ...v };
         const activeSpecialEvents = listActiveSpecialEvents(preview);
         const leadAway = isLeadAway(preview);
+        const sessionIdForOrders = lastView?.scope?.sessionId || preview?.startConfig?.seed || 'default';
+        const activeOrdersList = listActiveOrders(preview, sessionIdForOrders);
+        const ordersReadyCount = activeOrdersList.filter((o) => o && o.done).length;
+        const activeRaidsList = listPendingRaids(preview).filter((r) => r && r.status === 'active');
+        const activeIncidentsList = Array.isArray(camp?.incidents) ? camp.incidents.filter((i) => i && i.status === 'active') : [];
+        const edictsUrgentCount = activeRaidsList.length + activeIncidentsList.length;
+        const bag = camp?.tacticalBag || {};
+        const tacticalTotal = Object.values(bag).reduce((acc, n) => acc + Math.max(0, Number(n) || 0), 0)
+            + (camp?.pendingCombatBuffs?.hotMeal ? 1 : 0);
+        const unassignedProjectLot = Object.values(camp?.lots || {}).find((l) => l && l.project && (!l.workers || l.workers.length === 0));
+
+        const urgentAlertBits = [];
+        if (activeRaidsList.length > 0 && activeDrawer !== 'edicts') {
+            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-camp-action="open-drawer" data-drawer="edicts">! 袭击警报 · ${escapeHtml(activeRaidsList[0].title || '敌袭临近')}（点击布防）</button>`);
+        } else if (activeIncidentsList.length > 0 && activeDrawer !== 'edicts') {
+            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-camp-action="open-drawer" data-drawer="edicts">! 营地危机 · 点击处置</button>`);
+        }
+        if (unassignedProjectLot && activeDrawer !== 'lot') {
+            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-tone="warn" data-camp-action="open-drawer" data-drawer="lot" data-lot-id="${escapeHtml(unassignedProjectLot.id)}">施工缺人 · ${escapeHtml(unassignedProjectLot.label || unassignedProjectLot.id)}</button>`);
+        }
+        const urgentAlertHtml = urgentAlertBits.join('');
+        const drawerOpen = Boolean(activeDrawer);
+        const drawerTab = activeDrawer || 'lot';
 
         const mainBodyHtml = activeTab === 'expedition'
             ? renderExpeditionAndReportsTabHtml(lastView)
             : (activeTab === 'survivors'
                 ? renderSurvivorsAndChatTabHtml(lastView)
                 : `
-                  <div class="igs-camp-body">
+                  <div class="igs-camp-body" data-drawer-open="${drawerOpen ? '1' : '0'}">
                     <div class="igs-camp-map-pane">
                       ${renderRingMapHtml({
                           camp,
                           config,
-                          selectedLotId,
+                          selectedLotId: activeDrawer === 'lot' ? selectedLotId : null,
                           survivors: preview.survivors,
                           portraitUrls,
                           clock,
@@ -162795,16 +162902,35 @@ function createCampPanel({
                           getActorPosition: roaming.getActorPosition,
                           isLeadAway: leadAway,
                           quest,
+                          urgentAlertHtml,
+                          viewMode: mapViewMode,
                       })}
                     </div>
-                    <div class="igs-camp-side-pane">
+                    <div class="igs-camp-side-pane" data-open="${drawerOpen ? '1' : '0'}" data-drawer-tab="${escapeHtml(drawerTab)}">
+                      <div class="igs-camp-drawer-bar">
+                        <div class="igs-camp-drawer-tabs">
+                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">地块</button>
+                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="orders" data-active="${drawerTab === 'orders' ? '1' : '0'}">指令${ordersReadyCount > 0 ? ` (${ordersReadyCount})` : ''}</button>
+                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="edicts" data-active="${drawerTab === 'edicts' ? '1' : '0'}">法令${edictsUrgentCount > 0 ? ' !' : ''}</button>
+                          <button type="button" class="igs-camp-drawer-tab" data-camp-action="open-drawer" data-drawer="arsenal" data-active="${drawerTab === 'arsenal' ? '1' : '0'}">战备</button>
+                        </div>
+                        <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-drawer" title="收起侧栏，纵览全屏营地">× 收起</button>
+                      </div>
                       <div class="igs-camp-detail-scroll">
-                        ${renderUnassignedBuildWarningHtml(lastView)}
-                        ${renderFullMoonBannerHtml(lastView)}
-                        ${renderOrdersAndCornerstonesHtml(lastView)}
-                        ${renderEdictAndRaidHtml(lastView)}
-                        ${renderLotDetailHtml(lastView)}
-                        ${renderCampArsenalHtml(lastView)}
+                        <div class="igs-camp-drawer-pane" data-drawer-pane="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">
+                          ${renderUnassignedBuildWarningHtml(lastView)}
+                          ${renderFullMoonBannerHtml(lastView)}
+                          ${renderLotDetailHtml(lastView)}
+                        </div>
+                        <div class="igs-camp-drawer-pane" data-drawer-pane="orders" data-active="${drawerTab === 'orders' ? '1' : '0'}">
+                          ${renderOrdersAndCornerstonesHtml(lastView)}
+                        </div>
+                        <div class="igs-camp-drawer-pane" data-drawer-pane="edicts" data-active="${drawerTab === 'edicts' ? '1' : '0'}">
+                          ${renderEdictAndRaidHtml(lastView)}
+                        </div>
+                        <div class="igs-camp-drawer-pane" data-drawer-pane="arsenal" data-active="${drawerTab === 'arsenal' ? '1' : '0'}">
+                          ${renderCampArsenalHtml(lastView)}
+                        </div>
                       </div>
                       ${renderPendingDrawerHtml(lastView)}
                     </div>
@@ -162815,6 +162941,29 @@ function createCampPanel({
         const specialEventModalHtml = renderSpecialEventModalHtml(lastView);
         const cornerstoneModalHtml = renderCornerstoneModalHtml(lastView);
         const fullMoonModalHtml = renderFullMoonModalHtml(lastView);
+
+        const dockHtml = activeTab === 'build'
+            ? `
+              <div class="igs-camp-dock" data-camp-dock="1">
+                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="orders" data-active="${activeDrawer === 'orders' ? '1' : '0'}">
+                  <span>指令</span>
+                  ${ordersReadyCount > 0
+                      ? `<span class="igs-camp-dock-badge" data-tone="accent">可领 ${ordersReadyCount}</span>`
+                      : `<span class="igs-camp-dock-badge">${(preview?.orders?.cornerstones || []).length}</span>`}
+                </button>
+                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="edicts" data-active="${activeDrawer === 'edicts' ? '1' : '0'}">
+                  <span>法令</span>
+                  ${edictsUrgentCount > 0
+                      ? `<span class="igs-camp-dock-badge" data-tone="bad">! ${edictsUrgentCount}</span>`
+                      : `<span class="igs-camp-dock-badge">${escapeHtml(getEdictDef(camp?.activeEdict).name.slice(0, 2))}</span>`}
+                </button>
+                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="arsenal" data-active="${activeDrawer === 'arsenal' ? '1' : '0'}">
+                  <span>战备</span>
+                  <span class="igs-camp-dock-badge">${tacticalTotal}</span>
+                </button>
+              </div>
+            `
+            : '';
 
         el.innerHTML = `
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}">
@@ -162864,6 +163013,7 @@ function createCampPanel({
                 </div>
               </div>
               <div class="igs-camp-resources">${resourceChips}</div>
+              ${dockHtml}
             </div>
 
             ${interactModalHtml}
@@ -162978,7 +163128,12 @@ function createCampPanel({
         if (destroyed) return { ok: false, reason: 'destroyed' };
         const el = ensureMounted();
         if (!el) return { ok: false, reason: 'document-unavailable' };
-        if (openOptions.lotId) selectedLotId = String(openOptions.lotId);
+        if (openOptions.lotId) {
+            selectedLotId = String(openOptions.lotId);
+            activeDrawer = 'lot';
+        } else {
+            activeDrawer = null;
+        }
         if (openOptions.tab) activeTab = String(openOptions.tab);
         if (openOptions.primaryMode !== undefined) primaryMode = Boolean(openOptions.primaryMode);
         if (openOptions && typeof openOptions === 'object') {
@@ -163449,13 +163604,12 @@ __igsDefine(exports, "buildAmbientChatter", () => buildAmbientChatter);
 __igsDefine(exports, "buildDeepInteractionPrompt", () => buildDeepInteractionPrompt);
 });
 __igsRegister("src/visual/survival/camp-panel-map.js", function(module, exports, require) {
-// 营地 2.5D 等距建筑视图渲染器：
-// - 采用 16:9 2.5D 等距废土据点原画底图（iso-terrain.webp）+ 透明 3D 等距建筑模型（含 Lv.1 / Lv.2 升级外观与施工脚手架）；
-// - 正常运行建筑自带零 SVG 纯 CSS 动画（炉火火星与袅袅青烟、水井波光、温室补光孢子、工坊电焊火星、哨塔扫描探照灯等）；
-// - 已派驻角色的实时缝合立绘头像直接悬挂在建筑物正上方，点击即可打招呼或发起深入互动；
-// - 未派驻角色与暂居幸存者在等距土路上自由闲逛，靠近彼此自动冒泡互动（全程零 SVG）。
+// 营地双态融合视图渲染器（方案 1 表现主义油画刮刀等距 × 方案 3 营长指挥桌手绘牛皮纸布防图）：
+// - 默认「油画实景」态：16:9 满屏《极乐迪斯科 × 冰汽时代》表现主义厚涂油画旧砖窑庭院 + 零接缝透明油画建筑（Lv.1/Lv.2/施工脚手架），默认零常驻黑框与角标，仅极简圆点微标＋悬停宋体引注；
+// - 一键切换「布防图纸」态：营长木桌煤油灯＋泛黄手绘地形等高线图 + 正片叠底（multiply）炭笔建筑草图，墨线直接吃进纸纹褶皱与灯火暖光中；
+// - 全程零 SVG，完整保留幸存者漫步互动、派驻值守、突发事件气泡与昼夜氛围。
 const { getBuildingDefsMap } = require("src/survival/camp-engine.js");
-const { getConstructionIsoUrl, getIsoTerrainUrl, getLockedPadIsoUrl, isoBuildingArtImg, resolveBuildingKind, uiArtImg } = require("src/visual/survival/camp-panel-icons.js");
+const { getConstructionIsoUrl, getDeskMapBgUrl, getDeskSketchUrl, getIsoTerrainUrl, getLockedPadIsoUrl, isoBuildingArtImg, resolveBuildingKind, uiArtImg } = require("src/visual/survival/camp-panel-icons.js");
 function escapeHtml(text) {
     return String(text ?? '')
         .replace(/&/g, '&amp;')
@@ -163465,15 +163619,31 @@ function escapeHtml(text) {
         .replace(/'/g, '&#39;');
 }
 
-// 精确对齐 iso-terrain.webp 16:9 等距地基垫块的坐标表
-const ISO_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 50.0, yPct: 45.5 },
-    'lot-1d': { xPct: 50.0, yPct: 24.5 },
-    'lot-1a': { xPct: 74.0, yPct: 45.5 },
-    'lot-1b': { xPct: 50.0, yPct: 68.0 },
-    'lot-1c': { xPct: 26.0, yPct: 45.5 },
-    'lot-2b': { xPct: 29.5, yPct: 27.0 },
-    'lot-2a': { xPct: 81.0, yPct: 76.0 },
+function toRomanLevel(lv) {
+    const n = Math.max(1, Number(lv) || 1);
+    return n === 1 ? 'Ⅰ' : (n === 2 ? 'Ⅱ' : (n === 3 ? 'Ⅲ' : `Lv.${n}`));
+}
+
+// 方案 1（油画刮刀旧砖窑庭院）精准坐标表（全部落于木栅庭院内部，互距 >= 16.3%，零重叠）
+const OIL_PAD_COORDS_BY_ID = Object.freeze({
+    'lot-core': { xPct: 49.5, yPct: 50.5 },
+    'lot-1b': { xPct: 55.5, yPct: 34.0 },
+    'lot-1a': { xPct: 71.0, yPct: 45.0 },
+    'lot-1d': { xPct: 65.5, yPct: 63.0 },
+    'lot-2b': { xPct: 49.5, yPct: 69.5 },
+    'lot-2a': { xPct: 34.0, yPct: 64.5 },
+    'lot-1c': { xPct: 29.5, yPct: 48.0 },
+});
+
+// 方案 3（营长指挥桌牛皮纸布防图）精准坐标表（全部落于红铅笔防线环内，零触碰砖窑、罗盘与防线弧）
+const DESK_PAD_COORDS_BY_ID = Object.freeze({
+    'lot-core': { xPct: 52.5, yPct: 52.5 },
+    'lot-1b': { xPct: 54.0, yPct: 30.5 },
+    'lot-1a': { xPct: 65.5, yPct: 40.5 },
+    'lot-1d': { xPct: 64.5, yPct: 58.5 },
+    'lot-2b': { xPct: 54.0, yPct: 72.5 },
+    'lot-2a': { xPct: 42.5, yPct: 68.5 },
+    'lot-1c': { xPct: 35.5, yPct: 57.0 },
 });
 
 // 保留原有 computeRingLayout 导出以兼容单测与自定义环图需求
@@ -163523,11 +163693,12 @@ function computeRingLayout(lots) {
     return { maxRing, radiusByRing, placed };
 }
 
-// 2.5D 等距地基投影布局：优先命中实景垫块坐标，其他自定义地块自动按等距椭圆排布并按 Y 深度排序
-function computeIsoLayout(lots) {
+// 2.5D 等距地基投影布局：按油画实景/布防图纸双态精确命中坐标并按 Y 深度排序
+function computeIsoLayout(lots, viewMode = 'oil') {
+    const coordsMap = viewMode === 'desk' ? DESK_PAD_COORDS_BY_ID : OIL_PAD_COORDS_BY_ID;
     const ringLayout = computeRingLayout(lots);
     const placed = ringLayout.placed.map((item) => {
-        const preset = ISO_PAD_COORDS_BY_ID[item.lot.id];
+        const preset = coordsMap[item.lot.id];
         let xPct;
         let yPct;
         if (preset) {
@@ -163535,13 +163706,13 @@ function computeIsoLayout(lots) {
             yPct = preset.yPct;
         } else if (item.lot.ring === 0) {
             xPct = 50;
-            yPct = 45.5;
+            yPct = 50.5;
         } else {
             const rad = (item.angleDeg * Math.PI) / 180;
-            const rx = item.lot.ring === 1 ? 24 : 35;
-            const ry = item.lot.ring === 1 ? 21 : 30;
-            xPct = Math.max(12, Math.min(88, 50 + Math.cos(rad) * rx));
-            yPct = Math.max(18, Math.min(82, 46.5 + Math.sin(rad) * ry));
+            const rx = item.lot.ring === 1 ? 22 : 30;
+            const ry = item.lot.ring === 1 ? 18 : 24;
+            xPct = Math.max(16, Math.min(82, 50 + Math.cos(rad) * rx));
+            yPct = Math.max(24, Math.min(76, 50 + Math.sin(rad) * ry));
         }
         return {
             ...item,
@@ -163686,13 +163857,17 @@ function renderRingMapHtml({
     getActorPosition = null,
     isLeadAway = false,
     quest = null,
+    urgentAlertHtml = '',
+    viewMode = 'oil',
 } = {}) {
+    const mode = viewMode === 'desk' ? 'desk' : 'oil';
+    const isDesk = mode === 'desk';
     const bDefs = getBuildingDefsMap(config);
-    const layout = computeIsoLayout(camp?.lots || {});
+    const layout = computeIsoLayout(camp?.lots || {}, mode);
     const unlockedRing = Number.isInteger(camp?.unlockedRing) ? camp.unlockedRing : 1;
-    const terrainUrl = getIsoTerrainUrl();
     const slotIdx = Number.isInteger(clock?.slot) ? clock.slot : (Number(clock?.slotIndex) || 0);
     const timePhase = slotIdx === 0 ? 'morning' : (slotIdx === 1 ? 'noon' : (slotIdx === 2 ? 'dusk' : 'night'));
+    const terrainUrl = isDesk ? getDeskMapBgUrl() : getIsoTerrainUrl(timePhase);
 
     const outerLockedOverlay = '';
 
@@ -163702,7 +163877,6 @@ function renderRingMapHtml({
             for (const id of exp.squad || []) outOnExpIds.add(id);
         }
     }
-    // 正在地图上执行漫游/事件处置/交谈/集结的角色暂时不重复挂在建筑屋顶，彻底消除「分身双人」Bug
     const activeRoamerIds = new Set(
         (Array.isArray(roamers) ? roamers : []).map((r) => r?.id).filter(Boolean),
     );
@@ -163720,55 +163894,73 @@ function renderRingMapHtml({
             : (proj ? resolveBuildingKind(proj.buildingId, pDef?.category) : 'empty');
 
         let modelHtml = '';
-        let cornerBadge = '';
         let nameText = lot.label || lot.id;
         let metaText = '';
         let progressHtml = '';
         let isRunning = false;
         let fxHtml = '';
         let assignedIds = [];
+        let pipStatus = 'empty';
 
         if (isLocked) {
-            modelHtml = `<img class="igs-camp-art-img igs-iso-model-img igs-iso-locked-img" src="${escapeHtml(getLockedPadIsoUrl())}" width="112" height="112" alt="未解锁外环" decoding="async" draggable="false">`;
-            metaText = `R${lot.ring} 封锁`;
+            pipStatus = 'locked';
+            if (isDesk) {
+                modelHtml = `<span class="igs-desk-locked-mark" aria-hidden="true"><span>×</span></span>`;
+            } else {
+                modelHtml = `<img class="igs-camp-art-img igs-iso-model-img igs-iso-locked-img" src="${escapeHtml(getLockedPadIsoUrl())}" width="112" height="112" alt="未解锁废墟" decoding="async" draggable="false">`;
+            }
+            metaText = `R${lot.ring} 废墟封锁`;
         } else if (proj) {
+            pipStatus = 'build';
             const pct = proj.buildDays > 0 ? Math.min(100, Math.round((proj.progress / proj.buildDays) * 100)) : 100;
             assignedIds = (Array.isArray(proj.workers) ? proj.workers : []).filter((id) => !outOnExpIds.has(id));
             const workers = assignedIds.length;
-            if (proj.kind === 'upgrade' && lot.building) {
+            if (isDesk) {
+                const skUrl = getDeskSketchUrl(proj.buildingId, pDef?.category, proj.kind !== 'upgrade');
+                modelHtml = `<img class="igs-camp-art-img igs-desk-sketch-img igs-desk-sketch-building" src="${escapeHtml(skUrl)}" width="128" height="128" alt="施工中" decoding="async" draggable="false">`;
+            } else if (proj.kind === 'upgrade' && lot.building) {
                 modelHtml = isoBuildingArtImg(lot.building.buildingId, curLevel, bDef?.category, 120, 'igs-iso-model-img igs-iso-model-upgrading', pDef?.name || proj.buildingId);
             } else {
                 modelHtml = `<img class="igs-camp-art-img igs-iso-model-img igs-iso-model-building" src="${escapeHtml(getConstructionIsoUrl())}" width="118" height="118" alt="施工中" decoding="async" draggable="false">`;
             }
-            cornerBadge = `<span class="igs-lot-badge-icon">${uiArtImg('hammer', 15)}</span>`;
-            nameText = `${pDef?.name || proj.buildingId}${proj.kind === 'upgrade' ? ` ↑Lv.${proj.targetLevel}` : ''}`;
-            metaText = `${proj.kind === 'upgrade' ? '升级中' : '施工中'} ${proj.progress}/${proj.buildDays}天 · ${workers}人`;
+            nameText = `${pDef?.name || proj.buildingId}${proj.kind === 'upgrade' ? ` ↑${toRomanLevel(proj.targetLevel)}` : ''}`;
+            metaText = `${proj.kind === 'upgrade' ? '扩建' : '施工'} ${proj.progress}/${proj.buildDays}天 · ${workers}人`;
             progressHtml = `<div class="igs-lot-progress"><div class="igs-lot-progress-bar" style="width:${pct}%"></div></div>`;
-            fxHtml = renderBuildingFxHtml(kind, { building: true, level: proj.targetLevel || 1 });
+            if (!isDesk) fxHtml = renderBuildingFxHtml(kind, { building: true, level: proj.targetLevel || 1 });
         } else if (lot.building) {
             const lvDef = bDef?.levels?.[curLevel - 1];
             const slots = Number(lvDef?.workerSlots) || 0;
             assignedIds = (Array.isArray(lot.workers) ? lot.workers : []).filter((id) => !outOnExpIds.has(id));
             const workers = assignedIds.length;
             isRunning = slots === 0 || workers > 0;
-            const spriteSize = lot.ring === 0 ? 136 : (curLevel >= 2 ? 128 : 118);
-            modelHtml = isoBuildingArtImg(
-                lot.building.buildingId,
-                curLevel,
-                bDef?.category || 'facility',
-                spriteSize,
-                `igs-iso-model-img ${isRunning ? 'igs-iso-running' : 'igs-iso-idle'}`,
-                bDef?.name || lot.building.buildingId,
-            );
-            cornerBadge = `<span class="igs-lot-lv-badge" data-lv="${curLevel}">Lv.${curLevel}</span>`;
-            nameText = bDef?.name || lot.building.buildingId;
+            pipStatus = isRunning ? 'run' : 'idle';
+            if (isDesk) {
+                const skUrl = getDeskSketchUrl(lot.building.buildingId, bDef?.category || 'facility', false);
+                modelHtml = `<img class="igs-camp-art-img igs-desk-sketch-img ${isRunning ? 'igs-desk-running' : 'igs-desk-idle'}" src="${escapeHtml(skUrl)}" width="128" height="128" alt="${escapeHtml(bDef?.name || lot.building.buildingId)}" decoding="async" draggable="false">`;
+            } else {
+                const spriteSize = lot.ring === 0 ? 136 : (curLevel >= 2 ? 128 : 118);
+                modelHtml = isoBuildingArtImg(
+                    lot.building.buildingId,
+                    curLevel,
+                    bDef?.category || 'facility',
+                    spriteSize,
+                    `igs-iso-model-img ${isRunning ? 'igs-iso-running' : 'igs-iso-idle'}`,
+                    bDef?.name || lot.building.buildingId,
+                );
+            }
+            nameText = `${bDef?.name || lot.building.buildingId} · ${toRomanLevel(curLevel)}`;
             metaText = slots > 0
-                ? (workers > 0 ? `${workers}/${slots}人` : `空岗 0/${slots}`)
-                : (lot.ring === 0 ? '核心' : '运转中');
-            fxHtml = renderBuildingFxHtml(kind, { running: isRunning, level: curLevel });
+                ? (workers > 0 ? `值守 ${workers}/${slots}` : `空岗 0/${slots}`)
+                : (lot.ring === 0 ? '据点核心' : '正常运转');
+            if (!isDesk) fxHtml = renderBuildingFxHtml(kind, { running: isRunning, level: curLevel });
         } else {
-            modelHtml = `<span class="igs-iso-empty-pad" aria-hidden="true"><span class="igs-iso-empty-plus">+</span></span>`;
-            metaText = `空地 · R${lot.ring}`;
+            pipStatus = 'empty';
+            if (isDesk) {
+                modelHtml = `<span class="igs-desk-empty-mark" aria-hidden="true"><span>+</span></span>`;
+            } else {
+                modelHtml = `<span class="igs-iso-empty-pad igs-oil-survey-mark" aria-hidden="true"><span class="igs-iso-empty-plus">+</span></span>`;
+            }
+            metaText = `勘定营位 · R${lot.ring}`;
         }
 
         const hangingWorkersHtml = renderHangingWorkersHtml({
@@ -163779,18 +163971,25 @@ function renderRingMapHtml({
             isBuild: Boolean(proj),
         });
 
+        let widthPct;
+        if (isDesk) {
+            widthPct = isEmpty ? 7.2 : (isLocked ? 7.8 : (kind === 'hearth' ? 12.0 : 10.8));
+        } else {
+            widthPct = isEmpty ? 8.8 : (isLocked ? 15.2 : (kind === 'hearth' ? 21.4 : (kind === 'watchtower' ? 19.6 : 18.6)));
+        }
         const nodeZ = isSelected ? 90 : zIndex;
         return `
           <div
-            class="igs-iso-lot-anchor"
+            class="igs-iso-lot-anchor igs-painterly-anchor"
             data-lot-anchor="${escapeHtml(lot.id)}"
             data-selected="${isSelected ? '1' : '0'}"
-            style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;z-index:${nodeZ};"
+            data-building-kind="${escapeHtml(kind)}"
+            style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%;z-index:${nodeZ};"
           >
             ${hangingWorkersHtml}
             <button
               type="button"
-              class="igs-camp-lot-node"
+              class="igs-camp-lot-node igs-painterly-lot-node"
               data-camp-select-lot="${escapeHtml(lot.id)}"
               data-ring="${lot.ring}"
               data-selected="${isSelected ? '1' : '0'}"
@@ -163800,15 +163999,14 @@ function renderRingMapHtml({
               data-running="${isRunning ? '1' : '0'}"
               data-building-kind="${escapeHtml(kind)}"
               data-level="${lot.building ? curLevel : 0}"
-              title="${escapeHtml(`${nameText} · ${lot.label || lot.id}（${metaText}）`)}"
+              title="${escapeHtml(`${nameText}（${metaText}）`)}"
             >
-              <span class="igs-iso-model-stage">
-                <span class="igs-iso-ground-shadow" aria-hidden="true"></span>
+              <span class="igs-iso-model-stage igs-painterly-model-stage">
                 ${modelHtml}
                 ${fxHtml}
-                ${cornerBadge}
               </span>
-              <span class="igs-iso-plate">
+              <span class="igs-oil-pip" data-status="${pipStatus}" aria-hidden="true"></span>
+              <span class="igs-iso-plate igs-painterly-plate">
                 <span class="igs-lot-name">${escapeHtml(nameText)}</span>
                 <span class="igs-lot-meta">${escapeHtml(metaText)}</span>
                 ${progressHtml}
@@ -163963,24 +164161,31 @@ function renderRingMapHtml({
         `
         : '';
 
+    const rightHudHtml = `${urgentAlertHtml || ''}${expHudCards || ''}`;
+
     return `
-      <div class="igs-camp-map-backdrop" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
+      <div class="igs-camp-map-backdrop" data-view-mode="${mode}" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
       <div class="igs-camp-map-hud-top">
         <div class="igs-camp-map-legend">
-          <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong> 辐射环</span>
+          <div class="igs-camp-mode-switch" role="group" aria-label="据点视图模式">
+            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}" title="表现主义油画实景沙盘">油画实景</button>
+            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}" title="营长指挥桌手绘牛皮纸布防图">布防图纸</button>
+          </div>
+          <span class="igs-legend-sep" aria-hidden="true"></span>
+          <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <span class="igs-legend-item">运转 <strong>${runningCount}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
-          <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换 3D 交互透视视角">3D 纵深 · 开</button>
+          <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换微视差景深">微视差 · 开</button>
         </div>
         ${questPillHtml}
       </div>
-      ${expHudCards ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${expHudCards}</div>` : ''}
-      <div class="igs-camp-ring-stage igs-camp-iso-stage" data-camp-ring-stage data-time-phase="${timePhase}">
+      ${rightHudHtml ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${rightHudHtml}</div>` : ''}
+      <div class="igs-camp-ring-stage igs-camp-iso-stage igs-camp-painterly-stage" data-camp-ring-stage data-view-mode="${mode}" data-time-phase="${timePhase}">
         <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="sync" draggable="false">
-        <div class="igs-iso-atmosphere" aria-hidden="true"></div>
+        <div class="igs-iso-atmosphere igs-painterly-atmosphere" aria-hidden="true"></div>
         ${outerLockedOverlay}
         <div class="igs-iso-buildings-layer">${nodes}</div>
         <div class="igs-iso-roaming-layer" data-camp-roaming-layer>${roamerNodes}</div>
@@ -163999,18 +164204,18 @@ __igsRegister("src/visual/survival/camp-roaming.js", function(module, exports, r
 // - 当两个角色靠近或漫步经过已派驻建筑时，自动驻足冒泡展开微对话；
 // - 通过轻量化 DOM transform/坐标微更新运行，绝不重刷整个地图节点，卸载/关闭时彻底清理计时器。
 const { buildAmbientChatter } = require("src/survival/camp-interaction.js");
-// 对应 iso-terrain.webp 实景土路交汇点的安全漫游路标（百分比坐标）
+// 对应油画刮刀旧砖窑庭院与指挥桌手绘布防图共同的内圈泥泞步道漫游路标（百分比坐标）
 const ISO_WALK_WAYPOINTS = Object.freeze([
-    { id: 'plaza-s', x: 50, y: 57 },
-    { id: 'plaza-e', x: 61, y: 47 },
-    { id: 'plaza-w', x: 39, y: 47 },
-    { id: 'plaza-n', x: 50, y: 36 },
-    { id: 'path-ne', x: 63, y: 34 },
-    { id: 'path-nw', x: 37, y: 35 },
-    { id: 'path-se', x: 65, y: 61 },
-    { id: 'path-sw', x: 35, y: 60 },
-    { id: 'south-road', x: 46, y: 77 },
-    { id: 'west-gate', x: 24, y: 63 },
+    { id: 'plaza-s', x: 50, y: 60 },
+    { id: 'plaza-e', x: 61, y: 50 },
+    { id: 'plaza-w', x: 40, y: 50 },
+    { id: 'plaza-n', x: 52, y: 41 },
+    { id: 'gate-road', x: 63, y: 40 },
+    { id: 'path-nw', x: 41, y: 42 },
+    { id: 'path-se', x: 59, y: 58 },
+    { id: 'path-sw', x: 42, y: 58 },
+    { id: 'kiln-front', x: 37, y: 46 },
+    { id: 'south-yard', x: 53, y: 63 },
 ]);
 
 function hashText(text) {
@@ -164718,25 +164923,26 @@ __igsRegister("src/visual/survival/camp-3d-atmosphere.js", function(module, expo
 // - 为 3D 卡片（成员档案、目的地卡、建筑卡、立绘展台）提供实时金属高光追踪（--igs-mx / --igs-my）与柔和 3D 倾斜反馈；
 // - 面板关闭或页面不可见时自动休眠，零后台性能消耗；在无 Canvas/rAF 的 JSDOM 测试环境中安全空跑。
 
-const MAX_EMBERS = 24;
-const MAX_DUST = 28;
+const MAX_EMBERS = 22;
+const MAX_DUST = 34;
 
 function createParticles(width, height, timePhase) {
     const embers = [];
     const dust = [];
+    const mist = [];
     const w = Math.max(320, width || 900);
     const h = Math.max(200, height || 520);
-    const emberCount = timePhase === 'night' ? MAX_EMBERS : (timePhase === 'dusk' ? 18 : 12);
+    const emberCount = timePhase === 'night' ? MAX_EMBERS : (timePhase === 'dusk' ? 16 : 12);
 
     for (let i = 0; i < emberCount; i += 1) {
         embers.push({
-            x: w * (0.28 + Math.random() * 0.44),
-            y: h * (0.32 + Math.random() * 0.56),
-            vx: (Math.random() - 0.42) * 0.28,
-            vy: -(0.28 + Math.random() * 0.62),
-            r: 1.0 + Math.random() * 1.9,
+            x: w * (0.42 + Math.random() * 0.16),
+            y: h * (0.40 + Math.random() * 0.18),
+            vx: (Math.random() - 0.42) * 0.25,
+            vy: -(0.24 + Math.random() * 0.56),
+            r: 0.9 + Math.random() * 1.7,
             life: Math.random(),
-            speed: 0.003 + Math.random() * 0.0055,
+            speed: 0.0028 + Math.random() * 0.0048,
             hue: Math.random() > 0.35 ? 36 : 22,
         });
     }
@@ -164744,14 +164950,25 @@ function createParticles(width, height, timePhase) {
         dust.push({
             x: Math.random() * w,
             y: Math.random() * h,
-            vx: (Math.random() - 0.35) * 0.18,
-            vy: (Math.random() - 0.5) * 0.1,
-            r: 0.9 + Math.random() * 1.8,
+            vx: 0.14 + Math.random() * 0.22,
+            vy: 0.12 + Math.random() * 0.24,
+            r: 0.8 + Math.random() * 1.6,
             alpha: 0.08 + Math.random() * 0.22,
             phase: Math.random() * Math.PI * 2,
         });
     }
-    return { embers, dust };
+    for (let i = 0; i < 6; i += 1) {
+        mist.push({
+            x: (i / 6) * w,
+            y: h * (0.14 + (i % 3) * 0.30),
+            rx: w * (0.20 + (i % 2) * 0.12),
+            ry: h * (0.12 + (i % 3) * 0.05),
+            vx: 0.08 + (i % 3) * 0.05,
+            alpha: 0.032 + (i % 2) * 0.02,
+            phase: i * 1.1,
+        });
+    }
+    return { embers, dust, mist };
 }
 function createCamp3dController({ global = globalThis.window || globalThis } = {}) {
     let mountedRoot = null;
@@ -164762,9 +164979,11 @@ function createCamp3dController({ global = globalThis.window || globalThis } = {
     let rafId = null;
     let particles = null;
     let timePhase = 'morning';
-    let targetRx = 3.2;
+    let viewMode = 'oil';
+    let frameClock = 0;
+    let targetRx = 1.4;
     let targetRy = 0;
-    let currentRx = 3.2;
+    let currentRx = 1.4;
     let currentRy = 0;
     let camera3dEnabled = true;
     let destroyed = false;
@@ -164816,49 +165035,102 @@ function createCamp3dController({ global = globalThis.window || globalThis } = {
                 if (w > 0 && h > 0) {
                     if (!particles) particles = createParticles(w, h, timePhase);
                     ctx.clearRect(0, 0, w, h);
+                    frameClock += 0.016;
 
-                    // 1. 柔和废土浮尘（捕捉冷调天光）
-                    const dustColor = timePhase === 'night'
-                        ? '148, 197, 255'
-                        : (timePhase === 'dusk' ? '253, 186, 116' : '203, 213, 225');
-                    for (const d of particles.dust) {
-                        d.x += d.vx;
-                        d.y += d.vy;
-                        d.phase += 0.018;
-                        if (d.x < -8) d.x = w + 8;
-                        if (d.x > w + 8) d.x = -8;
-                        if (d.y < -8) d.y = h + 8;
-                        if (d.y > h + 8) d.y = -8;
-                        const a = d.alpha * (0.65 + 0.35 * Math.sin(d.phase));
-                        ctx.beginPath();
-                        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-                        ctx.fillStyle = `rgba(${dustColor}, ${a.toFixed(3)})`;
-                        ctx.fill();
-                    }
+                    if (viewMode === 'desk') {
+                        // 方案 3 营长指挥桌：左上角黄铜煤油灯自然呼吸暖光 + 灯晕浮尘
+                        const flicker = 0.88 + 0.08 * Math.sin(frameClock * 2.7) + 0.04 * Math.sin(frameClock * 7.3);
+                        const lampGrad = ctx.createRadialGradient(w * 0.12, h * 0.14, w * 0.02, w * 0.14, h * 0.18, w * 0.54);
+                        lampGrad.addColorStop(0, `rgba(255, 198, 108, ${(0.16 * flicker).toFixed(3)})`);
+                        lampGrad.addColorStop(0.45, `rgba(235, 152, 68, ${(0.07 * flicker).toFixed(3)})`);
+                        lampGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                        ctx.fillStyle = lampGrad;
+                        ctx.fillRect(0, 0, w, h);
 
-                    // 2. 中央营火体积火星余烬（带温暖泛光）
-                    for (const e of particles.embers) {
-                        e.life += e.speed;
-                        e.x += e.vx + Math.sin(e.life * 8) * 0.22;
-                        e.y += e.vy;
-                        if (e.life >= 1 || e.y < h * 0.08) {
-                            e.life = 0;
-                            e.x = w * (0.43 + Math.random() * 0.14);
-                            e.y = h * (0.45 + Math.random() * 0.18);
-                            e.vx = (Math.random() - 0.44) * 0.32;
-                            e.vy = -(0.35 + Math.random() * 0.65);
+                        for (const d of particles.dust) {
+                            d.x += d.vx * 0.42;
+                            d.y += d.vy * 0.25;
+                            d.phase += 0.015;
+                            if (d.x > w + 8) d.x = -8;
+                            if (d.y > h + 8) d.y = -8;
+                            // 仅在煤油灯照射范围内柔和闪现暖金尘埃
+                            const distLamp = Math.hypot((d.x - w * 0.18) / w, (d.y - h * 0.22) / h);
+                            const lampMask = Math.max(0, 1 - distLamp * 1.45);
+                            const a = d.alpha * lampMask * (0.55 + 0.45 * Math.sin(d.phase));
+                            if (a <= 0.012) continue;
+                            ctx.beginPath();
+                            ctx.arc(d.x, d.y, d.r * 0.9, 0, Math.PI * 2);
+                            ctx.fillStyle = `rgba(255, 222, 160, ${a.toFixed(3)})`;
+                            ctx.fill();
                         }
-                        const fade = Math.sin(e.life * Math.PI);
-                        const alpha = Math.max(0, Math.min(1, fade * (timePhase === 'night' ? 0.92 : 0.72)));
-                        if (alpha <= 0.02) continue;
-                        ctx.beginPath();
-                        ctx.arc(e.x, e.y, e.r * (0.7 + 0.4 * fade), 0, Math.PI * 2);
-                        ctx.fillStyle = `hsla(${e.hue}, 96%, 64%, ${alpha.toFixed(3)})`;
-                        ctx.fill();
-                        ctx.beginPath();
-                        ctx.arc(e.x, e.y, e.r * 2.6, 0, Math.PI * 2);
-                        ctx.fillStyle = `hsla(${e.hue}, 95%, 54%, ${(alpha * 0.24).toFixed(3)})`;
-                        ctx.fill();
+                    } else {
+                        // 方案 1 油画刮刀实景：普鲁士冷雾流动 + 斜飘细灰雪粒 + 中央火塘呼吸暖光与火星
+                        for (const m of particles.mist || []) {
+                            m.x += m.vx;
+                            m.phase += 0.008;
+                            if (m.x - m.rx > w) m.x = -m.rx;
+                            const ma = m.alpha * (0.7 + 0.3 * Math.sin(m.phase));
+                            const mg = ctx.createRadialGradient(m.x, m.y, 10, m.x, m.y, m.rx);
+                            const mCol = timePhase === 'night' ? '110, 148, 198' : '156, 184, 206';
+                            mg.addColorStop(0, `rgba(${mCol}, ${ma.toFixed(3)})`);
+                            mg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                            ctx.fillStyle = mg;
+                            ctx.beginPath();
+                            ctx.ellipse(m.x, m.y, m.rx, m.ry, 0, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+
+                        // 中央火塘真实呼吸暖光晕
+                        const fireFlicker = 0.86 + 0.09 * Math.sin(frameClock * 4.2) + 0.05 * Math.sin(frameClock * 11.1);
+                        const hearthAlpha = (timePhase === 'night' ? 0.20 : 0.12) * fireFlicker;
+                        const hg = ctx.createRadialGradient(w * 0.495, h * 0.505, w * 0.01, w * 0.495, h * 0.505, w * 0.22);
+                        hg.addColorStop(0, `rgba(255, 166, 62, ${hearthAlpha.toFixed(3)})`);
+                        hg.addColorStop(0.55, `rgba(220, 106, 36, ${(hearthAlpha * 0.38).toFixed(3)})`);
+                        hg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                        ctx.fillStyle = hg;
+                        ctx.fillRect(0, 0, w, h);
+
+                        // 斜飘废土灰雪与浮尘
+                        const dustColor = timePhase === 'night'
+                            ? '168, 205, 245'
+                            : (timePhase === 'dusk' ? '248, 204, 152' : '212, 224, 236');
+                        for (const d of particles.dust) {
+                            d.x += d.vx;
+                            d.y += d.vy;
+                            d.phase += 0.02;
+                            if (d.x > w + 8) d.x = -8;
+                            if (d.y > h + 8) d.y = -8;
+                            const a = d.alpha * (0.6 + 0.4 * Math.sin(d.phase));
+                            ctx.beginPath();
+                            ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+                            ctx.fillStyle = `rgba(${dustColor}, ${a.toFixed(3)})`;
+                            ctx.fill();
+                        }
+
+                        // 中央火塘上升火星余烬
+                        for (const e of particles.embers) {
+                            e.life += e.speed;
+                            e.x += e.vx + Math.sin(e.life * 8) * 0.22;
+                            e.y += e.vy;
+                            if (e.life >= 1 || e.y < h * 0.14) {
+                                e.life = 0;
+                                e.x = w * (0.45 + Math.random() * 0.09);
+                                e.y = h * (0.46 + Math.random() * 0.10);
+                                e.vx = (Math.random() - 0.44) * 0.28;
+                                e.vy = -(0.28 + Math.random() * 0.56);
+                            }
+                            const fade = Math.sin(e.life * Math.PI);
+                            const alpha = Math.max(0, Math.min(1, fade * (timePhase === 'night' ? 0.92 : 0.72)));
+                            if (alpha <= 0.02) continue;
+                            ctx.beginPath();
+                            ctx.arc(e.x, e.y, e.r * (0.7 + 0.4 * fade), 0, Math.PI * 2);
+                            ctx.fillStyle = `hsla(${e.hue}, 96%, 64%, ${alpha.toFixed(3)})`;
+                            ctx.fill();
+                            ctx.beginPath();
+                            ctx.arc(e.x, e.y, e.r * 2.5, 0, Math.PI * 2);
+                            ctx.fillStyle = `hsla(${e.hue}, 95%, 54%, ${(alpha * 0.22).toFixed(3)})`;
+                            ctx.fill();
+                        }
                     }
                 }
             }
@@ -164870,14 +165142,15 @@ function createCamp3dController({ global = globalThis.window || globalThis } = {
 
     function handlePointerMove(ev) {
         if (!mountedRoot || destroyed) return;
-        // 1. 沙盘 3D 摄像机柔和视差
+        // 1. 克制优雅的画布微视差（不晃晕、有实体画幅景深感）
         if (mapPane && isoStage && camera3dEnabled && mapPane.contains(ev.target)) {
             const rect = mapPane.getBoundingClientRect();
             if (rect.width > 0 && rect.height > 0) {
-                const nx = ((ev.clientX - rect.left) / rect.width) - 0.5;  // -0.5..0.5
+                const nx = ((ev.clientX - rect.left) / rect.width) - 0.5;
                 const ny = ((ev.clientY - rect.top) / rect.height) - 0.5;
-                targetRy = Math.max(-5.2, Math.min(5.2, nx * 8.4));
-                targetRx = Math.max(0.8, Math.min(8.2, 4.2 - ny * 5.8));
+                const scale = viewMode === 'desk' ? 0.42 : 0.65;
+                targetRy = Math.max(-3.0, Math.min(3.0, nx * 4.4 * scale));
+                targetRx = Math.max(0.2, Math.min(4.0, (1.6 - ny * 3.0) * scale));
             }
         }
         // 2. 金属 3D 卡片高光与微倾追踪
@@ -164905,7 +165178,8 @@ function createCamp3dController({ global = globalThis.window || globalThis } = {
         mapPane = rootEl.querySelector('.igs-camp-map-pane');
         isoStage = rootEl.querySelector('[data-camp-ring-stage]');
         timePhase = isoStage?.getAttribute?.('data-time-phase') || 'morning';
-        targetRx = 3.6;
+        viewMode = isoStage?.getAttribute?.('data-view-mode') || 'oil';
+        targetRx = viewMode === 'desk' ? 0.6 : 1.4;
         targetRy = 0;
 
         const ownerDoc = isoStage?.ownerDocument || rootEl?.ownerDocument || global?.document || null;
@@ -165464,6 +165738,35 @@ const CAMP_PANEL_CSS = `
   background: ${BONE};
   color: #11110f;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid ${HAIR_MID};
+  background: rgba(12, 11, 10, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill {
+  padding: 2px 9px;
+  border: 0;
+  background: transparent;
+  color: ${MUTED};
+  font-family: ${FONT_SERIF};
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill:hover {
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-active="1"] {
+  background: ${BONE};
+  color: #11110f;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-mode="desk"][data-active="1"] {
+  background: #d8c39b;
+  color: #21150a;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-quest-strip {
   pointer-events: auto;
   display: inline-flex;
@@ -165480,13 +165783,13 @@ const CAMP_PANEL_CSS = `
   color: ${BONE};
 }
 
-/* 全幅适配 3D 等距沙盘（保证所有 7 地块含外环东南 100% 落在左侧可视区，不藏于右侧抽屉后，且四周自然羽化衔接底图！） */
+/* 全幅无缝 45° 电影级写实厚涂等距据点舞台（彻底消除上下黑边，零常驻右栏，100% 满屏沉浸！） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage {
   position: absolute;
   top: 50%;
-  left: calc((100% - 360px) * 0.485);
+  left: 50%;
   z-index: 2;
-  width: min(calc((100cqw - 360px) * 1.32), calc(106cqh * 16 / 9));
+  width: max(100cqw, min(calc(100cqh * 16 / 9), 134cqw));
   min-width: 640px;
   height: auto;
   aspect-ratio: 16 / 9;
@@ -165495,13 +165798,309 @@ const CAMP_PANEL_CSS = `
   overflow: hidden;
   background: ${ASH_0};
   transform-style: preserve-3d;
-  transform: translate(-50%, -50%) rotateX(var(--igs-cam-rx, 2.8deg)) rotateY(var(--igs-cam-ry, 0deg));
+  transform: translate(-50%, -50%) rotateX(var(--igs-cam-rx, 1.4deg)) rotateY(var(--igs-cam-ry, 0deg));
   will-change: transform;
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 4%, #000 96%, transparent 100%);
-  mask-image: linear-gradient(180deg, transparent 0%, #000 4%, #000 96%, transparent 100%);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage[data-cam-3d="0"] {
   transform: translate(-50%, -50%);
+}
+/* 45° 电影级厚涂融地建筑与无框轻质标签 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-camp-terrain-bg {
+  filter: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="morning"] .igs-camp-terrain-bg {
+  filter: brightness(1.03) contrast(1.02) saturate(0.96);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="noon"] .igs-camp-terrain-bg {
+  filter: brightness(1.08) contrast(1.04) saturate(1.02);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="dusk"] .igs-camp-terrain-bg {
+  filter: brightness(0.96) contrast(1.06) sepia(0.1) saturate(1.12);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="night"] .igs-camp-terrain-bg {
+  filter: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-atmosphere {
+  background:
+    radial-gradient(circle 22% at 50% 50%, rgba(255, 166, 78, 0.08), transparent 72%),
+    radial-gradient(ellipse 94% 92% at 50% 50%, transparent 60%, rgba(6, 6, 5, 0.42) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="night"] .igs-painterly-atmosphere {
+  background:
+    radial-gradient(circle 28% at 50% 50%, rgba(255, 146, 52, 0.2), transparent 70%),
+    radial-gradient(ellipse 90% 88% at 50% 50%, transparent 50%, rgba(4, 6, 12, 0.56) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-anchor {
+  transform: translate(-50%, -56%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node {
+  width: 100%;
+  gap: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node:hover {
+  transform: translateY(-2px) scale(1.025);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-model-stage {
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 1 / 1;
+  align-items: center;
+  justify-content: center;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-empty="1"] .igs-painterly-model-stage {
+  aspect-ratio: 1.9 / 1;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-model-img {
+  width: 100%;
+  height: 100%;
+  max-width: none !important;
+  object-fit: contain;
+  filter: none;
+  transition: transform 0.22s ease, filter 0.24s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-cam-3d="1"] .igs-iso-model-img {
+  transform: translateZ(12px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="night"] .igs-iso-model-img {
+  filter: brightness(0.68) contrast(1.1) saturate(0.88) hue-rotate(-8deg);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="night"] .igs-painterly-lot-node[data-building-kind="hearth"] .igs-iso-model-img {
+  filter: brightness(0.96) contrast(1.12) saturate(1.14) drop-shadow(0 0 18px rgba(255, 136, 44, 0.32));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node:hover .igs-iso-model-img {
+  filter: brightness(1.1) drop-shadow(0 0 12px rgba(238, 234, 224, 0.3));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-selected="1"] .igs-iso-model-img {
+  filter: brightness(1.12) drop-shadow(0 0 16px rgba(223, 138, 87, 0.62));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-model-img.igs-iso-locked-img {
+  height: 100%;
+  opacity: 0.92;
+  filter: none;
+}
+/* 极简无框《极乐迪斯科》微光圆点 + 悬停优雅浮现宋体引注（默认零常驻黑框与角标，95% 纯粹欣赏油画！） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-top: -12%;
+  border-radius: 50%;
+  border: 1.5px solid rgba(238, 234, 224, 0.85);
+  background: rgba(16, 15, 13, 0.72);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.9);
+  position: relative;
+  z-index: 6;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, opacity 0.18s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="run"] {
+  border-color: #f4c67a;
+  background: rgba(235, 148, 56, 0.92);
+  box-shadow: 0 0 10px rgba(245, 162, 68, 0.78), 0 0 0 3px rgba(245, 162, 68, 0.16);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="build"] {
+  border-color: #f6b26b;
+  background: ${COPPER};
+  box-shadow: 0 0 12px rgba(223, 138, 87, 0.86);
+  animation: igsFxBeaconPulse 1.5s ease-in-out infinite;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="idle"] {
+  border-color: rgba(238, 234, 224, 0.56);
+  background: rgba(120, 128, 136, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="empty"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-oil-pip[data-status="locked"] {
+  opacity: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node:hover .igs-oil-pip,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-selected="1"] .igs-oil-pip {
+  transform: scale(1.25);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-plate {
+  position: absolute;
+  left: 50%;
+  bottom: 4%;
+  min-width: 0;
+  max-width: 168px;
+  margin-top: 0;
+  padding: 3px 10px 4px;
+  border: 0;
+  border-left: 2px solid ${COPPER_LIGHT};
+  background: linear-gradient(90deg, rgba(12, 11, 10, 0.92) 0%, rgba(12, 11, 10, 0.8) 80%, rgba(12, 11, 10, 0.3) 100%);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.78);
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  pointer-events: none;
+  z-index: 12;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-empty="1"] .igs-painterly-plate {
+  bottom: -22px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node:hover .igs-painterly-plate,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-selected="1"] .igs-painterly-plate,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-building-project="1"] .igs-painterly-plate {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-lot-name {
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-lot-meta {
+  font-size: 9.5px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-empty-pad.igs-oil-survey-mark {
+  width: 44px;
+  height: 24px;
+  border: 1px dashed rgba(238, 234, 224, 0.48);
+  background: radial-gradient(ellipse at center, rgba(223, 138, 87, 0.14), rgba(10, 10, 9, 0.16));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-pin-medallion {
+  width: 28px;
+  height: 28px;
+  border-width: 1.5px;
+  border-color: rgba(228, 206, 174, 0.88);
+  opacity: 0.9;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-pin-name {
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-worker-pin:hover .igs-iso-pin-name {
+  opacity: 1;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-roamer-avatar {
+  width: 28px;
+  height: 28px;
+  border-width: 1.5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-iso-roamer-name {
+  opacity: 0.85;
+  font-size: 9px;
+}
+
+/* ====== 方案 3 融合态：营长指挥桌手绘牛皮纸布防图（multiply 正片叠底吃进纸纹 + 红铅笔勘测标） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-backdrop[data-view-mode="desk"] {
+  filter: blur(22px) brightness(0.32) saturate(0.85);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] {
+  width: max(100cqw, min(calc(100cqh * 16 / 9), 116cqw));
+  background: #140f0a;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.92);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-camp-terrain-bg {
+  filter: none !important;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-atmosphere {
+  background: radial-gradient(ellipse 92% 92% at 50% 50%, transparent 66%, rgba(8, 5, 3, 0.45) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-anchor {
+  transform: translate(-50%, -52%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-desk-sketch-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0.92;
+  filter: drop-shadow(0 1px 0 rgba(255, 240, 210, 0.16));
+  transition: transform 0.2s ease, opacity 0.2s ease, filter 0.2s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-desk-sketch-img,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-selected="1"] .igs-desk-sketch-img {
+  opacity: 1;
+  transform: scale(1.06);
+  filter: contrast(1.22) drop-shadow(0 0 6px rgba(158, 36, 24, 0.34));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-desk-empty-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(154, 44, 34, 0.62);
+  background: rgba(154, 44, 34, 0.05);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(146, 38, 28, 0.85);
+  font-family: ${FONT_SERIF};
+  font-size: 16px;
+  font-weight: 700;
+  transition: all 0.16s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-desk-empty-mark,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-selected="1"] .igs-desk-empty-mark {
+  border-color: #9e2318;
+  background: rgba(158, 35, 24, 0.14);
+  transform: scale(1.1);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-desk-locked-mark {
+  width: 44px;
+  height: 44px;
+  border: 1px solid rgba(112, 54, 40, 0.42);
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent 0 6px,
+    rgba(130, 42, 32, 0.22) 6px 8px
+  );
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(120, 38, 28, 0.78);
+  font-size: 16px;
+  font-weight: 700;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-oil-pip {
+  display: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-plate {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  opacity: 0.94;
+  transform: none;
+  margin-top: -6%;
+  padding: 1px 8px 2px;
+  border: 0;
+  border-bottom: 1px solid rgba(140, 44, 32, 0.36);
+  background: radial-gradient(ellipse 98% 92% at 50% 50%, rgba(235, 214, 174, 0.88) 45%, rgba(235, 214, 174, 0.45) 78%, transparent 100%);
+  backdrop-filter: none;
+  box-shadow: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-painterly-plate,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-selected="1"] .igs-painterly-plate {
+  opacity: 1;
+  transform: none;
+  border-bottom: 2px solid #9c251b;
+  background: rgba(242, 224, 188, 0.92);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-lot-name {
+  color: #26180d;
+  text-shadow: none;
+  font-size: 10.5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-lot-meta {
+  color: #6b4228;
+  text-shadow: none;
+  font-size: 9px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-running="1"] .igs-lot-meta {
+  color: #8c281c;
+  font-weight: 700;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-iso-pin-medallion,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-iso-roamer-avatar {
+  width: 24px;
+  height: 24px;
+  border: 2px solid #7d5630;
+  box-shadow: 0 3px 8px rgba(32, 18, 8, 0.65);
+  filter: sepia(0.28) contrast(1.06);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-iso-roamer-name {
+  background: rgba(235, 217, 182, 0.88);
+  border: 1px solid rgba(92, 60, 32, 0.52);
+  color: #26170b;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-terrain-bg {
   position: absolute;
@@ -165827,8 +166426,20 @@ const CAMP_PANEL_CSS = `
   font-weight: 700;
 }
 
-/* 地图探险与事件浮标（下移避开左上角信息条与事件导演胶囊） */
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 56px; right: 376px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
+/* 地图探险与紧急警报浮标（默认贴右上角，右抽屉滑出时自动左移避让） */
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 14px; right: 16px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud { right: 382px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill {
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px;
+  border: 1px solid ${BAD}; border-left: 3px solid ${BAD};
+  background: rgba(58, 16, 14, 0.94); backdrop-filter: blur(10px);
+  color: #ffe2dc; font-size: 11.5px; font-weight: 800; cursor: pointer;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill[data-tone="warn"] {
+  border-color: ${COPPER_LIGHT}; border-left-color: ${COPPER};
+  background: rgba(44, 28, 12, 0.92); color: #f8dfb4;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
   border: 1px solid ${HAIR_MID}; border-left: 3px solid ${COPPER};
@@ -165884,27 +166495,125 @@ const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble:hover:not(:disabled) { transform: translate(-50%, -108%) scale(1.06); z-index: 140; }
 
-/* ====== 右侧悬浮烟熏建筑抽屉（半透明叠加于全幅 3D 沙盘之上，可见微弱 PBR 金属肌理） ====== */
+/* ====== 右侧冰汽风按需滑出毛玻璃抽屉（默认收起，点建筑或底部功能坞才滑出，彻底解放 100% 满屏营地！） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 360px;
-  z-index: 30;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
+  width: 356px;
+  z-index: 35;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border-left: 1px solid ${HAIR_MID};
+  border: 1px solid ${HAIR_MID};
+  border-left: 2px solid ${COPPER};
   background:
-    linear-gradient(180deg, rgba(16, 15, 14, 0.84) 0%, rgba(10, 10, 9, 0.9) 100%),
+    linear-gradient(180deg, rgba(16, 15, 14, 0.88) 0%, rgba(10, 10, 9, 0.93) 100%),
     url("${METAL_TEX}") repeat;
   background-blend-mode: overlay;
   background-size: auto, 240px 240px;
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  box-shadow: -14px 0 40px rgba(0, 0, 0, 0.65);
+  box-shadow: -14px 10px 40px rgba(0, 0, 0, 0.72);
+  transform: translateX(0);
+  opacity: 1;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane[data-open="0"] {
+  transform: translateX(calc(100% + 28px));
+  opacity: 0;
+  pointer-events: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid ${HAIR};
+  background: rgba(10, 10, 9, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab {
+  padding: 4px 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: ${MUTED};
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab:hover { color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab[data-active="1"] {
+  border-color: ${HAIR_MID};
+  border-bottom-color: ${COPPER};
+  background: rgba(238, 234, 224, 0.08);
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-pane[data-active="0"] {
+  display: none;
+}
+/* 底部冰汽风功能坞（指令 / 法令 / 战备） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 1px solid ${HAIR_MID};
+  background: rgba(24, 22, 19, 0.9);
+  color: ${BONE_SUB};
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn:hover {
+  border-color: ${BONE};
+  color: ${BONE};
+  background: rgba(40, 35, 28, 0.95);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-active="1"] {
+  border-color: ${COPPER_LIGHT};
+  border-bottom: 2px solid ${COPPER_LIGHT};
+  background: rgba(58, 42, 24, 0.95);
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  background: rgba(238, 234, 224, 0.14);
+  color: ${BONE};
+  font-family: ${FONT_NUM};
+  font-size: 10px;
+  font-weight: 800;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-badge[data-tone="accent"] {
+  background: ${COPPER};
+  color: #11110f;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-badge[data-tone="bad"] {
+  background: ${BAD};
+  color: #fff;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-detail-scroll {
   flex: 1 1 auto;
@@ -166648,10 +167357,8 @@ const CAMP_PANEL_CSS = `
 @media (max-width: 820px) {
   #${CAMP_PANEL_ROOT_ID} { padding: 0; align-items: stretch; justify-content: flex-start; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell { width: 100%; height: 100dvh; max-height: 100dvh; border: 0; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-body { display: flex; flex-direction: column; overflow-y: auto; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane { position: relative; inset: auto; flex: 0 0 320px; border-bottom: 1px solid ${HAIR}; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage { position: relative; top: auto; left: auto; width: 100%; height: 100%; min-width: 0; transform: none; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane { position: relative; inset: auto; width: 100%; border-left: 0; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane { width: min(356px, calc(100vw - 20px)); top: 10px; right: 10px; bottom: 10px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud { right: 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { right: 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-lock-band { right: 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-iso-model-stage { width: 78px; height: 64px; }

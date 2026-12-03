@@ -1,12 +1,13 @@
-// 营地 2.5D 等距建筑视图渲染器：
-// - 采用 16:9 2.5D 等距废土据点原画底图（iso-terrain.webp）+ 透明 3D 等距建筑模型（含 Lv.1 / Lv.2 升级外观与施工脚手架）；
-// - 正常运行建筑自带零 SVG 纯 CSS 动画（炉火火星与袅袅青烟、水井波光、温室补光孢子、工坊电焊火星、哨塔扫描探照灯等）；
-// - 已派驻角色的实时缝合立绘头像直接悬挂在建筑物正上方，点击即可打招呼或发起深入互动；
-// - 未派驻角色与暂居幸存者在等距土路上自由闲逛，靠近彼此自动冒泡互动（全程零 SVG）。
+// 营地双态融合视图渲染器（方案 1 表现主义油画刮刀等距 × 方案 3 营长指挥桌手绘牛皮纸布防图）：
+// - 默认「油画实景」态：16:9 满屏《极乐迪斯科 × 冰汽时代》表现主义厚涂油画旧砖窑庭院 + 零接缝透明油画建筑（Lv.1/Lv.2/施工脚手架），默认零常驻黑框与角标，仅极简圆点微标＋悬停宋体引注；
+// - 一键切换「布防图纸」态：营长木桌煤油灯＋泛黄手绘地形等高线图 + 正片叠底（multiply）炭笔建筑草图，墨线直接吃进纸纹褶皱与灯火暖光中；
+// - 全程零 SVG，完整保留幸存者漫步互动、派驻值守、突发事件气泡与昼夜氛围。
 
 import { getBuildingDefsMap } from '../../survival/camp-engine.js';
 import {
     getConstructionIsoUrl,
+    getDeskMapBgUrl,
+    getDeskSketchUrl,
     getIsoTerrainUrl,
     getLockedPadIsoUrl,
     isoBuildingArtImg,
@@ -23,15 +24,31 @@ function escapeHtml(text) {
         .replace(/'/g, '&#39;');
 }
 
-// 精确对齐 iso-terrain.webp 16:9 等距地基垫块的坐标表
-const ISO_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 50.0, yPct: 45.5 },
-    'lot-1d': { xPct: 50.0, yPct: 24.5 },
-    'lot-1a': { xPct: 74.0, yPct: 45.5 },
-    'lot-1b': { xPct: 50.0, yPct: 68.0 },
-    'lot-1c': { xPct: 26.0, yPct: 45.5 },
-    'lot-2b': { xPct: 29.5, yPct: 27.0 },
-    'lot-2a': { xPct: 81.0, yPct: 76.0 },
+function toRomanLevel(lv) {
+    const n = Math.max(1, Number(lv) || 1);
+    return n === 1 ? 'Ⅰ' : (n === 2 ? 'Ⅱ' : (n === 3 ? 'Ⅲ' : `Lv.${n}`));
+}
+
+// 方案 1（油画刮刀旧砖窑庭院）精准坐标表（全部落于木栅庭院内部，互距 >= 16.3%，零重叠）
+const OIL_PAD_COORDS_BY_ID = Object.freeze({
+    'lot-core': { xPct: 49.5, yPct: 50.5 },
+    'lot-1b': { xPct: 55.5, yPct: 34.0 },
+    'lot-1a': { xPct: 71.0, yPct: 45.0 },
+    'lot-1d': { xPct: 65.5, yPct: 63.0 },
+    'lot-2b': { xPct: 49.5, yPct: 69.5 },
+    'lot-2a': { xPct: 34.0, yPct: 64.5 },
+    'lot-1c': { xPct: 29.5, yPct: 48.0 },
+});
+
+// 方案 3（营长指挥桌牛皮纸布防图）精准坐标表（全部落于红铅笔防线环内，零触碰砖窑、罗盘与防线弧）
+const DESK_PAD_COORDS_BY_ID = Object.freeze({
+    'lot-core': { xPct: 52.5, yPct: 52.5 },
+    'lot-1b': { xPct: 54.0, yPct: 30.5 },
+    'lot-1a': { xPct: 65.5, yPct: 40.5 },
+    'lot-1d': { xPct: 64.5, yPct: 58.5 },
+    'lot-2b': { xPct: 54.0, yPct: 72.5 },
+    'lot-2a': { xPct: 42.5, yPct: 68.5 },
+    'lot-1c': { xPct: 35.5, yPct: 57.0 },
 });
 
 // 保留原有 computeRingLayout 导出以兼容单测与自定义环图需求
@@ -81,11 +98,12 @@ export function computeRingLayout(lots) {
     return { maxRing, radiusByRing, placed };
 }
 
-// 2.5D 等距地基投影布局：优先命中实景垫块坐标，其他自定义地块自动按等距椭圆排布并按 Y 深度排序
-export function computeIsoLayout(lots) {
+// 2.5D 等距地基投影布局：按油画实景/布防图纸双态精确命中坐标并按 Y 深度排序
+export function computeIsoLayout(lots, viewMode = 'oil') {
+    const coordsMap = viewMode === 'desk' ? DESK_PAD_COORDS_BY_ID : OIL_PAD_COORDS_BY_ID;
     const ringLayout = computeRingLayout(lots);
     const placed = ringLayout.placed.map((item) => {
-        const preset = ISO_PAD_COORDS_BY_ID[item.lot.id];
+        const preset = coordsMap[item.lot.id];
         let xPct;
         let yPct;
         if (preset) {
@@ -93,13 +111,13 @@ export function computeIsoLayout(lots) {
             yPct = preset.yPct;
         } else if (item.lot.ring === 0) {
             xPct = 50;
-            yPct = 45.5;
+            yPct = 50.5;
         } else {
             const rad = (item.angleDeg * Math.PI) / 180;
-            const rx = item.lot.ring === 1 ? 24 : 35;
-            const ry = item.lot.ring === 1 ? 21 : 30;
-            xPct = Math.max(12, Math.min(88, 50 + Math.cos(rad) * rx));
-            yPct = Math.max(18, Math.min(82, 46.5 + Math.sin(rad) * ry));
+            const rx = item.lot.ring === 1 ? 22 : 30;
+            const ry = item.lot.ring === 1 ? 18 : 24;
+            xPct = Math.max(16, Math.min(82, 50 + Math.cos(rad) * rx));
+            yPct = Math.max(24, Math.min(76, 50 + Math.sin(rad) * ry));
         }
         return {
             ...item,
@@ -245,13 +263,17 @@ export function renderRingMapHtml({
     getActorPosition = null,
     isLeadAway = false,
     quest = null,
+    urgentAlertHtml = '',
+    viewMode = 'oil',
 } = {}) {
+    const mode = viewMode === 'desk' ? 'desk' : 'oil';
+    const isDesk = mode === 'desk';
     const bDefs = getBuildingDefsMap(config);
-    const layout = computeIsoLayout(camp?.lots || {});
+    const layout = computeIsoLayout(camp?.lots || {}, mode);
     const unlockedRing = Number.isInteger(camp?.unlockedRing) ? camp.unlockedRing : 1;
-    const terrainUrl = getIsoTerrainUrl();
     const slotIdx = Number.isInteger(clock?.slot) ? clock.slot : (Number(clock?.slotIndex) || 0);
     const timePhase = slotIdx === 0 ? 'morning' : (slotIdx === 1 ? 'noon' : (slotIdx === 2 ? 'dusk' : 'night'));
+    const terrainUrl = isDesk ? getDeskMapBgUrl() : getIsoTerrainUrl(timePhase);
 
     const outerLockedOverlay = '';
 
@@ -261,7 +283,6 @@ export function renderRingMapHtml({
             for (const id of exp.squad || []) outOnExpIds.add(id);
         }
     }
-    // 正在地图上执行漫游/事件处置/交谈/集结的角色暂时不重复挂在建筑屋顶，彻底消除「分身双人」Bug
     const activeRoamerIds = new Set(
         (Array.isArray(roamers) ? roamers : []).map((r) => r?.id).filter(Boolean),
     );
@@ -279,55 +300,73 @@ export function renderRingMapHtml({
             : (proj ? resolveBuildingKind(proj.buildingId, pDef?.category) : 'empty');
 
         let modelHtml = '';
-        let cornerBadge = '';
         let nameText = lot.label || lot.id;
         let metaText = '';
         let progressHtml = '';
         let isRunning = false;
         let fxHtml = '';
         let assignedIds = [];
+        let pipStatus = 'empty';
 
         if (isLocked) {
-            modelHtml = `<img class="igs-camp-art-img igs-iso-model-img igs-iso-locked-img" src="${escapeHtml(getLockedPadIsoUrl())}" width="112" height="112" alt="未解锁外环" decoding="async" draggable="false">`;
-            metaText = `R${lot.ring} 封锁`;
+            pipStatus = 'locked';
+            if (isDesk) {
+                modelHtml = `<span class="igs-desk-locked-mark" aria-hidden="true"><span>×</span></span>`;
+            } else {
+                modelHtml = `<img class="igs-camp-art-img igs-iso-model-img igs-iso-locked-img" src="${escapeHtml(getLockedPadIsoUrl())}" width="112" height="112" alt="未解锁废墟" decoding="async" draggable="false">`;
+            }
+            metaText = `R${lot.ring} 废墟封锁`;
         } else if (proj) {
+            pipStatus = 'build';
             const pct = proj.buildDays > 0 ? Math.min(100, Math.round((proj.progress / proj.buildDays) * 100)) : 100;
             assignedIds = (Array.isArray(proj.workers) ? proj.workers : []).filter((id) => !outOnExpIds.has(id));
             const workers = assignedIds.length;
-            if (proj.kind === 'upgrade' && lot.building) {
+            if (isDesk) {
+                const skUrl = getDeskSketchUrl(proj.buildingId, pDef?.category, proj.kind !== 'upgrade');
+                modelHtml = `<img class="igs-camp-art-img igs-desk-sketch-img igs-desk-sketch-building" src="${escapeHtml(skUrl)}" width="128" height="128" alt="施工中" decoding="async" draggable="false">`;
+            } else if (proj.kind === 'upgrade' && lot.building) {
                 modelHtml = isoBuildingArtImg(lot.building.buildingId, curLevel, bDef?.category, 120, 'igs-iso-model-img igs-iso-model-upgrading', pDef?.name || proj.buildingId);
             } else {
                 modelHtml = `<img class="igs-camp-art-img igs-iso-model-img igs-iso-model-building" src="${escapeHtml(getConstructionIsoUrl())}" width="118" height="118" alt="施工中" decoding="async" draggable="false">`;
             }
-            cornerBadge = `<span class="igs-lot-badge-icon">${uiArtImg('hammer', 15)}</span>`;
-            nameText = `${pDef?.name || proj.buildingId}${proj.kind === 'upgrade' ? ` ↑Lv.${proj.targetLevel}` : ''}`;
-            metaText = `${proj.kind === 'upgrade' ? '升级中' : '施工中'} ${proj.progress}/${proj.buildDays}天 · ${workers}人`;
+            nameText = `${pDef?.name || proj.buildingId}${proj.kind === 'upgrade' ? ` ↑${toRomanLevel(proj.targetLevel)}` : ''}`;
+            metaText = `${proj.kind === 'upgrade' ? '扩建' : '施工'} ${proj.progress}/${proj.buildDays}天 · ${workers}人`;
             progressHtml = `<div class="igs-lot-progress"><div class="igs-lot-progress-bar" style="width:${pct}%"></div></div>`;
-            fxHtml = renderBuildingFxHtml(kind, { building: true, level: proj.targetLevel || 1 });
+            if (!isDesk) fxHtml = renderBuildingFxHtml(kind, { building: true, level: proj.targetLevel || 1 });
         } else if (lot.building) {
             const lvDef = bDef?.levels?.[curLevel - 1];
             const slots = Number(lvDef?.workerSlots) || 0;
             assignedIds = (Array.isArray(lot.workers) ? lot.workers : []).filter((id) => !outOnExpIds.has(id));
             const workers = assignedIds.length;
             isRunning = slots === 0 || workers > 0;
-            const spriteSize = lot.ring === 0 ? 136 : (curLevel >= 2 ? 128 : 118);
-            modelHtml = isoBuildingArtImg(
-                lot.building.buildingId,
-                curLevel,
-                bDef?.category || 'facility',
-                spriteSize,
-                `igs-iso-model-img ${isRunning ? 'igs-iso-running' : 'igs-iso-idle'}`,
-                bDef?.name || lot.building.buildingId,
-            );
-            cornerBadge = `<span class="igs-lot-lv-badge" data-lv="${curLevel}">Lv.${curLevel}</span>`;
-            nameText = bDef?.name || lot.building.buildingId;
+            pipStatus = isRunning ? 'run' : 'idle';
+            if (isDesk) {
+                const skUrl = getDeskSketchUrl(lot.building.buildingId, bDef?.category || 'facility', false);
+                modelHtml = `<img class="igs-camp-art-img igs-desk-sketch-img ${isRunning ? 'igs-desk-running' : 'igs-desk-idle'}" src="${escapeHtml(skUrl)}" width="128" height="128" alt="${escapeHtml(bDef?.name || lot.building.buildingId)}" decoding="async" draggable="false">`;
+            } else {
+                const spriteSize = lot.ring === 0 ? 136 : (curLevel >= 2 ? 128 : 118);
+                modelHtml = isoBuildingArtImg(
+                    lot.building.buildingId,
+                    curLevel,
+                    bDef?.category || 'facility',
+                    spriteSize,
+                    `igs-iso-model-img ${isRunning ? 'igs-iso-running' : 'igs-iso-idle'}`,
+                    bDef?.name || lot.building.buildingId,
+                );
+            }
+            nameText = `${bDef?.name || lot.building.buildingId} · ${toRomanLevel(curLevel)}`;
             metaText = slots > 0
-                ? (workers > 0 ? `${workers}/${slots}人` : `空岗 0/${slots}`)
-                : (lot.ring === 0 ? '核心' : '运转中');
-            fxHtml = renderBuildingFxHtml(kind, { running: isRunning, level: curLevel });
+                ? (workers > 0 ? `值守 ${workers}/${slots}` : `空岗 0/${slots}`)
+                : (lot.ring === 0 ? '据点核心' : '正常运转');
+            if (!isDesk) fxHtml = renderBuildingFxHtml(kind, { running: isRunning, level: curLevel });
         } else {
-            modelHtml = `<span class="igs-iso-empty-pad" aria-hidden="true"><span class="igs-iso-empty-plus">+</span></span>`;
-            metaText = `空地 · R${lot.ring}`;
+            pipStatus = 'empty';
+            if (isDesk) {
+                modelHtml = `<span class="igs-desk-empty-mark" aria-hidden="true"><span>+</span></span>`;
+            } else {
+                modelHtml = `<span class="igs-iso-empty-pad igs-oil-survey-mark" aria-hidden="true"><span class="igs-iso-empty-plus">+</span></span>`;
+            }
+            metaText = `勘定营位 · R${lot.ring}`;
         }
 
         const hangingWorkersHtml = renderHangingWorkersHtml({
@@ -338,18 +377,25 @@ export function renderRingMapHtml({
             isBuild: Boolean(proj),
         });
 
+        let widthPct;
+        if (isDesk) {
+            widthPct = isEmpty ? 7.2 : (isLocked ? 7.8 : (kind === 'hearth' ? 12.0 : 10.8));
+        } else {
+            widthPct = isEmpty ? 8.8 : (isLocked ? 15.2 : (kind === 'hearth' ? 21.4 : (kind === 'watchtower' ? 19.6 : 18.6)));
+        }
         const nodeZ = isSelected ? 90 : zIndex;
         return `
           <div
-            class="igs-iso-lot-anchor"
+            class="igs-iso-lot-anchor igs-painterly-anchor"
             data-lot-anchor="${escapeHtml(lot.id)}"
             data-selected="${isSelected ? '1' : '0'}"
-            style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;z-index:${nodeZ};"
+            data-building-kind="${escapeHtml(kind)}"
+            style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%;z-index:${nodeZ};"
           >
             ${hangingWorkersHtml}
             <button
               type="button"
-              class="igs-camp-lot-node"
+              class="igs-camp-lot-node igs-painterly-lot-node"
               data-camp-select-lot="${escapeHtml(lot.id)}"
               data-ring="${lot.ring}"
               data-selected="${isSelected ? '1' : '0'}"
@@ -359,15 +405,14 @@ export function renderRingMapHtml({
               data-running="${isRunning ? '1' : '0'}"
               data-building-kind="${escapeHtml(kind)}"
               data-level="${lot.building ? curLevel : 0}"
-              title="${escapeHtml(`${nameText} · ${lot.label || lot.id}（${metaText}）`)}"
+              title="${escapeHtml(`${nameText}（${metaText}）`)}"
             >
-              <span class="igs-iso-model-stage">
-                <span class="igs-iso-ground-shadow" aria-hidden="true"></span>
+              <span class="igs-iso-model-stage igs-painterly-model-stage">
                 ${modelHtml}
                 ${fxHtml}
-                ${cornerBadge}
               </span>
-              <span class="igs-iso-plate">
+              <span class="igs-oil-pip" data-status="${pipStatus}" aria-hidden="true"></span>
+              <span class="igs-iso-plate igs-painterly-plate">
                 <span class="igs-lot-name">${escapeHtml(nameText)}</span>
                 <span class="igs-lot-meta">${escapeHtml(metaText)}</span>
                 ${progressHtml}
@@ -522,24 +567,31 @@ export function renderRingMapHtml({
         `
         : '';
 
+    const rightHudHtml = `${urgentAlertHtml || ''}${expHudCards || ''}`;
+
     return `
-      <div class="igs-camp-map-backdrop" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
+      <div class="igs-camp-map-backdrop" data-view-mode="${mode}" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
       <div class="igs-camp-map-hud-top">
         <div class="igs-camp-map-legend">
-          <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong> 辐射环</span>
+          <div class="igs-camp-mode-switch" role="group" aria-label="据点视图模式">
+            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}" title="表现主义油画实景沙盘">油画实景</button>
+            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}" title="营长指挥桌手绘牛皮纸布防图">布防图纸</button>
+          </div>
+          <span class="igs-legend-sep" aria-hidden="true"></span>
+          <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <span class="igs-legend-item">运转 <strong>${runningCount}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
-          <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换 3D 交互透视视角">3D 纵深 · 开</button>
+          <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换微视差景深">微视差 · 开</button>
         </div>
         ${questPillHtml}
       </div>
-      ${expHudCards ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${expHudCards}</div>` : ''}
-      <div class="igs-camp-ring-stage igs-camp-iso-stage" data-camp-ring-stage data-time-phase="${timePhase}">
+      ${rightHudHtml ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${rightHudHtml}</div>` : ''}
+      <div class="igs-camp-ring-stage igs-camp-iso-stage igs-camp-painterly-stage" data-camp-ring-stage data-view-mode="${mode}" data-time-phase="${timePhase}">
         <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="sync" draggable="false">
-        <div class="igs-iso-atmosphere" aria-hidden="true"></div>
+        <div class="igs-iso-atmosphere igs-painterly-atmosphere" aria-hidden="true"></div>
         ${outerLockedOverlay}
         <div class="igs-iso-buildings-layer">${nodes}</div>
         <div class="igs-iso-roaming-layer" data-camp-roaming-layer>${roamerNodes}</div>
