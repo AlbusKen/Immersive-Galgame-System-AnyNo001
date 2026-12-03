@@ -447,6 +447,61 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'zone-expand': {
+        allowed: ['v', 'op', 'zoneId', 'parentZoneId', 'edge', 'biome', 'name', 'shortName', 'description', 'free'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.zoneId, 64)) return 'zoneId';
+            if (raw.parentZoneId !== undefined && !isNonEmptyString(raw.parentZoneId, 64)) return 'parentZoneId';
+            if (raw.edge !== undefined && !['north', 'south', 'east', 'west', 'down', 'up'].includes(raw.edge)) return 'edge';
+            if (raw.biome !== undefined && !['yard', 'farm', 'wall', 'gate'].includes(raw.biome)) return 'biome';
+            if (!isOptionalString(raw.name, 40)) return 'name';
+            if (!isOptionalString(raw.shortName, 16)) return 'shortName';
+            if (!isOptionalString(raw.description, 160)) return 'description';
+            if (raw.free !== undefined && typeof raw.free !== 'boolean') return 'free';
+            return null;
+        },
+    },
+    'quest-start': {
+        allowed: ['v', 'op', 'archetypeId', 'questId', 'title', 'summary', 'victimName', 'deadlineDays'],
+        validate(raw) {
+            if (raw.archetypeId !== undefined && !isNonEmptyString(raw.archetypeId, 48)) return 'archetypeId';
+            if (raw.questId !== undefined && !isNonEmptyString(raw.questId, 64)) return 'questId';
+            if (!isOptionalString(raw.title, 60)) return 'title';
+            if (!isOptionalString(raw.summary, 220)) return 'summary';
+            if (!isOptionalString(raw.victimName, 32)) return 'victimName';
+            if (raw.deadlineDays !== undefined && !isPosInt(raw.deadlineDays, 1, 14)) return 'deadlineDays';
+            return null;
+        },
+    },
+    'quest-step': {
+        allowed: ['v', 'op', 'questId', 'stepId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.questId, 64)) return 'questId';
+            if (raw.stepId !== undefined && !isNonEmptyString(raw.stepId, 64)) return 'stepId';
+            return null;
+        },
+    },
+    'quest-resolve': {
+        allowed: ['v', 'op', 'questId', 'outcome', 'note'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.questId, 64)) return 'questId';
+            if (raw.outcome !== undefined && !['good', 'grim', 'expired'].includes(raw.outcome)) return 'outcome';
+            if (!isOptionalString(raw.note, 240)) return 'note';
+            return null;
+        },
+    },
+    'homestead-action': {
+        allowed: ['v', 'op', 'action', 'targetId', 'itemId'],
+        validate(raw) {
+            if (![
+                'plant', 'water', 'fertilize', 'tarp', 'harvest-crop',
+                'stock-pen', 'feed-pen', 'clean-pen', 'guard-pen', 'harvest-pen',
+            ].includes(raw.action)) return 'action';
+            if (!isNonEmptyString(raw.targetId, 64)) return 'targetId';
+            if (raw.itemId !== undefined && !isNonEmptyString(raw.itemId, 64)) return 'itemId';
+            return null;
+        },
+    },
 });
 
 export const SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));

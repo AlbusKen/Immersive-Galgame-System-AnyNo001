@@ -4,12 +4,15 @@
 // - 全程零 SVG，完整保留幸存者漫步互动、派驻值守、突发事件气泡与昼夜氛围。
 
 import { getBuildingDefsMap } from '../../survival/camp-engine.js';
+import { getLotsForZone } from '../../survival/zone-map-engine.js';
+import { getCropDef, getLivestockDef } from '../../survival/homestead-engine.js';
 import {
     getConstructionIsoUrl,
     getDeskMapBgUrl,
     getDeskSketchUrl,
     getIsoTerrainUrl,
     getLockedPadIsoUrl,
+    getZoneTerrainUrl,
     isoBuildingArtImg,
     resolveBuildingKind,
     uiArtImg,
@@ -106,7 +109,13 @@ export function computeIsoLayout(lots, viewMode = 'oil') {
         const preset = coordsMap[item.lot.id];
         let xPct;
         let yPct;
-        if (preset) {
+        if (viewMode === 'desk' && Number.isFinite(Number(item.lot.xDesk)) && Number.isFinite(Number(item.lot.yDesk))) {
+            xPct = Number(item.lot.xDesk);
+            yPct = Number(item.lot.yDesk);
+        } else if (viewMode !== 'desk' && Number.isFinite(Number(item.lot.xOil)) && Number.isFinite(Number(item.lot.yOil))) {
+            xPct = Number(item.lot.xOil);
+            yPct = Number(item.lot.yOil);
+        } else if (preset) {
             xPct = preset.xPct;
             yPct = preset.yPct;
         } else if (item.lot.ring === 0) {
@@ -268,15 +277,27 @@ export function renderRingMapHtml({
     threatHud = null,
     realtimeInfo = null,
     immersiveEvent = null,
+    activeZone = null,
+    unlockedZones = [],
+    portals = [],
+    clueMarkers = [],
+    homesteadData = null,
+    activeQuests = [],
+    expandableFrontiers = [],
 } = {}) {
     const mode = viewMode === 'desk' ? 'desk' : 'oil';
     const isDesk = mode === 'desk';
     const bDefs = getBuildingDefsMap(config);
-    const layout = computeIsoLayout(camp?.lots || {}, mode);
+    const zoneId = activeZone?.id || 'kiln_yard';
+    const zoneBiome = activeZone?.biome || 'yard';
+    const zoneLots = getLotsForZone(camp, zoneId);
+    const layout = computeIsoLayout(zoneLots, mode);
     const unlockedRing = Number.isInteger(camp?.unlockedRing) ? camp.unlockedRing : 1;
     const slotIdx = Number.isInteger(clock?.slot) ? clock.slot : (Number(clock?.slotIndex) || 0);
     const timePhase = slotIdx === 0 ? 'morning' : (slotIdx === 1 ? 'noon' : (slotIdx === 2 ? 'dusk' : 'night'));
-    const terrainUrl = isDesk ? getDeskMapBgUrl() : getIsoTerrainUrl(timePhase);
+    const terrainUrl = activeZone
+        ? getZoneTerrainUrl(activeZone, mode, timePhase)
+        : (isDesk ? getDeskMapBgUrl() : getIsoTerrainUrl(timePhase));
 
     const outerLockedOverlay = '';
 
@@ -661,6 +682,179 @@ export function renderRingMapHtml({
 
     const allEventBubblesHtml = isDesk ? '' : `${immersiveEventPinHtml}${eventBubblesHtml}`;
 
+    // 活跃跨区调查链所在的目标分区集合（用于在路标与分区栏点亮克制的琥珀菱形标，无解释性长文）
+    const questTargetZoneIds = new Set(
+        (Array.isArray(activeQuests) ? activeQuests : []).map((q) => q?.targetZoneId).filter(Boolean),
+    );
+    const zoneList = Array.isArray(unlockedZones) && unlockedZones.length
+        ? unlockedZones
+        : [{ id: zoneId, name: activeZone?.name || '旧砖窑内院', shortName: activeZone?.shortName || '内院' }];
+
+    const zoneTabsHtml = zoneList.length > 1 || (Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0)
+        ? `
+          <div class="igs-zone-switcher" role="group" aria-label="营地连通分区">
+            ${zoneList.map((z) => {
+                const active = z.id === zoneId;
+                const hasCue = questTargetZoneIds.has(z.id);
+                return `
+                  <button
+                    type="button"
+                    class="igs-zone-tab-pill"
+                    data-camp-action="switch-zone"
+                    data-zone-id="${escapeHtml(z.id)}"
+                    data-active="${active ? '1' : '0'}"
+                    data-has-clue="${hasCue ? '1' : '0'}"
+                    title="${escapeHtml(z.name || z.shortName)}"
+                  >${hasCue ? '<span class="igs-zone-clue-dot" aria-hidden="true"></span>' : ''}${escapeHtml(z.shortName || z.name)}</button>
+                `;
+            }).join('')}
+            ${Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0
+                ? `<button type="button" class="igs-zone-tab-pill igs-zone-expand-pill" data-camp-action="open-drawer" data-drawer="zones" title="拓疆开辟新连通分区">+ 拓疆</button>`
+                : ''}
+          </div>
+        `
+        : '';
+
+    // 油画实景边缘手绘木牌路标（点击后主角走到路口平滑切区；荒原口北端直通外部出征）
+    const portalSignsHtml = isDesk
+        ? ''
+        : (Array.isArray(portals) ? portals : [])
+            .filter((p) => p && p.unlocked)
+            .map((p) => {
+                const hasCue = questTargetZoneIds.has(p.toZoneId)
+                    || (p.isExternal && (Array.isArray(activeQuests) ? activeQuests : []).some((q) => q.status === 'expedition_unlocked'));
+                return `
+                  <button
+                    type="button"
+                    class="igs-zone-portal-sign"
+                    data-camp-action="walk-portal"
+                    data-to-zone="${escapeHtml(p.toZoneId)}"
+                    data-is-external="${p.isExternal ? '1' : '0'}"
+                    data-portal-edge="${escapeHtml(p.edge || 'east')}"
+                    data-portal-x="${Number(p.x || 50).toFixed(1)}"
+                    data-portal-y="${Number(p.y || 50).toFixed(1)}"
+                    data-spawn-x="${Number(p.spawnX || 50).toFixed(1)}"
+                    data-spawn-y="${Number(p.spawnY || 55).toFixed(1)}"
+                    data-has-clue="${hasCue ? '1' : '0'}"
+                    style="left:${Number(p.x || 50).toFixed(1)}%;top:${Number(p.y || 50).toFixed(1)}%;"
+                    title="${escapeHtml(p.targetName || p.displayLabel)}"
+                  >
+                    <span class="igs-portal-arrow" aria-hidden="true">${escapeHtml(p.arrow || '→')}</span>
+                    <span>${escapeHtml(p.displayLabel)}</span>
+                    ${hasCue ? '<span class="igs-portal-cue" aria-hidden="true">◆</span>' : ''}
+                  </button>
+                `;
+            })
+            .join('');
+
+    // 油画实景地面可调查物证（主角走过去实地勘查推进寻人/追猎任务链）
+    const cluePinsHtml = isDesk
+        ? ''
+        : (Array.isArray(clueMarkers) ? clueMarkers : [])
+            .map((c) => `
+              <button
+                type="button"
+                class="igs-zone-clue-pin"
+                data-camp-action="inspect-clue"
+                data-quest-id="${escapeHtml(c.questId)}"
+                data-step-id="${escapeHtml(c.stepId)}"
+                data-clue-x="${Number(c.xPct || 50).toFixed(1)}"
+                data-clue-y="${Number(c.yPct || 55).toFixed(1)}"
+                style="left:${Number(c.xPct || 50).toFixed(1)}%;top:${Number(c.yPct || 55).toFixed(1)}%;"
+                title="${escapeHtml(c.markerLabel)}"
+              >
+                <span class="igs-clue-beacon" aria-hidden="true">◈</span>
+                <span class="igs-clue-label">${escapeHtml(c.markerLabel)}</span>
+              </button>
+            `)
+            .join('');
+
+    // 农牧分区专属菜畦与畜棚交互节点（油画实景可走近照料收获，布防图纸展示防酸棚布/防狼栅布防态势）
+    let homesteadLayerHtml = '';
+    if (homesteadData && (homesteadData.beds?.length || homesteadData.pens?.length)) {
+        const bedNodes = (homesteadData.beds || []).map((bed) => {
+            const def = bed.cropId ? getCropDef(bed.cropId) : null;
+            const pct = def ? Math.min(100, Math.round(((Number(bed.progressSlots) || 0) / Math.max(1, def.growSlots)) * 100)) : 0;
+            const ripe = Boolean(def && pct >= 100);
+            const dry = Boolean(def && (Number(bed.moisture) || 0) < 35);
+            const title = def ? def.name : bed.label;
+            const sub = isDesk
+                ? (bed.tarpCovered ? '防酸棚 · 护妥' : (def ? '无棚布 · 易损' : '空畦'))
+                : (ripe ? '成熟可收' : (def ? `${pct}%${dry ? ' · 缺水' : ''}${bed.tarpCovered ? ' · 棚' : ''}` : '空畦 · 播种'));
+            return `
+              <button
+                type="button"
+                class="igs-homestead-node"
+                data-hs-kind="bed"
+                data-hs-id="${escapeHtml(bed.id)}"
+                data-hs-x="${Number(bed.xPct || 48).toFixed(1)}"
+                data-hs-y="${Number(bed.yPct || 58).toFixed(1)}"
+                data-camp-action="open-homestead-item"
+                data-ripe="${ripe ? '1' : '0'}"
+                data-warn="${dry || (!bed.tarpCovered && def && isDesk) ? '1' : '0'}"
+                data-view-mode="${mode}"
+                style="left:${Number(bed.xPct || 48).toFixed(1)}%;top:${Number(bed.yPct || 58).toFixed(1)}%;"
+                title="${escapeHtml(`${bed.label} · ${title}`)}"
+              >
+                <span class="igs-hs-title">${escapeHtml(title)}</span>
+                <span class="igs-hs-meta">${escapeHtml(sub)}</span>
+                ${def ? `<span class="igs-hs-bar"><span style="width:${pct}%"></span></span>` : ''}
+              </button>
+            `;
+        }).join('');
+        const penNodes = (homesteadData.pens || []).map((pen) => {
+            const def = pen.speciesId ? getLivestockDef(pen.speciesId) : null;
+            const hasStock = Boolean(def && (Number(pen.count) || 0) > 0);
+            const title = hasStock ? `${def.name} ×${pen.count}` : pen.label;
+            const sub = isDesk
+                ? (pen.guarded ? '防狼刺栅 · 护妥' : (hasStock ? '未加固 · 易遭夜袭' : '空栏'))
+                : (pen.readyHarvest ? '畜产可收' : (pen.sick ? '疫病 · 急需清粪' : (hasStock ? `${pen.fed ? '已喂' : '待喂'} · 洁 ${pen.hygiene}%` : '空栏 · 引种')));
+            return `
+              <button
+                type="button"
+                class="igs-homestead-node"
+                data-hs-kind="pen"
+                data-hs-id="${escapeHtml(pen.id)}"
+                data-hs-x="${Number(pen.xPct || 50).toFixed(1)}"
+                data-hs-y="${Number(pen.yPct || 40).toFixed(1)}"
+                data-camp-action="open-homestead-item"
+                data-ripe="${pen.readyHarvest ? '1' : '0'}"
+                data-warn="${pen.sick || (!pen.guarded && hasStock && isDesk) || (hasStock && !pen.fed && !isDesk) ? '1' : '0'}"
+                data-view-mode="${mode}"
+                style="left:${Number(pen.xPct || 50).toFixed(1)}%;top:${Number(pen.yPct || 40).toFixed(1)}%;"
+                title="${escapeHtml(`${pen.label} · ${title}`)}"
+              >
+                <span class="igs-hs-title">${escapeHtml(title)}</span>
+                <span class="igs-hs-meta">${escapeHtml(sub)}</span>
+              </button>
+            `;
+        }).join('');
+        homesteadLayerHtml = `<div class="igs-homestead-layer" data-view-mode="${mode}">${bedNodes}${penNodes}</div>`;
+    }
+
+    // 极简跨区调查纸条（零解释性文案，点击直查已得线索或直奔外部搜救）
+    const primaryQuest = Array.isArray(activeQuests) && activeQuests.length ? activeQuests[0] : null;
+    let questCaseStripHtml = '';
+    if (primaryQuest) {
+        const isRescueReady = primaryQuest.status === 'expedition_unlocked';
+        const targetZoneName = (zoneList.find((z) => z.id === primaryQuest.targetZoneId)?.shortName) || '';
+        const statusText = isRescueReady
+            ? `${primaryQuest.expeditionDest?.name || '外部搜救目标'}已锁定`
+            : `${primaryQuest.doneCount}/${primaryQuest.totalSteps}${targetZoneName ? ` · ${targetZoneName}` : ''}`;
+        questCaseStripHtml = `
+          <div class="igs-quest-case-strip" data-rescue-ready="${isRescueReady ? '1' : '0'}">
+            <button type="button" class="igs-quest-case-main" data-camp-action="open-drawer" data-drawer="quests">
+              <span class="igs-quest-case-badge">${isRescueReady ? '⚡ 搜救' : `◆ ${escapeHtml(primaryQuest.shortLabel || '调查')}`}</span>
+              <span class="igs-quest-case-title">${escapeHtml(primaryQuest.title)}</span>
+              <span class="igs-quest-case-meta">${escapeHtml(statusText)}</span>
+            </button>
+            ${isRescueReady
+                ? `<button type="button" class="igs-quest-case-go" data-camp-action="switch-tab" data-tab="expedition">出征 →</button>`
+                : ''}
+          </div>
+        `;
+    }
+
     const threatStripHtml = threatHud
         ? `
           <div class="igs-threat-strip" data-camp-threat-strip="1" data-urgency="${escapeHtml(threatHud.urgencyTier || 'normal')}" data-intel-stage="${threatHud.intelStage || 0}">
@@ -682,7 +876,7 @@ export function renderRingMapHtml({
         ? `<span class="igs-legend-sep" aria-hidden="true"></span><span class="igs-rt-pill" data-live-rt-pill="1" data-running="1">施工 ${realtimeInfo.runningCount}</span>`
         : `<span class="igs-rt-pill" data-live-rt-pill="1" data-running="0" style="display:none;"></span>`;
 
-    const questPillHtml = !threatStripHtml && quest && quest.title
+    const questPillHtml = !threatStripHtml && !questCaseStripHtml && quest && quest.title
         ? `
           <div class="igs-camp-quest-strip">
             <span class="igs-camp-tag" data-tone="accent">${escapeHtml(quest.tag || '目标')}</span>
@@ -694,12 +888,12 @@ export function renderRingMapHtml({
     const rightHudHtml = `${urgentAlertHtml || ''}${expHudCards || ''}`;
 
     return `
-      <div class="igs-camp-map-backdrop" data-view-mode="${mode}" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
+      <div class="igs-camp-map-backdrop" data-view-mode="${mode}" data-zone-biome="${escapeHtml(zoneBiome)}" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
       <div class="igs-camp-map-hud-top">
         <div class="igs-camp-map-legend">
           <div class="igs-camp-mode-switch" role="group" aria-label="据点视图模式">
-            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}" title="营地实景现场：人物漫步、事件互动、四段日光与实景状态">油画实景</button>
-            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}" title="指挥桌布防图纸：设施修缮、威胁情报、反制布防与工程规划">布防图纸</button>
+            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}">油画实景</button>
+            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}">布防图纸</button>
           </div>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong></span>
@@ -709,18 +903,33 @@ export function renderRingMapHtml({
           <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
           ${rtBadgeHtml}
         </div>
+        ${zoneTabsHtml}
         ${threatStripHtml}
+        ${questCaseStripHtml}
         ${questPillHtml}
       </div>
       ${rightHudHtml ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${rightHudHtml}</div>` : ''}
-      <div class="igs-camp-ring-stage igs-camp-iso-stage igs-camp-painterly-stage" data-camp-ring-stage data-view-mode="${mode}" data-time-phase="${timePhase}" data-cam-3d="0">
+      <div
+        class="igs-camp-ring-stage igs-camp-iso-stage igs-camp-painterly-stage"
+        data-camp-ring-stage
+        data-camp-walk-surface="${isDesk ? '0' : '1'}"
+        data-view-mode="${mode}"
+        data-zone-id="${escapeHtml(zoneId)}"
+        data-zone-biome="${escapeHtml(zoneBiome)}"
+        data-time-phase="${timePhase}"
+        data-cam-3d="0"
+      >
         <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="sync" draggable="false">
         <div class="igs-iso-atmosphere igs-painterly-atmosphere" aria-hidden="true"></div>
         ${outerLockedOverlay}
         <div class="igs-iso-buildings-layer">${nodes}</div>
+        ${homesteadLayerHtml}
         ${deskThreatOverlayHtml}
+        ${portalSignsHtml ? `<div class="igs-zone-portals-layer">${portalSignsHtml}</div>` : ''}
+        ${cluePinsHtml ? `<div class="igs-zone-clues-layer">${cluePinsHtml}</div>` : ''}
         ${roamerNodes ? `<div class="igs-iso-roaming-layer" data-camp-roaming-layer>${roamerNodes}</div>` : ''}
         ${allEventBubblesHtml ? `<div class="igs-iso-events-layer" data-camp-events-layer>${allEventBubblesHtml}</div>` : ''}
+        <div class="igs-walk-ripple-layer" data-walk-ripple-layer aria-hidden="true"></div>
       </div>
     `;
 }

@@ -96,6 +96,24 @@ import {
     tickThreatCountdown,
 } from '../threat-intel-engine.js';
 import { resolveThreatArrivalOp } from '../tactical-check-engine.js';
+import {
+    applyZoneExpandOp,
+    createInitialZonesState,
+    syncZonesWithCampState,
+} from '../zone-map-engine.js';
+import {
+    applyQuestResolveOp,
+    applyQuestStartOp,
+    applyQuestStepOp,
+    createInitialQuestsState,
+    settleExpiredQuests,
+} from '../quest-chain-engine.js';
+import {
+    advanceHomesteadBySlots,
+    applyHomesteadActionOp,
+    createInitialHomesteadState,
+    ensureHomesteadState,
+} from '../homestead-engine.js';
 
 const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|clue)\|([^\]]+)\]/gi;
 
@@ -526,6 +544,31 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             return res;
         }
+        if (op.op === 'zone-expand') {
+            const res = applyZoneExpandOp(state, op);
+            if (res.ok) {
+                syncZonesWithCampState(state);
+                ensureHomesteadState(state);
+                recomputeCampDerived(state.camp, config, campCtx);
+            }
+            return res;
+        }
+        if (op.op === 'quest-start') {
+            return applyQuestStartOp(state, op);
+        }
+        if (op.op === 'quest-step') {
+            return applyQuestStepOp(state, op);
+        }
+        if (op.op === 'quest-resolve') {
+            const res = applyQuestResolveOp(state, config, op);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
+        if (op.op === 'homestead-action') {
+            const res = applyHomesteadActionOp(state, config, op);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
         if (op.op === 'combat-report') {
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
             // 战后统一消耗战前热餐 Buff、战术包消耗品与战斗中用掉的急救药品
@@ -559,8 +602,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (!step.ok) return step;
             state.clock = step.clock;
             ensureLotsDurability(state.camp);
-            // 同步推进实时作业队列与左上角未知威胁倒计时（与现实时间流逝完全等价！）
+            // 同步推进实时作业队列、末世农牧生长与左上角未知威胁倒计时（与现实时间流逝完全等价！）
             advanceWorkQueueBySlots(state, step.advanced);
+            advanceHomesteadBySlots(state, step.advanced);
             if (getCampUnlockStatus(state).unlocked) {
                 ensureActiveThreat(state, { sessionId });
                 tickThreatCountdown(state, step.advanced);
@@ -570,6 +614,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             for (const settledDay of step.crossedDays) {
                 const nextDay = settledDay + 1;
                 settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
+                settleExpiredQuests(state, config, nextDay);
                 const settled = settleCampDay(state, config, {
                     sessionId,
                     settledDay,
@@ -637,6 +682,9 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         expeditions: { byId: {}, ops: [] },
         events: createInitialEventsState(),
         threat: createInitialThreatState(),
+        zones: createInitialZonesState(),
+        quests: createInitialQuestsState(),
+        homestead: createInitialHomesteadState(),
         chronicles: createInitialChroniclesState(),
         combatLedger: { reports: [], panelEntries: [] },
         statsLedger: { entries: [] },
@@ -922,6 +970,9 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             if (turnTimeTags.length) {
                 const timeOutcome = applyBodyTimeTags(state.clock, turnTimeTags);
                 state.clock = timeOutcome.clock;
+                if (timeOutcome.advanced > 0) {
+                    advanceHomesteadBySlots(state, timeOutcome.advanced);
+                }
                 settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
                 for (const d of timeOutcome.diagnostics) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
@@ -929,6 +980,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 for (const settledDay of timeOutcome.crossedDays) {
                     const nextDay = settledDay + 1;
                     settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
+                    settleExpiredQuests(state, config, nextDay);
                     const settled = settleCampDay(state, config, {
                         sessionId,
                         settledDay,
@@ -956,6 +1008,8 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
     }
 
     if (fullConfig) {
+        syncZonesWithCampState(state);
+        ensureHomesteadState(state);
         evaluatePersonalQuests(state);
         state.brief = formatCampBrief(state, config);
     }
@@ -994,6 +1048,8 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
     }
 
     if (fullConfig) {
+        syncZonesWithCampState(preview);
+        ensureHomesteadState(preview);
         evaluatePersonalQuests(preview);
         recomputeCampDerived(preview.camp, config, { survivors: preview.survivors, orders: preview.orders, getAbilityScore });
         preview.brief = formatCampBrief(preview, config);

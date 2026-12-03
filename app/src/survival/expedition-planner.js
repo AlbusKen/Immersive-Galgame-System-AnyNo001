@@ -8,6 +8,7 @@ import { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpe
 import { TIME_SLOTS } from './clock.js';
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { rollRecipe } from './sprite/recipe.js';
+import { listUnlockedQuestDestinations, tryResolveQuestByExpedition } from './quest-chain-engine.js';
 
 function hashFnv1a(str) {
     let h = 2166136261 >>> 0;
@@ -335,7 +336,8 @@ function computeSquadPower(state, squadIds, getAbilityScore) {
 // 1. expedition-depart: 主角亲征（立即进入节点流）或小队代行（登记 ETA 到期程序结算）
 export function applyExpeditionDepart(state, config, op, ctx = {}) {
     if (!state.expeditions) state.expeditions = { byId: {}, ops: [] };
-    const dest = (config?.destinations || []).find((d) => d.id === op.destId);
+    const dest = (config?.destinations || []).find((d) => d.id === op.destId)
+        || listUnlockedQuestDestinations(state).find((d) => d.id === op.destId);
     if (!dest) {
         return { ok: false, reason: 'destination-not-found', message: `未知目的地：${op.destId}` };
     }
@@ -442,7 +444,7 @@ export function buildEncounterContext(state, expedition, node) {
     };
 }
 
-function advanceExpeditionNode(state, expedition) {
+function advanceExpeditionNode(state, expedition, config = null) {
     expedition.pendingEncounter = null;
     const nextIdx = expedition.currentNodeIndex + 1;
     if (nextIdx >= expedition.nodes.length) {
@@ -450,6 +452,7 @@ function advanceExpeditionNode(state, expedition) {
         expedition.summary = `完成${expedition.destName}探索并安全归队。`;
         if (!state.pendingBriefLines) state.pendingBriefLines = [];
         state.pendingBriefLines.push(expedition.summary);
+        tryResolveQuestByExpedition(state, config, expedition, { victory: true });
         return;
     }
     expedition.currentNodeIndex = nextIdx;
@@ -486,7 +489,7 @@ export function applyExpeditionChoice(state, config, op, ctx = {}) {
         }
         node.resolved = true;
         node.choice = choice;
-        advanceExpeditionNode(state, exp);
+        advanceExpeditionNode(state, exp, config);
     } else if (node.kind === 'survivor') {
         if (choice !== 'ignore' && choice !== 'skip') {
             applySurvivorMeet(state, config, {
@@ -499,13 +502,13 @@ export function applyExpeditionChoice(state, config, op, ctx = {}) {
         }
         node.resolved = true;
         node.choice = choice;
-        advanceExpeditionNode(state, exp);
+        advanceExpeditionNode(state, exp, config);
     } else if (node.kind === 'enemy') {
         if (choice === 'flee' || choice === 'bypass') {
             node.resolved = true;
             node.choice = choice;
             node.outcome = 'flee';
-            advanceExpeditionNode(state, exp);
+            advanceExpeditionNode(state, exp, config);
         } else {
             // 迎战：保持 pendingEncounter 等待本地战斗战报 combat-report 回执
             exp.pendingEncounter = buildEncounterContext(state, exp, node);
@@ -555,11 +558,11 @@ export function applyCombatReportOp(state, config, op, ctx = {}) {
             }
             if (!state.pendingBriefLines) state.pendingBriefLines = [];
             state.pendingBriefLines.push(`在${exp.destName}击败${node.enemyName}（战报 ${op.reportId}），继续推进。`);
-            advanceExpeditionNode(state, exp);
+            advanceExpeditionNode(state, exp, config);
         } else if (op.outcome === 'flee') {
             if (!state.pendingBriefLines) state.pendingBriefLines = [];
             state.pendingBriefLines.push(`在${exp.destName}与${node.enemyName}交锋后脱身撤离（战报 ${op.reportId}）。`);
-            advanceExpeditionNode(state, exp);
+            advanceExpeditionNode(state, exp, config);
         } else {
             exp.status = 'failed';
             exp.pendingEncounter = null;
@@ -582,7 +585,8 @@ function resolveSquadDisplayNames(state, squadIds) {
 export function settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore = null } = {}) {
     if (!exp || exp.status !== 'active') return null;
     const resDefs = getResourceDefsMap(config);
-    const dest = (config?.destinations || []).find((d) => d.id === exp.destId);
+    const dest = (config?.destinations || []).find((d) => d.id === exp.destId)
+        || listUnlockedQuestDestinations(state).find((d) => d.id === exp.destId);
     const danger = normalizeDangerLevel(dest?.danger);
     const power = computeSquadPower(state, exp.squad, getAbilityScore);
     const threshold = danger * 30;
@@ -657,6 +661,7 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
     });
     appendChronicleEntry(state, chronicle);
     exp.chronicleId = chronicle.id;
+    tryResolveQuestByExpedition(state, config, exp, { victory: succeeded });
 
     return { expId: exp.expId, succeeded, loot, casualties, broughtVisitor, summary: exp.summary, chronicle };
 }
@@ -743,6 +748,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
     });
     appendChronicleEntry(state, chronicle);
     exp.chronicleId = chronicle.id;
+    tryResolveQuestByExpedition(state, config, exp, { victory: outcome !== 'failed' });
     return { ok: true, expedition: exp, loot: settledLoot, chronicle };
 }
 
@@ -770,7 +776,9 @@ export function formatExpeditionScopedBrief(state, expedition, config = {}, maxL
     const day = state?.clock?.day || 1;
     const slotName = state?.clock?.slotName || '白天';
     const byId = state?.survivors?.byId || {};
-    const dest = (config?.destinations || []).find((d) => d.id === expedition.destId) || null;
+    const dest = (config?.destinations || []).find((d) => d.id === expedition.destId)
+        || listUnlockedQuestDestinations(state).find((d) => d.id === expedition.destId)
+        || null;
     const destName = dest?.name || expedition.destName || '外部废墟';
     const squadIds = Array.from(new Set((Array.isArray(expedition.squad) ? expedition.squad : ['lead']).filter(Boolean)));
     const squadMembers = squadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });

@@ -204,6 +204,16 @@ test('ops-schema.js: validates all 17 v1 ops and rejects unknown fields, unknown
         { v: 1, op: 'raid-respond', raidId: 'tl_first_raid', mode: 'fight-in-person', combatId: 'raid_1' },
         { v: 1, op: 'incident-resolve', incidentId: 'inc_2_1_rebellion', resolution: 'combat-victory' },
         { v: 1, op: 'camp-establish', campName: '旧砖窖避难所', terrainNote: '背靠浅井遗迹' },
+        { v: 1, op: 'threat-plan', threatId: 'thr_1', archetype: 'acid_rain', title: '灰黄酸雨云', countdownSlots: 8, maxIntel: 5 },
+        { v: 1, op: 'threat-clue', channel: 'npc-chat', text: '旧水道泛起酸雾', sourceName: '老陶' },
+        { v: 1, op: 'threat-resolve', threatId: 'thr_1', mode: 'check' },
+        { v: 1, op: 'camp-work-start', kind: 'prep', targetId: 'acid_tarps', jobId: 'job_1' },
+        { v: 1, op: 'camp-work-complete', jobId: 'job_1' },
+        { v: 1, op: 'zone-expand', zoneId: 'west_scrapyard', parentZoneId: 'kiln_yard', edge: 'west', biome: 'wall' },
+        { v: 1, op: 'quest-start', archetypeId: 'missing_child', victimName: '小安', deadlineDays: 2 },
+        { v: 1, op: 'quest-step', questId: 'qc_1', stepId: 's1' },
+        { v: 1, op: 'quest-resolve', questId: 'qc_1', outcome: 'good' },
+        { v: 1, op: 'homestead-action', action: 'water', targetId: 'bed_1' },
     ];
     assert.equal(allValid.length, SUPPORTED_OPS.length);
     const batchRes = validateOps(allValid);

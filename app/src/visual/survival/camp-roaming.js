@@ -4,6 +4,7 @@
 // - 通过轻量化 DOM transform/坐标微更新运行，绝不重刷整个地图节点，卸载/关闭时彻底清理计时器。
 
 import { buildAmbientChatter } from '../../survival/camp-interaction.js';
+import { assignRoamerZoneId } from '../../survival/zone-map-engine.js';
 
 // 对应油画刮刀旧砖窑庭院与指挥桌手绘布防图共同的内圈泥泞步道漫游路标（百分比坐标）
 const ISO_WALK_WAYPOINTS = Object.freeze([
@@ -63,7 +64,7 @@ export function collectRoamingSurvivors({ camp, survivors, expeditions = null } 
     return out;
 }
 
-export function createCampRoamingController({ tickMs = 220 } = {}) {
+export function createCampRoamingController({ tickMs = 170 } = {}) {
     const actors = new Map(); // id -> { id, name, status, roleTitle, x, y, targetX, targetY, facing, state, phase, pauseTicks, bubble, bubbleTicks, seed }
     let stationAnchors = new Map(); // survivorId -> { x, y, lotId, lotLabel, name }
     let activeTimers = new Set();
@@ -72,6 +73,23 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
     let stageEl = null;
     let timer = null;
     let globalTick = 0;
+    let currentZoneId = 'kiln_yard';
+    let currentWaypoints = ISO_WALK_WAYPOINTS;
+    let currentWalkBounds = { minX: 16, maxX: 84, minY: 26, maxY: 80 };
+    let pendingLeadArriveCb = null;
+
+    function clampLeadPos(x, y, ignoreBounds = false) {
+        if (ignoreBounds) {
+            return {
+                x: Math.max(8, Math.min(92, Number(x) || 50)),
+                y: Math.max(14, Math.min(89, Number(y) || 55)),
+            };
+        }
+        return {
+            x: Math.max(currentWalkBounds.minX, Math.min(currentWalkBounds.maxX, Number(x) || 50)),
+            y: Math.max(currentWalkBounds.minY, Math.min(currentWalkBounds.maxY, Number(y) || 55)),
+        };
+    }
 
     function scheduleOneShot(fn, ms) {
         const id = setTimeout(() => {
@@ -84,20 +102,96 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
     }
 
     function pickWaypoint(seed, excludeNear = null) {
-        const len = ISO_WALK_WAYPOINTS.length;
+        const list = Array.isArray(currentWaypoints) && currentWaypoints.length ? currentWaypoints : ISO_WALK_WAYPOINTS;
+        const len = list.length;
         for (let offset = 0; offset < len; offset += 1) {
-            const wp = ISO_WALK_WAYPOINTS[(Math.abs(seed) + offset) % len];
+            const wp = list[(Math.abs(seed) + offset) % len];
             if (!excludeNear || dist(wp, excludeNear) > 12) return wp;
         }
-        return ISO_WALK_WAYPOINTS[0];
+        return list[0];
     }
 
-    function sync({ camp, clock = null, survivors, expeditions = null, lotCoords = new Map(), stage = null } = {}) {
+    // 切换当前观察/行动的营地分区：清理旧区 NPC，并在目标入口处安置可控主角棋子
+    function setZone({ zoneId = 'kiln_yard', waypoints = null, walkBounds = null, spawnX = 50, spawnY = 58 } = {}) {
+        const nextZone = String(zoneId || 'kiln_yard');
+        const changed = nextZone !== currentZoneId;
+        currentZoneId = nextZone;
+        if (Array.isArray(waypoints) && waypoints.length) currentWaypoints = waypoints;
+        if (walkBounds && Number.isFinite(walkBounds.minX)) currentWalkBounds = { ...walkBounds };
+        if (changed) {
+            pendingLeadArriveCb = null;
+            const lead = actors.get('lead');
+            actors.clear();
+            if (lead) {
+                const clamped = clampLeadPos(spawnX, spawnY, true);
+                actors.set('lead', {
+                    ...lead,
+                    x: clamped.x,
+                    y: clamped.y,
+                    targetX: clamped.x,
+                    targetY: clamped.y,
+                    state: 'idle',
+                    phase: 'player-idle',
+                    arrived: true,
+                    pauseTicks: 0,
+                    bubble: '',
+                    bubbleTicks: 0,
+                });
+            }
+        }
+    }
+
+    function moveLeadTo(xPct, yPct, { onArrive = null, faceX = null, bubble = '', ignoreBounds = false, arriveThreshold = 6.5 } = {}) {
+        const lead = actors.get('lead');
+        if (!lead) {
+            if (typeof onArrive === 'function') onArrive();
+            return { ok: false, reason: 'no-lead' };
+        }
+        if (['event-handle', 'rally', 'depart', 'return'].includes(lead.phase)) {
+            return { ok: false, reason: 'busy' };
+        }
+        const dest = clampLeadPos(xPct, yPct, ignoreBounds);
+        const d = Math.hypot(dest.x - lead.x, dest.y - lead.y);
+        if (bubble) {
+            lead.bubble = bubble;
+            lead.bubbleTicks = 18;
+        }
+        if (d <= arriveThreshold) {
+            lead.x = dest.x;
+            lead.y = dest.y;
+            lead.targetX = dest.x;
+            lead.targetY = dest.y;
+            lead.phase = 'player-idle';
+            lead.state = 'idle';
+            lead.arrived = true;
+            if (Number.isFinite(faceX)) lead.facing = faceX >= lead.x ? 'right' : 'left';
+            pendingLeadArriveCb = null;
+            applyDomPositions();
+            if (typeof onArrive === 'function') onArrive();
+            return { ok: true, immediate: true };
+        }
+        lead.targetX = dest.x;
+        lead.targetY = dest.y;
+        lead.facing = dest.x >= lead.x ? 'right' : 'left';
+        lead.phase = 'player-walk';
+        lead.state = 'walking';
+        lead.arrived = false;
+        lead.arriveFaceX = Number.isFinite(faceX) ? faceX : null;
+        lead.pauseTicks = 0;
+        pendingLeadArriveCb = typeof onArrive === 'function' ? onArrive : null;
+        applyDomPositions();
+        return { ok: true, immediate: false };
+    }
+
+    function sync({ camp, clock = null, survivors, expeditions = null, lotCoords = new Map(), stage = null, activeZoneId = null, unlockedZones = [], questZoneMap = null } = {}) {
         lastCamp = camp || null;
         if (clock) lastClock = clock;
         if (stage) stageEl = stage;
+        if (activeZoneId && activeZoneId !== currentZoneId) {
+            setZone({ zoneId: activeZoneId });
+        }
 
-        // 记录所有已派驻角色所在的建筑等距锚点，方便闲逛者路过打招呼与同场距离判定
+        // 记录当前分区内所有已派驻角色所在的建筑等距锚点
         const nextStations = new Map();
         const byId = survivors?.byId || {};
         const outOnExp = collectActiveExpeditionMemberIds(expeditions);
@@ -117,13 +211,34 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
         }
         stationAnchors = nextStations;
 
-        const roamList = collectRoamingSurvivors({ camp, survivors, expeditions });
+        const allRoamList = collectRoamingSurvivors({ camp, survivors, expeditions });
+        // 主角（lead）只要未外出探险，始终作为可控 RPG 棋子出现在当前分区（哪怕暂时未入表或帮工）
+        if (!outOnExp.has('lead') && !allRoamList.some((s) => s.id === 'lead')) {
+            const leadRec = byId.lead || { id: 'lead', name: '营长', status: 'member', roleTitle: '营长' };
+            allRoamList.push(leadRec);
+        }
+        // 仅保留属于当前分区的 NPC + 始终在当前分区受玩家自由控制的主角（lead）
+        // 核心内院保底留住前 2 位未派驻成员/访客保持人气，第 3 位起自然分流到农牧坡/外墙带/新拓疆分区
+        const nonLeadRoamers = allRoamList.filter((s) => s.id !== 'lead');
+        const pinnedToKilnIds = new Set(nonLeadRoamers.slice(0, 2).map((s) => s.id));
+        const roamList = allRoamList.filter((surv) => {
+            if (surv.id === 'lead') return true;
+            if (pinnedToKilnIds.has(surv.id) && (!questZoneMap || !questZoneMap.has(surv.id))) {
+                return currentZoneId === 'kiln_yard';
+            }
+            const zId = assignRoamerZoneId(surv.id, unlockedZones, { camp, questZoneMap });
+            return !zId || zId === currentZoneId;
+        });
         const keepIds = new Set(roamList.map((s) => s.id));
-        const LOCKED_PHASES = new Set(['rally', 'depart', 'return', 'event-handle', 'interacting', 'patrol']);
+        const LOCKED_PHASES = new Set(['rally', 'depart', 'return', 'event-handle', 'interacting', 'patrol', 'player-idle', 'player-walk']);
         for (const [existingId, actor] of Array.from(actors.entries())) {
-            // 正在播放「集结 / 离开 / 归队 / 处置事件 / 交谈 / 巡视」序列的角色保留至任务结束
+            if (existingId === 'lead') {
+                if (outOnExp.has('lead') && actor.phase !== 'rally' && actor.phase !== 'depart') {
+                    actors.delete('lead');
+                }
+                continue;
+            }
             if (LOCKED_PHASES.has(actor.phase)) {
-                // 若已经外出探险但处于非出征序列，立即清理避免残留
                 if (outOnExp.has(existingId) && actor.phase !== 'rally' && actor.phase !== 'depart') {
                     actors.delete(existingId);
                 }
@@ -140,10 +255,40 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
                 prev.name = surv.name || surv.id;
                 prev.status = surv.status;
                 prev.roleTitle = surv.roleTitle || '幸存者';
+                if (surv.id === 'lead' && (!prev.phase || prev.phase === 'normal')) {
+                    prev.phase = 'player-idle';
+                    prev.state = 'idle';
+                    prev.targetX = prev.x;
+                    prev.targetY = prev.y;
+                }
                 return;
             }
-            const h = hashText(`${surv.id}|${idx}`);
-            const startWp = ISO_WALK_WAYPOINTS[(h + idx * 3) % ISO_WALK_WAYPOINTS.length];
+            if (surv.id === 'lead') {
+                const startWp = pickWaypoint(0);
+                actors.set('lead', {
+                    id: 'lead',
+                    name: surv.name || '营长',
+                    status: surv.status || 'member',
+                    roleTitle: surv.roleTitle || '营长',
+                    x: startWp.x,
+                    y: startWp.y,
+                    targetX: startWp.x,
+                    targetY: startWp.y,
+                    facing: 'right',
+                    state: 'idle',
+                    phase: 'player-idle',
+                    arrived: true,
+                    pauseTicks: 0,
+                    bubble: '',
+                    bubbleTicks: 0,
+                    seed: hashText('lead'),
+                    chatCooldown: 99,
+                });
+                return;
+            }
+            const h = hashText(`${surv.id}|${currentZoneId}|${idx}`);
+            const wpList = Array.isArray(currentWaypoints) && currentWaypoints.length ? currentWaypoints : ISO_WALK_WAYPOINTS;
+            const startWp = wpList[(h + idx * 3) % wpList.length];
             const nextWp = pickWaypoint(h + 5, startWp);
             const initChatter = buildAmbientChatter({ speaker: surv, camp, clock: lastClock, seed: h });
             actors.set(surv.id, {
@@ -159,10 +304,10 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
                 state: idx === 0 ? 'idle' : 'walking',
                 phase: 'normal',
                 pauseTicks: idx === 0 ? 5 : 0,
-                bubble: idx < 2 ? initChatter.speakerText : '',
-                bubbleTicks: idx < 2 ? 16 : 0,
+                bubble: idx < 1 ? initChatter.speakerText : '',
+                bubbleTicks: idx < 1 ? 14 : 0,
                 seed: h,
-                chatCooldown: 6,
+                chatCooldown: 8,
             });
         });
 
@@ -208,6 +353,39 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
         for (const actor of list) {
             if (actor.bubbleTicks > 0) actor.bubbleTicks -= 1;
             if (actor.chatCooldown > 0) actor.chatCooldown -= 1;
+
+            // 玩家自由点击控制的主角棋子：原地待命不乱跑，点击地面/路标/物证后快速平滑走过去并触发回调
+            if (actor.phase === 'player-idle') {
+                actor.state = 'idle';
+                continue;
+            }
+            if (actor.phase === 'player-walk') {
+                const dx = actor.targetX - actor.x;
+                const dy = actor.targetY - actor.y;
+                const d = Math.hypot(dx, dy);
+                const speed = 4.6;
+                if (d <= speed) {
+                    actor.x = actor.targetX;
+                    actor.y = actor.targetY;
+                    actor.phase = 'player-idle';
+                    actor.state = 'idle';
+                    actor.arrived = true;
+                    if (Number.isFinite(actor.arriveFaceX)) {
+                        actor.facing = actor.arriveFaceX >= actor.x ? 'right' : 'left';
+                    }
+                    const cb = pendingLeadArriveCb;
+                    pendingLeadArriveCb = null;
+                    if (typeof cb === 'function') {
+                        scheduleOneShot(() => cb(), 30);
+                    }
+                } else {
+                    actor.state = 'walking';
+                    actor.x += (dx / d) * speed;
+                    actor.y += (dy / d) * speed;
+                    actor.facing = dx >= 0 ? 'right' : 'left';
+                }
+                continue;
+            }
 
             // 集结 / 离开 / 归队 / 事件处置 / 深入交谈 / 巡视采用专属加速寻路，抵达后原地保持，绝不乱晃
             if (
@@ -657,7 +835,7 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
                 actors.delete(id);
                 continue;
             }
-            actor.phase = 'normal';
+            actor.phase = id === 'lead' ? 'player-idle' : 'normal';
             actor.taskId = '';
             actor.arrived = false;
             actor.arriveBubble = '';
@@ -696,8 +874,17 @@ export function createCampRoamingController({ tickMs = 220 } = {}) {
         applyDomPositions();
     }
 
+    function getLeadPosition() {
+        const a = actors.get('lead');
+        if (!a) return { x: 50, y: 55, zoneId: currentZoneId };
+        return { x: a.x, y: a.y, zoneId: currentZoneId };
+    }
+
     return {
         sync,
+        setZone,
+        moveLeadTo,
+        getLeadPosition,
         start,
         stop,
         destroy,

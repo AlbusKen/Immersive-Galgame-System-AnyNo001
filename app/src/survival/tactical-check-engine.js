@@ -12,6 +12,7 @@ import { applyResourceChange } from './camp-engine.js';
 import { applyWoundToMember } from './edict-raid-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { computeIntelStage, ensureLotsDurability, getCounterPrepDef } from './threat-intel-engine.js';
+import { applyHomesteadDisasterImpact } from './homestead-engine.js';
 
 function clamp(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
@@ -440,6 +441,17 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     }
 
     camp.morale = clamp((Number(camp.morale) || 60) + moraleDelta, 0, 100);
+    // 末世农牧天灾毁损联动：酸雨/寒潮/夜袭在未能完美拦截时真实损毁未防护庄稼与畜棚！
+    const disasterSev = checkResult.tier === 'perfect_counter'
+        ? 0
+        : (checkResult.tier === 'clean_hold' ? 0.5 : (checkResult.tier === 'costly_hold' ? 0.9 : (checkResult.tier === 'breached' ? 1.3 : 1.7)));
+    const homesteadImpact = disasterSev > 0
+        ? applyHomesteadDisasterImpact(state, {
+            disasterKind: active.archetype === 'mutant_beasts' ? 'mutant_beast' : active.archetype,
+            severity: disasterSev,
+            preps: camp.deployedPreps || [],
+        })
+        : { notes: [] };
     // 消耗本轮针对性一次性反制布置（保留静默控噪以外的消耗品布置）
     const consumedPreps = readiness.matchedPreps.filter((id) => !getCounterPrepDef(id)?.instant);
     camp.deployedPreps = (camp.deployedPreps || []).filter((id) => !consumedPreps.includes(id));
@@ -454,6 +466,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         advantageMode: readiness.advantageMode,
         checkResult,
         damagedLots,
+        homesteadNotes: homesteadImpact.notes,
         resourceDeltas,
         moraleDelta,
         wounds,
