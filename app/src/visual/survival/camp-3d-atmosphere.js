@@ -67,7 +67,7 @@ export function createCamp3dController({ global = globalThis.window || globalThi
     let targetRy = 0;
     let currentRx = 1.4;
     let currentRy = 0;
-    let camera3dEnabled = true;
+    let camera3dEnabled = false;
     let destroyed = false;
 
     const rAF = typeof global?.requestAnimationFrame === 'function'
@@ -102,13 +102,9 @@ export function createCamp3dController({ global = globalThis.window || globalThi
         }
         const hidden = Boolean(global?.document?.hidden);
         if (!hidden && isoStage) {
-            // 丝滑阻尼插值 3D 摄像机倾角
-            const desiredRx = camera3dEnabled ? targetRx : 0;
-            const desiredRy = camera3dEnabled ? targetRy : 0;
-            currentRx += (desiredRx - currentRx) * 0.085;
-            currentRy += (desiredRy - currentRy) * 0.085;
-            isoStage.style.setProperty('--igs-cam-rx', `${currentRx.toFixed(3)}deg`);
-            isoStage.style.setProperty('--igs-cam-ry', `${currentRy.toFixed(3)}deg`);
+            // 已按助手要求移除无用微视差倾斜，保持平稳锐利画幅；专注 60fps 四段日光/雾气/余烬/煤油灯动态氛围
+            isoStage.style.setProperty('--igs-cam-rx', '0deg');
+            isoStage.style.setProperty('--igs-cam-ry', '0deg');
 
             if (canvas && ctx) {
                 syncCanvasSize();
@@ -146,7 +142,41 @@ export function createCamp3dController({ global = globalThis.window || globalThi
                             ctx.fill();
                         }
                     } else {
-                        // 方案 1 油画刮刀实景：普鲁士冷雾流动 + 斜飘细灰雪粒 + 中央火塘呼吸暖光与火星
+                        // 方案 1 油画刮刀实景：四段连续日光（清晨金曦/正午天光/黄昏残阳/深宵普鲁士蓝）+ 雾气 + 火塘余烬
+                        if (timePhase === 'morning' || timePhase === 'noon' || timePhase === 'dusk') {
+                            const isDusk = timePhase === 'dusk';
+                            const isMorning = timePhase === 'morning';
+                            const sx = isDusk ? w * 0.14 : (isMorning ? w * 0.86 : w * 0.56);
+                            const sy = isDusk ? h * 0.18 : (isMorning ? h * 0.14 : h * 0.04);
+                            const sunCol = isDusk
+                                ? '242, 132, 62'
+                                : (isMorning ? '248, 206, 138' : '226, 236, 246');
+                            const sunStrength = isDusk ? 0.22 : (isMorning ? 0.18 : 0.13);
+                            const sunGrad = ctx.createRadialGradient(sx, sy, w * 0.02, sx, sy, w * 0.72);
+                            sunGrad.addColorStop(0, `rgba(${sunCol}, ${sunStrength.toFixed(3)})`);
+                            sunGrad.addColorStop(0.55, `rgba(${sunCol}, ${(sunStrength * 0.32).toFixed(3)})`);
+                            sunGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                            ctx.fillStyle = sunGrad;
+                            ctx.fillRect(0, 0, w, h);
+
+                            // 斜向日光光束（微弱漂移呼吸，不抢油画笔触）
+                            ctx.save();
+                            const beamAlpha = (isDusk ? 0.065 : (isMorning ? 0.055 : 0.035)) * (0.85 + 0.15 * Math.sin(frameClock * 0.9));
+                            ctx.fillStyle = `rgba(${sunCol}, ${beamAlpha.toFixed(3)})`;
+                            for (let b = 0; b < 3; b += 1) {
+                                const bx = isDusk ? w * (0.04 + b * 0.24) : w * (0.94 - b * 0.24);
+                                const slant = isDusk ? w * 0.34 : (isMorning ? -w * 0.34 : -w * 0.10);
+                                ctx.beginPath();
+                                ctx.moveTo(bx, 0);
+                                ctx.lineTo(bx + w * 0.11, 0);
+                                ctx.lineTo(bx + w * 0.11 + slant, h);
+                                ctx.lineTo(bx + slant, h);
+                                ctx.closePath();
+                                ctx.fill();
+                            }
+                            ctx.restore();
+                        }
+
                         for (const m of particles.mist || []) {
                             m.x += m.vx;
                             m.phase += 0.008;

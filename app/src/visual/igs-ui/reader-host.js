@@ -2143,6 +2143,20 @@ export function createIgsReaderHost(options = {}) {
         const current = state.activeReader;
         const nextText = String(firstDefined(text, current.inputValue, '') || '');
         if (!nextText.trim()) return { ok: false, sent: false, reason: 'empty-input' };
+        if (typeof options.onInterceptReaderInput === 'function') {
+            try {
+                const intercepted = await options.onInterceptReaderInput(nextText, {
+                    messageId: current.snapshot?.messageId ?? null,
+                    mode: current.mode,
+                    isLastPage: isReaderLastPage(current.snapshot),
+                });
+                if (intercepted && intercepted.handled === true) {
+                    current.inputValue = '';
+                    if (current.dom && current.dom.input) current.dom.input.value = '';
+                    return { ok: true, sent: true, intercepted: true };
+                }
+            } catch { /* fallback to normal submit */ }
+        }
         const embedded = isEmbeddedReaderMode(current.mode);
         const fullscreen = followsHostReply(current.mode);
         if (embedded) enterEmbeddedLoading();
@@ -7266,6 +7280,16 @@ ${row.key}`;
         if (toolbar && typeof toolbar.getBoundingClientRect === 'function') {
             const h = Math.round(toolbar.getBoundingClientRect().height || 0);
             if (h > 0) overlay.style.setProperty('--igs-toolbar-h', `${h}px`);
+        }
+        if (typeof options.onReaderPageChanged === 'function') {
+            try {
+                options.onReaderPageChanged({
+                    isLastPage: isReaderLastPage(snapshot),
+                    messageId: snapshot?.messageId ?? null,
+                    turnOffset: Number(current?.turnOffset) || 0,
+                    mode: current?.mode || 'web',
+                });
+            } catch { /* ignore */ }
         }
     }
 

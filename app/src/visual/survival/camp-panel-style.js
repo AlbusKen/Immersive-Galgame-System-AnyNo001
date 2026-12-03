@@ -530,7 +530,7 @@ export const CAMP_PANEL_CSS = `
   color: ${BONE};
 }
 
-/* 全幅无缝 45° 电影级写实厚涂等距据点舞台（彻底消除上下黑边，零常驻右栏，100% 满屏沉浸！） */
+/* 全幅无缝 45° 电影级写实厚涂等距据点舞台（彻底消除上下黑边与无用微视差晃动，100% 满屏沉浸！） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage {
   position: absolute;
   top: 50%;
@@ -544,9 +544,7 @@ export const CAMP_PANEL_CSS = `
   border-radius: 0;
   overflow: hidden;
   background: ${ASH_0};
-  transform-style: preserve-3d;
-  transform: translate(-50%, -50%) rotateX(var(--igs-cam-rx, 1.4deg)) rotateY(var(--igs-cam-ry, 0deg));
-  will-change: transform;
+  transform: translate(-50%, -50%);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage[data-cam-3d="0"] {
   transform: translate(-50%, -50%);
@@ -2079,6 +2077,228 @@ export const CAMP_PANEL_CSS = `
 @media (max-width: 720px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-cs-grid { grid-template-columns: 1fr; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* ====== M1：左上角未知威胁迷雾倒计时 × 现游同步状态 × 双阶段 IGS 沉浸标 × 布防图纸批注 ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-rt-pill {
+  font-family: ${FONT_NUM};
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: ${MUTED};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-rt-pill[data-running="1"] {
+  color: #f3c474;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-strip {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 310px;
+  max-width: min(520px, calc(100vw - 44px));
+  padding: 7px 12px 7px 11px;
+  border-left: 3px solid ${COPPER};
+  background: linear-gradient(90deg, rgba(14, 13, 12, 0.94) 0%, rgba(14, 13, 12, 0.78) 84%, rgba(14, 13, 12, 0.25) 100%);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.65);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-strip[data-urgency="warn"] {
+  border-left-color: #e69d46;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-strip[data-urgency="critical"],
+#${CAMP_PANEL_ROOT_ID} .igs-threat-strip[data-urgency="arrived"] {
+  border-left-color: #df5849;
+  background: linear-gradient(90deg, rgba(46, 16, 13, 0.94) 0%, rgba(24, 12, 11, 0.84) 85%, rgba(14, 10, 10, 0.32) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-strip-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-badge {
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  background: rgba(200, 99, 54, 0.24);
+  border: 1px solid rgba(223, 138, 87, 0.55);
+  color: #f4c890;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-strip[data-urgency="arrived"] .igs-threat-badge {
+  background: rgba(223, 88, 73, 0.35);
+  border-color: #ef7465;
+  color: #ffe2dc;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-title {
+  font-family: ${FONT_SERIF};
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-countdown {
+  font-family: ${FONT_NUM};
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #f3c474;
+  font-variant-numeric: tabular-nums;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-strip[data-urgency="arrived"] .igs-threat-countdown {
+  color: #ff9c90;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-intel-pill {
+  padding: 1px 6px;
+  font-family: ${FONT_NUM};
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid ${HAIR_MID};
+  background: rgba(238, 234, 224, 0.08);
+  color: ${BONE_SUB};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-strip-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-omen {
+  font-size: 11px;
+  color: #bdb3a3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-action-btn {
+  flex: 0 0 auto;
+  padding: 2px 9px;
+  border: 1px solid rgba(238, 234, 224, 0.36);
+  background: rgba(238, 234, 224, 0.12);
+  color: ${BONE};
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-action-btn:hover {
+  background: ${BONE};
+  color: #11110f;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="outcome-ready"] {
+  border-color: rgba(244, 198, 108, 0.92);
+  background: linear-gradient(135deg, rgba(96, 62, 16, 0.96), rgba(38, 24, 10, 0.96));
+  color: #fff2cf;
+  box-shadow: 0 0 18px rgba(244, 198, 108, 0.55);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="error"] {
+  border-color: rgba(223, 88, 73, 0.9);
+  background: rgba(68, 18, 14, 0.95);
+  color: #ffdad4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-desk-threat-stamp {
+  position: absolute;
+  right: 17%;
+  top: 19%;
+  z-index: 64;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1.5px dashed rgba(158, 36, 26, 0.78);
+  background: rgba(236, 214, 174, 0.88);
+  color: #5b1810;
+  cursor: pointer;
+  transform: rotate(-3deg);
+  box-shadow: 0 4px 12px rgba(32, 16, 8, 0.28);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-desk-threat-stamp:hover {
+  transform: rotate(-1deg) scale(1.04);
+  border-style: solid;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-desk-stamp-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid #9c251b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: ${FONT_SERIF};
+  font-size: 13px;
+  font-weight: 800;
+  color: #9c251b;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-desk-stamp-copy {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  line-height: 1.2;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-desk-stamp-copy strong {
+  font-family: ${FONT_SERIF};
+  font-size: 11px;
+  color: #46120c;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-desk-stamp-copy em {
+  font-style: normal;
+  font-size: 9.5px;
+  color: #7c3826;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-card {
+  padding: 10px 11px;
+  border: 1px solid ${HAIR_MID};
+  border-left: 3px solid ${COPPER};
+  background: rgba(16, 15, 14, 0.82);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-card[data-adv="advantage"] {
+  border-left-color: ${GOOD};
+  background: rgba(16, 30, 22, 0.86);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-card[data-adv="disadvantage"] {
+  border-left-color: ${BAD};
+  background: rgba(36, 16, 14, 0.88);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-work-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border: 1px solid ${HAIR};
+  background: rgba(12, 12, 11, 0.72);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-work-bar-track {
+  width: 100%;
+  height: 5px;
+  background: rgba(238, 234, 224, 0.12);
+  overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-work-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, ${COPPER}, #f3c474);
+  transition: width 0.35s linear;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-offline-banner {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  z-index: 135;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border: 1px solid rgba(243, 196, 116, 0.55);
+  border-left: 3px solid #f3c474;
+  background: rgba(14, 13, 12, 0.95);
+  color: ${BONE};
+  font-size: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.8);
 }
 
 /* ====== 动画关键帧 ====== */

@@ -265,6 +265,9 @@ export function renderRingMapHtml({
     quest = null,
     urgentAlertHtml = '',
     viewMode = 'oil',
+    threatHud = null,
+    realtimeInfo = null,
+    immersiveEvent = null,
 } = {}) {
     const mode = viewMode === 'desk' ? 'desk' : 'oil';
     const isDesk = mode === 'desk';
@@ -369,13 +372,20 @@ export function renderRingMapHtml({
             metaText = `勘定营位 · R${lot.ring}`;
         }
 
-        const hangingWorkersHtml = renderHangingWorkersHtml({
-            workerIds: assignedIds.filter((id) => !activeRoamerIds.has(id)),
-            survivors,
-            portraitUrls,
-            locationLabel: `${nameText}（${lot.label || lot.id}）`,
-            isBuild: Boolean(proj),
-        });
+        // 功能分离：布防图纸专注工程规划与战术批注，彻底不渲染建筑挂靠小人头像（仅油画实景显示）
+        const hangingWorkersHtml = isDesk
+            ? ''
+            : renderHangingWorkersHtml({
+                workerIds: assignedIds.filter((id) => !activeRoamerIds.has(id)),
+                survivors,
+                portraitUrls,
+                locationLabel: `${nameText}（${lot.label || lot.id}）`,
+                isBuild: Boolean(proj),
+            });
+        // 布防图纸上额外标注受损耐久提醒（< 95% 时标红），油画实景只做视觉呈现
+        if (isDesk && lot.building && Number.isFinite(Number(lot.durability)) && Number(lot.durability) < 95) {
+            metaText = `${metaText} · 耐久 ${Math.round(Number(lot.durability))}%`;
+        }
 
         let widthPct;
         if (isDesk) {
@@ -422,7 +432,8 @@ export function renderRingMapHtml({
         `;
     }).join('');
 
-    const roamerNodes = (Array.isArray(roamers) ? roamers : []).map((r) => {
+    // 功能分离：布防图纸不显示漫步小人、不显示事件气泡；油画实景完整承载小人与全部沉浸/突发事件！
+    const roamerNodes = isDesk ? '' : (Array.isArray(roamers) ? roamers : []).map((r) => {
         const surv = survivors?.byId?.[r.id] || r;
         const isLead = r.id === 'lead';
         const showBubble = Boolean(r.bubble && r.bubbleTicks > 0);
@@ -558,7 +569,120 @@ export function renderRingMapHtml({
         return slots === 0 || (lot.workers?.length || 0) > 0;
     }).length;
 
-    const questPillHtml = quest && quest.title
+    // 双阶段沉浸式 IGS 事件标（仅在 opening-ready / processing / outcome-ready / error 时渲染；pregenerating 期间严格隐藏不画饼！）
+    let immersiveEventPinHtml = '';
+    if (immersiveEvent && ['opening-ready', 'processing', 'outcome-ready', 'error'].includes(immersiveEvent.phase)) {
+        const phase = immersiveEvent.phase;
+        const ix = Number.isFinite(Number(immersiveEvent.xPct)) ? Number(immersiveEvent.xPct) : 50;
+        const iy = Number.isFinite(Number(immersiveEvent.yPct)) ? Number(immersiveEvent.yPct) : 44;
+        const shortLbl = immersiveEvent.badgeLabel || immersiveEvent.title || '营地事件';
+        if (phase === 'opening-ready') {
+            immersiveEventPinHtml = `
+              <button
+                type="button"
+                class="igs-iso-event-bubble igs-im-event-pin"
+                data-camp-action="open-immersive-event"
+                data-mode="opening"
+                data-im-phase="opening-ready"
+                style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
+                title="点击进入 IGS 沉浸体验：${escapeHtml(immersiveEvent.title)}"
+              >
+                <span class="igs-iso-event-dot" aria-hidden="true">◆</span>
+                <span>${escapeHtml(shortLbl)} · 进剧情</span>
+              </button>
+            `;
+        } else if (phase === 'processing') {
+            immersiveEventPinHtml = `
+              <div
+                class="igs-iso-event-bubble igs-im-event-pin"
+                data-im-phase="processing"
+                data-handling="1"
+                style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
+                title="主角正在处理：${escapeHtml(immersiveEvent.chosenAction?.label || shortLbl)}（等待期可照常经营据点）"
+              >
+                <span class="igs-iso-event-dot" aria-hidden="true">▶</span>
+                <span>主角处理中 · ${escapeHtml(shortLbl)}</span>
+              </div>
+            `;
+        } else if (phase === 'outcome-ready') {
+            immersiveEventPinHtml = `
+              <button
+                type="button"
+                class="igs-iso-event-bubble igs-im-event-pin"
+                data-camp-action="open-immersive-event"
+                data-mode="outcome"
+                data-im-phase="outcome-ready"
+                style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
+                title="处理完毕，点击进入 IGS 阅读结局与结算回执"
+              >
+                <span class="igs-iso-event-dot" aria-hidden="true">★</span>
+                <span>处理完毕 · ${escapeHtml(shortLbl)}</span>
+              </button>
+            `;
+        } else if (phase === 'error') {
+            immersiveEventPinHtml = `
+              <button
+                type="button"
+                class="igs-iso-event-bubble igs-im-event-pin"
+                data-camp-action="retry-immersive-event"
+                data-im-phase="error"
+                style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
+                title="${escapeHtml(immersiveEvent.lastError || '处理中断，点击用原方案重试')}"
+              >
+                <span class="igs-iso-event-dot" aria-hidden="true">!</span>
+                <span>中断重试 · ${escapeHtml(shortLbl)}</span>
+              </button>
+            `;
+        }
+    }
+
+    // 布防图纸（Desk 模式）专属红蓝铅笔威胁批注（零 SVG，手绘印章风）
+    let deskThreatOverlayHtml = '';
+    if (isDesk && threatHud) {
+        const deployedCount = (threatHud.deployedPreps || []).length;
+        deskThreatOverlayHtml = `
+          <button
+            type="button"
+            class="igs-desk-threat-stamp"
+            data-camp-action="open-drawer"
+            data-drawer="threat"
+            data-intel-stage="${threatHud.intelStage || 0}"
+            data-urgency="${escapeHtml(threatHud.urgencyTier || 'normal')}"
+            title="${escapeHtml(threatHud.displayTitle)}"
+          >
+            <span class="igs-desk-stamp-mark">${escapeHtml(threatHud.deskMarkerLabel || '?')}</span>
+            <span class="igs-desk-stamp-copy">
+              <strong>${escapeHtml(threatHud.displayTitle)}</strong>
+              <em>情报 ${threatHud.intelLevel}/${threatHud.maxIntel}${deployedCount > 0 ? ` · 已布防 ${deployedCount}` : ''}</em>
+            </span>
+          </button>
+        `;
+    }
+
+    const allEventBubblesHtml = isDesk ? '' : `${immersiveEventPinHtml}${eventBubblesHtml}`;
+
+    const threatStripHtml = threatHud
+        ? `
+          <div class="igs-threat-strip" data-camp-threat-strip="1" data-urgency="${escapeHtml(threatHud.urgencyTier || 'normal')}" data-intel-stage="${threatHud.intelStage || 0}">
+            <div class="igs-threat-strip-main">
+              <span class="igs-threat-badge">${threatHud.arrived ? '⚡ 压境' : '⚠ 预警'}</span>
+              <span class="igs-threat-title">${escapeHtml(threatHud.displayTitle)}</span>
+              <span class="igs-threat-countdown" data-live-threat-countdown="1">${threatHud.arrived ? '已抵近防线！' : `剩余 ${escapeHtml(threatHud.timing.gameText)} (≈${escapeHtml(threatHud.timing.realText)})`}</span>
+              <span class="igs-threat-intel-pill">情报 ${threatHud.intelLevel}/${threatHud.maxIntel}</span>
+            </div>
+            <div class="igs-threat-strip-sub">
+              <span class="igs-threat-omen">${escapeHtml(threatHud.displaySubtitle)}</span>
+              <button type="button" class="igs-threat-action-btn" data-camp-action="open-desk-threat">${threatHud.arrived ? '切布防处置 →' : (isDesk ? '情报 / 布防' : '去布防图纸 →')}</button>
+            </div>
+          </div>
+        `
+        : '';
+
+    const rtBadgeHtml = realtimeInfo
+        ? `<span class="igs-legend-sep" aria-hidden="true"></span><span class="igs-rt-pill" data-live-rt-pill="1" data-running="${realtimeInfo.active ? '1' : '0'}" title="${escapeHtml(realtimeInfo.tooltip || '有进行中项目时按国际标准时间同步推进游戏时段')}">${realtimeInfo.active ? `⏱ 推进中(${realtimeInfo.runningCount})` : '⏸ 待机停表'}</span>`
+        : '';
+
+    const questPillHtml = !threatStripHtml && quest && quest.title
         ? `
           <div class="igs-camp-quest-strip">
             <span class="igs-camp-tag" data-tone="accent">${escapeHtml(quest.tag || '目标')}</span>
@@ -574,8 +698,8 @@ export function renderRingMapHtml({
       <div class="igs-camp-map-hud-top">
         <div class="igs-camp-map-legend">
           <div class="igs-camp-mode-switch" role="group" aria-label="据点视图模式">
-            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}" title="表现主义油画实景沙盘">油画实景</button>
-            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}" title="营长指挥桌手绘牛皮纸布防图">布防图纸</button>
+            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}" title="营地实景现场：人物漫步、事件互动、四段日光与实景状态">油画实景</button>
+            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}" title="指挥桌布防图纸：设施修缮、威胁情报、反制布防与工程规划">布防图纸</button>
           </div>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong></span>
@@ -583,19 +707,20 @@ export function renderRingMapHtml({
           <span class="igs-legend-item">运转 <strong>${runningCount}</strong></span>
           <span class="igs-legend-sep" aria-hidden="true"></span>
           <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
-          <span class="igs-legend-sep" aria-hidden="true"></span>
-          <button type="button" class="igs-camp-cam-pill" data-camp-action="toggle-cam-3d" data-active="1" title="切换微视差景深">微视差 · 开</button>
+          ${rtBadgeHtml}
         </div>
+        ${threatStripHtml}
         ${questPillHtml}
       </div>
       ${rightHudHtml ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${rightHudHtml}</div>` : ''}
-      <div class="igs-camp-ring-stage igs-camp-iso-stage igs-camp-painterly-stage" data-camp-ring-stage data-view-mode="${mode}" data-time-phase="${timePhase}">
+      <div class="igs-camp-ring-stage igs-camp-iso-stage igs-camp-painterly-stage" data-camp-ring-stage data-view-mode="${mode}" data-time-phase="${timePhase}" data-cam-3d="0">
         <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="sync" draggable="false">
         <div class="igs-iso-atmosphere igs-painterly-atmosphere" aria-hidden="true"></div>
         ${outerLockedOverlay}
         <div class="igs-iso-buildings-layer">${nodes}</div>
-        <div class="igs-iso-roaming-layer" data-camp-roaming-layer>${roamerNodes}</div>
-        ${eventBubblesHtml ? `<div class="igs-iso-events-layer" data-camp-events-layer>${eventBubblesHtml}</div>` : ''}
+        ${deskThreatOverlayHtml}
+        ${roamerNodes ? `<div class="igs-iso-roaming-layer" data-camp-roaming-layer>${roamerNodes}</div>` : ''}
+        ${allEventBubblesHtml ? `<div class="igs-iso-events-layer" data-camp-events-layer>${allEventBubblesHtml}</div>` : ''}
       </div>
     `;
 }

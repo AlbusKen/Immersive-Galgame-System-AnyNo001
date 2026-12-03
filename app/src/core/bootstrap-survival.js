@@ -27,6 +27,13 @@ import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
 import { createCampEventDirector } from '../survival/camp-event-director.js';
+import { createWorldClockSync } from '../survival/world-clock-sync.js';
+import {
+    buildImmersiveEventOpeningPrompt,
+    buildImmersiveEventOutcomePrompt,
+    createCampEventRunner,
+} from '../survival/camp-event-runner.js';
+import { buildCombatTacticalPackage } from '../survival/tactical-check-engine.js';
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '../survival/expedition-planner.js';
@@ -718,6 +725,15 @@ export function bootstrapIGS(options = {}) {
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
     });
+    const worldClockSync = options.worldClockSync || createWorldClockSync({
+        fetchImpl: globalObject && typeof globalObject.fetch === 'function' ? globalObject.fetch.bind(globalObject) : null,
+        storage: safeLocalStorage,
+    });
+    void worldClockSync.sync().catch(() => {});
+    const campEventRunner = options.campEventRunner || createCampEventRunner({
+        storage: safeLocalStorage,
+        getScopeKey: resolveSyncScopeKey,
+    });
     const combatOutbox = options.combatOutbox || createCombatOutbox({
         indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
         draftsStore,
@@ -793,6 +809,12 @@ export function bootstrapIGS(options = {}) {
             }
         } catch { heroLedgerView = null; }
 
+        const activeThreatForCombat = (effectiveKind === 'raid' || encounter?.threatId)
+            ? (preview?.threat?.active || null)
+            : null;
+        const tacticalPackage = encounter?.tacticalPackage
+            || (activeThreatForCombat ? buildCombatTacticalPackage(activeThreatForCombat, preview?.camp) : null);
+
         return survivalCombatHost.open({
             kind: effectiveKind,
             combatId: encounter?.combatId || `cbt_${Date.now()}`,
@@ -804,6 +826,8 @@ export function bootstrapIGS(options = {}) {
             campDefense: preview?.camp?.defense || 0,
             battleBuff: preview?.camp?.battleBuff || null,
             tacticalBag: preview?.camp?.tacticalBag || null,
+            tacticalPackage,
+            threatId: encounter?.threatId || null,
             cornerstones: preview?.orders?.cornerstones || preview?.camp?.cornerstones || [],
             playerName: lead?.name || '营长',
             playerSurvivor: lead,
@@ -862,6 +886,159 @@ export function bootstrapIGS(options = {}) {
         }
     }
 
+    let immersiveEventInFlight = false;
+    function readLatestTurnFromSnapshot(snap) {
+        const turns = Array.isArray(snap?.turns) ? snap.turns : [];
+        if (!turns.length) return null;
+        return turns[turns.length - 1] || null;
+    }
+
+    async function pregenerateImmersiveCampEvent({ force = false } = {}) {
+        if (immersiveEventInFlight) return { ok: false, reason: 'immersive-event-in-flight' };
+        const existing = campEventRunner.getState();
+        if (existing && existing.phase !== 'completed' && !force) {
+            return { ok: false, reason: 'immersive-event-already-active', state: existing };
+        }
+        const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
+        if (!snap || snap.ok !== true || snap.status !== 'published') {
+            return { ok: false, reason: 'zero-layer-not-published' };
+        }
+        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? await publicApi.replayCampWithDrafts()
+            : null;
+        if (!view?.ok || !view.preview?.camp) return { ok: false, reason: 'camp-unavailable' };
+        const preview = view.preview;
+        if (!getCampUnlockStatus(preview).unlocked) return { ok: false, reason: 'camp-locked' };
+
+        const openingPrompt = buildImmersiveEventOpeningPrompt({ state: preview, config: view.config });
+        const presentNpcs = Object.values(preview.survivors?.byId || {}).filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
+        const anchorNpc = presentNpcs[0] || null;
+        const started = campEventRunner.beginPregenerate({
+            day: preview.clock?.day || 1,
+            npcName: anchorNpc?.name || '',
+            anchorId: 'lot-core',
+            xPct: 50,
+            yPct: 45,
+        });
+        immersiveEventInFlight = true;
+        try {
+            try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+            const res = await turnComposer.submitTurn({ playerText: openingPrompt });
+            if (!res || res.ok === false) {
+                campEventRunner.markPregenerateFailed();
+                return res || { ok: false, reason: 'opening-submit-failed' };
+            }
+            const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
+            const latestTurn = readLatestTurnFromSnapshot(freshSnap);
+            const ready = campEventRunner.markOpeningReady({
+                eventId: started.eventId,
+                turnId: res.headTurnId || latestTurn?.turnId || null,
+                ordinal: Number.isInteger(latestTurn?.ordinal) ? latestTurn.ordinal : (freshSnap?.turns?.length || 1),
+                bodyText: latestTurn?.body || '',
+                intelAdvantageTag: (preview.threat?.active?.intelLevel || 0) >= 2 ? '情报优势' : '',
+            });
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+            return { ok: true, event: ready };
+        } catch (err) {
+            campEventRunner.markPregenerateFailed();
+            return { ok: false, reason: 'opening-exception', message: String(err?.message || err) };
+        } finally {
+            immersiveEventInFlight = false;
+        }
+    }
+
+    async function submitImmersiveCampEventOutcome(action) {
+        const cur = campEventRunner.getState();
+        if (!cur || !action) return { ok: false, reason: 'no-active-immersive-event' };
+        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? await publicApi.replayCampWithDrafts()
+            : null;
+        const preview = view?.ok ? view.preview : null;
+
+        // 1. 立即关闭 IGS 并回到据点，主角棋子锚定现场显示「▶ 主角正在处理：…」，绝不让玩家在 IGS 里干等！
+        survivalIgsHud?.setEventStageOverlay?.(null);
+        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+        campEventRunner.beginProcessingOutcome({ eventId: cur.eventId, action });
+        try { await campPanel?.open?.({ primaryMode: true }); } catch { /* ignore */ }
+        try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+
+        const outcomePrompt = buildImmersiveEventOutcomePrompt({
+            event: cur,
+            action,
+            state: preview,
+        });
+        immersiveEventInFlight = true;
+        try {
+            try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+            const res = await turnComposer.submitTurn({ playerText: outcomePrompt });
+            if (!res || res.ok === false) {
+                const errMsg = res?.guidance || res?.message || res?.reason || '主AI 结算请求未完成';
+                campEventRunner.markOutcomeError({ eventId: cur.eventId, error: errMsg });
+                try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+                return res || { ok: false, reason: 'outcome-submit-failed' };
+            }
+            const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
+            const latestTurn = readLatestTurnFromSnapshot(freshSnap);
+            const ready = campEventRunner.markOutcomeReady({
+                eventId: cur.eventId,
+                turnId: res.headTurnId || latestTurn?.turnId || null,
+                ordinal: Number.isInteger(latestTurn?.ordinal) ? latestTurn.ordinal : (freshSnap?.turns?.length || 1),
+                bodyText: latestTurn?.body || '',
+            });
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+            try { globalObject?.toastr?.success?.(`「${cur.title}」已处理完毕，点击地图高亮标即可进入 IGS 阅读结局！`, '事件结局就绪'); } catch { /* ignore */ }
+            return { ok: true, event: ready };
+        } catch (err) {
+            campEventRunner.markOutcomeError({ eventId: cur.eventId, error: String(err?.message || err) });
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+            return { ok: false, reason: 'outcome-exception', message: String(err?.message || err) };
+        } finally {
+            immersiveEventInFlight = false;
+        }
+    }
+
+    async function openImmersiveCampEvent(mode = 'opening') {
+        const cur = campEventRunner.getState();
+        if (!cur) return { ok: false, reason: 'no-active-immersive-event' };
+        if (mode === 'outcome' && cur.phase === 'outcome-ready') {
+            survivalIgsHud?.setEventStageOverlay?.({
+                mode: 'outcome',
+                eventId: cur.eventId,
+                title: cur.title,
+                settlementLines: cur.settlementLines || [],
+                onConfirmOutcome: async () => {
+                    campEventRunner.completeEvent(cur.eventId);
+                    try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+                    try { await campPanel?.open?.({ primaryMode: true }); } catch { /* ignore */ }
+                    try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+                },
+            });
+            campPanel.close();
+            if (Number.isInteger(cur.outcomeOrdinal) && cur.outcomeOrdinal >= 1 && publicApi?.openViewerFromMessage) {
+                return publicApi.openViewerFromMessage(cur.outcomeOrdinal, 'web', { skipTitle: true });
+            }
+            return publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false };
+        }
+        if (cur.phase === 'opening-ready') {
+            survivalIgsHud?.setEventStageOverlay?.({
+                mode: 'opening',
+                eventId: cur.eventId,
+                title: cur.title,
+                choices: cur.choices || [],
+                onSubmitAction: (action) => submitImmersiveCampEventOutcome(action),
+            });
+            campPanel.close();
+            if (Number.isInteger(cur.openingOrdinal) && cur.openingOrdinal >= 1 && publicApi?.openViewerFromMessage) {
+                return publicApi.openViewerFromMessage(cur.openingOrdinal, 'web', { skipTitle: true });
+            }
+            return publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false };
+        }
+        if (cur.phase === 'error' && cur.chosenAction) {
+            return submitImmersiveCampEventOutcome(cur.chosenAction);
+        }
+        return { ok: false, reason: 'event-not-openable', phase: cur.phase };
+    }
+
     const campPanel = options.campPanel || createCampPanel({
         global: globalObject,
         logicalSource,
@@ -874,6 +1051,11 @@ export function bootstrapIGS(options = {}) {
         spriteEditor,
         survivorNpcChat,
         eventDirector: campEventDirector,
+        worldClockSync,
+        eventRunner: campEventRunner,
+        onPregenerateImmersiveEvent: pregenerateImmersiveCampEvent,
+        onOpenImmersiveEvent: openImmersiveCampEvent,
+        onRetryImmersiveEvent: () => openImmersiveCampEvent('retry'),
         turnComposer,
         readAcuTables: () => {
             try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
@@ -1641,6 +1823,23 @@ export function bootstrapIGS(options = {}) {
         getSettingsRevision: () => state.settingsRevision || 0,
         saveUnifiedSettings,
         typeAndSend: submitReaderNativeInput,
+        onInterceptReaderInput: async (text) => {
+            const ov = survivalIgsHud?.getEventStageOverlay?.();
+            if (ov && ov.mode === 'opening' && typeof ov.onSubmitAction === 'function') {
+                await ov.onSubmitAction({
+                    kind: 'custom',
+                    choiceId: 'custom',
+                    label: String(text || '').trim().slice(0, 24),
+                    desc: '',
+                    text: String(text || '').trim(),
+                });
+                return { handled: true };
+            }
+            return { handled: false };
+        },
+        onReaderPageChanged: ({ isLastPage } = {}) => {
+            survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage));
+        },
         enrichStatusHud: enrichSurvivalStatusHud,
         resolveInputPlaceholder: resolveSurvivalInputPlaceholder,
         gamePointsRounds: () => [],
@@ -1758,6 +1957,8 @@ export function bootstrapIGS(options = {}) {
     publicApi.saveUnifiedSettings = saveUnifiedSettings;
     publicApi.journalTables = () => chatStore.get().journalTables;
     publicApi.pendingFloorNoteQueue = pendingFloorNoteQueue;
+    publicApi.worldClockSync = worldClockSync;
+    publicApi.campEventRunner = campEventRunner;
     publicApi.turnComposer = turnComposer;
     publicApi.turnInputBar = turnInputBar;
     publicApi.slotGuard = slotGuard;

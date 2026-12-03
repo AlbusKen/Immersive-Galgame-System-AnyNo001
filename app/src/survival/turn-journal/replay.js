@@ -84,8 +84,20 @@ import {
     settleExpiredSpecialEvents,
     settleLeadAwayAutonomousEvents,
 } from '../camp-events.js';
+import {
+    advanceWorkQueueBySlots,
+    applyCampWorkCompleteOp,
+    applyCampWorkStartOp,
+    applyThreatClueOp,
+    applyThreatPlanOp,
+    createInitialThreatState,
+    ensureActiveThreat,
+    ensureLotsDurability,
+    tickThreatCountdown,
+} from '../threat-intel-engine.js';
+import { resolveThreatArrivalOp } from '../tactical-check-engine.js';
 
-const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve)\|([^\]]+)\]/gi;
+const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|clue)\|([^\]]+)\]/gi;
 
 const DEFAULT_STARTER_COMPANIONS = Object.freeze([
     {
@@ -483,6 +495,37 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             return res;
         }
+        if (op.op === 'threat-plan') {
+            return applyThreatPlanOp(state, op);
+        }
+        if (op.op === 'threat-clue') {
+            return applyThreatClueOp(state, op);
+        }
+        if (op.op === 'threat-resolve') {
+            const res = resolveThreatArrivalOp(state, config, op, { sessionId });
+            if (res.ok) {
+                if (getCampUnlockStatus(state).unlocked) {
+                    ensureActiveThreat(state, { sessionId });
+                }
+                recomputeCampDerived(state.camp, config, campCtx);
+            }
+            return res;
+        }
+        if (op.op === 'camp-work-start') {
+            const res = applyCampWorkStartOp(state, config, op);
+            if (res.ok) {
+                state.camp.ops.push({ ...op, turnId, ordinal });
+                recomputeCampDerived(state.camp, config, campCtx);
+            }
+            return res;
+        }
+        if (op.op === 'camp-work-complete') {
+            const res = applyCampWorkCompleteOp(state, op);
+            if (res.ok) {
+                recomputeCampDerived(state.camp, config, campCtx);
+            }
+            return res;
+        }
         if (op.op === 'combat-report') {
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
             // 战后统一消耗战前热餐 Buff、战术包消耗品与战斗中用掉的急救药品
@@ -515,6 +558,13 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             const step = applyClockOp(state.clock, op);
             if (!step.ok) return step;
             state.clock = step.clock;
+            ensureLotsDurability(state.camp);
+            // 同步推进实时作业队列与左上角未知威胁倒计时（与现实时间流逝完全等价！）
+            advanceWorkQueueBySlots(state, step.advanced);
+            if (getCampUnlockStatus(state).unlocked) {
+                ensureActiveThreat(state, { sessionId });
+                tickThreatCountdown(state, step.advanced);
+            }
             // 若主角正在外带队探险，时间推进时留守据点的特质 NPC 会主动判断并处理活跃突发事件
             settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
             for (const settledDay of step.crossedDays) {
@@ -586,6 +636,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         milestones: { fullMoonCleared: false, fullMoonDay: null, fullMoonSummary: null, endlessWavesSpawned: [] },
         expeditions: { byId: {}, ops: [] },
         events: createInitialEventsState(),
+        threat: createInitialThreatState(),
         chronicles: createInitialChroniclesState(),
         combatLedger: { reports: [], panelEntries: [] },
         statsLedger: { entries: [] },
@@ -671,6 +722,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         const turnExpReturnTags = [];
         const turnChronicleTags = [];
         const turnEventResolveTags = [];
+        const turnClueTags = [];
 
         for (const tag of tags) {
             const record = { ...tag, turnId: entry.turnId, ordinal: entry.ordinal, phase: 'body-tag' };
@@ -697,6 +749,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 else if (tag.kind === 'exp-return') turnExpReturnTags.push(record);
                 else if (tag.kind === 'chronicle') turnChronicleTags.push(record);
                 else if (tag.kind === 'event-resolve') turnEventResolveTags.push(record);
+                else if (tag.kind === 'clue') turnClueTags.push(record);
             }
             state.bodyTags.push(record);
         }
@@ -772,6 +825,17 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             }
             if (turnEventResolveTags.length) {
                 applyBodyEventResolveTags(state, turnEventResolveTags);
+            }
+            if (turnClueTags.length) {
+                if (getCampUnlockStatus(state).unlocked) ensureActiveThreat(state, { sessionId });
+                for (const ct of turnClueTags) {
+                    const [rawChannel, rawText, rawSource] = ct.parts || [];
+                    const ch = ['npc-chat', 'igs-event', 'expedition', 'recon'].includes(rawChannel) ? rawChannel : 'igs-event';
+                    const txt = rawText || rawChannel || '';
+                    if (txt) {
+                        applyThreatClueOp(state, { channel: ch, text: txt, sourceName: rawSource || '剧情线索' });
+                    }
+                }
             }
             let expReturnChronicleId = '';
             if (turnExpReturnTags.length) {

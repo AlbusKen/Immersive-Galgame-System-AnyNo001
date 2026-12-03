@@ -588,6 +588,7 @@ export function buildSurvivalCombatSetup({
     campDefense = null,
     battleBuff = null,
     tacticalBag = null,
+    tacticalPackage = null,
     cornerstones = [],
     protagonist = null,
     heroLedgerView = null,
@@ -740,11 +741,11 @@ export function buildSurvivalCombatSetup({
         energy: heroEnergy,
         draw: heroDraw,
         speed,
-        deck: heroDeck,
-        catalog: heroCatalog,
+        deck: [...heroDeck],
+        catalog: { ...heroCatalog },
         ...(heroAttributePolicy ? { attributePolicy: heroAttributePolicy } : {}),
         ...(heroSkill ? { heroSkill } : {}),
-        passives: heroPassives,
+        passives: [...heroPassives],
     };
 
     const foeUnits = buildEnemySquad({
@@ -754,6 +755,96 @@ export function buildSurvivalCombatSetup({
         allyCount: allyBindings.length,
         enemyList,
     });
+
+    // M1 深度战斗筹码接入（备战情报优势 vs 一无所知伏击大劣势）
+    if (tacticalPackage && typeof tacticalPackage === 'object') {
+        if (tacticalPackage.mode === 'advantage') {
+            for (const card of Array.isArray(tacticalPackage.bonusTrumpCards) ? tacticalPackage.bonusTrumpCards : []) {
+                if (!card?.id) continue;
+                heroUnit.catalog[card.id] = { ...card };
+                heroUnit.deck.unshift(card.id);
+            }
+            for (const p of Array.isArray(tacticalPackage.playerStartPassives) ? tacticalPackage.playerStartPassives : []) {
+                if (p) heroUnit.passives.push({ ...p });
+            }
+            const pStatusEffects = [];
+            for (const [st, stacks] of Object.entries(tacticalPackage.playerStartStatuses || {})) {
+                if (Number(stacks) > 0) pStatusEffects.push({ op: 'status', status: st, stacks: Number(stacks), target: 'self' });
+            }
+            for (const [st, stacks] of Object.entries(tacticalPackage.enemyStartStatuses || {})) {
+                if (Number(stacks) > 0) pStatusEffects.push({ op: 'status', status: st, stacks: Number(stacks), target: 'all-enemies' });
+            }
+            if (pStatusEffects.length) {
+                heroUnit.passives.push({
+                    id: 'tact_prep_opening_advantage',
+                    name: '天罗地网·战前布置',
+                    trigger: 'battle-start',
+                    effects: pStatusEffects,
+                });
+            }
+            if (Number(tacticalPackage.enemyCountDelta) < 0 && foeUnits.length > 1) {
+                foeUnits.pop();
+            }
+            const hpPctLoss = Math.max(0, Math.min(0.35, Number(tacticalPackage.enemyStartHpPctLoss) || 0));
+            if (hpPctLoss > 0) {
+                for (const foe of foeUnits) {
+                    const dmg = Math.round((Number(foe.maxHp) || 30) * hpPctLoss);
+                    foe.hp = Math.max(8, (Number(foe.hp) || foe.maxHp) - dmg);
+                }
+            }
+        } else if (tacticalPackage.mode === 'disadvantage') {
+            // 一无所知大劣势：首回合减费、开局易伤、牌库塞入干扰废牌、敌方伏击狂暴！
+            for (const card of Array.isArray(tacticalPackage.hazardCurseCards) ? tacticalPackage.hazardCurseCards : []) {
+                if (!card?.id) continue;
+                heroUnit.catalog[card.id] = { ...card };
+                heroUnit.deck.push(card.id);
+            }
+            const ambushHeroEffects = [];
+            for (const [st, stacks] of Object.entries(tacticalPackage.playerStartStatuses || {})) {
+                if (Number(stacks) > 0) ambushHeroEffects.push({ op: 'status', status: st, stacks: Number(stacks), target: 'self' });
+            }
+            if (Number(tacticalPackage.startEnergyDelta) < 0) {
+                heroUnit.energy = Math.max(2, (Number(heroUnit.energy) || 3) + Number(tacticalPackage.startEnergyDelta));
+            }
+            if (ambushHeroEffects.length) {
+                heroUnit.passives.push({
+                    id: 'tact_blind_ambush_shock',
+                    name: '措手不及·伏击劣势',
+                    trigger: 'battle-start',
+                    effects: ambushHeroEffects,
+                });
+            }
+            const foeAmbushEffects = [];
+            if (Number(tacticalPackage.enemyStartStatuses?.strength) > 0) {
+                foeAmbushEffects.push({ op: 'status', status: 'strength', stacks: Number(tacticalPackage.enemyStartStatuses.strength), target: 'self' });
+            }
+            if (Number(tacticalPackage.enemyStartStatuses?.block) > 0) {
+                foeAmbushEffects.push({ op: 'block', amount: Number(tacticalPackage.enemyStartStatuses.block), target: 'self' });
+            }
+            if (foeAmbushEffects.length) {
+                for (const foe of foeUnits) {
+                    foe.passives = [...(foe.passives || []), {
+                        id: 'foe_ambush_surge',
+                        name: '突袭先手',
+                        trigger: 'battle-start',
+                        effects: foeAmbushEffects,
+                    }];
+                }
+            }
+            if (Number(tacticalPackage.enemyCountDelta) > 0 && foeUnits.length < 4) {
+                foeUnits.push(buildSingleEnemyUnit({
+                    id: `foe_${foeUnits.length + 1}`,
+                    name: '闻声扑来的游荡腐尸',
+                    hp: Math.round(22 + (Number(enemyThreat) || 18) * 0.7),
+                    baseDmg: 5 + (Number(enemyThreat) || 18) * 0.18,
+                    speed: 92,
+                    tier: 'normal',
+                    isBeast: true,
+                    isBoss: false,
+                }));
+            }
+        }
+    }
 
     const usableMeds = Math.min(3, Math.max(0, Math.floor(Number(medsAvailable) || 0)));
     const tacticalItems = buildTacticalCombatItems(tacticalBag);
@@ -830,13 +921,17 @@ export function buildSurvivalCombatSetup({
         vitals,
     };
 
+    const openingLine = tacticalPackage?.bannerTitle
+        ? `${tacticalPackage.bannerTitle}：${tacticalPackage.bannerDetail || ''}`
+        : (kind === 'raid' ? '守住据点，一个也别放进来！' : '保持警戒，准备迎敌！');
+
     const start = {
-        encounter: title,
+        encounter: tacticalPackage?.bannerTitle ? `${tacticalPackage.bannerTitle}` : title,
         tier: topTier,
         allies: allyBindings.map((a) => a.unit.name),
         enemies: startEnemies,
         lines: [
-            { character: heroName, phase: 'open', text: kind === 'raid' ? '守住据点，一个也别放进来！' : '保持警戒，准备迎敌！' },
+            { character: heroName, phase: 'open', text: openingLine },
             { character: foeUnits[0]?.name || enemyName, phase: 'open', text: '把物资交出来，不然别想活着离开！' },
         ],
     };

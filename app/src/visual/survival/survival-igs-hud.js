@@ -133,6 +133,125 @@ const HUD_CSS = `
   gap: 6px;
   flex-shrink: 0;
 }
+#${IGS_HUD_ROOT_ID} .igs-sh-event-dock {
+  pointer-events: auto;
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--igs-dialog-h, 178px) + 26px);
+  transform: translateX(-50%);
+  width: min(740px, calc(100vw - 36px));
+  padding: 14px 16px;
+  border: 1px solid rgba(238, 234, 224, 0.28);
+  border-left: 3px solid #c86336;
+  background: rgba(12, 11, 10, 0.92);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.86);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-event-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid rgba(238, 234, 224, 0.14);
+  padding-bottom: 7px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-event-title {
+  font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #eeeae0;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-event-hint {
+  font-size: 11px;
+  color: #b7aa94;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn {
+  text-align: left;
+  padding: 9px 11px;
+  border: 1px solid rgba(238, 234, 224, 0.24);
+  background: rgba(26, 24, 21, 0.9);
+  color: #eeeae0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn:hover {
+  border-color: #df8a57;
+  background: rgba(44, 34, 26, 0.95);
+  transform: translateY(-1px);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn[data-adv="1"] {
+  border-color: rgba(232, 174, 88, 0.72);
+  border-left: 3px solid #e8ae58;
+  background: rgba(46, 36, 20, 0.92);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f3ede0;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-adv-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(232, 174, 88, 0.22);
+  color: #f3c474;
+  border: 1px solid rgba(232, 174, 88, 0.45);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #b8aea0;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-custom-input {
+  flex: 1 1 auto;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid rgba(238, 234, 224, 0.26);
+  background: rgba(8, 8, 7, 0.92);
+  color: #eeeae0;
+  font-size: 12px;
+  outline: none;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-custom-input:focus {
+  border-color: #df8a57;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border: 1px solid rgba(238, 234, 224, 0.22);
+  background: rgba(28, 26, 23, 0.92);
+  color: #eeeae0;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip[data-kind="clue"] {
+  border-color: rgba(232, 174, 88, 0.65);
+  color: #f4c878;
+}
 @keyframes igsShPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
 @keyframes igsShScan { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
 #${IGS_HUD_ROOT_ID} .igs-sh-modal-backdrop {
@@ -402,6 +521,8 @@ export function createSurvivalIgsHud({
     let establishBanner = null;
     let prologuePending = null;
     let turnPending = null;
+    let eventStageOverlay = null;
+    let readerIsLastPage = true;
     let autoJumpTimer = null;
     let observer = null;
     let offSource = null;
@@ -555,7 +676,8 @@ export function createSurvivalIgsHud({
                 removeToolbarSlot();
             }
 
-            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen);
+            const showEventDock = Boolean(eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage);
+            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || showEventDock);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -663,6 +785,42 @@ export function createSurvivalIgsHud({
               </div>
             </div>
           ` : ''}
+          ${showEventDock && eventStageOverlay?.mode === 'opening' ? `
+            <div class="igs-sh-event-dock" data-sh-event-dock="opening">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">◆ 营地事件决断 · ${escapeHtml(eventStageOverlay.title || '营地事件')}</div>
+                <div class="igs-sh-event-hint">选定或自定义发送后即刻返回据点处理，等待期可照常经营</div>
+              </div>
+              <div class="igs-sh-choices">
+                ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => `
+                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}">
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">情报/备战优势</span>' : ''}</div>
+                    ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
+                  </button>
+                `).join('')}
+              </div>
+              <div class="igs-sh-custom-row">
+                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="都不满意？直接写下你的自定义处置方案，发送后立刻回据点推进…" maxlength="260">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">自定义处置 →</button>
+              </div>
+            </div>
+          ` : ''}
+          ${showEventDock && eventStageOverlay?.mode === 'outcome' ? `
+            <div class="igs-sh-event-dock" data-sh-event-dock="outcome">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">★ 结局结算回执 · ${escapeHtml(eventStageOverlay.title || '营地事件')}</div>
+                <div class="igs-sh-event-hint">本次处置已由主AI结算归档</div>
+              </div>
+              <div class="igs-sh-settle-list">
+                ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
+                    ? eventStageOverlay.settlementLines.map((ln) => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')
+                    : '<span class="igs-sh-settle-chip">事态已尘埃落定，已记入营地编年史</span>')}
+              </div>
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">确认结果并返回据点</button>
+              </div>
+            </div>
+          ` : ''}
         `;
             }
             if (el.innerHTML !== nextHtml) {
@@ -702,6 +860,7 @@ export function createSurvivalIgsHud({
         if (action === 'go-camp') {
             if (autoJumpTimer != null) { clearTimeout(autoJumpTimer); autoJumpTimer = null; }
             establishBanner = null;
+            eventStageOverlay = null;
             const ov = getActiveOverlay();
             if (ov && !isEmbeddedOverlay(ov) && typeof onCloseReader === 'function') {
                 await onCloseReader();
@@ -749,6 +908,39 @@ export function createSurvivalIgsHud({
             if (typeof onCloseReader === 'function') await onCloseReader();
             if (typeof onOpenCampMain === 'function') await onOpenCampMain({ primaryMode: true });
             render();
+            return;
+        }
+        if (action === 'pick-event-choice') {
+            const idx = Number(btn.getAttribute('data-choice-idx'));
+            const choice = eventStageOverlay?.choices?.[idx] || null;
+            const fn = eventStageOverlay?.onSubmitAction;
+            if (choice && typeof fn === 'function') {
+                eventStageOverlay = null;
+                render();
+                await fn({ kind: 'choice', choiceId: choice.id, label: choice.label, desc: choice.desc, text: choice.label });
+            }
+            return;
+        }
+        if (action === 'submit-event-custom') {
+            const inputEl = root?.querySelector('[data-sh-event-custom="1"]');
+            const customText = String(inputEl?.value || '').trim();
+            if (!customText) {
+                try { inputEl?.focus?.(); } catch { /* ignore */ }
+                return;
+            }
+            const fn = eventStageOverlay?.onSubmitAction;
+            if (typeof fn === 'function') {
+                eventStageOverlay = null;
+                render();
+                await fn({ kind: 'custom', choiceId: 'custom', label: customText.slice(0, 24), desc: '', text: customText });
+            }
+            return;
+        }
+        if (action === 'confirm-event-outcome') {
+            const fn = eventStageOverlay?.onConfirmOutcome;
+            eventStageOverlay = null;
+            render();
+            if (typeof fn === 'function') await fn();
             return;
         }
         if (action === 'retry-prologue') {
@@ -878,16 +1070,34 @@ export function createSurvivalIgsHud({
         return { ok: true, pending: Boolean(turnPending) };
     }
 
+    function setEventStageOverlay(next) {
+        eventStageOverlay = next && typeof next === 'object' ? { ...next } : null;
+        if (eventStageOverlay) readerIsLastPage = true;
+        render();
+        return { ok: true, active: Boolean(eventStageOverlay) };
+    }
+
+    function setReaderLastPage(flag) {
+        const nextVal = Boolean(flag);
+        if (readerIsLastPage === nextVal) return;
+        readerIsLastPage = nextVal;
+        if (eventStageOverlay) render();
+    }
+
     return {
         refresh,
         setProloguePending,
         setTurnPending,
+        setEventStageOverlay,
+        setReaderLastPage,
+        getEventStageOverlay: () => eventStageOverlay,
         destroy,
         getState: () => ({
-            visible: Boolean(prologuePending || turnPending || establishBanner || establishModalOpen),
+            visible: Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || eventStageOverlay),
             established: wasEstablished,
             prologuePending: Boolean(prologuePending),
             turnPending: Boolean(turnPending),
+            eventStageActive: Boolean(eventStageOverlay),
         }),
     };
 }

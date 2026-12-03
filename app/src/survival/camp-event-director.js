@@ -304,7 +304,10 @@ export function buildDirectorPromptMessages({
         return `- ${s.name}（${s.roleTitle || '幸存者'}，好感${s.dims?.好感 ?? 0}，信任${s.dims?.信任 ?? 0}${wounds}${quest}）`;
     });
 
-    const nextRaid = (state?.raids?.queue || []).find((r) => r && (r.status === 'scheduled' || r.status === 'pending'));
+    const pendingRaids = Object.values(state?.raids?.byId || {})
+        .filter((r) => r && (r.status === 'scheduled' || r.status === 'pending' || r.status === 'in-combat'))
+        .sort((a, b) => (Number(a.day) || 0) - (Number(b.day) || 0));
+    const nextRaid = pendingRaids[0] || null;
     const raidLine = nextRaid ? `下波来袭：第${nextRaid.day}天「${nextRaid.title}」(威胁${nextRaid.effectiveStrength || nextRaid.strength || 18})` : '暂无近期来袭';
 
     const recalled = recallCampMemories({
@@ -645,6 +648,107 @@ export function createCampEventDirector({
         notify();
     }
 
+    // M1 AI 动态世界导演：定期结合当前营地实况、伤亡与编年史，动态生成下一波压境未知威胁（线索总量 1~9 动态定标）
+    let threatInFlight = false;
+    async function generateDynamicThreatPlan({ state, config = null, acuTableData = null } = {}) {
+        if (!enabled || !secondaryLlm || typeof secondaryLlm.request !== 'function' || !state?.camp) {
+            return { ok: false, reason: 'director-unavailable' };
+        }
+        if (threatInFlight) return { ok: false, reason: 'threat-plan-in-flight' };
+        const day = Number(state.clock?.day) || 1;
+        const camp = state.camp;
+        const builtNames = Object.values(camp.lots || {})
+            .filter((l) => l && l.building)
+            .map((l) => `${l.label || l.id}(耐久${Math.round(Number(l.durability) || 100)}%)`);
+        const presentNames = listPresentNpcs(state).map((s) => `${s.name}(${s.roleTitle || '成员'})`);
+        const pastTitles = (state.threat?.history || []).slice(-6).map((h) => h.title).filter(Boolean);
+        const recalled = recallCampMemories({
+            mode: 'event',
+            queryText: '丧尸 变异兽 酸雨 寒潮 掠夺 围墙 伤势 失火 危机',
+            state,
+            config,
+            stateChronicles: state?.chronicles || [],
+            acuRecords: extractAcuChroniclesFromTables(acuTableData),
+            limit: 4,
+        });
+
+        const messages = [
+            {
+                role: 'system',
+                content: [
+                    '你是硬核末日生存游戏的「动态世界导演」。请结合当前据点处境，秘密编排下一波即将压境的未知危机（丧尸/特殊感染者、变异兽群、酸雨/毒雾、极寒寒潮、掠夺者或营内急患）。',
+                    '强硬规则：',
+                    '1. archetype 必须取自：acid_rain / deep_freeze / zombie_horde / mutant_beasts / raider_ambush / camp_hazard。',
+                    '2. maxIntel 必须按威胁体量动态定在 1~9 之间：小型突发 1~2，常规压境 3~5，重大尸潮/变异领主/总攻 6~9！',
+                    '3. countdownSlots 取 4~14（1 天 = 4 时段；大危机给更多准备窗口）。',
+                    '4. counterIds 从以下精确挑 2~3 个最契合的反制项：acid_tarps / charcoal_filter / hearth_bellows / thermal_curtains / silent_lockdown / flame_barrels / beast_traps_bait / spotlight_torches / gasmask_serum / cellar_stash。',
+                    '5. clueBank 提供 3~9 条循序渐进的侦查/闲聊线索（先给模糊征兆，再点出威胁类型与攻击目标，最后揭示致命弱点），数量尽量贴合 maxIntel。',
+                    '6. 直接输出严格 JSON，不要任何解释。模板：',
+                    '{"archetype":"mutant_beasts","title":"16字内危机真名","omen":"40字内完全不剧透真名的环境异常征兆","targetLabel":"盯上的设施/区域","severity":24,"maxIntel":4,"countdownSlots":8,"isCombatThreat":true,"counterIds":["beast_traps_bait","spotlight_torches"],"weaknessText":"50字内弱点与反制思路","clueBank":[{"channel":"npc-chat","text":"线索1"},{"channel":"recon","text":"线索2"},{"channel":"igs-event","text":"线索3"}]}',
+                ].join('\n'),
+            },
+            {
+                role: 'user',
+                content: [
+                    `第 ${day} 天｜据点「${camp.name || '避难所'}」｜士气 ${camp.morale ?? 60}｜防御 ${camp.defense ?? 0}`,
+                    `现有建筑：${builtNames.join('、') || '仅火塘'}`,
+                    `在营成员：${presentNames.join('、') || '主角独行'}`,
+                    pastTitles.length ? `已历危机（避免雷同）：${pastTitles.join('、')}` : '',
+                    recalled.promptBlock || '',
+                ].filter(Boolean).join('\n'),
+            },
+        ];
+
+        const presetName = typeof getPresetName === 'function' ? String(getPresetName() || '').trim() : '';
+        threatInFlight = true;
+        try {
+            const res = await secondaryLlm.request({ messages }, {
+                presetName,
+                leaseKey: 'camp-world-director-threat',
+            });
+            const rawText = String(typeof res === 'string' ? res : (res?.text || res?.content || '')).trim();
+            const parsed = extractDirectorJson(rawText);
+            if (!parsed || typeof parsed !== 'object' || !parsed.archetype || !parsed.title) {
+                return { ok: false, reason: 'threat-json-invalid' };
+            }
+            const validArch = ['acid_rain', 'deep_freeze', 'zombie_horde', 'mutant_beasts', 'raider_ambush', 'camp_hazard'].includes(parsed.archetype)
+                ? parsed.archetype
+                : 'mutant_beasts';
+            const maxIntel = clampInt(parsed.maxIntel, 1, 9, 3);
+            const countdownSlots = clampInt(parsed.countdownSlots, 4, 16, 4 + maxIntel);
+            const severity = clampInt(parsed.severity, 12, 55, 22);
+            const clueBank = (Array.isArray(parsed.clueBank) ? parsed.clueBank : [])
+                .slice(0, 9)
+                .map((c, idx) => ({
+                    channel: ['npc-chat', 'recon', 'igs-event', 'expedition'].includes(c?.channel) ? c.channel : (['npc-chat', 'recon', 'igs-event', 'expedition'][idx % 4]),
+                    text: cleanText(c?.text || '', 180),
+                }))
+                .filter((c) => c.text);
+            const op = {
+                v: 1,
+                op: 'threat-plan',
+                threatId: `thr_ai_d${day}_${Date.now().toString(36).slice(-4)}`,
+                archetype: validArch,
+                title: cleanText(parsed.title, 48),
+                omen: cleanText(parsed.omen || '远处传来难以名状的异动……', 160),
+                targetLabel: cleanText(parsed.targetLabel || '营地外环与关键设施', 64),
+                severity,
+                maxIntel,
+                countdownSlots,
+                isCombatThreat: Boolean(parsed.isCombatThreat),
+                counterIds: Array.isArray(parsed.counterIds) ? parsed.counterIds.slice(0, 4).map(String) : undefined,
+                weaknessText: cleanText(parsed.weaknessText || '', 180),
+                clueBank: clueBank.length ? clueBank : undefined,
+                aiGenerated: true,
+            };
+            return { ok: true, op };
+        } catch (err) {
+            return { ok: false, reason: 'threat-director-threw', message: String(err?.message || err) };
+        } finally {
+            threatInFlight = false;
+        }
+    }
+
     return {
         isEnabled: () => enabled,
         setEnabled,
@@ -652,6 +756,7 @@ export function createCampEventDirector({
         shouldPrefetch,
         maybePrefetch,
         consumeReadyEvent,
+        generateDynamicThreatPlan,
         subscribe,
         reset,
     };

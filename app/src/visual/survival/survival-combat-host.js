@@ -261,6 +261,8 @@ export function createSurvivalCombatHost({
         campDefense = null,
         battleBuff = null,
         tacticalBag = null,
+        tacticalPackage = null,
+        threatId = null,
         cornerstones = [],
         playerName = '主角',
         playerSurvivor = null,
@@ -310,6 +312,7 @@ export function createSurvivalCombatHost({
             campDefense,
             battleBuff,
             tacticalBag,
+            tacticalPackage,
             cornerstones,
             protagonist,
             heroLedgerView,
@@ -328,6 +331,15 @@ export function createSurvivalCombatHost({
                 if (draftsStore && typeof draftsStore.enqueueOp === 'function' && scope) {
                     const enq = await draftsStore.enqueueOp(scope, reportOp, { source: 'survival-combat-frontend' });
                     if (enq && enq.ok === false) return enq;
+                    if (threatId) {
+                        const threatOp = {
+                            v: 1,
+                            op: 'threat-resolve',
+                            threatId: String(threatId),
+                            mode: reportOp.outcome === 'victory' ? 'combat-victory' : 'combat-defeat',
+                        };
+                        await draftsStore.enqueueOp(scope, threatOp, { source: 'survival-combat-threat-resolve' }).catch(() => {});
+                    }
                 }
                 if (combatOutbox && typeof combatOutbox.write === 'function') {
                     try {

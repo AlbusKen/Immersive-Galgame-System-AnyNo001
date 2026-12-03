@@ -169,7 +169,7 @@ export function createCampNpcInteraction({
         return getThread(t.survivorId);
     }
 
-    function buildPrompt(thread, { playerText, survivorProfile = {}, narrativeFields = null, recalledChroniclesPrompt = '' } = {}) {
+    function buildPrompt(thread, { playerText, survivorProfile = {}, narrativeFields = null, recalledChroniclesPrompt = '', threatCluePrompt = '' } = {}) {
         const campBrief = typeof getCampSummary === 'function' ? String(getCampSummary() || '').trim() : '';
         const historyLines = thread.messages.slice(-6).map((m) => `${m.role === 'user' ? '营长' : thread.survivorName}：${m.text}`).join('\n');
         const narrativeText = narrativeFields && typeof narrativeFields === 'object'
@@ -185,6 +185,7 @@ export function createCampNpcInteraction({
             narrativeText ? `人物档案：${narrativeText}` : '',
             campBrief ? `营地近况：${campBrief}` : '',
             String(recalledChroniclesPrompt || '').trim(),
+            String(threatCluePrompt || '').trim(),
             '要求：保持末日废土氛围，用自然简洁的中文回复（120-260字），只扮演该角色，不要推进主线探索或越权更改资源；严禁输出任何 XML 闭合标签。若情绪有明显波动，可在末尾附带一条 [surv:favor|姓名|微涨/上升/微降|简短原因]。',
         ].filter(Boolean).join('\n');
 
@@ -202,6 +203,8 @@ export function createCampNpcInteraction({
         survivorProfile = {},
         narrativeFields = null,
         recalledChroniclesPrompt = '',
+        threatCluePrompt = '',
+        onThreatClueUnlocked = null,
         onChronicleRecorded = null,
         max_tokens = 2048,
     } = {}) {
@@ -227,7 +230,7 @@ export function createCampNpcInteraction({
         thread.lastError = null;
         notify(id);
 
-        const prompt = buildPrompt(thread, { playerText: text, survivorProfile, narrativeFields, recalledChroniclesPrompt });
+        const prompt = buildPrompt(thread, { playerText: text, survivorProfile, narrativeFields, recalledChroniclesPrompt, threatCluePrompt });
         const presetName = typeof getPresetName === 'function' ? String(getPresetName() || '').trim() : '';
 
         let res;
@@ -260,7 +263,9 @@ export function createCampNpcInteraction({
         }
 
         const extractedFavor = parseBodySurvivalTags(replyText).filter((t) => t.kind === 'favor');
+        const clueTagMatched = /\[clue:unlock\]/i.test(replyText);
         const cleanReply = replyText
+            .replace(/\[clue:unlock\]/gi, '')
             .replace(/\[surv:[a-z0-9_-]+\|[^\]]*\]/gi, '')
             .replace(/<\/?surv(?::[a-z0-9_-]+)?[^>]*>/gi, '')
             .replace(/\s{2,}/g, ' ')
@@ -278,6 +283,16 @@ export function createCampNpcInteraction({
         thread.phase = 'ready-unread';
         thread.lastError = null;
         notify(id);
+
+        if (clueTagMatched && typeof onThreatClueUnlocked === 'function') {
+            try {
+                await onThreatClueUnlocked({
+                    survivorId: id,
+                    survivorName: thread.survivorName,
+                    reply: cleanReply || replyText,
+                });
+            } catch { /* ignore */ }
+        }
 
         if (typeof onChronicleRecorded === 'function') {
             try {

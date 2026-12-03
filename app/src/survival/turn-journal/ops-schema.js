@@ -383,6 +383,70 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'threat-plan': {
+        allowed: [
+            'v', 'op', 'threatId', 'archetype', 'title', 'omen', 'targetLabel', 'targetLots',
+            'severity', 'maxIntel', 'countdownSlots', 'counterIds', 'weaknessText', 'isCombatThreat',
+            'clueBank', 'aiGenerated',
+        ],
+        validate(raw) {
+            if (!isNonEmptyString(raw.threatId, 64)) return 'threatId';
+            if (!['acid_rain', 'deep_freeze', 'zombie_horde', 'mutant_beasts', 'raider_ambush', 'camp_hazard'].includes(raw.archetype)) return 'archetype';
+            if (!isNonEmptyString(raw.title, 64)) return 'title';
+            if (!isOptionalString(raw.omen, 200)) return 'omen';
+            if (!isOptionalString(raw.targetLabel, 80)) return 'targetLabel';
+            if (raw.targetLots !== undefined && !isStringArray(raw.targetLots, { min: 0, max: 6 })) return 'targetLots';
+            if (raw.severity !== undefined && !isPosInt(raw.severity, 1, 100)) return 'severity';
+            if (raw.maxIntel !== undefined && !isPosInt(raw.maxIntel, 1, 9)) return 'maxIntel';
+            if (raw.countdownSlots !== undefined && !isPosInt(raw.countdownSlots, 1, 32)) return 'countdownSlots';
+            if (raw.counterIds !== undefined && !isStringArray(raw.counterIds, { min: 0, max: 6 })) return 'counterIds';
+            if (!isOptionalString(raw.weaknessText, 240)) return 'weaknessText';
+            if (raw.isCombatThreat !== undefined && typeof raw.isCombatThreat !== 'boolean') return 'isCombatThreat';
+            if (raw.aiGenerated !== undefined && typeof raw.aiGenerated !== 'boolean') return 'aiGenerated';
+            if (raw.clueBank !== undefined) {
+                if (!Array.isArray(raw.clueBank) || raw.clueBank.length > 9) return 'clueBank';
+                for (const c of raw.clueBank) {
+                    if (!isPlainObject(c) || !isNonEmptyString(c.text, 220)) return 'clueBank';
+                }
+            }
+            return null;
+        },
+    },
+    'threat-clue': {
+        allowed: ['v', 'op', 'threatId', 'channel', 'text', 'sourceName'],
+        validate(raw) {
+            if (raw.threatId !== undefined && !isNonEmptyString(raw.threatId, 64)) return 'threatId';
+            if (!['npc-chat', 'igs-event', 'expedition', 'recon'].includes(raw.channel)) return 'channel';
+            if (!isOptionalString(raw.text, 220)) return 'text';
+            if (!isOptionalString(raw.sourceName, 48)) return 'sourceName';
+            return null;
+        },
+    },
+    'threat-resolve': {
+        allowed: ['v', 'op', 'threatId', 'mode'],
+        validate(raw) {
+            if (raw.threatId !== undefined && !isNonEmptyString(raw.threatId, 64)) return 'threatId';
+            if (raw.mode !== undefined && !['check', 'combat-victory', 'combat-defeat'].includes(raw.mode)) return 'mode';
+            return null;
+        },
+    },
+    'camp-work-start': {
+        allowed: ['v', 'op', 'kind', 'targetId', 'jobId', 'actorName'],
+        validate(raw) {
+            if (!['prep', 'repair', 'recon'].includes(raw.kind)) return 'kind';
+            if (!isNonEmptyString(raw.targetId, 64)) return 'targetId';
+            if (raw.jobId !== undefined && !isNonEmptyString(raw.jobId, 80)) return 'jobId';
+            if (!isOptionalString(raw.actorName, 40)) return 'actorName';
+            return null;
+        },
+    },
+    'camp-work-complete': {
+        allowed: ['v', 'op', 'jobId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.jobId, 80)) return 'jobId';
+            return null;
+        },
+    },
 });
 
 export const SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
