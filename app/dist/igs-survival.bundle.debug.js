@@ -1325,14 +1325,14 @@ function bootstrapIGS(options = {}) {
         const outcomeModal = {
             kind: linkedEv?.kind || 'event',
             title: cur.title || linkedEv?.title || '营地事件',
-            badgeLabel: parsed.badgeLabel || '动态推演落定',
+            badgeLabel: parsed.badgeLabel || '处置落定',
             badgeTone: parsed.tone || 'good',
-            subtitle: `自定义行动 · ${String(action?.text || action?.label || '').trim().slice(0, 36)}`,
+            subtitle: `决断 · ${String(action?.text || action?.label || '').trim().slice(0, 36)}`,
             imageUrl: art.url,
             imagePosition: art.focalPos,
             outcomeText: parsed.outcomeText,
             detailLines,
-            chips: chips.length ? chips : [{ label: '现场处置已尘埃落定', tone: 'good' }],
+            chips: chips.length ? chips : [{ label: '事态已落定', tone: 'good' }],
         };
         presentEventOutcomeModal(outcomeModal);
         return { ok: true, mode: 'custom-secondary', outcomeModal, event: cur };
@@ -1449,7 +1449,7 @@ function bootstrapIGS(options = {}) {
                 title: cur.title || linkedEv?.title || '营地事件',
                 badgeLabel,
                 badgeTone,
-                subtitle: `预选决断 · ${preset.label}`,
+                subtitle: `决断 · ${preset.label}`,
                 imageUrl: art.url,
                 imagePosition: art.focalPos,
                 outcomeText,
@@ -1480,8 +1480,8 @@ function bootstrapIGS(options = {}) {
         try { await campPanel?.refresh?.(); } catch { /* ignore */ }
         try {
             globalObject?.toastr?.info?.(
-                `主角正在按你的方案现场处置「${cur.title}」，AI 动态推演完成后将自动弹出结果报告…`,
-                '自定义行动推演中',
+                `正在现场处置「${cur.title}」…`,
+                '现场处置',
             );
         } catch { /* ignore */ }
 
@@ -1532,10 +1532,10 @@ function bootstrapIGS(options = {}) {
                         return secFallback;
                     }
                 }
-                const errMsg = res?.guidance || res?.message || res?.reason || '主AI 结算请求未完成';
+                const errMsg = res?.guidance || res?.message || res?.reason || '现场处置未能完成';
                 campEventRunner.markOutcomeError({ eventId: cur.eventId, error: errMsg });
                 try { await campPanel?.refresh?.(); } catch { /* ignore */ }
-                try { globalObject?.toastr?.error?.(errMsg, '动态推演中断'); } catch { /* ignore */ }
+                try { globalObject?.toastr?.error?.(errMsg, '现场处置中断'); } catch { /* ignore */ }
                 return res || { ok: false, reason: 'outcome-submit-failed' };
             }
             const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
@@ -1579,14 +1579,14 @@ function bootstrapIGS(options = {}) {
             const outcomeModal = {
                 kind: linkedEv?.kind || 'event',
                 title: cur.title || linkedEv?.title || '营地事件',
-                badgeLabel: '动态推演落定',
+                badgeLabel: '处置落定',
                 badgeTone: hasBadOnly ? 'accent' : 'good',
-                subtitle: `自定义行动 · ${String(action.text || action.label || '').trim().slice(0, 36)}`,
+                subtitle: `决断 · ${String(action.text || action.label || '').trim().slice(0, 36)}`,
                 imageUrl: art.url,
                 imagePosition: art.focalPos,
                 outcomeText: narrative,
                 detailLines,
-                chips: chips.length ? chips : [{ label: '现场处置已尘埃落定', tone: 'good' }],
+                chips: chips.length ? chips : [{ label: '事态已落定', tone: 'good' }],
                 storyOutcomeOrdinal: outcomeOrdinal,
                 immersiveEventId: cur.eventId,
             };
@@ -1689,7 +1689,7 @@ function bootstrapIGS(options = {}) {
                     return {
                         ok: false,
                         reason: 'commit-prepared-turn-failed',
-                        message: '预生成事件开篇回写入链失败，请稍后重试',
+                        message: '现场展开受阻，请稍后重试',
                     };
                 }
             }
@@ -122130,7 +122130,7 @@ function parseCustomEventSecondaryResult(rawText, { event = null, actionText = '
         const inferred = parsePresetEffectsSpec(fallbackProse, { allowFreeTextInfer: true, campResources });
         return {
             ok: true,
-            badgeLabel: '动态推演落定',
+            badgeLabel: '处置落定',
             tone: 'good',
             outcomeText: fallbackProse,
             effects: Object.keys(inferred.effects || {}).length ? inferred.effects : { morale: 1 },
@@ -122171,7 +122171,7 @@ function parseCustomEventSecondaryResult(rawText, { event = null, actionText = '
         effects.morale = parsed.tone === 'bad' ? -1 : 1;
     }
 
-    const badgeLabel = cleanText(parsed.badgeLabel || '动态推演落定', 12) || '动态推演落定';
+    const badgeLabel = cleanText(parsed.badgeLabel || '处置落定', 12) || '处置落定';
     const tone = ['good', 'accent', 'bad'].includes(String(parsed.tone || '').toLowerCase())
         ? String(parsed.tone).toLowerCase()
         : (morale < 0 ? 'accent' : 'good');
@@ -122255,7 +122255,7 @@ function createCampEventRunner({
                 } else if (current.phase === 'processing') {
                     current.phase = 'error';
                     current.retryStage = 'outcome';
-                    current.lastError = '页面刷新中断了上次结算请求，点击即可用原方案重试。';
+                    current.lastError = '上次现场处置中断，可继续重试。';
                 }
             }
         } catch {
@@ -122548,14 +122548,14 @@ function createCampEventRunner({
         return getState();
     }
 
-    function markOutcomeError({ eventId, error = '主AI处理中断' } = {}) {
+    function markOutcomeError({ eventId, error = '现场处置中断' } = {}) {
         const scopeKey = ensureLoaded();
         if (!current || (eventId && current.eventId !== eventId)) return null;
         current = {
             ...current,
             phase: 'error',
             retryStage: 'outcome',
-            lastError: String(error || '主AI处理中断').slice(0, 160),
+            lastError: String(error || '现场处置中断').slice(0, 160),
             updatedAt: Date.now(),
         };
         persist(scopeKey);
@@ -129875,7 +129875,6 @@ function createSurvivalIgsHud({
             <div class="igs-sh-event-dock" data-sh-event-dock="opening">
               <div class="igs-sh-event-head">
                 <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
-                <span class="igs-sh-event-hint">预选项即时弹窗结算 · 自定义由 AI 动态推演</span>
               </div>
               <div class="igs-sh-choices">
                 ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => {
@@ -129893,14 +129892,14 @@ function createSurvivalIgsHud({
                         : '';
                     return `
                   <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}" ${canAfford ? '' : 'disabled'}>
-                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : '（物资不足）'}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : ' · 物资不足'}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
                     ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
                   </button>
                 `;
                 }).join('')}
               </div>
               <div class="igs-sh-custom-row">
-                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的自定义决断（AI 动态推演）…" maxlength="260">
+                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
                 <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
               </div>
             </div>
@@ -172035,7 +172034,7 @@ function createCampPanel({
             if (res.ok) {
                 const updatedEv = lastView?.preview?.events?.byId?.[eventId];
                 if (updatedEv?.status === 'ignored') {
-                    showToast(evBefore?.kind === 'npc_visit' ? '已改日再聊（无好感损耗）' : '无人主动接手该事件，营地局势产生变动', 'info');
+                    showToast(evBefore?.kind === 'npc_visit' ? '已改日再聊' : '无人接手，营地局势生变', 'info');
                 }
             }
             return;
@@ -172097,7 +172096,7 @@ function createCampPanel({
             if (typeof onSubmitCustomEventAction === 'function') {
                 void Promise.resolve(onSubmitCustomEventAction({ event: ev, text: customText })).catch(() => {});
             } else {
-                showToast('当前未启用 AI 动态处置接口', 'bad');
+                showToast('眼下暂无法现场处置', 'bad');
             }
             return;
         }
@@ -172190,7 +172189,7 @@ function createCampPanel({
                 if (!openRes || openRes.ok !== false) {
                     return;
                 }
-                showToast(openRes.message || '预生成开篇入链失败，改为现场推进…', 'bad');
+                showToast(openRes.message || '正在赶往现场…', 'bad');
             }
 
             const evLabel = ev.badgeLabel || ev.title || '营地事件';
@@ -173188,7 +173187,7 @@ function createCampPanel({
             const lotId = target.getAttribute('data-lot-id');
             const buildingId = target.getAttribute('data-building-id');
             const name = target.getAttribute('data-building-name') || buildingId;
-            const res = await enqueueCampOp({ v: 1, op: 'build-start', lotId, buildingId }, `已立项：${name}（请指派施工人手开工走表）`);
+            const res = await enqueueCampOp({ v: 1, op: 'build-start', lotId, buildingId }, `已立项：${name}`);
             if (res.ok) {
                 const pos = resolveLotMapCoords(lotId, lastView?.preview?.camp);
                 if (pos) roaming.nudgeActorToward({ actorId: 'lead', targetX: pos.x, targetY: Math.min(82, pos.y + 6), bubble: `开工！建${name}` });
@@ -173201,7 +173200,7 @@ function createCampPanel({
                 || lastView?.preview?.camp?.lots?.[lotId]?.building?.buildingId;
             const nextLevel = Number(target.getAttribute('data-next-level'))
                 || ((lastView?.preview?.camp?.lots?.[lotId]?.building?.level || 1) + 1);
-            const res = await enqueueCampOp({ v: 1, op: 'build-upgrade', lotId, buildingId, level: nextLevel }, '已开始扩建（指派施工人手即开始走表）');
+            const res = await enqueueCampOp({ v: 1, op: 'build-upgrade', lotId, buildingId, level: nextLevel }, '已开始扩建');
             if (res.ok) {
                 const pos = resolveLotMapCoords(lotId, lastView?.preview?.camp);
                 if (pos) roaming.nudgeActorToward({ actorId: 'lead', targetX: pos.x, targetY: Math.min(82, pos.y + 6), bubble: '扩建施工！' });
@@ -173406,8 +173405,8 @@ function createCampPanel({
             const buildRemText = liveBuildTask
                 ? `${buildPct}% · 剩 ${liveBuildTask.liveRemainingText}`
                 : (activeWorkers.length > 0
-                    ? `${buildPct}% · 施工走表中`
-                    : '待派工 · 指派后即开始走表');
+                    ? `${buildPct}% · 施工中`
+                    : '待派工');
             blocks.push(`
               <div class="igs-camp-section">
                 ${lotHeader}
@@ -173907,10 +173906,9 @@ function createCampPanel({
                     </div>
                     ${exp.questTitle ? `<div class="igs-camp-reason" style="color:#f0cf92;">★ 任务目标：${escapeHtml(exp.questTitle)}${exp.victimName ? `（${escapeHtml(exp.victimName)}）` : ''}</div>` : ''}
                     ${exp.mode === 'led' ? `
-                      <div class="igs-camp-reason">基地时间随探险剧情推进；须在剧情中决断返营后小队方可归队。</div>
                       <div class="igs-camp-kv-row">
-                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(exp.expId)}">${hasStoryEncounter ? '⚔ 进入剧情遭遇 →' : (uiSt.needsCommand ? '⚡ 小队需要指挥 →' : '进入探险剧情现场 →')}</button>
-                        <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="exp-emergency-retreat" data-exp-id="${escapeHtml(exp.expId)}" title="放弃本次未竟探索，强行撤回营地并恢复常规运作">紧急撤回营地</button>
+                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(exp.expId)}">${hasStoryEncounter ? '⚔ 剧情遭遇 →' : (uiSt.needsCommand ? '⚡ 需要指挥 →' : '进入现场 →')}</button>
+                        <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="exp-emergency-retreat" data-exp-id="${escapeHtml(exp.expId)}">紧急撤回</button>
                       </div>
                     ` : `
                       <div class="igs-camp-kv-row">
@@ -174258,8 +174256,8 @@ function createCampPanel({
                     ${menuOpen ? renderActionMenuHtml(s) : ''}
                   ` : (s.id === 'lead' && !isOut && s.status !== 'dead' ? `
                     <div class="igs-camp-kv-row igs-camp-surv-actions">
-                      ${needsRest ? `<button type="button" class="igs-camp-btn" data-variant="${vitalTier.id === 'exhausted' || vitalTier.id === 'collapsed' ? 'primary' : ''}" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="lead" data-action-kind="rest" ${restedToday ? 'disabled' : ''}>${restedToday ? '今日已休整' : '原地小憩（恢复体力/精力）'}</button>` : ''}
-                      ${hasWounds ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="lead" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" ${medCount < 1 ? 'disabled' : ''}>包扎伤势（耗 药品×1）</button>` : ''}
+                      ${needsRest ? `<button type="button" class="igs-camp-btn" data-variant="${vitalTier.id === 'exhausted' || vitalTier.id === 'collapsed' ? 'primary' : ''}" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="lead" data-action-kind="rest" ${restedToday ? 'disabled' : ''}>${restedToday ? '今日已休整' : '原地小憩'}</button>` : ''}
+                      ${hasWounds ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="lead" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" ${medCount < 1 ? 'disabled' : ''}>包扎伤势 · 药1</button>` : ''}
                     </div>
                   ` : '')}
                 </div>
@@ -174501,7 +174499,7 @@ function createCampPanel({
 
         const handleBtnLabel = leadAway
             ? (leadBusyLock?.kind === 'expedition' ? '主角外出中' : '主角忙碌中')
-            : (pregenReady ? '⚡ 亲自处理（秒进剧情）→' : (pregenBusy ? '亲自处理（准备中…）→' : '进入剧情亲自处理 →'));
+            : (pregenReady ? '⚡ 亲赴现场 →' : (pregenBusy ? '亲赴现场…' : '亲赴现场 →'));
         const customDraft = eventCustomDraftById.get(ev.id) || '';
         const customRowHtml = typeof onSubmitCustomEventAction === 'function'
             ? `
@@ -174512,7 +174510,7 @@ function createCampPanel({
                     data-camp-event-custom-input="1"
                     data-event-id="${escapeHtml(ev.id)}"
                     value="${escapeHtml(customDraft)}"
-                    placeholder="或者输入自定义动作（由 AI 动态推演结果并弹窗）…"
+                    placeholder="或者写下你的处置…"
                     maxlength="240"
                     ${leadAway ? 'disabled' : ''}
                   />
@@ -174523,7 +174521,7 @@ function createCampPanel({
                     data-camp-action="resolve-special-event-custom"
                     data-event-id="${escapeHtml(ev.id)}"
                     ${leadAway ? 'disabled' : ''}
-                  >AI 动态处理</button>
+                  >亲自处置</button>
                 </div>
               `
             : '';
@@ -175151,7 +175149,7 @@ function createCampPanel({
               <div class="igs-threat-card">
                 <div style="font-size:12px;color:#c8bfb1;line-height:1.5;">营地眼下暂未挂起追查案件。若察觉异状，可立刻派人摸排起底。</div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
-                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="faint_radio_sos">追踪求救电波（可救同伴）</button>
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="faint_radio_sos">追踪求救电波</button>
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="predator_blood_trail">追查夜袭血迹</button>
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="stolen_antibiotics">追查失窃药品</button>
                   ${livingNonLeadCount >= 2 ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="missing_child">搜寻走失同伴</button>' : ''}
@@ -175775,9 +175773,9 @@ function createCampPanel({
 
         const urgentAlertBits = [];
         if (activeRaidsList.length > 0 && activeDrawer !== 'edicts') {
-            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-camp-action="open-drawer" data-drawer="edicts">! 袭击警报 · ${escapeHtml(activeRaidsList[0].title || '敌袭临近')}（点击布防）</button>`);
+            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-camp-action="open-drawer" data-drawer="edicts">! 袭击警报 · ${escapeHtml(activeRaidsList[0].title || '敌袭临近')}</button>`);
         } else if (activeIncidentsList.length > 0 && activeDrawer !== 'edicts') {
-            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-camp-action="open-drawer" data-drawer="edicts">! 营地危机 · 点击处置</button>`);
+            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-camp-action="open-drawer" data-drawer="edicts">! 营地危机</button>`);
         }
         if (unassignedProjectLot && activeDrawer !== 'lot') {
             urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-tone="warn" data-camp-action="open-drawer" data-drawer="lot" data-lot-id="${escapeHtml(unassignedProjectLot.id)}">施工缺人 · ${escapeHtml(unassignedProjectLot.label || unassignedProjectLot.id)}</button>`);
@@ -175991,7 +175989,7 @@ function createCampPanel({
               </div>
               <div class="igs-camp-header-actions">
                 ${leadAway
-                    ? `<span class="igs-camp-tag" data-tone="accent" title="主角带队探险期间，基地时间随探险剧情自动推进">⏱ 随探险推进</span>`
+                    ? `<span class="igs-camp-tag" data-tone="accent">⏱ 探险中</span>`
                     : `
                       <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="clock-advance" data-steps="1" data-reason="营地休整">休整 +6h</button>
                       <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日">结束今日 (+${dayRemainHours}h)</button>
@@ -177213,18 +177211,18 @@ function renderRingMapHtml({
         let modeAttr = '';
         let icon = ev.kind === 'urgent' ? '!' : '◆';
         let label = shortName;
-        let titleAttr = isLeadAway ? `${ev.title || shortName}（外出中）` : (ev.title || shortName);
+        let titleAttr = isLeadAway ? `${ev.title || shortName} · 外出中` : (ev.title || shortName);
         if (isOutcomeReady) {
             actionAttr = 'open-immersive-event';
             modeAttr = ' data-mode="outcome"';
             icon = '★';
             label = `处理完毕 · ${shortName}`;
-            titleAttr = `处理完毕，点击进入剧情阅读「${ev.title || shortName}」结局与结算`;
+            titleAttr = `「${ev.title || shortName}」已处理完毕`;
         } else if (isImError) {
             actionAttr = 'retry-immersive-event';
             icon = '!';
-            label = `中断重试 · ${shortName}`;
-            titleAttr = evImState?.lastError || '处理中断，点击用原方案重试';
+            label = `重试 · ${shortName}`;
+            titleAttr = evImState?.lastError || '现场处置中断';
         } else if (lockedBusy) {
             actionAttr = '';
             icon = '▶';
@@ -177232,10 +177230,8 @@ function renderRingMapHtml({
             titleAttr = `正在现场处理：${ev.title || shortName}`;
         } else if (isPregenReady) {
             icon = '⚡';
-            label = `${shortName} · 秒进`;
-            titleAttr = isLeadAway
-                ? `${ev.title || shortName}（剧情已就绪，待主角返营后秒进）`
-                : `${ev.title || shortName}（剧情已预生成就绪，点击可秒进沉浸剧情或快速抉择）`;
+            label = shortName;
+            titleAttr = ev.title || shortName;
         }
         return `
           <button
@@ -177342,10 +177338,10 @@ function renderRingMapHtml({
                 data-mode="opening"
                 data-im-phase="opening-ready"
                 style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
-                title="点击进入 IGS 沉浸体验：${escapeHtml(immersiveEvent.title)}"
+                title="${escapeHtml(immersiveEvent.title)}"
               >
-                <span class="igs-iso-event-dot" aria-hidden="true">◆</span>
-                <span>${escapeHtml(shortLbl)} · 进剧情</span>
+                <span class="igs-iso-event-dot" aria-hidden="true">⚡</span>
+                <span>${escapeHtml(shortLbl)}</span>
               </button>
             `;
         } else if (phase === 'processing') {
@@ -177355,10 +177351,10 @@ function renderRingMapHtml({
                 data-im-phase="processing"
                 data-handling="1"
                 style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
-                title="主角正在处理：${escapeHtml(immersiveEvent.chosenAction?.label || shortLbl)}（等待期可照常经营据点）"
+                title="正在现场处理：${escapeHtml(immersiveEvent.chosenAction?.label || shortLbl)}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">▶</span>
-                <span>主角处理中 · ${escapeHtml(shortLbl)}</span>
+                <span>处理中 · ${escapeHtml(shortLbl)}</span>
               </div>
             `;
         } else if (phase === 'outcome-ready') {
@@ -177370,7 +177366,7 @@ function renderRingMapHtml({
                 data-mode="outcome"
                 data-im-phase="outcome-ready"
                 style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
-                title="处理完毕，点击进入 IGS 阅读结局与结算回执"
+                title="「${escapeHtml(immersiveEvent.title || shortLbl)}」已处理完毕"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">★</span>
                 <span>处理完毕 · ${escapeHtml(shortLbl)}</span>
@@ -177384,10 +177380,10 @@ function renderRingMapHtml({
                 data-camp-action="retry-immersive-event"
                 data-im-phase="error"
                 style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
-                title="${escapeHtml(immersiveEvent.lastError || '处理中断，点击用原方案重试')}"
+                title="${escapeHtml(immersiveEvent.lastError || '现场处置中断')}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">!</span>
-                <span>中断重试 · ${escapeHtml(shortLbl)}</span>
+                <span>重试 · ${escapeHtml(shortLbl)}</span>
               </button>
             `;
         }

@@ -1219,7 +1219,8 @@ test('Ahead-of-time pool previewOnly staging, preferReady deployment, and dedupl
     const bubbleCount = (mapHtml.match(/class="igs-iso-event-bubble/g) || []).length;
     assert.equal(bubbleCount, 1, 'linked event must render exactly ONE map bubble with zero duplication');
     assert.match(mapHtml, /data-pregen-ready="1"/, 'pregen-ready bubble exposes ready attribute');
-    assert.match(mapHtml, /帆布血印 · 秒进/, 'pregen-ready bubble displays instant-entry cue');
+    assert.match(mapHtml, /⚡[\s\S]*?帆布血印/, 'pregen-ready bubble displays clean diegetic ready cue without meta jargon');
+    assert.equal(mapHtml.includes('秒进'), false, 'camp map must stay free of meta jargon like 秒进');
     assert.equal(mapHtml.includes('<svg'), false, 'zero inline SVG in camp map');
 
     // 5. 玩家点击秒进回写入链后 markOpeningCommitted 清除临时 body 并锁定真实 ordinal
@@ -1432,8 +1433,12 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     const bubbleBtn = dom.window.document.querySelector(`[data-camp-action="open-special-event"][data-event-id="${activeEv.id}"]`);
     assert.ok(bubbleBtn, 'active special event bubble exists on camp map');
     bubbleBtn.click();
+    const evModalEl = dom.window.document.querySelector('[data-camp-event-modal="1"]');
+    assert.ok(evModalEl, 'camp special event modal opens cleanly');
+    assert.equal(/(?:AI|秒进|推演|预选项|弹窗)/.test(evModalEl.textContent || ''), false, 'camp special event modal stays free of meta/explanatory copy');
     const customInput = dom.window.document.querySelector('[data-camp-event-custom-input="1"]');
     assert.ok(customInput, 'camp special event modal provides custom action input');
+    assert.equal(/(?:AI|推演|弹窗)/.test(customInput.getAttribute('placeholder') || ''), false, 'custom input placeholder stays diegetic');
     customInput.value = '拉响防空警报假装援军抵达';
     customInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     dom.window.document.querySelector('[data-camp-action="resolve-special-event-custom"]')?.click();
@@ -1456,6 +1461,8 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
         onSubmitAction: async (act) => { hudSubmittedChoice = act; return { ok: true }; },
     });
     hud.setReaderLastPage(true, { messageId: 1 });
+    const dockEl = dom.window.document.querySelector('#igs-overlay #igs-survival-event-dock-slot');
+    assert.equal(/(?:AI|秒进|推演|预选项|弹窗)/.test(dockEl?.innerHTML || ''), false, 'IGS event dock stays free of meta/explanatory copy');
     dom.window.document.querySelector('#igs-overlay #igs-survival-event-dock-slot [data-sh-action="pick-event-choice"]')?.click();
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(hudSubmittedChoice?.kind, 'choice');

@@ -625,7 +625,7 @@ export function parseCustomEventSecondaryResult(rawText, { event = null, actionT
         const inferred = parsePresetEffectsSpec(fallbackProse, { allowFreeTextInfer: true, campResources });
         return {
             ok: true,
-            badgeLabel: '动态推演落定',
+            badgeLabel: '处置落定',
             tone: 'good',
             outcomeText: fallbackProse,
             effects: Object.keys(inferred.effects || {}).length ? inferred.effects : { morale: 1 },
@@ -666,7 +666,7 @@ export function parseCustomEventSecondaryResult(rawText, { event = null, actionT
         effects.morale = parsed.tone === 'bad' ? -1 : 1;
     }
 
-    const badgeLabel = cleanText(parsed.badgeLabel || '动态推演落定', 12) || '动态推演落定';
+    const badgeLabel = cleanText(parsed.badgeLabel || '处置落定', 12) || '处置落定';
     const tone = ['good', 'accent', 'bad'].includes(String(parsed.tone || '').toLowerCase())
         ? String(parsed.tone).toLowerCase()
         : (morale < 0 ? 'accent' : 'good');
@@ -750,7 +750,7 @@ export function createCampEventRunner({
                 } else if (current.phase === 'processing') {
                     current.phase = 'error';
                     current.retryStage = 'outcome';
-                    current.lastError = '页面刷新中断了上次结算请求，点击即可用原方案重试。';
+                    current.lastError = '上次现场处置中断，可继续重试。';
                 }
             }
         } catch {
@@ -1043,14 +1043,14 @@ export function createCampEventRunner({
         return getState();
     }
 
-    function markOutcomeError({ eventId, error = '主AI处理中断' } = {}) {
+    function markOutcomeError({ eventId, error = '现场处置中断' } = {}) {
         const scopeKey = ensureLoaded();
         if (!current || (eventId && current.eventId !== eventId)) return null;
         current = {
             ...current,
             phase: 'error',
             retryStage: 'outcome',
-            lastError: String(error || '主AI处理中断').slice(0, 160),
+            lastError: String(error || '现场处置中断').slice(0, 160),
             updatedAt: Date.now(),
         };
         persist(scopeKey);

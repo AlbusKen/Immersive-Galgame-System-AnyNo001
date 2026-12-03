@@ -911,7 +911,6 @@ export function createSurvivalIgsHud({
             <div class="igs-sh-event-dock" data-sh-event-dock="opening">
               <div class="igs-sh-event-head">
                 <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
-                <span class="igs-sh-event-hint">预选项即时弹窗结算 · 自定义由 AI 动态推演</span>
               </div>
               <div class="igs-sh-choices">
                 ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => {
@@ -929,14 +928,14 @@ export function createSurvivalIgsHud({
                         : '';
                     return `
                   <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}" ${canAfford ? '' : 'disabled'}>
-                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : '（物资不足）'}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : ' · 物资不足'}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
                     ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
                   </button>
                 `;
                 }).join('')}
               </div>
               <div class="igs-sh-custom-row">
-                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的自定义决断（AI 动态推演）…" maxlength="260">
+                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
                 <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
               </div>
             </div>

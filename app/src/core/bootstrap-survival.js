@@ -1292,14 +1292,14 @@ export function bootstrapIGS(options = {}) {
         const outcomeModal = {
             kind: linkedEv?.kind || 'event',
             title: cur.title || linkedEv?.title || '营地事件',
-            badgeLabel: parsed.badgeLabel || '动态推演落定',
+            badgeLabel: parsed.badgeLabel || '处置落定',
             badgeTone: parsed.tone || 'good',
-            subtitle: `自定义行动 · ${String(action?.text || action?.label || '').trim().slice(0, 36)}`,
+            subtitle: `决断 · ${String(action?.text || action?.label || '').trim().slice(0, 36)}`,
             imageUrl: art.url,
             imagePosition: art.focalPos,
             outcomeText: parsed.outcomeText,
             detailLines,
-            chips: chips.length ? chips : [{ label: '现场处置已尘埃落定', tone: 'good' }],
+            chips: chips.length ? chips : [{ label: '事态已落定', tone: 'good' }],
         };
         presentEventOutcomeModal(outcomeModal);
         return { ok: true, mode: 'custom-secondary', outcomeModal, event: cur };
@@ -1416,7 +1416,7 @@ export function bootstrapIGS(options = {}) {
                 title: cur.title || linkedEv?.title || '营地事件',
                 badgeLabel,
                 badgeTone,
-                subtitle: `预选决断 · ${preset.label}`,
+                subtitle: `决断 · ${preset.label}`,
                 imageUrl: art.url,
                 imagePosition: art.focalPos,
                 outcomeText,
@@ -1447,8 +1447,8 @@ export function bootstrapIGS(options = {}) {
         try { await campPanel?.refresh?.(); } catch { /* ignore */ }
         try {
             globalObject?.toastr?.info?.(
-                `主角正在按你的方案现场处置「${cur.title}」，AI 动态推演完成后将自动弹出结果报告…`,
-                '自定义行动推演中',
+                `正在现场处置「${cur.title}」…`,
+                '现场处置',
             );
         } catch { /* ignore */ }
 
@@ -1499,10 +1499,10 @@ export function bootstrapIGS(options = {}) {
                         return secFallback;
                     }
                 }
-                const errMsg = res?.guidance || res?.message || res?.reason || '主AI 结算请求未完成';
+                const errMsg = res?.guidance || res?.message || res?.reason || '现场处置未能完成';
                 campEventRunner.markOutcomeError({ eventId: cur.eventId, error: errMsg });
                 try { await campPanel?.refresh?.(); } catch { /* ignore */ }
-                try { globalObject?.toastr?.error?.(errMsg, '动态推演中断'); } catch { /* ignore */ }
+                try { globalObject?.toastr?.error?.(errMsg, '现场处置中断'); } catch { /* ignore */ }
                 return res || { ok: false, reason: 'outcome-submit-failed' };
             }
             const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
@@ -1546,14 +1546,14 @@ export function bootstrapIGS(options = {}) {
             const outcomeModal = {
                 kind: linkedEv?.kind || 'event',
                 title: cur.title || linkedEv?.title || '营地事件',
-                badgeLabel: '动态推演落定',
+                badgeLabel: '处置落定',
                 badgeTone: hasBadOnly ? 'accent' : 'good',
-                subtitle: `自定义行动 · ${String(action.text || action.label || '').trim().slice(0, 36)}`,
+                subtitle: `决断 · ${String(action.text || action.label || '').trim().slice(0, 36)}`,
                 imageUrl: art.url,
                 imagePosition: art.focalPos,
                 outcomeText: narrative,
                 detailLines,
-                chips: chips.length ? chips : [{ label: '现场处置已尘埃落定', tone: 'good' }],
+                chips: chips.length ? chips : [{ label: '事态已落定', tone: 'good' }],
                 storyOutcomeOrdinal: outcomeOrdinal,
                 immersiveEventId: cur.eventId,
             };
@@ -1656,7 +1656,7 @@ export function bootstrapIGS(options = {}) {
                     return {
                         ok: false,
                         reason: 'commit-prepared-turn-failed',
-                        message: '预生成事件开篇回写入链失败，请稍后重试',
+                        message: '现场展开受阻，请稍后重试',
                     };
                 }
             }

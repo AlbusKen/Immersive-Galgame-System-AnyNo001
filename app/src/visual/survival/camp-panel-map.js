@@ -552,18 +552,18 @@ export function renderRingMapHtml({
         let modeAttr = '';
         let icon = ev.kind === 'urgent' ? '!' : '◆';
         let label = shortName;
-        let titleAttr = isLeadAway ? `${ev.title || shortName}（外出中）` : (ev.title || shortName);
+        let titleAttr = isLeadAway ? `${ev.title || shortName} · 外出中` : (ev.title || shortName);
         if (isOutcomeReady) {
             actionAttr = 'open-immersive-event';
             modeAttr = ' data-mode="outcome"';
             icon = '★';
             label = `处理完毕 · ${shortName}`;
-            titleAttr = `处理完毕，点击进入剧情阅读「${ev.title || shortName}」结局与结算`;
+            titleAttr = `「${ev.title || shortName}」已处理完毕`;
         } else if (isImError) {
             actionAttr = 'retry-immersive-event';
             icon = '!';
-            label = `中断重试 · ${shortName}`;
-            titleAttr = evImState?.lastError || '处理中断，点击用原方案重试';
+            label = `重试 · ${shortName}`;
+            titleAttr = evImState?.lastError || '现场处置中断';
         } else if (lockedBusy) {
             actionAttr = '';
             icon = '▶';
@@ -571,10 +571,8 @@ export function renderRingMapHtml({
             titleAttr = `正在现场处理：${ev.title || shortName}`;
         } else if (isPregenReady) {
             icon = '⚡';
-            label = `${shortName} · 秒进`;
-            titleAttr = isLeadAway
-                ? `${ev.title || shortName}（剧情已就绪，待主角返营后秒进）`
-                : `${ev.title || shortName}（剧情已预生成就绪，点击可秒进沉浸剧情或快速抉择）`;
+            label = shortName;
+            titleAttr = ev.title || shortName;
         }
         return `
           <button
@@ -681,10 +679,10 @@ export function renderRingMapHtml({
                 data-mode="opening"
                 data-im-phase="opening-ready"
                 style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
-                title="点击进入 IGS 沉浸体验：${escapeHtml(immersiveEvent.title)}"
+                title="${escapeHtml(immersiveEvent.title)}"
               >
-                <span class="igs-iso-event-dot" aria-hidden="true">◆</span>
-                <span>${escapeHtml(shortLbl)} · 进剧情</span>
+                <span class="igs-iso-event-dot" aria-hidden="true">⚡</span>
+                <span>${escapeHtml(shortLbl)}</span>
               </button>
             `;
         } else if (phase === 'processing') {
@@ -694,10 +692,10 @@ export function renderRingMapHtml({
                 data-im-phase="processing"
                 data-handling="1"
                 style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
-                title="主角正在处理：${escapeHtml(immersiveEvent.chosenAction?.label || shortLbl)}（等待期可照常经营据点）"
+                title="正在现场处理：${escapeHtml(immersiveEvent.chosenAction?.label || shortLbl)}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">▶</span>
-                <span>主角处理中 · ${escapeHtml(shortLbl)}</span>
+                <span>处理中 · ${escapeHtml(shortLbl)}</span>
               </div>
             `;
         } else if (phase === 'outcome-ready') {
@@ -709,7 +707,7 @@ export function renderRingMapHtml({
                 data-mode="outcome"
                 data-im-phase="outcome-ready"
                 style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
-                title="处理完毕，点击进入 IGS 阅读结局与结算回执"
+                title="「${escapeHtml(immersiveEvent.title || shortLbl)}」已处理完毕"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">★</span>
                 <span>处理完毕 · ${escapeHtml(shortLbl)}</span>
@@ -723,10 +721,10 @@ export function renderRingMapHtml({
                 data-camp-action="retry-immersive-event"
                 data-im-phase="error"
                 style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
-                title="${escapeHtml(immersiveEvent.lastError || '处理中断，点击用原方案重试')}"
+                title="${escapeHtml(immersiveEvent.lastError || '现场处置中断')}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">!</span>
-                <span>中断重试 · ${escapeHtml(shortLbl)}</span>
+                <span>重试 · ${escapeHtml(shortLbl)}</span>
               </button>
             `;
         }
