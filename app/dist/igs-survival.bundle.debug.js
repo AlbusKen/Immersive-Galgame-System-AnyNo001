@@ -112569,18 +112569,18 @@ const ZONE_BIOME_PRESETS = Object.freeze({
         oilArtKey: 'isoTerrain',
         oilNightArtKey: 'isoTerrainNight',
         deskArtKey: 'deskMapBg',
-        walkBounds: { minX: 18, maxX: 82, minY: 28, maxY: 78 },
+        walkBounds: { minX: 16, maxX: 86, minY: 22, maxY: 82 },
         waypoints: [
-            { id: 'plaza-s', x: 50, y: 60 },
-            { id: 'plaza-e', x: 61, y: 50 },
-            { id: 'plaza-w', x: 40, y: 50 },
-            { id: 'plaza-n', x: 52, y: 41 },
-            { id: 'gate-road', x: 63, y: 40 },
-            { id: 'path-nw', x: 41, y: 42 },
-            { id: 'path-se', x: 59, y: 58 },
-            { id: 'path-sw', x: 42, y: 58 },
-            { id: 'kiln-front', x: 37, y: 46 },
-            { id: 'south-yard', x: 53, y: 63 },
+            { id: 'plaza-s', x: 51, y: 61 },
+            { id: 'plaza-e', x: 63, y: 50 },
+            { id: 'plaza-w', x: 38, y: 50 },
+            { id: 'plaza-n', x: 50, y: 37 },
+            { id: 'north-walk', x: 50, y: 26 },
+            { id: 'east-plank', x: 76, y: 49 },
+            { id: 'west-plank', x: 25, y: 49 },
+            { id: 'south-plank', x: 52, y: 74 },
+            { id: 'ne-boardwalk', x: 64, y: 31 },
+            { id: 'se-boardwalk', x: 78, y: 72 },
         ],
         lotCoordsOil: [
             { xPct: 33, yPct: 44 },
@@ -112756,10 +112756,10 @@ const BUILTIN_ZONE_CATALOG = Object.freeze([
         description: '火塘与旧砖窑所在的内庭，营地生活与议事中心。',
         expandCost: null,
         portals: [
-            { toZoneId: 'wasteland_gate', edge: 'north', x: 64, y: 19, spawnX: 50, spawnY: 76 },
-            { toZoneId: 'farm_slope', edge: 'east', x: 89, y: 50, spawnX: 16, spawnY: 52 },
-            { toZoneId: 'outer_wall', edge: 'south', x: 50, y: 85, spawnX: 50, spawnY: 24 },
-            { toZoneId: 'west_scrapyard', edge: 'west', x: 11, y: 52, spawnX: 83, spawnY: 52 },
+            { toZoneId: 'wasteland_gate', edge: 'north', x: 49, y: 14, spawnX: 50, spawnY: 76 },
+            { toZoneId: 'farm_slope', edge: 'east', x: 91, y: 49, spawnX: 16, spawnY: 52 },
+            { toZoneId: 'outer_wall', edge: 'south', x: 52, y: 88, spawnX: 50, spawnY: 24 },
+            { toZoneId: 'west_scrapyard', edge: 'west', x: 10, y: 49, spawnX: 83, spawnY: 52 },
         ],
         zoneLots: [], // 直接沿用 config.lots（lot-core / lot-1a..2b）
     },
@@ -113036,6 +113036,18 @@ function syncZonesWithCampState(state) {
         if (tpl.description) rec.description = tpl.description;
         if (Array.isArray(tpl.zoneLots) && tpl.zoneLots.length) {
             rec.zoneLots = tpl.zoneLots.map((l) => ({ ...l }));
+        }
+        if (Array.isArray(tpl.portals) && tpl.portals.length && Array.isArray(rec.portals)) {
+            const tplPortalByTo = new Map(tpl.portals.map((p) => [p.toZoneId, p]));
+            for (const p of rec.portals) {
+                const tp = tplPortalByTo.get(p?.toZoneId);
+                if (tp) {
+                    p.x = tp.x;
+                    p.y = tp.y;
+                    p.spawnX = tp.spawnX;
+                    p.spawnY = tp.spawnY;
+                }
+            }
         }
         if (tpl.defaultUnlocked) rec.unlocked = true;
         if (!rec.unlocked && tpl.autoUnlockRule) {
@@ -173757,26 +173769,26 @@ function toRomanLevel(lv) {
     return n === 1 ? 'Ⅰ' : (n === 2 ? 'Ⅱ' : (n === 3 ? 'Ⅲ' : `Lv.${n}`));
 }
 
-// 新版宽视角油画旧砖窑庭院（1376×768）精准坐标表（开阔中庭，相邻间距 >= 20%，彻底杜绝误触遮挡）
+// 新版人居生活化旧砖窑庭院（1376×768）精准坐标表（锚定中央红砖广场与四周石砌分区地基，零重叠且饱满聚气）
 const OIL_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 50.5, yPct: 51.0 },
-    'lot-1b': { xPct: 56.0, yPct: 28.0 },
-    'lot-1a': { xPct: 74.5, yPct: 42.0 },
-    'lot-1d': { xPct: 73.0, yPct: 64.0 },
-    'lot-2b': { xPct: 50.5, yPct: 73.5 },
-    'lot-2a': { xPct: 28.0, yPct: 66.5 },
-    'lot-1c': { xPct: 25.5, yPct: 46.5 },
+    'lot-core': { xPct: 50.5, yPct: 49.5 },
+    'lot-1b': { xPct: 58.5, yPct: 22.8 },
+    'lot-1a': { xPct: 75.0, yPct: 36.8 },
+    'lot-1d': { xPct: 74.8, yPct: 61.0 },
+    'lot-2a': { xPct: 60.5, yPct: 74.2 },
+    'lot-2b': { xPct: 38.8, yPct: 74.2 },
+    'lot-1c': { xPct: 33.2, yPct: 38.8 },
 });
 
-// 新版宽视角牛皮纸布防图与油画 100% 对齐坐标表
+// 新版牛皮纸布防图与油画 100% 像素对齐坐标表
 const DESK_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 50.5, yPct: 51.0 },
-    'lot-1b': { xPct: 56.0, yPct: 28.0 },
-    'lot-1a': { xPct: 74.5, yPct: 42.0 },
-    'lot-1d': { xPct: 73.0, yPct: 64.0 },
-    'lot-2b': { xPct: 50.5, yPct: 73.5 },
-    'lot-2a': { xPct: 28.0, yPct: 66.5 },
-    'lot-1c': { xPct: 25.5, yPct: 46.5 },
+    'lot-core': { xPct: 50.5, yPct: 49.5 },
+    'lot-1b': { xPct: 58.5, yPct: 22.8 },
+    'lot-1a': { xPct: 75.0, yPct: 36.8 },
+    'lot-1d': { xPct: 74.8, yPct: 61.0 },
+    'lot-2a': { xPct: 60.5, yPct: 74.2 },
+    'lot-2b': { xPct: 38.8, yPct: 74.2 },
+    'lot-1c': { xPct: 33.2, yPct: 38.8 },
 });
 
 // 保留原有 computeRingLayout 导出以兼容单测与自定义环图需求
@@ -174144,9 +174156,9 @@ function renderRingMapHtml({
 
         let widthPct;
         if (isDesk) {
-            widthPct = isEmpty ? 5.6 : (isLocked ? 6.6 : (kind === 'hearth' ? 9.8 : 8.8));
+            widthPct = isEmpty ? 6.2 : (isLocked ? 7.0 : (kind === 'hearth' ? 11.4 : 10.2));
         } else {
-            widthPct = isEmpty ? 6.2 : (isLocked ? 9.5 : (kind === 'hearth' ? 12.8 : (kind === 'watchtower' ? 11.8 : 11.2)));
+            widthPct = isEmpty ? 6.8 : (isLocked ? 10.4 : (kind === 'hearth' ? 15.2 : (kind === 'watchtower' ? 14.4 : 13.6)));
         }
         const nodeZ = isSelected ? 90 : zIndex;
         return `
@@ -176675,6 +176687,20 @@ const CAMP_PANEL_CSS = `
   aspect-ratio: 1 / 1;
   align-items: center;
   justify-content: center;
+  position: relative;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="oil"] .igs-painterly-lot-node[data-empty="0"][data-locked="0"] .igs-painterly-model-stage::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 9%;
+  width: 78%;
+  height: 24%;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(10, 7, 5, 0.56) 0%, rgba(10, 7, 5, 0.24) 52%, transparent 78%);
+  pointer-events: none;
+  z-index: 0;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-lot-node[data-empty="1"] .igs-painterly-model-stage {
   aspect-ratio: 1.9 / 1;
@@ -176684,6 +176710,8 @@ const CAMP_PANEL_CSS = `
   height: 100%;
   max-width: none !important;
   object-fit: contain;
+  position: relative;
+  z-index: 1;
   filter: none;
   transition: transform 0.22s ease, filter 0.24s ease;
 }

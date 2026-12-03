@@ -51,18 +51,18 @@ export const ZONE_BIOME_PRESETS = Object.freeze({
         oilArtKey: 'isoTerrain',
         oilNightArtKey: 'isoTerrainNight',
         deskArtKey: 'deskMapBg',
-        walkBounds: { minX: 18, maxX: 82, minY: 28, maxY: 78 },
+        walkBounds: { minX: 16, maxX: 86, minY: 22, maxY: 82 },
         waypoints: [
-            { id: 'plaza-s', x: 50, y: 60 },
-            { id: 'plaza-e', x: 61, y: 50 },
-            { id: 'plaza-w', x: 40, y: 50 },
-            { id: 'plaza-n', x: 52, y: 41 },
-            { id: 'gate-road', x: 63, y: 40 },
-            { id: 'path-nw', x: 41, y: 42 },
-            { id: 'path-se', x: 59, y: 58 },
-            { id: 'path-sw', x: 42, y: 58 },
-            { id: 'kiln-front', x: 37, y: 46 },
-            { id: 'south-yard', x: 53, y: 63 },
+            { id: 'plaza-s', x: 51, y: 61 },
+            { id: 'plaza-e', x: 63, y: 50 },
+            { id: 'plaza-w', x: 38, y: 50 },
+            { id: 'plaza-n', x: 50, y: 37 },
+            { id: 'north-walk', x: 50, y: 26 },
+            { id: 'east-plank', x: 76, y: 49 },
+            { id: 'west-plank', x: 25, y: 49 },
+            { id: 'south-plank', x: 52, y: 74 },
+            { id: 'ne-boardwalk', x: 64, y: 31 },
+            { id: 'se-boardwalk', x: 78, y: 72 },
         ],
         lotCoordsOil: [
             { xPct: 33, yPct: 44 },
@@ -238,10 +238,10 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
         description: '火塘与旧砖窑所在的内庭，营地生活与议事中心。',
         expandCost: null,
         portals: [
-            { toZoneId: 'wasteland_gate', edge: 'north', x: 64, y: 19, spawnX: 50, spawnY: 76 },
-            { toZoneId: 'farm_slope', edge: 'east', x: 89, y: 50, spawnX: 16, spawnY: 52 },
-            { toZoneId: 'outer_wall', edge: 'south', x: 50, y: 85, spawnX: 50, spawnY: 24 },
-            { toZoneId: 'west_scrapyard', edge: 'west', x: 11, y: 52, spawnX: 83, spawnY: 52 },
+            { toZoneId: 'wasteland_gate', edge: 'north', x: 49, y: 14, spawnX: 50, spawnY: 76 },
+            { toZoneId: 'farm_slope', edge: 'east', x: 91, y: 49, spawnX: 16, spawnY: 52 },
+            { toZoneId: 'outer_wall', edge: 'south', x: 52, y: 88, spawnX: 50, spawnY: 24 },
+            { toZoneId: 'west_scrapyard', edge: 'west', x: 10, y: 49, spawnX: 83, spawnY: 52 },
         ],
         zoneLots: [], // 直接沿用 config.lots（lot-core / lot-1a..2b）
     },
@@ -520,6 +520,18 @@ export function syncZonesWithCampState(state) {
         if (tpl.description) rec.description = tpl.description;
         if (Array.isArray(tpl.zoneLots) && tpl.zoneLots.length) {
             rec.zoneLots = tpl.zoneLots.map((l) => ({ ...l }));
+        }
+        if (Array.isArray(tpl.portals) && tpl.portals.length && Array.isArray(rec.portals)) {
+            const tplPortalByTo = new Map(tpl.portals.map((p) => [p.toZoneId, p]));
+            for (const p of rec.portals) {
+                const tp = tplPortalByTo.get(p?.toZoneId);
+                if (tp) {
+                    p.x = tp.x;
+                    p.y = tp.y;
+                    p.spawnX = tp.spawnX;
+                    p.spawnY = tp.spawnY;
+                }
+            }
         }
         if (tpl.defaultUnlocked) rec.unlocked = true;
         if (!rec.unlocked && tpl.autoUnlockRule) {

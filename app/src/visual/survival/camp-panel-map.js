@@ -35,26 +35,26 @@ function toRomanLevel(lv) {
     return n === 1 ? 'Ⅰ' : (n === 2 ? 'Ⅱ' : (n === 3 ? 'Ⅲ' : `Lv.${n}`));
 }
 
-// 新版宽视角油画旧砖窑庭院（1376×768）精准坐标表（开阔中庭，相邻间距 >= 20%，彻底杜绝误触遮挡）
+// 新版人居生活化旧砖窑庭院（1376×768）精准坐标表（锚定中央红砖广场与四周石砌分区地基，零重叠且饱满聚气）
 const OIL_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 50.5, yPct: 51.0 },
-    'lot-1b': { xPct: 56.0, yPct: 28.0 },
-    'lot-1a': { xPct: 74.5, yPct: 42.0 },
-    'lot-1d': { xPct: 73.0, yPct: 64.0 },
-    'lot-2b': { xPct: 50.5, yPct: 73.5 },
-    'lot-2a': { xPct: 28.0, yPct: 66.5 },
-    'lot-1c': { xPct: 25.5, yPct: 46.5 },
+    'lot-core': { xPct: 50.5, yPct: 49.5 },
+    'lot-1b': { xPct: 58.5, yPct: 22.8 },
+    'lot-1a': { xPct: 75.0, yPct: 36.8 },
+    'lot-1d': { xPct: 74.8, yPct: 61.0 },
+    'lot-2a': { xPct: 60.5, yPct: 74.2 },
+    'lot-2b': { xPct: 38.8, yPct: 74.2 },
+    'lot-1c': { xPct: 33.2, yPct: 38.8 },
 });
 
-// 新版宽视角牛皮纸布防图与油画 100% 对齐坐标表
+// 新版牛皮纸布防图与油画 100% 像素对齐坐标表
 const DESK_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 50.5, yPct: 51.0 },
-    'lot-1b': { xPct: 56.0, yPct: 28.0 },
-    'lot-1a': { xPct: 74.5, yPct: 42.0 },
-    'lot-1d': { xPct: 73.0, yPct: 64.0 },
-    'lot-2b': { xPct: 50.5, yPct: 73.5 },
-    'lot-2a': { xPct: 28.0, yPct: 66.5 },
-    'lot-1c': { xPct: 25.5, yPct: 46.5 },
+    'lot-core': { xPct: 50.5, yPct: 49.5 },
+    'lot-1b': { xPct: 58.5, yPct: 22.8 },
+    'lot-1a': { xPct: 75.0, yPct: 36.8 },
+    'lot-1d': { xPct: 74.8, yPct: 61.0 },
+    'lot-2a': { xPct: 60.5, yPct: 74.2 },
+    'lot-2b': { xPct: 38.8, yPct: 74.2 },
+    'lot-1c': { xPct: 33.2, yPct: 38.8 },
 });
 
 // 保留原有 computeRingLayout 导出以兼容单测与自定义环图需求
@@ -423,9 +423,9 @@ export function renderRingMapHtml({
 
         let widthPct;
         if (isDesk) {
-            widthPct = isEmpty ? 5.6 : (isLocked ? 6.6 : (kind === 'hearth' ? 9.8 : 8.8));
+            widthPct = isEmpty ? 6.2 : (isLocked ? 7.0 : (kind === 'hearth' ? 11.4 : 10.2));
         } else {
-            widthPct = isEmpty ? 6.2 : (isLocked ? 9.5 : (kind === 'hearth' ? 12.8 : (kind === 'watchtower' ? 11.8 : 11.2)));
+            widthPct = isEmpty ? 6.8 : (isLocked ? 10.4 : (kind === 'hearth' ? 15.2 : (kind === 'watchtower' ? 14.4 : 13.6)));
         }
         const nodeZ = isSelected ? 90 : zIndex;
         return `
