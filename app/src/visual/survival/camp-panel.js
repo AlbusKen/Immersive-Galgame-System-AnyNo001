@@ -393,7 +393,8 @@ export function createCampPanel({
     let activeLeadBuildingUseTaskId = null;
     let activeLeadEventLockTaskId = null;
     let eventPregenTimer = null;
-    const attemptedPregenEventIds = new Set();
+    const pregenBackoff = new Map(); // eventId -> { attempts, retryAfter }
+    const inFlightPregenIds = new Set();
     let activeCornerstoneOrderId = null;
     let fullMoonModalOpen = false;
     let fullMoonAutoShown = false;
@@ -584,7 +585,10 @@ export function createCampPanel({
         const activeAi = listActiveSpecialEvents(preview).filter((e) => e.aiGenerated);
         if (activeAi.length >= 1) return false;
 
-        const readyEv = eventDirector.consumeReadyEvent(preview);
+        const readyEv = eventDirector.consumeReadyEvent(
+            preview,
+            (ev) => Boolean(ev?.id && eventRunner?.isOpeningReady?.(ev.id)),
+        );
         if (!readyEv) return false;
 
         const spawnOp = buildEventSpawnOp(readyEv, curDay);
@@ -998,34 +1002,131 @@ export function createCampPanel({
         if (destroyed || !isOpen || typeof onPregenerateImmersiveEvent !== 'function') return;
         const preview = view?.preview;
         if (!preview?.camp || preview.camp.established === false) return;
-        if (storyTurnInFlight || activeHandlingEvent || eventRunner?.isProtagonistBusy?.()) return;
-        const activeList = listActiveSpecialEvents(preview);
-        const nextEv = activeList.find((ev) => {
-            if (!ev || ev.status !== 'active') return false;
-            if (attemptedPregenEventIds.has(ev.id)) return false;
+        const acuApi = global && global.AutoCardUpdaterAPI;
+        const canConcurrent = Boolean(acuApi && typeof acuApi.submitZeroLayerConcurrent === 'function');
+        const canPreviewStage = Boolean(canConcurrent && typeof acuApi.commitZeroLayerPreparedTurn === 'function');
+        if (!canConcurrent && (storyTurnInFlight || activeHandlingEvent || eventRunner?.isProtagonistBusy?.())) return;
+
+        const now = Date.now();
+        const isCandidateEligible = (ev) => {
+            if (!ev || !ev.id) return false;
+            if (inFlightPregenIds.has(ev.id)) return false;
+            if (eventRunner?.isOpeningReady?.(ev.id)) return false;
             const st = eventRunner?.getEventState?.(ev.id);
-            return !st || st.phase === 'completed';
-        });
-        if (!nextEv) return;
+            if (st && (st.phase === 'pregenerating' || st.phase === 'processing' || st.phase === 'outcome-ready' || st.phase === 'opening-ready')) {
+                return false;
+            }
+            const bk = pregenBackoff.get(ev.id);
+            if (bk && (bk.attempts >= 3 || now < bk.retryAfter)) return false;
+            return true;
+        };
+
+        const candidates = [];
+        const seenIds = new Set();
+        // 优先级 1：当前已在地图上活跃但尚未预生成的事件
+        for (const ev of listActiveSpecialEvents(preview)) {
+            if (!ev || ev.status !== 'active' || seenIds.has(ev.id)) continue;
+            if (isCandidateEligible(ev)) {
+                seenIds.add(ev.id);
+                candidates.push({ ev, stageOnly: canPreviewStage });
+            }
+        }
+        // 优先级 2：导演池中即将投放的未来事件（仅当支持零层并发 previewOnly 缓存时，提前一整天在后台静默跑完长推理模型，不污染正文聊天！）
+        if (canPreviewStage && eventDirector && typeof eventDirector.peekReadyEvents === 'function') {
+            for (const poolEv of eventDirector.peekReadyEvents(preview, 2)) {
+                if (!poolEv || !poolEv.id || seenIds.has(poolEv.id)) continue;
+                if (isCandidateEligible(poolEv)) {
+                    seenIds.add(poolEv.id);
+                    candidates.push({ ev: poolEv, stageOnly: true });
+                }
+            }
+        }
+
+        const maxConcurrent = canConcurrent ? 2 : 1;
+        if (!candidates.length || inFlightPregenIds.size >= maxConcurrent) return;
         if (eventPregenTimer != null) return;
-        const delayMs = Math.max(200, Number(eventPregenDelayMs) || 1800);
+
+        const delayMs = Number.isFinite(Number(eventPregenDelayMs)) && Number(eventPregenDelayMs) >= 0
+            ? Math.max(50, Number(eventPregenDelayMs))
+            : 250;
         eventPregenTimer = setTimeout(() => {
             eventPregenTimer = null;
-            if (destroyed || !isOpen || storyTurnInFlight || activeHandlingEvent) return;
-            const freshPreview = lastView?.preview;
-            const freshEv = freshPreview?.events?.byId?.[nextEv.id];
-            if (!freshEv || freshEv.status !== 'active') return;
+            if (destroyed || !isOpen) return;
+            const curAcuApi = global && global.AutoCardUpdaterAPI;
+            const curCanConcurrent = Boolean(curAcuApi && typeof curAcuApi.submitZeroLayerConcurrent === 'function');
+            const curCanPreviewStage = Boolean(curCanConcurrent && typeof curAcuApi.commitZeroLayerPreparedTurn === 'function');
+            if (!curCanConcurrent && (storyTurnInFlight || activeHandlingEvent || eventRunner?.isProtagonistBusy?.())) return;
             const cachedSnap = logicalSource?.getCached?.();
-            if (cachedSnap && cachedSnap.ok === true && cachedSnap.status !== 'published') return;
-            attemptedPregenEventIds.add(freshEv.id);
-            void Promise.resolve(onPregenerateImmersiveEvent({
-                linkedEvent: freshEv,
-                priority: 'background',
-            })).then((res) => {
-                if (res?.ok && isOpen && !destroyed) {
-                    renderCurrentView();
+            if (!curCanConcurrent && cachedSnap && cachedSnap.ok === true && cachedSnap.status !== 'published') return;
+
+            const freshPreview = lastView?.preview;
+            if (!freshPreview?.camp || freshPreview.camp.established === false) return;
+            const slotsLeft = Math.max(0, (curCanConcurrent ? 2 : 1) - inFlightPregenIds.size);
+            if (slotsLeft <= 0) return;
+
+            const launchList = [];
+            const pickedIds = new Set();
+            const nowRun = Date.now();
+            const canLaunchNow = (ev) => {
+                if (!ev || !ev.id || pickedIds.has(ev.id) || inFlightPregenIds.has(ev.id)) return false;
+                if (eventRunner?.isOpeningReady?.(ev.id)) return false;
+                const st = eventRunner?.getEventState?.(ev.id);
+                if (st && st.phase !== 'completed') return false;
+                const bk = pregenBackoff.get(ev.id);
+                if (bk && (bk.attempts >= 3 || nowRun < bk.retryAfter)) return false;
+                return true;
+            };
+
+            for (const ev of listActiveSpecialEvents(freshPreview)) {
+                if (launchList.length >= slotsLeft) break;
+                if (ev?.status === 'active' && canLaunchNow(ev)) {
+                    pickedIds.add(ev.id);
+                    launchList.push({ ev, stageOnly: curCanPreviewStage });
                 }
-            }).catch(() => {});
+            }
+            if (curCanPreviewStage && launchList.length < slotsLeft && eventDirector && typeof eventDirector.peekReadyEvents === 'function') {
+                for (const poolEv of eventDirector.peekReadyEvents(freshPreview, 2)) {
+                    if (launchList.length >= slotsLeft) break;
+                    if (canLaunchNow(poolEv)) {
+                        pickedIds.add(poolEv.id);
+                        launchList.push({ ev: poolEv, stageOnly: true });
+                    }
+                }
+            }
+
+            for (const item of launchList) {
+                const targetEv = item.ev;
+                inFlightPregenIds.add(targetEv.id);
+                void Promise.resolve(onPregenerateImmersiveEvent({
+                    linkedEvent: targetEv,
+                    priority: 'background',
+                    stageOnly: item.stageOnly,
+                })).then((res) => {
+                    inFlightPregenIds.delete(targetEv.id);
+                    if (res?.ok) {
+                        pregenBackoff.delete(targetEv.id);
+                        if (isOpen && !destroyed) {
+                            renderCurrentView();
+                            if (lastView?.ok) scheduleSpecialEventPregen(lastView);
+                        }
+                    } else if (res?.reason !== 'linked-event-not-active' && res?.reason !== 'camp-locked' && res?.reason !== 'scope-changed') {
+                        const prev = pregenBackoff.get(targetEv.id) || { attempts: 0, retryAfter: 0 };
+                        pregenBackoff.set(targetEv.id, {
+                            attempts: prev.attempts + 1,
+                            retryAfter: Date.now() + 12000,
+                        });
+                        console.warn('[IGS Survival] event pregen retry scheduled:', targetEv.id, res?.reason || res);
+                    }
+                }).catch((err) => {
+                    inFlightPregenIds.delete(targetEv.id);
+                    const prev = pregenBackoff.get(targetEv.id) || { attempts: 0, retryAfter: 0 };
+                    pregenBackoff.set(targetEv.id, {
+                        attempts: prev.attempts + 1,
+                        retryAfter: Date.now() + 12000,
+                    });
+                    console.warn('[IGS Survival] event pregen exception:', targetEv.id, err);
+                });
+            }
         }, delayMs);
         eventPregenTimer?.unref?.();
     }
@@ -1840,6 +1941,7 @@ export function createCampPanel({
         }
         if (action === 'open-immersive-event') {
             const mode = target.getAttribute('data-mode') === 'outcome' ? 'outcome' : 'opening';
+            const linkedEventId = target.getAttribute('data-event-id') || null;
             if (mode === 'opening') {
                 const busyLock = getProtagonistBusyLock(lastView?.preview);
                 if (busyLock && busyLock.kind !== 'immersive-event') {
@@ -1848,7 +1950,7 @@ export function createCampPanel({
                 }
             }
             if (typeof onOpenImmersiveEvent === 'function') {
-                await onOpenImmersiveEvent(mode);
+                await onOpenImmersiveEvent(mode, linkedEventId);
             }
             return;
         }
@@ -1882,13 +1984,40 @@ export function createCampPanel({
         if (action === 'open-special-event') {
             const eventId = target.getAttribute('data-event-id');
             const preview = lastView?.preview;
-            if (!eventId || !preview?.events?.byId?.[eventId]) return;
+            const ev = eventId ? preview?.events?.byId?.[eventId] : null;
+            if (!eventId || !ev) return;
             const busyLock = getProtagonistBusyLock(preview);
             if (busyLock) {
                 showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             activeEventModalId = eventId;
+            // 若玩家点开事件卡时该事件尚未开始预生成（如刚遭遇重试或首次打开），立即抢先触发并发预生成
+            if (
+                typeof onPregenerateImmersiveEvent === 'function'
+                && !eventRunner?.isOpeningReady?.(eventId)
+                && !inFlightPregenIds.has(eventId)
+            ) {
+                const curEvSt = eventRunner?.getEventState?.(eventId);
+                if (!curEvSt || curEvSt.phase === 'completed') {
+                    const acuApi = global && global.AutoCardUpdaterAPI;
+                    const canStage = Boolean(
+                        acuApi
+                        && typeof acuApi.submitZeroLayerConcurrent === 'function'
+                        && typeof acuApi.commitZeroLayerPreparedTurn === 'function',
+                    );
+                    pregenBackoff.delete(eventId);
+                    inFlightPregenIds.add(eventId);
+                    void Promise.resolve(onPregenerateImmersiveEvent({
+                        linkedEvent: ev,
+                        priority: 'foreground',
+                        stageOnly: canStage,
+                    })).finally(() => {
+                        inFlightPregenIds.delete(eventId);
+                        if (isOpen && !destroyed) renderCurrentView();
+                    }).catch(() => {});
+                }
+            }
             renderCurrentView();
             return;
         }
@@ -2013,16 +2142,22 @@ export function createCampPanel({
             }
             activeEventModalId = null;
 
-            // 0 秒秒进 IGS：若该事件已在后台预生成完毕，直接激活并瞬间打开 IGS 全屏沉浸体验！
+            // 0 秒秒进 IGS：若该事件已在后台预生成完毕（含零层并发 previewOnly 缓存态），直接原子入链并瞬间打开 IGS 全屏沉浸体验！
             const pregenState = eventRunner?.getEventState?.(ev.id) || null;
-            if (
-                pregenState
-                && pregenState.phase === 'opening-ready'
-                && Number.isInteger(pregenState.openingOrdinal)
-                && typeof onOpenImmersiveEvent === 'function'
-            ) {
-                await onOpenImmersiveEvent('opening', ev.id);
-                return;
+            const isPregenReadyNow = Boolean(
+                eventRunner?.isOpeningReady?.(ev.id)
+                || (
+                    pregenState
+                    && pregenState.phase === 'opening-ready'
+                    && (Number.isInteger(pregenState.openingOrdinal) || Boolean(pregenState.staged && pregenState.openingBody))
+                ),
+            );
+            if (isPregenReadyNow && typeof onOpenImmersiveEvent === 'function') {
+                const openRes = await onOpenImmersiveEvent('opening', ev.id);
+                if (!openRes || openRes.ok !== false) {
+                    return;
+                }
+                showToast(openRes.message || '预生成开篇入链失败，改为现场推进…', 'bad');
             }
 
             const evLabel = ev.badgeLabel || ev.title || '营地事件';
@@ -3011,6 +3146,7 @@ export function createCampPanel({
                     await maybeDeployPreparedEvent(lastView);
                 }
                 triggerSilentEventPrefetch(lastView);
+                scheduleSpecialEventPregen(lastView);
                 renderCurrentView();
             }
             return;
@@ -4250,8 +4386,18 @@ export function createCampPanel({
         const leadBusyLock = getProtagonistBusyLock(view.preview);
         const leadAway = Boolean(leadBusyLock);
         const pregenState = eventRunner?.getEventState?.(ev.id) || null;
-        const pregenReady = Boolean(pregenState && pregenState.phase === 'opening-ready' && Number.isInteger(pregenState.openingOrdinal));
-        const pregenBusy = Boolean(pregenState && pregenState.phase === 'pregenerating');
+        const pregenReady = Boolean(
+            eventRunner?.isOpeningReady?.(ev.id)
+            || (
+                pregenState
+                && pregenState.phase === 'opening-ready'
+                && (Number.isInteger(pregenState.openingOrdinal) || Boolean(pregenState.staged && pregenState.openingBody))
+            ),
+        );
+        const pregenBusy = Boolean(
+            (pregenState && pregenState.phase === 'pregenerating')
+            || inFlightPregenIds.has(ev.id),
+        );
         const activeThreat = view.preview.threat?.active || null;
         const threatNeedsClue = Boolean(activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < activeThreat.maxIntel);
         const campRes = view.preview.camp?.resources || {};
@@ -5557,6 +5703,13 @@ export function createCampPanel({
             runningCount: Number(latestRtAdvance?.runningCount) || 0,
         };
         const immersiveEvent = activeZone.id === 'kiln_yard' ? (eventRunner?.getState?.() || null) : null;
+        const eventStatesById = {};
+        for (const ev of activeSpecialEvents) {
+            if (ev?.id) {
+                const st = eventRunner?.getEventState?.(ev.id);
+                if (st) eventStatesById[ev.id] = st;
+            }
+        }
 
         const urgentAlertBits = [];
         if (activeRaidsList.length > 0 && activeDrawer !== 'edicts') {
@@ -5599,6 +5752,7 @@ export function createCampPanel({
                           threatHud,
                           realtimeInfo,
                           immersiveEvent,
+                          eventStatesById,
                           activeZone,
                           unlockedZones,
                           portals: zonePortals,
@@ -6028,7 +6182,11 @@ export function createCampPanel({
         offDirector = eventDirector.subscribe((st) => {
             if (destroyed || !isOpen) return;
             if (st && !st.inFlight && st.readyCount > 0 && lastView?.ok) {
-                void maybeDeployPreparedEvent(lastView).catch(() => {});
+                void maybeDeployPreparedEvent(lastView).finally(() => {
+                    if (!destroyed && isOpen && lastView?.ok) {
+                        scheduleSpecialEventPregen(lastView);
+                    }
+                }).catch(() => {});
             }
         });
     }

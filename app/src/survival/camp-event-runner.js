@@ -249,7 +249,9 @@ export function createCampEventRunner({
             if (parsed && parsed.readyByEventId && typeof parsed.readyByEventId === 'object') {
                 const cleaned = {};
                 for (const [k, rec] of Object.entries(parsed.readyByEventId)) {
-                    if (rec && rec.phase === 'opening-ready' && Number.isInteger(rec.openingOrdinal)) {
+                    const isCommittedReady = Number.isInteger(rec?.openingOrdinal);
+                    const isStagedReady = Boolean(rec?.staged && typeof rec?.openingBody === 'string' && rec.openingBody.trim());
+                    if (rec && rec.phase === 'opening-ready' && (isCommittedReady || isStagedReady)) {
                         cleaned[k] = { ...rec };
                     }
                 }
@@ -287,17 +289,26 @@ export function createCampEventRunner({
         return null;
     }
 
+    function isOpeningReady(linkedEventId) {
+        const rec = getEventState(linkedEventId);
+        if (!rec || rec.phase !== 'opening-ready') return false;
+        return Number.isInteger(rec.openingOrdinal)
+            || Boolean(rec.staged && typeof rec.openingBody === 'string' && rec.openingBody.trim());
+    }
+
     function isProtagonistBusy() {
         ensureLoaded();
         return Boolean(current && current.phase === 'processing');
     }
 
-    function beginPregenerate({ eventId, linkedEventId = null, day = 1, title = '', badgeLabel = '', xPct = 49.5, yPct = 44.0, anchorId = 'lot-core', npcName = '' } = {}) {
+    function beginPregenerate({ eventId, linkedEventId = null, stageOnly = false, day = 1, title = '', badgeLabel = '', xPct = 49.5, yPct = 44.0, anchorId = 'lot-core', npcName = '' } = {}) {
         const scopeKey = ensureLoaded();
         const linkKey = linkedEventId ? String(linkedEventId).trim() : null;
         const rec = {
             eventId: String(eventId || (linkKey ? `imev_${linkKey}` : `imev_d${day}_${Date.now().toString(36).slice(-4)}`)),
             linkedEventId: linkKey,
+            stageOnly: Boolean(stageOnly),
+            staged: false,
             phase: 'pregenerating',
             day: Number(day) || 1,
             title: title || '正在酝酿营地事件',
@@ -309,6 +320,10 @@ export function createCampEventRunner({
             yPct: Number.isFinite(Number(yPct)) ? Number(yPct) : 44.0,
             openingTurnId: null,
             openingOrdinal: null,
+            openingInput: '',
+            openingBody: '',
+            expectedSessionId: null,
+            expectedBranchId: null,
             choices: [],
             chosenAction: null,
             outcomeTurnId: null,
@@ -320,7 +335,7 @@ export function createCampEventRunner({
         };
         if (linkKey) {
             readyByEventId[linkKey] = rec;
-            if (!current) current = rec;
+            if (!stageOnly && !current) current = rec;
         } else {
             current = rec;
         }
@@ -329,30 +344,50 @@ export function createCampEventRunner({
         return structuredClone(rec);
     }
 
-    function markOpeningReady({ eventId, linkedEventId = null, turnId, ordinal, bodyText, intelAdvantageTag = '' } = {}) {
+    function markOpeningReady({
+        eventId,
+        linkedEventId = null,
+        turnId = null,
+        ordinal = null,
+        openingInput = '',
+        openingBody = '',
+        staged = false,
+        expectedSessionId = null,
+        expectedBranchId = null,
+        bodyText = '',
+        intelAdvantageTag = '',
+    } = {}) {
         const scopeKey = ensureLoaded();
         const linkKey = linkedEventId ? String(linkedEventId).trim() : (current?.linkedEventId || null);
         const base = (linkKey && readyByEventId[linkKey]) || (current && (!eventId || current.eventId === eventId) ? current : null);
         if (!base) return null;
-        const parsed = parseImmersiveEventOpening(bodyText, {
+        const effectiveBody = String(bodyText || openingBody || '');
+        const parsed = parseImmersiveEventOpening(effectiveBody, {
             fallbackTitle: base.title === '正在酝酿营地事件' ? '营地突发事件' : base.title,
             intelAdvantageTag,
         });
+        const isStaged = Boolean(staged && !Number.isInteger(ordinal) && effectiveBody.trim());
         const ready = {
             ...base,
             phase: 'opening-ready',
+            staged: isStaged,
             title: base.linkedEventId && base.title && base.title !== '正在酝酿营地事件' ? base.title : parsed.title,
             badgeLabel: base.linkedEventId && base.badgeLabel && base.badgeLabel !== '事件酝酿' ? base.badgeLabel : parsed.badgeLabel,
             choices: parsed.choices,
             openingTurnId: turnId || null,
             openingOrdinal: Number.isInteger(ordinal) ? ordinal : null,
+            openingInput: openingInput ? String(openingInput) : (base.openingInput || ''),
+            openingBody: isStaged ? effectiveBody : '',
+            expectedSessionId: expectedSessionId || base.expectedSessionId || null,
+            expectedBranchId: expectedBranchId || base.expectedBranchId || null,
             lastError: '',
             retryStage: '',
             updatedAt: Date.now(),
         };
         if (linkKey) {
             readyByEventId[linkKey] = ready;
-            if (!current || current.eventId === ready.eventId || current.linkedEventId === linkKey) {
+            // 仅非静默缓冲的当前事件才挂到 current，避免未来池事件或重复气泡提前占位
+            if (!isStaged && !base.stageOnly && (!current || current.eventId === ready.eventId || current.linkedEventId === linkKey)) {
                 current = ready;
             }
         } else {
@@ -361,6 +396,27 @@ export function createCampEventRunner({
         persist(scopeKey);
         notify();
         return structuredClone(ready);
+    }
+
+    function markOpeningCommitted({ eventId, linkedEventId = null, turnId, ordinal } = {}) {
+        const scopeKey = ensureLoaded();
+        const linkKey = linkedEventId ? String(linkedEventId).trim() : (current?.linkedEventId || null);
+        const base = (linkKey && readyByEventId[linkKey]) || (current && (!eventId || current.eventId === eventId) ? current : null);
+        if (!base) return null;
+        const committed = {
+            ...base,
+            staged: false,
+            stageOnly: false,
+            openingTurnId: turnId || base.openingTurnId || null,
+            openingOrdinal: Number.isInteger(ordinal) ? ordinal : base.openingOrdinal,
+            openingBody: '',
+            updatedAt: Date.now(),
+        };
+        if (linkKey) readyByEventId[linkKey] = committed;
+        current = committed;
+        persist(scopeKey);
+        notify();
+        return structuredClone(committed);
     }
 
     function markPregenerateFailed(linkedEventId = null) {
@@ -483,9 +539,11 @@ export function createCampEventRunner({
     return {
         getState,
         getEventState,
+        isOpeningReady,
         isProtagonistBusy,
         beginPregenerate,
         markOpeningReady,
+        markOpeningCommitted,
         markPregenerateFailed,
         activateLinkedEvent,
         clearLinkedEvent,

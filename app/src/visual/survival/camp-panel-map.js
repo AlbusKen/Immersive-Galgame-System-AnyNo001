@@ -280,6 +280,7 @@ export function renderRingMapHtml({
     threatHud = null,
     realtimeInfo = null,
     immersiveEvent = null,
+    eventStatesById = {},
     activeZone = null,
     unlockedZones = [],
     portals = [],
@@ -505,39 +506,91 @@ export function renderRingMapHtml({
     if (activeHandlingEvent && !visibleEvents.some((e) => e && e.id === activeHandlingEvent.id)) {
         visibleEvents.push({ ...activeHandlingEvent, _handling: true });
     }
+    const placedBubbleCoords = [];
     const eventBubblesHtml = visibleEvents.map((ev) => {
         const isHandling = Boolean(ev._handling || (activeHandlingEvent && ev.id === activeHandlingEvent.id));
+        const evImState = (eventStatesById && eventStatesById[ev.id])
+            || (immersiveEvent && immersiveEvent.linkedEventId === ev.id ? immersiveEvent : null);
+        const imPhase = evImState?.phase || '';
+        const isImProcessing = imPhase === 'processing';
+        const isOutcomeReady = imPhase === 'outcome-ready';
+        const isImError = imPhase === 'error';
+        const isPregenReady = imPhase === 'opening-ready'
+            && (Number.isInteger(evImState?.openingOrdinal) || Boolean(evImState?.staged && evImState?.openingBody));
         let ex = Number(ev.xPct) || 50;
         let ey = Number(ev.yPct) || 45;
-        if (!isHandling && ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
+        if (!isHandling && !isImProcessing && ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
             const pos = getActorPosition(ev.npcId);
             if (pos) {
                 ex = pos.x;
                 ey = Math.max(12, pos.y - 10);
             }
-        } else if (!isHandling && ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
+        } else if (!isHandling && !isImProcessing && ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
             const lc = lotCoordLookup.get(ev.anchorId);
             ex = lc.x;
             ey = Math.max(12, lc.y - 11);
         }
+        // 防重叠错位：若两条事件落到同一锚点坐标（如都在外环警戒位），自动微调错开避免下层气泡被挡死
+        const offsets = [
+            [0, 0], [0, 8.5], [0, -8.5], [14, 0], [-14, 0], [14, 8.5], [-14, 8.5], [14, -8.5], [-14, -8.5],
+        ];
+        for (const [dx, dy] of offsets) {
+            const cx = Math.max(14, Math.min(86, ex + dx));
+            const cy = Math.max(18, Math.min(82, ey + dy));
+            const collides = placedBubbleCoords.some((p) => Math.abs(p.x - cx) < 13 && Math.abs(p.y - cy) < 6.5);
+            if (!collides) {
+                ex = cx;
+                ey = cy;
+                break;
+            }
+        }
+        placedBubbleCoords.push({ x: ex, y: ey });
         const isAiEv = Boolean(ev.aiGenerated);
-        const icon = isHandling ? '▶' : (ev.kind === 'urgent' ? '!' : '◆');
-        const label = isHandling
-            ? `处理中 · ${ev.badgeLabel || ev.title}`
-            : (ev.badgeLabel || ev.title);
+        const shortName = ev.badgeLabel || ev.title || '营地事件';
+        const lockedBusy = isHandling || isImProcessing;
+        let actionAttr = 'open-special-event';
+        let modeAttr = '';
+        let icon = ev.kind === 'urgent' ? '!' : '◆';
+        let label = shortName;
+        let titleAttr = isLeadAway ? `${ev.title || shortName}（外出中）` : (ev.title || shortName);
+        if (isOutcomeReady) {
+            actionAttr = 'open-immersive-event';
+            modeAttr = ' data-mode="outcome"';
+            icon = '★';
+            label = `处理完毕 · ${shortName}`;
+            titleAttr = `处理完毕，点击进入剧情阅读「${ev.title || shortName}」结局与结算`;
+        } else if (isImError) {
+            actionAttr = 'retry-immersive-event';
+            icon = '!';
+            label = `中断重试 · ${shortName}`;
+            titleAttr = evImState?.lastError || '处理中断，点击用原方案重试';
+        } else if (lockedBusy) {
+            actionAttr = '';
+            icon = '▶';
+            label = `处理中 · ${shortName}`;
+            titleAttr = `正在现场处理：${ev.title || shortName}`;
+        } else if (isPregenReady) {
+            icon = '⚡';
+            label = `${shortName} · 秒进`;
+            titleAttr = isLeadAway
+                ? `${ev.title || shortName}（剧情已就绪，待主角返营后秒进）`
+                : `${ev.title || shortName}（剧情已预生成就绪，点击可秒进沉浸剧情或快速抉择）`;
+        }
         return `
           <button
             type="button"
             class="igs-iso-event-bubble"
-            data-camp-action="${isHandling ? '' : 'open-special-event'}"
+            data-camp-action="${actionAttr}"${modeAttr}
             data-event-id="${escapeHtml(ev.id)}"
             data-event-kind="${escapeHtml(ev.kind || 'anomaly')}"
             data-ai-event="${isAiEv ? '1' : '0'}"
-            data-handling="${isHandling ? '1' : '0'}"
+            data-handling="${lockedBusy ? '1' : '0'}"
+            data-pregen-ready="${isPregenReady ? '1' : '0'}"
+            ${imPhase ? `data-im-phase="${escapeHtml(imPhase)}"` : ''}
             data-lead-away="${isLeadAway ? '1' : '0'}"
-            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!isHandling && isLeadAway ? 'opacity:0.65;' : ''}"
-            ${isHandling ? 'disabled' : ''}
-            title="${escapeHtml(isHandling ? `正在现场处理：${ev.title || ev.badgeLabel}` : (isLeadAway ? `${ev.title || ev.badgeLabel}（外出中）` : (ev.title || ev.badgeLabel)))}"
+            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!lockedBusy && !isOutcomeReady && isLeadAway ? 'opacity:0.65;' : ''}"
+            ${lockedBusy ? 'disabled' : ''}
+            title="${escapeHtml(titleAttr)}"
           >
             <span class="igs-iso-event-dot" aria-hidden="true">${icon}</span>
             <span>${escapeHtml(label)}</span>
@@ -604,9 +657,17 @@ export function renderRingMapHtml({
         return slots === 0 || (lot.workers?.length || 0) > 0;
     }).length;
 
-    // 双阶段沉浸式 IGS 事件标（仅在 opening-ready / processing / outcome-ready / error 时渲染；pregenerating 期间严格隐藏不画饼！）
+    // 双阶段沉浸式 IGS 事件标（若该事件已绑定地图活跃事件，状态已直接合并到上面的单一事件气泡，绝不再重复叠出第二个气泡！）
+    const linkedImmersiveAlreadyOnMap = Boolean(
+        immersiveEvent?.linkedEventId
+        && visibleEvents.some((e) => e && e.id === immersiveEvent.linkedEventId),
+    );
     let immersiveEventPinHtml = '';
-    if (immersiveEvent && ['opening-ready', 'processing', 'outcome-ready', 'error'].includes(immersiveEvent.phase)) {
+    if (
+        immersiveEvent
+        && !linkedImmersiveAlreadyOnMap
+        && ['opening-ready', 'processing', 'outcome-ready', 'error'].includes(immersiveEvent.phase)
+    ) {
         const phase = immersiveEvent.phase;
         const ix = Number.isFinite(Number(immersiveEvent.xPct)) ? Number(immersiveEvent.xPct) : 50;
         const iy = Number.isFinite(Number(immersiveEvent.yPct)) ? Number(immersiveEvent.yPct) : 44;

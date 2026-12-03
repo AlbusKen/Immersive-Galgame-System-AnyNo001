@@ -926,7 +926,7 @@ export function bootstrapIGS(options = {}) {
         return turns[turns.length - 1] || null;
     }
 
-    async function pregenerateImmersiveCampEvent({ force = false, linkedEvent = null, priority = 'background' } = {}) {
+    async function pregenerateImmersiveCampEvent({ force = false, linkedEvent = null, priority = 'background', stageOnly = false } = {}) {
         const linkId = linkedEvent?.id ? String(linkedEvent.id).trim() : null;
         const flightKey = linkId || '__generic__';
         if (pregenPromises.has(flightKey)) {
@@ -934,7 +934,7 @@ export function bootstrapIGS(options = {}) {
         }
         if (linkId && !force) {
             const existingLinked = campEventRunner.getEventState?.(linkId);
-            if (existingLinked && existingLinked.phase === 'opening-ready' && Number.isInteger(existingLinked.openingOrdinal)) {
+            if (existingLinked && campEventRunner.isOpeningReady?.(linkId)) {
                 return { ok: true, alreadyReady: true, event: existingLinked };
             }
         } else if (!linkId && !force) {
@@ -957,7 +957,8 @@ export function bootstrapIGS(options = {}) {
             const preview = view.preview;
             if (!getCampUnlockStatus(preview).unlocked) return { ok: false, reason: 'camp-locked' };
             const targetEv = linkId ? (preview.events?.byId?.[linkId] || linkedEvent) : null;
-            if (linkId && targetEv && targetEv.status && targetEv.status !== 'active') {
+            // stageOnly（提前为事件导演池中尚未投放的事件预生成）允许 targetEv 暂未写入 preview.events.byId
+            if (linkId && !stageOnly && targetEv && targetEv.status && targetEv.status !== 'active') {
                 return { ok: false, reason: 'linked-event-not-active' };
             }
 
@@ -968,8 +969,17 @@ export function bootstrapIGS(options = {}) {
             });
             const presentNpcs = Object.values(preview.survivors?.byId || {}).filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
             const anchorNpc = (targetEv?.npcId && preview.survivors?.byId?.[targetEv.npcId]) || presentNpcs[0] || null;
+            const api = globalObject && globalObject.AutoCardUpdaterAPI;
+            const canPreviewStage = Boolean(
+                linkId
+                && api
+                && typeof api.submitZeroLayerConcurrent === 'function'
+                && typeof api.commitZeroLayerPreparedTurn === 'function',
+            );
+            const useStageMode = Boolean(stageOnly || canPreviewStage);
             const started = campEventRunner.beginPregenerate({
                 linkedEventId: linkId,
+                stageOnly: useStageMode,
                 day: preview.clock?.day || 1,
                 title: targetEv?.title || '',
                 badgeLabel: targetEv?.badgeLabel || '',
@@ -981,7 +991,49 @@ export function bootstrapIGS(options = {}) {
             immersiveEventInFlight = true;
             try {
                 try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-                const canConcurrent = typeof globalObject?.AutoCardUpdaterAPI?.submitZeroLayerConcurrent === 'function';
+                // 优先走零层并发 previewOnly 缓存路径：
+                // 1. 不污染聊天正文历史、不触发多余 chats/save 与后台填表；
+                // 2. 支持在事件尚未出现在地图前（导演池阶段）就提前并发跑完长推理模型；
+                // 3. 玩家点「⚡ 亲自处理（秒进剧情）」时再凭 commitZeroLayerPreparedTurn <20ms 原子入链秒开 IGS！
+                if (canPreviewStage) {
+                    let previewRes;
+                    try {
+                        previewRes = await api.submitZeroLayerConcurrent(openingPrompt, {
+                            markerId: `pregen_${started.eventId}`,
+                            previewOnly: true,
+                        });
+                    } catch (previewErr) {
+                        console.warn('[IGS Survival] concurrent previewOnly pregen failed:', linkId, previewErr);
+                        campEventRunner.markPregenerateFailed(linkId);
+                        return { ok: false, reason: previewErr?.code || 'preview-pregen-failed', message: String(previewErr?.message || previewErr) };
+                    }
+                    if (!previewRes || previewRes.ok === false || !String(previewRes.body || '').trim()) {
+                        console.warn('[IGS Survival] concurrent previewOnly pregen returned empty:', linkId, previewRes);
+                        campEventRunner.markPregenerateFailed(linkId);
+                        return previewRes || { ok: false, reason: 'preview-pregen-empty' };
+                    }
+                    const curSnapAfter = logicalSource.getCached();
+                    if (curSnapAfter && curSnapAfter.ok === true && `${curSnapAfter.sessionId}|${curSnapAfter.branchId}` !== originScope) {
+                        campEventRunner.markPregenerateFailed(linkId);
+                        return { ok: false, reason: 'scope-changed' };
+                    }
+                    const ready = campEventRunner.markOpeningReady({
+                        eventId: started.eventId,
+                        linkedEventId: linkId,
+                        staged: true,
+                        openingInput: openingPrompt,
+                        openingBody: previewRes.body,
+                        expectedSessionId: previewRes.sessionId || snap.sessionId || null,
+                        expectedBranchId: previewRes.branchId || snap.branchId || null,
+                        bodyText: previewRes.body,
+                        intelAdvantageTag: (preview.threat?.active?.intelLevel || 0) >= 2 ? '情报优势' : '',
+                    });
+                    console.info('[IGS Survival] event opening pre-generated & staged:', linkId, targetEv?.title || ready?.title);
+                    try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+                    return { ok: true, staged: true, event: ready };
+                }
+
+                const canConcurrent = typeof api?.submitZeroLayerConcurrent === 'function';
                 const res = await turnComposer.submitTurnQueued({
                     playerText: openingPrompt,
                     priority: priority === 'foreground' ? 'foreground' : 'background',
@@ -994,7 +1046,7 @@ export function bootstrapIGS(options = {}) {
                         if (curSnap && curSnap.ok === true && `${curSnap.sessionId}|${curSnap.branchId}` !== originScope) {
                             return false;
                         }
-                        if (linkId) {
+                        if (linkId && !stageOnly) {
                             const latestEv = campPanel?.getState?.()?.lastView?.preview?.events?.byId?.[linkId];
                             if (latestEv && latestEv.status !== 'active') return false;
                         }
@@ -1002,6 +1054,7 @@ export function bootstrapIGS(options = {}) {
                     },
                 });
                 if (!res || res.ok === false) {
+                    console.warn('[IGS Survival] event pregen submit failed:', linkId, res);
                     campEventRunner.markPregenerateFailed(linkId);
                     return res || { ok: false, reason: 'opening-submit-failed' };
                 }
@@ -1020,6 +1073,7 @@ export function bootstrapIGS(options = {}) {
                 try { await campPanel?.refresh?.(); } catch { /* ignore */ }
                 return { ok: true, event: ready };
             } catch (err) {
+                console.warn('[IGS Survival] event pregen exception:', linkId, err);
                 campEventRunner.markPregenerateFailed(linkId);
                 return { ok: false, reason: 'opening-exception', message: String(err?.message || err) };
             } finally {
@@ -1100,10 +1154,12 @@ export function bootstrapIGS(options = {}) {
         const cur = campEventRunner.getState();
         if (!cur) return { ok: false, reason: 'no-active-immersive-event' };
         if (mode === 'outcome' && cur.phase === 'outcome-ready') {
+            const targetOutcomeOrdinal = Number.isInteger(cur.outcomeOrdinal) && cur.outcomeOrdinal >= 1 ? cur.outcomeOrdinal : null;
             survivalIgsHud?.setEventStageOverlay?.({
                 mode: 'outcome',
                 eventId: cur.eventId,
                 title: cur.title,
+                targetOrdinal: targetOutcomeOrdinal,
                 settlementLines: cur.settlementLines || [],
                 onConfirmOutcome: async () => {
                     campEventRunner.completeEvent(cur.eventId);
@@ -1112,25 +1168,79 @@ export function bootstrapIGS(options = {}) {
                     try { await campPanel?.refresh?.(); } catch { /* ignore */ }
                 },
             });
+            const openRes = (targetOutcomeOrdinal != null && publicApi?.openViewerFromMessage)
+                ? await publicApi.openViewerFromMessage(targetOutcomeOrdinal, 'web', { skipTitle: true })
+                : (await publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false });
             campPanel.close();
-            if (Number.isInteger(cur.outcomeOrdinal) && cur.outcomeOrdinal >= 1 && publicApi?.openViewerFromMessage) {
-                return publicApi.openViewerFromMessage(cur.outcomeOrdinal, 'web', { skipTitle: true });
-            }
-            return publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false };
+            try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            return openRes;
         }
         if (cur.phase === 'opening-ready') {
+            let openOrdinal = Number.isInteger(cur.openingOrdinal) ? cur.openingOrdinal : null;
+            // 若该开篇是零层并发 previewOnly 缓存态，玩家点击「秒进剧情」瞬间仅需 <20ms 原子回写入链，零等待直开 IGS！
+            if (openOrdinal == null && cur.staged && cur.openingBody) {
+                const api = globalObject && globalObject.AutoCardUpdaterAPI;
+                if (api && typeof api.commitZeroLayerPreparedTurn === 'function') {
+                    let committed = null;
+                    try {
+                        committed = await api.commitZeroLayerPreparedTurn({
+                            input: cur.openingInput || `[营地沉浸事件·开篇｜${cur.title || '营地事件'}]`,
+                            body: cur.openingBody,
+                            markerId: `commit_${cur.eventId}`,
+                            expectedSessionId: cur.expectedSessionId || undefined,
+                            expectedBranchId: cur.expectedBranchId || undefined,
+                        });
+                    } catch (err) {
+                        // 若会话/分支期间已切换，回退不带 expectedSessionId 重试一次原子回写
+                        if (err?.code === 'scope-changed') {
+                            committed = await api.commitZeroLayerPreparedTurn({
+                                input: cur.openingInput || `[营地沉浸事件·开篇｜${cur.title || '营地事件'}]`,
+                                body: cur.openingBody,
+                                markerId: `commit_${cur.eventId}`,
+                            }).catch(() => null);
+                        } else {
+                            console.warn('[IGS Survival] commitZeroLayerPreparedTurn failed on event open:', err);
+                        }
+                    }
+                    if (committed && committed.ok !== false && committed.turnId) {
+                        const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
+                        const matchedTurn = (Array.isArray(freshSnap?.turns)
+                            ? freshSnap.turns.find((t) => t && t.turnId === committed.turnId)
+                            : null) || readLatestTurnFromSnapshot(freshSnap);
+                        openOrdinal = Number.isInteger(matchedTurn?.ordinal)
+                            ? matchedTurn.ordinal
+                            : (freshSnap?.turns?.length || 1);
+                        campEventRunner.markOpeningCommitted?.({
+                            eventId: cur.eventId,
+                            linkedEventId: cur.linkedEventId || linkedEventId || null,
+                            turnId: committed.turnId,
+                            ordinal: openOrdinal,
+                        });
+                    }
+                }
+                if (openOrdinal == null) {
+                    return {
+                        ok: false,
+                        reason: 'commit-prepared-turn-failed',
+                        message: '预生成事件开篇回写入链失败，请稍后重试',
+                    };
+                }
+            }
             survivalIgsHud?.setEventStageOverlay?.({
                 mode: 'opening',
                 eventId: cur.eventId,
                 title: cur.title,
+                targetOrdinal: Number.isInteger(openOrdinal) && openOrdinal >= 1 ? openOrdinal : null,
                 choices: cur.choices || [],
                 onSubmitAction: (action) => submitImmersiveCampEventOutcome(action),
             });
+            // 先切换全屏阅读器加载新楼层，再关闭据点遮罩，彻底消除关闭瞬间闪现上一幕旧文案的问题！
+            const openRes = (Number.isInteger(openOrdinal) && openOrdinal >= 1 && publicApi?.openViewerFromMessage)
+                ? await publicApi.openViewerFromMessage(openOrdinal, 'web', { skipTitle: true })
+                : (await publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false });
             campPanel.close();
-            if (Number.isInteger(cur.openingOrdinal) && cur.openingOrdinal >= 1 && publicApi?.openViewerFromMessage) {
-                return publicApi.openViewerFromMessage(cur.openingOrdinal, 'web', { skipTitle: true });
-            }
-            return publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false };
+            try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            return openRes;
         }
         if (cur.phase === 'error' && cur.chosenAction) {
             return submitImmersiveCampEventOutcome(cur.chosenAction);
@@ -1955,8 +2065,8 @@ export function bootstrapIGS(options = {}) {
             }
             return { handled: false };
         },
-        onReaderPageChanged: ({ isLastPage } = {}) => {
-            survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage));
+        onReaderPageChanged: ({ isLastPage, messageId } = {}) => {
+            survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage), { messageId });
         },
         enrichStatusHud: enrichSurvivalStatusHud,
         resolveInputPlaceholder: resolveSurvivalInputPlaceholder,
@@ -2358,7 +2468,7 @@ export function bootstrapIGS(options = {}) {
                     const isEmbedded = Boolean(ov && (ov.classList?.contains?.('igs-mode-embedded') || ov.classList?.contains?.('igs-embedded-overlay')));
                     const overlayOpen = Boolean(ov && ov.style?.display !== 'none' && (ov.offsetWidth > 0 || ov.classList?.contains?.('open') || isEmbedded));
                     const campOpen = Boolean(campPanel.getState?.()?.open);
-                    if (overlayOpen && (isEmbedded || !campOpen) && publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                    if (!campOpen && overlayOpen && publicApi && typeof publicApi.openLatestAvailable === 'function') {
                         void publicApi.openLatestAvailable(isEmbedded ? 'embedded' : 'web', { skipTitle: true }).catch(() => {});
                     }
                 }

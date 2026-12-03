@@ -636,23 +636,53 @@ export function createCampEventDirector({
         }
     }
 
-    // 消费一条当前条件满足的预生成事件（原子出队并记入 usedTitles）
-    function consumeReadyEvent(state) {
+    // 非破坏性窥视当前条件满足的待派发缓冲事件（供后台提前用 previewOnly 预生成完整 IGS 剧情开篇！）
+    function peekReadyEvents(state, limit = 2) {
+        ensureScopeLoaded();
+        if (!enabled || !state || !pool.length) return [];
+        pruneInvalidPool(state);
+        const cap = Math.max(1, Math.min(4, Number(limit) || 2));
+        const out = [];
+        for (const ev of pool) {
+            if (!ev || !ev.id) continue;
+            const check = evaluateDirectorEventPreconditions(ev, state);
+            if (!check.ok) continue;
+            out.push(structuredClone(ev));
+            if (out.length >= cap) break;
+        }
+        return out;
+    }
+
+    // 消费一条当前条件满足的预生成事件（优先挑已完成 IGS 开篇预生成的事件，实现出现即秒进！）
+    function consumeReadyEvent(state, preferFn = null) {
         const scopeKey = ensureScopeLoaded();
         if (!enabled || !state || !pool.length) return null;
         pruneInvalidPool(state);
+        let pickedIdx = -1;
         for (let i = 0; i < pool.length; i += 1) {
             const ev = pool[i];
             const check = evaluateDirectorEventPreconditions(ev, state);
             if (!check.ok) continue;
-            pool.splice(i, 1);
-            usedTitles.push(ev.title);
-            if (usedTitles.length > 24) usedTitles = usedTitles.slice(-24);
-            persistScope(scopeKey);
-            notify();
-            return ev;
+            if (pickedIdx < 0) pickedIdx = i;
+            if (typeof preferFn === 'function') {
+                try {
+                    if (preferFn(ev)) {
+                        pickedIdx = i;
+                        break;
+                    }
+                } catch { /* ignore */ }
+            } else {
+                break;
+            }
         }
-        return null;
+        if (pickedIdx < 0) return null;
+        const ev = pool[pickedIdx];
+        pool.splice(pickedIdx, 1);
+        usedTitles.push(ev.title);
+        if (usedTitles.length > 24) usedTitles = usedTitles.slice(-24);
+        persistScope(scopeKey);
+        notify();
+        return ev;
     }
 
     function subscribe(listener) {
@@ -780,6 +810,7 @@ export function createCampEventDirector({
         getStatus,
         shouldPrefetch,
         maybePrefetch,
+        peekReadyEvents,
         consumeReadyEvent,
         generateDynamicThreatPlan,
         subscribe,

@@ -856,9 +856,8 @@ export function getCampUnlockStatus(state) {
     const hasCompanion = companionCount >= 1;
     const established = state?.camp?.established === true;
     const hasBase = Boolean(state?.camp?.baseFound === true || established);
-    const unlocked = started
-        ? (isPrologueFlow ? (hasCompanion && hasBase && established) : established)
-        : false;
+    // 一旦正式建营（established === true），即使后续同伴战死/离队/过劳身亡，已建成的据点也绝不倒锁回序章
+    const unlocked = Boolean(started && established);
     return {
         started,
         isPrologueFlow,
@@ -887,7 +886,7 @@ export function applyCampEstablish(state, config, payload = {}) {
     }
 
     const unlock = getCampUnlockStatus(state);
-    if (unlock.isPrologueFlow && !unlock.hasCompanion && payload.forceUnlock !== true) {
+    if (!alreadyEstablished && unlock.isPrologueFlow && !unlock.hasCompanion && payload.forceUnlock !== true) {
         if (payload.bonusResources && typeof payload.bonusResources === 'object') {
             state.camp.pendingBonusResources = { ...payload.bonusResources };
         }

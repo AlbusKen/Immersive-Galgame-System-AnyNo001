@@ -1263,6 +1263,14 @@ export const CAMP_PANEL_CSS = `
   border-color: ${BAD}; border-left-color: ${BAD};
   background: rgba(54, 16, 14, 0.96); color: #fde8e6;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-pregen-ready="1"] {
+  border-color: rgba(244, 198, 108, 0.92); border-left-color: #f4c66c;
+  background: linear-gradient(135deg, rgba(46, 33, 18, 0.96), rgba(18, 15, 12, 0.96)); color: #fff0cb;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.82), 0 0 14px rgba(244, 198, 108, 0.32);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-pregen-ready="1"] .igs-iso-event-dot {
+  background: #f4c66c; color: #161006;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-handling="1"] {
   border-color: ${COPPER_LIGHT}; border-left-color: ${COPPER};
   background: rgba(16, 15, 13, 0.95); color: ${BONE};
@@ -2391,13 +2399,15 @@ export const CAMP_PANEL_CSS = `
   background: ${BONE};
   color: #11110f;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="outcome-ready"] {
+#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="outcome-ready"],
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-im-phase="outcome-ready"] {
   border-color: rgba(244, 198, 108, 0.92);
   background: linear-gradient(135deg, rgba(96, 62, 16, 0.96), rgba(38, 24, 10, 0.96));
   color: #fff2cf;
   box-shadow: 0 0 18px rgba(244, 198, 108, 0.55);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="error"] {
+#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="error"],
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-im-phase="error"] {
   border-color: rgba(223, 88, 73, 0.9);
   background: rgba(68, 18, 14, 0.95);
   color: #ffdad4;

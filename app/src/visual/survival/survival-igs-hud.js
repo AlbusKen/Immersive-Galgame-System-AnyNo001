@@ -15,6 +15,7 @@ import {
 export const IGS_HUD_STYLE_ID = 'igs-survival-igs-hud-style';
 export const IGS_HUD_ROOT_ID = 'igs-survival-igs-hud';
 export const IGS_TOOLBAR_SLOT_ID = 'igs-survival-toolbar-slot';
+export const IGS_EVENT_DOCK_SLOT_ID = 'igs-survival-event-dock-slot';
 
 const HUD_METAL_TEX = getUiMetalTexUrl();
 const HUD_PEDESTAL_BG = getPbrPedestalUrl();
@@ -35,8 +36,21 @@ const HUD_CSS = `
   text-shadow: none;
 }
 #${IGS_HUD_ROOT_ID}[data-visible="1"] { display: block; }
-#${IGS_HUD_ROOT_ID} * { box-sizing: border-box; }
-#${IGS_HUD_ROOT_ID} .igs-sh-btn {
+#${IGS_HUD_ROOT_ID} *, #${IGS_EVENT_DOCK_SLOT_ID} * { box-sizing: border-box; }
+#${IGS_EVENT_DOCK_SLOT_ID} {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--igs-dialog-h, 168px) + 18px);
+  transform: translateX(-50%);
+  width: min(740px, calc(100% - 36px));
+  z-index: 60;
+  pointer-events: auto;
+  display: block;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  color: #eeeae0;
+  text-shadow: none;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-btn, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn {
   height: 32px;
   padding: 0 14px;
   border: 1px solid rgba(238, 234, 224, 0.32);
@@ -49,15 +63,15 @@ const HUD_CSS = `
   cursor: pointer;
   white-space: nowrap;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-btn:hover { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
-#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-primary="1"] {
+#${IGS_HUD_ROOT_ID} .igs-sh-btn:hover, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn:hover { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
+#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-primary="1"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn[data-primary="1"] {
   border-color: #eeeae0;
   border-left: 3px solid #c86336;
   background: #eeeae0;
   color: #11110f;
   font-weight: 800;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-warn="1"] {
+#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-warn="1"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn[data-warn="1"] {
   border-color: #d86657;
   background: rgba(96, 28, 22, 0.88);
   color: #f8d4ce;
@@ -133,24 +147,21 @@ const HUD_CSS = `
   gap: 6px;
   flex-shrink: 0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-event-dock {
+#${IGS_HUD_ROOT_ID} .igs-sh-event-dock, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-dock {
   pointer-events: auto;
-  position: fixed;
-  left: 50%;
-  bottom: calc(var(--igs-dialog-h, 178px) + 26px);
-  transform: translateX(-50%);
-  width: min(740px, calc(100vw - 36px));
+  position: relative;
+  width: 100%;
   padding: 14px 16px;
   border: 1px solid rgba(238, 234, 224, 0.28);
   border-left: 3px solid #c86336;
-  background: rgba(12, 11, 10, 0.92);
+  background: rgba(12, 11, 10, 0.94);
   backdrop-filter: blur(14px);
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.86);
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-event-head {
+#${IGS_HUD_ROOT_ID} .igs-sh-event-head, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -158,23 +169,23 @@ const HUD_CSS = `
   border-bottom: 1px solid rgba(238, 234, 224, 0.14);
   padding-bottom: 7px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-event-title {
+#${IGS_HUD_ROOT_ID} .igs-sh-event-title, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-title {
   font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: #eeeae0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-event-hint {
+#${IGS_HUD_ROOT_ID} .igs-sh-event-hint, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-hint {
   font-size: 11px;
   color: #b7aa94;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choices {
+#${IGS_HUD_ROOT_ID} .igs-sh-choices, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 8px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-btn {
   text-align: left;
   padding: 9px 11px;
   border: 1px solid rgba(238, 234, 224, 0.24);
@@ -186,22 +197,22 @@ const HUD_CSS = `
   gap: 4px;
   transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn:hover {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn:hover, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-btn:hover {
   border-color: #df8a57;
   background: rgba(44, 34, 26, 0.95);
   transform: translateY(-1px);
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn[data-adv="1"] {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn[data-adv="1"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-btn[data-adv="1"] {
   border-color: rgba(232, 174, 88, 0.72);
   border-left: 3px solid #e8ae58;
   background: rgba(46, 36, 20, 0.92);
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-label {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-label, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-label {
   font-size: 12.5px;
   font-weight: 700;
   color: #f3ede0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-adv-tag {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-adv-tag, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-adv-tag {
   display: inline-block;
   margin-left: 6px;
   padding: 0 5px;
@@ -211,18 +222,18 @@ const HUD_CSS = `
   color: #f3c474;
   border: 1px solid rgba(232, 174, 88, 0.45);
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-desc {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-desc, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-desc {
   font-size: 11px;
   line-height: 1.4;
   color: #b8aea0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-custom-row {
+#${IGS_HUD_ROOT_ID} .igs-sh-custom-row, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-custom-row {
   display: flex;
   align-items: center;
   gap: 8px;
   padding-top: 4px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-custom-input {
+#${IGS_HUD_ROOT_ID} .igs-sh-custom-input, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-custom-input {
   flex: 1 1 auto;
   height: 34px;
   padding: 0 11px;
@@ -232,15 +243,15 @@ const HUD_CSS = `
   font-size: 12px;
   outline: none;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-custom-input:focus {
+#${IGS_HUD_ROOT_ID} .igs-sh-custom-input:focus, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-custom-input:focus {
   border-color: #df8a57;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-settle-list {
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-list, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-settle-list {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip {
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-settle-chip {
   padding: 3px 9px;
   font-size: 11.5px;
   font-weight: 700;
@@ -248,7 +259,7 @@ const HUD_CSS = `
   background: rgba(28, 26, 23, 0.92);
   color: #eeeae0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip[data-kind="clue"] {
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip[data-kind="clue"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-settle-chip[data-kind="clue"] {
   border-color: rgba(232, 174, 88, 0.65);
   color: #f4c878;
 }
@@ -520,9 +531,12 @@ export function createSurvivalIgsHud({
 } = {}) {
     let root = null;
     let toolbarSlot = null;
+    let eventDockSlot = null;
     let destroyed = false;
     let overlayTracked = false;
+    let overlayEmbeddedTracked = false;
     let wantToolbarSlot = false;
+    let wantEventDockSlot = false;
     let isRendering = false;
     let establishModalOpen = false;
     let lastView = null;
@@ -532,6 +546,7 @@ export function createSurvivalIgsHud({
     let turnPending = null;
     let eventStageOverlay = null;
     let readerIsLastPage = true;
+    let currentReaderMessageId = null;
     const dismissedCombatIds = new Set();
     let autoJumpTimer = null;
     let observer = null;
@@ -602,6 +617,55 @@ export function createSurvivalIgsHud({
             toolbarSlot.removeEventListener('click', handleActionClick);
             toolbarSlot.remove();
             toolbarSlot = null;
+        }
+    }
+
+    function stopDockPropagation(ev) {
+        ev.stopPropagation();
+    }
+
+    function handleDockKeydown(ev) {
+        ev.stopPropagation();
+        if (ev.key === 'Enter' && ev.target?.matches?.('[data-sh-event-custom="1"]')) {
+            ev.preventDefault();
+            const submitBtn = eventDockSlot?.querySelector?.('[data-sh-action="submit-event-custom"]');
+            if (submitBtn) submitBtn.click();
+        }
+    }
+
+    function removeEventDockSlot() {
+        if (eventDockSlot) {
+            eventDockSlot.removeEventListener('click', handleActionClick);
+            eventDockSlot.removeEventListener('pointerdown', stopDockPropagation);
+            eventDockSlot.removeEventListener('keydown', handleDockKeydown);
+            eventDockSlot.remove();
+            eventDockSlot = null;
+        }
+    }
+
+    function syncNativeEventDockSlot(ov, dockHtml) {
+        const html = String(dockHtml || '').trim();
+        wantEventDockSlot = Boolean(ov && html);
+        if (destroyed || !ov || !html) {
+            removeEventDockSlot();
+            return;
+        }
+        ensureStyle();
+        const d = ov.ownerDocument || doc();
+        if (!eventDockSlot) {
+            eventDockSlot = d.createElement('div');
+            eventDockSlot.id = IGS_EVENT_DOCK_SLOT_ID;
+            eventDockSlot.setAttribute('data-survival-event-dock-slot', '1');
+            eventDockSlot.addEventListener('click', handleActionClick);
+            eventDockSlot.addEventListener('pointerdown', stopDockPropagation);
+            eventDockSlot.addEventListener('keydown', handleDockKeydown);
+        }
+        if (eventDockSlot.parentNode !== ov) {
+            ov.appendChild(eventDockSlot);
+        }
+        eventDockSlot.removeAttribute('hidden');
+        if (eventDockSlot.innerHTML !== html) {
+            eventDockSlot.innerHTML = html;
         }
     }
 
@@ -688,7 +752,10 @@ export function createSurvivalIgsHud({
 
             const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
             const pendingStoryCombat = extractPendingStoryCombat(lastView, activeLedExp);
-            const showEventDock = Boolean(eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage);
+            const eventOrdinalOk = eventStageOverlay?.targetOrdinal == null
+                || currentReaderMessageId == null
+                || Number(currentReaderMessageId) === Number(eventStageOverlay.targetOrdinal);
+            const showEventDock = Boolean(eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
             const showCombatPrompt = Boolean(
                 pendingStoryCombat
                 && typeof onStartCombat === 'function'
@@ -698,7 +765,68 @@ export function createSurvivalIgsHud({
                 && !showEventDock
                 && !dismissedCombatIds.has(String(pendingStoryCombat.combatId || '')),
             );
-            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || showEventDock || showCombatPrompt);
+            // 将事件选项浮层与遭遇战提示直接挂入 #igs-overlay 内部（与据点工具栏按钮同层），自动继承 --igs-dialog-h 并杜绝跨层隐藏！
+            let dockHtml = '';
+            if (showEventDock && eventStageOverlay?.mode === 'opening') {
+                dockHtml = `
+            <div class="igs-sh-event-dock" data-sh-event-dock="opening">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
+              </div>
+              <div class="igs-sh-choices">
+                ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => `
+                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}">
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}</div>
+                    ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
+                  </button>
+                `).join('')}
+              </div>
+              <div class="igs-sh-custom-row">
+                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
+              </div>
+            </div>
+                `;
+            } else if (showCombatPrompt && pendingStoryCombat) {
+                dockHtml = `
+            <div class="igs-sh-event-dock" data-sh-combat-prompt="1" style="border-left-color:#d86657;">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title" style="color:#f8d4ce;">⚔ 遭遇敌情 · ${escapeHtml(pendingStoryCombat.encounterTitle || '荒原遇敌')}</div>
+                <span class="igs-sh-event-hint">${escapeHtml(pendingStoryCombat.destName || '探险现场')}</span>
+              </div>
+              <div style="font-size:12.5px;line-height:1.6;color:#ded7c8;">
+                前方出现敌对目标：<strong style="color:#f5d8b2;">${escapeHtml(
+                    Array.isArray(pendingStoryCombat.enemies) && pendingStoryCombat.enemies.length
+                        ? pendingStoryCombat.enemies.map((e) => e.name).join('、')
+                        : (pendingStoryCombat.enemyName || '废土敌对目标'),
+                )}</strong>。剧情已推进至交战节点，是否立即进入战斗？
+              </div>
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-sh-action="dismiss-combat-prompt" data-combat-id="${escapeHtml(pendingStoryCombat.combatId || '')}">暂缓，留在剧情</button>
+                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 立即迎战 →</button>
+              </div>
+            </div>
+                `;
+            } else if (showEventDock && eventStageOverlay?.mode === 'outcome') {
+                dockHtml = `
+            <div class="igs-sh-event-dock" data-sh-event-dock="outcome">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">★ ${escapeHtml(eventStageOverlay.title || '事态落定')}</div>
+              </div>
+              <div class="igs-sh-settle-list">
+                ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
+                    ? eventStageOverlay.settlementLines.map((ln) => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')
+                    : '<span class="igs-sh-settle-chip">事态已尘埃落定</span>')}
+              </div>
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">返回据点</button>
+              </div>
+            </div>
+                `;
+            }
+            syncNativeEventDockSlot(ov, dockHtml);
+
+            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -803,59 +931,6 @@ export function createSurvivalIgsHud({
                   <button type="button" class="igs-sh-btn" data-sh-action="close-establish">取消</button>
                   <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-establish">确认建营</button>
                 </div>
-              </div>
-            </div>
-          ` : ''}
-          ${showEventDock && eventStageOverlay?.mode === 'opening' ? `
-            <div class="igs-sh-event-dock" data-sh-event-dock="opening">
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
-              </div>
-              <div class="igs-sh-choices">
-                ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => `
-                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}">
-                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}</div>
-                    ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
-                  </button>
-                `).join('')}
-              </div>
-              <div class="igs-sh-custom-row">
-                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
-              </div>
-            </div>
-          ` : ''}
-          ${showCombatPrompt && pendingStoryCombat ? `
-            <div class="igs-sh-event-dock" data-sh-combat-prompt="1" style="border-left-color:#d86657;">
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title" style="color:#f8d4ce;">⚔ 遭遇敌情 · ${escapeHtml(pendingStoryCombat.encounterTitle || '荒原遇敌')}</div>
-                <span class="igs-sh-event-hint">${escapeHtml(pendingStoryCombat.destName || '探险现场')}</span>
-              </div>
-              <div style="font-size:12.5px;line-height:1.6;color:#ded7c8;">
-                前方出现敌对目标：<strong style="color:#f5d8b2;">${escapeHtml(
-                    Array.isArray(pendingStoryCombat.enemies) && pendingStoryCombat.enemies.length
-                        ? pendingStoryCombat.enemies.map((e) => e.name).join('、')
-                        : (pendingStoryCombat.enemyName || '废土敌对目标'),
-                )}</strong>。剧情已推进至交战节点，是否立即进入战斗？
-              </div>
-              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
-                <button type="button" class="igs-sh-btn" data-sh-action="dismiss-combat-prompt" data-combat-id="${escapeHtml(pendingStoryCombat.combatId || '')}">暂缓，留在剧情</button>
-                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 立即迎战 →</button>
-              </div>
-            </div>
-          ` : ''}
-          ${showEventDock && eventStageOverlay?.mode === 'outcome' ? `
-            <div class="igs-sh-event-dock" data-sh-event-dock="outcome">
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">★ ${escapeHtml(eventStageOverlay.title || '事态落定')}</div>
-              </div>
-              <div class="igs-sh-settle-list">
-                ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
-                    ? eventStageOverlay.settlementLines.map((ln) => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')
-                    : '<span class="igs-sh-settle-chip">事态已尘埃落定</span>')}
-              </div>
-              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">返回据点</button>
               </div>
             </div>
           ` : ''}
@@ -968,7 +1043,8 @@ export function createSurvivalIgsHud({
             return;
         }
         if (action === 'submit-event-custom') {
-            const inputEl = root?.querySelector('[data-sh-event-custom="1"]');
+            const inputEl = eventDockSlot?.querySelector?.('[data-sh-event-custom="1"]')
+                || root?.querySelector?.('[data-sh-event-custom="1"]');
             const customText = String(inputEl?.value || '').trim();
             if (!customText) {
                 try { inputEl?.focus?.(); } catch { /* ignore */ }
@@ -1062,6 +1138,7 @@ export function createSurvivalIgsHud({
         if (!node) return false;
         if (root && (node === root || (typeof root.contains === 'function' && root.contains(node)))) return true;
         if (toolbarSlot && (node === toolbarSlot || (typeof toolbarSlot.contains === 'function' && toolbarSlot.contains(node)))) return true;
+        if (eventDockSlot && (node === eventDockSlot || (typeof eventDockSlot.contains === 'function' && eventDockSlot.contains(node)))) return true;
         return false;
     }
 
@@ -1073,12 +1150,21 @@ export function createSurvivalIgsHud({
             if (Array.isArray(records) && records.length > 0 && records.every((r) => isOwnNode(r.target))) {
                 return;
             }
-            const nowOv = Boolean(getActiveOverlay());
-            if (nowOv !== overlayTracked) {
+            const activeOv = getActiveOverlay();
+            const nowOv = Boolean(activeOv);
+            const nowEmbedded = isEmbeddedOverlay(activeOv);
+            if (nowOv !== overlayTracked || nowEmbedded !== overlayEmbeddedTracked) {
                 overlayTracked = nowOv;
+                overlayEmbeddedTracked = nowEmbedded;
                 if (nowOv) void refresh();
                 else render();
-            } else if (nowOv && wantToolbarSlot && !d.getElementById(IGS_TOOLBAR_SLOT_ID)) {
+            } else if (
+                nowOv
+                && (
+                    (wantToolbarSlot && !d.getElementById(IGS_TOOLBAR_SLOT_ID))
+                    || (wantEventDockSlot && !d.getElementById(IGS_EVENT_DOCK_SLOT_ID))
+                )
+            ) {
                 render();
             }
         });
@@ -1097,6 +1183,7 @@ export function createSurvivalIgsHud({
         if (observer) { try { observer.disconnect(); } catch { /* ignore */ } observer = null; }
         if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } offSource = null; }
         removeToolbarSlot();
+        removeEventDockSlot();
         if (root) {
             root.removeEventListener('click', handleActionClick);
             root.remove();
@@ -1118,16 +1205,24 @@ export function createSurvivalIgsHud({
 
     function setEventStageOverlay(next) {
         eventStageOverlay = next && typeof next === 'object' ? { ...next } : null;
-        if (eventStageOverlay) readerIsLastPage = true;
+        if (eventStageOverlay) {
+            readerIsLastPage = true;
+            if (eventStageOverlay.targetOrdinal != null) {
+                currentReaderMessageId = Number(eventStageOverlay.targetOrdinal);
+            }
+        }
         render();
         return { ok: true, active: Boolean(eventStageOverlay) };
     }
 
-    function setReaderLastPage(flag) {
+    function setReaderLastPage(flag, meta = null) {
         const nextVal = Boolean(flag);
-        if (readerIsLastPage === nextVal) return;
+        const nextMsgId = meta && meta.messageId != null ? Number(meta.messageId) : currentReaderMessageId;
+        const changed = readerIsLastPage !== nextVal || currentReaderMessageId !== nextMsgId;
         readerIsLastPage = nextVal;
-        if (eventStageOverlay) render();
+        if (Number.isFinite(nextMsgId)) currentReaderMessageId = nextMsgId;
+        // 若事件选项浮层或战斗提示处于激活态，即使 isLastPage 数值未变（如从内嵌切到全屏单页）也必须重绘
+        if (eventStageOverlay || changed) render();
     }
 
     return {

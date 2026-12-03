@@ -963,7 +963,7 @@ function bootstrapIGS(options = {}) {
         return turns[turns.length - 1] || null;
     }
 
-    async function pregenerateImmersiveCampEvent({ force = false, linkedEvent = null, priority = 'background' } = {}) {
+    async function pregenerateImmersiveCampEvent({ force = false, linkedEvent = null, priority = 'background', stageOnly = false } = {}) {
         const linkId = linkedEvent?.id ? String(linkedEvent.id).trim() : null;
         const flightKey = linkId || '__generic__';
         if (pregenPromises.has(flightKey)) {
@@ -971,7 +971,7 @@ function bootstrapIGS(options = {}) {
         }
         if (linkId && !force) {
             const existingLinked = campEventRunner.getEventState?.(linkId);
-            if (existingLinked && existingLinked.phase === 'opening-ready' && Number.isInteger(existingLinked.openingOrdinal)) {
+            if (existingLinked && campEventRunner.isOpeningReady?.(linkId)) {
                 return { ok: true, alreadyReady: true, event: existingLinked };
             }
         } else if (!linkId && !force) {
@@ -994,7 +994,8 @@ function bootstrapIGS(options = {}) {
             const preview = view.preview;
             if (!getCampUnlockStatus(preview).unlocked) return { ok: false, reason: 'camp-locked' };
             const targetEv = linkId ? (preview.events?.byId?.[linkId] || linkedEvent) : null;
-            if (linkId && targetEv && targetEv.status && targetEv.status !== 'active') {
+            // stageOnly（提前为事件导演池中尚未投放的事件预生成）允许 targetEv 暂未写入 preview.events.byId
+            if (linkId && !stageOnly && targetEv && targetEv.status && targetEv.status !== 'active') {
                 return { ok: false, reason: 'linked-event-not-active' };
             }
 
@@ -1005,8 +1006,17 @@ function bootstrapIGS(options = {}) {
             });
             const presentNpcs = Object.values(preview.survivors?.byId || {}).filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
             const anchorNpc = (targetEv?.npcId && preview.survivors?.byId?.[targetEv.npcId]) || presentNpcs[0] || null;
+            const api = globalObject && globalObject.AutoCardUpdaterAPI;
+            const canPreviewStage = Boolean(
+                linkId
+                && api
+                && typeof api.submitZeroLayerConcurrent === 'function'
+                && typeof api.commitZeroLayerPreparedTurn === 'function',
+            );
+            const useStageMode = Boolean(stageOnly || canPreviewStage);
             const started = campEventRunner.beginPregenerate({
                 linkedEventId: linkId,
+                stageOnly: useStageMode,
                 day: preview.clock?.day || 1,
                 title: targetEv?.title || '',
                 badgeLabel: targetEv?.badgeLabel || '',
@@ -1018,7 +1028,49 @@ function bootstrapIGS(options = {}) {
             immersiveEventInFlight = true;
             try {
                 try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-                const canConcurrent = typeof globalObject?.AutoCardUpdaterAPI?.submitZeroLayerConcurrent === 'function';
+                // 优先走零层并发 previewOnly 缓存路径：
+                // 1. 不污染聊天正文历史、不触发多余 chats/save 与后台填表；
+                // 2. 支持在事件尚未出现在地图前（导演池阶段）就提前并发跑完长推理模型；
+                // 3. 玩家点「⚡ 亲自处理（秒进剧情）」时再凭 commitZeroLayerPreparedTurn <20ms 原子入链秒开 IGS！
+                if (canPreviewStage) {
+                    let previewRes;
+                    try {
+                        previewRes = await api.submitZeroLayerConcurrent(openingPrompt, {
+                            markerId: `pregen_${started.eventId}`,
+                            previewOnly: true,
+                        });
+                    } catch (previewErr) {
+                        console.warn('[IGS Survival] concurrent previewOnly pregen failed:', linkId, previewErr);
+                        campEventRunner.markPregenerateFailed(linkId);
+                        return { ok: false, reason: previewErr?.code || 'preview-pregen-failed', message: String(previewErr?.message || previewErr) };
+                    }
+                    if (!previewRes || previewRes.ok === false || !String(previewRes.body || '').trim()) {
+                        console.warn('[IGS Survival] concurrent previewOnly pregen returned empty:', linkId, previewRes);
+                        campEventRunner.markPregenerateFailed(linkId);
+                        return previewRes || { ok: false, reason: 'preview-pregen-empty' };
+                    }
+                    const curSnapAfter = logicalSource.getCached();
+                    if (curSnapAfter && curSnapAfter.ok === true && `${curSnapAfter.sessionId}|${curSnapAfter.branchId}` !== originScope) {
+                        campEventRunner.markPregenerateFailed(linkId);
+                        return { ok: false, reason: 'scope-changed' };
+                    }
+                    const ready = campEventRunner.markOpeningReady({
+                        eventId: started.eventId,
+                        linkedEventId: linkId,
+                        staged: true,
+                        openingInput: openingPrompt,
+                        openingBody: previewRes.body,
+                        expectedSessionId: previewRes.sessionId || snap.sessionId || null,
+                        expectedBranchId: previewRes.branchId || snap.branchId || null,
+                        bodyText: previewRes.body,
+                        intelAdvantageTag: (preview.threat?.active?.intelLevel || 0) >= 2 ? '情报优势' : '',
+                    });
+                    console.info('[IGS Survival] event opening pre-generated & staged:', linkId, targetEv?.title || ready?.title);
+                    try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+                    return { ok: true, staged: true, event: ready };
+                }
+
+                const canConcurrent = typeof api?.submitZeroLayerConcurrent === 'function';
                 const res = await turnComposer.submitTurnQueued({
                     playerText: openingPrompt,
                     priority: priority === 'foreground' ? 'foreground' : 'background',
@@ -1031,7 +1083,7 @@ function bootstrapIGS(options = {}) {
                         if (curSnap && curSnap.ok === true && `${curSnap.sessionId}|${curSnap.branchId}` !== originScope) {
                             return false;
                         }
-                        if (linkId) {
+                        if (linkId && !stageOnly) {
                             const latestEv = campPanel?.getState?.()?.lastView?.preview?.events?.byId?.[linkId];
                             if (latestEv && latestEv.status !== 'active') return false;
                         }
@@ -1039,6 +1091,7 @@ function bootstrapIGS(options = {}) {
                     },
                 });
                 if (!res || res.ok === false) {
+                    console.warn('[IGS Survival] event pregen submit failed:', linkId, res);
                     campEventRunner.markPregenerateFailed(linkId);
                     return res || { ok: false, reason: 'opening-submit-failed' };
                 }
@@ -1057,6 +1110,7 @@ function bootstrapIGS(options = {}) {
                 try { await campPanel?.refresh?.(); } catch { /* ignore */ }
                 return { ok: true, event: ready };
             } catch (err) {
+                console.warn('[IGS Survival] event pregen exception:', linkId, err);
                 campEventRunner.markPregenerateFailed(linkId);
                 return { ok: false, reason: 'opening-exception', message: String(err?.message || err) };
             } finally {
@@ -1137,10 +1191,12 @@ function bootstrapIGS(options = {}) {
         const cur = campEventRunner.getState();
         if (!cur) return { ok: false, reason: 'no-active-immersive-event' };
         if (mode === 'outcome' && cur.phase === 'outcome-ready') {
+            const targetOutcomeOrdinal = Number.isInteger(cur.outcomeOrdinal) && cur.outcomeOrdinal >= 1 ? cur.outcomeOrdinal : null;
             survivalIgsHud?.setEventStageOverlay?.({
                 mode: 'outcome',
                 eventId: cur.eventId,
                 title: cur.title,
+                targetOrdinal: targetOutcomeOrdinal,
                 settlementLines: cur.settlementLines || [],
                 onConfirmOutcome: async () => {
                     campEventRunner.completeEvent(cur.eventId);
@@ -1149,25 +1205,79 @@ function bootstrapIGS(options = {}) {
                     try { await campPanel?.refresh?.(); } catch { /* ignore */ }
                 },
             });
+            const openRes = (targetOutcomeOrdinal != null && publicApi?.openViewerFromMessage)
+                ? await publicApi.openViewerFromMessage(targetOutcomeOrdinal, 'web', { skipTitle: true })
+                : (await publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false });
             campPanel.close();
-            if (Number.isInteger(cur.outcomeOrdinal) && cur.outcomeOrdinal >= 1 && publicApi?.openViewerFromMessage) {
-                return publicApi.openViewerFromMessage(cur.outcomeOrdinal, 'web', { skipTitle: true });
-            }
-            return publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false };
+            try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            return openRes;
         }
         if (cur.phase === 'opening-ready') {
+            let openOrdinal = Number.isInteger(cur.openingOrdinal) ? cur.openingOrdinal : null;
+            // 若该开篇是零层并发 previewOnly 缓存态，玩家点击「秒进剧情」瞬间仅需 <20ms 原子回写入链，零等待直开 IGS！
+            if (openOrdinal == null && cur.staged && cur.openingBody) {
+                const api = globalObject && globalObject.AutoCardUpdaterAPI;
+                if (api && typeof api.commitZeroLayerPreparedTurn === 'function') {
+                    let committed = null;
+                    try {
+                        committed = await api.commitZeroLayerPreparedTurn({
+                            input: cur.openingInput || `[营地沉浸事件·开篇｜${cur.title || '营地事件'}]`,
+                            body: cur.openingBody,
+                            markerId: `commit_${cur.eventId}`,
+                            expectedSessionId: cur.expectedSessionId || undefined,
+                            expectedBranchId: cur.expectedBranchId || undefined,
+                        });
+                    } catch (err) {
+                        // 若会话/分支期间已切换，回退不带 expectedSessionId 重试一次原子回写
+                        if (err?.code === 'scope-changed') {
+                            committed = await api.commitZeroLayerPreparedTurn({
+                                input: cur.openingInput || `[营地沉浸事件·开篇｜${cur.title || '营地事件'}]`,
+                                body: cur.openingBody,
+                                markerId: `commit_${cur.eventId}`,
+                            }).catch(() => null);
+                        } else {
+                            console.warn('[IGS Survival] commitZeroLayerPreparedTurn failed on event open:', err);
+                        }
+                    }
+                    if (committed && committed.ok !== false && committed.turnId) {
+                        const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
+                        const matchedTurn = (Array.isArray(freshSnap?.turns)
+                            ? freshSnap.turns.find((t) => t && t.turnId === committed.turnId)
+                            : null) || readLatestTurnFromSnapshot(freshSnap);
+                        openOrdinal = Number.isInteger(matchedTurn?.ordinal)
+                            ? matchedTurn.ordinal
+                            : (freshSnap?.turns?.length || 1);
+                        campEventRunner.markOpeningCommitted?.({
+                            eventId: cur.eventId,
+                            linkedEventId: cur.linkedEventId || linkedEventId || null,
+                            turnId: committed.turnId,
+                            ordinal: openOrdinal,
+                        });
+                    }
+                }
+                if (openOrdinal == null) {
+                    return {
+                        ok: false,
+                        reason: 'commit-prepared-turn-failed',
+                        message: '预生成事件开篇回写入链失败，请稍后重试',
+                    };
+                }
+            }
             survivalIgsHud?.setEventStageOverlay?.({
                 mode: 'opening',
                 eventId: cur.eventId,
                 title: cur.title,
+                targetOrdinal: Number.isInteger(openOrdinal) && openOrdinal >= 1 ? openOrdinal : null,
                 choices: cur.choices || [],
                 onSubmitAction: (action) => submitImmersiveCampEventOutcome(action),
             });
+            // 先切换全屏阅读器加载新楼层，再关闭据点遮罩，彻底消除关闭瞬间闪现上一幕旧文案的问题！
+            const openRes = (Number.isInteger(openOrdinal) && openOrdinal >= 1 && publicApi?.openViewerFromMessage)
+                ? await publicApi.openViewerFromMessage(openOrdinal, 'web', { skipTitle: true })
+                : (await publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false });
             campPanel.close();
-            if (Number.isInteger(cur.openingOrdinal) && cur.openingOrdinal >= 1 && publicApi?.openViewerFromMessage) {
-                return publicApi.openViewerFromMessage(cur.openingOrdinal, 'web', { skipTitle: true });
-            }
-            return publicApi?.openLatestAvailable?.('web', { skipTitle: true }) || { ok: false };
+            try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            return openRes;
         }
         if (cur.phase === 'error' && cur.chosenAction) {
             return submitImmersiveCampEventOutcome(cur.chosenAction);
@@ -1992,8 +2102,8 @@ function bootstrapIGS(options = {}) {
             }
             return { handled: false };
         },
-        onReaderPageChanged: ({ isLastPage } = {}) => {
-            survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage));
+        onReaderPageChanged: ({ isLastPage, messageId } = {}) => {
+            survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage), { messageId });
         },
         enrichStatusHud: enrichSurvivalStatusHud,
         resolveInputPlaceholder: resolveSurvivalInputPlaceholder,
@@ -2395,7 +2505,7 @@ function bootstrapIGS(options = {}) {
                     const isEmbedded = Boolean(ov && (ov.classList?.contains?.('igs-mode-embedded') || ov.classList?.contains?.('igs-embedded-overlay')));
                     const overlayOpen = Boolean(ov && ov.style?.display !== 'none' && (ov.offsetWidth > 0 || ov.classList?.contains?.('open') || isEmbedded));
                     const campOpen = Boolean(campPanel.getState?.()?.open);
-                    if (overlayOpen && (isEmbedded || !campOpen) && publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                    if (!campOpen && overlayOpen && publicApi && typeof publicApi.openLatestAvailable === 'function') {
                         void publicApi.openLatestAvailable(isEmbedded ? 'embedded' : 'web', { skipTitle: true }).catch(() => {});
                     }
                 }
@@ -100739,9 +100849,8 @@ function getCampUnlockStatus(state) {
     const hasCompanion = companionCount >= 1;
     const established = state?.camp?.established === true;
     const hasBase = Boolean(state?.camp?.baseFound === true || established);
-    const unlocked = started
-        ? (isPrologueFlow ? (hasCompanion && hasBase && established) : established)
-        : false;
+    // 一旦正式建营（established === true），即使后续同伴战死/离队/过劳身亡，已建成的据点也绝不倒锁回序章
+    const unlocked = Boolean(started && established);
     return {
         started,
         isPrologueFlow,
@@ -100769,7 +100878,7 @@ function applyCampEstablish(state, config, payload = {}) {
     }
 
     const unlock = getCampUnlockStatus(state);
-    if (unlock.isPrologueFlow && !unlock.hasCompanion && payload.forceUnlock !== true) {
+    if (!alreadyEstablished && unlock.isPrologueFlow && !unlock.hasCompanion && payload.forceUnlock !== true) {
         if (payload.bonusResources && typeof payload.bonusResources === 'object') {
             state.camp.pendingBonusResources = { ...payload.bonusResources };
         }
@@ -120205,23 +120314,53 @@ function createCampEventDirector({
         }
     }
 
-    // 消费一条当前条件满足的预生成事件（原子出队并记入 usedTitles）
-    function consumeReadyEvent(state) {
+    // 非破坏性窥视当前条件满足的待派发缓冲事件（供后台提前用 previewOnly 预生成完整 IGS 剧情开篇！）
+    function peekReadyEvents(state, limit = 2) {
+        ensureScopeLoaded();
+        if (!enabled || !state || !pool.length) return [];
+        pruneInvalidPool(state);
+        const cap = Math.max(1, Math.min(4, Number(limit) || 2));
+        const out = [];
+        for (const ev of pool) {
+            if (!ev || !ev.id) continue;
+            const check = evaluateDirectorEventPreconditions(ev, state);
+            if (!check.ok) continue;
+            out.push(structuredClone(ev));
+            if (out.length >= cap) break;
+        }
+        return out;
+    }
+
+    // 消费一条当前条件满足的预生成事件（优先挑已完成 IGS 开篇预生成的事件，实现出现即秒进！）
+    function consumeReadyEvent(state, preferFn = null) {
         const scopeKey = ensureScopeLoaded();
         if (!enabled || !state || !pool.length) return null;
         pruneInvalidPool(state);
+        let pickedIdx = -1;
         for (let i = 0; i < pool.length; i += 1) {
             const ev = pool[i];
             const check = evaluateDirectorEventPreconditions(ev, state);
             if (!check.ok) continue;
-            pool.splice(i, 1);
-            usedTitles.push(ev.title);
-            if (usedTitles.length > 24) usedTitles = usedTitles.slice(-24);
-            persistScope(scopeKey);
-            notify();
-            return ev;
+            if (pickedIdx < 0) pickedIdx = i;
+            if (typeof preferFn === 'function') {
+                try {
+                    if (preferFn(ev)) {
+                        pickedIdx = i;
+                        break;
+                    }
+                } catch { /* ignore */ }
+            } else {
+                break;
+            }
         }
-        return null;
+        if (pickedIdx < 0) return null;
+        const ev = pool[pickedIdx];
+        pool.splice(pickedIdx, 1);
+        usedTitles.push(ev.title);
+        if (usedTitles.length > 24) usedTitles = usedTitles.slice(-24);
+        persistScope(scopeKey);
+        notify();
+        return ev;
     }
 
     function subscribe(listener) {
@@ -120349,6 +120488,7 @@ function createCampEventDirector({
         getStatus,
         shouldPrefetch,
         maybePrefetch,
+        peekReadyEvents,
         consumeReadyEvent,
         generateDynamicThreatPlan,
         subscribe,
@@ -121039,7 +121179,9 @@ function createCampEventRunner({
             if (parsed && parsed.readyByEventId && typeof parsed.readyByEventId === 'object') {
                 const cleaned = {};
                 for (const [k, rec] of Object.entries(parsed.readyByEventId)) {
-                    if (rec && rec.phase === 'opening-ready' && Number.isInteger(rec.openingOrdinal)) {
+                    const isCommittedReady = Number.isInteger(rec?.openingOrdinal);
+                    const isStagedReady = Boolean(rec?.staged && typeof rec?.openingBody === 'string' && rec.openingBody.trim());
+                    if (rec && rec.phase === 'opening-ready' && (isCommittedReady || isStagedReady)) {
                         cleaned[k] = { ...rec };
                     }
                 }
@@ -121077,17 +121219,26 @@ function createCampEventRunner({
         return null;
     }
 
+    function isOpeningReady(linkedEventId) {
+        const rec = getEventState(linkedEventId);
+        if (!rec || rec.phase !== 'opening-ready') return false;
+        return Number.isInteger(rec.openingOrdinal)
+            || Boolean(rec.staged && typeof rec.openingBody === 'string' && rec.openingBody.trim());
+    }
+
     function isProtagonistBusy() {
         ensureLoaded();
         return Boolean(current && current.phase === 'processing');
     }
 
-    function beginPregenerate({ eventId, linkedEventId = null, day = 1, title = '', badgeLabel = '', xPct = 49.5, yPct = 44.0, anchorId = 'lot-core', npcName = '' } = {}) {
+    function beginPregenerate({ eventId, linkedEventId = null, stageOnly = false, day = 1, title = '', badgeLabel = '', xPct = 49.5, yPct = 44.0, anchorId = 'lot-core', npcName = '' } = {}) {
         const scopeKey = ensureLoaded();
         const linkKey = linkedEventId ? String(linkedEventId).trim() : null;
         const rec = {
             eventId: String(eventId || (linkKey ? `imev_${linkKey}` : `imev_d${day}_${Date.now().toString(36).slice(-4)}`)),
             linkedEventId: linkKey,
+            stageOnly: Boolean(stageOnly),
+            staged: false,
             phase: 'pregenerating',
             day: Number(day) || 1,
             title: title || '正在酝酿营地事件',
@@ -121099,6 +121250,10 @@ function createCampEventRunner({
             yPct: Number.isFinite(Number(yPct)) ? Number(yPct) : 44.0,
             openingTurnId: null,
             openingOrdinal: null,
+            openingInput: '',
+            openingBody: '',
+            expectedSessionId: null,
+            expectedBranchId: null,
             choices: [],
             chosenAction: null,
             outcomeTurnId: null,
@@ -121110,7 +121265,7 @@ function createCampEventRunner({
         };
         if (linkKey) {
             readyByEventId[linkKey] = rec;
-            if (!current) current = rec;
+            if (!stageOnly && !current) current = rec;
         } else {
             current = rec;
         }
@@ -121119,30 +121274,50 @@ function createCampEventRunner({
         return structuredClone(rec);
     }
 
-    function markOpeningReady({ eventId, linkedEventId = null, turnId, ordinal, bodyText, intelAdvantageTag = '' } = {}) {
+    function markOpeningReady({
+        eventId,
+        linkedEventId = null,
+        turnId = null,
+        ordinal = null,
+        openingInput = '',
+        openingBody = '',
+        staged = false,
+        expectedSessionId = null,
+        expectedBranchId = null,
+        bodyText = '',
+        intelAdvantageTag = '',
+    } = {}) {
         const scopeKey = ensureLoaded();
         const linkKey = linkedEventId ? String(linkedEventId).trim() : (current?.linkedEventId || null);
         const base = (linkKey && readyByEventId[linkKey]) || (current && (!eventId || current.eventId === eventId) ? current : null);
         if (!base) return null;
-        const parsed = parseImmersiveEventOpening(bodyText, {
+        const effectiveBody = String(bodyText || openingBody || '');
+        const parsed = parseImmersiveEventOpening(effectiveBody, {
             fallbackTitle: base.title === '正在酝酿营地事件' ? '营地突发事件' : base.title,
             intelAdvantageTag,
         });
+        const isStaged = Boolean(staged && !Number.isInteger(ordinal) && effectiveBody.trim());
         const ready = {
             ...base,
             phase: 'opening-ready',
+            staged: isStaged,
             title: base.linkedEventId && base.title && base.title !== '正在酝酿营地事件' ? base.title : parsed.title,
             badgeLabel: base.linkedEventId && base.badgeLabel && base.badgeLabel !== '事件酝酿' ? base.badgeLabel : parsed.badgeLabel,
             choices: parsed.choices,
             openingTurnId: turnId || null,
             openingOrdinal: Number.isInteger(ordinal) ? ordinal : null,
+            openingInput: openingInput ? String(openingInput) : (base.openingInput || ''),
+            openingBody: isStaged ? effectiveBody : '',
+            expectedSessionId: expectedSessionId || base.expectedSessionId || null,
+            expectedBranchId: expectedBranchId || base.expectedBranchId || null,
             lastError: '',
             retryStage: '',
             updatedAt: Date.now(),
         };
         if (linkKey) {
             readyByEventId[linkKey] = ready;
-            if (!current || current.eventId === ready.eventId || current.linkedEventId === linkKey) {
+            // 仅非静默缓冲的当前事件才挂到 current，避免未来池事件或重复气泡提前占位
+            if (!isStaged && !base.stageOnly && (!current || current.eventId === ready.eventId || current.linkedEventId === linkKey)) {
                 current = ready;
             }
         } else {
@@ -121151,6 +121326,27 @@ function createCampEventRunner({
         persist(scopeKey);
         notify();
         return structuredClone(ready);
+    }
+
+    function markOpeningCommitted({ eventId, linkedEventId = null, turnId, ordinal } = {}) {
+        const scopeKey = ensureLoaded();
+        const linkKey = linkedEventId ? String(linkedEventId).trim() : (current?.linkedEventId || null);
+        const base = (linkKey && readyByEventId[linkKey]) || (current && (!eventId || current.eventId === eventId) ? current : null);
+        if (!base) return null;
+        const committed = {
+            ...base,
+            staged: false,
+            stageOnly: false,
+            openingTurnId: turnId || base.openingTurnId || null,
+            openingOrdinal: Number.isInteger(ordinal) ? ordinal : base.openingOrdinal,
+            openingBody: '',
+            updatedAt: Date.now(),
+        };
+        if (linkKey) readyByEventId[linkKey] = committed;
+        current = committed;
+        persist(scopeKey);
+        notify();
+        return structuredClone(committed);
     }
 
     function markPregenerateFailed(linkedEventId = null) {
@@ -121273,9 +121469,11 @@ function createCampEventRunner({
     return {
         getState,
         getEventState,
+        isOpeningReady,
         isProtagonistBusy,
         beginPregenerate,
         markOpeningReady,
+        markOpeningCommitted,
         markPregenerateFailed,
         activateLinkedEvent,
         clearLinkedEvent,
@@ -127662,6 +127860,7 @@ const { getPbrPedestalUrl, getUiMetalTexUrl, getWelcomeHeroUrl, shelterCrestImg 
 const IGS_HUD_STYLE_ID = 'igs-survival-igs-hud-style';
 const IGS_HUD_ROOT_ID = 'igs-survival-igs-hud';
 const IGS_TOOLBAR_SLOT_ID = 'igs-survival-toolbar-slot';
+const IGS_EVENT_DOCK_SLOT_ID = 'igs-survival-event-dock-slot';
 
 const HUD_METAL_TEX = getUiMetalTexUrl();
 const HUD_PEDESTAL_BG = getPbrPedestalUrl();
@@ -127682,8 +127881,21 @@ const HUD_CSS = `
   text-shadow: none;
 }
 #${IGS_HUD_ROOT_ID}[data-visible="1"] { display: block; }
-#${IGS_HUD_ROOT_ID} * { box-sizing: border-box; }
-#${IGS_HUD_ROOT_ID} .igs-sh-btn {
+#${IGS_HUD_ROOT_ID} *, #${IGS_EVENT_DOCK_SLOT_ID} * { box-sizing: border-box; }
+#${IGS_EVENT_DOCK_SLOT_ID} {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--igs-dialog-h, 168px) + 18px);
+  transform: translateX(-50%);
+  width: min(740px, calc(100% - 36px));
+  z-index: 60;
+  pointer-events: auto;
+  display: block;
+  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  color: #eeeae0;
+  text-shadow: none;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-btn, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn {
   height: 32px;
   padding: 0 14px;
   border: 1px solid rgba(238, 234, 224, 0.32);
@@ -127696,15 +127908,15 @@ const HUD_CSS = `
   cursor: pointer;
   white-space: nowrap;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-btn:hover { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
-#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-primary="1"] {
+#${IGS_HUD_ROOT_ID} .igs-sh-btn:hover, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn:hover { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
+#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-primary="1"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn[data-primary="1"] {
   border-color: #eeeae0;
   border-left: 3px solid #c86336;
   background: #eeeae0;
   color: #11110f;
   font-weight: 800;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-warn="1"] {
+#${IGS_HUD_ROOT_ID} .igs-sh-btn[data-warn="1"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn[data-warn="1"] {
   border-color: #d86657;
   background: rgba(96, 28, 22, 0.88);
   color: #f8d4ce;
@@ -127780,24 +127992,21 @@ const HUD_CSS = `
   gap: 6px;
   flex-shrink: 0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-event-dock {
+#${IGS_HUD_ROOT_ID} .igs-sh-event-dock, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-dock {
   pointer-events: auto;
-  position: fixed;
-  left: 50%;
-  bottom: calc(var(--igs-dialog-h, 178px) + 26px);
-  transform: translateX(-50%);
-  width: min(740px, calc(100vw - 36px));
+  position: relative;
+  width: 100%;
   padding: 14px 16px;
   border: 1px solid rgba(238, 234, 224, 0.28);
   border-left: 3px solid #c86336;
-  background: rgba(12, 11, 10, 0.92);
+  background: rgba(12, 11, 10, 0.94);
   backdrop-filter: blur(14px);
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.86);
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-event-head {
+#${IGS_HUD_ROOT_ID} .igs-sh-event-head, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -127805,23 +128014,23 @@ const HUD_CSS = `
   border-bottom: 1px solid rgba(238, 234, 224, 0.14);
   padding-bottom: 7px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-event-title {
+#${IGS_HUD_ROOT_ID} .igs-sh-event-title, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-title {
   font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: #eeeae0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-event-hint {
+#${IGS_HUD_ROOT_ID} .igs-sh-event-hint, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-hint {
   font-size: 11px;
   color: #b7aa94;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choices {
+#${IGS_HUD_ROOT_ID} .igs-sh-choices, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 8px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-btn {
   text-align: left;
   padding: 9px 11px;
   border: 1px solid rgba(238, 234, 224, 0.24);
@@ -127833,22 +128042,22 @@ const HUD_CSS = `
   gap: 4px;
   transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn:hover {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn:hover, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-btn:hover {
   border-color: #df8a57;
   background: rgba(44, 34, 26, 0.95);
   transform: translateY(-1px);
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn[data-adv="1"] {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-btn[data-adv="1"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-btn[data-adv="1"] {
   border-color: rgba(232, 174, 88, 0.72);
   border-left: 3px solid #e8ae58;
   background: rgba(46, 36, 20, 0.92);
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-label {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-label, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-label {
   font-size: 12.5px;
   font-weight: 700;
   color: #f3ede0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-adv-tag {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-adv-tag, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-adv-tag {
   display: inline-block;
   margin-left: 6px;
   padding: 0 5px;
@@ -127858,18 +128067,18 @@ const HUD_CSS = `
   color: #f3c474;
   border: 1px solid rgba(232, 174, 88, 0.45);
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-choice-desc {
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-desc, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-desc {
   font-size: 11px;
   line-height: 1.4;
   color: #b8aea0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-custom-row {
+#${IGS_HUD_ROOT_ID} .igs-sh-custom-row, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-custom-row {
   display: flex;
   align-items: center;
   gap: 8px;
   padding-top: 4px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-custom-input {
+#${IGS_HUD_ROOT_ID} .igs-sh-custom-input, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-custom-input {
   flex: 1 1 auto;
   height: 34px;
   padding: 0 11px;
@@ -127879,15 +128088,15 @@ const HUD_CSS = `
   font-size: 12px;
   outline: none;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-custom-input:focus {
+#${IGS_HUD_ROOT_ID} .igs-sh-custom-input:focus, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-custom-input:focus {
   border-color: #df8a57;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-settle-list {
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-list, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-settle-list {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip {
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-settle-chip {
   padding: 3px 9px;
   font-size: 11.5px;
   font-weight: 700;
@@ -127895,7 +128104,7 @@ const HUD_CSS = `
   background: rgba(28, 26, 23, 0.92);
   color: #eeeae0;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip[data-kind="clue"] {
+#${IGS_HUD_ROOT_ID} .igs-sh-settle-chip[data-kind="clue"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-settle-chip[data-kind="clue"] {
   border-color: rgba(232, 174, 88, 0.65);
   color: #f4c878;
 }
@@ -128165,9 +128374,12 @@ function createSurvivalIgsHud({
 } = {}) {
     let root = null;
     let toolbarSlot = null;
+    let eventDockSlot = null;
     let destroyed = false;
     let overlayTracked = false;
+    let overlayEmbeddedTracked = false;
     let wantToolbarSlot = false;
+    let wantEventDockSlot = false;
     let isRendering = false;
     let establishModalOpen = false;
     let lastView = null;
@@ -128177,6 +128389,7 @@ function createSurvivalIgsHud({
     let turnPending = null;
     let eventStageOverlay = null;
     let readerIsLastPage = true;
+    let currentReaderMessageId = null;
     const dismissedCombatIds = new Set();
     let autoJumpTimer = null;
     let observer = null;
@@ -128247,6 +128460,55 @@ function createSurvivalIgsHud({
             toolbarSlot.removeEventListener('click', handleActionClick);
             toolbarSlot.remove();
             toolbarSlot = null;
+        }
+    }
+
+    function stopDockPropagation(ev) {
+        ev.stopPropagation();
+    }
+
+    function handleDockKeydown(ev) {
+        ev.stopPropagation();
+        if (ev.key === 'Enter' && ev.target?.matches?.('[data-sh-event-custom="1"]')) {
+            ev.preventDefault();
+            const submitBtn = eventDockSlot?.querySelector?.('[data-sh-action="submit-event-custom"]');
+            if (submitBtn) submitBtn.click();
+        }
+    }
+
+    function removeEventDockSlot() {
+        if (eventDockSlot) {
+            eventDockSlot.removeEventListener('click', handleActionClick);
+            eventDockSlot.removeEventListener('pointerdown', stopDockPropagation);
+            eventDockSlot.removeEventListener('keydown', handleDockKeydown);
+            eventDockSlot.remove();
+            eventDockSlot = null;
+        }
+    }
+
+    function syncNativeEventDockSlot(ov, dockHtml) {
+        const html = String(dockHtml || '').trim();
+        wantEventDockSlot = Boolean(ov && html);
+        if (destroyed || !ov || !html) {
+            removeEventDockSlot();
+            return;
+        }
+        ensureStyle();
+        const d = ov.ownerDocument || doc();
+        if (!eventDockSlot) {
+            eventDockSlot = d.createElement('div');
+            eventDockSlot.id = IGS_EVENT_DOCK_SLOT_ID;
+            eventDockSlot.setAttribute('data-survival-event-dock-slot', '1');
+            eventDockSlot.addEventListener('click', handleActionClick);
+            eventDockSlot.addEventListener('pointerdown', stopDockPropagation);
+            eventDockSlot.addEventListener('keydown', handleDockKeydown);
+        }
+        if (eventDockSlot.parentNode !== ov) {
+            ov.appendChild(eventDockSlot);
+        }
+        eventDockSlot.removeAttribute('hidden');
+        if (eventDockSlot.innerHTML !== html) {
+            eventDockSlot.innerHTML = html;
         }
     }
 
@@ -128333,7 +128595,10 @@ function createSurvivalIgsHud({
 
             const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
             const pendingStoryCombat = extractPendingStoryCombat(lastView, activeLedExp);
-            const showEventDock = Boolean(eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage);
+            const eventOrdinalOk = eventStageOverlay?.targetOrdinal == null
+                || currentReaderMessageId == null
+                || Number(currentReaderMessageId) === Number(eventStageOverlay.targetOrdinal);
+            const showEventDock = Boolean(eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
             const showCombatPrompt = Boolean(
                 pendingStoryCombat
                 && typeof onStartCombat === 'function'
@@ -128343,7 +128608,68 @@ function createSurvivalIgsHud({
                 && !showEventDock
                 && !dismissedCombatIds.has(String(pendingStoryCombat.combatId || '')),
             );
-            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || showEventDock || showCombatPrompt);
+            // 将事件选项浮层与遭遇战提示直接挂入 #igs-overlay 内部（与据点工具栏按钮同层），自动继承 --igs-dialog-h 并杜绝跨层隐藏！
+            let dockHtml = '';
+            if (showEventDock && eventStageOverlay?.mode === 'opening') {
+                dockHtml = `
+            <div class="igs-sh-event-dock" data-sh-event-dock="opening">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
+              </div>
+              <div class="igs-sh-choices">
+                ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => `
+                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}">
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}</div>
+                    ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
+                  </button>
+                `).join('')}
+              </div>
+              <div class="igs-sh-custom-row">
+                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
+              </div>
+            </div>
+                `;
+            } else if (showCombatPrompt && pendingStoryCombat) {
+                dockHtml = `
+            <div class="igs-sh-event-dock" data-sh-combat-prompt="1" style="border-left-color:#d86657;">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title" style="color:#f8d4ce;">⚔ 遭遇敌情 · ${escapeHtml(pendingStoryCombat.encounterTitle || '荒原遇敌')}</div>
+                <span class="igs-sh-event-hint">${escapeHtml(pendingStoryCombat.destName || '探险现场')}</span>
+              </div>
+              <div style="font-size:12.5px;line-height:1.6;color:#ded7c8;">
+                前方出现敌对目标：<strong style="color:#f5d8b2;">${escapeHtml(
+                    Array.isArray(pendingStoryCombat.enemies) && pendingStoryCombat.enemies.length
+                        ? pendingStoryCombat.enemies.map((e) => e.name).join('、')
+                        : (pendingStoryCombat.enemyName || '废土敌对目标'),
+                )}</strong>。剧情已推进至交战节点，是否立即进入战斗？
+              </div>
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-sh-action="dismiss-combat-prompt" data-combat-id="${escapeHtml(pendingStoryCombat.combatId || '')}">暂缓，留在剧情</button>
+                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 立即迎战 →</button>
+              </div>
+            </div>
+                `;
+            } else if (showEventDock && eventStageOverlay?.mode === 'outcome') {
+                dockHtml = `
+            <div class="igs-sh-event-dock" data-sh-event-dock="outcome">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">★ ${escapeHtml(eventStageOverlay.title || '事态落定')}</div>
+              </div>
+              <div class="igs-sh-settle-list">
+                ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
+                    ? eventStageOverlay.settlementLines.map((ln) => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')
+                    : '<span class="igs-sh-settle-chip">事态已尘埃落定</span>')}
+              </div>
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">返回据点</button>
+              </div>
+            </div>
+                `;
+            }
+            syncNativeEventDockSlot(ov, dockHtml);
+
+            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -128448,59 +128774,6 @@ function createSurvivalIgsHud({
                   <button type="button" class="igs-sh-btn" data-sh-action="close-establish">取消</button>
                   <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-establish">确认建营</button>
                 </div>
-              </div>
-            </div>
-          ` : ''}
-          ${showEventDock && eventStageOverlay?.mode === 'opening' ? `
-            <div class="igs-sh-event-dock" data-sh-event-dock="opening">
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
-              </div>
-              <div class="igs-sh-choices">
-                ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => `
-                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}">
-                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}</div>
-                    ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
-                  </button>
-                `).join('')}
-              </div>
-              <div class="igs-sh-custom-row">
-                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
-              </div>
-            </div>
-          ` : ''}
-          ${showCombatPrompt && pendingStoryCombat ? `
-            <div class="igs-sh-event-dock" data-sh-combat-prompt="1" style="border-left-color:#d86657;">
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title" style="color:#f8d4ce;">⚔ 遭遇敌情 · ${escapeHtml(pendingStoryCombat.encounterTitle || '荒原遇敌')}</div>
-                <span class="igs-sh-event-hint">${escapeHtml(pendingStoryCombat.destName || '探险现场')}</span>
-              </div>
-              <div style="font-size:12.5px;line-height:1.6;color:#ded7c8;">
-                前方出现敌对目标：<strong style="color:#f5d8b2;">${escapeHtml(
-                    Array.isArray(pendingStoryCombat.enemies) && pendingStoryCombat.enemies.length
-                        ? pendingStoryCombat.enemies.map((e) => e.name).join('、')
-                        : (pendingStoryCombat.enemyName || '废土敌对目标'),
-                )}</strong>。剧情已推进至交战节点，是否立即进入战斗？
-              </div>
-              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
-                <button type="button" class="igs-sh-btn" data-sh-action="dismiss-combat-prompt" data-combat-id="${escapeHtml(pendingStoryCombat.combatId || '')}">暂缓，留在剧情</button>
-                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 立即迎战 →</button>
-              </div>
-            </div>
-          ` : ''}
-          ${showEventDock && eventStageOverlay?.mode === 'outcome' ? `
-            <div class="igs-sh-event-dock" data-sh-event-dock="outcome">
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">★ ${escapeHtml(eventStageOverlay.title || '事态落定')}</div>
-              </div>
-              <div class="igs-sh-settle-list">
-                ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
-                    ? eventStageOverlay.settlementLines.map((ln) => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')
-                    : '<span class="igs-sh-settle-chip">事态已尘埃落定</span>')}
-              </div>
-              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">返回据点</button>
               </div>
             </div>
           ` : ''}
@@ -128613,7 +128886,8 @@ function createSurvivalIgsHud({
             return;
         }
         if (action === 'submit-event-custom') {
-            const inputEl = root?.querySelector('[data-sh-event-custom="1"]');
+            const inputEl = eventDockSlot?.querySelector?.('[data-sh-event-custom="1"]')
+                || root?.querySelector?.('[data-sh-event-custom="1"]');
             const customText = String(inputEl?.value || '').trim();
             if (!customText) {
                 try { inputEl?.focus?.(); } catch { /* ignore */ }
@@ -128707,6 +128981,7 @@ function createSurvivalIgsHud({
         if (!node) return false;
         if (root && (node === root || (typeof root.contains === 'function' && root.contains(node)))) return true;
         if (toolbarSlot && (node === toolbarSlot || (typeof toolbarSlot.contains === 'function' && toolbarSlot.contains(node)))) return true;
+        if (eventDockSlot && (node === eventDockSlot || (typeof eventDockSlot.contains === 'function' && eventDockSlot.contains(node)))) return true;
         return false;
     }
 
@@ -128718,12 +128993,21 @@ function createSurvivalIgsHud({
             if (Array.isArray(records) && records.length > 0 && records.every((r) => isOwnNode(r.target))) {
                 return;
             }
-            const nowOv = Boolean(getActiveOverlay());
-            if (nowOv !== overlayTracked) {
+            const activeOv = getActiveOverlay();
+            const nowOv = Boolean(activeOv);
+            const nowEmbedded = isEmbeddedOverlay(activeOv);
+            if (nowOv !== overlayTracked || nowEmbedded !== overlayEmbeddedTracked) {
                 overlayTracked = nowOv;
+                overlayEmbeddedTracked = nowEmbedded;
                 if (nowOv) void refresh();
                 else render();
-            } else if (nowOv && wantToolbarSlot && !d.getElementById(IGS_TOOLBAR_SLOT_ID)) {
+            } else if (
+                nowOv
+                && (
+                    (wantToolbarSlot && !d.getElementById(IGS_TOOLBAR_SLOT_ID))
+                    || (wantEventDockSlot && !d.getElementById(IGS_EVENT_DOCK_SLOT_ID))
+                )
+            ) {
                 render();
             }
         });
@@ -128742,6 +129026,7 @@ function createSurvivalIgsHud({
         if (observer) { try { observer.disconnect(); } catch { /* ignore */ } observer = null; }
         if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } offSource = null; }
         removeToolbarSlot();
+        removeEventDockSlot();
         if (root) {
             root.removeEventListener('click', handleActionClick);
             root.remove();
@@ -128763,16 +129048,24 @@ function createSurvivalIgsHud({
 
     function setEventStageOverlay(next) {
         eventStageOverlay = next && typeof next === 'object' ? { ...next } : null;
-        if (eventStageOverlay) readerIsLastPage = true;
+        if (eventStageOverlay) {
+            readerIsLastPage = true;
+            if (eventStageOverlay.targetOrdinal != null) {
+                currentReaderMessageId = Number(eventStageOverlay.targetOrdinal);
+            }
+        }
         render();
         return { ok: true, active: Boolean(eventStageOverlay) };
     }
 
-    function setReaderLastPage(flag) {
+    function setReaderLastPage(flag, meta = null) {
         const nextVal = Boolean(flag);
-        if (readerIsLastPage === nextVal) return;
+        const nextMsgId = meta && meta.messageId != null ? Number(meta.messageId) : currentReaderMessageId;
+        const changed = readerIsLastPage !== nextVal || currentReaderMessageId !== nextMsgId;
         readerIsLastPage = nextVal;
-        if (eventStageOverlay) render();
+        if (Number.isFinite(nextMsgId)) currentReaderMessageId = nextMsgId;
+        // 若事件选项浮层或战斗提示处于激活态，即使 isLastPage 数值未变（如从内嵌切到全屏单页）也必须重绘
+        if (eventStageOverlay || changed) render();
     }
 
     return {
@@ -128798,6 +129091,7 @@ __igsDefine(exports, "createSurvivalIgsHud", () => createSurvivalIgsHud);
 __igsDefine(exports, "IGS_HUD_STYLE_ID", () => IGS_HUD_STYLE_ID);
 __igsDefine(exports, "IGS_HUD_ROOT_ID", () => IGS_HUD_ROOT_ID);
 __igsDefine(exports, "IGS_TOOLBAR_SLOT_ID", () => IGS_TOOLBAR_SLOT_ID);
+__igsDefine(exports, "IGS_EVENT_DOCK_SLOT_ID", () => IGS_EVENT_DOCK_SLOT_ID);
 });
 __igsRegister("src/visual/survival/survival-combat-host.js", function(module, exports, require) {
 // 生存版真实 IGS 卡牌战斗前端宿主：
@@ -168682,7 +168976,8 @@ function createCampPanel({
     let activeLeadBuildingUseTaskId = null;
     let activeLeadEventLockTaskId = null;
     let eventPregenTimer = null;
-    const attemptedPregenEventIds = new Set();
+    const pregenBackoff = new Map(); // eventId -> { attempts, retryAfter }
+    const inFlightPregenIds = new Set();
     let activeCornerstoneOrderId = null;
     let fullMoonModalOpen = false;
     let fullMoonAutoShown = false;
@@ -168873,7 +169168,10 @@ function createCampPanel({
         const activeAi = listActiveSpecialEvents(preview).filter((e) => e.aiGenerated);
         if (activeAi.length >= 1) return false;
 
-        const readyEv = eventDirector.consumeReadyEvent(preview);
+        const readyEv = eventDirector.consumeReadyEvent(
+            preview,
+            (ev) => Boolean(ev?.id && eventRunner?.isOpeningReady?.(ev.id)),
+        );
         if (!readyEv) return false;
 
         const spawnOp = buildEventSpawnOp(readyEv, curDay);
@@ -169287,34 +169585,131 @@ function createCampPanel({
         if (destroyed || !isOpen || typeof onPregenerateImmersiveEvent !== 'function') return;
         const preview = view?.preview;
         if (!preview?.camp || preview.camp.established === false) return;
-        if (storyTurnInFlight || activeHandlingEvent || eventRunner?.isProtagonistBusy?.()) return;
-        const activeList = listActiveSpecialEvents(preview);
-        const nextEv = activeList.find((ev) => {
-            if (!ev || ev.status !== 'active') return false;
-            if (attemptedPregenEventIds.has(ev.id)) return false;
+        const acuApi = global && global.AutoCardUpdaterAPI;
+        const canConcurrent = Boolean(acuApi && typeof acuApi.submitZeroLayerConcurrent === 'function');
+        const canPreviewStage = Boolean(canConcurrent && typeof acuApi.commitZeroLayerPreparedTurn === 'function');
+        if (!canConcurrent && (storyTurnInFlight || activeHandlingEvent || eventRunner?.isProtagonistBusy?.())) return;
+
+        const now = Date.now();
+        const isCandidateEligible = (ev) => {
+            if (!ev || !ev.id) return false;
+            if (inFlightPregenIds.has(ev.id)) return false;
+            if (eventRunner?.isOpeningReady?.(ev.id)) return false;
             const st = eventRunner?.getEventState?.(ev.id);
-            return !st || st.phase === 'completed';
-        });
-        if (!nextEv) return;
+            if (st && (st.phase === 'pregenerating' || st.phase === 'processing' || st.phase === 'outcome-ready' || st.phase === 'opening-ready')) {
+                return false;
+            }
+            const bk = pregenBackoff.get(ev.id);
+            if (bk && (bk.attempts >= 3 || now < bk.retryAfter)) return false;
+            return true;
+        };
+
+        const candidates = [];
+        const seenIds = new Set();
+        // 优先级 1：当前已在地图上活跃但尚未预生成的事件
+        for (const ev of listActiveSpecialEvents(preview)) {
+            if (!ev || ev.status !== 'active' || seenIds.has(ev.id)) continue;
+            if (isCandidateEligible(ev)) {
+                seenIds.add(ev.id);
+                candidates.push({ ev, stageOnly: canPreviewStage });
+            }
+        }
+        // 优先级 2：导演池中即将投放的未来事件（仅当支持零层并发 previewOnly 缓存时，提前一整天在后台静默跑完长推理模型，不污染正文聊天！）
+        if (canPreviewStage && eventDirector && typeof eventDirector.peekReadyEvents === 'function') {
+            for (const poolEv of eventDirector.peekReadyEvents(preview, 2)) {
+                if (!poolEv || !poolEv.id || seenIds.has(poolEv.id)) continue;
+                if (isCandidateEligible(poolEv)) {
+                    seenIds.add(poolEv.id);
+                    candidates.push({ ev: poolEv, stageOnly: true });
+                }
+            }
+        }
+
+        const maxConcurrent = canConcurrent ? 2 : 1;
+        if (!candidates.length || inFlightPregenIds.size >= maxConcurrent) return;
         if (eventPregenTimer != null) return;
-        const delayMs = Math.max(200, Number(eventPregenDelayMs) || 1800);
+
+        const delayMs = Number.isFinite(Number(eventPregenDelayMs)) && Number(eventPregenDelayMs) >= 0
+            ? Math.max(50, Number(eventPregenDelayMs))
+            : 250;
         eventPregenTimer = setTimeout(() => {
             eventPregenTimer = null;
-            if (destroyed || !isOpen || storyTurnInFlight || activeHandlingEvent) return;
-            const freshPreview = lastView?.preview;
-            const freshEv = freshPreview?.events?.byId?.[nextEv.id];
-            if (!freshEv || freshEv.status !== 'active') return;
+            if (destroyed || !isOpen) return;
+            const curAcuApi = global && global.AutoCardUpdaterAPI;
+            const curCanConcurrent = Boolean(curAcuApi && typeof curAcuApi.submitZeroLayerConcurrent === 'function');
+            const curCanPreviewStage = Boolean(curCanConcurrent && typeof curAcuApi.commitZeroLayerPreparedTurn === 'function');
+            if (!curCanConcurrent && (storyTurnInFlight || activeHandlingEvent || eventRunner?.isProtagonistBusy?.())) return;
             const cachedSnap = logicalSource?.getCached?.();
-            if (cachedSnap && cachedSnap.ok === true && cachedSnap.status !== 'published') return;
-            attemptedPregenEventIds.add(freshEv.id);
-            void Promise.resolve(onPregenerateImmersiveEvent({
-                linkedEvent: freshEv,
-                priority: 'background',
-            })).then((res) => {
-                if (res?.ok && isOpen && !destroyed) {
-                    renderCurrentView();
+            if (!curCanConcurrent && cachedSnap && cachedSnap.ok === true && cachedSnap.status !== 'published') return;
+
+            const freshPreview = lastView?.preview;
+            if (!freshPreview?.camp || freshPreview.camp.established === false) return;
+            const slotsLeft = Math.max(0, (curCanConcurrent ? 2 : 1) - inFlightPregenIds.size);
+            if (slotsLeft <= 0) return;
+
+            const launchList = [];
+            const pickedIds = new Set();
+            const nowRun = Date.now();
+            const canLaunchNow = (ev) => {
+                if (!ev || !ev.id || pickedIds.has(ev.id) || inFlightPregenIds.has(ev.id)) return false;
+                if (eventRunner?.isOpeningReady?.(ev.id)) return false;
+                const st = eventRunner?.getEventState?.(ev.id);
+                if (st && st.phase !== 'completed') return false;
+                const bk = pregenBackoff.get(ev.id);
+                if (bk && (bk.attempts >= 3 || nowRun < bk.retryAfter)) return false;
+                return true;
+            };
+
+            for (const ev of listActiveSpecialEvents(freshPreview)) {
+                if (launchList.length >= slotsLeft) break;
+                if (ev?.status === 'active' && canLaunchNow(ev)) {
+                    pickedIds.add(ev.id);
+                    launchList.push({ ev, stageOnly: curCanPreviewStage });
                 }
-            }).catch(() => {});
+            }
+            if (curCanPreviewStage && launchList.length < slotsLeft && eventDirector && typeof eventDirector.peekReadyEvents === 'function') {
+                for (const poolEv of eventDirector.peekReadyEvents(freshPreview, 2)) {
+                    if (launchList.length >= slotsLeft) break;
+                    if (canLaunchNow(poolEv)) {
+                        pickedIds.add(poolEv.id);
+                        launchList.push({ ev: poolEv, stageOnly: true });
+                    }
+                }
+            }
+
+            for (const item of launchList) {
+                const targetEv = item.ev;
+                inFlightPregenIds.add(targetEv.id);
+                void Promise.resolve(onPregenerateImmersiveEvent({
+                    linkedEvent: targetEv,
+                    priority: 'background',
+                    stageOnly: item.stageOnly,
+                })).then((res) => {
+                    inFlightPregenIds.delete(targetEv.id);
+                    if (res?.ok) {
+                        pregenBackoff.delete(targetEv.id);
+                        if (isOpen && !destroyed) {
+                            renderCurrentView();
+                            if (lastView?.ok) scheduleSpecialEventPregen(lastView);
+                        }
+                    } else if (res?.reason !== 'linked-event-not-active' && res?.reason !== 'camp-locked' && res?.reason !== 'scope-changed') {
+                        const prev = pregenBackoff.get(targetEv.id) || { attempts: 0, retryAfter: 0 };
+                        pregenBackoff.set(targetEv.id, {
+                            attempts: prev.attempts + 1,
+                            retryAfter: Date.now() + 12000,
+                        });
+                        console.warn('[IGS Survival] event pregen retry scheduled:', targetEv.id, res?.reason || res);
+                    }
+                }).catch((err) => {
+                    inFlightPregenIds.delete(targetEv.id);
+                    const prev = pregenBackoff.get(targetEv.id) || { attempts: 0, retryAfter: 0 };
+                    pregenBackoff.set(targetEv.id, {
+                        attempts: prev.attempts + 1,
+                        retryAfter: Date.now() + 12000,
+                    });
+                    console.warn('[IGS Survival] event pregen exception:', targetEv.id, err);
+                });
+            }
         }, delayMs);
         eventPregenTimer?.unref?.();
     }
@@ -170129,6 +170524,7 @@ function createCampPanel({
         }
         if (action === 'open-immersive-event') {
             const mode = target.getAttribute('data-mode') === 'outcome' ? 'outcome' : 'opening';
+            const linkedEventId = target.getAttribute('data-event-id') || null;
             if (mode === 'opening') {
                 const busyLock = getProtagonistBusyLock(lastView?.preview);
                 if (busyLock && busyLock.kind !== 'immersive-event') {
@@ -170137,7 +170533,7 @@ function createCampPanel({
                 }
             }
             if (typeof onOpenImmersiveEvent === 'function') {
-                await onOpenImmersiveEvent(mode);
+                await onOpenImmersiveEvent(mode, linkedEventId);
             }
             return;
         }
@@ -170171,13 +170567,40 @@ function createCampPanel({
         if (action === 'open-special-event') {
             const eventId = target.getAttribute('data-event-id');
             const preview = lastView?.preview;
-            if (!eventId || !preview?.events?.byId?.[eventId]) return;
+            const ev = eventId ? preview?.events?.byId?.[eventId] : null;
+            if (!eventId || !ev) return;
             const busyLock = getProtagonistBusyLock(preview);
             if (busyLock) {
                 showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             activeEventModalId = eventId;
+            // 若玩家点开事件卡时该事件尚未开始预生成（如刚遭遇重试或首次打开），立即抢先触发并发预生成
+            if (
+                typeof onPregenerateImmersiveEvent === 'function'
+                && !eventRunner?.isOpeningReady?.(eventId)
+                && !inFlightPregenIds.has(eventId)
+            ) {
+                const curEvSt = eventRunner?.getEventState?.(eventId);
+                if (!curEvSt || curEvSt.phase === 'completed') {
+                    const acuApi = global && global.AutoCardUpdaterAPI;
+                    const canStage = Boolean(
+                        acuApi
+                        && typeof acuApi.submitZeroLayerConcurrent === 'function'
+                        && typeof acuApi.commitZeroLayerPreparedTurn === 'function',
+                    );
+                    pregenBackoff.delete(eventId);
+                    inFlightPregenIds.add(eventId);
+                    void Promise.resolve(onPregenerateImmersiveEvent({
+                        linkedEvent: ev,
+                        priority: 'foreground',
+                        stageOnly: canStage,
+                    })).finally(() => {
+                        inFlightPregenIds.delete(eventId);
+                        if (isOpen && !destroyed) renderCurrentView();
+                    }).catch(() => {});
+                }
+            }
             renderCurrentView();
             return;
         }
@@ -170302,16 +170725,22 @@ function createCampPanel({
             }
             activeEventModalId = null;
 
-            // 0 秒秒进 IGS：若该事件已在后台预生成完毕，直接激活并瞬间打开 IGS 全屏沉浸体验！
+            // 0 秒秒进 IGS：若该事件已在后台预生成完毕（含零层并发 previewOnly 缓存态），直接原子入链并瞬间打开 IGS 全屏沉浸体验！
             const pregenState = eventRunner?.getEventState?.(ev.id) || null;
-            if (
-                pregenState
-                && pregenState.phase === 'opening-ready'
-                && Number.isInteger(pregenState.openingOrdinal)
-                && typeof onOpenImmersiveEvent === 'function'
-            ) {
-                await onOpenImmersiveEvent('opening', ev.id);
-                return;
+            const isPregenReadyNow = Boolean(
+                eventRunner?.isOpeningReady?.(ev.id)
+                || (
+                    pregenState
+                    && pregenState.phase === 'opening-ready'
+                    && (Number.isInteger(pregenState.openingOrdinal) || Boolean(pregenState.staged && pregenState.openingBody))
+                ),
+            );
+            if (isPregenReadyNow && typeof onOpenImmersiveEvent === 'function') {
+                const openRes = await onOpenImmersiveEvent('opening', ev.id);
+                if (!openRes || openRes.ok !== false) {
+                    return;
+                }
+                showToast(openRes.message || '预生成开篇入链失败，改为现场推进…', 'bad');
             }
 
             const evLabel = ev.badgeLabel || ev.title || '营地事件';
@@ -171300,6 +171729,7 @@ function createCampPanel({
                     await maybeDeployPreparedEvent(lastView);
                 }
                 triggerSilentEventPrefetch(lastView);
+                scheduleSpecialEventPregen(lastView);
                 renderCurrentView();
             }
             return;
@@ -172539,8 +172969,18 @@ function createCampPanel({
         const leadBusyLock = getProtagonistBusyLock(view.preview);
         const leadAway = Boolean(leadBusyLock);
         const pregenState = eventRunner?.getEventState?.(ev.id) || null;
-        const pregenReady = Boolean(pregenState && pregenState.phase === 'opening-ready' && Number.isInteger(pregenState.openingOrdinal));
-        const pregenBusy = Boolean(pregenState && pregenState.phase === 'pregenerating');
+        const pregenReady = Boolean(
+            eventRunner?.isOpeningReady?.(ev.id)
+            || (
+                pregenState
+                && pregenState.phase === 'opening-ready'
+                && (Number.isInteger(pregenState.openingOrdinal) || Boolean(pregenState.staged && pregenState.openingBody))
+            ),
+        );
+        const pregenBusy = Boolean(
+            (pregenState && pregenState.phase === 'pregenerating')
+            || inFlightPregenIds.has(ev.id),
+        );
         const activeThreat = view.preview.threat?.active || null;
         const threatNeedsClue = Boolean(activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < activeThreat.maxIntel);
         const campRes = view.preview.camp?.resources || {};
@@ -173846,6 +174286,13 @@ function createCampPanel({
             runningCount: Number(latestRtAdvance?.runningCount) || 0,
         };
         const immersiveEvent = activeZone.id === 'kiln_yard' ? (eventRunner?.getState?.() || null) : null;
+        const eventStatesById = {};
+        for (const ev of activeSpecialEvents) {
+            if (ev?.id) {
+                const st = eventRunner?.getEventState?.(ev.id);
+                if (st) eventStatesById[ev.id] = st;
+            }
+        }
 
         const urgentAlertBits = [];
         if (activeRaidsList.length > 0 && activeDrawer !== 'edicts') {
@@ -173888,6 +174335,7 @@ function createCampPanel({
                           threatHud,
                           realtimeInfo,
                           immersiveEvent,
+                          eventStatesById,
                           activeZone,
                           unlockedZones,
                           portals: zonePortals,
@@ -174317,7 +174765,11 @@ function createCampPanel({
         offDirector = eventDirector.subscribe((st) => {
             if (destroyed || !isOpen) return;
             if (st && !st.inFlight && st.readyCount > 0 && lastView?.ok) {
-                void maybeDeployPreparedEvent(lastView).catch(() => {});
+                void maybeDeployPreparedEvent(lastView).finally(() => {
+                    if (!destroyed && isOpen && lastView?.ok) {
+                        scheduleSpecialEventPregen(lastView);
+                    }
+                }).catch(() => {});
             }
         });
     }
@@ -174992,6 +175444,7 @@ function renderRingMapHtml({
     threatHud = null,
     realtimeInfo = null,
     immersiveEvent = null,
+    eventStatesById = {},
     activeZone = null,
     unlockedZones = [],
     portals = [],
@@ -175217,39 +175670,91 @@ function renderRingMapHtml({
     if (activeHandlingEvent && !visibleEvents.some((e) => e && e.id === activeHandlingEvent.id)) {
         visibleEvents.push({ ...activeHandlingEvent, _handling: true });
     }
+    const placedBubbleCoords = [];
     const eventBubblesHtml = visibleEvents.map((ev) => {
         const isHandling = Boolean(ev._handling || (activeHandlingEvent && ev.id === activeHandlingEvent.id));
+        const evImState = (eventStatesById && eventStatesById[ev.id])
+            || (immersiveEvent && immersiveEvent.linkedEventId === ev.id ? immersiveEvent : null);
+        const imPhase = evImState?.phase || '';
+        const isImProcessing = imPhase === 'processing';
+        const isOutcomeReady = imPhase === 'outcome-ready';
+        const isImError = imPhase === 'error';
+        const isPregenReady = imPhase === 'opening-ready'
+            && (Number.isInteger(evImState?.openingOrdinal) || Boolean(evImState?.staged && evImState?.openingBody));
         let ex = Number(ev.xPct) || 50;
         let ey = Number(ev.yPct) || 45;
-        if (!isHandling && ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
+        if (!isHandling && !isImProcessing && ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
             const pos = getActorPosition(ev.npcId);
             if (pos) {
                 ex = pos.x;
                 ey = Math.max(12, pos.y - 10);
             }
-        } else if (!isHandling && ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
+        } else if (!isHandling && !isImProcessing && ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
             const lc = lotCoordLookup.get(ev.anchorId);
             ex = lc.x;
             ey = Math.max(12, lc.y - 11);
         }
+        // 防重叠错位：若两条事件落到同一锚点坐标（如都在外环警戒位），自动微调错开避免下层气泡被挡死
+        const offsets = [
+            [0, 0], [0, 8.5], [0, -8.5], [14, 0], [-14, 0], [14, 8.5], [-14, 8.5], [14, -8.5], [-14, -8.5],
+        ];
+        for (const [dx, dy] of offsets) {
+            const cx = Math.max(14, Math.min(86, ex + dx));
+            const cy = Math.max(18, Math.min(82, ey + dy));
+            const collides = placedBubbleCoords.some((p) => Math.abs(p.x - cx) < 13 && Math.abs(p.y - cy) < 6.5);
+            if (!collides) {
+                ex = cx;
+                ey = cy;
+                break;
+            }
+        }
+        placedBubbleCoords.push({ x: ex, y: ey });
         const isAiEv = Boolean(ev.aiGenerated);
-        const icon = isHandling ? '▶' : (ev.kind === 'urgent' ? '!' : '◆');
-        const label = isHandling
-            ? `处理中 · ${ev.badgeLabel || ev.title}`
-            : (ev.badgeLabel || ev.title);
+        const shortName = ev.badgeLabel || ev.title || '营地事件';
+        const lockedBusy = isHandling || isImProcessing;
+        let actionAttr = 'open-special-event';
+        let modeAttr = '';
+        let icon = ev.kind === 'urgent' ? '!' : '◆';
+        let label = shortName;
+        let titleAttr = isLeadAway ? `${ev.title || shortName}（外出中）` : (ev.title || shortName);
+        if (isOutcomeReady) {
+            actionAttr = 'open-immersive-event';
+            modeAttr = ' data-mode="outcome"';
+            icon = '★';
+            label = `处理完毕 · ${shortName}`;
+            titleAttr = `处理完毕，点击进入剧情阅读「${ev.title || shortName}」结局与结算`;
+        } else if (isImError) {
+            actionAttr = 'retry-immersive-event';
+            icon = '!';
+            label = `中断重试 · ${shortName}`;
+            titleAttr = evImState?.lastError || '处理中断，点击用原方案重试';
+        } else if (lockedBusy) {
+            actionAttr = '';
+            icon = '▶';
+            label = `处理中 · ${shortName}`;
+            titleAttr = `正在现场处理：${ev.title || shortName}`;
+        } else if (isPregenReady) {
+            icon = '⚡';
+            label = `${shortName} · 秒进`;
+            titleAttr = isLeadAway
+                ? `${ev.title || shortName}（剧情已就绪，待主角返营后秒进）`
+                : `${ev.title || shortName}（剧情已预生成就绪，点击可秒进沉浸剧情或快速抉择）`;
+        }
         return `
           <button
             type="button"
             class="igs-iso-event-bubble"
-            data-camp-action="${isHandling ? '' : 'open-special-event'}"
+            data-camp-action="${actionAttr}"${modeAttr}
             data-event-id="${escapeHtml(ev.id)}"
             data-event-kind="${escapeHtml(ev.kind || 'anomaly')}"
             data-ai-event="${isAiEv ? '1' : '0'}"
-            data-handling="${isHandling ? '1' : '0'}"
+            data-handling="${lockedBusy ? '1' : '0'}"
+            data-pregen-ready="${isPregenReady ? '1' : '0'}"
+            ${imPhase ? `data-im-phase="${escapeHtml(imPhase)}"` : ''}
             data-lead-away="${isLeadAway ? '1' : '0'}"
-            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!isHandling && isLeadAway ? 'opacity:0.65;' : ''}"
-            ${isHandling ? 'disabled' : ''}
-            title="${escapeHtml(isHandling ? `正在现场处理：${ev.title || ev.badgeLabel}` : (isLeadAway ? `${ev.title || ev.badgeLabel}（外出中）` : (ev.title || ev.badgeLabel)))}"
+            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!lockedBusy && !isOutcomeReady && isLeadAway ? 'opacity:0.65;' : ''}"
+            ${lockedBusy ? 'disabled' : ''}
+            title="${escapeHtml(titleAttr)}"
           >
             <span class="igs-iso-event-dot" aria-hidden="true">${icon}</span>
             <span>${escapeHtml(label)}</span>
@@ -175316,9 +175821,17 @@ function renderRingMapHtml({
         return slots === 0 || (lot.workers?.length || 0) > 0;
     }).length;
 
-    // 双阶段沉浸式 IGS 事件标（仅在 opening-ready / processing / outcome-ready / error 时渲染；pregenerating 期间严格隐藏不画饼！）
+    // 双阶段沉浸式 IGS 事件标（若该事件已绑定地图活跃事件，状态已直接合并到上面的单一事件气泡，绝不再重复叠出第二个气泡！）
+    const linkedImmersiveAlreadyOnMap = Boolean(
+        immersiveEvent?.linkedEventId
+        && visibleEvents.some((e) => e && e.id === immersiveEvent.linkedEventId),
+    );
     let immersiveEventPinHtml = '';
-    if (immersiveEvent && ['opening-ready', 'processing', 'outcome-ready', 'error'].includes(immersiveEvent.phase)) {
+    if (
+        immersiveEvent
+        && !linkedImmersiveAlreadyOnMap
+        && ['opening-ready', 'processing', 'outcome-ready', 'error'].includes(immersiveEvent.phase)
+    ) {
         const phase = immersiveEvent.phase;
         const ix = Number.isFinite(Number(immersiveEvent.xPct)) ? Number(immersiveEvent.xPct) : 50;
         const iy = Number.isFinite(Number(immersiveEvent.yPct)) ? Number(immersiveEvent.yPct) : 44;
@@ -178339,6 +178852,14 @@ const CAMP_PANEL_CSS = `
   border-color: ${BAD}; border-left-color: ${BAD};
   background: rgba(54, 16, 14, 0.96); color: #fde8e6;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-pregen-ready="1"] {
+  border-color: rgba(244, 198, 108, 0.92); border-left-color: #f4c66c;
+  background: linear-gradient(135deg, rgba(46, 33, 18, 0.96), rgba(18, 15, 12, 0.96)); color: #fff0cb;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.82), 0 0 14px rgba(244, 198, 108, 0.32);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-pregen-ready="1"] .igs-iso-event-dot {
+  background: #f4c66c; color: #161006;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-handling="1"] {
   border-color: ${COPPER_LIGHT}; border-left-color: ${COPPER};
   background: rgba(16, 15, 13, 0.95); color: ${BONE};
@@ -179467,13 +179988,15 @@ const CAMP_PANEL_CSS = `
   background: ${BONE};
   color: #11110f;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="outcome-ready"] {
+#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="outcome-ready"],
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-im-phase="outcome-ready"] {
   border-color: rgba(244, 198, 108, 0.92);
   background: linear-gradient(135deg, rgba(96, 62, 16, 0.96), rgba(38, 24, 10, 0.96));
   color: #fff2cf;
   box-shadow: 0 0 18px rgba(244, 198, 108, 0.55);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="error"] {
+#${CAMP_PANEL_ROOT_ID} .igs-im-event-pin[data-im-phase="error"],
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-im-phase="error"] {
   border-color: rgba(223, 88, 73, 0.9);
   background: rgba(68, 18, 14, 0.95);
   color: #ffdad4;

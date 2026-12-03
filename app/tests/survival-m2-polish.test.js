@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { JSDOM } from 'jsdom';
 import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
+import { getCampUnlockStatus } from '../src/survival/camp-engine.js';
+import { createSurvivalIgsHud } from '../src/visual/survival/survival-igs-hud.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { DEFAULT_REALTIME_DAY_MS } from '../src/survival/world-clock-sync.js';
@@ -16,6 +19,7 @@ import { getBuildingUseView } from '../src/survival/building-use-engine.js';
 import { createDraftsStore, draftScopeKey } from '../src/survival/turn-journal/drafts-store.js';
 import { compactPendingDraftOps, createTurnComposer } from '../src/survival/turn-composer.js';
 import { createCampEventRunner } from '../src/survival/camp-event-runner.js';
+import { createCampEventDirector } from '../src/survival/camp-event-director.js';
 import { previewCampSkillCheck } from '../src/survival/camp-skill-check.js';
 import {
     buildChatterPromptMessages,
@@ -1086,4 +1090,199 @@ test('compactPendingDraftOps collapses redundant ops and submitTurnQueued({ conc
     assert.equal(res.concurrent, true);
     assert.equal(concurrentCalls.length, 1);
     assert.equal(concurrentCalls[0].opts.markerId, 'ev_conc_1');
+});
+
+test('Ahead-of-time pool previewOnly staging, preferReady deployment, and deduplicated single map event bubble', async () => {
+    const cfg = buildSampleSurvivalConfig();
+    const state = replayJournal([
+        makeTurn(1, [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'pregen-pool' }]),
+    ], cfg, { sessionId: 's-pregen-pool' });
+
+    // 1. 导演池生成 2 条待派发事件：peekReadyEvents 不破坏池内容
+    const dirMem = new Map();
+    const dirStorage = {
+        getItem: (k) => dirMem.get(k) ?? null,
+        setItem: (k, v) => dirMem.set(k, String(v)),
+        removeItem: (k) => dirMem.delete(k),
+    };
+    const director = createCampEventDirector({
+        storage: dirStorage,
+        getScopeKey: () => 'sess_pool|main',
+        secondaryLlm: {
+            request: async () => ({
+                ok: true,
+                text: JSON.stringify({
+                    events: [
+                        {
+                            kind: 'anomaly',
+                            badgeLabel: '渗水铁管',
+                            title: '南墙渗水的旧铁管',
+                            summary: '南墙根下的铁管开始渗出浑浊暗水，积成一片锈迹水洼。',
+                            storyLead: '南墙根下埋着的旧铁管裂了一道缝，浑浊暗水顺着砖缝往外冒细泡，地上很快积起一滩腥涩的锈水。',
+                            npcName: '',
+                            anchorHint: 'water',
+                            validDays: 5,
+                            choices: [
+                                { id: 'c1', label: '先堵漏', desc: '用碎布临时封堵裂缝', outcomeText: '水势暂时止住了，省下不少麻烦。', cost: {}, effects: { morale: 1 } },
+                                { id: 'c2', label: '彻底换管', desc: '消耗废铁彻底重接管段', outcomeText: '重新焊好的管口再不渗水，净水效率稳住了。', cost: { scrap: 1 }, effects: { resources: { water: 2 }, morale: 2 } },
+                            ],
+                        },
+                        {
+                            kind: 'urgent',
+                            badgeLabel: '帆布血印',
+                            title: '门框外的血手印',
+                            summary: '铁皮门外沿留下一道尚温的暗红手印，来人已消失在灰雾中。',
+                            storyLead: '一阵干风掀起门口帆布帘，铁皮门框外沿赫然按着一道尚未干透的暗红血手印，沙地上还有半串拖沓的浅脚印。',
+                            npcName: '',
+                            anchorHint: 'perimeter',
+                            validDays: 5,
+                            choices: [
+                                { id: 'c1', label: '循迹查探', desc: '顺着血迹查探外围动向', outcomeText: '你顺着泥沙印记摸清了对方的撤离方向。', cost: {}, effects: { morale: 2 } },
+                                { id: 'c2', label: '加固门栓', desc: '立刻加固外门并收紧哨位', outcomeText: '外门插销重新夯实，众人心里踏实了不少。', cost: {}, effects: { morale: 1 } },
+                            ],
+                        },
+                    ],
+                }),
+            }),
+        },
+    });
+    const prefRes = await director.maybePrefetch({ state, config: cfg, force: true });
+    assert.equal(prefRes.ok, true);
+    const peeked = director.peekReadyEvents(state, 2);
+    assert.equal(peeked.length, 2, 'peekReadyEvents returns both upcoming pool events');
+    assert.equal(director.getStatus(state).poolCount, 2, 'peekReadyEvents must not consume pool');
+
+    // 2. 用 stageOnly + staged(previewOnly) 提前缓存第 2 条事件的完整 IGS 开篇：绝不占位 current，刷新持久化后仍就绪
+    const runnerMem = new Map();
+    const runnerStorage = {
+        getItem: (k) => runnerMem.get(k) ?? null,
+        setItem: (k, v) => runnerMem.set(k, String(v)),
+        removeItem: (k) => runnerMem.delete(k),
+    };
+    const runner = createCampEventRunner({ storage: runnerStorage, getScopeKey: () => 'sess_pool|main' });
+    const targetEv = peeked[1];
+    const started = runner.beginPregenerate({
+        linkedEventId: targetEv.id,
+        stageOnly: true,
+        day: 1,
+        title: targetEv.title,
+        badgeLabel: targetEv.badgeLabel,
+    });
+    assert.equal(runner.getState(), null, 'stageOnly pregen must not pop phantom current pin before deployment');
+    runner.markOpeningReady({
+        eventId: started.eventId,
+        linkedEventId: targetEv.id,
+        staged: true,
+        openingInput: '[营地沉浸事件·开篇预生成]',
+        openingBody: '[igs-scene:旧砖窖|黄昏|风沙]\n门框上的血印还未干透。\n[surv:event-choices|门框外的血手印|帆布血印|持械追查::带武器顺迹查探|加固门栓::先守稳内院防线]',
+        expectedSessionId: 'sess_pool',
+        expectedBranchId: 'main',
+        bodyText: '[igs-scene:旧砖窖|黄昏|风沙]\n门框上的血印还未干透。\n[surv:event-choices|门框外的血手印|帆布血印|持械追查::带武器顺迹查探|加固门栓::先守稳内院防线]',
+    });
+    assert.equal(runner.getState(), null, 'staged opening stays off current until player opens it');
+    assert.equal(runner.isOpeningReady(targetEv.id), true, 'isOpeningReady recognizes staged previewOnly openings');
+
+    // 模拟刷新页面重建 runner，验证 staged 缓存跨刷新留存
+    const reloadedRunner = createCampEventRunner({ storage: runnerStorage, getScopeKey: () => 'sess_pool|main' });
+    assert.equal(reloadedRunner.isOpeningReady(targetEv.id), true, 'staged opening survives reload');
+    const stagedState = reloadedRunner.getEventState(targetEv.id);
+    assert.equal(stagedState.staged, true);
+    assert.equal(stagedState.choices.length, 2);
+
+    // 3. consumeReadyEvent 传入 preferFn 时优先投放已完成预生成的事件（实现出现即秒进！）
+    const deployed = director.consumeReadyEvent(state, (ev) => reloadedRunner.isOpeningReady(ev.id));
+    assert.equal(deployed.id, targetEv.id, 'consumeReadyEvent prioritizes already-pregenerated pool event');
+
+    // 4. 地图渲染去重：同一事件即使同时挂在 specialEvents 和 immersiveEvent，也只渲染 1 个气泡且显示「⚡ ... · 秒进」
+    const activeEv = { ...deployed, status: 'active', xPct: 50, yPct: 44 };
+    const activated = reloadedRunner.activateLinkedEvent(targetEv.id);
+    const mapHtml = renderRingMapHtml({
+        camp: state.camp,
+        config: cfg,
+        survivors: state.survivors,
+        clock: state.clock,
+        specialEvents: [activeEv],
+        immersiveEvent: activated,
+        eventStatesById: { [targetEv.id]: stagedState },
+        viewMode: 'oil',
+    });
+    const bubbleCount = (mapHtml.match(/class="igs-iso-event-bubble/g) || []).length;
+    assert.equal(bubbleCount, 1, 'linked event must render exactly ONE map bubble with zero duplication');
+    assert.match(mapHtml, /data-pregen-ready="1"/, 'pregen-ready bubble exposes ready attribute');
+    assert.match(mapHtml, /帆布血印 · 秒进/, 'pregen-ready bubble displays instant-entry cue');
+    assert.equal(mapHtml.includes('<svg'), false, 'zero inline SVG in camp map');
+
+    // 5. 玩家点击秒进回写入链后 markOpeningCommitted 清除临时 body 并锁定真实 ordinal
+    const committed = reloadedRunner.markOpeningCommitted({
+        eventId: activated.eventId,
+        linkedEventId: targetEv.id,
+        turnId: 'turn_7',
+        ordinal: 7,
+    });
+    assert.equal(committed.staged, false);
+    assert.equal(committed.openingOrdinal, 7);
+    assert.equal(committed.openingBody, '');
+    assert.equal(reloadedRunner.isOpeningReady(targetEv.id), true);
+});
+
+test('Established prologue camp never re-locks if sole companion dies, and IGS event choice dock renders on embedded->web transition', async () => {
+    const cfg = buildSampleSurvivalConfig();
+    const t1 = makeTurn(1, [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'stay-unlocked', prologue: true, protagonist: { name: '陈默', occupation: '医生' } },
+    ], '陈默遇见了同伴许七，并选定旧哨站扎营。[surv:companion|许七|斥候|短发][surv:camp-establish|旧哨站避难所|废弃公路哨所|wood=4]');
+    const s1 = replayJournal([t1], cfg, { sessionId: 's-stay-unlocked' });
+    assert.equal(s1.camp.established, true);
+    assert.equal(getCampUnlockStatus(s1).unlocked, true);
+
+    // 模拟唯一同伴许七在第 12 天过劳/断供身亡（companionCount 跌回 0）
+    const comp = Object.values(s1.survivors.byId).find((x) => x && x.id !== 'lead');
+    assert.ok(comp, 'sole companion exists before death');
+    comp.status = 'dead';
+    const unlockAfterDeath = getCampUnlockStatus(s1);
+    assert.equal(unlockAfterDeath.companionCount, 0);
+    assert.equal(unlockAfterDeath.established, true);
+    assert.equal(unlockAfterDeath.unlocked, true, 'established camp must NEVER re-lock back into prologue when companions die');
+
+    // 验证 #igs-overlay 从 embedded 切到全屏 web 且单页 isLastPage=true 时，.igs-sh-event-dock 必然正常渲染全部选项按钮
+    const dom = new JSDOM(`<!doctype html><html><body>
+      <div id="igs-overlay" class="igs-mode-embedded open"><div id="igs-ctrl-bar"></div><div id="igs-bg"></div></div>
+    </body></html>`);
+    const hud = createSurvivalIgsHud({
+        global: dom.window,
+        replayCampWithDrafts: async () => ({ ok: true, authoritative: s1, preview: s1, snapshot: { status: 'published', turns: [t1] } }),
+    });
+    hud.setEventStageOverlay({
+        mode: 'opening',
+        eventId: 'imev_7',
+        title: '袖口的药片',
+        targetOrdinal: 7,
+        choices: [
+            { id: 'c1', label: '追问药片来源', desc: '当面查清这批过期药的去向', intelAdvantage: true },
+            { id: 'c2', label: '先按兵不动', desc: '暗中记下批次号留待日后对质', intelAdvantage: false },
+        ],
+    });
+    // 切换全屏 web 模式并通知单页末页（即使 readerIsLastPage 已为 true，也必须重绘）
+    dom.window.document.getElementById('igs-overlay').classList.remove('igs-mode-embedded');
+    hud.setReaderLastPage(true, { messageId: 7 });
+    const btns = dom.window.document.querySelectorAll('#igs-overlay #igs-survival-event-dock-slot .igs-sh-choice-btn');
+    assert.equal(btns.length, 2, 'event choice dock must render all choice buttons inside #igs-overlay after embedded->web transition');
+    assert.ok(dom.window.document.querySelector('#igs-overlay #igs-survival-event-dock-slot .igs-sh-custom-input'), 'event choice dock renders custom input inside #igs-overlay');
+    hud.destroy();
+
+    // 验证同锚点双事件气泡自动错开坐标，绝不叠死遮挡
+    const overlapHtml = renderRingMapHtml({
+        camp: s1.camp,
+        config: cfg,
+        survivors: s1.survivors,
+        clock: s1.clock,
+        specialEvents: [
+            { id: 'ev_a', status: 'active', kind: 'urgent', title: '事件甲', badgeLabel: '事件甲', xPct: 62, yPct: 35 },
+            { id: 'ev_b', status: 'active', kind: 'urgent', title: '事件乙', badgeLabel: '事件乙', xPct: 62, yPct: 35 },
+        ],
+        viewMode: 'oil',
+    });
+    const coords = [...overlapHtml.matchAll(/class="igs-iso-event-bubble"[\s\S]*?style="left:([\d.]+)%;top:([\d.]+)%;/g)]
+        .map((m) => `${m[1]},${m[2]}`);
+    assert.equal(coords.length, 2);
+    assert.notEqual(coords[0], coords[1], 'same-anchor event bubbles must stagger so lower bubble is never occluded');
 });
