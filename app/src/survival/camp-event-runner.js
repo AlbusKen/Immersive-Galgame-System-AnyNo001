@@ -136,8 +136,12 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
         ? `【情报/布防优势】营地已掌握威胁线索「${threatHud.displayTitle}」且已部署 ${threatHud.matchedCount} 项反制工事，可在选项中设计 1 个体现【情报/备战优势】的高收益选项。`
         : '';
     const damaged = Object.values(camp.lots || {})
-        .filter((l) => l && l.building && (Number(l.durability) || 100) < 75)
-        .map((l) => `${l.label}(耐久${l.durability}%)`);
+        .filter((l) => {
+            if (!l || !l.building) return false;
+            const dur = Number.isFinite(Number(l.durability)) ? Number(l.durability) : 100;
+            return dur < 75;
+        })
+        .map((l) => `${l.label}(耐久${Number.isFinite(Number(l.durability)) ? Math.round(Number(l.durability)) : 100}%)`);
     const linkedBlock = linkedEvent
         ? [
             `【指定展开的营地事件（务必围绕此事写开篇）】`,
@@ -150,7 +154,7 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
         : '';
 
     return [
-        `[营地沉浸事件·开篇预生成｜第${day}天·${slotName}｜据点「${camp.name || '旧砖窑避难所'}」]`,
+        `[营地沉浸事件·开篇预生成｜第${day}天·${slotName}｜据点「${camp.name || '避难所'}」]`,
         `当前士气 ${camp.morale ?? 60}/100，在营人员：${npcList || '暂无其他同伴'}。`,
         damaged.length ? `受损设施：${damaged.join('、')}。` : '',
         linkedBlock,

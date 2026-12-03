@@ -24,6 +24,44 @@ export const ZERO_LAYER_SUBMIT_GUIDANCE = Object.freeze({
     'recovery-required': '存在未保存的异常回合，请打开数据库面板点击「确认放弃未保存回合」后再继续。',
 });
 
+// 压缩合并冗余待同步草稿（防止 40+ 条零碎点击撑爆单轮 <surv-turn> JSON，同时严格保留因果顺序）
+export function compactPendingDraftOps(rawOps = []) {
+    const ops = Array.isArray(rawOps) ? rawOps.filter((o) => o && typeof o === 'object') : [];
+    if (ops.length <= 6) return ops.slice();
+    const out = [];
+    const seenChronicleIds = new Set();
+    for (let i = 0; i < ops.length; i += 1) {
+        const op = ops[i];
+        // 1. 同一成员连续无间隙重复 assign：只保留最后一条
+        if (op.op === 'assign' && out.length > 0 && out[out.length - 1].op === 'assign'
+            && out[out.length - 1].survivorId === op.survivorId) {
+            out[out.length - 1] = op;
+            continue;
+        }
+        // 2. 连续 clock 推进（未夹杂其他有副作用操作时）合并到单条 <= 4 段
+        if (op.op === 'clock' && out.length > 0 && out[out.length - 1].op === 'clock') {
+            const prevAdv = Number(out[out.length - 1].advance) || 0;
+            const curAdv = Number(op.advance) || 0;
+            if (prevAdv > 0 && curAdv > 0 && prevAdv + curAdv <= 4) {
+                out[out.length - 1] = { ...out[out.length - 1], advance: prevAdv + curAdv };
+                continue;
+            }
+        }
+        // 3. 连续切换 edict 只保留最终法令
+        if (op.op === 'edict' && out.length > 0 && out[out.length - 1].op === 'edict') {
+            out[out.length - 1] = op;
+            continue;
+        }
+        // 4. 同 chronicleId 去重
+        if (op.op === 'chronicle-add' && op.chronicleId) {
+            if (seenChronicleIds.has(op.chronicleId)) continue;
+            seenChronicleIds.add(op.chronicleId);
+        }
+        out.push(op);
+    }
+    return out;
+}
+
 export function composeTurnInput({ playerText = '', ops = [], brief = '', batchId = null } = {}) {
     const cleanPlayer = stripSurvTurnTags(playerText);
     const checked = validateOps(ops);
@@ -138,6 +176,7 @@ export function createTurnComposer({
     logicalSource,
     draftsStore,
     submitZeroLayerInput,
+    submitZeroLayerConcurrent = null,
     recoverZeroLayer = null,
     getBrief = null,
     onBeforeSubmit = null,
@@ -150,7 +189,7 @@ export function createTurnComposer({
     const bgQueue = [];
     let draining = false;
 
-    async function readGateSnapshot() {
+    async function readGateSnapshot({ allowBusy = false } = {}) {
         if (!logicalSource || typeof logicalSource.read !== 'function') {
             return { ok: false, reason: 'logical-source-unavailable', guidance: '逻辑聊天源尚未就绪。', draftPreserved: true };
         }
@@ -189,7 +228,7 @@ export function createTurnComposer({
                 }
             } catch { /* fall through to fail-closed guidance */ }
         }
-        if (snap.status === 'preparing' || snap.status === 'busy' || snap.status === 'recovery-required') {
+        if (snap.status === 'recovery-required' || (!allowBusy && (snap.status === 'preparing' || snap.status === 'busy'))) {
             return {
                 ok: false,
                 reason: `zero-layer-${snap.status}`,
@@ -198,7 +237,7 @@ export function createTurnComposer({
                 draftPreserved: true,
             };
         }
-        if (snap.status !== 'published') {
+        if (snap.status !== 'published' && !(allowBusy && (snap.status === 'busy' || snap.status === 'preparing'))) {
             return {
                 ok: false,
                 reason: 'zero-layer-not-published',
@@ -347,7 +386,7 @@ export function createTurnComposer({
         });
     }
 
-    async function waitForGatePublished({ waitForIdle = false, idleWaitMs = 20000, shouldProceed = null } = {}) {
+    async function waitForGatePublished({ waitForIdle = false, idleWaitMs = 20000, allowBusy = false, shouldProceed = null } = {}) {
         const checkShouldProceed = () => {
             if (typeof shouldProceed !== 'function') return true;
             try { return Boolean(shouldProceed()); } catch { return true; }
@@ -355,7 +394,7 @@ export function createTurnComposer({
         if (!checkShouldProceed()) {
             return { ok: false, reason: 'cancelled-before-submit', draftPreserved: true };
         }
-        let gate = await readGateSnapshot();
+        let gate = await readGateSnapshot({ allowBusy });
         if (gate.ok || !waitForIdle) return gate;
         if (gate.reason !== 'zero-layer-busy' && gate.reason !== 'zero-layer-preparing') return gate;
 
@@ -403,10 +442,12 @@ export function createTurnComposer({
         extraOps = [],
         timeoutMs = defaultTimeoutMs,
         waitForIdle = false,
-        idleWaitMs = 20000,
+        idleWaitMs = 180000,
+        concurrent = false,
+        markerId = null,
         shouldProceed = null,
     } = {}) {
-        if (typeof submitZeroLayerInput !== 'function') {
+        if (typeof submitZeroLayerInput !== 'function' && !(concurrent && typeof submitZeroLayerConcurrent === 'function')) {
             return {
                 ok: false,
                 reason: 'submit-api-unavailable',
@@ -415,16 +456,21 @@ export function createTurnComposer({
             };
         }
 
-        submitting = true;
+        if (!concurrent) submitting = true;
         try {
-            const gate = await waitForGatePublished({ waitForIdle, idleWaitMs, shouldProceed });
+            const gate = await waitForGatePublished({
+                waitForIdle: waitForIdle || concurrent,
+                idleWaitMs,
+                allowBusy: Boolean(concurrent),
+                shouldProceed,
+            });
             if (!gate.ok) return gate;
 
             const snap = gate.snapshot;
             const scope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
             const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
-            const draftOps = pending.ok ? pending.items.map((item) => item.op) : [];
-            const allOps = [...draftOps, ...(Array.isArray(extraOps) ? extraOps : [])];
+            const rawDraftOps = pending.ok ? pending.items.map((item) => item.op) : [];
+            const allOps = compactPendingDraftOps([...rawDraftOps, ...(Array.isArray(extraOps) ? extraOps : [])]);
 
             const resolvedBrief = brief || (typeof getBrief === 'function' ? String(await getBrief(snap, allOps) || '') : '');
             const hasProgramPayload = allOps.length > 0 || Boolean(String(resolvedBrief || '').trim());
@@ -460,10 +506,21 @@ export function createTurnComposer({
                 } catch { /* 记忆召回等前置增强绝不阻断正常发送 */ }
             }
 
-            // 调用数据库 submitZeroLayerInput(inputString)
+            // 调用数据库 submitZeroLayerConcurrent / submitZeroLayerInput（支持并发打标后原子回写）
+            const resolvedMarkerId = markerId || (composed.batchId ? `igs_${composed.batchId}` : `igs_${Date.now()}`);
             let submitRes;
             try {
-                submitRes = await submitZeroLayerInput(composed.input);
+                if (concurrent && typeof submitZeroLayerConcurrent === 'function') {
+                    submitRes = await submitZeroLayerConcurrent(composed.input, {
+                        concurrent: true,
+                        markerId: resolvedMarkerId,
+                    });
+                } else {
+                    submitRes = await submitZeroLayerInput(composed.input, {
+                        concurrent: Boolean(concurrent),
+                        markerId: resolvedMarkerId,
+                    });
+                }
             } catch (error) {
                 return {
                     ok: false,
@@ -481,13 +538,24 @@ export function createTurnComposer({
                 };
             }
 
-            // 等待订阅/轮询确认新 head 的 input 中出现同一 batchId 后，才清除草稿！
-            const waited = await waitForBatchPublish({
-                scope,
-                batchId: composed.batchId,
-                hasBlock: composed.hasBlock,
-                timeoutMs,
-            });
+            // 若并发回写接口直接返回了已提交 turnId/headTurnId，立即可确认落盘；否则走订阅/轮询确认
+            let waited = null;
+            const resolvedReturnedTurnId = submitRes?.turnId || submitRes?.headTurnId || null;
+            if (submitRes && submitRes.ok === true && (submitRes.committed === true || concurrent) && resolvedReturnedTurnId) {
+                waited = {
+                    ok: true,
+                    batchId: composed.batchId,
+                    headTurnId: resolvedReturnedTurnId,
+                    revision: submitRes.revision ?? null,
+                };
+            } else {
+                waited = await waitForBatchPublish({
+                    scope,
+                    batchId: composed.batchId,
+                    hasBlock: composed.hasBlock,
+                    timeoutMs,
+                });
+            }
             if (!waited.ok) {
                 return waited;
             }
@@ -540,6 +608,7 @@ export function createTurnComposer({
 
             return {
                 ok: true,
+                concurrent: Boolean(concurrent),
                 batchId: composed.batchId,
                 headTurnId: waited.headTurnId,
                 revision: waited.revision,
@@ -548,7 +617,7 @@ export function createTurnComposer({
                 clearedDraft: true,
             };
         } finally {
-            submitting = false;
+            if (!concurrent) submitting = false;
             if (typeof onAfterSubmit === 'function') {
                 try { await onAfterSubmit(); } catch { /* ignore */ }
             }
@@ -580,7 +649,10 @@ export function createTurnComposer({
     }
 
     async function submitTurn(opts = {}) {
-        const { queue = false, priority = 'foreground' } = opts || {};
+        const { queue = false, priority = 'foreground', concurrent = false } = opts || {};
+        if (concurrent) {
+            return executeSubmitTurn({ ...opts, concurrent: true, waitForIdle: true });
+        }
         if (!queue) {
             if (submitting || draining) {
                 return {
@@ -603,6 +675,7 @@ export function createTurnComposer({
         return submitTurn({
             queue: true,
             waitForIdle: true,
+            idleWaitMs: 180000,
             priority: 'foreground',
             ...(opts && typeof opts === 'object' ? opts : {}),
         });

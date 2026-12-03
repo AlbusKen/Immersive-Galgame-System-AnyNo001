@@ -26,6 +26,7 @@ import { getCornerstoneDefs, hasCornerstone, listActiveOrders } from '../../surv
 import { deriveNpcBehaviorProfile, getEventBehaviorSpec } from '../../survival/camp-npc-autonomy.js';
 import { buildLedExpeditionDepartPrompt } from '../../survival/expedition-planner.js';
 import { getNextBondMilestone, resolveCampResourceId } from '../../survival/survivor-engine.js';
+import { ensureSurvivorVitals, getSurvivorVitalTier } from '../../survival/survivor-vitals.js';
 import { TIME_SLOTS } from '../../survival/clock.js';
 import { CAMP_EDICTS, getEdictDef, listPendingRaids } from '../../survival/edict-raid-engine.js';
 import { stripThinkBlocksForReader } from '../../survival/logical-message-view.js';
@@ -96,12 +97,12 @@ import { createCamp3dController } from './camp-3d-atmosphere.js';
 import { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID, CAMP_PANEL_STYLE_ID } from './camp-panel-style.js';
 
 const ABILITY_LABEL = Object.freeze({
-    str: '力量 STR',
-    dex: '敏捷 DEX',
-    con: '体质 CON',
-    int: '智力 INT',
-    wis: '感知 WIS',
-    cha: '魅力 CHA',
+    str: '力量',
+    dex: '敏捷',
+    con: '体质',
+    int: '智力',
+    wis: '感知',
+    cha: '魅力',
 });
 
 // 仅把玩家在营地面板中亲手下达、且可直觉撤回的营地调度纳入「本轮调整」撤回条；
@@ -464,7 +465,7 @@ export function createCampPanel({
         return preview?.survivors?.byId?.lead?.name || '营长';
     }
 
-    async function openQuickInteractModal(clickedId, locLabel = '营地', initialTopic = '') {
+    async function openQuickInteractModal(clickedId, locLabel = '营地', initialTopic = '', { pendingBondMilestone = 0 } = {}) {
         const preview = lastView?.preview;
         const byId = preview?.survivors?.byId || {};
         if (!clickedId || !byId[clickedId]) return false;
@@ -507,6 +508,7 @@ export function createCampPanel({
             locationLabel: locLabel,
             seed: (Date.now() % 89) + 1,
             customTopic: String(initialTopic || ''),
+            pendingBondMilestone: Number(pendingBondMilestone) || 0,
         };
         await resolveSurvivorPortraits(preview);
         renderCurrentView();
@@ -851,19 +853,22 @@ export function createCampPanel({
             showToast('草稿存储不可用', 'bad');
             return { ok: false, reason: 'drafts-store-unavailable' };
         }
+        const prevRejCount = Array.isArray(lastView?.pendingRejected) ? lastView.pendingRejected.length : 0;
         const res = await draftsStore.enqueueOp(lastView.scope, op, { source: 'camp-panel' });
         if (!res.ok) {
             showToast(res.message || res.reason || '操作入队失败', 'bad');
             return res;
         }
         await refresh();
-        if (lastView?.pendingRejected?.length) {
-            const lastRej = lastView.pendingRejected[lastView.pendingRejected.length - 1];
-            if (lastRej && lastRej.op?.op === op.op) {
+        const nextRejList = Array.isArray(lastView?.pendingRejected) ? lastView.pendingRejected : [];
+        if (nextRejList.length > prevRejCount) {
+            const addedRejs = nextRejList.slice(prevRejCount);
+            const matchedRej = [...addedRejs].reverse().find((r) => r && r.op?.op === op.op) || addedRejs[addedRejs.length - 1];
+            if (matchedRej) {
                 if (res.id) await draftsStore.removeOp(lastView.scope, res.id);
                 await refresh();
-                showToast(lastRej.message || lastRej.reason || '操作被规则拒收', 'bad');
-                return { ok: false, reason: lastRej.reason, message: lastRej.message };
+                showToast(matchedRej.message || matchedRej.reason || '操作被规则拒收', 'bad');
+                return { ok: false, reason: matchedRej.reason, message: matchedRej.message };
             }
         }
         if (successText) showToast(successText, 'info');
@@ -1030,6 +1035,8 @@ export function createCampPanel({
         water: '净水',
         wood: '木材',
         scrap: '废铁',
+        fuel: '燃料',
+        ammo: '弹药',
         meds: '药品',
         medicine: '药品',
         power: '电力',
@@ -1216,7 +1223,6 @@ export function createCampPanel({
         const art = getOutcomeIllustrationSpec({ kind: 'event', title: artQuery || title });
         const detailLines = clueText ? [`查获线索：${clueText}`] : [];
         const chips = [
-            { label: outcomeBadge, tone: passed ? 'good' : 'bad' },
             ...(clueText ? [{ label: '威胁情报 +1', tone: 'good' }] : []),
             ...extraChips,
         ];
@@ -1617,7 +1623,7 @@ export function createCampPanel({
         }
         if (action === 'homestead-act') {
             const hsAction = target.getAttribute('data-hs-action') || '';
-            const isDeskFortify = mapViewMode === 'desk' && (hsAction === 'tarp' || hsAction === 'fence');
+            const isDeskFortify = mapViewMode === 'desk' && (hsAction === 'tarp' || hsAction === 'fence' || hsAction === 'guard-pen');
             const busyLock = getProtagonistBusyLock(lastView?.preview);
             if (busyLock && !isDeskFortify) {
                 showToast(
@@ -1802,19 +1808,19 @@ export function createCampPanel({
         }
         if (action === 'refresh-ai-threat') {
             if (!eventDirector || typeof eventDirector.generateDynamicThreatPlan !== 'function') {
-                showToast('AI 动态世界导演尚未就绪', 'bad');
+                showToast('外围侦察研判尚未就绪', 'bad');
                 return;
             }
-            showToast('正在请 AI 动态世界导演推演下一波末世威胁…', 'info');
+            showToast('正在结合近况研判外围动向…', 'info');
             const planRes = await eventDirector.generateDynamicThreatPlan({
                 state: lastView?.preview,
                 config: lastView?.config,
                 acuTableData: typeof readAcuTables === 'function' ? readAcuTables() : null,
             });
             if (planRes?.ok && planRes.op) {
-                await enqueueCampOp(planRes.op, 'AI 世界导演已更新未知威胁迷雾');
+                await enqueueCampOp(planRes.op, '外围风向异动已更新');
             } else {
-                showToast(planRes?.message || 'AI 导演暂忙，已沿用当前威胁种子', 'bad');
+                showToast(planRes?.message || '外围一时静默，暂维持当前警情', 'bad');
             }
             return;
         }
@@ -2134,9 +2140,11 @@ export function createCampPanel({
                     }));
                 } else {
                     showToast(activityText, 'info');
-                    const res = turnComposer && typeof turnComposer.submitTurn === 'function'
-                        ? await turnComposer.submitTurn({ playerText: promptText })
-                        : { ok: true };
+                    const res = turnComposer && typeof turnComposer.submitTurnQueued === 'function'
+                        ? await turnComposer.submitTurnQueued({ playerText: promptText, priority: 'foreground', concurrent: true, idleWaitMs: 180000 })
+                        : (turnComposer && typeof turnComposer.submitTurn === 'function'
+                            ? await turnComposer.submitTurn({ playerText: promptText })
+                            : { ok: true });
                     if (res && res.ok !== false) {
                         close();
                         if (typeof onOpenReader === 'function') {
@@ -2197,7 +2205,7 @@ export function createCampPanel({
                         passed: chk.passed,
                         message: chk.message,
                         clueText: chk.clueUnlocked ? chk.clueText : '',
-                        artQuery: `${chk.survivorName} ${chk.clueText || '旧砖窑'}`,
+                        artQuery: `${chk.survivorName} ${chk.clueText || lastView?.preview?.camp?.name || '据点'}`,
                     });
                 }
                 renderCurrentView();
@@ -2266,6 +2274,16 @@ export function createCampPanel({
                     diagnostics: recalled.diagnostics,
                 });
             } catch { /* ignore */ }
+            const pendingMilestone = Number(interactState.pendingBondMilestone) || 0;
+            if (pendingMilestone > 0) {
+                await enqueueCampOp({
+                    v: 1,
+                    op: 'survivor-action',
+                    survivorId: targetSurv.id,
+                    action: 'bond-milestone',
+                    milestone: pendingMilestone,
+                }, '');
+            }
             const promptText = buildDeepInteractionPrompt({
                 target: targetSurv,
                 nearby: nearbyObjs,
@@ -2318,9 +2336,11 @@ export function createCampPanel({
                     }));
                 } else {
                     showToast(activityText, 'info');
-                    const res = turnComposer && typeof turnComposer.submitTurn === 'function'
-                        ? await turnComposer.submitTurn({ playerText: promptText })
-                        : { ok: true };
+                    const res = turnComposer && typeof turnComposer.submitTurnQueued === 'function'
+                        ? await turnComposer.submitTurnQueued({ playerText: promptText, priority: 'foreground', concurrent: true, idleWaitMs: 180000 })
+                        : (turnComposer && typeof turnComposer.submitTurn === 'function'
+                            ? await turnComposer.submitTurn({ playerText: promptText })
+                            : { ok: true });
                     if (res && res.ok !== false) {
                         close();
                         if (typeof onOpenReader === 'function') {
@@ -2354,8 +2374,7 @@ export function createCampPanel({
             const incidentId = target.getAttribute('data-incident-id');
             const inc = (lastView?.preview?.camp?.incidents || []).find((x) => x.id === incidentId);
             if (!inc) return;
-            const res = await enqueueCampOp({ v: 1, op: 'incident-resolve', incidentId, resolution: 'combat-victory' }, `已迎战处置「${inc.title}」`);
-            if (res.ok && typeof onStartLocalCombat === 'function') {
+            if (typeof onStartLocalCombat === 'function') {
                 await onStartLocalCombat({
                     kind: 'incident',
                     combatId: `inc_${incidentId}`,
@@ -2365,6 +2384,8 @@ export function createCampPanel({
                     incidentId,
                     actorId: inc.actorId || null,
                 });
+            } else {
+                await enqueueCampOp({ v: 1, op: 'incident-resolve', incidentId, resolution: 'suppressed' }, `已平息「${inc.title}」`);
             }
             return;
         }
@@ -2456,7 +2477,9 @@ export function createCampPanel({
                     }));
                 } else {
                     showToast(activityText, 'info');
-                    const res = await turnComposer.submitTurn({ playerText: text });
+                    const res = typeof turnComposer.submitTurnQueued === 'function'
+                        ? await turnComposer.submitTurnQueued({ playerText: text, priority: 'foreground', concurrent: true, idleWaitMs: 180000 })
+                        : await turnComposer.submitTurn({ playerText: text });
                     if (res && res.ok !== false) {
                         close();
                         if (typeof onOpenReader === 'function') await onOpenReader();
@@ -2635,9 +2658,11 @@ export function createCampPanel({
                 });
                 const runBgTurn = typeof onSubmitBackgroundExpeditionTurn === 'function'
                     ? onSubmitBackgroundExpeditionTurn({ expId, playerText: promptText, title: `探险 · ${destName}` })
-                    : (turnComposer && typeof turnComposer.submitTurn === 'function'
-                        ? turnComposer.submitTurn({ playerText: promptText })
-                        : Promise.resolve({ ok: false, reason: 'composer-unavailable' }));
+                    : (turnComposer && typeof turnComposer.submitTurnQueued === 'function'
+                        ? turnComposer.submitTurnQueued({ playerText: promptText, priority: 'foreground', concurrent: true, idleWaitMs: 180000 })
+                        : (turnComposer && typeof turnComposer.submitTurn === 'function'
+                            ? turnComposer.submitTurn({ playerText: promptText })
+                            : Promise.resolve({ ok: false, reason: 'composer-unavailable' })));
                 void Promise.resolve(runBgTurn).then(async (turnRes) => {
                     if (destroyed) return;
                     if (turnRes && turnRes.ok) {
@@ -2667,11 +2692,28 @@ export function createCampPanel({
             if (!expId) return;
             const expObj = lastView?.preview?.expeditions?.byId?.[expId];
             if (expObj && expObj.mode === 'led') {
-                showToast('主角带队探险须在剧情现场推进至返营，无法在据点强制结算', 'info');
+                showToast('主角带队探险须在剧情现场推进至返营，若遇异常请点「紧急撤回营地」', 'info');
                 return;
             }
             clearDelegatedTimer(expId);
             await enqueueCampOp({ v: 1, op: 'expedition-return', expId, outcome: 'returned' }, '已结算外派小队归队与收益');
+            return;
+        }
+        if (action === 'exp-emergency-retreat') {
+            const expId = target.getAttribute('data-exp-id');
+            if (!expId) return;
+            const res = await enqueueCampOp({
+                v: 1,
+                op: 'expedition-return',
+                expId,
+                outcome: 'retreated',
+                summary: '营长下令中断本次外探，全队紧急撤回据点休整。',
+            }, '探险小队已紧急撤回营地，据点恢复常规运转');
+            if (res.ok) {
+                ledExpUi.delete(expId);
+                clearDelegatedTimer(expId);
+                renderCurrentView();
+            }
             return;
         }
         if (action === 'exp-choice') {
@@ -2758,6 +2800,7 @@ export function createCampPanel({
                 gift: `已向 ${surv.name} 发放额外配给（好感+5、次日工效+25%）`,
                 spar: `与 ${surv.name} 完成联合特训（属性+1、好感+3，+1 时段）`,
                 inspire: `已与 ${surv.name} 完成战前动员（士气+4、好感+3）`,
+                rest: `已安排 ${surv.name} 暂离岗位休整，恢复体力与精力`,
             };
             const res = await enqueueCampOp(op, toastMap[actKind] || '成员互动已完成');
             if (res.ok && actKind === 'spar') {
@@ -2777,13 +2820,11 @@ export function createCampPanel({
             const preview = lastView?.preview;
             const surv = preview?.survivors?.byId?.[survivorId];
             if (!surv) return;
-            if (milestone > 0) {
-                await enqueueCampOp({ v: 1, op: 'survivor-action', survivorId, action: 'bond-milestone', milestone }, '');
-            }
             await openQuickInteractModal(
                 survivorId,
                 '营火旁',
                 `【信任 ${milestone} 羁绊事件】与 ${surv.name} 深入敞开心扉，谈谈这段时间并肩求生的真实想法与羁绊`,
+                { pendingBondMilestone: milestone },
             );
             return;
         }
@@ -2883,26 +2924,52 @@ export function createCampPanel({
                         }, '');
                         showToast(`✦ 从与 ${survivorName || '同伴'} 的交谈中挖出新的威胁线索！`, 'info');
                     },
-                    onChronicleRecorded: async ({ survivorName, playerText: pText, reply }) => {
+                    onChronicleRecorded: async ({ survivorId: sId, survivorName, playerText: pText, reply, favorTags = [] }) => {
+                        let totalFavorDelta = 0;
+                        for (const tag of Array.isArray(favorTags) ? favorTags : []) {
+                            const dir = String(tag?.delta || tag?.level || tag?.raw || '').trim();
+                            if (/大涨|飙升/.test(dir)) totalFavorDelta += 5;
+                            else if (/上升|增加|提高|\+/.test(dir)) totalFavorDelta += 3;
+                            else if (/微涨|好转|认可/.test(dir)) totalFavorDelta += 2;
+                            else if (/大降|骤降/.test(dir)) totalFavorDelta -= 5;
+                            else if (/下降|降低|-/.test(dir)) totalFavorDelta -= 3;
+                            else if (/微降|冷淡|不满/.test(dir)) totalFavorDelta -= 2;
+                        }
+                        if (totalFavorDelta !== 0 && sId) {
+                            await enqueueCampOp({
+                                v: 1,
+                                op: 'survivor-action',
+                                survivorId: sId,
+                                action: 'chat-favor',
+                                delta: Math.max(-10, Math.min(10, totalFavorDelta)),
+                            }, '');
+                        }
+                        const topic = String(pText || '').replace(/\s+/g, ' ').trim();
+                        const replyFull = String(reply || '').replace(/\s+/g, ' ').trim();
+                        // 避免日常三两句寒暄淹没营地正式编年史；仅在好感变化或深入长谈时归档纪要
+                        if (totalFavorDelta === 0 && (topic.length < 24 || replyFull.length < 80)) {
+                            return;
+                        }
                         const day = preview?.clock?.day || 1;
-                        const topic = String(pText || '').replace(/\s+/g, ' ').trim().slice(0, 40);
-                        const replyFull = String(reply || '').replace(/\s+/g, ' ').trim().slice(0, 220);
-                        const overview = `在${preview?.camp?.name || '据点'}与${survivorName}私聊，围绕「${topic}」交换了看法。`;
-                        const details = `营长问及「${topic}」，${survivorName}回应：${replyFull}`;
+                        const overview = `在${preview?.camp?.name || '据点'}与${survivorName}交谈，围绕「${topic.slice(0, 40)}」交换了看法。`;
+                        const details = `营长谈及「${topic.slice(0, 40)}」，${survivorName}回应：${replyFull.slice(0, 220)}`;
+                        const impact = totalFavorDelta !== 0
+                            ? `${survivorName}好感 ${totalFavorDelta > 0 ? `+${totalFavorDelta}` : totalFavorDelta}`
+                            : '长谈留档';
                         await enqueueCampOp({
                             v: 1,
                             op: 'chronicle-add',
                             chronicleId: `chr_chat_${activeChatSurvivorId}_${Date.now().toString(36)}`,
                             kind: 'interaction',
-                            title: `第${day}天·与${survivorName}私聊`,
+                            title: `第${day}天·与${survivorName}交谈`,
                             overview,
                             details,
-                            impact: '对话经历已记入营地档案（可供后续召回）',
-                            summary: `【第${day}天｜私聊纪要】${overview}${survivorName}回应：${replyFull.slice(0, 140)}`,
+                            impact,
+                            summary: `【第${day}天｜交谈】${overview}${survivorName}回应：${replyFull.slice(0, 140)}`,
                             participants: [survivorName],
                             location: preview?.camp?.name || '营地',
                             outcome: 'chat',
-                            tags: ['私聊', '营地互动'],
+                            tags: ['交谈', '营地互动'],
                         }, '');
                     },
                     max_tokens: 2048,
@@ -3640,7 +3707,7 @@ export function createCampPanel({
             const isOut = outIds.has(m.id);
             const selected = !isOut && validSelected.includes(m.id);
             const url = portraitUrls.get(m.id) || '';
-            const roleTag = m.id === 'lead' ? '主角' : (isOut ? '探险中' : '');
+            const roleTag = m.id === 'lead' ? (isOut ? '主角·探险中' : '主角') : (isOut ? '探险中' : '');
             return `
               <button
                 type="button"
@@ -3674,6 +3741,7 @@ export function createCampPanel({
                       <div class="igs-camp-reason">基地时间随探险剧情推进；须在剧情中决断返营后小队方可归队。</div>
                       <div class="igs-camp-kv-row">
                         <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(exp.expId)}">${hasStoryEncounter ? '⚔ 进入剧情遭遇 →' : (uiSt.needsCommand ? '⚡ 小队需要指挥 →' : '进入探险剧情现场 →')}</button>
+                        <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="exp-emergency-retreat" data-exp-id="${escapeHtml(exp.expId)}" title="放弃本次未竟探索，强行撤回营地并恢复常规运作">紧急撤回营地</button>
                       </div>
                     ` : `
                       <div class="igs-camp-kv-row">
@@ -3903,6 +3971,13 @@ export function createCampPanel({
                 `);
             }
             if (surv.status === 'member') {
+                const restedToday = log.restDay === currentDay;
+                opts.push(`
+                  <button type="button" class="igs-camp-act-opt" data-tone="good" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="rest" ${restedToday ? 'disabled' : ''}>
+                    <span class="igs-camp-act-title">安排休整</span>
+                    <span class="igs-camp-act-meta">${restedToday ? '今日已安排轮休' : '暂离岗位歇息 · 恢复体力与精力'}</span>
+                  </button>
+                `);
                 opts.push(`
                   <button type="button" class="igs-camp-act-opt" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="goto-assign">
                     <span class="igs-camp-act-title">据点调岗</span>
@@ -3924,6 +3999,29 @@ export function createCampPanel({
             const woundsCount = Array.isArray(s.wounds) ? s.wounds.length : 0;
             const injuryVal = Math.round(Number(s.injury) || 0);
             const hasWounds = woundsCount > 0 || injuryVal > 0;
+            const vitals = ensureSurvivorVitals(s);
+            const vitalTier = getSurvivorVitalTier(s);
+            const staminaVal = Math.round(Number(vitals.stamina) || 0);
+            const energyVal = Math.round(Number(vitals.energy) || 0);
+            const vitalBadge = (s.status !== 'dead' && vitalTier.id !== 'fresh')
+                ? `<span class="igs-camp-tag" data-tone="${vitalTier.tone}" title="${escapeHtml(vitalTier.desc)}">${escapeHtml(vitalTier.label)}</span>`
+                : '';
+            const vitalsBarsHtml = s.status !== 'dead' ? `
+              <div class="igs-camp-vitals-grid" title="体力与精力过低会拖慢工效、削弱判定，持续透支可能导致伤病乃至虚脱倒下">
+                <div class="igs-camp-vital-row">
+                  <span class="igs-camp-vital-label">体力</span>
+                  <span class="igs-camp-vital-bar"><span class="igs-camp-vital-fill" data-kind="stamina" data-low="${staminaVal < 30 ? '1' : '0'}" style="width:${staminaVal}%"></span></span>
+                  <span class="igs-camp-vital-val">${staminaVal}</span>
+                </div>
+                <div class="igs-camp-vital-row">
+                  <span class="igs-camp-vital-label">精力</span>
+                  <span class="igs-camp-vital-bar"><span class="igs-camp-vital-fill" data-kind="energy" data-low="${energyVal < 30 ? '1' : '0'}" style="width:${energyVal}%"></span></span>
+                  <span class="igs-camp-vital-val">${energyVal}</span>
+                </div>
+              </div>
+            ` : '';
+            const restedToday = s.actionLog?.restDay === currentDay;
+            const needsRest = s.status === 'member' && !isOut && (staminaVal < 80 || energyVal < 80);
             const motivated = (Number(s.motivatedUntilDay) || 0) >= currentDay;
             const woundBadge = woundsCount > 0
                 ? `<span class="igs-camp-tag" data-tone="bad" title="${escapeHtml(s.wounds.map((w) => w?.label || w).filter(Boolean).join('、'))}">负伤×${woundsCount}</span>`
@@ -3963,11 +4061,13 @@ export function createCampPanel({
                     </button>
                     <span class="igs-camp-surv-badges">
                       ${woundBadge}
-                      <span class="igs-camp-tag" data-tone="${isOut ? 'accent' : (s.status === 'member' ? 'good' : 'accent')}">${escapeHtml(stTxt)}</span>
+                      ${vitalBadge}
+                      <span class="igs-camp-tag" data-tone="${isOut ? 'accent' : (s.status === 'dead' ? 'bad' : (s.status === 'member' ? 'good' : 'accent'))}">${escapeHtml(stTxt)}</span>
                     </span>
                   </div>
                   <div class="igs-camp-surv-meta">${hTxt} · ${bTxt}${s.id === 'lead' ? ' · 营长核心' : ''}</div>
                   ${(s.appearance || s.spriteDesc) ? `<div class="igs-camp-surv-appearance" title="${escapeHtml(s.appearance || s.spriteDesc)}">${escapeHtml(s.appearance || s.spriteDesc)}</div>` : ''}
+                  ${vitalsBarsHtml}
                   ${s.id !== 'lead' ? `
                     <div class="igs-camp-favor-row">
                       <span class="igs-camp-favor-label">信任</span>
@@ -3982,13 +4082,15 @@ export function createCampPanel({
                       ${nextMilestone
                           ? `<button type="button" class="igs-camp-btn igs-camp-btn-bond" data-variant="primary" data-size="sm" data-camp-action="trigger-bond-event" data-survivor-id="${escapeHtml(s.id)}" data-milestone="${nextMilestone}" ${leadAway ? 'disabled title="外出探险中"' : ''}>★ 羁绊事件 · ${nextMilestone}</button>`
                           : `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起对话' : '聊一聊'}</button>`}
-                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="toggle-interact-menu" data-menu-scope="roster" data-survivor-id="${escapeHtml(s.id)}" data-open="${menuOpen ? '1' : '0'}" ${leadAway ? 'disabled title="外出探险中"' : ''}>互动 ${menuOpen ? '▴' : '▾'}${hasWounds || s.status === 'wild' ? '<span class="igs-camp-btn-dot" aria-hidden="true"></span>' : ''}</button>
+                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="toggle-interact-menu" data-menu-scope="roster" data-survivor-id="${escapeHtml(s.id)}" data-open="${menuOpen ? '1' : '0'}" ${leadAway ? 'disabled title="外出探险中"' : ''}>互动 ${menuOpen ? '▴' : '▾'}${hasWounds || s.status === 'wild' || vitalTier.id === 'exhausted' || vitalTier.id === 'collapsed' ? '<span class="igs-camp-btn-dot" aria-hidden="true"></span>' : ''}</button>
+                      ${needsRest && vitalTier.id !== 'fresh' ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(s.id)}" data-action-kind="rest" ${leadAway || restedToday ? 'disabled' : ''}>${restedToday ? '已轮休' : '安排休整'}</button>` : ''}
                       ${s.status === 'wild' ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(s.id)}">招募</button>` : ''}
                     </div>
                     ${menuOpen ? renderActionMenuHtml(s) : ''}
-                  ` : (s.id === 'lead' && !isOut && hasWounds ? `
+                  ` : (s.id === 'lead' && !isOut && s.status !== 'dead' ? `
                     <div class="igs-camp-kv-row igs-camp-surv-actions">
-                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="lead" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" ${medCount < 1 ? 'disabled' : ''}>包扎伤势（耗 药品×1）</button>
+                      ${needsRest ? `<button type="button" class="igs-camp-btn" data-variant="${vitalTier.id === 'exhausted' || vitalTier.id === 'collapsed' ? 'primary' : ''}" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="lead" data-action-kind="rest" ${restedToday ? 'disabled' : ''}>${restedToday ? '今日已休整' : '原地小憩（恢复体力/精力）'}</button>` : ''}
+                      ${hasWounds ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="lead" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" ${medCount < 1 ? 'disabled' : ''}>包扎伤势（耗 药品×1）</button>` : ''}
                     </div>
                   ` : '')}
                 </div>
@@ -4007,6 +4109,8 @@ export function createCampPanel({
             const spMilestone = spCanChat ? getNextBondMilestone(activeSurv) : null;
             const spMenuOpen = activeInteractMenuId === activeSurv.id && activeInteractMenuScope === 'spotlight';
             const spFavor = activeSurv.dims?.好感 ?? 0;
+            const spVitals = ensureSurvivorVitals(activeSurv);
+            const spVitalTier = getSurvivorVitalTier(activeSurv);
             const spTraits = activeSurv.id !== 'lead' ? (deriveNpcBehaviorProfile(activeSurv, preview)?.traitLabels || []) : ['据点核心', '指挥决策'];
             spotlightHtml = `
               <div class="igs-camp-op-stage">
@@ -4020,7 +4124,8 @@ export function createCampPanel({
                     <h3 class="igs-camp-op-name">${escapeHtml(activeSurv.name)}</h3>
                   </div>
                   <div class="igs-camp-op-stats">
-                    <span class="igs-camp-tag" data-tone="${spOut ? 'accent' : 'good'}">${escapeHtml(spSt)}</span>
+                    <span class="igs-camp-tag" data-tone="${spOut ? 'accent' : (activeSurv.status === 'dead' ? 'bad' : 'good')}">${escapeHtml(spSt)}</span>
+                    ${activeSurv.status !== 'dead' ? `<span class="igs-camp-tag" data-tone="${spVitalTier.tone}">体力 ${Math.round(spVitals.stamina)} · 精力 ${Math.round(spVitals.energy)}</span>` : ''}
                     ${activeSurv.id !== 'lead' ? `<span class="igs-camp-tag" data-tone="accent">好感 ${spFavor}</span>` : ''}
                     ${spMotivated ? '<span class="igs-camp-tag" data-tone="good">干劲+25%</span>' : ''}
                     ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && Number(spFavor) >= 30) ? '<span class="igs-camp-tag" data-tone="good">挚友被动</span>' : ''}
@@ -4791,11 +4896,17 @@ export function createCampPanel({
         const activeList = listActiveQuests(preview);
         const completedList = Array.isArray(preview.quests?.completed) ? [...preview.quests.completed].reverse().slice(0, 5) : [];
         const unlockedZones = listUnlockedZones(preview);
-        const zoneNameOf = (zId) => unlockedZones.find((z) => z.id === zId)?.name || '旧砖窑内院';
+        const zoneNameOf = (zId) => unlockedZones.find((z) => z.id === zId)?.name || `${preview?.camp?.name || '据点'}内院`;
+        const activeExps = Object.values(preview?.expeditions?.byId || {}).filter((e) => e && e.status === 'active');
+        const livingNonLeadCount = Object.values(preview?.survivors?.byId || {})
+            .filter((s) => s && s.id !== 'lead' && s.status !== 'dead' && s.status !== 'hostile').length;
 
         const activeHtml = activeList.length
             ? activeList.map((q) => {
                 const isRescue = q.status === 'expedition_unlocked';
+                const runningQuestExp = isRescue
+                    ? activeExps.find((e) => e.destId === q.expeditionDest?.id || (q.id && e.questId === q.id))
+                    : null;
                 const cluesHtml = (q.cluesLog || []).map((c) => `
                   <div class="igs-quest-clue-row">
                     <strong>◈ ${escapeHtml(c.markerLabel)}</strong>
@@ -4812,8 +4923,10 @@ export function createCampPanel({
                     ${cluesHtml ? `<div class="igs-quest-clues-box">${cluesHtml}</div>` : ''}
                     ${isRescue ? `
                       <div class="igs-quest-next-box" data-urgent="1">
-                        <span>已锁定外部目标：<strong>${escapeHtml(q.expeditionDest?.name || '搜救点')}</strong></span>
-                        <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="switch-tab" data-tab="expedition">带队出征 →</button>
+                        <span>已锁定外部目标：<strong>${escapeHtml(q.expeditionDest?.name || '外部搜寻点')}</strong></span>
+                        ${runningQuestExp
+                            ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(runningQuestExp.expId)}">进入探险现场 →</button>`
+                            : `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="switch-tab" data-tab="expedition">带队出征 →</button>`}
                       </div>
                     ` : `
                       <div class="igs-quest-next-box">
@@ -4830,9 +4943,10 @@ export function createCampPanel({
               <div class="igs-threat-card">
                 <div style="font-size:12px;color:#c8bfb1;line-height:1.5;">营地眼下暂未挂起追查案件。若察觉异状，可立刻派人摸排起底。</div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
-                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="missing_child">搜寻走失同伴</button>
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="faint_radio_sos">追踪求救电波（可救同伴）</button>
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="predator_blood_trail">追查夜袭血迹</button>
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="stolen_antibiotics">追查失窃药品</button>
+                  ${livingNonLeadCount >= 2 ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="missing_child">搜寻走失同伴</button>' : ''}
                 </div>
               </div>
             `;
@@ -4866,6 +4980,13 @@ export function createCampPanel({
         const hs = listHomesteadForZone(preview, activeZoneId);
         const sel = selectedHomesteadItem;
 
+        const formatMiniCost = (costObj = {}) => {
+            const shortRes = { food: '粮', water: '水', wood: '木', scrap: '铁', medicine: '药', meds: '药', fuel: '燃', power: '电' };
+            const bits = Object.entries(costObj || {})
+                .filter(([, n]) => Number(n) > 0)
+                .map(([k, n]) => `${shortRes[k] || resDefs.get(k)?.name || k}${n}`);
+            return bits.length ? ` (${bits.join('')})` : '';
+        };
         const bedsHtml = hs.beds.map((bed) => {
             const def = bed.cropId ? getCropDef(bed.cropId) : null;
             const pct = def ? Math.min(100, Math.round(((Number(bed.progressSlots) || 0) / Math.max(1, def.growSlots)) * 100)) : 0;
@@ -4889,7 +5010,7 @@ export function createCampPanel({
                 ` : `
                   <div style="display:flex;gap:5px;flex-wrap:wrap;">
                     ${CROP_CATALOG.map((c) => `
-                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="plant" data-target-id="${escapeHtml(bed.id)}" data-item-id="${escapeHtml(c.id)}" title="${escapeHtml(c.shortTag)}">种·${escapeHtml(c.name)}</button>
+                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="plant" data-target-id="${escapeHtml(bed.id)}" data-item-id="${escapeHtml(c.id)}" title="${escapeHtml(c.shortTag)}">种·${escapeHtml(c.name)}${escapeHtml(formatMiniCost(c.seedCost))}</button>
                     `).join('')}
                   </div>
                 `}
@@ -4901,6 +5022,7 @@ export function createCampPanel({
             const def = pen.speciesId ? getLivestockDef(pen.speciesId) : null;
             const hasStock = Boolean(def && (Number(pen.count) || 0) > 0);
             const isSel = sel && sel.kind === 'pen' && sel.id === pen.id;
+            const cleanEnough = (Number(pen.hygiene) || 0) >= 92;
             return `
               <div class="igs-threat-card" data-adv="${isSel || pen.readyHarvest ? 'advantage' : (pen.sick ? 'disadvantage' : '')}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
@@ -4912,14 +5034,14 @@ export function createCampPanel({
                   <div style="display:flex;gap:5px;flex-wrap:wrap;">
                     ${pen.readyHarvest ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="homestead-act" data-hs-action="harvest-pen" data-target-id="${escapeHtml(pen.id)}">收畜产</button>` : ''}
                     ${!pen.fed ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="feed-pen" data-target-id="${escapeHtml(pen.id)}">投喂 (粮${def.dailyFeed})</button>` : ''}
-                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="clean-pen" data-target-id="${escapeHtml(pen.id)}">清粪集肥</button>
+                    <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="clean-pen" data-target-id="${escapeHtml(pen.id)}" ${cleanEnough ? 'disabled title="畜棚尚算洁净，无需重复清扫"' : ''}>${cleanEnough ? '已洁净' : '清粪集肥'}</button>
                     ${!pen.guarded ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="guard-pen" data-target-id="${escapeHtml(pen.id)}">加固刺栅 (木3铁2)</button>` : ''}
-                    ${pen.count < def.maxCount ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="stock-pen" data-target-id="${escapeHtml(pen.id)}" data-item-id="${escapeHtml(def.id)}">再添一只</button>` : ''}
+                    ${pen.count < def.maxCount ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="stock-pen" data-target-id="${escapeHtml(pen.id)}" data-item-id="${escapeHtml(def.id)}">再添一只${escapeHtml(formatMiniCost(def.buyCost))}</button>` : ''}
                   </div>
                 ` : `
                   <div style="display:flex;gap:5px;flex-wrap:wrap;">
                     ${LIVESTOCK_CATALOG.map((l) => `
-                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="stock-pen" data-target-id="${escapeHtml(pen.id)}" data-item-id="${escapeHtml(l.id)}">养·${escapeHtml(l.name)}</button>
+                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="stock-pen" data-target-id="${escapeHtml(pen.id)}" data-item-id="${escapeHtml(l.id)}" title="${escapeHtml(l.shortTag)}">养·${escapeHtml(l.name)}${escapeHtml(formatMiniCost(l.buyCost))}</button>
                     `).join('')}
                   </div>
                 `}
@@ -5233,10 +5355,7 @@ export function createCampPanel({
         const nearbyTagHtml = nearbyObjs.length > 0
             ? `<span class="igs-camp-tag" data-tone="accent" data-camp-nearby-tag>附近：${escapeHtml(nearbyObjs.map((s) => s.name).join('、'))}</span>`
             : '';
-        const recalledList = Array.isArray(interactState.recalled?.entries) ? interactState.recalled.entries : [];
-        const recalledTagHtml = recalledList.length > 0
-            ? `<span class="igs-camp-tag" data-camp-recalled-tag title="${escapeHtml(recalledList.map((e) => `[${e.day > 0 ? `第${e.day}天·` : ''}${e._recallMeta?.slotLabel || '纪要'}] ${e.overview || e.summary || e.title}`).join('\n'))}">记忆召回 ×${recalledList.length}</span>`
-            : '';
+        const recalledTagHtml = '';
 
         return `
           <div class="igs-camp-interact-backdrop" data-camp-interact-modal="1" data-target-id="${escapeHtml(targetSurv.id)}">
@@ -5279,6 +5398,38 @@ export function createCampPanel({
                   ${isSelfOnly
                       ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="sync-and-open-reader">巡视据点</button>`
                       : `<button type="button" class="igs-camp-btn" data-variant="primary" data-camp-action="interact-deep-start">触发事件</button>`}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+    }
+
+    function renderGameOverModalHtml(view) {
+        const go = view?.preview?.camp?.gameOver;
+        if (!go) return '';
+        const camp = view.preview.camp || {};
+        const day = Number(go.day) || Number(view?.preview?.clock?.day) || 1;
+        const builtCount = Object.values(camp.lots || {}).filter((l) => l && l.building).length;
+        const deathsCount = Math.max(1, Number(camp.deaths) || 1);
+        return `
+          <div class="igs-camp-interact-backdrop igs-gameover-backdrop" data-camp-gameover-modal="1">
+            <div class="igs-camp-outcome-modal igs-gameover-modal" data-tone="bad" role="dialog" aria-label="营地陷落">
+              <div class="igs-gameover-head">
+                <span class="igs-camp-tag" data-tone="bad">据点终结 · GAME OVER</span>
+                <h2>${escapeHtml(go.title || '营长倒下，据点失守')}</h2>
+                <div class="igs-gameover-sub">第 ${day} 天 · ${escapeHtml(camp.name || '避难所')}</div>
+              </div>
+              <div class="igs-gameover-body">
+                <p>${escapeHtml(go.reason || '连日透支与重创终于压垮了最后一根稻草，营地无人再能主持大局。')}</p>
+                <div class="igs-camp-outcome-chips">
+                  <span class="igs-camp-tag" data-tone="accent">坚持 ${day} 天</span>
+                  <span class="igs-camp-tag">建成设施 ${builtCount} 座</span>
+                  <span class="igs-camp-tag" data-tone="bad">累计罹难 ${deathsCount} 人</span>
+                </div>
+                <div class="igs-camp-outcome-foot" style="margin-top:16px;">
+                  ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-story-archive">翻阅过往剧情</button>' : ''}
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="close">返回酒馆重开</button>
                 </div>
               </div>
             </div>
@@ -5533,6 +5684,18 @@ export function createCampPanel({
         const fullMoonModalHtml = renderFullMoonModalHtml(lastView);
         const clueNoticeModalHtml = renderClueNoticeModalHtml();
         const storyArchiveModalHtml = renderStoryArchiveModalHtml(lastView);
+        const gameOverModalHtml = renderGameOverModalHtml(lastView);
+        const edictDockLabelMap = {
+            standard: '常规',
+            overtime: '加班',
+            ration: '节粮',
+            martial: '戒严',
+        };
+        const activeEdictDef = getEdictDef(camp?.activeEdict);
+        const edictDockLabel = edictDockLabelMap[activeEdictDef?.id] || String(activeEdictDef?.shortLabel || activeEdictDef?.name || '常规').slice(0, 2);
+        const leadSurv = preview?.survivors?.byId?.lead || null;
+        const leadVitals = leadSurv ? ensureSurvivorVitals(leadSurv) : { stamina: 100, energy: 100 };
+        const leadVitalTier = leadSurv ? getSurvivorVitalTier(leadSurv) : { id: 'fresh', tone: 'good', label: '精力充沛' };
 
         const dockHtml = activeTab === 'build'
             ? `
@@ -5558,15 +5721,13 @@ export function createCampPanel({
                       </button>`}
                 <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="orders" data-active="${activeDrawer === 'orders' ? '1' : '0'}" title="${ordersReadyCount > 0 ? `有 ${ordersReadyCount} 项指令可领取` : '营地指令与基石'}">
                   <span>指令</span>
-                  ${ordersReadyCount > 0
-                      ? `<span class="igs-camp-dock-badge" data-tone="accent">${ordersReadyCount}</span>`
-                      : `<span class="igs-camp-dock-badge">${(preview?.orders?.cornerstones || []).length}</span>`}
+                  <span class="igs-camp-dock-badge" ${ordersReadyCount > 0 ? 'data-tone="accent"' : ''}>${ordersReadyCount}</span>
                 </button>
                 <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="edicts" data-active="${activeDrawer === 'edicts' ? '1' : '0'}">
                   <span>法令</span>
                   ${edictsUrgentCount > 0
                       ? `<span class="igs-camp-dock-badge" data-tone="bad">!${edictsUrgentCount}</span>`
-                      : `<span class="igs-camp-dock-badge">${escapeHtml(getEdictDef(camp?.activeEdict).name.slice(0, 2))}</span>`}
+                      : `<span class="igs-camp-dock-badge">${escapeHtml(edictDockLabel)}</span>`}
                 </button>
                 <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="arsenal" data-active="${activeDrawer === 'arsenal' ? '1' : '0'}">
                   <span>战备</span>
@@ -5609,7 +5770,7 @@ export function createCampPanel({
               </div>
               <div class="igs-camp-tabs">
                 <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="build" data-active="${activeTab === 'build' ? '1' : '0'}">${shelterCrestImg(16, 'igs-camp-tab-art')}<span>据点</span></button>
-                <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="expedition" data-active="${activeTab === 'expedition' ? '1' : '0'}">${expeditionIconImg(16, 'igs-camp-tab-art')}<span>探索</span><em class="igs-tab-count">${turnCount}</em></button>
+                <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="expedition" data-active="${activeTab === 'expedition' ? '1' : '0'}">${expeditionIconImg(16, 'igs-camp-tab-art')}<span>探索</span>${activeExpeditions.length > 0 ? `<em class="igs-tab-count">${activeExpeditions.length}</em>` : ''}</button>
                 <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="${activeTab === 'survivors' ? '1' : '0'}">${uiArtImg('people', 16, 'igs-camp-tab-art')}<span>成员</span><em class="igs-tab-count">${survCount}</em></button>
               </div>
               <div class="igs-camp-header-actions">
@@ -5628,6 +5789,10 @@ export function createCampPanel({
 
             <div class="igs-camp-hud">
               <div class="igs-camp-metrics">
+                <div class="igs-camp-chip" data-camp-metric="lead-vitals" data-tone="${leadVitalTier.tone}" title="营长体力 ${Math.round(leadVitals.stamina)} / 精力 ${Math.round(leadVitals.energy)}（${escapeHtml(leadVitalTier.label)}）；疲惫或透支时需烤火、喝热汤或安排休整">
+                  <span class="igs-chip-label">体/精</span>
+                  <span class="igs-chip-val">${Math.round(leadVitals.stamina)}/${Math.round(leadVitals.energy)}</span>
+                </div>
                 <div class="igs-camp-chip" data-camp-metric="morale">
                   ${uiArtImg('morale', 16, 'igs-camp-hud-art')}
                   <span class="igs-chip-label">士气</span>
@@ -5655,6 +5820,7 @@ export function createCampPanel({
             ${fullMoonModalHtml}
             ${clueNoticeModalHtml}
             ${storyArchiveModalHtml}
+            ${gameOverModalHtml}
 
             <div class="igs-camp-toast" data-camp-toast data-show="0"></div>
           </div>

@@ -702,7 +702,7 @@ export function renderRingMapHtml({
     );
     const zoneList = Array.isArray(unlockedZones) && unlockedZones.length
         ? unlockedZones
-        : [{ id: zoneId, name: activeZone?.name || '旧砖窑内院', shortName: activeZone?.shortName || '内院' }];
+        : [{ id: zoneId, name: activeZone?.name || '据点内院', shortName: activeZone?.shortName || '内院' }];
 
     const zoneTabsHtml = zoneList.length > 1 || (Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0)
         ? `
@@ -834,10 +834,10 @@ export function renderRingMapHtml({
                 return { x: Number.isFinite(rx) ? rx : 47, y: Number.isFinite(ry) ? ry : 56 };
             }
             const penSlots = [
-                { x: 47, y: 33 },
+                { x: 47, y: 29 },
                 { x: 37, y: 74 },
             ];
-            if (idx < penSlots.length && (!Number.isFinite(rx) || ry === 37 || ry === 72 || ry === 76)) return penSlots[idx];
+            if (idx < penSlots.length && (!Number.isFinite(rx) || ry === 33 || ry === 37 || ry === 72 || ry === 76)) return penSlots[idx];
             return { x: Number.isFinite(rx) ? rx : 50, y: Number.isFinite(ry) ? ry : 40 };
         };
         const bedNodes = (homesteadData.beds || []).map((bed, idx) => {
@@ -862,6 +862,7 @@ export function renderRingMapHtml({
                 data-hs-y="${pos.y.toFixed(1)}"
                 data-camp-action="open-homestead-item"
                 data-ripe="${ripe ? '1' : '0'}"
+                data-stage="${!def ? 'empty' : (ripe ? 'ripe' : (pct < 20 ? 'seed' : 'growing'))}"
                 data-warn="${dry || (!bed.tarpCovered && def && isDesk) ? '1' : '0'}"
                 data-view-mode="${mode}"
                 style="left:${pos.x.toFixed(1)}%;top:${pos.y.toFixed(1)}%;z-index:${Math.round(12 + pos.y)};"
@@ -894,6 +895,7 @@ export function renderRingMapHtml({
                 type="button"
                 class="igs-homestead-node"
                 data-hs-kind="pen"
+                data-plate-pos="${pos.y < 42 ? 'top' : 'bottom'}"
                 data-hs-id="${escapeHtml(pen.id)}"
                 data-hs-x="${pos.x.toFixed(1)}"
                 data-hs-y="${pos.y.toFixed(1)}"
@@ -923,9 +925,12 @@ export function renderRingMapHtml({
     let questCaseStripHtml = '';
     if (primaryQuest) {
         const isRescueReady = primaryQuest.status === 'expedition_unlocked';
+        const runningQuestExp = isRescueReady && Array.isArray(activeExpeditions)
+            ? activeExpeditions.find((e) => e && e.status === 'active' && (e.destId === primaryQuest.expeditionDest?.id || (primaryQuest.id && e.questId === primaryQuest.id)))
+            : null;
         const targetZoneName = (zoneList.find((z) => z.id === primaryQuest.targetZoneId)?.shortName) || '';
         const statusText = isRescueReady
-            ? `${primaryQuest.expeditionDest?.name || '外部搜救目标'}已锁定`
+            ? `${primaryQuest.expeditionDest?.name || '外部目标'}已锁定`
             : `${primaryQuest.doneCount}/${primaryQuest.totalSteps}${targetZoneName ? ` · ${targetZoneName}` : ''}`;
         questCaseStripHtml = `
           <div class="igs-quest-case-strip" data-rescue-ready="${isRescueReady ? '1' : '0'}">
@@ -935,7 +940,9 @@ export function renderRingMapHtml({
               <span class="igs-quest-case-meta">${escapeHtml(statusText)}</span>
             </button>
             ${isRescueReady
-                ? `<button type="button" class="igs-quest-case-go" data-camp-action="switch-tab" data-tab="expedition">出征 →</button>`
+                ? (runningQuestExp
+                    ? `<button type="button" class="igs-quest-case-go" data-camp-action="command-expedition" data-exp-id="${escapeHtml(runningQuestExp.expId)}">进现场 →</button>`
+                    : `<button type="button" class="igs-quest-case-go" data-camp-action="switch-tab" data-tab="expedition">出征 →</button>`)
                 : ''}
           </div>
         `;

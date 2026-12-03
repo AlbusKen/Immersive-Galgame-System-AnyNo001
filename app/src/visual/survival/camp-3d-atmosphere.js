@@ -192,15 +192,18 @@ export function createCamp3dController({ global = globalThis.window || globalThi
                             ctx.fill();
                         }
 
-                        // 中央火塘真实呼吸暖光晕
-                        const fireFlicker = 0.86 + 0.09 * Math.sin(frameClock * 4.2) + 0.05 * Math.sin(frameClock * 11.1);
-                        const hearthAlpha = (timePhase === 'night' ? 0.20 : 0.12) * fireFlicker;
-                        const hg = ctx.createRadialGradient(w * 0.495, h * 0.505, w * 0.01, w * 0.495, h * 0.505, w * 0.22);
-                        hg.addColorStop(0, `rgba(255, 166, 62, ${hearthAlpha.toFixed(3)})`);
-                        hg.addColorStop(0.55, `rgba(220, 106, 36, ${(hearthAlpha * 0.38).toFixed(3)})`);
-                        hg.addColorStop(1, 'rgba(0, 0, 0, 0)');
-                        ctx.fillStyle = hg;
-                        ctx.fillRect(0, 0, w, h);
+                        const isKilnYard = (isoStage.getAttribute('data-zone-id') || 'kiln_yard') === 'kiln_yard';
+                        // 中央火塘真实呼吸暖光晕（仅在旧砖窑内院存在火塘时渲染，农牧坡/荒原口/废车场绝不凭空冒火）
+                        if (isKilnYard) {
+                            const fireFlicker = 0.86 + 0.09 * Math.sin(frameClock * 4.2) + 0.05 * Math.sin(frameClock * 11.1);
+                            const hearthAlpha = (timePhase === 'night' ? 0.20 : 0.12) * fireFlicker;
+                            const hg = ctx.createRadialGradient(w * 0.495, h * 0.505, w * 0.01, w * 0.495, h * 0.505, w * 0.22);
+                            hg.addColorStop(0, `rgba(255, 166, 62, ${hearthAlpha.toFixed(3)})`);
+                            hg.addColorStop(0.55, `rgba(220, 106, 36, ${(hearthAlpha * 0.38).toFixed(3)})`);
+                            hg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                            ctx.fillStyle = hg;
+                            ctx.fillRect(0, 0, w, h);
+                        }
 
                         // 斜飘废土灰雪与浮尘
                         const dustColor = timePhase === 'night'
@@ -219,29 +222,31 @@ export function createCamp3dController({ global = globalThis.window || globalThi
                             ctx.fill();
                         }
 
-                        // 中央火塘上升火星余烬
-                        for (const e of particles.embers) {
-                            e.life += e.speed;
-                            e.x += e.vx + Math.sin(e.life * 8) * 0.22;
-                            e.y += e.vy;
-                            if (e.life >= 1 || e.y < h * 0.14) {
-                                e.life = 0;
-                                e.x = w * (0.45 + Math.random() * 0.09);
-                                e.y = h * (0.46 + Math.random() * 0.10);
-                                e.vx = (Math.random() - 0.44) * 0.28;
-                                e.vy = -(0.28 + Math.random() * 0.56);
+                        // 中央火塘上升火星余烬（仅限内院火塘）
+                        if (isKilnYard) {
+                            for (const e of particles.embers) {
+                                e.life += e.speed;
+                                e.x += e.vx + Math.sin(e.life * 8) * 0.22;
+                                e.y += e.vy;
+                                if (e.life >= 1 || e.y < h * 0.14) {
+                                    e.life = 0;
+                                    e.x = w * (0.45 + Math.random() * 0.09);
+                                    e.y = h * (0.46 + Math.random() * 0.10);
+                                    e.vx = (Math.random() - 0.44) * 0.28;
+                                    e.vy = -(0.28 + Math.random() * 0.56);
+                                }
+                                const fade = Math.sin(e.life * Math.PI);
+                                const alpha = Math.max(0, Math.min(1, fade * (timePhase === 'night' ? 0.92 : 0.72)));
+                                if (alpha <= 0.02) continue;
+                                ctx.beginPath();
+                                ctx.arc(e.x, e.y, e.r * (0.7 + 0.4 * fade), 0, Math.PI * 2);
+                                ctx.fillStyle = `hsla(${e.hue}, 96%, 64%, ${alpha.toFixed(3)})`;
+                                ctx.fill();
+                                ctx.beginPath();
+                                ctx.arc(e.x, e.y, e.r * 2.5, 0, Math.PI * 2);
+                                ctx.fillStyle = `hsla(${e.hue}, 95%, 54%, ${(alpha * 0.22).toFixed(3)})`;
+                                ctx.fill();
                             }
-                            const fade = Math.sin(e.life * Math.PI);
-                            const alpha = Math.max(0, Math.min(1, fade * (timePhase === 'night' ? 0.92 : 0.72)));
-                            if (alpha <= 0.02) continue;
-                            ctx.beginPath();
-                            ctx.arc(e.x, e.y, e.r * (0.7 + 0.4 * fade), 0, Math.PI * 2);
-                            ctx.fillStyle = `hsla(${e.hue}, 96%, 64%, ${alpha.toFixed(3)})`;
-                            ctx.fill();
-                            ctx.beginPath();
-                            ctx.arc(e.x, e.y, e.r * 2.5, 0, Math.PI * 2);
-                            ctx.fillStyle = `hsla(${e.hue}, 95%, 54%, ${(alpha * 0.22).toFixed(3)})`;
-                            ctx.fill();
                         }
                     }
                 }

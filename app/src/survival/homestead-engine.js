@@ -39,7 +39,7 @@ export const CROP_CATALOG = Object.freeze([
         name: '止血苦艾',
         growSlots: 10, // 2.5 天（60 小时，现实 20 分钟）
         seedCost: { water: 2 },
-        yieldResource: 'meds',
+        yieldResource: 'medicine',
         baseYield: 4,
         fertilizedBonus: 2,
         waterNeed: 1,
@@ -290,9 +290,11 @@ export function advanceHomesteadBySlots(state, slots = 1) {
             if (pen.produceSlots >= def.cycleSlots) {
                 pen.readyHarvest = true;
             }
-        }
-        if (delta >= 3) {
-            pen.fed = false; // 跨大半天需要重新投喂
+            pen.fedSlotsElapsed = Math.round(((Number(pen.fedSlotsElapsed) || 0) + delta) * 100) / 100;
+            if (pen.fedSlotsElapsed >= 3) {
+                pen.fed = false; // 累计满 3 时段（18 小时）需重新投喂，杜绝单步推进永饱漏洞
+                pen.fedSlotsElapsed = 0;
+            }
         }
     }
 
@@ -306,8 +308,8 @@ export function applyHomesteadDisasterImpact(state, { disasterKind = 'acid_rain'
     const notes = [];
     const sev = Math.max(0.4, Math.min(2, Number(severity) || 1));
 
-    if (disasterKind === 'acid_rain' || disasterKind === 'cold_snap') {
-        const hasCampTarp = prepSet.has('acid_tarps') || prepSet.has('thermal_curtains');
+    if (disasterKind === 'acid_rain' || disasterKind === 'cold_snap' || disasterKind === 'deep_freeze') {
+        const hasCampTarp = prepSet.has('acid_tarps') || prepSet.has('thermal_curtains') || prepSet.has('kiln_overdrive');
         for (const bed of Object.values(hs.beds)) {
             if (!bed || !bed.cropId) continue;
             if (bed.zoneId && state?.zones?.byId?.[bed.zoneId] && !state.zones.byId[bed.zoneId].unlocked) continue;
@@ -329,8 +331,14 @@ export function applyHomesteadDisasterImpact(state, { disasterKind = 'acid_rain'
         }
     }
 
-    if (disasterKind === 'mutant_beast' || disasterKind === 'raider_band' || disasterKind === 'zombie_horde') {
-        const hasCampPerimeter = prepSet.has('fuel_barrels') || prepSet.has('perimeter_flares') || prepSet.has('barricade_spikes');
+    if (disasterKind === 'mutant_beast' || disasterKind === 'mutant_beasts' || disasterKind === 'raider_band' || disasterKind === 'raider_ambush' || disasterKind === 'zombie_horde') {
+        const hasCampPerimeter = prepSet.has('flame_barrels')
+            || prepSet.has('spotlight_torches')
+            || prepSet.has('beast_traps_bait')
+            || prepSet.has('cellar_stash')
+            || prepSet.has('fuel_barrels')
+            || prepSet.has('perimeter_flares')
+            || prepSet.has('barricade_spikes');
         for (const pen of Object.values(hs.pens)) {
             if (!pen || !pen.speciesId || (Number(pen.count) || 0) <= 0) continue;
             if (pen.zoneId && state?.zones?.byId?.[pen.zoneId] && !state.zones.byId[pen.zoneId].unlocked) continue;
@@ -415,7 +423,10 @@ export function applyHomesteadActionOp(state, config, op = {}) {
             }
             const healthMult = Math.max(0.4, (Number(bed.health) || 100) / 100);
             const qty = Math.max(1, Math.round((def.baseYield + (bed.fertilized ? def.fertilizedBonus : 0)) * healthMult));
-            applyResourceChange(camp, config, def.yieldResource, qty);
+            const targetRes = (def.yieldResource === 'medicine' || def.yieldResource === 'meds')
+                ? (Object.prototype.hasOwnProperty.call(camp.resources || {}, 'medicine') ? 'medicine' : 'meds')
+                : def.yieldResource;
+            applyResourceChange(camp, config, targetRes, qty);
             if (def.moraleOnHarvest) {
                 camp.morale = Math.min(100, (Number(camp.morale) || 60) + def.moraleOnHarvest);
             }
@@ -424,7 +435,7 @@ export function applyHomesteadActionOp(state, config, op = {}) {
             bed.fertilized = false;
             bed.health = 100;
             hs.ops.push({ ...op, qty });
-            const unitName = def.yieldResource === 'meds' ? '盒药品' : '份口粮';
+            const unitName = (targetRes === 'medicine' || targetRes === 'meds') ? '盒药品' : '份口粮';
             return { ok: true, qty, message: `收获${def.name}：+${qty} ${unitName}。` };
         }
     }
@@ -465,8 +476,12 @@ export function applyHomesteadActionOp(state, config, op = {}) {
         }
         if (action === 'clean-pen') {
             if (!pen.speciesId || pen.count <= 0) return { ok: false, reason: 'pen-empty' };
+            const curHyg = Number.isFinite(Number(pen.hygiene)) ? Number(pen.hygiene) : 100;
+            if (curHyg >= 92 && !pen.sick) {
+                return { ok: false, reason: 'pen-already-clean', message: `${pen.label}尚算洁净（${Math.round(curHyg)}%），暂无需清粪。` };
+            }
             const def = getLivestockDef(pen.speciesId);
-            const gainedManure = pen.hygiene < 90 ? Math.max(1, def?.manurePerCycle || 1) : 1;
+            const gainedManure = curHyg < 70 ? Math.max(1, def?.manurePerCycle || 1) : 1;
             pen.hygiene = 100;
             pen.sick = false;
             hs.manureStock = (Number(hs.manureStock) || 0) + gainedManure;

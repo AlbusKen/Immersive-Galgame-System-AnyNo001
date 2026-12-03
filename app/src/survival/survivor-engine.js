@@ -12,6 +12,8 @@ import { appendChronicleEntry } from './camp-chronicles.js';
 import { hasCornerstone } from './camp-orders.js';
 import { applyThreatClueOp } from './threat-intel-engine.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
+import { ensureSurvivorVitals, getSurvivorVitalTier, adjustSurvivorVitals } from './survivor-vitals.js';
+export { ensureSurvivorVitals, getSurvivorVitalTier, adjustSurvivorVitals };
 
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
@@ -162,6 +164,10 @@ export function ensureSurvivorRecord(state, survivorId, defaults = {}) {
             },
             daily: { day: state.clock?.day || 1, gained: {}, dropped: 0 },
             wounds: [],
+            injury: 0,
+            stamina: Number.isFinite(Number(defaults.stamina)) ? Number(defaults.stamina) : 100,
+            energy: Number.isFinite(Number(defaults.energy)) ? Number(defaults.energy) : 100,
+            exhaustionDays: 0,
             grudge: false,
             grudgeReason: '',
             metTurnId: null,
@@ -170,6 +176,7 @@ export function ensureSurvivorRecord(state, survivorId, defaults = {}) {
             roleTitle: String(defaults.roleTitle || '废土幸存者'),
         };
     }
+    ensureSurvivorVitals(state.survivors.byId[id]);
     return state.survivors.byId[id];
 }
 
@@ -286,6 +293,18 @@ export function applySurvivorExpel(state, config, op, ctx = {}) {
     surv.status = 'wild';
 
     const becameHostile = checkGrudgeTransition(state, surv, config, 'expelled-grudge');
+    appendChronicleEntry(state, {
+        kind: 'event',
+        day: state.clock?.day || 1,
+        title: `逐出营地：${surv.name}`,
+        overview: `${surv.name}被逐出「${state.camp?.name || '避难所'}」，彼此关系降至冰点。`,
+        details: becameHostile ? `${surv.name}怀恨离去并转为敌对。` : `${surv.name}收拾行囊离开据点，流落荒原。`,
+        impact: becameHostile ? '关系破裂·结仇' : '成员离队',
+        summary: `【第${state.clock?.day || 1}天｜驱逐】将${surv.name}逐出营地${becameHostile ? '（已结仇）' : ''}。`,
+        participants: ['lead', surv.id],
+        tags: ['驱逐', '离队'],
+        source: 'survival',
+    });
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal, becameHostile });
     return { ok: true, survivor: surv, favorBefore, favorAfter: surv.dims.好感, becameHostile };
 }
@@ -316,6 +335,18 @@ export function applySurvivorAttack(state, config, op, ctx = {}) {
     surv.status = 'hostile';
     surv.grudge = true;
     surv.grudgeReason = 'attacked';
+    appendChronicleEntry(state, {
+        kind: 'event',
+        day: state.clock?.day || 1,
+        title: `与${surv.name}彻底决裂`,
+        overview: `营地与${surv.name}爆发武力冲突，对方已转为死敌。`,
+        details: `${surv.name}在冲突中负伤脱身，此后将视避难所为仇敌。`,
+        impact: '彻底结仇',
+        summary: `【第${state.clock?.day || 1}天｜冲突】与${surv.name}动武并彻底结仇。`,
+        participants: ['lead', surv.id],
+        tags: ['冲突', '敌对'],
+        source: 'survival',
+    });
     state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
 }
@@ -377,12 +408,12 @@ export function resolveCampResourceId(camp, config, preferredIds = [], fallbackN
 }
 
 const ABILITY_LABEL_MAP = Object.freeze({
-    str: '力量 STR',
-    dex: '敏捷 DEX',
-    con: '体质 CON',
-    int: '智力 INT',
-    wis: '感知 WIS',
-    cha: '魅力 CHA',
+    str: '力量',
+    dex: '敏捷',
+    con: '体质',
+    int: '智力',
+    wis: '感知',
+    cha: '魅力',
 });
 
 // 6b. survivor-action: 成员营地实务多选项互动（包扎疗伤 / 额外配给 / 联合特训 / 战前动员 / 羁绊里程碑）
@@ -516,6 +547,23 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
             outcome: 'trained',
             tags: ['联合特训', '营地实务'],
         });
+    } else if (action === 'rest') {
+        if (surv.actionLog.restDay === currentDay) {
+            return { ok: false, reason: 'already-rested-today', message: `今日已安排 ${surv.name} 轮休歇息` };
+        }
+        surv.actionLog.restDay = currentDay;
+        releaseCampPosts(camp, surv.id);
+        const hasFood = (Number(camp?.resources?.food) || 0) > 0;
+        const hasWater = (Number(camp?.resources?.water) || 0) > 0;
+        const hasBed = (Number(camp?.memberCount) || 1) <= (Number(camp?.beds) || 0);
+        const sGain = Math.round((hasBed ? 28 : 16) * (hasFood && hasWater ? 1 : 0.55));
+        const eGain = Math.round((hasBed ? 26 : 14) * (hasFood && hasWater ? 1 : 0.55));
+        const resV = adjustSurvivorVitals(surv, { staminaDelta: sGain, energyDelta: eGain });
+        if ((Number(surv.injury) || 0) > 0 && hasFood && hasWater) {
+            surv.injury = Math.max(0, Number(surv.injury) - 6);
+        }
+        addFavor(2);
+        summary = `已撤下岗位安排 ${surv.name} 歇息回神（体力 +${resV.staminaDelta}、精力 +${resV.energyDelta}${hasBed ? '' : '，缺床位恢复减半'}）`;
     } else if (action === 'inspire') {
         if (surv.actionLog.inspireDay === currentDay) {
             return { ok: false, reason: 'already-inspired-today', message: `今日已对 ${surv.name} 进行过战前动员` };
@@ -523,7 +571,19 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
         surv.actionLog.inspireDay = currentDay;
         addFavor(3);
         addMorale(4);
-        summary = `与 ${surv.name} 复盘防线部署并鼓舞士气（好感+3、士气+4）`;
+        adjustSurvivorVitals(surv, { energyDelta: 8 });
+        summary = `与 ${surv.name} 复盘防线部署并鼓舞士气（好感+3、士气+4、精力+8）`;
+    } else if (action === 'chat-favor') {
+        const delta = Math.max(-20, Math.min(20, Math.round(Number(op.delta) || 0)));
+        if (delta !== 0) {
+            surv.dims.好感 = clamp((Number(surv.dims.好感) || 0) + delta, -100, 100);
+            if (delta > 0) {
+                surv.dims.信任 = clamp((Number(surv.dims.信任) || 0) + Math.max(1, Math.round(delta * 0.5)), -100, 100);
+            } else {
+                surv.dims.信任 = clamp((Number(surv.dims.信任) || 0) + Math.min(-1, Math.round(delta * 0.5)), -100, 100);
+            }
+        }
+        summary = `${surv.name} 在交谈中情绪波动（好感${delta >= 0 ? `+${delta}` : delta}）`;
     } else if (action === 'bond-milestone') {
         const milestone = Number(op.milestone) || getNextBondMilestone(surv);
         if (!milestone || !BOND_MILESTONES.includes(milestone)) {
@@ -534,8 +594,21 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
         }
         surv.claimedBondMilestones.push(milestone);
         addMorale(5);
+        adjustSurvivorVitals(surv, { energyDelta: 12 });
         const boostKey = milestone >= 90 ? 'cha' : (milestone >= 60 ? 'wis' : 'con');
         surv.abilities[boostKey] = Math.min(18, (Number(surv.abilities[boostKey]) || 10) + 1);
+        appendChronicleEntry(state, {
+            kind: 'interaction',
+            day: currentDay,
+            title: `羁绊升华：${surv.name}（信任 ${milestone}）`,
+            overview: `与${surv.name}的信任迈上新台阶，彼此成为可靠托付。`,
+            details: `${surv.name}在长谈后彻底敞开心扉，能力精进（${ABILITY_LABEL_MAP[boostKey]}+1）。`,
+            impact: `士气+5 · ${ABILITY_LABEL_MAP[boostKey]}+1`,
+            summary: `【第${currentDay}天｜羁绊】与${surv.name}达成信任 ${milestone} 里程碑。`,
+            participants: ['lead', surv.id],
+            tags: ['羁绊', '信任里程碑'],
+            source: 'survival',
+        });
         summary = `解锁 ${surv.name} 信任 ${milestone} 羁绊事件（士气+5、${ABILITY_LABEL_MAP[boostKey]}+1）`;
     } else if (action === 'probe-clue') {
         if (surv.id === 'lead') {
@@ -791,7 +864,7 @@ export function evaluatePersonalQuests(state) {
     const exps = Object.values(state.expeditions?.byId || {});
     const repelledRaids = (state.raids?.history || []).filter((r) => r && r.outcome === 'repelled').length;
     const builtKeyFacility = Object.values(state.camp?.lots || {}).some(
-        (l) => l?.building && ['workshop', 'clinic', 'wall', 'watchtower'].includes(l.building.buildingId),
+        (l) => l?.building && ['workshop', 'clinic', 'medical', 'wall', 'watchtower'].includes(l.building.buildingId),
     );
     const day = Number(state.clock?.day) || 1;
     const seed = state.startConfig?.seed || 'default';

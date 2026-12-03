@@ -400,6 +400,7 @@ export function buildEventSpawnOp(ev, targetDay) {
             outcomeText: c.outcomeText || '',
             cost: c.cost ? { ...c.cost } : {},
             effects: c.effects ? structuredClone(c.effects) : {},
+            ...(c.check ? { check: structuredClone(c.check) } : {}),
         })),
         onIgnore: ev.onIgnore ? structuredClone(ev.onIgnore) : { morale: 0, favorDelta: 0, resources: null, note: '' },
     };
@@ -680,7 +681,10 @@ export function createCampEventDirector({
         const camp = state.camp;
         const builtNames = Object.values(camp.lots || {})
             .filter((l) => l && l.building)
-            .map((l) => `${l.label || l.id}(耐久${Math.round(Number(l.durability) || 100)}%)`);
+            .map((l) => {
+                const dur = Number.isFinite(Number(l.durability)) ? Math.round(Number(l.durability)) : 100;
+                return `${l.label || l.id}(耐久${dur}%)`;
+            });
         const presentNames = listPresentNpcs(state).map((s) => `${s.name}(${s.roleTitle || '成员'})`);
         const pastTitles = (state.threat?.history || []).slice(-6).map((h) => h.title).filter(Boolean);
         const recalled = recallCampMemories({

@@ -266,9 +266,11 @@ export function createCampNpcInteraction({
         const clueTagMatched = /\[clue:unlock\]/i.test(replyText);
         const cleanReply = replyText
             .replace(/\[clue:unlock\]/gi, '')
-            .replace(/\[surv:[a-z0-9_-]+\|[^\]]*\]/gi, '')
+            .replace(/(?:\[|【)surv:[a-z0-9_-]+(?:\||｜)[^\]】]*(?:\]|】)/gi, '')
             .replace(/<\/?surv(?::[a-z0-9_-]+)?[^>]*>/gi, '')
-            .replace(/\s{2,}/g, ' ')
+            .replace(/<\/?br\s*\/?>/gi, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .replace(/[ \t]{2,}/g, ' ')
             .trim();
 
         thread.messages.push({ role: 'assistant', text: cleanReply || replyText, at: Date.now() });
@@ -301,6 +303,7 @@ export function createCampNpcInteraction({
                     survivorName: thread.survivorName,
                     playerText: text,
                     reply: cleanReply || replyText,
+                    favorTags: extractedFavor,
                 });
             } catch { /* ignore */ }
         }

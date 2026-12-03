@@ -577,14 +577,20 @@ export const CAMP_PANEL_CSS = `
   filter: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-atmosphere {
+  background: radial-gradient(ellipse 94% 92% at 50% 50%, transparent 62%, rgba(6, 6, 5, 0.34) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-zone-id="kiln_yard"] .igs-painterly-atmosphere {
   background:
     radial-gradient(circle 22% at 50% 50%, rgba(255, 166, 78, 0.08), transparent 72%),
-    radial-gradient(ellipse 94% 92% at 50% 50%, transparent 60%, rgba(6, 6, 5, 0.42) 100%);
+    radial-gradient(ellipse 94% 92% at 50% 50%, transparent 60%, rgba(6, 6, 5, 0.38) 100%);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-time-phase="night"] .igs-painterly-atmosphere {
+  background: radial-gradient(ellipse 92% 90% at 50% 50%, transparent 56%, rgba(4, 6, 12, 0.34) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-zone-id="kiln_yard"][data-time-phase="night"] .igs-painterly-atmosphere {
   background:
-    radial-gradient(circle 28% at 50% 50%, rgba(255, 146, 52, 0.2), transparent 70%),
-    radial-gradient(ellipse 90% 88% at 50% 50%, transparent 50%, rgba(4, 6, 12, 0.56) 100%);
+    radial-gradient(circle 28% at 50% 50%, rgba(255, 146, 52, 0.18), transparent 70%),
+    radial-gradient(ellipse 92% 90% at 50% 50%, transparent 54%, rgba(4, 6, 12, 0.36) 100%);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage .igs-painterly-anchor {
   transform: translate(-50%, -56%);
@@ -886,11 +892,11 @@ export const CAMP_PANEL_CSS = `
   user-select: none;
   transition: filter 0.35s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="morning"] .igs-camp-terrain-bg { filter: brightness(0.96) contrast(1.06) saturate(0.98); }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="noon"] .igs-camp-terrain-bg { filter: brightness(1.04) contrast(1.06) saturate(1.04); }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="dusk"] .igs-camp-terrain-bg { filter: brightness(0.88) contrast(1.1) sepia(0.14) saturate(1.12); }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="night"] .igs-camp-terrain-bg { filter: brightness(0.56) contrast(1.15) hue-rotate(-14deg) saturate(0.82); }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-atmosphere {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage:not(.igs-camp-painterly-stage)[data-time-phase="morning"] .igs-camp-terrain-bg { filter: brightness(0.96) contrast(1.06) saturate(0.98); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage:not(.igs-camp-painterly-stage)[data-time-phase="noon"] .igs-camp-terrain-bg { filter: brightness(1.04) contrast(1.06) saturate(1.04); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage:not(.igs-camp-painterly-stage)[data-time-phase="dusk"] .igs-camp-terrain-bg { filter: brightness(0.88) contrast(1.1) sepia(0.14) saturate(1.12); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage:not(.igs-camp-painterly-stage)[data-time-phase="night"] .igs-camp-terrain-bg { filter: brightness(0.56) contrast(1.15) hue-rotate(-14deg) saturate(0.82); }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-atmosphere:not(.igs-painterly-atmosphere) {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -899,10 +905,16 @@ export const CAMP_PANEL_CSS = `
     radial-gradient(circle 26% at 50% 45%, rgba(235, 160, 74, 0.12), transparent 70%),
     radial-gradient(ellipse 88% 84% at 50% 48%, transparent 55%, rgba(8, 8, 7, 0.62) 100%);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage[data-time-phase="night"] .igs-iso-atmosphere {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-iso-stage:not(.igs-camp-painterly-stage)[data-time-phase="night"] .igs-iso-atmosphere {
   background:
     radial-gradient(circle 30% at 50% 46%, rgba(255, 162, 68, 0.25), transparent 72%),
     radial-gradient(ellipse 82% 80% at 50% 48%, rgba(10, 14, 24, 0.3) 38%, rgba(5, 6, 9, 0.76) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-painterly-atmosphere {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-fx-canvas {
   display: block !important;
@@ -3429,6 +3441,106 @@ export const CAMP_PANEL_CSS = `
   border-color: rgba(242, 192, 112, 0.82);
   background: linear-gradient(180deg, rgba(128, 68, 30, 0.86), rgba(56, 30, 14, 0.94));
   color: #fff5e3;
+}
+
+#${CAMP_PANEL_ROOT_ID} .igs-homestead-node[data-plate-pos="top"] {
+  flex-direction: column-reverse;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-homestead-node[data-plate-pos="top"] .igs-hs-plate {
+  margin-top: 0;
+  margin-bottom: -14%;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-homestead-node[data-hs-kind="bed"][data-stage="seed"] .igs-hs-sprite {
+  filter: sepia(0.36) saturate(0.62) brightness(0.88) drop-shadow(0 6px 8px rgba(8, 6, 4, 0.62));
+  transform: scale(0.84);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-vitals-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  margin: 2px 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-vital-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: #bfb5a4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-vital-label {
+  flex: none;
+  color: #a99f8e;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-vital-bar {
+  flex: 1;
+  height: 4px;
+  background: rgba(238, 234, 224, 0.14);
+  overflow: hidden;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-vital-fill {
+  display: block;
+  height: 100%;
+  transition: width 0.25s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-vital-fill[data-kind="stamina"] {
+  background: linear-gradient(90deg, #5da86e, #8ee09c);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-vital-fill[data-kind="energy"] {
+  background: linear-gradient(90deg, #4b8ec8, #8cc8f4);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-vital-fill[data-low="1"] {
+  background: linear-gradient(90deg, #c64b3b, #ef7e66);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-vital-val {
+  flex: none;
+  min-width: 22px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #dfd6c6;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip[data-camp-metric="lead-vitals"][data-tone="bad"] {
+  border-color: rgba(226, 98, 76, 0.72);
+  color: #ffb2a4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip[data-camp-metric="lead-vitals"][data-tone="accent"] {
+  border-color: rgba(234, 178, 86, 0.56);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-gameover-backdrop {
+  z-index: 950;
+  background: rgba(8, 5, 5, 0.86);
+  backdrop-filter: blur(6px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-gameover-modal {
+  max-width: 480px;
+  border: 1px solid rgba(214, 82, 62, 0.7);
+  background: linear-gradient(180deg, rgba(28, 13, 12, 0.98), rgba(12, 10, 10, 0.99));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-gameover-head {
+  padding: 20px 22px 12px;
+  border-bottom: 1px solid rgba(214, 82, 62, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-gameover-head h2 {
+  margin: 0;
+  font-family: ${FONT_SERIF};
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  color: #f6e4dc;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-gameover-sub {
+  font-size: 12px;
+  color: #c5aba0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-gameover-body {
+  padding: 16px 22px 20px;
+  color: #e4d8cf;
+  font-size: 13px;
+  line-height: 1.7;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-gameover-body p {
+  margin: 0 0 12px;
 }
 
 /* ====== 动画关键帧 ====== */

@@ -295,7 +295,7 @@ export function bootstrapIGS(options = {}) {
     };
     const readSurvivalAbilityScore = (survivorId, abilityKey) => {
         const key = String(abilityKey || '').trim().toUpperCase();
-        if (!key) return 10;
+        if (!key) return null;
         try {
             const abilities = app && app.statsRuntime && typeof app.statsRuntime.abilitiesOf === 'function'
                 ? app.statsRuntime.abilitiesOf(survivorId)
@@ -305,7 +305,8 @@ export function bootstrapIGS(options = {}) {
                 if (Number.isFinite(Number(candidate))) return Number(candidate);
             }
         } catch { /* ignore */ }
-        return 10;
+        // 生存模式 statsRuntime 关闭时返回 null，让各引擎真实回退读取 surv.abilities 六维属性！
+        return null;
     };
     const buildAutoSurvivalBrief = (snap, allOps) => {
         const loaded = resolveActiveSurvivalConfig();
@@ -427,11 +428,19 @@ export function bootstrapIGS(options = {}) {
         const squadNames = activeLedExp
             ? Array.from(new Set((Array.isArray(activeLedExp.squad) ? activeLedExp.squad : ['lead']).map((id) => byId[id]?.name || '').filter(Boolean)))
             : [];
-        const mode = activeLedExp ? 'expedition' : 'main';
+        const isImmersiveEventPrompt = /\[营地沉浸事件/.test(cleanPlayer);
+        const strippedQuery = isImmersiveEventPrompt
+            ? cleanPlayer
+                .replace(/【演出硬性要求】[\s\S]*$/m, '')
+                .replace(/\[营地沉浸事件[^\]]*\]/g, '')
+                .trim()
+                .slice(0, 260)
+            : cleanPlayer;
+        const mode = activeLedExp ? 'expedition' : (isImmersiveEventPrompt ? 'event' : 'main');
         const recentTurns = readRecentMainTurnsForRecall(effectiveSnap, 2);
         const recalled = recallChroniclesForNpc({
             mode,
-            queryText: cleanPlayer,
+            queryText: strippedQuery || cleanPlayer.slice(0, 200),
             recentTurns,
             locationHint: activeLedExp ? (activeLedExp.destName || '') : (liveState?.camp?.name || ''),
             state: liveState,
@@ -460,12 +469,21 @@ export function bootstrapIGS(options = {}) {
     const turnComposer = options.turnComposer || createTurnComposer({
         logicalSource,
         draftsStore,
-        submitZeroLayerInput: (input) => {
+        submitZeroLayerInput: (input, submitOpts = null) => {
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
-            if (!api || typeof api.submitZeroLayerInput !== 'function') {
+            if (!api) {
                 return Promise.resolve({ ok: false, reason: 'submit-api-unavailable' });
             }
-            return api.submitZeroLayerInput(input);
+            if (submitOpts?.concurrent && typeof api.submitZeroLayerConcurrent === 'function') {
+                return api.submitZeroLayerConcurrent(input, {
+                    markerId: submitOpts.markerId,
+                    skipTableBackfill: Boolean(submitOpts.skipTableBackfill),
+                });
+            }
+            if (typeof api.submitZeroLayerInput !== 'function') {
+                return Promise.resolve({ ok: false, reason: 'submit-api-unavailable' });
+            }
+            return api.submitZeroLayerInput(input, submitOpts || undefined);
         },
         recoverZeroLayer: recoverZeroLayerSafe,
         getBrief: typeof options.getTurnBrief === 'function' ? options.getTurnBrief : buildAutoSurvivalBrief,
@@ -837,6 +855,7 @@ export function bootstrapIGS(options = {}) {
             tacticalBag: preview?.camp?.tacticalBag || null,
             tacticalPackage,
             threatId: encounter?.threatId || null,
+            incidentId: encounter?.incidentId || null,
             cornerstones: preview?.orders?.cornerstones || preview?.camp?.cornerstones || [],
             playerName: lead?.name || '营长',
             playerSurvivor: lead,
@@ -869,7 +888,9 @@ export function bootstrapIGS(options = {}) {
             const res = await turnComposer.submitTurnQueued({
                 playerText,
                 priority: 'foreground',
-                idleWaitMs: 25000,
+                concurrent: true,
+                markerId: `exp_${expId || 'led'}_${Date.now()}`,
+                idleWaitMs: 180000,
                 ...(scopedBrief ? { brief: scopedBrief } : {}),
             });
             if (!res || res.ok === false) {
@@ -960,10 +981,13 @@ export function bootstrapIGS(options = {}) {
             immersiveEventInFlight = true;
             try {
                 try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+                const canConcurrent = typeof globalObject?.AutoCardUpdaterAPI?.submitZeroLayerConcurrent === 'function';
                 const res = await turnComposer.submitTurnQueued({
                     playerText: openingPrompt,
                     priority: priority === 'foreground' ? 'foreground' : 'background',
-                    idleWaitMs: priority === 'foreground' ? 25000 : 15000,
+                    concurrent: canConcurrent,
+                    markerId: `pregen_${started.eventId}`,
+                    idleWaitMs: 180000,
                     shouldProceed: () => {
                         if (state.destroyed) return false;
                         const curSnap = logicalSource.getCached();
@@ -982,13 +1006,15 @@ export function bootstrapIGS(options = {}) {
                     return res || { ok: false, reason: 'opening-submit-failed' };
                 }
                 const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
-                const latestTurn = readLatestTurnFromSnapshot(freshSnap);
+                const matchedTurn = (res.headTurnId && Array.isArray(freshSnap?.turns))
+                    ? freshSnap.turns.find((t) => t && t.turnId === res.headTurnId) || readLatestTurnFromSnapshot(freshSnap)
+                    : readLatestTurnFromSnapshot(freshSnap);
                 const ready = campEventRunner.markOpeningReady({
                     eventId: started.eventId,
                     linkedEventId: linkId,
-                    turnId: res.headTurnId || latestTurn?.turnId || null,
-                    ordinal: Number.isInteger(latestTurn?.ordinal) ? latestTurn.ordinal : (freshSnap?.turns?.length || 1),
-                    bodyText: latestTurn?.body || '',
+                    turnId: res.headTurnId || matchedTurn?.turnId || null,
+                    ordinal: Number.isInteger(matchedTurn?.ordinal) ? matchedTurn.ordinal : (freshSnap?.turns?.length || 1),
+                    bodyText: matchedTurn?.body || '',
                     intelAdvantageTag: (preview.threat?.active?.intelLevel || 0) >= 2 ? '情报优势' : '',
                 });
                 try { await campPanel?.refresh?.(); } catch { /* ignore */ }
@@ -1033,10 +1059,13 @@ export function bootstrapIGS(options = {}) {
         immersiveEventInFlight = true;
         try {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+            const canConcurrent = typeof globalObject?.AutoCardUpdaterAPI?.submitZeroLayerConcurrent === 'function';
             const res = await turnComposer.submitTurnQueued({
                 playerText: outcomePrompt,
                 priority: 'foreground',
-                idleWaitMs: 25000,
+                concurrent: canConcurrent,
+                markerId: `outcome_${cur.eventId}`,
+                idleWaitMs: 180000,
             });
             if (!res || res.ok === false) {
                 const errMsg = res?.guidance || res?.message || res?.reason || '主AI 结算请求未完成';
@@ -1154,7 +1183,13 @@ export function bootstrapIGS(options = {}) {
                 // 等待新回合彻底生成并发布后再关闭据点与弹出 IGS，绝不提前弹出上一轮不相干的旧对话！
                 survivalIgsHud?.setTurnPending?.({ title, activityText, actorName, kind, status: 'generating', error: '' });
                 try {
-                    const res = await turnComposer.submitTurnQueued({ playerText, priority: 'foreground', idleWaitMs: 25000 });
+                    const res = await turnComposer.submitTurnQueued({
+                        playerText,
+                        priority: 'foreground',
+                        concurrent: true,
+                        markerId: `story_${kind || 'main'}_${Date.now()}`,
+                        idleWaitMs: 180000,
+                    });
                     if (!res || res.ok === false) {
                         const errMsg = res?.guidance || res?.message || res?.reason || '未能继续推进';
                         console.warn('[IGS Survival] camp story turn rejected:', res);
@@ -1570,7 +1605,13 @@ export function bootstrapIGS(options = {}) {
         }
 
         try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-        const res = await turnComposer.submitTurn({ playerText: text });
+        const canConcurrent = typeof globalObject?.AutoCardUpdaterAPI?.submitZeroLayerConcurrent === 'function';
+        const res = await turnComposer.submitTurnQueued({
+            playerText: text,
+            priority: 'foreground',
+            concurrent: canConcurrent,
+            idleWaitMs: 180000,
+        });
         if (res && res.ok !== false) {
             try {
                 const updatedView = await publicApi.replayCampWithDrafts({ force: true });
@@ -2621,7 +2662,7 @@ export function bootstrapIGS(options = {}) {
             let check = null;
             try { check = typeof combatServices.checkPromptInput === 'function' ? combatServices.checkPromptInput(type) : null; } catch { check = null; }
             let party = null;
-            const promptContext = collectPromptContext(resolveTavernContext(), { document: globalObject.document });
+            const promptContext = collectPromptContext(buildPromptTavernContext(), { document: globalObject.document });
             if (!findPendingCombatReport(promptContext.history, { generationType: type, inputText: promptContext.inputText })) {
                 try { party = typeof combatServices.partyPromptInput === 'function' ? combatServices.partyPromptInput(type) : null; } catch { party = null; }
             }
@@ -2961,10 +3002,30 @@ export function bootstrapIGS(options = {}) {
         };
     }
 
+    function buildPromptTavernContext() {
+        const base = resolveTavernContext();
+        const snap = logicalSource && typeof logicalSource.getCached === 'function' ? logicalSource.getCached() : null;
+        const turns = Array.isArray(snap?.turns) ? snap.turns : [];
+        if (!turns.length) return base;
+        const baseChat = Array.isArray(base?.chat) ? base.chat : [];
+        if (baseChat.length <= 2) {
+            const logicalChat = [];
+            if (baseChat[0]) logicalChat.push(baseChat[0]);
+            const tail = turns.slice(-6);
+            for (const t of tail) {
+                if (!t) continue;
+                if (t.input) logicalChat.push({ is_user: true, mes: String(t.input) });
+                if (t.body) logicalChat.push({ is_user: false, mes: String(t.body) });
+            }
+            return { ...(base && typeof base === 'object' ? base : {}), chat: logicalChat };
+        }
+        return base;
+    }
+
     function resolveCombatPromptSegments(readerSettings, generationType) {
         let statsOwns = false;
         try { statsOwns = typeof app.statsRuntime?.promptActive === 'function' && app.statsRuntime.promptActive(generationType) === true; } catch { statsOwns = false; }
-        const promptContext = collectPromptContext(resolveTavernContext(), { document: globalObject.document });
+        const promptContext = collectPromptContext(buildPromptTavernContext(), { document: globalObject.document });
         const narration = resolveCombatNarrationSegment(readerSettings, promptContext.history, { generationType, inputText: promptContext.inputText });
         let combatCheck = null;
         let statsCheck = null;
@@ -3023,7 +3084,7 @@ export function bootstrapIGS(options = {}) {
             : worldviewSettings;
         const placement = normalizePromptPlacement(sceneAssets && sceneAssets.promptPlacement);
         const metaDigestRule = resolveMetaDigestRule(readerSettings && readerSettings.metaFx) || '';
-        const promptContext = collectPromptContext(resolveTavernContext(), { document: globalObject.document });
+        const promptContext = collectPromptContext(buildPromptTavernContext(), { document: globalObject.document });
         const outfitContext = { previousAiTexts: promptContext.previousAiTexts,
             sourceFilter: unified.bridge?.sourceFilter, virtualRegex: unified.bridge?.virtualRegex };
         if (sceneAssets && sceneAssets.promptAdaptive === false) {

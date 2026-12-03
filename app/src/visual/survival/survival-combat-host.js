@@ -43,6 +43,27 @@ const HOST_WRAPPER_CSS = `
   filter: brightness(0.62) saturate(0.92);
   pointer-events: none;
 }
+#${SURVIVAL_COMBAT_HOST_ID} .igs-combat-field {
+  padding-top: 26px;
+}
+#${SURVIVAL_COMBAT_HOST_ID} .igs-combat-side.is-enemy {
+  margin-top: 8px;
+}
+#${SURVIVAL_COMBAT_HOST_ID} .igs-combat-hand {
+  position: relative;
+}
+#${SURVIVAL_COMBAT_HOST_ID} .igs-combat-hand::after {
+  content: '点击或拖曳卡牌施放 · 选定目标即生效';
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: rgba(235, 226, 206, 0.56);
+  pointer-events: none;
+  white-space: nowrap;
+}
 `.trim();
 
 function buildHostScopedCombatCss() {
@@ -127,6 +148,12 @@ export function createSurvivalCombatHost({
         if (!isOpen || !controller) return;
         if (ev?.key !== 'Escape') return;
         if (controller.cancelSelection?.()) {
+            ev.preventDefault?.();
+            return;
+        }
+        const snap = activeSession ? activeSession.state() : null;
+        const inActiveBattle = Boolean(snap && (snap.status === 'active' || snap.status === 'running') && !snap.battle?.outcome);
+        if (inActiveBattle) {
             ev.preventDefault?.();
             return;
         }
@@ -263,6 +290,7 @@ export function createSurvivalCombatHost({
         tacticalBag = null,
         tacticalPackage = null,
         threatId = null,
+        incidentId = null,
         cornerstones = [],
         playerName = '主角',
         playerSurvivor = null,
@@ -339,6 +367,15 @@ export function createSurvivalCombatHost({
                             mode: reportOp.outcome === 'victory' ? 'combat-victory' : 'combat-defeat',
                         };
                         await draftsStore.enqueueOp(scope, threatOp, { source: 'survival-combat-threat-resolve' }).catch(() => {});
+                    }
+                    if (incidentId) {
+                        const incOp = {
+                            v: 1,
+                            op: 'incident-resolve',
+                            incidentId: String(incidentId),
+                            resolution: reportOp.outcome === 'victory' ? 'combat-victory' : 'suppressed',
+                        };
+                        await draftsStore.enqueueOp(scope, incOp, { source: 'survival-combat-incident-resolve' }).catch(() => {});
                     }
                 }
                 if (combatOutbox && typeof combatOutbox.write === 'function') {

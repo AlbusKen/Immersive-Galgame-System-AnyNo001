@@ -10,7 +10,9 @@
 // 确定性种子：sessionId|day（派生各阶段子种子），结果完全由重放得出，不落库。
 
 import { hasCornerstone } from './camp-orders.js';
-import { getBiomeResourceMultiplier } from './zone-biome-rules.js';
+import { getBiomeResourceMultiplier, getZoneBiomeRule } from './zone-biome-rules.js';
+import { ensureSurvivorVitals, adjustSurvivorVitals } from './survivor-vitals.js';
+import { appendChronicleEntry } from './camp-chronicles.js';
 
 export const DAY_SETTLE_ORDER = Object.freeze([
     'build',
@@ -178,23 +180,123 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
         if (res.deficit > 0) shortages.push({ resource: def.id, deficit: res.deficit });
     }
 
-    // 2. 建筑每日维护消耗
+    // 2. 建筑每日维护消耗（空岗停转的需人设施不白扣维护费；高阶用电设施有电时消耗 1 点电力换取 +15% 增效）
+    let poweredFacilityCount = 0;
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
         const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        const slots = Number(lvDef?.workerSlots) || 0;
+        const isIdleUnstaffed = slots > 0 && (Number(lot.efficiencyMult) || 0) <= 0;
+        if (['workshop', 'watchtower', 'medical', 'clinic'].includes(lot.building.buildingId) && !isIdleUnstaffed) {
+            poweredFacilityCount += 1;
+        }
         const upkeep = lvDef?.upkeep;
-        if (!upkeep) continue;
+        if (!upkeep || isIdleUnstaffed) continue;
         for (const [resId, amt] of Object.entries(upkeep)) {
             const res = applyResourceDelta(state.camp.resources, resDefs, resId, -amt);
             consumed[resId] = Math.round(((consumed[resId] || 0) + Math.abs(res.delta)) * 100) / 100;
             if (res.deficit > 0) shortages.push({ resource: resId, deficit: res.deficit });
         }
     }
+    if (poweredFacilityCount > 0 && resDefs.has('power') && (Number(state.camp.resources?.power) || 0) >= 1) {
+        const pRes = applyResourceDelta(state.camp.resources, resDefs, 'power', -1);
+        consumed.power = Math.round(((consumed.power || 0) + Math.abs(pRes.delta)) * 100) / 100;
+    }
     return { consumed, shortages, memberCount };
 }
 
-function defaultSettleInjury(state, config, bDefs, shortages, rng) {
+function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
+    const camp = state?.camp;
+    const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const hasSevereShortage = shortages.some((s) => s.resource === 'food' || s.resource === 'water');
+    const hasBed = (Number(camp?.memberCount) || members.length || 1) <= (Number(camp?.beds) || 0);
+    const edict = camp?.activeEdict || 'none';
+    const exhaustedNames = [];
+    const burnoutWorsened = [];
+    const burnoutDeaths = [];
+
+    for (const member of members) {
+        ensureSurvivorVitals(member);
+        const assignedPost = camp?.assignments?.[member.id] || '';
+        const isWorking = Boolean(assignedPost);
+        let staminaDelta = 0;
+        let energyDelta = 0;
+
+        if (isWorking) {
+            staminaDelta -= 20;
+            energyDelta -= 16;
+            if (edict === 'overtime') {
+                staminaDelta -= 14;
+                energyDelta -= 12;
+            } else if (edict === 'rest_ration') {
+                staminaDelta += 10;
+                energyDelta += 10;
+            }
+            if (!hasBed) {
+                staminaDelta -= 8;
+                energyDelta -= 10;
+            }
+            if (hasSevereShortage) {
+                staminaDelta -= 14;
+                energyDelta -= 12;
+            }
+        } else {
+            if (hasSevereShortage) {
+                staminaDelta -= 6;
+                energyDelta -= 6;
+            } else {
+                staminaDelta += hasBed ? 32 : 14;
+                energyDelta += hasBed ? 30 : 12;
+                if (edict === 'rest_ration') {
+                    staminaDelta += 14;
+                    energyDelta += 12;
+                }
+            }
+        }
+
+        adjustSurvivorVitals(member, { staminaDelta, energyDelta });
+        if (member.stamina <= 0 || member.energy <= 0) {
+            member.exhaustionDays = (Number(member.exhaustionDays) || 0) + 1;
+            exhaustedNames.push(member.name || member.id);
+            if (isWorking || member.exhaustionDays >= 2 || hasSevereShortage) {
+                const added = (member.stamina === 0 && member.energy === 0) ? 26 : 16;
+                member.injury = Math.min(100, (Number(member.injury) || 0) + added);
+                burnoutWorsened.push({ survivorId: member.id, name: member.name || member.id, added, total: member.injury, reason: 'burnout' });
+                if (member.injury >= 100) {
+                    member.status = 'dead';
+                    if (camp?.assignments) delete camp.assignments[member.id];
+                    camp.deaths = (Number(camp.deaths) || 0) + 1;
+                    camp.memberCount = Math.max(0, (Number(camp.memberCount) || 1) - 1);
+                    burnoutDeaths.push({ survivorId: member.id, name: member.name || member.id, reason: 'burnout' });
+                    if (member.id === 'lead') {
+                        camp.gameOver = {
+                            day: nextDay,
+                            reason: 'burnout',
+                            title: '油尽灯枯 · 避难所陷落',
+                            summary: `第 ${nextDay} 天，${member.name || '营长'}因长期过劳透支倒在岗上，避难所群龙无首。`,
+                        };
+                    }
+                    appendChronicleEntry(state, {
+                        kind: 'event',
+                        day: nextDay,
+                        title: `第${nextDay}天·${member.name || member.id}过劳身亡`,
+                        overview: `${member.name || member.id}长期体力精力透支未获休整，终至油尽灯枯。`,
+                        details: `连续透支导致过劳重伤并发，营地痛失一员。`,
+                        impact: `${member.name || member.id}身亡 · 士气大跌`,
+                        summary: `【第${nextDay}天｜减员】${member.name || member.id}因体力精力透支过劳身亡。`,
+                        participants: [member.id],
+                        tags: ['减员', '过劳'],
+                        source: 'survival',
+                    });
+                }
+            }
+        }
+    }
+    return { exhaustedNames, burnoutWorsened, burnoutDeaths };
+}
+
+function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) {
     const healed = [];
     const worsened = [];
     const deaths = [];
@@ -203,7 +305,12 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
         const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
-        healPower += Number(lvDef?.effects?.heal) || 0;
+        const baseHeal = Number(lvDef?.effects?.heal) || 0;
+        if (baseHeal <= 0) continue;
+        const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
+        const slots = Number(lvDef?.workerSlots) || 0;
+        const eff = slots > 0 ? Math.max(0.3, Number(lot.efficiencyMult) || 0) : Math.max(0.5, Number(lot.efficiencyMult) || 1);
+        healPower += Math.round(baseHeal * eff * (Number(biomeRule.healMult) || 1));
     }
 
     const members = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member');
@@ -233,8 +340,8 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
                 remaining: member.injury || 0,
                 ...(curedWound ? { curedWound: typeof curedWound === 'string' ? curedWound : (curedWound.label || '战伤') } : {}),
             });
-        } else if (hasSevereShortage && rng.next() < 0.35) {
-            const added = (Number(state.camp.consecutiveStarvationDays) || 0) >= 3 ? 18 : 10;
+        } else if (hasSevereShortage && (rng.next() < 0.45 || (Number(state.camp.consecutiveStarvationDays) || 0) >= 2)) {
+            const added = (Number(state.camp.consecutiveStarvationDays) || 0) >= 3 ? 20 : 12;
             member.injury = Math.min(100, wound + added);
             worsened.push({ survivorId: member.id, added, total: member.injury, reason: 'shortage' });
             if (member.injury >= 100) {
@@ -243,6 +350,26 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
                 state.camp.deaths = (Number(state.camp.deaths) || 0) + 1;
                 state.camp.memberCount = Math.max(0, (Number(state.camp.memberCount) || 1) - 1);
                 deaths.push({ survivorId: member.id, name: member.name || member.id, reason: 'shortage' });
+                if (member.id === 'lead') {
+                    state.camp.gameOver = {
+                        day: nextDay,
+                        reason: 'shortage',
+                        title: '断粮绝水 · 避难所陷落',
+                        summary: `第 ${nextDay} 天，${member.name || '营长'}在持续断粮缺水中倒下，避难所彻底解体。`,
+                    };
+                }
+                appendChronicleEntry(state, {
+                    kind: 'event',
+                    day: nextDay,
+                    title: `第${nextDay}天·${member.name || member.id}断供身亡`,
+                    overview: `营地持续断粮缺水，${member.name || member.id}终因衰竭身亡。`,
+                    details: `连日断供未能及时补齐口粮净水，造成不可挽回的减员。`,
+                    impact: `${member.name || member.id}身亡 · 士气重创`,
+                    summary: `【第${nextDay}天｜减员】${member.name || member.id}因持续断粮缺水衰竭身亡。`,
+                    participants: [member.id],
+                    tags: ['减员', '断供'],
+                    source: 'survival',
+                });
             }
         }
     }
@@ -259,6 +386,12 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng) {
 }
 
 function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport, rng) {
+    if (state.camp?.gameOver) {
+        const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 0;
+        state.camp.morale = 0;
+        state.camp.workPenalty = 0.5;
+        return { before, after: 0, delta: -before, workPenalty: 0.5, triggeredEvents: [] };
+    }
     const hasIronWill = hasCornerstone(state, 'cs_iron_will');
     const rawEdictDelta = Number(state.camp?.edictMoraleDelta) || 0;
     const effectiveEdictDelta = (hasIronWill && rawEdictDelta < 0) ? Math.ceil(rawEdictDelta / 2) : rawEdictDelta;
@@ -267,11 +400,13 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
         const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
-        delta += Number(lvDef?.effects?.morale) || 0;
+        const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
+        delta += (Number(lvDef?.effects?.morale) || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
     }
-    if (shortages.length > 0) delta -= shortages.length * 6;
+    if (shortages.length > 0) delta -= shortages.length * 8;
+    if ((injuryReport?.exhaustedNames?.length || 0) > 0) delta -= Math.min(12, injuryReport.exhaustedNames.length * 3);
     if ((injuryReport?.worsened?.length || 0) > 0) delta -= injuryReport.worsened.length * 4;
-    if ((injuryReport?.deaths?.length || 0) > 0) delta -= injuryReport.deaths.length * 10;
+    if ((injuryReport?.deaths?.length || 0) > 0) delta -= injuryReport.deaths.length * 14;
 
     const minMorale = hasIronWill ? 45 : 0;
     const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 60;
@@ -416,12 +551,39 @@ export function settleDay(inputState, config, {
         briefLines.push(`第 ${nextDay} 天：营地出现${names}短缺。`);
     }
 
-    // 4. 伤病
+    // 4. 体力精力透支 & 伤病
     stagesExecuted.push('injury');
+    const vitals = defaultSettleVitalsAndBurnout(state, consume?.shortages || [], nextDay);
+    if (vitals.exhaustedNames.length > 0) {
+        briefLines.push(`第 ${nextDay} 天：${vitals.exhaustedNames.join('、')}体力精力透支，亟需撤岗休整。`);
+    }
     const injuryRng = createSeededRng(`${daySeed}|injury`);
     const injury = typeof callbacks.injury === 'function'
         ? callbacks.injury(state, config, { rng: injuryRng, shortages: consume?.shortages || [], settledDay, nextDay })
-        : defaultSettleInjury(state, config, bDefs, consume?.shortages || [], injuryRng);
+        : defaultSettleInjury(state, config, bDefs, consume?.shortages || [], injuryRng, nextDay);
+    if (vitals.burnoutWorsened.length) {
+        injury.worsened = [...(injury.worsened || []), ...vitals.burnoutWorsened];
+    }
+    if (vitals.burnoutDeaths.length) {
+        injury.deaths = [...(injury.deaths || []), ...vitals.burnoutDeaths];
+    }
+    injury.exhaustedNames = vitals.exhaustedNames;
+
+    // 竣工建筑自动载入营地纪要，确保中后期 AI 记忆不丢基础设施
+    for (const comp of build?.completed || []) {
+        const bn = bDefs.get(comp.buildingId)?.name || comp.buildingId;
+        appendChronicleEntry(state, {
+            kind: 'event',
+            day: nextDay,
+            title: `设施竣工：${bn} Lv.${comp.level}`,
+            overview: `营地在「${state.camp?.name || '避难所'}」建成 ${bn}（Lv.${comp.level}）。`,
+            details: `${bn}正式投入运转，提升了据点生存与防务能力。`,
+            impact: `${bn} Lv.${comp.level} 完工`,
+            summary: `【第${nextDay}天｜建设】${bn}（Lv.${comp.level}）竣工投入运转。`,
+            tags: ['建设', '设施竣工'],
+            source: 'survival',
+        });
+    }
 
     // 5. 士气
     stagesExecuted.push('morale');
@@ -450,6 +612,16 @@ export function settleDay(inputState, config, {
         : settleRandomEvents(state, config, resDefs, randomRng);
     if (randomEvents?.triggered) {
         briefLines.push(randomEvents.triggered.brief);
+    }
+
+    const leadMember = state.survivors?.byId?.lead;
+    if (leadMember && leadMember.status === 'dead' && state.camp && !state.camp.gameOver) {
+        state.camp.gameOver = {
+            day: nextDay,
+            reason: (consume?.shortages?.length > 0) ? 'starvation-and-exhaustion' : 'burnout-or-wounds',
+            title: '油尽灯枯 · 据点陷落',
+            summary: `第 ${nextDay} 天，${leadMember.name || '营长'}因重伤与过劳透支倒下，避难所失去支柱。`,
+        };
     }
 
     const report = {

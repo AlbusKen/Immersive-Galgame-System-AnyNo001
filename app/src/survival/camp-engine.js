@@ -11,6 +11,7 @@ import {
 } from './edict-raid-engine.js';
 import { hasCornerstone } from './camp-orders.js';
 import { getZoneBiomeRule, isBuildingAllowedInBiome } from './zone-biome-rules.js';
+import { getSurvivorVitalTier } from './survivor-vitals.js';
 
 export const DEFAULT_ABILITY_SCORE = 10;
 
@@ -217,15 +218,20 @@ export function recomputeCampDerived(camp, config, context = {}) {
                     unlockedRing = Math.max(unlockedRing, eff.unlock.ring);
                 }
                 const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
+                const durRaw = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
+                const durMult = durRaw < 80 ? Math.max(0.45, (durRaw + 20) / 100) : 1;
+                const hasPowerBoost = (Number(camp.resources?.power) || 0) >= 1
+                    && ['workshop', 'watchtower', 'medical', 'clinic'].includes(bDef.id);
+                const powerMult = hasPowerBoost ? 1.15 : 1;
                 beds += Number(eff.capacity?.beds) || 0;
-                defense += Math.round((Number(eff.defense) || 0) * (Number(biomeRule.defenseMult) || 1));
-                healPower += Math.round((Number(eff.heal) || 0) * (Number(biomeRule.healMult) || 1));
+                defense += Math.round((Number(eff.defense) || 0) * (Number(biomeRule.defenseMult) || 1) * durMult * powerMult);
+                healPower += Math.round((Number(eff.heal) || 0) * (Number(biomeRule.healMult) || 1) * durMult * powerMult);
                 moraleBonus += (Number(eff.morale) || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
 
-                // 岗位效率 = 基础 × 六维倍率 × 法令修正 × 基石班组修正（按槽位占比汇总）
+                // 岗位效率 = 基础 × 六维倍率 × 体力精力倍率 × 耐久系数 × 电力加成 × 法令修正 × 基石班组修正
                 const slots = Number(lvDef.workerSlots) || 0;
                 if (slots <= 0) {
-                    lot.efficiencyMult = round2(1 * edictWorkMult * crewSynergyMult);
+                    lot.efficiencyMult = round2(1 * durMult * powerMult * edictWorkMult * crewSynergyMult);
                 } else if (prodWorkers.length === 0) {
                     lot.efficiencyMult = 0;
                 } else {
@@ -235,10 +241,11 @@ export function recomputeCampDerived(camp, config, context = {}) {
                     for (const wId of activeWorkers) {
                         const score = getWorkerAbilityScore(wId, bDef.ability || 'str', context);
                         const wSurv = context.survivors?.byId?.[wId];
+                        const vitalMult = wSurv ? getSurvivorVitalTier(wSurv).workMult : 1;
                         const motivatedBonus = (Number(wSurv?.motivatedUntilDay) || 0) >= curDay ? 1.25 : 1;
-                        sumMult += abilityEfficiencyMultiplier(score) * motivatedBonus;
+                        sumMult += abilityEfficiencyMultiplier(score) * vitalMult * motivatedBonus;
                     }
-                    lot.efficiencyMult = round2((sumMult / slots) * edictWorkMult * crewSynergyMult);
+                    lot.efficiencyMult = round2((sumMult / slots) * durMult * powerMult * edictWorkMult * crewSynergyMult);
                 }
             } else {
                 lot.efficiencyMult = 1;
@@ -254,7 +261,9 @@ export function recomputeCampDerived(camp, config, context = {}) {
             let totalPower = 0;
             for (const wId of activeBuildWorkers) {
                 const strScore = getWorkerAbilityScore(wId, 'str', context);
-                totalPower += baseBuildPower * abilityEfficiencyMultiplier(strScore) + edictBuildBonus;
+                const wSurv = context.survivors?.byId?.[wId];
+                const vitalMult = wSurv ? getSurvivorVitalTier(wSurv).workMult : 1;
+                totalPower += baseBuildPower * abilityEfficiencyMultiplier(strScore) * vitalMult + edictBuildBonus;
             }
             lot.project.buildPower = round2(totalPower);
         }
@@ -946,8 +955,9 @@ export function formatCampBrief(state, config, maxLen = 600) {
     const day = state?.clock?.day || 1;
     const slotName = state?.clock?.slotName || '清晨';
     const lead = state?.survivors?.byId?.lead || null;
+    const leadVitals = lead ? getSurvivorVitalTier(lead) : null;
     const leadTag = lead
-        ? `主角「${lead.name}」（${lead.roleTitle || '幸存者'}${lead.appearance ? `，${lead.appearance}` : ''}）`
+        ? `主角「${lead.name}」（${lead.roleTitle || '幸存者'}，体${leadVitals.stamina}/精${leadVitals.energy}${lead.injury ? `/伤${lead.injury}` : ''}）`
         : '';
 
     const unlock = getCampUnlockStatus(state);
@@ -970,7 +980,7 @@ export function formatCampBrief(state, config, maxLen = 600) {
         return text.length > maxLen ? text.slice(0, maxLen) : text;
     }
 
-    parts.push(`当前时间：第 ${day} 天${slotName}`);
+    parts.push(`第 ${day} 天${slotName}`);
     if (state?.camp?.name) parts.push(`据点「${state.camp.name}」`);
     if (leadTag) parts.push(leadTag);
 
@@ -978,17 +988,41 @@ export function formatCampBrief(state, config, maxLen = 600) {
         const resSummary = (config?.resources || [])
             .map((r) => `${r.name}${state.camp.resources?.[r.id] ?? 0}`)
             .join('、');
-        if (resSummary) parts.push(`营地物资：${resSummary}`);
+        if (resSummary) parts.push(`物资:${resSummary}`);
         const edict = getEdictDef(state.camp.activeEdict);
-        const edictText = edict.id !== 'none' ? `，法令：${edict.name}` : '';
-        parts.push(`士气 ${state.camp.morale ?? 60}，防御 ${state.camp.defense ?? 0}，床位 ${state.camp.beds ?? 0}${edictText}`);
+        const edictText = edict.id !== 'none' ? `,法令:${edict.name}` : '';
+        parts.push(`士气${state.camp.morale ?? 60},防御${state.camp.defense ?? 0},床位${state.camp.memberCount ?? 1}/${state.camp.beds ?? 0}${edictText}`);
+    }
+
+    // 高优先级局势置前，绝不被外貌文本挤出 600 字截断线！
+    const activeThreat = state?.threat?.active;
+    if (activeThreat && activeThreat.status !== 'resolved') {
+        const tName = activeThreat.intelLevel >= 2 ? activeThreat.title : '未知威胁';
+        const cd = Math.max(0, Number(activeThreat.countdownSlots) || 0);
+        parts.push(`威胁:${tName}(线索${activeThreat.intelLevel}/${activeThreat.maxIntel},${cd === 0 ? '已抵近' : `余${cd}段`})`);
+    }
+    const activeRaids = listPendingRaids(state);
+    if (activeRaids.length) {
+        parts.push(`待应对袭击：${activeRaids.map((r) => `${r.title}(强${r.effectiveStrength})`).join('、')}`);
+    }
+    const activeIncidents = (state?.camp?.incidents || []).filter((inc) => inc.status === 'active');
+    if (activeIncidents.length) {
+        parts.push(`营地危机：${activeIncidents.map((inc) => `${inc.title}(${inc.actorName})`).join('、')}`);
+    }
+    const activeQuests = Object.values(state?.quests?.byId || {}).filter((q) => q && q.status === 'active');
+    if (activeQuests.length) {
+        parts.push(`调查:${activeQuests.map((q) => q.title).join('、')}`);
+    }
+
+    if (state?.camp) {
         const buildingNames = [];
         const bDefs = getBuildingDefsMap(config);
         for (const lot of Object.values(state.camp.lots || {})) {
             if (lot.project) {
                 const bn = bDefs.get(lot.project.buildingId)?.name || lot.project.buildingId;
-                const noWorker = (lot.buildWorkers?.length || 0) === 0 ? '未派工' : '';
-                buildingNames.push(`${bn}(${lot.project.progress}/${lot.project.buildDays}${noWorker ? ',' + noWorker : ''})`);
+                const workerCnt = (lot.project.workers?.length || 0) + (!lot.building ? (lot.workers?.length || 0) : 0);
+                const noWorker = workerCnt === 0 ? ',未派工' : '';
+                buildingNames.push(`${bn}(${lot.project.progress}/${lot.project.buildDays}${noWorker})`);
             }
         }
         if (buildingNames.length) parts.push(`在建：${buildingNames.join('、')}`);
@@ -998,24 +1032,37 @@ export function formatCampBrief(state, config, maxLen = 600) {
     const members = allSurvs
         .filter((s) => s.status === 'member' && s.id !== 'lead')
         .map((s) => {
-            const look = String(s.appearance || s.spriteDesc || '').trim();
-            return look ? `${s.name}(${s.roleTitle || '同伴'}，${look.slice(0, 48)})` : s.name;
+            const v = getSurvivorVitalTier(s);
+            const flags = [];
+            if (s.roleTitle) flags.push(s.roleTitle);
+            if (v.atRisk) flags.push(`体${v.stamina}/精${v.energy}`);
+            if ((Number(s.injury) || 0) > 0 || (s.wounds?.length || 0) > 0) flags.push('负伤');
+            return flags.length ? `${s.name}(${flags.join('·')})` : s.name;
         });
     const wilds = allSurvs.filter((s) => s.status === 'wild').map((s) => `${s.name}(好感${s.dims?.好感 ?? 0})`);
-    if (members.length) parts.push(`在营同伴：${members.join('、')}`);
-    if (wilds.length) parts.push(`在野/暂居往来(尚未正式入营定居)：${wilds.join('、')}`);
+    if (members.length) parts.push(`同伴:${members.join('、')}`);
+    if (wilds.length) parts.push(`在野:${wilds.join('、')}`);
 
-    const activeRaids = listPendingRaids(state);
-    if (activeRaids.length) {
-        parts.push(`待应对袭击：${activeRaids.map((r) => `${r.title}(威胁${r.effectiveStrength})`).join('、')}`);
-    }
-    const activeIncidents = (state?.camp?.incidents || []).filter((inc) => inc.status === 'active');
-    if (activeIncidents.length) {
-        parts.push(`营地危机：${activeIncidents.map((inc) => `${inc.title}(${inc.actorName}：${inc.summary})`).join('、')}`);
+    // 真实消费 pendingBriefLines（取最新 2 条不重复的高价值事件摘要），再拼日结
+    const recentPending = Array.isArray(state?.pendingBriefLines)
+        ? state.pendingBriefLines.slice(-2).map((l) => String(l || '').trim()).filter(Boolean)
+        : [];
+    const dayBrief = formatDaySettleBrief(state?.dayReports?.slice(-1) || [], 140);
+    if (recentPending.length) {
+        parts.push(`近况:${recentPending.join('；')}`);
+    } else if (dayBrief) {
+        parts.push(dayBrief);
     }
 
-    const dayBrief = formatDaySettleBrief(state?.dayReports?.slice(-2) || [], 220);
-    if (dayBrief) parts.push(dayBrief);
+    // 固定外貌放在紧急状态与近况之后，既保外貌一致性又绝不截断威胁/袭击/危机！
+    const lookNotes = [];
+    if (lead?.spriteDesc) lookNotes.push(`${lead.name}:${String(lead.spriteDesc).slice(0, 28)}`);
+    for (const s of allSurvs.filter((x) => x && x.id !== 'lead' && x.status === 'member' && x.spriteDesc).slice(0, 3)) {
+        lookNotes.push(`${s.name}:${String(s.spriteDesc).slice(0, 28)}`);
+    }
+    if (lookNotes.length) {
+        parts.push(`外貌:${lookNotes.join('；')}`);
+    }
 
     const text = parts.join('；');
     return text.length > maxLen ? text.slice(0, maxLen) : text;

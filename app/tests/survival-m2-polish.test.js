@@ -14,7 +14,7 @@ import {
 } from '../src/survival/threat-intel-engine.js';
 import { getBuildingUseView } from '../src/survival/building-use-engine.js';
 import { createDraftsStore, draftScopeKey } from '../src/survival/turn-journal/drafts-store.js';
-import { createTurnComposer } from '../src/survival/turn-composer.js';
+import { compactPendingDraftOps, createTurnComposer } from '../src/survival/turn-composer.js';
 import { createCampEventRunner } from '../src/survival/camp-event-runner.js';
 import { previewCampSkillCheck } from '../src/survival/camp-skill-check.js';
 import {
@@ -769,17 +769,19 @@ test('Pre-generated event instant IGS entry & unified protagonist event-handle m
 
 test('Quest rescue expedition carries full objective & clues in all prompts, locks camp realtime clock, and advances base time from story turns', () => {
     const cfg = buildSampleSurvivalConfig();
-    // 1. 开启「失踪的小安」跨区任务并查完所有步骤解锁外部搜救点
-    const t1 = makeTurn(1, [
+    // 1. 营地已有至少 2 名在册同伴（含真实同伴「小安」）时，开启「失踪的小安」跨区任务并查完所有步骤解锁外部搜救点
+    const t0 = makeTurn(1, [
         { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'quest-exp-time', protagonist: { name: '林野', occupation: '退役工兵' } },
+    ], '我们在荒原收留了新的年轻斥候。[surv:companion|小安|荒原斥候|短发，瘦小灵活]');
+    const t1 = makeTurn(2, [
         { v: 1, op: 'quest-start', archetypeId: 'missing_child' },
     ]);
-    const s1 = replayJournal([t1], cfg, { sessionId: 's-qexp' });
+    const s1 = replayJournal([t0, t1], cfg, { sessionId: 's-qexp' });
     const q = Object.values(s1.quests.byId)[0];
     assert.ok(q && q.steps.length >= 2);
     const stepOps = q.steps.map((st) => ({ v: 1, op: 'quest-step', questId: q.id, stepId: st.id }));
-    const t2 = makeTurn(2, stepOps);
-    const s2 = replayJournal([t1, t2], cfg, { sessionId: 's-qexp' });
+    const t2 = makeTurn(3, stepOps);
+    const s2 = replayJournal([t0, t1, t2], cfg, { sessionId: 's-qexp' });
     const questDests = listUnlockedQuestDestinations(s2);
     assert.equal(questDests.length, 1);
     const rescueDest = questDests[0];
@@ -787,12 +789,12 @@ test('Quest rescue expedition carries full objective & clues in all prompts, loc
     assert.ok(rescueDest.cluesLog.length >= 1, 'unlocked quest destination exposes discovered camp clues');
 
     // 2. 带队出发执行搜救任务
-    const t3 = makeTurn(3, [
+    const t3 = makeTurn(4, [
         { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'tent' },
         { v: 1, op: 'assign', survivorId: 'm1', post: 'build:lot-1a' },
         { v: 1, op: 'expedition-depart', expId: 'exp_rescue_1', leader: 'lead', squad: ['lead'], destId: rescueDest.id },
     ]);
-    const s3 = replayJournal([t1, t2, t3], cfg, { sessionId: 's-qexp' });
+    const s3 = replayJournal([t0, t1, t2, t3], cfg, { sessionId: 's-qexp' });
     const exp = s3.expeditions.byId.exp_rescue_1;
     assert.ok(exp && exp.questTitle.includes('失踪'));
     assert.ok(exp.questClues.length >= 1, 'expedition persists discovered quest clues');
@@ -835,13 +837,13 @@ test('Quest rescue expedition carries full objective & clues in all prompts, loc
     // 5. 每轮探险剧情推进（即便 AI 漏写 [surv:time]）自动同步推进基地时间 +1 时段并累计离营耗时
     const slotBefore = s3.clock.totalSlots;
     const t4 = {
-        turnId: 't_4',
-        parentTurnId: 't_3',
-        ordinal: 4,
+        turnId: 't_5',
+        parentTurnId: 't_4',
+        ordinal: 5,
         input: cmdPrompt,
         body: '[igs-scene:旧公路加油站|下午|阴] 我们摸到加油站后墙，听见铁皮棚里传来微弱的哭声。',
     };
-    const s4 = replayJournal([t1, t2, t3, t4], cfg, { sessionId: 's-qexp' });
+    const s4 = replayJournal([t0, t1, t2, t3, t4], cfg, { sessionId: 's-qexp' });
     assert.equal(s4.clock.totalSlots, slotBefore + 1, 'led expedition story turn advances base clock by 1 slot');
     assert.equal(s4.expeditions.byId.exp_rescue_1.elapsedSlots, 1);
 
@@ -935,4 +937,153 @@ test('Multi-terrain maps, biome-exclusive building placement, differentiated dai
     assert.ok(CAMP_PANEL_CSS.includes('width: min(100cqw, calc(100cqh * 16 / 9))'), 'stage uses full-contain fit to prevent 720p/800p cropping');
     assert.equal(CAMP_PANEL_CSS.includes('width: max(100cqw'), false, 'legacy cover-cropping width must be removed');
     assert.ok(CAMP_PANEL_CSS.includes('z-index: 160;'), 'facility drawer paints cleanly above map HUD bubbles');
+});
+
+test('Quest chain never fabricates fake 小安 with <2 companions and faint_radio_sos recruits a real survivor on rescue', () => {
+    const cfg = buildSampleSurvivalConfig();
+    const t1 = makeTurn(1, [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'no-fake-xiaoan', protagonist: { name: '陈屿', occupation: '战地医护' } },
+        // 哪怕外部误传 missing_child，在仅有 1 名同伴时也绝不凭空虚构「小安」
+        { v: 1, op: 'quest-start', archetypeId: 'missing_child' },
+    ]);
+    const s1 = replayJournal([t1], cfg, { sessionId: 's-no-xiaoan' });
+    const q = Object.values(s1.quests.byId)[0];
+    assert.ok(q, 'should start a real fallback quest');
+    assert.equal(q.archetypeId, 'faint_radio_sos', 'must fall back to faint_radio_sos instead of fake missing_child');
+    assert.equal(q.title.includes('小安'), false, 'quest title must never contain fabricated 小安');
+    assert.equal(q.summary.includes('小安'), false, 'quest summary must never contain fabricated 小安');
+
+    const stepOps = q.steps.map((st) => ({ v: 1, op: 'quest-step', questId: q.id, stepId: st.id }));
+    const t2 = makeTurn(2, stepOps);
+    const s2 = replayJournal([t1, t2], cfg, { sessionId: 's-no-xiaoan' });
+    const dest = listUnlockedQuestDestinations(s2)[0];
+    assert.ok(dest, 'radio SOS quest unlocks rescue destination');
+
+    const memberCountBefore = Object.values(s2.survivors.byId).filter((s) => s.status === 'member').length;
+    const t3 = makeTurn(3, [
+        { v: 1, op: 'expedition-depart', expId: 'exp_sos_1', leader: 'lead', squad: ['lead'], destId: dest.id },
+        { v: 1, op: 'expedition-return', expId: 'exp_sos_1', outcome: 'returned' },
+    ]);
+    const s3 = replayJournal([t1, t2, t3], cfg, { sessionId: 's-no-xiaoan' });
+    const memberCountAfter = Object.values(s3.survivors.byId).filter((s) => s.status === 'member').length;
+    assert.equal(memberCountAfter, memberCountBefore + 1, 'completing faint_radio_sos recruits a real new survivor into camp');
+    assert.equal(s3.quests.byId[q.id].status, 'resolved_good');
+});
+
+test('Survivor stamina & energy vitals drain under overtime, recover via rest action, and prolonged burnout causes death & Game Over', () => {
+    const cfg = buildSampleSurvivalConfig();
+    // 1. 常规作息与加班耗体 + 安排休整恢复（派到真实带工位的工地/水井，确保 isWorking=true！）
+    const t1 = makeTurn(1, [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'vitals-test', protagonist: { name: '周凛', occupation: '退役工兵' } },
+        { v: 1, op: 'edict', edictId: 'overtime' },
+        { v: 1, op: 'build-start', lotId: 'lot-1b', buildingId: 'well' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'build:lot-1b' },
+        { v: 1, op: 'clock', advance: 4, reason: '加班日1' },
+        { v: 1, op: 'clock', advance: 4, reason: '加班日2' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'lot-1b' },
+        { v: 1, op: 'clock', advance: 4, reason: '加班日3' },
+    ]);
+    const s1 = replayJournal([t1], cfg, { sessionId: 's-vitals' });
+    const m1Tired = s1.survivors.byId.m1;
+    assert.ok(m1Tired.stamina < 80 && m1Tired.energy < 80, `overtime worker vitals should drop, got stamina=${m1Tired.stamina} energy=${m1Tired.energy}`);
+
+    const tRest = makeTurn(2, [
+        { v: 1, op: 'survivor-action', survivorId: 'm1', action: 'rest' },
+    ]);
+    const sRest = replayJournal([t1, tRest], cfg, { sessionId: 's-vitals' });
+    assert.ok(sRest.survivors.byId.m1.stamina > m1Tired.stamina, 'rest action recovers stamina');
+    assert.ok(sRest.survivors.byId.m1.energy > m1Tired.energy, 'rest action recovers energy');
+    assert.equal(sRest.camp.assignments.m1, undefined, 'rest action frees worker from current post');
+
+    // 2. 极端缺水断粮 + 长期加班透支 -> 体力精力归零、伤病累积、最终主角倒下触发正式 Game Over
+    const burnOps = [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'hard', seed: 'burnout-gameover', protagonist: { name: '孤狼', occupation: '荒原斥候' } },
+        { v: 1, op: 'edict', edictId: 'overtime' },
+        { v: 1, op: 'build-start', lotId: 'lot-1b', buildingId: 'well' },
+        { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1b' },
+        { v: 1, op: 'clock', advance: 4, reason: '透支建井1' },
+        { v: 1, op: 'clock', advance: 4, reason: '透支建井2' },
+        { v: 1, op: 'assign', survivorId: 'lead', post: 'lot-1b' },
+    ];
+    for (let d = 0; d < 16; d += 1) {
+        burnOps.push({ v: 1, op: 'clock', advance: 4, reason: `透支第${d + 3}天` });
+    }
+    const sBurn = replayJournal([makeTurn(1, burnOps)], cfg, { sessionId: 's-burn' });
+    assert.equal(sBurn.survivors.byId.lead.status, 'dead', 'prolonged exhaustion & starvation kills protagonist');
+    assert.ok(sBurn.camp.gameOver && sBurn.camp.gameOver.day >= 2, 'protagonist death formally triggers state.camp.gameOver');
+});
+
+test('All 7 biomes (scrapyard/river/substation) pass zone-expand validation and emergency expedition retreat unlocks camp', () => {
+    const cfg = buildSampleSurvivalConfig();
+    const t1 = makeTurn(1, [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'biomes-retreat', protagonist: { name: '陆沉', occupation: '前电力检修工' } },
+        { v: 1, op: 'zone-expand', zoneId: 'outer_wall', free: true },
+        { v: 1, op: 'zone-expand', zoneId: 'scrap_yard', parentZoneId: 'kiln_yard', edge: 'west', biome: 'scrapyard', free: true },
+        { v: 1, op: 'zone-expand', zoneId: 'river_bank', parentZoneId: 'kiln_yard', edge: 'east', biome: 'river', free: true },
+        { v: 1, op: 'zone-expand', zoneId: 'substation', parentZoneId: 'outer_wall', edge: 'west', biome: 'substation', free: true },
+        { v: 1, op: 'expedition-depart', expId: 'exp_stuck', leader: 'lead', squad: ['lead'], destId: cfg.destinations[0].id },
+    ]);
+    const s1 = replayJournal([t1], cfg, { sessionId: 's-bio-ret' });
+    const zoneIds = listUnlockedZones(s1).map((z) => z.id);
+    assert.ok(zoneIds.includes('scrap_yard') && zoneIds.includes('river_bank') && zoneIds.includes('substation'), 'all 3 expanded biomes unlock cleanly without schema rejection');
+    assert.equal(s1.expeditions.byId.exp_stuck.status, 'active');
+
+    const t2 = makeTurn(2, [
+        { v: 1, op: 'expedition-return', expId: 'exp_stuck', outcome: 'retreated', summary: '紧急撤回营地' },
+    ]);
+    const s2 = replayJournal([t1, t2], cfg, { sessionId: 's-bio-ret' });
+    assert.equal(s2.expeditions.byId.exp_stuck.status, 'retreated');
+    assert.equal(s2.expeditions.byId.exp_stuck.outcome, 'retreated');
+});
+
+test('compactPendingDraftOps collapses redundant ops and submitTurnQueued({ concurrent: true }) routes via submitZeroLayerConcurrent', async () => {
+    const compacted = compactPendingDraftOps([
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'lot-0' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'lot-1a' },
+        { v: 1, op: 'clock', advance: 1, reason: 'r1' },
+        { v: 1, op: 'clock', advance: 1, reason: 'r2' },
+        { v: 1, op: 'clock', advance: 2, reason: 'r3' },
+        { v: 1, op: 'edict', edictId: 'ration' },
+        { v: 1, op: 'edict', edictId: 'standard' },
+    ]);
+    assert.equal(compacted.filter((o) => o.op === 'assign').length, 1);
+    assert.equal(compacted.find((o) => o.op === 'assign').post, 'lot-1a');
+    assert.equal(compacted.filter((o) => o.op === 'clock').length, 1);
+    assert.equal(compacted.find((o) => o.op === 'clock').advance, 4);
+    assert.equal(compacted.filter((o) => o.op === 'edict').length, 1);
+    assert.equal(compacted.find((o) => o.op === 'edict').edictId, 'standard');
+
+    // 验证并发模式在零层已有其他在途任务（busy）时依然可通过 submitZeroLayerConcurrent 并发起飞
+    const concurrentCalls = [];
+    const scope = { chatId: 'c-conc', sessionId: 'sess-conc', branchId: 'br-1', headTurnId: 't-1' };
+    const drafts = createDraftsStore({ storage: new Map() });
+    const logicalSource = {
+        read: async () => ({
+            ok: true,
+            status: 'busy',
+            chatId: scope.chatId,
+            sessionId: scope.sessionId,
+            branchId: scope.branchId,
+            headTurnId: scope.headTurnId,
+            turns: [],
+        }),
+    };
+    const composer = createTurnComposer({
+        logicalSource,
+        draftsStore: drafts,
+        submitZeroLayerInput: async () => ({ ok: false, reason: 'should-not-hit-serial-when-concurrent' }),
+        submitZeroLayerConcurrent: async (text, opts) => {
+            concurrentCalls.push({ text, opts });
+            return { ok: true, turnId: 't-conc-2', headTurnId: 't-conc-2' };
+        },
+    });
+    const res = await composer.submitTurnQueued({
+        playerText: '同时后台预生成营地事件',
+        concurrent: true,
+        markerId: 'ev_conc_1',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.concurrent, true);
+    assert.equal(concurrentCalls.length, 1);
+    assert.equal(concurrentCalls[0].opts.markerId, 'ev_conc_1');
 });

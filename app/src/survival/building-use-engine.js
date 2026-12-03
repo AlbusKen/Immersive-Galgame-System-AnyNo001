@@ -9,7 +9,14 @@ import { applyThreatClueOp, ensureLotsDurability } from './threat-intel-engine.j
 import { formatSlotsAndRealTime } from './realtime-clock-engine.js';
 import { DEFAULT_REALTIME_DAY_MS } from './world-clock-sync.js';
 import { applyClockOp } from './clock.js';
-import { previewCampSkillCheck, resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
+import {
+    previewCampSkillCheck,
+    resolveProtagonistStatScore,
+    resolveProtagonistVitalCheckMod,
+    runCampSkillCheck,
+} from './camp-skill-check.js';
+import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
+import { appendChronicleEntry } from './camp-chronicles.js';
 
 // 威胁原型 ↔ 设施实地排查对应矩阵（推理排除法：查错方向给排除结论不白送线索，查对方向给真线索！）
 const FACILITY_DEDUCTION_MATRIX = Object.freeze({
@@ -303,8 +310,12 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
     const stationedBonus = Array.isArray(lot.workers) && lot.workers.length > 0 ? 1 : 0;
     const levelBonus = (Number(lot.building.level) || 1) >= 2 ? 1 : 0;
     const woundedMembers = Object.values(state?.survivors?.byId || {}).filter(
-        (s) => s && s.status === 'member' && Array.isArray(s.wounds) && s.wounds.length > 0,
+        (s) => s && s.status === 'member' && ((Array.isArray(s.wounds) && s.wounds.length > 0) || (Number(s.injury) || 0) > 0),
     );
+    const leadSurv = state?.survivors?.byId?.lead || null;
+    const leadVitals = leadSurv ? getSurvivorVitalTier(leadSurv) : { stamina: 100, energy: 100, checkMod: 0 };
+    const vitalBonus = resolveProtagonistVitalCheckMod(state);
+    const REST_ACTIONS = new Set(['stoke_fire', 'short_nap', 'simmer_soup']);
 
     const actions = actionsRaw.map((a) => {
         const key = `${lotId}:${a.id}`;
@@ -314,6 +325,7 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
         const exhausted = usedToday >= limit;
         const runningJob = runningQueue.find((j) => j.kind === 'building-use' && j.targetId === key) || null;
         const blockedByLeadBusy = Boolean(activeLeadBuildingUseJob && !runningJob);
+        const blockedByExhaustedVitals = Boolean(!REST_ACTIONS.has(a.id) && leadVitals.stamina < 10);
         // 兼容 meds / medicine 资源键名
         const resolvedCost = {};
         for (const [resId, amt] of Object.entries(a.cost || {})) {
@@ -332,7 +344,7 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
                 stat: a.check.stat,
                 dc: a.check.dc,
                 score: resolveProtagonistStatScore(state, a.check.stat, getAbilityScore),
-                bonus: stationedBonus + levelBonus,
+                bonus: stationedBonus + levelBonus + vitalBonus,
             })
             : null;
         return {
@@ -346,16 +358,19 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
             running: Boolean(runningJob),
             runningJobId: runningJob?.id || null,
             blockedByLeadBusy,
+            blockedByExhaustedVitals,
             canAfford: afford.ok,
             blockedByNoWounded,
-            disabled: exhausted || !afford.ok || blockedByNoWounded || Boolean(runningJob) || blockedByLeadBusy,
+            disabled: exhausted || !afford.ok || blockedByNoWounded || Boolean(runningJob) || blockedByLeadBusy || blockedByExhaustedVitals,
             disabledReason: runningJob
                 ? '进行中…'
                 : (blockedByLeadBusy
                     ? '主角忙碌中'
-                    : (exhausted
-                        ? '今日已用'
-                        : (blockedByNoWounded ? '全员无伤' : (!afford.ok ? '物资不足' : '')))),
+                    : (blockedByExhaustedVitals
+                        ? '体力透支，请先回帐篷或火塘休整'
+                        : (exhausted
+                            ? '今日已用'
+                            : (blockedByNoWounded ? '全员无伤' : (!afford.ok ? '物资不足' : ''))))),
         };
     });
 
@@ -447,6 +462,7 @@ export function applyBuildingUseOp(
     if (!act) return { ok: false, reason: 'unknown-building-action', message: '未找到该设施的使用功能。' };
     if (act.exhausted) return { ok: false, reason: 'daily-limit-reached', message: '今日已操作过该项功能。' };
     if (act.blockedByNoWounded) return { ok: false, reason: 'no-wounded', message: '营地眼下无人负伤。' };
+    if (act.blockedByExhaustedVitals) return { ok: false, reason: 'lead-exhausted', message: '体力已近透支，先烤火、喝碗热汤或小憩恢复体力。' };
     if (!skipCostDeduction && !act.canAfford) return { ok: false, reason: 'insufficient-resources', message: '所需物资不足。' };
 
     if (!skipCostDeduction) {
@@ -460,12 +476,13 @@ export function applyBuildingUseOp(
 
     const stationedBonus = view.stationedIds.length > 0 ? 1 : 0;
     const levelBonus = view.level >= 2 ? 1 : 0;
+    const vitalBonus = resolveProtagonistVitalCheckMod(state);
     const checkResult = act.check
         ? runCampSkillCheck({
             stat: act.check.stat,
             dc: act.check.dc,
             score: resolveProtagonistStatScore(state, act.check.stat, getAbilityScore),
-            bonus: stationedBonus + levelBonus,
+            bonus: stationedBonus + levelBonus + vitalBonus,
             seed: `${sessionId}|buse|${curDay}|${lotId}|${actionId}|${log[key].count}`,
         })
         : null;
@@ -474,39 +491,48 @@ export function applyBuildingUseOp(
     let message = `${act.label}完成。`;
     let clueFound = false;
 
+    const leadSurv = state?.survivors?.byId?.lead || null;
+    const campName = camp.name || '避难所';
     if (actionId === 'stoke_fire') {
         camp.morale = Math.min(100, (Number(camp.morale) || 60) + 4);
-        message = '炉火重新旺了起来，大伙的士气回暖（士气 +4）。';
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: 14, energyDelta: 20 });
+        message = '炉火重新旺了起来，围炉歇息片刻精神回暖（士气 +4、主角体力 +14、精力 +20）。';
     } else if (actionId === 'simmer_soup') {
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: 16, energyDelta: 16 });
         if (checkPassed) {
-            camp.battleBuff = { id: 'hot_meal', name: '热汤补给', hpBonus: 12, shieldBonus: 6, source: 'hearth' };
+            camp.battleBuff = { id: 'hot_meal', name: '热汤补给', maxHpBonus: 12, startEnergy: 1, shieldBonus: 6, source: 'hearth' };
             camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
-            message = '火候拿捏得恰到好处，浓香热汤分到每个人手里，下场作战全员获得强效热餐增益（士气 +2）。';
+            message = '火候拿捏得恰到好处，浓香热汤分到每个人手里，下场作战获得强效热餐增益（生命上限+12、首回合能量+1、士气+2、体精+16）。';
         } else {
-            camp.battleBuff = { id: 'hot_meal', name: '清汤热饮', hpBonus: 6, shieldBonus: 2, source: 'hearth' };
+            camp.battleBuff = { id: 'hot_meal', name: '清汤热饮', maxHpBonus: 6, startEnergy: 0, shieldBonus: 3, source: 'hearth' };
             camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
-            message = '火候稍欠、汤熬得偏淡，但热乎下肚仍稳了些神，下场作战获得轻度热饮增益（士气 +1）。';
+            message = '火候稍欠、汤熬得偏淡，但热乎下肚仍稳了些神，下场作战获得轻度热饮增益（生命上限+6、士气+1、体精+16）。';
         }
     } else if (actionId === 'gather_kindling') {
         applyResourceChange(camp, config, 'wood', 3);
         applyResourceChange(camp, config, 'scrap', 2);
-        message = '绕着旧砖窑边角拆捡了一捆干木与废铁（木材 +3、废铁 +2）。';
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -10, energyDelta: -6 });
+        message = `绕着「${campName}」外沿拆捡了一捆干木与废铁（木材 +3、废铁 +2、主角体力 -10）。`;
     } else if (actionId === 'short_nap') {
         camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: 34, energyDelta: 32 });
         if (!fromTimedWork) {
             const step = applyClockOp(state.clock, { v: 1, op: 'clock', advance: 1, reason: '棚内小憩' });
             if (step.ok) state.clock = step.clock;
         }
         message = fromTimedWork
-            ? '在帐篷里合眼歇满 3 小时，精神恢复不少（士气 +3）。'
-            : '在帐篷里合眼歇了一阵，精神稍缓（士气 +3，过去 6 小时）。';
+            ? '在帐篷里合眼歇满 3 小时，体力与精力大幅回充（士气 +3、体力 +34、精力 +32）。'
+            : '在帐篷里合眼歇了一阵，体力精力大幅回充（士气 +3、体力 +34、精力 +32，过去 6 小时）。';
     } else if (actionId === 'draw_water') {
         applyResourceChange(camp, config, 'water', 2);
-        message = '手摇井辘轳多提了两桶清水（净水 +2）。';
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -8, energyDelta: -4 });
+        message = '手摇井辘轳多提了两桶清水（净水 +2、主角体力 -8）。';
     } else if (actionId === 'tend_garden') {
         applyResourceChange(camp, config, 'food', 3);
-        message = '亲手翻土采摘了一筐鲜菜（口粮 +3）。';
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -9, energyDelta: -5 });
+        message = '亲手翻土采摘了一筐鲜菜（口粮 +3、主角体力 -9）。';
     } else if (actionId === 'salvage_sort') {
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -10, energyDelta: -6 });
         if (view.kind === 'salvage') {
             if (checkPassed) {
                 applyResourceChange(camp, config, 'wood', 2);
@@ -525,25 +551,33 @@ export function applyBuildingUseOp(
         }
     } else if (actionId === 'sharpen_tools' || actionId === 'audit_meds' || actionId === 'reinforce_latch') {
         camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -6, energyDelta: -5 });
         message = `${act.label}完毕，大伙安心不少（士气 +2）。`;
     } else if (actionId === 'sweep_light') {
         camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -5, energyDelta: -8 });
         message = '探照灯死角已校准，夜防更有把握（士气 +3）。';
     } else if (actionId === 'treat_wounded') {
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -6, energyDelta: -8 });
         const members = Object.values(state?.survivors?.byId || {});
-        const patient = (op.targetSurvivorId && state.survivors?.byId?.[op.targetSurvivorId])
-            || members.find((s) => s && s.status === 'member' && Array.isArray(s.wounds) && s.wounds.length > 0);
-        if (patient && Array.isArray(patient.wounds) && patient.wounds.length > 0) {
+        const isInjured = (s) => s && s.status === 'member' && ((Array.isArray(s.wounds) && s.wounds.length > 0) || (Number(s.injury) || 0) > 0);
+        const patient = (op.targetSurvivorId && isInjured(state.survivors?.byId?.[op.targetSurvivorId]) && state.survivors.byId[op.targetSurvivorId])
+            || members.find(isInjured);
+        if (patient) {
             if (checkPassed) {
-                patient.wounds = patient.wounds.slice(1);
+                if (Array.isArray(patient.wounds) && patient.wounds.length > 0) patient.wounds = patient.wounds.slice(1);
+                if ((Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 35);
+                adjustSurvivorVitals(patient, { staminaDelta: 12, energyDelta: 12 });
                 camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
-                message = `清创手法稳妥，已替「${patient.name || patient.id}」妥善愈合创口（士气 +3）。`;
+                message = `清创手法稳妥，已替「${patient.name || patient.id}」妥善处理创口与内伤（伤势显著好转、士气 +3）。`;
             } else {
+                if ((Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 12);
                 camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
-                message = `替「${patient.name || patient.id}」止了血，但创面较深未能彻底拔毒，仍需后续再理（士气 +1）。`;
+                message = `替「${patient.name || patient.id}」止了血并稳住伤情，但创面较深仍需后续再理（士气 +1）。`;
             }
         }
     } else if (FACILITY_DEDUCTION_MATRIX[actionId]) {
+        if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -7, energyDelta: -8 });
         const spec = FACILITY_DEDUCTION_MATRIX[actionId];
         const activeThreat = state.threat?.active;
         if (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < activeThreat.maxIntel) {

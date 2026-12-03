@@ -174,18 +174,19 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 16px;
+  gap: 8px;
+  padding: 12px 14px;
   border-right: 1px solid rgba(238, 234, 224, 0.16);
   background: #0b0b0a;
   min-height: 0;
+  overflow-y: auto;
   perspective: 900px;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage {
   position: relative;
   width: 100%;
   flex: 1 1 auto;
-  min-height: 360px;
+  min-height: 240px;
   border: 1px solid rgba(238, 234, 224, 0.24);
   border-radius: 0;
   background:
@@ -678,7 +679,7 @@ export function createProtagonistCreatorPanel({
                   <img data-pc-preview-img src="${escapeHtml(previewUrl)}" alt="主角立绘" />
                 </div>
                 <div class="igs-pc-preview-meta">
-                  <div><strong>${escapeHtml(form.name || '未命名')}</strong> · ${escapeHtml(form.occupation)}</div>
+                  <div><strong data-pc-preview-name>${escapeHtml(form.name || '未命名')}</strong> · ${escapeHtml(form.occupation)}</div>
                   <div>${escapeHtml(buildAppearanceSummary())}</div>
                 </div>
                 <div class="igs-pc-preview-actions">
@@ -711,7 +712,7 @@ export function createProtagonistCreatorPanel({
                   <div class="igs-pc-deck-preview" data-pc-starter-deck>
                     <div class="igs-pc-deck-head">
                       <span>初始卡组 · ${escapeHtml(starterDeckPreview.archetypeLabel)} (${starterDeckPreview.deckSize})</span>
-                      <span>HP ${starterDeckPreview.hp}</span>
+                      <span>基础生命 ${starterDeckPreview.hp}</span>
                     </div>
                     <div class="igs-pc-deck-meta">
                       被动：<strong>${escapeHtml(starterDeckPreview.classPassiveName)}</strong> ｜ 技能：<strong>${escapeHtml(starterDeckPreview.heroSkillName)}</strong>${heroSkillSummary ? `（${escapeHtml(heroSkillSummary)}）` : ''}
@@ -733,8 +734,16 @@ export function createProtagonistCreatorPanel({
                     <span>素体与身材</span>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                       ${availableKits.length > 0 ? `
-                        <select class="igs-pc-input" style="height:26px;font-size:11.5px;padding:0 8px;" data-pc-select="kitId" title="立绘套件">
-                          ${availableKits.map((k) => `<option value="${escapeHtml(k.kitId)}" ${k.kitId === form.kitId ? 'selected' : ''}>${escapeHtml(k.name)}${k.artStyle ? ` (${escapeHtml(k.artStyle)})` : ''}</option>`).join('')}
+                        <select class="igs-pc-input" style="height:26px;font-size:11.5px;padding:0 8px;" data-pc-select="kitId" title="立绘画风">
+                          ${availableKits.map((k) => {
+                              const prettyKitName = ({
+                                  'wasteland-v2': '废土写实厚涂',
+                                  'wasteland-v1': '废土硬朗手绘',
+                                  'wasteland-v3': '废土精致插画',
+                                  'piclib1-single': '经典立绘绘卷',
+                              })[k.kitId] || String(k.name || '自定义绘卷').replace(/\s*(v\d+|缝合套件|单层过渡套件|图片库\d*|\([^)]*\))/gi, '').trim() || '自定义绘卷';
+                              return `<option value="${escapeHtml(k.kitId)}" ${k.kitId === form.kitId ? 'selected' : ''}>${escapeHtml(prettyKitName)}</option>`;
+                          }).join('')}
                         </select>
                       ` : ''}
                       ${spriteKits ? `<button type="button" class="igs-pc-chip" style="height:26px;font-size:11px;" data-pc-action="toggle-import-kit">${importPanelOpen ? '收起' : '+ 外部套件'}</button>` : ''}
@@ -883,7 +892,11 @@ export function createProtagonistCreatorPanel({
         const input = ev.target?.closest?.('[data-pc-input]');
         if (!input) return;
         const field = input.getAttribute('data-pc-input');
-        if (field === 'name') form.name = String(input.value || '').slice(0, 24);
+        if (field === 'name') {
+            form.name = String(input.value || '').slice(0, 24);
+            const nameEl = root?.querySelector?.('[data-pc-preview-name]');
+            if (nameEl) nameEl.textContent = form.name || '未命名';
+        }
         if (field === 'bio') form.bio = String(input.value || '').slice(0, 120);
         if (field === 'importUrl') importUrlDraft = String(input.value || '').trim();
     }

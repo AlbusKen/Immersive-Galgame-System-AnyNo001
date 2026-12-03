@@ -170,7 +170,10 @@ export function getDestinationBgSpec(destId = '', destName = '') {
     if (key.includes('gas') || key.includes('highway') || key.includes('加油') || key.includes('国道')) {
         return { url: CAMP_ART_FILES.bgAshHighway, focalPos: '54% 56%' };
     }
-    if (key.includes('hardware') || key.includes('market') || key.includes('五金') || key.includes('超市') || key.includes('商场')) {
+    if (key.includes('hardware') || key.includes('五金') || key.includes('机电') || key.includes('厂') || key.includes('车场')) {
+        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 56%' };
+    }
+    if (key.includes('market') || key.includes('超市') || key.includes('商场')) {
         return { url: CAMP_ART_FILES.bgSupermarket, focalPos: '46% 62%' };
     }
     if (key.includes('freight') || key.includes('outpost') || key.includes('高架') || key.includes('货运') || key.includes('哨站')) {

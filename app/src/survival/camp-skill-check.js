@@ -5,6 +5,8 @@
 // 3. 营地特殊事件抉择过判定（部分高收益或线索抉择需过属性判定，成功给奖励/线索，失手走合理受挫结局）。
 // 严禁在玩家文案中泄露原始骰点/DC 机制词，统一用沉浸式把握度标签呈现。
 
+import { getSurvivorVitalTier } from './survivor-vitals.js';
+
 export const SKILL_STAT_LABELS = Object.freeze({
     str: '力量',
     dex: '敏捷',
@@ -50,17 +52,27 @@ export function resolveProtagonistStatScore(state, stat, getAbilityScore = null)
         } catch { /* fall through */ }
     }
     const lead = state?.survivors?.byId?.lead;
-    const direct = Number(lead?.attributes?.[key] ?? lead?.stats?.[key]);
+    const direct = Number(lead?.abilities?.[key] ?? lead?.attributes?.[key] ?? lead?.stats?.[key]);
     if (Number.isFinite(direct) && direct >= 1 && direct <= 30) return Math.round(direct);
     const occ = String(state?.startConfig?.protagonist?.occupation || lead?.roleTitle || '').trim();
     const occMap = {
         退役工兵: { str: 14, dex: 12, con: 14, int: 13, wis: 11, cha: 10 },
+        战地医护: { str: 10, dex: 12, con: 11, int: 15, wis: 14, cha: 12 },
         急诊医生: { str: 10, dex: 12, con: 11, int: 15, wis: 14, cha: 12 },
+        荒原斥候: { str: 11, dex: 14, con: 12, int: 11, wis: 15, cha: 11 },
         拾荒向导: { str: 11, dex: 14, con: 12, int: 11, wis: 15, cha: 11 },
+        拾荒木工: { str: 14, dex: 12, con: 13, int: 12, wis: 11, cha: 10 },
+        前电力检修工: { str: 12, dex: 12, con: 12, int: 15, wis: 13, cha: 10 },
         旧电台主播: { str: 9, dex: 11, con: 11, int: 13, wis: 13, cha: 15 },
     };
     if (occMap[occ] && Number.isFinite(occMap[occ][key])) return occMap[occ][key];
     return 11;
+}
+
+export function resolveProtagonistVitalCheckMod(state) {
+    const lead = state?.survivors?.byId?.lead;
+    if (!lead) return 0;
+    return Number(getSurvivorVitalTier(lead).checkMod) || 0;
 }
 
 export function abilityModifier(score) {

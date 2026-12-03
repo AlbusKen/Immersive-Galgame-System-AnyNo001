@@ -119,8 +119,9 @@ import {
     applyBuildingUseWorkStart,
     completeTimedBuildingUseJob,
 } from '../building-use-engine.js';
+import { adjustSurvivorVitals } from '../survivor-vitals.js';
 
-const SURV_TAG_RE = /\[surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|clue)\|([^\]]+)\]/gi;
+const SURV_TAG_RE = /(?:\[|【)surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
 
 const DEFAULT_STARTER_COMPANIONS = Object.freeze([
     {
@@ -624,6 +625,23 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (getCampUnlockStatus(state).unlocked) {
                 ensureActiveThreat(state, { sessionId });
                 tickThreatCountdown(state, step.advanced);
+                // 按经过时段同步休息恢复与值守消耗（仅对非跨日时段做平滑调整；跨日由 day-settle 主结算）
+                if (step.advanced > 0 && step.crossedDays.length === 0) {
+                    const hasBed = (Number(state.camp?.memberCount) || 1) <= (Number(state.camp?.beds) || 0);
+                    const hasSupplies = (Number(state.camp?.resources?.food) || 0) > 0 && (Number(state.camp?.resources?.water) || 0) > 0;
+                    const isRestClock = /休整|小憩|休息/.test(String(op.reason || ''));
+                    for (const surv of Object.values(state.survivors?.byId || {})) {
+                        if (!surv || surv.status !== 'member') continue;
+                        const working = Boolean(state.camp?.assignments?.[surv.id]);
+                        if (!working || isRestClock) {
+                            const sGain = (hasBed ? 8 : 4) * step.advanced * (hasSupplies ? 1 : 0.4);
+                            const eGain = (hasBed ? 7 : 4) * step.advanced * (hasSupplies ? 1 : 0.4);
+                            adjustSurvivorVitals(surv, { staminaDelta: Math.round(sGain), energyDelta: Math.round(eGain) });
+                        } else {
+                            adjustSurvivorVitals(surv, { staminaDelta: -4 * step.advanced, energyDelta: -3 * step.advanced });
+                        }
+                    }
+                }
             }
             // 若主角正在外带队探险，时间推进时留守据点的特质 NPC 会主动判断并处理活跃突发事件
             settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
@@ -917,7 +935,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 // 若正文未显式输出 [surv:chronicle|...]，为营地深入互动与特殊事件自动兜底归档包含「概要 + 经过 + 变动」的结构化纪要
                 const rawInput = String(entry.playerText || entry.input || '');
                 const isInteractTurn = rawInput.includes('[营地深入互动');
-                const isEventTurn = rawInput.includes('[营地特殊事件');
+                const isEventTurn = rawInput.includes('[营地特殊事件') || rawInput.includes('[营地沉浸事件·结局结算');
                 if (isInteractTurn || isEventTurn) {
                     const cleanBody = String(entry.body || '')
                         .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -979,12 +997,14 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             const activeLedList = Object.values(state.expeditions?.byId || {}).filter(
                 (exp) => exp && exp.status === 'active' && exp.mode === 'led',
             );
-            for (const exp of activeLedList) {
-                exp.lastStoryTurnId = entry.turnId;
-                exp.storyTurns = (exp.storyTurns || 0) + 1;
-                if (cleanStoryBeat) {
-                    if (!Array.isArray(exp.storyLogs)) exp.storyLogs = [];
-                    if (exp.storyLogs.length < 6) exp.storyLogs.push(cleanStoryBeat);
+            if (isLedExpeditionStoryTurn) {
+                for (const exp of activeLedList) {
+                    exp.lastStoryTurnId = entry.turnId;
+                    exp.storyTurns = (exp.storyTurns || 0) + 1;
+                    if (cleanStoryBeat) {
+                        if (!Array.isArray(exp.storyLogs)) exp.storyLogs = [];
+                        if (exp.storyLogs.length < 6) exp.storyLogs.push(cleanStoryBeat);
+                    }
                 }
             }
 
@@ -1007,9 +1027,15 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             if (timeOutcome) {
                 state.clock = timeOutcome.clock;
                 if (timeOutcome.advanced > 0) {
-                    advanceWorkQueueBySlots(state, config, timeOutcome.advanced, { getAbilityScore, sessionId });
+                    ensureLotsDurability(state.camp);
+                    advanceWorkQueueBySlots(state, timeOutcome.advanced, {
+                        onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
+                    });
                     advanceHomesteadBySlots(state, timeOutcome.advanced);
-                    tickThreatCountdown(state, timeOutcome.advanced);
+                    if (getCampUnlockStatus(state).unlocked) {
+                        ensureActiveThreat(state, { sessionId });
+                        tickThreatCountdown(state, timeOutcome.advanced);
+                    }
                     for (const exp of activeLedList) {
                         exp.elapsedSlots = (Number(exp.elapsedSlots) || 0) + timeOutcome.advanced;
                     }

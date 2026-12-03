@@ -3,6 +3,7 @@
 
 import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
 import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
+import { adjustSurvivorVitals } from './survivor-vitals.js';
 import { hasCornerstone } from './camp-orders.js';
 import { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } from './camp-chronicles.js';
 import { TIME_SLOTS } from './clock.js';
@@ -600,6 +601,21 @@ export function applyCombatReportOp(state, config, op, ctx = {}) {
             exp.summary = `在${exp.destName}不敌${node.enemyName}，小队被迫中止探索撤回营地。`;
             if (!state.pendingBriefLines) state.pendingBriefLines = [];
             state.pendingBriefLines.push(exp.summary);
+            const squadNames = resolveSquadDisplayNames(state, exp.squad);
+            appendChronicleEntry(state, {
+                kind: 'expedition',
+                day: state.clock?.day || 1,
+                title: `第${state.clock?.day || 1}天·${exp.destName}探索受挫`,
+                overview: exp.summary,
+                details: `${squadNames.join('、')}在${exp.destName}遭遇${node.enemyName}失利撤回。`,
+                impact: '探索中止 · 撤回营地',
+                participants: squadNames,
+                location: exp.destName,
+                outcome: 'failed',
+                tags: ['带队探险', '受挫撤回'],
+                source: 'expedition',
+            });
+            tryResolveQuestByExpedition(state, config, exp, { victory: false });
         }
         break;
     }
@@ -725,7 +741,7 @@ export function applyExpeditionReturnOp(state, config, op, { getAbilityScore = n
     }
 
     return settleLedExpeditionReturn(state, config, exp, {
-        outcome: op.outcome === 'failed' ? 'failed' : 'returned',
+        outcome: op.outcome === 'failed' ? 'failed' : (op.outcome === 'retreated' ? 'retreated' : 'returned'),
         returnNote: op.summary || '',
         bonusLoot: op.loot || null,
     });
@@ -746,7 +762,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
                 settledLoot[resId] = (settledLoot[resId] || 0) + Number(amt);
             }
         }
-    } else if (outcome !== 'failed' && Object.keys(exp.collectedLoot || {}).length === 0 && dest) {
+    } else if (outcome !== 'failed' && outcome !== 'retreated' && Object.keys(exp.collectedLoot || {}).length === 0 && dest) {
         // 若正文尚未通过 [surv:res] 结算，按目的地补给表保底结算一轮基础收益
         const rand = createPrng(`led-return|${exp.seed}|${state.clock?.day || 1}`);
         const baseLoot = rollLootBundle(dest, rand, 1.0);
@@ -757,15 +773,33 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
         }
     }
 
-    exp.status = outcome === 'failed' ? 'failed' : 'returned';
+    const isRetreatOrFail = outcome === 'failed' || outcome === 'retreated';
+    exp.outcome = outcome;
+    exp.status = outcome === 'retreated' ? 'retreated' : (outcome === 'failed' ? 'failed' : 'returned');
     exp.pendingEncounter = null;
+    // 远征归来统一结算小队体能与精力消耗（强化体力/精力循环真实感）
+    const elapsedFactor = Math.max(1, Math.min(3, Math.ceil((Number(exp.elapsedSlots) || 1) / 2)));
+    for (const sId of Array.isArray(exp.squad) ? exp.squad : []) {
+        const sObj = state.survivors?.byId?.[sId];
+        if (sObj && sObj.status === 'member') {
+            adjustSurvivorVitals(sObj, {
+                staminaDelta: -10 * elapsedFactor,
+                energyDelta: -8 * elapsedFactor,
+            });
+        }
+    }
+    if (outcome === 'retreated' && state.camp) {
+        state.camp.morale = Math.max(0, (Number(state.camp.morale) || 60) - 3);
+    }
     const squadNames = resolveSquadDisplayNames(state, exp.squad);
     const lootText = Object.entries(exp.collectedLoot || {})
         .map(([id, amt]) => `${resDefs.get(id)?.name || id}+${amt}`)
         .join('、');
-    exp.summary = returnNote
-        ? `${squadNames.join('、')}从${exp.destName}返营：${returnNote}${lootText ? `（收益：${lootText}）` : ''}`
-        : `${squadNames.join('、')}完成${exp.destName}探险并安全返回据点${lootText ? `（收益：${lootText}）` : ''}。`;
+    exp.summary = outcome === 'retreated'
+        ? `${squadNames.join('、')}中止「${exp.destName}」行动，紧急撤回营地整顿（士气 -3）。`
+        : (returnNote
+            ? `${squadNames.join('、')}从${exp.destName}返营：${returnNote}${lootText ? `（收益：${lootText}）` : ''}`
+            : `${squadNames.join('、')}完成${exp.destName}探险并安全返回据点${lootText ? `（收益：${lootText}）` : ''}。`);
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(exp.summary);
 
@@ -773,7 +807,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
         expedition: exp,
         squadNames,
         destName: exp.destName,
-        returnNote,
+        returnNote: outcome === 'retreated' ? '中途紧急撤回营地' : returnNote,
         storyLogs: Array.isArray(exp.storyLogs) ? exp.storyLogs : [],
         lootText,
         day: state.clock?.day || 1,
@@ -781,7 +815,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
     });
     appendChronicleEntry(state, chronicle);
     exp.chronicleId = chronicle.id;
-    tryResolveQuestByExpedition(state, config, exp, { victory: outcome !== 'failed' });
+    tryResolveQuestByExpedition(state, config, exp, { victory: !isRetreatOrFail });
     return { ok: true, expedition: exp, loot: settledLoot, chronicle };
 }
 

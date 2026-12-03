@@ -812,7 +812,8 @@ export function applyCampWorkStartOp(state, config, op) {
     if (kind === 'repair') {
         const lot = camp.lots?.[targetId];
         if (!lot || !lot.building) return { ok: false, reason: 'lot-no-building', message: '该地块暂无可检修建筑' };
-        if ((Number(lot.durability) || 100) >= 98) return { ok: false, reason: 'already-intact', message: '该设施状态完好，无需检修' };
+        const curDur = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
+        if (curDur >= 98) return { ok: false, reason: 'already-intact', message: '该设施状态完好，无需检修' };
         const cost = resolvePrepCost({ wood: 3, scrap: 2 }, camp, config);
         for (const [resId, need] of Object.entries(cost)) {
             if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {

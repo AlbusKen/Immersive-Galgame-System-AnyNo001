@@ -212,7 +212,7 @@ const OP_SPECS = Object.freeze({
         allowed: ['v', 'op', 'expId', 'outcome', 'summary', 'loot'],
         validate(raw) {
             if (!isNonEmptyString(raw.expId, 64)) return 'expId';
-            if (raw.outcome !== undefined && !['returned', 'failed', 'auto'].includes(raw.outcome)) return 'outcome';
+            if (raw.outcome !== undefined && !['returned', 'failed', 'auto', 'retreated'].includes(raw.outcome)) return 'outcome';
             if (!isOptionalString(raw.summary, 280)) return 'summary';
             if (raw.loot !== undefined && !isResourceMap(raw.loot)) return 'loot';
             return null;
@@ -341,13 +341,14 @@ const OP_SPECS = Object.freeze({
         },
     },
     'survivor-action': {
-        allowed: ['v', 'op', 'survivorId', 'action', 'resource', 'amount', 'milestone'],
+        allowed: ['v', 'op', 'survivorId', 'action', 'resource', 'amount', 'milestone', 'delta'],
         validate(raw) {
             if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
-            if (!['treat', 'gift', 'spar', 'inspire', 'bond-milestone', 'probe-clue'].includes(raw.action)) return 'action';
+            if (!['treat', 'gift', 'spar', 'inspire', 'rest', 'bond-milestone', 'probe-clue', 'chat-favor'].includes(raw.action)) return 'action';
             if (!isOptionalString(raw.resource, 64)) return 'resource';
             if (raw.amount !== undefined && !isPosInt(raw.amount, 1, 10)) return 'amount';
             if (raw.milestone !== undefined && !isPosInt(raw.milestone, 1, 100)) return 'milestone';
+            if (raw.delta !== undefined && (!Number.isInteger(raw.delta) || raw.delta < -20 || raw.delta > 20)) return 'delta';
             return null;
         },
     },
@@ -456,7 +457,7 @@ const OP_SPECS = Object.freeze({
             if (!isNonEmptyString(raw.zoneId, 64)) return 'zoneId';
             if (raw.parentZoneId !== undefined && !isNonEmptyString(raw.parentZoneId, 64)) return 'parentZoneId';
             if (raw.edge !== undefined && !['north', 'south', 'east', 'west', 'down', 'up'].includes(raw.edge)) return 'edge';
-            if (raw.biome !== undefined && !['yard', 'farm', 'wall', 'gate'].includes(raw.biome)) return 'biome';
+            if (raw.biome !== undefined && !['yard', 'farm', 'wall', 'gate', 'scrapyard', 'river', 'substation'].includes(raw.biome)) return 'biome';
             if (!isOptionalString(raw.name, 40)) return 'name';
             if (!isOptionalString(raw.shortName, 16)) return 'shortName';
             if (!isOptionalString(raw.description, 160)) return 'description';

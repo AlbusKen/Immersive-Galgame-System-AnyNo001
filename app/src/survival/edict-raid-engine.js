@@ -352,9 +352,20 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
 
     const outcomeLabel = outcome === 'repelled' ? '击退来袭' : (outcome === 'contested' ? '险守防线' : '防线被破');
     const summaryLine = `第 ${raid.day} 天袭击「${raid.title}」防线结算：${outcomeLabel}（防御 ${defense} vs 威胁 ${strength}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
+    const resLabelMap = {
+        food: '食物',
+        water: '净水',
+        scrap: '废料',
+        wood: '木材',
+        fuel: '燃料',
+        medicine: '药品',
+        meds: '药品',
+        ammo: '弹药',
+        power: '电力',
+    };
     const deltaBits = Object.entries(resourceDeltas || {})
         .filter(([, v]) => Number(v) !== 0)
-        .map(([k, v]) => `${k}${v > 0 ? `+${v}` : v}`);
+        .map(([k, v]) => `${resLabelMap[k] || k}${v > 0 ? `+${v}` : v}`);
     if (moraleDelta) deltaBits.push(`士气${moraleDelta > 0 ? `+${moraleDelta}` : moraleDelta}`);
     appendChronicleEntry(state, {
         id: `chr_raid_${raid.id}`,
@@ -466,10 +477,17 @@ export function applyRaidCombatReport(state, config, op) {
             : []);
     for (const item of rawWounds) {
         const sId = String(item?.survivorId || item?.id || '').trim();
-        const amt = Number(item?.amount ?? item?.damage ?? item?.injury ?? 0);
+        const rawAmt = Number(item?.amount ?? item?.damage ?? item?.injury);
+        const sevFallback = item?.dead ? 100 : (item?.severity === 'heavy' ? 35 : (item?.severity === 'medium' ? 22 : (item?.label ? 14 : 0)));
+        const amt = Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : sevFallback;
         if (!sId || amt <= 0) continue;
         const w = applyWoundToMember(state, sId, amt, `raid-combat:${raid.id}`);
         if (w) {
+            const targetSurv = state.survivors?.byId?.[sId];
+            if (targetSurv && !w.died) {
+                if (!Array.isArray(targetSurv.wounds)) targetSurv.wounds = [];
+                targetSurv.wounds.push({ label: String(item?.label || '袭营战伤'), severity: item?.severity || (amt >= 30 ? 'heavy' : 'minor') });
+            }
             wounds.push(w);
             if (w.died) deaths.push(w.survivorId);
         }
@@ -491,7 +509,7 @@ export function applyRaidCombatReport(state, config, op) {
     const outcomeLabel = outcome === 'repelled' ? '亲战击退' : (outcome === 'contested' ? '苦战稳住' : '亲战失利防线受损');
     const nemNote = nemesisCleared ? `，挫败宿敌「${nemesisCleared}」并额外缴获废铁 +6` : '';
     const summaryLine = `袭击「${raid.title}」亲自迎战战报：${outcomeLabel}${nemNote}（士气 ${moraleDelta >= 0 ? '+' : ''}${moraleDelta}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
-    const resNameMap = { food: '口粮', water: '净水', wood: '木材', scrap: '废铁', meds: '药品', power: '电力' };
+    const resNameMap = { food: '口粮', water: '净水', wood: '木材', scrap: '废铁', meds: '药品', medicine: '药品', power: '电力' };
     const deltaBits = Object.entries(resourceDeltas || {})
         .filter(([, v]) => Number(v) !== 0)
         .map(([k, v]) => `${resNameMap[k] || k}${v > 0 ? `+${v}` : v}`);
