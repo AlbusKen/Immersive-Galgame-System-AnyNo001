@@ -5,12 +5,8 @@ import { COMBAT_IMPACT_FX_STYLE_TEXT } from './combat-impact-fx.js';
 import { COMBAT_CARD_MOTION_STYLE_TEXT } from './combat-card-motion.js';
 import { COMBAT_KO_FALL_STYLE_TEXT } from './combat-ko-fall.js';
 import { COMBAT_LINE_STYLE_TEXT } from './combat-lines.js';
-import { COMBAT_STAGE_FX_STYLE_TEXT } from './combat-stage-fx.js';
 import { COMBAT_ENEMY_ART_STYLE_TEXT } from './combat-enemy-art.js';
-import { COMBAT_PANEL_SKIN_VEIL_STACK, COMBAT_PANEL_SKIN_VEIL_STYLE_TEXT } from './combat-panel-skin-veil.js';
-import { COMBAT_PANEL_LAYOUT_STYLE_TEXT } from './combat-panel-layout.js';
 import { TARGET_PICKER_STYLE_TEXT } from './combat-target-picker.js';
-import { CANVAS_STYLE_TEXT } from './combat-skin-registry.js';
 import { INTIMATE_DUEL_STYLE_TEXT } from './intimate-duel-style.js';
 import { INTIMATE_DUEL_FX_STYLE_TEXT } from './intimate-duel-fx.js';
 import { COMBAT_ENTRY_SKIN_STYLE_TEXT } from './combat-entry-skin-style.js';
@@ -147,8 +143,7 @@ ${C} .igs-combat-lobby-fx{--t:calc(50% + var(--vs) / 2 + var(--l-gap));-webkit-c
 ${C} .igs-combat-lobby-fx .is-ally{clip-path:polygon(0 var(--t),100% var(--t),100% 100%,0 100%);background:linear-gradient(0deg,rgba(242,166,92,.34),rgba(242,196,128,.12) 62%,rgba(242,196,128,.05));}
 ${C} .igs-combat-lobby-fx .is-enemy{clip-path:polygon(0 0,100% 0,100% calc(100% - var(--t)),0 calc(100% - var(--t)));background:linear-gradient(180deg,rgba(10,8,18,.7),rgba(150,26,48,.4) 60%,rgba(120,22,44,.28));}
 ${C} .igs-combat-lobby[data-intro] .igs-combat-lobby-side.is-ally{animation-name:igs-combat-lobby-from-b;}
-${C} .igs-combat-lobby[data-intro] .igs-combat-lobby-side.is-enemy{animation-name:igs-combat-lobby-from-t;}
-${COMBAT_PANEL_SKIN_VEIL_STACK}`;
+${C} .igs-combat-lobby[data-intro] .igs-combat-lobby-side.is-enemy{animation-name:igs-combat-lobby-from-t;}`;
 // 竖向面板（宽于窄屏阈值）：主战者一组与队友居中成一排，手牌单独占下一排；主战者按面板高度放大。
 const PORTRAIT = `${C} .igs-combat-foot{grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "hand" "turn";gap:8px;}
 ${C} .igs-combat-hand{padding-bottom:24px;}
@@ -329,7 +324,7 @@ ${C} .igs-combat-statuses{display:flex;flex-wrap:wrap-reverse;justify-content:fl
 ${C} .igs-combat-statuses span{height:15px;padding:0 5px;border-radius:var(--igs-cb-r-s);background:var(--igs-cb-veil);color:var(--igs-cb-ink-soft);font-size:11px;font-weight:500;line-height:15px;white-space:nowrap;font-variant-numeric:tabular-nums;text-shadow:none;}
 ${C} .igs-combat-statuses b{color:var(--igs-cb-ink);font-weight:700;}
 /* 带注释的状态片与资源项：悬停或点按弹出 .igs-combat-scale-tip；外层容器不接收指针，这里单独打开。 */
-${C} :is(.igs-combat-statuses,.igs-cx-canvas) [data-status][data-scale-tip],${C} .cx-res[data-scale-tip]{pointer-events:auto;cursor:help;}
+${C} .igs-combat-statuses [data-status][data-scale-tip],${C} .cx-res[data-scale-tip]{pointer-events:auto;cursor:help;}
 /* 规则 v5 主战者资源条：我方一排末尾独占一行、居中；每项为深色小底加图形与数值，无描边。法珠 16px 一颗，10 槽约 178px，竖屏 320px 宽仍放得下。 */
 ${C} .igs-combat-hero:has(>.igs-combat-res){flex-wrap:wrap;row-gap:6px;}
 ${C} .igs-combat-hero>.igs-combat-res{order:9;flex:0 0 100%;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px 6px;min-width:0;}
@@ -358,12 +353,6 @@ ${C} .cx-pips i{width:5px;height:9px;border-radius:1px;background:rgba(255,255,2
 ${C} .cx-pips i.is-on{background:currentColor;}
 ${C} .cx-res-hp{position:relative;width:40px;height:5px;border-radius:1px;background:rgba(255,255,255,.14);overflow:hidden;transform:skewX(-14deg);}
 ${C} .cx-res-hp i{position:absolute;left:0;top:0;bottom:0;width:var(--p,0%);background:currentColor;}
-/* 画布皮肤：资源行复用皮肤自己的状态片（.chips / .chip），颜色与底色随皮肤；主战者信息区只有 112–196px 宽，法珠缩到 12px 并在片内换行，10 槽排两行。 */
-${C} #igs-cx-canvas .cx-res-row{flex-wrap:wrap;}
-${C} #igs-cx-canvas .cx-res-row>.cx-res[data-res="orbs"]{height:auto;max-width:100%;flex-wrap:wrap;}
-${C} #igs-cx-canvas .cx-res-row .cx-orbs{flex:1 1 auto;min-width:0;justify-content:flex-start;}
-${C} #igs-cx-canvas .cx-res-row .cx-orb{width:12px;height:12px;}
-${C} #igs-cx-canvas .cx-res-row .cx-res-ico{width:11px;height:11px;}
 
 ${C} .igs-combat-intent{--it:var(--igs-cb-warm);position:relative;z-index:1;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:0 4px;align-self:center;box-sizing:border-box;width:max-content;max-width:calc(100% + var(--e-gap,0px) - 4px);min-height:24px;margin-bottom:-4px;padding:2px 8px;border-radius:var(--igs-cb-r-m);background:var(--igs-cb-veil);color:var(--igs-cb-ink-soft);font-size:12px;font-weight:600;letter-spacing:.04em;line-height:1.25;text-align:center;box-shadow:0 6px 14px -8px rgba(0,0,0,.7);}
 ${C} .igs-combat-intent:is([data-intent^="attack"],[data-intent="explode"]){--it:var(--igs-cb-attack);}
@@ -618,9 +607,8 @@ ${C} .igs-combat-card:is(.is-selected,.is-chosen){box-shadow:0 0 0 2px var(--igs
 ${C} .igs-combat-card.is-disabled{opacity:.5;}
 /* 炉石式拖牌：手牌不让给浏览器平移手势；拖动中原牌隐藏，影子卡（演出层 .is-held）跟随指针并放大，停在可承受的单位上时缩小示意松手即打出。 */
 ${C} .igs-combat-hand .igs-combat-card{touch-action:none;}
-/* 画布皮肤的手牌、特性圆球与出牌影子同样不让给浏览器平移手势；面板与画布及内嵌宿主滚动容器不把滚动传给页面。 */
-${C} :is(.cx-hand [data-combat-act="card"],.cx-trait[data-combat-act="hero-skill"],.igs-cx-ghost,.igs-cx-ghost *){touch-action:none;}
-${C},${C} #igs-cx-canvas{overscroll-behavior:contain;}
+/* 面板与内嵌宿主滚动容器不把滚动传给页面。 */
+${C}{overscroll-behavior:contain;}
 [data-igs-embedded-host="1"]:has(#igs-overlay[data-igs-combat-open]){overscroll-behavior:contain;}
 ${C} .igs-combat-card.is-lifted{opacity:0;}
 ${C}[data-igs-combat-dragging],${C}[data-igs-combat-dragging] *{cursor:grabbing;}
@@ -636,14 +624,12 @@ ${C} .igs-combat-card-type::before{content:"";width:6px;height:6px;border-radius
 ${C} .igs-combat-card-text{font-size:11.5px;line-height:1.45;color:var(--igs-cb-ink-soft);}
 ${C} .igs-combat-card-text .igs-scale-up{color:#5fd0b8;font-weight:600;}
 ${C} .igs-combat-card-text .igs-scale-down{color:var(--igs-cb-ink-faint);}
-${C} .igs-cx-canvas .card .igs-scale-up{color:var(--jade,var(--acc,var(--igs-cb-accent)));font-weight:600;}
-${C} .igs-cx-canvas .card .igs-scale-down{color:var(--dim,var(--igs-cb-ink-faint));}
 /* v4 关键字（不能打出、固有、虚无、临时、被丢弃时）单独成行排在效果前；减费的费用球转青绿；临时牌略降饱和度，与正常手牌区分（不加描边）。 */
 ${C} .igs-combat-card-kw{display:block;color:var(--igs-cb-ink);font-weight:600;}
 ${C} .igs-combat-card-cost.is-down{background:#5fd0b8;}
 ${C} .igs-combat-card.is-temp{filter:saturate(.55);}
 /* 带加成 / 减益的数字：虚下划线提示可点；点开的详情浮在面板根节点上（.igs-combat-scale-tip，坐标由面板写入 --tip-x / --tip-y，上方放不下时 data-below 放到数字下方）。 */
-${C} :is(.igs-combat-card-text,.igs-cx-canvas .card) [data-scale-tip]{cursor:help;text-decoration:underline dotted;text-decoration-thickness:1px;text-underline-offset:2px;}
+${C} .igs-combat-card-text [data-scale-tip]{cursor:help;text-decoration:underline dotted;text-decoration-thickness:1px;text-underline-offset:2px;}
 ${C}>.igs-combat-scale-tip{position:absolute;left:var(--tip-x,50%);top:var(--tip-y,50%);z-index:6;translate:-50% calc(-100% - 8px);max-width:min(240px,calc(100% - 16px));padding:6px 10px;box-sizing:border-box;border-radius:var(--igs-cb-r-m);background:${igsUiSurface(IGS_UI_THICKNESS.thick)};color:var(--igs-cb-ink);font-size:12px;line-height:1.5;letter-spacing:.04em;white-space:pre-line;font-variant-numeric:tabular-nums;pointer-events:none;box-shadow:0 10px 24px -10px rgba(0,0,0,.8),${IGS_UI_EDGE_NIGHT};}
 ${C}>.igs-combat-scale-tip[data-below]{translate:-50% 8px;}
 /* 人物特性详情：名称与稀有度（固有为暖色）、主动的能量与次数或被动的触发时机、效果、来历。 */
@@ -808,7 +794,6 @@ ${SCALE_NARROW}}
 @media (prefers-reduced-motion:reduce){${C} .igs-combat-hp-track i,${C} .igs-combat-card,${C} .igs-combat-trait-orb,${C} .igs-combat-ctl-fx,${C} .igs-combat-ctl-fx::after{transition:none;animation:none!important;}}
 ${AWAKEN_FX}
 ${COMBAT_CUTIN_STYLE_TEXT}
-${COMBAT_STAGE_FX_STYLE_TEXT}
 ${COMBAT_HIT_STYLE_TEXT}
 ${COMBAT_CARD_MOTION_STYLE_TEXT}
 ${COMBAT_KO_FALL_STYLE_TEXT}
@@ -834,10 +819,9 @@ ${C} .igs-challenge-history-row small{color:var(--igs-cb-ink-faint);}
 #igs-overlay[data-igs-combat-open] #igs-stage-motion[data-igs-cg] #igs-bg{background-image:var(--igs-combat-backdrop,none)!important;background-size:cover!important;}
 #igs-combat-entry .igs-combat-entry-btn,#igs-combat-resume .igs-combat-entry-btn{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:min(200px,70vw);padding:8px 40px 9px;border:0;background:linear-gradient(90deg,transparent,rgba(${N},.72) 20%,rgba(${N},.72) 80%,transparent);color:${IGS_UI_INK.primary};font:inherit;cursor:pointer;text-shadow:0 1px 4px rgba(0,0,0,.75);}
 #igs-combat-entry .igs-combat-entry-btn:focus-visible,#igs-combat-resume .igs-combat-entry-btn:focus-visible{outline:2px solid ${IGS_UI_WARM};outline-offset:2px;}
-${COMBAT_PANEL_SKIN_VEIL_STYLE_TEXT}
 ${COMBAT_ENTRY_SKIN_STYLE_TEXT}
-${COMBAT_PANEL_LAYOUT_STYLE_TEXT}
-${CANVAS_STYLE_TEXT}
+/* 卡面插槽（数值、单位、同名张数、关键字全称、加成明细）：初始方案不显示。 */
+${C} :is(.igs-combat-card-value,.igs-combat-card-unit,.igs-combat-card-stack,.igs-combat-card-kwfull,.igs-combat-card-bonus){display:none;}
 ${P} .igs-combat-loot-detail{--loot-detail-bg:rgba(17,22,29,.36);--loot-detail-ink:var(--igs-cb-ink);--loot-detail-soft:var(--igs-cb-ink-soft);position:absolute;z-index:5;left:var(--loot-detail-left,0px);top:var(--loot-detail-top,0px);width:var(--loot-detail-width,420px);max-width:calc(100% - 16px);max-height:var(--loot-detail-height,260px);box-sizing:border-box;display:flex;flex-direction:column;gap:12px;padding:14px 18px;border:0;border-radius:var(--igs-cb-r-m);background:var(--loot-detail-bg);color:var(--loot-detail-ink);box-shadow:none;-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);text-align:center;pointer-events:auto;visibility:hidden;overflow:auto;}
 ${P} .igs-combat-loot-detail[data-positioned]{visibility:visible;}
 ${P} .igs-combat-loot-detail-text{display:flex;flex-direction:column;align-items:center;gap:8px;min-height:0;overflow:auto;}
@@ -849,16 +833,13 @@ ${P} .igs-combat-loot-detail-origin{color:var(--loot-detail-soft);font-size:12px
 ${P} .igs-combat-loot-detail-tools{flex:none;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;}
 ${P} .igs-combat-loot-detail-tools .igs-combat-btn{flex:none;width:auto;min-width:64px;min-height:32px;height:auto;padding:7px 16px;background:var(--loot-detail-button,rgba(255,255,255,.09));color:var(--loot-detail-ink);font-size:13px;line-height:1.3;letter-spacing:0;}
 ${P} .igs-combat-loot-detail-tools .igs-combat-btn.is-primary{background:var(--loot-detail-action,#e9e3d6);color:var(--loot-detail-action-ink,#192128);}
-${P} .igs-combat-loot-detail[data-skin^="soft-"]{--loot-detail-bg:rgba(255,250,240,.48);--loot-detail-ink:#263841;--loot-detail-soft:#526568;--loot-detail-button:rgba(61,91,87,.1);--loot-detail-action:#b8d9cd;--loot-detail-action-ink:#263841;}
-${P} .igs-combat-loot-detail[data-skin="ink"]{--loot-detail-bg:rgba(18,20,22,.36);--loot-detail-ink:#ece7dd;--loot-detail-soft:#9aa6a1;--loot-detail-action:#b8402e;--loot-detail-action-ink:#f3ead8;border-radius:3px;font-family:var(--font-song);}
-${P} .igs-combat-loot-detail[data-skin="mystic"]{--loot-detail-bg:rgba(15,16,21,.36);--loot-detail-ink:#ebe7da;--loot-detail-soft:#a8a595;--loot-detail-action:#e3d49c;}
 ${COMBAT_POWER_STYLE_TEXT}
-${C} :is(.igs-combat-unit,.cx-unit)[data-swap="out"]{animation:igs-combat-swap-out 520ms var(--igs-cb-ease) var(--swap-t,0ms) both;pointer-events:none;}
-${C} :is(.igs-combat-unit,.cx-unit)[data-swap="in"]{animation:igs-combat-swap-in 620ms cubic-bezier(.2,.9,.25,1.15) var(--swap-t,0ms) both;}
+${C} .igs-combat-unit[data-swap="out"]{animation:igs-combat-swap-out 520ms var(--igs-cb-ease) var(--swap-t,0ms) both;pointer-events:none;}
+${C} .igs-combat-unit[data-swap="in"]{animation:igs-combat-swap-in 620ms cubic-bezier(.2,.9,.25,1.15) var(--swap-t,0ms) both;}
 @keyframes igs-combat-swap-out{0%{opacity:.4;translate:0 0;}100%{opacity:0;translate:0 18%;}}
 @keyframes igs-combat-swap-in{0%{opacity:0;translate:40% 0;}60%{opacity:1;translate:-4% 0;}100%{opacity:1;translate:0 0;}}
-${C}[data-igs-combat-reduced] :is(.igs-combat-unit,.cx-unit)[data-swap],#igs-overlay[data-igs-quality="low"] ${C} :is(.igs-combat-unit,.cx-unit)[data-swap]{animation:none;}
-@media(prefers-reduced-motion:reduce){${C} :is(.igs-combat-unit,.cx-unit)[data-swap]{animation:none;}}
+${C}[data-igs-combat-reduced] .igs-combat-unit[data-swap],#igs-overlay[data-igs-quality="low"] ${C} .igs-combat-unit[data-swap]{animation:none;}
+@media(prefers-reduced-motion:reduce){${C} .igs-combat-unit[data-swap]{animation:none;}}
 ${TARGET_PICKER_STYLE_TEXT}
 ${INTIMATE_DUEL_STYLE_TEXT}
 ${INTIMATE_DUEL_FX_STYLE_TEXT}

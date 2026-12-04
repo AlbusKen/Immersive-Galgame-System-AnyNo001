@@ -1,5 +1,5 @@
-// 规则 v5 主战者资源条（法珠与专注、心境与乐势、圣辉、锻造、随从）：初始方案与九套画布皮肤共用这份标记。
-// 每项是图形加数值，名称与机制说明在 data-scale-tip（悬停或点按弹出）与 aria-label；外壳类由调用方传入（画布皮肤传自己的状态片类），底色、字号与颜色随皮肤。
+// 规则 v5 主战者资源条（法珠与专注、心境与乐势、圣辉、锻造、随从）：初始方案使用这份标记。
+// 每项是图形加数值，名称与机制说明在 data-scale-tip（悬停或点按弹出）与 aria-label；外壳类由调用方传入，底色、字号与颜色随面板样式。
 import { esc } from './reader-value-utils.js';
 import { RESOURCE_TIPS } from './combat-status-tips.js';
 

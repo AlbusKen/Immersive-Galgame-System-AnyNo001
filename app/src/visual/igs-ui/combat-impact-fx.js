@@ -1,5 +1,5 @@
 // 战斗核心打击感与主题光栅特效演出（伤害命中、破盾爆碎、卡肉顿帧、增益 Buff / 减益 Debuff、血条延迟残影）：
-// 全面去除卡通化与手绘 SVG 几何图形，改为按 10 套皮肤主题模型驱动的写实/绘本/水墨/赛博/星秘/水彩/暗黑透明通道光栅美术纹理（RGBA Alpha WebP，深/浅底皮肤零黑框融合）。
+// 全面去除卡通化与手绘 SVG 几何图形，改为按初始方案主题模型驱动的透明通道光栅美术纹理（RGBA Alpha WebP，零黑框融合）。
 // 纯视觉演出，只挂载临时演出节点与属性，不改任何战斗数值或重放结果；自动适配 1x/2x 倍速、低画质与减少动态效果。
 import { resolveVfxTheme, vfxTextureUrl } from './combat-vfx-themes.js';
 
@@ -25,20 +25,19 @@ const ELEMENT_FILTERS = Object.freeze({
 });
 
 const C = '#igs-combat-panel';
-const S_UNIT = `${C} :is(.igs-combat-unit,.cx-unit)`;
+const S_UNIT = `${C} .igs-combat-unit`;
 const S_PORTRAIT = `:is(.igs-combat-portrait,.art,.face,.mface)`;
 
 export const COMBAT_IMPACT_FX_STYLE_TEXT = `
-/* 1. 全皮肤（含九套画布皮肤）卡肉顿帧（Hitstop）与高反差电影命中白闪帧 */
-${C}[data-igs-combat-hold] :is(.igs-combat-unit,.cx-unit)[data-igs-combat-react] ${S_PORTRAIT},
-${C}[data-igs-combat-hold] .igs-hx-canvas *,
+/* 1. 卡肉顿帧（Hitstop）与高反差电影命中白闪帧 */
+${C}[data-igs-combat-hold] .igs-combat-unit[data-igs-combat-react] ${S_PORTRAIT},
 ${C}[data-igs-combat-hold] .igs-impact-burst,
 ${C}[data-igs-combat-hold] .igs-impact-burst *,
 ${C}[data-igs-combat-hold] .igs-shield-break,
 ${C}[data-igs-combat-hold] .igs-shield-break *,
 ${C}[data-igs-combat-hold] .igs-combat-heavy-burst *,
 ${C}[data-igs-combat-hold] .igs-combat-rarity-fx *{animation-play-state:paused !important;}
-${C}[data-igs-combat-hold] :is(.igs-combat-unit,.cx-unit):is([data-igs-combat-react="hit"],[data-igs-combat-react="heavy"]) ${S_PORTRAIT}{filter:brightness(2.45) contrast(1.32) saturate(.22) !important;}
+${C}[data-igs-combat-hold] .igs-combat-unit:is([data-igs-combat-react="hit"],[data-igs-combat-react="heavy"]) ${S_PORTRAIT}{filter:brightness(2.45) contrast(1.32) saturate(.22) !important;}
 
 /* 2. 重击 / 巨创 / 击倒 / 主角受创的电影感暗角闪震 */
 ${C}::after{content:"";position:absolute;inset:0;z-index:26;pointer-events:none;opacity:0;}
@@ -47,12 +46,6 @@ ${C}[${COMBAT_IMPACT_VIGNETTE_ATTR}="massive"]::after{background:radial-gradient
 ${C}[${COMBAT_IMPACT_VIGNETTE_ATTR}="ko"]::after{background:radial-gradient(ellipse at center,rgba(255,252,240,.24) 0%,transparent 44%,rgba(245,112,62,.36) 82%,rgba(8,6,10,.64) 100%);animation:igs-vignette-pop 580ms cubic-bezier(.15,.85,.3,1) both;}
 ${C}[${COMBAT_IMPACT_VIGNETTE_ATTR}="hurt"]::after{background:radial-gradient(ellipse at center,transparent 50%,rgba(220,42,54,.32) 86%,rgba(140,10,20,.54) 100%);animation:igs-vignette-pop 420ms ease-out both;}
 @keyframes igs-vignette-pop{0%{opacity:0;}14%{opacity:1;}100%{opacity:0;}}
-
-/* 3. 全画布皮肤血条延迟掉血白金残影 */
-${C} .cx-hp{position:relative;overflow:hidden;}
-${C} .cx-hp::before{content:"";position:absolute;left:0;top:0;bottom:0;z-index:0;width:var(--igs-combat-hp,100%);background:linear-gradient(90deg,rgba(255,248,228,.88),rgba(255,198,122,.7));transition:width .58s cubic-bezier(.22,1,.36,1) .28s;pointer-events:none;}
-${C} .cx-hp>i{position:relative;z-index:1;transition:width .16s cubic-bezier(.2,.8,.3,1) !important;}
-${C} .cx-hp>:not(i){position:relative;z-index:2;}
 
 /* 4. 全皮肤受击挤压回弹、格挡弹震、治疗上扬、增益光提、减益下沉、中毒震颤 */
 ${S_UNIT}[data-igs-combat-react="hit"] ${S_PORTRAIT}{animation:igs-react-hit 360ms cubic-bezier(.24,1.35,.42,1) both !important;}
@@ -105,10 +98,6 @@ ${C} .igs-impact-burst.is-ko .vfx-tex.is-main{animation:igs-tex-ko var(--life) c
 ${C} .igs-impact-burst.is-ko .vfx-tex.is-sub{animation:igs-tex-slash var(--life) cubic-bezier(.12,.88,.24,1) both;}
 ${C} .igs-impact-burst .vfx-tex.is-bolt{animation:igs-tex-bolt calc(var(--life) * .82) cubic-bezier(.12,.9,.25,1) both;}
 
-/* 主题特色动势微调（水墨晕染、科技电弧闪频、漫画硬切、星秘缓旋、柔粉轻漾） */
-${C}[data-igs-combat-skin="ink"] .igs-impact-burst.is-slash .vfx-tex.is-main{animation-timing-function:cubic-bezier(.18,.92,.28,1);}
-${C}[data-igs-combat-skin="tech"] .igs-impact-burst .vfx-tex.is-main{animation-timing-function:cubic-bezier(.08,.94,.2,1);}
-${C}[data-igs-combat-skin="mystic"] .igs-impact-burst.is-arcane .vfx-tex.is-main{animation-name:igs-tex-astral;}
 
 @keyframes igs-tex-slash{0%{opacity:0;transform:rotate(var(--ang,0deg)) scaleX(var(--flip,1)) scale(.42) translate(-18%,14%);}15%{opacity:1;transform:rotate(var(--ang,0deg)) scaleX(var(--flip,1)) scale(1.06) translate(2%,-2%);}44%{opacity:.95;transform:rotate(calc(var(--ang,0deg) + 4deg)) scaleX(var(--flip,1)) scale(1.14) translate(5%,-4%);}100%{opacity:0;transform:rotate(calc(var(--ang,0deg) + 9deg)) scaleX(var(--flip,1)) scale(1.24) translate(8%,-7%);}}
 @keyframes igs-tex-burst{0%{opacity:0;transform:rotate(var(--ang,0deg)) scale(.32);}14%{opacity:1;transform:rotate(var(--ang,0deg)) scale(1.05);}48%{opacity:.9;transform:rotate(calc(var(--ang,0deg) + 6deg)) scale(1.16);}100%{opacity:0;transform:rotate(calc(var(--ang,0deg) + 14deg)) scale(1.34);}}
@@ -161,7 +150,6 @@ ${C} .igs-status-fx.is-debuff .st-dust{animation-name:igs-st-dust-down;}
 @keyframes igs-st-dust-down{0%{opacity:0;transform:translateY(-14px) scale(.5);}24%{opacity:.92;transform:translateY(6px) scale(1);}100%{opacity:0;transform:translateY(52px) scale(.2);}}
 
 /* 9. 压制旧版手绘尖刺 SVG 命中光（由主题光栅纹理接管，彻底消除卡通尖刺感） */
-${C} .igs-hx-canvas .hx-hitfx .hx-fxlight{display:none !important;}
 ${C} .igs-combat-rarity-fx.is-hit .igs-combat-strike{display:none !important;}
 ${C} .igs-combat-heavy-burst .igs-combat-heavy-spark{display:none !important;}
 
@@ -178,7 +166,6 @@ ${C}[data-igs-combat-reduced]::after,
 @media(prefers-reduced-motion:reduce){
   ${C} .igs-impact-burst,${C} .igs-shield-break,${C} .igs-status-fx,${C}::after{display:none !important;}
   ${S_UNIT}[data-igs-combat-react] ${S_PORTRAIT}{animation:none !important;}
-  ${C} .cx-hp::before{transition:none !important;}
 }
 `;
 

@@ -36,12 +36,9 @@ export function applyHitMarks(entry, marks) {
 export function paintUnitHp(unitEl, entry) {
     if (!unitEl || !entry) return;
     const pct = entry.maxHp ? Math.round((entry.hp / entry.maxHp) * 100) : 0;
-    unitEl.querySelector?.(':is(.igs-combat-hp,.cx-hp)')?.style?.setProperty?.('--igs-combat-hp', `${pct}%`);
-    const value = unitEl.querySelector?.(':is(.igs-combat-hp-value,.cx-hp-value)');
+    unitEl.querySelector?.('.igs-combat-hp')?.style?.setProperty?.('--igs-combat-hp', `${pct}%`);
+    const value = unitEl.querySelector?.('.igs-combat-hp-value');
     if (value) value.textContent = `${entry.hp}/${entry.maxHp}`;
-    // 我方头像旁的「当前/上限」把当前值单独包在 <b class="cx-hp-cur"> 里，只改当前值。
-    const cur = unitEl.querySelector?.('.cx-hp-cur');
-    if (cur) cur.textContent = String(entry.hp);
     toggleClass(unitEl, 'is-down', !entry.alive);
 }
 
@@ -62,7 +59,7 @@ const FLOAT_TEXT = Object.freeze({
 });
 
 // 飘字：每条变化一个 span，挂在单位块里、立绘上方，按序号错开上浮（--i）并微幅横向散开（--dx）；击倒也写在受击单位上。返回挂上的节点。
-export function showHitFloats(doc, unitEl, marks, { reduced = false, schedule, rarity, fresh = false, heavy = 0, hitIndex = 0 } = {}) {
+export function showHitFloats(doc, unitEl, marks, { reduced = false, schedule, rarity, heavy = 0, hitIndex = 0 } = {}) {
     if (!unitEl || !doc?.createElement) return [];
     const nodes = [];
     for (const m of marks || []) {
@@ -71,9 +68,8 @@ export function showHitFloats(doc, unitEl, marks, { reduced = false, schedule, r
         const el = doc.createElement('span');
         const isPoisonDmg = m.kind === 'damage' && m.damageKind === 'poison';
         const statusCls = (m.kind === 'buff' || m.kind === 'debuff') && m.status ? ` is-status-${m.status}` : '';
-        // fresh（九套画布皮肤）：格挡类飘字借设计稿「+N 格挡」的蓝字黑描边样式（hx-gainfx）。
         // heavy（对敌大伤害档，见 heavyHitRank）：掉血飘字加 is-heavy-1 / is-heavy-2，放大并砸落。
-        el.className = `igs-combat-float is-${m.kind}${isPoisonDmg ? ' is-poison' : ''}${statusCls}${reduced ? ' is-reduced' : ''}${fresh && (m.kind === 'block' || m.kind === 'guard') ? ' hx-gainfx' : ''}${m.kind === 'damage' && !isPoisonDmg && heavy ? ` is-heavy-${heavy}` : ''}`;
+        el.className = `igs-combat-float is-${m.kind}${isPoisonDmg ? ' is-poison' : ''}${statusCls}${reduced ? ' is-reduced' : ''}${m.kind === 'damage' && !isPoisonDmg && heavy ? ` is-heavy-${heavy}` : ''}`;
         el.setAttribute?.('aria-hidden', 'true');
         el.style?.setProperty?.('--i', String(nodes.length));
         const spreadIdx = hitIndex + nodes.length;
@@ -153,9 +149,7 @@ export function showHeavyBurst(doc, unitEl, rank, { reduced = false, low = false
 
 // 出牌飞行卡：手牌的影子从原位飞向目标并缩小淡出，挂在面板演出层（.igs-combat-fx，绝对定位）。
 // from / to 为视口矩形；舞台量不到尺寸或不支持 WAAPI 时不飞，返回 0（命中照常立即落下）。
-// dash（九套画布皮肤，照搬设计稿 fx3 play）：先在原位停 hold 毫秒（牌亮起蓄力，hold 内由面板放横幅与蓄力），再微微后撤、沿直线冲向目标，带一道速度光痕（onDash 回调）；
-// gentle 为落在己方的牌（格挡 / 治疗）：直接缩小飞向头像，不后撤不转。返回总时长（含 hold）。
-export function launchCardGhost(stage, ghost, from, to, { ms = COMBAT_CARD_FLY_MS, schedule, rarity, dash = null } = {}) {
+export function launchCardGhost(stage, ghost, from, to, { ms = COMBAT_CARD_FLY_MS, schedule, rarity } = {}) {
     const base = stage?.getBoundingClientRect?.();
     if (!stage || !ghost || !base || !from?.width || !to?.width || typeof ghost.animate !== 'function') return 0;
     const dx = Math.round((to.left + to.width / 2) - (from.left + from.width / 2));
@@ -171,31 +165,6 @@ export function launchCardGhost(stage, ghost, from, to, { ms = COMBAT_CARD_FLY_M
         ghost.style?.setProperty('--rar', rarity.color);
     }
     const later = typeof schedule === 'function' ? schedule : (f, t) => setTimeout(f, t);
-    if (dash) {
-        const hold = Math.max(0, Math.round(dash.hold || 0));
-        const run = dash.gentle ? 260 : 300;
-        const total = hold + run;
-        const at = (t) => (total ? t / total : 0);
-        let frames;
-        if (dash.gentle) {
-            frames = [{ transform: 'none', offset: 0 }];
-            if (hold) frames.push({ transform: 'none', offset: at(hold) });
-            frames.push({ transform: `translate(${dx}px,${dy}px) scale(.35)`, opacity: 0.3, offset: 1 });
-            frames[hold ? 1 : 0].easing = 'cubic-bezier(.7,0,1,.5)';
-        } else {
-            const rot = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
-            frames = [{ transform: 'none', offset: 0 }];
-            if (hold) frames.push({ transform: 'none', offset: at(hold) });
-            frames.push({ transform: `translate(${-dx * 0.05}px,${-dy * 0.05}px) rotate(${rot * 0.15}deg) scale(1.08)`, offset: at(hold + run * 0.35), easing: 'cubic-bezier(.7,0,1,.5)' });
-            frames.push({ transform: `translate(${dx}px,${dy}px) rotate(${rot * 0.15}deg) scale(.5)`, opacity: 0.4, offset: 1 });
-        }
-        try { ghost.animate(frames, { duration: total, fill: 'forwards' }); } catch (error) { ghost.remove?.(); return 0; }
-        const card = hold ? (ghost.querySelector?.('.card') || ghost) : null;
-        if (card) { card.classList?.add('hx-charging'); later(() => card.classList?.remove('hx-charging'), hold); }
-        if (typeof dash.onDash === 'function') later(() => dash.onDash(), hold);
-        later(() => ghost.remove?.(), total);
-        return total;
-    }
     try {
         ghost.animate([
             { transform: 'translate(0px,0px) scale(1) rotate(0deg)', opacity: 1 },

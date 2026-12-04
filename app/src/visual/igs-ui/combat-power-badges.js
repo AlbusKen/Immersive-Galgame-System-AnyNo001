@@ -20,8 +20,4 @@ export const COMBAT_POWER_STYLE_TEXT = `
 #igs-combat-panel .igs-combat-power-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 #igs-combat-panel .igs-combat-power>b{flex:none;font-variant-numeric:tabular-nums;}
 #igs-combat-panel .igs-combat-powers.is-compact{display:inline-flex;vertical-align:middle;}
-#igs-combat-panel .igs-cx-canvas .igs-combat-power{background:var(--paper,var(--plate,var(--igs-cb-veil)));color:var(--text,var(--igs-cb-ink));border-radius:2px;}
-#igs-combat-panel .igs-cx-canvas .igs-combat-power>svg{color:var(--acc,var(--gold-hi,currentColor));}
-#igs-combat-panel .igs-cx-canvas .chips:has(.igs-combat-powers){flex-wrap:wrap;}
-#igs-combat-panel .igs-cx-canvas .mate>.igs-combat-powers{position:absolute;right:0;top:0;}
 `;

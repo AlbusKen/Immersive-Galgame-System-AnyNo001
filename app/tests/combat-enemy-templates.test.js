@@ -6375,14 +6375,13 @@ describe('敌人意图显示与实伤对账', () => {
         assert.deepEqual(describeIntent(changed, 'foe').attacks, [{ damage: 8, hits: 2, target: 'enemy' }]);
     });
 
-    it('默认与九套画布皮肤均显示每段×段数和并列图标；未知意图不泄漏攻击数字', async () => {
+    it('初始方案显示每段×段数和并列图标；未知意图不泄漏攻击数字', async () => {
         const { JSDOM } = await import('jsdom');
         const { battleView } = await import('../src/visual/igs-ui/combat-panel-model.js');
         const { renderCombatPanelHtml } = await import('../src/visual/igs-ui/combat-panel-render.js');
-        const { CANVAS_BATTLE } = await import('../src/visual/igs-ui/combat-skin-registry.js');
         const battle = fromSource([{ op: 'damage', amount: 6, hits: 3, target: 'enemy' }, { op: 'block', amount: 5, target: 'self' }]);
         const view = battleView(battle.state);
-        for (const skin of ['initial', ...Object.keys(CANVAS_BATTLE)]) {
+        for (const skin of ['initial']) {
             const dom = new JSDOM(renderCombatPanelHtml({ status: 'battle', battle: view, skin, orient: 'port' }));
             const intent = dom.window.document.querySelector('[data-intent="attack"]');
             assert.ok(intent, skin);

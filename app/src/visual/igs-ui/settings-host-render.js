@@ -61,7 +61,7 @@ import { COMBAT_COOLDOWN_CHOICES, COMBAT_FREQUENCIES, defaultCombatRuleText } fr
 import { ensureEnemyAtlas, renderCombatEnemyAtlasField } from './combat-enemy-atlas.js';
 import { renderCombatEnemySprites } from './combat-enemy-sprites.js';
 import {
-    COMBAT_KIND_LABELS, COMBAT_PANEL_SKINS, COMBAT_PANEL_SKIN_LABELS, COMBAT_FREQUENCY_LABELS, DAILY_COOLDOWN_CHOICES, DAILY_STAKES, DAILY_STAKE_LABELS,
+    COMBAT_KIND_LABELS, COMBAT_FREQUENCY_LABELS, DAILY_COOLDOWN_CHOICES, DAILY_STAKES, DAILY_STAKE_LABELS,
     BATTLE_MODES, BATTLE_MODE_LABELS, BATTLE_MODE_PATH, battleModeOf, normalizeCombatExpansionSettings,
 } from './combat-settings.js';
 import { INTIMATE_POSITIONS, INTIMATE_POSITION_LABELS } from '../../scene/intimate-duel.js';
@@ -256,8 +256,7 @@ export function createSettingsRenderer({ normalizeUnifiedSettings, options, rere
                     const creatureOn = normalizeCreatureDisplaySettings(reader && reader.creatureDisplay).enabled;
                     const autoProfile = normalizeAutoIllustrationSettings(bridge.autoIllustration).assets.creatureAutoProfile;
                     return {
-                        combatFields: field(`${p}.kind`, '对决类型', segmentedInput(`${p}.kind`, cx.kind, Object.entries(COMBAT_KIND_LABELS), '对决类型'))
-                            + field(`${p}.skin`, '面板皮肤', selectInput(`${p}.skin`, cx.skin, COMBAT_PANEL_SKINS.map((k) => [k, COMBAT_PANEL_SKIN_LABELS[k]]))),
+                        combatFields: field(`${p}.kind`, '对决类型', segmentedInput(`${p}.kind`, cx.kind, Object.entries(COMBAT_KIND_LABELS), '对决类型')),
                         combatPaceFields: (fight ? field(`${p}.frequency`, '战斗频率', segmentedInput(`${p}.frequency`, cx.frequency, COMBAT_FREQUENCIES.map((k) => [k, COMBAT_FREQUENCY_LABELS[k]]), '战斗频率'))
                             + field(`${p}.cooldownFloors`, '战斗间隔', selectInput(`${p}.cooldownFloors`, cx.cooldownFloors, COMBAT_COOLDOWN_CHOICES.map((n) => [n, n ? `${n}楼` : '不限']))) : '')
                             + (daily ? field(`${p}.daily.frequency`, '挑战频率', segmentedInput(`${p}.daily.frequency`, cx.daily.frequency, COMBAT_FREQUENCIES.map((k) => [k, COMBAT_FREQUENCY_LABELS[k]]), '挑战频率'))

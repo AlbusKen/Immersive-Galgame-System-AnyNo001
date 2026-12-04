@@ -509,6 +509,13 @@ projects/Immersive Galgame System/
 
 ## 更新日志
 
+### 未发布 - 战斗面板皮肤收敛为初始方案（未升版本号）
+
+- 战斗面板只保留初始方案 `initial`，设置页移除皮肤选择；旧存档里的 `veil`、`comic`、`ink`、`tech`、`mystic`、`soft-a`、`soft-c`、`dark-a`、`dark-b` 及空值、未知值由 `normalizeCombatExpansionSettings`、面板 `skinOf` 与生存宿主 `resolveCombatSkin` 静默回退 `initial`。
+- 删除九套画布皮肤的模块、概念样式、结算皮肤、画布注册与布局（`combat-skin-*`、`combat-result-*` 皮肤文件、`combat-skin-registry.js`、`combat-skin-canvas.js`、`combat-panel-layout.js`、`combat-panel-skin-veil.js`、`combat-stage-fx*.js`、`combat-hit-fx-skin*.js`）及 `app/assets/combat-vfx/` 下 `comic`、`dark`、`ink`、`mystic`、`soft`、`tech` 素材目录；`initial` 仍取 `veil` 素材包，保留 `veil/` 与 `common/` 共 8 张。
+- 面板、渲染、样式、命中特效、抽弃牌动画、目标选择、击倒与威势徽章去掉画布分支；`measureCardBox` 改按 `offsetWidth` / `offsetHeight` 与包围盒中心测量，`resolveVfxTheme` 回退 `initial`。`igs-ui/CONTRACT.md` 同步。
+- 定向回归：`combat-feedback`、`survival-combat-frontend`、`combat-enemy-templates` 共 309 项通过。
+
 ### v0.36.74 - 场景继承、等待过场与检查清单精简
 
 - 汇入场景标签可选在场名单、换场景立绘严格／智能／宽松档、旁白感知与代词焦点，以及同屏临时座位；旧三栏、四栏场景写法兼容，已保存提示词保持原样。

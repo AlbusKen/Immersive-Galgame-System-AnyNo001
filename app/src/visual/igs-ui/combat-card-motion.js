@@ -1,6 +1,6 @@
-// 战斗面板抽卡与弃卡动画（参考杀戮尖塔 2 弧线甩牌与弹性落位）及复用各皮肤原位「抽牌 / 弃牌」文字的左右分置与点击查看牌堆：
-// 纯视觉演出，只挂在面板演出层（.igs-combat-fx）与皮肤原有牌堆文字节点，不另增底部占高条，不改战斗结算。
-// 覆盖默认与九套画布皮肤，自动适配 1x/2x 演出速度、低画质与减少动态效果。
+// 战斗面板抽卡与弃卡动画（参考杀戮尖塔 2 弧线甩牌与弹性落位）及复用原位「抽牌 / 弃牌」文字的左右分置与点击查看牌堆：
+// 纯视觉演出，只挂在面板演出层（.igs-combat-fx）与原有牌堆文字节点，不另增底部占高条，不改战斗结算。
+// 适用初始方案（initial），自动适配 1x/2x 演出速度、低画质与减少动态效果。
 
 export const COMBAT_CARD_MOTION = Object.freeze({
     drawMs: 560,
@@ -20,26 +20,17 @@ export const PILE_BUMP_ATTR = 'data-igs-pile-bump';
 export const PILE_DOCKS_ATTR = 'data-igs-pile-docks';
 
 const C = '#igs-combat-panel';
-const CX = '#igs-overlay #igs-combat-panel #igs-cx-canvas';
 
 export const COMBAT_CARD_MOTION_STYLE_TEXT = `
-${C} :is(.igs-combat-card,.cx-hand .card)[${CARD_INCOMING_ATTR}]{opacity:0 !important;pointer-events:none;}
+${C} .igs-combat-card[${CARD_INCOMING_ATTR}]{opacity:0 !important;pointer-events:none;}
 ${C} .igs-combat-fx .igs-card-motion-ghost{position:absolute;z-index:6;margin:0;min-height:0;pointer-events:none;transform-origin:50% 50%;will-change:transform,opacity;filter:drop-shadow(0 10px 18px rgba(0,0,0,.48));}
 ${C} .igs-combat-fx .igs-card-motion-ghost.is-draw-ghost{filter:drop-shadow(0 0 10px rgba(255,238,200,.24)) drop-shadow(0 12px 20px rgba(0,0,0,.5));}
 ${C} .igs-combat-fx .igs-card-motion-ghost.is-discard-ghost{filter:drop-shadow(0 8px 14px rgba(0,0,0,.55));}
-#igs-overlay ${C} .igs-combat-fx .igs-cx-ghost.igs-card-motion-ghost>.hand{width:calc(100% / var(--ghost-scale,var(--cx-scale,1)));height:calc(100% / var(--ghost-scale,var(--cx-scale,1)));transform:scale(var(--ghost-scale,var(--cx-scale,1)));transform-origin:0 0;}
-#igs-overlay ${C} .igs-combat-fx .igs-cx-ghost.igs-card-motion-ghost>.hand>.card{left:0;top:0;bottom:auto;transform:none;scale:none;}
 ${C} .igs-combat-fx .igs-pile-transfer-card{position:absolute;z-index:6;width:54px;height:74px;border-radius:7px;background:linear-gradient(155deg,#2d364d,#161a26);border:1.5px solid rgba(242,212,155,.72);box-shadow:0 8px 18px rgba(0,0,0,.58),0 0 10px rgba(242,212,155,.28);pointer-events:none;transform-origin:50% 50%;will-change:transform,opacity;}
 
 /* 复用各皮肤原本位于手牌行内的「抽牌 / 弃牌」纯文字入口：横屏拆到左右两头（不占底部空间、不撑高界面），竖屏沿用原位两头，点击可查看牌堆 */
 ${C}[${PILE_DOCKS_ATTR}] [data-combat-pile]{pointer-events:auto !important;cursor:pointer;border-radius:6px;transition:background-color .16s ease,color .16s ease,filter .16s ease;}
 ${C}[${PILE_DOCKS_ATTR}] [data-combat-pile]:hover,${C}[${PILE_DOCKS_ATTR}] [data-combat-pile]:focus-visible{background:rgba(255,255,255,.1);outline:none;filter:brightness(1.18);}
-${CX}[data-cx="veil"].land .piles{width:auto;white-space:nowrap;}
-${CX}[data-cx="veil"].land .piles.pile-r{left:auto;right:calc(max(24px,calc(var(--L) - 80px)) + 168px);justify-content:flex-end;}
-${CX}:is([data-cx="comic"],[data-cx="tech"]).land .piles{width:calc(var(--cx-w,1280px) - var(--hl) - var(--ll) - 180px);justify-content:space-between;gap:0;}
-${CX}:is([data-cx="ink"],[data-cx="mystic"]).land .pdk-t{flex:1;justify-content:space-between;margin-right:16px;}
-${CX}:is([data-cx="soft-a"],[data-cx="soft-c"]).land .pile-x{left:auto;right:calc(var(--L) + 128px);}
-${CX}:is([data-cx="dark-a"],[data-cx="dark-b"]).land .pcnt{width:calc(min(var(--cx-w,1280px) - 24px,var(--ll) + var(--lw) + 110px) - 176px - var(--hl));justify-content:space-between;gap:0;}
 
 /* 牌堆查看浮层列表 */
 ${C} .igs-pile-sheet{z-index:12;}
@@ -58,10 +49,10 @@ ${C} [${PILE_BUMP_ATTR}="draw"]{animation:igs-pile-bump-draw ${COMBAT_CARD_MOTIO
 ${C} [${PILE_BUMP_ATTR}="discard"]{animation:igs-pile-bump-discard ${COMBAT_CARD_MOTION.pileBumpMs}ms cubic-bezier(.22,1,.36,1) both;}
 @keyframes igs-pile-bump-draw{0%{scale:1;}35%{scale:1.16;filter:brightness(1.26);}100%{scale:1;filter:none;}}
 @keyframes igs-pile-bump-discard{0%{scale:1;}35%{scale:1.16;filter:brightness(1.26);}100%{scale:1;filter:none;}}
-${C}[data-igs-combat-reduced] :is(.igs-combat-card,.cx-hand .card)[${CARD_INCOMING_ATTR}]{opacity:1 !important;pointer-events:auto;}
+${C}[data-igs-combat-reduced] .igs-combat-card[${CARD_INCOMING_ATTR}]{opacity:1 !important;pointer-events:auto;}
 ${C}[data-igs-combat-reduced] [${PILE_BUMP_ATTR}]{animation:none;}
 #igs-overlay[data-igs-quality="low"] ${C} [${PILE_BUMP_ATTR}]{animation:none;}
-@media (prefers-reduced-motion:reduce){${C} :is(.igs-combat-card,.cx-hand .card)[${CARD_INCOMING_ATTR}]{opacity:1 !important;pointer-events:auto;}${C} [${PILE_BUMP_ATTR}]{animation:none;}}
+@media (prefers-reduced-motion:reduce){${C} .igs-combat-card[${CARD_INCOMING_ATTR}]{opacity:1 !important;pointer-events:auto;}${C} [${PILE_BUMP_ATTR}]{animation:none;}}
 `;
 
 function pickNativePile(root, kind) {
@@ -269,66 +260,19 @@ export function cardNaturalRotate(cardEl) {
     return 0;
 }
 
-function elementOwnScale(el, win) {
-    if (!el || typeof win?.getComputedStyle !== 'function') return 1;
-    let factor = 1;
-    try {
-        const cs = win.getComputedStyle(el);
-        const tf = cs?.transform;
-        if (typeof tf === 'string' && tf.startsWith('matrix(')) {
-            const m = tf.slice(7, -1).split(',').map((v) => Number(v.trim()));
-            if (m.length >= 2 && Number.isFinite(m[0]) && Number.isFinite(m[1])) {
-                const s = Math.hypot(m[0], m[1]);
-                if (s > 0.05) factor *= s;
-            }
-        }
-        const rawScale = cs?.scale;
-        if (typeof rawScale === 'string' && rawScale && rawScale !== 'none') {
-            const first = Number(rawScale.trim().split(/\s+/)[0]);
-            if (Number.isFinite(first) && first > 0.05) factor *= first;
-        }
-    } catch (error) { /* 非浏览器环境回落默认缩放 */ }
-    return factor;
-}
-
-function effectiveCardScale(cardEl, root) {
-    const win = cardEl?.ownerDocument?.defaultView || globalThis;
-    const canvas = cardEl?.closest?.('.igs-cx-canvas') || null;
-    if (!canvas) return 1;
-    let total = 1;
-    let sawCanvasMatrix = false;
-    let cur = cardEl;
-    while (cur && cur !== root) {
-        const s = elementOwnScale(cur, win);
-        if (cur === canvas && Math.abs(s - 1) > 0.001) sawCanvasMatrix = true;
-        total *= s;
-        if (cur === canvas) break;
-        cur = cur.parentElement || null;
-    }
-    if (!sawCanvasMatrix) {
-        const cx = Number(root?.style?.getPropertyValue?.('--cx-scale')) || 1;
-        total *= cx;
-    }
-    return total > 0.05 ? total : 1;
-}
-
-export function measureCardBox(cardEl, root) {
+// 手牌不在缩放画布里：未旋转尺寸取 offsetWidth / offsetHeight，中心取包围盒中心，缩放恒为 1。
+export function measureCardBox(cardEl) {
     const rect = cardEl?.getBoundingClientRect?.();
     if (!isVisibleRect(rect)) return null;
     const rot = cardNaturalRotate(cardEl);
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
-    let w = rect.width;
-    let h = rect.height;
-    let scale = 1;
     const ow = Number(cardEl?.offsetWidth) || 0;
     const oh = Number(cardEl?.offsetHeight) || 0;
-    if (ow > 0 && oh > 0) {
-        scale = effectiveCardScale(cardEl, root);
-        w = ow * scale;
-        h = oh * scale;
-    }
-    return { left: cx - w / 2, top: cy - h / 2, width: w, height: h, cx, cy, rot, scale };
+    const sized = ow > 0 && oh > 0;
+    const w = sized ? ow : rect.width;
+    const h = sized ? oh : rect.height;
+    return { left: cx - w / 2, top: cy - h / 2, width: w, height: h, cx, cy, rot, scale: 1 };
 }
 
 function stepDelay(count, base, maxSpan) {

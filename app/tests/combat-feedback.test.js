@@ -22,7 +22,6 @@ import { updatePowerStatuses } from '../src/combat/power-state.js';
 import { activePowers, battleView, combatFxSource, combatHitMarks, unitDetailView } from '../src/visual/igs-ui/combat-panel-model.js';
 import { renderCombatPanelHtml } from '../src/visual/igs-ui/combat-panel-render.js';
 import { createCombatPanelController } from '../src/visual/igs-ui/combat-panel.js';
-import { CANVAS_BATTLE } from '../src/visual/igs-ui/combat-skin-registry.js';
 import { applyHitMarks, COMBAT_HIT_REACT_ATTR, reactUnit, showHitFloats } from '../src/visual/igs-ui/combat-hit-fx.js';
 import { COMBAT_IMPACT_FX_STYLE_TEXT, COMBAT_IMPACT_VIGNETTE_ATTR, impactTierFor, pulseVignette, showImpactBurst, showShieldBreak, showStatusFx } from '../src/visual/igs-ui/combat-impact-fx.js';
 import { COMBAT_VFX_THEMES, resolveVfxTheme, vfxTextureUrl } from '../src/visual/igs-ui/combat-vfx-themes.js';
@@ -697,7 +696,7 @@ test('持续能力徽章覆盖默认与九套画布皮肤，触发反馈重复�
     const played = act(built.state, { type: 'play', inst: built.state.piles.hero.hand[0] });
     const view = battleView(played.state);
     assert.equal(view.allies[0].powers[0].name, card.name);
-    for (const skin of ['initial', ...Object.keys(CANVAS_BATTLE)]) {
+    for (const skin of ['initial']) {
         for (const orient of ['port', 'land']) {
             const dom = new JSDOM(renderCombatPanelHtml({ status: 'battle', battle: view, skin, orient }));
             const badge = dom.window.document.querySelector('.igs-combat-power');
@@ -727,7 +726,7 @@ test('持续能力徽章覆盖默认与九套画布皮肤，触发反馈重复�
     assert.equal(el.querySelector('.igs-combat-float'), null);
     dom.window.close();
 });
-test('状态、心境与职业资源注释：全部状态有说明，卡面心境词、状态片与资源条在默认及九套皮肤都带悬停注释', async () => {
+test('状态、心境与职业资源注释：全部状态有说明，卡面心境词、状态片与资源条在初始方案横竖屏都带悬停注释', async () => {
     const { JSDOM } = await import('jsdom');
     const { STATUSES } = await import('../src/combat/schema.js');
     const { registeredStatuses } = await import('../src/combat/mechanics/registry.js');
@@ -745,7 +744,7 @@ test('状态、心境与职业资源注释：全部状态有说明，卡面心�
     state.units.hero.res = { stance: 'calm', momentum: 3 };
     state.units.foe.statuses = { ...state.units.foe.statuses, vulnerable: 2 };
     const view = battleView(state);
-    for (const skin of ['initial', ...Object.keys(CANVAS_BATTLE)]) {
+    for (const skin of ['initial']) {
         for (const orient of ['port', 'land']) {
             const dom = new JSDOM(renderCombatPanelHtml({ status: 'battle', battle: view, skin, orient }));
             const doc = dom.window.document;
@@ -1955,7 +1954,7 @@ test('特色模型：抽牌堆选牌可见、自动连出保留外层并只消�
     const selected = options.find(inst => paused.state.cards[inst].cardId === target.id);
     assert.ok(selected);
     const view = battleView(paused.state);
-    for (const skin of ['initial', ...Object.keys(CANVAS_BATTLE)]) for (const orient of ['port', 'land']) {
+    for (const skin of ['initial']) for (const orient of ['port', 'land']) {
         const dom = new JSDOM(renderCombatPanelHtml({ status: 'battle', battle: view, skin, orient, chosen: [selected] }));
         const sheet = dom.window.document.querySelector('[aria-label="选择抽牌堆中的牌"]');
         assert.ok(sheet, `${skin}/${orient}`);
@@ -2592,7 +2591,7 @@ test('战利品单张卡显示费用效果来历，接受或放弃后移除详�
     const offer = { combatId: 'loot-display', slots: [slot, ...[1, 2].map(index => ({ index, kind: 'keepsake', rarity: 'common', name: `碎片${index}`, origin: '' }))] };
     const original = structuredClone(offer);
     const pick = flipCard(offer, emptyPick(), flipOrder(offer, 'main').indexOf(0)).pick;
-    for (const skin of ['initial', ...Object.keys(CANVAS_BATTLE)]) {
+    for (const skin of ['initial']) {
         const dom = new JSDOM(renderCombatPanelHtml({ status: 'send-failed', skin, orient: 'land', flip: flipView(offer, pick) }));
         try {
             const doc = dom.window.document;
@@ -2713,10 +2712,10 @@ test('抽卡与弃卡动画：全10套皮肤牌堆锚点可定位，planCardMoti
     assert.deepEqual(endTurnReshuffle.discarded, ['b', 'a']);
     assert.deepEqual(endTurnReshuffle.drawn, ['a', 'b', 'c']);
 
-    // 2) 全 10 套皮肤（initial + 9 套画布皮肤）× 横竖屏：均可定位到有效的抽/弃牌堆锚点。
+    // 2) 初始方案 × 横竖屏：均可定位到有效的抽/弃牌堆锚点。
     const battle = createBattle(setup(), 7).state;
     const view = battleView(battle, []);
-    for (const skin of ['initial', ...Object.keys(CANVAS_BATTLE)]) {
+    for (const skin of ['initial']) {
         for (const orient of ['port', 'land']) {
             const dom = new JSDOM(`<div id="igs-combat-panel"><div class="igs-combat-body">${renderCombatPanelHtml({ status: 'battle', skin, orient, battle: view })}</div><div class="igs-combat-fx"></div></div>`);
             try {
@@ -2761,7 +2760,7 @@ test('抽卡与弃卡动画：全10套皮肤牌堆锚点可定位，planCardMoti
     Object.defineProperty(rotCard, 'offsetWidth', { value: 90 });
     Object.defineProperty(rotCard, 'offsetHeight', { value: 130 });
     assert.equal(cardNaturalRotate(rotCard), -6.5);
-    const box = measureCardBox(rotCard, dockRoot);
+    const box = measureCardBox(rotCard);
     assert.equal(box.width, 90);
     assert.equal(box.height, 130);
     assert.equal(box.cx, 255);
@@ -2769,13 +2768,6 @@ test('抽卡与弃卡动画：全10套皮肤牌堆锚点可定位，planCardMoti
     assert.equal(box.rot, -6.5);
     syncPileDocks(dockDoc, dockRoot, null);
     assert.equal(dockRoot.querySelector('[data-combat-pile]'), null);
-
-    // 3b) 画布皮肤的 #igs-cx-canvas .card 规则镜像到 .igs-cx-ghost（排除 .igs-cx-rw），避免飞行中卡面回退旧概念样式。
-    const { CANVAS_STYLE_TEXT } = await import('../src/visual/igs-ui/combat-skin-registry.js');
-    assert.ok(CANVAS_STYLE_TEXT.includes(':is(#igs-cx-canvas,.igs-cx-ghost:not(.igs-cx-rw)):where([data-cx="veil"]) .card .val.no-num svg'));
-    assert.ok(CANVAS_STYLE_TEXT.includes(':is(#igs-cx-canvas,.igs-cx-ghost:not(.igs-cx-rw)):where([data-cx="veil"]) .card .xtra'));
-    assert.ok(CANVAS_STYLE_TEXT.includes(':is(#igs-cx-canvas,.igs-cx-ghost:not(.igs-cx-rw)):where([data-cx="dark-a"]) .hand .card .xtra'));
-    assert.ok(!CANVAS_STYLE_TEXT.includes(':is(#igs-cx-canvas,.igs-cx-ghost:not(.igs-cx-rw)):where([data-cx="veil"]).land .hand{'), '画布 .hand 布局规则不得被镜像到影子容器');
 
     // 4) WAAPI 弧线抽牌与弃牌关键帧、onfinish 同步交接、牌堆脉冲与 reduced 降级。
     const dom = new JSDOM('<div id="igs-combat-panel"><div class="igs-combat-fx"></div><span class="pile-d"></span><span class="pile-r"></span></div>');
@@ -3022,7 +3014,7 @@ test('抽卡与弃卡动画：点击抽牌/弃牌查看牌堆浮层，v7从弃�
     };
     const panel = createCombatPanelController(doc, {
         getSession: () => mockSession,
-        skin: () => 'veil',
+        skin: () => 'initial',
         reducedMotion: () => true,
     });
     t.after(() => panel.dispose());
@@ -3101,14 +3093,14 @@ test('打击感与状态特效升级：多形态命中爆点、卡肉分档、Bu
     const timers = [];
     const schedule = (fn, ms) => { timers.push({ fn, ms }); };
 
-    // 校验 10 套皮肤主题模型齐全，且 38 张光栅 WebP 素材真实存在于仓库且为有效 RIFF/WEBP（含 7 套独立整块结晶格挡盾 shield.webp）。
-    const allSkins = ['veil', 'initial', 'ink', 'comic', 'tech', 'mystic', 'soft-a', 'soft-c', 'dark-a', 'dark-b'];
+    // 初始方案主题模型：旧存档里的已删除皮肤键与未知键一律回落 initial；initial 用 veil 套组 5 张 + 3 张公共元素纹理，共 8 张有效 RIFF/WEBP。
+    const legacySkins = ['initial', 'veil', 'ink', 'comic', 'tech', 'mystic', 'soft-a', 'soft-c', 'dark-a', 'dark-b', '', 'unknown'];
     const checkedFiles = new Set();
-    for (const skin of allSkins) {
-        const theme = resolveVfxTheme(skin);
-        assert.equal(theme.id, skin);
+    for (const skin of legacySkins) {
+        assert.equal(resolveVfxTheme(skin).id, 'initial', `${skin || '(空)'} 应回落初始方案`);
         for (const slot of ['slash', 'burst', 'shield', 'shatter', 'aura', 'poison', 'confused', 'lightning']) {
             const url = vfxTextureUrl(skin, slot);
+            assert.equal(url, vfxTextureUrl('initial', slot), `${skin}/${slot} 应与初始方案同一纹理`);
             assert.ok(url.endsWith('.webp'), `${skin}/${slot} 应为 WebP 资源`);
             const filePath = fileURLToPath(url);
             if (!checkedFiles.has(filePath)) {
@@ -3119,12 +3111,11 @@ test('打击感与状态特效升级：多形态命中爆点、卡肉分档、Bu
             }
         }
     }
-    assert.equal(checkedFiles.size, 38, '7 套主题包×5（含整块结晶 shield 与碎盾 shatter 分离）+ 3 张公共元素纹理共 38 张 WebP');
-    assert.ok(impactTierFor([{ kind: 'damage', amount: 16 }], { maxHp: 80, skin: 'comic' }).hold > impactTierFor([{ kind: 'damage', amount: 16 }], { maxHp: 80, skin: 'soft-a' }).hold, '不同皮肤应按主题模型调节卡肉顿帧倍率');
+    assert.equal(checkedFiles.size, 8, 'veil 套组×5（整块结晶 shield 与碎盾 shatter 分离）+ 3 张公共元素纹理共 8 张 WebP');
+    assert.deepEqual(impactTierFor([{ kind: 'damage', amount: 16 }], { maxHp: 80, skin: 'comic' }), impactTierFor([{ kind: 'damage', amount: 16 }], { maxHp: 80, skin: 'initial' }), '旧皮肤值的卡肉顿帧按初始方案计算');
 
-    const sampleSkins = ['veil', 'ink', 'comic', 'tech', 'mystic', 'soft-a', 'dark-a'];
-    for (const [idx, kind] of ['slash', 'blunt', 'gun', 'blast', 'arcane', 'curse', 'guard', 'poison', 'ko'].entries()) {
-        const skin = sampleSkins[idx % sampleSkins.length];
+    for (const kind of ['slash', 'blunt', 'gun', 'blast', 'arcane', 'curse', 'guard', 'poison', 'ko']) {
+        const skin = 'initial';
         const nodes = showImpactBurst(doc, unit, { skin, kind, element: kind === 'slash' ? 'thunder' : '', level: 2, hitIndex: 1 }, { schedule });
         assert.equal(nodes.length, 1, `应挂载 ${kind} 爆点`);
         assert.ok(nodes[0].classList.contains(`is-${kind}`));
@@ -3133,8 +3124,7 @@ test('打击感与状态特效升级：多形态命中爆点、卡肉分档、Bu
         const imgs = [...nodes[0].querySelectorAll('img.vfx-tex')];
         assert.ok(imgs.length >= 1 && imgs.every((img) => img.src.endsWith('.webp')), `${kind} 应使用光栅 WebP 纹理`);
     }
-    assert.notEqual(vfxTextureUrl('ink', 'slash'), vfxTextureUrl('tech', 'slash'), '水墨与科技皮肤应加载独立主题美术纹理');
-    assert.equal(showImpactBurst(doc, unit, { skin: 'veil', kind: 'slash', level: 2 }, { reduced: true, schedule }).length, 0);
+    assert.equal(showImpactBurst(doc, unit, { skin: 'initial', kind: 'slash', level: 2 }, { reduced: true, schedule }).length, 0);
 
     const statusNodes = showStatusFx(doc, unit, [
         { kind: 'buff', status: 'strength', stacks: 2, label: '攻击力' },
@@ -3145,14 +3135,14 @@ test('打击感与状态特效升级：多形态命中爆点、卡肉分档、Bu
         { kind: 'debuff', status: 'vulnerable', stacks: 2, label: '易伤' },
         { kind: 'artifact', status: 'weak', label: '虚弱' },
         { kind: 'cleanse', count: 1 },
-    ], { skin: 'mystic', schedule });
+    ], { skin: 'initial', schedule });
     assert.equal(statusNodes.length, 7, 'Buff去重+整块结晶格挡+三类特色Debuff+免疫+净化共7个光效');
     assert.ok(statusNodes.every((n) => n.querySelector('svg') === null && n.querySelector('img.st-tex')?.src.endsWith('.webp')), '所有状态特效均为零 SVG 光栅纹理');
-    assert.ok(statusNodes.some((n) => n.classList.contains('is-buff') && n.getAttribute('data-vfx-theme') === 'mystic'));
-    assert.ok(statusNodes.some((n) => n.classList.contains('is-block') && n.querySelector('img.st-tex')?.src.includes('/mystic/shield.webp')), '上格挡应使用整块规整结晶 shield.webp 而非碎盾 shatter.webp');
+    assert.ok(statusNodes.some((n) => n.classList.contains('is-buff') && n.getAttribute('data-vfx-theme') === 'initial'));
+    assert.ok(statusNodes.some((n) => n.classList.contains('is-block') && n.querySelector('img.st-tex')?.src.includes('/veil/shield.webp')), '上格挡应使用整块规整结晶 shield.webp 而非碎盾 shatter.webp');
     assert.ok(statusNodes.some((n) => n.classList.contains('is-debuff-confused') && n.querySelector('img.st-tex')?.src.includes('/common/confused.webp')));
     assert.ok(statusNodes.some((n) => n.classList.contains('is-debuff-poison') && n.querySelector('img.st-tex')?.src.includes('/common/poison.webp')));
-    assert.ok(statusNodes.some((n) => n.classList.contains('is-debuff-vulnerable') && n.querySelector('img.st-tex')?.src.includes('/mystic/shatter.webp')));
+    assert.ok(statusNodes.some((n) => n.classList.contains('is-debuff-vulnerable') && n.querySelector('img.st-tex')?.src.includes('/veil/shatter.webp')));
 
     assert.equal(pulseVignette(root, 'massive', { schedule }), true);
     assert.equal(root.getAttribute(COMBAT_IMPACT_VIGNETTE_ATTR), 'massive');
@@ -3179,11 +3169,9 @@ test('打击感与状态特效升级：多形态命中爆点、卡肉分档、Bu
     assert.equal(unit.querySelector('.igs-status-fx'), null);
     assert.equal(root.hasAttribute(COMBAT_IMPACT_VIGNETTE_ATTR), false);
 
-    // 4) 样式与配套合成音效检查：包含全皮肤卡肉顿帧、血条延迟残影、旧版尖刺 SVG 压制及 5 项状态/破盾音效。
+    // 4) 样式与配套合成音效检查：包含卡肉顿帧、破盾样式及 5 项状态/破盾音效。
     assert.ok(COMBAT_IMPACT_FX_STYLE_TEXT.includes('[data-igs-combat-hold]'));
-    assert.ok(COMBAT_IMPACT_FX_STYLE_TEXT.includes('.cx-hp::before'));
     assert.ok(COMBAT_IMPACT_FX_STYLE_TEXT.includes('.igs-shield-break'));
-    assert.ok(COMBAT_IMPACT_FX_STYLE_TEXT.includes('.hx-fxlight{display:none !important;}'));
     for (const sfxKey of ['battle-buff', 'battle-debuff', 'battle-poison', 'battle-artifact', 'battle-shield-break']) {
         assert.ok(Array.isArray(BATTLE_SFX_PARTIALS[sfxKey]) && BATTLE_SFX_PARTIALS[sfxKey].length >= 2, sfxKey);
     }
@@ -3204,15 +3192,15 @@ test('打击感与状态特效升级：多形态命中爆点、卡肉分档、Bu
     )[0].marks;
     assert.ok(!partialBlockMarks.some((m) => m.kind === 'shield-break'), '格挡未被打空时不得误触发破盾');
     assert.ok(partialBlockMarks.some((m) => m.kind === 'guard' && m.amount === 6));
-    assert.equal(impactTierFor([{ kind: 'shield-break', amount: 10 }], { skin: 'veil' }).level, 2);
+    assert.equal(impactTierFor([{ kind: 'shield-break', amount: 10 }], { skin: 'initial' }).level, 2);
     const sbTimers = [];
-    const sbNodes = showShieldBreak(doc, unit, { skin: 'ink', schedule: (fn) => sbTimers.push(fn) });
+    const sbNodes = showShieldBreak(doc, unit, { skin: 'initial', schedule: (fn) => sbTimers.push(fn) });
     assert.equal(sbNodes.length, 1);
     assert.equal(sbNodes[0].querySelector('svg'), null, '破盾特效不得含 SVG');
     assert.equal(sbNodes[0].querySelectorAll('img.sb-tex').length, 2, '高画质应挂主碎盾纹理与景深回响纹理');
-    assert.ok(sbNodes[0].querySelector('img.sb-tex')?.src.includes('/ink/shatter.webp'));
+    assert.ok(sbNodes[0].querySelector('img.sb-tex')?.src.includes('/veil/shatter.webp'));
     assert.equal(sbNodes[0].querySelectorAll('.sb-glint').length, 8);
-    assert.equal(showShieldBreak(doc, unit, { skin: 'ink', reduced: true }).length, 0);
+    assert.equal(showShieldBreak(doc, unit, { skin: 'initial', reduced: true }).length, 0);
     const sbFloats = showHitFloats(doc, unit, [{ kind: 'shield-break', amount: 10 }], { schedule: (fn) => sbTimers.push(fn) });
     assert.equal(sbFloats[0].textContent, '破盾');
     assert.ok(sbFloats[0].classList.contains('is-shield-break'));

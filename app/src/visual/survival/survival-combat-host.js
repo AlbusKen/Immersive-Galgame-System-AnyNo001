@@ -73,7 +73,7 @@ function buildHostScopedCombatCss() {
         CLASH_STYLE_TEXT,
         RESULT_FX_STYLE_TEXT,
     ].join('\n');
-    // 官方战斗样式与全部画布皮肤（veil / comic / dark-a 等）以 #igs-overlay 为祖先作用域；
+    // 官方战斗样式（初始方案）以 #igs-overlay 为祖先作用域；
     // 在独立全屏宿主 #igs-survival-combat-host 内运行时将 #igs-overlay 重写为宿主 ID，确保布局、卡扇、演出与结算 100% 生效。
     return raw.replace(/#igs-overlay\b/g, `#${SURVIVAL_COMBAT_HOST_ID}`);
 }
@@ -111,7 +111,7 @@ export function createSurvivalCombatHost({
             const skin = String(raw?.skin || '').trim();
             if (COMBAT_PANEL_SKINS.includes(skin)) return skin;
         } catch { /* ignore */ }
-        return 'veil';
+        return 'initial';
     }
 
     function ensureStyles(d) {
@@ -122,7 +122,7 @@ export function createSurvivalCombatHost({
             st.textContent = HOST_WRAPPER_CSS;
             d.head.appendChild(st);
         }
-        // 无条件挂载重写至 #igs-survival-combat-host 作用域的官方战斗样式与画布皮肤，避免 #igs-style 的 #igs-overlay 作用域不命中
+        // 无条件挂载重写至 #igs-survival-combat-host 作用域的官方战斗样式，避免 #igs-style 的 #igs-overlay 作用域不命中
         if (!d.getElementById(SURVIVAL_COMBAT_CORE_STYLE_ID)) {
             const core = d.createElement('style');
             core.id = SURVIVAL_COMBAT_CORE_STYLE_ID;

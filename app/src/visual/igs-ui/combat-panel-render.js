@@ -3,15 +3,12 @@ import { cardTextHtml, partHtml } from './combat-card-text.js';
 export { cardTextHtml } from './combat-card-text.js';
 import { CARD_TYPE_LABELS, describeEffects, describeKeywords, portraitSilhouetteSvg } from './combat-card-art.js';
 import { intentDamageText, intentIconsHtml, intentTip } from './combat-intent.js';
-import { KEYWORD_NAME_TIPS, rewardHandView, isItemSelection, isSkillSelection, selectedItemView, selectedSkillView, skillSelection } from './combat-panel-model.js';
+import { KEYWORD_NAME_TIPS, isItemSelection, isSkillSelection, selectedItemView, selectedSkillView, skillSelection } from './combat-panel-model.js';
 import { LIVE_ICONS } from './danmaku-icons.js';
 import { RECORD_ICONS } from './record-icons.js';
-import { isCanvasSkin } from './combat-skin-canvas.js';
-import { CANVAS_BATTLE, CANVAS_REWARD } from './combat-skin-registry.js';
 import { CHALLENGE_LABELS } from '../../combat/challenge-labels.js';
 import { CHALLENGE_ACHIEVEMENTS } from '../../combat/challenge-history.js';
 import { INTIMATE_ENDING_LINE } from '../../scene/intimate-duel.js';
-import { resultStageHtml, stageFxStyle } from './combat-stage-fx.js';
 import { resourceBarHtml } from './combat-resource-bar.js';
 import { INSCRIPTION_LABELS } from '../../combat/mechanics/inscription.js';
 import { rewardCardMarks, rewardCardView } from '../../combat/reward-cards.js';
@@ -220,7 +217,7 @@ function intentHtml(it) {
 
 // 单位块：敌人是站立立绘、意图浮在上方；我方是圆框头像（样式层按 size 裁成主战者半身 / 队友头肩）。名字 / 格挡 / 血条 / 状态在下方。size 为 sm（队友）/ md（敌人）/ lg（主战者）。
 // 不在选目标时点头像弹出该单位的被动、技能与阶段（助手 10-28）；选目标时整块是目标。
-function unitHtml(u, { targetable = false, portrait = '', art = null, size = 'md', ring = null } = {}) {
+function unitHtml(u, { targetable = false, portrait = '', art = null, size = 'md' } = {}) {
     const intent = u.intent ? intentHtml(u.intent) : '';
     const block = u.block ? `<span class="igs-combat-block" role="img" aria-label="格挡 ${u.block}">${RECORD_ICONS.armor}${u.block}</span>` : '';
     const statuses = statusesHtml(u.statuses);
@@ -229,12 +226,9 @@ function unitHtml(u, { targetable = false, portrait = '', art = null, size = 'md
     const attrs = targetable ? ` data-combat-act="target" data-combat-id="${esc(u.id)}" role="button" tabindex="0"` : '';
     const info = targetable ? '' : ` data-combat-act="unit-info" data-combat-id="${esc(u.id)}" data-unit-info="${esc(u.id)}" role="button" tabindex="0" aria-label="${esc(`查看${u.name}的技能与被动`)}"`;
     // 场外补位：退场（out）/ 入场（in）中的格子带 data-swap，--swap-t 为负的已过时长（重绘时动画接着播）。
-    // 圆环站位（敌人）：--fx 左右位置（-1..1，正前方 0）、--fd 前后深度（1 正前方、0 最后）、--fz 层序，都是纯数字，几何由样式层按方向换算。
     const swapStyle = u.swap === 'out' || u.swap === 'in' ? `--swap-t:${-Math.max(0, Math.round(Number(u.swapT) || 0))}ms` : '';
-    const ringStyle = ring ? `--fx:${ring.x};--fd:${ring.d};--fz:${ring.z}` : '';
-    const styleAttr = swapStyle || ringStyle ? ` style="${[swapStyle, ringStyle].filter(Boolean).join(';')}"` : '';
-    const swap = (u.swap === 'out' || u.swap === 'in' ? ` data-swap="${u.swap}"` : '') + styleAttr;
-    return `<div class="igs-combat-unit${u.alive ? '' : ' is-down'}${u.controlled ? ' is-controlled' : ''}${targetable ? ' is-targetable' : ''}${ring?.front ? ' is-front' : ''}" data-unit="${esc(u.id)}" data-side="${esc(u.side)}" data-size="${esc(size)}"${swap}${attrs}>`
+    const swap = swapStyle ? ` data-swap="${u.swap}" style="${swapStyle}"` : '';
+    return `<div class="igs-combat-unit${u.alive ? '' : ' is-down'}${u.controlled ? ' is-controlled' : ''}${targetable ? ' is-targetable' : ''}" data-unit="${esc(u.id)}" data-side="${esc(u.side)}" data-size="${esc(size)}"${swap}${attrs}>`
         + intent
         + portraitHtml(u.name, u.side, portrait, art, info)
         + `<div class="igs-combat-unit-info">${badges}<div class="igs-combat-unit-name"><span>${esc(u.name)}</span></div>${hpBar(u)}</div></div>`;
@@ -447,23 +441,6 @@ function lobbyHtml(v) {
 // 待选阶段确认钮上的用途动词（引擎 pending.kind）。
 const CHOICE_VERB = Object.freeze({ discard: '弃掉', copy: '复制', 'cost-mod': '减费' });
 
-// 敌人圆环站位：front 是面板记下的「正前方」敌人（单位 id），不在场或未给时取第一名存活敌人（都倒下取第一名）。
-// 每个敌人按序号绕圆环相对正前方的角度给出：x = sin（-1..1，左负右正）、d = (1+cos)/2（1 正前方、0 最后）、z = 层序（越靠前越大）。
-// 只输出无量纲数字，半径、缩放、压暗、上抬由样式层按方向取值；两名以下敌人也按 3 位圆环排，正前方居中，另一名在右。
-export function ringFront(enemies, front) {
-    const idx = enemies.findIndex((u) => u.id === front);
-    if (idx >= 0) return idx;
-    const alive = enemies.findIndex((u) => u.alive);
-    return alive >= 0 ? alive : 0;
-}
-export function ringSlot(enemies, i, front) {
-    const n = enemies.length;
-    const f = ringFront(enemies, front);
-    const t = ((i - f) * 2 * Math.PI) / Math.max(n, 3);
-    const d = (1 + Math.cos(t)) / 2;
-    return { x: Number(Math.sin(t).toFixed(3)), d: Number(d.toFixed(3)), z: Math.round(d * 100), front: i === f };
-}
-
 function battleHtml(v) {
     const b = v.battle;
     const skillPicked = isSkillSelection(v.selected);
@@ -481,9 +458,7 @@ function battleHtml(v) {
     const choice = b.choice || null;
     const picks = choice && Array.isArray(v.chosen) ? v.chosen : [];
     const hand = b.hand.map((c, i) => cardHtml(c, v.selected, i, b.hand.length, v.hovered, picks)).join('');
-    // 风格化皮肤（view.skin 给出且不是 initial）：敌人按圆环站位，底栏的能量 / 主动特性 / 觉醒道具放进停靠区。初始方案与未给 skin 的调用方标记不变。
-    const styled = Boolean(v.skin) && v.skin !== 'initial';
-    const foes = b.enemies.map((u, i) => unitHtml(u, { targetable: pickable(u), portrait: pics[u.name] || '', art: arts[u.name] || null, ring: styled ? ringSlot(b.enemies, i, v.front) : null })).join('');
+    const foes = b.enemies.map((u) => unitHtml(u, { targetable: pickable(u), portrait: pics[u.name] || '', art: arts[u.name] || null })).join('');
     const matesHtml = mates.length ? `<div class="igs-combat-side is-ally">${mates.map((u) => unitHtml(u, { targetable: pickable(u), portrait: pics[u.name] || '', size: 'sm' })).join('')}</div>` : '';
     // 旧视图没有 traits 时把人物技能当作一颗固有主动特性。
     const skillHtml = ended ? '' : traitsHtml(b.traits || (b.heroSkill ? [{ ...b.heroSkill, kind: 'active', innate: true }] : []), v.selected);
@@ -497,9 +472,7 @@ function battleHtml(v) {
     const controls = ctrl ? `<div class="igs-combat-controls">${ctrl}</div>` : '';
     const piles = `<div class="igs-combat-piles"><span>抽牌<b>${esc(b.piles.draw)}</b></span><span>弃牌<b>${esc(b.piles.discard)}</b></span></div>`;
     // 主战者一组：圆框半身像（能量在左上、主动特性圆球在右上方外侧、觉醒 / 道具在左下方圆框外沿，都挂在头像框节点里，不占一栏）；队友小圆头像排在这一组之后。
-    const heroCore = `<div class="igs-combat-hero-core"><div class="igs-combat-hero-figure">${styled ? '' : energy}${hero ? unitHtml(hero, { targetable: pickable(hero), portrait: pics[hero.name] || '', size: 'lg' }) + (styled ? '' : skillHtml) : ''}${styled ? '' : controls}</div></div>`;
-    // 风格化皮肤：停靠区 = 能量 + 工具组（主动特性、觉醒 / 道具、牌堆文字）；牌堆不再放在回合组里。
-    const dock = styled ? `${energy}<div class="igs-combat-dock-tools"><div class="igs-combat-dock-row">${skillHtml}${controls}</div>${piles}</div>` : '';
+    const heroCore = `<div class="igs-combat-hero-core"><div class="igs-combat-hero-figure">${energy}${hero ? unitHtml(hero, { targetable: pickable(hero), portrait: pics[hero.name] || '', size: 'lg' }) + skillHtml : ''}${controls}</div></div>`;
     // --n 是我方人数（纯数字）：竖向面板按它均分我方一排的立绘宽度。
     // 主战者资源条是我方一排的最后一项，样式层让它独占一行，不压缩立绘宽度。
     const heroZone = `<div class="igs-combat-hero" style="--n:${b.allies.length || 1}">${heroCore}${matesHtml}${ended ? '' : resourceBarHtml(hero?.res)}</div>`;
@@ -508,8 +481,8 @@ function battleHtml(v) {
     const side = v.selected || picks.length ? iconBtn('cancel', '取消', RECORD_ICONS.undo) : b.canEscape ? (v.intimate === '主导' ? iconBtn('stop', '停下', RECORD_ICONS.back) : '') + iconBtn('escape', v.intimate ? (v.intimate === '主导' ? '甘拜下风' : '停下') : v.challenge ? CHALLENGE_LABELS.escape : '撤退', RECORD_ICONS.retreat) : '';
     const turnBtn = choice ? btn('choose-confirm', `${CHOICE_VERB[choice.kind] || '选择'} ${picks.length}/${choice.count}`, { primary: true, disabled: picks.length !== choice.count })
         : iconBtn('end-turn', '结束回合', RECORD_ICONS.turnEnd, { primary: true, disabled: !b.canEndTurn });
-    const turn = ended ? '' : `<div class="igs-combat-turn">${styled ? '' : piles}<div class="igs-combat-turn-btns">${side}${turnBtn}</div></div>`;
-    const foot = `<footer class="igs-combat-foot${ended ? ' is-ended' : ''}">${heroZone}${ended ? '' : `<div class="igs-combat-hand">${hand}</div><div class="igs-combat-dock">${dock}</div>`}${turn}</footer>`;
+    const turn = ended ? '' : `<div class="igs-combat-turn">${piles}<div class="igs-combat-turn-btns">${side}${turnBtn}</div></div>`;
+    const foot = `<footer class="igs-combat-foot${ended ? ' is-ended' : ''}">${heroZone}${ended ? '' : `<div class="igs-combat-hand">${hand}</div><div class="igs-combat-dock"></div>`}${turn}</footer>`;
     // --n / data-n 是敌人数量（纯数字）：样式层按面板宽度与数量限制每个敌人的宽度，宽屏 1–2 名敌人按面板高度放大，竖屏多敌人时不换行溢出。
     const n = b.enemies.length || 1;
     return `<section class="igs-combat-field" data-turn="${b.turn}"><div class="igs-combat-side is-enemy" data-n="${n}" style="--n:${n}">${foes}</div></section>${foot}`;
@@ -556,17 +529,12 @@ function lootCardHtml(c, f, fresh, struck, pending) {
     return `<button type="button" ${attrs} data-combat-act="${act}" data-combat-id="${pos}"${pending ? ' aria-disabled="true"' : ''} aria-label="${esc(actLabel)}">${inner}</button>`;
 }
 // 单张卡牌接受或放弃；多候选沿用已保存的牌，不重新抽取。
-function lootChoicesHtml(f, pending, v = {}, tools = '') {
+function lootChoicesHtml(f, pending, tools = '') {
     const slot = f.done ? f.cards.find((c) => c.chosen)?.slot : null;
     const choices = rewardCardChoices(slot);
     if (!choices.length) return '';
     const single = choices.length === 1;
     if (single && f.card !== undefined) return '';
-    if (!single && isCanvasSkin(v.skin) && CANVAS_REWARD[v.skin]) {
-        const views = choices.map((_, i) => rewardHandView(rewardCardView(slot, i), rewardCardMarks(slot, i)));
-        const origin = slot.origin ? `<p class="igs-combat-loot-description">${esc(slot.origin)}</p>` : '';
-        return `<div class="igs-combat-loot-row igs-combat-loot-choices is-full" style="--n:${choices.length}">${CANVAS_REWARD[v.skin](views, { orient: v.orient === 'land' ? 'land' : 'port', chosen: f.card, dim: f.card === 'skip', pending })}${origin}</div>`;
-    }
     const cards = choices.map((card, i) => {
         const marks = rewardCardMarks(slot, i);
         const view = rewardCardView(slot, i);
@@ -574,7 +542,7 @@ function lootChoicesHtml(f, pending, v = {}, tools = '') {
         const tag = [LOOT_RARITY_LABELS[card.rarity], view.cost === undefined ? '' : `${view.cost}费`, INSCRIPTION_LABELS[marks.inscription]].filter(Boolean).join('·');
         const text = [describeKeywords(view), describeEffects(view.effects)].filter(Boolean).join('；');
         if (single) {
-            return `<section class="igs-combat-loot-detail" data-skin="${esc(v.skin || 'initial')}" role="region" aria-label="${esc(`${name} 奖励详情`)}">`
+            return `<section class="igs-combat-loot-detail" role="region" aria-label="${esc(`${name} 奖励详情`)}">`
                 + `<div class="igs-combat-loot-detail-text"><span class="igs-combat-loot-detail-meta">${esc(tag)}</span><strong class="igs-combat-loot-detail-name">${esc(name)}</strong>`
                 + `<p class="igs-combat-loot-detail-effect">${esc(text || '无效果')}</p>${slot.origin ? `<p class="igs-combat-loot-detail-origin">${esc(slot.origin)}</p>` : ''}</div>`
                 + `<div class="igs-combat-loot-detail-tools">${tools}</div></section>`;
@@ -721,7 +689,7 @@ function lootHtml(v) {
     const skipLabel = single ? '放弃' : (f.card === 'skip' ? '已跳过' : '跳过');
     const skip = count && (!single || singlePending) ? btn('pick-card', skipLabel, { id: 'skip', disabled: pending }) : '';
     const tools = `${accept}${skip}${reroll}${purgeButton(f, pending)}${upgradeButton(f, pending)}`;
-    const choices = lootChoicesHtml(f, pending, v, singlePending ? tools : '');
+    const choices = lootChoicesHtml(f, pending, singlePending ? tools : '');
     return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}><div class="igs-combat-loot-cap">战利品</div>`
         + `<div class="igs-combat-loot-row" style="--n:${f.cards.length}">${f.cards.map((c) => lootCardHtml(c, f, fresh, struck, pending)).join('')}</div>`
         + `${traitSourceHtml(f)}${choices}${!singlePending && tools ? `<div class="igs-combat-loot-tools">${tools}</div>` : ''}</section>`;
@@ -752,13 +720,6 @@ function resultHtml(v) {
         + `<div class="igs-combat-result-team" style="--n:${e.allies.length || 1}">${team}</div>`
         + `${harvestHtml(e)}${lootHtml(v)}<div class="igs-combat-actions">${!won && v.canRestart ? btn('restart', v.pending === 'restart' ? '重开中' : '重新开始', { disabled: Boolean(v.pending) }) : ''}${lootBlocksSend(v.flip) ? '' : btn('finish', v.pending === 'send' ? '发送中' : '发送战报', { primary: true, disabled: Boolean(v.pending) })}</div></section>`;
 }
-// 风格化皮肤的结算：照搬设计稿的结算版式（combat-stage-fx.js），战利品与按钮放在下方可点区；初始方案仍用 resultHtml。
-function stageResultHtml(v) {
-    const won = v.end.outcome === 'victory';
-    const order = [...v.battle.allies].sort((a, c) => Number(c.controlled) - Number(a.controlled)).map((u) => u.name);
-    const actions = `<div class="igs-combat-actions">${!won && v.canRestart ? btn('restart', v.pending === 'restart' ? '重开中' : '重新开始', { disabled: Boolean(v.pending) }) : ''}${lootBlocksSend(v.flip) ? '' : btn('finish', v.pending === 'send' ? '发送中' : '发送战报', { primary: true, disabled: Boolean(v.pending) })}</div>`;
-    return resultStageHtml({ skin: v.skin, orient: v.orient === 'land' ? 'land' : 'port', end: v.end, order, pics: v.portraits || {}, ui: `${harvestHtml(v.end)}${lootHtml(v)}${actions}`, esc });
-}
 // 对局中的「重新开始」：标题栏图标钮，点一次换成「确认重新开始 / 取消」，再点才放弃本局从头打。
 const restartCtl = (v) => (v.restartArmed
     ? `<span class="igs-combat-restart">${btn('restart', v.pending === 'restart' ? '重开中' : '确认重新开始', { primary: true, disabled: Boolean(v.pending) })}${btn('restart-cancel', '取消', { disabled: Boolean(v.pending) })}</span>`
@@ -767,40 +728,10 @@ const restartCtl = (v) => (v.restartArmed
 // 准备中：三点动画 + 状态文字 + 取消（close 会中止进行中的准备请求）。
 const loadingHtml = (text) => `<div class="igs-combat-loading" role="status" aria-busy="true"><span class="igs-combat-loading-dots" aria-hidden="true"><i></i><i></i><i></i></span><p class="igs-combat-state">${text}</p><div class="igs-combat-actions">${btn('close', '取消')}</div></div>`;
 
-// 对撞定格画面上的操作层：关闭键、主按钮（开始战斗 / 迎接挑战）、次级按钮（跳过战斗；挑战为放弃与交给托管）；挑战另带协助者候选与奖励重试行。
-export function combatIntroUiHtml(v) {
-    const close = '<button type="button" class="igs-combat-intro-close" data-combat-act="close" aria-label="关闭" title="关闭">×</button>';
-    // 准备尚未完成（读记录、等主角档案、生成敌人档案等）：按钮位置只显示一行小字，不另起加载画面；完成后换成按钮，关闭会中止准备。
-    if (v.pending === 'prepare' || v.status === 'preparing' || !v.lobby && v.status !== 'blocked') {
-        return `${close}<div class="igs-combat-intro-actions"><p class="igs-combat-intro-status" role="status" aria-busy="true">${v.challenge ? '正在准备挑战' : '正在准备战斗'}</p></div>`;
-    }
-    // 被阻断：显示原因，给重试（战斗另有跳过）与关闭。
-    if (v.status === 'blocked') {
-        return `${close}<div class="igs-combat-intro-actions"><p class="igs-combat-intro-status">${esc(combatReasonText(v.reason))}${v.cause ? `：${esc(generationCauseText(v.cause))}` : ''}</p>`
-            + `${btn('retry-prepare', '重试', { primary: true })}${v.challenge ? '' : `<div class="igs-combat-intro-sub">${btn('skip', '跳过战斗')}</div>`}</div>`;
-    }
-    const l = v.lobby;
-    const off = Boolean(v.pending);
-    if (l.challenge) {
-        const allies = l.candidates && l.candidates.length
-            ? `<div class="igs-combat-row igs-challenge-allies"><span class="igs-combat-label">协助者</span>${l.candidates.map((c) => `<button type="button" class="igs-combat-chip" data-combat-act="ally" data-combat-id="${esc(c.name)}" aria-pressed="${c.picked ? 'true' : 'false'}"${off ? ' aria-disabled="true"' : ''}>${esc(c.name)}</button>`).join('')}</div>` : '';
-        return `${close}<div class="igs-combat-intro-actions">${intimateRowHtml(l, off)}${allies}${btn('start', l.intimate ? '开始' : '迎接挑战', { primary: true, disabled: off })}`
-            + `<div class="igs-combat-intro-sub">${l.canEscape ? btn('abandon', v.abandonArmed ? (l.intimate ? '确认停下' : '确认放弃') : l.intimate ? '停下' : CHALLENGE_LABELS.escape, { disabled: off }) : ''}${btn('auto', '交给托管', { disabled: off })}</div></div>`;
-    }
-    return `${close}<div class="igs-combat-intro-actions">${lobbyRewardHtml(l.reward, v.pending)}${btn('start', '开始战斗', { primary: true, disabled: off })}<div class="igs-combat-intro-sub">${btn('skip', '跳过战斗', { disabled: off })}</div></div>`;
-}
-
 // 阻断：跳过或重试；数据库表原因的「重试」先补建表再准备（combat-panel.js retryPrepare）。
 function blockedHtml(v) {
     return `<div class="igs-combat-actions">${v.challenge ? '' : btn('skip', '跳过战斗', { disabled: Boolean(v.pending) })}${btn('retry-prepare', '重试', { primary: true, disabled: Boolean(v.pending) })}</div>`;
 }
-
-// 九套画布皮肤的版面固定在各自文件里：日常挑战只在输出上替换几处用户可见的战斗词，限定在带引号或尖括号的完整词与固定句式，事件名等正文不受影响。
-const CANVAS_WORDS = Object.freeze([
-    [/(["'>])撤退(["'<])/g, `$1${CHALLENGE_LABELS.escape}$2`], [/格挡 <b>/g, `${CHALLENGE_LABELS.block} <b>`],
-    [/点伤害/g, `点${CHALLENGE_LABELS.damage}`], [/点能量/g, `点${CHALLENGE_LABELS.energy}`], [/能量 (\d+\/\d+)/g, `${CHALLENGE_LABELS.energy} $1`],
-]);
-const challengeCanvasText = (html) => CANVAS_WORDS.reduce((out, [pattern, text]) => out.replace(pattern, text), String(html));
 
 // 挑战记录：由聊天里的战报楼只读推导，最近的在前。
 const OUTCOME_ORDER = Object.freeze(['圆满', '勉强', '失败', '放弃']);
@@ -896,18 +827,12 @@ export function renderCombatPanelHtml(v) {
 function renderCombatPanelBody(v) {
     const status = v.status;
     const STATUS_LINE = v.challenge ? CHALLENGE_STATUS_LINE : COMBAT_STATUS_LINE;
-    if (isCanvasSkin(v.skin) && CANVAS_BATTLE[v.skin] && v.battle && v.pending !== 'prepare' && (status === 'battle' || (status === 'ended' && v.settling))) {
-        const canvas = CANVAS_BATTLE[v.skin](v, v.orient === 'land' ? 'land' : 'port');
-        return `${noticeHtml(v.notice)}${v.challenge ? challengeCanvasText(canvas) : canvas}`;
-    }
     if (v.intimate && status === 'ended' && v.battle && v.end && !v.settling && v.pending !== 'prepare') return `${noticeHtml(v.notice)}${intimateResultHtml(v)}`;
-    if (stageFxStyle(v.skin) && status === 'ended' && v.battle && v.end && !v.settling && v.pending !== 'prepare') return `${noticeHtml(v.notice)}${stageResultHtml(v)}`;
     let main = '';
     if (v.historyOpen) main = historyHtml(v);
     // 准备进行中优先显示，不被上一次的阻塞原因遮挡（重试期间状态仍是 blocked）。
     else if (v.pending === 'prepare') main = loadingHtml(STATUS_LINE.preparing);
-    // 九套画布皮肤的战前不再有阵容页：对撞过场定格后，按钮与头像由面板控制器叠在上面（combatIntroUiHtml）。初始方案沿用战前对阵页。
-    else if (status === 'lobby' && v.lobby) main = isCanvasSkin(v.skin) && CANVAS_BATTLE[v.skin] ? '' : lobbyHtml(v);
+    else if (status === 'lobby' && v.lobby) main = lobbyHtml(v);
     // 结束后先按战斗画面播完最后一段演出（settling），再换成结算画面。
     else if (status === 'ended' && v.battle && v.end && !v.settling) main = resultHtml(v);
     else if ((status === 'battle' || status === 'ended') && v.battle) main = battleHtml(v);

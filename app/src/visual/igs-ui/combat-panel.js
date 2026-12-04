@@ -17,14 +17,21 @@ import { COMBAT_HEAVY_HIT, COMBAT_HIT_REACT_ATTR, COMBAT_HIT_REACT_MS, applyHitM
 import { COMBAT_IMPACT_VIGNETTE_ATTR, impactTierFor, pulseVignette, showImpactBurst, showShieldBreak, showStatusFx } from './combat-impact-fx.js';
 import { CARD_INCOMING_ATTR, COMBAT_CARD_MOTION, bumpPile, findPileEl, measureCardBox, pileAnchorRect, planCardMotions, playDiscardCards, playDrawCards, playPileTransfers, syncPileDocks } from './combat-card-motion.js';
 import { battleView, challengeLobbyView, combatCutins, combatFxSource, combatHitMarks, combatLandings, endView, isItemSelection, isSkillSelection, itemSelection, lobbyView, pendingChoice, resolveHeroSkill, resolveItem, resolvePlay, selectedItemView, selectedSkillView, selectionItemId, selectionSkillId, skillSelection, unitDetailView, unitView, volleyTargets } from './combat-panel-model.js';
-import { cardTipHtml, combatIntroUiHtml, combatReasonText, renderCombatPanelHtml, ringFront, tintTriplet, traitTipHtml, unitTipHtml } from './combat-panel-render.js';
+import { cardTipHtml, combatReasonText, renderCombatPanelHtml, tintTriplet, traitTipHtml, unitTipHtml } from './combat-panel-render.js';
 import { actionProgress } from '../../combat/engine.js';
 import { autoTargetFor, openTargetPicker, skinPickerVars } from './combat-target-picker.js';
 import { enemyArtCell } from './combat-enemy-art.js';
 import { ensureEnemyAtlas } from './combat-enemy-atlas.js';
-import { SEL, canvasFit, canvasGhostWrap, isCanvasSkin } from './combat-skin-canvas.js';
-import { HX_BANNER_MS, HX_WINDUP_MS, hxBanner, hxCallout, hxCanvas, hxClaw, hxGuard, hxHeal, hxHit, hxKo, hxSkin, hxTrail, hxTurnBand, hxWindup } from './combat-hit-fx-skin.js';
-import { COMBAT_STAGE_TIMING, buildStageAwaken, buildStageClash, buildStageSkill, stageFxStyle, updateClashFigures, updateClashHeroes } from './combat-stage-fx.js';
+
+// 控制器与演出要找的面板节点选择器。
+const SEL = Object.freeze({
+    unit: '.igs-combat-unit',
+    hand: '.igs-combat-hand',
+    field: '.igs-combat-field',
+    trait: '.igs-combat-trait',
+    items: '.igs-combat-items',
+    trackDot: '.igs-combat-track-dot',
+});
 
 // 卡牌战斗面板。挂在 #igs-overlay 直属层（不进 #igs-stage-motion），避免阅读器自己的演出层查到面板内的演出节点。
 // 会话由 options.getSession() 注入；面板只转发动作、渲染快照，不自行结算。
@@ -124,10 +131,6 @@ export function createCombatPanelController(doc, options = {}) {
     let itemsOpen = false;
     // 抽牌堆 / 弃牌堆只读查看浮层（'' | 'draw' | 'discard'）：点左下「抽牌」/右下「弃牌」切换，点关闭/遮罩/Esc/新动作收起。
     let pileOpen = '';
-    // 风格化皮肤的敌人圆环「正前方」敌人（单位 id，界面状态，不进会话）：点后排敌人转到正前方；空串时由渲染层取第一名存活敌人。
-    let frontFoe = '';
-    // 照搬概念稿的皮肤画布方向（port 竖屏 / land 横屏）：按面板宽高比定，变了才重绘。
-    let canvasOrient = 'port';
     let controlledId = null;
     let fxSeq = 0;
 
@@ -173,12 +176,6 @@ export function createCombatPanelController(doc, options = {}) {
     let autoGen = -1;
     // 本次打开后是否已画过战前：只有第一次带入场动画（data-intro），选角色等重绘不重播；开合时重置。
     let lobbyShown = false;
-    // 画布皮肤的开场：白闪 → 对撞过场定格（introBuilt）→ 叠按钮与头像（introUi）→ 点开始后两半向两侧滑出（revealing）露出战斗画面。
-    let introBuilt = null;
-    let introUi = null;
-    let revealing = false;
-    // 打开时由宿主给的开战标签信息（遭遇名、敌人名单、是否日常挑战、我方主角名）：准备完成前对撞过场只能用它。
-    let preview = null;
     // 会话订阅（打开时订阅、关闭时退订）：后台准备结束、留档写入等异步变化到达时，状态或留档提示有变才重绘。
     let offSession = null;
     let drawnStatus = '';
@@ -288,28 +285,19 @@ export function createCombatPanelController(doc, options = {}) {
         later(() => sfx(creatureSfxKind('hurt', voice.size, voice.kind)), 60);
         if (event.result === 'ko') later(() => sfx(creatureSfxKind('fade', voice.size, voice.kind)), KO_FALL_SFX_DELAY_MS + 250);
     };
-    // 影子卡：画布皮肤的牌套一层同皮肤容器（外层按视口矩形定位，内层按画布缩放），样式与手牌一致；其余皮肤照旧。
-    const ghostOf = (el, { keepPoor = false } = {}) => {
-        const card = cloneCardGhost(el);
-        const box = card ? canvasGhostWrap(doc, el) : null;
-        if (!box) return card;
-        // 画布皮肤的手牌带选中 / 缺能量 / 抬起类名：出牌影子按原样去掉；抽/弃牌保留 poor 态避免落位色差跳变。
-        card.classList?.remove?.('sel', 'top');
-        if (!keepPoor) card.classList?.remove?.('poor');
-        box.inner.appendChild(card);
-        return box.wrap;
-    };
+    // 影子卡：复制手牌节点，供出牌、抽牌与弃牌飞行演出使用。
+    const ghostOf = (el) => cloneCardGhost(el);
     // 按 data-combat-id 找手牌（影子卡去掉了该属性，不会被找到）。
-    const cardEl = (inst) => [...(root?.querySelectorAll?.('.igs-combat-card,.cx-hand .card') || [])].find((n) => n.getAttribute?.('data-combat-id') === String(inst)) || null;
+    const cardEl = (inst) => [...(root?.querySelectorAll?.('.igs-combat-card') || [])].find((n) => n.getAttribute?.('data-combat-id') === String(inst)) || null;
     // 单位呼吸跟随 IGS「立绘活动 → 待机呼吸」（options.breathing 由宿主按阅读器设置给出）；减少动态效果时不呼吸，低画质由样式层按 #igs-overlay[data-igs-quality="low"] 停。
     const breathing = () => {
         try { return typeof options.breathing === 'function' && options.breathing() === true && !reduced(); } catch (error) { return false; }
     };
-    // 面板皮肤：宿主注入 skin()（读 combatExpansion.skin），只认登记过的值，缺省黑幕。
+    // 面板皮肤：宿主注入 skin()（读 combatExpansion.skin），只认登记过的值，缺省初始方案。
     const skinOf = () => {
         let value = '';
         try { value = typeof options.skin === 'function' ? String(options.skin() || '') : ''; } catch (error) { value = ''; }
-        return COMBAT_PANEL_SKINS.includes(value) ? value : 'veil';
+        return COMBAT_PANEL_SKINS.includes(value) ? value : 'initial';
     };
     // 立绘地址由宿主按素材库解析（options.resolvePortrait），这里只过滤协议；取不到时渲染层用剪影。
     const portraitsFor = (names) => {
@@ -321,12 +309,6 @@ export function createCombatPanelController(doc, options = {}) {
             out[name] = safePortraitUrl(url);
         }
         return out;
-    };
-    // VS 对撞的场景图底：宿主 options.getCombatBackdrop() 给当前阅读器正在显示的场景图地址，只过滤协议；没给或取不到时对撞层保持纯色底。
-    const backdropFor = () => {
-        let url = '';
-        try { url = typeof options.getCombatBackdrop === 'function' ? options.getCombatBackdrop() : ''; } catch (error) { url = ''; }
-        return safePortraitUrl(url);
     };
     // 缺立绘时请宿主按开战楼补发预热（options.requestPortraits(messageId)）；同一场战斗同一组缺图名字只请求一次，宿主侧另有并发与次数去重。
     let askedPortraits = '';
@@ -405,7 +387,7 @@ export function createCombatPanelController(doc, options = {}) {
         const s = session();
         const cur = s ? s.state() : { status: 'unavailable' };
         // 留档写入失败只提示、不阻断：面板自己没有提示时显示留档原因。
-        const view = { status: cur.status, reason: cur.reason || '', notice: notice || (cur.recordError ? combatReasonText(cur.recordError) : ''), pending, selected, controlledId, skin: skinOf(), front: frontFoe, orient: canvasOrient, abandonArmed };
+        const view = { status: cur.status, reason: cur.reason || '', notice: notice || (cur.recordError ? combatReasonText(cur.recordError) : ''), pending, selected, controlledId, skin: skinOf(), abandonArmed };
         if (cur.status === 'blocked' && Array.isArray(cur.rejected)) {
             const lead = cur.rejected.find((r) => r?.fallback?.kind === 'blocked') || cur.rejected[0];
             view.cause = lead?.errors?.[0]?.reason || '';
@@ -557,7 +539,7 @@ export function createCombatPanelController(doc, options = {}) {
         // 暂存中的单位已在 snapshot 里按暂存血量写进视图：新节点首帧就是显示值，不会先按结算后的血量算一次样式再补画（那样受击前血条会先跌再回弹）。
         root.querySelector(':scope > .igs-combat-loot-detail')?.remove();
         body.innerHTML = renderCombatPanelHtml(view);
-        // 画布皮肤共用控制器补位状态，不覆盖各套自身的站位与取景。
+        // 补位状态由控制器写在单位节点上，不覆盖站位与取景。
         for (const u of view.battle?.enemies || []) {
             if (u.swap !== 'out' && u.swap !== 'in') continue;
             const el = unitEl(u.id);
@@ -577,8 +559,7 @@ export function createCombatPanelController(doc, options = {}) {
         syncControlDock();
         syncPileDocks(doc, root, view.battle && !view.battle.outcome && !view.end ? view.battle.piles : null);
         syncLootDetail();
-        if (view.intro && !stageFxStyle(skinOf())) flashScreen(false);
-        syncIntro(view);
+        if (view.intro) flashScreen();
         syncDuel(view);
         // 自己翻开神话：短暂停顿后全屏白闪（低画质不挂，减少动态效果时不闪）。
         if (!reduced() && view.flip?.struck?.some((p) => view.flip.cards.some((c) => c.position === p && c.slot?.rarity === 'mythic'))) flashScreen();
@@ -625,18 +606,7 @@ export function createCombatPanelController(doc, options = {}) {
         const core = root.querySelector('.igs-combat-hero-core');
         const figure = root.querySelector('.igs-combat-hero-figure');
         const width = root.clientWidth;
-        // 风格化皮肤的底栏版式不分宽窄：能量、主动特性、觉醒 / 道具一律由渲染层直接放在停靠区，这里不再搬动，也不挂窄屏停靠属性。
-        const styledDock = skinOf() !== 'initial';
-        const narrow = !styledDock && width > 0 && width <= 720;
-        if (isCanvasSkin(skinOf())) {
-            // 固定画布等比缩放（--cx-scale 挂在根节点，出牌影子也读它）；方向变了重绘一次换画布。
-            const fit = canvasFit(width, root.clientHeight);
-            root.style?.setProperty?.('--cx-scale', String(fit.scale));
-            const widthChanged = root.style?.getPropertyValue?.('--cx-w') !== `${fit.w}px`;
-            root.style?.setProperty?.('--cx-w', `${fit.w}px`);
-            if (fit.orient !== canvasOrient || widthChanged) { canvasOrient = fit.orient; render(); }
-        }
-        if (styledDock) { root.removeAttribute('data-igs-combat-docked'); return; }
+        const narrow = width > 0 && width <= 720;
         if (narrow) root.setAttribute('data-igs-combat-docked', '');
         else root.removeAttribute('data-igs-combat-docked');
         if (!dock || !core || !figure) return;
@@ -818,10 +788,10 @@ export function createCombatPanelController(doc, options = {}) {
 
     // 战前入场白闪：挂在面板根节点（与 .igs-combat-body / .igs-combat-fx 并列），铺满整个面板而不只是舞台；
     // 低画质不挂，减少动态效果时不会进入这里（不播入场）；播完（样式延迟 .48s + 时长 .42s）移除，关闭面板时随演出节点一起清掉。
-    function flashScreen(early = false) {
+    function flashScreen() {
         if (!root || lowQuality() || reduced() || typeof doc.createElement !== 'function') return;
         const el = doc.createElement('span');
-        el.className = `igs-combat-lobby-flash${early ? ' is-early' : ''}`;
+        el.className = 'igs-combat-lobby-flash';
         el.setAttribute?.('aria-hidden', 'true');
         root.appendChild(el);
         cutinNodes.add(el);
@@ -836,8 +806,7 @@ export function createCombatPanelController(doc, options = {}) {
         if (!layers?.front) return;
         const low = pageOverlay?.getAttribute?.('data-igs-quality') === 'low';
         preloadCutinFonts(doc, c.skill || c.name);
-        const el = stageFxStyle(skinOf()) ? buildStageSkill(doc, { skin: skinOf(), width: root?.clientWidth, height: root?.clientHeight, name: c.name, skill: c.skill, line: c.line, url }).root
-            : buildSkillCutin(doc, { name: c.name, skill: c.skill, url, probed, reduced: reduced(), low });
+        const el = buildSkillCutin(doc, { name: c.name, skill: c.skill, url, probed, reduced: reduced(), low });
         layers.front.appendChild(el);
         sfx('battle-cutin');
         cutinNodes.add(el);
@@ -854,8 +823,7 @@ export function createCombatPanelController(doc, options = {}) {
         const isReduced = reduced();
         const low = pageOverlay?.getAttribute?.('data-igs-quality') === 'low';
         preloadCutinFonts(doc, `觉醒·${c.skill || ''}`);
-        const el = stageFxStyle(skinOf()) ? buildStageAwaken(doc, { skin: skinOf(), width: root?.clientWidth, height: root?.clientHeight, name: c.name, skill: c.skill, awakenType: c.awakenType, line: c.line, url }).root
-            : buildAwakenCutin(doc, { name: c.name, skill: c.skill, line: c.line, awakenType: c.awakenType, url, probed, reduced: isReduced, low });
+        const el = buildAwakenCutin(doc, { name: c.name, skill: c.skill, line: c.line, awakenType: c.awakenType, url, probed, reduced: isReduced, low });
         layers.front.appendChild(el);
         sfx('battle-awaken');
         cutinNodes.add(el);
@@ -866,132 +834,11 @@ export function createCombatPanelController(doc, options = {}) {
         later(() => { el.remove?.(); cutinNodes.delete(el); }, life);
     }
 
-    // 画布皮肤的开场：面板一打开（准备与白闪、对撞并行）就用开战标签里的名字播对撞，图缺则用图集或首字，不等准备；
-    // 对撞完成后定格（只加 .hit，不加 .out）：准备已完成就叠按钮，未完成在按钮位置显示一行小字，被阻断显示原因与重试；
-    // 准备完成后我方名单到达，就地补全名字与头像行。减少动态效果时不播动画：直接把动画跳到终态。
-    const introPhase = (view) => {
-        if (view.pending === 'prepare' || view.status === 'preparing') return 'wait';
-        if (view.status === 'lobby' && view.lobby) return 'lobby';
-        if (view.status === 'blocked') return 'blocked';
-        return '';
-    };
-
-    function introHeroes(view) {
-        const l = view.lobby;
-        const pics = view.portraits || {};
-        if (l) {
-            return [...l.allies].sort((a, c) => Number(c.id === controlledId) - Number(a.id === controlledId))
-                .map((a) => ({ id: a.id, name: a.name, url: pics[a.name] || '', controllable: Boolean(a.controllable) && !l.challenge, picked: a.id === controlledId }));
-        }
-        const name = preview?.hero || '我方';
-        return [{ name, url: preview?.hero ? portraitsFor([name])[name] || '' : '' }];
-    }
-
-    function introFoes(view) {
-        const l = view.lobby;
-        const arts = view.enemyArt || {};
-        const src = l ? l.enemies : (preview?.enemies || []);
-        const pics = l ? (view.portraits || {}) : portraitsFor(src.map((e) => e.name));
-        return src.flatMap((e) => Array.from({ length: Math.max(1, Math.min(2, Number(e.count) || 1)) }, () => e)).slice(0, 2)
-            .map((e) => ({ name: e.name, url: pics[e.name] || '', cell: l?.challenge ? null : (arts[e.name] || enemyArtCell({ name: e.name, tier: e.tier || preview?.tier || 'normal' })) }));
-    }
-
-    function syncIntro(view) {
-        const phase = introPhase(view);
-        if (introBuilt && !revealing && !phase) { removeIntro(); return; }
-        if (introBuilt) {
-            if (view.lobby && !introBuilt.heroesSynced) { introBuilt.heroesSynced = true; updateClashHeroes(doc, introBuilt.root, introHeroes(view)); }
-            // 过场先于名单与立绘画出：每次重绘就地补上已到的立绘（地址没变的框不动）。
-            if (!revealing) updateClashFigures(doc, introBuilt.root, { heroes: introHeroes(view), foes: introFoes(view) });
-            syncIntroUi(view);
-            return;
-        }
-        if (!phase || revealing || !root || !stageFxStyle(skinOf()) || !(view.lobby || preview)) return;
-        const layers = stage ? ensureFxLayers(stage) : null;
-        if (!layers?.front) return;
-        const l = view.lobby;
-        const built = buildStageClash(doc, { skin: skinOf(), width: root.clientWidth, height: root.clientHeight, heroes: introHeroes(view), foes: introFoes(view), title: l?.encounter || preview?.encounter || view.encounter || '', low: lowQuality(), backdrop: backdropFor() });
-        layers.front.appendChild(built.root);
-        cutinNodes.add(built.root);
-        built.heroesSynced = Boolean(l);
-        introBuilt = built;
-        const ui = doc.createElement('div');
-        ui.className = 'igs-combat-intro-ui';
-        root.appendChild(ui);
-        cutinNodes.add(ui);
-        introUi = ui;
-        syncIntroUi(view);
-        flashScreen(true);
-        if (reduced()) {
-            built.clash.classList.add('hit');
-            ui.setAttribute('data-instant', '');
-            const done = () => built.root.getAnimations?.({ subtree: true }).forEach((a) => { try { a.finish(); } catch (error) { /* 已结束 */ } });
-            done();
-            later(done, 30);
-        } else later(() => { if (introBuilt === built) built.clash.classList.add('hit'); }, COMBAT_STAGE_TIMING.hit);
-    }
-
-    // 定格画面上的操作层按当前视图重画（准备中小字、按钮、阻断原因）；头像的选中态同步 controlledId。
-    function syncIntroUi(view) {
-        if (!introUi) return;
-        const html = combatIntroUiHtml({ ...view, challenge: view.challenge || preview?.challenge === true });
-        if (introUi.getAttribute('data-sig') !== html) { introUi.setAttribute('data-sig', html); introUi.innerHTML = html; }
-        for (const b of introBuilt?.root?.querySelectorAll?.('[data-combat-act="pick"]') || []) b.setAttribute('aria-pressed', b.getAttribute('data-combat-id') === controlledId ? 'true' : 'false');
-    }
-
-    function removeIntro() {
-        for (const n of [introBuilt?.root, introUi]) { n?.remove?.(); if (n) cutinNodes.delete(n); }
-        introBuilt = null;
-        introUi = null;
-    }
-
-    // 点开始：按钮层收起，对撞画面的两半（与 VS、名字）向两侧滑出，露出底下已画好的战斗画面；返回战斗演出可以开始的时长。
-    function revealIntro() {
-        const built = introBuilt;
-        if (!built) return 0;
-        introUi?.remove?.();
-        if (introUi) cutinNodes.delete(introUi);
-        introUi = null;
-        revealing = true;
-        const finish = () => { if (introBuilt === built) removeIntro(); revealing = false; };
-        if (reduced()) {
-            if (built.root.style) { built.root.style.transition = 'opacity 200ms'; built.root.style.opacity = '0'; }
-            later(finish, 220);
-            return 0;
-        }
-        built.root.style?.setProperty?.('--k', '1.7');
-        built.clash.classList.add('out');
-        built.root.classList.add('out', 'reveal');
-        later(finish, 900);
-        return 720;
-    }
-
-    // 开战黑屏对撞：我方（主战者 + 同伴）与敌方（前排 + 后排）取自当前战局视图；返回战斗演出可以开始的时长。
-    function showStageClash(front) {
-        const view = snapshot();
-        const b = view.battle;
-        if (!b || !root) return 0;
-        const pics = view.portraits || {};
-        const arts = view.enemyArt || {};
-        const heroes = [...b.allies].sort((a, c) => Number(c.controlled) - Number(a.controlled)).map((u) => ({ name: u.name, url: pics[u.name] || '' }));
-        const foes = b.enemies.filter((u) => u.alive !== false).map((u) => ({ name: u.name, url: pics[u.name] || '', cell: arts[u.name] || null }));
-        const built = buildStageClash(doc, { skin: skinOf(), width: root.clientWidth, height: root.clientHeight, heroes, foes, title: view.encounter || '', low: lowQuality(), backdrop: backdropFor() });
-        front.appendChild(built.root);
-        cutinNodes.add(built.root);
-        later(() => built.clash.classList.add('hit'), COMBAT_STAGE_TIMING.hit);
-        later(() => { built.clash.classList.add('out'); built.root.classList.add('out'); }, COMBAT_STAGE_TIMING.out);
-        later(() => { built.root.remove?.(); cutinNodes.delete(built.root); }, COMBAT_STAGE_TIMING.end);
-        return COMBAT_STAGE_TIMING.open;
-    }
-
     // 开战过场：「开战」大字停留 COMBAT_CUTIN_MS.opening，返回停留时长；减少动态效果或没有演出层时不播，返回 0。不画速度线；低画质不闪白。
     function showOpening() {
-        if (introBuilt) return revealIntro();
         if (reduced() || !stage) return 0;
         const layers = ensureFxLayers(stage);
         if (!layers?.front) return 0;
-        // 风格化皮肤：黑屏对撞（combat-stage-fx.js，照搬设计稿入场）；初始方案保持「开战」大字。
-        if (stageFxStyle(skinOf())) return showStageClash(layers.front);
         const el = buildOpeningCutin(doc, { low: lowQuality() });
         layers.front.appendChild(el);
         cutinNodes.add(el);
@@ -1079,44 +926,6 @@ export function createCombatPanelController(doc, options = {}) {
         if (!actor) return;
         root?.querySelector?.(`${SEL.unit}[data-unit="${actor}"]`)?.classList?.add('is-acting');
         root?.querySelector?.(`${SEL.trackDot}[data-unit="${actor}"]`)?.classList?.add('is-acting');
-    }
-
-    // 九套画布皮肤的新出牌演出（照搬设计稿 fx3 / fx4 / fx2；初始方案与减少动态效果不走这里）：节点挂在演出前层的演出画布里，由面板登记清理。
-    const hxOn = () => Boolean(stage) && isCanvasSkin(skinOf()) && hxSkin(skinOf()) && !reduced();
-    function hxRun(build) {
-        if (!hxOn()) return [];
-        let nodes = [];
-        try {
-            const front = ensureFxLayers(stage)?.front;
-            const canvas = front ? hxCanvas(front, root?.querySelector?.('#igs-cx-canvas')) : null;
-            if (canvas) nodes = build(canvas, later) || [];
-        } catch (error) { nodes = []; /* 演出失败不影响结算 */ }
-        for (const node of nodes) cutinNodes.add(node);
-        if (nodes.length) later(() => { for (const node of nodes) cutinNodes.delete(node); }, 1700);
-        return nodes;
-    }
-    // 单位的立绘 / 头像矩形（命中光、击倒字、护盾与爪痕的落点）。
-    const hxParts = (id) => {
-        const unit = unitEl(id);
-        const art = unit?.querySelector?.('.art');
-        const face = unit?.querySelector?.('.face,.mface,.cx-face');
-        const rect = (n) => { const r = n?.getBoundingClientRect?.(); return r?.width ? r : null; };
-        return { unit, art: rect(art) || rect(face) || rect(unit), face: rect(face) || rect(art) || rect(unit) };
-    };
-    // 一次落下的各类线索：命中光（己方出手）/ 爪痕（敌方出手打到我方）、格挡护盾、治疗柔光、击倒字。
-    function hxHitCues(unitId, list, { struck, rarity, enemyActs }) {
-        if (!hxOn()) return;
-        const battle = session()?.state()?.battle;
-        const ally = battle?.units?.[unitId]?.side !== 'enemy';
-        const parts = hxParts(unitId);
-        const low = lowQuality();
-        const hurt = list.some((m) => m.kind === 'damage' || m.kind === 'overkill');
-        if (ally && enemyActs && hurt && parts.face) later(() => hxRun((c, sch) => hxClaw(c, parts.face, { schedule: sch })), 200);
-        else if (struck && !low && parts.art) hxRun((c, sch) => hxHit(c, parts.art, { rank: rarity?.rank || 0, color: rarity?.strike?.color || '', schedule: sch }));
-        if (list.some((m) => m.kind === 'block') && parts.face) hxRun((c, sch) => hxGuard(c, parts.face, { schedule: sch }));
-        if (list.some((m) => m.kind === 'heal') && parts.unit?.classList?.contains('lead')) hxRun(() => hxHeal(parts.unit, { schedule: later }));
-        // 倒下的动作由 koFallCue（敌方，两类姿态）统一出，这里只出「击倒」大字。
-        if (list.some((m) => m.kind === 'ko') && parts.art) hxRun((c, sch) => hxKo(c, parts.art, { schedule: sch }));
     }
 
     function rarityNodes(host, fx, phase) {
@@ -1271,25 +1080,8 @@ export function createCombatPanelController(doc, options = {}) {
         if (auto) setAuto(gen);
         // 交棒时刻（己方出牌）：各段最后一次命中落下、停顿之后再隔 COMBAT_CHAIN_MS；有特写或中间横幅时等它们播完。
         let handoff = 0;
-        const hx = hxOn();
-        let turnShown = false;
-        // 队友 / 敌人出手的线索：敌方先出「敌方回合」斜带（一条时间轴一次），出手敌人前冲、意图牌亮起；队友（没有技能特写时）出同伴斜带。
-        const hxActorCue = (seg, cuts) => {
-            const u = cur.battle.units?.[seg.actor];
-            if (!u) return;
-            if (u.side === 'enemy') {
-                if (!turnShown) { turnShown = true; hxRun((c, sch) => hxTurnBand(c, { schedule: sch })); }
-                const el = unitEl(seg.actor);
-                const intent = el?.querySelector?.('.intent');
-                el?.classList?.add('hx-lunge');
-                intent?.classList?.add('hx-lit');
-                later(() => { el?.classList?.remove('hx-lunge'); intent?.classList?.remove('hx-lit'); }, 820);
-            } else if (!cuts.items.length) {
-                hxRun((c, sch) => hxCallout(c, { who: u.name, move: playedActionName(seg.events, cur.battle), url: portraitsFor([u.name])[u.name], schedule: sch }));
-            }
-        };
-        // 画布皮肤开场已有 VS 对撞，不再叠「ENCOUNTER」遭遇横幅；初始方案照旧。
-        const encounter = start && !stageFxStyle(skinOf());
+        // 开局：「ENCOUNTER」遭遇横幅。
+        const encounter = start;
         // 逐段追踪格挡余量以精确识别刚好打空（hpLoss=0）的破盾。
         const segBlocks = beforeBattle?.units
             ? Object.fromEntries(Object.entries(beforeBattle.units).map(([id, u]) => [id, { block: Math.max(0, Number(u?.block) || 0) }]))
@@ -1326,14 +1118,12 @@ export function createCombatPanelController(doc, options = {}) {
             const rarity = playedCardFx(seg.events, cur.battle, fxOptions);
             // 本段有命中演出时招式条（顶部卡名）已报出卡名，只给它按稀有度上色，不在画面中间重复横幅；没有命中（格挡、强化等）才用中间横幅。
             const caption = (plan.events || []).some(e => e.type === 'hit');
-            // 九套画布皮肤：第一段由飞行卡带着横幅与蓄力（见 flyCard）；其余段（队友 / 敌人出手、飞行卡缺席时）在这里补横幅（史诗起）与以出手单位为起点的蓄力。
-            const carried = hx && i === 0 && fly > 0;
-            const banner = hx ? rarity.rank >= 2 && !carried : rarity.banner && !caption;
+            const banner = rarity.banner && !caption;
             // 远程、施法与范围攻击：飞卡、特写与横幅之后在画面中间出前摇（射击 / 吟唱 / 横扫），前摇结束时命中落到受击单位上；
             // 单体近战没有前摇，命中直接落在受击单位上。减少动态效果与低画质没有前摇。
-            const windup = carried ? null : windupFx(rarity);
-            const before = Math.max(cuts.lead, i === 0 ? fly : 0, banner ? (hx ? HX_BANNER_MS : 300) : 0);
-            const lead = before + (windup ? (hx ? HX_WINDUP_MS : windup.ms) : 0);
+            const windup = windupFx(rarity);
+            const before = Math.max(cuts.lead, i === 0 ? fly : 0, banner ? 300 : 0);
+            const lead = before + (windup ? windup.ms : 0);
             // 命中落点：多段攻击按段依次落下，最后一次落下可能晚于计划里最后一次命中（landing.extra）。
             const landing = combatLandings(fx, plan);
             const lastHit = landing.last;
@@ -1357,18 +1147,10 @@ export function createCombatPanelController(doc, options = {}) {
                     if (speaker) unitSay(speaker, 'attack');
                     playCutins(cuts, host, my);
                     markCaption(host, caption ? rarity : null);
-                    if (hx && seg.actor) hxActorCue(seg, cuts);
-                    if (banner && hx) hxRun((c, sch) => hxBanner(c, { rarity: rarity.rarity, color: rarity.color, name: rarity.name, schedule: sch }));
-                    else if (banner) rarityNodes(ensureFxLayers(host).front, rarity, 'play');
+                    if (banner) rarityNodes(ensureFxLayers(host).front, rarity, 'play');
                     if (windup) {
                         const show = () => {
                             if (my !== token || stage !== host) return;
-                            if (hx) {
-                                const from = hxParts(rarity.unitId).art;
-                                const aims = marks.filter((m) => m.unitId !== rarity.unitId).map((m) => hxParts(m.unitId).art).filter(Boolean);
-                                if (from && aims.length && !lowQuality()) hxRun((c, sch) => hxWindup(c, windup.kind, from, aims, { schedule: sch }));
-                                return;
-                            }
                             try { windupNodes(host, windup, windupAim(host, marks, rarity.unitId, landing)); } catch (error) {/* 演出失败不影响结算 */ }
                         };
                         if (before) later(show, before); else show();
@@ -1442,7 +1224,6 @@ export function createCombatPanelController(doc, options = {}) {
         render();
         for (const id of downs) {
             showHitFloats(doc, unitEl(id), [{ kind: 'ko' }], { reduced: reduced(), schedule: later });
-            hxHitCues(id, [{ kind: 'ko' }], { struck: false, rarity: null, enemyActs: false });
             koFallCue(id);
         }
         const waitingSwaps = [...swaps.values()].filter((sw) => sw.phase === 'hold' && downs.includes(sw.oldId));
@@ -1585,7 +1366,7 @@ export function createCombatPanelController(doc, options = {}) {
                         : 0;
                     const hold = Math.max(stop, tier && !heavied && !reduced() ? tier.hold : 0, waveHold);
                     if (entry) { applyHitMarks(entry, shown); if (ko) { entry.hp = 0; entry.ko = true; } paintUnitHp(el, entry); }
-                    showHitFloats(doc, el, shown, { reduced: reduced(), schedule: later, rarity, fresh: hxOn(), heavy, hitIndex });
+                    showHitFloats(doc, el, shown, { reduced: reduced(), schedule: later, rarity, heavy, hitIndex });
                     // 停顿期间受击动画暂停，摘除受击反馈的计时顺延同样时长，动画不被截短。
                     reactUnit(el, shown, { reduced: reduced() || lowQuality(), schedule: hold ? (fn, ms) => later(fn, ms + hold) : later, heavy: heavy > 0 });
                     // 全伤害档位主题光栅纹理命中特效（按皮肤主题切换美术素材，零 SVG），多段连击自动交替斩向与微偏落点。
@@ -1619,7 +1400,6 @@ export function createCombatPanelController(doc, options = {}) {
                         cutinNodes.add(node);
                         later(() => cutinNodes.delete(node), tier.life);
                     }
-                    hxHitCues(unitId, shown, { struck, rarity, enemyActs });
                     // 倒下（鞭尸推迟的由 revealDowns 出）：敌方按登记与否出两类姿态与倒地声、说倒下台词；其余掉血的单位说受击台词（同单位节流）。
                     if (isKo) koFallCue(unitId);
                     else if (dmgMarks.length) unitSay(unitId, 'hit');
@@ -1705,30 +1485,13 @@ export function createCombatPanelController(doc, options = {}) {
     function flyCard(card, action, events) {
         if (!card || !stage) return 0;
         const first = combatHitMarks(events)[0]?.unitId;
-        const target = (action?.targetId && unitEl(action.targetId)) || (first && unitEl(first)) || root?.querySelector?.(`:is(.igs-combat-side.is-enemy .igs-combat-unit,.cx-unit[data-side="enemy"])`);
+        const target = (action?.targetId && unitEl(action.targetId)) || (first && unitEl(first)) || root?.querySelector?.('.igs-combat-side.is-enemy .igs-combat-unit');
         const battle = session()?.state()?.battle;
         const rarity = playedCardFx(events, battle, { reduced: reduced(), low: lowQuality() });
-        // 九套画布皮肤：照搬设计稿 play——稀有度横幅先出、蓄力、再沿直线冲向目标立绘（落在己方的牌缩向头像）。
-        let dash = null;
-        let to = target?.getBoundingClientRect?.();
-        if (hxOn()) {
-            const parts = target ? hxParts(target.getAttribute?.('data-unit')) : null;
-            const gentle = battle?.units?.[target?.getAttribute?.('data-unit')]?.side === 'ally';
-            if (parts?.art) to = gentle ? parts.face : { left: parts.art.left, top: parts.art.top + parts.art.height * 0.45 - parts.art.height / 2, width: parts.art.width, height: parts.art.height };
-            const windup = gentle ? null : windupFx(rarity);
-            const bannerMs = !gentle && rarity.rank >= 2 ? HX_BANNER_MS : 0;
-            dash = { gentle, hold: bannerMs + (windup ? HX_WINDUP_MS : 0), onDash: () => { if (!gentle && !lowQuality()) hxRun((c, sch) => hxTrail(c, card.rect, to, { schedule: sch })); } };
-            if (bannerMs) hxRun((c, sch) => hxBanner(c, { rarity: rarity.rarity, color: rarity.color, name: rarity.name, icon: card.ghost.querySelector?.('.motif')?.innerHTML || '', schedule: sch }));
-            if (windup && !lowQuality()) {
-                const aims = combatHitMarks(events).filter((m) => m.unitId !== rarity.unitId).map((m) => hxParts(m.unitId).art).filter(Boolean);
-                const go = () => hxRun((c, sch) => hxWindup(c, windup.kind, card.rect, aims.length ? aims : [to], { schedule: sch }));
-                if (bannerMs) later(go, bannerMs); else go();
-            }
-        }
+        const to = target?.getBoundingClientRect?.();
         const ms = launchCardGhost(stage, card.ghost, card.rect, to, {
             schedule: (fn, t) => later(() => { fn(); cutinNodes.delete(card.ghost); }, t),
             rarity,
-            dash,
         });
         if (ms) cutinNodes.add(card.ghost);
         return ms;
@@ -1740,9 +1503,9 @@ export function createCombatPanelController(doc, options = {}) {
         const out = [];
         for (const inst of insts) {
             const el = cardEl(inst);
-            const rect = measureCardBox(el, root);
+            const rect = measureCardBox(el);
             if (!el || !rect) continue;
-            const ghost = ghostOf(el, { keepPoor: true });
+            const ghost = ghostOf(el);
             if (ghost) out.push({ inst, rect, ghost });
         }
         return out;
@@ -1789,9 +1552,9 @@ export function createCombatPanelController(doc, options = {}) {
         const skipped = [];
         for (const inst of insts) {
             const el = cardEl(inst);
-            const rect = measureCardBox(el, root);
+            const rect = measureCardBox(el);
             if (!el || !rect) { skipped.push(inst); continue; }
-            const ghost = ghostOf(el, { keepPoor: true });
+            const ghost = ghostOf(el);
             if (!ghost) { skipped.push(inst); continue; }
             const src = drawSource?.get?.(inst) === 'discard' ? discardAnchor : drawAnchor;
             items.push({ inst, rect, ghost, cardEl: el, fromRect: src, source: drawSource?.get?.(inst) || 'draw' });
@@ -2185,16 +1948,6 @@ export function createCombatPanelController(doc, options = {}) {
         if (scaleTip) scaleTip.unit = unitId;
         return true;
     }
-    // 把敌人 id 转到圆环正前方：已是正前方或不是敌人时返回 false（照常弹详情）。
-    function rotateFront(unitId) {
-        const enemies = session()?.state()?.battle ? battleView(session().state().battle, session().state().legal).enemies : [];
-        if (!enemies.some((u) => u.id === unitId)) return false;
-        if (ringFront(enemies, frontFoe) === enemies.findIndex((u) => u.id === unitId)) return false;
-        frontFoe = unitId;
-        hideScaleTip();
-        render();
-        return true;
-    }
     // 点头像弹出详情，再点同一头像收起；只看不动，演出锁与待选阶段都可点。
     function toggleUnitTip(unitId) {
         if (scaleTip?.unit === unitId) { hideScaleTip(); return { ok: true, reason: 'combat-unit-tip-closed' }; }
@@ -2234,8 +1987,6 @@ export function createCombatPanelController(doc, options = {}) {
         const box = root?.querySelector?.('.igs-combat-items');
         box?.querySelector?.('.igs-combat-item-menu')?.remove?.();
         if (box) box.className = 'igs-combat-items';
-        // 画布皮肤：托盘由画布上的 tray-on 类显示，收起只摘这个类。
-        root?.querySelector?.('.igs-cx-canvas')?.classList?.remove('tray-on');
         const btn = root?.querySelector?.('[data-combat-act="items"]');
         if (btn) { btn.className = String(btn.className || '').replace(/\s*\bis-open\b/g, ''); btn.setAttribute?.('aria-expanded', 'false'); }
     }
@@ -2273,8 +2024,6 @@ export function createCombatPanelController(doc, options = {}) {
         const s = session();
         if (!root || !s) return { ok: false, reason: root ? 'combat-session-unavailable' : 'combat-panel-closed' };
         // 单位详情（点头像）只看不动，不受演出锁与待选阶段限制。
-        // 风格化皮肤：点非正前方的敌人（此时不在选目标，否则整块是目标、不带 unit-info）把它转到正前方，不弹详情；点正前方照旧弹详情。
-        if (name === 'unit-info' && skinOf() !== 'initial' && rotateFront(id)) return { ok: true, reason: 'combat-front-changed' };
         if (name === 'unit-info') return toggleUnitTip(id);
         if (autoGen >= 0 && autoGen === hitGen) return { ok: false, reason: 'combat-busy' };
         switch (name) {
@@ -2291,7 +2040,7 @@ export function createCombatPanelController(doc, options = {}) {
             case 'start': {
                 const r = s.start({ controlledId: controlledId ?? undefined });
                 say(r);
-                // 先收起开场对撞（或排开战过场）再重画：画布皮肤的两半滑出时，战斗画面已经在底下画好。
+                // 先排开战过场再重画：过场收起时，战斗画面已经在底下画好。
                 const lead = r.ok ? showOpening() : 0;
                 const startMotion = r.ok ? planCardMotions(null, s.state().battle, null, r.events, { start: true }) : null;
                 if (startMotion?.drawn?.length && !reduced() && !lowQuality()) {
@@ -2433,11 +2182,9 @@ export function createCombatPanelController(doc, options = {}) {
         // 点在头像详情浮层里（可滚动阅读）不收起；点特性圆球或头像时由它们自己切换详情（再点同一个收起），不先收起。
         const inTip = scaleTip?.node && event.target?.closest?.('.igs-combat-scale-tip') === scaleTip.node;
         if (inTip) return;
-        if (itemsOpen && !event.target?.closest?.(`${SEL.items},.igs-cx-canvas :is(.tray,.item)`)) closeItems();
+        if (itemsOpen && !event.target?.closest?.(SEL.items)) closeItems();
         if (!event.target?.closest?.('[data-trait]') && !event.target?.closest?.('[data-unit-info]')) hideScaleTip();
         const control = event.target?.closest?.('[data-combat-act]');
-        // 画布皮肤没有「取消」键（顶栏常驻撤退）：点空白处撤销选中，再点同一张牌同样撤销（pickCard）。
-        if (!control && selected && event.target?.closest?.('.igs-cx-canvas')) { selected = null; render(); return; }
         if (!control || !root?.contains?.(control)) return;
         event.preventDefault?.();
         // 不可用的牌与人物技能仍响应点击，用提示说明原因；其余禁用控件不响应。
@@ -2464,7 +2211,7 @@ export function createCombatPanelController(doc, options = {}) {
         const st = s.state();
         if (!st.battle || pendingChoice(st.battle)) return false;
         const view = battleView(st.battle, st.legal);
-        const d = autoTargetFor(view, inst, frontFoe);
+        const d = autoTargetFor(view, inst);
         if (d.kind === 'none') return false;
         closePicker();
         if (d.kind === 'pick') {
@@ -2495,9 +2242,9 @@ export function createCombatPanelController(doc, options = {}) {
     // 主动特性圆球同样可拖（助手 10-28）：拖过阈值按点选流程选中这项技能，影子圆球跟随指针，松在高亮的承受方上发动，不选目标的技能松在战场上也发动，松在别处撤销。
     // 不可出的牌与不可用的技能照常给出原因提示；点选、取消按钮与 Esc 不变，Esc 在拖动中同样撤销。drag.sel 为对应的选中标记（牌为实例 ID，技能为 skillSelection）。
     const DRAG_SLOP = 8;
-    const DRAG_SOURCES = `${SEL.hand} [data-combat-act="card"], .igs-combat-trait-ring [data-combat-act="hero-skill"], .cx-trait[data-combat-act="hero-skill"]`;
+    const DRAG_SOURCES = `${SEL.hand} [data-combat-act="card"], .igs-combat-trait-ring [data-combat-act="hero-skill"]`;
     // 按 data-trait 找主动特性圆球（影子圆球去掉了交互属性，但保留 data-trait，只在 .igs-combat-trait-ring 里找）。
-    const orbEl = (traitId) => [...(root?.querySelectorAll?.('.igs-combat-trait-ring .igs-combat-trait, .cx-trait[data-trait]') || [])].find((n) => n.getAttribute?.('data-trait') === traitId) || null;
+    const orbEl = (traitId) => [...(root?.querySelectorAll?.('.igs-combat-trait-ring .igs-combat-trait') || [])].find((n) => n.getAttribute?.('data-trait') === traitId) || null;
     const dragEl = (d) => (d.skill ? orbEl(d.trait) : cardEl(d.inst));
     // iOS Safari 兜底：拖牌期间阻止触摸滚动（passive:false 才能 preventDefault）。
     function onTouchMove(event) {
@@ -2713,11 +2460,9 @@ export function createCombatPanelController(doc, options = {}) {
         if (messageId !== null && typeof s.dropSuperseded === 'function') s.dropSuperseded(messageId);
         const cur0 = s.state();
         followUp = ['auto', 'abandon'].includes(openOptions.then) ? openOptions.then : '';
-        preview = openOptions.preview && typeof openOptions.preview === 'object' ? openOptions.preview : null;
         historyOpen = openOptions.history === true;
         purgeOpen = false; purgeFocus = ''; upgradeOpen = false; upgradeFocus = ''; pileOpen = '';
         notice = ''; pending = ''; selected = null; chosen = []; controlledId = null; settling = false; lobbyShown = false; autoGen = -1; flipShown = null; resultShown = null;
-        frontFoe = '';
         token += 1;
         pageOverlay = overlay;
         // 招式名与「觉醒·类型」的庞门正道字体按字切片：开面板时先请求固定的「觉醒·」，播特写时再按实际文字补请求。
@@ -2797,7 +2542,6 @@ export function createCombatPanelController(doc, options = {}) {
         abort = null;
         clearCutins();
         lines.stop();
-        introBuilt = null; introUi = null; revealing = false;
         endDrag();
         hideScaleTip();
         held.clear(); drawnLook.clear(); swaps.clear(); entering.clear();

@@ -22,18 +22,17 @@ export function autoTargetFor(view, cardId, front = '') {
     return { kind: 'pick', ids: targets };
 }
 
-// 读取当前皮肤的取色：画布皮肤的变量在 #igs-cx-canvas 上，初始方案取面板 --igs-cb-* 变量；读不到时给中性近黑保底。
+// 读取初始方案的取色：取面板 --igs-cb-* 变量；读不到时给中性近黑保底。
 export function skinPickerVars(panel) {
-    const canvas = panel?.querySelector?.('.igs-cx-canvas') || panel;
     const win = panel?.ownerDocument?.defaultView;
-    const cs = canvas && win?.getComputedStyle ? win.getComputedStyle(canvas) : null;
+    const cs = panel && win?.getComputedStyle ? win.getComputedStyle(panel) : null;
     const pick = (...names) => { for (const n of names) { const v = cs?.getPropertyValue?.(n)?.trim(); if (v) return v; } return ''; };
     return {
-        '--tp-bg': pick('--surf', '--ink') || '#1c1c1e',
-        '--tp-fg': pick('--cream', '--igs-cb-ink') || '#f2f2f7',
-        '--tp-sub': pick('--cream-2', '--igs-cb-ink-soft') || '#c7c7cc',
-        '--tp-ac': pick('--pink', '--tray-ac', '--igs-cb-warm') || '#f2a1ac',
-        '--tp-r': pick('--cx-r') || '14px',
+        '--tp-bg': '#1c1c1e',
+        '--tp-fg': pick('--igs-cb-ink') || '#f2f2f7',
+        '--tp-sub': pick('--igs-cb-ink-soft') || '#c7c7cc',
+        '--tp-ac': pick('--igs-cb-warm') || '#f2a1ac',
+        '--tp-r': '14px',
     };
 }
 

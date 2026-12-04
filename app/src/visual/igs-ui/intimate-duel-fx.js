@@ -4,8 +4,8 @@ const DIM_MS = 520;
 
 export const INTIMATE_DUEL_FX_STYLE_TEXT = `
 @keyframes igs-duel-beat{0%,100%{outline-color:transparent;}8%,22%{outline-color:var(--igs-cb-duel-accent,#c8506e);}}
-#igs-combat-panel[data-igs-duel-beat] :is(.igs-combat-card,.cx-card){outline:2px solid transparent;outline-offset:-2px;animation:igs-duel-beat var(--igs-duel-beat,0.9s) ease-out infinite;}
-#igs-combat-panel[data-igs-combat-reduced] :is(.igs-combat-card,.cx-card){animation:none;}
+#igs-combat-panel[data-igs-duel-beat] .igs-combat-card{outline:2px solid transparent;outline-offset:-2px;animation:igs-duel-beat var(--igs-duel-beat,0.9s) ease-out infinite;}
+#igs-combat-panel[data-igs-combat-reduced] .igs-combat-card{animation:none;}
 .igs-duel-dim{position:absolute;inset:0;z-index:5;background:var(--igs-cb-duel-ground,#121212);opacity:0;pointer-events:none;animation:igs-duel-dim ${DIM_MS}ms ease-in-out both;}
 @keyframes igs-duel-dim{0%{opacity:0;}45%{opacity:.5;}100%{opacity:0;}}
 .igs-duel-result{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;flex:1;min-height:0;background:var(--igs-cb-duel-ground,#121212);animation:igs-duel-fade 900ms ease-out both;}

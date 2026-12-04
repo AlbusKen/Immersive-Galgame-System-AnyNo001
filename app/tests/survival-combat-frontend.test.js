@@ -166,6 +166,7 @@ test('survival-combat-host mounts real IGS combat frontend (#igs-combat-panel), 
         draftsStore,
         getScope: async () => ({ chatId: 'c1', headTurnId: 't1' }),
         spriteProvider: fakeSprites,
+        // 旧存档里的已删除皮肤值：宿主应静默回落初始方案
         getCombatSettings: () => ({ skin: 'veil' }),
         onCombatSettled: async (op) => { settled.push(op); },
     });
@@ -185,7 +186,6 @@ test('survival-combat-host mounts real IGS combat frontend (#igs-combat-panel), 
     const coreStyleEl = dom.window.document.getElementById('igs-survival-combat-core-style');
     assert.ok(coreStyleEl, 'host-scoped core combat CSS must be mounted unconditionally');
     assert.ok(coreStyleEl.textContent.includes(`#${SURVIVAL_COMBAT_HOST_ID} #igs-combat-panel`), 'CSS selectors rewritten from #igs-overlay to #igs-survival-combat-host');
-    assert.ok(coreStyleEl.textContent.includes(`#${SURVIVAL_COMBAT_HOST_ID} #igs-cx-canvas`), 'canvas skin CSS selectors rewritten to #igs-survival-combat-host');
 
     const hostEl = dom.window.document.getElementById(SURVIVAL_COMBAT_HOST_ID);
     const panelEl = dom.window.document.getElementById(COMBAT_PANEL_ID);
@@ -193,6 +193,7 @@ test('survival-combat-host mounts real IGS combat frontend (#igs-combat-panel), 
     assert.ok(hostEl, 'survival combat host mounted');
     assert.equal(hostEl.getAttribute('data-open'), '1');
     assert.ok(panelEl, 'REAL IGS #igs-combat-panel mounted');
+    assert.equal(panelEl.getAttribute('data-igs-combat-skin'), 'initial', 'legacy skin value falls back to initial');
     assert.equal(oldModal, null, 'legacy local-combat-modal must NOT be mounted');
 
     // 大厅阶段显示「开始战斗」按钮
@@ -200,7 +201,7 @@ test('survival-combat-host mounts real IGS combat frontend (#igs-combat-panel), 
     assert.ok(startBtn, 'lobby renders start combat button');
     startBtn.click();
 
-    // 进入真实卡牌战斗界面（veil 画布皮肤）：显示手牌、敌人、能量与我方立绘；通用敌方不误用缝合立绘
+    // 进入真实卡牌战斗界面（初始方案）：显示手牌、敌人、能量与我方立绘；通用敌方不误用缝合立绘
     const cards = panelEl.querySelectorAll('[data-combat-act="card"]');
     assert.ok(cards.length >= 4, `real card hand rendered (${cards.length} cards)`);
     assert.ok(panelEl.innerHTML.includes('林野'), 'protagonist name rendered');

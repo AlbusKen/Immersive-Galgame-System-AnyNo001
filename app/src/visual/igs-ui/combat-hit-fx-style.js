@@ -1,4 +1,3 @@
-import { COMBAT_HIT_FX_SKIN_STYLE_TEXT } from './combat-hit-fx-skin.js';
 import { COMBAT_HIT_FLOAT_MS, COMBAT_HIT_FLOAT_STAGGER_MS, COMBAT_HIT_REACT_ATTR, COMBAT_HIT_REACT_MS } from './combat-hit-fx.js';
 
 const C = '#igs-combat-panel';
@@ -22,7 +21,7 @@ export const COMBAT_HIT_STYLE_TEXT = `
 ${C} .igs-combat-unit[${R}="hit"] .igs-combat-portrait{animation:igs-combat-struck ${COMBAT_HIT_REACT_MS}ms cubic-bezier(.3,.7,.4,1) both;}
 ${C} .igs-combat-unit[${R}="guard"] .igs-combat-portrait{animation:igs-combat-guarded ${COMBAT_HIT_REACT_MS}ms ease-out both;}
 ${C} .igs-combat-unit[${R}="heal"] .igs-combat-portrait{animation:igs-combat-healed ${COMBAT_HIT_REACT_MS}ms ease-out both;}
-${C} :is(.igs-combat-unit,.cx-unit)[${R}="power"] :is(.igs-combat-portrait,.face,.mface,.art,.igs-combat-power){animation:igs-combat-powered ${COMBAT_HIT_REACT_MS}ms ease-out both;}
+${C} .igs-combat-unit[${R}="power"] :is(.igs-combat-portrait,.face,.mface,.art,.igs-combat-power){animation:igs-combat-powered ${COMBAT_HIT_REACT_MS}ms ease-out both;}
 @keyframes igs-combat-powered{0%,100%{filter:none;}35%{filter:brightness(1.5) drop-shadow(0 0 6px var(--igs-cb-power));}}
 @keyframes igs-combat-struck{0%{translate:0 0;filter:brightness(1.9) saturate(.4);}18%{translate:-7px 1px;filter:brightness(1.3) sepia(.5) hue-rotate(-30deg) saturate(2.4);}36%{translate:6px -1px;}54%{translate:-4px 0;}72%{translate:2px 0;}100%{translate:0 0;filter:none;}}
 @keyframes igs-combat-guarded{0%{translate:0 0;filter:brightness(1.6);}30%{translate:0 3px;}100%{translate:0 0;filter:none;}}
@@ -147,5 +146,4 @@ ${W}.is-sweep[data-strike="blunt"]::before{width:60%;height:auto;aspect-ratio:1;
 @keyframes igs-windup-sweep{0%{opacity:0;clip-path:inset(0 100% 0 0);}20%{opacity:1;}60%{opacity:1;clip-path:inset(0 0 0 0);}100%{opacity:0;clip-path:inset(0 0 0 0);}}
 #igs-overlay[data-igs-quality="low"] ${W},${C}[data-igs-combat-reduced] ${W}{display:none;}
 @media(prefers-reduced-motion:reduce){${W}{display:none;}}
-${COMBAT_HIT_FX_SKIN_STYLE_TEXT}
 `;

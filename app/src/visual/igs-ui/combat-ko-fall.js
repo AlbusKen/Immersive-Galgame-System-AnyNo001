@@ -1,6 +1,6 @@
 // 战斗面板敌人倒下的两种姿态：非登记角色「颤抖着倒下」（先短促颤抖，再下沉、变灰变暗），登记角色「踉跄后仰，垂头跪落」（不颤抖，更克制）。
 // 只用立绘本身的 translate / rotate / scale / filter / opacity 复刻，不加贴片、剪影或色块；样式在本文件的 COMBAT_KO_FALL_STYLE_TEXT（手写，不进设计稿生成的皮肤样式）。
-// 作用在敌方单位的立绘容器（.art / .igs-combat-portrait / 图片的父节点）；挑战难关没有 .art 时落到头像容器，再没有就只做变灰变暗。
+// 作用在敌方单位的立绘容器（.igs-combat-portrait / 图片的父节点）；都没有时只做变灰变暗。
 // 减少动态效果只留终态：由 combat-panel 在 reduced() 时不调用 playKoFall，终态由下面的静态规则（.is-down）给出。
 export const KO_FALL_TREMBLE_MS = 1100;
 export const KO_FALL_YIELD_MS = 1300;
@@ -28,10 +28,10 @@ export function koFallKind(name, { isRegistered = null, lineNames = null, counte
     return 'tremble';
 }
 
-// 单位块里承载倒下动作的元素：画布皮肤的 .art，初始方案的立绘容器，再退到含图片的父节点；都没有返回 null。
+// 单位块里承载倒下动作的元素：立绘容器，再退到含图片的父节点；都没有返回 null。
 export function koFallBody(unitEl) {
     if (!unitEl?.querySelector) return null;
-    const direct = unitEl.querySelector('.art') || unitEl.querySelector('.igs-combat-portrait');
+    const direct = unitEl.querySelector('.igs-combat-portrait');
     if (direct) return direct;
     const img = unitEl.querySelector('img,svg');
     return img?.parentElement && img.parentElement !== unitEl ? img.parentElement : null;
@@ -58,8 +58,8 @@ export function playKoFall(unitEl, kind, { schedule = null } = {}) {
 }
 
 const C = '#igs-combat-panel';
-const U = `${C} :is(.igs-combat-unit,.cx-unit)[data-side="enemy"]`;
-const BODY = ':is(.art,.igs-combat-portrait)';
+const U = `${C} .igs-combat-unit[data-side="enemy"]`;
+const BODY = '.igs-combat-portrait';
 // 终态与动画末帧一致（下沉 6%、微缩、略前倾），重绘后动画类掉了也不会弹回。
 const REST = 'translate:0 6%;scale:.97;rotate:3deg;';
 
