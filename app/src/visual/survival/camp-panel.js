@@ -2820,7 +2820,7 @@ export function createCampPanel({
             }
             close();
             if (typeof onOpenReader === 'function') {
-                await onOpenReader({ expeditionId: expId || undefined });
+                await onOpenReader({ expeditionId: expId || undefined, jumpToEnd: true });
             }
             return;
         }

@@ -617,7 +617,7 @@ export function renderRingMapHtml({
                     ${hasEncounter ? 'style="border-color:rgba(223,106,84,0.92);background:linear-gradient(135deg,rgba(128,36,24,0.95),rgba(58,20,16,0.95));color:#ffe4dc;"' : ''}
                   >
                     <span class="igs-iso-exp-pulse" ${hasEncounter ? 'style="background:#ff7661;"' : ''} aria-hidden="true"></span>
-                    <span>${hasEncounter ? '⚔ 剧情遭遇 · 进入现场' : '小队需要指挥'} · ${escapeHtml(exp.destName)}${escapeHtml(elapsedTag)}</span>
+                    <span>${hasEncounter ? '⚔ 剧情遭遇 · 进入现场' : '⚡ 小队需要指挥 · 进入决策 →'} · ${escapeHtml(exp.destName)}${escapeHtml(elapsedTag)}</span>
                   </button>
                 `;
             }

@@ -690,12 +690,37 @@ function lootHtml(v) {
     const skip = count && (!single || singlePending) ? btn('pick-card', skipLabel, { id: 'skip', disabled: pending }) : '';
     const tools = `${accept}${skip}${reroll}${purgeButton(f, pending)}${upgradeButton(f, pending)}`;
     const choices = lootChoicesHtml(f, pending, singlePending ? tools : '');
-    return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}><div class="igs-combat-loot-cap">战利品</div>`
+    const flipRuleHint = !f.done
+        ? `<span class="igs-combat-loot-rule">${f.flips > 1 ? `（翻开 ${f.flips} 张后选 1 张获得）` : '（翻开即获得）'}</span>`
+        : '';
+    return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}><div class="igs-combat-loot-cap">战利品${flipRuleHint}</div>`
         + `<div class="igs-combat-loot-row" style="--n:${f.cards.length}">${f.cards.map((c) => lootCardHtml(c, f, fresh, struck, pending)).join('')}</div>`
         + `${traitSourceHtml(f)}${choices}${!singlePending && tools ? `<div class="igs-combat-loot-tools">${tools}</div>` : ''}</section>`;
 }
-// 有 offer 时选定战利品前不能发战报：读取中、未选定、三选一卡牌槽还没取牌 / 跳过、删牌机会还没选牌 / 不删时不出发送按钮；读取失败时仍出（发送前再读一次，读不到照样拦下并提示原因）。
-const lootBlocksSend = (f) => Boolean(f) && (f.status === 'loading' || (f.status === 'ready' && (!f.done || f.needCard === true || f.needPurge === true || f.needUpgrade === true)));
+// P54：列出尚未完成的战利品待办（翻牌 / 选卡 / 删牌 / 免费升级）；发送按钮始终可见，未完成时置为禁用并写明缺什么。
+function lootMissingItems(f) {
+    if (!f) return [];
+    if (f.status === 'loading') return ['加载战利品'];
+    if (f.status !== 'ready') return [];
+    const missing = [];
+    if (!f.done) missing.push(f.flips > 1 ? '翻牌选定奖励' : '翻开一张战利品');
+    else if (f.needCard === true) missing.push('选定奖励卡牌（或放弃）');
+    if (f.needPurge === true) missing.push('完成删牌（或不删）');
+    if (f.needUpgrade === true) missing.push('完成免费升级（或不升）');
+    return missing;
+}
+const lootBlocksSend = (f) => lootMissingItems(f).length > 0;
+function sendReportControlsHtml(act, label, v, { skipLootBlock = false } = {}) {
+    const missing = skipLootBlock ? [] : lootMissingItems(v.flip);
+    const blocked = missing.length > 0;
+    const hint = blocked ? `<p class="igs-combat-send-hint" data-combat-send-hint="1">待完成：${esc(missing.join('、'))}</p>` : '';
+    const button = btn(act, label, {
+        primary: true,
+        disabled: Boolean(v.pending) || blocked,
+        ...(blocked ? { full: `需先完成：${missing.join('、')}` } : {}),
+    });
+    return { hint, button };
+}
 
 // 圆满后的收获：奖金档位与经验牌，只在结算画面显示。
 function harvestHtml(e) {
@@ -716,9 +741,10 @@ function resultHtml(v) {
     const n = b.enemies.length || 1;
     const foes = won ? '' : `<div class="igs-combat-side is-enemy" data-n="${n}" style="--n:${n}">${b.enemies.map((u) => unitHtml({ ...u, intent: null }, { portrait: pics[u.name] || '', art: arts[u.name] || null })).join('')}</div>`;
     const team = e.allies.map((a) => `<figure class="igs-combat-result-figure">${portraitHtml(a.name, 'ally', pics[a.name] || '')}<figcaption><span>${esc(a.name)}</span><span>${esc(a.injury)}</span></figcaption></figure>`).join('');
+    const sendCtl = sendReportControlsHtml('finish', v.pending === 'send' ? '发送中' : '发送战报', v);
     return `<section class="igs-combat-result" data-outcome="${esc(e.outcome)}"><div class="igs-combat-result-head">${fx}<div class="igs-combat-result-title">${esc(e.label)}</div></div>${featsHtml(e.feats)}${foes}`
         + `<div class="igs-combat-result-team" style="--n:${e.allies.length || 1}">${team}</div>`
-        + `${harvestHtml(e)}${lootHtml(v)}<div class="igs-combat-actions">${!won && v.canRestart ? btn('restart', v.pending === 'restart' ? '重开中' : '重新开始', { disabled: Boolean(v.pending) }) : ''}${lootBlocksSend(v.flip) ? '' : btn('finish', v.pending === 'send' ? '发送中' : '发送战报', { primary: true, disabled: Boolean(v.pending) })}</div></section>`;
+        + `${harvestHtml(e)}${lootHtml(v)}${sendCtl.hint}<div class="igs-combat-actions">${!won && v.canRestart ? btn('restart', v.pending === 'restart' ? '重开中' : '重新开始', { disabled: Boolean(v.pending) }) : ''}${sendCtl.button}</div></section>`;
 }
 // 对局中的「重新开始」：标题栏图标钮，点一次换成「确认重新开始 / 取消」，再点才放弃本局从头打。
 const restartCtl = (v) => (v.restartArmed
@@ -758,8 +784,8 @@ const CHALLENGE_STATUS_LINE = Object.freeze({ ...COMBAT_STATUS_LINE, unavailable
 
 const intimateResultHtml = (v) => {
     const line = INTIMATE_ENDING_LINE(v.end.label) || v.end.label;
-    const send = lootBlocksSend(v.flip) ? '' : btn('finish', v.pending === 'send' ? '发送中' : '发送战报', { primary: true, disabled: Boolean(v.pending) });
-    return `<section class="igs-combat-result igs-duel-result" data-outcome="${esc(v.end.outcome)}"><p class="igs-duel-result-line">${esc(line)}</p><div class="igs-combat-actions">${send}</div></section>`;
+    const sendCtl = sendReportControlsHtml('finish', v.pending === 'send' ? '发送中' : '发送战报', v);
+    return `<section class="igs-combat-result igs-duel-result" data-outcome="${esc(v.end.outcome)}"><p class="igs-duel-result-line">${esc(line)}</p>${sendCtl.hint}<div class="igs-combat-actions">${sendCtl.button}</div></section>`;
 };
 
 const PILE_ORIGIN_LABEL = Object.freeze({ draw: '抽牌堆', discard: '弃牌堆', exhaust: '消耗堆' });
@@ -840,7 +866,9 @@ function renderCombatPanelBody(v) {
     else if (status === 'stale') main = `<p class="igs-combat-state">${esc(combatReasonText(v.reason))}</p>`;
     else if (status === 'send-failed') {
         const delivered = v.reportDelivered === true;
-        main = `<p class="igs-combat-state">${delivered ? combatReasonText('combat-settlement-failed') : STATUS_LINE['send-failed']}</p>${v.settlementError ? `<p class="igs-combat-sub">${esc(v.settlementError)}</p>` : ''}${delivered ? '' : lootHtml(v)}<div class="igs-combat-actions">${!delivered && lootBlocksSend(v.flip) ? '' : btn('retry-send', v.pending === 'send' ? (delivered ? '结算中' : '发送中') : (delivered ? '重试结算' : '重新发送'), { primary: true, disabled: Boolean(v.pending) })}</div>`;
+        const retryLabel = v.pending === 'send' ? (delivered ? '结算中' : '发送中') : (delivered ? '重试结算' : '重新发送');
+        const retryCtl = sendReportControlsHtml('retry-send', retryLabel, v, { skipLootBlock: delivered });
+        main = `<p class="igs-combat-state">${delivered ? combatReasonText('combat-settlement-failed') : STATUS_LINE['send-failed']}</p>${v.settlementError ? `<p class="igs-combat-sub">${esc(v.settlementError)}</p>` : ''}${delivered ? '' : lootHtml(v)}${retryCtl.hint}<div class="igs-combat-actions">${retryCtl.button}</div>`;
     }
     else if (status === 'done') main = `<p class="igs-combat-state">${STATUS_LINE.done}</p>${v.settlementError ? `<p class="igs-combat-sub">${esc(v.settlementError)}</p>` : ''}`;
     else if (status === 'preparing') main = loadingHtml(STATUS_LINE.preparing);

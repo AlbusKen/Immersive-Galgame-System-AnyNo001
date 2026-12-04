@@ -833,6 +833,9 @@ ${P} .igs-combat-loot-detail-origin{color:var(--loot-detail-soft);font-size:12px
 ${P} .igs-combat-loot-detail-tools{flex:none;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;}
 ${P} .igs-combat-loot-detail-tools .igs-combat-btn{flex:none;width:auto;min-width:64px;min-height:32px;height:auto;padding:7px 16px;background:var(--loot-detail-button,rgba(255,255,255,.09));color:var(--loot-detail-ink);font-size:13px;line-height:1.3;letter-spacing:0;}
 ${P} .igs-combat-loot-detail-tools .igs-combat-btn.is-primary{background:var(--loot-detail-action,#e9e3d6);color:var(--loot-detail-action-ink,#192128);}
+${P} .igs-combat-loot-rule{margin-left:6px;font-size:11px;font-weight:500;color:rgba(216,224,235,.72);letter-spacing:.02em;}
+${P} .igs-combat-send-hint{margin:8px 0 4px;padding:6px 12px;border-radius:8px;background:rgba(196,208,224,.1);color:rgba(232,238,246,.88);font-size:12px;line-height:1.45;text-align:center;}
+${P} .igs-combat-sub{margin:4px 0 10px;color:rgba(246,196,196,.9);font-size:12px;line-height:1.5;text-align:center;}
 ${COMBAT_POWER_STYLE_TEXT}
 ${C} .igs-combat-unit[data-swap="out"]{animation:igs-combat-swap-out 520ms var(--igs-cb-ease) var(--swap-t,0ms) both;pointer-events:none;}
 ${C} .igs-combat-unit[data-swap="in"]{animation:igs-combat-swap-in 620ms cubic-bezier(.2,.9,.25,1.15) var(--swap-t,0ms) both;}

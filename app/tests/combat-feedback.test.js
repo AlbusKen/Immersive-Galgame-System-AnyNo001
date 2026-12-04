@@ -2603,7 +2603,10 @@ test('战利品单张卡显示费用效果来历，接受或放弃后移除详�
             assert.ok(detail.querySelector('.igs-combat-loot-detail-meta').textContent.includes('1费'), skin);
             assert.equal(detail.querySelector('[data-combat-id="0"]').textContent, '接受', skin);
             assert.equal(detail.querySelector('[data-combat-id="skip"]').textContent, '放弃', skin);
-            assert.equal(doc.querySelector('[data-combat-act="retry-send"]'), null);
+            const retryPending = doc.querySelector('[data-combat-act="retry-send"]');
+            assert.ok(retryPending, skin);
+            assert.equal(retryPending.getAttribute('aria-disabled'), 'true', skin);
+            assert.ok(doc.querySelector('[data-combat-send-hint]')?.textContent.includes('选定奖励卡牌'), skin);
             assert.equal(detail.querySelectorAll('[data-combat-act="pick-card"]').length, 2, skin);
             assert.equal(detail.querySelector('.igs-combat-loot-card'), null, skin);
             for (const value of [0, 'skip']) {
@@ -2615,7 +2618,10 @@ test('战利品单张卡显示费用效果来历，接受或放弃后移除详�
                     assert.equal(selectedDoc.querySelector('.igs-combat-loot-detail'), null, skin);
                     assert.equal(selectedDoc.querySelector('[data-combat-act="pick-card"]'), null, skin);
                     assert.equal(selectedDoc.querySelectorAll('.igs-combat-loot > .igs-combat-loot-row > .igs-combat-loot-card').length, offer.slots.length, skin);
-                    assert.ok(chosen.window.document.querySelector('[data-combat-act="retry-send"]'), skin);
+                    const retryReady = selectedDoc.querySelector('[data-combat-act="retry-send"]');
+                    assert.ok(retryReady, skin);
+                    assert.equal(retryReady.getAttribute('aria-disabled'), null, skin);
+                    assert.equal(selectedDoc.querySelector('[data-combat-send-hint]'), null, skin);
                 } finally { chosen.window.close(); }
             }
         } finally { dom.window.close(); }

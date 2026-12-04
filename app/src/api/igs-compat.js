@@ -139,6 +139,9 @@ export function createIgsCompatApi(app) {
                 render: refreshed.render,
                 scene: refreshed.scene,
                 ...(options && options.skipTitle === true ? { skipTitle: true } : {}),
+                ...(options && options.startAtEnd === true ? { startAtEnd: true } : {}),
+                ...(options && options.focusInput === true ? { focusInput: true } : {}),
+                ...(options && options.expeditionId ? { expeditionId: String(options.expeditionId) } : {}),
             });
             return openReaderUi(app, {
                 ...payload,

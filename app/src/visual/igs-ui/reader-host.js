@@ -969,12 +969,26 @@ export function createIgsReaderHost(options = {}) {
         });
         current.autoPlay = current.autoPlayer.getState();
         updateMountedReader(snapshot);
-        // 正打着字被重开：焦点也接回新输入框，后续按键不会落到翻页快捷键上。
-        if (draftFocused && current.dom && current.dom.input && typeof current.dom.input.focus === 'function') {
+        // P76/P65：从「需要指挥」等决策入口直达最新末页时，确保回复栏可见（哪怕处于悬浮输入模式）并自动聚焦
+        if (payload.focusInput === true && current.dom && current.dom.overlay) {
+            const ov = current.dom.overlay;
+            if (ov.classList) {
+                ov.classList.remove('igs-awaiting-reply');
+                if (ov.getAttribute && ov.getAttribute('data-igs-input') === 'float') {
+                    ov.classList.add('igs-free-input');
+                }
+            }
+            const controlsEl = ov.querySelector ? ov.querySelector('.igs-controls') : null;
+            if (controlsEl && controlsEl.style && current.mode !== 'embedded' && current.mode !== 'dock') {
+                controlsEl.style.display = '';
+            }
+        }
+        // 正打着字被重开或显式要求聚焦回复栏：把焦点接回输入框，后续按键不会落到翻页快捷键上。
+        if ((draftFocused || payload.focusInput === true) && current.dom && current.dom.input && typeof current.dom.input.focus === 'function') {
             current.dom.input.focus();
         }
         startReaderImagePolling(state.activeReader);
-        if (!progressRuntime.navigating) void offerResume(current);
+        if (!progressRuntime.navigating && payload.startAtEnd !== true) void offerResume(current);
         if (domState && domState.overlay) {
             state.activeReader.stopStagePause = watchStagePause(domState.overlay, { offscreen: isEmbeddedReaderMode(nextMode), root: domState.root });
             scheduleFontGuard(domState.overlay);

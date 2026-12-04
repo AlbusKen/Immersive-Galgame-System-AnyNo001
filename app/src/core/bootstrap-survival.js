@@ -517,7 +517,7 @@ export function bootstrapIGS(options = {}) {
         turnComposer,
         draftsStore,
         onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
-            ? publicApi.openLatestAvailable()
+            ? publicApi.openLatestAvailable('web', { skipTitle: true, startAtEnd: true, focusInput: true })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
     });
     const spriteCache = options.spriteCache || createSpriteCache({
@@ -1744,8 +1744,13 @@ export function bootstrapIGS(options = {}) {
                 && publicApi && typeof publicApi.openViewerFromMessage === 'function') {
                 return publicApi.openViewerFromMessage(opts.ordinal, 'web', { skipTitle: true });
             }
+            const jumpToEnd = Boolean(opts && (opts.expeditionId || opts.jumpToEnd === true));
             return publicApi && typeof publicApi.openLatestAvailable === 'function'
-                ? publicApi.openLatestAvailable('web', { skipTitle: true })
+                ? publicApi.openLatestAvailable('web', {
+                    skipTitle: true,
+                    ...(jumpToEnd ? { startAtEnd: true, focusInput: true } : {}),
+                    ...(opts?.expeditionId ? { expeditionId: opts.expeditionId } : {}),
+                })
                 : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
         },
         onSubmitBackgroundExpeditionTurn: submitBackgroundExpeditionTurn,
@@ -1825,7 +1830,7 @@ export function bootstrapIGS(options = {}) {
         explorationStatus,
         onStartLocalCombat: (encounter) => openLocalCombatForEncounter(encounter, encounter?.kind || 'expedition'),
         onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
-            ? publicApi.openLatestAvailable()
+            ? publicApi.openLatestAvailable('web', { skipTitle: true, startAtEnd: true, focusInput: true })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
     });
     const protagonistCreator = options.protagonistCreator || createProtagonistCreatorPanel({
@@ -2108,12 +2113,11 @@ export function bootstrapIGS(options = {}) {
 
     function resolveSurvivalInputPlaceholder() {
         const preview = readCachedSurvivalPreview();
-        if (!preview) return '输入行动…';
-        const activeLedExp = Object.values(preview.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
+        const activeLedExp = Object.values(preview?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
         if (activeLedExp) {
-            return `向「${activeLedExp.destName}」探险小队下达指令…`;
+            return `「${activeLedExp.destName}」探险等待指挥：请输入你的决定（探查 / 搜刮 / 绕行 / 撤回）后按 Enter 发送`;
         }
-        return '输入行动…';
+        return '请输入你的行动决定后按 Enter 发送';
     }
 
     async function submitReaderNativeInput(rawText) {
