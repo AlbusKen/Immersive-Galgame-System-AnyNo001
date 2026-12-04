@@ -1197,13 +1197,16 @@ test('模板升级经正式生成保留策略与原因，升级副本物化并�
     const fixture = await createGenerationFixture();
     t.after(fixture.dispose);
     const hero = await fixture.hero();
-    for (const [key, cost, values] of [
-        ['surge', 1, [1, 5]], ['shatter', 1, [7, 1, 2]],
-        ['reflex', 0, [1, 2]], ['dualcast', 0, [1, 0]],
+    // 学牌候选按 classProfile.archetype 职业白名单过滤：学习者须是模板所属职业。
+    for (const [key, cost, values, archetype] of [
+        ['surge', 1, [1, 5], 'mage'], ['shatter', 1, [7, 1, 2], 'warrior'],
+        ['reflex', 0, [1, 2], 'assassin'], ['dualcast', 0, [1, 0], 'mage'],
     ]) {
+        assert.equal(templateAllowedFor(key, archetype), true, key);
+        const learner = { ...hero, classProfile: { ...hero.classProfile, archetype } };
         const { entity } = growthEntity({ kind: 'learn', skill: key, rarity: 'common',
             description: CARD_TEMPLATES[key].label,
-            anchor: { messageId: 1, swipeId: 0, tagHash: key, occurrence: 0 } }, hero);
+            anchor: { messageId: 1, swipeId: 0, tagHash: key, occurrence: 0 } }, learner);
         assert.ok(entity.input.templates.includes(key), key);
         for (const explicit of [false, true]) {
             const generated = await generateEntities([entity], { llm: { source: 'tavern' }, maxRounds: 0,
@@ -1894,7 +1897,7 @@ test('特色模型：40 项经正式生成、职业白名单、升级物化与�
     t.after(fixture.dispose);
     const original = await fixture.hero();
     for (const [archetype, keys] of Object.entries(SIGNATURE_GROUPS)) for (const key of keys) {
-        const hero = { ...original, profile: { ...original.profile, archetype } };
+        const hero = { ...original, classProfile: { ...original.classProfile, archetype } };
         const { entity } = growthEntity({ kind: 'learn', skill: key, rarity: 'rare', description: CARD_TEMPLATES[key].label,
             anchor: { messageId: 1, swipeId: 0, tagHash: key, occurrence: 0 } }, hero);
         assert.equal(templateAllowedFor(key, archetype), true, key);
