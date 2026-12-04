@@ -11,6 +11,7 @@ import { applyResourceChange } from './camp-engine.js';
 import { applyThreatClueOp } from './threat-intel-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { listUnlockedZones } from './zone-map-engine.js';
+import { readMorale } from './morale.js';
 import { ensureSurvivorRecord, assignPersonalQuest } from './survivor-engine.js';
 
 function resolveQuestResourceKey(camp, resId) {
@@ -554,7 +555,7 @@ export function applyQuestResolveOp(state, config, op = {}) {
         quest.resolutionNote = op.note || `搜救小队冲破险阻，顺利完成了「${quest.title}」，全员带回目标与关键情报。`;
         for (const [rawResId, amt] of Object.entries(quest.rewardResources || {})) {
             if (rawResId === 'morale') {
-                state.camp.morale = Math.min(100, Math.max(0, (Number(state.camp.morale) || 60) + Number(amt)));
+                state.camp.morale = Math.min(100, Math.max(0, readMorale(state.camp.morale) + Number(amt)));
             } else {
                 const resId = resolveQuestResourceKey(state.camp, rawResId);
                 if (state?.camp?.resources && Object.prototype.hasOwnProperty.call(state.camp.resources, resId)) {
@@ -622,7 +623,7 @@ export function applyQuestResolveOp(state, config, op = {}) {
             : `搜救小队在外部高危区受挫折返，「${quest.title}」留下惨痛代价。`);
         for (const [rawResId, amt] of Object.entries(quest.penaltyResources || {})) {
             if (rawResId === 'morale') {
-                state.camp.morale = Math.min(100, Math.max(0, (Number(state.camp.morale) || 60) + Number(amt)));
+                state.camp.morale = Math.min(100, Math.max(0, readMorale(state.camp.morale) + Number(amt)));
             } else {
                 const resId = resolveQuestResourceKey(state.camp, rawResId);
                 if (state?.camp?.resources && Object.prototype.hasOwnProperty.call(state.camp.resources, resId)) {

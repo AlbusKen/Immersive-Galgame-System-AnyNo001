@@ -430,10 +430,12 @@ export function createCombatPanelController(doc, options = {}) {
             }
             if (Object.keys(tints).length) view.tints = tints;
         }
-        if (cur.status === 'send-failed' || cur.status === 'done') view.report = cur.report ? { result: cur.report.result } : null;
+        if (cur.status === 'send-failed' || cur.status === 'done') {
+            view.report = cur.report ? { result: cur.report.result } : null;
+            if (cur.settlementError) view.settlementError = cur.settlementError;
+        }
         if (cur.status === 'send-failed') {
             view.reportDelivered = cur.reportDelivered === true;
-            if (cur.settlementError) view.settlementError = cur.settlementError;
         }
         // 胜利翻牌：读取中、读取失败、读到 offer 时追加 flip；没有 offer 时不追加（视图形状不变）。
         if ((cur.status === 'ended' || cur.status === 'send-failed') && cur.flip && cur.flip.status !== 'none') view.flip = cur.flip;

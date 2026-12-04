@@ -7,6 +7,7 @@ import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
 import { resolveCampResourceId } from './survivor-engine.js';
 import { spawnWastelandVisitor } from './expedition-planner.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { readMorale } from './morale.js';
 import { applyAutonomousEventResolution, evaluateAutonomousEventHandling } from './camp-npc-autonomy.js';
 import { applyThreatClueOp } from './threat-intel-engine.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
@@ -925,7 +926,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     }
     if (Number.isFinite(Number(eff.morale)) && Number(eff.morale) !== 0 && camp) {
         const mDelta = Math.round(Number(eff.morale));
-        camp.morale = Math.max(0, Math.min(100, Math.round((Number(camp.morale) || 60) + mDelta)));
+        camp.morale = Math.max(0, Math.min(100, Math.round(readMorale(camp.morale) + mDelta)));
         impactBits.push(`士气${mDelta > 0 ? `+${mDelta}` : mDelta}`);
     }
     if (ev.npcId && Number.isFinite(Number(eff.favorDelta)) && Number(eff.favorDelta) !== 0) {

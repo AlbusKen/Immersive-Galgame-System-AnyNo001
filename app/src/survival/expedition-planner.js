@@ -5,6 +5,7 @@ import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
 import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
 import { adjustSurvivorVitals } from './survivor-vitals.js';
 import { hasCornerstone } from './camp-orders.js';
+import { readMorale } from './morale.js';
 import { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } from './camp-chronicles.js';
 import { TIME_SLOTS } from './clock.js';
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
@@ -789,7 +790,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
         }
     }
     if (outcome === 'retreated' && state.camp) {
-        state.camp.morale = Math.max(0, (Number(state.camp.morale) || 60) - 3);
+        state.camp.morale = Math.max(0, readMorale(state.camp.morale) - 3);
     }
     const squadNames = resolveSquadDisplayNames(state, exp.squad);
     const lootText = Object.entries(exp.collectedLoot || {})

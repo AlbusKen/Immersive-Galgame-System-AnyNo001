@@ -6,6 +6,7 @@
 // 3. 残酷末世天灾毁损：酸雨腐蚀无棚布庄稼、寒潮冻毁幼苗、污秽畜棚爆发畜疫、变异腐狼夜袭咬死未设防家畜！
 
 import { applyResourceChange, deductResources, hasEnoughResources } from './camp-engine.js';
+import { readMorale } from './morale.js';
 
 export const CROP_CATALOG = Object.freeze([
     {
@@ -428,7 +429,7 @@ export function applyHomesteadActionOp(state, config, op = {}) {
                 : def.yieldResource;
             applyResourceChange(camp, config, targetRes, qty);
             if (def.moraleOnHarvest) {
-                camp.morale = Math.min(100, (Number(camp.morale) || 60) + def.moraleOnHarvest);
+                camp.morale = Math.min(100, readMorale(camp.morale) + def.moraleOnHarvest);
             }
             bed.cropId = null;
             bed.progressSlots = 0;
@@ -505,7 +506,7 @@ export function applyHomesteadActionOp(state, config, op = {}) {
             const qty = Math.max(1, def.yieldPerHead * pen.count);
             applyResourceChange(camp, config, def.yieldResource, qty);
             if (def.moraleBonus) {
-                camp.morale = Math.min(100, (Number(camp.morale) || 60) + def.moraleBonus);
+                camp.morale = Math.min(100, readMorale(camp.morale) + def.moraleBonus);
             }
             hs.manureStock = (Number(hs.manureStock) || 0) + (def.manurePerCycle || 1);
             pen.produceSlots = 0;

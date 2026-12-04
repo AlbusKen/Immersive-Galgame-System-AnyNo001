@@ -1260,6 +1260,7 @@ export function createSurvivalCombatSession(config = {}) {
                 upgradedCard: resolvedUpgradeCard,
             };
             // 先把本场胜利经验、积分、翻牌新卡/装备/遗物/刻印以及满 5 胜删卡/升级写入零层战斗账本（零物理写楼）
+            let ledgerFailure = '';
             if (current.battle.outcome === 'victory' && flipContext && combatLedger && typeof combatLedger.append === 'function') {
                 try {
                     const turnId = getAnchorTurnId ? (await getAnchorTurnId()) : 'root';
@@ -1271,22 +1272,37 @@ export function createSurvivalCombatSession(config = {}) {
                         turnId: turnId || 'root',
                     });
                     if (ledgerEntries.length > 0) {
-                        await combatLedger.append(ledgerEntries);
+                        const appendRes = await combatLedger.append(ledgerEntries);
+                        const rejected = Array.isArray(appendRes?.rejected) ? appendRes.rejected : [];
+                        if (appendRes?.ok === false || rejected.length > 0) {
+                            const detail = rejected.length > 0
+                                ? rejected.map((item) => `${item?.id || 'entry'}:${item?.reason || 'rejected'}`).join('、')
+                                : String(appendRes?.reason || 'combat-ledger-insert-failed');
+                            ledgerFailure = `战利品入账失败（${detail}）`;
+                            console.warn('[survival-combat-session] combatLedger.append rejected:', detail, appendRes);
+                        }
                     }
-                } catch { /* ignore ledger write failure to not block combat report */ }
+                } catch (err) {
+                    const detail = String(err?.message || err || 'combat-ledger-insert-failed');
+                    ledgerFailure = `战利品入账异常（${detail}）`;
+                    console.warn('[survival-combat-session] combatLedger.append threw:', err);
+                }
+            }
+            if (ledgerFailure) {
+                summary.ledgerError = ledgerFailure;
             }
             if (onCommitReport) {
                 try {
                     const res = await onCommitReport(reportOp, summary);
                     if (res && res.ok === false) {
-                        current = { ...current, status: 'send-failed', report: reportOp, settlementError: res.reason || 'commit-failed' };
+                        current = { ...current, status: 'send-failed', report: reportOp, settlementError: res.reason || ledgerFailure || 'commit-failed', ...(ledgerFailure ? { ledgerError: ledgerFailure } : {}) };
                         notify();
-                        return { ok: false, reason: res.reason || 'combat-settlement-failed' };
+                        return { ok: false, reason: res.reason || 'combat-settlement-failed', ...(ledgerFailure ? { ledgerError: ledgerFailure } : {}) };
                     }
                 } catch (err) {
-                    current = { ...current, status: 'send-failed', report: reportOp, settlementError: String(err?.message || err || 'commit-error') };
+                    current = { ...current, status: 'send-failed', report: reportOp, settlementError: String(err?.message || err || ledgerFailure || 'commit-error'), ...(ledgerFailure ? { ledgerError: ledgerFailure } : {}) };
                     notify();
-                    return { ok: false, reason: 'combat-settlement-failed' };
+                    return { ok: false, reason: 'combat-settlement-failed', ...(ledgerFailure ? { ledgerError: ledgerFailure } : {}) };
                 }
             }
             committed = true;
@@ -1295,9 +1311,10 @@ export function createSurvivalCombatSession(config = {}) {
                 status: 'done',
                 flip: flipContext ? viewOfFlip(flipContext) : current.flip,
                 report: { ...reportOp, result: reportOp.outcome === 'victory' ? 'win' : (reportOp.outcome === 'defeat' ? 'lose' : 'escape') },
+                ...(ledgerFailure ? { ledgerError: ledgerFailure, settlementError: ledgerFailure } : {}),
             };
             notify();
-            return { ok: true, reportOp };
+            return { ok: true, reportOp, ...(ledgerFailure ? { ledgerOk: false, ledgerError: ledgerFailure } : { ledgerOk: true }) };
         };
         finishingPromise = run().finally(() => { finishingPromise = null; });
         return finishingPromise;

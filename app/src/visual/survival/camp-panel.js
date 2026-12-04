@@ -5,6 +5,7 @@
 //   面板基于「已发布血统 + surv-drafts 本地草稿」叠加态实时渲染，所有操作写草稿即刻重算生效，
 //   不触发酒馆 AI、绝不被探索 busy 阻塞；下次派遣探索时自动打包进 <surv-turn> 归档。
 
+import { readMorale } from '../../survival/morale.js';
 import {
     abilityEfficiencyMultiplier,
     applyBuildStart,
@@ -2187,7 +2188,8 @@ export function createCampPanel({
             fullMoonAutoShown = true;
             const campName = preview?.camp?.name || '避难所';
             const memberList = (ms.memberNames || []).join('、') || leadName;
-            const promptText = `第 ${preview?.clock?.day || 28} 天，铁锈帮满月总攻已被彻底击退！「${campName}」的篝火重新高燃，我召集全员（${memberList}）围坐在火塘旁举杯庆功，回顾这二十八天从废墟起步到筑起铁壁防线（防御 ${ms.defense || preview?.camp?.defense || 0}、士气 ${ms.morale || preview?.camp?.morale || 60}）的生死历程，并商议第二幕向更深废土扩张的下一步计划。`;
+            const msMorale = readMorale(ms.morale ?? preview?.camp?.morale);
+            const promptText = `第 ${preview?.clock?.day || 28} 天，铁锈帮满月总攻已被彻底击退！「${campName}」的篝火重新高燃，我召集全员（${memberList}）围坐在火塘旁举杯庆功，回顾这二十八天从废墟起步到筑起铁壁防线（防御 ${ms.defense || preview?.camp?.defense || 0}、士气 ${msMorale}）的生死历程，并商议第二幕向更深废土扩张的下一步计划。`;
             if (typeof onSubmitStoryTurn === 'function') {
                 await Promise.resolve(onSubmitStoryTurn({
                     playerText: promptText,
@@ -6361,6 +6363,7 @@ export function createCampPanel({
         close,
         toggle,
         refresh,
+        showToast,
         mountLauncher,
         showEventOutcomeModal,
         markExpeditionCommandSubmitted,

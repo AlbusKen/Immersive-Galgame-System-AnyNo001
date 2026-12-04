@@ -11,6 +11,7 @@ import { createSeededRng, hashSeed32 } from './day-settle.js';
 import { applyResourceChange } from './camp-engine.js';
 import { applyWoundToMember } from './edict-raid-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { readMorale } from './morale.js';
 import { computeIntelStage, ensureLotsDurability, getCounterPrepDef } from './threat-intel-engine.js';
 import { applyHomesteadDisasterImpact } from './homestead-engine.js';
 
@@ -440,7 +441,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         }
     }
 
-    camp.morale = clamp((Number(camp.morale) || 60) + moraleDelta, 0, 100);
+    camp.morale = clamp(readMorale(camp.morale) + moraleDelta, 0, 100);
     // 末世农牧天灾毁损联动：酸雨/寒潮/夜袭在未能完美拦截时真实损毁未防护庄稼与畜棚！
     const disasterSev = checkResult.tier === 'perfect_counter'
         ? 0

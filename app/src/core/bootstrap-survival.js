@@ -5,6 +5,7 @@ import { normalizePromptEntries, resolveEntryPlacement } from '../scene/prompt-e
 import { createMediaRuntime } from '../media/media-runtime.js';
 import { createPublicApi, attachPublicApi, detachPublicApi } from '../api/public-api.js';
 import { getSillyTavernContext } from '../survival/tavern-helper-adapter-survival.js';
+import { readMorale } from '../survival/morale.js';
 import { createLogicalChatSource } from '../survival/logical-chat-source.js';
 import { toLogicalChatList } from '../survival/logical-message-view.js';
 import { normalizeCombatExpansionSettings } from '../visual/igs-ui/combat-settings.js';
@@ -784,10 +785,13 @@ export function bootstrapIGS(options = {}) {
             try { return getUnifiedSettingsSnapshot()?.readerSettings?.combatExpansion || {}; }
             catch { return {}; }
         },
-        onCombatSettled: async () => {
+        onCombatSettled: async (_reportOp, summary) => {
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
             try { await expeditionPanel?.refresh?.(); } catch { /* ignore */ }
             try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            if (summary?.ledgerError) {
+                try { campPanel?.showToast?.(summary.ledgerError, 'bad'); } catch { /* ignore */ }
+            }
         },
     });
     async function openLocalCombatForEncounter(encounter, kind = 'expedition') {
@@ -2082,7 +2086,7 @@ export function bootstrapIGS(options = {}) {
                 { label: '根据地', percent: unlock.hasBase ? 100 : 0, display: unlock.hasBase ? '已选址' : '寻址中', colorKey: 'know' },
             );
         } else {
-            const morale = Math.max(0, Math.min(100, Math.round(Number(preview.camp?.morale) || 60)));
+            const morale = Math.round(readMorale(preview.camp?.morale));
             const members = Math.max(1, Number(preview.camp?.memberCount) || 1);
             const beds = Math.max(1, Number(preview.camp?.beds) || 2);
             survMetrics.push(

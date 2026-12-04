@@ -8,6 +8,7 @@ import { applyResourceChange, deductResources, getBuildingDefsMap, hasEnoughReso
 import { applyThreatClueOp, ensureLotsDurability } from './threat-intel-engine.js';
 import { formatSlotsAndRealTime } from './realtime-clock-engine.js';
 import { DEFAULT_REALTIME_DAY_MS } from './world-clock-sync.js';
+import { readMorale } from './morale.js';
 import { applyClockOp } from './clock.js';
 import {
     previewCampSkillCheck,
@@ -494,18 +495,18 @@ export function applyBuildingUseOp(
     const leadSurv = state?.survivors?.byId?.lead || null;
     const campName = camp.name || '避难所';
     if (actionId === 'stoke_fire') {
-        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 4);
+        camp.morale = Math.min(100, readMorale(camp.morale) + 4);
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: 14, energyDelta: 20 });
         message = '炉火重新旺了起来，围炉歇息片刻精神回暖（士气 +4、主角体力 +14、精力 +20）。';
     } else if (actionId === 'simmer_soup') {
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: 16, energyDelta: 16 });
         if (checkPassed) {
             camp.battleBuff = { id: 'hot_meal', name: '热汤补给', maxHpBonus: 12, startEnergy: 1, shieldBonus: 6, source: 'hearth' };
-            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
+            camp.morale = Math.min(100, readMorale(camp.morale) + 2);
             message = '火候拿捏得恰到好处，浓香热汤分到每个人手里，下场作战获得强效热餐增益（生命上限+12、首回合能量+1、士气+2、体精+16）。';
         } else {
             camp.battleBuff = { id: 'hot_meal', name: '清汤热饮', maxHpBonus: 6, startEnergy: 0, shieldBonus: 3, source: 'hearth' };
-            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+            camp.morale = Math.min(100, readMorale(camp.morale) + 1);
             message = '火候稍欠、汤熬得偏淡，但热乎下肚仍稳了些神，下场作战获得轻度热饮增益（生命上限+6、士气+1、体精+16）。';
         }
     } else if (actionId === 'gather_kindling') {
@@ -514,7 +515,7 @@ export function applyBuildingUseOp(
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -10, energyDelta: -6 });
         message = `绕着「${campName}」外沿拆捡了一捆干木与废铁（木材 +3、废铁 +2、主角体力 -10）。`;
     } else if (actionId === 'short_nap') {
-        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
+        camp.morale = Math.min(100, readMorale(camp.morale) + 3);
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: 34, energyDelta: 32 });
         if (!fromTimedWork) {
             const step = applyClockOp(state.clock, { v: 1, op: 'clock', advance: 1, reason: '棚内小憩' });
@@ -550,11 +551,11 @@ export function applyBuildingUseOp(
             message = '料架杂乱锈蚀，只翻出少量勉强能用的废铁（废铁 +1）。';
         }
     } else if (actionId === 'sharpen_tools' || actionId === 'audit_meds' || actionId === 'reinforce_latch') {
-        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 2);
+        camp.morale = Math.min(100, readMorale(camp.morale) + 2);
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -6, energyDelta: -5 });
         message = `${act.label}完毕，大伙安心不少（士气 +2）。`;
     } else if (actionId === 'sweep_light') {
-        camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
+        camp.morale = Math.min(100, readMorale(camp.morale) + 3);
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -5, energyDelta: -8 });
         message = '探照灯死角已校准，夜防更有把握（士气 +3）。';
     } else if (actionId === 'treat_wounded') {
@@ -568,11 +569,11 @@ export function applyBuildingUseOp(
                 if (Array.isArray(patient.wounds) && patient.wounds.length > 0) patient.wounds = patient.wounds.slice(1);
                 if ((Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 35);
                 adjustSurvivorVitals(patient, { staminaDelta: 12, energyDelta: 12 });
-                camp.morale = Math.min(100, (Number(camp.morale) || 60) + 3);
+                camp.morale = Math.min(100, readMorale(camp.morale) + 3);
                 message = `清创手法稳妥，已替「${patient.name || patient.id}」妥善处理创口与内伤（伤势显著好转、士气 +3）。`;
             } else {
                 if ((Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 12);
-                camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+                camp.morale = Math.min(100, readMorale(camp.morale) + 1);
                 message = `替「${patient.name || patient.id}」止了血并稳住伤情，但创面较深仍需后续再理（士气 +1）。`;
             }
         }
@@ -616,12 +617,12 @@ export function applyBuildingUseOp(
                             activeThreat.eliminatedArchetypes.push(elim);
                         }
                     }
-                    camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+                    camp.morale = Math.min(100, readMorale(camp.morale) + 1);
                     message = `${spec.missText}（未得新线索，已收窄排查方向）`;
                 }
             }
         } else {
-            camp.morale = Math.min(100, (Number(camp.morale) || 60) + 1);
+            camp.morale = Math.min(100, readMorale(camp.morale) + 1);
             message = '四周仔细巡查了一遍，情况都在掌握之中（士气 +1）。';
         }
     }

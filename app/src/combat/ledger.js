@@ -105,7 +105,27 @@ const TYPE_ORDER = Object.freeze({
 });
 // 面板操作（卖出、改建、转职等）挂的标签，同一楼内排在所有正文记录之后。
 const PANEL_TAG_HASHES = new Set([GEAR_TAG_HASH, SELL_TAG_HASH, REBUILD_TAG_HASH, RESPEC_TAG_HASH, ASCEND_TAG_HASH, TRAIT_TAG_HASH, PANEL_TAG_HASH, USE_TAG_HASH]);
-const typeRank = (entry) => (PANEL_TAG_HASHES.has(entry.anchor?.tagHash) ? 20 : TYPE_ORDER[entry.type]);
+// 生存版单场战后写入同一 turnId + surv-combat 锚点的成组记录：整体排在普通记录之后、面板操作（20）之前，
+// 组内固定按 offer -> exp -> battle-points -> loot -> purge -> card-upgrade 顺序重放，避免 loot 早于 offer 导致 combat-loot-offer-missing。
+const SURVIVAL_COMBAT_RANK = 19.8;
+const SURVIVAL_SUB_RANK = Object.freeze({
+    offer: 0, exp: 1, 'battle-points': 2, loot: 3, purge: 4, 'card-upgrade': 5,
+});
+const isSurvivalCombatEntry = (entry) => entry?.anchor?.tagHash === SURVIVAL_COMBAT_TAG_HASH;
+const survivalBattleKey = (entry) => {
+    if (!isSurvivalCombatEntry(entry)) return '';
+    const p = entry.payload || {};
+    if (typeof p.reportId === 'string' && p.reportId) return p.reportId;
+    if (entry.type === 'offer' && p.combatId) return reportIdFor(p.combatId);
+    if (entry.type === 'exp' && typeof p.reason === 'string' && p.reason.startsWith('战斗:')) return p.reason.slice(3);
+    return '';
+};
+const survivalSubRank = (entry) => (SURVIVAL_SUB_RANK[entry.type] ?? (TYPE_ORDER[entry.type] ?? 99));
+const typeRank = (entry) => (
+    PANEL_TAG_HASHES.has(entry.anchor?.tagHash)
+        ? 20
+        : (isSurvivalCombatEntry(entry) ? SURVIVAL_COMBAT_RANK : TYPE_ORDER[entry.type])
+);
 const replayRank = (entry) => entry.type === 'offer' && entry.payload.afterPanel !== undefined ? 20 : typeRank(entry);
 const replayOrder = (entry) => entry.type === 'offer' && entry.payload.afterPanel !== undefined ? entry.payload.afterPanel - 0.5 : entry.anchor.occurrence;
 
@@ -1975,10 +1995,39 @@ export function replayCharacterState(snapshot, chat, options = {}) {
             ? (scanFloor(entry.anchor.turnId)?.ordinal ?? Number.MAX_SAFE_INTEGER)
             : entry.anchor.messageId
     );
+    const survBattleOrder = new Map();
+    if (zeroLayer) {
+        for (const entry of snapshot.entries) {
+            if (NON_REPLAY_TYPES.has(entry.type) || !isSurvivalCombatEntry(entry)) continue;
+            const bk = survivalBattleKey(entry);
+            if (!bk) continue;
+            const key = `${entryOrder(entry)}|${bk}`;
+            const cur = survBattleOrder.get(key) || { minCreatedAt: Number.MAX_SAFE_INTEGER, minOcc: Number.MAX_SAFE_INTEGER };
+            if (Number.isFinite(entry.createdAt) && entry.createdAt < cur.minCreatedAt) cur.minCreatedAt = entry.createdAt;
+            if (Number.isFinite(entry.anchor?.occurrence) && entry.anchor.occurrence < cur.minOcc) cur.minOcc = entry.anchor.occurrence;
+            survBattleOrder.set(key, cur);
+        }
+    }
+    const compareSurvivalSameTurn = (a, b) => {
+        if (!isSurvivalCombatEntry(a) || !isSurvivalCombatEntry(b)) return 0;
+        const ka = survivalBattleKey(a);
+        const kb = survivalBattleKey(b);
+        const oa = ka ? survBattleOrder.get(`${entryOrder(a)}|${ka}`) : null;
+        const ob = kb ? survBattleOrder.get(`${entryOrder(b)}|${kb}`) : null;
+        const ta = oa ? oa.minCreatedAt : Number.MAX_SAFE_INTEGER;
+        const tb = ob ? ob.minCreatedAt : Number.MAX_SAFE_INTEGER;
+        if (ta !== tb) return ta - tb;
+        const ma = oa ? oa.minOcc : Number.MAX_SAFE_INTEGER;
+        const mb = ob ? ob.minOcc : Number.MAX_SAFE_INTEGER;
+        if (ma !== mb) return ma - mb;
+        if (ka !== kb) return ka < kb ? -1 : 1;
+        return survivalSubRank(a) - survivalSubRank(b);
+    };
     const ordered = snapshot.entries.filter((entry) => !NON_REPLAY_TYPES.has(entry.type)).sort((a, b) => (
         zeroLayer
             ? (entryOrder(a) - entryOrder(b)
                 || replayRank(a) - replayRank(b)
+                || compareSurvivalSameTurn(a, b)
                 || replayOrder(a) - replayOrder(b)
                 || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
             : compareEntries(a, b)

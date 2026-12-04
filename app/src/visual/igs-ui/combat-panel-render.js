@@ -840,9 +840,9 @@ function renderCombatPanelBody(v) {
     else if (status === 'stale') main = `<p class="igs-combat-state">${esc(combatReasonText(v.reason))}</p>`;
     else if (status === 'send-failed') {
         const delivered = v.reportDelivered === true;
-        main = `<p class="igs-combat-state">${delivered ? combatReasonText('combat-settlement-failed') : STATUS_LINE['send-failed']}</p>${delivered ? '' : lootHtml(v)}<div class="igs-combat-actions">${!delivered && lootBlocksSend(v.flip) ? '' : btn('retry-send', v.pending === 'send' ? (delivered ? '结算中' : '发送中') : (delivered ? '重试结算' : '重新发送'), { primary: true, disabled: Boolean(v.pending) })}</div>`;
+        main = `<p class="igs-combat-state">${delivered ? combatReasonText('combat-settlement-failed') : STATUS_LINE['send-failed']}</p>${v.settlementError ? `<p class="igs-combat-sub">${esc(v.settlementError)}</p>` : ''}${delivered ? '' : lootHtml(v)}<div class="igs-combat-actions">${!delivered && lootBlocksSend(v.flip) ? '' : btn('retry-send', v.pending === 'send' ? (delivered ? '结算中' : '发送中') : (delivered ? '重试结算' : '重新发送'), { primary: true, disabled: Boolean(v.pending) })}</div>`;
     }
-    else if (status === 'done') main = `<p class="igs-combat-state">${STATUS_LINE.done}</p>`;
+    else if (status === 'done') main = `<p class="igs-combat-state">${STATUS_LINE.done}</p>${v.settlementError ? `<p class="igs-combat-sub">${esc(v.settlementError)}</p>` : ''}`;
     else if (status === 'preparing') main = loadingHtml(STATUS_LINE.preparing);
     else main = STATUS_LINE[status] ? `<p class="igs-combat-state">${STATUS_LINE[status]}</p>` : '';
     // 状态行已经说明同一原因时不再重复提示条。

@@ -8,6 +8,7 @@
 import { extractDirectorJson } from './camp-event-director.js';
 import { computeGameClock24h } from './realtime-clock-engine.js';
 import { getThreatHudView } from './threat-intel-engine.js';
+import { readMorale } from './morale.js';
 
 const CHATTER_STORAGE_PREFIX = 'igs_surv_roamer_chatter_v1:';
 const MAX_LINE_CHARS = 28;
@@ -47,7 +48,8 @@ export function computeChatterStateSignature(state) {
     const day = Number(state?.clock?.day) || 1;
     const slot = Number.isInteger(state?.clock?.slot) ? state.clock.slot : (Number(state?.clock?.slotIndex) || 0);
     const period = slot < 2 ? 'day' : 'night';
-    const moraleTier = (Number(state?.camp?.morale) || 60) >= 58 ? 'hi' : ((Number(state?.camp?.morale) || 60) >= 35 ? 'mid' : 'lo');
+    const moraleVal = readMorale(state?.camp?.morale);
+    const moraleTier = moraleVal >= 58 ? 'hi' : (moraleVal >= 35 ? 'mid' : 'lo');
     const res = state?.camp?.resources || {};
     const tight = [
         (Number(res.food) || 0) < 10 ? 'f' : '',

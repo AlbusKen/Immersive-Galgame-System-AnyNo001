@@ -1,6 +1,7 @@
 // 生存版幸存者系统纯函数引擎（设计第 10 节 / 计划第 13 节）。
 // 严禁导入 visual、host、core；状态完全由回合日志重放得出，分支回退天然一致。
 
+import { readMorale } from './morale.js';
 import {
     FAVOR_DROP_DAILY_MAX,
     favorTierLimits,
@@ -449,7 +450,7 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
     };
     const addMorale = (delta) => {
         if (!camp) return;
-        camp.morale = clamp(Math.round((Number(camp.morale) || 60) + delta), 0, 100);
+        camp.morale = clamp(Math.round(readMorale(camp.morale) + delta), 0, 100);
     };
 
     let summary = '';

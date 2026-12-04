@@ -6,6 +6,7 @@
 import { createSeededRng, hashSeed32 } from './day-settle.js';
 import { buildSurvivorSkillCharacter } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { readMorale } from './morale.js';
 
 export const CAMP_EDICTS = Object.freeze({
     none: Object.freeze({
@@ -206,7 +207,7 @@ function recordFullMoonMilestoneIfCleared(state, raid, outcome) {
         memberCount: members.length,
         memberNames: members.map((m) => m.name || m.id),
         defense: Number(state.camp?.defense) || 0,
-        morale: Number(state.camp?.morale) || 60,
+        morale: readMorale(state.camp?.morale),
         raidsRepelled: repelledCount,
         cornerstonesCount: cornerstones.length,
     };
@@ -216,7 +217,7 @@ function recordFullMoonMilestoneIfCleared(state, raid, outcome) {
         day,
         title: `第${day}天·满月破围！第一幕胜利达成`,
         overview: `据点「${state.camp?.name || '避难所'}」成功击退第 ${raid.day} 天「${raid.title}」，迎来满月破围里程碑！`,
-        details: `全员 ${members.length} 人（${members.map((m) => m.name).join('、')}）守住了防线（防御 ${state.camp?.defense || 0}、士气 ${state.camp?.morale || 60}、基石 ${cornerstones.length} 枚）。接下来可选择开启庆功终章，或继续进入第二幕迎战每 14 天一轮的外荒原大潮。`,
+        details: `全员 ${members.length} 人（${members.map((m) => m.name).join('、')}）守住了防线（防御 ${state.camp?.defense || 0}、士气 ${readMorale(state.camp?.morale)}、基石 ${cornerstones.length} 枚）。接下来可选择开启庆功终章，或继续进入第二幕迎战每 14 天一轮的外荒原大潮。`,
         impact: '达成「满月破围」里程碑 · 解锁第二幕无尽求生',
         participants: members.map((m) => m.name || m.id),
         location: state.camp?.name || '据点',
@@ -339,7 +340,7 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
     }
 
     const resourceDeltas = applyResourceLoss(state.camp, config, deltaPlan);
-    state.camp.morale = clamp(Math.round((Number(state.camp.morale) || 60) + moraleDelta), 0, 100);
+    state.camp.morale = clamp(Math.round(readMorale(state.camp.morale) + moraleDelta), 0, 100);
 
     raid.status = 'resolved';
     raid.mode = raid.mode || 'defend-auto';
@@ -494,7 +495,7 @@ export function applyRaidCombatReport(state, config, op) {
     }
 
     const resourceDeltas = applyResourceLoss(state.camp, config, deltaPlan);
-    state.camp.morale = clamp(Math.round((Number(state.camp.morale) || 60) + moraleDelta), 0, 100);
+    state.camp.morale = clamp(Math.round(readMorale(state.camp.morale) + moraleDelta), 0, 100);
 
     raid.status = 'resolved';
     raid.mode = 'fight-in-person';

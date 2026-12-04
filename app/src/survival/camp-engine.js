@@ -2,6 +2,7 @@
 // 严禁导入 visual、host、core；全部状态转换均为纯函数，结果完全由回合日志重放得出。
 
 import { formatDaySettleBrief, settleDay } from './day-settle.js';
+import { readMorale } from './morale.js';
 import {
     getEdictDef,
     listPendingRaids,
@@ -801,7 +802,7 @@ export function applyIncidentResolveOp(state, config, op = {}) {
     target.status = 'resolved';
     target.resolution = op.resolution || 'suppressed';
     const moraleBoost = target.resolution === 'combat-victory' ? 8 : 5;
-    state.camp.morale = clamp((Number(state.camp.morale) || 60) + moraleBoost, 0, 100);
+    state.camp.morale = clamp(readMorale(state.camp.morale) + moraleBoost, 0, 100);
     return { ok: true, incident: target, moraleBoost };
 }
 

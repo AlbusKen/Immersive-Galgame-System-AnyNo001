@@ -13,6 +13,7 @@ import { hasCornerstone } from './camp-orders.js';
 import { getBiomeResourceMultiplier, getZoneBiomeRule } from './zone-biome-rules.js';
 import { ensureSurvivorVitals, adjustSurvivorVitals } from './survivor-vitals.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { readMorale } from './morale.js';
 
 export const DAY_SETTLE_ORDER = Object.freeze([
     'build',
@@ -456,7 +457,7 @@ function settleTimelineNodes(state, config, nextDay, resDefs) {
                 }
             }
             if (Number.isInteger(node.effects?.morale) && node.effects.morale !== 0) {
-                state.camp.morale = clamp((Number(state.camp.morale) || 60) + node.effects.morale, 0, 100);
+                state.camp.morale = clamp(readMorale(state.camp.morale) + node.effects.morale, 0, 100);
             }
             dueNodes.push({
                 id: node.id,
@@ -489,7 +490,7 @@ function settleRandomEvents(state, config, resDefs, rng) {
         }
     }
     if (Number.isInteger(picked.effects?.morale) && picked.effects.morale !== 0) {
-        state.camp.morale = clamp((Number(state.camp.morale) || 60) + picked.effects.morale, 0, 100);
+        state.camp.morale = clamp(readMorale(state.camp.morale) + picked.effects.morale, 0, 100);
     }
     return {
         roll,
