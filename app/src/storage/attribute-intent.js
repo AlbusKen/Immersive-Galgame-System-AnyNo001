@@ -14,13 +14,22 @@ export function validAttributeIntent(value, chatId, options = {}) {
 export function createAttributeIntent(storage, chatId, options = {}) {
     const key = attributeIntentKey(chatId);
     const intentOpts = options?.zeroLayer === true ? { zeroLayer: true } : undefined;
-    function read() {
+    // 损坏或不合规的旧版属性本地意图直接丢弃，不阻塞读写。
+    function discard() {
         try {
-            const raw = storage.getItem(key);
-            if (raw === null) return { ok: true, intent: null };
-            const intent = JSON.parse(raw);
-            return validAttributeIntent(intent, chatId, intentOpts) ? { ok: true, intent } : { ok: false, reason: 'stats-attribute-intent-invalid' };
-        } catch { return { ok: false, reason: 'stats-attribute-intent-read-failed' }; }
+            storage.removeItem(key);
+            return { ok: true, intent: null, discarded: true };
+        } catch {
+            return { ok: false, reason: 'stats-attribute-intent-read-failed' };
+        }
+    }
+    function read() {
+        let raw;
+        try { raw = storage.getItem(key); } catch { return { ok: false, reason: 'stats-attribute-intent-read-failed' }; }
+        if (raw === null) return { ok: true, intent: null };
+        let intent;
+        try { intent = JSON.parse(raw); } catch { return discard(); }
+        return validAttributeIntent(intent, chatId, intentOpts) ? { ok: true, intent } : discard();
     }
     function replace(expected, value) {
         const held = read();
