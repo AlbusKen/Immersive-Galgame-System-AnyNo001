@@ -1017,7 +1017,7 @@ export function renderRingMapHtml({
             <div class="igs-threat-strip-main">
               <span class="igs-threat-badge">${threatHud.arrived ? '⚡ 压境' : '⚠ 预警'}</span>
               <span class="igs-threat-title">${escapeHtml(threatHud.displayTitle)}</span>
-              <span class="igs-threat-countdown" data-live-threat-countdown="1">${threatHud.arrived ? '已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realText)}`}</span>
+              <span class="igs-threat-countdown" data-live-threat-countdown="1" title="尾部为现实剩余时间，有作业进行时随现实流逝倒计时">${threatHud.arrived ? '已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realRemainText || `现实剩余 ${threatHud.timing.realText}`)}`}</span>
               <span class="igs-threat-intel-pill">${threatHud.intelLevel}/${threatHud.maxIntel}</span>
             </div>
             <div class="igs-threat-strip-sub">
@@ -1029,7 +1029,7 @@ export function renderRingMapHtml({
         : '';
 
     const rtBadgeHtml = realtimeInfo && realtimeInfo.active
-        ? `<span class="igs-legend-sep" aria-hidden="true"></span><span class="igs-rt-pill" data-live-rt-pill="1" data-running="1">作业 ${realtimeInfo.runningCount}</span>`
+        ? `<span class="igs-legend-sep" aria-hidden="true"></span><span class="igs-rt-pill" data-live-rt-pill="1" data-running="1" title="存在进行中的工程/作业时，现实时间会同步推动游戏时钟与每日补给消耗；全部完工后自动停表">现实推进中 · 作业 ${realtimeInfo.runningCount}</span>`
         : `<span class="igs-rt-pill" data-live-rt-pill="1" data-running="0" style="display:none;"></span>`;
 
     const questPillHtml = !threatStripHtml && !questCaseStripHtml && quest && quest.title

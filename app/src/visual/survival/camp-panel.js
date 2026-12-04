@@ -280,6 +280,62 @@ export function estimateDailyNet(camp, config, difficultyId = null) {
     return net;
 }
 
+// 估算招募 1 名新成员后的每日粮水消耗增量与净值变化（P47）
+export function formatRecruitSupplyImpact(camp, config, difficultyId = null) {
+    const diff = difficultyId ? config?.difficulty?.[difficultyId] : Object.values(config?.difficulty || {})[0];
+    const consumeMult = Number(diff?.consumeMult) || 1;
+    const rationMult = hasCornerstone(camp, 'cs_ration_discipline') ? 0.85 : 1;
+    const resources = Array.isArray(config?.resources) ? config.resources : [];
+    const foodDef = resources.find((r) => r.id === 'food');
+    const waterDef = resources.find((r) => r.id === 'water');
+    const foodAdd = round1((Number(foodDef?.dailyConsumePerMember) || 1) * consumeMult * rationMult);
+    const waterAdd = round1((Number(waterDef?.dailyConsumePerMember) || 1) * consumeMult * rationMult);
+    const curNet = estimateDailyNet(camp, config, difficultyId);
+    const afterFoodNet = round1((Number(curNet.food) || 0) - foodAdd);
+    const afterWaterNet = round1((Number(curNet.water) || 0) - waterAdd);
+    const fmtSign = (n) => (n > 0 ? `+${formatNumber(n)}` : `${formatNumber(n)}`);
+    const nextMembers = Math.max(1, (Number(camp?.memberCount) || 1) + 1);
+    const foodAmt = Number(camp?.resources?.food) || 0;
+    const waterAmt = Number(camp?.resources?.water) || 0;
+    const foodDaysAfter = estimateSupplyDaysLeft(foodAmt, afterFoodNet, nextMembers);
+    const waterDaysAfter = estimateSupplyDaysLeft(waterAmt, afterWaterNet, nextMembers);
+    const warnParts = [];
+    if (Number.isFinite(foodDaysAfter) && foodDaysAfter < 3) {
+        warnParts.push(foodDaysAfter <= 0 ? '口粮已断供' : `口粮仅够约${foodDaysAfter}天`);
+    }
+    if (Number.isFinite(waterDaysAfter) && waterDaysAfter < 3) {
+        warnParts.push(waterDaysAfter <= 0 ? '净水已断供' : `净水仅够约${waterDaysAfter}天`);
+    }
+    const shortText = `入营将增日耗：口粮 +${formatNumber(foodAdd)}/日 · 净水 +${formatNumber(waterAdd)}/日（招后日净 粮${fmtSign(afterFoodNet)} / 水${fmtSign(afterWaterNet)}${warnParts.length ? ` · ⚠ ${warnParts.join('、')}` : ''}）`;
+    const detailText = `日耗增 口粮+${formatNumber(foodAdd)} / 净水+${formatNumber(waterAdd)} · 招后日净 粮${fmtSign(afterFoodNet)}/水${fmtSign(afterWaterNet)}${warnParts.length ? `（${warnParts.join('、')}）` : ''}`;
+    return { foodAdd, waterAdd, afterFoodNet, afterWaterNet, foodDaysAfter, waterDaysAfter, shortText, detailText };
+}
+
+// 检查某成员是否为某个运转设施或施工项目的唯一值守人（P87：休整撤岗停工预警）
+export function getSoleWorkerFacilityWarning(camp, config, survivorId) {
+    if (!camp || !survivorId) return null;
+    const bDefs = getBuildingDefsMap(config);
+    const stalledNames = [];
+    for (const lot of Object.values(camp.lots || {})) {
+        if (!lot) continue;
+        if (lot.building && Array.isArray(lot.workers) && lot.workers.length === 1 && lot.workers[0] === survivorId) {
+            const bName = bDefs.get(lot.building.buildingId)?.name || lot.building.buildingId || lot.label || lot.id;
+            stalledNames.push(bName);
+        }
+        if (lot.project && lot.project.status === 'building' && Array.isArray(lot.project.workers) && lot.project.workers.length === 1 && lot.project.workers[0] === survivorId) {
+            const pName = bDefs.get(lot.project.buildingId)?.name || lot.project.buildingId || lot.label || lot.id;
+            stalledNames.push(`${pName}施工`);
+        }
+    }
+    if (!stalledNames.length) return null;
+    const joined = stalledNames.join('、');
+    return {
+        stalledNames,
+        shortText: `撤岗将致「${joined}」停工`,
+        detailText: `⚠ 唯一值守：休整撤岗将导致「${joined}」暂时停工，请留意补派人手`,
+    };
+}
+
 // 解析当前营地可用于派工的成员名单（排除正在外出探险的成员）
 export function resolveCampRoster(state, getAbilityScore) {
     const out = [];
@@ -1587,7 +1643,7 @@ export function createCampPanel({
                         faceX: pos.x,
                     });
                 }
-                showToast(`开始「${act.label}」（${act.timing.gameText} · ${act.timing.realText}）`, 'info');
+                showToast(`开始「${act.label}」（${act.timing.gameText} · ${act.timing.realRemainText || `现实剩余 ${act.timing.realText}`}；作业期间现实时间推进游戏时钟）`, 'info');
             }
             return;
         }
@@ -1892,7 +1948,7 @@ export function createCampPanel({
             }, '');
             if (res?.ok !== false) {
                 kickstartRealtimeClockAnchor(lastView);
-                showToast(kind === 'recon' ? '已派出外围侦查（3小时 · 1分钟后带回线索）' : (kind === 'repair' ? '已启动设施抢修（1.5小时 · 30秒完工）' : '已启动针对性布防作业'), 'info');
+                showToast(kind === 'recon' ? '已派出外围侦查（3小时 · 现实剩余 01:00 后带回线索；作业期间现实时间推进游戏时钟）' : (kind === 'repair' ? '已启动设施抢修（1.5小时 · 现实剩余 00:30 完工；作业期间现实时间推进游戏时钟）' : '已启动针对性布防作业（作业期间现实时间将推动游戏时钟）'), 'info');
             }
             return;
         }
@@ -3092,13 +3148,18 @@ export function createCampPanel({
                 showToast(`已切换至据点，点击任意建筑即可指派 ${surv.name}`, 'info');
                 return;
             }
+            const soleWarn = actKind === 'rest'
+                ? getSoleWorkerFacilityWarning(preview?.camp, lastView?.config, survivorId)
+                : null;
             const op = { v: 1, op: 'survivor-action', survivorId, action: actKind, ...(resId ? { resource: resId } : {}) };
             const toastMap = {
                 treat: `已为 ${surv.name} 包扎疗伤（好感+4、士气+3）`,
                 gift: `已向 ${surv.name} 发放额外配给（好感+5、次日工效+25%）`,
                 spar: `与 ${surv.name} 完成联合特训（属性+1、好感+3，+1 时段）`,
                 inspire: `已与 ${surv.name} 完成战前动员（士气+4、好感+3）`,
-                rest: `已安排 ${surv.name} 暂离岗位休整，恢复体力与精力`,
+                rest: soleWarn
+                    ? `已安排 ${surv.name} 暂离岗位休整（注意：「${soleWarn.stalledNames.join('、')}」已暂时停工，记得补派值守）`
+                    : `已安排 ${surv.name} 暂离岗位休整，恢复体力与精力`,
             };
             const res = await enqueueCampOp(op, toastMap[actKind] || '成员互动已完成');
             if (res.ok && actKind === 'spar') {
@@ -3565,7 +3626,7 @@ export function createCampPanel({
                 ? liveBuildTask.liveProgressPct
                 : (proj.buildDays > 0 ? Math.min(100, Math.round((proj.progress / proj.buildDays) * 100)) : 0);
             const buildRemText = liveBuildTask
-                ? `${buildPct}% · 剩 ${liveBuildTask.liveRemainingText}`
+                ? `${buildPct}% · 现实剩余 ${liveBuildTask.liveRemainingText}`
                 : (activeWorkers.length > 0
                     ? `${buildPct}% · 施工中`
                     : '待派工');
@@ -3704,7 +3765,7 @@ export function createCampPanel({
                 </span>
                 ${curDur < 98
                     ? (mapViewMode === 'desk'
-                        ? `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${repRunning ? 'disabled' : ''}>${repRunning ? '抢修中…' : '安排抢修 (30s · 木3 铁2)'}</button>`
+                        ? `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${repRunning ? 'disabled' : ''}>${repRunning ? '抢修中…' : '安排抢修 (现实 30s · 木3 铁2)'}</button>`
                         : `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-desk-lot" data-lot-id="${escapeHtml(lot.id)}">切布防图纸修缮 →</button>`)
                     : (mapViewMode === 'oil'
                         ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-desk-threat">切布防图纸布防 →</button>`
@@ -3769,7 +3830,7 @@ export function createCampPanel({
                     biomeBonusTags.push(`防御地形加成 → +${boostedDef} (+${Math.round((biomeRule.defenseMult - 1) * 100)}%)`);
                 }
                 const buildTiming = lv1.buildDays === 0 ? null : formatSlotsAndRealTime(lv1.buildDays * 4, clockSync.getDayMs());
-                const buildTimeLabel = buildTiming ? `${buildTiming.gameText} · ${buildTiming.realText}` : '即时';
+                const buildTimeLabel = buildTiming ? `${buildTiming.gameText} · 现实 ${buildTiming.realText}` : '即时';
                 return `
                   <div class="igs-camp-build-card" data-disabled="${probe.ok ? '0' : '1'}" data-camp-build-option="${escapeHtml(bDef.id)}">
                     ${buildingArtImg(bDef.id, bDef.category, 60, 'igs-camp-card-art')}
@@ -4095,7 +4156,7 @@ export function createCampPanel({
               <img class="igs-camp-dest-img" src="${escapeHtml(bgSpec.url)}" alt="${escapeHtml(d.name)}" style="object-position:${escapeHtml(bgSpec.focalPos)};" loading="lazy" decoding="async" draggable="false" />
               <div class="igs-camp-dest-scrim" aria-hidden="true"></div>
               <div class="igs-camp-dest-top">
-                <span class="igs-camp-tag" data-tone="${isQuestRescue ? 'bad' : (d.danger === 'low' ? 'good' : (d.danger === 'medium' ? 'accent' : 'bad'))}">${isQuestRescue ? `⚡ 限时搜救 · 剩 ${d.remainDays ?? 1} 天 · ${escapeHtml(travelTiming.gameText)}` : `${escapeHtml(dangerLabelMap[d.danger] || d.danger || '中危')} · ${escapeHtml(travelTiming.gameText)} (${escapeHtml(travelTiming.realText)})`}</span>
+                <span class="igs-camp-tag" data-tone="${isQuestRescue ? 'bad' : (d.danger === 'low' ? 'good' : (d.danger === 'medium' ? 'accent' : 'bad'))}">${isQuestRescue ? `⚡ 限时搜救 · 剩 ${d.remainDays ?? 1} 天 · ${escapeHtml(travelTiming.gameText)}` : `${escapeHtml(dangerLabelMap[d.danger] || d.danger || '中危')} · ${escapeHtml(travelTiming.gameText)} (现实 ${escapeHtml(travelTiming.realText)})`}</span>
               </div>
             </div>
             <div class="igs-camp-dest-bottom">
@@ -4251,6 +4312,7 @@ export function createCampPanel({
         const hasPendingRaid = listPendingRaids(preview).length > 0;
         const campMorale = readMorale(preview?.camp?.morale);
         const rosterDailyNet = estimateDailyNet(preview?.camp, lastView?.config, preview?.startConfig?.difficulty);
+        const recruitSupplyImpact = formatRecruitSupplyImpact(preview?.camp, lastView?.config, preview?.startConfig?.difficulty);
 
         const renderActionMenuHtml = (surv) => {
             if (!surv || surv.id === 'lead' || activeInteractMenuId !== surv.id || leadAway) return '';
@@ -4273,7 +4335,7 @@ export function createCampPanel({
                 opts.push(`
                   <button type="button" class="igs-camp-act-opt" data-tone="good" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(surv.id)}">
                     <span class="igs-camp-act-title">招募入营</span>
-                    <span class="igs-camp-act-meta">正式纳入据点编制（需好感达标与空床位）</span>
+                    <span class="igs-camp-act-meta">${escapeHtml(recruitSupplyImpact.detailText)} · 需好感与空床位</span>
                   </button>
                 `);
             }
@@ -4302,10 +4364,13 @@ export function createCampPanel({
             }
             if (surv.status === 'member') {
                 const restedToday = log.restDay === currentDay;
+                const soleWarn = !restedToday
+                    ? getSoleWorkerFacilityWarning(preview?.camp, lastView?.config, surv.id)
+                    : null;
                 opts.push(`
-                  <button type="button" class="igs-camp-act-opt" data-tone="good" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="rest" ${restedToday ? 'disabled' : ''}>
-                    <span class="igs-camp-act-title">安排休整</span>
-                    <span class="igs-camp-act-meta">${restedToday ? '今日已安排轮休' : '暂离岗位歇息 · 恢复体力与精力'}</span>
+                  <button type="button" class="igs-camp-act-opt" data-tone="${soleWarn ? 'warn' : 'good'}" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="rest" data-sole-worker-warn="${soleWarn ? '1' : '0'}" ${restedToday ? 'disabled' : ''}>
+                    <span class="igs-camp-act-title">${soleWarn ? '安排休整（会致设施停工）' : '安排休整'}</span>
+                    <span class="igs-camp-act-meta">${restedToday ? '今日已安排轮休' : (soleWarn ? escapeHtml(soleWarn.detailText) : '暂离岗位歇息 · 恢复体力与精力')}</span>
                   </button>
                 `);
                 opts.push(`
@@ -4383,6 +4448,9 @@ export function createCampPanel({
             const postLabel = assignedPost
                 ? (assignedPost.startsWith('build:') ? '施工中' : '岗位值守')
                 : (isOut ? '外出探险' : '自由活动');
+            const soleWarn = (s.status === 'member' && !restedToday)
+                ? getSoleWorkerFacilityWarning(preview?.camp, lastView?.config, s.id)
+                : null;
             const isSelected = activeSurv && activeSurv.id === s.id;
             return `
               <div class="igs-camp-surv-card" data-surv-card="${escapeHtml(s.id)}" data-is-lead="${s.id === 'lead' ? '1' : '0'}" data-selected="${isSelected ? '1' : '0'}">
@@ -4423,9 +4491,11 @@ export function createCampPanel({
                           ? `<button type="button" class="igs-camp-btn igs-camp-btn-bond" data-variant="primary" data-size="sm" data-camp-action="trigger-bond-event" data-survivor-id="${escapeHtml(s.id)}" data-milestone="${nextMilestone}" ${leadAway ? 'disabled title="外出探险中"' : ''}>★ 羁绊事件 · ${nextMilestone}</button>`
                           : `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-npc-chat" data-survivor-id="${escapeHtml(s.id)}" ${leadAway ? 'disabled title="外出探险中"' : ''}>${activeChatSurvivorId === s.id ? '收起对话' : '聊一聊'}</button>`}
                       <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="toggle-interact-menu" data-menu-scope="roster" data-survivor-id="${escapeHtml(s.id)}" data-open="${menuOpen ? '1' : '0'}" ${leadAway ? 'disabled title="外出探险中"' : ''}>互动 ${menuOpen ? '▴' : '▾'}${hasWounds || s.status === 'wild' || vitalTier.id === 'exhausted' || vitalTier.id === 'collapsed' ? '<span class="igs-camp-btn-dot" aria-hidden="true"></span>' : ''}</button>
-                      ${needsRest && vitalTier.id !== 'fresh' ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(s.id)}" data-action-kind="rest" ${leadAway || restedToday ? 'disabled' : ''}>${restedToday ? '已轮休' : '安排休整'}</button>` : ''}
-                      ${s.status === 'wild' ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(s.id)}">招募</button>` : ''}
+                      ${needsRest && vitalTier.id !== 'fresh' ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(s.id)}" data-action-kind="rest" data-sole-worker-warn="${soleWarn ? '1' : '0'}" title="${escapeHtml(soleWarn ? soleWarn.detailText : '暂离岗位歇息，恢复体力与精力')}" ${leadAway || restedToday ? 'disabled' : ''}>${restedToday ? '已轮休' : (soleWarn ? '安排休整（会停工）' : '安排休整')}</button>` : ''}
+                      ${s.status === 'wild' ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="recruit-survivor" data-survivor-id="${escapeHtml(s.id)}" title="${escapeHtml(recruitSupplyImpact.detailText)}">招募</button>` : ''}
                     </div>
+                    ${s.status === 'wild' ? `<div class="igs-camp-surv-meta" data-camp-recruit-cost="1">${escapeHtml(recruitSupplyImpact.shortText)}</div>` : ''}
+                    ${soleWarn && needsRest && vitalTier.id !== 'fresh' ? `<div class="igs-camp-surv-meta" data-camp-sole-warn="1">${escapeHtml(soleWarn.detailText)}</div>` : ''}
                     ${menuOpen ? renderActionMenuHtml(s) : ''}
                   ` : (s.id === 'lead' && !isOut && s.status !== 'dead' ? `
                     <div class="igs-camp-kv-row igs-camp-surv-actions">
@@ -4981,18 +5051,19 @@ export function createCampPanel({
         if (rtEl) {
             rtEl.setAttribute('data-running', '1');
             rtEl.style.display = '';
-            rtEl.textContent = `作业 ${adv.runningCount}`;
+            rtEl.textContent = `现实推进中 · 作业 ${adv.runningCount}`;
+            rtEl.title = '存在进行中的工程/作业时，现实时间会同步推动游戏时钟与每日补给消耗；全部完工后自动停表';
         }
         const thHud = getThreatHudView(preview, { dayMs, subSlotRatio: adv.subSlotRatio });
         const cdEl = root?.querySelector('[data-live-threat-countdown="1"]');
         if (cdEl && thHud) {
-            cdEl.textContent = thHud.arrived ? '已抵近防线' : `${thHud.timing.gameText} · ${thHud.timing.realText}`;
+            cdEl.textContent = thHud.arrived ? '已抵近防线' : `${thHud.timing.gameText} · ${thHud.timing.realRemainText || `现实剩余 ${thHud.timing.realText}`}`;
         }
         for (const t of adv.tasks || []) {
             const bar = root?.querySelector(`[data-live-job-bar="${t.id}"]`);
             const txt = root?.querySelector(`[data-live-job-rem="${t.id}"]`);
             if (bar) bar.style.width = `${t.liveProgressPct}%`;
-            if (txt) txt.textContent = `${t.liveProgressPct}% · 剩 ${t.liveRemainingText}`;
+            if (txt) txt.textContent = `${t.liveProgressPct}% · 现实剩余 ${t.liveRemainingText}`;
         }
     }
 
@@ -5103,7 +5174,7 @@ export function createCampPanel({
 
         const actionCardsHtml = useView.actions.map((act) => {
             const hasCost = Object.keys(act.cost || {}).length > 0;
-            const durText = act.timing ? `${act.timing.gameText} · ${act.timing.realText}` : '1小时 · 00:20';
+            const durText = act.timing ? `${act.timing.gameText} · 现实 ${act.timing.realText}` : '1小时 · 现实 00:20';
             const liveTask = act.runningJobId ? liveTaskMap.get(act.runningJobId) : null;
             const livePct = liveTask ? liveTask.liveProgressPct : 4;
             const liveRem = liveTask ? liveTask.liveRemainingText : (act.timing?.realText || '00:20');
@@ -5127,7 +5198,7 @@ export function createCampPanel({
                   <div class="igs-work-row" style="margin-top:2px;">
                     <div style="display:flex;justify-content:space-between;font-size:11px;color:#f3c474;">
                       <span>▶ 处理中</span>
-                      <span data-live-job-rem="${escapeHtml(act.runningJobId)}">${livePct}% · 剩 ${escapeHtml(liveRem)}</span>
+                      <span data-live-job-rem="${escapeHtml(act.runningJobId)}">${livePct}% · 现实剩余 ${escapeHtml(liveRem)}</span>
                     </div>
                     <div class="igs-work-bar-track"><div class="igs-work-bar-fill" data-live-job-bar="${escapeHtml(act.runningJobId)}" style="width:${livePct}%"></div></div>
                   </div>
@@ -5568,7 +5639,7 @@ export function createCampPanel({
             const isRunning = runningJobs.some((j) => j.kind === 'prep' && j.targetId === def.id);
             const isRec = Boolean(threatHud?.recommendedPreps?.some((r) => r.id === def.id));
             const prepTiming = def.instant ? null : formatSlotsAndRealTime(def.durationSlots || 0, dayMs);
-            const durLabel = prepTiming ? `${prepTiming.gameText} · ${prepTiming.realText}` : '即时';
+            const durLabel = prepTiming ? `${prepTiming.gameText} · 现实 ${prepTiming.realText}` : '即时';
             return `
               <div class="igs-threat-card" data-adv="${isDeployed ? 'advantage' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
@@ -5603,7 +5674,7 @@ export function createCampPanel({
               ${threatHud ? `
                 <div style="font-size:11.5px;color:#cfc5b3;line-height:1.45;">${escapeHtml(threatHud.displaySubtitle)}</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;">
-                  <span style="color:#f3c474;">${threatHud.arrived ? '⚡ 已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realText)}`}</span>
+                  <span style="color:#f3c474;" title="尾部为现实剩余时间，有作业进行时随现实流逝倒计时">${threatHud.arrived ? '⚡ 已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realRemainText || `现实剩余 ${threatHud.timing.realText}`)}`}</span>
                   ${readiness ? `<span style="color:${readiness.advantageMode === 'advantage' ? '#8de0a8' : (readiness.advantageMode === 'disadvantage' ? '#ff9c90' : '#d6cbb8')};font-weight:700;">${escapeHtml(readiness.label)}</span>` : ''}
                 </div>
                 ${threatHud.cluesFound.length ? `
@@ -5663,7 +5734,7 @@ export function createCampPanel({
                       <div class="igs-work-row">
                         <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#eeeae0;">
                           <span>${escapeHtml(job.label)}</span>
-                          <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · ${escapeHtml(remTxt)}</span>
+                          <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · 现实剩余 ${escapeHtml(remTxt)}</span>
                         </div>
                         <div class="igs-work-bar-track"><div class="igs-work-bar-fill" data-live-job-bar="${escapeHtml(job.id)}" style="width:${pct}%"></div></div>
                       </div>
@@ -6380,7 +6451,7 @@ export function createCampPanel({
                 <div class="igs-camp-title-meta">
                   <h2 class="igs-camp-title">${escapeHtml(campTitle)}</h2>
                   <div class="igs-camp-title-badges">
-                    <div class="igs-clock-chronometer" data-live-clock-chronometer="1" data-running="${realtimeInfo.active ? '1' : '0'}" data-phase="${escapeHtml(clock24.phaseKey)}">
+                    <div class="igs-clock-chronometer" data-live-clock-chronometer="1" data-running="${realtimeInfo.active ? '1' : '0'}" data-phase="${escapeHtml(clock24.phaseKey)}" title="${realtimeInfo.active ? '存在进行中的工程/作业：现实时间正在同步推动游戏时钟与每日补给消耗，全部完工后自动停表' : '当前无进行中作业，时钟暂停；开启施工、侦查或建筑作业时，现实时间将同步推进游戏时钟'}">
                       <span class="igs-clock-dial" data-live-clock-dial="1" style="--igs-dial-deg:${clock24.dialDeg}deg;" aria-hidden="true">
                         <span class="igs-clock-dial-hand"></span>
                       </span>

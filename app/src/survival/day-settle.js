@@ -644,7 +644,7 @@ export function settleDay(inputState, config, {
         state.camp.gameOver = {
             day: nextDay,
             reason: (consume?.shortages?.length > 0) ? 'starvation-and-exhaustion' : 'burnout-or-wounds',
-            title: '油尽灯枯 · 据点陷落',
+            title: '油尽灯枯 · 避难所陷落',
             summary: `第 ${nextDay} 天，${leadMember.name || '营长'}因重伤与过劳透支倒下，避难所失去支柱。`,
         };
     }

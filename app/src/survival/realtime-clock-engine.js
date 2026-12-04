@@ -77,6 +77,7 @@ export function formatSlotsAndRealTime(slots, dayMs = DEFAULT_REALTIME_DAY_MS) {
         gameText = `${Math.max(15, Math.round(totalHours * 60))}分钟`;
     }
     const realText = formatDurationMmSs(safeSlots * slotMs);
+    const realRemainText = `现实剩余 ${realText}`;
     return {
         slots: safeSlots,
         days,
@@ -84,6 +85,7 @@ export function formatSlotsAndRealTime(slots, dayMs = DEFAULT_REALTIME_DAY_MS) {
         totalHours,
         gameText,
         realText,
+        realRemainText,
         realMs: Math.round(safeSlots * slotMs),
     };
 }

@@ -86,12 +86,12 @@ export const COUNTER_PREP_CATALOG = Object.freeze([
     {
         id: 'charcoal_filter',
         name: '活性炭净水滤芯',
-        shortTag: '防毒水 · 酸雨反蓄净水',
-        description: '为集水井换装多层木炭与砂石滤芯，防止酸雨污染水源，反倒借暴雨蓄满净水。',
+        shortTag: '酸雨 / 急患威胁反制，不直接产水',
+        description: '酸雨 / 急患威胁反制，不直接产水；为集水井换装多层木炭与砂石滤芯，用于威胁结算时阻断水源污染。',
         cost: { wood: 3, scrap: 3 },
         durationSlots: 0.5, // 3 小时（现实 1 分 00 秒）
         counters: ['acid_rain', 'camp_hazard'],
-        combatBonus: '应急净水补给',
+        combatBonus: '酸雨 / 急患反制加成',
     },
     {
         id: 'hearth_bellows',
