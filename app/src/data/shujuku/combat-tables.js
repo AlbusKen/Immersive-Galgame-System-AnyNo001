@@ -347,7 +347,13 @@ export function createCachedTableClient({ api, now = Date.now, ttlMs = TABLE_CAC
 
     async function writeVia(method, objectArgs, positionalArgs, failReason, onOk) {
         if (!api || typeof api[method] !== 'function') return { ok: false, reason: 'missing-api' };
-        const result = objectArgs ? await api[method](objectArgs) : await api[method](...positionalArgs);
+        let result;
+        try {
+            result = objectArgs ? await api[method](objectArgs) : await api[method](...positionalArgs);
+        } catch {
+            bump();
+            return { ok: false, reason: failReason };
+        }
         bump(); // 无论成败都作废缓存：插件可能已部分写入
         if (!isSuccessful(result)) return { ok: false, reason: failReason };
         return onOk(result);
@@ -382,7 +388,13 @@ export function createCachedTableClient({ api, now = Date.now, ttlMs = TABLE_CAC
             if (!api || typeof api.updateCell !== 'function') return { ok: false, reason: 'missing-api' };
             const objectArgs = options && typeof options === 'object'
                 ? { ...options, tableName, rowIndex, colIdentifier: columnName, value: String(value) } : null;
-            const result = objectArgs ? await api.updateCell(objectArgs) : await api.updateCell(tableName, rowIndex, columnName, String(value));
+            let result;
+            try {
+                result = objectArgs ? await api.updateCell(objectArgs) : await api.updateCell(tableName, rowIndex, columnName, String(value));
+            } catch {
+                bump();
+                return { ok: false, reason: 'update-failed' };
+            }
             bump();
             return isSuccessful(result) ? { ok: true } : { ok: false, reason: 'update-failed' };
         },
