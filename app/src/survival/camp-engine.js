@@ -812,8 +812,10 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
         state.camp.cornerstones = state.orders.cornerstones.slice();
     }
     recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore, currentDay: settledDay });
+    const preRaidResources = { ...(state?.camp?.resources || {}) };
+    const preRaidMorale = readMorale(state?.camp?.morale);
     // 若上一日存在未亲自迎战也未手动回应的挂起袭击，跨日时自动以当前营地防御值结算
-    settleOverdueRaidsAuto(state, config, { sessionId, currentDay: nextDay });
+    const overdueRaids = settleOverdueRaidsAuto(state, config, { sessionId, currentDay: nextDay });
     const result = settleDay(state, config, {
         sessionId,
         settledDay,
@@ -836,6 +838,24 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
             difficultyId: difficultyId || result.state.startConfig?.difficulty || null,
         }),
     ];
+    if (overdueRaids.length) {
+        result.report.raidsAutoSettled = overdueRaids.map((r) => ({
+            id: r.id,
+            day: r.day,
+            title: r.title,
+            outcome: r.outcome,
+            outcomeLabel: r.outcomeLabel || (r.outcome === 'repelled' ? '击退来袭' : (r.outcome === 'contested' ? '险守防线' : '防线被破')),
+            moraleDelta: Number(r.moraleDelta) || 0,
+            resourceDeltas: r.resourceDeltas ? { ...r.resourceDeltas } : {},
+            deaths: (Array.isArray(r.deaths) ? r.deaths : []).map((d) => (
+                typeof d === 'string'
+                    ? { survivorId: d, name: result.state.survivors?.byId?.[d]?.name || d, reason: 'raid' }
+                    : d
+            )),
+            wounds: Array.isArray(r.wounds) ? r.wounds.slice() : [],
+            summaryLine: r.summaryLine || '',
+        }));
+    }
     if (newRaids.length) {
         result.report.raidsTriggered = newRaids.map((r) => ({
             id: r.id,
@@ -845,6 +865,19 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
             combatId: r.combatId,
         }));
     }
+    // 把袭击前至跨日结算后的净资源/士气变化统一透传到 report，避免界面层重算
+    const finalResources = { ...(result.state.camp?.resources || {}) };
+    const netResourceDeltas = {};
+    const allResKeys = new Set([...Object.keys(preRaidResources), ...Object.keys(finalResources)]);
+    for (const k of allResKeys) {
+        const d = Math.round(((Number(finalResources[k]) || 0) - (Number(preRaidResources[k]) || 0)) * 100) / 100;
+        if (d !== 0) netResourceDeltas[k] = d;
+    }
+    result.report.resourcesBefore = preRaidResources;
+    result.report.resourcesAfter = finalResources;
+    result.report.resourceDeltas = netResourceDeltas;
+    result.report.moraleBeforeAll = preRaidMorale;
+    result.report.moraleFinal = readMorale(result.state.camp?.morale);
     return result;
 }
 

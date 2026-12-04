@@ -22,6 +22,51 @@ function uniqueStrings(list) {
     return Array.from(new Set((Array.isArray(list) ? list : []).map((x) => String(x || '').trim()).filter(Boolean)));
 }
 
+const SLOT_NAME_TO_INDEX = Object.freeze({
+    清晨: 0,
+    上午: 0,
+    早晨: 0,
+    正午: 1,
+    白天: 1,
+    午后: 1,
+    傍晚: 2,
+    黄昏: 2,
+    深夜: 3,
+    夜晚: 3,
+    夜间: 3,
+});
+
+export function chronicleSlotIndex(entry) {
+    if (Number.isInteger(entry?.slotIndex)) {
+        return Math.max(0, Math.min(3, entry.slotIndex));
+    }
+    const name = String(entry?.slotName || '').trim();
+    if (Object.prototype.hasOwnProperty.call(SLOT_NAME_TO_INDEX, name)) {
+        return SLOT_NAME_TO_INDEX[name];
+    }
+    return 0;
+}
+
+// 纪要按 day + slotIndex + writeSeq（旧纪要缺 writeSeq 时按原数组位置兜底）稳定排序
+export function sortChroniclesChronologically(list, { descending = true } = {}) {
+    if (!Array.isArray(list) || list.length === 0) return [];
+    const decorated = list.map((item, idx) => ({
+        item,
+        day: Number(item?.day) || 0,
+        slot: chronicleSlotIndex(item),
+        seq: Number.isFinite(Number(item?.writeSeq)) ? Number(item.writeSeq) : idx,
+        idx,
+    }));
+    decorated.sort((a, b) => (
+        (a.day - b.day)
+        || (a.slot - b.slot)
+        || (a.seq - b.seq)
+        || (a.idx - b.idx)
+    ));
+    if (descending) decorated.reverse();
+    return decorated.map((d) => d.item);
+}
+
 export function createInitialChroniclesState() {
     return [];
 }
@@ -56,11 +101,24 @@ export function appendChronicleEntry(state, entry) {
         return existing;
     }
 
+    const nextWriteSeq = (Number(state._chronicleWriteSeq) || 0) + 1;
+    state._chronicleWriteSeq = nextWriteSeq;
+    const resolvedSlotName = cleanText(entry?.slotName || state.clock?.slotName || '', 16);
+    const resolvedSlotIndex = Number.isInteger(entry?.slotIndex)
+        ? Math.max(0, Math.min(3, entry.slotIndex))
+        : (entry?.slotName
+            ? chronicleSlotIndex({ slotName: resolvedSlotName })
+            : (Number.isInteger(state.clock?.slotIndex)
+                ? state.clock.slotIndex
+                : (Number.isInteger(state.clock?.slot) ? state.clock.slot : chronicleSlotIndex({ slotName: resolvedSlotName }))));
+
     const record = {
         id,
         kind: cleanText(entry?.kind || 'note', 32) || 'note', // 'expedition' | 'interaction' | 'event' | 'raid' | 'note'
         day: Number(entry?.day) || state.clock?.day || 1,
-        slotName: cleanText(entry?.slotName || state.clock?.slotName || '', 16),
+        slotName: resolvedSlotName,
+        slotIndex: resolvedSlotIndex,
+        writeSeq: Number.isFinite(Number(entry?.writeSeq)) ? Number(entry.writeSeq) : nextWriteSeq,
         title: title || '营地纪要',
         overview,
         details,

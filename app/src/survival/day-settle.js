@@ -281,12 +281,14 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
                     appendChronicleEntry(state, {
                         kind: 'event',
                         day: nextDay,
+                        slotName: '清晨',
+                        slotIndex: 0,
                         title: `第${nextDay}天·${member.name || member.id}过劳身亡`,
                         overview: `${member.name || member.id}长期体力精力透支未获休整，终至油尽灯枯。`,
                         details: `连续透支导致过劳重伤并发，营地痛失一员。`,
                         impact: `${member.name || member.id}身亡 · 士气大跌`,
                         summary: `【第${nextDay}天｜减员】${member.name || member.id}因体力精力透支过劳身亡。`,
-                        participants: [member.id],
+                        participants: [member.name || member.id],
                         tags: ['减员', '过劳'],
                         source: 'survival',
                     });
@@ -337,6 +339,7 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
             }
             healed.push({
                 survivorId: member.id,
+                name: member.name || member.id,
                 recovered: recover,
                 remaining: member.injury || 0,
                 ...(curedWound ? { curedWound: typeof curedWound === 'string' ? curedWound : (curedWound.label || '战伤') } : {}),
@@ -344,7 +347,7 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
         } else if (hasSevereShortage && (rng.next() < 0.45 || (Number(state.camp.consecutiveStarvationDays) || 0) >= 2)) {
             const added = (Number(state.camp.consecutiveStarvationDays) || 0) >= 3 ? 20 : 12;
             member.injury = Math.min(100, wound + added);
-            worsened.push({ survivorId: member.id, added, total: member.injury, reason: 'shortage' });
+            worsened.push({ survivorId: member.id, name: member.name || member.id, added, total: member.injury, reason: 'shortage' });
             if (member.injury >= 100) {
                 member.status = 'dead';
                 if (state.camp?.assignments) delete state.camp.assignments[member.id];
@@ -362,12 +365,14 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
                 appendChronicleEntry(state, {
                     kind: 'event',
                     day: nextDay,
+                    slotName: '清晨',
+                    slotIndex: 0,
                     title: `第${nextDay}天·${member.name || member.id}断供身亡`,
                     overview: `营地持续断粮缺水，${member.name || member.id}终因衰竭身亡。`,
                     details: `连日断供未能及时补齐口粮净水，造成不可挽回的减员。`,
                     impact: `${member.name || member.id}身亡 · 士气重创`,
                     summary: `【第${nextDay}天｜减员】${member.name || member.id}因持续断粮缺水衰竭身亡。`,
-                    participants: [member.id],
+                    participants: [member.name || member.id],
                     tags: ['减员', '断供'],
                     source: 'survival',
                 });
@@ -396,18 +401,33 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
     const hasIronWill = hasCornerstone(state, 'cs_iron_will');
     const rawEdictDelta = Number(state.camp?.edictMoraleDelta) || 0;
     const effectiveEdictDelta = (hasIronWill && rawEdictDelta < 0) ? Math.ceil(rawEdictDelta / 2) : rawEdictDelta;
-    let delta = (Number(diff?.moraleShift) || 0) + effectiveEdictDelta;
+    const diffShift = Number(diff?.moraleShift) || 0;
+    let buildingMorale = 0;
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
         const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
         const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
-        delta += (Number(lvDef?.effects?.morale) || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
+        buildingMorale += (Number(lvDef?.effects?.morale) || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
     }
-    if (shortages.length > 0) delta -= shortages.length * 8;
-    if ((injuryReport?.exhaustedNames?.length || 0) > 0) delta -= Math.min(12, injuryReport.exhaustedNames.length * 3);
-    if ((injuryReport?.worsened?.length || 0) > 0) delta -= injuryReport.worsened.length * 4;
-    if ((injuryReport?.deaths?.length || 0) > 0) delta -= injuryReport.deaths.length * 14;
+    const shortagePen = shortages.length > 0 ? -(shortages.length * 8) : 0;
+    const exhaustCount = injuryReport?.exhaustedNames?.length || 0;
+    const exhaustPen = exhaustCount > 0 ? -Math.min(12, exhaustCount * 3) : 0;
+    const worsenedCount = injuryReport?.worsened?.length || 0;
+    const worsenedPen = worsenedCount > 0 ? -(worsenedCount * 4) : 0;
+    const deathsCount = injuryReport?.deaths?.length || 0;
+    const deathsPen = deathsCount > 0 ? -(deathsCount * 14) : 0;
+
+    const breakdown = [];
+    if (diffShift) breakdown.push({ key: 'difficulty', label: '难度修正', delta: diffShift });
+    if (effectiveEdictDelta) breakdown.push({ key: 'edict', label: '法令影响', delta: effectiveEdictDelta });
+    if (buildingMorale) breakdown.push({ key: 'buildings', label: '设施与环境', delta: buildingMorale });
+    if (shortagePen) breakdown.push({ key: 'shortages', label: `物资断供（缺 ${shortages.length} 项）`, delta: shortagePen });
+    if (exhaustPen) breakdown.push({ key: 'exhaustion', label: `体精透支（${exhaustCount} 人）`, delta: exhaustPen });
+    if (worsenedPen) breakdown.push({ key: 'worsened', label: `伤势恶化（${worsenedCount} 人）`, delta: worsenedPen });
+    if (deathsPen) breakdown.push({ key: 'deaths', label: `成员阵亡（${deathsCount} 人）`, delta: deathsPen });
+
+    const delta = diffShift + effectiveEdictDelta + buildingMorale + shortagePen + exhaustPen + worsenedPen + deathsPen;
 
     const minMorale = hasIronWill ? 45 : 0;
     const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 60;
@@ -425,6 +445,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
             if (th.moralePenalty > 0) {
                 after = clamp(after - th.moralePenalty, minMorale, 100);
                 state.camp.morale = after;
+                breakdown.push({ key: 'threshold', label: `${th.title || '低士气惩罚'}`, delta: -th.moralePenalty });
             }
             maxWorkPenalty = Math.max(maxWorkPenalty, Number(th.workPenalty) || 0);
             triggeredEvents.push({
@@ -439,7 +460,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
         }
     }
     state.camp.workPenalty = maxWorkPenalty;
-    return { before, after, delta: after - before, workPenalty: maxWorkPenalty, triggeredEvents };
+    return { before, after, delta: after - before, workPenalty: maxWorkPenalty, triggeredEvents, breakdown };
 }
 
 function settleTimelineNodes(state, config, nextDay, resDefs) {
@@ -516,6 +537,7 @@ export function settleDay(inputState, config, {
     if (!state.camp) state.camp = { lots: {}, resources: {}, morale: 60 };
     if (!state.camp.resources) state.camp.resources = {};
     if (!state.camp.lots) state.camp.lots = {};
+    const resourcesBefore = { ...state.camp.resources };
 
     const resDefs = resourceDefsMap(config);
     const bDefs = buildingDefsMap(config);
@@ -576,6 +598,8 @@ export function settleDay(inputState, config, {
         appendChronicleEntry(state, {
             kind: 'event',
             day: nextDay,
+            slotName: '清晨',
+            slotIndex: 0,
             title: `设施竣工：${bn} Lv.${comp.level}`,
             overview: `营地在「${state.camp?.name || '避难所'}」建成 ${bn}（Lv.${comp.level}）。`,
             details: `${bn}正式投入运转，提升了据点生存与防务能力。`,
@@ -625,11 +649,24 @@ export function settleDay(inputState, config, {
         };
     }
 
+    const resourcesAfter = { ...(state.camp.resources || {}) };
+    const resourceDeltas = {};
+    const resKeys = new Set([...Object.keys(resourcesBefore), ...Object.keys(resourcesAfter)]);
+    for (const k of resKeys) {
+        const d = Math.round(((Number(resourcesAfter[k]) || 0) - (Number(resourcesBefore[k]) || 0)) * 100) / 100;
+        if (d !== 0) resourceDeltas[k] = d;
+    }
+
     const report = {
         settledDay,
         nextDay,
         seed: daySeed,
         stagesExecuted,
+        resourcesBefore,
+        resourcesAfter,
+        resourceDeltas,
+        moraleFinal: readMorale(state.camp?.morale),
+        gameOver: state.camp?.gameOver ? { ...state.camp.gameOver } : null,
         build,
         produce,
         consume,

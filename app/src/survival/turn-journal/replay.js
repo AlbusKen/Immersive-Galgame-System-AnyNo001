@@ -647,8 +647,6 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
             for (const settledDay of step.crossedDays) {
                 const nextDay = settledDay + 1;
-                settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
-                settleExpiredQuests(state, config, nextDay);
                 const settled = settleCampDay(state, config, {
                     sessionId,
                     settledDay,
@@ -661,8 +659,36 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 state.raids = settled.state.raids || state.raids;
                 state.orders = settled.state.orders || state.orders;
                 state.milestones = settled.state.milestones || state.milestones;
+                state.chronicles = settled.state.chronicles || state.chronicles;
+                if (settled.state._chronicleWriteSeq !== undefined) {
+                    state._chronicleWriteSeq = settled.state._chronicleWriteSeq;
+                }
                 state.timelineTriggered = settled.state.timelineTriggered;
                 state.pendingBriefLines = settled.state.pendingBriefLines;
+                // 跨日伤亡落定后再结算过期事件（避免已阵亡成员仍被选中自主处置或写入参与人）
+                const briefLenBeforeExpired = state.pendingBriefLines.length;
+                const dayBriefCount = Array.isArray(settled.report?.briefLines) ? settled.report.briefLines.length : 0;
+                const expiredEvents = settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
+                if (dayBriefCount > 0 && state.pendingBriefLines.length > briefLenBeforeExpired) {
+                    const expiredLines = state.pendingBriefLines.splice(briefLenBeforeExpired);
+                    state.pendingBriefLines.splice(Math.max(0, briefLenBeforeExpired - dayBriefCount), 0, ...expiredLines);
+                }
+                settleExpiredQuests(state, config, nextDay);
+                if (expiredEvents.length) {
+                    settled.report.expiredEvents = expiredEvents;
+                    const afterAll = { ...(state.camp?.resources || {}) };
+                    const beforeAll = settled.report.resourcesBefore || {};
+                    const mergedDeltas = {};
+                    for (const k of new Set([...Object.keys(beforeAll), ...Object.keys(afterAll)])) {
+                        const d = Math.round(((Number(afterAll[k]) || 0) - (Number(beforeAll[k]) || 0)) * 100) / 100;
+                        if (d !== 0) mergedDeltas[k] = d;
+                    }
+                    settled.report.resourcesAfter = afterAll;
+                    settled.report.resourceDeltas = mergedDeltas;
+                    if (Number.isFinite(Number(state.camp?.morale))) {
+                        settled.report.moraleFinal = Number(state.camp.morale);
+                    }
+                }
                 state.dayReports.push(settled.report);
                 if (getCampUnlockStatus(state).unlocked) {
                     rollDailySpecialEvent(state, config, { sessionId, day: nextDay });
@@ -1046,8 +1072,6 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 }
                 for (const settledDay of timeOutcome.crossedDays || []) {
                     const nextDay = settledDay + 1;
-                    settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
-                    settleExpiredQuests(state, config, nextDay);
                     const settled = settleCampDay(state, config, {
                         sessionId,
                         settledDay,
@@ -1060,8 +1084,35 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.raids = settled.state.raids || state.raids;
                     state.orders = settled.state.orders || state.orders;
                     state.milestones = settled.state.milestones || state.milestones;
+                    state.chronicles = settled.state.chronicles || state.chronicles;
+                    if (settled.state._chronicleWriteSeq !== undefined) {
+                        state._chronicleWriteSeq = settled.state._chronicleWriteSeq;
+                    }
                     state.timelineTriggered = settled.state.timelineTriggered;
                     state.pendingBriefLines = settled.state.pendingBriefLines;
+                    const briefLenBeforeExpired = state.pendingBriefLines.length;
+                    const dayBriefCount = Array.isArray(settled.report?.briefLines) ? settled.report.briefLines.length : 0;
+                    const expiredEvents = settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
+                    if (dayBriefCount > 0 && state.pendingBriefLines.length > briefLenBeforeExpired) {
+                        const expiredLines = state.pendingBriefLines.splice(briefLenBeforeExpired);
+                        state.pendingBriefLines.splice(Math.max(0, briefLenBeforeExpired - dayBriefCount), 0, ...expiredLines);
+                    }
+                    settleExpiredQuests(state, config, nextDay);
+                    if (expiredEvents.length) {
+                        settled.report.expiredEvents = expiredEvents;
+                        const afterAll = { ...(state.camp?.resources || {}) };
+                        const beforeAll = settled.report.resourcesBefore || {};
+                        const mergedDeltas = {};
+                        for (const k of new Set([...Object.keys(beforeAll), ...Object.keys(afterAll)])) {
+                            const d = Math.round(((Number(afterAll[k]) || 0) - (Number(beforeAll[k]) || 0)) * 100) / 100;
+                            if (d !== 0) mergedDeltas[k] = d;
+                        }
+                        settled.report.resourcesAfter = afterAll;
+                        settled.report.resourceDeltas = mergedDeltas;
+                        if (Number.isFinite(Number(state.camp?.morale))) {
+                            settled.report.moraleFinal = Number(state.camp.morale);
+                        }
+                    }
                     state.dayReports.push(settled.report);
                     if (getCampUnlockStatus(state).unlocked) {
                         rollDailySpecialEvent(state, config, { sessionId, day: nextDay });

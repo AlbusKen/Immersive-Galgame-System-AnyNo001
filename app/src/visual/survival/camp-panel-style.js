@@ -3553,6 +3553,187 @@ export const CAMP_PANEL_CSS = `
   margin: 0 0 12px;
 }
 
+/* ====== 跨日汇总、告急与死亡告别（无描边冷灰层级） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip[data-critical="1"] {
+  background: rgba(168, 48, 56, 0.28);
+  box-shadow: 0 0 14px rgba(214, 72, 82, 0.32);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-chip-alert {
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffb8be;
+  background: rgba(186, 46, 58, 0.42);
+  padding: 1px 6px;
+  border-radius: 3px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-death-countdown {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #ffd3d6;
+  background: rgba(162, 44, 54, 0.24);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-death-countdown[data-urgent="1"] {
+  background: rgba(190, 48, 58, 0.38);
+  color: #ffe6e8;
+  font-weight: 600;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-backdrop {
+  z-index: 930;
+  background: rgba(9, 11, 15, 0.78);
+  backdrop-filter: blur(8px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-death-backdrop {
+  z-index: 940;
+  background: rgba(7, 9, 13, 0.86);
+  backdrop-filter: blur(8px);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-report-modal {
+  max-width: 600px;
+  width: min(600px, calc(100vw - 28px));
+  max-height: min(84vh, 720px);
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, rgba(25, 29, 36, 0.97), rgba(15, 18, 24, 0.98));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-death-modal {
+  max-width: 500px;
+  width: min(500px, calc(100vw - 28px));
+  background: linear-gradient(180deg, rgba(27, 22, 26, 0.98), rgba(14, 15, 20, 0.99));
+  box-shadow: 0 26px 70px rgba(0, 0, 0, 0.68);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-slot {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 8;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 35%, rgba(56, 66, 82, 0.36), rgba(13, 16, 22, 0.94));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-slot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: rgba(212, 220, 232, 0.68);
+  font-size: 12px;
+  letter-spacing: 0.1em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-placeholder strong {
+  font-family: ${FONT_SERIF};
+  font-size: 18px;
+  color: rgba(235, 240, 248, 0.88);
+  letter-spacing: 0.16em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-head {
+  padding: 18px 22px 12px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-head h2 {
+  margin: 6px 0 0;
+  font-family: ${FONT_SERIF};
+  font-size: 19px;
+  letter-spacing: 0.1em;
+  color: #edf1f7;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-tabs {
+  padding: 8px 22px 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-body {
+  padding: 14px 22px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-pinned {
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: rgba(168, 48, 56, 0.24);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-pinned-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffd8dc;
+  margin-bottom: 4px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-pinned-desc {
+  font-size: 12px;
+  color: #e4d6d8;
+  line-height: 1.6;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-sec {
+  padding: 11px 14px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.035);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-sec h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #c2ccd9;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-sub-alert {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: #ffcdd2;
+  background: rgba(176, 52, 62, 0.24);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #d6dde8;
+  line-height: 1.6;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-list li[data-tone="bad"] { color: #ffcfd4; }
+#${CAMP_PANEL_ROOT_ID} .igs-daily-list li[data-tone="good"] { color: #b7e4c7; }
+#${CAMP_PANEL_ROOT_ID} .igs-daily-list li[data-tone="warn"] { color: #d8e2ef; }
+#${CAMP_PANEL_ROOT_ID} .igs-daily-muted {
+  font-size: 12px;
+  color: rgba(196, 206, 220, 0.56);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-daily-foot {
+  padding: 12px 22px 16px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
 /* ====== 动画关键帧 ====== */
 @keyframes igsFxFlicker { 0% { opacity: 0.65; transform: translateX(-50%) scale(0.92); } 100% { opacity: 1; transform: translateX(-50%) scale(1.1); } }
 @keyframes igsFxEmberRise { 0% { opacity: 0; transform: translateY(0) scale(0.7); } 25% { opacity: 1; } 100% { opacity: 0; transform: translateY(-30px) translateX(5px) scale(0.4); } }

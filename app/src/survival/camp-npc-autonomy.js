@@ -8,6 +8,7 @@
 import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
 import { applySurvivorWounds, deriveDefaultAbilities } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { readMorale } from './morale.js';
 
 export const NPC_TRAIT_DEFS = Object.freeze({
     dutiful: { id: 'dutiful', label: '热心责任', desc: '主动照看据点杂务与突发险情，愿在营长缺席时扛事' },
@@ -310,11 +311,22 @@ export function evaluateAutonomousEventHandling(state, ev, {
     if (!state || !ev) return { intervened: false, reason: 'invalid-input', candidates: [] };
     const spec = getEventBehaviorSpec(ev);
     const outIds = getActiveExpeditionMemberSet(state);
-    const campMorale = Number(state.camp?.morale) ?? 60;
+    const campMorale = readMorale(state.camp?.morale);
     const rand = createPrng(`npc-autonomy|${sessionId}|${ev.id}|${state.clock?.day || 1}|${triggerReason}`);
+    const isDeadMember = (s) => !s || s.status === 'dead' || (Number(s.injury) || 0) >= 100;
+
+    if (ev.kind === 'npc_visit' && ev.npcId && isDeadMember(state.survivors?.byId?.[ev.npcId])) {
+        return {
+            intervened: false,
+            reason: 'event-npc-dead',
+            reasonText: '相关同伴已阵亡，事件自动终止。',
+            candidates: [],
+        };
+    }
 
     const eligible = Object.values(state.survivors?.byId || {}).filter((s) => (
         s
+        && !isDeadMember(s)
         && s.id !== 'lead'
         && !outIds.has(s.id)
         && s.id !== ev.npcId
@@ -592,7 +604,25 @@ export function applyAutonomousEventResolution(state, config, ev, resolution) {
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(briefLine);
 
-    const participants = [resolution.actor.name, resolution.helper?.name, ev.npcName].filter(Boolean);
+    const deadNames = new Set(
+        Object.values(state.survivors?.byId || {})
+            .filter((s) => s && (s.status === 'dead' || (Number(s.injury) || 0) >= 100))
+            .map((s) => String(s.name || '').trim())
+            .filter(Boolean),
+    );
+    const isAliveParticipant = (id, name) => {
+        if (!name) return false;
+        if (id && state.survivors?.byId?.[id]) {
+            const s = state.survivors.byId[id];
+            if (s.status === 'dead' || (Number(s.injury) || 0) >= 100) return false;
+        }
+        return !deadNames.has(String(name).trim());
+    };
+    const participants = [
+        isAliveParticipant(resolution.actor?.id, resolution.actor?.name) ? resolution.actor.name : '',
+        isAliveParticipant(resolution.helper?.id, resolution.helper?.name) ? resolution.helper.name : '',
+        isAliveParticipant(ev.npcId, ev.npcName) ? ev.npcName : '',
+    ].filter(Boolean);
     const chronicle = appendChronicleEntry(state, {
         id: `chr_ev_auto_${ev.id}`,
         kind: 'event',
