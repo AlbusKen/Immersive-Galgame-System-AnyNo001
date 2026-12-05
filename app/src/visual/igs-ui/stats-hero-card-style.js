@@ -27,7 +27,7 @@ export const STATS_HERO_CARD_STYLE_TEXT = `
 #igs-unified-settings .igs-stats-radar{display:block;width:100%;max-width:280px;height:auto;margin:0 auto;overflow:visible}
 #igs-unified-settings .igs-stats-radar-ring{fill:none;stroke:var(--igs-settings-ink-3);stroke-opacity:.22;stroke-width:1}
 #igs-unified-settings .igs-stats-radar-axis{fill:none;stroke:var(--igs-settings-ink-3);stroke-opacity:.16;stroke-width:1}
-#igs-unified-settings .igs-stats-radar-fill{fill:var(--igs-settings-accent);fill-opacity:.22;stroke:var(--igs-settings-accent);stroke-width:2;stroke-linejoin:round}
+#igs-unified-settings .igs-stats-radar-fill{fill:var(--igs-settings-accent);fill-opacity:.42;stroke:none}
 #igs-unified-settings .igs-stats-radar-dot{fill:var(--igs-settings-accent)}
 #igs-unified-settings .igs-stats-radar-name{fill:var(--igs-settings-ink-2);font-size:12px}
 #igs-unified-settings .igs-stats-radar-value{fill:var(--igs-settings-ink);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
