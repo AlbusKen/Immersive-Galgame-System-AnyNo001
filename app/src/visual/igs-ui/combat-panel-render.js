@@ -1,7 +1,7 @@
 import { esc } from './reader-value-utils.js';
 import { cardTextHtml, partHtml } from './combat-card-text.js';
 export { cardTextHtml } from './combat-card-text.js';
-import { CARD_TYPE_LABELS, cardMoodArtUrl, describeEffects, describeKeywords, portraitSilhouetteSvg } from './combat-card-art.js';
+import { CARD_TYPE_LABELS, INSCRIPTION_TIPS, cardMoodArtUrl, describeEffects, describeKeywords, portraitSilhouetteSvg } from './combat-card-art.js';
 import { intentDamageText, intentIconsHtml, intentTip } from './combat-intent.js';
 import { KEYWORD_NAME_TIPS, isItemSelection, isSkillSelection, selectedItemView, selectedSkillView, skillSelection } from './combat-panel-model.js';
 import { LIVE_ICONS } from './danmaku-icons.js';
@@ -516,6 +516,11 @@ const lootFxHtml = (fx) => (!fx ? '' : '<span class="igs-combat-loot-burst" aria
     + (fx >= 2 ? `<span class="igs-combat-loot-sparks" aria-hidden="true">${Array.from({ length: LOOT_SPARK_COUNT }, (_, i) => `<i style="--i:${i}"></i>`).join('')}</span>` : '')
     + (fx >= 3 ? '<span class="igs-combat-loot-ring" aria-hidden="true"></span>' : '')
     + (fx >= 4 ? '<span class="igs-combat-loot-pillar" aria-hidden="true"></span>' : ''));
+// 刻印槽翻开后在卡面写出效果说明（如「契合：洗牌时放到抽牌堆顶」），取视图层的 INSCRIPTION_TIPS；键不在表内时不出。
+const lootInscribeTip = (s) => {
+    const tip = s?.kind === 'inscribe' ? INSCRIPTION_TIPS[s.inscription] : '';
+    return tip ? `<span class="igs-combat-loot-effect">${esc(tip.replace(/^刻印·/, ''))}</span>` : '';
+};
 function lootCardHtml(c, f, fresh, struck, pending) {
     const s = c.faceUp ? c.slot : null;
     const tag = s ? [LOOT_KIND_LABELS[s.kind], LOOT_RARITY_LABELS[s.rarity]].filter(Boolean).join('·') : '';
@@ -527,7 +532,7 @@ function lootCardHtml(c, f, fresh, struck, pending) {
     const cls = `igs-combat-loot-card${s ? ' is-face' : ''}${c.chosen ? ' is-chosen' : ''}${f.done && !c.chosen ? ' is-dim' : ''}${isFresh ? ' is-fresh' : ''}${isFresh && !c.flipped ? ' is-later' : ''}`;
     const attrs = `class="${cls}"${s?.rarity ? ` data-rarity="${esc(s.rarity)}"` : ''}${fx ? ` data-fx="${fx}"` : ''}`;
     const back = !s || isFresh ? '<span class="igs-combat-loot-back" aria-hidden="true"></span>' : '';
-    const face = s ? `<span class="igs-combat-loot-face"><span class="igs-combat-loot-tag">${esc(tag)}</span><span class="igs-combat-loot-name">${esc(s.name)}</span>${s.origin ? `<span class="igs-combat-loot-origin">${esc(s.origin)}</span>` : ''}</span>` : '';
+    const face = s ? `<span class="igs-combat-loot-face"><span class="igs-combat-loot-tag">${esc(tag)}</span><span class="igs-combat-loot-name">${esc(s.name)}</span>${lootInscribeTip(s)}${s.origin ? `<span class="igs-combat-loot-origin">${esc(s.origin)}</span>` : ''}</span>` : '';
     const label = s ? `${tag ? `${tag} ` : ''}${s.name}${c.chosen ? '（已选定）' : ''}` : `第 ${pos + 1} 张`;
     const inner = `${back}${face}${lootFxHtml(fx)}`;
     if (!act) return `<div ${attrs} role="img" aria-label="${esc(label)}">${inner}</div>`;

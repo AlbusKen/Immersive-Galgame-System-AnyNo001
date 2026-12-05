@@ -189,7 +189,7 @@ export function cloneCardGhost(cardEl) {
     return ghost;
 }
 // 稀有度仅控制表现；未知档、普通档与个人卡不追加演出。专属卡（signature）与神话同档，只换颜色。
-export const COMBAT_RARITY_COLORS = Object.freeze({ rare: '#ad94f0', epic: '#f2d49b', mythic: '#ef7777', signature: '#ff8a5c' });
+export const COMBAT_RARITY_COLORS = Object.freeze({ rare: '#ad94f0', epic: '#7ce0d2', mythic: '#ef7777', signature: '#ff8a5c' });
 // 分档：命中停顿（ms）、定向震屏幅度（px）、命中光效时长（ms）、飘字放大、命中冲击声。
 const RARITY_TIERS = Object.freeze({
     rare: Object.freeze({ rank: 1, hold: 50, shake: 3, life: 600, floatScale: 1.2, sfx: 'battle-impact-rare' }),

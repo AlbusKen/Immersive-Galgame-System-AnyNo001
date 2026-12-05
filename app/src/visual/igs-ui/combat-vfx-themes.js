@@ -29,7 +29,7 @@ export const COMBAT_VFX_THEMES = Object.freeze({
         palette: Object.freeze({
             hit: '#f2e0be', heavy: '#ffba66', ko: '#ff7054',
             guard: '#9ad6ff', break: '#84dcff',
-            buff: '#f2d49b', heal: '#6ce6a4',
+            buff: '#8fe3b0', heal: '#6ce6a4',
             debuff: '#c280ff', poison: '#8be858', confused: '#d298ff', vulnerable: '#ff6b80',
             artifact: '#ffefc2', cleanse: '#b4f2ff',
         }),

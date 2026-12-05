@@ -24,9 +24,9 @@ const C = '#igs-combat-panel';
 export const COMBAT_CARD_MOTION_STYLE_TEXT = `
 ${C} .igs-combat-card[${CARD_INCOMING_ATTR}]{opacity:0 !important;pointer-events:none;}
 ${C} .igs-combat-fx .igs-card-motion-ghost{position:absolute;z-index:6;margin:0;min-height:0;pointer-events:none;transform-origin:50% 50%;will-change:transform,opacity;filter:drop-shadow(0 10px 18px rgba(0,0,0,.48));}
-${C} .igs-combat-fx .igs-card-motion-ghost.is-draw-ghost{filter:drop-shadow(0 0 10px rgba(255,238,200,.24)) drop-shadow(0 12px 20px rgba(0,0,0,.5));}
+${C} .igs-combat-fx .igs-card-motion-ghost.is-draw-ghost{filter:drop-shadow(0 0 10px rgba(190,225,255,.24)) drop-shadow(0 12px 20px rgba(0,0,0,.5));}
 ${C} .igs-combat-fx .igs-card-motion-ghost.is-discard-ghost{filter:drop-shadow(0 8px 14px rgba(0,0,0,.55));}
-${C} .igs-combat-fx .igs-pile-transfer-card{position:absolute;z-index:6;width:54px;height:74px;border-radius:7px;background:linear-gradient(155deg,#2d364d,#161a26);border:1.5px solid rgba(242,212,155,.72);box-shadow:0 8px 18px rgba(0,0,0,.58),0 0 10px rgba(242,212,155,.28);pointer-events:none;transform-origin:50% 50%;will-change:transform,opacity;}
+${C} .igs-combat-fx .igs-pile-transfer-card{position:absolute;z-index:6;width:54px;height:74px;border-radius:7px;background:linear-gradient(155deg,#3a4663,#1c2233);box-shadow:0 8px 18px rgba(0,0,0,.58),0 0 12px rgba(159,216,255,.28);pointer-events:none;transform-origin:50% 50%;will-change:transform,opacity;}
 
 /* 复用各皮肤原本位于手牌行内的「抽牌 / 弃牌」纯文字入口：横屏拆到左右两头（不占底部空间、不撑高界面），竖屏沿用原位两头，点击可查看牌堆 */
 ${C}[${PILE_DOCKS_ATTR}] [data-combat-pile]{pointer-events:auto !important;cursor:pointer;border-radius:6px;transition:background-color .16s ease,color .16s ease,filter .16s ease;}
@@ -36,7 +36,7 @@ ${C}[${PILE_DOCKS_ATTR}] [data-combat-pile]:hover,${C}[${PILE_DOCKS_ATTR}] [data
 ${C} .igs-pile-sheet{z-index:12;}
 ${C} .igs-pile-sheet-list{display:flex;flex-direction:column;gap:6px;max-height:min(56vh,360px);overflow-y:auto;padding-right:2px;}
 ${C} .igs-pile-sheet-item{display:grid;grid-template-columns:auto auto auto minmax(0,1fr);align-items:baseline;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);font-size:12px;line-height:1.4;color:var(--igs-cb-ink,#eef0f6);}
-${C} .igs-pile-sheet-cost{min-width:28px;text-align:center;font-weight:800;font-variant-numeric:tabular-nums;color:#f5dba2;}
+${C} .igs-pile-sheet-cost{min-width:28px;text-align:center;font-weight:800;font-variant-numeric:tabular-nums;color:#e6edf6;}
 ${C} .igs-pile-sheet-tag{padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(255,255,255,.1);color:#dfe3ee;}
 ${C} .igs-pile-sheet-item[data-card-type="attack"] .igs-pile-sheet-tag{background:rgba(235,96,96,.24);color:#ffb3b3;}
 ${C} .igs-pile-sheet-item[data-card-type="skill"] .igs-pile-sheet-tag{background:rgba(92,168,240,.24);color:#b8dcff;}

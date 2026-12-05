@@ -25,7 +25,7 @@ export const COMBAT_UI_VARS = `--igs-cb-ink:${IGS_UI_INK.primary};--igs-cb-ink-s
     + `--igs-cb-ease:cubic-bezier(.2,.8,.2,1);--igs-cb-font:${IGS_UI_FONT_SANS};`
     + '--igs-cb-attack:#ea8a8a;--igs-cb-skill:#57aaee;--igs-cb-power:#b57fe0;--igs-cb-life:#55c795;';
 
-// 手牌与构筑卡共用稀有度色：普通白、罕见蓝、稀有紫、史诗金、神话红。
+// 手牌与构筑卡共用稀有度色：普通白、罕见蓝、稀有紫、史诗青、神话红。
 export const combatRarityStyle = (selector) => `
 ${selector}{--rar:transparent;}
 ${selector}[data-rarity="common"]{--rar:#eceae6;}
@@ -558,7 +558,7 @@ ${C} .igs-combat-hero-figure>.igs-combat-controls>.igs-combat-awaken{right:calc(
 ${C} .igs-combat-ctl{position:relative;display:grid;place-items:center;width:34px;height:20px;padding:0;box-sizing:border-box;overflow:hidden;border:0;border-radius:5px;background:rgba(${N},.82);color:var(--igs-cb-ink);font:inherit;font-size:11px;font-weight:600;letter-spacing:.12em;text-indent:.12em;line-height:1;white-space:nowrap;cursor:pointer;transition:filter .18s var(--igs-cb-ease),background .18s var(--igs-cb-ease);}
 ${C} .igs-combat-ctl:not(.is-disabled):hover,${C} .igs-combat-ctl.is-open{background:var(--igs-cb-fill-hover);}
 ${C} .igs-combat-ctl.is-disabled{opacity:.45;cursor:default;}
-${C} .igs-combat-ctl.igs-combat-awaken{background:color-mix(in srgb,var(--aw) 34%,rgba(${N},.9));color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.6);}
+${C} .igs-combat-ctl.igs-combat-awaken{background:color-mix(in srgb,var(--aw) 40%,#1a1a38);color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.6);}
 ${C} .igs-combat-ctl.igs-combat-awaken:hover{filter:brightness(1.15);}
 ${C} .igs-combat-ctl-label{position:relative;z-index:1;}
 ${C} .igs-combat-ctl-fx{position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(circle,color-mix(in srgb,var(--aw) 70%,#fff) 0 1px,transparent 1.6px),radial-gradient(circle,color-mix(in srgb,var(--aw) 50%,#fff) 0 .8px,transparent 1.3px);background-size:14px 16px,9px 12px;background-position:0 0,5px 3px;animation:igs-combat-ctl-rise 2.6s linear infinite;}

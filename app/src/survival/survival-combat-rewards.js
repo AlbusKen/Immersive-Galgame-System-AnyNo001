@@ -9,21 +9,12 @@ import { fixedCard, FIXED_GENERAL_CARDS, fixedClassPool } from '../combat/fixed-
 import { resolveRelic, relicText } from '../combat/relics/draw.js';
 import { upgradedCardFace } from '../combat/card-upgrade.js';
 import { purgeChance, SURVIVAL_COMBAT_TAG_HASH, upgradableRows, upgradeChance } from '../combat/ledger.js';
+import { INSCRIPTION_LABELS } from '../combat/mechanics/inscription.js';
 import { battlePoints, PURGE_COST_VERSION, REROLL_COST } from '../combat/points.js';
 import { hash32 } from '../combat/random.js';
 import { reportIdFor } from '../combat/report.js';
 
 const PURGE_KEYWORD_KEYS = Object.freeze(['unplayable', 'innate', 'retain', 'ethereal', 'sly', 'replay', 'radiance', 'temp', 'onDiscard']);
-
-const INSCRIPTION_LABELS = Object.freeze({
-    keen: '锐锋刻印',
-    sturdy: '坚壁刻印',
-    swift: '迅捷刻印',
-    frugal: '省力刻印',
-    echo: '回响刻印',
-    retain: '保留刻印',
-    innate: '固有刻印',
-});
 
 const WASTELAND_GEAR_CATALOG = Object.freeze({
     weapon: [
@@ -202,7 +193,7 @@ function materializeSlot(slot, seed, heroView, encounterTitle = '') {
             index: slot.index,
             kind: 'inscribe',
             rarity: slot.rarity || 'uncommon',
-            name: `${INSCRIPTION_LABELS[slot.inscription] || '战术刻印'}`.slice(0, 20),
+            name: INSCRIPTION_LABELS[slot.inscription].slice(0, 20),
             origin: `为「${slot.cardName || slot.cardId}」铭刻强化`.slice(0, 30),
             inscription: slot.inscription,
             cardId: slot.cardId,
