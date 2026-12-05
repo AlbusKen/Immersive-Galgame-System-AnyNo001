@@ -86,6 +86,7 @@ import {
     buildingArtImg,
     expeditionIconImg,
     getDestinationBgSpec,
+    getEmotionArtUrl,
     getOutcomeIllustrationSpec,
     resourceArtImg,
     shelterCrestImg,
@@ -537,7 +538,8 @@ export function createCampPanel({
     const delegatedTimers = new Map(); // expId -> { startedAt, durationMs, pct, tickTimer, doneTimer, settling }
     let prevActiveExpIds = new Set();
     let seenAutoResolvedEvents = null;
-    let activeDrawer = null; // null | 'lot' | 'orders' | 'edicts' | 'arsenal' | 'threat' | 'zones' | 'quests' | 'homestead'
+    let activeDrawer = null;
+    let mapPanRatio = 0.5; // null | 'lot' | 'orders' | 'edicts' | 'arsenal' | 'threat' | 'zones' | 'quests' | 'homestead'
     let storyArchiveOpen = false;
     let activeDailyReportState = null; // { reports: [...], index: number }
     let activeDeathFarewell = null; // { day, campName, deaths: [{ survivorId, name, reason }] }
@@ -6037,11 +6039,9 @@ export function createCampPanel({
         return `
           <div class="igs-camp-interact-backdrop igs-death-backdrop" data-camp-death-modal="1">
             <div class="igs-camp-outcome-modal igs-death-modal" data-tone="bad" role="dialog" aria-label="同伴阵亡告别">
-              <div class="igs-emotion-art-slot" data-art-slot="death-farewell" data-has-art="0">
-                <div class="igs-emotion-art-placeholder">
-                  <span>第 ${day} 天 · ${escapeHtml(campName)}</span>
-                  <strong>寒夜失伴 · 永诀</strong>
-                </div>
+              <div class="igs-emotion-art-slot" data-art-slot="death-farewell" data-has-art="1">
+                <img class="igs-emotion-art-img" src="${escapeHtml(getEmotionArtUrl('death-farewell'))}" alt="寒夜失伴 · 永诀" decoding="async">
+                <div class="igs-emotion-art-scrim" aria-hidden="true"></div>
               </div>
               <div class="igs-gameover-head">
                 <span class="igs-camp-tag" data-tone="bad">同伴阵亡 · 减员讣告</span>
@@ -6073,11 +6073,9 @@ export function createCampPanel({
         return `
           <div class="igs-camp-interact-backdrop igs-gameover-backdrop" data-camp-gameover-modal="1">
             <div class="igs-camp-outcome-modal igs-gameover-modal" data-tone="bad" role="dialog" aria-label="营地陷落">
-              <div class="igs-emotion-art-slot" data-art-slot="gameover-scene" data-gameover-kind="${escapeHtml(goKind)}" data-has-art="0">
-                <div class="igs-emotion-art-placeholder">
-                  <span>第 ${day} 天 · ${escapeHtml(camp.name || '避难所')}</span>
-                  <strong>${escapeHtml(go.title || '避难所陷落')}</strong>
-                </div>
+              <div class="igs-emotion-art-slot" data-art-slot="gameover-scene" data-gameover-kind="${escapeHtml(goKind)}" data-has-art="1">
+                <img class="igs-emotion-art-img" src="${escapeHtml(getEmotionArtUrl(goKind === 'shortage' ? 'gameover-shortage' : 'gameover-burnout'))}" alt="${escapeHtml(go.title || '避难所陷落')}" decoding="async">
+                <div class="igs-emotion-art-scrim" aria-hidden="true"></div>
               </div>
               <div class="igs-gameover-head">
                 <span class="igs-camp-tag" data-tone="bad">据点终结 · GAME OVER</span>
@@ -6535,6 +6533,43 @@ export function createCampPanel({
             if (stage) {
                 stage.setAttribute('data-cam-3d', camp3d.isCamera3d() ? '1' : '0');
                 roaming.start(stage);
+            }
+            const scroller = el.querySelector('[data-camp-map-scroller]');
+            if (scroller) {
+                const syncPan = () => {
+                    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+                    if (maxScroll > 4) scroller.scrollLeft = Math.round(maxScroll * mapPanRatio);
+                };
+                syncPan();
+                if (typeof global?.requestAnimationFrame === 'function') global.requestAnimationFrame(syncPan);
+                scroller.addEventListener('scroll', () => {
+                    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+                    if (maxScroll > 4) mapPanRatio = Math.max(0, Math.min(1, scroller.scrollLeft / maxScroll));
+                }, { passive: true });
+                let dragStartX = 0;
+                let dragStartLeft = 0;
+                let dragging = false;
+                scroller.addEventListener('pointerdown', (ev) => {
+                    if (ev.pointerType === 'touch' || ev.button !== 0) return;
+                    if (scroller.scrollWidth - scroller.clientWidth <= 4) return;
+                    if (ev.target?.closest?.('button, [data-camp-action]')) return;
+                    dragging = true;
+                    dragStartX = ev.clientX;
+                    dragStartLeft = scroller.scrollLeft;
+                    scroller.setAttribute('data-dragging', '1');
+                });
+                scroller.addEventListener('pointermove', (ev) => {
+                    if (!dragging) return;
+                    scroller.scrollLeft = dragStartLeft - (ev.clientX - dragStartX);
+                });
+                const endDrag = () => {
+                    if (!dragging) return;
+                    dragging = false;
+                    scroller.removeAttribute('data-dragging');
+                };
+                scroller.addEventListener('pointerup', endDrag);
+                scroller.addEventListener('pointercancel', endDrag);
+                scroller.addEventListener('pointerleave', endDrag);
             }
         } else {
             roaming.stop();

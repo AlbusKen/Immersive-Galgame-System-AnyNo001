@@ -5,7 +5,7 @@ import { COMBAT_RULES, cardCopyLimit } from '../../combat/rules.js';
 import { hash32 } from '../../combat/random.js';
 import { enemyArtKeyFor } from '../../combat/enemy-art.js';
 import { AWAKEN_TYPE_NAMES, injuryLevel } from '../../combat/report.js';
-import { CARD_TYPE_LABELS, KEYWORD_TIPS, attributeNumberOptions, attributeScalingTip, cardArtSvg, describeEffectParts, describeEffects, describeKeywordParts, describeTrigger } from './combat-card-art.js';
+import { CARD_TYPE_LABELS, KEYWORD_TIPS, attributeNumberOptions, attributeScalingTip, cardArtSvg, cardMoodArtUrl, describeEffectParts, describeEffects, describeKeywordParts, describeTrigger } from './combat-card-art.js';
 import { INSCRIPTION_TIPS } from './combat-card-art.js';
 import { INSCRIPTION_LABELS, isInscription } from '../../combat/mechanics/inscription.js';
 import { cardMotifSvg } from './combat-card-motifs.js';
@@ -472,7 +472,7 @@ export function battleView(state, legal = [], { challenge = false } = {}) {
         const keywords = keywordParts.map((p) => p.text).join('');
         return {
             inst, id: card.id, name: card.name, type: card.type, cost: card.cost, upgraded: card.upgraded, rarity: card.rarity || '',
-            typeLabel: CARD_TYPE_LABELS[card.type] || '', text: describeEffects(card.effects), art: cardArtSvg(card),
+            typeLabel: CARD_TYPE_LABELS[card.type] || '', text: describeEffects(card.effects), art: cardArtSvg(card), moodArtUrl: cardMoodArtUrl(card),
             // 规则 v5 出牌限制（E18 等）与引擎共用 canPlay；v3/v4 与原 canAfford 相同。
             affordable: canPlay(state, hero, card), needsTarget: effectsNeedTarget(card.effects),
             targets, affects: targets.length ? [] : affectedIds(state, hero, card.effects), playable: mine.length > 0,
@@ -849,7 +849,7 @@ export function rewardHandView(card, marks = {}) {
     const keywords = keywordParts.map((p) => p.text).join('');
     return {
         inst: 'reward', id: face.id, name: face.name, type: face.type, cost: face.cost, upgraded: face.upgraded, rarity: face.rarity || '',
-        typeLabel: CARD_TYPE_LABELS[face.type] || '', text: describeEffects(face.effects), art: cardArtSvg(face),
+        typeLabel: CARD_TYPE_LABELS[face.type] || '', text: describeEffects(face.effects), art: cardArtSvg(face), moodArtUrl: cardMoodArtUrl(face),
         affordable: true, needsTarget: false, targets: [], affects: [], playable: true,
         ...(keywords ? { keywords, keywordParts } : {}), ...(face.temp ? { temp: true } : {}),
         ...cardTextView(face), ...cardSlotView(face, null, COMBAT_RULES.version), keywordNames: cardKeywordNames(face),

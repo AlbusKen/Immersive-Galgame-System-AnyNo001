@@ -1,7 +1,7 @@
 import { esc } from './reader-value-utils.js';
 import { cardTextHtml, partHtml } from './combat-card-text.js';
 export { cardTextHtml } from './combat-card-text.js';
-import { CARD_TYPE_LABELS, describeEffects, describeKeywords, portraitSilhouetteSvg } from './combat-card-art.js';
+import { CARD_TYPE_LABELS, cardMoodArtUrl, describeEffects, describeKeywords, portraitSilhouetteSvg } from './combat-card-art.js';
 import { intentDamageText, intentIconsHtml, intentTip } from './combat-intent.js';
 import { KEYWORD_NAME_TIPS, isItemSelection, isSkillSelection, selectedItemView, selectedSkillView, skillSelection } from './combat-panel-model.js';
 import { LIVE_ICONS } from './danmaku-icons.js';
@@ -323,10 +323,16 @@ function cardHtml(c, selected, i = 0, n = 1, hovered = '', picks = []) {
     const costNote = c.baseCost !== undefined ? `（原 ${c.baseCost}）` : '';
     const label = `${c.name} 消耗 ${c.cost} 点能量${costNote} ${c.keywords ? `${c.keywords}。` : ''}${c.text || ''}${c.scaleNote ? `。${c.scaleNote}` : ''}`;
     // 卡图 SVG 由 combat-card-art 只用程序常量与数值生成，不含档案文本，可直接拼入；
-    // 本地卡面图（artUrl）已在面板层过滤协议，这里转义后写入 src：有图用图，无图回退 SVG。
+    // 本地卡面图（artUrl）优先，其次使用 10 组冷灰厚涂意象油画底图 + 冷银浮雕纹样，无图时回退纯 SVG。
+    const moodUrl = !c.artUrl ? (c.moodArtUrl || cardMoodArtUrl(c)) : '';
+    const artInner = c.artUrl
+        ? `<img src="${esc(c.artUrl)}" alt="" decoding="async">`
+        : (moodUrl
+            ? `<img class="igs-combat-card-mood" src="${esc(moodUrl)}" alt="" decoding="async">${c.art ? `<span class="igs-combat-card-emblem" aria-hidden="true">${c.art}</span>` : ''}`
+            : (c.art || ''));
     return `<button type="button" class="${cls}" style="${fanStyle(i, n)}" data-combat-act="card" data-combat-id="${esc(c.inst)}" data-card-type="${esc(c.type)}"${c.rarity ? ` data-rarity="${esc(c.rarity)}"` : ''}${live ? '' : ' aria-disabled="true"'}${c.choosable ? ` aria-pressed="${chosen ? 'true' : 'false'}"` : ''} aria-label="${esc(label)}">`
         + `<span class="igs-combat-card-cost${c.baseCost !== undefined && c.cost < c.baseCost ? ' is-down' : ''}" title="${esc(`消耗 ${c.cost} 点能量${costNote}`)}">${esc(c.cost)}</span><span class="igs-combat-card-name">${esc(c.name)}${c.upgraded ? '+' : ''}</span>`
-        + `<span class="igs-combat-card-art">${c.artUrl ? `<img src="${esc(c.artUrl)}" alt="" decoding="async">` : c.art || ''}</span><span class="igs-combat-card-type">${esc(c.typeLabel || '')}</span>`
+        + `<span class="igs-combat-card-art">${artInner}</span><span class="igs-combat-card-type">${esc(c.typeLabel || '')}</span>`
         + cardSlotHtml(c)
         + `<span class="igs-combat-card-text">${c.keywords ? `<span class="igs-combat-card-kw">${Array.isArray(c.keywordParts) ? c.keywordParts.map(partHtml).join('') : esc(c.keywords)}</span>` : ''}${cardTextHtml(c)}</span><span class="igs-combat-card-hit" aria-hidden="true"></span></button>`;
 }

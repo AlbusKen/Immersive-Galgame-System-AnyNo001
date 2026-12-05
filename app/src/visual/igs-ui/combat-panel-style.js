@@ -2,6 +2,7 @@ import { IGS_UI_BLUR, IGS_UI_EDGE_NIGHT, IGS_UI_ELEVATION, IGS_UI_FILL, IGS_UI_F
 const OIL_DARK_URL = new URL('../../../assets/survival-camp/ui-oil-canvas-dark.webp', import.meta.url).href;
 const OIL_CARD_URL = new URL('../../../assets/survival-camp/ui-oil-surface-card.webp', import.meta.url).href;
 const OIL_LIGHT_URL = new URL('../../../assets/survival-camp/ui-oil-brush-light.webp', import.meta.url).href;
+const CARD_BACK_URL = new URL('../../../assets/survival-cards/card-back.webp', import.meta.url).href;
 import { COMBAT_CUTIN_ART_FONT, COMBAT_CUTIN_STYLE_TEXT } from './combat-cutin-style.js';
 import { COMBAT_HIT_STYLE_TEXT } from './combat-hit-fx-style.js';
 import { COMBAT_IMPACT_FX_STYLE_TEXT } from './combat-impact-fx.js';
@@ -858,7 +859,36 @@ ${C} .igs-combat-btn:hover{background:linear-gradient(165deg,rgba(48,64,86,.46),
 ${C} .igs-combat-btn.is-primary{background:linear-gradient(170deg,rgba(240,245,252,.36),rgba(190,204,224,.48)),url('${OIL_LIGHT_URL}') center/cover no-repeat;color:#0d131d;font-weight:800;text-shadow:none;}
 ${C} .igs-combat-btn.is-primary:disabled{opacity:.52;filter:saturate(.45);}
 ${C} .igs-combat-intent,${C} .igs-combat-chip,${C}>.igs-combat-scale-tip,${C} .igs-combat-item-menu,${C} .igs-combat-purge-box,${C} .igs-combat-reward,${P} .igs-combat-loot-detail{border-radius:4px;background:linear-gradient(165deg,rgba(16,23,34,.52),rgba(8,12,19,.68)),url('${OIL_DARK_URL}') center/cover no-repeat;box-shadow:0 12px 28px rgba(0,0,0,.68);text-shadow:0 1px 2px rgba(4,7,12,.84);}
-${C} .igs-combat-loot-back{border-radius:4px;background:radial-gradient(circle at 50% 50%,rgba(204,220,240,.14),transparent 58%),linear-gradient(160deg,rgba(20,28,40,.46),rgba(9,13,20,.64)),url('${OIL_DARK_URL}') center/cover no-repeat;box-shadow:0 16px 32px -12px rgba(0,0,0,.86);}
+${C} .igs-combat-loot-back{border-radius:4px;background:url('${CARD_BACK_URL}') center/cover no-repeat;box-shadow:0 16px 32px -12px rgba(0,0,0,.86);}
+${C} .igs-combat-loot-back::after{display:none;}
+${C} .igs-combat-card-art{position:relative;overflow:hidden;height:62px;border-radius:3px;isolation:isolate;background:radial-gradient(70% 90% at 50% 40%,color-mix(in srgb,var(--igs-card-tint) 22%,transparent),transparent 72%),rgba(10,14,22,.82);}
+${C} .igs-combat-card-art::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:radial-gradient(ellipse 68% 64% at 50% 50%,rgba(6,10,16,.24) 0%,rgba(5,8,14,.52) 100%);}
+${C} .igs-combat-card-mood{position:absolute;inset:0;z-index:0;width:100%;height:100%;object-fit:cover;display:block;filter:contrast(1.06) brightness(.90);}
+${C} .igs-combat-card-emblem{position:relative;z-index:2;display:grid;place-items:center;color:#f0f5fc;}
+${C} .igs-combat-card-emblem svg{width:26px;height:26px;stroke-width:1.65;filter:drop-shadow(0 2px 4px rgba(4,7,12,.96)) drop-shadow(0 0 9px color-mix(in srgb,var(--igs-card-tint) 68%,transparent));}
+/* 幸存者立绘冷灰去饱和显示层调色（单一 CSS 变量集中控制，改回 none 即可一键回退，不改动原图） */
+${C}{--igs-portrait-grade:saturate(.70) contrast(1.06) brightness(.91) hue-rotate(-5deg);}
+${C} .igs-combat-portrait[data-side="ally"] img,${C} .igs-combat-result-figure .igs-combat-portrait img,${C} .igs-combat-track-dot:not([data-side="enemy"]) img{filter:var(--igs-portrait-grade);}
+${C} .igs-combat-unit[data-side="ally"].is-acting .igs-combat-portrait img{filter:var(--igs-portrait-grade) drop-shadow(0 0 6px rgba(226,238,252,.95)) drop-shadow(0 0 16px rgba(220,234,250,.6));}
+/* 窄屏与小容器手牌紧凑油画卡面与扇形防溢出（放在油画层之后确保不被宽屏卡图高覆盖） */
+@container igs-combat (max-width:720px){
+${C} .igs-combat-card-art{height:34px;}
+${C} .igs-combat-card-emblem svg{width:18px;height:18px;}
+${C} .igs-combat-hand{--igs-card-w:clamp(70px,21cqw,86px);padding:6px 14px 12px;}
+${C} .igs-combat-hand .igs-combat-card+.igs-combat-card{margin-left:min(-16px,calc((100% - 14px - var(--fan-n,1) * var(--igs-card-w)) / max(1,var(--fan-n,2) - 1)));}
+${C} .igs-combat-card{min-height:118px;transform:translateY(var(--fan-y,0px)) rotate(calc(var(--fan-r,0deg) * .4));}
+${C} .igs-combat-card-name{padding-left:22px;font-size:11.5px;}
+${C} .igs-combat-card-text{font-size:10.5px;line-height:1.35;}
+}
+@media (max-width:720px){
+${C} .igs-combat-card-art{height:34px;}
+${C} .igs-combat-card-emblem svg{width:18px;height:18px;}
+${C} .igs-combat-hand{--igs-card-w:clamp(70px,21vw,86px);padding:6px 14px 12px;}
+${C} .igs-combat-hand .igs-combat-card+.igs-combat-card{margin-left:min(-16px,calc((100% - 14px - var(--fan-n,1) * var(--igs-card-w)) / max(1,var(--fan-n,2) - 1)));}
+${C} .igs-combat-card{min-height:118px;transform:translateY(var(--fan-y,0px)) rotate(calc(var(--fan-r,0deg) * .4));}
+${C} .igs-combat-card-name{padding-left:22px;font-size:11.5px;}
+${C} .igs-combat-card-text{font-size:10.5px;line-height:1.35;}
+}
 ${C} .igs-combat-loot-face{border-radius:4px;background:radial-gradient(90% 60% at 50% 100%,color-mix(in srgb,var(--rar) 34%,transparent),transparent 72%),linear-gradient(165deg,rgba(22,30,42,.50),rgba(9,13,20,.66)),url('${OIL_CARD_URL}') center/cover no-repeat;box-shadow:0 16px 32px -12px rgba(0,0,0,.86),0 0 14px color-mix(in srgb,var(--rar) 24%,transparent);}
 ${P} .igs-combat-send-hint{border-radius:4px;background:linear-gradient(165deg,rgba(22,31,44,.52),rgba(10,15,23,.68)),url('${OIL_CARD_URL}') center/cover no-repeat;box-shadow:0 8px 20px rgba(0,0,0,.48);text-shadow:0 1px 2px rgba(4,7,12,.82);}
 ${COMBAT_POWER_STYLE_TEXT}

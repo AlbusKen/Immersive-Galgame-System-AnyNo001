@@ -42,6 +42,9 @@ const CAMP_ART_FILES = Object.freeze({
     evtAcidRain: new URL('../../../assets/survival-bg/evt-acid-rain.webp', import.meta.url).href,
     evtZombieDefense: new URL('../../../assets/survival-bg/evt-zombie-defense.webp', import.meta.url).href,
     evtBeastHunt: new URL('../../../assets/survival-bg/evt-beast-hunt.webp', import.meta.url).href,
+    emotionDeathFarewell: new URL('../../../assets/survival-bg/emotion-death-farewell.webp', import.meta.url).href,
+    emotionGameOverShortage: new URL('../../../assets/survival-bg/emotion-gameover-shortage.webp', import.meta.url).href,
+    emotionGameOverBurnout: new URL('../../../assets/survival-bg/emotion-gameover-burnout.webp', import.meta.url).href,
 
     // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
     isoHearthLv1: new URL('../../../assets/survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
@@ -397,6 +400,13 @@ export function tileArtImg(kind, size = 48, cls = '') {
 
 export function resourceArtImg(iconOrId, size = 18, cls = '') {
     return renderArtImg(getResourceArtUrl(iconOrId), size, cls);
+}
+
+export function getEmotionArtUrl(kind = 'death-farewell') {
+    const k = String(kind || '').toLowerCase();
+    if (k === 'gameover-shortage' || k === 'shortage') return CAMP_ART_FILES.emotionGameOverShortage;
+    if (k === 'gameover-burnout' || k === 'burnout') return CAMP_ART_FILES.emotionGameOverBurnout;
+    return CAMP_ART_FILES.emotionDeathFarewell;
 }
 
 export function uiArtImg(name, size = 18, cls = '') {

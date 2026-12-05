@@ -532,7 +532,13 @@ export const CAMP_PANEL_CSS = `
   color: ${BONE};
 }
 
-/* 16:9 完整包含自适应等距据点舞台（彻底杜绝 720p/800p 上下左右画面与路标按钮裁切！） */
+/* 16:9 完整包含自适应等距据点舞台（桌面完整呈现，窄屏/竖屏纵向撑满全幅可左右平滑拖拽，彻底消灭上下空黑边！） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-scroller {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage {
   position: absolute;
   top: 50%;
@@ -1765,13 +1771,17 @@ export const CAMP_PANEL_CSS = `
   white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-figure-wrap {
-  position: absolute;
-  inset: 14px 16px 116px;
+  position: relative;
+  flex: 1 1 0;
+  min-height: 220px;
+  width: 100%;
+  padding: 12px 16px 0;
   z-index: 2;
   display: flex;
   align-items: flex-end;
   justify-content: center;
   pointer-events: none;
+  overflow: hidden;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-figure {
   height: 100%;
@@ -1783,19 +1793,23 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-overlay {
   position: relative;
+  flex: 0 0 auto;
   z-index: 4;
-  padding: 18px 24px 20px;
-  background: linear-gradient(180deg, transparent 0%, rgba(8, 12, 18, 0.88) 38%, rgba(8, 12, 18, 0.98) 100%);
+  padding: 12px 22px 16px;
+  background:
+    linear-gradient(180deg, rgba(11, 16, 24, 0.78) 0%, rgba(7, 10, 16, 0.94) 100%),
+    url("${OIL_DARK}") center / cover no-repeat;
+  box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-id { display: flex; flex-direction: column; gap: 2px; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-role { font-size: 12px; font-weight: 600; letter-spacing: 0.12em; color: ${COPPER_LIGHT}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-name {
   margin: 0;
   font-family: ${FONT_SERIF};
-  font-size: 32px;
+  font-size: 28px;
   font-weight: 800;
   letter-spacing: 0.12em;
   color: ${BONE};
@@ -1804,10 +1818,13 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-appearance {
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.5;
   color: ${BONE_SUB};
-  
-  padding-left: 9px;
+  padding-left: 2px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
 
@@ -1864,10 +1881,10 @@ export const CAMP_PANEL_CSS = `
   color: ${BONE_SUB}; font-size: 10px; font-weight: 600; text-align: center;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-name { font-family: ${FONT_SERIF}; font-size: 16px; font-weight: 700; color: ${BONE}; letter-spacing: 0.06em; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 4px 8px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-name { font-family: ${FONT_SERIF}; font-size: 16px; font-weight: 700; color: ${BONE}; letter-spacing: 0.06em; white-space: nowrap; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-role { font-size: 11.5px; color: ${COPPER_LIGHT}; font-weight: 600; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-badges { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; flex-shrink: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-meta { font-size: 11.5px; color: ${MUTED}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-appearance {
   font-size: 11.5px;
@@ -3506,10 +3523,10 @@ export const CAMP_PANEL_CSS = `
   background: linear-gradient(180deg, rgba(28, 13, 12, 0.98), rgba(12, 10, 10, 0.99));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-gameover-head {
-  padding: 20px 22px 12px;
-  
+  padding: 16px 22px 10px;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 8px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-gameover-head h2 {
@@ -3591,18 +3608,48 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-emotion-art-slot {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 8;
+  aspect-ratio: 16 / 9;
   overflow: hidden;
   background: radial-gradient(circle at 50% 35%, rgba(56, 66, 82, 0.36), rgba(13, 16, 22, 0.94));
   display: flex;
   align-items: center;
   justify-content: center;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-slot img {
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-slot img,
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(8, 12, 18, 0.08) 0%, rgba(8, 12, 18, 0.24) 55%, rgba(7, 10, 16, 0.88) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-caption {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 12px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: none;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.92);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-caption span {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: rgba(212, 222, 236, 0.78);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-emotion-art-caption strong {
+  font-family: ${FONT_SERIF};
+  font-size: 19px;
+  letter-spacing: 0.14em;
+  color: #edf2fa;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-emotion-art-placeholder {
   display: flex;
@@ -3778,7 +3825,6 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-clock-badge,
 #${CAMP_PANEL_ROOT_ID} .igs-clock-chronometer,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-map-legend,
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-lock-band,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-toast {
   border-radius: 4px;
@@ -3821,7 +3867,6 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-pending-drawer,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-hall,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-roster-col,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-warroom-col,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-outcome-modal,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal,
@@ -3873,7 +3918,6 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-quest-next-box,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-quest-strip,
 #${CAMP_PANEL_ROOT_ID} .igs-daily-sec,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-op-overlay,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chat-box,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab {
   border-radius: 4px;
@@ -3923,6 +3967,7 @@ export const CAMP_PANEL_CSS = `
     url("${OIL_CARD}") center / cover no-repeat;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-primary="1"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"],
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn[data-primary="1"] {
   background:
     linear-gradient(168deg, rgba(240, 245, 252, 0.36) 0%, rgba(190, 204, 224, 0.48) 100%),
@@ -3932,10 +3977,22 @@ export const CAMP_PANEL_CSS = `
   text-shadow: none;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.54);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-primary="1"]:hover {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-primary="1"]:hover,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"]:hover {
   background:
     linear-gradient(168deg, rgba(248, 251, 255, 0.46) 0%, rgba(210, 222, 238, 0.56) 100%),
     url("${OIL_LIGHT}") center / cover no-repeat;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn:disabled,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn-bond:disabled {
+  opacity: 0.68;
+  background:
+    linear-gradient(165deg, rgba(26, 35, 48, 0.62) 0%, rgba(12, 17, 26, 0.76) 100%),
+    url("${OIL_CARD}") center / cover no-repeat !important;
+  color: #c2cedf !important;
+  text-shadow: 0 1px 2px rgba(4, 7, 12, 0.8);
+  box-shadow: none;
+  cursor: not-allowed;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-warn="1"] {
   background:
@@ -3955,6 +4012,19 @@ export const CAMP_PANEL_CSS = `
   font-family: ${FONT_SERIF};
 }
 
+/* 幸存者立绘冷灰去饱和显示层调色（单一 CSS 变量集中控制，改回 none 即可一键回退，不改动原图） */
+#${CAMP_PANEL_ROOT_ID} {
+  --igs-portrait-grade: saturate(0.70) contrast(1.06) brightness(0.91) hue-rotate(-5deg);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-figure {
+  filter: var(--igs-portrait-grade) drop-shadow(0 16px 28px rgba(0, 0, 0, 0.72));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-portrait,
+#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-avatar img,
+#${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-avatar img {
+  filter: var(--igs-portrait-grade);
+}
+
 /* ====== 响应式 ====== */
 @media (max-width: 1080px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-header { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 6px 14px; }
@@ -3965,12 +4035,74 @@ export const CAMP_PANEL_CSS = `
 }
 @media (max-width: 820px) {
   #${CAMP_PANEL_ROOT_ID} { padding: 0; align-items: stretch; justify-content: flex-start; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell { width: 100%; height: 100dvh; max-height: 100dvh;  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell { width: 100%; height: 100dvh; max-height: 100dvh; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane { width: min(356px, calc(100vw - 20px)); top: 10px; right: 10px; bottom: 10px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud { right: 12px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { right: 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-lock-band { right: 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-iso-model-stage { width: 78px; height: 64px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-ring="0"] .igs-iso-model-stage { width: 88px; height: 72px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-hud { flex-wrap: wrap; align-items: stretch; gap: 4px 6px; padding: 5px 8px; overflow: visible; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-metrics,
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-resources { flex: 1 1 100%; flex-wrap: wrap; gap: 2px 4px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-chip { padding: 1px 4px; font-size: 10px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-val { font-size: 11.5px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-hud-art { width: 14px; height: 14px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-dock { flex: 1 1 100%; width: 100%; margin-left: 0; justify-content: space-between; gap: 4px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn { flex: 1 1 0; justify-content: center; padding: 5px 4px; font-size: 11px; }
+}
+@media (max-width: 720px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-header { padding: 5px 10px; gap: 4px 8px; min-height: 36px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-crest { width: 24px; height: 24px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-title { font-size: 14px; letter-spacing: 0.08em; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-tabs { height: 32px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-tab { padding: 0 10px; font-size: 12.5px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top { left: 8px; right: 8px; top: 8px; gap: 5px; max-width: calc(100% - 16px); }
+  #${CAMP_PANEL_ROOT_ID} .igs-threat-strip { max-width: 100%; width: 100%; }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud,
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud {
+    top: auto;
+    bottom: 10px;
+    left: 8px;
+    right: 8px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: flex-start;
+    gap: 5px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill,
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill { padding: 4px 8px; font-size: 10.5px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-stage { min-height: 280px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-figure-wrap { min-height: 150px; max-height: 192px; padding: 8px 10px 0; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-overlay { padding: 10px 14px 12px; gap: 5px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-name { font-size: 22px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-roster-col { overflow: visible; padding: 10px 10px 14px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-card { grid-template-columns: 74px minmax(0, 1fr); gap: 10px; padding: 9px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-portrait-wrap { width: 74px; height: 96px; }
+}
+/* 窄屏与竖屏全幅放大铺满沙盘（零上下空黑边，保持 16:9 精准坐标并支持左右平滑拖拽/滑屏平移） */
+@media (max-width: 720px), (max-aspect-ratio: 6/5) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-scroller {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    touch-action: pan-x;
+    cursor: grab;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-scroller::-webkit-scrollbar { display: none; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-scroller[data-dragging="1"] { cursor: grabbing; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage,
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage.igs-camp-iso-stage[data-cam-3d="0"] {
+    position: relative;
+    top: auto;
+    left: auto;
+    transform: none;
+    height: 100%;
+    width: max(100%, calc(100cqh * 16 / 9));
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
 }
 `.trim();

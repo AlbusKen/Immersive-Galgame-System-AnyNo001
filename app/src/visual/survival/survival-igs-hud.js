@@ -566,6 +566,12 @@ const HUD_CSS = `
     url("${HUD_OIL_CARD}") center / cover no-repeat;
   color: #f6e4e7;
 }
+#${IGS_HUD_ROOT_ID} {
+  --igs-portrait-grade: saturate(0.70) contrast(1.06) brightness(0.91) hue-rotate(-5deg);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait img {
+  filter: var(--igs-portrait-grade) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.82));
+}
 
 /* 生存版补齐 IGS 原生 #igs-status-hud 网格排版与透明资料箭头样式 */
 #igs-status-hud .igs-hud-toggle{z-index:0;}

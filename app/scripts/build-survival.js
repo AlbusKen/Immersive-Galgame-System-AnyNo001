@@ -129,7 +129,10 @@ const withSurvivalSpriteV2 = withSurvivalSprite.replace(SURVIVAL_SPRITE_V2_ASSET
 const SURVIVAL_BG_ASSET_RE = /(?:\.\.?\/)+assets\/survival-bg\/([\w.-]+\.webp)/g;
 const withSurvivalBg = withSurvivalSpriteV2.replace(SURVIVAL_BG_ASSET_RE, (_match, file) => `./survival-bg/${file}`);
 
-for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg']) {
+const SURVIVAL_CARDS_ASSET_RE = /(?:\.\.?\/)+assets\/survival-cards\/([\w.-]+\.webp)/g;
+const withSurvivalCards = withSurvivalBg.replace(SURVIVAL_CARDS_ASSET_RE, (_match, file) => `./survival-cards/${file}`);
+
+for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'survival-cards']) {
     const srcDir = path.join(appRoot, 'assets', folder);
     const dstDir = path.join(distRoot, folder);
     if (fs.existsSync(srcDir)) {
@@ -188,7 +191,7 @@ for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg']) {
     }
 }
 
-const skinAssets = await externalizeSkinAssets(withSurvivalBg, { srcRoot, distRoot, cache: stamps });
+const skinAssets = await externalizeSkinAssets(withSurvivalCards, { srcRoot, distRoot, cache: stamps });
 const bundle = inlineTypewriterAudio(skinAssets.bundle);
 
 // 生存版 CSS：复用字体声明和舞台基础布局规则。

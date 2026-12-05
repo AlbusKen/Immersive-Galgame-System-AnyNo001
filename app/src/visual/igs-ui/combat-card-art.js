@@ -2,7 +2,7 @@ import { hash32 } from '../../combat/random.js';
 import { TOKEN_CARDS } from '../../combat/rules.js';
 import { LOW_HP_RATIO } from '../../combat/battle-state.js';
 import { RECORD_ICONS, lineIconSvg } from './record-icons.js';
-import { cardMotifSvg } from './combat-card-motifs.js';
+import { cardMotifKey, cardMotifSvg } from './combat-card-motifs.js';
 import { describeRegistered, statusLabel } from '../../combat/mechanics/registry.js';
 import { ABILITY_LABELS } from '../../combat/abilities.js';
 import { STATUS_CARD_TEXT } from '../../combat/mechanics/status-cards.js';
@@ -236,6 +236,88 @@ export function describeEffectParts(effects, marks, base, { root = 'effects', of
         parts.push(Number.isFinite(from) ? { text: String(token.value), mark, base: from } : { text: String(token.value), mark });
     }
     return parts;
+}
+
+// 方案 A（全卡统一冷灰厚涂意象油画）：10 张无具象物体的抽象油画意象画 + 原有 88 种精细纹样冷银浮雕叠印，
+// 既保证全部开局卡、295 张战利品卡与 AI 动态新卡 100% 风格统一、永不撞死物，又保留无图时回退纯 SVG 纹样。
+export const CARD_MOOD_URLS = Object.freeze({
+    'strike-crimson': new URL('../../../assets/survival-cards/mood-strike-crimson.webp', import.meta.url).href,
+    'heavy-impact': new URL('../../../assets/survival-cards/mood-heavy-impact.webp', import.meta.url).href,
+    'ranged-pierce': new URL('../../../assets/survival-cards/mood-ranged-pierce.webp', import.meta.url).href,
+    'toxin-shadow': new URL('../../../assets/survival-cards/mood-toxin-shadow.webp', import.meta.url).href,
+    'fortify-bastion': new URL('../../../assets/survival-cards/mood-fortify-bastion.webp', import.meta.url).href,
+    'medic-calm': new URL('../../../assets/survival-cards/mood-medic-calm.webp', import.meta.url).href,
+    'tactic-wind': new URL('../../../assets/survival-cards/mood-tactic-wind.webp', import.meta.url).href,
+    'surge-overdrive': new URL('../../../assets/survival-cards/mood-surge-overdrive.webp', import.meta.url).href,
+    'entropy-rift': new URL('../../../assets/survival-cards/mood-entropy-rift.webp', import.meta.url).href,
+    'resolve-aura': new URL('../../../assets/survival-cards/mood-resolve-aura.webp', import.meta.url).href,
+});
+
+export const CARD_BACK_ART_URL = new URL('../../../assets/survival-cards/card-back.webp', import.meta.url).href;
+
+const MOTIF_TO_MOOD = Object.freeze({
+    // 1. 斩击 / 近战锋刃
+    blade: 'strike-crimson', claw: 'strike-crimson', axe: 'strike-crimson', scythe: 'strike-crimson',
+    crescent: 'strike-crimson', duel: 'strike-crimson', fang: 'strike-crimson', whip: 'strike-crimson',
+    paw: 'strike-crimson', fist: 'strike-crimson', boot: 'strike-crimson',
+    // 2. 重击 / 爆破 / 破甲
+    hammer: 'heavy-impact', bomb: 'heavy-impact', burst: 'heavy-impact', flame: 'heavy-impact',
+    cracked: 'heavy-impact', skull: 'heavy-impact', blood: 'heavy-impact', palm: 'heavy-impact',
+    // 3. 远程 / 穿刺 / 狙击
+    bow: 'ranged-pierce', spear: 'ranged-pierce', shuriken: 'ranged-pierce', comet: 'ranged-pierce',
+    storm: 'ranged-pierce', shard: 'ranged-pierce', dagger: 'ranged-pierce',
+    // 4. 毒瘴 / 暗影 / 削弱 / 封锁
+    vial: 'toxin-shadow', serpent: 'toxin-shadow', ghost: 'toxin-shadow', web: 'toxin-shadow',
+    chain: 'toxin-shadow', lock: 'toxin-shadow', mask: 'toxin-shadow', cloud: 'toxin-shadow',
+    frost: 'toxin-shadow', horn: 'toxin-shadow',
+    // 5. 格挡 / 铁壁 / 工事 / 荆棘
+    ward: 'fortify-bastion', wall: 'fortify-bastion', mountain: 'fortify-bastion', tower: 'fortify-bastion',
+    anchor: 'fortify-bastion', thorn: 'fortify-bastion', umbrella: 'fortify-bastion', anvil: 'fortify-bastion',
+    wrench: 'fortify-bastion',
+    // 6. 治愈 / 镇痛 / 净化 / 再生
+    potion: 'medic-calm', pill: 'medic-calm', heart: 'medic-calm', sprout: 'medic-calm',
+    lotus: 'medic-calm', drop: 'medic-calm', talisman: 'medic-calm', tree: 'medic-calm',
+    cup: 'medic-calm', candle: 'medic-calm',
+    // 7. 闪避 / 侦察 / 调度 / 抽牌
+    step: 'tactic-wind', wing: 'tactic-wind', feather: 'tactic-wind', whirl: 'tactic-wind',
+    seek: 'tactic-wind', map: 'tactic-wind', compass: 'tactic-wind', book: 'tactic-wind',
+    satchel: 'tactic-wind', scatter: 'tactic-wind', quill: 'tactic-wind', fan: 'tactic-wind', eye: 'tactic-wind',
+    // 8. 充能 / 蓄势 / 过载 / 鼓舞
+    bolt: 'surge-overdrive', charge: 'surge-overdrive', surge: 'surge-overdrive', spark: 'surge-overdrive',
+    gem: 'surge-overdrive', coin: 'surge-overdrive', echo: 'surge-overdrive', drum: 'surge-overdrive',
+    gift: 'surge-overdrive', chest: 'surge-overdrive',
+    // 9. 熵变 / 混沌 / 异象 / 回溯
+    spiral: 'entropy-rift', rune: 'entropy-rift', mirror: 'entropy-rift', clock: 'entropy-rift',
+    hourglass: 'entropy-rift', rewind: 'entropy-rift', recycle: 'entropy-rift', taiji: 'entropy-rift',
+    orb: 'entropy-rift', magnet: 'entropy-rift', dice: 'entropy-rift', scales: 'entropy-rift',
+    // 10. 风度 / 气场 / 增益 / 守望
+    crown: 'resolve-aura', banner: 'resolve-aura', allies: 'resolve-aura', sun: 'resolve-aura',
+    moon: 'resolve-aura', star: 'resolve-aura', bell: 'resolve-aura', lantern: 'resolve-aura',
+    key: 'resolve-aura', ring: 'resolve-aura', wave: 'resolve-aura',
+});
+
+export function cardMoodKey(card) {
+    if (!card || typeof card !== 'object') return 'resolve-aura';
+    const name = String(card.name || '');
+    if (/熵|混沌|裂隙|扭曲|异象/.test(name)) return 'entropy-rift';
+    if (/风度|从容|沉着|威仪|领袖/.test(name)) return 'resolve-aura';
+    if (/致盲|麻醉|毒|腐|酸/.test(name)) return 'toxin-shadow';
+    if (/翻滚|躲避|闪避|闪身|撤离|撤退|潜行|侦察/.test(name)) return 'tactic-wind';
+    if (/沙袋|工事|堡垒|铁壁|举盾|格挡|防护|加固|防线|掩护|拒马/.test(name)) return 'fortify-bastion';
+    if (/悍勇|狂暴|过载|蓄势|肾上腺/.test(name)) return 'surge-overdrive';
+    if (/手雷|炸药|爆破|榴弹|燃烧|重锤|震荡|震爆/.test(name)) return 'heavy-impact';
+    if (/钉枪|连发|点射|狙击|射击|步枪|霰弹|连射|箭|弩/.test(name)) return 'ranged-pierce';
+    if (/止血|包扎|急救|镇痛|清创|治疗|复苏/.test(name)) return 'medic-calm';
+    const motif = cardMotifKey(card);
+    if (Object.hasOwn(MOTIF_TO_MOOD, motif)) return MOTIF_TO_MOOD[motif];
+    if (card.type === 'attack') return 'strike-crimson';
+    if (card.type === 'power') return 'resolve-aura';
+    return 'fortify-bastion';
+}
+
+export function cardMoodArtUrl(card) {
+    const key = cardMoodKey(card);
+    return CARD_MOOD_URLS[key] || CARD_MOOD_URLS['resolve-aura'];
 }
 
 // 卡图：按卡牌类型与「卡名关键字 + 效果结构」选纹样，本场临时牌加残影；颜色由样式层按卡牌类型着色。
