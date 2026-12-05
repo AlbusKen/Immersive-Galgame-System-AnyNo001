@@ -516,10 +516,10 @@ const lootFxHtml = (fx) => (!fx ? '' : '<span class="igs-combat-loot-burst" aria
     + (fx >= 2 ? `<span class="igs-combat-loot-sparks" aria-hidden="true">${Array.from({ length: LOOT_SPARK_COUNT }, (_, i) => `<i style="--i:${i}"></i>`).join('')}</span>` : '')
     + (fx >= 3 ? '<span class="igs-combat-loot-ring" aria-hidden="true"></span>' : '')
     + (fx >= 4 ? '<span class="igs-combat-loot-pillar" aria-hidden="true"></span>' : ''));
-// 刻印槽翻开后在卡面写出效果说明（如「契合：洗牌时放到抽牌堆顶」），取视图层的 INSCRIPTION_TIPS；键不在表内时不出。
+// 刻印槽翻开后在卡面写出效果正文（如「洗牌时放到抽牌堆顶」），取视图层的 INSCRIPTION_TIPS 并去掉「刻印·名称：」前缀（名称已在上一行）；键不在表内时不出。
 const lootInscribeTip = (s) => {
     const tip = s?.kind === 'inscribe' ? INSCRIPTION_TIPS[s.inscription] : '';
-    return tip ? `<span class="igs-combat-loot-effect">${esc(tip.replace(/^刻印·/, ''))}</span>` : '';
+    return tip ? `<span class="igs-combat-loot-effect">${esc(tip.replace(/^[^：]*：/, ''))}</span>` : '';
 };
 function lootCardHtml(c, f, fresh, struck, pending) {
     const s = c.faceUp ? c.slot : null;
