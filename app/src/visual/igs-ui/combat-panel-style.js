@@ -741,6 +741,9 @@ ${C} .igs-combat-loot-choices:not(.is-full)>.igs-combat-loot-card{width:min(260p
 ${C} .igs-combat-loot-choices:not(.is-full) .igs-combat-loot-face{position:relative;min-height:180px;height:100%;gap:8px;padding:16px 12px;}
 ${C} .igs-combat-loot-effect{max-width:100%;font-size:13px;line-height:1.6;overflow-wrap:anywhere;white-space:normal;}
 ${C} .igs-combat-loot-choices .igs-combat-loot-origin{display:block;-webkit-line-clamp:unset;overflow:visible;overflow-wrap:anywhere;}
+${C} .igs-combat-loot-face:has(.igs-combat-loot-effect){gap:4px;}
+${C} .igs-combat-loot-face:has(.igs-combat-loot-effect) .igs-combat-loot-effect{font-size:12px;line-height:1.5;}
+${C} .igs-combat-loot-face:has(.igs-combat-loot-effect) .igs-combat-loot-origin{flex:none;-webkit-line-clamp:2;}
 ${C} .igs-combat-loot-choices.is-full{flex-direction:column;align-items:center;gap:8px;}
 ${C} .igs-combat-loot-description{max-width:100%;margin:0;color:var(--igs-cb-ink-soft);font-size:12px;line-height:1.5;text-align:center;overflow-wrap:anywhere;}
 ${combatRarityStyle(`${C} .igs-combat-loot-card`)}

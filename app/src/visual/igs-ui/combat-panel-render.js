@@ -521,6 +521,8 @@ const lootInscribeTip = (s) => {
     const tip = s?.kind === 'inscribe' ? INSCRIPTION_TIPS[s.inscription] : '';
     return tip ? `<span class="igs-combat-loot-effect">${esc(tip.replace(/^[^：]*：/, ''))}</span>` : '';
 };
+// 刻印槽显示名按刻印键取通用名；已落盘存档里旧槽的 name 可能是回退名「战术刻印」，键不在表内时才回落到槽自带的 name（与 combat/report.js 同写法）。
+const lootSlotName = (s) => (s.kind === 'inscribe' && INSCRIPTION_LABELS[s.inscription]) || s.name;
 function lootCardHtml(c, f, fresh, struck, pending) {
     const s = c.faceUp ? c.slot : null;
     const tag = s ? [LOOT_KIND_LABELS[s.kind], LOOT_RARITY_LABELS[s.rarity]].filter(Boolean).join('·') : '';
@@ -532,8 +534,8 @@ function lootCardHtml(c, f, fresh, struck, pending) {
     const cls = `igs-combat-loot-card${s ? ' is-face' : ''}${c.chosen ? ' is-chosen' : ''}${f.done && !c.chosen ? ' is-dim' : ''}${isFresh ? ' is-fresh' : ''}${isFresh && !c.flipped ? ' is-later' : ''}`;
     const attrs = `class="${cls}"${s?.rarity ? ` data-rarity="${esc(s.rarity)}"` : ''}${fx ? ` data-fx="${fx}"` : ''}`;
     const back = !s || isFresh ? '<span class="igs-combat-loot-back" aria-hidden="true"></span>' : '';
-    const face = s ? `<span class="igs-combat-loot-face"><span class="igs-combat-loot-tag">${esc(tag)}</span><span class="igs-combat-loot-name">${esc(s.name)}</span>${lootInscribeTip(s)}${s.origin ? `<span class="igs-combat-loot-origin">${esc(s.origin)}</span>` : ''}</span>` : '';
-    const label = s ? `${tag ? `${tag} ` : ''}${s.name}${c.chosen ? '（已选定）' : ''}` : `第 ${pos + 1} 张`;
+    const face = s ? `<span class="igs-combat-loot-face"><span class="igs-combat-loot-tag">${esc(tag)}</span><span class="igs-combat-loot-name">${esc(lootSlotName(s))}</span>${lootInscribeTip(s)}${s.origin ? `<span class="igs-combat-loot-origin">${esc(s.origin)}</span>` : ''}</span>` : '';
+    const label = s ? `${tag ? `${tag} ` : ''}${lootSlotName(s)}${c.chosen ? '（已选定）' : ''}` : `第 ${pos + 1} 张`;
     const inner = `${back}${face}${lootFxHtml(fx)}`;
     if (!act) return `<div ${attrs} role="img" aria-label="${esc(label)}">${inner}</div>`;
     const actLabel = act === 'choose' ? `选择 ${label}` : s ? `翻开 ${label}` : `翻开第 ${pos + 1} 张`;
