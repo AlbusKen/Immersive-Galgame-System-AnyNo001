@@ -1,7 +1,7 @@
 // 外出规划、本地遭遇战桥接与小队代行结算引擎（设计第 11 节 / 计划第 15 节）。
 // 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
 
-import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
+import { applyCampAssign, applyResourceChange, getBuildingDefsMap, getResourceDefsMap } from './camp-engine.js';
 import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
 import { adjustSurvivorVitals } from './survivor-vitals.js';
 import { hasCornerstone } from './camp-orders.js';
@@ -362,8 +362,12 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         }
     }
 
-    // 临时解除出征人员营地岗位（同步清理地块与施工列表，确保场地建筑派驻小人立刻消失）
+    // 临时解除出征人员营地岗位（同步清理地块与施工列表，确保场地建筑派驻小人立刻消失）；
+    // 先记下原岗位（生产岗 lotId 或施工岗 build:<lotId>），回营时由 restoreExpeditionPosts 复岗
+    const priorPosts = {};
     for (const mId of squad) {
+        const priorPost = state.camp?.assignments?.[mId];
+        if (priorPost) priorPosts[mId] = priorPost;
         if (state.camp?.assignments && Object.prototype.hasOwnProperty.call(state.camp.assignments, mId)) {
             delete state.camp.assignments[mId];
         }
@@ -398,6 +402,7 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         isQuestRescue: Boolean(dest.isQuestRescue || dest.questId),
         leader: op.leader,
         squad,
+        priorPosts,
         mode: isDelegated ? 'delegated' : 'led',
         status: 'active', // 'active' | 'returned' | 'failed'
         seed,
@@ -464,6 +469,7 @@ function advanceExpeditionNode(state, expedition, config = null) {
         expedition.summary = `完成${expedition.destName}探索并安全归队。`;
         if (!state.pendingBriefLines) state.pendingBriefLines = [];
         state.pendingBriefLines.push(expedition.summary);
+        restoreExpeditionPosts(state, config, expedition);
         tryResolveQuestByExpedition(state, config, expedition, { victory: true });
         return;
     }
@@ -602,6 +608,7 @@ export function applyCombatReportOp(state, config, op, ctx = {}) {
             exp.summary = `在${exp.destName}不敌${node.enemyName}，小队被迫中止探索撤回营地。`;
             if (!state.pendingBriefLines) state.pendingBriefLines = [];
             state.pendingBriefLines.push(exp.summary);
+            restoreExpeditionPosts(state, config, exp);
             const squadNames = resolveSquadDisplayNames(state, exp.squad);
             appendChronicleEntry(state, {
                 kind: 'expedition',
@@ -627,6 +634,39 @@ export function applyCombatReportOp(state, config, op, ctx = {}) {
 function resolveSquadDisplayNames(state, squadIds) {
     const byId = state?.survivors?.byId || {};
     return (Array.isArray(squadIds) ? squadIds : []).map((id) => byId[id]?.name || (id === 'lead' ? '主角' : id));
+}
+
+// 探险结束（归队 / 受挫撤回 / 中止）时把出发前记录的原岗位还给仍存活的成员：
+// 复用 applyCampAssign 的岗位校验，不覆盖已占满的岗位；无法复岗时写一句简报提醒重新派工。
+// 阵亡或已离营的成员不复岗；外出期间已被重新派工的成员保持现岗。
+function restoreExpeditionPosts(state, config, exp) {
+    // 生存状态只由回合日志重放派生，经 applyExpeditionDepart 建档的记录必有 priorPosts；绕过出发流程直接构造的记录无原岗可还
+    if (!exp.priorPosts) return;
+    const bDefs = getBuildingDefsMap(config);
+    for (const [mId, post] of Object.entries(exp.priorPosts)) {
+        const surv = state.survivors?.byId?.[mId];
+        if (surv && surv.status !== 'member') continue;
+        if (state.camp.assignments?.[mId]) continue;
+        const res = applyCampAssign(state.camp, config, { survivorId: mId, post }, {
+            survivors: state.survivors,
+            orders: state.orders,
+            day: state.clock?.day,
+        });
+        if (res.ok) continue;
+        const isBuildPost = post.startsWith('build:');
+        const lot = state.camp.lots?.[isBuildPost ? post.slice(6) : post];
+        const lotLabel = lot?.label || lot?.id || post;
+        const postLabel = isBuildPost
+            ? `${lotLabel}施工`
+            : `${lotLabel}${lot?.building ? `·${bDefs.get(lot.building.buildingId)?.name || lot.building.buildingId}` : ''}`;
+        const why = res.reason === 'post-capacity-full'
+            ? '已有人'
+            : (res.reason === 'no-active-project'
+                ? '施工已结束'
+                : (res.reason === 'post-no-worker-slots' ? '已无工位' : '已拆除'));
+        if (!state.pendingBriefLines) state.pendingBriefLines = [];
+        state.pendingBriefLines.push(`${surv?.name || (mId === 'lead' ? '主角' : mId)}回营，原岗位「${postLabel}」${why}，需重新派工。`);
+    }
 }
 
 // 单支非主角外派小队确定性结算收益 + 编写探险纪要
@@ -695,6 +735,7 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
     exp.summary = `外派小队（${squadNames.join('、')}）从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}，${casSummary}${visSummary}）。`;
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(exp.summary);
+    restoreExpeditionPosts(state, config, exp);
 
     const chronicle = formatDelegatedExpeditionChronicle({
         expedition: exp,
@@ -803,6 +844,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
             : `${squadNames.join('、')}完成${exp.destName}探险并安全返回据点${lootText ? `（收益：${lootText}）` : ''}。`);
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(exp.summary);
+    restoreExpeditionPosts(state, config, exp);
 
     const chronicle = formatLedExpeditionChronicle({
         expedition: exp,

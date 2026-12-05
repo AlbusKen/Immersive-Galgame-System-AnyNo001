@@ -275,30 +275,41 @@ export function buildRaidCombatEncounter(state, raid, config) {
     };
 }
 
+const AUTO_DEFENSE_OUTCOME_LABELS = Object.freeze({ repelled: '击退来袭', contested: '险守防线', breached: '防线被破' });
+
+// 依托防线迎击的纯判定（不改动 state）：界面预测与 resolveRaidAutoDefense 结算共用同一来源。
+// strength 已扣除情报削弱 nextRaidWeaken；defense ≥ strength 击退，≥ round(strength*0.65) 险守，否则被破。
+export function previewRaidAutoDefense(state, config, raidId) {
+    const raid = state?.raids?.byId?.[raidId];
+    if (!raid) return { ok: false, reason: 'raid-not-found', message: `未找到袭击事件：${raidId}` };
+    const defense = Math.max(0, Number(state.camp?.defense) || 0);
+    const weaken = Math.max(0, Math.floor(Number(state.camp?.nextRaidWeaken) || 0));
+    const strength = Math.max(1, (Number(raid.effectiveStrength) || 18) - weaken);
+    const outcome = defense >= strength
+        ? 'repelled'
+        : (defense >= Math.round(strength * 0.65) ? 'contested' : 'breached');
+    return { ok: true, outcome, outcomeLabel: AUTO_DEFENSE_OUTCOME_LABELS[outcome], defense, strength, weaken };
+}
+
 export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'default-session' } = {}) {
     const raid = state?.raids?.byId?.[raidId];
     if (!raid) return { ok: false, reason: 'raid-not-found', message: `未找到袭击事件：${raidId}` };
     if (raid.status === 'resolved') return { ok: true, alreadyResolved: true, raid };
 
-    const defense = Math.max(0, Number(state.camp?.defense) || 0);
-    const weaken = Math.max(0, Math.floor(Number(state.camp?.nextRaidWeaken) || 0));
-    const strength = Math.max(1, (Number(raid.effectiveStrength) || 18) - weaken);
+    const { outcome, outcomeLabel, defense, strength, weaken } = previewRaidAutoDefense(state, config, raidId);
     if (state.camp && weaken > 0) state.camp.nextRaidWeaken = 0;
     const rng = createSeededRng(`${sessionId}|raid-settle|${raid.day}|${raid.id}`);
     const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
 
-    let outcome;
     let moraleDelta = 0;
     let deltaPlan = {};
     const wounds = [];
     const deaths = [];
 
-    if (defense >= strength) {
-        outcome = 'repelled';
+    if (outcome === 'repelled') {
         moraleDelta = 5;
         deltaPlan = { scrap: 4, food: 2 };
-    } else if (defense >= Math.round(strength * 0.65)) {
-        outcome = 'contested';
+    } else if (outcome === 'contested') {
         moraleDelta = -4;
         deltaPlan = { wood: -4, scrap: -3 };
         if (members.length > 0) {
@@ -310,7 +321,6 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
             }
         }
     } else {
-        outcome = 'breached';
         moraleDelta = -10;
         const gap = Math.max(1, strength - defense);
         deltaPlan = {
@@ -351,7 +361,6 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
     raid.wounds = wounds;
     raid.deaths = deaths;
 
-    const outcomeLabel = outcome === 'repelled' ? '击退来袭' : (outcome === 'contested' ? '险守防线' : '防线被破');
     const summaryLine = `第 ${raid.day} 天袭击「${raid.title}」防线结算：${outcomeLabel}（防御 ${defense} vs 威胁 ${strength}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
     const resLabelMap = {
         food: '食物',

@@ -204,7 +204,7 @@ test('Earned threat clues: archetype-matched facility deduction, elimination hin
 test('Context-aware threat action labels: fog-of-war uses 遭遇 without spoiling, combat/disaster types use tailored verbs', () => {
     const unknownArrived = getThreatActionLabels({ arrived: true, intelStage: 0, archetype: 'acid_rain', isCombatThreat: false });
     assert.equal(unknownArrived.stripLabel, '遭遇');
-    assert.equal(unknownArrived.primaryLabel, '直面遭遇');
+    assert.equal(unknownArrived.primaryLabel, '直面遭遇（未侦明 · 可能直接判定）');
     assert.equal(unknownArrived.isUnknown, true);
 
     const acidRevealed = getThreatActionLabels({ arrived: true, intelStage: 2, archetype: 'acid_rain', isCombatThreat: false });

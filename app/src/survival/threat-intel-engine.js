@@ -374,7 +374,7 @@ export function getThreatActionLabels(threatHud = null) {
     if (stage === 0) {
         return {
             stripLabel: '遭遇',
-            primaryLabel: '直面遭遇',
+            primaryLabel: '直面遭遇（未侦明 · 可能直接判定）',
             secondaryLabel: '凭现有防线硬扛',
             showSecondary: true,
             canDirectCombat: Boolean(threatHud.isCombatThreat),

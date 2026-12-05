@@ -414,6 +414,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
     const exhaustCount = injuryReport?.exhaustedNames?.length || 0;
     const exhaustPen = exhaustCount > 0 ? -Math.min(12, exhaustCount * 3) : 0;
     const worsenedCount = injuryReport?.worsened?.length || 0;
+    const worsenedMemberCount = new Set((injuryReport?.worsened || []).map((w) => w.survivorId)).size;
     const worsenedPen = worsenedCount > 0 ? -(worsenedCount * 4) : 0;
     const deathsCount = injuryReport?.deaths?.length || 0;
     const deathsPen = deathsCount > 0 ? -(deathsCount * 14) : 0;
@@ -424,7 +425,7 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
     if (buildingMorale) breakdown.push({ key: 'buildings', label: '设施与环境', delta: buildingMorale });
     if (shortagePen) breakdown.push({ key: 'shortages', label: `物资断供（缺 ${shortages.length} 项）`, delta: shortagePen });
     if (exhaustPen) breakdown.push({ key: 'exhaustion', label: `体精透支（${exhaustCount} 人）`, delta: exhaustPen });
-    if (worsenedPen) breakdown.push({ key: 'worsened', label: `伤势恶化（${worsenedCount} 人）`, delta: worsenedPen });
+    if (worsenedPen) breakdown.push({ key: 'worsened', label: `伤势恶化（${worsenedMemberCount} 人 / ${worsenedCount} 次）`, delta: worsenedPen });
     if (deathsPen) breakdown.push({ key: 'deaths', label: `成员阵亡（${deathsCount} 人）`, delta: deathsPen });
 
     const delta = diffShift + effectiveEdictDelta + buildingMorale + shortagePen + exhaustPen + worsenedPen + deathsPen;
@@ -648,6 +649,32 @@ export function settleDay(inputState, config, {
             summary: `第 ${nextDay} 天，${leadMember.name || '营长'}因重伤与过劳透支倒下，避难所失去支柱。`,
         };
     }
+
+    // 按成员汇总当日伤势：worsened 每条一次恶化（断供 / 过劳各自 push，total 为当时快照），
+    // byMember 把同一成员的多次恶化与同日疗伤合并成一条，final 取全部结算阶段后的 member.injury。
+    // 字段：byMember: [{ survivorId, name, parts, final, dead }]，仅列当日至少恶化一次的成员；
+    //   parts: [{ reason, added }]，reason ∈ 'shortage'（断供）| 'burnout'（过劳）| 'heal'（疗伤，added 为负）；
+    //   final: 本日全部结算阶段完成后该成员的 member.injury（0~100）；
+    //   dead: 结算后该成员 status === 'dead'。worsened / total 语义与士气惩罚（按 worsened 条数）保持不变。
+    const byMemberMap = new Map();
+    for (const w of injury.worsened || []) {
+        if (!byMemberMap.has(w.survivorId)) {
+            byMemberMap.set(w.survivorId, { survivorId: w.survivorId, name: w.name, parts: [] });
+        }
+        byMemberMap.get(w.survivorId).parts.push({ reason: w.reason, added: w.added });
+    }
+    for (const h of injury.healed || []) {
+        const entry = byMemberMap.get(h.survivorId);
+        if (entry && h.recovered > 0) entry.parts.push({ reason: 'heal', added: -h.recovered });
+    }
+    injury.byMember = [...byMemberMap.values()].map((entry) => {
+        const surv = state.survivors?.byId?.[entry.survivorId];
+        return {
+            ...entry,
+            final: Number(surv?.injury) || 0,
+            dead: surv?.status === 'dead',
+        };
+    });
 
     const resourcesAfter = { ...(state.camp.resources || {}) };
     const resourceDeltas = {};
