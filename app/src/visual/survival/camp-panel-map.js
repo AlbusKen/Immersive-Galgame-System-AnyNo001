@@ -1058,7 +1058,7 @@ export function renderRingMapHtml({
       <div class="igs-camp-map-hud-top">
         <div class="igs-camp-map-legend">
           <div class="igs-camp-mode-switch" role="group" aria-label="据点视图模式">
-            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}">油画实景</button>
+            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}">据点实景</button>
             <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}">布防图纸</button>
           </div>
           <span class="igs-legend-sep" aria-hidden="true"></span>

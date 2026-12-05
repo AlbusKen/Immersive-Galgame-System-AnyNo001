@@ -3818,34 +3818,61 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tab {
   margin: 4px 2px;
-  padding: 0 15px;
-  border-radius: 4px;
+  padding: 0 14px;
+  border-radius: 3px;
   background:
-    linear-gradient(180deg, rgba(220, 234, 252, 0.20) 0%, rgba(58, 76, 102, 0.72) 12%, rgba(30, 42, 60, 0.84) 100%),
+    linear-gradient(175deg, rgba(44, 58, 78, 0.44) 0%, rgba(22, 31, 45, 0.56) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
-  color: #dce8f8;
+  color: #cdd9e8;
   font-weight: 700;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
-  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease, background 0.14s ease, color 0.14s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tab:hover {
-  transform: translateY(-1px);
-  color: #ffffff;
-  filter: brightness(1.16);
-  box-shadow: 0 7px 16px rgba(0, 0, 0, 0.54), 0 0 12px rgba(176, 206, 242, 0.24);
+  transform: translateY(-0.5px);
+  background:
+    linear-gradient(175deg, rgba(72, 92, 118, 0.56) 0%, rgba(38, 52, 72, 0.68) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  color: #f4f8ff;
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.46);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"] {
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.54) 0%, rgba(232, 240, 250, 0.44) 14%, rgba(188, 204, 224, 0.54) 100%),
-    url("${OIL_LIGHT}") center / cover no-repeat;
-  color: #0b111a;
+    linear-gradient(to top, rgba(228, 238, 250, 0.86) 0 2px, transparent 2px),
+    linear-gradient(175deg, rgba(132, 156, 188, 0.38) 0%, rgba(64, 82, 108, 0.52) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  color: #f7faff;
   font-weight: 800;
-  text-shadow: none;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52), 0 0 14px rgba(212, 228, 248, 0.22);
+  text-shadow: 0 1px 2px rgba(6, 10, 18, 0.8);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"] .igs-tab-count {
-  background: rgba(11, 17, 26, 0.18);
-  color: #0b111a;
+  background: rgba(232, 240, 250, 0.22);
+  color: #f7faff;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-legend-item {
+  opacity: 0.78;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud {
+  gap: 5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill {
+  padding: 5px 11px;
+  border-radius: 3px;
+  font-size: 11px;
+  background: rgba(74, 18, 22, 0.88);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.58);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c63e38;
+  box-shadow: 0 0 8px rgba(198, 62, 56, 0.65);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-badge[data-tone="accent"] {
+  background: rgba(202, 220, 242, 0.90);
+  color: #0e141e;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-clock-badge,
 #${CAMP_PANEL_ROOT_ID} .igs-clock-chronometer,
@@ -3876,44 +3903,57 @@ export const CAMP_PANEL_CSS = `
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.56);
   text-shadow: 0 1px 2px rgba(4, 7, 12, 0.85);
 }
-/* 可交互顶栏/地图模式/分区/底栏按钮：抬升冷钢高光质感，与暗底信息卡拉开清晰明度层级 */
+/* 可交互地图模式/分区/底栏按钮：哑光厚涂冷岩分级（克制明度差＋底部浅光釉标示激活，不刺眼不塑料） */
 #${CAMP_PANEL_ROOT_ID} .igs-zone-tab-pill,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-cam-pill,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
-  border-radius: 4px;
+#${CAMP_PANEL_ROOT_ID} .igs-camp-cam-pill {
+  border-radius: 3px;
   background:
-    linear-gradient(180deg, rgba(224, 238, 255, 0.28) 0%, rgba(154, 184, 222, 0.14) 10%, rgba(62, 84, 114, 0.84) 16%, rgba(36, 50, 72, 0.92) 100%),
+    linear-gradient(174deg, rgba(44, 58, 78, 0.48) 0%, rgba(22, 31, 45, 0.62) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
-  color: #edf4ff;
+  color: #cddae9;
   font-weight: 700;
-  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.54), 0 1px 4px rgba(180, 208, 244, 0.16);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
   text-shadow: 0 1px 2px rgba(4, 8, 16, 0.85);
-  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease, background 0.14s ease, color 0.14s ease;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
+  border-radius: 3px;
+  background:
+    linear-gradient(172deg, rgba(60, 78, 102, 0.62) 0%, rgba(34, 46, 64, 0.78) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  color: #e6effa;
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.48);
+  text-shadow: 0 1px 2px rgba(4, 8, 16, 0.85);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-tab-pill:hover,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill:hover,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-cam-pill:hover,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn:hover {
   transform: translateY(-1px);
+  background:
+    linear-gradient(172deg, rgba(84, 106, 136, 0.72) 0%, rgba(48, 64, 88, 0.84) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
   color: #ffffff;
-  filter: brightness(1.15);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.6), 0 0 14px rgba(176, 206, 242, 0.30);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.56), 0 0 12px rgba(176, 206, 242, 0.22);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-tab-pill[data-active="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-active="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-active="1"] {
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.54) 0%, rgba(232, 240, 250, 0.44) 14%, rgba(188, 204, 224, 0.54) 100%),
-    url("${OIL_LIGHT}") center / cover no-repeat;
-  color: #0b111a;
+    linear-gradient(to top, rgba(228, 238, 250, 0.88) 0 2px, transparent 2px),
+    linear-gradient(174deg, rgba(136, 160, 192, 0.42) 0%, rgba(68, 86, 114, 0.58) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  color: #f7faff;
   font-weight: 800;
-  text-shadow: none;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55), 0 0 14px rgba(212, 228, 248, 0.22);
+  text-shadow: 0 1px 2px rgba(6, 10, 18, 0.8);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.52);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-active="1"] .igs-camp-dock-badge:not([data-tone="accent"]):not([data-tone="bad"]) {
-  background: rgba(11, 17, 26, 0.18);
-  color: #0b111a;
+  background: rgba(232, 240, 250, 0.24);
+  color: #f7faff;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
   padding: 5px 10px;
@@ -3983,19 +4023,21 @@ export const CAMP_PANEL_CSS = `
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab {
-  border-radius: 4px;
+  border-radius: 3px;
   background:
-    linear-gradient(180deg, rgba(220, 234, 252, 0.22) 0%, rgba(56, 74, 102, 0.76) 14%, rgba(32, 44, 64, 0.88) 100%),
+    linear-gradient(174deg, rgba(44, 58, 78, 0.48) 0%, rgba(22, 31, 45, 0.62) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
-  color: #e4eefb;
+  color: #ccd9e8;
   font-weight: 700;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.44);
-  transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+  transition: transform 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab:hover {
-  transform: translateY(-1px);
+  transform: translateY(-0.5px);
+  background:
+    linear-gradient(174deg, rgba(74, 94, 120, 0.62) 0%, rgba(40, 54, 74, 0.74) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
   color: #ffffff;
-  filter: brightness(1.16);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-card[data-selected="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-card:hover,
@@ -4009,31 +4051,32 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab[data-active="1"] {
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.54) 0%, rgba(232, 240, 250, 0.44) 14%, rgba(188, 204, 224, 0.54) 100%),
-    url("${OIL_LIGHT}") center / cover no-repeat;
-  color: #0b111a;
+    linear-gradient(to top, rgba(228, 238, 250, 0.88) 0 2px, transparent 2px),
+    linear-gradient(174deg, rgba(132, 156, 188, 0.42) 0%, rgba(66, 84, 112, 0.56) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  color: #f7faff;
   font-weight: 800;
-  text-shadow: none;
-  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.5);
+  text-shadow: 0 1px 2px rgba(6, 10, 18, 0.8);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.46);
 }
 
-/* 按钮体系：四档明度抬升（冷钢霜面常驻按钮 / 石膏白厚涂主按钮 / 绯红警示按钮 / 下沉禁用态），与暗底卡片彻底拉开交互层次 */
+/* 按钮体系：克制哑光厚涂四档层级（仅核心主行动用暖象牙石膏白；常规交互键用顺滑冷岩厚涂，去掉生硬顶部塑料反光条） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn,
 #${CAMP_PANEL_ROOT_ID} .igs-threat-action-btn,
 #${CAMP_PANEL_ROOT_ID} .igs-quest-case-go,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip {
-  border-radius: 4px;
+  border-radius: 3px;
   font-family: ${FONT_SERIF};
   letter-spacing: 0.05em;
   background:
-    linear-gradient(180deg, rgba(226, 238, 255, 0.30) 0%, rgba(164, 192, 228, 0.16) 10%, rgba(68, 92, 124, 0.86) 16%, rgba(42, 58, 82, 0.92) 100%),
+    linear-gradient(172deg, rgba(68, 88, 114, 0.66) 0%, rgba(44, 60, 82, 0.78) 54%, rgba(30, 42, 60, 0.86) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
-  color: #f4f8ff;
+  color: #eef4fc;
   font-weight: 700;
-  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.52), 0 1px 4px rgba(186, 212, 245, 0.18);
-  text-shadow: 0 1px 2px rgba(4, 8, 16, 0.85);
-  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease, background 0.14s ease;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.46);
+  text-shadow: 0 1px 2px rgba(4, 8, 16, 0.82);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn:hover:not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn:hover:not(:disabled),
@@ -4042,10 +4085,10 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip:hover:not(:disabled) {
   transform: translateY(-1px);
   background:
-    linear-gradient(180deg, rgba(242, 248, 255, 0.38) 0%, rgba(190, 214, 244, 0.24) 10%, rgba(88, 118, 156, 0.90) 16%, rgba(56, 78, 108, 0.94) 100%),
+    linear-gradient(172deg, rgba(92, 116, 148, 0.76) 0%, rgba(60, 78, 106, 0.84) 56%, rgba(42, 56, 78, 0.90) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #ffffff;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.58), 0 0 16px rgba(180, 210, 246, 0.34);
+  box-shadow: 0 7px 18px rgba(0, 0, 0, 0.56), 0 0 12px rgba(176, 206, 242, 0.24);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn:active:not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-threat-action-btn:active:not(:disabled) {
@@ -4056,35 +4099,35 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip[data-selected="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn,
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn[data-primary="1"] {
-  border-radius: 4px;
+  border-radius: 3px;
   font-family: ${FONT_SERIF};
   letter-spacing: 0.05em;
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.58) 0%, rgba(236, 243, 252, 0.48) 14%, rgba(192, 208, 228, 0.58) 100%),
+    linear-gradient(172deg, rgba(232, 237, 244, 0.74) 0%, rgba(198, 208, 222, 0.80) 100%),
     url("${OIL_LIGHT}") center / cover no-repeat;
-  color: #0b111a;
+  color: #10151e;
   font-weight: 800;
   text-shadow: none;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.56), 0 0 14px rgba(212, 228, 248, 0.24);
+  box-shadow: 0 7px 18px rgba(0, 0, 0, 0.52);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-primary="1"]:hover:not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn:hover {
-  transform: translateY(-1.5px);
+  transform: translateY(-1px);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.70) 0%, rgba(244, 248, 255, 0.58) 14%, rgba(208, 222, 240, 0.66) 100%),
+    linear-gradient(172deg, rgba(244, 248, 254, 0.84) 0%, rgba(214, 224, 236, 0.86) 100%),
     url("${OIL_LIGHT}") center / cover no-repeat;
-  color: #070c14;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.62), 0 0 18px rgba(224, 236, 252, 0.36);
+  color: #080c14;
+  box-shadow: 0 9px 22px rgba(0, 0, 0, 0.58), 0 0 14px rgba(216, 230, 248, 0.28);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn:disabled,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn-bond:disabled {
-  opacity: 0.54;
+  opacity: 0.52;
   transform: none;
   background:
-    linear-gradient(165deg, rgba(24, 31, 42, 0.66) 0%, rgba(12, 16, 24, 0.78) 100%),
+    linear-gradient(165deg, rgba(24, 31, 42, 0.64) 0%, rgba(12, 16, 24, 0.76) 100%),
     url("${OIL_CARD}") center / cover no-repeat !important;
-  color: #aebcd0 !important;
+  color: #a8b7ca !important;
   text-shadow: none;
   box-shadow: none;
   cursor: not-allowed;
@@ -4092,54 +4135,70 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-warn="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="danger"] {
   background:
-    linear-gradient(180deg, rgba(255, 202, 210, 0.26) 0%, rgba(168, 42, 54, 0.88) 14%, rgba(108, 24, 34, 0.94) 100%),
+    linear-gradient(172deg, rgba(154, 42, 52, 0.82) 0%, rgba(96, 24, 32, 0.90) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #fff2f4;
-  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.54), 0 0 12px rgba(204, 62, 74, 0.24);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.50);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-warn="1"]:hover:not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="danger"]:hover:not(:disabled) {
   transform: translateY(-1px);
-  filter: brightness(1.14);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.6), 0 0 16px rgba(224, 76, 88, 0.36);
+  background:
+    linear-gradient(172deg, rgba(178, 52, 62, 0.88) 0%, rgba(116, 30, 40, 0.94) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  box-shadow: 0 7px 16px rgba(0, 0, 0, 0.56), 0 0 12px rgba(210, 66, 78, 0.28);
 }
 
-/* 地图可交互入口（分区路牌 / 突发事件气泡）：显眼浮起冷钢交互质感 */
+/* 地图可交互入口（分区路牌 / 突发事件气泡）：克制而清晰的哑光冷岩交互牌 */
 #${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign {
-  border-radius: 4px;
+  border-radius: 3px;
   background:
-    linear-gradient(180deg, rgba(226, 238, 255, 0.28) 0%, rgba(62, 84, 114, 0.88) 14%, rgba(32, 46, 66, 0.94) 100%),
+    linear-gradient(172deg, rgba(58, 76, 102, 0.80) 0%, rgba(28, 39, 56, 0.90) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
-  color: #f4f8ff;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.68), 0 0 12px rgba(176, 206, 242, 0.24);
+  color: #eef4fc;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.64);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign:hover {
-  transform: translate(-50%, -50%) scale(1.06);
-  filter: brightness(1.16);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.74), 0 0 16px rgba(196, 222, 252, 0.38);
+  transform: translate(-50%, -50%) scale(1.05);
+  background:
+    linear-gradient(172deg, rgba(84, 108, 140, 0.88) 0%, rgba(44, 60, 84, 0.94) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.72), 0 0 12px rgba(182, 212, 246, 0.28);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble {
-  border-radius: 4px;
+  border-radius: 3px;
   background:
-    linear-gradient(180deg, rgba(226, 238, 255, 0.26) 0%, rgba(58, 80, 112, 0.90) 14%, rgba(28, 40, 58, 0.96) 100%),
+    linear-gradient(172deg, rgba(56, 74, 100, 0.86) 0%, rgba(26, 36, 52, 0.94) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
-  color: #f6f9ff;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.76), 0 0 14px rgba(182, 212, 248, 0.30);
+  color: #f4f8ff;
+  box-shadow: 0 7px 20px rgba(0, 0, 0, 0.72), 0 0 12px rgba(176, 206, 242, 0.22);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble:hover {
-  filter: brightness(1.15);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.82), 0 0 18px rgba(206, 228, 255, 0.44);
+  background:
+    linear-gradient(172deg, rgba(82, 104, 136, 0.92) 0%, rgba(42, 56, 78, 0.96) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  box-shadow: 0 9px 24px rgba(0, 0, 0, 0.78), 0 0 16px rgba(196, 222, 252, 0.34);
 }
 
 /* ====== 布防图纸（Desk 手绘建筑蓝图态）完整保留 + 整体色温调和 ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-mode="desk"][data-active="1"] {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-mode="desk"][data-active="1"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-zone-tab-pill[data-active="1"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-tab[data-active="1"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-dock-btn[data-active="1"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-drawer-tab[data-active="1"] {
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(238, 235, 230, 0.50) 14%, rgba(206, 202, 196, 0.56) 100%),
-    url("${OIL_LIGHT}") center / cover no-repeat;
-  color: #0e1014;
+    linear-gradient(to top, rgba(238, 234, 226, 0.88) 0 2px, transparent 2px),
+    linear-gradient(174deg, rgba(144, 142, 138, 0.42) 0%, rgba(78, 78, 76, 0.56) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  color: #faf8f4;
   font-weight: 800;
-  text-shadow: none;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.54), 0 0 12px rgba(238, 235, 230, 0.22);
+  text-shadow: 0 1px 2px rgba(10, 10, 12, 0.8);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.48);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-dock-btn[data-active="1"] .igs-camp-dock-badge:not([data-tone="accent"]):not([data-tone="bad"]),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-tab[data-active="1"] .igs-tab-count {
+  background: rgba(238, 234, 226, 0.24);
+  color: #faf8f4;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-cmd-btn {
   max-width: 260px;
@@ -4173,16 +4232,30 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-btn:not([data-variant="primary"]):not([data-primary="1"]):not([data-variant="danger"]):not([data-warn="1"]):not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-threat-action-btn,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-dock-btn:not([data-active="1"]),
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-dock-btn:not([data-active="1"]) {
+  background:
+    linear-gradient(172deg, rgba(78, 80, 84, 0.66) 0%, rgba(48, 50, 54, 0.82) 100%),
+    url("${OIL_CARD}") center / cover no-repeat;
+  color: #f2f0ec;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.46);
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-drawer-tab:not([data-active="1"]),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-mode-pill:not([data-active="1"]),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-zone-tab-pill:not([data-active="1"]),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-tab:not([data-active="1"]) {
   background:
-    linear-gradient(180deg, rgba(238, 236, 234, 0.24) 0%, rgba(84, 88, 96, 0.82) 14%, rgba(52, 56, 64, 0.92) 100%),
+    linear-gradient(174deg, rgba(52, 54, 58, 0.46) 0%, rgba(28, 30, 34, 0.60) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
-  color: #f4f2ee;
-  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.52), 0 1px 4px rgba(235, 232, 226, 0.14);
+  color: #d6d4ce;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-btn[data-variant="primary"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-btn[data-primary="1"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-iso-exp-cmd-btn {
+  background:
+    linear-gradient(172deg, rgba(238, 235, 230, 0.80) 0%, rgba(206, 202, 196, 0.84) 100%),
+    url("${OIL_LIGHT}") center / cover no-repeat;
+  color: #141518;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] {
   background: #181716;
@@ -4258,6 +4331,9 @@ export const CAMP_PANEL_CSS = `
   font-weight: 700;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-desk-threat-stamp {
+  left: 39%;
+  right: auto;
+  top: 26%;
   border-radius: 4px;
   background: rgba(238, 235, 230, 0.95);
   color: #6b1a14;
@@ -4305,12 +4381,17 @@ export const CAMP_PANEL_CSS = `
   #${CAMP_PANEL_ROOT_ID} .igs-camp-resources { flex: 1 1 auto; flex-wrap: wrap; gap: 3px 6px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-dock { margin-left: auto; }
 }
+@media (max-width: 1160px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-hall { grid-template-columns: minmax(290px, 0.86fr) minmax(0, 1.14fr); }
+}
 @media (max-width: 1080px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-header { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 6px 14px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-tabs { height: 38px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-warroom { grid-template-columns: 1fr; }
+}
+@media (max-width: 860px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-op-hall { grid-template-columns: 1fr; overflow-y: auto; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-stage { min-height: 360px;   }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-op-stage { min-height: 340px; }
 }
 @media (max-width: 820px) {
   #${CAMP_PANEL_ROOT_ID} { padding: 0; align-items: stretch; justify-content: flex-start; }
