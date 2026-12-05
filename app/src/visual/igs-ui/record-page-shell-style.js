@@ -1,6 +1,6 @@
 import {
     IGS_UI_BLUR, IGS_UI_FILL, IGS_UI_PANE, IGS_UI_PANE_EDGE, IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF, IGS_UI_INK, IGS_UI_NIGHT_RGB,
-    IGS_UI_LIQUID_KEYFRAMES, IGS_UI_RADIUS, IGS_UI_WARM, igsUiLiquidRule,
+    IGS_UI_LIQUID_KEYFRAMES, IGS_UI_RADIUS, IGS_UI_MARK, igsUiLiquidRule,
 } from '../../styles/ui-material.js';
 import { SETTINGS_THEME_BASE, SETTINGS_THEME_OPTIONS, getSettingsThemePalette } from './settings-theme.js';
 
@@ -10,7 +10,7 @@ const RECORD_THEME_TOKENS = Object.freeze({
     text: 'ink', 'text-soft': 'ink-2', 'text-faint': 'ink-3', 'text-ghost': 'ink-4',
     fill: 'field', 'fill-hover': 'highlight', 'fill-active': 'raised', 'line-soft': 'line-strong',
     pane: 'shell-bg', 'pane-edge': 'shell-shadow', reading: 'shell-bg', solid: 'panel',
-    accent: 'accent', 'on-ink': 'on-accent', warm: 'accent', ripple: 'ripple',
+    accent: 'accent', 'on-ink': 'on-accent', mark: 'accent', ripple: 'ripple',
 });
 const recordThemeRule = (selector, theme) => {
     const palette = getSettingsThemePalette(theme);
@@ -40,7 +40,7 @@ export const RECORD_PAGE_SHELL_STYLE_TEXT = `
   --igs-rp-fill-active:${IGS_UI_FILL.active};
   --igs-rp-line-soft:rgba(236,234,230,.07);
   --igs-rp-on-ink:rgb(${IGS_UI_NIGHT_RGB});
-  --igs-rp-warm:${IGS_UI_WARM};
+  --igs-rp-mark:${IGS_UI_MARK};
   --igs-rp-radius-s:${IGS_UI_RADIUS.small};
   --igs-rp-radius-m:${IGS_UI_RADIUS.control};
   --igs-rp-radius-l:${IGS_UI_RADIUS.card};
@@ -98,7 +98,7 @@ ${IGS_UI_LIQUID_KEYFRAMES}
 #igs-record-panel .igs-rp-body,#igs-map-panel .igs-rp-body{
   position:relative;z-index:1;flex:1 1 auto;min-height:0;display:flex;overflow:hidden;
 }
-#igs-record-panel button:focus-visible,#igs-map-panel button:focus-visible{outline:2px solid var(--igs-rp-accent,rgba(236,234,230,.5));outline-offset:2px;}
+#igs-record-panel button:focus-visible,#igs-map-panel button:focus-visible{outline:0;background-image:linear-gradient(var(--igs-rp-fill-active,rgba(255,255,255,.16)),var(--igs-rp-fill-active,rgba(255,255,255,.16)))!important;}
 #igs-record-panel,#igs-map-panel,#igs-record-panel *,#igs-map-panel *{scrollbar-width:none;}
 #igs-record-panel ::-webkit-scrollbar,#igs-map-panel ::-webkit-scrollbar{display:none;}
 #igs-record-panel .igs-rp-chip,#igs-map-panel .igs-rp-chip,#igs-record-panel .igs-rp-segment button{
@@ -123,7 +123,7 @@ ${IGS_UI_LIQUID_KEYFRAMES}
 #igs-record-panel .igs-rp-btn:hover,#igs-map-panel .igs-rp-btn:hover{opacity:.88;}
 #igs-record-panel .igs-rp-btn:active,#igs-map-panel .igs-rp-btn:active,#igs-record-panel .igs-rp-chip:active,#igs-map-panel .igs-rp-chip:active,#igs-record-panel .igs-rp-icon-btn:active{transform:scale(.97);}
 #igs-record-panel .igs-rp-notice,#igs-map-panel .igs-rp-notice{margin:0 0 12px;padding:8px 12px;border-radius:var(--igs-rp-radius-m);background:var(--igs-rp-fill);color:var(--igs-rp-text-soft);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}
-#igs-record-panel .igs-rp-dot{display:inline-block;flex:none;width:6px;height:6px;border-radius:50%;background:var(--igs-rp-warm);}
+#igs-record-panel .igs-rp-dot{display:inline-block;flex:none;width:6px;height:6px;border-radius:50%;background:var(--igs-rp-mark);}
 #igs-record-panel .igs-rp-search{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:var(--igs-rp-radius-m);background:var(--igs-rp-fill);color:var(--igs-rp-text-faint);transition:background .18s var(--igs-rp-ease);}
 #igs-record-panel .igs-rp-search:focus-within{background:var(--igs-rp-fill-hover);color:var(--igs-rp-text-soft);}
 #igs-record-panel .igs-rp-search svg{width:15px;height:15px;flex:none;stroke-width:1.6;}
@@ -149,10 +149,10 @@ ${IGS_UI_LIQUID_KEYFRAMES}
 }
 #igs-record-panel .igs-rp-font-select select option{color:var(--igs-rp-text);background:var(--igs-rp-solid);}
 #igs-record-panel .igs-rp-theme-switch{display:inline-flex;align-items:center;gap:5px;padding:4px;border-radius:var(--igs-rp-radius-m);background:var(--igs-rp-fill);}
-#igs-record-panel .igs-rp-theme-option{display:inline-flex;width:20px;height:20px;flex:none;padding:0;border:0;border-radius:var(--igs-rp-radius-s);background:transparent;outline:1.5px solid transparent;outline-offset:1.5px;transition:transform .14s ease,outline-color .14s ease;}
+#igs-record-panel .igs-rp-theme-option{display:inline-flex;width:20px;height:20px;flex:none;padding:0;border:0;border-radius:var(--igs-rp-radius-s);background:transparent;transition:transform .14s ease,box-shadow .14s ease;}
 #igs-record-panel .igs-rp-theme-option svg{display:block;width:20px;height:20px;}
 #igs-record-panel .igs-rp-theme-option:hover{transform:translateY(-1px);}
-#igs-record-panel .igs-rp-theme-option.is-active{outline-color:var(--igs-rp-accent);}
+#igs-record-panel .igs-rp-theme-option.is-active{box-shadow:0 0 10px 1px color-mix(in srgb,var(--igs-rp-accent) 65%,transparent);}
 #igs-record-panel.igs-rp-narrow,#igs-map-panel.igs-rp-narrow{
   --igs-rp-title-size:15px;--igs-rp-line-height:1.58;
 }

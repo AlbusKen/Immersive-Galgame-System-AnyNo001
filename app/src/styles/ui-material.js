@@ -14,7 +14,7 @@ export const IGS_UI_PANE_EDGE = 'inset 0 1px 0 rgba(255,255,255,.09)';
 
 export const IGS_UI_INK = Object.freeze({ primary: '#eceae6', secondary: 'rgba(236,234,230,.72)', tertiary: 'rgba(236,234,230,.5)', quaternary: 'rgba(236,234,230,.34)' });
 export const IGS_UI_FILL = Object.freeze({ rest: 'rgba(255,255,255,.06)', hover: 'rgba(255,255,255,.1)', active: 'rgba(255,255,255,.16)' });
-export const IGS_UI_WARM = '#f2d49b';
+export const IGS_UI_MARK = '#9fd8ff';
 
 export const IGS_UI_ELEVATION = '0 28px 64px -18px rgba(0,0,0,.55)';
 export const IGS_UI_EDGE_NIGHT = 'inset 0 1px 0 rgba(255,255,255,.07)';

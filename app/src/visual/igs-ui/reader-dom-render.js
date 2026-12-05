@@ -1031,7 +1031,7 @@ const STATUS_HUD_COLOR_VARS = Object.freeze({
     grudge: 'var(--igs-hud-bar-grudge,#1f6f66)',
     desire: 'var(--igs-hud-bar-desire,#e03a4e)',
     cold: 'var(--igs-hud-bar-cold,#5b72e0)',
-    know: 'var(--igs-hud-bar-know,#e8d03a)',
+    know: 'var(--igs-hud-bar-know,#7fd6ca)',
     'slot-1': 'var(--igs-hud-bar-1,#57aaee)',
     'slot-2': 'var(--igs-hud-bar-2,#5cc46a)',
     'slot-3': 'var(--igs-hud-bar-3,#f5b52e)',
