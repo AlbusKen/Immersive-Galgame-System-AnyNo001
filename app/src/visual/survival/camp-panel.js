@@ -6447,7 +6447,7 @@ export function createCampPanel({
         const clock24 = computeGameClock24h(clock, renderSubSlotRatio);
         const dayRemainHours = remainingSlotsToday * 6;
         el.innerHTML = `
-          <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}">
+          <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}" data-view-mode="${activeTab === 'build' ? mapViewMode : 'oil'}">
             <div class="igs-camp-header">
               <div class="igs-camp-title-row">
                 ${shelterCrestImg(32, 'igs-camp-crest')}
