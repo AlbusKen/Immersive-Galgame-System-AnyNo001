@@ -39,10 +39,14 @@ const HERO_BG = getWelcomeHeroUrl();
 
 export const CAMP_PANEL_CSS = `
 /* ====== 营地悬浮快捷入口（锐角锻钢标牌） ====== */
+/* R17：酒馆 style.css 给 html 加了 translateZ(0)，阅读器打开时 body 被固定、html 高度塌成 0，
+   fixed 元素改以 html 为包含块，bottom 定位会被推到屏幕外；改用 top + 视口单位定位，两种包含块下位置一致。 */
 #${CAMP_LAUNCHER_ID} {
   position: fixed;
   right: 16px;
-  bottom: 126px;
+  top: calc(100vh - 126px);
+  top: calc(100dvh - 126px);
+  transform: translateY(-100%);
   z-index: 2147482900;
   display: inline-flex;
   align-items: center;
@@ -84,7 +88,7 @@ export const CAMP_PANEL_CSS = `
   object-fit: contain;
 }
 @media (max-width: 640px) {
-  #${CAMP_LAUNCHER_ID} { right: 10px; bottom: 108px; padding: 6px 10px; font-size: 11.5px; }
+  #${CAMP_LAUNCHER_ID} { right: 10px; top: calc(100vh - 108px); top: calc(100dvh - 108px); padding: 6px 10px; font-size: 11.5px; }
 }
 
 /* ====== 面板根容器 ====== */
@@ -1227,6 +1231,37 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill[data-tone="warn"] {
    
   background: rgba(24, 32, 43, 0.92); color: #d9dfe8;
+}
+/* R21：告急补救建议浮层（挂在右上警报列下方，按配置推导出的派工 / 可建 / 缺料出路） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-panel {
+  pointer-events: auto; display: flex; flex-direction: column; gap: 4px;
+  width: min(340px, calc(100cqw - 32px)); max-height: 46cqh; overflow-y: auto;
+  padding: 9px 10px 10px; border-radius: 6px;
+  background: rgba(12, 17, 24, 0.95); backdrop-filter: blur(12px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.66);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-title { font-size: 11px; font-weight: 800; letter-spacing: 0.06em; color: #9fb4cc; padding: 0 2px 3px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-item {
+  display: flex; align-items: flex-start; gap: 7px; width: 100%; text-align: left;
+  padding: 6px 8px; border: 0; border-radius: 4px; background: rgba(28, 38, 52, 0.72);
+  color: #dfe7f1; font: inherit; font-size: 11.5px; line-height: 1.45;
+}
+#${CAMP_PANEL_ROOT_ID} button.igs-camp-remedy-item { cursor: pointer; }
+#${CAMP_PANEL_ROOT_ID} button.igs-camp-remedy-item:hover { background: rgba(44, 62, 86, 0.9); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-item[data-depth="1"] { margin-left: 14px; width: calc(100% - 14px); background: rgba(22, 30, 42, 0.72); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind {
+  flex: 0 0 auto; padding: 0 6px; border-radius: 3px; font-size: 10.5px; font-weight: 800;
+  background: rgba(70, 110, 160, 0.42); color: #cfe2f7;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="staff"] { background: rgba(60, 140, 110, 0.42); color: #c9f0dd; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="gap"],
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="none"] { background: rgba(150, 52, 62, 0.42); color: #ffd3d6; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-text { min-width: 0; }
+/* R29：桌面端抽屉滑出时地图视口让出抽屉宽度（舞台按 cqw/cqh 自适应缩放），营位不再被抽屉压住；窄屏抽屉近全宽，保持覆盖 + 点地图收起 */
+@media (min-width: 821px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane { transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-pane { right: calc(min(360px, 100% - 20px) + 10px); }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud { right: 16px; }
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;

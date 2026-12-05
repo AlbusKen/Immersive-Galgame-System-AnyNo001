@@ -162,11 +162,17 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         assert.ok(panel);
 
         // 0. 普通据点建设/派工绝不触发酒馆正文生成
+        // 空地只在「布防图纸」模式渲染（camp-panel-map.js 非 desk 隐藏空地/锁定地块，面板默认 oil）
+        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        await new Promise((r) => setTimeout(r, 15));
         panel.querySelector('[data-camp-select-lot="lot-1a"]').click();
         await new Promise((r) => setTimeout(r, 15));
         panel.querySelector('[data-camp-action="build-start"][data-lot-id="lot-1a"][data-building-id="tent"]').click();
         await new Promise((r) => setTimeout(r, 20));
         assert.equal(host.submittedInputs.length, 0, 'normal camp building/assign must NOT trigger story generation');
+        // 事件气泡只在「据点实景」渲染（camp-panel-map.js 布防图纸不出气泡），建造完切回 oil
+        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="oil"]').click();
+        await new Promise((r) => setTimeout(r, 15));
 
         // 校验第 2 天营地地图上亮起了特殊事件气泡
         const initEventBubble = panel.querySelector('.igs-iso-event-bubble');
@@ -394,7 +400,8 @@ test('non-protagonist squad expedition: auto-returns after time without SillyTav
         await new Promise((r) => setTimeout(r, 25));
         const modal = panel.querySelector('[data-camp-interact-modal="1"]');
         assert.ok(modal);
-        assert.ok(modal.querySelector('[data-camp-recalled-tag]'), 'greeting modal displays recalled chronicles indicator');
+        // 88665af2 起「记忆召回 ×N」标签已从问候弹窗移除；召回是否生效由下方提示词注入断言校验
+        assert.equal(modal.querySelector('[data-camp-recalled-tag]'), null, 'recalled-chronicles tag was retired from greeting modal');
         modal.querySelector('[data-camp-action="interact-deep-start"]').click();
         await new Promise((r) => setTimeout(r, 120));
 
