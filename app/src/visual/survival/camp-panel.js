@@ -4035,7 +4035,7 @@ export function createCampPanel({
                 const pv = previewRaidAutoDefense(view.preview, view.config, raid.id);
                 const pvShort = { repelled: '击退', contested: '险守', breached: '被破' }[pv?.outcome] || '';
                 const autoNote = pv?.ok
-                    ? `防线迎击：不进战斗，按当前防御 ${formatNumber(pv.defense)} 对威胁 ${formatNumber(pv.strength)}${pv.weaken ? `（情报已削弱 ${pv.weaken}）` : ''}直接结算，预测「${pvShort}」。`
+                    ? `防线迎击：不进战斗，按当前防御 ${formatNumber(pv.defense)} 对威胁 ${formatNumber(pv.strength)}${pv.weaken ? `（情报已削弱 ${pv.weaken}）` : ''}，直接结算，预测「${pvShort}」。`
                     : '';
                 return `
               <div class="igs-camp-section" data-camp-raid-id="${escapeHtml(raid.id)}">
@@ -6097,19 +6097,9 @@ export function createCampPanel({
             ? `<div class="igs-daily-sub-alert">物资短缺：${shortages.map((s) => `${escapeHtml(resNameMap.get(s.resource) || s.resource)}（缺口 ${formatNumber(s.deficit)}）`).join('、')}</div>`
             : '';
 
-        // 优先读 day-settle 的按人汇总 injury.byMember（final 为结算后 member.injury）；
-        // 旧报告无 byMember 时按 worsened 逐条归并，final 取该成员最后一条 total 快照。
+        // 读 day-settle 的按人汇总 injury.byMember（final 为结算后 member.injury）；dayReports 每次由重放重新生成，必带该字段。
         const injuryReasonText = { shortage: '断供', burnout: '过劳', heal: '疗伤' };
-        const injuryRows = Array.isArray(r.injury?.byMember)
-            ? r.injury.byMember
-            : [...(r.injury?.worsened || []).reduce((map, w) => {
-                const row = map.get(w.survivorId) || { survivorId: w.survivorId, name: w.name, parts: [], final: 0, dead: false };
-                row.parts.push({ reason: w.reason, added: w.added });
-                row.final = Number(w.total) || 0;
-                row.dead = deaths.some((d) => d?.survivorId === w.survivorId);
-                map.set(w.survivorId, row);
-                return map;
-            }, new Map()).values()];
+        const injuryRows = r.injury?.byMember || [];
         const injuryRowIds = new Set(injuryRows.map((row) => row.survivorId));
         const injuryLines = [];
         for (const row of injuryRows) {
@@ -6573,15 +6563,18 @@ export function createCampPanel({
                 `);
 
         const interactModalHtml = renderInteractModalHtml(lastView);
-        const specialEventModalHtml = renderSpecialEventModalHtml(lastView);
+        // 跨日弹层串行：阵亡讣告 → 黎明简报 →（处置/战斗结果）→ GAME OVER，同一时刻只渲染最前一层，关闭后才轮到下一层
+        const deathFarewellModalHtml = renderDeathFarewellModalHtml();
+        const dailySettleModalHtml = deathFarewellModalHtml ? '' : renderDailySettleModalHtml(lastView);
+        const outcomePending = Boolean(resolvedEventOutcome && !activeEventModalId);
+        const specialEventModalHtml = (outcomePending && (deathFarewellModalHtml || dailySettleModalHtml))
+            ? ''
+            : renderSpecialEventModalHtml(lastView);
+        const gameOverModalHtml = (deathFarewellModalHtml || dailySettleModalHtml || outcomePending) ? '' : renderGameOverModalHtml(lastView);
         const cornerstoneModalHtml = renderCornerstoneModalHtml(lastView);
         const fullMoonModalHtml = renderFullMoonModalHtml(lastView);
         const clueNoticeModalHtml = renderClueNoticeModalHtml();
         const storyArchiveModalHtml = renderStoryArchiveModalHtml(lastView);
-        // 跨日弹层串行：阵亡讣告 → 黎明简报 → GAME OVER，同一时刻只渲染最前一层，关闭后才轮到下一层
-        const deathFarewellModalHtml = renderDeathFarewellModalHtml();
-        const dailySettleModalHtml = deathFarewellModalHtml ? '' : renderDailySettleModalHtml(lastView);
-        const gameOverModalHtml = (deathFarewellModalHtml || dailySettleModalHtml) ? '' : renderGameOverModalHtml(lastView);
         const edictDockLabelMap = {
             standard: '常规',
             overtime: '加班',
@@ -6838,6 +6831,20 @@ export function createCampPanel({
         if (destroyed || seq !== refreshSeq) return view;
         const prevCleared = Boolean(lastView?.preview?.milestones?.fullMoonCleared);
         const nowCleared = Boolean(view?.preview?.milestones?.fullMoonCleared);
+        // 亲自迎战回执：同一作用域内同一袭击由 in-combat 转为 resolved（fight-in-person）时弹一次战报；
+        // 首次加载/换聊天无可比的上一视图，已结算袭击不会重播；排队由 renderCurrentView 的弹层串行负责。
+        if (lastView?.preview && view?.preview && resolveRtScopeKey(lastView) === resolveRtScopeKey(view)) {
+            const prevRaids = lastView.preview.raids?.byId || {};
+            for (const raid of Object.values(view.preview.raids?.byId || {})) {
+                if (raid?.status !== 'resolved' || raid.mode !== 'fight-in-person') continue;
+                if (prevRaids[raid.id]?.status !== 'in-combat') continue;
+                if (!resolvedEventOutcome && !activeEventModalId) {
+                    resolvedEventOutcome = buildRaidOutcomeModal(raid);
+                } else {
+                    showToast(`袭击「${raid.title || raid.id}」亲自迎战已结算：${formatBattleLedgerLine(raid.resourceDeltas, raid.moraleDelta)}`, 'info');
+                }
+            }
+        }
         lastView = view;
         if (lastView && !prevCleared && nowCleared && !fullMoonAutoShown && isOpen) {
             fullMoonAutoShown = true;

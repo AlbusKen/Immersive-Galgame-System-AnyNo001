@@ -3584,6 +3584,9 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-gameover-body p {
   margin: 0 0 12px;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-gameover-body [data-gameover-review] {
+  margin: 0 0 14px;
+}
 
 /* ====== 跨日汇总、告急与死亡告别（无描边冷灰层级） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip[data-critical="1"] {
