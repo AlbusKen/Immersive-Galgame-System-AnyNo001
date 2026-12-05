@@ -118,6 +118,14 @@ export function createExplorationStatusPill({
         root.setAttribute('data-explore-phase', state.phase);
         root.setAttribute('data-explore-unread', state.unread ? '1' : '0');
         root.setAttribute('data-pending-count', String(state.pendingCount));
+        if (state.pendingCount > 0) {
+            const hint = `${state.pendingCount} 项待同步：营地进度暂存在本浏览器，发送下一次剧情回合后写入聊天存档；换设备或清缓存前请先推进剧情`;
+            root.setAttribute('title', hint);
+            root.setAttribute('aria-label', `${state.label}，${hint}`);
+        } else {
+            root.removeAttribute('title');
+            root.removeAttribute('aria-label');
+        }
         const labelEl = root.querySelector('[data-explore-pill-label]');
         const subEl = root.querySelector('[data-explore-pill-sub]');
         if (labelEl) labelEl.textContent = state.label;

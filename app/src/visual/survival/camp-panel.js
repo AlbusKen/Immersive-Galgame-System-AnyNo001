@@ -29,7 +29,7 @@ import { buildLedExpeditionDepartPrompt } from '../../survival/expedition-planne
 import { getNextBondMilestone, resolveCampResourceId } from '../../survival/survivor-engine.js';
 import { ensureSurvivorVitals, getSurvivorVitalTier } from '../../survival/survivor-vitals.js';
 import { TIME_SLOTS } from '../../survival/clock.js';
-import { CAMP_EDICTS, getEdictDef, listPendingRaids } from '../../survival/edict-raid-engine.js';
+import { CAMP_EDICTS, getEdictDef, listPendingRaids, previewRaidAutoDefense } from '../../survival/edict-raid-engine.js';
 import { stripThinkBlocksForReader } from '../../survival/logical-message-view.js';
 import {
     createWorldClockSync,
@@ -793,8 +793,12 @@ export function createCampPanel({
             if (!currentExp || currentExp.status !== 'active') return;
             const res = await enqueueCampOp(
                 { v: 1, op: 'expedition-return', expId: exp.expId, outcome: 'auto' },
-                `外派小队从「${currentExp.destName}」自动归队，收益与探险纪要已记录`,
+                '',
             );
+            if (res.ok) {
+                const lootText = formatLootText(lastView?.preview?.expeditions?.byId?.[exp.expId]?.collectedLoot);
+                showToast(`外派小队从「${currentExp.destName}」自动归队，${lootText ? `带回：${lootText}` : '未带回物资'}`, 'info');
+            }
             if (res.ok && lastView?.preview) {
                 roaming.playReturnSequence({
                     memberIds: currentExp.squad || [],
@@ -853,7 +857,8 @@ export function createCampPanel({
                         returnMs: departureAnimMs?.returnMs ?? 1900,
                     });
                     if (exp.mode === 'led') {
-                        showToast(`小队从「${exp.destName}」安全返营，收益与纪要已结算`, 'info');
+                        const lootText = formatLootText(exp.collectedLoot);
+                        showToast(`小队从「${exp.destName}」返营，${lootText ? `本次共带回：${lootText}` : '未带回物资'}`, 'info');
                     }
                 }
             }
@@ -1333,6 +1338,19 @@ export function createCampPanel({
         return chips;
     }
 
+    // 本场口粮 / 废铁 / 士气增量（直接读结算记录 resourceDeltas / moraleDelta，缺项即为 0，不在界面重算）
+    function formatBattleLedgerLine(resourceDeltas, moraleDelta) {
+        const fmt = (v) => { const n = Math.round(Number(v) || 0); return n > 0 ? `+${n}` : String(n); };
+        return `本场结算：口粮 ${fmt(resourceDeltas?.food)}、废铁 ${fmt(resourceDeltas?.scrap)}、士气 ${fmt(moraleDelta)}`;
+    }
+
+    function formatLootText(loot) {
+        return Object.entries(loot || {})
+            .filter(([, v]) => Number(v) > 0)
+            .map(([k, v]) => `${OUTCOME_RES_LABEL[k] || k} +${formatNumber(v)}`)
+            .join('、');
+    }
+
     function buildThreatOutcomeModal(rec, actionLabel = '依托防线应对') {
         if (!rec) return null;
         const tier = rec.checkResult?.tier || 'clean_hold';
@@ -1355,6 +1373,7 @@ export function createCampPanel({
             raider_ambush: '掠夺者借夜色抵近营地外线，枪火与呐喊在掩体间来回炸响。',
         }[rec.archetype] || '这场压境风波终于落下帷幕。';
         const detailLines = [];
+        detailLines.push(formatBattleLedgerLine(rec.resourceDeltas, rec.moraleDelta));
         if (Array.isArray(rec.damagedLots) && rec.damagedLots.length > 0) {
             detailLines.push(`受损设施：${rec.damagedLots.map((d) => `${d.label || d.lotId}（完好度 ${d.durability}%）`).join('、')}`);
         } else {
@@ -1396,7 +1415,8 @@ export function createCampPanel({
             : (outcome === 'contested'
                 ? { badge: '险守防线', tone: 'accent', text: `守卫者与「${raid.title || '来袭之敌'}」在墙外苦战一场，总算保住了营地核心，但消耗了不少修缮料材。` }
                 : { badge: '防线被破', tone: 'bad', text: `「${raid.title || '来袭之敌'}」冲破外围掩体掠走了一批物资，营地付出了惨痛代价。` });
-        const detailLines = [];
+        const isFought = raid.mode === 'fight-in-person';
+        const detailLines = [formatBattleLedgerLine(raid.resourceDeltas, raid.moraleDelta)];
         if (Array.isArray(raid.wounds) && raid.wounds.length > 0) {
             detailLines.push(`负伤守卫：${raid.wounds.map((w) => w.name || w.survivorId).join('、')}`);
         }
@@ -1409,7 +1429,7 @@ export function createCampPanel({
             title: raid.title || '营地袭防战报',
             badgeLabel: meta.badge,
             badgeTone: meta.tone,
-            subtitle: '依托防线迎击',
+            subtitle: isFought ? '亲自迎战' : '依托防线迎击',
             imageUrl: art.url,
             imagePosition: art.focalPos,
             outcomeText: meta.text,
@@ -3422,7 +3442,8 @@ export function createCampPanel({
                                 }
                             }
                         }
-                        if (companionDeaths.length > 0 && !lastView.preview?.camp?.gameOver) {
+                        // 同日减员与 GAME OVER 并存时也先发讣告：讣告 → 黎明简报 → GAME OVER 由 renderCurrentView 串行呈现
+                        if (companionDeaths.length > 0) {
                             activeDeathFarewell = {
                                 day: nextDay,
                                 campName: lastView.preview?.camp?.name || '避难所',
@@ -4009,7 +4030,14 @@ export function createCampPanel({
         const pendingRaids = listPendingRaids(view.preview);
 
         const raidBlock = pendingRaids.length
-            ? pendingRaids.map((raid) => `
+            ? pendingRaids.map((raid) => {
+                // 防线迎击预测与结算同源：直接调用 previewRaidAutoDefense，界面不重算阈值
+                const pv = previewRaidAutoDefense(view.preview, view.config, raid.id);
+                const pvShort = { repelled: '击退', contested: '险守', breached: '被破' }[pv?.outcome] || '';
+                const autoNote = pv?.ok
+                    ? `防线迎击：不进战斗，按当前防御 ${formatNumber(pv.defense)} 对威胁 ${formatNumber(pv.strength)}${pv.weaken ? `（情报已削弱 ${pv.weaken}）` : ''}直接结算，预测「${pvShort}」。`
+                    : '';
+                return `
               <div class="igs-camp-section" data-camp-raid-id="${escapeHtml(raid.id)}">
                 <div class="igs-camp-section-head">
                   <div class="igs-camp-section-title">
@@ -4023,8 +4051,11 @@ export function createCampPanel({
                   <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="raid-fight" data-raid-id="${escapeHtml(raid.id)}" data-combat-id="${escapeHtml(raid.combatId)}">亲自迎战</button>
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="raid-auto" data-raid-id="${escapeHtml(raid.id)}">防线迎击</button>
                 </div>
+                <div class="igs-camp-reason">亲自迎战：主角带队进入卡牌战斗，胜负决定战利品与士气。</div>
+                ${autoNote ? `<div class="igs-camp-reason" data-raid-auto-forecast="${escapeHtml(pv.outcome)}">${escapeHtml(autoNote)}</div>` : ''}
               </div>
-            `).join('')
+            `;
+            }).join('')
             : '';
 
         const activeIncidents = (camp.incidents || []).filter((inc) => inc && inc.status === 'active');
@@ -6066,14 +6097,31 @@ export function createCampPanel({
             ? `<div class="igs-daily-sub-alert">物资短缺：${shortages.map((s) => `${escapeHtml(resNameMap.get(s.resource) || s.resource)}（缺口 ${formatNumber(s.deficit)}）`).join('、')}</div>`
             : '';
 
+        // 优先读 day-settle 的按人汇总 injury.byMember（final 为结算后 member.injury）；
+        // 旧报告无 byMember 时按 worsened 逐条归并，final 取该成员最后一条 total 快照。
+        const injuryReasonText = { shortage: '断供', burnout: '过劳', heal: '疗伤' };
+        const injuryRows = Array.isArray(r.injury?.byMember)
+            ? r.injury.byMember
+            : [...(r.injury?.worsened || []).reduce((map, w) => {
+                const row = map.get(w.survivorId) || { survivorId: w.survivorId, name: w.name, parts: [], final: 0, dead: false };
+                row.parts.push({ reason: w.reason, added: w.added });
+                row.final = Number(w.total) || 0;
+                row.dead = deaths.some((d) => d?.survivorId === w.survivorId);
+                map.set(w.survivorId, row);
+                return map;
+            }, new Map()).values()];
+        const injuryRowIds = new Set(injuryRows.map((row) => row.survivorId));
         const injuryLines = [];
-        for (const w of r.injury?.worsened || []) {
-            const name = w.name || byId[w.survivorId]?.name || w.survivorId;
-            const tier = describeInjuryTier(w.total);
-            const why = w.reason === 'burnout' ? '过劳透支' : '断供衰竭';
-            injuryLines.push(`<li data-tone="bad"><strong>${escapeHtml(name)}</strong> ${why} 伤势 +${w.added}% → ${escapeHtml(tier.label || '伤势')} ${w.total}%</li>`);
+        for (const row of injuryRows) {
+            const name = row.name || byId[row.survivorId]?.name || row.survivorId;
+            const tier = describeInjuryTier(row.final);
+            const partsText = (row.parts || [])
+                .map((p) => `${injuryReasonText[p.reason] || '其他'} ${Number(p.added) > 0 ? `+${p.added}` : p.added}%`)
+                .join('、');
+            injuryLines.push(`<li data-tone="bad" data-injury-member="${escapeHtml(row.survivorId)}"><strong>${escapeHtml(name)}</strong> 伤势 ${escapeHtml(tier.label || '伤势')} ${Number(row.final) || 0}%${row.dead ? ' · 已身亡' : ''}（今日 ${escapeHtml(partsText)}）</li>`);
         }
         for (const h of r.injury?.healed || []) {
+            if (injuryRowIds.has(h.survivorId)) continue;
             const name = h.name || byId[h.survivorId]?.name || h.survivorId;
             injuryLines.push(`<li data-tone="good"><strong>${escapeHtml(name)}</strong> 疗伤恢复 -${h.recovered}%（剩余 ${h.remaining}%）${h.curedWound ? ` · 治愈「${escapeHtml(h.curedWound)}」` : ''}</li>`);
         }
@@ -6128,7 +6176,7 @@ export function createCampPanel({
                 </section>
                 <section class="igs-daily-sec">
                   <h4>伤势与体精变化</h4>
-                  ${injuryLines.length ? `<ul class="igs-daily-list">${injuryLines.join('')}</ul>` : '<span class="igs-daily-muted">全员伤势与状态无恶化</span>'}
+                  ${injuryLines.length ? `<ul class="igs-daily-list">${injuryLines.join('')}</ul>` : '<span class="igs-daily-muted">今日无人伤势恶化</span>'}
                 </section>
                 ${eventLines.length ? `
                   <section class="igs-daily-sec">
@@ -6186,6 +6234,33 @@ export function createCampPanel({
         const builtCount = Object.values(camp.lots || {}).filter((l) => l && l.building).length;
         const deathsCount = Math.max(1, Number(camp.deaths) || 1);
         const goKind = go.reason === 'shortage' ? 'shortage' : 'burnout';
+        // 死因复盘只取 dayReports：最后一份报告给出关键扣减；连续断供天数按报告尾部连续出现口粮/净水短缺的份数计
+        // （dayReports 由重放从开局逐日推入、从不截断，与 day-settle 的 consecutiveStarvationDays 同口径；没有报告时写「未知」）。
+        const reports = Array.isArray(view.preview.dayReports) ? view.preview.dayReports : [];
+        const lastReport = reports.find((rp) => Number(rp?.nextDay) === Number(go.day)) || reports[reports.length - 1] || null;
+        const isSevereShortage = (rp) => (rp?.consume?.shortages || []).some((s) => s.resource === 'food' || s.resource === 'water');
+        let starveStreak = 0;
+        for (let i = reports.indexOf(lastReport); i >= 0 && isSevereShortage(reports[i]); i -= 1) starveStreak += 1;
+        const causeText = {
+            shortage: '持续断粮缺水，衰竭倒下',
+            burnout: '长期体力精力透支，过劳倒下',
+            'starvation-and-exhaustion': '断供与过劳并发，伤势累积致死',
+            'burnout-or-wounds': '重伤与过劳累积致死',
+        }[go.reason] || '未知';
+        const leadRow = (lastReport?.injury?.byMember || []).find((row) => row?.survivorId === 'lead') || null;
+        const reasonText = { shortage: '断供', burnout: '过劳', heal: '疗伤' };
+        const lastBits = [];
+        if (leadRow) {
+            lastBits.push(`${leadRow.name || '营长'}伤势 ${(leadRow.parts || []).map((p) => `${reasonText[p.reason] || '其他'} ${Number(p.added) > 0 ? `+${p.added}` : p.added}%`).join('、')} → ${Number(leadRow.final) || 0}%`);
+        }
+        for (const [k, v] of Object.entries(lastReport?.resourceDeltas || {})) {
+            if (Number(v) < 0) lastBits.push(`${OUTCOME_RES_LABEL[k] || k} ${formatNumber(v)}`);
+        }
+        const reviewLines = [
+            `死因：${causeText}`,
+            `连续断供：${lastReport ? `${starveStreak} 天` : '未知'}`,
+            `最后一次跨日${lastReport ? `（第 ${lastReport.settledDay} → ${lastReport.nextDay} 天）` : ''}关键扣减：${lastBits.length ? lastBits.join('；') : '未知'}`,
+        ];
         return `
           <div class="igs-camp-interact-backdrop igs-gameover-backdrop" data-camp-gameover-modal="1">
             <div class="igs-camp-outcome-modal igs-gameover-modal" data-tone="bad" role="dialog" aria-label="营地陷落">
@@ -6200,6 +6275,9 @@ export function createCampPanel({
               </div>
               <div class="igs-gameover-body">
                 <p>${escapeHtml(go.summary || go.reason || '连日透支与重创终于压垮了最后一根稻草，营地无人再能主持大局。')}</p>
+                <ul class="igs-daily-list" data-gameover-review="1">
+                  ${reviewLines.map((l) => `<li data-tone="bad">${escapeHtml(l)}</li>`).join('')}
+                </ul>
                 <div class="igs-camp-outcome-chips">
                   <span class="igs-camp-tag" data-tone="accent">坚持 ${day} 天</span>
                   <span class="igs-camp-tag">建成设施 ${builtCount} 座</span>
@@ -6500,9 +6578,10 @@ export function createCampPanel({
         const fullMoonModalHtml = renderFullMoonModalHtml(lastView);
         const clueNoticeModalHtml = renderClueNoticeModalHtml();
         const storyArchiveModalHtml = renderStoryArchiveModalHtml(lastView);
-        const dailySettleModalHtml = renderDailySettleModalHtml(lastView);
+        // 跨日弹层串行：阵亡讣告 → 黎明简报 → GAME OVER，同一时刻只渲染最前一层，关闭后才轮到下一层
         const deathFarewellModalHtml = renderDeathFarewellModalHtml();
-        const gameOverModalHtml = renderGameOverModalHtml(lastView);
+        const dailySettleModalHtml = deathFarewellModalHtml ? '' : renderDailySettleModalHtml(lastView);
+        const gameOverModalHtml = (deathFarewellModalHtml || dailySettleModalHtml) ? '' : renderGameOverModalHtml(lastView);
         const edictDockLabelMap = {
             standard: '常规',
             overtime: '加班',
