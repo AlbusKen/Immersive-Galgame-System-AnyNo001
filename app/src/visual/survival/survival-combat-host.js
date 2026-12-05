@@ -60,7 +60,7 @@ const HOST_WRAPPER_CSS = `
   transform: translateX(-50%);
   font-size: 11px;
   letter-spacing: 0.08em;
-  color: rgba(235, 226, 206, 0.56);
+  color: rgba(214, 224, 238, 0.56);
   pointer-events: none;
   white-space: nowrap;
 }

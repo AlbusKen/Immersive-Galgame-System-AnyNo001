@@ -19,7 +19,10 @@ const CAMP_ART_FILES = Object.freeze({
     zoneSubstationDesk: new URL('../../../assets/survival-camp/zone-substation-desk.webp', import.meta.url).href,
     terrain: new URL('../../../assets/survival-camp/terrain-map.webp', import.meta.url).href,
 
-    // 定制 UI 质感与主视觉栅格素材（冷枪铁面板底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
+    // 定制 UI 质感与主视觉栅格素材（冷灰厚涂油画画布/笔触材质 / 冷枪铁底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
+    uiOilCanvasDark: new URL('../../../assets/survival-camp/ui-oil-canvas-dark.webp', import.meta.url).href,
+    uiOilSurfaceCard: new URL('../../../assets/survival-camp/ui-oil-surface-card.webp', import.meta.url).href,
+    uiOilBrushLight: new URL('../../../assets/survival-camp/ui-oil-brush-light.webp', import.meta.url).href,
     uiTexGunmetal: new URL('../../../assets/survival-camp/ui-tex-gunmetal.webp', import.meta.url).href,
     uiCrestShelter: new URL('../../../assets/survival-camp/ui-crest-shelter.webp', import.meta.url).href,
     uiPortraitBackdrop: new URL('../../../assets/survival-camp/ui-portrait-backdrop.webp', import.meta.url).href,
@@ -140,6 +143,18 @@ export function getLockedPadIsoUrl() {
 
 export function getUiMetalTexUrl() {
     return CAMP_ART_FILES.uiTexGunmetal;
+}
+
+export function getUiOilCanvasDarkUrl() {
+    return CAMP_ART_FILES.uiOilCanvasDark;
+}
+
+export function getUiOilSurfaceCardUrl() {
+    return CAMP_ART_FILES.uiOilSurfaceCard;
+}
+
+export function getUiOilBrushLightUrl() {
+    return CAMP_ART_FILES.uiOilBrushLight;
 }
 
 export function getShelterCrestUrl() {

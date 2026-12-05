@@ -2,7 +2,7 @@
 // 入口卡在阅读器层（#igs-combat-entry，data-combat-skin），其余在面板根（data-igs-combat-skin），共用同一组变量：
 // --ce-bg 底色、--ce-ink 主字、--ce-acc 强调色、--ce-on 强调色上的字色、--ce-font 字体、--ce-r 卡片圆角、--ce-br 按钮圆角、--ce-flash 入场白闪色。
 const SANS = '"Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif';
-const INITIAL = Object.freeze({ bg: '#1c1c1e', ink: '#f4f2ec', acc: '#f2d49b', on: '#1c1c1e', font: SANS, r: '6px', br: '4px', flash: '#ffffff' });
+const INITIAL = Object.freeze({ bg: '#16191f', ink: '#e8edf4', acc: '#dce5f2', on: '#14181e', font: SANS, r: '6px', br: '4px', flash: '#ffffff' });
 const VAR_RULES = `#igs-combat-entry[data-combat-skin="initial"],#igs-combat-resume[data-combat-skin="initial"],#igs-combat-launch[data-combat-skin="initial"],#igs-combat-panel[data-igs-combat-skin="initial"]{--ce-bg:${INITIAL.bg};--ce-ink:${INITIAL.ink};--ce-acc:${INITIAL.acc};--ce-on:${INITIAL.on};--ce-font:${INITIAL.font};--ce-r:${INITIAL.r};--ce-br:${INITIAL.br};--ce-flash:${INITIAL.flash};}`;
 
 const P = '#igs-combat-panel';

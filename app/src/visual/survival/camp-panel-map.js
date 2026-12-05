@@ -614,7 +614,7 @@ export function renderRingMapHtml({
                     class="igs-iso-exp-cmd-btn"
                     data-camp-action="command-expedition"
                     data-exp-id="${escapeHtml(exp.expId)}"
-                    ${hasEncounter ? 'style="border-color:rgba(223,106,84,0.92);background:linear-gradient(135deg,rgba(128,36,24,0.95),rgba(58,20,16,0.95));color:#ffe4dc;"' : ''}
+                    ${hasEncounter ? 'style="background:linear-gradient(135deg,rgba(148,38,44,0.95),rgba(72,20,26,0.95));color:#ffe4e6;box-shadow:0 8px 22px rgba(0,0,0,0.52),0 0 16px rgba(224,102,102,0.42);"' : ''}
                   >
                     <span class="igs-iso-exp-pulse" ${hasEncounter ? 'style="background:#ff7661;"' : ''} aria-hidden="true"></span>
                     <span>${hasEncounter ? '⚔ 剧情遭遇 · 进入现场' : '⚡ 小队需要指挥 · 进入决策 →'} · ${escapeHtml(exp.destName)}${escapeHtml(elapsedTag)}</span>

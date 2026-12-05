@@ -299,12 +299,17 @@ export function formatRecruitSupplyImpact(camp, config, difficultyId = null) {
     const waterAmt = Number(camp?.resources?.water) || 0;
     const foodDaysAfter = estimateSupplyDaysLeft(foodAmt, afterFoodNet, nextMembers);
     const waterDaysAfter = estimateSupplyDaysLeft(waterAmt, afterWaterNet, nextMembers);
+    const fmtDaysWarn = (label, days) => {
+        if (days <= 0) return `${label}已断供`;
+        if (days < 1) return `${label}不足1天`;
+        return `${label}仅够约${formatNumber(round1(days))}天`;
+    };
     const warnParts = [];
     if (Number.isFinite(foodDaysAfter) && foodDaysAfter < 3) {
-        warnParts.push(foodDaysAfter <= 0 ? '口粮已断供' : `口粮仅够约${foodDaysAfter}天`);
+        warnParts.push(fmtDaysWarn('口粮', foodDaysAfter));
     }
     if (Number.isFinite(waterDaysAfter) && waterDaysAfter < 3) {
-        warnParts.push(waterDaysAfter <= 0 ? '净水已断供' : `净水仅够约${waterDaysAfter}天`);
+        warnParts.push(fmtDaysWarn('净水', waterDaysAfter));
     }
     const shortText = `入营将增日耗：口粮 +${formatNumber(foodAdd)}/日 · 净水 +${formatNumber(waterAdd)}/日（招后日净 粮${fmtSign(afterFoodNet)} / 水${fmtSign(afterWaterNet)}${warnParts.length ? ` · ⚠ ${warnParts.join('、')}` : ''}）`;
     const detailText = `日耗增 口粮+${formatNumber(foodAdd)} / 净水+${formatNumber(waterAdd)} · 招后日净 粮${fmtSign(afterFoodNet)}/水${fmtSign(afterWaterNet)}${warnParts.length ? `（${warnParts.join('、')}）` : ''}`;
@@ -3644,7 +3649,7 @@ export function createCampPanel({
                   </div>
                 </div>
                 <div class="igs-work-row">
-                  <div style="display:flex;justify-content:space-between;font-size:11.5px;color:${activeWorkers.length > 0 ? '#eeeae0' : '#f3c474'};">
+                  <div style="display:flex;justify-content:space-between;font-size:11.5px;color:${activeWorkers.length > 0 ? '#e8edf5' : '#9cc6ee'};">
                     <span>${activeWorkers.length > 0 ? '工程进度' : '尚未派工'}</span>
                     <span data-live-job-rem="build:${escapeHtml(lot.id)}">${escapeHtml(buildRemText)}</span>
                   </div>
@@ -3760,7 +3765,7 @@ export function createCampPanel({
             const repRunning = (camp.workQueue || []).some((j) => j && j.status === 'running' && j.kind === 'repair' && j.targetId === lot.id);
             const durabilityBlock = `
               <div class="igs-work-row" style="flex-direction:row;justify-content:space-between;align-items:center;gap:8px;">
-                <span style="font-size:11.5px;color:${curDur < 50 ? '#ff9c90' : (curDur < 85 ? '#f3c474' : '#b8e0c2')};">
+                <span style="font-size:11.5px;color:${curDur < 50 ? '#ff9c9e' : (curDur < 85 ? '#a6c6f0' : '#8edba8')};">
                   设施耐久 <strong>${curDur}%</strong>${curDur < 40 ? '（受损减产）' : ''}
                 </span>
                 ${curDur < 98
@@ -3863,7 +3868,7 @@ export function createCampPanel({
             blocks.push(`
               <div class="igs-camp-section">
                 ${lotHeader}
-                <div class="igs-camp-kv-row" style="margin-bottom:6px;padding:6px 8px;border-left:2px solid #df9b52;background:rgba(223,155,82,0.08);">
+                <div class="igs-camp-kv-row" style="margin-bottom:6px;padding:6px 10px;border-radius:6px;background:rgba(122,174,224,0.12);">
                   <span class="igs-camp-tag" data-tone="accent">${escapeHtml(biomeRule.label)}</span>
                   ${(biomeRule.traitBadges || []).map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}
                 </div>
@@ -4127,7 +4132,7 @@ export function createCampPanel({
                       <span class="igs-camp-section-title">${escapeHtml(exp.destName)} · ${escapeHtml(names)}</span>
                       <span class="igs-camp-tag" data-tone="${uiSt.needsCommand || hasStoryEncounter ? 'good' : 'accent'}">${exp.mode === 'led' ? `${hasStoryEncounter ? '剧情遭遇' : (uiSt.needsCommand ? '需要指挥' : '带队探险中')}${elapsedHours > 0 ? ` · 已离营 ${elapsedHours}h` : ''}` : `外派中${prog ? ` ${prog.pct}%` : ''}`}</span>
                     </div>
-                    ${exp.questTitle ? `<div class="igs-camp-reason" style="color:#f0cf92;">★ 任务目标：${escapeHtml(exp.questTitle)}${exp.victimName ? `（${escapeHtml(exp.victimName)}）` : ''}</div>` : ''}
+                    ${exp.questTitle ? `<div class="igs-camp-reason" style="color:#a8cef2;">★ 任务目标：${escapeHtml(exp.questTitle)}${exp.victimName ? `（${escapeHtml(exp.victimName)}）` : ''}</div>` : ''}
                     ${exp.mode === 'led' ? `
                       <div class="igs-camp-kv-row">
                         <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(exp.expId)}">${hasStoryEncounter ? '⚔ 剧情遭遇 →' : (uiSt.needsCommand ? '⚡ 需要指挥 →' : '进入现场 →')}</button>
@@ -4788,7 +4793,7 @@ export function createCampPanel({
                 ${storyBody}
                 ${choiceButtonsHtml}
                 ${customRowHtml}
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(238,234,224,0.12);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px;margin-top:4px;">
                   <div style="display:flex;gap:8px;">
                     <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
                     <button type="button" class="igs-camp-btn" data-variant="${ev.kind === 'npc_visit' ? '' : 'danger'}" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">${ev.kind === 'npc_visit' ? '改日再聊' : '不管了'}</button>
@@ -4866,7 +4871,7 @@ export function createCampPanel({
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="dismiss-full-moon">× 关闭</button>
               </div>
               <div style="padding:18px;display:flex;flex-direction:column;gap:14px;">
-                <div style="font-size:14px;line-height:1.7;color:#eeeae0;">
+                <div style="font-size:14px;line-height:1.7;color:#e8edf5;">
                   据点「<strong>${escapeHtml(view.preview.camp?.name || '避难所')}</strong>」成功扛住了铁锈帮满月总攻！第二幕无尽求生已自动开启，此后每 14 天将迎来更强外荒原大潮。
                 </div>
                 <div class="igs-camp-fullmoon-stats">
@@ -5128,7 +5133,7 @@ export function createCampPanel({
             return `
               <div class="igs-threat-drawer">
                 <div class="igs-threat-card">
-                  <div style="font-size:12px;color:#c8bfb1;">此区域眼下尚无建成设施。</div>
+                  <div style="font-size:12px;color:#aebbc9;">此区域眼下尚无建成设施。</div>
                 </div>
               </div>
             `;
@@ -5184,11 +5189,11 @@ export function createCampPanel({
             return `
               <div class="igs-threat-card igs-oil-use-card" data-adv="${act.running ? 'advantage' : (act.exhausted ? '' : 'advantage')}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                  <strong style="font-size:13px;color:#f4ead6;">${escapeHtml(act.label)}</strong>
-                  <span style="font-size:10.5px;color:#b8aa92;">${escapeHtml(durText)}</span>
+                  <strong style="font-size:13px;color:#edf2f8;">${escapeHtml(act.label)}</strong>
+                  <span style="font-size:10.5px;color:#93a2b5;">${escapeHtml(durText)}</span>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span style="font-size:11.5px;color:#b8afa0;line-height:1.45;flex:1 1 160px;">${escapeHtml(act.desc)}</span>
+                  <span style="font-size:11.5px;color:#a5b2c4;line-height:1.45;flex:1 1 160px;">${escapeHtml(act.desc)}</span>
                   <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;flex-shrink:0;">
                     ${act.checkPreview ? `<span class="igs-camp-tag" data-tone="${escapeHtml(act.checkPreview.graspTone)}">${escapeHtml(act.checkPreview.badgeText)}</span>` : ''}
                     <span class="igs-camp-tag" data-tone="${isDisabled ? '' : 'accent'}">${escapeHtml(act.effectTag)}</span>
@@ -5196,7 +5201,7 @@ export function createCampPanel({
                 </div>
                 ${act.running && act.runningJobId ? `
                   <div class="igs-work-row" style="margin-top:2px;">
-                    <div style="display:flex;justify-content:space-between;font-size:11px;color:#f3c474;">
+                    <div style="display:flex;justify-content:space-between;font-size:11px;color:#a8cef2;">
                       <span>▶ 处理中</span>
                       <span data-live-job-rem="${escapeHtml(act.runningJobId)}">${livePct}% · 现实剩余 ${escapeHtml(liveRem)}</span>
                     </div>
@@ -5229,7 +5234,7 @@ export function createCampPanel({
                 return `
                   <div class="igs-threat-card">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                      <strong style="font-size:12.5px;color:#eeeae0;">${escapeHtml(rec.name)}</strong>
+                      <strong style="font-size:12.5px;color:#e8edf5;">${escapeHtml(rec.name)}</strong>
                       <span class="igs-camp-tag">${escapeHtml(rec.shortTag || '战备')}</span>
                     </div>
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -5247,13 +5252,13 @@ export function createCampPanel({
             `;
         }
 
-        const durColor = useView.durability < 50 ? '#ef7f6e' : (useView.durability < 85 ? '#e8bc6e' : '#96cba2');
+        const durColor = useView.durability < 50 ? '#ef7f86' : (useView.durability < 85 ? '#a6c6f0' : '#8edba8');
         return `
           <div class="igs-threat-drawer igs-oil-use-drawer">
             <div class="igs-camp-feature-banner">
               ${buildingArtImg(lot.building.buildingId, useView.bDef?.category, 66, 'igs-camp-card-art', useView.level)}
               <div class="igs-camp-feature-info">
-                <div style="font-family:var(--igs-serif,serif);font-size:15px;font-weight:700;color:#f4ead6;">${escapeHtml(bName)} · Lv.${useView.level}</div>
+                <div style="font-family:var(--igs-serif,serif);font-size:15px;font-weight:700;color:#edf2f8;">${escapeHtml(bName)} · Lv.${useView.level}</div>
                 <div class="igs-camp-kv-row" style="margin-top:4px;">
                   <span class="igs-camp-tag" style="color:${durColor};">完好度 ${useView.durability}%</span>
                   ${lot.project ? `<span class="igs-camp-tag" data-tone="accent">扩建施工中</span>` : ''}
@@ -5289,10 +5294,10 @@ export function createCampPanel({
             return `
               <div class="igs-threat-card" data-adv="${isCur ? 'advantage' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                  <strong style="font-size:12.5px;color:#eeeae0;">${escapeHtml(z.name)}</strong>
-                  <span style="font-size:10.5px;color:#a89f90;">${builtCount}/${lotsInZone.length} 营位</span>
+                  <strong style="font-size:12.5px;color:#e8edf5;">${escapeHtml(z.name)}</strong>
+                  <span style="font-size:10.5px;color:#93a2b5;">${builtCount}/${lotsInZone.length} 营位</span>
                 </div>
-                <div style="font-size:11px;color:#9d9589;">${escapeHtml(z.description || '')}</div>
+                <div style="font-size:11px;color:#8e9bad;">${escapeHtml(z.description || '')}</div>
                 <div style="display:flex;justify-content:flex-end;">
                   <button type="button" class="igs-camp-btn" data-size="sm" data-variant="${isCur ? 'primary' : ''}" data-camp-action="switch-zone" data-zone-id="${escapeHtml(z.id)}" ${isCur ? 'disabled' : ''}>${isCur ? '当前所在' : '前往'}</button>
                 </div>
@@ -5306,10 +5311,10 @@ export function createCampPanel({
                 return `
                   <div class="igs-threat-card">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                      <strong style="font-size:12.5px;color:#f2dfbc;">${escapeHtml(f.arrow)} ${escapeHtml(f.name)}</strong>
+                      <strong style="font-size:12.5px;color:#dce8f6;">${escapeHtml(f.arrow)} ${escapeHtml(f.name)}</strong>
                       <span class="igs-camp-tag">自「${escapeHtml(f.parentZoneName)}」</span>
                     </div>
-                    <div style="font-size:11px;color:#9d9589;">${escapeHtml(f.description || '')}</div>
+                    <div style="font-size:11px;color:#8e9bad;">${escapeHtml(f.description || '')}</div>
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                       <div class="igs-camp-kv-row">${costHtml}</div>
                       <button
@@ -5329,7 +5334,7 @@ export function createCampPanel({
                   </div>
                 `;
             }).join('')
-            : '<div class="igs-threat-card"><span style="font-size:11.5px;color:#9a9184;">周边均已贯通。</span></div>';
+            : '<div class="igs-threat-card"><span style="font-size:11.5px;color:#8e9bad;">周边均已贯通。</span></div>';
 
         return `
           <div class="igs-threat-drawer">
@@ -5371,10 +5376,10 @@ export function createCampPanel({
                 return `
                   <div class="igs-threat-card" data-adv="${isRescue ? 'disadvantage' : ''}">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                      <strong style="font-size:13px;color:#f4e6cb;">${escapeHtml(q.title)}</strong>
+                      <strong style="font-size:13px;color:#edf2f8;">${escapeHtml(q.title)}</strong>
                       <span class="igs-camp-tag" data-tone="${q.remainDays <= 1 ? 'bad' : 'accent'}">剩 ${q.remainDays} 天</span>
                     </div>
-                    <div style="font-size:11.5px;color:#c9bfb0;line-height:1.5;">${escapeHtml(q.summary)}</div>
+                    <div style="font-size:11.5px;color:#b2bfd0;line-height:1.5;">${escapeHtml(q.summary)}</div>
                     ${cluesHtml ? `<div class="igs-quest-clues-box">${cluesHtml}</div>` : ''}
                     ${isRescue ? `
                       <div class="igs-quest-next-box" data-urgent="1">
@@ -5396,7 +5401,7 @@ export function createCampPanel({
             }).join('')
             : `
               <div class="igs-threat-card">
-                <div style="font-size:12px;color:#c8bfb1;line-height:1.5;">营地眼下暂未挂起追查案件。若察觉异状，可立刻派人摸排起底。</div>
+                <div style="font-size:12px;color:#aebbc9;line-height:1.5;">营地眼下暂未挂起追查案件。若察觉异状，可立刻派人摸排起底。</div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
                   <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="faint_radio_sos">追踪求救电波</button>
                   <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="quest-start-case" data-archetype-id="predator_blood_trail">追查夜袭血迹</button>
@@ -5414,10 +5419,10 @@ export function createCampPanel({
               ${completedList.map((h) => `
                 <div class="igs-threat-card">
                   <div style="display:flex;justify-content:space-between;align-items:center;">
-                    <strong style="font-size:12px;color:#d8cfc0;">${escapeHtml(h.title)}</strong>
+                    <strong style="font-size:12px;color:#ccd6e4;">${escapeHtml(h.title)}</strong>
                     <span class="igs-camp-tag" data-tone="${h.status === 'resolved_good' ? 'good' : 'bad'}">${h.status === 'resolved_good' ? '圆满' : '受挫'}</span>
                   </div>
-                  <div style="font-size:11px;color:#9a9184;">${escapeHtml(h.resolutionNote || '')}</div>
+                  <div style="font-size:11px;color:#8e9bad;">${escapeHtml(h.resolutionNote || '')}</div>
                 </div>
               `).join('')}
             `
@@ -5450,12 +5455,12 @@ export function createCampPanel({
             return `
               <div class="igs-threat-card" data-adv="${isSel || ripe ? 'advantage' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                  <strong style="font-size:12.5px;color:#eeeae0;">${escapeHtml(bed.label)} · ${escapeHtml(def ? def.name : '空畦')}</strong>
-                  <span style="font-size:10.5px;color:${ripe ? '#e6c57a' : '#a89f90'};">${def ? (ripe ? '已成熟' : `${pct}% · 湿 ${bed.moisture}%`) : '待播种'}</span>
+                  <strong style="font-size:12.5px;color:#e8edf5;">${escapeHtml(bed.label)} · ${escapeHtml(def ? def.name : '空畦')}</strong>
+                  <span style="font-size:10.5px;color:${ripe ? '#8edba8' : '#93a2b5'};">${def ? (ripe ? '已成熟' : `${pct}% · 湿 ${bed.moisture}%`) : '待播种'}</span>
                 </div>
                 ${def ? `
                   <div class="igs-work-bar-track"><div class="igs-work-bar-fill" style="width:${pct}%"></div></div>
-                  <div style="font-size:11px;color:#a59c8e;">长势 ${bed.health}%${bed.fertilized ? ' · 已施粪肥' : ''}${bed.tarpCovered ? ' · 防酸棚已盖' : ' · 露天易受酸雨'}</div>
+                  <div style="font-size:11px;color:#95a4b8;">长势 ${bed.health}%${bed.fertilized ? ' · 已施粪肥' : ''}${bed.tarpCovered ? ' · 防酸棚已盖' : ' · 露天易受酸雨'}</div>
                   <div style="display:flex;gap:5px;flex-wrap:wrap;">
                     ${ripe ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="homestead-act" data-hs-action="harvest-crop" data-target-id="${escapeHtml(bed.id)}">收获</button>` : ''}
                     <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="water" data-target-id="${escapeHtml(bed.id)}">浇水 (水1)</button>
@@ -5481,11 +5486,11 @@ export function createCampPanel({
             return `
               <div class="igs-threat-card" data-adv="${isSel || pen.readyHarvest ? 'advantage' : (pen.sick ? 'disadvantage' : '')}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                  <strong style="font-size:12.5px;color:#eeeae0;">${escapeHtml(pen.label)}${hasStock ? ` · ${escapeHtml(def.name)} ×${pen.count}` : ' · 空栏'}</strong>
-                  <span style="font-size:10.5px;color:${pen.sick ? '#e2745e' : '#a89f90'};">${hasStock ? (pen.sick ? '疫病告警' : `洁净 ${pen.hygiene}%`) : '待引种'}</span>
+                  <strong style="font-size:12.5px;color:#e8edf5;">${escapeHtml(pen.label)}${hasStock ? ` · ${escapeHtml(def.name)} ×${pen.count}` : ' · 空栏'}</strong>
+                  <span style="font-size:10.5px;color:${pen.sick ? '#ef7f86' : '#93a2b5'};">${hasStock ? (pen.sick ? '疫病告警' : `洁净 ${pen.hygiene}%`) : '待引种'}</span>
                 </div>
                 ${hasStock ? `
-                  <div style="font-size:11px;color:#a59c8e;">${pen.fed ? '已投喂' : '缺料待喂'}${pen.guarded ? ' · 防狼刺栅已固' : ' · 未固防狼栅'}</div>
+                  <div style="font-size:11px;color:#95a4b8;">${pen.fed ? '已投喂' : '缺料待喂'}${pen.guarded ? ' · 防狼刺栅已固' : ' · 未固防狼栅'}</div>
                   <div style="display:flex;gap:5px;flex-wrap:wrap;">
                     ${pen.readyHarvest ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="homestead-act" data-hs-action="harvest-pen" data-target-id="${escapeHtml(pen.id)}">收畜产</button>` : ''}
                     ${!pen.fed ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="homestead-act" data-hs-action="feed-pen" data-target-id="${escapeHtml(pen.id)}">投喂 (粮${def.dailyFeed})</button>` : ''}
@@ -5510,11 +5515,11 @@ export function createCampPanel({
               <span class="igs-camp-section-title">废土菜畦</span>
               <span class="igs-camp-tag">粪肥库存 ${hs.manureStock}</span>
             </div>
-            ${bedsHtml || '<div class="igs-threat-card"><span style="font-size:11.5px;color:#9a9184;">当前分区无垦殖菜畦。</span></div>'}
+            ${bedsHtml || '<div class="igs-threat-card"><span style="font-size:11.5px;color:#8e9bad;">当前分区无垦殖菜畦。</span></div>'}
             <div class="igs-camp-section-head" style="margin-top:8px;">
               <span class="igs-camp-section-title">废土畜棚</span>
             </div>
-            ${pensHtml || '<div class="igs-threat-card"><span style="font-size:11.5px;color:#9a9184;">当前分区无畜棚。</span></div>'}
+            ${pensHtml || '<div class="igs-threat-card"><span style="font-size:11.5px;color:#8e9bad;">当前分区无畜棚。</span></div>'}
           </div>
         `;
     }
@@ -5575,7 +5580,7 @@ export function createCampPanel({
             <div class="igs-story-archive-modal" role="dialog" aria-label="过往剧情目录">
               <div class="igs-story-archive-head">
                 <div style="display:flex;align-items:center;gap:8px;">
-                  <strong style="font-size:14.5px;color:#f4ead6;letter-spacing:0.08em;">过往剧情目录</strong>
+                  <strong style="font-size:14.5px;color:#edf2f8;letter-spacing:0.08em;">过往剧情目录</strong>
                   <span class="igs-camp-tag">共 ${turns.length} 幕</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
@@ -5643,10 +5648,10 @@ export function createCampPanel({
             return `
               <div class="igs-threat-card" data-adv="${isDeployed ? 'advantage' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                  <strong style="font-size:12.5px;color:#eeeae0;">${escapeHtml(def.name)}${isRec ? ' <span class="igs-camp-tag" data-tone="good">克制</span>' : ''}</strong>
-                  <span style="font-size:10.5px;color:#9e9587;">${durLabel}</span>
+                  <strong style="font-size:12.5px;color:#e8edf5;">${escapeHtml(def.name)}${isRec ? ' <span class="igs-camp-tag" data-tone="good">克制</span>' : ''}</strong>
+                  <span style="font-size:10.5px;color:#8e9bad;">${durLabel}</span>
                 </div>
-                <div style="font-size:11px;color:#bdb3a3;line-height:1.35;">${escapeHtml(def.shortTag)}</div>
+                <div style="font-size:11px;color:#a5b2c4;line-height:1.35;">${escapeHtml(def.shortTag)}</div>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                   <div style="display:flex;gap:4px;flex-wrap:wrap;">${renderCostPills(def.cost, camp.resources, resDefs)}</div>
                   <button
@@ -5668,18 +5673,18 @@ export function createCampPanel({
           <div style="display:flex;flex-direction:column;gap:10px;">
             <div class="igs-threat-card" data-adv="${readiness?.advantageMode || ''}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <strong style="font-size:13.5px;color:#eeeae0;">${threatHud ? escapeHtml(threatHud.displayTitle) : '防线平静'}</strong>
+                <strong style="font-size:13.5px;color:#e8edf5;">${threatHud ? escapeHtml(threatHud.displayTitle) : '防线平静'}</strong>
                 ${threatHud ? `<span class="igs-camp-tag" data-tone="${threatHud.arrived ? 'bad' : 'accent'}">线索 ${threatHud.intelLevel}/${threatHud.maxIntel}</span>` : ''}
               </div>
               ${threatHud ? `
-                <div style="font-size:11.5px;color:#cfc5b3;line-height:1.45;">${escapeHtml(threatHud.displaySubtitle)}</div>
+                <div style="font-size:11.5px;color:#b8c5d6;line-height:1.45;">${escapeHtml(threatHud.displaySubtitle)}</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;">
-                  <span style="color:#f3c474;" title="尾部为现实剩余时间，有作业进行时随现实流逝倒计时">${threatHud.arrived ? '⚡ 已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realRemainText || `现实剩余 ${threatHud.timing.realText}`)}`}</span>
-                  ${readiness ? `<span style="color:${readiness.advantageMode === 'advantage' ? '#8de0a8' : (readiness.advantageMode === 'disadvantage' ? '#ff9c90' : '#d6cbb8')};font-weight:700;">${escapeHtml(readiness.label)}</span>` : ''}
+                  <span style="color:#a8cef2;" title="尾部为现实剩余时间，有作业进行时随现实流逝倒计时">${threatHud.arrived ? '⚡ 已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realRemainText || `现实剩余 ${threatHud.timing.realText}`)}`}</span>
+                  ${readiness ? `<span style="color:${readiness.advantageMode === 'advantage' ? '#8de0a8' : (readiness.advantageMode === 'disadvantage' ? '#ff9c9e' : '#c6d2e2')};font-weight:700;">${escapeHtml(readiness.label)}</span>` : ''}
                 </div>
                 ${threatHud.cluesFound.length ? `
-                  <div style="display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid rgba(238,234,224,0.12);">
-                    ${threatHud.cluesFound.map((c) => `<div style="font-size:11px;color:#e6dcc8;">✦ ${escapeHtml(c.sourceName)}：${escapeHtml(c.text)}</div>`).join('')}
+                  <div style="display:flex;flex-direction:column;gap:4px;padding-top:6px;margin-top:2px;">
+                    ${threatHud.cluesFound.map((c) => `<div style="font-size:11px;color:#d6e0ee;">✦ ${escapeHtml(c.sourceName)}：${escapeHtml(c.text)}</div>`).join('')}
                   </div>
                 ` : ''}
                 ${threatHud.eliminatedLabels?.length ? `
@@ -5725,14 +5730,14 @@ export function createCampPanel({
 
             ${runningJobs.length ? `
               <div style="display:flex;flex-direction:column;gap:6px;">
-                <div style="font-size:11.5px;font-weight:700;color:#e8c488;">施工队列</div>
+                <div style="font-size:11.5px;font-weight:700;color:#a8cef2;">施工队列</div>
                 ${runningJobs.map((job) => {
                     const live = liveTaskMap.get(job.id);
                     const pct = live ? live.liveProgressPct : Math.round(((job.progressSlots || 0) / Math.max(0.05, job.durationSlots || 0.3)) * 100);
                     const remTxt = live ? live.liveRemainingText : formatDurationMmSs(((job.durationSlots || 0.3) - (job.progressSlots || 0)) * (dayMs / 4));
                     return `
                       <div class="igs-work-row">
-                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#eeeae0;">
+                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#e8edf5;">
                           <span>${escapeHtml(job.label)}</span>
                           <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · 现实剩余 ${escapeHtml(remTxt)}</span>
                         </div>
@@ -5750,7 +5755,7 @@ export function createCampPanel({
                     const repRunning = runningJobs.some((j) => j.kind === 'repair' && j.targetId === lot.id);
                     return `
                       <div class="igs-work-row" style="flex-direction:row;justify-content:space-between;align-items:center;">
-                        <span style="font-size:11.5px;color:#eeeae0;">${escapeHtml(lot.label || lot.id)} · ${Math.round(lot.durability)}%</span>
+                        <span style="font-size:11.5px;color:#e8edf5;">${escapeHtml(lot.label || lot.id)} · ${Math.round(lot.durability)}%</span>
                         <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${repRunning ? 'disabled' : ''}>${repRunning ? '抢修中' : '抢修 · 木3铁2'}</button>
                       </div>
                     `;
@@ -5758,7 +5763,7 @@ export function createCampPanel({
               </div>
             ` : ''}
 
-            <div style="font-size:11.5px;font-weight:700;color:#d6cbb8;margin-top:2px;">防务工事</div>
+            <div style="font-size:11.5px;font-weight:700;color:#c2cfe0;margin-top:2px;">防务工事</div>
             <div style="display:flex;flex-direction:column;gap:7px;">${prepCardsHtml}</div>
           </div>
         `;
@@ -5792,7 +5797,7 @@ export function createCampPanel({
           <div class="igs-camp-interact-figure" data-primary="1">
             ${url
                 ? `<img class="igs-camp-interact-portrait" src="${escapeHtml(url)}" alt="${escapeHtml(targetSurv.name)}" decoding="async" draggable="false">`
-                : `<div class="igs-camp-surv-portrait" style="display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:800;color:#ffe6b0;">${escapeHtml(String(targetSurv.name || '?').slice(0, 1))}</div>`}
+                : `<div class="igs-camp-surv-portrait" style="display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:800;color:#dce8f8;">${escapeHtml(String(targetSurv.name || '?').slice(0, 1))}</div>`}
             <span class="igs-camp-tag" data-tone="accent" style="margin-top:-10px;position:relative;z-index:2;">${escapeHtml(targetSurv.name)} · ${escapeHtml(targetSurv.roleTitle || '幸存者')}</span>
           </div>
         `;
