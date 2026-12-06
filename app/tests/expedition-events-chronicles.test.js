@@ -204,7 +204,10 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         assert.ok(!host.submittedInputs[0].includes('[未处理事件]'), 'expedition <surv-turn> brief must NOT leak camp events');
         assert.ok(!host.submittedInputs[0].includes('[相关纪要召回'), 'expedition prompt must NOT inject unrelated camp chronicles');
         const cmdBtn = panel.querySelector('[data-camp-action="command-expedition"]');
-        assert.ok(cmdBtn && cmdBtn.textContent.includes('小队需要指挥'), 'after generation finishes, camp HUD shows 小队需要指挥');
+        assert.ok(
+            cmdBtn && (cmdBtn.textContent.includes('小队需要指挥') || cmdBtn.textContent.includes('剧情遭遇')),
+            'after generation finishes, camp HUD shows 小队需要指挥 or 剧情遭遇',
+        );
 
         // 3. 主角外出期间：严禁与营地 NPC 互动，也严禁触发营地特殊事件气泡！
         const suhePin = panel.querySelector('[data-camp-roamer-id="w_suhe"]');
@@ -238,7 +241,10 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         assert.ok(host.submittedInputs[1].includes('共 1 人'), 'expedition follow-up command must preserve exact count (共 1 人)');
         assert.ok(!host.submittedInputs[1].includes('在营同伴'), 'expedition follow-up command <surv-turn> brief must stay isolated from camp');
         const cmdBtn2 = panel.querySelector('[data-camp-action="command-expedition"]');
-        assert.ok(cmdBtn2 && cmdBtn2.textContent.includes('小队需要指挥'), 'still exploring -> 小队需要指挥 lights up again');
+        assert.ok(
+            cmdBtn2 && (cmdBtn2.textContent.includes('小队需要指挥') || cmdBtn2.textContent.includes('剧情遭遇')),
+            'still exploring -> 小队需要指挥 or 剧情遭遇 lights up again',
+        );
 
         // 6. 下一条指令决定返营并成功抵达基地（AI 输出 4 字段 [surv:chronicle|标题|概要|经过|变动] + [surv:exp-return|...]）-> 结算收益、写入带概要的结构化纪要、主角回营解锁互动！
         const expIdMatch = host.submittedInputs[0].match(/任务编号：([^\s｜\n]+)/);

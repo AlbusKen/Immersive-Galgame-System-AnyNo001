@@ -357,25 +357,66 @@ export function createSurvivalCombatHost({
             onCommitReport: async (reportOp, summary) => {
                 const scope = typeof getScope === 'function' ? await getScope() : null;
                 if (draftsStore && typeof draftsStore.enqueueOp === 'function' && scope) {
+                    const committedIds = [];
+                    const rollbackEnqueued = async () => {
+                        if (typeof draftsStore.removeOp !== 'function') return;
+                        for (let i = committedIds.length - 1; i >= 0; i -= 1) {
+                            try {
+                                await draftsStore.removeOp(scope, committedIds[i]);
+                            } catch { /* ignore rollback error */ }
+                        }
+                    };
                     const enq = await draftsStore.enqueueOp(scope, reportOp, { source: 'survival-combat-frontend' });
                     if (enq && enq.ok === false) return enq;
-                    if (threatId) {
-                        const threatOp = {
-                            v: 1,
-                            op: 'threat-resolve',
-                            threatId: String(threatId),
-                            mode: reportOp.outcome === 'victory' ? 'combat-victory' : 'combat-defeat',
-                        };
-                        await draftsStore.enqueueOp(scope, threatOp, { source: 'survival-combat-threat-resolve' }).catch(() => {});
+                    if (enq?.id) committedIds.push(enq.id);
+
+                    const followUps = [];
+                    if (threatId && (reportOp.outcome === 'victory' || reportOp.outcome === 'defeat')) {
+                        followUps.push({
+                            op: {
+                                v: 1,
+                                op: 'threat-resolve',
+                                threatId: String(threatId),
+                                mode: reportOp.outcome === 'victory' ? 'combat-victory' : 'combat-defeat',
+                            },
+                            source: 'survival-combat-threat-resolve',
+                            fallbackReason: 'threat-resolve-enqueue-failed',
+                        });
                     }
-                    if (incidentId) {
-                        const incOp = {
-                            v: 1,
-                            op: 'incident-resolve',
-                            incidentId: String(incidentId),
-                            resolution: reportOp.outcome === 'victory' ? 'combat-victory' : 'suppressed',
-                        };
-                        await draftsStore.enqueueOp(scope, incOp, { source: 'survival-combat-incident-resolve' }).catch(() => {});
+                    if (incidentId && reportOp.outcome === 'victory') {
+                        followUps.push({
+                            op: {
+                                v: 1,
+                                op: 'incident-resolve',
+                                incidentId: String(incidentId),
+                                resolution: 'combat-victory',
+                            },
+                            source: 'survival-combat-incident-resolve',
+                            fallbackReason: 'incident-resolve-enqueue-failed',
+                        });
+                    }
+
+                    for (const item of followUps) {
+                        try {
+                            const followEnq = await draftsStore.enqueueOp(scope, item.op, { source: item.source });
+                            if (followEnq && followEnq.ok === false) {
+                                await rollbackEnqueued();
+                                return {
+                                    ok: false,
+                                    reason: followEnq.reason || item.fallbackReason,
+                                    message: followEnq.message || followEnq.reason || item.fallbackReason,
+                                };
+                            }
+                            if (followEnq?.id) committedIds.push(followEnq.id);
+                        } catch (err) {
+                            await rollbackEnqueued();
+                            const message = String(err?.message || err || item.fallbackReason);
+                            return {
+                                ok: false,
+                                reason: item.fallbackReason,
+                                message,
+                            };
+                        }
                     }
                 }
                 if (combatOutbox && typeof combatOutbox.write === 'function') {

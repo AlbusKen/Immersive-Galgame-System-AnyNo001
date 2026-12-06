@@ -12,6 +12,7 @@ import { applyResourceChange } from './camp-engine.js';
 import { applyWoundToMember } from './edict-raid-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
+import { resolveCampResourceId } from './survivor-engine.js';
 import { computeIntelStage, ensureLotsDurability, getCounterPrepDef } from './threat-intel-engine.js';
 import { applyHomesteadDisasterImpact } from './homestead-engine.js';
 
@@ -331,6 +332,9 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     if (!active || !camp || active.status === 'resolved') {
         return { ok: false, reason: 'no-active-threat' };
     }
+    if (op?.threatId && String(op.threatId) !== String(active.id)) {
+        return { ok: false, reason: 'threat-id-mismatch' };
+    }
     ensureLotsDurability(camp);
 
     const readiness = evaluateThreatReadiness(active, camp);
@@ -384,9 +388,12 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
                 ? { food: 10, scrap: 4 }
                 : { scrap: 6, wood: 4, medicine: 1 });
         for (const [k, v] of Object.entries(bonus)) {
-            if (Object.prototype.hasOwnProperty.call(camp.resources || {}, k)) {
-                applyResourceChange(camp, config, k, v);
-                resourceDeltas[k] = v;
+            const resKey = k === 'medicine'
+                ? resolveCampResourceId(camp, config, ['medicine', 'meds'], '药品')
+                : k;
+            if (resKey && Object.prototype.hasOwnProperty.call(camp.resources || {}, resKey)) {
+                applyResourceChange(camp, config, resKey, v);
+                resourceDeltas[resKey] = v;
             }
         }
     } else if (checkResult.tier === 'clean_hold') {
@@ -462,6 +469,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         id: active.id,
         archetype: active.archetype,
         title: active.title,
+        mode,
         resolvedDay: day,
         intelLevel: readiness.intelLevel,
         advantageMode: readiness.advantageMode,

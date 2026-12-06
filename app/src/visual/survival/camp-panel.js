@@ -527,6 +527,23 @@ export function createCampPanel({
     let activeEventModalId = null;
     const eventCustomDraftById = new Map();
     let resolvedEventOutcome = null; // { kind, title, badgeLabel, badgeTone, subtitle, imageUrl, imagePosition, outcomeText, detailLines, chips, storyOutcomeOrdinal?, immersiveEventId? }
+    let pendingOutcomeModals = [];
+    function enqueueOutcomeModal(payload) {
+        if (!payload || typeof payload !== 'object') return false;
+        const item = { ...payload };
+        if (!resolvedEventOutcome && !activeEventModalId) {
+            resolvedEventOutcome = item;
+        } else {
+            pendingOutcomeModals.push(item);
+        }
+        return true;
+    }
+    function advanceOutcomeModalQueue() {
+        resolvedEventOutcome = null;
+        if (!activeEventModalId && pendingOutcomeModals.length > 0) {
+            resolvedEventOutcome = pendingOutcomeModals.shift();
+        }
+    }
     let activeLeadBuildingUseTaskId = null;
     let activeLeadEventLockTaskId = null;
     let eventPregenTimer = null;
@@ -1572,7 +1589,7 @@ export function createCampPanel({
             }
             if (event.target?.hasAttribute?.('data-camp-event-outcome-modal')) {
                 const prevOut = resolvedEventOutcome;
-                resolvedEventOutcome = null;
+                advanceOutcomeModalQueue();
                 if (prevOut?.immersiveEventId) {
                     eventRunner?.completeEvent?.(prevOut.immersiveEventId);
                 }
@@ -2077,6 +2094,9 @@ export function createCampPanel({
             return;
         }
         if (action === 'fight-threat-combat') {
+            if (lastView?.preview && !lastView.preview.threat?.active) {
+                await materializeThreatPlanIfMissing(lastView);
+            }
             const preview = lastView?.preview;
             const activeThreat = preview?.threat?.active;
             if (!activeThreat) return;
@@ -2168,13 +2188,13 @@ export function createCampPanel({
         }
         if (action === 'close-special-event') {
             activeEventModalId = null;
-            resolvedEventOutcome = null;
+            advanceOutcomeModalQueue();
             renderCurrentView();
             return;
         }
         if (action === 'close-event-outcome') {
             const prevOut = resolvedEventOutcome;
-            resolvedEventOutcome = null;
+            advanceOutcomeModalQueue();
             if (prevOut?.immersiveEventId) {
                 eventRunner?.completeEvent?.(prevOut.immersiveEventId);
             }
@@ -2185,7 +2205,7 @@ export function createCampPanel({
             const prevOut = resolvedEventOutcome;
             const ord = Number(target.getAttribute('data-turn-ordinal')) || Number(prevOut?.storyOutcomeOrdinal) || 0;
             const imEvId = target.getAttribute('data-immersive-event-id') || prevOut?.immersiveEventId || '';
-            resolvedEventOutcome = null;
+            advanceOutcomeModalQueue();
             renderCurrentView();
             const curIm = eventRunner?.getState?.();
             if (imEvId && curIm && curIm.eventId === imEvId && curIm.phase === 'outcome-ready' && typeof onOpenImmersiveEvent === 'function') {
@@ -6566,6 +6586,9 @@ export function createCampPanel({
         // 跨日弹层串行：阵亡讣告 → 黎明简报 →（处置/战斗结果）→ GAME OVER，同一时刻只渲染最前一层，关闭后才轮到下一层
         const deathFarewellModalHtml = renderDeathFarewellModalHtml();
         const dailySettleModalHtml = deathFarewellModalHtml ? '' : renderDailySettleModalHtml(lastView);
+        if (!resolvedEventOutcome && !activeEventModalId && pendingOutcomeModals.length > 0) {
+            resolvedEventOutcome = pendingOutcomeModals.shift();
+        }
         const outcomePending = Boolean(resolvedEventOutcome && !activeEventModalId);
         const specialEventModalHtml = (outcomePending && (deathFarewellModalHtml || dailySettleModalHtml))
             ? ''
@@ -6831,18 +6854,37 @@ export function createCampPanel({
         if (destroyed || seq !== refreshSeq) return view;
         const prevCleared = Boolean(lastView?.preview?.milestones?.fullMoonCleared);
         const nowCleared = Boolean(view?.preview?.milestones?.fullMoonCleared);
-        // 亲自迎战回执：同一作用域内同一袭击由 in-combat 转为 resolved（fight-in-person）时弹一次战报；
-        // 首次加载/换聊天无可比的上一视图，已结算袭击不会重播；排队由 renderCurrentView 的弹层串行负责。
-        if (lastView?.preview && view?.preview && resolveRtScopeKey(lastView) === resolveRtScopeKey(view)) {
+        const prevScopeKey = lastView?.preview ? resolveRtScopeKey(lastView) : '';
+        const nextScopeKey = view?.preview ? resolveRtScopeKey(view) : '';
+        if (prevScopeKey && nextScopeKey && prevScopeKey !== nextScopeKey) {
+            resolvedEventOutcome = null;
+            pendingOutcomeModals = [];
+            activeEventModalId = null;
+            activeDailyReportState = null;
+            activeDeathFarewell = null;
+            activeClueNotice = null;
+            fullMoonModalOpen = false;
+            fullMoonAutoShown = false;
+        } else if (lastView?.preview && view?.preview && prevScopeKey === nextScopeKey) {
+            // 亲自迎战与战斗型压境威胁回执：同作用域内由未结算转为战斗结算时入队弹战报，
+            // 首次加载/换聊天不回放历史记录；已有弹层时入队依次展示而非降级 toast。
             const prevRaids = lastView.preview.raids?.byId || {};
             for (const raid of Object.values(view.preview.raids?.byId || {})) {
                 if (raid?.status !== 'resolved' || raid.mode !== 'fight-in-person') continue;
                 if (prevRaids[raid.id]?.status !== 'in-combat') continue;
-                if (!resolvedEventOutcome && !activeEventModalId) {
-                    resolvedEventOutcome = buildRaidOutcomeModal(raid);
-                } else {
-                    showToast(`袭击「${raid.title || raid.id}」亲自迎战已结算：${formatBattleLedgerLine(raid.resourceDeltas, raid.moraleDelta)}`, 'info');
-                }
+                enqueueOutcomeModal(buildRaidOutcomeModal(raid));
+            }
+            const prevThreatResId = lastView.preview.threat?.lastResolution?.id || null;
+            const nextThreatRes = view.preview.threat?.lastResolution || null;
+            if (
+                nextThreatRes?.id
+                && nextThreatRes.id !== prevThreatResId
+                && (nextThreatRes.mode === 'combat-victory' || nextThreatRes.mode === 'combat-defeat')
+            ) {
+                enqueueOutcomeModal(buildThreatOutcomeModal(
+                    nextThreatRes,
+                    nextThreatRes.mode === 'combat-victory' ? '亲率迎战' : '迎战失利',
+                ));
             }
         }
         lastView = view;
@@ -7007,6 +7049,7 @@ export function createCampPanel({
         interactState = null;
         activeEventModalId = null;
         resolvedEventOutcome = null;
+        pendingOutcomeModals = [];
         activeLeadBuildingUseTaskId = null;
         activeLeadEventLockTaskId = null;
         activeCornerstoneOrderId = null;
@@ -7040,6 +7083,7 @@ export function createCampPanel({
             resolvedEventOutcome = { ...payload };
         } else {
             resolvedEventOutcome = null;
+            pendingOutcomeModals = [];
         }
         if (isOpen) renderCurrentView();
         return { ok: true, visible: Boolean(resolvedEventOutcome), campOpen: isOpen };
