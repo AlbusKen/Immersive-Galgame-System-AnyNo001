@@ -136,11 +136,12 @@ ${C} .igs-combat-result:has(>.igs-combat-loot)>.igs-combat-send-hint{grid-area:h
 ${C} .igs-combat-result:has(>.igs-combat-loot)>.igs-combat-actions{grid-area:actions;}
 ${C} .igs-combat-result:has(>.igs-combat-loot) .igs-combat-loot-row{--loot-w:min(21cqh,132px,calc((100% - (var(--n,3) - 1) * 12px) / var(--n,3)));justify-content:flex-start;}
 ${C} .igs-combat-result:has(>.igs-combat-loot) .igs-combat-result-figure{width:min(var(--r-w),calc((100% - (var(--n,1) - 1) * 16px) / var(--n,1)));}
-/* 横向面板（≥721px）右下角回合组竖排：撤退 / 取消在最上，抽牌 / 弃牌数量在中间，结束回合在最下的角落（turn-btns 不成盒，按 order 排）。 */
+/* 横向面板（≥721px）右下角回合组竖排：撤退 / 取消在最上（与下方拉开 ≥24px 防止误触），抽牌 / 弃牌数量在中间，结束回合在最下的角落（turn-btns 不成盒，按 order 排）。 */
 ${C} .igs-combat-turn-btns{display:contents;}
-${C} .igs-combat-turn-btns>:is([data-combat-act="escape"],[data-combat-act="stop"],[data-combat-act="cancel"]){order:-1;}
-/* 撤退是透明底图标钮：收窄成 34px 方钮、右缘仍与结束回合对齐，图标更靠右。 */
-${C} .igs-combat-turn .igs-combat-turn-btns>.igs-combat-btn.is-icon:is([data-combat-act="escape"],[data-combat-act="stop"]){width:34px;}`;
+${C} .igs-combat-turn-btns>:is([data-combat-act="escape"],[data-combat-act="escape-cancel"],[data-combat-act="stop"],[data-combat-act="cancel"]){order:-1;}
+/* 撤退按钮带短文案与危险警示：在宽屏竖排中与牌堆/结束回合保持 ≥24px 隔离。 */
+${C} .igs-combat-turn .igs-combat-turn-btns>.igs-combat-btn.is-icon:is([data-combat-act="escape"],[data-combat-act="stop"]){width:auto;min-width:68px;padding:0 10px;gap:5px;margin-bottom:24px;}
+${C} .igs-combat-turn .igs-combat-turn-btns>.igs-combat-btn.is-escape-cancel{margin-top:-18px;margin-bottom:18px;min-height:28px;height:28px;padding:0 10px;font-size:12px;}`;
 // 战前对阵竖排（竖向面板；不支持容器查询时按视口方向）：敌方在上、我方在下；敌方色块止于敌方区下缘（100% - --t），我方色块从我方一排上沿（--t）起铺，VS 所在一行不铺色块；入场改为上下冲入；底层色块在我方一排沿首框左斜边、末框右斜边裁掉，--t 是我方一排的上沿（舞台半高 + VS 半高 + 行距，与三行网格一致）。
 const LOBBY_STACK = `${C} .igs-combat-lobby-stage{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);grid-template-areas:"enemy" "vs" "ally";}
 ${C} .igs-combat-lobby{--vs:clamp(40px,min(9cqh,13cqw),64px);--cut:clamp(12px,4.5cqh,32px);}
@@ -280,7 +281,8 @@ ${C} .igs-combat-btn:hover{background:var(--igs-cb-fill-hover);color:var(--igs-c
 ${C} .igs-combat-btn.is-primary{padding:9px 24px;background:var(--igs-cb-ink);color:var(--igs-cb-on-ink);font-size:14px;font-weight:600;letter-spacing:.14em;}
 ${C} .igs-combat-btn.is-primary:hover{opacity:.88;}
 ${C} :is(.igs-combat-btn,.igs-combat-icon-btn):active{transform:scale(.97);}
-${C} [aria-disabled="true"]{opacity:.45;cursor:default;}
+${C} [aria-disabled="true"],${C} .igs-combat-btn:disabled{opacity:.42;cursor:default;}
+${C} .igs-combat-btn:disabled{pointer-events:none;}
 ${C} :is(button,[role="button"]):focus-visible{outline:none;box-shadow:0 0 12px rgba(226,236,248,.78);}
 ${C}:focus{outline:none;}
 ${C} .igs-combat-field{display:flex;flex-direction:column;align-items:center;justify-content:center;flex:1;min-height:auto;padding:4px 0;}
@@ -592,10 +594,16 @@ ${C} .igs-combat-energy.is-empty .igs-combat-energy-orb b{color:var(--igs-cb-ink
 @keyframes igs-combat-wave{from{transform:translateX(0);}to{transform:translateX(-50%);}}
 ${C} .igs-combat-piles{flex:none;display:flex;gap:10px;color:var(--igs-cb-ink-faint);font-size:11px;font-weight:500;letter-spacing:.06em;font-variant-numeric:tabular-nums;text-shadow:0 1px 2px rgba(0,0,0,.7);}
 ${C} .igs-combat-piles b{margin-left:3px;color:var(--igs-cb-ink-soft);font-size:12px;font-weight:600;}
-/* 回合操作是扁平图标按钮（文字只在 aria-label / title），由 .igs-combat-turn 统一排在右下角。 */
+/* 回合操作是扁平图标按钮（文字只在 aria-label / title），由 .igs-combat-turn 统一排在右下角；撤退与结束回合在横排时拉开 ≥24px 隔离防误触。 */
+${C} .igs-combat-turn-btns{display:flex;align-items:center;gap:24px;}
 ${C} .igs-combat-btn.is-icon{width:52px;min-height:34px;height:34px;padding:0;}
 ${C} .igs-combat-btn.is-icon svg{width:20px;height:20px;stroke-width:1.6;}
 ${C} .igs-combat-btn.is-icon.is-primary{width:72px;padding:0;}
+${C} .igs-combat-btn.is-escape-btn{width:auto!important;min-width:66px;padding:0 10px!important;gap:5px;background:rgba(136,34,50,.32);color:#f5c0c6;box-shadow:inset 0 0 0 1px rgba(234,138,138,.48);}
+${C} .igs-combat-btn.is-escape-btn:hover{background:rgba(164,40,58,.52);color:#fff;}
+${C} .igs-combat-btn.is-escape-btn.is-escape-armed{background:rgba(184,42,60,.86);color:#fff;box-shadow:inset 0 0 0 1.5px rgba(255,204,210,.88),0 0 14px rgba(224,90,108,.48);}
+${C} .igs-combat-btn.is-escape-btn .igs-combat-btn-txt{font-size:12px;font-weight:600;letter-spacing:.04em;white-space:nowrap;}
+${C} .igs-combat-btn.is-escape-cancel{min-height:30px;height:30px;padding:0 10px;font-size:12px;background:rgba(28,36,48,.86);color:#c8d4e4;}
 /* 待选阶段的确认钮（「弃掉 k/N」）与图标按钮同高，文字不换行。 */
 ${C} .igs-combat-turn [data-combat-act="choose-confirm"]{min-height:34px;height:34px;padding:0 16px;font-size:13px;letter-spacing:.06em;white-space:nowrap;}
 ${C} .igs-combat-hand{--igs-card-w:116px;grid-area:hand;position:relative;display:flex;justify-content:center;align-items:flex-end;min-width:0;overflow:visible;padding:20px 28px 2px;}
@@ -603,12 +611,13 @@ ${C} .igs-combat-card{--igs-card-tint:var(--igs-cb-skill);position:relative;flex
 ${C} .igs-combat-card[data-card-type="attack"]{--igs-card-tint:var(--igs-cb-attack);}
 ${C} .igs-combat-card[data-card-type="power"]{--igs-card-tint:var(--igs-cb-power);}
 ${C} .igs-combat-hand .igs-combat-card+.igs-combat-card{margin-left:min(-30px,calc((100% - var(--fan-n,1) * var(--igs-card-w)) / (var(--fan-n,2) - 1)));}
-${C} .igs-combat-card:is(:hover,:focus-visible,.is-selected,.is-hover,.is-chosen){z-index:5;transform:translateY(-22px) rotate(0deg) scale(1.06);}
+${C} .igs-combat-card:is(:hover,:focus-visible,.is-hover){z-index:4;transform:translateY(-16px) rotate(0deg) scale(1.04);}
+${C} .igs-combat-card:is(.is-selected,.is-chosen){z-index:6;transform:translateY(-28px) rotate(0deg) scale(1.08);box-shadow:0 0 0 2px #d8e4f4,0 0 22px rgba(216,228,244,.76),0 18px 32px -14px rgba(0,0,0,.84);}
+${C} .igs-combat-card-sel-badge{position:absolute;left:50%;top:-12px;transform:translateX(-50%);z-index:3;padding:2px 7px;border-radius:3px;background:#dce6f4;color:#121822;font-size:10px;font-weight:700;letter-spacing:.04em;line-height:1.25;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,.55);pointer-events:none;}
 /* 抬起的牌离开了原来的位置：牌底下补一条透明命中区，盖住抬起让出的空档，指针停在牌下沿时不会因牌上移而失去悬停、来回抖动。 */
 ${C} .igs-combat-card-hit{position:absolute;left:0;right:0;top:100%;height:0;}
-${C} .igs-combat-card:is(:hover,:focus-visible,.is-selected,.is-hover,.is-chosen) .igs-combat-card-hit{height:28px;}
-/* 待选阶段：已选的候选牌与选中态同样抬起、冷白外发光；非候选牌按 is-disabled 置灰。 */
-${C} .igs-combat-card:is(.is-selected,.is-chosen){box-shadow:0 0 18px rgba(226,236,248,.68),0 18px 32px -14px rgba(0,0,0,.78);}
+${C} .igs-combat-card:is(:hover,:focus-visible,.is-hover) .igs-combat-card-hit{height:22px;}
+${C} .igs-combat-card:is(.is-selected,.is-chosen) .igs-combat-card-hit{height:34px;}
 ${C} .igs-combat-card.is-disabled{opacity:.5;}
 /* 炉石式拖牌：手牌不让给浏览器平移手势；拖动中原牌隐藏，影子卡（演出层 .is-held）跟随指针并放大，停在可承受的单位上时缩小示意松手即打出。 */
 ${C} .igs-combat-hand .igs-combat-card{touch-action:none;}

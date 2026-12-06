@@ -4503,4 +4503,111 @@ export const CAMP_PANEL_CSS = `
     box-shadow: none;
   }
 }
+/* T05：营地面板打开时彻底禁用并隐藏右下角悬浮入口，防止拦截面板内点击 */
+body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
+#${CAMP_PANEL_ROOT_ID}[data-open="1"] ~ #${CAMP_LAUNCHER_ID},
+#${CAMP_LAUNCHER_ID}[data-panel-open="1"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* T06：威胁抽屉战备态势非交互状态徽标（与下方主行动按钮拉开视觉区分，冷灰无描边） */
+#${CAMP_PANEL_ROOT_ID} .igs-threat-readiness-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(146, 166, 194, 0.14);
+  color: #c2d0e2;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  user-select: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-readiness-pill[data-adv="advantage"] {
+  background: rgba(86, 184, 134, 0.18);
+  color: #8de0a8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-readiness-pill[data-adv="disadvantage"] {
+  background: rgba(214, 82, 92, 0.22);
+  color: #ff9c9e;
+}
+
+/* T20 / R35：压境遭遇抽屉战前硬扛量化预测块（冷灰厚涂无描边） */
+#${CAMP_PANEL_ROOT_ID} .igs-threat-forecast-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: rgba(15, 22, 32, 0.86);
+  box-shadow: inset 0 1px 0 rgba(216, 228, 244, 0.08);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-forecast-box[data-tone="good"] {
+  background: rgba(16, 36, 28, 0.88);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-forecast-box[data-tone="warn"] {
+  background: rgba(26, 34, 52, 0.9);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-forecast-box[data-tone="bad"] {
+  background: rgba(46, 18, 22, 0.9);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-forecast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: #e8edf5;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-forecast-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #a8bdd6;
+  font-variant-numeric: tabular-nums;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-forecast-text {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #d0dbe8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-action-row {
+  margin-top: 2px;
+}
+
+/* T24：补救建议定位后的推荐建筑卡片高亮 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-card[data-highlighted="1"] {
+  background: rgba(34, 56, 84, 0.88);
+  box-shadow: 0 0 18px rgba(122, 174, 224, 0.34), inset 0 1px 0 rgba(214, 232, 252, 0.24);
+}
+
+/* T21：待处理未过期营地事件红点与时限微标 */
+#${CAMP_PANEL_ROOT_ID} .igs-tab-event-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e85a64;
+  box-shadow: 0 0 8px rgba(232, 90, 100, 0.85);
+  margin-left: 4px;
+  flex: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-tab-event-badge {
+  background: rgba(186, 46, 58, 0.42);
+  color: #ffd6d9;
+}
+
+/* T22：压境态顶栏时间推进警示按钮 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-threat-arrived-warn="1"] {
+  background: rgba(154, 38, 48, 0.78);
+  color: #fff2f3;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-threat-arrived-warn="1"]:hover {
+  background: rgba(182, 46, 58, 0.92);
+}
 `.trim();

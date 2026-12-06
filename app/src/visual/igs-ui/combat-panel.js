@@ -104,6 +104,16 @@ export function createCombatPanelController(doc, options = {}) {
     // 挑战大厅的「放弃」二次确认：第一次点击只进入确认态，4 秒内再点才执行；leaving 标记「已做出选择」的关闭，关闭时不留「返回」标签。
     let abandonArmed = false;
     let abandonTimer = null;
+    // T09：战斗中「撤退」二次确认（防误触，5 秒自动复位或任意其他操作/取消复位）
+    let escapeArmed = false;
+    let escapeTimer = null;
+    function disarmEscape() {
+        escapeArmed = false;
+        if (escapeTimer !== null) {
+            clearTimeout(escapeTimer);
+            escapeTimer = null;
+        }
+    }
     let leaving = false;
     let historyOpen = false;
     // 结算页删牌浮层是否展开；选定、关闭或开合面板时收起。
@@ -541,6 +551,7 @@ export function createCombatPanelController(doc, options = {}) {
         // 暂存中的单位已在 snapshot 里按暂存血量写进视图：新节点首帧就是显示值，不会先按结算后的血量算一次样式再补画（那样受击前血条会先跌再回弹）。
         root.querySelector(':scope > .igs-combat-loot-detail')?.remove();
         body.innerHTML = renderCombatPanelHtml(view);
+        enhanceCombatDom(body, view);
         // 补位状态由控制器写在单位节点上，不覆盖站位与取景。
         for (const u of view.battle?.enemies || []) {
             if (u.swap !== 'out' && u.swap !== 'in') continue;
@@ -576,6 +587,89 @@ export function createCombatPanelController(doc, options = {}) {
         if (!had) return;
         const same = act ? [...(root.querySelectorAll?.(`[data-combat-act="${act}"]`) || [])].find((n) => (n.getAttribute('data-combat-id') || '') === id) : null;
         (same || root)?.focus?.();
+    }
+
+    // T09 / T10 / T11 / T12：面板渲染后DOM增强（不改动 combat-panel-render.js，保持跨成员文件边界）：
+    // - 撤退按钮补充简短文字、危险态与二次确认取消钮，禁用按钮补齐原生 disabled 与焦点隔离；
+    // - 撤退结算屏将「发送战报」替换为「确认撤退返回」并给出未解除威胁提示；
+    // - 选中手牌顶部叠加冷银「已选中 / 点选目标」角标，与悬停态拉开视觉区分。
+    function enhanceCombatDom(body, view) {
+        if (!body) return;
+        const CLICKABLE_DISABLED_ACTS = new Set(['card', 'hero-skill', 'awaken', 'items', 'item']);
+        for (const el of body.querySelectorAll?.('[aria-disabled="true"]') || []) {
+            const actName = el.getAttribute?.('data-combat-act') || '';
+            if (!CLICKABLE_DISABLED_ACTS.has(actName)) {
+                el.disabled = true;
+                el.setAttribute?.('tabindex', '-1');
+            }
+        }
+        const escBtn = body.querySelector?.('[data-combat-act="escape"]');
+        if (escBtn) {
+            escBtn.classList?.add('is-escape-btn');
+            if (escapeArmed) {
+                escBtn.classList?.add('is-escape-armed');
+                escBtn.setAttribute?.('data-escape-armed', '1');
+                escBtn.setAttribute?.('aria-label', '确认撤退');
+                escBtn.setAttribute?.('title', '确认撤退？本次威胁不会被解除');
+            } else {
+                escBtn.classList?.remove('is-escape-armed');
+                escBtn.setAttribute?.('data-escape-armed', '0');
+                escBtn.setAttribute?.('title', '撤退（需二次确认，本次威胁不会被解除）');
+            }
+            if (!escBtn.querySelector?.('.igs-combat-btn-txt') && typeof doc.createElement === 'function') {
+                const labelEl = doc.createElement('span');
+                labelEl.className = 'igs-combat-btn-txt';
+                labelEl.textContent = escapeArmed ? '确认撤退' : '撤退';
+                escBtn.appendChild(labelEl);
+            }
+            if (escapeArmed && typeof doc.createElement === 'function' && escBtn.parentNode) {
+                const cancelEsc = doc.createElement('button');
+                cancelEsc.type = 'button';
+                cancelEsc.className = 'igs-combat-btn is-escape-cancel';
+                cancelEsc.setAttribute('data-combat-act', 'escape-cancel');
+                cancelEsc.textContent = '取消撤退';
+                escBtn.parentNode.insertBefore(cancelEsc, escBtn.nextSibling);
+            }
+        }
+        const outcome = view.end?.outcome || view.report?.result || '';
+        const isFleeResult = (view.status === 'ended' || view.status === 'send-failed') && (outcome === 'flee' || outcome === 'escape');
+        if (isFleeResult) {
+            const finishBtn = body.querySelector?.('[data-combat-act="finish"]');
+            if (finishBtn && view.pending !== 'send') {
+                finishBtn.textContent = '确认撤退返回';
+                finishBtn.setAttribute?.('aria-label', '确认撤退返回');
+            }
+            const resultSection = body.querySelector?.('.igs-combat-result');
+            if (resultSection && typeof doc.createElement === 'function') {
+                const fleeMsg = '本次战斗已撤退，营地威胁尚未解除';
+                let hintNode = resultSection.querySelector?.('.igs-combat-send-hint');
+                if (hintNode) {
+                    if (!String(hintNode.textContent || '').includes(fleeMsg)) {
+                        hintNode.textContent = `${fleeMsg} · ${hintNode.textContent}`;
+                    }
+                } else {
+                    hintNode = doc.createElement('p');
+                    hintNode.className = 'igs-combat-send-hint';
+                    hintNode.setAttribute('data-flee-hint', '1');
+                    hintNode.textContent = fleeMsg;
+                    const actionsNode = resultSection.querySelector?.('.igs-combat-actions');
+                    if (actionsNode) resultSection.insertBefore(hintNode, actionsNode);
+                    else resultSection.appendChild(hintNode);
+                }
+            }
+        }
+        if (view.battle && selected && !isSkillSelection(selected) && !isItemSelection(selected)) {
+            const selCard = body.querySelector?.('.igs-combat-card.is-selected');
+            if (selCard && !selCard.querySelector?.('.igs-combat-card-sel-badge') && typeof doc.createElement === 'function') {
+                const picked = selectionView(selected);
+                const needsTarget = Boolean(picked?.targets?.length);
+                const badge = doc.createElement('span');
+                badge.className = 'igs-combat-card-sel-badge';
+                badge.setAttribute('aria-hidden', 'true');
+                badge.textContent = needsTarget ? '已选中 · 点选目标' : '已选中 · 再点打出';
+                selCard.appendChild(badge);
+            }
+        }
     }
 
     function syncLootDetail() {
@@ -1995,6 +2089,7 @@ export function createCombatPanelController(doc, options = {}) {
 
     function cancelSelection() {
         endDrag();
+        if (escapeArmed) { disarmEscape(); notice = ''; render(); return true; }
         if (root && pileOpen) { pileOpen = ''; render(); return true; }
         if (root && itemsOpen) { itemsOpen = false; render(); return true; }
         if (!root || (!selected && !chosen.length)) return false;
@@ -2063,13 +2158,14 @@ export function createCombatPanelController(doc, options = {}) {
                 }
                 return r;
             }
-            case 'card': return pickCard(id);
-            case 'hero-skill': return pickHeroSkill(id || undefined);
-            case 'awaken': return act({ type: 'awaken' });
-            case 'items': return toggleItems();
-            case 'item': return useItem(id);
-            case 'target': return pickTarget(id);
-            case 'cancel': selected = null; chosen = []; render(); return { ok: true };
+            case 'card': disarmEscape(); return pickCard(id);
+            case 'hero-skill': disarmEscape(); return pickHeroSkill(id || undefined);
+            case 'awaken': disarmEscape(); return act({ type: 'awaken' });
+            case 'items': disarmEscape(); return toggleItems();
+            case 'item': disarmEscape(); return useItem(id);
+            case 'target': disarmEscape(); return pickTarget(id);
+            case 'cancel': disarmEscape(); selected = null; chosen = []; notice = ''; render(); return { ok: true };
+            case 'escape-cancel': disarmEscape(); notice = ''; render(); return { ok: true };
             case 'choose-pick': return pendingChoice(s.state().battle) ? toggleChoice(id) : { ok: false, reason: 'no-choice-pending' };
             case 'choose-confirm': return confirmChoice();
             case 'pile-view': {
@@ -2083,8 +2179,26 @@ export function createCombatPanelController(doc, options = {}) {
                 pileOpen = '';
                 render();
                 return { ok: true };
-            case 'end-turn': return act({ type: 'end-turn' });
-            case 'escape': return act({ type: 'escape' });
+            case 'end-turn': disarmEscape(); return act({ type: 'end-turn' });
+            case 'escape': {
+                if (!escapeArmed) {
+                    escapeArmed = true;
+                    clearTimeout(escapeTimer);
+                    escapeTimer = setTimeout(() => {
+                        escapeTimer = null;
+                        if (escapeArmed) {
+                            escapeArmed = false;
+                            if (root) render();
+                        }
+                    }, 5000);
+                    escapeTimer?.unref?.();
+                    notice = '确认撤退？本次威胁不会被解除（再次点击确认撤退，或点击取消）';
+                    render();
+                    return { ok: true, reason: 'combat-escape-confirm' };
+                }
+                disarmEscape();
+                return act({ type: 'escape' });
+            }
             case 'stop': return sendAndLeave(() => s.abandon());
             case 'finish': return sendAndLeave(() => s.finish());
             case 'retry-send': return sendAndLeave(() => s.retrySend());
@@ -2195,13 +2309,22 @@ export function createCombatPanelController(doc, options = {}) {
         const actId = control.getAttribute('data-combat-id') || '';
         // 双击出牌：同一张牌 300ms 内第二次点按，直接消费第一下留下的选中态，按目标决策打出。
         if (actName === 'card') {
-            const now = Date.now();
-            if (lastTap && lastTap.id === actId && now - lastTap.t <= DOUBLE_TAP_MS) {
-                lastTap = null;
-                if (smartPlay(actId)) return;
-            } else lastTap = { id: actId, t: now };
-        } else lastTap = null;
+            handleCardTap(actId);
+            return;
+        }
+        lastTap = null;
         invoke(actName, actId);
+    }
+
+    function handleCardTap(actId) {
+        const now = Date.now();
+        if (lastTap && lastTap.id === actId && now - lastTap.t <= DOUBLE_TAP_MS) {
+            lastTap = null;
+            if (smartPlay(actId)) return;
+        } else {
+            lastTap = { id: actId, t: now };
+        }
+        invoke('card', actId);
     }
 
     const DOUBLE_TAP_MS = 300;
@@ -2339,7 +2462,17 @@ export function createCombatPanelController(doc, options = {}) {
     function onPointerUp(event) {
         if (!drag || event.pointerId !== drag.id) return;
         const live = drag;
-        if (!live.live && !live.dead) { drag = null; return; }
+        const dist = Math.hypot((event.clientX ?? live.x) - live.x, (event.clientY ?? live.y) - live.y);
+        if (!live.live && !live.dead) {
+            drag = null;
+            // T12：位移 < 8px（DRAG_SLOP）视为有效轻点，直接触发点选/双击并吞掉随后可能漂移的合成 click
+            if (dist < DRAG_SLOP) {
+                dragClickUntil = Date.now() + 400;
+                if (live.skill) invoke('hero-skill', live.skillId);
+                else if (live.inst) handleCardTap(live.inst);
+            }
+            return;
+        }
         // 拖动过的手势不再当作点击：吞掉随后补发的 click。
         dragClickUntil = Date.now() + 400;
         if (!live.live) { drag = null; return; }
@@ -2464,6 +2597,7 @@ export function createCombatPanelController(doc, options = {}) {
         followUp = ['auto', 'abandon'].includes(openOptions.then) ? openOptions.then : '';
         historyOpen = openOptions.history === true;
         purgeOpen = false; purgeFocus = ''; upgradeOpen = false; upgradeFocus = ''; pileOpen = '';
+        disarmEscape();
         notice = ''; pending = ''; selected = null; chosen = []; controlledId = null; settling = false; lobbyShown = false; autoGen = -1; flipShown = null; resultShown = null;
         token += 1;
         pageOverlay = overlay;
@@ -2537,6 +2671,7 @@ export function createCombatPanelController(doc, options = {}) {
         }
         abandonArmed = false;
         clearTimeout(abandonTimer);
+        disarmEscape();
         token += 1;
         stopDockWatch?.();
         stopDockWatch = null;

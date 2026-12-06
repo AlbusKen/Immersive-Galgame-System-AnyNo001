@@ -1,0 +1,502 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+
+import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
+import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
+import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import {
+    aggregateShortages,
+    createCampPanel,
+    describeDailyNetAttributions,
+    describeDeathCause,
+    formatBattleLedgerLine,
+    formatThreatIntelCapTitle,
+} from '../src/visual/survival/camp-panel.js';
+import { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
+import { createCombatPanelController } from '../src/visual/igs-ui/combat-panel.js';
+import { COMBAT_PANEL_STYLE_TEXT } from '../src/visual/igs-ui/combat-panel-style.js';
+import { createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
+
+function getConfig() {
+    const res = validateSurvivalConfig(buildSampleSurvivalConfig());
+    assert.equal(res.ok, true);
+    return res.value;
+}
+
+function makePanelHarness(cfg, { initialOps = [], mutatePreview = null } = {}) {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:8000/' });
+    const draftsStore = createDraftsStore({ indexedDB: null });
+    const scope = { sessionId: 'sess-camp-opt3', branchId: 'main', headTurnId: 't-1' };
+    const turns = [{
+        turnId: 't-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: `开局\n${formatTurnBlock({
+            batchId: 'b-init',
+            ops: [
+                { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'camp-opt3' },
+                ...initialOps,
+            ],
+        }).block}`,
+        body: '营地已建立。',
+    }];
+
+    const replayCampWithDrafts = async () => {
+        const loaded = await draftsStore.load(scope);
+        const pendingItems = loaded.draft?.items || [];
+        const pendingOps = pendingItems.map((it) => it.op);
+        const simTurns = pendingOps.length
+            ? [...turns, { turnId: 't-draft', parentTurnId: 't-1', ordinal: 2, input: formatTurnBlock({ batchId: 'b-draft', ops: pendingOps }).block, body: '' }]
+            : turns;
+        const preview = replayJournal(simTurns, cfg, { sessionId: scope.sessionId });
+        if (typeof mutatePreview === 'function') mutatePreview(preview);
+        return {
+            ok: true,
+            config: cfg,
+            scope,
+            preview,
+            authoritative: preview,
+            pendingItems,
+            pendingOps,
+            snapshot: { status: 'published', turns },
+        };
+    };
+
+    const panel = createCampPanel({
+        global: dom.window,
+        draftsStore,
+        replayCampWithDrafts,
+    });
+    return { dom, draftsStore, scope, panel };
+}
+
+test('T19: formatBattleLedgerLine outputs all non-zero resources (including wood/water) in fixed order and handles all-zero', () => {
+    const line1 = formatBattleLedgerLine({ scrap: -4, wood: -6, water: -5, food: -7, medicine: 1 }, -14);
+    assert.equal(line1, '本场结算：口粮 -7、净水 -5、木材 -6、废铁 -4、药品 +1、士气 -14');
+
+    const lineZero = formatBattleLedgerLine({ food: 0, water: 0, wood: 0 }, 0);
+    assert.equal(lineZero, '本场结算：物资无增减、士气 0');
+
+    const lineWaterOnly = formatBattleLedgerLine({ water: 8 }, 6);
+    assert.equal(lineWaterOnly, '本场结算：净水 +8、士气 +6');
+});
+
+test('T25 & T26 helpers: describeDeathCause, aggregateShortages, formatThreatIntelCapTitle, describeDailyNetAttributions', () => {
+    assert.equal(describeDeathCause('shortage', 'water').farewellDesc, '持续断水，脱水衰竭离世');
+    assert.equal(describeDeathCause('shortage', 'water').gameOverTitle, '断水绝源 · 避难所陷落');
+    assert.equal(describeDeathCause('shortage', 'food').farewellDesc, '持续断粮，饥饿衰竭离世');
+    assert.equal(describeDeathCause('shortage', 'food').gameOverTitle, '断粮绝炊 · 避难所陷落');
+    assert.equal(describeDeathCause('shortage', 'both').gameOverTitle, '断粮绝水 · 避难所陷落');
+    assert.equal(describeDeathCause('shortage', null).gameOverTitle, '断粮绝水 · 避难所陷落', 'legacy save without shortageKind falls back to dual wording');
+
+    const rawShortages = [{ resource: 'water', deficit: 2.5 }, { resource: 'food', deficit: 1 }, { resource: 'water', deficit: 1 }];
+    const agg = aggregateShortages(rawShortages);
+    assert.deepEqual(agg, [{ resource: 'water', deficit: 3.5 }, { resource: 'food', deficit: 1 }]);
+    assert.equal(rawShortages.length, 3, 'original dayReports shortages must not be mutated');
+
+    const tip = formatThreatIntelCapTitle(1, 5);
+    assert.ok(tip.includes('1/5') && tip.includes('常规 3') && tip.includes('较强 5') && tip.includes('大型 7'));
+
+    const cfg = getConfig();
+    const attrs = describeDailyNetAttributions({
+        workPenalty: 0.25,
+        activeEdict: 'rest_ration',
+        lots: {
+            'lot-1a': { building: { buildingId: 'well', level: 1 }, durability: 0, workers: [] },
+        },
+    }, cfg, 'water');
+    assert.ok(attrs.some((a) => a.includes('低士气减产 -25%')));
+    assert.ok(attrs.some((a) => a.includes('损毁停工(0%)')));
+});
+
+test('T20 / T06 / T22 / T05: threat drawer forecast (intel 0 vs intel >= 1), readiness pill, arrived-threat clock confirm, and launcher pointer isolation', async () => {
+    const cfg = getConfig();
+    let threatIntel = 0;
+    const { dom, panel } = makePanelHarness(cfg, {
+        mutatePreview: (preview) => {
+            preview.camp.defense = 14;
+            preview.camp.deployedPreps = [];
+            preview.threat = {
+                active: {
+                    id: 'thr_ui_1',
+                    archetype: 'acid_rain',
+                    title: '黄绿强酸腐蚀暴雨',
+                    omen: '天际堆积着发绿的铁灰云团……',
+                    targetLabel: '菜圃与集水井',
+                    severity: 24,
+                    intelLevel: threatIntel,
+                    maxIntel: 5,
+                    countdownSlots: 0,
+                    totalSlots: 8,
+                    status: 'arrived',
+                    counterIds: ['acid_tarps', 'charcoal_filter', 'gasmask_serum'],
+                    weaknessText: '防酸油布可护住菜圃',
+                    isCombatThreat: false,
+                    cluesFound: threatIntel > 0 ? [{ sourceName: '斥候', text: '北边酸云压境' }] : [],
+                },
+                history: [],
+            };
+        },
+    });
+
+    try {
+        panel.mountLauncher(dom.window.document.body);
+        const launcher = dom.window.document.getElementById(CAMP_LAUNCHER_ID);
+        assert.ok(launcher);
+        assert.ok(CAMP_PANEL_CSS.includes(`body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID}`));
+        assert.ok(CAMP_PANEL_CSS.includes('pointer-events: none;'));
+
+        await panel.open();
+        assert.equal(launcher.getAttribute('data-panel-open'), '1', 'T05: launcher marks panel-open=1 when panel opens');
+
+        const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+        // 切到布防图纸并打开威胁抽屉
+        root.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        root.querySelector('[data-camp-action="toggle-drawer"][data-drawer="threat"]').click();
+
+        // T20 情报 0 级：不剧透，展示当前防御、布防数 0/3 与明确预警
+        const forecast0 = root.querySelector('[data-threat-auto-forecast="1"]');
+        assert.ok(forecast0, 'T20: arrived threat drawer renders forecast block');
+        assert.equal(forecast0.getAttribute('data-forecast-tier'), 'unknown');
+        assert.ok(forecast0.textContent.includes('当前防御 14'));
+        assert.ok(forecast0.textContent.includes('0/3'));
+        assert.ok(forecast0.textContent.includes('未侦明 · 硬扛将按现有防线直接结算，风险偏高'));
+        assert.ok(!forecast0.textContent.includes('黄绿强酸'), 'intel 0 forecast must not spoil threat title');
+
+        // T06 态势标签为非按钮状态徽标
+        const pill = root.querySelector('.igs-threat-readiness-pill');
+        assert.ok(pill, 'T06: readiness status pill renders distinctly from action buttons');
+        assert.ok(pill.textContent.includes('态势'));
+
+        // T22 线索上限悬浮 title
+        const clueTag = root.querySelector('.igs-threat-card .igs-camp-tag[title*="威胁线索"]');
+        assert.ok(clueTag, 'T22: threat clue tag carries dynamic cap explanation title');
+        assert.ok(clueTag.getAttribute('title').includes('0/5'));
+
+        // T22 压境态顶栏时间推进需二次确认
+        const advBtn = root.querySelector('.igs-camp-header-actions [data-camp-action="clock-advance"][data-steps="1"]');
+        assert.ok(advBtn);
+        assert.equal(advBtn.getAttribute('data-threat-arrived-warn'), '1');
+        advBtn.click();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.ok(root.textContent.includes('确认休整 +6h'), 'first click during arrived threat arms confirmation instead of advancing immediately');
+
+        // 切至情报 >= 1 级：展示同源量化预测
+        threatIntel = 2;
+        await panel.refresh();
+        const forecast1 = root.querySelector('[data-threat-auto-forecast="1"]');
+        assert.ok(forecast1);
+        assert.notEqual(forecast1.getAttribute('data-forecast-tier'), 'unknown');
+        assert.ok(forecast1.textContent.includes('防御 14 vs 强度 24'));
+        assert.ok(/稳住守住|苦战险守|防线重创/.test(forecast1.textContent));
+
+        panel.close();
+        assert.equal(launcher.getAttribute('data-panel-open'), '0', 'T05: launcher restores data-panel-open=0 after close');
+    } finally {
+        panel.destroy();
+        dom.window.close();
+    }
+});
+
+test('T24 / T23 / T21 / T14 / T07 / T18: remedy fallback targeting, 0% durability stall, craft missing tag, pending event dot, expedition clock advance, reassign hint', async () => {
+    const cfg = getConfig();
+    const { dom, draftsStore, scope, panel } = makePanelHarness(cfg, {
+        mutatePreview: (preview) => {
+            // 令水资源告急以触发补救建议；同时将 lot-1a 建成 0% 耐久水井、lot-1b 建成 0% 耐久菜圃并驻守 s1
+            preview.camp.resources.water = 0;
+            preview.camp.resources.wood = 1;
+            preview.camp.resources.scrap = 0;
+            preview.camp.workPenalty = 0.2;
+            preview.camp.lots['lot-1a'].building = { buildingId: 'well', level: 1 };
+            preview.camp.lots['lot-1a'].durability = 0;
+            preview.camp.lots['lot-1b'].building = { buildingId: 'farm', level: 1 };
+            preview.camp.lots['lot-1b'].durability = 0;
+            preview.camp.lots['lot-1b'].workers = ['lead'];
+            preview.camp.assignments = { lead: 'lot-1b' };
+            // 挂起一个未过期营地事件（T21）
+            preview.events = {
+                byId: {
+                    ev_t21: {
+                        id: 'ev_t21',
+                        title: '水井渗漏危机',
+                        summary: '井壁出现裂缝',
+                        status: 'active',
+                        expiresDay: preview.clock.day,
+                        kind: 'urgent',
+                    },
+                },
+            };
+        },
+    });
+
+    try {
+        await panel.open();
+        const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+
+        // T21：未过期营地事件红点与截止时限提醒
+        assert.ok(root.querySelector('.igs-tab-event-dot'), 'T21: tab shows red dot for pending special event');
+        assert.ok(root.querySelector('[data-camp-pending-event-alert="1"]'), 'T21: top urgent alert shows pending event reminder');
+
+        // T18：资源筹码悬浮 title 含低士气/设施损毁归因
+        const waterChip = root.querySelector('[data-camp-res="water"]');
+        assert.ok(waterChip.getAttribute('title').includes('低士气减产 -20%'));
+        assert.ok(waterChip.getAttribute('title').includes('损毁停工(0%)'));
+
+        // T24：展开净水补救建议，检查按钮带 data-building-id；即便人为传入被火塘占用的 lot-core 也能自动匹配空地且高亮目标建筑
+        const supplyAlert = root.querySelector('[data-camp-supply-alert="water"]');
+        assert.ok(supplyAlert);
+        supplyAlert.click();
+        const remedyBtn = root.querySelector('.igs-camp-remedy-item[data-camp-action="open-desk-lot"][data-remedy-kind="gap"], .igs-camp-remedy-item[data-camp-action="open-desk-lot"][data-remedy-kind="build"]');
+        assert.ok(remedyBtn, 'T24: build/gap remedy button renders');
+        assert.ok(remedyBtn.getAttribute('data-building-id'), 'T24: remedy button carries data-building-id');
+        // 模拟目标地块被占（改为指向火塘 lot-core），验证点击后自动落位到真正空置且兼容的地块，绝不进火塘升级页
+        const targetBid = remedyBtn.getAttribute('data-building-id');
+        remedyBtn.setAttribute('data-lot-id', 'lot-core');
+        remedyBtn.click();
+        assert.notEqual(panel.getState().selectedLotId, 'lot-core', 'T24: must not route to occupied hearth lot-core');
+        const highlightedCard = root.querySelector(`.igs-camp-build-card[data-camp-build-option="${targetBid}"][data-highlighted="1"]`);
+        assert.ok(highlightedCard, 'T24: target building card is pre-highlighted on empty lot');
+
+        // T23：0% 耐久水井与菜圃均显示「损毁停工」
+        root.querySelector('[data-camp-select-lot="lot-1a"]').click();
+        assert.ok(root.textContent.includes('损毁停工'), 'T23: 0% durability well displays 损毁停工');
+        root.querySelector('[data-camp-select-lot="lot-1b"]').click();
+        assert.ok(root.textContent.includes('损毁停工'), 'T23: 0% durability garden displays 损毁停工');
+
+        // T23：战备制作禁用配方显示缺料标签
+        root.querySelector('[data-camp-action="toggle-drawer"][data-drawer="arsenal"]').click();
+        const missingTag = root.querySelector('[data-craft-missing="1"]');
+        assert.ok(missingTag, 'T23: disabled craft recipe renders missing material tag');
+        assert.ok(missingTag.textContent.startsWith('缺 '), `expected 缺 ..., got ${missingTag.textContent}`);
+    } finally {
+        panel.destroy();
+        dom.window.close();
+    }
+
+    // T14 + T07 专项验证：主角带队探险时顶栏提供推进按钮并能实际推进时钟；跨设施调岗提示「将从原岗位撤下」
+    const { dom: dom2, draftsStore: ds2, scope: sc2, panel: panel2 } = makePanelHarness(cfg, {
+        mutatePreview: (preview) => {
+            preview.expeditions = {
+                byId: {
+                    exp_1: { expId: 'exp_1', destName: '旧超市', status: 'active', mode: 'led', squad: ['lead'], elapsedSlots: 1 },
+                },
+            };
+            preview.survivors.byId.s1 = { id: 's1', name: '苏禾', status: 'member', stamina: 90, energy: 90, injury: 0 };
+            preview.camp.lots['lot-1a'].building = { buildingId: 'farm', level: 1 };
+            preview.camp.lots['lot-1a'].workers = ['s1'];
+            preview.camp.lots['lot-1b'].building = { buildingId: 'clinic', level: 1 };
+            preview.camp.lots['lot-1b'].workers = [];
+            preview.camp.assignments = { s1: 'lot-1a' };
+        },
+    });
+    try {
+        await panel2.open({ lotId: 'lot-1b' });
+        const root2 = dom2.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+        root2.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        root2.querySelector('[data-camp-select-lot="lot-1b"]').click();
+
+        // T07：s1 已在 lot-1a 值守，在 lot-1b 下拉选中 s1 时展示「将从原岗位…撤下」
+        const reassignHint = root2.querySelector('[data-camp-reassign-hint="lot-1b"]');
+        assert.ok(reassignHint, 'T07: reassign hint renders for stationed candidate');
+        assert.ok(reassignHint.textContent.includes('将从原岗位') && reassignHint.textContent.includes('撤下'));
+
+        // T14：探险进行中顶栏保留清晰推进入口并可点击推进时钟，且顶栏跳转按钮使用独立 header-command-expedition 不遮挡 HUD
+        const expAdvBtn = root2.querySelector('[data-camp-action="clock-advance"][data-expedition-advance="1"]');
+        assert.ok(expAdvBtn, 'T14: expedition header renders clock-advance button');
+        assert.ok(expAdvBtn.textContent.includes('探险中'));
+        const headerJumpBtn = root2.querySelector('[data-camp-action="header-command-expedition"][data-exp-id="exp_1"]');
+        assert.ok(headerJumpBtn, 'T14: header expedition jump button uses isolated header-command-expedition action');
+        expAdvBtn.click();
+        await new Promise((r) => setTimeout(r, 20));
+        const loaded = await ds2.load(sc2);
+        assert.equal(loaded.draft?.items?.[0]?.op?.op, 'clock', 'T14: clicking expedition advance enqueues clock op');
+    } finally {
+        panel2.destroy();
+        dom2.window.close();
+    }
+});
+
+test('T25 & T26 DOM: dawn briefing aggregates duplicate shortages, explains non-zero morale net without breakdown, omits dead from exhausted, and obituary/GAME OVER match shortageKind', async () => {
+    const cfg = getConfig();
+    const { dom, panel } = makePanelHarness(cfg, {
+        mutatePreview: (preview) => {
+            preview.survivors.byId.lead = { ...(preview.survivors.byId.lead || { id: 'lead', name: '林野' }), status: 'dead', injury: 100 };
+            preview.survivors.byId.s1 = { id: 's1', name: '苏禾', status: 'dead', injury: 100 };
+            preview.camp.gameOver = {
+                day: 4,
+                reason: 'shortage',
+                shortageKind: 'water',
+                title: '断水绝源 · 避难所陷落',
+                summary: '第 4 天，林野在持续断水中脱水衰竭倒下，避难所彻底解体。',
+            };
+            preview.dayReports = [{
+                settledDay: 3,
+                nextDay: 4,
+                resourcesAfter: { food: 10, water: 0 },
+                resourceDeltas: { water: -3.5 },
+                moraleBeforeAll: 40,
+                moraleFinal: 37,
+                morale: { before: 40, after: 37, delta: -3, breakdown: [], workPenalty: 0.15 },
+                consume: {
+                    shortages: [
+                        { resource: 'water', deficit: 2.5 },
+                        { resource: 'water', deficit: 1 },
+                    ],
+                },
+                injury: {
+                    deaths: [{ survivorId: 's1', name: '苏禾', reason: 'shortage', shortageKind: 'water' }],
+                    exhaustedNames: ['苏禾', '林野'],
+                    byMember: [{ survivorId: 's1', name: '苏禾', parts: [{ reason: 'shortage', added: 20 }], final: 100, dead: true }],
+                    healed: [],
+                },
+            }];
+        },
+    });
+
+    try {
+        await panel.open();
+        const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+        // 触发一次跨日使 activeDailyReportState + activeDeathFarewell 激活：直接点休整跨日到 day 4
+        // 先核对 GAME OVER 渲染（在未触发跨日弹层时直接展示）
+        const goModal = root.querySelector('[data-camp-gameover-modal="1"]');
+        assert.ok(goModal, 'GAME OVER modal renders');
+        assert.ok(goModal.textContent.includes('断水绝源 · 避难所陷落'));
+        assert.ok(goModal.textContent.includes('持续断水，脱水衰竭倒下'));
+        assert.ok(!goModal.textContent.includes('断粮绝水'));
+    } finally {
+        panel.destroy();
+        dom.window.close();
+    }
+
+    // 通过正常跨日触发讣告 → 黎明简报串行验证 T25 + T26
+    const { dom: domR, panel: panelR } = makePanelHarness(cfg, {
+        initialOps: [
+            { v: 1, op: 'clock', advance: 3, reason: '至夜晚' },
+        ],
+        mutatePreview: (preview) => {
+            if (preview.clock.day === 2 && Array.isArray(preview.dayReports) && preview.dayReports.length > 0) {
+                const rep = preview.dayReports[preview.dayReports.length - 1];
+                rep.consume.shortages = [
+                    { resource: 'water', deficit: 2.5 },
+                    { resource: 'water', deficit: 1 },
+                ];
+                rep.moraleBeforeAll = 50;
+                rep.moraleFinal = 47;
+                rep.morale = { before: 50, after: 47, delta: -3, breakdown: [], workPenalty: 0 };
+                rep.injury.deaths = [{ survivorId: 's1', name: '苏禾', reason: 'shortage', shortageKind: 'water' }];
+                rep.injury.exhaustedNames = ['苏禾'];
+            }
+        },
+    });
+
+    try {
+        await panelR.open();
+        const rootR = domR.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+        rootR.querySelector('[data-camp-action="clock-advance"][data-steps="1"]').click();
+        await new Promise((r) => setTimeout(r, 25));
+
+        // 第 1 层：阵亡讣告应明确展示「持续断水，脱水衰竭离世」
+        const deathModal = rootR.querySelector('[data-camp-death-modal="1"]');
+        assert.ok(deathModal, 'T25: obituary modal renders first');
+        assert.ok(deathModal.textContent.includes('持续断水，脱水衰竭离世'));
+
+        // 关闭讣告 -> 进入第 2 层：黎明简报
+        deathModal.querySelector('[data-camp-action="close-death-modal"]').click();
+        const dailyModal = rootR.querySelector('[data-camp-daily-report-modal="1"]');
+        assert.ok(dailyModal, 'T26: daily report modal renders after obituary');
+        // 短缺按资源聚合去重（2.5 + 1 = 3.5，净水只出现一次）
+        const shortageText = dailyModal.querySelector('[data-daily-shortages="1"]')?.textContent || '';
+        assert.ok(shortageText.includes('净水（缺口 3.5）'), `expected aggregated 3.5 water shortage, got: ${shortageText}`);
+        assert.equal((shortageText.match(/净水/g) || []).length, 1, 'water shortage must be deduplicated');
+        // 士气 breakdown 为空但净变动 -3 时展示实际扣减项而非「士气无额外加减项」
+        assert.ok(!dailyModal.textContent.includes('士气无额外加减项'));
+        assert.ok(dailyModal.querySelector('[data-daily-morale-chips="1"]')?.textContent?.includes('-3'));
+        // 已身亡的苏禾不出现在体精透支提示中
+        assert.equal(dailyModal.querySelector('[data-daily-exhausted="1"]'), null, 'dead member must not appear in exhausted list');
+    } finally {
+        panelR.destroy();
+        domR.window.close();
+    }
+});
+
+test('T09 / T10 / T11 / T12: combat-panel escape 2-step confirmation, layout isolation, flee result copy, selected card badge, and <8px tap threshold', async () => {
+    assert.ok(COMBAT_PANEL_STYLE_TEXT.includes('gap:24px'), 'T10: turn-btns isolates escape and end-turn by >=24px');
+    assert.ok(COMBAT_PANEL_STYLE_TEXT.includes('.igs-combat-card-sel-badge'), 'T12: selected card top badge style exists');
+    assert.ok(COMBAT_PANEL_STYLE_TEXT.includes('translateY(-28px)') && COMBAT_PANEL_STYLE_TEXT.includes('translateY(-16px)'), 'T12: hover and selected lifts are split');
+
+    const dom = new JSDOM('<!doctype html><html><body><div id="igs-overlay"></div></body></html>', { url: 'http://127.0.0.1:8000/' });
+    const overlay = dom.window.document.getElementById('igs-overlay');
+    const session = createSurvivalCombatSession({
+        encounterTitle: '铁锈帮伏击',
+        enemyName: '铁锈帮匪徒',
+        threat: 22,
+        onCommitReport: async () => ({ ok: true }),
+    });
+    const combatPanel = createCombatPanelController(dom.window.document, {
+        getSession: () => session,
+        reducedMotion: () => true,
+        schedule: (fn) => setTimeout(fn, 0),
+        clear: (t) => clearTimeout(t),
+    });
+
+    try {
+        await combatPanel.open(overlay);
+        // 开战
+        const startBtn = overlay.querySelector('[data-combat-act="start"]');
+        assert.ok(startBtn);
+        startBtn.click();
+        assert.equal(session.state().status, 'battle');
+
+        // T12：模拟 pointerdown -> pointerup 位移 4px (< 8px) 轻点手牌，必须稳定选中并叠加冷银角标
+        const firstCard = overlay.querySelector('.igs-combat-hand [data-combat-act="card"]');
+        assert.ok(firstCard, 'hand card renders');
+        const cardInst = firstCard.getAttribute('data-combat-id');
+        const rootEl = overlay.querySelector('#igs-combat-panel');
+        const mkPtr = (type, x, y) => {
+            const ev = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+            Object.defineProperty(ev, 'pointerId', { value: 1 });
+            Object.defineProperty(ev, 'isPrimary', { value: true });
+            return ev;
+        };
+        firstCard.dispatchEvent(mkPtr('pointerdown', 100, 300));
+        rootEl.dispatchEvent(mkPtr('pointermove', 103, 302)); // 3.6px < 8px
+        rootEl.dispatchEvent(mkPtr('pointerup', 104, 302));   // 4.47px < 8px
+        const selectedCard = overlay.querySelector(`.igs-combat-card.is-selected[data-combat-id="${cardInst}"]`);
+        assert.ok(selectedCard, 'T12: <8px pointer tap selects the card without drift loss');
+        const selBadge = selectedCard.querySelector('.igs-combat-card-sel-badge');
+        assert.ok(selBadge && selBadge.textContent.includes('已选中'), 'T12: selected card shows top badge');
+
+        // 撤销选中以显示撤退按钮
+        combatPanel.invoke('cancel');
+
+        // T09 / T10：撤退按钮带文字、第一次点击仅进入二次确认态而不直接撤退
+        const escBtn1 = overlay.querySelector('[data-combat-act="escape"]');
+        assert.ok(escBtn1, 'escape button renders');
+        assert.ok(escBtn1.textContent.includes('撤退'), 'T10: escape button displays readable text');
+        const r1 = combatPanel.invoke('escape');
+        assert.equal(r1.reason, 'combat-escape-confirm', 'T09: first escape click arms confirmation');
+        assert.equal(session.state().status, 'battle', 'T09: first click must not flee immediately');
+        assert.ok(overlay.textContent.includes('确认撤退？本次威胁不会被解除'));
+        assert.ok(overlay.querySelector('[data-combat-act="escape"][data-escape-armed="1"]'));
+        assert.ok(overlay.querySelector('[data-combat-act="escape-cancel"]'));
+
+        // 点击取消撤退恢复原状
+        combatPanel.invoke('escape-cancel');
+        assert.equal(overlay.querySelector('[data-combat-act="escape"]')?.getAttribute('data-escape-armed'), '0');
+
+        // 连续两次撤退确认 -> 进入撤退结算屏（T11）
+        combatPanel.invoke('escape');
+        combatPanel.invoke('escape');
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(session.state().status, 'ended');
+        const finishBtn = overlay.querySelector('[data-combat-act="finish"]');
+        assert.ok(finishBtn, 'T11: flee result screen renders finish button');
+        assert.equal(finishBtn.textContent, '确认撤退返回');
+        assert.ok(overlay.textContent.includes('本次战斗已撤退，营地威胁尚未解除'), 'T11: flee result screen warns threat remains unresolved');
+    } finally {
+        combatPanel.close();
+        dom.window.close();
+    }
+});

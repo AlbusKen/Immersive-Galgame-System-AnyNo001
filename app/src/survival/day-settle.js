@@ -125,6 +125,16 @@ function defaultSettleBuild(state, config) {
     return { completed, delayed };
 }
 
+export function classifyShortageKind(shortages) {
+    const list = Array.isArray(shortages) ? shortages : [];
+    const hasFood = list.some((s) => s && s.resource === 'food');
+    const hasWater = list.some((s) => s && s.resource === 'water');
+    if (hasFood && hasWater) return 'both';
+    if (hasWater) return 'water';
+    if (hasFood) return 'food';
+    return null;
+}
+
 function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
     const produced = {};
     const resourceMult = Number(diff?.resourceMult) || 1;
@@ -133,6 +143,8 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
 
     for (const lot of Object.values(lots)) {
         if (!lot?.building) continue;
+        // T23：设施完好度跌至 0% 时损毁停工，不再继续产出（集水井与菜圃口径一致）
+        if (Number.isFinite(Number(lot.durability)) && Number(lot.durability) <= 0) continue;
         const bDef = bDefs.get(lot.building.buildingId);
         const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
         const prod = lvDef?.effects?.produce;
@@ -259,12 +271,13 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
         adjustSurvivorVitals(member, { staminaDelta, energyDelta });
         if (member.stamina <= 0 || member.energy <= 0) {
             member.exhaustionDays = (Number(member.exhaustionDays) || 0) + 1;
-            exhaustedNames.push(member.name || member.id);
+            let diedFromBurnout = false;
             if (isWorking || member.exhaustionDays >= 2 || hasSevereShortage) {
                 const added = (member.stamina === 0 && member.energy === 0) ? 26 : 16;
                 member.injury = Math.min(100, (Number(member.injury) || 0) + added);
                 burnoutWorsened.push({ survivorId: member.id, name: member.name || member.id, added, total: member.injury, reason: 'burnout' });
                 if (member.injury >= 100) {
+                    diedFromBurnout = true;
                     member.status = 'dead';
                     if (camp?.assignments) delete camp.assignments[member.id];
                     camp.deaths = (Number(camp.deaths) || 0) + 1;
@@ -294,6 +307,9 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
                     });
                 }
             }
+            if (!diedFromBurnout) {
+                exhaustedNames.push(member.name || member.id);
+            }
         }
     }
     return { exhaustedNames, burnoutWorsened, burnoutDeaths };
@@ -317,12 +333,33 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
     }
 
     const members = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member');
-    const hasSevereShortage = shortages.some((s) => s.resource === 'food' || s.resource === 'water');
+    const shortageKind = classifyShortageKind(shortages);
+    const hasSevereShortage = Boolean(shortageKind);
     if (hasSevereShortage) {
         state.camp.consecutiveStarvationDays = (Number(state.camp.consecutiveStarvationDays) || 0) + 1;
     } else {
         state.camp.consecutiveStarvationDays = 0;
     }
+    const shortageCopy = shortageKind === 'water'
+        ? {
+            gameOverTitle: '断水绝源 · 避难所陷落',
+            leadCause: '在持续断水中脱水衰竭倒下',
+            memberCause: '持续断水，脱水衰竭身亡',
+            detailText: '连日断水未能及时补齐净水，造成不可挽回的减员。',
+        }
+        : (shortageKind === 'food'
+            ? {
+                gameOverTitle: '断粮绝炊 · 避难所陷落',
+                leadCause: '在持续断粮中饥饿衰竭倒下',
+                memberCause: '持续断粮，饥饿衰竭身亡',
+                detailText: '连日断粮未能及时补齐口粮，造成不可挽回的减员。',
+            }
+            : {
+                gameOverTitle: '断粮绝水 · 避难所陷落',
+                leadCause: '在持续断粮缺水中倒下',
+                memberCause: '持续断粮缺水，衰竭身亡',
+                detailText: '连日断供未能及时补齐口粮净水，造成不可挽回的减员。',
+            });
 
     for (const member of members) {
         const wound = Number(member.injury || 0);
@@ -347,19 +384,32 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
         } else if (hasSevereShortage && (rng.next() < 0.45 || (Number(state.camp.consecutiveStarvationDays) || 0) >= 2)) {
             const added = (Number(state.camp.consecutiveStarvationDays) || 0) >= 3 ? 20 : 12;
             member.injury = Math.min(100, wound + added);
-            worsened.push({ survivorId: member.id, name: member.name || member.id, added, total: member.injury, reason: 'shortage' });
+            worsened.push({
+                survivorId: member.id,
+                name: member.name || member.id,
+                added,
+                total: member.injury,
+                reason: 'shortage',
+                ...(shortageKind ? { shortageKind } : {}),
+            });
             if (member.injury >= 100) {
                 member.status = 'dead';
                 if (state.camp?.assignments) delete state.camp.assignments[member.id];
                 state.camp.deaths = (Number(state.camp.deaths) || 0) + 1;
                 state.camp.memberCount = Math.max(0, (Number(state.camp.memberCount) || 1) - 1);
-                deaths.push({ survivorId: member.id, name: member.name || member.id, reason: 'shortage' });
+                deaths.push({
+                    survivorId: member.id,
+                    name: member.name || member.id,
+                    reason: 'shortage',
+                    ...(shortageKind ? { shortageKind } : {}),
+                });
                 if (member.id === 'lead') {
                     state.camp.gameOver = {
                         day: nextDay,
                         reason: 'shortage',
-                        title: '断粮绝水 · 避难所陷落',
-                        summary: `第 ${nextDay} 天，${member.name || '营长'}在持续断粮缺水中倒下，避难所彻底解体。`,
+                        ...(shortageKind ? { shortageKind } : {}),
+                        title: shortageCopy.gameOverTitle,
+                        summary: `第 ${nextDay} 天，${member.name || '营长'}${shortageCopy.leadCause}，避难所彻底解体。`,
                     };
                 }
                 appendChronicleEntry(state, {
@@ -368,10 +418,10 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
                     slotName: '清晨',
                     slotIndex: 0,
                     title: `第${nextDay}天·${member.name || member.id}断供身亡`,
-                    overview: `营地持续断粮缺水，${member.name || member.id}终因衰竭身亡。`,
-                    details: `连日断供未能及时补齐口粮净水，造成不可挽回的减员。`,
+                    overview: `${member.name || member.id}${shortageCopy.memberCause}。`,
+                    details: shortageCopy.detailText,
                     impact: `${member.name || member.id}身亡 · 士气重创`,
-                    summary: `【第${nextDay}天｜减员】${member.name || member.id}因持续断粮缺水衰竭身亡。`,
+                    summary: `【第${nextDay}天｜减员】${member.name || member.id}因${shortageCopy.memberCause}。`,
                     participants: [member.name || member.id],
                     tags: ['减员', '断供'],
                     source: 'survival',
@@ -578,9 +628,6 @@ export function settleDay(inputState, config, {
     // 4. 体力精力透支 & 伤病
     stagesExecuted.push('injury');
     const vitals = defaultSettleVitalsAndBurnout(state, consume?.shortages || [], nextDay);
-    if (vitals.exhaustedNames.length > 0) {
-        briefLines.push(`第 ${nextDay} 天：${vitals.exhaustedNames.join('、')}体力精力透支，亟需撤岗休整。`);
-    }
     const injuryRng = createSeededRng(`${daySeed}|injury`);
     const injury = typeof callbacks.injury === 'function'
         ? callbacks.injury(state, config, { rng: injuryRng, shortages: consume?.shortages || [], settledDay, nextDay })
@@ -591,7 +638,20 @@ export function settleDay(inputState, config, {
     if (vitals.burnoutDeaths.length) {
         injury.deaths = [...(injury.deaths || []), ...vitals.burnoutDeaths];
     }
-    injury.exhaustedNames = vitals.exhaustedNames;
+    // T26：当日已身亡成员（无论是过劳还是断供）从体精透支名单剔除，不再提示「亟需休整」
+    const deadTodayNames = new Set(
+        (injury.deaths || []).flatMap((d) => [d?.name, d?.survivorId].filter(Boolean)),
+    );
+    for (const surv of Object.values(state.survivors?.byId || {})) {
+        if (surv && surv.status === 'dead') {
+            if (surv.name) deadTodayNames.add(surv.name);
+            if (surv.id) deadTodayNames.add(surv.id);
+        }
+    }
+    injury.exhaustedNames = (vitals.exhaustedNames || []).filter((n) => !deadTodayNames.has(n));
+    if (injury.exhaustedNames.length > 0) {
+        briefLines.push(`第 ${nextDay} 天：${injury.exhaustedNames.join('、')}体力精力透支，亟需撤岗休整。`);
+    }
 
     // 竣工建筑自动载入营地纪要，确保中后期 AI 记忆不丢基础设施
     for (const comp of build?.completed || []) {
@@ -642,9 +702,11 @@ export function settleDay(inputState, config, {
 
     const leadMember = state.survivors?.byId?.lead;
     if (leadMember && leadMember.status === 'dead' && state.camp && !state.camp.gameOver) {
+        const fallbackShortageKind = classifyShortageKind(consume?.shortages || []);
         state.camp.gameOver = {
             day: nextDay,
             reason: (consume?.shortages?.length > 0) ? 'starvation-and-exhaustion' : 'burnout-or-wounds',
+            ...(fallbackShortageKind ? { shortageKind: fallbackShortageKind } : {}),
             title: '油尽灯枯 · 避难所陷落',
             summary: `第 ${nextDay} 天，${leadMember.name || '营长'}因重伤与过劳透支倒下，避难所失去支柱。`,
         };

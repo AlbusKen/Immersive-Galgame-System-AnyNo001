@@ -224,6 +224,162 @@ export function rollTacticalCheck({
     };
 }
 
+// 2b. 同源威胁战备参数计算：预览预测（previewThreatAutoDefense）与正式结算（resolveThreatArrivalOp）共用同一公式
+export function computeThreatCheckParams(state, threat) {
+    const camp = state?.camp || {};
+    const readiness = evaluateThreatReadiness(threat, camp);
+    const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const defense = Math.max(0, Number(camp.defense) || 0);
+    const defenseBonus = Math.min(6, Math.floor(defense / 8));
+    const baseStatBonus = Math.min(4, Math.floor(members.length / 2));
+    const severity = Math.max(1, Number(threat?.severity) || 22);
+    const dc = Math.max(12, Math.min(24, Math.round(12 + severity / 4)));
+    const totalBonus = Math.round(baseStatBonus + readiness.prepBonus + defenseBonus);
+    return {
+        readiness,
+        members,
+        memberCount: members.length,
+        defense,
+        defenseBonus,
+        baseStatBonus,
+        prepBonus: readiness.prepBonus,
+        totalBonus,
+        severity,
+        dc,
+    };
+}
+
+function classifyRollTier(picked, totalBonus, dc) {
+    const margin = (picked + totalBonus) - dc;
+    if (picked === 20 || margin >= 7) return 'perfect_counter';
+    if (margin >= 1) return 'clean_hold';
+    if (margin >= -3) return 'costly_hold';
+    if (margin >= -8 && picked !== 1) return 'breached';
+    return 'catastrophic_collapse';
+}
+
+// 2c. 压境威胁「凭现有防线硬扛」纯量化预测（R35/T20，不改动 state，与 resolveThreatArrivalOp 100% 同源）：
+// - 情报 0 级（intelStage === 0）绝不剧透灾种/真名/弱点/DC，仅返回当前防御、布防数与风险预警；
+// - 情报 ≥1 级返回防御 vs 威胁强度、情报与布防加成、精确期望档位（稳住守住 / 苦战险守 / 防线重创）及主要风险项。
+export function previewThreatAutoDefense(state, config, threat = null) {
+    const active = threat || state?.threat?.active || null;
+    const camp = state?.camp || null;
+    if (!active || !camp || active.status === 'resolved') {
+        return { ok: false, reason: 'no-active-threat' };
+    }
+    const params = computeThreatCheckParams(state, active);
+    const { readiness, defense, defenseBonus, baseStatBonus, prepBonus, totalBonus, severity, dc } = params;
+    const deployed = Array.isArray(camp.deployedPreps) ? camp.deployedPreps : [];
+    const deployedCount = deployed.length;
+    const recommendedCount = Math.max(1, (Array.isArray(active.counterIds) ? active.counterIds.length : 0) || 3);
+
+    if (readiness.intelStage === 0) {
+        return {
+            ok: true,
+            isUnknown: true,
+            defense,
+            deployedCount,
+            matchedCount: readiness.matchedPreps.length,
+            recommendedCount,
+            prepRatioText: `${deployedCount}/${recommendedCount}`,
+            tier: 'unknown',
+            predictedLabel: '未侦明 · 风险偏高',
+            tone: 'bad',
+            warningText: '未侦明 · 硬扛将按现有防线直接结算，风险偏高',
+            riskItems: [
+                '尚未侦明威胁类型，缺乏针对反制，按劣势（2d20 取低）判定',
+                '可能造成外围设施耐久大幅受损、物资扣损与人员负伤',
+            ],
+        };
+    }
+
+    // 精确遍历 1d20 或 2d20（共 20 或 400 种等概率组合），零随机、与 rollTacticalCheck 同源
+    const mode = readiness.advantageMode;
+    const counts = { perfect_counter: 0, clean_hold: 0, costly_hold: 0, breached: 0, catastrophic_collapse: 0 };
+    let rollSum = 0;
+    let totalCombos = 0;
+    if (mode === 'normal') {
+        for (let d1 = 1; d1 <= 20; d1 += 1) {
+            rollSum += d1;
+            counts[classifyRollTier(d1, totalBonus, dc)] += 1;
+            totalCombos += 1;
+        }
+    } else {
+        for (let d1 = 1; d1 <= 20; d1 += 1) {
+            for (let d2 = 1; d2 <= 20; d2 += 1) {
+                const picked = mode === 'advantage' ? Math.max(d1, d2) : Math.min(d1, d2);
+                rollSum += picked;
+                counts[classifyRollTier(picked, totalBonus, dc)] += 1;
+                totalCombos += 1;
+            }
+        }
+    }
+    const expectedRoll = rollSum / totalCombos;
+    const expectedTotal = Math.round((expectedRoll + totalBonus) * 10) / 10;
+    const expectedMargin = Math.round((expectedTotal - dc) * 10) / 10;
+    const holdChancePct = Math.round(((counts.perfect_counter + counts.clean_hold) / totalCombos) * 100);
+    const costlyChancePct = Math.round((counts.costly_hold / totalCombos) * 100);
+    const breachChancePct = Math.round(((counts.breached + counts.catastrophic_collapse) / totalCombos) * 100);
+
+    let tier = 'heavy';
+    let predictedLabel = '防线重创';
+    let tone = 'bad';
+    if (expectedMargin >= 1 || holdChancePct >= 55) {
+        tier = 'steady';
+        predictedLabel = '稳住守住';
+        tone = 'good';
+    } else if (expectedMargin >= -3 || (holdChancePct + costlyChancePct) >= 55) {
+        tier = 'contested';
+        predictedLabel = '苦战险守';
+        tone = 'warn';
+    }
+
+    const riskItems = [];
+    if (tier === 'heavy') {
+        riskItems.push('防线承压过重，高概率触发设施重损、物资失损与人员负伤');
+    } else if (tier === 'contested') {
+        riskItems.push('预计外围设施耐久受损并消耗修缮建材');
+    } else {
+        riskItems.push('防线优势明显，大概率无损或仅轻微擦损');
+    }
+    if (readiness.missingPreps.length > 0) {
+        riskItems.push(`尚缺 ${readiness.missingPreps.length} 项克制工事（已布防 ${readiness.matchedPreps.length}/${recommendedCount}）`);
+    }
+    if (defense < severity) {
+        riskItems.push(`营地防御（${defense}）低于威胁强度（${severity}）`);
+    }
+
+    return {
+        ok: true,
+        isUnknown: false,
+        tier,
+        predictedLabel,
+        tone,
+        defense,
+        severity,
+        dc,
+        defenseBonus,
+        baseStatBonus,
+        prepBonus,
+        totalBonus,
+        intelLevel: readiness.intelLevel,
+        maxIntel: readiness.maxIntel,
+        intelStage: readiness.intelStage,
+        advantageMode: readiness.advantageMode,
+        advantageLabel: readiness.label,
+        deployedCount,
+        matchedCount: readiness.matchedPreps.length,
+        recommendedCount,
+        prepRatioText: `${readiness.matchedPreps.length}/${recommendedCount}`,
+        expectedTotal,
+        expectedMargin,
+        holdChancePct,
+        costlyChancePct,
+        breachChancePct,
+        riskItems,
+    };
+}
+
 // 3. 为真实 IGS 卡牌战斗引擎构建战前筹码包（接入 survival-combat-session.js）
 export function buildCombatTacticalPackage(threat, camp) {
     if (!threat) return null;
@@ -337,12 +493,10 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     }
     ensureLotsDurability(camp);
 
-    const readiness = evaluateThreatReadiness(active, camp);
+    const params = computeThreatCheckParams(state, active);
+    const { readiness, members, defenseBonus, baseStatBonus, dc } = params;
     const mode = String(op?.mode || 'check').trim(); // 'check' | 'combat-victory' | 'combat-defeat'
     const day = Number(state.clock?.day) || 1;
-    const members = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member');
-    const defenseBonus = Math.min(6, Math.floor((Number(camp.defense) || 0) / 8));
-    const dc = Math.max(12, Math.min(24, Math.round(12 + (Number(active.severity) || 22) / 4)));
 
     let checkResult;
     if (mode === 'combat-victory') {
@@ -363,7 +517,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         checkResult = rollTacticalCheck({
             seed: `${sessionId}|threat_resolve|${active.id}|d${day}`,
             advantageMode: readiness.advantageMode,
-            baseStatBonus: Math.min(4, Math.floor(members.length / 2)),
+            baseStatBonus,
             prepBonus: readiness.prepBonus,
             defenseBonus,
             dc,
