@@ -113,6 +113,45 @@ export function createCombatDeckPanelController(doc, options = {}) {
             error: String(s?.error || ''), canGenerate: typeof options.generateCardArt === 'function' };
     };
     const withCardArt = (view, detail) => (detail?.owned ? { ...detail, owned: detail.owned.map((c) => ({ ...c, art: cardArtOf(view, c.cardId) })) } : detail);
+    // 零层待同步战斗奖励卡/刻印：保持权威账本独立的前提下，仅对尚未发布的草稿奖励追加轻量「待同步」标识。
+    const withPendingSync = (view, detail) => {
+        const ps = view?.pendingSync;
+        if (!detail || !ps || !ps.count) return detail;
+        const pendingCardIds = new Set([...(ps.cardIds || []), ...(ps.upgradedCardIds || []), ...(ps.inscribedCardIds || [])]);
+        const pendingInscribedCardIds = new Set(ps.inscribedCardIds || []);
+        const pendingUpgradedCardIds = new Set(ps.upgradedCardIds || []);
+        const pendingRelicIds = new Set(ps.relicIds || []);
+        const owned = Array.isArray(detail.owned)
+            ? detail.owned.map((c) => {
+                const cardPending = pendingCardIds.has(c.cardId);
+                const variants = Array.isArray(c.variants)
+                    ? c.variants.map((v) => {
+                        const hitVariant = (pendingInscribedCardIds.has(c.cardId) && String(v.label || '').includes('刻印'))
+                            || (pendingUpgradedCardIds.has(c.cardId) && String(v.label || '').includes('已升级'));
+                        return hitVariant && !String(v.label || '').includes('待同步')
+                            ? { ...v, label: `${v.label} · 待同步`, pendingSync: true }
+                            : v;
+                    })
+                    : c.variants;
+                if (!cardPending) return variants !== c.variants ? { ...c, variants } : c;
+                const sourceText = String(c.source || '');
+                return {
+                    ...c,
+                    source: sourceText.includes('待同步') ? sourceText : `${sourceText} · 待同步`,
+                    pendingSync: true,
+                    variants,
+                };
+            })
+            : detail.owned;
+        const relicInscribe = Array.isArray(detail.relicInscribe)
+            ? detail.relicInscribe.map((item) => (
+                pendingRelicIds.has(item.relicId) && !String(item.label || '').includes('待同步')
+                    ? { ...item, label: `${item.label}（待同步）`, pendingSync: true }
+                    : item
+            ))
+            : detail.relicInscribe;
+        return { ...detail, owned, relicInscribe, pendingSyncCount: ps.count };
+    };
     // 装备栏、背包装备与道具：按物品名读本聊天物品图本地缓存（与背包页同键），只在取到图时追加 imageUrl。
     const itemArtOf = (name) => {
         let url = '';
@@ -140,7 +179,7 @@ export function createCombatDeckPanelController(doc, options = {}) {
             reduced: still, theme, canTheme: typeof options.setTheme === 'function',
             readonly,
             roster: deckRosterView(state), classes: classChoices(state),
-            detail: view ? withItemArt(withCardArt(view, deckDetailView(view, view.kind === 'deck-character' ? draft : null))) : null,
+            detail: view ? withPendingSync(view, withItemArt(withCardArt(view, deckDetailView(view, view.kind === 'deck-character' ? draft : null)))) : null,
             alloc: view ? allocView(view.attributes, allocDraft, { readonly }) : null,
             manual: manualOf(manualTarget()),
             pendingGeneration: pendingOf(),
@@ -192,6 +231,11 @@ export function createCombatDeckPanelController(doc, options = {}) {
         const top = body.querySelector?.('.igs-deck-main')?.scrollTop || 0;
         hideScaleTip();
         body.innerHTML = renderCombatDeckPanelHtml(snapshot());
+        for (const el of body.querySelectorAll?.('.igs-deck-tag, .igs-deck-effect > summary') || []) {
+            if (String(el.textContent || '').includes('待同步')) {
+                el.setAttribute('data-pending-sync', '1');
+            }
+        }
         if (reveal?.phase === 'open') reveal.played = true;
         if (drawShown) drawShown.played = true;
         const scroller = top ? body.querySelector?.('.igs-deck-main') : null;
@@ -233,7 +277,7 @@ export function createCombatDeckPanelController(doc, options = {}) {
         const my = token;
         if (!state && !builds.length) { status = 'loading'; render(); }
         let st = null;
-        if (l) { try { st = await l.effectiveState(); } catch (error) { st = { ok: false, reason: 'combat-ledger-read-failed' }; } }
+        if (l) { try { st = await l.effectiveState({ includePendingRewards: true }); } catch (error) { st = { ok: false, reason: 'combat-ledger-read-failed' }; } }
         let b = null;
         if (wantBuilds) { try { b = await options.getBuildCandidates(); } catch (error) { b = { ok: false, reason: 'combat-ledger-read-failed' }; } }
         if (my !== token) return { ok: false, reason: 'request-stale' };

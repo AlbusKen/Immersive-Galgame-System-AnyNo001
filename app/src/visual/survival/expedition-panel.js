@@ -41,6 +41,10 @@ const PANEL_CSS = `
 #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn { height: 29px; padding: 0 11px; border: 1px solid rgba(238, 234, 224, 0.3); border-radius: 0; background: rgba(238, 234, 224, 0.05); color: #eeeae0; font-size: 11.5px; font-weight: 700; cursor: pointer; }
 #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn[data-primary="1"] { border-color: #eeeae0; border-left: 3px solid #c86336; background: #eeeae0; color: #11110f; font-weight: 800; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn[data-danger="1"] { border-color: rgba(212, 90, 74, 0.65); color: #f08c7e; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-alert { padding: 7px 10px; border: 1px solid rgba(212, 90, 74, 0.55); background: rgba(212, 90, 74, 0.12); color: #f4b6ad; font-size: 12px; line-height: 1.5; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-confirm { padding: 8px 10px; border: 1px solid rgba(212, 154, 74, 0.6); background: rgba(212, 154, 74, 0.12); color: #f0d7a8; font-size: 12px; line-height: 1.5; display: flex; flex-direction: column; gap: 6px; }
+#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-notice { padding: 6px 10px; border: 1px solid rgba(238, 234, 224, 0.24); background: rgba(238, 234, 224, 0.06); color: #eeeae0; font-size: 12px; }
 @media (max-width: 680px) { #${EXPEDITION_PANEL_ROOT_ID} { padding: 0; } #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; } }
 `.trim();
 
@@ -58,6 +62,9 @@ export function createExpeditionPanel({
     turnComposer = null,
     draftsStore = null,
     explorationStatus = null,
+    getExpeditionRuntime = null,
+    onRetryBackgroundExpeditionTurn = null,
+    onFallbackSettleExpedition = null,
     onOpenReader = null,
     onStartLocalCombat = null,
 } = {}) {
@@ -67,6 +74,9 @@ export function createExpeditionPanel({
     let lastView = null;
     let dispatchSeq = 0;
     let offPill = null;
+    let pendingRetreatExpId = null;
+    let actionNotice = '';
+    let actionBusy = false;
 
     function doc() {
         try { return global && global.document ? global.document : null; } catch { return null; }
@@ -143,8 +153,105 @@ export function createExpeditionPanel({
             return;
         }
         if (action === 'read-body') {
+            if (typeof onOpenReader === 'function') {
+                const res = await onOpenReader();
+                if (res && res.ok === false) {
+                    actionNotice = res.message || `无法调阅正文（${res.reason || 'unknown'}）`;
+                    render();
+                    return;
+                }
+            }
             close();
-            if (typeof onOpenReader === 'function') await onOpenReader();
+            return;
+        }
+        if (action === 'retry-turn') {
+            const expId = btn.getAttribute('data-exp-id');
+            if (!expId || actionBusy) return;
+            actionBusy = true;
+            actionNotice = '正在重试现场推进…';
+            render();
+            try {
+                const res = typeof onRetryBackgroundExpeditionTurn === 'function'
+                    ? await onRetryBackgroundExpeditionTurn(expId)
+                    : { ok: false, reason: 'retry-handler-unavailable' };
+                actionNotice = res && res.ok !== false
+                    ? '现场推进已恢复并完成。'
+                    : (res?.message || res?.guidance || `重试失败（${res?.reason || 'unknown'}）`);
+            } finally {
+                actionBusy = false;
+                await refresh();
+            }
+            return;
+        }
+        if (action === 'fallback-settle' || action === 'fast-forward-return') {
+            const expId = btn.getAttribute('data-exp-id');
+            if (!expId || actionBusy) return;
+            actionBusy = true;
+            actionNotice = '正在按本地探索结算返营…';
+            render();
+            try {
+                let res;
+                if (typeof onFallbackSettleExpedition === 'function') {
+                    res = await onFallbackSettleExpedition(expId);
+                } else if (draftsStore && lastView?.scope) {
+                    res = await draftsStore.enqueueOp(lastView.scope, {
+                        v: 1,
+                        op: 'expedition-return',
+                        expId,
+                        outcome: 'returned',
+                        summary: action === 'fallback-settle'
+                            ? '现场通讯中断，已按本地探索保底结算并安全返营。'
+                            : '快进完成本次探索并安全返营。',
+                    }, { source: 'expedition-panel' });
+                } else {
+                    res = { ok: false, reason: 'fallback-settle-unavailable' };
+                }
+                pendingRetreatExpId = null;
+                actionNotice = res && res.ok !== false
+                    ? '已按本地探索结算返营，物资与回岗已登记。'
+                    : (res?.message || `结算返营失败（${res?.reason || 'unknown'}）`);
+            } finally {
+                actionBusy = false;
+                await refresh();
+            }
+            return;
+        }
+        if (action === 'retreat-request') {
+            const expId = btn.getAttribute('data-exp-id');
+            pendingRetreatExpId = expId || null;
+            actionNotice = '';
+            render();
+            return;
+        }
+        if (action === 'retreat-cancel') {
+            pendingRetreatExpId = null;
+            render();
+            return;
+        }
+        if (action === 'retreat-confirm') {
+            const expId = btn.getAttribute('data-exp-id');
+            if (!expId || actionBusy) return;
+            actionBusy = true;
+            try {
+                if (!draftsStore || !lastView?.scope) {
+                    actionNotice = '当前草稿库不可用，无法登记撤回。';
+                } else {
+                    const res = await draftsStore.enqueueOp(lastView.scope, {
+                        v: 1,
+                        op: 'expedition-return',
+                        expId,
+                        outcome: 'retreated',
+                        summary: '中途紧急撤回营地',
+                    }, { source: 'expedition-panel-retreat' });
+                    actionNotice = res && res.ok !== false
+                        ? '已登记紧急撤回（全营士气 -3，小队已折返整顿）。'
+                        : (res?.message || `撤回失败（${res?.reason || 'unknown'}）`);
+                }
+                pendingRetreatExpId = null;
+            } finally {
+                actionBusy = false;
+                await refresh();
+            }
             return;
         }
         if (action === 'depart-led') {
@@ -185,20 +292,51 @@ export function createExpeditionPanel({
         const destinations = lastView?.ok ? (lastView.config?.destinations || []) : [];
         const activeExps = Object.values(lastView?.preview?.expeditions?.byId || {}).filter((e) => e.status === 'active');
 
-        const activeCards = activeExps.map((exp) => `
+        const activeCards = activeExps.map((exp) => {
+            const runtime = typeof getExpeditionRuntime === 'function' ? getExpeditionRuntime(exp.expId) : null;
+            const isFailed = runtime?.status === 'failed';
+            const isSubmitting = runtime?.status === 'submitting';
+            const confirmingRetreat = pendingRetreatExpId === exp.expId;
+            return `
           <div class="igs-exp-card" data-active-exp="${escapeHtml(exp.expId)}">
             <div class="igs-exp-card-top">
               <span>${escapeHtml(exp.destName)}（${exp.mode === 'led' ? '营长亲征' : '小队代行'}）</span>
-              <span class="igs-exp-meta">节点 ${exp.currentNodeIndex + 1}/${exp.nodes.length}</span>
+              <span class="igs-exp-meta">节点 ${exp.currentNodeIndex + 1}/${exp.nodes.length}${isSubmitting ? ' · 现场推进中…' : (isFailed ? ' · 现场推进失败' : '')}</span>
             </div>
             <div class="igs-exp-meta">队员：${escapeHtml(exp.squad.join('、'))}</div>
+            ${isFailed ? `
+              <div class="igs-exp-alert" data-exp-error="${escapeHtml(exp.expId)}">
+                后台推进失败：${escapeHtml(runtime.error || runtime.reason || '未知错误')}。可重试现场推进，或直接按本地探索结算返营以避免卡死。
+              </div>
+              <div class="igs-exp-actions">
+                <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="retry-turn" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>重试现场推进</button>
+                <button type="button" class="igs-exp-btn" data-exp-action="fallback-settle" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>按本地探索结算返营</button>
+              </div>
+            ` : ''}
             ${exp.pendingEncounter ? `
               <div class="igs-exp-actions">
                 <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="start-combat" data-exp-id="${escapeHtml(exp.expId)}">遇敌开战 · ${escapeHtml(exp.pendingEncounter.enemyName)}</button>
               </div>
             ` : ''}
+            ${exp.mode === 'led' ? `
+              <div class="igs-exp-actions">
+                ${!isFailed ? `<button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="fast-forward-return" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>快进/推进至返营</button>` : ''}
+                <button type="button" class="igs-exp-btn" data-exp-action="read-body">调阅现场</button>
+                ${!confirmingRetreat ? `<button type="button" class="igs-exp-btn" data-danger="1" data-exp-action="retreat-request" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>紧急撤回</button>` : ''}
+              </div>
+            ` : ''}
+            ${confirmingRetreat ? `
+              <div class="igs-exp-confirm" data-retreat-confirm-box="${escapeHtml(exp.expId)}">
+                <div>确认紧急撤回「${escapeHtml(exp.destName)}」？紧急撤回将导致全营士气 -3，并按已耗时段扣除小队成员体能与精力。</div>
+                <div class="igs-exp-actions">
+                  <button type="button" class="igs-exp-btn" data-danger="1" data-exp-action="retreat-confirm" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>确认撤回（士气 -3）</button>
+                  <button type="button" class="igs-exp-btn" data-exp-action="retreat-cancel" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>取消</button>
+                </div>
+              </div>
+            ` : ''}
           </div>
-        `).join('');
+        `;
+        }).join('');
 
         const destCards = destinations.map((d) => `
           <div class="igs-exp-card" data-dest-card="${escapeHtml(d.id)}">
@@ -228,6 +366,7 @@ export function createExpeditionPanel({
               </div>
             </div>
             <div class="igs-exp-body">
+              ${actionNotice ? `<div class="igs-exp-notice" data-exp-notice="1">${escapeHtml(actionNotice)}</div>` : ''}
               ${activeCards ? `<div>${activeCards}</div>` : ''}
               <div class="igs-exp-dest-grid">${destCards || '<div class="igs-exp-meta">未加载目的地目录</div>'}</div>
             </div>

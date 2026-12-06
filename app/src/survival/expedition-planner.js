@@ -848,6 +848,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
 
     const chronicle = formatLedExpeditionChronicle({
         expedition: exp,
+        outcome,
         squadNames,
         destName: exp.destName,
         returnNote: outcome === 'retreated' ? '中途紧急撤回营地' : returnNote,
@@ -859,7 +860,8 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
     appendChronicleEntry(state, chronicle);
     exp.chronicleId = chronicle.id;
     tryResolveQuestByExpedition(state, config, exp, { victory: !isRetreatOrFail });
-    return { ok: true, expedition: exp, loot: settledLoot, chronicle };
+    const fullLoot = { ...(exp.collectedLoot || {}) };
+    return { ok: true, expedition: exp, loot: fullLoot, settledLoot, chronicle };
 }
 
 // 6. 解析正文中的 [surv:exp-return|expId或目的地|返营简述]，仅当主角小队决定返回并成功抵达基地时结算

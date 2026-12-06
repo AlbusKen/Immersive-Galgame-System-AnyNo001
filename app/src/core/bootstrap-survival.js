@@ -19,13 +19,14 @@ import { createZeroLayerMessageHost } from '../survival/zero-layer-message-host.
 import { createCombatChatRecord } from '../survival/combat-outbox-adapter.js';
 import { createCombatOutbox } from '../survival/combat-outbox.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
-import { createDraftsStore, createPendingFloorNoteQueue } from '../survival/turn-journal/drafts-store.js';
+import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus } from '../survival/camp-engine.js';
 import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
-import { stripSurvTurnTags } from '../survival/turn-journal/block.js';
+import { generateBatchId, stripSurvTurnTags } from '../survival/turn-journal/block.js';
+import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
-import { collectPendingDraftsForSnapshot, createTurnComposer } from '../survival/turn-composer.js';
+import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, createTurnComposer } from '../survival/turn-composer.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
 import { createCampEventDirector } from '../survival/camp-event-director.js';
 import { createCampChatterDirector } from '../survival/camp-chatter-director.js';
@@ -345,6 +346,189 @@ export function bootstrapIGS(options = {}) {
         try { await logicalSource.read({ force: true }); } catch { /* ignore */ }
         return res && typeof res === 'object' ? res : { ok: true };
     };
+
+    function isPersistUnknownError(errOrRes) {
+        if (!errOrRes) return false;
+        const fields = typeof errOrRes === 'string'
+            ? [errOrRes]
+            : [
+                errOrRes.code,
+                errOrRes.reason,
+                errOrRes.message,
+                errOrRes.error?.code,
+                errOrRes.error?.reason,
+                errOrRes.error?.message,
+            ];
+        return fields.some((v) => {
+            const text = String(v || '');
+            return /persist-unknown/i.test(text) || text.includes('零层保存结果未知');
+        });
+    }
+
+    let persistUnknownRecoverPromise = null;
+    async function recoverPersistUnknownOnce(sourceLabel = 'pregenerate') {
+        if (persistUnknownRecoverPromise) {
+            return persistUnknownRecoverPromise;
+        }
+        const run = (async () => {
+            // 严禁传 abandonUnpublished: true，只触发受控只读回读恢复
+            const rec = await recoverZeroLayerSafe({ abandonUnpublished: false });
+            const snap = await logicalSource.read({ force: true }).catch(() => null);
+            const recovered = Boolean(
+                rec
+                && rec.ok !== false
+                && snap
+                && snap.ok === true
+                && snap.status !== 'recovery-required',
+            );
+            if (recovered) {
+                campEventRunner.resetPregenerateFailures?.();
+                return { ok: true, recovered: true, result: rec, snapshot: snap, source: sourceLabel };
+            }
+            return { ok: false, recovered: false, result: rec, snapshot: snap, source: sourceLabel };
+        })();
+        persistUnknownRecoverPromise = run;
+        run.finally(() => {
+            if (persistUnknownRecoverPromise === run) {
+                persistUnknownRecoverPromise = null;
+            }
+        });
+        return run;
+    }
+
+    // T02-IGS：原生输入框零层输入变换（自动打包待同步草稿为 <surv-turn>，发布命中后原子清草稿）
+    const pendingNativePackedBatches = new Map(); // batchId -> { batchId, scope, scopes, submittedIdMap, packedAt }
+    let registeredInputTransformApi = null;
+    let offZeroLayerInputTransform = null;
+
+    async function zeroLayerInputTransform(ctx = {}) {
+        const rawText = String(ctx?.raw ?? '');
+        if (state.destroyed) return rawText;
+        // 若已含 <surv-turn 则原样返回，防重复打包
+        if (/<surv-turn\b/i.test(rawText)) return rawText;
+
+        let snap = logicalSource.getCached();
+        const wantSession = ctx?.sessionId ? String(ctx.sessionId).trim() : '';
+        const wantBranch = ctx?.activeBranchId ? String(ctx.activeBranchId).trim() : '';
+        const scopeMatches = (s) => Boolean(
+            s && s.ok === true
+            && (!wantSession || s.sessionId === wantSession)
+            && (!wantBranch || s.branchId === wantBranch),
+        );
+        if (!scopeMatches(snap)) {
+            snap = await logicalSource.read({ force: true }).catch(() => null);
+        }
+        if (!scopeMatches(snap)) return rawText;
+
+        const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
+        if (!pending.ok || !Array.isArray(pending.items) || pending.items.length === 0) {
+            return rawText;
+        }
+
+        const scope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
+        const rawDraftOps = pending.items.map((item) => item.op);
+        const allOps = compactPendingDraftOps(rawDraftOps);
+        if (allOps.length === 0) return rawText;
+
+        let batchId = pending.batchId || generateBatchId();
+        if (draftsStore && typeof draftsStore.ensureBatchId === 'function') {
+            const savedBatch = await draftsStore.ensureBatchId(scope, batchId);
+            if (savedBatch && savedBatch.ok && savedBatch.batchId) {
+                batchId = savedBatch.batchId;
+            }
+        }
+        const resolvedBrief = typeof options.getTurnBrief === 'function'
+            ? String(await options.getTurnBrief(snap, allOps) || '')
+            : buildAutoSurvivalBrief(snap, allOps);
+        const composed = composeTurnInput({
+            playerText: rawText,
+            ops: allOps,
+            brief: resolvedBrief,
+            batchId,
+        });
+        if (!composed.ok || !composed.hasBlock || !composed.batchId) {
+            return rawText;
+        }
+
+        const scopesToClear = new Map();
+        scopesToClear.set(draftScopeKey(scope), scope);
+        for (const s of pending.scopes || []) {
+            const k = draftScopeKey(s);
+            if (k) scopesToClear.set(k, s);
+        }
+        pendingNativePackedBatches.set(composed.batchId, {
+            batchId: composed.batchId,
+            scope,
+            scopes: Array.from(scopesToClear.values()),
+            submittedIdMap: pending.itemsByScopeKey instanceof Map ? pending.itemsByScopeKey : new Map(),
+            packedAt: Date.now(),
+        });
+        return composed.input;
+    }
+
+    async function reconcileNativePackedBatches(snap) {
+        if (!snap || snap.ok !== true || !Array.isArray(snap.turns) || pendingNativePackedBatches.size === 0) return 0;
+        let clearedBatches = 0;
+        for (const [batchId, rec] of [...pendingNativePackedBatches.entries()]) {
+            if (snap.sessionId !== rec.scope.sessionId || snap.branchId !== rec.scope.branchId) continue;
+            const matched = hasBatchInTurns(snap.turns, batchId)
+                || snap.turns.some((t) => typeof t?.input === 'string' && t.input.includes(`batch="${batchId}"`));
+            if (!matched) continue;
+            pendingNativePackedBatches.delete(batchId);
+            const nextScope = snap.headTurnId
+                ? { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId }
+                : null;
+            if (draftsStore && typeof draftsStore.reconcilePublished === 'function') {
+                await draftsStore.reconcilePublished({
+                    scopes: rec.scopes,
+                    submittedIdMap: rec.submittedIdMap,
+                    nextScope,
+                    fromHeadTurnId: rec.scope.headTurnId || 'root',
+                });
+            } else if (draftsStore && typeof draftsStore.clear === 'function') {
+                for (const s of rec.scopes || []) {
+                    await draftsStore.clear(s);
+                }
+            }
+            clearedBatches += 1;
+        }
+        if (clearedBatches > 0) {
+            void campPanel?.refresh?.().catch(() => {});
+            void survivalIgsHud?.refresh?.().catch(() => {});
+            void expeditionPanel?.refresh?.().catch(() => {});
+        }
+        return clearedBatches;
+    }
+
+    function detachZeroLayerInputTransform() {
+        const off = offZeroLayerInputTransform;
+        offZeroLayerInputTransform = null;
+        registeredInputTransformApi = null;
+        if (typeof off === 'function') {
+            try { off(); } catch { /* ignore */ }
+        }
+    }
+
+    function ensureZeroLayerInputTransformRegistered() {
+        if (state.destroyed) return false;
+        const api = globalObject && globalObject.AutoCardUpdaterAPI;
+        if (!api || typeof api.registerZeroLayerInputTransform !== 'function') {
+            return false;
+        }
+        if (registeredInputTransformApi === api && typeof offZeroLayerInputTransform === 'function') {
+            return true;
+        }
+        detachZeroLayerInputTransform();
+        try {
+            const unreg = api.registerZeroLayerInputTransform(zeroLayerInputTransform);
+            registeredInputTransformApi = api;
+            offZeroLayerInputTransform = typeof unreg === 'function' ? unreg : (() => {});
+            return true;
+        } catch (err) {
+            console.warn('[IGS Survival] registerZeroLayerInputTransform failed:', err);
+            return false;
+        }
+    }
     let activeMemoryRecallSegment = null;
     let lastMemoryRecallSnapshot = null;
 
@@ -828,12 +1012,12 @@ export function bootstrapIGS(options = {}) {
                 .filter((s) => s && s.status === 'member');
         }
 
-        // 优先从 IGS 战斗账本读取主角当前真实卡组（含初始 20 张卡、升级、抽卡、特质与装备被动），确保「人物状态 -> 卡组」与实战完全统一
+        // 优先从 IGS 战斗账本读取主角当前真实卡组（含初始 20 张卡、升级、抽卡、特质、装备被动及零层待同步战斗奖励），确保「人物状态 -> 卡组」与实战完全统一
         let heroLedgerView = null;
         try {
             const combatLedger = combatServices?.getLedger?.();
             if (combatLedger && typeof combatLedger.effectiveState === 'function') {
-                const ledgerState = await combatLedger.effectiveState();
+                const ledgerState = await combatLedger.effectiveState({ includePendingRewards: true });
                 if (ledgerState?.ok && ledgerState.characters instanceof Map) {
                     const heroId = ledgerState.attributes?.heroId;
                     const byIdHero = heroId ? ledgerState.characters.get(heroId) : null;
@@ -877,9 +1061,70 @@ export function bootstrapIGS(options = {}) {
             autoStart: encounter?.autoStart === true,
         });
     }
+    const expeditionRuntimeById = new Map(); // expId -> { expId, status: 'submitting'|'ready'|'failed', error, reason, lastPayload, updatedAt }
+    function getExpeditionRuntime(expId) {
+        if (!expId) return null;
+        const rec = expeditionRuntimeById.get(String(expId));
+        return rec ? { ...rec, lastPayload: rec.lastPayload ? { ...rec.lastPayload } : null } : null;
+    }
+    function setExpeditionRuntime(expId, patch) {
+        if (!expId) return;
+        const key = String(expId);
+        if (!patch) {
+            expeditionRuntimeById.delete(key);
+            return;
+        }
+        const prev = expeditionRuntimeById.get(key) || { expId: key };
+        expeditionRuntimeById.set(key, { ...prev, ...patch, expId: key, updatedAt: Date.now() });
+    }
+
+    async function fallbackSettleExpedition(expId) {
+        const key = String(expId || '').trim();
+        if (!key) return { ok: false, reason: 'missing-exp-id' };
+        const scope = await resolveCurrentDraftScope();
+        if (!scope || !draftsStore || typeof draftsStore.enqueueOp !== 'function') {
+            return { ok: false, reason: 'drafts-unavailable' };
+        }
+        const enq = await draftsStore.enqueueOp(scope, {
+            v: 1,
+            op: 'expedition-return',
+            expId: key,
+            outcome: 'returned',
+            summary: '按本地探索保底结算并安全返营。',
+        }, { source: 'expedition-fallback-settle' });
+        if (!enq || enq.ok === false) return enq || { ok: false, reason: 'fallback-settle-failed' };
+        setExpeditionRuntime(key, null);
+        await campPanel?.refresh?.().catch(() => {});
+        await expeditionPanel?.refresh?.().catch(() => {});
+        void survivalIgsHud?.refresh?.().catch(() => {});
+        try { campPanel?.showToast?.('已按本地探索结算返营，物资与回岗已登记到待同步账本。', 'good'); } catch { /* ignore */ }
+        return { ok: true, expId: key, draftOpId: enq.id };
+    }
+
+    async function retryBackgroundExpeditionTurn(expId) {
+        const key = String(expId || '').trim();
+        const rt = getExpeditionRuntime(key);
+        if (rt?.lastPayload) {
+            return submitBackgroundExpeditionTurn(rt.lastPayload);
+        }
+        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? await publicApi.replayCampWithDrafts()
+            : null;
+        const exp = view?.ok ? view.preview?.expeditions?.byId?.[key] : null;
+        if (!exp) return { ok: false, reason: 'expedition-not-found' };
+        return submitBackgroundExpeditionTurn({
+            expId: key,
+            playerText: `继续推进「${exp.destName || '外出目标'}」的实地探索，并回报最新发现。`,
+            title: `探险 · ${exp.destName || '外出探索'}`,
+        });
+    }
+
     async function submitBackgroundExpeditionTurn({ expId, playerText, title = '探险推进', brief = '' } = {}) {
         try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+        const lastPayload = { expId, playerText, title, brief };
+        setExpeditionRuntime(expId, { status: 'submitting', error: '', reason: '', lastPayload });
         campPanel?.markExpeditionCommandSubmitted?.(expId);
+        void expeditionPanel?.refresh?.().catch(() => {});
         try {
             // 为主角带队探险构造严格上下文隔离的 brief，避免把营地内其他突发事件/留守同伴上下文带入探险正文
             let scopedBrief = String(brief || '').trim();
@@ -903,10 +1148,20 @@ export function bootstrapIGS(options = {}) {
                 ...(scopedBrief ? { brief: scopedBrief } : {}),
             });
             if (!res || res.ok === false) {
+                const errMsg = String(res?.guidance || res?.message || res?.reason || '后台探险推进失败');
                 console.warn('[IGS Survival] background expedition turn rejected:', res);
+                setExpeditionRuntime(expId, {
+                    status: 'failed',
+                    error: errMsg,
+                    reason: String(res?.reason || 'expedition-turn-rejected'),
+                    lastPayload,
+                });
+                try { campPanel?.showToast?.(`探险推进失败：${errMsg}（可在探索面板重试或按本地结算返营）`, 'bad'); } catch { /* ignore */ }
                 void campPanel?.refresh?.().catch(() => {});
+                void expeditionPanel?.refresh?.().catch(() => {});
                 return res;
             }
+            setExpeditionRuntime(expId, { status: 'ready', error: '', reason: '', lastPayload });
             try {
                 const view = await publicApi.replayCampWithDrafts({ force: true });
                 if (view?.ok && view.preview?.survivors?.byId) {
@@ -917,12 +1172,21 @@ export function bootstrapIGS(options = {}) {
             } catch { /* ignore */ }
             await campPanel?.refresh?.();
             campPanel?.markExpeditionTurnReady?.(expId, res.headTurnId || null);
+            void expeditionPanel?.refresh?.().catch(() => {});
             void survivalIgsHud?.refresh?.().catch(() => {});
             return res;
         } catch (err) {
             const errMsg = String(err?.message || err || '探险推进异常');
             console.warn('[IGS Survival] background expedition turn exception:', err);
+            setExpeditionRuntime(expId, {
+                status: 'failed',
+                error: errMsg,
+                reason: 'expedition-turn-exception',
+                lastPayload,
+            });
+            try { campPanel?.showToast?.(`探险推进异常：${errMsg}（可在探索面板重试或按本地结算返营）`, 'bad'); } catch { /* ignore */ }
             void campPanel?.refresh?.().catch(() => {});
+            void expeditionPanel?.refresh?.().catch(() => {});
             return { ok: false, reason: 'expedition-turn-exception', message: errMsg };
         }
     }
@@ -958,7 +1222,49 @@ export function bootstrapIGS(options = {}) {
             if (!snap || snap.ok !== true) {
                 return { ok: false, reason: 'zero-layer-unavailable' };
             }
+            const currentTurnId = snap.headTurnId || null;
+            if (typeof campEventRunner.canPregenerate === 'function') {
+                const retryGate = campEventRunner.canPregenerate(linkId, { force, turnId: currentTurnId });
+                if (!retryGate.ok) {
+                    return { ok: false, reason: retryGate.reason, retryCount: retryGate.retryCount, maxRetries: retryGate.maxRetries, lastError: retryGate.lastError || '' };
+                }
+            }
             const originScope = `${snap.sessionId}|${snap.branchId}`;
+            const handlePregenFailure = async (errOrRes, fallbackReason) => {
+                const reasonText = String(errOrRes?.code || errOrRes?.reason || fallbackReason || 'pregen-failed');
+                const messageText = String(errOrRes?.message || errOrRes?.guidance || reasonText);
+                if (isPersistUnknownError(errOrRes)) {
+                    const rec = await recoverPersistUnknownOnce('pregenerate');
+                    if (rec.ok && rec.recovered) {
+                        // 恢复成功：清理进行中态并重置重试计数，不立即递归死循环
+                        campEventRunner.clearLinkedEvent?.(linkId);
+                        campEventRunner.resetPregenerateFailures?.(linkId);
+                        return { ok: false, reason: 'persist-unknown-recovered', recovered: true, message: '零层只读回读恢复成功，事件预生成已重置。' };
+                    }
+                    campEventRunner.markPregenerateFailed(linkId, {
+                        pause: true,
+                        reason: 'persist-unknown',
+                        error: '零层保存结果未知，已暂停后台事件预生成，请稍后手动恢复。',
+                        turnId: currentTurnId,
+                    });
+                    const tip = '零层保存结果未知，已暂停后台事件预生成，请稍后在数据库面板核对状态。';
+                    try { campPanel?.showToast?.(tip, 'bad'); } catch { /* ignore */ }
+                    try { globalObject?.toastr?.warning?.(tip, '事件预生成已暂停'); } catch { /* ignore */ }
+                    return { ok: false, reason: 'persist-unknown', recovered: false, paused: true, message: tip };
+                }
+                const failMeta = campEventRunner.markPregenerateFailed(linkId, {
+                    reason: reasonText,
+                    error: messageText,
+                    turnId: currentTurnId,
+                });
+                return {
+                    ok: false,
+                    reason: reasonText,
+                    message: messageText,
+                    retryCount: failMeta?.retryCount,
+                    exhausted: Boolean(failMeta?.exhausted),
+                };
+            };
             const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
                 ? await publicApi.replayCampWithDrafts()
                 : null;
@@ -1013,17 +1319,15 @@ export function bootstrapIGS(options = {}) {
                         });
                     } catch (previewErr) {
                         console.warn('[IGS Survival] concurrent previewOnly pregen failed:', linkId, previewErr);
-                        campEventRunner.markPregenerateFailed(linkId);
-                        return { ok: false, reason: previewErr?.code || 'preview-pregen-failed', message: String(previewErr?.message || previewErr) };
+                        return handlePregenFailure(previewErr, 'preview-pregen-failed');
                     }
                     if (!previewRes || previewRes.ok === false || !String(previewRes.body || '').trim()) {
                         console.warn('[IGS Survival] concurrent previewOnly pregen returned empty:', linkId, previewRes);
-                        campEventRunner.markPregenerateFailed(linkId);
-                        return previewRes || { ok: false, reason: 'preview-pregen-empty' };
+                        return handlePregenFailure(previewRes || { reason: 'preview-pregen-empty' }, 'preview-pregen-empty');
                     }
                     const curSnapAfter = logicalSource.getCached();
                     if (curSnapAfter && curSnapAfter.ok === true && `${curSnapAfter.sessionId}|${curSnapAfter.branchId}` !== originScope) {
-                        campEventRunner.markPregenerateFailed(linkId);
+                        campEventRunner.clearLinkedEvent?.(linkId);
                         return { ok: false, reason: 'scope-changed' };
                     }
                     const ready = campEventRunner.markOpeningReady({
@@ -1065,8 +1369,7 @@ export function bootstrapIGS(options = {}) {
                 });
                 if (!res || res.ok === false) {
                     console.warn('[IGS Survival] event pregen submit failed:', linkId, res);
-                    campEventRunner.markPregenerateFailed(linkId);
-                    return res || { ok: false, reason: 'opening-submit-failed' };
+                    return handlePregenFailure(res || { reason: 'opening-submit-failed' }, 'opening-submit-failed');
                 }
                 const freshSnap = await logicalSource.read({ force: true }).catch(() => null);
                 const matchedTurn = (res.headTurnId && Array.isArray(freshSnap?.turns))
@@ -1085,8 +1388,7 @@ export function bootstrapIGS(options = {}) {
                 return { ok: true, event: ready };
             } catch (err) {
                 console.warn('[IGS Survival] event pregen exception:', linkId, err);
-                campEventRunner.markPregenerateFailed(linkId);
-                return { ok: false, reason: 'opening-exception', message: String(err?.message || err) };
+                return handlePregenFailure(err, 'opening-exception');
             } finally {
                 immersiveEventInFlight = false;
             }
@@ -1738,20 +2040,29 @@ export function bootstrapIGS(options = {}) {
         onRecordMemoryRecall: recordMemoryRecallSnapshot,
         ...(Number.isFinite(options.delegatedSlotMs) ? { delegatedSlotMs: options.delegatedSlotMs } : {}),
         ...(options.departureAnimMs ? { departureAnimMs: options.departureAnimMs } : {}),
-        onOpenReader: (opts = {}) => {
-            campPanel.close();
+        onOpenReader: async (opts = {}) => {
+            let res;
             if (opts && Number.isInteger(opts.ordinal) && opts.ordinal >= 1
                 && publicApi && typeof publicApi.openViewerFromMessage === 'function') {
-                return publicApi.openViewerFromMessage(opts.ordinal, 'web', { skipTitle: true });
-            }
-            const jumpToEnd = Boolean(opts && (opts.expeditionId || opts.jumpToEnd === true));
-            return publicApi && typeof publicApi.openLatestAvailable === 'function'
-                ? publicApi.openLatestAvailable('web', {
+                res = await publicApi.openViewerFromMessage(opts.ordinal, 'web', { skipTitle: true });
+            } else if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                const jumpToEnd = Boolean(opts && (opts.expeditionId || opts.jumpToEnd === true));
+                res = await publicApi.openLatestAvailable('web', {
                     skipTitle: true,
                     ...(jumpToEnd ? { startAtEnd: true, focusInput: true } : {}),
                     ...(opts?.expeditionId ? { expeditionId: opts.expeditionId } : {}),
-                })
-                : Promise.resolve({ ok: false, reason: 'public-api-not-ready' });
+                });
+            } else {
+                res = { ok: false, reason: 'public-api-not-ready' };
+            }
+            if (res && res.ok !== false) {
+                campPanel.close();
+                return res;
+            }
+            // 打开现场失败时保持营地面板打开，绝不误关营地或错弹人物状态，只给明确错误提示
+            const errMsg = OPEN_FAILURE_TEXT[res?.reason] || res?.message || `无法进入现场阅读器（${res?.reason || 'unknown'}）`;
+            try { campPanel?.showToast?.(errMsg, 'bad'); } catch { /* ignore */ }
+            return res;
         },
         onSubmitBackgroundExpeditionTurn: submitBackgroundExpeditionTurn,
         onSubmitStoryTurn: async ({ playerText, title = '营地事务', activityText = '', actorName = '', kind = 'story' } = {}) => {
@@ -1828,10 +2139,20 @@ export function bootstrapIGS(options = {}) {
         turnComposer,
         draftsStore,
         explorationStatus,
+        getExpeditionRuntime,
+        onRetryBackgroundExpeditionTurn: retryBackgroundExpeditionTurn,
+        onFallbackSettleExpedition: fallbackSettleExpedition,
         onStartLocalCombat: (encounter) => openLocalCombatForEncounter(encounter, encounter?.kind || 'expedition'),
-        onOpenReader: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
-            ? publicApi.openLatestAvailable('web', { skipTitle: true, startAtEnd: true, focusInput: true })
-            : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
+        onOpenReader: async () => {
+            const res = publicApi && typeof publicApi.openLatestAvailable === 'function'
+                ? await publicApi.openLatestAvailable('web', { skipTitle: true, startAtEnd: true, focusInput: true })
+                : { ok: false, reason: 'public-api-not-ready' };
+            if (!res || res.ok === false) {
+                const errMsg = OPEN_FAILURE_TEXT[res?.reason] || res?.message || `无法调阅正文（${res?.reason || 'unknown'}）`;
+                try { campPanel?.showToast?.(errMsg, 'bad'); } catch { /* ignore */ }
+            }
+            return res;
+        },
     });
     const protagonistCreator = options.protagonistCreator || createProtagonistCreatorPanel({
         global: globalObject,
@@ -1959,8 +2280,11 @@ export function bootstrapIGS(options = {}) {
             pendingProtagonist = null;
             return protagonistCreator.open(opts);
         },
-        onRecoverZeroLayer: async () => {
-            const res = await recoverZeroLayerSafe({ abandonUnpublished: true });
+        onRecoverZeroLayer: async ({ abandonUnpublished = false } = {}) => {
+            const res = await recoverZeroLayerSafe({ abandonUnpublished: abandonUnpublished === true });
+            if (res && res.ok !== false) {
+                campEventRunner.resetPregenerateFailures?.();
+            }
             try { await campPanel.refresh({ force: true }); } catch { /* ignore */ }
             return res;
         },
@@ -2681,6 +3005,12 @@ export function bootstrapIGS(options = {}) {
     publicApi.combatOutbox = combatOutbox;
     publicApi.expeditionPanel = expeditionPanel;
     publicApi.openExpeditionPanel = (opts = {}) => expeditionPanel.open(opts);
+    publicApi.campEventRunner = campEventRunner;
+    publicApi.pregenerateImmersiveCampEvent = pregenerateImmersiveCampEvent;
+    publicApi.submitBackgroundExpeditionTurn = submitBackgroundExpeditionTurn;
+    publicApi.getExpeditionRuntime = getExpeditionRuntime;
+    publicApi.retryBackgroundExpeditionTurn = retryBackgroundExpeditionTurn;
+    publicApi.fallbackSettleExpedition = fallbackSettleExpedition;
     publicApi.buildSurvivorSkillCharacter = (survivor) => buildSurvivorSkillCharacter(survivor);
     publicApi.campEdicts = CAMP_EDICTS;
     publicApi.getPendingRaids = async () => {
@@ -2920,15 +3250,24 @@ export function bootstrapIGS(options = {}) {
             .catch(() => {})
             .finally(() => { autoHealInFlight = false; });
     };
+    let lastObservedHeadTurnId = null;
+    ensureZeroLayerInputTransformRegistered();
     const offLogicalSource = logicalSource.subscribe((ev) => {
         if (!state.destroyed) {
+            ensureZeroLayerInputTransformRegistered();
             events.emit('igs:logical-source-updated', ev);
-            if (ev?.snapshot?.ok === true && ev.snapshot.status === 'recovery-required') {
-                maybeAutoHealRecovery(ev.snapshot);
+            const snap = ev?.snapshot?.ok === true ? ev.snapshot : (ev?.ok === true ? ev : null);
+            if (snap && snap.status === 'recovery-required') {
+                maybeAutoHealRecovery(snap);
             }
-            if (ev?.snapshot?.ok === true && Array.isArray(ev.snapshot.turns)) {
-                const count = ev.snapshot.turns.length;
-                void combatOutbox.acknowledgePublishedReports?.(ev.snapshot.turns).catch(() => {});
+            if (snap && Array.isArray(snap.turns)) {
+                const count = snap.turns.length;
+                if (snap.headTurnId && snap.headTurnId !== lastObservedHeadTurnId) {
+                    lastObservedHeadTurnId = snap.headTurnId;
+                    campEventRunner.resetPregenerateFailures?.();
+                }
+                void reconcileNativePackedBatches(snap).catch(() => {});
+                void combatOutbox.acknowledgePublishedReports?.(snap.turns).catch(() => {});
                 if (lastObservedTurnCount >= 0 && count > lastObservedTurnCount && !pendingProtagonist) {
                     const ov = globalObject?.document?.getElementById?.('igs-overlay');
                     const isEmbedded = Boolean(ov && (ov.classList?.contains?.('igs-mode-embedded') || ov.classList?.contains?.('igs-embedded-overlay')));
@@ -2939,12 +3278,13 @@ export function bootstrapIGS(options = {}) {
                     }
                 }
                 lastObservedTurnCount = count;
-                maybeAutoEnterSurvivalIgs(ev.snapshot);
+                maybeAutoEnterSurvivalIgs(snap);
             }
         }
     });
     const probeInitialSnapshotAndAutoEnter = (attempt = 0) => {
         if (state.destroyed) return;
+        ensureZeroLayerInputTransformRegistered();
         void logicalSource.read().then((snap) => {
             if (state.destroyed) return;
             if (snap && snap.ok === true) {
@@ -3914,6 +4254,9 @@ export function bootstrapIGS(options = {}) {
         close(offMediaClear);
         close(offRecoveryWake);
         close(offLogicalSource);
+        close(detachZeroLayerInputTransform);
+        close(() => pendingNativePackedBatches.clear());
+        close(() => expeditionRuntimeById.clear());
         close(() => survivalCombatHost.destroy?.());
         close(() => survivalIgsHud.destroy?.());
         close(() => protagonistCreator.destroy?.());

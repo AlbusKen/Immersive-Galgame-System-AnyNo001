@@ -682,15 +682,37 @@ export function parseCustomEventSecondaryResult(rawText, { event = null, actionT
     };
 }
 
+const PREGEN_MAX_RETRIES_DEFAULT = 3;
+const PREGEN_RETRY_BASE_MS_DEFAULT = 15000;
+
 // 持久化双阶段沉浸式事件状态机
 export function createCampEventRunner({
     storage = globalThis?.localStorage || null,
     getScopeKey = () => 'default',
+    pregenMaxRetries = PREGEN_MAX_RETRIES_DEFAULT,
+    pregenRetryBaseMs = PREGEN_RETRY_BASE_MS_DEFAULT,
+    now = () => Date.now(),
 } = {}) {
+    const maxPregenRetries = Math.max(1, Math.floor(Number(pregenMaxRetries) || PREGEN_MAX_RETRIES_DEFAULT));
+    const retryBaseMs = Math.max(0, Math.floor(Number(pregenRetryBaseMs) ?? PREGEN_RETRY_BASE_MS_DEFAULT));
+    const nowMs = () => {
+        try {
+            const v = typeof now === 'function' ? Number(now()) : Date.now();
+            return Number.isFinite(v) ? v : Date.now();
+        } catch {
+            return Date.now();
+        }
+    };
     let loadedScope = null;
     let current = null;
     let readyByEventId = {}; // linkedEventId -> pre-generated opening record（支持地图多个事件各自提前就绪、点一下 0ms 秒进 IGS）
+    let pregenFailures = {}; // failureKey -> { retryCount, nextRetryAt, exhausted, lastError, reason, turnId, updatedAt }
     const listeners = new Set();
+
+    function failureKeyOf(linkedEventId = null) {
+        const linkKey = linkedEventId ? String(linkedEventId).trim() : '';
+        return linkKey || '__generic__';
+    }
 
     function resolveScope() {
         try { return String(getScopeKey() || 'default').trim() || 'default'; }
@@ -726,6 +748,7 @@ export function createCampEventRunner({
         loadedScope = scopeKey;
         current = null;
         readyByEventId = {};
+        pregenFailures = {};
         if (!storage || typeof storage.getItem !== 'function') return scopeKey;
         try {
             const raw = storage.getItem(`${STORAGE_PREFIX}${scopeKey}`);
@@ -880,6 +903,7 @@ export function createCampEventRunner({
         } else {
             current = ready;
         }
+        delete pregenFailures[failureKeyOf(linkKey)];
         persist(scopeKey);
         notify();
         return structuredClone(ready);
@@ -906,17 +930,151 @@ export function createCampEventRunner({
         return structuredClone(committed);
     }
 
-    function markPregenerateFailed(linkedEventId = null) {
+    function canPregenerate(linkedEventId = null, { force = false, turnId = null } = {}) {
+        ensureLoaded();
+        const fKey = failureKeyOf(linkedEventId);
+        const rec = pregenFailures[fKey];
+        if (!rec) return { ok: true, retryCount: 0, maxRetries: maxPregenRetries };
+        const normTurnId = turnId != null && String(turnId).trim() ? String(turnId).trim() : null;
+        // 切回合或显式手动强制重试时自动清零失败计数
+        if (force || (normTurnId && rec.turnId && rec.turnId !== normTurnId)) {
+            resetPregenerateFailures(linkedEventId);
+            return { ok: true, retryCount: 0, maxRetries: maxPregenRetries, reset: true };
+        }
+        if (rec.exhausted || rec.retryCount >= maxPregenRetries) {
+            return {
+                ok: false,
+                reason: 'pregen-retry-exhausted',
+                retryCount: rec.retryCount,
+                maxRetries: maxPregenRetries,
+                lastError: rec.lastError || '',
+            };
+        }
+        const t = nowMs();
+        if (rec.nextRetryAt > t) {
+            return {
+                ok: false,
+                reason: 'pregen-cooldown',
+                retryCount: rec.retryCount,
+                maxRetries: maxPregenRetries,
+                nextRetryAt: rec.nextRetryAt,
+                remainingMs: rec.nextRetryAt - t,
+                lastError: rec.lastError || '',
+            };
+        }
+        return { ok: true, retryCount: rec.retryCount, maxRetries: maxPregenRetries };
+    }
+
+    function getPregenerateFailure(linkedEventId = null) {
+        ensureLoaded();
+        const rec = pregenFailures[failureKeyOf(linkedEventId)];
+        return rec ? structuredClone(rec) : null;
+    }
+
+    function resetPregenerateFailures(linkedEventId = null) {
+        const scopeKey = ensureLoaded();
+        let changed = false;
+        if (linkedEventId != null && String(linkedEventId).trim()) {
+            const linkKey = String(linkedEventId).trim();
+            if (pregenFailures[linkKey]) {
+                delete pregenFailures[linkKey];
+                changed = true;
+            }
+            if (readyByEventId[linkKey]?.phase === 'error' && readyByEventId[linkKey]?.retryStage === 'pregenerate') {
+                delete readyByEventId[linkKey];
+                changed = true;
+            }
+            if (current && current.linkedEventId === linkKey && current.phase === 'error' && current.retryStage === 'pregenerate') {
+                current = null;
+                changed = true;
+            }
+        } else {
+            if (Object.keys(pregenFailures).length > 0) {
+                pregenFailures = {};
+                changed = true;
+            }
+            for (const [k, rec] of Object.entries(readyByEventId)) {
+                if (rec?.phase === 'error' && rec?.retryStage === 'pregenerate') {
+                    delete readyByEventId[k];
+                    changed = true;
+                }
+            }
+            if (current && current.phase === 'error' && current.retryStage === 'pregenerate') {
+                current = null;
+                changed = true;
+            }
+        }
+        if (changed) {
+            persist(scopeKey);
+            notify();
+        }
+    }
+
+    function markPregenerateFailed(linkedEventId = null, opts = {}) {
         const scopeKey = ensureLoaded();
         const linkKey = linkedEventId ? String(linkedEventId).trim() : null;
-        if (linkKey && readyByEventId[linkKey]?.phase === 'pregenerating') {
-            delete readyByEventId[linkKey];
-        }
-        if (current && current.phase === 'pregenerating' && (!linkKey || current.linkedEventId === linkKey)) {
-            current = null;
+        const fKey = failureKeyOf(linkKey);
+        const optionsObj = opts && typeof opts === 'object' ? opts : {};
+        const prev = pregenFailures[fKey];
+        const retryCount = optionsObj.pause === true
+            ? maxPregenRetries
+            : (Number(prev?.retryCount || 0) + 1);
+        const exhausted = retryCount >= maxPregenRetries;
+        const t = nowMs();
+        const backoffMs = exhausted ? 0 : retryBaseMs * (2 ** Math.max(0, retryCount - 1));
+        const lastError = String(optionsObj.error || optionsObj.message || optionsObj.reason || '事件预生成失败').slice(0, 160);
+        const normTurnId = optionsObj.turnId != null && String(optionsObj.turnId).trim()
+            ? String(optionsObj.turnId).trim()
+            : (prev?.turnId || null);
+
+        const failureRecord = {
+            retryCount,
+            maxRetries: maxPregenRetries,
+            nextRetryAt: exhausted ? Infinity : (t + backoffMs),
+            backoffMs,
+            exhausted,
+            lastError,
+            reason: String(optionsObj.reason || (optionsObj.pause ? 'pregen-paused' : 'pregen-failed')),
+            turnId: normTurnId,
+            updatedAt: t,
+        };
+        pregenFailures[fKey] = failureRecord;
+
+        if (exhausted) {
+            // 达到重试上限或被暂停：转入可控 error 态停止后台轮询，等待外部手动重置或切回合重置
+            if (linkKey && readyByEventId[linkKey]?.phase === 'pregenerating') {
+                readyByEventId[linkKey] = {
+                    ...readyByEventId[linkKey],
+                    phase: 'error',
+                    retryStage: 'pregenerate',
+                    retryCount,
+                    maxRetries: maxPregenRetries,
+                    lastError,
+                    updatedAt: t,
+                };
+            }
+            if (current && current.phase === 'pregenerating' && (!linkKey || current.linkedEventId === linkKey)) {
+                current = {
+                    ...current,
+                    phase: 'error',
+                    retryStage: 'pregenerate',
+                    retryCount,
+                    maxRetries: maxPregenRetries,
+                    lastError,
+                    updatedAt: t,
+                };
+            }
+        } else {
+            if (linkKey && readyByEventId[linkKey]?.phase === 'pregenerating') {
+                delete readyByEventId[linkKey];
+            }
+            if (current && current.phase === 'pregenerating' && (!linkKey || current.linkedEventId === linkKey)) {
+                current = null;
+            }
         }
         persist(scopeKey);
         notify();
+        return structuredClone(failureRecord);
     }
 
     function activateLinkedEvent(linkedEventId) {
@@ -1082,6 +1240,9 @@ export function createCampEventRunner({
         getEventState,
         isOpeningReady,
         isProtagonistBusy,
+        canPregenerate,
+        getPregenerateFailure,
+        resetPregenerateFailures,
         beginPregenerate,
         markOpeningReady,
         markOpeningCommitted,

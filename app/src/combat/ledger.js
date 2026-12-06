@@ -157,6 +157,11 @@ export const nameKey = (name) => `nm-${hashString(String(name || '').trim().toLo
 
 const pushDiagnostic = (diagnostics, code, entry, extra = {}) => diagnostics.push({ code, id: entry.id, character: entry.character, ...extra });
 
+// 零层战斗奖励草稿可见性白名单：只允许当前作用域已确认的战斗奖励/删卡/升级/刻印草稿合并到视图，权威账本默认不含 pending。
+const ZERO_LAYER_PENDING_REWARD_TYPES = new Set([
+    'offer', 'exp', 'battle-points', 'loot', 'purge', 'card-upgrade', 'upgrade', 'inscribe', 'relic-inscribe',
+]);
+
 // ---------------------------------------------------------------------------
 // 快照整理：把表读取结果（档案/日志/属性的已解码记录）校验、去重成账本快照。
 // ---------------------------------------------------------------------------
@@ -166,6 +171,7 @@ export function normalizeSnapshot(read, options = {}) {
     }
     if (Array.isArray(read.missing) && read.missing.length) return { ok: false, reason: 'combat-table-missing', missing: read.missing };
     const zeroLayer = options?.zeroLayer === true || read.zeroLayer === true;
+    const includePendingRewards = zeroLayer && options?.includePendingRewards === true;
     const diagnostics = [...(read.diagnostics || [])];
     // 档案：同一 ID 取版本号最大的一条；零层模式下标记为 pending 的本地草稿结算时不计入。
     const profiles = new Map();
@@ -180,11 +186,19 @@ export function normalizeSnapshot(read, options = {}) {
         const current = profiles.get(row.id);
         if (!current || version > current.version) profiles.set(row.id, { version, createdAt: Number(row.createdAt) || 0, profile: parsed.value });
     }
-    // 日志：校验格式，同一 ID 只留第一条；零层模式下跳过 pending 草稿并启用 turnId 锚点校验。
+    // 日志：校验格式，同一 ID 只留第一条；零层模式下默认跳过 pending 草稿并启用 turnId 锚点校验；
+    // 仅当调用方显式请求 includePendingRewards: true 时，才将当前作用域 pending 战斗奖励/删卡/升级/刻印合并进视图，已发布 ID 优先去重。
     const entries = [];
     const ids = new Set();
+    const pendingEntryIds = includePendingRewards ? new Set() : null;
+    const pendingCandidateRows = [];
     for (const row of read.ledger || []) {
-        if (zeroLayer && row?.pending === true) continue;
+        if (zeroLayer && row?.pending === true) {
+            if (includePendingRewards && ZERO_LAYER_PENDING_REWARD_TYPES.has(row.type)) {
+                pendingCandidateRows.push(row);
+            }
+            continue;
+        }
         if (isOriginRecord(row) || isPointsRecord(row)) continue;
         const cleanRow = zeroLayer && row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'pending')
             ? (({ pending: _p, ...rest }) => rest)(row)
@@ -195,6 +209,21 @@ export function normalizeSnapshot(read, options = {}) {
             continue;
         }
         if (!ids.has(parsed.value.id)) { ids.add(parsed.value.id); entries.push(parsed.value); }
+    }
+    if (includePendingRewards && pendingCandidateRows.length > 0) {
+        for (const row of pendingCandidateRows) {
+            if (isOriginRecord(row) || isPointsRecord(row)) continue;
+            const cleanRow = row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'pending')
+                ? (({ pending: _p, ...rest }) => rest)(row)
+                : row;
+            const parsed = normalizeLedgerEntry(cleanRow, { stored: true, zeroLayer: true });
+            if (!parsed.ok) continue;
+            if (!ids.has(parsed.value.id)) {
+                ids.add(parsed.value.id);
+                entries.push(parsed.value);
+                pendingEntryIds.add(parsed.value.id);
+            }
+        }
     }
     // 属性：表缺失（optional）时标 missing，不影响其余部分
     const attributeTable = Array.isArray(read.attribute) ? 'ok' : 'missing';
@@ -218,7 +247,9 @@ export function normalizeSnapshot(read, options = {}) {
         : { ok: true, rows: (read.ledger || []).filter(isPointsRecord) };
     return {
         ok: true, profiles, entries, ids, attributes, attributeIds, attributeTable, diagnostics, origin, points,
-        sheetBases: read.sheetBases, baseDrops: read.baseDrops, ...(zeroLayer ? { zeroLayer: true } : {}),
+        sheetBases: read.sheetBases, baseDrops: read.baseDrops,
+        ...(zeroLayer ? { zeroLayer: true } : {}),
+        ...(pendingEntryIds && pendingEntryIds.size > 0 ? { pendingEntryIds } : {}),
     };
 }
 
@@ -2074,6 +2105,51 @@ export function replayCharacterState(snapshot, chat, options = {}) {
         const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport, zeroLayer });
         if (failure) { pushDiagnostic(diagnostics, failure, entry); continue; }
         applied.push(entry.id);
+        if (snapshot.pendingEntryIds instanceof Set && snapshot.pendingEntryIds.has(entry.id)) {
+            if (!state._pendingSync) {
+                state._pendingSync = {
+                    entryIds: [],
+                    cardIds: new Set(),
+                    copyIds: new Set(),
+                    upgradedCardIds: new Set(),
+                    inscribedCardIds: new Set(),
+                    inscriptions: [],
+                    relicIds: new Set(),
+                    purgedCopyIds: new Set(),
+                };
+            }
+            const ps = state._pendingSync;
+            ps.entryIds.push(entry.id);
+            if (entry.type === 'loot' && entry.payload?.slot) {
+                const slot = entry.payload.slot;
+                if (slot.kind === 'card' && entry.payload.pick !== 'skip') {
+                    const pickedCard = Array.isArray(slot.choices)
+                        ? slot.choices[Number.isInteger(entry.payload.pick) ? entry.payload.pick : 0]
+                        : slot.card;
+                    if (pickedCard?.id) ps.cardIds.add(pickedCard.id);
+                } else if (slot.kind === 'relic' && slot.relic?.relicId) {
+                    ps.relicIds.add(slot.relic.relicId);
+                }
+            } else if (entry.type === 'inscribe' || entry.type === 'relic-inscribe') {
+                if (entry.payload?.cardId) {
+                    ps.cardIds.add(entry.payload.cardId);
+                    ps.inscribedCardIds.add(entry.payload.cardId);
+                }
+                if (entry.payload?.copyId) ps.copyIds.add(entry.payload.copyId);
+                if (entry.payload?.inscription) {
+                    ps.inscriptions.push({
+                        cardId: entry.payload.cardId || null,
+                        copyId: entry.payload.copyId || null,
+                        inscription: entry.payload.inscription,
+                    });
+                }
+            } else if (entry.type === 'card-upgrade' || entry.type === 'upgrade') {
+                if (entry.payload?.cardId) ps.upgradedCardIds.add(entry.payload.cardId);
+                if (entry.payload?.copyId) ps.copyIds.add(entry.payload.copyId);
+            } else if (entry.type === 'purge' && entry.payload?.copyId) {
+                ps.purgedCopyIds.add(entry.payload.copyId);
+            }
+        }
         if (entry.type === 'exp') unlockSignatures(state, levelBefore, entry.anchor, entry.payload.added === true);
         if (GROWTH_TYPES.has(entry.type)) growth.push(growthRecord(entry, state, levelBefore, index, heroId));
         if (entry.type === 'wound') {
@@ -2086,9 +2162,29 @@ export function replayCharacterState(snapshot, chat, options = {}) {
     const heroState = heroId ? states.get(heroId) : null;
     const attributeContext = { fold: folded.fold, heroLevel: heroState ? expProgress(heroState.exp).level : 1, table: snapshot.attributeTable || 'missing',
         sheetBases: snapshot.sheetBases, baseDrops: snapshot.baseDrops };
-    const characters = new Map([...states].map(([id, state]) => [id, presentCharacter(state, {
-        heroId, attributeContext, ...(heroStock ? { heroInventory: options.heroInventory } : {}),
-    })]));
+    const characters = new Map([...states].map(([id, state]) => {
+        const presented = presentCharacter(state, {
+            heroId, attributeContext, ...(heroStock ? { heroInventory: options.heroInventory } : {}),
+        });
+        if (state._pendingSync && state._pendingSync.entryIds.length > 0) {
+            const ps = state._pendingSync;
+            return [id, {
+                ...presented,
+                pendingSync: {
+                    count: ps.entryIds.length,
+                    entryIds: [...ps.entryIds],
+                    cardIds: [...ps.cardIds],
+                    copyIds: [...ps.copyIds],
+                    upgradedCardIds: [...ps.upgradedCardIds],
+                    inscribedCardIds: [...ps.inscribedCardIds],
+                    inscriptions: ps.inscriptions.map((item) => ({ ...item })),
+                    relicIds: [...ps.relicIds],
+                    purgedCopyIds: [...ps.purgedCopyIds],
+                },
+            }];
+        }
+        return [id, presented];
+    }));
     const attributes = {
         ...attributeContext, heroId, inactive: folded.inactive,
         revision: `${attributeRows.length}:${attributeRows[attributeRows.length - 1]?.id || ''}`,
@@ -2867,38 +2963,43 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
     }
 
     // ---- 快照读取（带记忆） ----
-    async function readSnapshotUncached() {
+    async function readSnapshotUncached(includePendingRewards = false) {
         try {
-            return normalizeSnapshot(await tables.read({ kinds: LEDGER_KINDS }), isZeroLayer ? { zeroLayer: true } : undefined);
+            const opts = isZeroLayer
+                ? (includePendingRewards ? { zeroLayer: true, includePendingRewards: true } : { zeroLayer: true })
+                : undefined;
+            return normalizeSnapshot(await tables.read({ kinds: LEDGER_KINDS }), opts);
         } catch (error) {
             return { ok: false, reason: 'combat-ledger-read-failed', detail: String(error?.message || error) };
         }
     }
 
-    let snapshotMemo = null; // { stamp, promise }
-    function readSnapshot() {
+    const snapshotMemos = { auth: null, pending: null }; // { stamp, promise }
+    function readSnapshot(includePendingRewards = false) {
         const status = attributeStore?.status();
         if (status && !status.ok) return Promise.resolve(status);
+        const slot = isZeroLayer && includePendingRewards === true ? 'pending' : 'auth';
         const stamp = tableStamp(tables?.client);
-        if (stamp && snapshotMemo && sameStamp(snapshotMemo.stamp, stamp)) {
+        const currentMemo = snapshotMemos[slot];
+        if (stamp && currentMemo && sameStamp(currentMemo.stamp, stamp)) {
             stats.snapshotHits += 1;
-            return snapshotMemo.promise;
+            return currentMemo.promise;
         }
         stats.tableReads += 1;
-        const promise = readSnapshotUncached();
+        const promise = readSnapshotUncached(slot === 'pending');
         if (stamp) {
             const memo = { stamp, promise };
-            snapshotMemo = memo;
+            snapshotMemos[slot] = memo;
             // 读失败的结果不留缓存，下次重试
-            promise.then((snapshot) => { if (!snapshot.ok && snapshotMemo === memo) snapshotMemo = null; });
+            promise.then((snapshot) => { if (!snapshot.ok && snapshotMemos[slot] === memo) snapshotMemos[slot] = null; });
         }
         return promise;
     }
 
     // ---- 有效状态（带记忆，同步） ----
-    const stateMemos = { with: null, without: null }; // 带背包 / 不带背包各记一份。{ snapshot, signature, userName, sourceFilter, healScale, inventoryStamp, options, state }
+    const stateMemos = { with: null, without: null, pendingWith: null, pendingWithout: null }; // 带背包 / 不带背包与含 pending 视图各自独立记忆
     // 返回 { state, options }。options 是这次重放用的选项（带背包时含 heroInventory），供调用方复用。
-    function resolveState(snapshot, floors, withInventory = true) {
+    function resolveState(snapshot, floors, withInventory = true, includePendingRewards = false) {
         const name = getUserName();
         const filter = getSourceFilter();
         const healScale = getHealScale();
@@ -2907,7 +3008,11 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
         // 带背包但拿不到背包表戳时无法判断背包是否变化，不缓存
         const cacheable = !hasInventory || !!inventoryStamp;
         const signature = floorSignature(floors);
-        const memo = hasInventory ? stateMemos.with : stateMemos.without;
+        const usePending = isZeroLayer && includePendingRewards === true;
+        const memoKey = usePending
+            ? (hasInventory ? 'pendingWith' : 'pendingWithout')
+            : (hasInventory ? 'with' : 'without');
+        const memo = stateMemos[memoKey];
         if (cacheable && memo && memo.snapshot === snapshot && memo.userName === name && memo.sourceFilter === filter
             && memo.chatId === getChatId() && memo.healScale === healScale && sameSignature(memo.signature, signature)
             && (!hasInventory || sameStamp(memo.inventoryStamp, inventoryStamp))) {
@@ -2922,7 +3027,7 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
         stats.stateComputes += 1;
         const state = computeEffectiveState(snapshot, floors, options);
         if (cacheable && state.ok) {
-            stateMemos[hasInventory ? 'with' : 'without'] = { snapshot, signature, chatId: getChatId(), userName: name, sourceFilter: filter, healScale, inventoryStamp, options, state };
+            stateMemos[memoKey] = { snapshot, signature, chatId: getChatId(), userName: name, sourceFilter: filter, healScale, inventoryStamp, options, state };
         }
         return { state, options };
     }
@@ -2999,12 +3104,14 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
     }
 
     // raw：只要战斗侧自己的流水（缓存用，避免把会变的数值侧金钱缓存进去）。
-    async function effectiveState({ raw = false, throughMessageId, includePanelBoundary = false } = {}) {
+    // includePendingRewards：仅零层视图（卡组页 / 战前装载）显式传入，合并当前作用域 pending 战斗奖励草稿，不污染权威账本。
+    async function effectiveState({ raw = false, throughMessageId, includePanelBoundary = false, includePendingRewards = false } = {}) {
         const floors = getChat();
         if (throughMessageId !== undefined && (!Number.isInteger(throughMessageId) || throughMessageId < 0 || throughMessageId >= floors.length)) return { ok: false, reason: 'combat-floor-invalid' };
-        const snapshot = await readSnapshot();
+        const usePending = isZeroLayer && includePendingRewards === true;
+        const snapshot = await readSnapshot(usePending);
         if (!snapshot.ok) return computeEffectiveState(snapshot, []);
-        const state = resolveState(snapshot, throughMessageId === undefined ? floors : floors.slice(0, throughMessageId + 1), true).state;
+        const state = resolveState(snapshot, throughMessageId === undefined ? floors : floors.slice(0, throughMessageId + 1), true, usePending).state;
         const view = raw ? state : withWallet(state);
         if (!includePanelBoundary || !state.ok) return view;
         const messageId = throughMessageId ?? floors.length - 1;

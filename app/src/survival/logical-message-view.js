@@ -26,11 +26,12 @@ export function stripThinkBlocksForReader(raw) {
     return stripped || source;
 }
 
-export function toLogicalMessageView(turn) {
+export function toLogicalMessageView(turn, fallbackOrdinal = null) {
     if (!turn || typeof turn !== 'object' || typeof turn.turnId !== 'string' || !turn.turnId.trim()) {
         return null;
     }
-    const ordinal = Number(turn.ordinal);
+    const rawOrdinal = turn.ordinal == null && Number.isInteger(fallbackOrdinal) ? fallbackOrdinal : turn.ordinal;
+    const ordinal = Number(rawOrdinal);
     if (!Number.isInteger(ordinal) || ordinal < 1) return null;
     const input = String(turn.input ?? '');
     const body = normalizeLegacyFourColIgsTags(turn.body ?? '');
@@ -61,7 +62,9 @@ export function toLogicalMessageView(turn) {
 // 零层刚启用、0 个已发布回合时的开场白视图（ordinal = 0，turnId = null）
 export function toOpeningSeedView(snapshot) {
     if (!snapshot || snapshot.ok !== true) return null;
-    const body = String(snapshot.currentBody ?? '');
+    const body = [snapshot.currentBody, snapshot.openingBody, snapshot.seedBody, snapshot.carrierBody]
+        .map((v) => String(v ?? ''))
+        .find((s) => s.trim().length > 0) || '';
     if (!body) return null;
     const displayBody = stripThinkBlocksForReader(body);
     return Object.freeze({
@@ -99,8 +102,9 @@ export function toLogicalTurnMessages(snapshot) {
         };
     }
     const messages = [];
-    for (const turn of snapshot.turns) {
-        const view = toLogicalMessageView(turn);
+    for (let i = 0; i < snapshot.turns.length; i += 1) {
+        const turn = snapshot.turns[i];
+        const view = toLogicalMessageView(turn, i + 1);
         if (!view) {
             return {
                 ok: false,
@@ -138,7 +142,8 @@ export function toCurrentReaderMessage(snapshot) {
             messages: seed ? [seed] : [],
         };
     }
-    const last = projected.messages[projected.messages.length - 1];
+    const last = (projected.headTurnId && findLogicalTurnById(projected.messages, projected.headTurnId))
+        || projected.messages[projected.messages.length - 1];
     const currentBody = normalizeLegacyFourColIgsTags(projected.currentBody);
     const displayCurrent = stripThinkBlocksForReader(currentBody);
     const message = currentBody && currentBody !== last.body

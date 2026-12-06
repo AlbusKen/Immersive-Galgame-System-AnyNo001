@@ -534,6 +534,18 @@ export function createCombatServices(options = {}) {
         return ledger;
     }
 
+    // 视图与战前装载用读取口：零层下自动合并当前作用域 pending 战斗奖励（不污染权威账本），非零层与 effectiveState() 一致。
+    function readDeckState(opts = {}) {
+        const l = getLedger();
+        if (!l || typeof l.effectiveState !== 'function') {
+            return Promise.resolve({ ok: false, reason: 'combat-disabled' });
+        }
+        return l.effectiveState({
+            ...(opts && typeof opts === 'object' ? opts : {}),
+            ...(isZeroLayer() && opts?.includePendingRewards !== false ? { includePendingRewards: true } : {}),
+        });
+    }
+
     // 缓存键：聊天、表版本、装配代次、楼层签名任一变化即失效
     function cacheKey() {
         return [getChatId(), bundle ? bundle.client.version() : -1, bundleGeneration, chatSignature(getChat())].join('|');
@@ -2410,7 +2422,7 @@ export function createCombatServices(options = {}) {
     }
 
     return {
-        getSession, getLedger, ensureTables, statsTables, inventoryTables, syncRegex, resetChat, dispose, settings, inspectGenerationMaterials: materialContext.inspect, generateDeckProfile, regenerateDeck, respecClass, ascendClass,
+        getSession, getLedger, readDeckState, ensureTables, statsTables, inventoryTables, syncRegex, resetChat, dispose, settings, inspectGenerationMaterials: materialContext.inspect, generateDeckProfile, regenerateDeck, respecClass, ascendClass,
         originStore, databaseReadiness, points, gamePointsRounds, mahjongPointsRounds, ensurePointsFloor, ensurePointsFloors, pointsSpendingGate, readSharedPoints, readOriginWallet, pointsSnapshot, withPointsLock,
         drawTrait, pickTrait, unlockTraitSlot, inscribeRelic, drawCard, flipCard, pickCard, upgradeCard, forgetLearnedCard, refreshGrowth, getGrowth, onGrowthUpdated, retryGrowth, setAllyTier, lifeSource, refreshLife,
         prepareProtagonist, getProtagonist, onProtagonistUpdated, autoPrepare, challengePromptQuota, intimateGate, intimatePrepared, combatSinceStart, challengeHistory, autoGrowth, checkReplayFor, checkPromptInput, partyPromptInput,

@@ -84,7 +84,7 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
     const getDiagnostics = () => deps.diagnostics || getRuntime()?.diagnostics || null;
     const getSubmitHandler = () => submitTurnHandler || getRuntime()?.submitTurnHandler || null;
 
-    async function readSnapshot() {
+    async function readSnapshot({ force = false } = {}) {
         const source = getLogicalSource();
         if (!source || typeof source.read !== 'function') {
             lastReadResult = {
@@ -96,7 +96,23 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
             };
             return lastReadResult;
         }
-        const result = await source.read();
+        let result = await source.read(force ? { force: true } : undefined);
+        // 并发 UI 刷新导致的 request-stale 不应让阅读器误报 no-message：优先回退最新缓存，否则强制重读一次
+        if (!result || result.ok !== true) {
+            if (result?.reason === 'request-stale') {
+                const cached = typeof source.getCached === 'function' ? source.getCached() : null;
+                if (cached && cached.ok === true) {
+                    result = cached;
+                } else {
+                    result = await source.read({ force: true });
+                }
+            } else if (!force && result?.state === 'waiting') {
+                const cached = typeof source.getCached === 'function' ? source.getCached() : null;
+                if (cached && cached.ok === true) {
+                    result = cached;
+                }
+            }
+        }
         lastReadResult = result;
         return result;
     }
@@ -132,8 +148,19 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
         async getCurrentMessage() {
             const snap = await readSnapshot();
             const current = toCurrentReaderMessage(snap);
-            if (!current.ok) return null;
-            return current.message || null;
+            if (current.ok && current.message) return current.message;
+            // 若当前读取失败或开场白暂未同步，强制重读一次并按投影列表回退最新逻辑楼层，避免误报 no-message
+            const refreshed = await readSnapshot({ force: true });
+            const retryCurrent = toCurrentReaderMessage(refreshed);
+            if (retryCurrent.ok && retryCurrent.message) return retryCurrent.message;
+            const projected = toLogicalTurnMessages(refreshed);
+            if (projected.ok) {
+                if (projected.messages.length > 0) {
+                    return projected.messages[projected.messages.length - 1];
+                }
+                return toOpeningSeedView(refreshed);
+            }
+            return null;
         },
 
         async getMessageById(messageId) {

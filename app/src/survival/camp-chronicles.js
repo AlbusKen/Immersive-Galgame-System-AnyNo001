@@ -209,6 +209,7 @@ export function formatDelegatedExpeditionChronicle({
 // 为主角亲征返营编写包含「概要 + 沿途经过 + 收益变动」的完整探险纪要
 export function formatLedExpeditionChronicle({
     expedition,
+    outcome = null,
     squadNames = [],
     destName = '废土探索点',
     returnNote = '',
@@ -220,11 +221,25 @@ export function formatLedExpeditionChronicle({
     const names = uniqueStrings(squadNames);
     const who = names.length ? names.join('、') : '主角';
     const countLabel = names.length <= 1 ? '单人亲征' : `主角带队共${names.length}人`;
+    const resolvedOutcome = outcome === 'retreated' || outcome === 'failed' || outcome === 'returned'
+        ? outcome
+        : (expedition?.outcome === 'retreated' || expedition?.outcome === 'failed' ? expedition.outcome : 'returned');
     const title = `第${day}天·${destName}亲征纪要`;
 
-    const overview = returnNote
-        ? `${who}（${countLabel}）前往「${destName}」实地探险并返营：${cleanText(returnNote, 90)}`
-        : `${who}（${countLabel}）完成对「${destName}」的实地探险，清点沿途所得后安全返回据点。`;
+    let overview = '';
+    if (resolvedOutcome === 'retreated') {
+        overview = returnNote
+            ? `${who}（${countLabel}）中止对「${destName}」的探险并紧急撤回营地：${cleanText(returnNote, 90)}`
+            : `${who}（${countLabel}）中止对「${destName}」的探险，紧急撤回营地整顿（士气 -3）。`;
+    } else if (resolvedOutcome === 'failed') {
+        overview = returnNote
+            ? `${who}（${countLabel}）前往「${destName}」探险受挫折返：${cleanText(returnNote, 90)}`
+            : `${who}（${countLabel}）前往「${destName}」探险受挫，被迫折返据点休整。`;
+    } else {
+        overview = returnNote
+            ? `${who}（${countLabel}）前往「${destName}」实地探险并返营：${cleanText(returnNote, 90)}`
+            : `${who}（${countLabel}）完成对「${destName}」的实地探险，清点沿途所得后安全返回据点。`;
+    }
 
     const logBeats = (Array.isArray(storyLogs) ? storyLogs : [])
         .map((line) => cleanText(line, 110))
@@ -234,12 +249,26 @@ export function formatLedExpeditionChronicle({
         detailParts.push(logBeats.map((b, idx) => `（阶段${idx + 1}）${b}`).join(' '));
     } else if (returnNote) {
         detailParts.push(`本次实地探查围绕「${destName}」展开，${cleanText(returnNote, 200)}。`);
+    } else if (resolvedOutcome === 'retreated') {
+        detailParts.push(`${who}在「${destName}」研判局势后决定放弃继续深入，沿原路紧急撤回营地整顿。`);
+    } else if (resolvedOutcome === 'failed') {
+        detailParts.push(`${who}在「${destName}」遭遇险情被迫中止推进，勉强脱身折返营地。`);
     } else {
         detailParts.push(`${who}深入「${destName}」逐片排查废墟并收拢可用物资，在天色转暗前按原路安全撤回据点。`);
     }
     const details = cleanText(detailParts.join(' '), 400);
-    const impact = lootText ? `带回物资：${lootText}｜状态：安全返营` : '状态：探查完毕安全返营';
-    const summary = `【第${day}天 ${slotName}｜亲征纪要】${overview}${lootText ? `（${impact}）` : ''}`;
+    let impact = '';
+    let outcomeTag = '安全返营';
+    if (resolvedOutcome === 'retreated') {
+        impact = lootText ? `带回物资：${lootText}｜状态：中途紧急撤回（士气 -3）` : '状态：中途紧急撤回（士气 -3）';
+        outcomeTag = '紧急撤回';
+    } else if (resolvedOutcome === 'failed') {
+        impact = lootText ? `带回物资：${lootText}｜状态：探险受挫折返` : '状态：探险受挫折返';
+        outcomeTag = '受挫折返';
+    } else {
+        impact = lootText ? `带回物资：${lootText}｜状态：安全返营` : '状态：探查完毕安全返营';
+    }
+    const summary = `【第${day}天 ${slotName}｜亲征纪要】${overview}${lootText || resolvedOutcome !== 'returned' ? `（${impact}）` : ''}`;
 
     return {
         id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,
@@ -253,8 +282,8 @@ export function formatLedExpeditionChronicle({
         summary,
         participants: names,
         location: destName,
-        outcome: 'returned',
-        tags: ['主角亲征', names.length <= 1 ? '独行' : `${names.length}人小队`, '安全返营'],
+        outcome: resolvedOutcome,
+        tags: ['主角亲征', names.length <= 1 ? '独行' : `${names.length}人小队`, outcomeTag],
         source: 'led-expedition',
     };
 }
