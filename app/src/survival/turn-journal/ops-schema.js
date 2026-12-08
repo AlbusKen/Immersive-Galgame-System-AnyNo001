@@ -218,6 +218,17 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'expedition-quick-step': {
+        allowed: ['v', 'op', 'expeditionId', 'expId', 'action'],
+        validate(raw) {
+            const id = raw.expeditionId !== undefined ? raw.expeditionId : raw.expId;
+            if (!isNonEmptyString(id, 64)) return 'expeditionId';
+            if (raw.expeditionId !== undefined && !isNonEmptyString(raw.expeditionId, 64)) return 'expeditionId';
+            if (raw.expId !== undefined && !isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (raw.action !== undefined && !['step', 'advance', 'breakout'].includes(raw.action)) return 'action';
+            return null;
+        },
+    },
     'chronicle-add': {
         allowed: ['v', 'op', 'chronicleId', 'kind', 'title', 'overview', 'details', 'impact', 'summary', 'participants', 'location', 'outcome', 'tags'],
         validate(raw) {
@@ -269,12 +280,13 @@ const OP_SPECS = Object.freeze({
     },
     'event-spawn': {
         allowed: [
-            'v', 'op', 'eventId', 'day', 'kind', 'badgeLabel', 'title', 'summary', 'storyLead', 'memoryHook',
+            'v', 'op', 'eventId', 'day', 'expiresDay', 'kind', 'badgeLabel', 'title', 'summary', 'storyLead', 'memoryHook',
             'anchorType', 'anchorId', 'npcId', 'npcName', 'xPct', 'yPct', 'aiGenerated', 'choices', 'onIgnore',
         ],
         validate(raw) {
             if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
             if (!Number.isInteger(raw.day) || raw.day < 1 || raw.day > 9999) return 'day';
+            if (raw.expiresDay !== undefined && (!Number.isInteger(raw.expiresDay) || raw.expiresDay < raw.day || raw.expiresDay > 9999)) return 'expiresDay';
             if (!['urgent', 'anomaly', 'npc_visit'].includes(raw.kind)) return 'kind';
             if (!isNonEmptyString(raw.badgeLabel, 32)) return 'badgeLabel';
             if (!isNonEmptyString(raw.title, 64)) return 'title';

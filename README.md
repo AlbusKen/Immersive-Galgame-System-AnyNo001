@@ -26,6 +26,13 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 未发布 / 版本不详
 
+- 未发布（`survival/main` 第四轮评测驱动优化、独立记忆召回升级与营地作息排班重构，未升版本、仅推送自有远端独立分支 `fork/survival/main`，不触碰 `main` 与主线标签）：
+  - 独立记忆召回升级（`camp-memory-recall.js`）：升级 PMI 关键词权重、MMR 多样性去重、RRF 多路融合、时间衰减回溯、闲聊场景门控与 LRU 查询缓存，完善 `survival-memory-recall.test.js` 回归覆盖。
+  - 核心引擎数值与死亡螺旋平滑（`camp-engine.js` / `camp-events.js` / `day-settle.js` / `survivor-vitals.js` / `expedition-planner.js` / `ops-schema.js` / `replay.js`）：修复 `camp-locked` 自愈与延迟首帧 `start` 容错；基础生存产线产出效率保底、体精衰减与首次过劳预警缓冲；建筑竣工自动将原施工成员转入值守；增强显式「休整 +6h」恢复；新增士气归零 24h「濒临瓦解」缓冲窗与 2 天事件决策窗口；新增纯程序单步探索推进 op `expedition-quick-step`（支持遇敌卡牌战/强行突围与终点自动归队复岗）；抽离并导出 `EDICT_VITALS_MODIFIERS` 单一数据源。
+  - VN 旁白解析、防误触与构建闸门（`message-source.js` / `protagonist-creator.js` / `build-survival.js`）：修复 VN 旁白冒号误拆为角色发言的问题；`pc-chip` 启用 `inert` 避免遮挡期误触；补强 `build-survival.js` 资产防漏闸门。
+  - 营地 UI、HUD 防重叠与事件气泡防裁切（`camp-panel.js` / `camp-panel-map.js` / `camp-panel-style.js`）：补全 Game Over 中文映射消除英文枚举泄漏；新增士气瓦解缓冲警示与日结竣工转值守/过劳预警展示；清晨事件自动弹窗与双视角（实景/图纸）冷光脉冲气泡；Day 14 / 抵近威胁强弹迎战大弹窗；探索卡片「快速检定推进 / 沉浸探索」双入口与遇敌双分支；库存整数化与 `/日` 净变化去碎小数；顶部左右 HUD 收编进 `.igs-camp-map-hud-row` 消除抽屉展开态重叠，事件气泡与路标接入四边钳位、`data-edge-align` 与专用 `@keyframes igsEventBubbleBob` 消除贴边裁切。
+  - 营地法令降级与作息排班重构（方案 A）：移除底栏「法令」按钮与独立 `edicts` 抽屉及抽屉内冗余深休整卡（遗留 `edicts` 路由自动回退 `threat`），袭击警报与营地危机归位「布防 (`threat`)」抽屉顶部并纳入角标计数；在「成员」页顶部新增 3 档「营地作息排班」（常规排班 / 战时加班 / 休整减负）开关及基于引擎真实口径的即时日净产/士气/体精对比预览；完全兼容旧存档 `camp.activeEdict` 与 `op: 'edict'`。
+  - 验证与 skipped：新增 `survival-round4-engine.test.js`、`survival-round4-ui.test.js`、`survival-round4-vn-build.test.js`，定向单测与 30 天 90 组平衡模拟全通过；完成 `npm run build` 与 `npm run build:survival` 并同步 `18099` 静态服完成本地酒馆桌面端实机验收；skipped：移动端视口 resize 实机验收及主线 `main` 合入与打标签暂未执行，待后续独立排期补验。
 - 未发布（`survival/main` 评测驱动整体优化，未升版本）：
   - 逻辑缺陷修复：修正 `combat/ledger.js` 同回合 `surv-combat` 锚点内 `offer` 先于 `loot` 重放顺序，并在 `survival-combat-session.js` 检查 `combatLedger.append` 写账返回值与失败提示（P74）；抽出共享 `readMorale` 替换全仓 29 处士气 `|| 60` 兜底，修复士气 0 边界跳回 60 问题（P71 / P91）；新增 `survival-combat-loot-replay.test.js` 与 `survival-morale-boundary.test.js` 两组回归测试。
   - 结算与反馈链路：接入 `settleDay` 只读汇总报告，跨日后展示跨日汇总弹窗（袭击与阵亡置顶），新增阵亡告别与游戏结束专属弹窗；底栏与据点页新增 `<2 天` 粮水告急与断供标记、成员伤势五档分级与断供致命倒计时；纪要按 `day + 时段 + 写入序` 稳定排序并在同伴自主处置中排除已阵亡成员（P73 / P80 / P88 / P90 / P92 / P93）。

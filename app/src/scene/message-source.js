@@ -327,7 +327,7 @@ function splitSentenceLine(line, narrationOnly, dialogueAndThought = false, spli
             const body = prefix ? thought[2].slice(prefix.length) : thought[2];
             return splitSentenceBody(body).split('\n').map((part) => `${thought[1]}${prefix}${part.trimEnd()}${thought[3]}`).join('\n');
         }
-        const dialogue = line.match(/^(\s*(?:\[[^\]\n]+\]|[^:：\n{}]{1,24})\s*[:：]\s*)([\s\S]+)$/);
+        const dialogue = matchDialogueLine(line);
         return dialogue ? splitSentenceBody(dialogue[2]).split('\n').map((part) => `${dialogue[1]}${part}`).join('\n') : line;
     }
     if (!splitNarration) return line;
@@ -399,10 +399,38 @@ function textFxEndsSentence(inner) {
     return false;
 }
 
+// 无括号说话人收紧：禁含句读与超过 10 字，且排除含「的」或长中文叙述分句的旁白冒号，避免分页时重复拼接旁白前缀；
+// [角色名]：方括号格式保持不变。
+const UNBRACKETED_SPEAKER_PREFIX_RE = /^(\s*)([^:：\n{}，。！？；、…“”""（）()《》]{1,10})\s*[:：]\s*(\S[\s\S]*)$/;
+const UNBRACKETED_SPEAKER_CJK_RE = /[\u4e00-\u9fff]/g;
+const NARRATION_CLAUSE_MARKER_RE = /[了着过在把被将从向往沿]/;
+
+function isLikelyUnbracketedSpeakerName(rawName) {
+    const name = String(rawName || '').trim();
+    if (!name || name.startsWith('@')) return false;
+    const cjkCount = (name.match(UNBRACKETED_SPEAKER_CJK_RE) || []).length;
+    if (cjkCount > 0) {
+        if (name.includes('的')) return false;
+        if (cjkCount > 6) return false;
+        if (name.length >= 5 && NARRATION_CLAUSE_MARKER_RE.test(name)) return false;
+    }
+    return true;
+}
+
+function matchDialogueLine(line) {
+    const bracketed = line.match(/^(\s*\[[^\]\n]+\]\s*[:：]\s*)([\s\S]+)$/);
+    if (bracketed) return bracketed;
+    const unbracketed = line.match(UNBRACKETED_SPEAKER_PREFIX_RE);
+    if (!unbracketed || !isLikelyUnbracketedSpeakerName(unbracketed[2])) return null;
+    const prefixLen = unbracketed[0].length - unbracketed[3].length;
+    return [unbracketed[0], unbracketed[0].slice(0, prefixLen), unbracketed[3]];
+}
+
 function isNarrationLine(trimmed) {
     if (/^\*[\s\S]*\*$/.test(trimmed)) return false;
     if (/^\[[^\]]+\]\s*[:：]/.test(trimmed)) return false;
-    if (/^[^:：\n{}]{1,24}\s*[:：]\s*\S/.test(trimmed) && !trimmed.startsWith('@')) return false;
+    const unbracketed = trimmed.match(UNBRACKETED_SPEAKER_PREFIX_RE);
+    if (unbracketed && isLikelyUnbracketedSpeakerName(unbracketed[2])) return false;
     return true;
 }
 

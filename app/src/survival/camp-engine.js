@@ -136,6 +136,7 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
         lots,
         assignments: {}, // survivorId -> post ('lot-1a' 或 'build:lot-1a')
         morale: scenario?.startingMorale ?? diff?.startingMorale ?? 60,
+        collapseGraceDay: null,
         workPenalty: 0,
         activeEdict: 'none',
         edictMoraleDelta: 0,
@@ -276,6 +277,9 @@ export function recomputeCampDerived(camp, config, context = {}) {
     camp.defense = defense;
     camp.healPower = healPower;
     camp.moraleBonus = moraleBonus;
+    if (Number.isInteger(camp.collapseGraceDay) && readMorale(camp.morale) >= 10) {
+        camp.collapseGraceDay = null;
+    }
 
     for (const lot of Object.values(camp.lots || {})) {
         if (lot.zoneId && lot.zoneId !== 'kiln_yard') {
@@ -320,11 +324,84 @@ function countBuildingInstances(camp, buildingId) {
     return count;
 }
 
-function releaseProjectWorkers(camp, lotId) {
+export function releaseProjectWorkers(camp, lotId) {
     const buildPost = `build:${lotId}`;
-    for (const [survId, post] of Object.entries(camp.assignments || {})) {
-        if (post === buildPost) delete camp.assignments[survId];
+    const releasedIds = [];
+    for (const [survId, post] of Object.entries(camp?.assignments || {})) {
+        if (post === buildPost) {
+            delete camp.assignments[survId];
+            releasedIds.push(survId);
+        }
     }
+    return releasedIds;
+}
+
+// 建筑竣工时自动将原施工队列中的在营成员按序转入值守岗位（超槽位者释放为空闲）
+export function transitionProjectWorkersOnComplete(camp, lotId, config, context = {}) {
+    const assignedIds = [];
+    const releasedIds = [];
+    if (!camp || !camp.assignments) return { assignedIds, releasedIds };
+
+    const buildPost = `build:${lotId}`;
+    const assignedBuilders = Object.entries(camp.assignments)
+        .filter(([, post]) => post === buildPost)
+        .map(([survId]) => survId);
+    if (!assignedBuilders.length) return { assignedIds, releasedIds };
+
+    const assignedSet = new Set(assignedBuilders);
+    const orderedQueue = [];
+    const seen = new Set();
+    const preferredOrder = Array.isArray(context.projectWorkers)
+        ? context.projectWorkers
+        : (Array.isArray(camp.lots?.[lotId]?.project?.workers) ? camp.lots[lotId].project.workers : []);
+    for (const id of preferredOrder) {
+        if (assignedSet.has(id) && !seen.has(id)) {
+            seen.add(id);
+            orderedQueue.push(id);
+        }
+    }
+    for (const id of assignedBuilders) {
+        if (!seen.has(id)) {
+            seen.add(id);
+            orderedQueue.push(id);
+        }
+    }
+
+    const lot = camp.lots?.[lotId];
+    const bDefs = getBuildingDefsMap(config);
+    const bDef = lot?.building ? bDefs.get(lot.building.buildingId) : null;
+    const lvDef = bDef?.levels?.[(lot?.building?.level || 1) - 1] || null;
+    const slots = Math.max(0, Number(lvDef?.workerSlots) || 0);
+
+    const existingOnLot = new Set(
+        Object.entries(camp.assignments)
+            .filter(([, post]) => post === lotId)
+            .map(([survId]) => survId),
+    );
+    let availableSlots = Math.max(0, slots - existingOnLot.size);
+
+    const activeExpMembers = new Set();
+    for (const exp of Object.values(context.expeditions?.byId || {})) {
+        if (exp && exp.status === 'active' && Array.isArray(exp.squad)) {
+            for (const mId of exp.squad) activeExpMembers.add(mId);
+        }
+    }
+
+    for (const survId of orderedQueue) {
+        delete camp.assignments[survId];
+        const surv = context.survivors?.byId?.[survId];
+        const isInCampMember = (!surv || surv.status === 'member') && !activeExpMembers.has(survId);
+        if (availableSlots > 0 && isInCampMember && !existingOnLot.has(survId)) {
+            camp.assignments[survId] = lotId;
+            existingOnLot.add(survId);
+            assignedIds.push(survId);
+            availableSlots -= 1;
+        } else {
+            releasedIds.push(survId);
+        }
+    }
+
+    return { assignedIds, releasedIds };
 }
 
 export function applyBuildStart(camp, config, op, context = {}) {
@@ -822,9 +899,44 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
         nextDay,
         difficultyId,
     });
-    // 竣工项目释放施工岗工人并重算派生字段（解锁新环、床位、防御等）
+    // 竣工项目自动将原施工成员转入值守岗位（超槽位者释放为空闲），并同步竣工转岗文案与派生字段
+    const bDefsForComplete = getBuildingDefsMap(config);
     for (const done of result.report.build?.completed || []) {
-        releaseProjectWorkers(result.state.camp, done.lotId);
+        const transition = transitionProjectWorkersOnComplete(result.state.camp, done.lotId, config, {
+            survivors: result.state.survivors,
+            expeditions: result.state.expeditions,
+            projectWorkers: done.projectWorkers,
+        });
+        done.assignedIds = transition.assignedIds;
+        done.releasedIds = transition.releasedIds;
+        const resolveName = (id) => result.state.survivors?.byId?.[id]?.name || (id === 'lead' ? '营长' : id);
+        done.assignedNames = transition.assignedIds.map(resolveName);
+        done.releasedNames = transition.releasedIds.map(resolveName);
+        if (done.assignedNames.length > 0) {
+            const bName = bDefsForComplete.get(done.buildingId)?.name || done.buildingId;
+            const releasePart = done.releasedNames.length > 0 ? `，${done.releasedNames.join('、')}已释放为空闲` : '';
+            const transitionNote = `【${bName} Lv.${done.level}】已竣工，${done.assignedNames.join('、')}已自动转入值守${releasePart}。`;
+            done.transitionNote = transitionNote;
+            const legacyLine = `第 ${nextDay} 天：${bName}（Lv.${done.level}）已竣工。`;
+            const repIdx = result.report.briefLines.indexOf(legacyLine);
+            if (repIdx >= 0) result.report.briefLines[repIdx] = `第 ${nextDay} 天：${transitionNote}`;
+            else result.report.briefLines.push(`第 ${nextDay} 天：${transitionNote}`);
+            const pendIdx = result.state.pendingBriefLines.indexOf(legacyLine);
+            if (pendIdx >= 0) result.state.pendingBriefLines[pendIdx] = `第 ${nextDay} 天：${transitionNote}`;
+            else result.state.pendingBriefLines.push(`第 ${nextDay} 天：${transitionNote}`);
+            if (Array.isArray(result.state.chronicles)) {
+                for (let i = result.state.chronicles.length - 1; i >= 0; i -= 1) {
+                    const chr = result.state.chronicles[i];
+                    if (chr && chr.day === nextDay && chr.title === `设施竣工：${bName} Lv.${done.level}`) {
+                        chr.details = `${bName}正式投入运转，${done.assignedNames.join('、')}已自动转入值守${releasePart}。`;
+                        chr.summary = `【第${nextDay}天｜建设】${transitionNote}`;
+                        break;
+                    }
+                }
+            }
+        } else {
+            done.transitionNote = '';
+        }
     }
     recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, orders: result.state.orders, getAbilityScore, currentDay: nextDay });
     // 挂起当日到期的时间线袭击节点 + 第二幕无尽袭击波次，供玩家选择「亲自迎战」或「依托防线迎击」
@@ -890,8 +1002,8 @@ export function getCampUnlockStatus(state) {
     const hasCompanion = companionCount >= 1;
     const established = state?.camp?.established === true;
     const hasBase = Boolean(state?.camp?.baseFound === true || established);
-    // 一旦正式建营（established === true），即使后续同伴战死/离队/过劳身亡，已建成的据点也绝不倒锁回序章
-    const unlocked = Boolean(started && established);
+    // 一旦正式建营（established === true），即使后续同伴战死/离队/过劳身亡或 started 标志丢失，已建成的据点也绝不倒锁回 camp-locked
+    const unlocked = Boolean(established);
     return {
         started,
         isPrologueFlow,
@@ -937,6 +1049,7 @@ export function applyCampEstablish(state, config, payload = {}) {
         };
     }
 
+    if (!state.started) state.started = true;
     state.camp.established = true;
     if (!state.camp.establishedDay) state.camp.establishedDay = state.clock?.day || 1;
 

@@ -495,6 +495,21 @@ export function createProtagonistCreatorPanel({
         catch { return null; }
     }
 
+    function syncRootInertState(el, openState) {
+        if (!el) return;
+        if (openState) {
+            el.setAttribute('data-open', '1');
+            el.inert = false;
+            el.removeAttribute('inert');
+            el.removeAttribute('aria-hidden');
+        } else {
+            el.setAttribute('data-open', '0');
+            el.inert = true;
+            el.setAttribute('inert', '');
+            el.setAttribute('aria-hidden', 'true');
+        }
+    }
+
     function ensureMounted() {
         if (destroyed) return null;
         const d = doc();
@@ -510,7 +525,7 @@ export function createProtagonistCreatorPanel({
             root.id = PROTAGONIST_CREATOR_ROOT_ID;
             root.setAttribute('role', 'dialog');
             root.setAttribute('aria-label', '主角信息设定与立绘捏脸');
-            root.setAttribute('data-open', '0');
+            syncRootInertState(root, false);
             root.addEventListener('click', handleClick);
             root.addEventListener('input', handleInput);
             root.addEventListener('change', handleChange);
@@ -1143,7 +1158,7 @@ export function createProtagonistCreatorPanel({
         const el = ensureMounted();
         if (!el) return { ok: false, reason: 'dom-unavailable' };
         isOpen = true;
-        el.setAttribute('data-open', '1');
+        syncRootInertState(el, true);
         render();
         await refreshPreview();
         return { ok: true };
@@ -1151,7 +1166,7 @@ export function createProtagonistCreatorPanel({
 
     function close() {
         isOpen = false;
-        if (root) root.setAttribute('data-open', '0');
+        if (root) syncRootInertState(root, false);
         return { ok: true };
     }
 

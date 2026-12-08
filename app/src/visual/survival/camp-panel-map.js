@@ -35,6 +35,31 @@ function toRomanLevel(lv) {
     return n === 1 ? 'Ⅰ' : (n === 2 ? 'Ⅱ' : (n === 3 ? 'Ⅲ' : `Lv.${n}`));
 }
 
+// 地图浮动气泡/路标的四边防裁切钳位与边缘锚点计算（靠右向左内缩、靠左向右内缩、靠上向下展开、靠下向上展开）
+export function resolvePinEdgePlacement(rawX, rawY, {
+    minX = 5,
+    maxX = 95,
+    minY = 12,
+    maxY = 92,
+    leftThreshold = 32,
+    rightThreshold = 68,
+    topThreshold = 20,
+    bottomThreshold = null,
+} = {}) {
+    const numX = Number(rawX);
+    const numY = Number(rawY);
+    const x = Math.max(minX, Math.min(maxX, Number.isFinite(numX) ? numX : 50));
+    const y = Math.max(minY, Math.min(maxY, Number.isFinite(numY) ? numY : 45));
+    const edgeAlign = x >= rightThreshold ? 'right' : (x <= leftThreshold ? 'left' : 'center');
+    let edgeValign = 'bottom';
+    if (y <= topThreshold) {
+        edgeValign = 'top';
+    } else if (bottomThreshold !== null) {
+        edgeValign = y >= bottomThreshold ? 'bottom' : 'middle';
+    }
+    return { x, y, edgeAlign, edgeValign };
+}
+
 // 新版人居生活化旧砖窑庭院（1376×768）精准坐标表（锚定中央红砖广场与四周石砌分区地基，零重叠且饱满聚气）
 const OIL_PAD_COORDS_BY_ID = Object.freeze({
     'lot-core': { xPct: 50.5, yPct: 49.5 },
@@ -506,7 +531,18 @@ export function renderRingMapHtml({
     if (activeHandlingEvent && !visibleEvents.some((e) => e && e.id === activeHandlingEvent.id)) {
         visibleEvents.push({ ...activeHandlingEvent, _handling: true });
     }
-    const placedBubbleCoords = [];
+    const curDayNum = Math.max(1, Number(clock?.day) || 1);
+    const placedBubbleBoxes = [];
+    const computeBubbleBox = (rawX, rawY, estW, estH) => {
+        const place = resolvePinEdgePlacement(rawX, rawY);
+        const x0 = place.edgeAlign === 'right'
+            ? (place.x - estW)
+            : (place.edgeAlign === 'left' ? place.x : (place.x - estW / 2));
+        const x1 = x0 + estW;
+        const y0 = place.edgeValign === 'top' ? place.y : (place.y - estH);
+        const y1 = y0 + estH;
+        return { ...place, x0, x1, y0, y1 };
+    };
     const eventBubblesHtml = visibleEvents.map((ev) => {
         const isHandling = Boolean(ev._handling || (activeHandlingEvent && ev.id === activeHandlingEvent.id));
         const evImState = (eventStatesById && eventStatesById[ev.id])
@@ -517,34 +553,12 @@ export function renderRingMapHtml({
         const isImError = imPhase === 'error';
         const isPregenReady = imPhase === 'opening-ready'
             && (Number.isInteger(evImState?.openingOrdinal) || Boolean(evImState?.staged && evImState?.openingBody));
-        let ex = Number(ev.xPct) || 50;
-        let ey = Number(ev.yPct) || 45;
-        if (!isHandling && !isImProcessing && ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
-            const pos = getActorPosition(ev.npcId);
-            if (pos) {
-                ex = pos.x;
-                ey = Math.max(12, pos.y - 10);
-            }
-        } else if (!isHandling && !isImProcessing && ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
-            const lc = lotCoordLookup.get(ev.anchorId);
-            ex = lc.x;
-            ey = Math.max(12, lc.y - 11);
-        }
-        // 防重叠错位：若两条事件落到同一锚点坐标（如都在外环警戒位），自动微调错开避免下层气泡被挡死
-        const offsets = [
-            [0, 0], [0, 8.5], [0, -8.5], [14, 0], [-14, 0], [14, 8.5], [-14, 8.5], [14, -8.5], [-14, -8.5],
-        ];
-        for (const [dx, dy] of offsets) {
-            const cx = Math.max(14, Math.min(86, ex + dx));
-            const cy = Math.max(18, Math.min(82, ey + dy));
-            const collides = placedBubbleCoords.some((p) => Math.abs(p.x - cx) < 13 && Math.abs(p.y - cy) < 6.5);
-            if (!collides) {
-                ex = cx;
-                ey = cy;
-                break;
-            }
-        }
-        placedBubbleCoords.push({ x: ex, y: ey });
+        const hasExpiresDay = Number.isFinite(Number(ev?.expiresDay));
+        const remainDiff = hasExpiresDay ? Math.max(0, Math.floor(Number(ev.expiresDay)) - curDayNum) : null;
+        const windowLabel = remainDiff === null
+            ? ''
+            : (remainDiff === 0 ? '今日截止' : `剩余 ${remainDiff + 1} 天`);
+        const windowUrgent = remainDiff === 0;
         const isAiEv = Boolean(ev.aiGenerated);
         const shortName = ev.badgeLabel || ev.title || '营地事件';
         const lockedBusy = isHandling || isImProcessing;
@@ -574,6 +588,47 @@ export function renderRingMapHtml({
             label = shortName;
             titleAttr = ev.title || shortName;
         }
+        const showWindowTag = Boolean(windowLabel && !lockedBusy && !isOutcomeReady && !isImError);
+        const estTextLen = String(label || '').length + (showWindowTag ? String(windowLabel).length + 2 : 0);
+        const estW = Math.min(32, Math.max(16, estTextLen * 1.9 + 5));
+        const estH = 8.0;
+
+        let rawEx = Number.isFinite(Number(ev.xPct)) ? Number(ev.xPct) : 50;
+        let rawEy = Number.isFinite(Number(ev.yPct)) ? Number(ev.yPct) : 45;
+        if (!isHandling && !isImProcessing && ev.anchorType === 'npc' && ev.npcId && typeof getActorPosition === 'function') {
+            const pos = getActorPosition(ev.npcId);
+            if (pos) {
+                rawEx = pos.x;
+                rawEy = Math.max(12, pos.y - 10);
+            }
+        } else if (!isHandling && !isImProcessing && ev.anchorType === 'lot' && ev.anchorId && lotCoordLookup.has(ev.anchorId)) {
+            const lc = lotCoordLookup.get(ev.anchorId);
+            rawEx = lc.x;
+            rawEy = Math.max(12, lc.y - 11);
+        }
+        // 防重叠错位 + 边缘锚点 AABB 碰撞检测（任何情况均保证经过边界钳位，绝不逃逸出界）
+        const offsets = [
+            [0, 0], [0, 9.5], [0, -9.5], [0, 18.5], [0, -18.5],
+            [-16, 0], [16, 0], [-16, 9.5], [16, 9.5], [-16, -9.5], [16, -9.5],
+        ];
+        let chosen = null;
+        for (const [dx, dy] of offsets) {
+            const cand = computeBubbleBox(rawEx + dx, rawEy + dy, estW, estH);
+            const collides = placedBubbleBoxes.some(
+                (b) => cand.x0 < b.x1 + 1.5 && cand.x1 + 1.5 > b.x0 && cand.y0 < b.y1 + 1.2 && cand.y1 + 1.2 > b.y0,
+            );
+            if (!collides) {
+                chosen = cand;
+                break;
+            }
+        }
+        if (!chosen) {
+            // 全部候选位碰撞时仍强制钳位并沿纵向微移，避免坐标失控或裁切
+            chosen = computeBubbleBox(rawEx, rawEy + (placedBubbleBoxes.length % 2 === 0 ? 9.5 : -9.5), estW, estH);
+        }
+        placedBubbleBoxes.push(chosen);
+        const ex = chosen.x;
+        const ey = chosen.y;
         return `
           <button
             type="button"
@@ -581,6 +636,10 @@ export function renderRingMapHtml({
             data-camp-action="${actionAttr}"${modeAttr}
             data-event-id="${escapeHtml(ev.id)}"
             data-event-kind="${escapeHtml(ev.kind || 'anomaly')}"
+            data-edge-align="${chosen.edgeAlign}"
+            data-edge-valign="${chosen.edgeValign}"
+            data-view-mode="${mode}"
+            data-cold-pulse="${lockedBusy ? '0' : '1'}"
             data-ai-event="${isAiEv ? '1' : '0'}"
             data-handling="${lockedBusy ? '1' : '0'}"
             data-pregen-ready="${isPregenReady ? '1' : '0'}"
@@ -588,10 +647,11 @@ export function renderRingMapHtml({
             data-lead-away="${isLeadAway ? '1' : '0'}"
             style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!lockedBusy && !isOutcomeReady && isLeadAway ? 'opacity:0.65;' : ''}"
             ${lockedBusy ? 'disabled' : ''}
-            title="${escapeHtml(titleAttr)}"
+            title="${escapeHtml(windowLabel ? `${titleAttr}（${windowLabel}）` : titleAttr)}"
           >
             <span class="igs-iso-event-dot" aria-hidden="true">${icon}</span>
-            <span>${escapeHtml(label)}</span>
+            <span class="igs-iso-event-label">${escapeHtml(label)}</span>
+            ${showWindowTag ? `<span class="igs-iso-event-window" data-urgent="${windowUrgent ? '1' : '0'}">${escapeHtml(windowLabel)}</span>` : ''}
           </button>
         `;
     }).join('');
@@ -667,8 +727,12 @@ export function renderRingMapHtml({
         && ['opening-ready', 'processing', 'outcome-ready', 'error'].includes(immersiveEvent.phase)
     ) {
         const phase = immersiveEvent.phase;
-        const ix = Number.isFinite(Number(immersiveEvent.xPct)) ? Number(immersiveEvent.xPct) : 50;
-        const iy = Number.isFinite(Number(immersiveEvent.yPct)) ? Number(immersiveEvent.yPct) : 44;
+        const rawIx = Number.isFinite(Number(immersiveEvent.xPct)) ? Number(immersiveEvent.xPct) : 50;
+        const rawIy = Number.isFinite(Number(immersiveEvent.yPct)) ? Number(immersiveEvent.yPct) : 44;
+        const imPlace = resolvePinEdgePlacement(rawIx, Math.max(12, rawIy - 9));
+        const ix = imPlace.x;
+        const iy = imPlace.y;
+        const imEdgeAttrs = `data-edge-align="${imPlace.edgeAlign}" data-edge-valign="${imPlace.edgeValign}" data-view-mode="${mode}"`;
         const shortLbl = immersiveEvent.badgeLabel || immersiveEvent.title || '营地事件';
         if (phase === 'opening-ready') {
             immersiveEventPinHtml = `
@@ -678,11 +742,13 @@ export function renderRingMapHtml({
                 data-camp-action="open-immersive-event"
                 data-mode="opening"
                 data-im-phase="opening-ready"
-                style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
+                data-cold-pulse="1"
+                ${imEdgeAttrs}
+                style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
                 title="${escapeHtml(immersiveEvent.title)}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">⚡</span>
-                <span>${escapeHtml(shortLbl)}</span>
+                <span class="igs-iso-event-label">${escapeHtml(shortLbl)}</span>
               </button>
             `;
         } else if (phase === 'processing') {
@@ -691,11 +757,12 @@ export function renderRingMapHtml({
                 class="igs-iso-event-bubble igs-im-event-pin"
                 data-im-phase="processing"
                 data-handling="1"
-                style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
+                ${imEdgeAttrs}
+                style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
                 title="正在现场处理：${escapeHtml(immersiveEvent.chosenAction?.label || shortLbl)}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">▶</span>
-                <span>处理中 · ${escapeHtml(shortLbl)}</span>
+                <span class="igs-iso-event-label">处理中 · ${escapeHtml(shortLbl)}</span>
               </div>
             `;
         } else if (phase === 'outcome-ready') {
@@ -706,11 +773,13 @@ export function renderRingMapHtml({
                 data-camp-action="open-immersive-event"
                 data-mode="outcome"
                 data-im-phase="outcome-ready"
-                style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
+                data-cold-pulse="1"
+                ${imEdgeAttrs}
+                style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
                 title="「${escapeHtml(immersiveEvent.title || shortLbl)}」已处理完毕"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">★</span>
-                <span>处理完毕 · ${escapeHtml(shortLbl)}</span>
+                <span class="igs-iso-event-label">处理完毕 · ${escapeHtml(shortLbl)}</span>
               </button>
             `;
         } else if (phase === 'error') {
@@ -720,11 +789,12 @@ export function renderRingMapHtml({
                 class="igs-iso-event-bubble igs-im-event-pin"
                 data-camp-action="retry-immersive-event"
                 data-im-phase="error"
-                style="left:${ix.toFixed(2)}%;top:${Math.max(14, iy - 9).toFixed(2)}%;"
+                ${imEdgeAttrs}
+                style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
                 title="${escapeHtml(immersiveEvent.lastError || '现场处置中断')}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">!</span>
-                <span>重试 · ${escapeHtml(shortLbl)}</span>
+                <span class="igs-iso-event-label">重试 · ${escapeHtml(shortLbl)}</span>
               </button>
             `;
         }
@@ -753,7 +823,7 @@ export function renderRingMapHtml({
         `;
     }
 
-    const allEventBubblesHtml = isDesk ? '' : `${immersiveEventPinHtml}${eventBubblesHtml}`;
+    const allEventBubblesHtml = `${immersiveEventPinHtml}${eventBubblesHtml}`;
 
     // 活跃跨区调查链所在的目标分区集合（用于在路标与分区栏点亮克制的琥珀菱形标，无解释性长文）
     const questTargetZoneIds = new Set(
@@ -796,6 +866,16 @@ export function renderRingMapHtml({
             .map((p) => {
                 const hasCue = questTargetZoneIds.has(p.toZoneId)
                     || (p.isExternal && (Array.isArray(activeQuests) ? activeQuests : []).some((q) => q.status === 'expedition_unlocked'));
+                const portalPlace = resolvePinEdgePlacement(p.x, p.y, {
+                    minX: 4,
+                    maxX: 96,
+                    minY: 8,
+                    maxY: 92,
+                    leftThreshold: 22,
+                    rightThreshold: 78,
+                    topThreshold: 14,
+                    bottomThreshold: 86,
+                });
                 return `
                   <button
                     type="button"
@@ -804,12 +884,14 @@ export function renderRingMapHtml({
                     data-to-zone="${escapeHtml(p.toZoneId)}"
                     data-is-external="${p.isExternal ? '1' : '0'}"
                     data-portal-edge="${escapeHtml(p.edge || 'east')}"
-                    data-portal-x="${Number(p.x || 50).toFixed(1)}"
-                    data-portal-y="${Number(p.y || 50).toFixed(1)}"
+                    data-edge-align="${portalPlace.edgeAlign}"
+                    data-edge-valign="${portalPlace.edgeValign}"
+                    data-portal-x="${portalPlace.x.toFixed(1)}"
+                    data-portal-y="${portalPlace.y.toFixed(1)}"
                     data-spawn-x="${Number(p.spawnX || 50).toFixed(1)}"
                     data-spawn-y="${Number(p.spawnY || 55).toFixed(1)}"
                     data-has-clue="${hasCue ? '1' : '0'}"
-                    style="left:${Number(p.x || 50).toFixed(1)}%;top:${Number(p.y || 50).toFixed(1)}%;"
+                    style="left:${portalPlace.x.toFixed(1)}%;top:${portalPlace.y.toFixed(1)}%;"
                     title="${escapeHtml(p.targetName || p.displayLabel)}"
                   >
                     <span class="igs-portal-arrow" aria-hidden="true">${escapeHtml(p.arrow || '→')}</span>
@@ -1055,27 +1137,29 @@ export function renderRingMapHtml({
 
     return `
       <div class="igs-camp-map-backdrop" data-view-mode="${mode}" data-zone-biome="${escapeHtml(zoneBiome)}" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
-      <div class="igs-camp-map-hud-top">
-        <div class="igs-camp-map-legend">
-          <div class="igs-camp-mode-switch" role="group" aria-label="据点视图模式">
-            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}">据点实景</button>
-            <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}">布防图纸</button>
+      <div class="igs-camp-map-hud-row" data-camp-map-hud-row="1">
+        <div class="igs-camp-map-hud-top">
+          <div class="igs-camp-map-legend">
+            <div class="igs-camp-mode-switch" role="group" aria-label="据点视图模式">
+              <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}">据点实景</button>
+              <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}">布防图纸</button>
+            </div>
+            <span class="igs-legend-sep" aria-hidden="true"></span>
+            <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong></span>
+            <span class="igs-legend-sep" aria-hidden="true"></span>
+            <span class="igs-legend-item">运转 <strong>${runningCount}</strong></span>
+            <span class="igs-legend-sep" aria-hidden="true"></span>
+            <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
+            ${rtBadgeHtml}
           </div>
-          <span class="igs-legend-sep" aria-hidden="true"></span>
-          <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong></span>
-          <span class="igs-legend-sep" aria-hidden="true"></span>
-          <span class="igs-legend-item">运转 <strong>${runningCount}</strong></span>
-          <span class="igs-legend-sep" aria-hidden="true"></span>
-          <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
-          ${rtBadgeHtml}
+          ${zoneTabsHtml}
+          ${biomeTraitStripHtml}
+          ${threatStripHtml}
+          ${questCaseStripHtml}
+          ${questPillHtml}
         </div>
-        ${zoneTabsHtml}
-        ${biomeTraitStripHtml}
-        ${threatStripHtml}
-        ${questCaseStripHtml}
-        ${questPillHtml}
+        ${rightHudHtml ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${rightHudHtml}</div>` : ''}
       </div>
-      ${rightHudHtml ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${rightHudHtml}</div>` : ''}
       <div class="igs-camp-map-scroller" data-camp-map-scroller="1">
         <div
           class="igs-camp-ring-stage igs-camp-iso-stage igs-camp-painterly-stage"
@@ -1097,7 +1181,7 @@ export function renderRingMapHtml({
           ${roamerNodes ? `<div class="igs-iso-roaming-layer" data-camp-roaming-layer>${roamerNodes}</div>` : ''}
           ${portalSignsHtml ? `<div class="igs-zone-portals-layer">${portalSignsHtml}</div>` : ''}
           ${cluePinsHtml ? `<div class="igs-zone-clues-layer">${cluePinsHtml}</div>` : ''}
-          ${allEventBubblesHtml ? `<div class="igs-iso-events-layer" data-camp-events-layer>${allEventBubblesHtml}</div>` : ''}
+          ${allEventBubblesHtml ? `<div class="igs-iso-events-layer" data-camp-events-layer data-view-mode="${mode}">${allEventBubblesHtml}</div>` : ''}
         </div>
       </div>
     `;

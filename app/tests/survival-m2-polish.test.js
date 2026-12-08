@@ -540,15 +540,16 @@ test('Unified skill checks: facility use, companion clue probing, and special-ev
     assert.ok(patrol.checkPreview.badgeText.includes('感知判定'));
 
     // 2. 设施使用判定：极低属性检定失败时不得白送线索；高属性通过时获得真实线索
+    // 注：竣工自动转岗使围墙默认带 +1 值守加值，选用中段掷点（roll=13）的 sessionId 验证极低/高属性单调区分
     const lowWall = replayWithPendingDrafts([baseTurn], [
         { v: 1, op: 'building-use', lotId: 'lot-1d', actionId: 'patrol_wall' },
-    ], cfg, { sessionId: 's-chk', getAbilityScore: () => 1 });
+    ], cfg, { sessionId: 's-chk-wall', getAbilityScore: () => 1 });
     assert.equal(lowWall.preview.camp.lastBuildingUseOutcome.check.passed, false);
     assert.equal(lowWall.preview.threat.active.intelLevel, 0, 'failed patrol check must NOT grant threat clue');
 
     const highWall = replayWithPendingDrafts([baseTurn], [
         { v: 1, op: 'building-use', lotId: 'lot-1d', actionId: 'patrol_wall' },
-    ], cfg, { sessionId: 's-chk', getAbilityScore: () => 24 });
+    ], cfg, { sessionId: 's-chk-wall', getAbilityScore: () => 24 });
     assert.equal(highWall.preview.camp.lastBuildingUseOutcome.check.passed, true);
     assert.equal(highWall.preview.threat.active.intelLevel, 1, 'passed patrol check grants real threat clue');
 

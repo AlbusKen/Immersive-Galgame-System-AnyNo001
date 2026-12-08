@@ -3,7 +3,8 @@
 
 import { applyCampAssign, applyResourceChange, getBuildingDefsMap, getResourceDefsMap } from './camp-engine.js';
 import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
-import { adjustSurvivorVitals } from './survivor-vitals.js';
+import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
+import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 import { hasCornerstone } from './camp-orders.js';
 import { readMorale } from './morale.js';
 import { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } from './camp-chronicles.js';
@@ -536,6 +537,328 @@ export function applyExpeditionChoice(state, config, op, ctx = {}) {
 
     state.expeditions.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, expedition: exp, node };
+}
+
+function pickBestSquadActorForStat(state, exp, stat, getAbilityScore = null) {
+    const squadIds = Array.isArray(exp.squad) && exp.squad.length ? exp.squad : [exp.leader || 'lead'];
+    let best = null;
+    for (const id of squadIds) {
+        const surv = state?.survivors?.byId?.[id] || null;
+        if (surv && surv.status === 'dead') continue;
+        let score = null;
+        if (typeof getAbilityScore === 'function') {
+            const v = Number(getAbilityScore(id, stat));
+            if (Number.isFinite(v) && v >= 1 && v <= 30) score = Math.round(v);
+        }
+        if (score === null) {
+            if (id === 'lead') {
+                score = resolveProtagonistStatScore(state, stat, getAbilityScore);
+            } else if (surv?.abilities && Number.isFinite(Number(surv.abilities[stat]))) {
+                score = Math.round(Number(surv.abilities[stat]));
+            } else {
+                const derived = deriveDefaultAbilities(id, exp.seed || state?.startConfig?.seed || 'default');
+                score = Number(derived?.[stat]) || 10;
+            }
+        }
+        const vitalMod = surv ? (Number(getSurvivorVitalTier(surv).checkMod) || 0) : 0;
+        const effective = score + vitalMod * 2;
+        if (!best || effective > best.effective) {
+            best = {
+                id,
+                name: surv?.name || (id === 'lead' ? '主角' : id),
+                score,
+                vitalMod,
+                effective,
+                survivor: surv,
+            };
+        }
+    }
+    return best || { id: 'lead', name: state?.survivors?.byId?.lead?.name || '主角', score: 11, vitalMod: 0, effective: 11, survivor: state?.survivors?.byId?.lead || null };
+}
+
+// 2b. expedition-quick-step: 纯程序确定性单步探索推进（零大模型等待）
+// - 按小队成员对应属性调用 camp-skill-check 掷骰，确定性推进 1 个探索节点；
+// - 即时结算拾荒物资、风险、体精消耗与遭遇摘要，写入 exp.lastQuickStepResult / exp.stepHistory / state.chronicles；
+// - 若当前节点为未解决敌情且非强行突围（action !== 'breakout'），标注 encounterKind: 'combat' 并挂出 encounter 供前端一键进卡牌战或强行突围；
+// - 若推进至终点节点，自动完成探索、结算带回物资、归队复岗并写回探索纪要。
+export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
+    const targetId = String(op?.expeditionId || op?.expId || '').trim();
+    const exp = state?.expeditions?.byId?.[targetId];
+    if (!exp) return { ok: false, reason: 'expedition-not-found', message: `外出任务不存在：${targetId}` };
+    if (exp.status !== 'active') return { ok: false, reason: 'expedition-not-active', message: '该探索任务已结束' };
+    if (!Array.isArray(exp.nodes) || exp.nodes.length === 0) {
+        return { ok: false, reason: 'expedition-no-nodes', message: '该探索任务缺少可推进节点' };
+    }
+
+    const resDefs = getResourceDefsMap(config);
+    const dest = (config?.destinations || []).find((d) => d.id === exp.destId)
+        || listUnlockedQuestDestinations(state).find((d) => d.id === exp.destId)
+        || null;
+    const danger = normalizeDangerLevel(dest?.danger ?? exp.danger ?? 1);
+    const action = String(op?.action || 'step').trim();
+
+    if (!Array.isArray(exp.stepHistory)) exp.stepHistory = [];
+    if (!exp.collectedLoot || typeof exp.collectedLoot !== 'object') exp.collectedLoot = {};
+
+    const nodeIndex = Math.max(0, Math.min(exp.nodes.length - 1, Number(exp.currentNodeIndex) || 0));
+    const node = exp.nodes[nodeIndex];
+    const stepSeq = exp.stepHistory.length + 1;
+    const day = Number(state.clock?.day) || 1;
+    const slotName = state.clock?.slotName || '白天';
+    const seedBase = `${ctx.sessionId || state.startConfig?.seed || 'default'}|qstep|${exp.seed || exp.expId}|n${nodeIndex}|s${stepSeq}|${action}`;
+    const rand = createPrng(seedBase);
+
+    let stat = 'wis';
+    let dc = 9 + danger * 2;
+    if (node.kind === 'survivor') {
+        stat = 'cha';
+    } else if (node.kind === 'enemy') {
+        stat = action === 'breakout' ? 'dex' : 'wis';
+        dc = (action === 'breakout' ? 10 : 9) + danger * 2;
+    }
+
+    const actor = pickBestSquadActorForStat(state, exp, stat, ctx.getAbilityScore || null);
+    const checkRes = runCampSkillCheck({
+        stat,
+        dc,
+        score: actor.score,
+        bonus: actor.vitalMod,
+        seed: seedBase,
+    });
+
+    const lootGained = {};
+    const riskNotes = [];
+    let vitalsCost = { stamina: -5, energy: -4 };
+    let encounterKind = node.kind === 'enemy' ? 'combat' : (node.kind === 'survivor' ? 'survivor' : 'loot');
+    let combatEncounter = null;
+    let shouldAdvance = false;
+    let summary = '';
+
+    const grantLoot = (bundle) => {
+        for (const [resId, rawAmt] of Object.entries(bundle || {})) {
+            const amt = Math.round(Number(rawAmt) || 0);
+            if (amt <= 0) continue;
+            applyResourceChange(state.camp, config, resId, amt);
+            exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
+            lootGained[resId] = (lootGained[resId] || 0) + amt;
+        }
+    };
+
+    const formatLootStr = (map) => Object.entries(map || {})
+        .map(([id, amt]) => `${resDefs.get(id)?.name || id}+${amt}`)
+        .join('、');
+
+    if (node.kind === 'enemy' && !node.resolved && action !== 'breakout') {
+        encounterKind = 'combat';
+        combatEncounter = buildEncounterContext(state, exp, node);
+        exp.pendingEncounter = combatEncounter;
+        vitalsCost = { stamina: -4, energy: -4 };
+        if (checkRes.passed) {
+            riskNotes.push(`${actor.name}提前察觉敌踪（${checkRes.outcomeBadge}），抢占先手有利位置`);
+            summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 遇敌警报】${actor.name}在「${exp.destName}」侦察到${node.enemyName}（${checkRes.outcomeBadge}），已抢占先手，可选择一键进卡牌战或强行突围。`;
+        } else {
+            riskNotes.push(`遭遇${node.enemyName}正面拦路，需立即决断迎战或强行突围`);
+            summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 遭遇战斗】小队在「${exp.destName}」正面撞上${node.enemyName}（${checkRes.outcomeBadge}），可选择一键进卡牌战或强行突围。`;
+        }
+    } else if (node.kind === 'enemy' && !node.resolved && action === 'breakout') {
+        encounterKind = 'combat-breakout';
+        exp.pendingEncounter = null;
+        node.resolved = true;
+        node.choice = 'breakout';
+        if (checkRes.passed) {
+            vitalsCost = { stamina: -7, energy: -6 };
+            const partialLoot = {};
+            for (const [resId, amt] of Object.entries(node.rewardLoot || {})) {
+                const half = Math.max(1, Math.floor((Number(amt) || 0) * 0.5));
+                if (half > 0) partialLoot[resId] = half;
+            }
+            grantLoot(partialLoot);
+            node.outcome = 'breakout';
+            const lootStr = formatLootStr(lootGained);
+            summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 突围成功】${actor.name}率队灵巧绕过${node.enemyName}封锁（${checkRes.outcomeBadge}）${lootStr ? `，顺手带走 ${lootStr}` : ''}。`;
+        } else {
+            vitalsCost = { stamina: -10, energy: -8 };
+            node.outcome = 'breakout-bruised';
+            if (actor.survivor && actor.survivor.status === 'member') {
+                const injuryDelta = 10;
+                actor.survivor.injury = Math.min(99, (Number(actor.survivor.injury) || 0) + injuryDelta);
+                riskNotes.push(`${actor.name}突围擦伤（伤势 +${injuryDelta}）`);
+            }
+            summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 惊险突围】强行冲破${node.enemyName}阻截时遇挫（${checkRes.outcomeBadge}），${actor.name}负轻伤但全队成功脱身继续前行。`;
+        }
+        shouldAdvance = true;
+    } else if (node.kind === 'survivor') {
+        encounterKind = 'survivor';
+        node.resolved = true;
+        node.choice = 'quick-step';
+        if (checkRes.passed) {
+            const meetRes = applySurvivorMeet(state, config, {
+                v: 1,
+                op: 'survivor-meet',
+                survivorId: node.survivorId,
+                name: node.survivorName,
+                recipe: node.recipe,
+            }, ctx);
+            if (meetRes?.survivor?.dims) {
+                const favorBoost = checkRes.tier === 'crit_pass' ? 8 : 4;
+                meetRes.survivor.dims.好感 = Math.min(100, (Number(meetRes.survivor.dims.好感) || 0) + favorBoost);
+            }
+            if (dest) {
+                grantLoot(rollLootBundle(dest, rand, 0.5));
+            }
+            node.outcome = 'met';
+            const lootStr = formatLootStr(lootGained);
+            summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 结识幸存者】${actor.name}顺利与「${node.survivorName}」建立联系（${checkRes.outcomeBadge}）${lootStr ? `，交换得 ${lootStr}` : ''}。`;
+        } else {
+            node.outcome = 'missed';
+            riskNotes.push(`「${node.survivorName}」戒心甚重，短暂对视后隐入废墟`);
+            summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 擦肩而过】${actor.name}尝试安抚「${node.survivorName}」未果（${checkRes.outcomeBadge}），对方警觉退入废墟深处。`;
+        }
+        shouldAdvance = true;
+    } else {
+        encounterKind = 'loot';
+        node.resolved = true;
+        node.choice = 'quick-step';
+        const salvageBonus = hasCornerstone(state, 'cs_salvage_masters') ? 1.2 : 1;
+        const lootMult = (checkRes.tier === 'crit_pass' ? 1.35 : (checkRes.passed ? 1.0 : 0.6)) * salvageBonus;
+        const baseBundle = (node.loot && Object.keys(node.loot).length > 0)
+            ? node.loot
+            : (dest ? rollLootBundle(dest, rand, 1) : {});
+        const scaled = {};
+        for (const [resId, rawAmt] of Object.entries(baseBundle)) {
+            const amt = Math.max(1, Math.round((Number(rawAmt) || 0) * lootMult));
+            if (amt > 0) scaled[resId] = amt;
+        }
+        grantLoot(scaled);
+        if (!checkRes.passed) {
+            vitalsCost = { stamina: -7, energy: -5 };
+            if (danger >= 2 && rand() < 0.45 && actor.survivor && actor.survivor.status === 'member') {
+                actor.survivor.injury = Math.min(99, (Number(actor.survivor.injury) || 0) + 6);
+                riskNotes.push(`${actor.name}翻拣废墟时被锈铁划伤（伤势 +6）`);
+            } else {
+                riskNotes.push('翻检遇塌方碎石，多耗费了些体力');
+            }
+        }
+        node.outcome = checkRes.passed ? 'looted' : 'partial';
+        const lootStr = formatLootStr(lootGained) || '零散补给';
+        summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 拾荒搜寻】${actor.name}带队搜检「${exp.destName}」（${checkRes.outcomeBadge}），收获 ${lootStr}。`;
+        shouldAdvance = true;
+    }
+
+    // 结算本步小队体精消耗
+    for (const sId of Array.isArray(exp.squad) ? exp.squad : []) {
+        const sObj = state.survivors?.byId?.[sId];
+        if (sObj && sObj.status === 'member') {
+            adjustSurvivorVitals(sObj, { staminaDelta: vitalsCost.stamina, energyDelta: vitalsCost.energy });
+        }
+    }
+    exp.elapsedSlots = (Number(exp.elapsedSlots) || 0) + 1;
+
+    // 推进节点或到达终点自动完成并归队
+    let completed = false;
+    if (shouldAdvance) {
+        const nextIdx = nodeIndex + 1;
+        if (nextIdx >= exp.nodes.length) {
+            completed = true;
+            if (Object.keys(exp.collectedLoot || {}).length === 0 && dest) {
+                grantLoot(rollLootBundle(dest, rand, 0.8));
+            }
+            exp.status = 'returned';
+            exp.outcome = 'returned';
+            exp.pendingEncounter = null;
+            exp.currentNodeIndex = exp.nodes.length;
+            const squadNames = resolveSquadDisplayNames(state, exp.squad);
+            const totalLootText = formatLootStr(exp.collectedLoot) || '零散补给';
+            exp.summary = `${squadNames.join('、')}完成「${exp.destName}」全部节点探索并安全归队（总计带回：${totalLootText}）。`;
+            if (!state.pendingBriefLines) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(exp.summary);
+            restoreExpeditionPosts(state, config, exp);
+            tryResolveQuestByExpedition(state, config, exp, { victory: true });
+            const endChronicle = formatLedExpeditionChronicle({
+                expedition: exp,
+                outcome: 'returned',
+                squadNames,
+                destName: exp.destName,
+                returnNote: '完成全节点快速探索并安全归队',
+                storyLogs: exp.stepHistory.map((h) => h.summary).concat(summary),
+                lootText: totalLootText,
+                day,
+                slotName,
+            });
+            appendChronicleEntry(state, endChronicle);
+            exp.chronicleId = endChronicle.id;
+        } else {
+            exp.currentNodeIndex = nextIdx;
+            const nextNode = exp.nodes[nextIdx];
+            exp.pendingEncounter = nextNode?.kind === 'enemy'
+                ? buildEncounterContext(state, exp, nextNode)
+                : null;
+            if (!state.pendingBriefLines) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(summary);
+        }
+    } else {
+        if (!state.pendingBriefLines) state.pendingBriefLines = [];
+        state.pendingBriefLines.push(summary);
+    }
+
+    const stepResult = {
+        stepIndex: stepSeq,
+        nodeIndex,
+        totalNodes: exp.nodes.length,
+        nodeKind: node.kind,
+        nodeTitle: node.title || `节点#${nodeIndex + 1}`,
+        encounterKind,
+        actorId: actor.id,
+        actorName: actor.name,
+        check: {
+            stat: checkRes.stat,
+            statLabel: checkRes.statLabel,
+            score: checkRes.score,
+            dc: checkRes.dc,
+            roll: checkRes.roll,
+            total: checkRes.total,
+            passed: checkRes.passed,
+            tier: checkRes.tier,
+            outcomeBadge: checkRes.outcomeBadge,
+        },
+        lootGained,
+        vitalsCost,
+        riskNotes,
+        summary,
+        completed,
+        expeditionStatus: exp.status,
+        nextNodeIndex: exp.currentNodeIndex,
+        combatId: combatEncounter?.combatId || null,
+        enemyName: combatEncounter?.enemyName || null,
+        enemyTier: combatEncounter?.enemyTier || null,
+        encounter: combatEncounter || null,
+        totalCollectedLoot: { ...(exp.collectedLoot || {}) },
+    };
+
+    exp.stepHistory.push(stepResult);
+    exp.lastQuickStepResult = stepResult;
+
+    if (!completed) {
+        const lootStr = formatLootStr(lootGained);
+        appendChronicleEntry(state, {
+            id: `chr_qstep_${exp.expId}_${stepSeq}`,
+            kind: 'expedition',
+            day,
+            slotName,
+            title: `第${day}天·${exp.destName}快检推进（#${nodeIndex + 1}）`,
+            overview: summary,
+            details: `${actor.name}执行${checkRes.statLabel}判定（${checkRes.outcomeBadge}）。${riskNotes.length ? riskNotes.join('；') + '。' : ''}`,
+            impact: lootStr ? `物资：${lootStr}` : (encounterKind === 'combat' ? `遭遇敌情：${node.enemyName}` : '继续推进'),
+            participants: resolveSquadDisplayNames(state, exp.squad),
+            location: exp.destName,
+            outcome: encounterKind,
+            tags: ['快速探索', encounterKind === 'combat' ? '战斗遭遇' : '节点推进'],
+            source: 'expedition-quick-step',
+        });
+    }
+
+    state.expeditions.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, expedition: exp, stepResult };
 }
 
 // 3. combat-report: 回写参战幸存者伤势，并闭环对应 enemy 节点与战利品

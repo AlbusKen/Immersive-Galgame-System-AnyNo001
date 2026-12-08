@@ -57,6 +57,7 @@ import {
     applyCombatReportOp,
     applyExpeditionChoice,
     applyExpeditionDepart,
+    applyExpeditionQuickStep,
     applyExpeditionReturnOp,
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
@@ -318,14 +319,14 @@ function hasFullSurvivalConfig(config) {
 function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp }) {
     const { turnId, ordinal, batchId, opIndex } = ctx;
 
-    // 设计 7.2：start 只能出现在第一回合，且不能重复
+    // 允许延迟首帧 start：只要尚未启动（!state.started）且尚未进入已建营态，允许首个 start op 正常落盘；仍严格拒收重复 start
     if (op.op === 'start') {
-        if (ordinal !== 1 || state.started) {
-            const reason = state.started ? 'start-already-executed' : 'start-must-be-first-turn';
+        const alreadyEstablished = state.camp?.established === true;
+        if (state.started || alreadyEstablished) {
             return {
                 ok: false,
-                reason,
-                message: state.started ? 'start op 重复出现，已拒收。' : 'start op 只能出现在第一回合，已拒收。',
+                reason: 'start-already-executed',
+                message: 'start op 重复出现或据点已建立，已拒收。',
             };
         }
         state.started = true;
@@ -485,6 +486,11 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
+        if (op.op === 'expedition-quick-step') {
+            const res = applyExpeditionQuickStep(state, config, op, { ...ctx, sessionId, getAbilityScore });
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
         if (op.op === 'chronicle-add') {
             return applyChronicleAddOp(state, op, ctx);
         }
@@ -634,8 +640,11 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                         if (!surv || surv.status !== 'member') continue;
                         const working = Boolean(state.camp?.assignments?.[surv.id]);
                         if (!working || isRestClock) {
-                            const sGain = (hasBed ? 8 : 4) * step.advanced * (hasSupplies ? 1 : 0.4);
-                            const eGain = (hasBed ? 7 : 4) * step.advanced * (hasSupplies ? 1 : 0.4);
+                            const baseStamina = isRestClock ? (hasBed ? 16 : 10) : (hasBed ? 8 : 4);
+                            const baseEnergy = isRestClock ? (hasBed ? 14 : 9) : (hasBed ? 7 : 4);
+                            const shortageFactor = hasSupplies ? 1 : (isRestClock ? 0.7 : 0.4);
+                            const sGain = baseStamina * step.advanced * shortageFactor;
+                            const eGain = baseEnergy * step.advanced * shortageFactor;
                             adjustSurvivorVitals(surv, { staminaDelta: Math.round(sGain), energyDelta: Math.round(eGain) });
                         } else {
                             adjustSurvivorVitals(surv, { staminaDelta: -4 * step.advanced, energyDelta: -3 * step.advanced });
@@ -729,14 +738,20 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
     const sessionId = String(handlers.sessionId || config?.sessionId || 'default-session');
     const getAbilityScore = typeof handlers.getAbilityScore === 'function' ? handlers.getAbilityScore : null;
 
+    const initialCamp = fullConfig
+        ? createInitialCampState(config)
+        : { lots: {}, resources: {}, morale: 60, ops: [] };
+    if (fullConfig) {
+        initialCamp.established = false;
+        initialCamp.baseFound = false;
+    }
+
     const state = {
         version: 1,
         started: false,
         startConfig: null,
         clock: createInitialClock(1, 0),
-        camp: fullConfig
-            ? createInitialCampState(config)
-            : { lots: {}, resources: {}, morale: 60, ops: [] },
+        camp: initialCamp,
         survivors: createInitialSurvivorsState(),
         raids: createInitialRaidsState(),
         orders: createInitialOrdersState(),

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { contentHash, fontSliceName, readSliceManifest, renderSliceFontFaces } from './font-slices.js';
 import { externalizeSkinAssets, verifySkinAssets } from './skin-assets.js';
 
@@ -7,12 +8,29 @@ const appRoot = path.resolve(import.meta.dirname, '..');
 const srcRoot = path.join(appRoot, 'src');
 const distRoot = path.join(appRoot, 'dist');
 const entryFile = path.join(srcRoot, 'index-survival.js');
-
-fs.mkdirSync(distRoot, { recursive: true });
 const stampFile = path.join(appRoot, '.cache', 'build-stamps.json');
-const stamps = readStamps();
 const packageJson = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
 const survivalVersion = `${packageJson.version}-survival`;
+const SURVIVAL_BUNDLE_ASSET_RE = /\.\/((?:survival-camp|survival-bg|survival-cards)\/[\w.-]+\.webp)/g;
+
+export function verifySurvivalBundleAssets(bundleText, targetDistRoot = distRoot) {
+    const source = String(bundleText || '');
+    const referenced = new Set();
+    for (const match of source.matchAll(SURVIVAL_BUNDLE_ASSET_RE)) {
+        referenced.add(match[1]);
+    }
+    const missing = [];
+    for (const relPath of referenced) {
+        const absPath = path.join(targetDistRoot, relPath);
+        if (!fs.existsSync(absPath) || fs.statSync(absPath).size === 0) {
+            missing.push(`./${relPath}`);
+        }
+    }
+    if (missing.length) {
+        throw new Error(`Survival bundle assets missing (${missing.length}): ${missing.join(', ')}`);
+    }
+    return { ok: true, checked: referenced.size };
+}
 
 // 生存版构建期 alias 规则：把被裁剪模块替换为 app/src/stubs/* 下的 fail-closed 桩，
 // 并把设置分页/模板/搜索/工具栏替换为生存版精简实现，原上游模块零改动。
@@ -94,9 +112,12 @@ function resolveSurvivalTarget(fromFile, resolvedAbs) {
     return resolvedAbs;
 }
 
-const graph = buildModuleGraph(entryFile);
-verifyGraphExports(graph);
-const compiled = renderBundle(graph, moduleId(entryFile));
+export async function runSurvivalBuild() {
+    fs.mkdirSync(distRoot, { recursive: true });
+    const stamps = readStamps();
+    const graph = buildModuleGraph(entryFile);
+    verifyGraphExports(graph);
+    const compiled = renderBundle(graph, moduleId(entryFile));
 
 // 素材路径改写：只改写生存版实际引用到的素材，不强制要求已被裁剪的地图/小游戏资源。
 const BACKGROUND_ASSET_RE = /(?:\.\.?\/)+assets\/backgrounds\/([\w.-]+\.webp)/g;
@@ -266,6 +287,7 @@ if (bundle.includes('__IGS_TYPEWRITER_AUDIO__')) {
     throw new Error('Survival build output contains unresolved typewriter audio placeholders.');
 }
 verifySkinAssets(bundle, distRoot);
+verifySurvivalBundleAssets(bundle, distRoot);
 
 for (const name of ['igs-survival.bundle.js', 'igs-survival.bundle.debug.js', 'igs-survival.bundle.css', 'manifest-survival.json']) {
     const file = path.join(distRoot, name);
@@ -295,6 +317,15 @@ fs.mkdirSync(path.dirname(stampFile), { recursive: true });
 fs.writeFileSync(stampFile, `${JSON.stringify(stamps, null, 1)}\n`, 'utf8');
 
 console.log(`build:survival generated (${graph.size} modules, ${(minified.length / 1024).toFixed(1)} KB minified)`);
+}
+
+const isDirectExecution = Boolean(
+    process.argv[1]
+    && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url)),
+);
+if (isDirectExecution) {
+    await runSurvivalBuild();
+}
 
 function readStamps() {
     try { return JSON.parse(fs.readFileSync(stampFile, 'utf8')); }

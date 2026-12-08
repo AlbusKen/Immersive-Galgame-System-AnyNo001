@@ -39,7 +39,7 @@ export function getSurvivorVitalTier(surv) {
             tier: 'collapsed',
             label: '力竭崩溃',
             tone: 'bad',
-            workMult: 0.35,
+            workMult: 0.55,
             checkMod: -5,
             atRisk: true,
             stamina: v.stamina,
@@ -51,7 +51,7 @@ export function getSurvivorVitalTier(surv) {
             tier: 'exhausted',
             label: '严重透支',
             tone: 'bad',
-            workMult: 0.62,
+            workMult: 0.75,
             checkMod: -3,
             atRisk: true,
             stamina: v.stamina,
@@ -63,7 +63,7 @@ export function getSurvivorVitalTier(surv) {
             tier: 'tired',
             label: '略显疲惫',
             tone: 'warn',
-            workMult: 0.85,
+            workMult: 0.9,
             checkMod: -1,
             atRisk: false,
             stamina: v.stamina,
@@ -88,6 +88,9 @@ export function adjustSurvivorVitals(surv, { staminaDelta = 0, energyDelta = 0 }
     const eBefore = surv.energy;
     surv.stamina = clamp(Math.round(sBefore + (Number(staminaDelta) || 0)), 0, 100);
     surv.energy = clamp(Math.round(eBefore + (Number(energyDelta) || 0)), 0, 100);
+    if (surv.stamina > 0 && surv.energy > 0) {
+        surv.overworkWarned = false;
+    }
     if (surv.stamina >= 35 && surv.energy >= 35) {
         surv.exhaustionDays = 0;
     }

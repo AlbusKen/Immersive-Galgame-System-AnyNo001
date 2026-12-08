@@ -9,6 +9,14 @@ import {
     recallCampMemories,
     recallChroniclesForNpc,
 } from '../src/survival/camp-chronicles.js';
+import {
+    CORPUS_CACHE_MAX,
+    RRF_K,
+    buildWeightedQuery,
+    clearRecallCorpusCache,
+    computeGraphSourceHubDamp,
+    getRecallCorpusCacheSize,
+} from '../src/survival/camp-memory-recall.js';
 import { createCampNpcInteraction } from '../src/survival/camp-npc-interaction.js';
 import { createTurnComposer } from '../src/survival/turn-composer.js';
 
@@ -513,4 +521,513 @@ test('11. 主线极简无实体过渡句不因上轮长上下文过度穿透', (
     });
 
     assert.ok(res.entries.length <= 1, `无实体无指代过渡句应保持克制（<=1条），实际召回 ${res.entries.length} 条`);
+});
+
+test('12. 1-hop 正向 PMI 共现图谱间接因果召回与高频 Hub 抑制', () => {
+    clearRecallCorpusCache();
+    const state = makeMockState(16);
+    state.survivors.byId.laochen = { id: 'laochen', name: '老陈', roleTitle: '管网技师', status: 'member' };
+    state.survivors.byId.ahu = { id: 'ahu', name: '阿虎', roleTitle: '哨兵', status: 'member' };
+
+    // 老陈与 water 概念槽共现 2 次（第 3 天、第 6 天）
+    appendChronicleEntry(state, {
+        id: 'chr_chen_water_1',
+        kind: 'event',
+        day: 3,
+        title: '第3天·老陈抢修滤水塔滤芯',
+        overview: '滤水塔净水滤芯堵塞导致断水，老陈拆装水泵恢复饮水供应。',
+        participants: ['老陈', '沈青禾'],
+        location: '滤水塔',
+    });
+    appendChronicleEntry(state, {
+        id: 'chr_chen_water_2',
+        kind: 'event',
+        day: 6,
+        title: '第6天·老陈封堵蓄水接口渗漏',
+        overview: '储水装置渗水缺水，老陈连夜焊补水泵接口保住营地水源。',
+        participants: ['老陈', '沈青禾'],
+        location: '滤水塔',
+    });
+    // 间接因果记忆：第 1 天仅提及老陈与地下旧管隐患，刻意不含任何 water 概念槽词
+    appendChronicleEntry(state, {
+        id: 'chr_chen_indirect',
+        kind: 'event',
+        day: 1,
+        title: '第1天·老陈查出地下旧管裂纹',
+        overview: '老陈检修地基下的锈蚀铁管时发现焊缝隐患，并在石柱旁刻下铜牌标记。',
+        details: '老陈提醒今后若压力骤升可能爆裂，需留存备件。',
+        participants: ['老陈'],
+        location: '工棚',
+        tags: ['突发抉择'],
+    });
+    // 构造高频 Hub 主角“沈青禾”在 8/11 条纪要中出现，并与阿虎共现 2 次，阿虎另有独立秘密纪要
+    appendChronicleEntry(state, {
+        id: 'chr_hub_ahu_1',
+        kind: 'interaction',
+        day: 7,
+        title: '第7天·沈青禾与阿虎巡视东门',
+        overview: '沈青禾带阿虎清点东门木桩与铁丝网。',
+        participants: ['沈青禾', '阿虎'],
+        location: '加固围墙',
+    });
+    appendChronicleEntry(state, {
+        id: 'chr_hub_ahu_2',
+        kind: 'interaction',
+        day: 8,
+        title: '第8天·沈青禾与阿虎整理口粮',
+        overview: '沈青禾与阿虎盘点粮仓罐头与干粮配给。',
+        participants: ['沈青禾', '阿虎'],
+        location: '灰烬避难所',
+    });
+    appendChronicleEntry(state, {
+        id: 'chr_ahu_secret',
+        kind: 'interaction',
+        day: 2,
+        title: '第2天·阿虎夜半擦拭旧怀表',
+        overview: '阿虎独自坐在柴垛旁对着旧怀表发呆，低声念叨昔日故乡。',
+        participants: ['阿虎'],
+        location: '工棚',
+    });
+    // 补充 5 条含主角沈青禾的无关日常，拉高沈青禾 DF 形成 Hub
+    for (let d = 9; d <= 13; d += 1) {
+        appendChronicleEntry(state, {
+            id: `chr_hub_daily_${d}`,
+            kind: 'interaction',
+            day: d,
+            title: `第${d}天·沈青禾例行盘点物资`,
+            overview: `沈青禾与苏晴清点医疗棚绷带并核对菜圃土豆长势。`,
+            participants: ['沈青禾', '苏晴'],
+            location: '灰烬避难所',
+        });
+    }
+
+    // 1) 间接因果召回：仅问“水源短缺”，未提“老陈”，通过 1-hop PMI (__slot:water -> ent:老陈) 拉出第 1 天暗管隐患
+    const waterRes = recallCampMemories({
+        mode: 'main',
+        queryText: '营地最近水源短缺怎么处理？',
+        state,
+        config: MOCK_CONFIG,
+        limit: 5,
+    });
+    const indirectHit = waterRes.entries.find((e) => e.id === 'chr_chen_indirect');
+    assert.ok(indirectHit, '仅问水源短缺应通过 1-hop PMI 图谱扩散召回老陈第 1 天地下旧管隐患');
+    assert.ok(indirectHit._recallMeta.graphScore > 0, '间接召回条目应具有正向 graphScore');
+    assert.ok(
+        indirectHit._recallMeta.matchedGraphEdges.some((e) => e.sourceId === '__slot:water' && e.targetId === 'ent:老陈'),
+        '应记录 __slot:water -> ent:老陈 的 1-hop 共现边',
+    );
+    assert.ok(waterRes.diagnostics.graphDiffusedCount > 0, 'diagnostics.graphDiffusedCount 应大于 0');
+
+    // 2) Hub 抑制验证：高频实体 DF 衰减显著低于低频专属实体，且提主角不会把阿虎无关私事拖入召回
+    assert.equal(computeGraphSourceHubDamp(2, 11, false), 1.0, '低频实体应保持全权扩散');
+    assert.ok(computeGraphSourceHubDamp(8, 11, false) < 0.08, '极高频 Hub 实体扩散权应被强烈压制');
+
+    const hubRes = recallCampMemories({
+        mode: 'main',
+        queryText: '沈青禾刚才去了哪里？',
+        state,
+        config: MOCK_CONFIG,
+        limit: 5,
+    });
+    assert.ok(
+        !hubRes.entries.some((e) => e.id === 'chr_ahu_secret'),
+        '提及高频主角沈青禾时，Hub 抑制应避免经由共现图把阿虎无关私事拖入召回',
+    );
+});
+
+test('13. 选条阶段 MMR 多样性惩罚：防止跨天同质日常扎堆挤占全部槽位', () => {
+    clearRecallCorpusCache();
+    const state = makeMockState(15);
+
+    // 5 条跨天同模板日常（不同天数所以跨源去重全部保留，且均强命中罗川+废铁）
+    for (let d = 10; d <= 14; d += 1) {
+        appendChronicleEntry(state, {
+            id: `chr_same_scrap_${d}`,
+            kind: 'interaction',
+            day: d,
+            title: `第${d}天·罗川清点废铁零件`,
+            overview: '罗川在工棚清点废铁与零件库存，顺手焊接加固了几块棚顶铁皮。',
+            details: '例行整理废铁架与零件箱，确认库存数量。',
+            participants: ['罗川'],
+            location: '工棚',
+        });
+    }
+    // 3 条各具特色的罗川废铁/修理经历（略早于第 10~14 天）
+    appendChronicleEntry(state, {
+        id: 'chr_luo_generator',
+        kind: 'event',
+        day: 7,
+        title: '第7天·罗川抢修发电机电路',
+        overview: '罗川用废铁与铜线修复老旧发电机蓄电池电路，营地重新通电照明。',
+        participants: ['罗川'],
+        location: '工棚',
+    });
+    appendChronicleEntry(state, {
+        id: 'chr_luo_defense',
+        kind: 'event',
+        day: 6,
+        title: '第6天·罗川锻造北墙铁蒺藜',
+        overview: '罗川拆解废弃车架锻造铁蒺藜与拒马，加固加固围墙防线。',
+        participants: ['罗川'],
+        location: '加固围墙',
+    });
+    appendChronicleEntry(state, {
+        id: 'chr_luo_filter',
+        kind: 'event',
+        day: 5,
+        title: '第5天·罗川焊制净水滤芯支架',
+        overview: '罗川用废铁焊制滤水塔净水支架，避免水泵震动松脱。',
+        participants: ['罗川'],
+        location: '滤水塔',
+    });
+
+    const withMmr = recallCampMemories({
+        mode: 'npc',
+        queryText: '罗川最近工棚废铁和修理进展怎么样？',
+        target: state.survivors.byId.luo,
+        state,
+        config: MOCK_CONFIG,
+        limit: 5,
+    });
+    const withoutMmr = recallCampMemories({
+        mode: 'npc',
+        queryText: '罗川最近工棚废铁和修理进展怎么样？',
+        target: state.survivors.byId.luo,
+        state,
+        config: MOCK_CONFIG,
+        limit: 5,
+        mmrPenalty: 1.0,
+    });
+
+    const mmrSameCount = withMmr.entries.filter((e) => e.id.startsWith('chr_same_scrap_')).length;
+    const noMmrSameCount = withoutMmr.entries.filter((e) => e.id.startsWith('chr_same_scrap_')).length;
+    const mmrDistinctCount = withMmr.entries.filter((e) => !e.id.startsWith('chr_same_scrap_')).length;
+
+    assert.ok(withMmr.diagnostics.mmrPenalizedCount > 0, 'MMR 应检测到并惩罚跨天同质候选');
+    assert.ok(mmrDistinctCount >= 2, `启用 MMR 后应至少保留 2 条不同主题的罗川经历，实际 ${mmrDistinctCount}`);
+    assert.ok(
+        mmrSameCount < noMmrSameCount,
+        `MMR 应减少同质模板占槽（MMR=${mmrSameCount} 应小于 无MMR=${noMmrSameCount}）`,
+    );
+});
+
+test('14. 多路 RRF（k=24）融合：多通道共振候选项稳定胜出单一通道候选', () => {
+    clearRecallCorpusCache();
+    assert.equal(RRF_K, 24, 'RRF_K 应与 ACU 一致设为 24');
+
+    const state = makeMockState(14);
+    // 候选 A：实体（苏晴、旧诊所）+ 概念槽（medical）+ 词法三路共振
+    appendChronicleEntry(state, {
+        id: 'chr_rrf_multi',
+        kind: 'expedition',
+        day: 8,
+        title: '第8天·苏晴在旧诊所抢救伤员',
+        overview: '苏晴在旧诊所药房找到绷带与急救药品，紧急止血稳住伤势。',
+        participants: ['苏晴'],
+        location: '旧诊所',
+    });
+    // 候选 B：仅重复堆砌泛词（无苏晴、无旧诊所实体）
+    appendChronicleEntry(state, {
+        id: 'chr_rrf_single',
+        kind: 'note',
+        day: 13,
+        title: '第13天·药箱盘点记录',
+        overview: '清点医疗棚药箱里的药品与绷带，重新贴了药品清单标签。',
+        participants: ['阿明'],
+        location: '灰烬避难所',
+    });
+
+    const res = recallCampMemories({
+        mode: 'main',
+        queryText: '苏晴在旧诊所找急救药品止血那次情况如何？',
+        state,
+        config: MOCK_CONFIG,
+        limit: 4,
+    });
+
+    assert.equal(res.entries[0]?.id, 'chr_rrf_multi', '多路共振候选应排在第 1 位');
+    const multiMeta = res.entries.find((e) => e.id === 'chr_rrf_multi')?._recallMeta;
+    const singleMeta = res.entries.find((e) => e.id === 'chr_rrf_single')?._recallMeta;
+    assert.ok(multiMeta && multiMeta.rrfScore > 0.7, `多路共振 rrfScore 应显著高于 0.7，实际 ${multiMeta?.rrfScore}`);
+    if (singleMeta) {
+        assert.ok(multiMeta.rrfScore > singleMeta.rrfScore, '多路共振候选的 rrfScore 应高于单通道候选');
+    }
+});
+
+test('15. 0ms 时间回溯线索识别 + 平滑指数半衰期：回溯提问精准召回第 2 天早期源头事件', () => {
+    clearRecallCorpusCache();
+    const state = makeMockState(26);
+
+    appendChronicleEntry(state, {
+        id: 'chr_origin_day2',
+        kind: 'milestone',
+        day: 2,
+        title: '第2天·首次搭建滤水塔',
+        overview: '罗川利用废弃水泵与废铁首次搭建起营地滤水塔，解决了最初的断水危机。',
+        details: '当时缺少标准密封圈，只能用旧胶垫勉强封住接头。',
+        participants: ['罗川'],
+        location: '滤水塔',
+        tags: ['里程碑'],
+    });
+    for (let d = 20; d <= 25; d += 1) {
+        appendChronicleEntry(state, {
+            id: `chr_recent_check_${d}`,
+            kind: 'interaction',
+            day: d,
+            title: `第${d}天·滤水塔例行巡检`,
+            overview: `例行巡检滤水塔供水状态，滤水塔蓄水正常无异常。`,
+            participants: ['罗川'],
+            location: '滤水塔',
+        });
+    }
+
+    const retroRes = recallCampMemories({
+        mode: 'main',
+        queryText: '滤水塔最早当初是怎么建起来的？来龙去脉是什么？',
+        state,
+        config: MOCK_CONFIG,
+        limit: 4,
+    });
+    assert.equal(retroRes.diagnostics.retrospectiveCue, true, '应通过 0ms 正则识别时间回溯线索');
+    assert.equal(retroRes.entries[0]?.id, 'chr_origin_day2', '时间回溯提问应将第 2 天早期搭建源头排在第 1 位');
+
+    const normalRes = recallCampMemories({
+        mode: 'main',
+        queryText: '滤水塔今天供水正常吗？',
+        state,
+        config: MOCK_CONFIG,
+        limit: 4,
+    });
+    assert.equal(normalRes.diagnostics.retrospectiveCue, false, '非回溯日常提问不应误触发时间回溯线索');
+});
+
+test('16. 纯闲聊门控（Chitchat Gating）：无实体/概念/指代时近 2 轮权重降为 0.2 且不串味穿透', () => {
+    clearRecallCorpusCache();
+    const state = makeMockState(15);
+    appendChronicleEntry(state, {
+        id: 'chr_raid_gate',
+        kind: 'event',
+        day: 5,
+        title: '第5天·旧诊所击退铁锈帮',
+        overview: '罗川与沈青禾在旧诊所二楼用破片雷击退铁锈帮探子。',
+        participants: ['罗川', '沈青禾'],
+        location: '旧诊所',
+    });
+
+    const recentTurns = [
+        '沈青禾：我们复盘一下罗川在旧诊所二楼用破片雷击退铁锈帮探子的事。',
+    ];
+    const entityTerms = ['沈青禾', '罗川', '旧诊所', '铁锈帮', '破片雷'];
+
+    const gatedQuery = buildWeightedQuery({
+        queryText: '嗯嗯，我伸个懒腰吹吹风。',
+        recentTurns,
+        entityTerms,
+    });
+    assert.equal(gatedQuery.chitchatGated, true, '纯闲聊应触发 chitchatGated');
+    assert.equal(gatedQuery.recentScale, 0.2, '纯闲聊门控应将近轮权重降为 0.2');
+
+    const chitchatRes = recallCampMemories({
+        mode: 'main',
+        queryText: '嗯嗯，我伸个懒腰吹吹风。',
+        recentTurns,
+        state,
+        config: MOCK_CONFIG,
+        limit: 5,
+    });
+    assert.equal(chitchatRes.diagnostics.chitchatGated, true);
+    assert.equal(chitchatRes.diagnostics.recentScale, 0.2);
+    assert.equal(chitchatRes.diagnostics.graphDiffusedCount, 0, '纯闲聊门控下禁止上轮话题经图谱扩散串味');
+    assert.equal(chitchatRes.entries.length, 0, '纯闲聊在主线模式绝不应被上轮实体/话题穿透');
+
+    // 对照：包含中文指代词时恢复全权补全并准确召回上轮提及的事件
+    const corefRes = recallCampMemories({
+        mode: 'main',
+        queryText: '那件事后来怎么样了？',
+        recentTurns,
+        state,
+        config: MOCK_CONFIG,
+        limit: 5,
+    });
+    assert.equal(corefRes.diagnostics.chitchatGated, false);
+    assert.equal(corefRes.diagnostics.recentScale, 1.0);
+    assert.ok(corefRes.entries.some((e) => e.id === 'chr_raid_gate'), '有指代词时应正常承接近轮话题召回');
+});
+
+test('17. 语料与共现图谱指纹 LRU 缓存（容量 8）：命中、内容变更失效、可变引用隔离与容量淘汰', () => {
+    clearRecallCorpusCache();
+    assert.equal(getRecallCorpusCacheSize(), 0);
+
+    const state = makeMockState(12);
+    appendChronicleEntry(state, {
+        id: 'chr_cache_1',
+        kind: 'event',
+        day: 4,
+        title: '第4天·滤水塔滤芯更换',
+        overview: '罗川在滤水塔更换了净水滤芯。',
+        participants: ['罗川'],
+        location: '滤水塔',
+        tags: ['维护'],
+    });
+
+    const r1 = recallCampMemories({
+        mode: 'main',
+        queryText: '滤水塔滤芯换好了吗？',
+        state,
+        config: MOCK_CONFIG,
+    });
+    assert.equal(r1.diagnostics.cacheHit, false, '首次查询应未命中缓存');
+    assert.equal(getRecallCorpusCacheSize(), 1);
+
+    // 模拟外部误改返回结果的可变字段，验证不会污染 LRU 缓存
+    r1.entries[0].title = '被外部污染的标题';
+    r1.entries[0].participants.push('幽灵人物');
+    r1.entries[0].tags.push('污染标签');
+
+    const r2 = recallCampMemories({
+        mode: 'main',
+        queryText: '罗川修滤水塔怎么样了？',
+        state,
+        config: MOCK_CONFIG,
+    });
+    assert.equal(r2.diagnostics.cacheHit, true, '相同语料再次调用应命中 LRU 缓存');
+    assert.equal(r2.diagnostics.corpusFingerprint, r1.diagnostics.corpusFingerprint);
+    assert.equal(r2.entries[0].title, '第4天·滤水塔滤芯更换', '缓存条目绝不能受外部可变引用污染');
+    assert.ok(!r2.entries[0].participants.includes('幽灵人物'));
+    assert.ok(!r2.entries[0].tags.includes('污染标签'));
+
+    // 语料新增记录后指纹必须变化并重新建索引
+    appendChronicleEntry(state, {
+        id: 'chr_cache_2',
+        kind: 'event',
+        day: 9,
+        title: '第9天·旧诊所带回药品',
+        overview: '苏晴从旧诊所带回一批急救药品。',
+        participants: ['苏晴'],
+        location: '旧诊所',
+    });
+    const r3 = recallCampMemories({
+        mode: 'main',
+        queryText: '旧诊所带回的药品在哪？',
+        state,
+        config: MOCK_CONFIG,
+    });
+    assert.equal(r3.diagnostics.cacheHit, false, '语料变更后指纹变化应失效重建');
+    assert.notEqual(r3.diagnostics.corpusFingerprint, r1.diagnostics.corpusFingerprint);
+    assert.equal(getRecallCorpusCacheSize(), 2);
+
+    // 切换 10 个不同分支语料，验证 LRU 严格有界 <= CORPUS_CACHE_MAX (8)
+    for (let b = 0; b < 10; b += 1) {
+        const branchState = makeMockState(10 + b);
+        appendChronicleEntry(branchState, {
+            id: `chr_branch_${b}`,
+            kind: 'event',
+            day: b + 1,
+            title: `第${b + 1}天·分支${b}独立事件`,
+            overview: `分支 ${b} 的专属物资搜寻记录。`,
+            participants: ['罗川'],
+            location: '旧国道',
+        });
+        recallCampMemories({
+            mode: 'main',
+            queryText: '旧国道物资搜寻',
+            state: branchState,
+            config: MOCK_CONFIG,
+        });
+    }
+    assert.equal(CORPUS_CACHE_MAX, 8);
+    assert.equal(getRecallCorpusCacheSize(), CORPUS_CACHE_MAX, 'LRU 缓存容量必须严格封顶为 8');
+});
+
+test('18. 回归守卫：1-hop 图谱扩散绝不穿透 expedition 白名单，且 npc 锚点保底不受 MMR 退化', () => {
+    clearRecallCorpusCache();
+    const state = makeMockState(18);
+    // 制造罗川（随行队员）与苏晴（留守成员）强共现 2 次，企图诱发 1-hop 边 ent:罗川 -> ent:苏晴
+    appendChronicleEntry(state, {
+        id: 'chr_cooc_1',
+        kind: 'event',
+        day: 4,
+        title: '第4天·罗川与苏晴检修医疗棚',
+        overview: '罗川帮苏晴加固医疗棚照明电路并整理药箱。',
+        participants: ['罗川', '苏晴'],
+        location: '医疗棚',
+    });
+    appendChronicleEntry(state, {
+        id: 'chr_cooc_2',
+        kind: 'event',
+        day: 6,
+        title: '第6天·罗川与苏晴盘点急救包',
+        overview: '罗川与苏晴核对医疗棚急救药品与绷带存量。',
+        participants: ['罗川', '苏晴'],
+        location: '医疗棚',
+    });
+    // 仅属于留守成员苏晴的营地私聊（不含罗川、不含旧诊所）
+    appendChronicleEntry(state, {
+        id: 'chr_suqing_camp_only',
+        kind: 'interaction',
+        day: 10,
+        title: '第10天·苏晴火塘独白',
+        overview: '苏晴在营地火塘边轻声哼唱旧歌，回忆灾变前的家人。',
+        participants: ['苏晴'],
+        location: '营地火塘',
+    });
+    // 旧诊所探险纪要
+    appendChronicleEntry(state, {
+        id: 'chr_clinic_exp',
+        kind: 'expedition',
+        day: 8,
+        title: '第8天·旧诊所二楼侦搜',
+        overview: '沈青禾与罗川潜入旧诊所二楼，摸清了铁锈帮暗哨布防。',
+        participants: ['沈青禾', '罗川'],
+        location: '旧诊所',
+    });
+    // 额外背景行确保 PMI > 0
+    for (let d = 11; d <= 15; d += 1) {
+        appendChronicleEntry(state, {
+            id: `chr_bg_${d}`,
+            kind: 'note',
+            day: d,
+            title: `第${d}天·阿明巡逻`,
+            overview: `阿明在旧国道外围巡视并清点木材。`,
+            participants: ['阿明'],
+            location: '旧国道',
+        });
+    }
+
+    const expRes = recallCampMemories({
+        mode: 'expedition',
+        queryText: '罗川，我们继续摸进旧诊所二楼看看。',
+        locationHint: '旧诊所',
+        state,
+        config: MOCK_CONFIG,
+        allowedEntityNames: ['沈青禾', '罗川', '旧诊所'],
+        limit: 4,
+    });
+    assert.ok(expRes.entries.some((e) => e.id === 'chr_clinic_exp'), '应召回旧诊所探险纪要');
+    assert.ok(
+        !expRes.entries.some((e) => e.id === 'chr_suqing_camp_only'),
+        '即便存在罗川<->苏晴共现边，expedition 白名单硬约束绝不可泄漏留守苏晴的私聊纪要',
+    );
+
+    // npc 锚点保底回归：阿明第 2 天宿怨 milestone 在同类巡逻刷屏下仍必保第 1 槽 anchor
+    appendChronicleEntry(state, {
+        id: 'chr_aming_milestone',
+        kind: 'event',
+        day: 2,
+        title: '第2天·阿明重伤结仇',
+        overview: '阿明在旧国道遇险重伤，因救援迟缓对营地心生怨恨结仇。',
+        participants: ['阿明'],
+        location: '旧国道',
+        tags: ['宿敌'],
+    });
+    const npcRes = recallCampMemories({
+        mode: 'npc',
+        queryText: '阿明，今天旧国道外围巡逻顺吗？',
+        target: state.survivors.byId.aming,
+        state,
+        config: MOCK_CONFIG,
+        limit: 5,
+    });
+    assert.equal(npcRes.entries[0]?.id, 'chr_aming_milestone', 'npc 模式最高显著度宿怨应保底第 1 槽');
+    assert.equal(npcRes.entries[0]?._recallMeta?.slot, 'anchor');
 });

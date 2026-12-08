@@ -436,12 +436,25 @@ export const CAMP_PANEL_CSS = `
   z-index: 0;
 }
 
+/* 沙盘顶部左右双列 HUD 容器（统一 flex 防重叠，绝不在抽屉收窄或中窄屏下互压） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-row {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  right: 16px;
+  z-index: 120;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
 /* 沙盘左上角冰汽风悬浮任务与状态丝带（零封闭圆角盒，向右自然羽化！） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top {
-  position: absolute;
-  left: 16px;
-  top: 14px;
-  z-index: 120;
+  position: static;
+  flex: 1 1 240px;
+  min-width: 0;
+  max-width: min(440px, 54%);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -454,6 +467,7 @@ export const CAMP_PANEL_CSS = `
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+  max-width: 100%;
   padding: 6px 18px 6px 12px;
   
   background: linear-gradient(90deg, rgba(9, 14, 20, 0.86) 0%, rgba(9, 14, 20, 0.65) 75%, transparent 100%);
@@ -524,7 +538,10 @@ export const CAMP_PANEL_CSS = `
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 9px;
+  min-width: 0;
+  max-width: 100%;
   padding: 6px 26px 6px 12px;
   
   background: linear-gradient(90deg, rgba(10, 15, 22, 0.9) 0%, rgba(10, 15, 22, 0.65) 78%, transparent 100%);
@@ -1218,12 +1235,22 @@ export const CAMP_PANEL_CSS = `
   font-weight: 700;
 }
 
-/* 地图探险与紧急警报浮标（默认贴右上角，右抽屉滑出时自动左移避让） */
-#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud { position: absolute; top: 14px; right: 16px; z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud { right: 382px; }
+/* 地图探险与紧急警报浮标（与左上 HUD 共享顶行 flex，抽屉展开自动限宽换行零重叠） */
+#${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud {
+  position: static;
+  flex: 0 1 360px;
+  min-width: 0;
+  max-width: min(380px, 46%);
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px;
-   
+  max-width: 100%; white-space: normal; text-align: left; line-height: 1.35; overflow-wrap: anywhere; word-break: break-word;
   background: rgba(58, 16, 14, 0.94); backdrop-filter: blur(10px);
   color: #e1e8f1; font-size: 11.5px; font-weight: 800; cursor: pointer;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.72);
@@ -1235,7 +1262,7 @@ export const CAMP_PANEL_CSS = `
 /* R21：告急补救建议浮层（挂在右上警报列下方，按配置推导出的派工 / 可建 / 缺料出路） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-panel {
   pointer-events: auto; display: flex; flex-direction: column; gap: 4px;
-  width: min(340px, calc(100cqw - 32px)); max-height: 46cqh; overflow-y: auto;
+  width: min(340px, 100%); max-width: 100%; max-height: 46cqh; overflow-y: auto;
   padding: 9px 10px 10px; border-radius: 6px;
   background: rgba(12, 17, 24, 0.95); backdrop-filter: blur(12px);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.66);
@@ -1261,11 +1288,10 @@ export const CAMP_PANEL_CSS = `
 @media (min-width: 821px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane { transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-pane { right: calc(min(360px, 100% - 20px) + 10px); }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud { right: 16px; }
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
-   
+  max-width: 100%; white-space: normal; text-align: left; line-height: 1.35; overflow-wrap: anywhere;
   background: rgba(9, 14, 20, 0.9); backdrop-filter: blur(10px);
   color: ${BONE}; font-size: 11.5px; font-weight: 700;
 }
@@ -1275,7 +1301,8 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-mini-bar > span { display: block; height: 100%; background: ${GOOD}; transition: width 0.35s linear; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px;
-   background: ${BONE}; color: #0d131a;
+  max-width: 100%; white-space: normal; text-align: left; line-height: 1.35; overflow-wrap: anywhere;
+  background: ${BONE}; color: #0d131a;
   font-size: 12px; font-weight: 800; cursor: pointer;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.72);
   animation: igsCmdGlow 1.7s ease-in-out infinite;
@@ -1285,14 +1312,26 @@ export const CAMP_PANEL_CSS = `
 
 #${CAMP_PANEL_ROOT_ID} .igs-iso-events-layer { position: absolute; inset: 0; z-index: 120; pointer-events: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble {
-  pointer-events: auto; position: absolute; transform: translate(-50%, -100%);
+  --igs-pin-tx: -50%;
+  --igs-pin-ty: -100%;
+  pointer-events: auto; position: absolute; transform: translate(var(--igs-pin-tx), var(--igs-pin-ty));
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px 5px 9px;
-   
+  max-width: min(260px, calc(100% - 16px));
   background: rgba(10, 15, 22, 0.94); color: ${BONE};
   font-family: ${FONT_SERIF}; font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em;
   white-space: nowrap; cursor: pointer;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.8);
-  animation: igsPinBob 1.9s ease-in-out infinite;
+  animation: igsEventBubbleBob 1.9s ease-in-out infinite;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-edge-align="left"] { --igs-pin-tx: 0%; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-edge-align="center"] { --igs-pin-tx: -50%; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-edge-align="right"] { --igs-pin-tx: -100%; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-edge-valign="top"] { --igs-pin-ty: 0%; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-edge-valign="bottom"] { --igs-pin-ty: -100%; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-event-kind="urgent"] {
    
@@ -1324,7 +1363,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-handling="1"] .igs-iso-event-dot {
   background: ${BONE}; color: #0d131a;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble:hover:not(:disabled) { transform: translate(-50%, -108%) scale(1.06); z-index: 140; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble:hover:not(:disabled) { transform: translate(var(--igs-pin-tx, -50%), calc(var(--igs-pin-ty, -100%) - 4px)) scale(1.04); z-index: 140; }
 
 /* ====== 右侧冰汽风按需滑出毛玻璃抽屉（默认收起，点建筑或底部功能坞才滑出，彻底解放 100% 满屏营地！） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane {
@@ -2353,8 +2392,9 @@ export const CAMP_PANEL_CSS = `
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 310px;
-  max-width: min(520px, calc(100vw - 44px));
+  min-width: 0;
+  width: min(380px, 100%);
+  max-width: 100%;
   padding: 7px 12px 7px 11px;
   
   background: linear-gradient(90deg, rgba(10, 15, 22, 0.94) 0%, rgba(10, 15, 22, 0.78) 84%, rgba(10, 15, 22, 0.25) 100%);
@@ -2423,12 +2463,14 @@ export const CAMP_PANEL_CSS = `
   gap: 10px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-threat-omen {
+  flex: 1 1 0;
+  min-width: 0;
   font-size: 11px;
   color: #a8b2c3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 340px;
+  max-width: 100%;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-threat-action-btn {
   flex: 0 0 auto;
@@ -2756,12 +2798,15 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-homestead-layer { z-index: 16; }
 #${CAMP_PANEL_ROOT_ID} .igs-walk-ripple-layer { z-index: 12; }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign {
+  --igs-portal-tx: -50%;
+  --igs-portal-ty: -50%;
   pointer-events: auto;
   position: absolute;
-  transform: translate(-50%, -50%);
+  transform: translate(var(--igs-portal-tx), var(--igs-portal-ty));
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: min(210px, calc(100% - 16px));
   padding: 5px 11px;
   
   background: linear-gradient(180deg, rgba(26, 35, 46, 0.94), rgba(13, 19, 26, 0.94));
@@ -2775,8 +2820,14 @@ export const CAMP_PANEL_CSS = `
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.68);
   transition: transform 0.16s ease, box-shadow 0.16s ease;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign[data-edge-align="left"] { --igs-portal-tx: 0%; }
+#${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign[data-edge-align="center"] { --igs-portal-tx: -50%; }
+#${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign[data-edge-align="right"] { --igs-portal-tx: -100%; }
+#${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign[data-edge-valign="top"] { --igs-portal-ty: 0%; }
+#${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign[data-edge-valign="middle"] { --igs-portal-ty: -50%; }
+#${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign[data-edge-valign="bottom"] { --igs-portal-ty: -100%; }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign:hover {
-  transform: translate(-50%, -54%) scale(1.05);
+  transform: translate(var(--igs-portal-tx), calc(var(--igs-portal-ty) - 3px)) scale(1.05);
   
   box-shadow: 0 8px 22px rgba(127, 172, 224, 0.45);
 }
@@ -2995,8 +3046,10 @@ export const CAMP_PANEL_CSS = `
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  max-width: min(480px, calc(100vw - 44px));
+  min-width: 0;
+  max-width: 100%;
   padding: 5px 10px;
   
   background: linear-gradient(90deg, rgba(15, 22, 29, 0.92), rgba(10, 15, 22, 0.72));
@@ -3809,6 +3862,10 @@ export const CAMP_PANEL_CSS = `
 @keyframes igsFxSearchSweep { 0% { transform: rotate(-32deg); opacity: 0.45; } 50% { opacity: 0.78; } 100% { transform: rotate(28deg); opacity: 0.45; } }
 @keyframes igsFxBeaconPulse { 0%, 100% { opacity: 0.45; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.22); } }
 @keyframes igsPinBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes igsEventBubbleBob {
+  0%, 100% { transform: translate(var(--igs-pin-tx, -50%), var(--igs-pin-ty, -100%)); }
+  50% { transform: translate(var(--igs-pin-tx, -50%), calc(var(--igs-pin-ty, -100%) - 3px)); }
+}
 @keyframes igsSparkleTwinkle {
   0%, 100% { opacity: 0.14; transform: scale(0.58) rotate(0deg); }
   22% { opacity: 0.86; transform: scale(1.02) rotate(0deg); }
@@ -4197,7 +4254,7 @@ export const CAMP_PANEL_CSS = `
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.64);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-portal-sign:hover {
-  transform: translate(-50%, -50%) scale(1.05);
+  transform: translate(var(--igs-portal-tx, -50%), calc(var(--igs-portal-ty, -50%) - 2px)) scale(1.05);
   background:
     linear-gradient(172deg, rgba(84, 108, 140, 0.88) 0%, rgba(44, 60, 84, 0.94) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
@@ -4238,14 +4295,90 @@ export const CAMP_PANEL_CSS = `
   background: rgba(238, 234, 226, 0.24);
   color: #faf8f4;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-hud-row {
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  gap: 8px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-hud-top {
+  flex: 1 1 0;
+  max-width: 52%;
+  gap: 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud {
+  flex: 0 1 46%;
+  max-width: 46%;
+  gap: 4px;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-cmd-btn {
-  max-width: 260px;
+  max-width: 100%;
   white-space: normal;
   text-align: left;
   line-height: 1.3;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-threat-strip {
-  max-width: min(330px, calc(100% - 12px));
+  width: 100%;
+  max-width: 100%;
+}
+/* 基于 .igs-camp-map-pane 实际宽度的容器查询（中宽屏展开右侧抽屉收窄至 ~557px 时自动紧致不挤压，极窄屏纵向顺排零重叠） */
+@container (max-width: 680px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-row {
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    gap: 8px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top {
+    flex: 1 1 0;
+    max-width: 52%;
+    gap: 6px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud {
+    flex: 0 1 46%;
+    max-width: 46%;
+    gap: 4px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-legend {
+    padding: 4px 10px 4px 8px;
+    gap: 6px;
+    font-size: 10.5px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-threat-strip {
+    width: 100%;
+    padding: 5px 9px;
+    gap: 3px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill,
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill,
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn {
+    padding: 4px 8px;
+    font-size: 10.5px;
+    line-height: 1.32;
+  }
+}
+@container (max-width: 460px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-row {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top,
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud {
+    flex: 0 0 auto;
+    max-width: 100%;
+    width: 100%;
+    margin-left: 0;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] {
   background:
@@ -4453,20 +4586,9 @@ export const CAMP_PANEL_CSS = `
   #${CAMP_PANEL_ROOT_ID} .igs-camp-title { font-size: 14px; letter-spacing: 0.08em; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-tabs { height: 32px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-tab { padding: 0 10px; font-size: 12.5px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top { left: 8px; right: 8px; top: 8px; gap: 5px; max-width: calc(100% - 16px); }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-row { top: 8px; left: 8px; right: 8px; gap: 6px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top { gap: 5px; }
   #${CAMP_PANEL_ROOT_ID} .igs-threat-strip { max-width: 100%; width: 100%; }
-  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud,
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud {
-    top: auto;
-    bottom: 10px;
-    left: 8px;
-    right: 8px;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: flex-start;
-    gap: 5px;
-  }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill,
   #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill { padding: 4px 8px; font-size: 10.5px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-op-stage { min-height: 280px; }
@@ -4476,6 +4598,30 @@ export const CAMP_PANEL_CSS = `
   #${CAMP_PANEL_ROOT_ID} .igs-camp-op-roster-col { overflow: visible; padding: 10px 10px 14px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-card { grid-template-columns: 74px minmax(0, 1fr); gap: 10px; padding: 9px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-portrait-wrap { width: 74px; height: 96px; }
+}
+@media (max-width: 520px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top,
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud,
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-hud-top,
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud {
+    flex: 0 0 auto;
+    max-width: 100%;
+    width: 100%;
+    margin-left: 0;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud,
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-iso-exp-hud {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 5px;
+  }
 }
 /* 窄屏与竖屏全幅放大铺满沙盘（零上下空黑边，保持 16:9 精准坐标并支持左右平滑拖拽/滑屏平移） */
 @media (max-width: 720px), (max-aspect-ratio: 6/5) {
@@ -4609,5 +4755,298 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-threat-arrived-warn="1"]:hover {
   background: rgba(182, 46, 58, 0.92);
+}
+
+/* ====== Wave 2：双视角事件冷灰微光脉冲气泡（纯 box-shadow 呼吸光晕，零描边） ====== */
+@keyframes igsEventColdPulse {
+  0%, 100% {
+    box-shadow: 0 7px 18px rgba(0, 0, 0, 0.68), 0 0 8px rgba(122, 174, 224, 0.24), 0 0 0 0 rgba(154, 174, 240, 0.22);
+  }
+  50% {
+    box-shadow: 0 9px 22px rgba(0, 0, 0, 0.76), 0 0 18px rgba(154, 174, 240, 0.44), 0 0 26px rgba(122, 174, 224, 0.22);
+  }
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-cold-pulse="1"] {
+  border: 0;
+  outline: none;
+  animation: igsEventBubbleBob 2.2s ease-in-out infinite, igsEventColdPulse 2.6s ease-in-out infinite;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-view-mode="desk"] {
+  background: linear-gradient(172deg, rgba(23, 30, 41, 0.94) 0%, rgba(16, 21, 29, 0.97) 100%);
+  color: ${BONE};
+  box-shadow: 0 6px 18px rgba(9, 12, 17, 0.56), 0 0 14px rgba(122, 174, 224, 0.30);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-window {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(122, 174, 224, 0.22);
+  color: ${COPPER_LIGHT};
+  font-family: ${FONT_SANS};
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-window[data-urgent="1"] {
+  background: rgba(224, 102, 102, 0.26);
+  color: #f6c2c2;
+}
+
+/* ====== Wave 2：士气濒临瓦解缓冲窗冷灰低饱和警示条 ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-collapse-alert {
+  border: 0;
+  outline: none;
+  background: linear-gradient(180deg, rgba(44, 24, 28, 0.94), rgba(24, 16, 20, 0.96));
+  color: #f4d6d6;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(224, 102, 102, 0.28);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-collapse-alert:hover {
+  background: linear-gradient(180deg, rgba(58, 28, 34, 0.96), rgba(32, 18, 24, 0.98));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-chip[data-collapse-grace="1"] {
+  background: rgba(44, 24, 28, 0.88);
+  box-shadow: 0 0 12px rgba(224, 102, 102, 0.24);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-chip-collapse-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(224, 102, 102, 0.24);
+  color: #f5bcbc;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* ====== Wave 2：深休整 +6h 快捷条（冷灰无描边明度分层） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-deep-rest-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 5px;
+  background: ${ASH_2};
+  box-shadow: inset 0 1px 0 rgba(232, 237, 245, 0.06);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-deep-rest-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-deep-rest-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-deep-rest-meta {
+  font-size: 11px;
+  color: ${BONE_SUB};
+}
+/* ====== 方案 A：成员页顶部 3 档「营地作息排班」开关与引擎实时对比预览（冷灰无描边） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 5px;
+  background: ${ASH_2};
+  box-shadow: inset 0 1px 0 rgba(232, 237, 245, 0.06);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px 9px;
+  border: 0;
+  outline: none;
+  border-radius: 4px;
+  background: ${ASH_1};
+  color: ${BONE};
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, box-shadow 0.14s ease;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt:hover {
+  background: ${ASH_3};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt[data-active="1"] {
+  background: linear-gradient(180deg, rgba(44, 58, 78, 0.92), rgba(26, 36, 50, 0.96));
+  box-shadow: inset 0 2px 0 rgba(122, 174, 224, 0.65), 0 6px 16px rgba(0, 0, 0, 0.42);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt[data-active="1"][data-tone="good"] {
+  box-shadow: inset 0 2px 0 rgba(111, 209, 156, 0.72), 0 6px 16px rgba(0, 0, 0, 0.42);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt[data-active="1"][data-tone="warn"] {
+  box-shadow: inset 0 2px 0 rgba(154, 174, 240, 0.72), 0 6px 16px rgba(0, 0, 0, 0.42);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  font-size: 12px;
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt-eff {
+  font-size: 11px;
+  color: ${COPPER_LIGHT};
+  line-height: 1.35;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt-vitals {
+  font-size: 10.5px;
+  color: ${BONE_SUB};
+  line-height: 1.35;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt-diff {
+  font-size: 10.5px;
+  color: ${MUTED};
+  line-height: 1.35;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt[data-active="1"] .igs-camp-schedule-opt-diff {
+  color: ${GOOD};
+}
+@media (max-width: 720px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-grid {
+    grid-template-columns: 1fr;
+  }
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-deep-rest-btn] {
+  background: rgba(32, 41, 56, 0.92);
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-deep-rest-btn]:hover:not(:disabled) {
+  background: rgba(44, 58, 78, 0.96);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-deep-rest-btn][data-threat-arrived-warn="1"] {
+  background: rgba(74, 28, 34, 0.92);
+  color: #ffe6e8;
+}
+
+/* ====== Wave 2：Day 14 / 抵近威胁迎战大弹窗（冷灰厚涂无描边） ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-threat-arrival-modal {
+  width: min(560px, calc(100vw - 28px));
+  max-height: calc(100dvh - 36px);
+  overflow-y: auto;
+  border: 0;
+  outline: none;
+  border-radius: 6px;
+  background: linear-gradient(180deg, ${ASH_2} 0%, ${ASH_1} 100%);
+  color: ${BONE};
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.88), 0 0 28px rgba(122, 174, 224, 0.16);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-arrival-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  background: linear-gradient(180deg, rgba(44, 24, 28, 0.56) 0%, rgba(23, 30, 41, 0.12) 100%);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-arrival-head h3 {
+  margin: 6px 0 0;
+  font-family: ${FONT_SERIF};
+  font-size: 19px;
+  font-weight: 800;
+  color: ${BONE};
+  letter-spacing: 0.04em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-arrival-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px 18px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-arrival-omen {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: ${BONE_SUB};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-arrival-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-threat-arrival-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+/* ====== Wave 2：探索快速检定推进结果与遇敌分支卡片 ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-exp-quick-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 5px;
+  background: ${ASH_1};
+  box-shadow: inset 0 1px 0 rgba(232, 237, 245, 0.06);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-exp-quick-result[data-encounter="combat"] {
+  background: rgba(40, 22, 26, 0.92);
+  box-shadow: 0 0 16px rgba(224, 102, 102, 0.18);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-exp-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-exp-quick-summary {
+  font-size: 12px;
+  line-height: 1.5;
+  color: ${BONE_SUB};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-exp-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-exp-quick-combat-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-exp-quick-completed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, rgba(24, 42, 36, 0.92), rgba(16, 26, 24, 0.95));
+  color: ${BONE};
 }
 `.trim();

@@ -117,9 +117,10 @@ function defaultSettleBuild(state, config) {
         const power = Number.isFinite(proj.buildPower) ? proj.buildPower : Math.max(basePower, workers * basePower);
         proj.progress = Math.round(((Number(proj.progress) || 0) + power) * 100) / 100;
         if (proj.progress >= (Number(proj.buildDays) || 1)) {
+            const projectWorkers = Array.isArray(proj.workers) ? proj.workers.slice() : [];
             lot.building = { buildingId: proj.buildingId, level: proj.targetLevel };
             lot.project = null;
-            completed.push({ lotId, buildingId: proj.buildingId, level: proj.targetLevel });
+            completed.push({ lotId, buildingId: proj.buildingId, level: proj.targetLevel, projectWorkers });
         }
     }
     return { completed, delayed };
@@ -150,7 +151,13 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
         const prod = lvDef?.effects?.produce;
         if (!prod) continue;
         const effMult = Number.isFinite(lot.efficiencyMult) ? lot.efficiencyMult : 1;
-        const mult = Math.max(0, effMult * resourceMult * (1 - moralePenalty));
+        let mult = Math.max(0, effMult * resourceMult * (1 - moralePenalty));
+        if (effMult > 0) {
+            const prodKeys = Object.keys(prod);
+            const isBasicSurvivalLine = prodKeys.some((k) => k === 'food' || k === 'water' || k === 'wood');
+            const floorMult = (isBasicSurvivalLine ? 0.6 : 0.5) * resourceMult;
+            if (mult < floorMult) mult = floorMult;
+        }
         const lotBiome = lot.biome || 'yard';
         for (const [resId, baseAmt] of Object.entries(prod)) {
             const biomeMult = getBiomeResourceMultiplier(lotBiome, resId);
@@ -219,13 +226,22 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
     return { consumed, shortages, memberCount };
 }
 
+// 营地作息排班（activeEdict）对跨日体精结算的单一数据源修正表（供 day-settle 与 UI 即时预览共享，杜绝硬编码分叉）
+export const EDICT_VITALS_MODIFIERS = Object.freeze({
+    none: Object.freeze({ workingStamina: 0, workingEnergy: 0, idleStamina: 0, idleEnergy: 0 }),
+    overtime: Object.freeze({ workingStamina: -14, workingEnergy: -12, idleStamina: 0, idleEnergy: 0 }),
+    rest_ration: Object.freeze({ workingStamina: 10, workingEnergy: 10, idleStamina: 14, idleEnergy: 12 }),
+});
+
 function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
     const camp = state?.camp;
     const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
     const hasSevereShortage = shortages.some((s) => s.resource === 'food' || s.resource === 'water');
     const hasBed = (Number(camp?.memberCount) || members.length || 1) <= (Number(camp?.beds) || 0);
     const edict = camp?.activeEdict || 'none';
+    const edictVitals = EDICT_VITALS_MODIFIERS[edict] || EDICT_VITALS_MODIFIERS.none;
     const exhaustedNames = [];
+    const overworkWarnings = [];
     const burnoutWorsened = [];
     const burnoutDeaths = [];
 
@@ -239,13 +255,8 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
         if (isWorking) {
             staminaDelta -= 20;
             energyDelta -= 16;
-            if (edict === 'overtime') {
-                staminaDelta -= 14;
-                energyDelta -= 12;
-            } else if (edict === 'rest_ration') {
-                staminaDelta += 10;
-                energyDelta += 10;
-            }
+            staminaDelta += edictVitals.workingStamina;
+            energyDelta += edictVitals.workingEnergy;
             if (!hasBed) {
                 staminaDelta -= 8;
                 energyDelta -= 10;
@@ -261,58 +272,72 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
             } else {
                 staminaDelta += hasBed ? 32 : 14;
                 energyDelta += hasBed ? 30 : 12;
-                if (edict === 'rest_ration') {
-                    staminaDelta += 14;
-                    energyDelta += 12;
-                }
+                staminaDelta += edictVitals.idleStamina;
+                energyDelta += edictVitals.idleEnergy;
             }
         }
 
         adjustSurvivorVitals(member, { staminaDelta, energyDelta });
         if (member.stamina <= 0 || member.energy <= 0) {
-            member.exhaustionDays = (Number(member.exhaustionDays) || 0) + 1;
+            const priorExhaustionDays = Number(member.exhaustionDays) || 0;
+            member.exhaustionDays = priorExhaustionDays + 1;
             let diedFromBurnout = false;
             if (isWorking || member.exhaustionDays >= 2 || hasSevereShortage) {
-                const added = (member.stamina === 0 && member.energy === 0) ? 26 : 16;
-                member.injury = Math.min(100, (Number(member.injury) || 0) + added);
-                burnoutWorsened.push({ survivorId: member.id, name: member.name || member.id, added, total: member.injury, reason: 'burnout' });
-                if (member.injury >= 100) {
-                    diedFromBurnout = true;
-                    member.status = 'dead';
-                    if (camp?.assignments) delete camp.assignments[member.id];
-                    camp.deaths = (Number(camp.deaths) || 0) + 1;
-                    camp.memberCount = Math.max(0, (Number(camp.memberCount) || 1) - 1);
-                    burnoutDeaths.push({ survivorId: member.id, name: member.name || member.id, reason: 'burnout' });
-                    if (member.id === 'lead') {
-                        camp.gameOver = {
-                            day: nextDay,
-                            reason: 'burnout',
-                            title: '油尽灯枯 · 避难所陷落',
-                            summary: `第 ${nextDay} 天，${member.name || '营长'}因长期过劳透支倒在岗上，避难所群龙无首。`,
-                        };
-                    }
-                    appendChronicleEntry(state, {
-                        kind: 'event',
-                        day: nextDay,
-                        slotName: '清晨',
-                        slotIndex: 0,
-                        title: `第${nextDay}天·${member.name || member.id}过劳身亡`,
-                        overview: `${member.name || member.id}长期体力精力透支未获休整，终至油尽灯枯。`,
-                        details: `连续透支导致过劳重伤并发，营地痛失一员。`,
-                        impact: `${member.name || member.id}身亡 · 士气大跌`,
-                        summary: `【第${nextDay}天｜减员】${member.name || member.id}因体力精力透支过劳身亡。`,
-                        participants: [member.name || member.id],
-                        tags: ['减员', '过劳'],
-                        source: 'survival',
+                const isFirstOverworkWithoutShortage = !hasSevereShortage && !member.overworkWarned && priorExhaustionDays === 0;
+                if (isFirstOverworkWithoutShortage) {
+                    member.overworkWarned = true;
+                    overworkWarnings.push({
+                        survivorId: member.id,
+                        name: member.name || member.id,
+                        stamina: member.stamina,
+                        energy: member.energy,
                     });
+                } else {
+                    member.overworkWarned = true;
+                    const added = (member.stamina === 0 && member.energy === 0) ? 18 : 12;
+                    member.injury = Math.min(100, (Number(member.injury) || 0) + added);
+                    burnoutWorsened.push({ survivorId: member.id, name: member.name || member.id, added, total: member.injury, reason: 'burnout' });
+                    if (member.injury >= 100) {
+                        diedFromBurnout = true;
+                        member.status = 'dead';
+                        if (camp?.assignments) delete camp.assignments[member.id];
+                        camp.deaths = (Number(camp.deaths) || 0) + 1;
+                        camp.memberCount = Math.max(0, (Number(camp.memberCount) || 1) - 1);
+                        burnoutDeaths.push({ survivorId: member.id, name: member.name || member.id, reason: 'burnout' });
+                        if (member.id === 'lead') {
+                            camp.gameOver = {
+                                day: nextDay,
+                                reason: 'burnout',
+                                title: '油尽灯枯 · 避难所陷落',
+                                summary: `第 ${nextDay} 天，${member.name || '营长'}因长期过劳透支倒在岗上，避难所群龙无首。`,
+                            };
+                        }
+                        appendChronicleEntry(state, {
+                            kind: 'event',
+                            day: nextDay,
+                            slotName: '清晨',
+                            slotIndex: 0,
+                            title: `第${nextDay}天·${member.name || member.id}过劳身亡`,
+                            overview: `${member.name || member.id}长期体力精力透支未获休整，终至油尽灯枯。`,
+                            details: `连续透支导致过劳重伤并发，营地痛失一员。`,
+                            impact: `${member.name || member.id}身亡 · 士气大跌`,
+                            summary: `【第${nextDay}天｜减员】${member.name || member.id}因体力精力透支过劳身亡。`,
+                            participants: [member.name || member.id],
+                            tags: ['减员', '过劳'],
+                            source: 'survival',
+                        });
+                    }
                 }
             }
             if (!diedFromBurnout) {
                 exhaustedNames.push(member.name || member.id);
             }
+        } else {
+            member.overworkWarned = false;
+            member.exhaustionDays = 0;
         }
     }
-    return { exhaustedNames, burnoutWorsened, burnoutDeaths };
+    return { exhaustedNames, overworkWarnings, burnoutWorsened, burnoutDeaths };
 }
 
 function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) {
@@ -649,6 +674,11 @@ export function settleDay(inputState, config, {
         }
     }
     injury.exhaustedNames = (vitals.exhaustedNames || []).filter((n) => !deadTodayNames.has(n));
+    injury.overworkWarnings = (vitals.overworkWarnings || []).filter((w) => !deadTodayNames.has(w.name) && !deadTodayNames.has(w.survivorId));
+    if (injury.overworkWarnings.length > 0) {
+        const warnNames = injury.overworkWarnings.map((w) => w.name).join('、');
+        briefLines.push(`第 ${nextDay} 天：【过劳预警】${warnNames}首次体精透支归零，今日暂不叠伤；请及时撤岗或休整，次日持续透支将产生过劳伤。`);
+    }
     if (injury.exhaustedNames.length > 0) {
         briefLines.push(`第 ${nextDay} 天：${injury.exhaustedNames.join('、')}体力精力透支，亟需撤岗休整。`);
     }
@@ -710,6 +740,46 @@ export function settleDay(inputState, config, {
             title: '油尽灯枯 · 避难所陷落',
             summary: `第 ${nextDay} 天，${leadMember.name || '营长'}因重伤与过劳透支倒下，避难所失去支柱。`,
         };
+    }
+
+    // 2.4 士气归零 24h“濒临瓦解”缓冲窗：
+    // 首次归零写入 camp.collapseGraceDay = nextDay；次日结算（settledDay >= collapseGraceDay）仍 < 10 才正式触发士气瓦解 Game Over；
+    // 若期间士气拉回至 >= 10 则清除缓冲窗。
+    if (state.camp && !state.camp.gameOver) {
+        const finalMoraleNow = readMorale(state.camp.morale);
+        const graceDay = Number.isInteger(state.camp.collapseGraceDay) ? state.camp.collapseGraceDay : null;
+        if (graceDay !== null) {
+            if (finalMoraleNow >= 10) {
+                state.camp.collapseGraceDay = null;
+                if (morale && typeof morale === 'object') {
+                    morale.collapseGraceDay = null;
+                    morale.collapseGraceCleared = true;
+                }
+                briefLines.push(`第 ${nextDay} 天：营地士气回升至 ${finalMoraleNow}，已稳住局势，解除濒临瓦解危机。`);
+            } else if (settledDay >= graceDay) {
+                state.camp.gameOver = {
+                    day: nextDay,
+                    reason: 'morale-collapse',
+                    title: '人心涣散 · 避难所瓦解',
+                    summary: `第 ${nextDay} 天，营地士气在濒临瓦解缓冲期结束前仍未拉回至 10 以上（当前 ${finalMoraleNow}），众人绝望四散，避难所彻底瓦解。`,
+                };
+                if (morale && typeof morale === 'object') {
+                    morale.collapseGraceDay = graceDay;
+                    morale.collapseTriggered = true;
+                }
+                briefLines.push(`第 ${nextDay} 天：士气在缓冲期结束前仍低于 10，避难所彻底瓦解。`);
+            } else if (morale && typeof morale === 'object') {
+                morale.collapseGraceDay = graceDay;
+            }
+        } else if (finalMoraleNow <= 0) {
+            state.camp.collapseGraceDay = nextDay;
+            const collapseWarning = '士气归零 · 濒临瓦解，明日结算前拉回至 ≥10 可稳住局势';
+            if (morale && typeof morale === 'object') {
+                morale.collapseGraceDay = nextDay;
+                morale.collapseWarning = collapseWarning;
+            }
+            briefLines.push(`第 ${nextDay} 天：${collapseWarning}。`);
+        }
     }
 
     // 按成员汇总当日伤势：worsened 每条一次恶化（断供 / 过劳各自 push，total 为当时快照），

@@ -168,6 +168,7 @@ test('ops-schema.js: validates all 17 v1 ops and rejects unknown fields, unknown
         { v: 1, op: 'expedition-depart', expId: 'exp-1', leader: 'hero', squad: ['s1'], destId: 'hospital' },
         { v: 1, op: 'expedition-choice', expId: 'exp-1', index: 0, choice: 'sneak' },
         { v: 1, op: 'expedition-return', expId: 'exp-1', outcome: 'returned', summary: '安全返营' },
+        { v: 1, op: 'expedition-quick-step', expeditionId: 'exp-1' },
         { v: 1, op: 'chronicle-add', chronicleId: 'chr_1', kind: 'expedition', title: '废墟纪要', summary: '带回木材' },
         { v: 1, op: 'event-trigger', eventId: 'ev_d2_urgent_1001', resolution: 'handled' },
         { v: 1, op: 'event-ignore', eventId: 'ev_d2_urgent_1002' },

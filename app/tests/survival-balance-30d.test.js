@@ -213,20 +213,26 @@ test('s19 camp-panel UI: renders edict switcher & active raid fight-in-person ba
     const root = dom.window.document.getElementById('igs-survival-camp-panel');
     assert.ok(root);
     assert.equal(root.querySelectorAll('svg').length, 0, '营地面板严禁出现任何内联 SVG');
-    assert.ok(root.querySelector('[data-camp-edict-section="1"]'), '应渲染法令切换区');
-    assert.ok(root.querySelector('[data-camp-raid-id="tl_first_raid"]'), '第 14 天应渲染袭击警报横幅');
+    assert.equal(root.querySelector('[data-drawer="edicts"]'), null, '独立法令抽屉入口应已移除');
+    assert.equal(root.querySelector('[data-drawer-pane="edicts"]'), null, '独立法令抽屉面板应已移除');
+    const threatPane = root.querySelector('[data-drawer-pane="threat"]');
+    assert.ok(threatPane?.querySelector('[data-camp-raid-id="tl_first_raid"]'), '第 14 天袭击警报应归位至布防抽屉');
 
-    // 点击「加班令」按钮
-    root.querySelector('[data-camp-action="set-edict"][data-edict-id="overtime"]').click();
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(root.querySelector('[data-camp-edict-section="1"]').getAttribute('data-active-edict'), 'overtime');
-
-    // 点击「亲自迎战」按钮
-    root.querySelector('[data-camp-action="raid-fight"][data-raid-id="tl_first_raid"]').click();
+    // 点击「亲自迎战」按钮（位于布防抽屉顶部）
+    threatPane.querySelector('[data-camp-action="raid-fight"][data-raid-id="tl_first_raid"]').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(startedCombats.length, 1);
     assert.equal(startedCombats[0].raidId, 'tl_first_raid');
     assert.ok(startedCombats[0].combatId.startsWith('raid_'));
+
+    // 切至「成员」页签操作 3 档营地作息排班并点击「战时加班」
+    root.querySelector('[data-camp-action="switch-tab"][data-tab="survivors"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(root.querySelector('[data-camp-schedule-bar="1"]'), '成员页顶部应渲染营地作息排班条');
+    assert.ok(root.querySelector('[data-camp-edict-section="1"]'), '作息排班条保留 data-camp-edict-section 兼容属性');
+    root.querySelector('[data-camp-action="set-edict"][data-edict-id="overtime"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(root.querySelector('[data-camp-schedule-bar="1"]').getAttribute('data-active-edict'), 'overtime');
 
     panel.destroy();
     assert.equal(Object.keys(CAMP_EDICTS).length, 3);
@@ -283,8 +289,8 @@ test('s19 30-day multi-group balance simulation: deterministic across 9 groups �
     const afkState = replayJournal(passiveTurns, cfg, { sessionId: 'afk-check' });
     const afkShortageDays = afkState.dayReports.filter((r) => (r.consume?.shortages?.length || 0) > 0).length;
     assert.ok(
-        afkShortageDays >= 8 || (afkShortageDays >= 6 && (afkState.camp?.deaths || 0) >= 1),
-        `躺平不建应产生显著资源缺口或减员（实测缺口 ${afkShortageDays} 天，死亡 ${afkState.camp?.deaths || 0} 人）`,
+        afkShortageDays >= 8 || (afkShortageDays >= 5 && ((afkState.camp?.deaths || 0) >= 1 || Boolean(afkState.camp?.gameOver))),
+        `躺平不建应产生显著资源缺口、减员或瓦解（实测缺口 ${afkShortageDays} 天，死亡 ${afkState.camp?.deaths || 0} 人，gameOver=${afkState.camp?.gameOver?.reason || 'none'}）`,
     );
     assert.equal(afkState.raids.byId.tl_first_raid?.outcome, 'breached', '不建围墙时第 14 天袭击应被破防');
 });

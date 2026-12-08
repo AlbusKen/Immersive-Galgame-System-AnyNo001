@@ -1064,10 +1064,13 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
         state.events.spawnedDays.push(targetDay);
     }
 
+    const explicitExpiresDay = Number.isInteger(op.expiresDay) && op.expiresDay >= targetDay
+        ? op.expiresDay
+        : null;
     const record = {
         id: op.eventId,
         day: targetDay,
-        expiresDay: targetDay,
+        expiresDay: explicitExpiresDay ?? (targetDay + 1),
         kind: op.kind || 'anomaly',
         code: 'ai_director',
         aiGenerated: op.aiGenerated !== false,
