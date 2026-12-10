@@ -1621,6 +1621,194 @@ export function applyEventIgnoreOp(state, config, op, ctx = {}) {
     return { ok: true, event: ev, autoHandled: false, consequence: res };
 }
 
+const ignoreSettlementByStore = new WeakMap();
+
+function getIgnoreSettlementFlightMap(store) {
+    if (!store || typeof store !== 'object') return null;
+    let map = ignoreSettlementByStore.get(store);
+    if (!map) {
+        map = new Map();
+        ignoreSettlementByStore.set(store, map);
+    }
+    return map;
+}
+
+export function buildEventIgnoreOp(eventId) {
+    const id = String(eventId || '').trim();
+    if (!id) return null;
+    return { v: 1, op: 'event-ignore', eventId: id };
+}
+
+// 「不管了」与「放弃」共用的事件忽略持久化结算入口：
+// 1. 同一 draftsStore + scope + eventId 并发单飞去重（防连点双入队）；
+// 2. 预检 preview 状态与草稿队列，已结案/已忽略/已在草稿中的事件直接幂等返回；
+// 3. 入队标准 { v: 1, op: 'event-ignore', eventId } 并触发重放（复用 applyEventIgnoreOp），拒收时回滚草稿。
+export async function settleCampEventIgnore({
+    eventId,
+    draftsStore = null,
+    scope = null,
+    getScope = null,
+    replay = null,
+    preview = null,
+    pendingRejected = null,
+    source = 'event-ignore',
+} = {}) {
+    const id = String(eventId || '').trim();
+    if (!id) {
+        return { ok: false, reason: 'missing-event-id', message: '缺少事件 ID' };
+    }
+    if (!draftsStore || typeof draftsStore.enqueueOp !== 'function') {
+        return { ok: false, eventId: id, reason: 'drafts-store-unavailable', message: '草稿存储不可用' };
+    }
+
+    let resolvedScope = scope || null;
+    let currentView = null;
+    let currentPreview = preview || null;
+    let prevRejectedCount = Array.isArray(pendingRejected) ? pendingRejected.length : null;
+
+    if ((!resolvedScope || !currentPreview) && typeof replay === 'function') {
+        currentView = await Promise.resolve(replay({ force: true })).catch(() => null);
+        if (currentView && currentView.ok !== false) {
+            if (!resolvedScope && currentView.scope) resolvedScope = currentView.scope;
+            if (!currentPreview && currentView.preview) currentPreview = currentView.preview;
+            if (prevRejectedCount === null && Array.isArray(currentView.pendingRejected)) {
+                prevRejectedCount = currentView.pendingRejected.length;
+            }
+        }
+    }
+    if (!resolvedScope && typeof getScope === 'function') {
+        resolvedScope = await Promise.resolve(getScope()).catch(() => null);
+    }
+    if (!resolvedScope) {
+        return { ok: false, eventId: id, reason: 'camp-view-not-ready', message: '营地快照尚未就绪' };
+    }
+
+    const scopeKey = `${String(resolvedScope.sessionId || '').trim()}|${String(resolvedScope.branchId || '').trim()}|${String(resolvedScope.headTurnId || 'root').trim()}`;
+    const flightKey = `${scopeKey}::${id}`;
+    const flightMap = getIgnoreSettlementFlightMap(draftsStore);
+    if (flightMap?.has(flightKey)) {
+        const shared = await flightMap.get(flightKey);
+        return { ...shared, duplicate: true };
+    }
+
+    const run = (async () => {
+        const evBefore = currentPreview?.events?.byId?.[id] || null;
+        if (evBefore && evBefore.status !== 'active') {
+            return {
+                ok: true,
+                eventId: id,
+                enqueued: false,
+                alreadySettled: true,
+                status: evBefore.status,
+                event: evBefore,
+                eventBefore: evBefore,
+                view: currentView,
+            };
+        }
+
+        if (typeof draftsStore.load === 'function') {
+            const loaded = await draftsStore.load(resolvedScope).catch(() => null);
+            const items = loaded?.ok && Array.isArray(loaded.draft?.items) ? loaded.draft.items : [];
+            const alreadyInDraft = items.some((item) => (
+                item?.op
+                && item.op.eventId === id
+                && (item.op.op === 'event-ignore' || item.op.op === 'event-resolve')
+            ));
+            if (alreadyInDraft) {
+                const afterView = typeof replay === 'function'
+                    ? await Promise.resolve(replay({ force: true })).catch(() => null)
+                    : currentView;
+                const updatedEv = afterView?.preview?.events?.byId?.[id] || evBefore || null;
+                return {
+                    ok: true,
+                    eventId: id,
+                    enqueued: false,
+                    alreadySettled: true,
+                    status: updatedEv?.status || 'ignored',
+                    event: updatedEv,
+                    eventBefore: evBefore,
+                    view: afterView,
+                };
+            }
+        }
+
+        if (currentPreview && currentPreview.events?.byId && !evBefore) {
+            return {
+                ok: true,
+                eventId: id,
+                skipped: true,
+                enqueued: false,
+                alreadySettled: false,
+                reason: 'event-not-found',
+                status: null,
+                event: null,
+                eventBefore: null,
+                view: currentView,
+            };
+        }
+
+        const op = buildEventIgnoreOp(id);
+        const enq = await draftsStore.enqueueOp(resolvedScope, op, { source });
+        if (!enq || enq.ok === false) {
+            return {
+                ok: false,
+                eventId: id,
+                reason: enq?.reason || 'enqueue-failed',
+                message: enq?.message || enq?.reason || '操作入队失败',
+            };
+        }
+
+        const afterView = typeof replay === 'function'
+            ? await Promise.resolve(replay({ force: true })).catch(() => null)
+            : null;
+
+        const baseRejCount = prevRejectedCount ?? 0;
+        const nextRejList = Array.isArray(afterView?.pendingRejected) ? afterView.pendingRejected : [];
+        if (nextRejList.length > baseRejCount) {
+            const addedRejs = nextRejList.slice(baseRejCount);
+            const matchedRej = [...addedRejs].reverse().find((r) => r && r.op?.op === 'event-ignore' && r.op?.eventId === id)
+                || [...addedRejs].reverse().find((r) => r && r.op?.op === 'event-ignore')
+                || null;
+            if (matchedRej) {
+                if (enq.id && typeof draftsStore.removeOp === 'function') {
+                    await draftsStore.removeOp(resolvedScope, enq.id).catch(() => {});
+                }
+                if (typeof replay === 'function') {
+                    await Promise.resolve(replay({ force: true })).catch(() => null);
+                }
+                return {
+                    ok: false,
+                    eventId: id,
+                    reason: matchedRej.reason || 'event-ignore-rejected',
+                    message: matchedRej.message || matchedRej.reason || '操作被规则拒收',
+                };
+            }
+        }
+
+        const updatedEv = afterView?.preview?.events?.byId?.[id] || null;
+        return {
+            ok: true,
+            eventId: id,
+            id: enq.id,
+            enqueued: true,
+            alreadySettled: false,
+            status: updatedEv?.status || null,
+            event: updatedEv,
+            eventBefore: evBefore,
+            view: afterView,
+        };
+    })();
+
+    flightMap?.set(flightKey, run);
+    try {
+        return await run;
+    } finally {
+        if (flightMap?.get(flightKey) === run) {
+            flightMap.delete(flightKey);
+        }
+    }
+}
+
 export function applyBodyEventResolveTags(state, tags) {
     if (!state?.events?.byId) return { resolved: [] };
     const resolved = [];

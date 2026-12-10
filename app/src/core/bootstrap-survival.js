@@ -41,6 +41,7 @@ import {
     resolvePresetChoicePayload,
 } from '../survival/camp-event-runner.js';
 import { createImmersiveSegmentRunner, SEGMENT_PHASES } from '../survival/immersive-segment-runner.js';
+import { settleCampEventIgnore } from '../survival/camp-events.js';
 import { getOutcomeIllustrationSpec } from '../visual/survival/camp-panel-icons.js';
 import { buildCombatTacticalPackage } from '../survival/tactical-check-engine.js';
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
@@ -1829,6 +1830,9 @@ export function bootstrapIGS(options = {}) {
             });
 
             if (!startRes || startRes.ok === false) {
+                if (startRes?.abandoned || startRes?.discarded || startRes?.reason === 'record-cleared') {
+                    return { ok: false, abandoned: true, discarded: true, reason: 'record-cleared' };
+                }
                 const errObj = startRes?.error || startRes;
                 if (isPersistUnknownError(errObj)) {
                     const rec = await recoverPersistUnknownOnce('pregenerate');
@@ -2184,6 +2188,11 @@ export function bootstrapIGS(options = {}) {
             globalObject?.toastr?.info?.(`主角正在进行：${summaryLabel}`, '事件推进');
         } catch { /* ignore */ }
 
+        // 若在切换回据点期间玩家已放弃/清理了该事件，立即终止不再派发后台请求
+        if (!segmentRunner.getState(rec.id)) {
+            return { ok: false, abandoned: true, discarded: true, reason: 'record-cleared' };
+        }
+
         const advanceRes = isCustom
             ? await segmentRunner.submitCustomAction(rec.id, String(action.text || action.label || '').trim(), {
                 playerText: segPayload.playerText,
@@ -2196,6 +2205,9 @@ export function bootstrapIGS(options = {}) {
                 turnPrompts: segPayload.turnPrompts,
             });
 
+        if (advanceRes?.abandoned || advanceRes?.discarded || advanceRes?.reason === 'record-cleared') {
+            return advanceRes;
+        }
         try { await campPanel?.refresh?.(); } catch { /* ignore */ }
         if (!advanceRes || advanceRes.ok === false) {
             const errMsg = advanceRes?.error?.message || advanceRes?.message || advanceRes?.reason || '后台生成中断';
@@ -2290,6 +2302,9 @@ export function bootstrapIGS(options = {}) {
         const targetId = resolveSegmentTargetId(eventId);
         if (!targetId) return { ok: false, reason: 'record-not-found', message: '未找到可重试的事件记录' };
         const res = await segmentRunner.retry(targetId);
+        if (res?.abandoned || res?.discarded || res?.reason === 'record-cleared') {
+            return res;
+        }
         try { await campPanel?.refresh?.(); } catch { /* ignore */ }
         if (res && res.ok) {
             try { globalObject?.toastr?.success?.('重试成功，段落已就绪', '事件重试'); } catch { /* ignore */ }
@@ -2378,17 +2393,92 @@ export function bootstrapIGS(options = {}) {
         return { ok: true, mode: 'force-resolved', outcomeModal, resolution: forceRes.resolution };
     }
 
+    const abandonEventPromises = new Map();
+
     async function abandonImmersiveCampEvent(eventId = null) {
         const targetId = resolveSegmentTargetId(eventId);
         if (!targetId) return { ok: false, reason: 'record-not-found', message: '未找到可放弃的事件记录' };
-        const clearRes = segmentRunner.clearRecord(targetId);
-        survivalIgsHud?.setEventStageOverlay?.(null);
-        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
-        try { await campPanel?.open?.({ primaryMode: true }); } catch { /* ignore */ }
-        try { await campPanel?.refresh?.(); } catch { /* ignore */ }
-        try { campPanel?.showToast?.('已放弃当前事件进度，主角行动已解锁', 'info'); } catch { /* ignore */ }
-        try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
-        return clearRes;
+        if (abandonEventPromises.has(targetId)) {
+            const shared = await abandonEventPromises.get(targetId);
+            return { ...shared, duplicate: true };
+        }
+
+        const run = (async () => {
+            const recBefore = segmentRunner.getState(targetId);
+            const linkedEventId = recBefore?.meta?.linkedEventId || targetId;
+            const prevPhase = recBefore?.phase || null;
+
+            // 1. 处于 processing / generating 或任意在途状态时，先同步中止并作废在途生成，
+            //    确保后续晚到结果既不写回也不重新锁住主角
+            if (recBefore) {
+                segmentRunner.abort(targetId, { discard: true });
+            }
+
+            // 2. 与「不管了」复用同一持久化结算路径（settleCampEventIgnore -> event-ignore -> applyEventIgnoreOp）
+            const settleRes = await settleCampEventIgnore({
+                eventId: linkedEventId,
+                draftsStore,
+                getScope: resolveCurrentDraftScope,
+                replay: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+                    ? publicApi.replayCampWithDrafts(opts)
+                    : Promise.resolve(null)),
+                source: 'immersive-event-abandon',
+            });
+            if (!settleRes.ok && settleRes.reason !== 'event-not-found') {
+                return {
+                    ok: false,
+                    id: targetId,
+                    linkedEventId,
+                    reason: settleRes.reason || 'abandon-settle-failed',
+                    message: settleRes.message || '放弃结算失败，请重试',
+                };
+            }
+
+            // 3. 清理运行器记录并解锁主角
+            const clearRes = recBefore
+                ? segmentRunner.clearRecord(targetId)
+                : { ok: true, id: targetId, alreadyCleared: true };
+            survivalIgsHud?.setEventStageOverlay?.(null);
+            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+            try { await campPanel?.open?.({ primaryMode: true }); } catch { /* ignore */ }
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+            if (settleRes.enqueued && settleRes.status === 'ignored') {
+                const evKind = settleRes.eventBefore?.kind || settleRes.event?.kind || recBefore?.meta?.kind || '';
+                const tip = evKind === 'npc_visit'
+                    ? '已放弃当前事件（等同于「改日再聊」，主角行动已解锁）'
+                    : '已放弃当前事件（等同于「不管了」，无人接手致营地局势生变，主角行动已解锁）';
+                try { campPanel?.showToast?.(tip, 'info'); } catch { /* ignore */ }
+            } else if (!recBefore && settleRes.alreadySettled) {
+                // 重复放弃且已结算：幂等静默
+            } else if (settleRes.status !== 'auto-resolved') {
+                try { campPanel?.showToast?.('已放弃当前事件进度，主角行动已解锁', 'info'); } catch { /* ignore */ }
+            }
+            try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+
+            if (!recBefore && !settleRes.enqueued && !settleRes.alreadySettled) {
+                return { ok: false, reason: 'record-not-found', id: targetId, message: '未找到可放弃的事件记录' };
+            }
+            return {
+                ok: true,
+                id: targetId,
+                linkedEventId,
+                previousPhase: prevPhase,
+                cleared: Boolean(clearRes?.ok && recBefore),
+                settled: Boolean(settleRes.enqueued),
+                alreadySettled: Boolean(settleRes.alreadySettled),
+                status: settleRes.status || null,
+                event: settleRes.event || null,
+            };
+        })();
+
+        abandonEventPromises.set(targetId, run);
+        try {
+            return await run;
+        } finally {
+            if (abandonEventPromises.get(targetId) === run) {
+                abandonEventPromises.delete(targetId);
+            }
+        }
     }
 
     async function openImmersiveCampEvent(mode = 'opening', linkedEventId = null) {

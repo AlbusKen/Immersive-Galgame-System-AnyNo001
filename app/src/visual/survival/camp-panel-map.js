@@ -332,6 +332,9 @@ export function renderImmersiveEventStatusBarHtml(rec) {
     const segIdx = Number.isInteger(rec.segmentIndex) ? rec.segmentIndex : 1;
     const maxSeg = Number.isInteger(rec.maxSegments) ? rec.maxSegments : 6;
     const summary = String(rec.pendingAction?.summary || rec.pendingAction?.label || title);
+    const abandonTitle = rec.meta?.kind === 'npc_visit'
+        ? '放弃本事件，后果等同于「改日再聊」并解锁主角'
+        : '放弃本事件，后果等同于「不管了」并解锁主角';
 
     if (phase === 'processing' || phase === 'generating') {
         return `
@@ -341,6 +344,9 @@ export function renderImmersiveEventStatusBarHtml(rec) {
               <strong>主角正在进行：${escapeHtml(summary)}</strong>
               <em>「${escapeHtml(title)}」· 第 ${segIdx}/${maxSeg} 段</em>
             </span>
+            <div class="igs-camp-evbar-actions">
+              <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(id)}" title="${escapeHtml(abandonTitle)}">放弃</button>
+            </div>
           </div>
         `;
     }
@@ -375,7 +381,7 @@ export function renderImmersiveEventStatusBarHtml(rec) {
             <div class="igs-camp-evbar-actions">
               <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="retry-immersive-event" data-event-id="${escapeHtml(id)}">重试</button>
               <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="force-resolve-immersive-event" data-event-id="${escapeHtml(id)}">强制结案</button>
-              <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(id)}">放弃</button>
+              <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(id)}" title="${escapeHtml(abandonTitle)}">放弃</button>
             </div>
           </div>
         `;
@@ -394,7 +400,7 @@ export function renderImmersiveEventStatusBarHtml(rec) {
             <div class="igs-camp-evbar-actions">
               ${hasSegBody ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-immersive-event" data-mode="continue" data-event-id="${escapeHtml(id)}">继续观看</button>` : ''}
               <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="force-resolve-immersive-event" data-event-id="${escapeHtml(id)}">强制结案</button>
-              <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(id)}">放弃</button>
+              <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(id)}" title="${escapeHtml(abandonTitle)}">放弃</button>
             </div>
           </div>
         `;
