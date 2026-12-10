@@ -178,7 +178,7 @@ import {
     resolveMegaprojectCrisisOp,
 } from '../megaproject-engine.js';
 
-const SURV_TAG_RE = /(?:\[|【)surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
+const SURV_TAG_RE = /(?:\[|【)surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|event-choices|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
 
 const DEFAULT_STARTER_COMPANIONS = Object.freeze([
     {
@@ -373,6 +373,96 @@ function hydrateStarterSurvivors(state, config, op) {
     }
 }
 
+function cleanChoiceTagField(raw, maxLen = 160) {
+    return String(raw == null ? '' : raw)
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+}
+
+function parseChoiceTypeToken(rawToken) {
+    const norm = String(rawToken || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^type\s*[:=]\s*/, '');
+    if (norm === 'advance' || norm === '推进' || norm === 'continue' || norm === 'next') return 'advance';
+    if (norm === 'settle' || norm === '结算' || norm === 'resolve' || norm === 'end') return 'settle';
+    return null;
+}
+
+export function parseEventChoiceSegment(rawSegment, index = 0) {
+    const seg = String(rawSegment ?? '').trim();
+    if (!seg) return null;
+    const segParts = seg.split(/::|：：/).map((s) => s.trim());
+    const detectedType = segParts.length >= 2 ? parseChoiceTypeToken(segParts[0]) : null;
+    const explicitType = detectedType !== null;
+    const type = detectedType || 'settle';
+    const fields = explicitType ? segParts.slice(1) : segParts;
+
+    const label = cleanChoiceTagField(fields[0] || '', 48);
+    if (!label) return null;
+    const desc = cleanChoiceTagField(fields[1] || '', 160);
+    const actionText = type === 'advance' ? cleanChoiceTagField(fields[2] || '', 220) : '';
+    const presetOutcome = type === 'settle' ? cleanChoiceTagField(fields[2] || '', 280) : '';
+    const presetEffectsSpec = type === 'settle' ? cleanChoiceTagField(fields[3] || '', 120) : '';
+
+    return {
+        id: `choice_${index + 1}`,
+        type,
+        explicitType,
+        label,
+        desc,
+        actionText,
+        presetOutcome,
+        presetEffectsSpec,
+        intelAdvantage: /情报|优势|反制|先手|识破/.test(`${label} ${desc}`),
+    };
+}
+
+export function parseEventChoicesParts(parts = []) {
+    const list = (Array.isArray(parts) ? parts : [])
+        .map((s) => String(s ?? '').trim())
+        .filter(Boolean);
+    let title = '';
+    let badgeLabel = '';
+    const choices = [];
+    if (!list.length) return { title, badgeLabel, choices };
+
+    const looksLikeChoice = (s) => /::|：：/.test(s);
+    let idx = 0;
+    if (!looksLikeChoice(list[0])) {
+        title = cleanChoiceTagField(list[0], 32);
+        idx = 1;
+        if (list[1] && !looksLikeChoice(list[1])) {
+            badgeLabel = cleanChoiceTagField(list[1], 10);
+            idx = 2;
+        } else {
+            badgeLabel = title.slice(0, 8);
+        }
+    }
+
+    for (let i = idx; i < list.length && choices.length < 6; i += 1) {
+        const parsed = parseEventChoiceSegment(list[i], choices.length);
+        if (parsed) choices.push(parsed);
+    }
+
+    if (!badgeLabel && title) badgeLabel = title.slice(0, 8);
+    return { title, badgeLabel, choices };
+}
+
+export function parseEventChoicesTag(bodyOrTag) {
+    if (bodyOrTag && typeof bodyOrTag === 'object') {
+        if (bodyOrTag.kind !== 'event-choices') return null;
+        return parseEventChoicesParts(bodyOrTag.parts);
+    }
+    const tags = parseBodySurvivalTags(bodyOrTag).filter((t) => t.kind === 'event-choices');
+    if (!tags.length) return null;
+    const last = tags[tags.length - 1];
+    return last.parsed ? structuredClone(last.parsed) : parseEventChoicesParts(last.parts);
+}
+
 export function parseBodySurvivalTags(body) {
     const text = String(body ?? '');
     const tags = [];
@@ -381,13 +471,17 @@ export function parseBodySurvivalTags(body) {
     let index = 0;
     while ((match = SURV_TAG_RE.exec(text))) {
         const kind = match[1].toLowerCase();
-        const parts = match[2].split('|').map((s) => s.trim());
-        tags.push({
+        const parts = match[2].split(/[|｜]/).map((s) => s.trim());
+        const tag = {
             index: index++,
             kind,
             raw: match[0],
             parts,
-        });
+        };
+        if (kind === 'event-choices') {
+            tag.parsed = parseEventChoicesParts(parts);
+        }
+        tags.push(tag);
     }
     return tags;
 }

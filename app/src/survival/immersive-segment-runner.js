@@ -1,0 +1,1568 @@
+// 营地事件与外出探险共用的多段沉浸运行器（纯逻辑，严禁导入 visual / host / core）。
+// 状态机：
+//   idle -> generating -> segment-ready -> viewing
+//        -> (processing -> generating -> segment-ready ...)
+//        -> resolved
+// 异常/上限分支：
+//   - 任意生成失败或重载发现后台中断 -> failed（保留 lastError 与 retrySnapshot；绝不自动重发，仅显式 retry() 才重发）
+//   - 到达段数上限（营地事件 6 段、探险 10 段）仍未输出结案标签 -> force-resolve-pending（附可诊断标志，不擅自伪造结果）
+// 持久化：
+//   - 使用全新键名 igs.survival.segmentRunner.v1:<sessionId>|<branchId>（不兼容旧键）
+//   - 存储 JSON 损坏时返回结构化可诊断错误，不静默伪装为空状态，也不隐式覆盖损坏数据。
+
+import { parseBodySurvivalTags, parseEventChoicesTag } from './turn-journal/replay.js';
+
+export const SEGMENT_RUNNER_STORAGE_PREFIX = 'igs.survival.segmentRunner.v1:';
+
+export const SEGMENT_RUNNER_KINDS = Object.freeze(['camp-event', 'expedition']);
+
+export const DEFAULT_MAX_SEGMENTS = Object.freeze({
+    'camp-event': 6,
+    expedition: 10,
+});
+
+export const SEGMENT_PHASES = Object.freeze({
+    IDLE: 'idle',
+    GENERATING: 'generating',
+    SEGMENT_READY: 'segment-ready',
+    VIEWING: 'viewing',
+    PROCESSING: 'processing',
+    FORCE_RESOLVE_PENDING: 'force-resolve-pending',
+    RESOLVED: 'resolved',
+    FAILED: 'failed',
+});
+
+const SETTLEMENT_TAG_KINDS = new Set(['res', 'favor', 'morale', 'clue', 'incident', 'chronicle', 'time']);
+
+function isPlainObject(v) {
+    return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function normalizeText(raw, maxLen = 320) {
+    return String(raw == null ? '' : raw).trim().slice(0, maxLen);
+}
+
+function cloneTurnPrompts(turnPrompts) {
+    if (!Array.isArray(turnPrompts)) return [];
+    return structuredClone(turnPrompts);
+}
+
+function normalizeScopeInput(raw, fallbackSession = 'default', fallbackBranch = 'default') {
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return {
+                sessionId: fallbackSession,
+                branchId: fallbackBranch,
+                scopeKey: `${fallbackSession}|${fallbackBranch}`,
+            };
+        }
+        const sepIdx = trimmed.indexOf('|');
+        if (sepIdx >= 0) {
+            const s = trimmed.slice(0, sepIdx).trim() || fallbackSession;
+            const b = trimmed.slice(sepIdx + 1).trim() || fallbackBranch;
+            return { sessionId: s, branchId: b, scopeKey: `${s}|${b}` };
+        }
+        return { sessionId: trimmed, branchId: fallbackBranch, scopeKey: `${trimmed}|${fallbackBranch}` };
+    }
+    if (isPlainObject(raw)) {
+        const s = String(raw.sessionId || fallbackSession).trim() || fallbackSession;
+        const b = String(raw.branchId || fallbackBranch).trim() || fallbackBranch;
+        return { sessionId: s, branchId: b, scopeKey: `${s}|${b}` };
+    }
+    return {
+        sessionId: fallbackSession,
+        branchId: fallbackBranch,
+        scopeKey: `${fallbackSession}|${fallbackBranch}`,
+    };
+}
+
+function makeDefaultMarkerId(kind, id, segmentIndex, suffix = '') {
+    const safeKind = String(kind || 'seg').replace(/[^a-zA-Z0-9_-]/g, '');
+    const safeId = String(id || 'entity').replace(/[^a-zA-Z0-9_-]/g, '');
+    return `seg_${safeKind}_${safeId}_${segmentIndex}${suffix ? `_${suffix}` : ''}`;
+}
+
+function buildAdvancePlayerText(option) {
+    if (option?.actionText && String(option.actionText).trim()) {
+        return String(option.actionText).trim();
+    }
+    const label = normalizeText(option?.label || '', 80);
+    const desc = normalizeText(option?.desc || '', 180);
+    if (label && desc) return `${label}：${desc}`;
+    return label || desc || '继续推进';
+}
+
+// 解析单段正文尾部的结构化标签：
+// - 结案标签：营地事件为 [surv:event-resolve|eventId|结果...]，探险为 [surv:exp-return|expId或目的地|返营简述]
+// - 未结案标签：[surv:event-choices|标题|短标|advance::...|settle::...|旧格式...]
+export function parseSegmentOutcome(bodyText, { kind = null, id = '', title = '' } = {}) {
+    const tags = parseBodySurvivalTags(bodyText || '');
+    const diagnostics = [];
+    const settlementTags = [];
+
+    let lastChoicesTag = null;
+    let lastEventResolveTag = null;
+    let lastExpReturnTag = null;
+
+    for (const tag of tags) {
+        if (tag.kind === 'event-choices') lastChoicesTag = tag;
+        else if (tag.kind === 'event-resolve') lastEventResolveTag = tag;
+        else if (tag.kind === 'exp-return') lastExpReturnTag = tag;
+        else if (SETTLEMENT_TAG_KINDS.has(tag.kind)) {
+            settlementTags.push({
+                kind: tag.kind,
+                raw: tag.raw,
+                parts: [...(tag.parts || [])],
+            });
+        }
+    }
+
+    let conclusionTag = null;
+    if (kind === 'camp-event') {
+        conclusionTag = lastEventResolveTag;
+        if (!conclusionTag && lastExpReturnTag) {
+            diagnostics.push({
+                code: 'unexpected-conclusion-tag-kind',
+                expected: 'event-resolve',
+                actual: 'exp-return',
+                message: '营地事件正文输出了 exp-return 标签而非 event-resolve',
+            });
+        }
+    } else if (kind === 'expedition') {
+        conclusionTag = lastExpReturnTag;
+        if (!conclusionTag && lastEventResolveTag) {
+            diagnostics.push({
+                code: 'unexpected-conclusion-tag-kind',
+                expected: 'exp-return',
+                actual: 'event-resolve',
+                message: '探险正文输出了 event-resolve 标签而非 exp-return',
+            });
+        }
+    } else {
+        conclusionTag = lastEventResolveTag || lastExpReturnTag;
+    }
+
+    if (conclusionTag) {
+        const parts = conclusionTag.parts || [];
+        const rawTargetId = String(parts[0] || '').trim();
+        const summary = normalizeText(parts[1] || '', 260);
+        const extraParts = parts.slice(2);
+        if (id && rawTargetId && rawTargetId !== id && (!title || rawTargetId !== title)) {
+            diagnostics.push({
+                code: 'resolution-target-mismatch',
+                expectedId: id,
+                actualRef: rawTargetId,
+                message: `结案标签引用「${rawTargetId}」与当前实体「${id}」不一致`,
+            });
+        }
+        if (lastChoicesTag) {
+            diagnostics.push({
+                code: 'resolution-with-choices',
+                message: '结案段同时输出了 [surv:event-choices] 标签，已优先按结案处理',
+            });
+        }
+        return {
+            concluded: true,
+            pendingResolution: {
+                kind: conclusionTag.kind,
+                targetId: rawTargetId || String(id || ''),
+                summary,
+                extraParts,
+                rawTag: conclusionTag.raw,
+                settlementTags,
+            },
+            title: '',
+            badgeLabel: '',
+            choices: [],
+            settlementTags,
+            diagnostics,
+            hasChoicesTag: Boolean(lastChoicesTag),
+        };
+    }
+
+    const parsedChoices = lastChoicesTag
+        ? (lastChoicesTag.parsed ? structuredClone(lastChoicesTag.parsed) : parseEventChoicesTag(lastChoicesTag))
+        : null;
+    const choices = Array.isArray(parsedChoices?.choices) ? parsedChoices.choices : [];
+
+    if (!lastChoicesTag || !choices.length) {
+        diagnostics.push({
+            code: 'missing-choices-tag',
+            message: '未结案段落未输出有效的 [surv:event-choices|...] 标签',
+        });
+    }
+
+    return {
+        concluded: false,
+        pendingResolution: null,
+        title: parsedChoices?.title || '',
+        badgeLabel: parsedChoices?.badgeLabel || '',
+        choices,
+        settlementTags,
+        diagnostics,
+        hasChoicesTag: Boolean(lastChoicesTag),
+    };
+}
+
+export function createImmersiveSegmentRunner({
+    submitSegment = null,
+    commitSegment = null,
+    storage = null,
+    getScope = null,
+    getScopeKey = null,
+    sessionId = 'default',
+    branchId = 'default',
+    now = () => Date.now(),
+    maxSegmentsByKind = DEFAULT_MAX_SEGMENTS,
+    buildTurnRequest = null,
+    storagePrefix = SEGMENT_RUNNER_STORAGE_PREFIX,
+} = {}) {
+    const nowMs = () => {
+        try {
+            const v = typeof now === 'function' ? Number(now()) : Date.now();
+            return Number.isFinite(v) ? v : Date.now();
+        } catch {
+            return Date.now();
+        }
+    };
+
+    const resolvedMaxByKind = {
+        'camp-event': Math.max(1, Math.floor(Number(maxSegmentsByKind?.['camp-event']) || DEFAULT_MAX_SEGMENTS['camp-event'])),
+        expedition: Math.max(1, Math.floor(Number(maxSegmentsByKind?.expedition) || DEFAULT_MAX_SEGMENTS.expedition)),
+    };
+
+    let manualScope = normalizeScopeInput({ sessionId, branchId });
+    let loadedScopeKey = null;
+    let records = {};
+    let loadError = null;
+    let corruptBlocked = false;
+    let lastStorageWriteError = null;
+    let runSeq = 0;
+
+    const inFlight = new Map(); // `${scopeKey}::${id}` -> { controller, runId, scopeKey }
+    const listeners = new Set();
+
+    function resolveScope() {
+        try {
+            if (typeof getScope === 'function') {
+                return normalizeScopeInput(getScope(), manualScope.sessionId, manualScope.branchId);
+            }
+            if (typeof getScopeKey === 'function') {
+                return normalizeScopeInput(getScopeKey(), manualScope.sessionId, manualScope.branchId);
+            }
+        } catch {
+            // 回退到 manualScope
+        }
+        return { ...manualScope };
+    }
+
+    function storageKeyFor(scopeKey) {
+        return `${storagePrefix}${scopeKey}`;
+    }
+
+    function computeLockInfo(recordMap) {
+        for (const rec of Object.values(recordMap || {})) {
+            if (!rec || rec.engaged !== true) continue;
+            if (rec.phase === SEGMENT_PHASES.IDLE || rec.phase === SEGMENT_PHASES.RESOLVED) continue;
+            return {
+                id: rec.id,
+                kind: rec.kind,
+                phase: rec.phase,
+                segmentIndex: rec.segmentIndex,
+                maxSegments: rec.maxSegments,
+                isFinalSegment: Boolean(rec.isFinalSegment),
+                title: rec.title || '',
+                badgeLabel: rec.badgeLabel || '',
+                pendingActionSummary: rec.pendingAction?.summary || rec.pendingAction?.label || '',
+                forceResolveRequired: Boolean(rec.forceResolveRequired),
+            };
+        }
+        return null;
+    }
+
+    function notify(event, record = null, scopeKey = loadedScopeKey) {
+        const lockInfo = computeLockInfo(records);
+        const payload = {
+            event,
+            scopeKey,
+            record: record ? structuredClone(record) : null,
+            protagonistLocked: Boolean(lockInfo),
+            lockInfo,
+            loadError: loadError ? structuredClone(loadError) : null,
+        };
+        for (const fn of [...listeners]) {
+            try { fn(payload); } catch { /* ignore subscriber error */ }
+        }
+    }
+
+    function persistMapToScope(scopeKey, recordMap, allowWrite) {
+        if (!allowWrite || !storage || typeof storage.setItem !== 'function' || !scopeKey) return { ok: true };
+        const key = storageKeyFor(scopeKey);
+        try {
+            const envelope = {
+                v: 1,
+                scopeKey,
+                updatedAt: nowMs(),
+                records: recordMap,
+            };
+            storage.setItem(key, JSON.stringify(envelope));
+            lastStorageWriteError = null;
+            return { ok: true };
+        } catch (err) {
+            lastStorageWriteError = {
+                ok: false,
+                code: 'storage-write-error',
+                scopeKey,
+                storageKey: key,
+                message: `段落运行器持久化写入失败（${key}）：${err?.message || String(err)}`,
+                at: nowMs(),
+            };
+            return { ok: false, error: structuredClone(lastStorageWriteError) };
+        }
+    }
+
+    function persistCurrent(scopeKey) {
+        return persistMapToScope(scopeKey, records, !corruptBlocked);
+    }
+
+    function recoverLoadedRecords(rawRecords) {
+        const nextRecords = {};
+        const recoveredIds = [];
+        let changed = false;
+
+        for (const [key, rawRec] of Object.entries(rawRecords)) {
+            if (!isPlainObject(rawRec) || !rawRec.id) continue;
+            const rec = structuredClone(rawRec);
+            if (!Array.isArray(rec.segments)) rec.segments = [];
+            if (!Array.isArray(rec.choices)) rec.choices = [];
+            if (!Array.isArray(rec.diagnostics)) rec.diagnostics = [];
+
+            const currentSeg = rec.segments.find((s) => s && s.segmentIndex === rec.segmentIndex) || null;
+            const hasCurrentBody = Boolean(currentSeg && typeof currentSeg.body === 'string' && currentSeg.body.trim().length > 0);
+
+            if (rec.phase === SEGMENT_PHASES.GENERATING || rec.phase === SEGMENT_PHASES.PROCESSING) {
+                if (!hasCurrentBody) {
+                    const prevPhase = rec.phase;
+                    rec.phase = SEGMENT_PHASES.FAILED;
+                    rec.lastError = {
+                        code: 'background-generation-interrupted',
+                        message: '后台生成已中断',
+                        previousPhase: prevPhase,
+                        stage: rec.retrySnapshot?.stage || (rec.segmentIndex <= 1 ? 'opening' : 'advance'),
+                        segmentIndex: rec.segmentIndex,
+                        at: nowMs(),
+                    };
+                    rec.updatedAt = nowMs();
+                    recoveredIds.push(rec.id);
+                    changed = true;
+                }
+            } else if (rec.phase === SEGMENT_PHASES.SEGMENT_READY) {
+                const latestSeg = rec.segments[rec.segments.length - 1] || null;
+                const hasReadyBody = Boolean(latestSeg && typeof latestSeg.body === 'string' && latestSeg.body.trim().length > 0);
+                if (!hasReadyBody) {
+                    rec.phase = SEGMENT_PHASES.FAILED;
+                    rec.lastError = {
+                        code: 'missing-segment-body',
+                        message: '待观看段落缺少正文内容，需重新生成',
+                        previousPhase: SEGMENT_PHASES.SEGMENT_READY,
+                        stage: rec.retrySnapshot?.stage || (rec.segmentIndex <= 1 ? 'opening' : 'advance'),
+                        segmentIndex: rec.segmentIndex,
+                        at: nowMs(),
+                    };
+                    rec.updatedAt = nowMs();
+                    recoveredIds.push(rec.id);
+                    changed = true;
+                }
+            }
+
+            nextRecords[key] = rec;
+        }
+
+        return { nextRecords, recoveredIds, changed };
+    }
+
+    function load() {
+        const scope = resolveScope();
+        const key = storageKeyFor(scope.scopeKey);
+        loadedScopeKey = scope.scopeKey;
+        records = {};
+        loadError = null;
+        corruptBlocked = false;
+
+        if (!storage || typeof storage.getItem !== 'function') {
+            return { ok: true, scopeKey: scope.scopeKey, storageKey: key, records: {}, recoveredIds: [] };
+        }
+
+        let raw = null;
+        try {
+            raw = storage.getItem(key);
+        } catch (err) {
+            loadError = {
+                ok: false,
+                code: 'storage-read-error',
+                scopeKey: scope.scopeKey,
+                storageKey: key,
+                message: `段落运行器读取存储失败（${key}）：${err?.message || String(err)}`,
+                cause: err?.message || String(err),
+                detectedAt: nowMs(),
+            };
+            corruptBlocked = true;
+            return { ok: false, scopeKey: scope.scopeKey, storageKey: key, error: structuredClone(loadError) };
+        }
+
+        if (raw == null || raw === '') {
+            return { ok: true, scopeKey: scope.scopeKey, storageKey: key, records: {}, recoveredIds: [] };
+        }
+
+        let parsed;
+        try {
+            parsed = JSON.parse(raw);
+        } catch (err) {
+            loadError = {
+                ok: false,
+                code: 'storage-corrupt',
+                scopeKey: scope.scopeKey,
+                storageKey: key,
+                message: `段落运行器持久化 JSON 损坏（${key}）：${err?.message || String(err)}`,
+                cause: err?.message || String(err),
+                rawPreview: typeof raw === 'string' ? raw.slice(0, 120) : '',
+                detectedAt: nowMs(),
+            };
+            corruptBlocked = true;
+            return { ok: false, scopeKey: scope.scopeKey, storageKey: key, error: structuredClone(loadError) };
+        }
+
+        if (!isPlainObject(parsed) || parsed.v !== 1 || !isPlainObject(parsed.records)) {
+            loadError = {
+                ok: false,
+                code: 'storage-corrupt',
+                scopeKey: scope.scopeKey,
+                storageKey: key,
+                message: `段落运行器持久化数据结构无效（${key}）：期望 v=1 且 records 为对象`,
+                cause: 'invalid-envelope-shape',
+                rawPreview: typeof raw === 'string' ? raw.slice(0, 120) : '',
+                detectedAt: nowMs(),
+            };
+            corruptBlocked = true;
+            return { ok: false, scopeKey: scope.scopeKey, storageKey: key, error: structuredClone(loadError) };
+        }
+
+        const { nextRecords, recoveredIds, changed } = recoverLoadedRecords(parsed.records);
+        records = nextRecords;
+        if (changed) {
+            persistCurrent(scope.scopeKey);
+        }
+
+        return {
+            ok: true,
+            scopeKey: scope.scopeKey,
+            storageKey: key,
+            records: structuredClone(records),
+            recoveredIds,
+        };
+    }
+
+    function ensureLoaded() {
+        const scope = resolveScope();
+        if (loadedScopeKey !== scope.scopeKey) {
+            load();
+        }
+        return scope;
+    }
+
+    function guardCorruptStorage() {
+        if (!corruptBlocked) return null;
+        return {
+            ok: false,
+            reason: 'storage-corrupt',
+            error: structuredClone(loadError),
+        };
+    }
+
+    function setScope(scopeOrKey) {
+        manualScope = normalizeScopeInput(scopeOrKey, manualScope.sessionId, manualScope.branchId);
+        return load();
+    }
+
+    function clearCorruptStorage() {
+        const scope = resolveScope();
+        const key = storageKeyFor(scope.scopeKey);
+        if (storage) {
+            if (typeof storage.removeItem === 'function') {
+                storage.removeItem(key);
+            } else if (typeof storage.setItem === 'function') {
+                storage.setItem(key, JSON.stringify({ v: 1, scopeKey: scope.scopeKey, updatedAt: nowMs(), records: {} }));
+            }
+        }
+        loadedScopeKey = scope.scopeKey;
+        records = {};
+        loadError = null;
+        corruptBlocked = false;
+        notify('storage-cleared', null, scope.scopeKey);
+        return { ok: true, scopeKey: scope.scopeKey, storageKey: key };
+    }
+
+    async function executeGeneration({ scope, originRecords, rec, requestSpec, externalSignal = null }) {
+        const flightKey = `${scope.scopeKey}::${rec.id}`;
+        if (inFlight.has(flightKey)) {
+            return {
+                ok: false,
+                reason: 'generation-in-progress',
+                phase: rec.phase,
+                record: structuredClone(rec),
+            };
+        }
+
+        const controller = new AbortController();
+        const runId = ++runSeq;
+        inFlight.set(flightKey, { controller, runId, scopeKey: scope.scopeKey });
+
+        const onExternalAbort = () => {
+            try { controller.abort(externalSignal?.reason || 'aborted'); } catch { /* ignore */ }
+        };
+        if (externalSignal) {
+            if (externalSignal.aborted) onExternalAbort();
+            else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+
+        const commitScopeUpdate = (eventName) => {
+            const curScope = resolveScope();
+            const stillSameScope = curScope.scopeKey === scope.scopeKey && loadedScopeKey === scope.scopeKey;
+            persistMapToScope(scope.scopeKey, originRecords, true);
+            if (stillSameScope) {
+                notify(eventName, rec, scope.scopeKey);
+            }
+        };
+
+        try {
+            let res;
+            try {
+                res = await submitSegment({
+                    kind: rec.kind,
+                    id: rec.id,
+                    segmentIndex: rec.segmentIndex,
+                    maxSegments: rec.maxSegments,
+                    isFinalSegment: rec.isFinalSegment,
+                    playerText: requestSpec.playerText,
+                    turnPrompts: cloneTurnPrompts(requestSpec.turnPrompts),
+                    markerId: requestSpec.markerId,
+                    signal: controller.signal,
+                    action: requestSpec.action ? structuredClone(requestSpec.action) : null,
+                    record: structuredClone(rec),
+                });
+            } catch (err) {
+                const aborted = controller.signal.aborted || err?.name === 'AbortError';
+                const code = aborted ? 'generation-aborted' : String(err?.code || 'segment-generation-failed');
+                const message = aborted
+                    ? '段落生成已取消'
+                    : normalizeText(err?.message || String(err) || '段落生成失败', 240);
+                rec.phase = SEGMENT_PHASES.FAILED;
+                rec.lastError = {
+                    code,
+                    message,
+                    stage: requestSpec.stage,
+                    segmentIndex: rec.segmentIndex,
+                    at: nowMs(),
+                };
+                rec.updatedAt = nowMs();
+                commitScopeUpdate('failed');
+                return {
+                    ok: false,
+                    phase: rec.phase,
+                    reason: code,
+                    error: structuredClone(rec.lastError),
+                    record: structuredClone(rec),
+                };
+            }
+
+            if (controller.signal.aborted) {
+                rec.phase = SEGMENT_PHASES.FAILED;
+                rec.lastError = {
+                    code: 'generation-aborted',
+                    message: '段落生成已取消',
+                    stage: requestSpec.stage,
+                    segmentIndex: rec.segmentIndex,
+                    at: nowMs(),
+                };
+                rec.updatedAt = nowMs();
+                commitScopeUpdate('failed');
+                return {
+                    ok: false,
+                    phase: rec.phase,
+                    reason: 'generation-aborted',
+                    error: structuredClone(rec.lastError),
+                    record: structuredClone(rec),
+                };
+            }
+
+            const body = typeof res?.body === 'string' ? res.body : '';
+            if (!res || res.ok === false || !body.trim()) {
+                const code = String(res?.code || res?.reason || (body.trim() ? 'segment-generation-failed' : 'segment-body-empty'));
+                const message = normalizeText(res?.message || (body.trim() ? '段落生成失败' : '模型返回正文为空'), 240);
+                rec.phase = SEGMENT_PHASES.FAILED;
+                rec.lastError = {
+                    code,
+                    message,
+                    stage: requestSpec.stage,
+                    segmentIndex: rec.segmentIndex,
+                    at: nowMs(),
+                };
+                rec.updatedAt = nowMs();
+                commitScopeUpdate('failed');
+                return {
+                    ok: false,
+                    phase: rec.phase,
+                    reason: code,
+                    error: structuredClone(rec.lastError),
+                    record: structuredClone(rec),
+                };
+            }
+
+            const segment = {
+                segmentIndex: rec.segmentIndex,
+                markerId: requestSpec.markerId,
+                input: String(res.input ?? requestSpec.input ?? requestSpec.playerText ?? ''),
+                playerText: String(requestSpec.playerText ?? ''),
+                turnPrompts: cloneTurnPrompts(requestSpec.turnPrompts),
+                body,
+                sessionId: String(res.sessionId || scope.sessionId || 'default'),
+                branchId: String(res.branchId || scope.branchId || 'default'),
+                committed: false,
+                turnId: null,
+                ordinal: null,
+                createdAt: nowMs(),
+                committedAt: null,
+            };
+
+            const existingIdx = rec.segments.findIndex((s) => s && s.segmentIndex === segment.segmentIndex);
+            if (existingIdx >= 0) rec.segments[existingIdx] = segment;
+            else rec.segments.push(segment);
+
+            const outcome = parseSegmentOutcome(body, {
+                kind: rec.kind,
+                id: rec.id,
+                title: rec.title,
+            });
+
+            if (!rec.title && outcome.title) rec.title = outcome.title;
+            if (!rec.badgeLabel && outcome.badgeLabel) rec.badgeLabel = outcome.badgeLabel;
+            for (const d of outcome.diagnostics) {
+                rec.diagnostics.push({ ...d, segmentIndex: rec.segmentIndex, at: nowMs() });
+            }
+
+            rec.lastError = null;
+            rec.retrySnapshot = null;
+            rec.pendingAction = null;
+
+            if (outcome.concluded) {
+                rec.phase = SEGMENT_PHASES.SEGMENT_READY;
+                rec.isConclusionSegment = true;
+                rec.pendingResolution = outcome.pendingResolution;
+                rec.choices = [];
+                rec.forceResolveRequired = false;
+                rec.forceResolveDiagnostic = null;
+            } else if (rec.isFinalSegment) {
+                const droppedAdvanceChoices = outcome.choices.filter((c) => c.type === 'advance');
+                const settleChoices = outcome.choices.filter((c) => c.type === 'settle');
+                const expectedTag = rec.kind === 'expedition' ? 'exp-return' : 'event-resolve';
+                const diag = {
+                    code: 'max-segments-without-resolution',
+                    kind: rec.kind,
+                    id: rec.id,
+                    segmentIndex: rec.segmentIndex,
+                    maxSegments: rec.maxSegments,
+                    expectedTag,
+                    hadChoicesTag: outcome.hasChoicesTag,
+                    droppedAdvanceChoiceCount: droppedAdvanceChoices.length,
+                    remainingSettleChoiceCount: settleChoices.length,
+                    message: `已达最大段数上限（${rec.maxSegments}段）但正文未输出 [surv:${expectedTag}|...] 结案标签，已转为强制结案待决状态`,
+                    detectedAt: nowMs(),
+                };
+                rec.phase = SEGMENT_PHASES.FORCE_RESOLVE_PENDING;
+                rec.isConclusionSegment = false;
+                rec.pendingResolution = null;
+                rec.choices = settleChoices;
+                rec.forceResolveRequired = true;
+                rec.forceResolveDiagnostic = diag;
+                rec.diagnostics.push(diag);
+            } else {
+                rec.phase = SEGMENT_PHASES.SEGMENT_READY;
+                rec.isConclusionSegment = false;
+                rec.pendingResolution = null;
+                rec.choices = outcome.choices;
+                rec.forceResolveRequired = false;
+                rec.forceResolveDiagnostic = null;
+            }
+
+            rec.updatedAt = nowMs();
+            commitScopeUpdate(rec.phase);
+
+            return {
+                ok: true,
+                phase: rec.phase,
+                segment: structuredClone(segment),
+                choices: structuredClone(rec.choices),
+                isConclusionSegment: rec.isConclusionSegment,
+                pendingResolution: structuredClone(rec.pendingResolution),
+                forceResolveRequired: rec.forceResolveRequired,
+                forceResolveDiagnostic: structuredClone(rec.forceResolveDiagnostic),
+                record: structuredClone(rec),
+            };
+        } finally {
+            const curFlight = inFlight.get(flightKey);
+            if (curFlight && curFlight.runId === runId) {
+                inFlight.delete(flightKey);
+            }
+            if (externalSignal) {
+                externalSignal.removeEventListener('abort', onExternalAbort);
+            }
+        }
+    }
+
+    async function start(kind, id, opening = {}) {
+        const scope = ensureLoaded();
+        const blocked = guardCorruptStorage();
+        if (blocked) return blocked;
+
+        if (!SEGMENT_RUNNER_KINDS.includes(kind)) {
+            return { ok: false, reason: 'invalid-kind', message: `不支持的运行类型：${String(kind)}` };
+        }
+        const entityId = String(id || '').trim();
+        if (!entityId) {
+            return { ok: false, reason: 'invalid-id', message: '实体 id 不能为空' };
+        }
+        if (typeof submitSegment !== 'function') {
+            return { ok: false, reason: 'submit-segment-unavailable', message: '未注入 submitSegment 回调' };
+        }
+
+        const existing = records[entityId];
+        if (existing && existing.phase !== SEGMENT_PHASES.RESOLVED && existing.phase !== SEGMENT_PHASES.IDLE) {
+            return {
+                ok: false,
+                reason: 'record-already-active',
+                phase: existing.phase,
+                record: structuredClone(existing),
+            };
+        }
+
+        const opts = isPlainObject(opening) ? opening : {};
+        const maxSegments = Math.max(
+            1,
+            Math.floor(Number(opts.maxSegments) || resolvedMaxByKind[kind] || DEFAULT_MAX_SEGMENTS[kind]),
+        );
+        const segmentIndex = 1;
+        const isFinalSegment = segmentIndex >= maxSegments;
+        const engaged = kind === 'expedition' ? true : opts.pregenerate !== true;
+
+        const originRecords = records;
+        const ts = nowMs();
+        const rec = {
+            kind,
+            id: entityId,
+            title: normalizeText(opts.title || '', 64),
+            badgeLabel: normalizeText(opts.badgeLabel || '', 16),
+            phase: SEGMENT_PHASES.GENERATING,
+            engaged,
+            segmentIndex,
+            maxSegments,
+            isFinalSegment,
+            segments: [],
+            choices: [],
+            pendingAction: null,
+            isConclusionSegment: false,
+            pendingResolution: null,
+            resolution: null,
+            forceResolveRequired: false,
+            forceResolved: false,
+            forceResolveDiagnostic: null,
+            diagnostics: [],
+            lastError: null,
+            retrySnapshot: null,
+            meta: isPlainObject(opts.meta) ? structuredClone(opts.meta) : {},
+            createdAt: ts,
+            updatedAt: ts,
+        };
+
+        let playerText = opts.playerText != null ? String(opts.playerText) : '';
+        let input = opts.input != null ? String(opts.input) : playerText;
+        let turnPrompts = cloneTurnPrompts(opts.turnPrompts);
+        let markerId = String(opts.markerId || makeDefaultMarkerId(kind, entityId, segmentIndex));
+
+        if (typeof buildTurnRequest === 'function' && (opts.playerText == null || opts.turnPrompts == null)) {
+            try {
+                const built = await buildTurnRequest({
+                    kind,
+                    id: entityId,
+                    stage: 'opening',
+                    segmentIndex,
+                    maxSegments,
+                    isFinalSegment,
+                    action: null,
+                    record: structuredClone(rec),
+                });
+                if (built && typeof built === 'object') {
+                    if (opts.playerText == null && built.playerText != null) playerText = String(built.playerText);
+                    if (opts.input == null) {
+                        input = built.input != null ? String(built.input) : playerText;
+                    }
+                    if (opts.turnPrompts == null && Array.isArray(built.turnPrompts)) {
+                        turnPrompts = cloneTurnPrompts(built.turnPrompts);
+                    }
+                    if (!opts.markerId && built.markerId) markerId = String(built.markerId);
+                }
+            } catch (err) {
+                rec.phase = SEGMENT_PHASES.FAILED;
+                rec.lastError = {
+                    code: 'build-turn-request-failed',
+                    message: normalizeText(err?.message || String(err) || '构造首段请求失败', 240),
+                    stage: 'opening',
+                    segmentIndex,
+                    at: nowMs(),
+                };
+                rec.retrySnapshot = {
+                    stage: 'opening',
+                    segmentIndex,
+                    maxSegments,
+                    isFinalSegment,
+                    playerText,
+                    input,
+                    turnPrompts,
+                    markerId,
+                    action: null,
+                    retryCount: 0,
+                };
+                originRecords[entityId] = rec;
+                persistCurrent(scope.scopeKey);
+                notify('failed', rec, scope.scopeKey);
+                return {
+                    ok: false,
+                    phase: rec.phase,
+                    reason: rec.lastError.code,
+                    error: structuredClone(rec.lastError),
+                    record: structuredClone(rec),
+                };
+            }
+        }
+
+        const requestSpec = {
+            stage: 'opening',
+            segmentIndex,
+            maxSegments,
+            isFinalSegment,
+            playerText,
+            input: input || playerText,
+            turnPrompts,
+            markerId,
+            action: null,
+            retryCount: 0,
+        };
+        rec.retrySnapshot = structuredClone(requestSpec);
+        originRecords[entityId] = rec;
+        persistCurrent(scope.scopeKey);
+        notify('generating', rec, scope.scopeKey);
+
+        return executeGeneration({
+            scope,
+            originRecords,
+            rec,
+            requestSpec,
+            externalSignal: opts.signal || null,
+        });
+    }
+
+    async function openSegment(id, opts = {}) {
+        const scope = ensureLoaded();
+        const blocked = guardCorruptStorage();
+        if (blocked) return blocked;
+
+        const entityId = String(id || '').trim();
+        const rec = records[entityId];
+        if (!rec) {
+            return { ok: false, reason: 'record-not-found', message: `未找到运行记录：${entityId}` };
+        }
+        if (rec.phase !== SEGMENT_PHASES.SEGMENT_READY && rec.phase !== SEGMENT_PHASES.FORCE_RESOLVE_PENDING) {
+            return {
+                ok: false,
+                reason: 'segment-not-openable',
+                phase: rec.phase,
+                record: structuredClone(rec),
+            };
+        }
+
+        const seg = rec.segments[rec.segments.length - 1];
+        if (!seg || typeof seg.body !== 'string' || !seg.body.trim()) {
+            return {
+                ok: false,
+                reason: 'missing-segment-body',
+                phase: rec.phase,
+                record: structuredClone(rec),
+            };
+        }
+
+        if (seg.committed) {
+            rec.engaged = true;
+            if (rec.phase === SEGMENT_PHASES.SEGMENT_READY) {
+                rec.phase = SEGMENT_PHASES.VIEWING;
+            }
+            rec.updatedAt = nowMs();
+            persistCurrent(scope.scopeKey);
+            notify(rec.phase, rec, scope.scopeKey);
+            return {
+                ok: true,
+                alreadyCommitted: true,
+                phase: rec.phase,
+                segment: structuredClone(seg),
+                turnId: seg.turnId,
+                ordinal: seg.ordinal,
+                choices: structuredClone(rec.choices),
+                isConclusionSegment: rec.isConclusionSegment,
+                pendingResolution: structuredClone(rec.pendingResolution),
+                forceResolveRequired: rec.forceResolveRequired,
+                forceResolveDiagnostic: structuredClone(rec.forceResolveDiagnostic),
+                record: structuredClone(rec),
+            };
+        }
+
+        if (typeof commitSegment !== 'function') {
+            return { ok: false, reason: 'commit-segment-unavailable', message: '未注入 commitSegment 回调' };
+        }
+
+        const originRecords = records;
+        let commitRes;
+        try {
+            commitRes = await commitSegment({
+                kind: rec.kind,
+                id: rec.id,
+                segmentIndex: seg.segmentIndex,
+                input: opts.input != null ? String(opts.input) : seg.input,
+                body: seg.body,
+                markerId: opts.markerId || seg.markerId,
+                expectedSessionId: opts.expectedSessionId ?? seg.sessionId,
+                expectedBranchId: opts.expectedBranchId ?? seg.branchId,
+            });
+        } catch (err) {
+            rec.lastError = {
+                code: String(err?.code || 'commit-segment-failed'),
+                message: normalizeText(err?.message || String(err) || '接入段落失败', 240),
+                stage: 'commit',
+                segmentIndex: seg.segmentIndex,
+                at: nowMs(),
+            };
+            rec.updatedAt = nowMs();
+            persistMapToScope(scope.scopeKey, originRecords, true);
+            if (resolveScope().scopeKey === scope.scopeKey) notify('commit-failed', rec, scope.scopeKey);
+            return {
+                ok: false,
+                reason: 'commit-failed',
+                phase: rec.phase,
+                error: structuredClone(rec.lastError),
+                record: structuredClone(rec),
+            };
+        }
+
+        if (!commitRes || commitRes.ok === false) {
+            rec.lastError = {
+                code: String(commitRes?.code || commitRes?.reason || 'commit-segment-failed'),
+                message: normalizeText(commitRes?.message || '接入段落失败', 240),
+                stage: 'commit',
+                segmentIndex: seg.segmentIndex,
+                at: nowMs(),
+            };
+            rec.updatedAt = nowMs();
+            persistMapToScope(scope.scopeKey, originRecords, true);
+            if (resolveScope().scopeKey === scope.scopeKey) notify('commit-failed', rec, scope.scopeKey);
+            return {
+                ok: false,
+                reason: 'commit-failed',
+                phase: rec.phase,
+                error: structuredClone(rec.lastError),
+                record: structuredClone(rec),
+            };
+        }
+
+        seg.committed = true;
+        seg.turnId = commitRes.turnId ?? seg.turnId ?? null;
+        seg.ordinal = Number.isInteger(commitRes.ordinal) ? commitRes.ordinal : (seg.ordinal ?? null);
+        seg.committedAt = nowMs();
+
+        rec.engaged = true;
+        rec.lastError = null;
+        if (rec.phase === SEGMENT_PHASES.SEGMENT_READY) {
+            rec.phase = SEGMENT_PHASES.VIEWING;
+        }
+        rec.updatedAt = nowMs();
+        persistMapToScope(scope.scopeKey, originRecords, true);
+        if (resolveScope().scopeKey === scope.scopeKey) {
+            notify(rec.phase, rec, scope.scopeKey);
+        }
+
+        return {
+            ok: true,
+            phase: rec.phase,
+            segment: structuredClone(seg),
+            turnId: seg.turnId,
+            ordinal: seg.ordinal,
+            choices: structuredClone(rec.choices),
+            isConclusionSegment: rec.isConclusionSegment,
+            pendingResolution: structuredClone(rec.pendingResolution),
+            forceResolveRequired: rec.forceResolveRequired,
+            forceResolveDiagnostic: structuredClone(rec.forceResolveDiagnostic),
+            record: structuredClone(rec),
+        };
+    }
+
+    async function advanceWithAction(scope, rec, { stage, action, opts = {} }) {
+        if (typeof submitSegment !== 'function') {
+            return { ok: false, reason: 'submit-segment-unavailable', message: '未注入 submitSegment 回调' };
+        }
+        if (rec.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING || rec.segmentIndex >= rec.maxSegments) {
+            return {
+                ok: false,
+                reason: 'segment-limit-reached',
+                phase: rec.phase,
+                segmentIndex: rec.segmentIndex,
+                maxSegments: rec.maxSegments,
+                record: structuredClone(rec),
+            };
+        }
+        if (rec.phase !== SEGMENT_PHASES.VIEWING) {
+            return {
+                ok: false,
+                reason: 'invalid-phase-for-action',
+                phase: rec.phase,
+                record: structuredClone(rec),
+            };
+        }
+        if (rec.isConclusionSegment) {
+            return {
+                ok: false,
+                reason: 'segment-already-concluded',
+                phase: rec.phase,
+                record: structuredClone(rec),
+            };
+        }
+
+        const flightKey = `${scope.scopeKey}::${rec.id}`;
+        if (inFlight.has(flightKey)) {
+            return { ok: false, reason: 'generation-in-progress', phase: rec.phase, record: structuredClone(rec) };
+        }
+
+        const originRecords = records;
+        const nextSegmentIndex = rec.segmentIndex + 1;
+        const nextIsFinalSegment = nextSegmentIndex >= rec.maxSegments;
+
+        rec.engaged = true;
+        rec.phase = SEGMENT_PHASES.PROCESSING;
+        rec.segmentIndex = nextSegmentIndex;
+        rec.isFinalSegment = nextIsFinalSegment;
+        rec.pendingAction = structuredClone(action);
+        rec.lastError = null;
+        rec.updatedAt = nowMs();
+
+        let playerText = opts.playerText != null ? String(opts.playerText) : String(action.text || '');
+        let input = opts.input != null ? String(opts.input) : playerText;
+        let turnPrompts = cloneTurnPrompts(opts.turnPrompts);
+        let markerId = String(opts.markerId || makeDefaultMarkerId(rec.kind, rec.id, nextSegmentIndex));
+
+        // 在进入异步构词/生成前先落盘 processing 态与基础 retrySnapshot，确保中途刷新可诊断并恢复重试
+        rec.retrySnapshot = {
+            stage,
+            segmentIndex: nextSegmentIndex,
+            maxSegments: rec.maxSegments,
+            isFinalSegment: nextIsFinalSegment,
+            playerText,
+            input: input || playerText,
+            turnPrompts,
+            markerId,
+            action: structuredClone(action),
+            retryCount: 0,
+        };
+        persistCurrent(scope.scopeKey);
+        notify('processing', rec, scope.scopeKey);
+
+        if (typeof buildTurnRequest === 'function' && (opts.playerText == null || opts.turnPrompts == null)) {
+            try {
+                const built = await buildTurnRequest({
+                    kind: rec.kind,
+                    id: rec.id,
+                    stage,
+                    segmentIndex: nextSegmentIndex,
+                    maxSegments: rec.maxSegments,
+                    isFinalSegment: nextIsFinalSegment,
+                    action: structuredClone(action),
+                    record: structuredClone(rec),
+                });
+                if (built && typeof built === 'object') {
+                    if (opts.playerText == null && built.playerText != null) playerText = String(built.playerText);
+                    if (opts.input == null) {
+                        input = built.input != null ? String(built.input) : playerText;
+                    }
+                    if (opts.turnPrompts == null && Array.isArray(built.turnPrompts)) {
+                        turnPrompts = cloneTurnPrompts(built.turnPrompts);
+                    }
+                    if (!opts.markerId && built.markerId) markerId = String(built.markerId);
+                }
+            } catch (err) {
+                rec.phase = SEGMENT_PHASES.FAILED;
+                rec.lastError = {
+                    code: 'build-turn-request-failed',
+                    message: normalizeText(err?.message || String(err) || '构造下一段请求失败', 240),
+                    stage,
+                    segmentIndex: nextSegmentIndex,
+                    at: nowMs(),
+                };
+                rec.updatedAt = nowMs();
+                persistMapToScope(scope.scopeKey, originRecords, true);
+                if (resolveScope().scopeKey === scope.scopeKey) notify('failed', rec, scope.scopeKey);
+                return {
+                    ok: false,
+                    mode: stage === 'custom' ? 'custom' : 'advance',
+                    phase: rec.phase,
+                    reason: rec.lastError.code,
+                    error: structuredClone(rec.lastError),
+                    record: structuredClone(rec),
+                };
+            }
+        }
+
+        const requestSpec = {
+            stage,
+            segmentIndex: nextSegmentIndex,
+            maxSegments: rec.maxSegments,
+            isFinalSegment: nextIsFinalSegment,
+            playerText,
+            input: input || playerText,
+            turnPrompts,
+            markerId,
+            action: structuredClone(action),
+            retryCount: 0,
+        };
+        rec.retrySnapshot = structuredClone(requestSpec);
+        rec.phase = SEGMENT_PHASES.GENERATING;
+        rec.updatedAt = nowMs();
+        persistMapToScope(scope.scopeKey, originRecords, true);
+        if (resolveScope().scopeKey === scope.scopeKey) {
+            notify('generating', rec, scope.scopeKey);
+        }
+
+        const genRes = await executeGeneration({
+            scope,
+            originRecords,
+            rec,
+            requestSpec,
+            externalSignal: opts.signal || null,
+        });
+        return {
+            ...genRes,
+            mode: stage === 'custom' ? 'custom' : 'advance',
+        };
+    }
+
+    async function chooseOption(id, optionOrChoiceId, opts = {}) {
+        const scope = ensureLoaded();
+        const blocked = guardCorruptStorage();
+        if (blocked) return blocked;
+
+        const entityId = String(id || '').trim();
+        const rec = records[entityId];
+        if (!rec) {
+            return { ok: false, reason: 'record-not-found', message: `未找到运行记录：${entityId}` };
+        }
+
+        let option = null;
+        if (typeof optionOrChoiceId === 'string') {
+            option = rec.choices.find((c) => c && c.id === optionOrChoiceId) || null;
+        } else if (isPlainObject(optionOrChoiceId)) {
+            const matched = optionOrChoiceId.id
+                ? rec.choices.find((c) => c && c.id === optionOrChoiceId.id)
+                : null;
+            option = matched ? { ...matched, ...optionOrChoiceId } : { ...optionOrChoiceId };
+        }
+        if (!option) {
+            return { ok: false, reason: 'choice-not-found', message: '未找到匹配的选项' };
+        }
+
+        const optionType = option.type === 'advance' ? 'advance' : 'settle';
+
+        if (optionType === 'settle') {
+            if (rec.phase !== SEGMENT_PHASES.VIEWING && rec.phase !== SEGMENT_PHASES.FORCE_RESOLVE_PENDING) {
+                return {
+                    ok: false,
+                    reason: 'invalid-phase-for-settle',
+                    phase: rec.phase,
+                    record: structuredClone(rec),
+                };
+            }
+            const ts = nowMs();
+            const resolution = {
+                mode: 'preset-settle',
+                choiceId: String(option.id || 'choice_settle'),
+                label: normalizeText(option.label || '', 64),
+                desc: normalizeText(option.desc || '', 180),
+                presetOutcome: normalizeText(option.presetOutcome || '', 300),
+                presetEffectsSpec: normalizeText(option.presetEffectsSpec || '', 140),
+                effects: isPlainObject(option.effects) ? structuredClone(option.effects) : null,
+                cost: isPlainObject(option.cost) ? structuredClone(option.cost) : null,
+                rawChoice: structuredClone(option),
+                resolvedAt: ts,
+            };
+            rec.phase = SEGMENT_PHASES.RESOLVED;
+            rec.resolution = resolution;
+            rec.pendingAction = null;
+            rec.pendingResolution = null;
+            rec.lastError = null;
+            rec.retrySnapshot = null;
+            rec.forceResolveRequired = false;
+            rec.updatedAt = ts;
+            persistCurrent(scope.scopeKey);
+            notify('resolved', rec, scope.scopeKey);
+            return {
+                ok: true,
+                mode: 'settle',
+                phase: rec.phase,
+                resolution: structuredClone(resolution),
+                record: structuredClone(rec),
+            };
+        }
+
+        const actionText = buildAdvancePlayerText(option);
+        const action = {
+            kind: 'advance-choice',
+            choiceId: String(option.id || ''),
+            label: normalizeText(option.label || actionText, 64),
+            desc: normalizeText(option.desc || '', 180),
+            text: actionText,
+            summary: normalizeText(option.label || actionText, 48),
+        };
+        return advanceWithAction(scope, rec, {
+            stage: 'advance-choice',
+            action,
+            opts: isPlainObject(opts) ? opts : {},
+        });
+    }
+
+    async function submitCustomAction(id, text, opts = {}) {
+        const scope = ensureLoaded();
+        const blocked = guardCorruptStorage();
+        if (blocked) return blocked;
+
+        const entityId = String(id || '').trim();
+        const rec = records[entityId];
+        if (!rec) {
+            return { ok: false, reason: 'record-not-found', message: `未找到运行记录：${entityId}` };
+        }
+
+        const cleanInput = String(text ?? '').trim();
+        if (!cleanInput) {
+            return { ok: false, reason: 'empty-custom-action', message: '自定义行动内容不能为空' };
+        }
+
+        const action = {
+            kind: 'custom',
+            choiceId: 'custom',
+            label: normalizeText(cleanInput, 48),
+            desc: '',
+            text: cleanInput,
+            summary: normalizeText(cleanInput, 48),
+        };
+        return advanceWithAction(scope, rec, {
+            stage: 'custom',
+            action,
+            opts: isPlainObject(opts) ? opts : {},
+        });
+    }
+
+    function confirmResolution(id, extra = {}) {
+        const scope = ensureLoaded();
+        const blocked = guardCorruptStorage();
+        if (blocked) return blocked;
+
+        const entityId = String(id || '').trim();
+        const rec = records[entityId];
+        if (!rec) {
+            return { ok: false, reason: 'record-not-found', message: `未找到运行记录：${entityId}` };
+        }
+        const allowUnopened = Boolean(extra && extra.allowUnopened === true);
+        const phaseOk = rec.phase === SEGMENT_PHASES.VIEWING
+            || (allowUnopened && rec.phase === SEGMENT_PHASES.SEGMENT_READY);
+        if (!phaseOk || !rec.isConclusionSegment || !rec.pendingResolution) {
+            return {
+                ok: false,
+                reason: 'no-pending-conclusion',
+                phase: rec.phase,
+                record: structuredClone(rec),
+            };
+        }
+
+        const ts = nowMs();
+        const extraData = isPlainObject(extra) ? { ...extra } : {};
+        delete extraData.allowUnopened;
+        const resolution = {
+            mode: 'narrative-tag',
+            ...structuredClone(rec.pendingResolution),
+            ...extraData,
+            resolvedAt: ts,
+        };
+        rec.phase = SEGMENT_PHASES.RESOLVED;
+        rec.resolution = resolution;
+        rec.pendingResolution = null;
+        rec.pendingAction = null;
+        rec.lastError = null;
+        rec.retrySnapshot = null;
+        rec.updatedAt = ts;
+        persistCurrent(scope.scopeKey);
+        notify('resolved', rec, scope.scopeKey);
+        return {
+            ok: true,
+            phase: rec.phase,
+            resolution: structuredClone(resolution),
+            record: structuredClone(rec),
+        };
+    }
+
+    function forceResolve(id, resolutionInput = {}) {
+        const scope = ensureLoaded();
+        const blocked = guardCorruptStorage();
+        if (blocked) return blocked;
+
+        const entityId = String(id || '').trim();
+        const rec = records[entityId];
+        if (!rec) {
+            return { ok: false, reason: 'record-not-found', message: `未找到运行记录：${entityId}` };
+        }
+        if (rec.phase !== SEGMENT_PHASES.FORCE_RESOLVE_PENDING && rec.phase !== SEGMENT_PHASES.FAILED) {
+            return {
+                ok: false,
+                reason: 'invalid-phase-for-force-resolve',
+                phase: rec.phase,
+                record: structuredClone(rec),
+            };
+        }
+
+        const payload = isPlainObject(resolutionInput) ? resolutionInput : {};
+        const summary = normalizeText(payload.summary || '', 300);
+        const outcome = normalizeText(payload.outcome || '', 64);
+        if (!summary && !outcome) {
+            return {
+                ok: false,
+                reason: 'missing-force-resolution-payload',
+                message: '强制结案必须由调用方提供明确的 summary 或 outcome，禁止静默伪造结果',
+                record: structuredClone(rec),
+            };
+        }
+
+        const ts = nowMs();
+        const resolution = {
+            mode: 'force-resolved',
+            summary: summary || outcome,
+            outcome: outcome || 'force-resolved',
+            reason: normalizeText(payload.reason || rec.forceResolveDiagnostic?.code || 'force-resolved', 80),
+            effects: isPlainObject(payload.effects) ? structuredClone(payload.effects) : null,
+            diagnostic: rec.forceResolveDiagnostic ? structuredClone(rec.forceResolveDiagnostic) : null,
+            resolvedAt: ts,
+        };
+
+        rec.phase = SEGMENT_PHASES.RESOLVED;
+        rec.forceResolved = true;
+        rec.forceResolveRequired = false;
+        rec.resolution = resolution;
+        rec.pendingAction = null;
+        rec.pendingResolution = null;
+        rec.retrySnapshot = null;
+        rec.lastError = null;
+        rec.updatedAt = ts;
+        persistCurrent(scope.scopeKey);
+        notify('resolved', rec, scope.scopeKey);
+
+        return {
+            ok: true,
+            phase: rec.phase,
+            resolution: structuredClone(resolution),
+            record: structuredClone(rec),
+        };
+    }
+
+    async function retry(id, overrides = {}) {
+        const scope = ensureLoaded();
+        const blocked = guardCorruptStorage();
+        if (blocked) return blocked;
+
+        const entityId = String(id || '').trim();
+        const rec = records[entityId];
+        if (!rec) {
+            return { ok: false, reason: 'record-not-found', message: `未找到运行记录：${entityId}` };
+        }
+        if (rec.phase !== SEGMENT_PHASES.FAILED) {
+            return {
+                ok: false,
+                reason: 'record-not-failed',
+                phase: rec.phase,
+                record: structuredClone(rec),
+            };
+        }
+        if (!rec.retrySnapshot) {
+            return {
+                ok: false,
+                reason: 'missing-retry-snapshot',
+                phase: rec.phase,
+                record: structuredClone(rec),
+            };
+        }
+        if (typeof submitSegment !== 'function') {
+            return { ok: false, reason: 'submit-segment-unavailable', message: '未注入 submitSegment 回调' };
+        }
+
+        const flightKey = `${scope.scopeKey}::${rec.id}`;
+        if (inFlight.has(flightKey)) {
+            return { ok: false, reason: 'generation-in-progress', phase: rec.phase, record: structuredClone(rec) };
+        }
+
+        const ov = isPlainObject(overrides) ? overrides : {};
+        const snap = rec.retrySnapshot;
+        const nextRetryCount = (Number(snap.retryCount) || 0) + 1;
+        const baseMarker = String(snap.markerId || makeDefaultMarkerId(rec.kind, rec.id, snap.segmentIndex)).replace(/_r\d+$/, '');
+        const requestSpec = {
+            stage: snap.stage || (snap.segmentIndex <= 1 ? 'opening' : 'advance'),
+            segmentIndex: Number(snap.segmentIndex) || rec.segmentIndex,
+            maxSegments: rec.maxSegments,
+            isFinalSegment: (Number(snap.segmentIndex) || rec.segmentIndex) >= rec.maxSegments,
+            playerText: ov.playerText != null ? String(ov.playerText) : String(snap.playerText || ''),
+            input: ov.input != null ? String(ov.input) : String(snap.input || snap.playerText || ''),
+            turnPrompts: Array.isArray(ov.turnPrompts) ? cloneTurnPrompts(ov.turnPrompts) : cloneTurnPrompts(snap.turnPrompts),
+            markerId: ov.markerId ? String(ov.markerId) : `${baseMarker}_r${nextRetryCount}`,
+            action: snap.action ? structuredClone(snap.action) : null,
+            retryCount: nextRetryCount,
+        };
+
+        const originRecords = records;
+        rec.segmentIndex = requestSpec.segmentIndex;
+        rec.isFinalSegment = requestSpec.isFinalSegment;
+        rec.retrySnapshot = structuredClone(requestSpec);
+        rec.phase = SEGMENT_PHASES.GENERATING;
+        rec.lastError = null;
+        rec.updatedAt = nowMs();
+        persistCurrent(scope.scopeKey);
+        notify('generating', rec, scope.scopeKey);
+
+        return executeGeneration({
+            scope,
+            originRecords,
+            rec,
+            requestSpec,
+            externalSignal: ov.signal || null,
+        });
+    }
+
+    function abort(id) {
+        const scope = ensureLoaded();
+        const entityId = String(id || '').trim();
+        const flightKey = `${scope.scopeKey}::${entityId}`;
+        const flight = inFlight.get(flightKey);
+        if (!flight) return { ok: false, reason: 'not-in-flight' };
+        try { flight.controller.abort('user-aborted'); } catch { /* ignore */ }
+        return { ok: true, id: entityId };
+    }
+
+    function clearRecord(id) {
+        const scope = ensureLoaded();
+        const blocked = guardCorruptStorage();
+        if (blocked) return blocked;
+
+        const entityId = String(id || '').trim();
+        if (!records[entityId]) return { ok: false, reason: 'record-not-found' };
+        abort(entityId);
+        delete records[entityId];
+        persistCurrent(scope.scopeKey);
+        notify('cleared', null, scope.scopeKey);
+        return { ok: true, id: entityId };
+    }
+
+    function getState(id) {
+        ensureLoaded();
+        const entityId = String(id || '').trim();
+        if (!entityId) return null;
+        return records[entityId] ? structuredClone(records[entityId]) : null;
+    }
+
+    function listActive() {
+        ensureLoaded();
+        return Object.values(records)
+            .filter((rec) => rec && rec.phase !== SEGMENT_PHASES.RESOLVED && rec.phase !== SEGMENT_PHASES.IDLE)
+            .map((rec) => structuredClone(rec));
+    }
+
+    function listAll() {
+        ensureLoaded();
+        return Object.values(records).map((rec) => structuredClone(rec));
+    }
+
+    function isProtagonistLocked() {
+        ensureLoaded();
+        return Boolean(computeLockInfo(records));
+    }
+
+    function getProtagonistLockInfo() {
+        ensureLoaded();
+        return computeLockInfo(records);
+    }
+
+    function getLoadError() {
+        ensureLoaded();
+        return loadError ? structuredClone(loadError) : null;
+    }
+
+    function getStorageWriteError() {
+        return lastStorageWriteError ? structuredClone(lastStorageWriteError) : null;
+    }
+
+    function getStorageKey() {
+        const scope = resolveScope();
+        return storageKeyFor(scope.scopeKey);
+    }
+
+    function getSnapshot() {
+        const scope = ensureLoaded();
+        const lockInfo = computeLockInfo(records);
+        return {
+            scopeKey: scope.scopeKey,
+            storageKey: storageKeyFor(scope.scopeKey),
+            records: structuredClone(records),
+            protagonistLocked: Boolean(lockInfo),
+            lockInfo,
+            loadError: loadError ? structuredClone(loadError) : null,
+            storageWriteError: lastStorageWriteError ? structuredClone(lastStorageWriteError) : null,
+        };
+    }
+
+    function subscribe(fn) {
+        if (typeof fn !== 'function') return () => {};
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+    }
+
+    return {
+        start,
+        openSegment,
+        chooseOption,
+        submitCustomAction,
+        confirmResolution,
+        forceResolve,
+        retry,
+        abort,
+        clearRecord,
+        getState,
+        listActive,
+        listAll,
+        isProtagonistLocked,
+        getProtagonistLockInfo,
+        load,
+        getLoadError,
+        getStorageWriteError,
+        clearCorruptStorage,
+        setScope,
+        getStorageKey,
+        getSnapshot,
+        subscribe,
+    };
+}
