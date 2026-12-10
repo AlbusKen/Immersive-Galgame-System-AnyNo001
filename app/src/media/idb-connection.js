@@ -22,7 +22,7 @@ export function createIdbConnection(idb, name, version, upgrade, options = {}) {
                 ownerSignal.removeEventListener('abort', abort);
                 (ok ? resolve : reject)(value);
             };
-            const abort = () => finish(false, Object.assign(new Error('media-stopped'), { name: 'AbortError' }));
+            const abort = () => finish(false, Object.assign(new Error('media-stopped'), { name: 'AbortError', code: 'media-stopped' }));
             ownerSignal.addEventListener('abort', abort, { once: true });
             if (ownerSignal.aborted) { abort(); return; }
             timer = setTimeout(() => { try { options.onSlow?.({ database: name, phase: 'open' }); } catch {} }, openTimeout);
@@ -41,7 +41,7 @@ export function createIdbConnection(idb, name, version, upgrade, options = {}) {
                 catch (error) { failed(error); return; }
                 req.onupgradeneeded = event => { if (typeof upgrade === 'function') upgrade(req.result, req.transaction, event?.oldVersion || 0); };
                 req.onblocked = () => { try { options.onSlow?.({ database: name, phase: 'blocked' }); } catch {} };
-                req.onerror = () => failed(req.error || new Error(`${name} 打开失败`));
+                req.onerror = () => failed(req.error || Object.assign(new Error(`${name} 打开失败`), { code: 'idb-open-failed' }));
                 req.onsuccess = () => {
                     const db = req.result;
                     if (settled) { try { db.close(); } catch {} return; }
@@ -67,7 +67,7 @@ export function createIdbConnection(idb, name, version, upgrade, options = {}) {
         const timeout = Number(txOptions.timeoutMs) > 0 ? Number(txOptions.timeoutMs) : IDB_TX_TIMEOUT_MS;
         const attempt = open();
         const db = await attempt;
-        if (txOptions.signal?.aborted) throw Object.assign(new Error('media-stopped'), { name: 'AbortError' });
+        if (txOptions.signal?.aborted) throw Object.assign(new Error('media-stopped'), { name: 'AbortError', code: 'media-stopped' });
         return new Promise((resolve, reject) => {
             let tx;
             try { tx = db.transaction(storeNames, mode); } catch (error) {
@@ -83,8 +83,12 @@ export function createIdbConnection(idb, name, version, upgrade, options = {}) {
                 cleanup();
                 try { resolve(typeof out === 'function' ? out() : (out ? out.result : undefined)); } catch (error) { reject(error); }
             };
-            tx.onerror = () => { cleanup(); reject(tx.error || new Error(`${name} 读写失败`)); };
-            tx.onabort = () => { cleanup(); reject(tx.error || new Error(`${name} 读写被中止`)); };
+            tx.onerror = () => { cleanup(); reject(tx.error || Object.assign(new Error(`${name} 读写失败`), { code: 'idb-tx-failed' })); };
+            tx.onabort = () => {
+                cleanup();
+                if (txOptions.signal?.aborted) { reject(Object.assign(new Error('media-stopped'), { name: 'AbortError', code: 'media-stopped' })); return; }
+                reject(tx.error || Object.assign(new Error(`${name} 读写被中止`), { code: 'idb-tx-aborted' }));
+            };
             if (txOptions.signal?.aborted) abort();
         });
     }
@@ -106,7 +110,7 @@ export function createIdbConnection(idb, name, version, upgrade, options = {}) {
                 return { changed: true };
             },
         }); } finally { linked.release(); }
-        if (epoch !== generation || linked.signal?.aborted) throw new Error('media-stopped');
+        if (epoch !== generation || linked.signal?.aborted) throw Object.assign(new Error('media-stopped'), { name: 'AbortError', code: 'media-stopped' });
         return value;
     }
 

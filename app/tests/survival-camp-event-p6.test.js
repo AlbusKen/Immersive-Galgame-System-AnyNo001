@@ -1452,3 +1452,256 @@ test('P6a-4: unengaged event (engaged:false) keeps original 不管了 modal/acti
         dom.window.close();
     }
 });
+
+
+test('P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when camp panel was never opened) and shows no outcome modal', async () => {
+    const autoSegTurn = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: '我前往查看净水箱渗漏告警',
+        body: '[igs-scene:储水区|上午|阴]\n开篇。[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::查阀::查阀::查阀]',
+        createdAt: 2000,
+    };
+
+    const runCase = async (mode) => {
+        const { dom, win } = createFakeReaderDom();
+        const api = createP6aConsequenceHost({
+            npcId: null,
+            npcName: '',
+            extraTurns: mode === 'ignore' ? [autoSegTurn] : [],
+        });
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+        const igs = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            logicalSource,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+        try {
+            if (mode === 'ignore') {
+                await igs.openCampMain({ tab: 'build' });
+                const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+                campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
+                await new Promise((r) => setTimeout(r, 20));
+                campEl.querySelector('[data-camp-action="ignore-special-event"][data-event-id="ev_p6a_gate"]').click();
+                await new Promise((r) => setTimeout(r, 60));
+            } else {
+                // 不提前打开 campPanel（模拟刷新后直接停留在 IGS 阅读器里点放弃，此时 seenAutoResolvedEvents 仍为 null）
+                const p1 = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' } });
+                await new Promise((r) => setTimeout(r, 20));
+                api.concurrentCalls[0].resolve(autoSegTurn.body);
+                await p1;
+                await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+                win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+                await new Promise((r) => setTimeout(r, 30));
+                api.concurrentCalls[1].fail('llm-timeout', '超时');
+                await new Promise((r) => setTimeout(r, 40));
+                const res = await igs.abandonImmersiveCampEvent('ev_p6a_gate');
+                assert.equal(res.ok, true);
+                assert.equal(res.status, 'auto-resolved');
+            }
+            const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+            const toastEl = campEl?.querySelector('[data-camp-toast]');
+            return {
+                toastShow: toastEl?.getAttribute('data-show') || '',
+                toastTone: toastEl?.getAttribute('data-tone') || '',
+                toastText: toastEl?.textContent || '',
+                hasOutcomeModal: Boolean(campEl?.querySelector('[data-camp-event-outcome-modal]')),
+            };
+        } finally {
+            await igs.shutdown();
+            dom.window.close();
+        }
+    };
+
+    const ignoreFeedback = await runCase('ignore');
+    const abandonFeedback = await runCase('abandon');
+    assert.equal(ignoreFeedback.toastShow, '1');
+    assert.match(ignoreFeedback.toastText, /自主处置/);
+    assert.equal(ignoreFeedback.hasOutcomeModal, false);
+    assert.deepEqual(abandonFeedback, ignoreFeedback, '放弃触发 auto-resolved 时的 toast 反馈与无结果弹窗表现必须与「不管了」完全一致');
+});
+
+test('P6a-6: failed settleCampEventIgnore leaves processing/failed event recoverable via retryable abandon button (camp UI & HUD) without deadlock', async () => {
+    // Part A: processing 态首次放弃因 draftsStore.enqueueOp 失败 -> 在途生成作废、记录停在 processing，UI 仍可再次点「放弃」并顺利解锁
+    {
+        const { dom, win } = createFakeReaderDom();
+        const api = createP6aConsequenceHost();
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+
+        const realDraftsStore = createDraftsStore({ indexedDB: null });
+        let failOnce = true;
+        const flakyDraftsStore = {
+            ...realDraftsStore,
+            async enqueueOp(scope, op, meta) {
+                if (failOnce && op?.op === 'event-ignore') {
+                    failOnce = false;
+                    return { ok: false, reason: 'simulated-store-busy', message: '草稿写入暂时失败，请重试' };
+                }
+                return realDraftsStore.enqueueOp(scope, op, meta);
+            },
+        };
+
+        const igs = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            draftsStore: flakyDraftsStore,
+            logicalSource,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+
+        try {
+            await igs.openCampMain({ tab: 'build' });
+            const p1 = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' } });
+            await new Promise((r) => setTimeout(r, 20));
+            api.concurrentCalls[0].resolve(
+                '[igs-scene:储水区|上午|阴]\n段1。[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::查阀::查阀::查阀]',
+            );
+            await p1;
+
+            await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+            await new Promise((r) => setTimeout(r, 40));
+
+            const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+            const firstAbandonBtn = campEl.querySelector('[data-camp-event-status-bar="processing"] [data-camp-action="abandon-immersive-event"]');
+            assert.ok(firstAbandonBtn, 'processing status bar exposes abandon button');
+            firstAbandonBtn.click();
+            await new Promise((r) => setTimeout(r, 60));
+
+            // 首次结算失败：在途请求已作废，但运行器记录保留 processing 且未提前解锁
+            assert.equal(api.concurrentCalls[1].opts.signal?.aborted, true, 'in-flight generation aborted on first abandon attempt');
+            assert.ok(
+                ['processing', 'generating'].includes(igs.segmentRunner.getState('ev_p6a_gate')?.phase),
+                'record remains in processing/generating state after settlement failure',
+            );
+            assert.equal(igs.segmentRunner.getState('ev_p6a_gate')?.engaged, true);
+            assert.equal(igs.segmentRunner.isProtagonistLocked(), true, 'protagonist remains locked while settlement failed');
+
+            // 晚到结果必须被丢弃，不会把状态改乱
+            api.concurrentCalls[1].resolve('[igs-scene:储水区|上午|阴]\n晚到段落。[surv:event-resolve|ev_p6a_gate|settled|晚到结案]');
+            await new Promise((r) => setTimeout(r, 40));
+            assert.ok(
+                ['processing', 'generating'].includes(igs.segmentRunner.getState('ev_p6a_gate')?.phase),
+                'late discarded result must not mutate processing/generating phase',
+            );
+
+            // UI 状态栏与事件详情弹窗均仍提供可点击的「放弃」按钮，不会卡死
+            const secondAbandonBtn = campEl.querySelector('[data-camp-event-status-bar="processing"] [data-camp-action="abandon-immersive-event"]');
+            assert.ok(secondAbandonBtn, 'abandon button remains visible in processing status bar after settlement failure');
+            campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
+            await new Promise((r) => setTimeout(r, 20));
+            const modalAbandonBtn = campEl.querySelector('[data-camp-event-modal="1"] [data-camp-action="abandon-immersive-event"]');
+            assert.ok(modalAbandonBtn, 'event detail modal also exposes abandon button while stuck in processing');
+
+            // 第二次点击「放弃」-> 结算成功、清理记录并解锁主角
+            modalAbandonBtn.click();
+            await new Promise((r) => setTimeout(r, 60));
+            assert.equal(igs.segmentRunner.getState('ev_p6a_gate'), null);
+            assert.equal(igs.segmentRunner.isProtagonistLocked(), false);
+            const afterView = await igs.replayCampWithDrafts({ force: true });
+            assert.equal(afterView.preview.events.byId.ev_p6a_gate.status, 'ignored');
+        } finally {
+            await igs.shutdown();
+            dom.window.close();
+        }
+    }
+
+    // Part B: 阅读器 HUD force-resolve-pending 停靠栏点击放弃遇到结算失败 -> 停靠栏恢复显示且可再次点击放弃/强制结案
+    {
+        const { dom, win } = createFakeReaderDom();
+        const api = createP6aConsequenceHost();
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+
+        const realDraftsStore = createDraftsStore({ indexedDB: null });
+        let failOnce = true;
+        const flakyDraftsStore = {
+            ...realDraftsStore,
+            async enqueueOp(scope, op, meta) {
+                if (failOnce && op?.op === 'event-ignore') {
+                    failOnce = false;
+                    return { ok: false, reason: 'hud-settle-failed', message: 'HUD 放弃结算失败' };
+                }
+                return realDraftsStore.enqueueOp(scope, op, meta);
+            },
+        };
+
+        const customRunner = createImmersiveSegmentRunner({
+            maxSegmentsByKind: { 'camp-event': 2, expedition: 10 },
+            submitSegment: async ({ playerText, signal }) => api.submitZeroLayerConcurrent(playerText, { previewOnly: true, signal }),
+            commitSegment: async ({ input, body, markerId }) => api.commitZeroLayerPreparedTurn({ input, body, markerId }),
+        });
+
+        const igs = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            segmentRunner: customRunner,
+            draftsStore: flakyDraftsStore,
+            logicalSource,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+
+        try {
+            const p1 = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' } });
+            await new Promise((r) => setTimeout(r, 20));
+            api.concurrentCalls[0].resolve(
+                '[igs-scene:储水区|上午|阴]\n段1。[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::查阀::查阀::查阀]',
+            );
+            await p1;
+            await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+            await new Promise((r) => setTimeout(r, 30));
+            api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::再查::再查::再查]');
+            await new Promise((r) => setTimeout(r, 50));
+
+            assert.equal(customRunner.getState('ev_p6a_gate')?.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
+            await igs.openImmersiveCampEvent('continue', 'ev_p6a_gate');
+            const hudAbandon1 = win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="abandon-event"]`);
+            assert.ok(hudAbandon1, 'HUD force-resolve-pending dock exposes abandon-event');
+            hudAbandon1.click();
+            await new Promise((r) => setTimeout(r, 60));
+
+            // 结算失败后 HUD 停靠栏必须恢复显示「放弃」与「强制结案」
+            const hudAbandon2 = win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="abandon-event"]`);
+            const hudForce = win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="force-resolve-event"]`);
+            assert.ok(hudAbandon2 && hudForce, 'HUD dock restores abandon and force-resolve buttons on settlement failure');
+
+            // 再次点击放弃 -> 成功解锁
+            hudAbandon2.click();
+            await new Promise((r) => setTimeout(r, 60));
+            assert.equal(customRunner.getState('ev_p6a_gate'), null);
+            assert.equal(customRunner.isProtagonistLocked(), false);
+        } finally {
+            await igs.shutdown();
+            dom.window.close();
+        }
+    }
+});

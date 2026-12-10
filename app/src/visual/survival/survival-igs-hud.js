@@ -1791,10 +1791,20 @@ export function createSurvivalIgsHud({
             return;
         }
         if (action === 'abandon-event') {
-            const fn = eventStageOverlay?.onAbandon;
+            const prevOverlay = eventStageOverlay;
+            const fn = prevOverlay?.onAbandon;
             eventStageOverlay = null;
             render();
-            if (typeof fn === 'function') await fn();
+            if (typeof fn === 'function') {
+                const res = await fn();
+                if (res && res.ok === false) {
+                    if (!eventStageOverlay && prevOverlay) {
+                        eventStageOverlay = prevOverlay;
+                        render();
+                    }
+                    try { global?.toastr?.error?.(res.message || '放弃结算失败，请重试', '放弃失败'); } catch { /* ignore */ }
+                }
+            }
             return;
         }
         if (action === 'retry-prologue') {

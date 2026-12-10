@@ -62,8 +62,9 @@ export function generateSurvivalBgManifest({
     const entries = collectSurvivalBgManifestEntries(assetsDir);
     const content = formatSurvivalBgManifestModule(entries);
     if (checkOnly) {
+        const normalize = (text) => String(text || '').replace(/\r\n/g, '\n');
         const current = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : '';
-        return { ok: current === content, entries, content, manifestPath };
+        return { ok: normalize(current) === normalize(content), entries, content, manifestPath };
     }
     fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
     fs.writeFileSync(manifestPath, content, 'utf8');

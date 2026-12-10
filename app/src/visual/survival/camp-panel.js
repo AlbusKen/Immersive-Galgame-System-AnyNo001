@@ -1908,6 +1908,7 @@ export function createCampPanel({
     let lastView = null;
     let stickyReplayOptions = {};
     let toastTimer = null;
+    let activeToast = null; // { message, tone } — 跨 renderCurrentView 重绘保留当前提示，避免 refresh/render 瞬间抹掉 toast
     let offSource = null;
     let offDrafts = null;
     let refreshSeq = 0;
@@ -2247,16 +2248,19 @@ export function createCampPanel({
     }
 
     function showToast(message, tone = 'info') {
-        if (!root) return;
-        const el = root.querySelector('[data-camp-toast]');
-        if (!el) return;
-        el.textContent = String(message || '');
-        el.setAttribute('data-tone', tone);
-        el.setAttribute('data-show', '1');
+        activeToast = { message: String(message || ''), tone: String(tone || 'info') };
+        const el = root ? root.querySelector('[data-camp-toast]') : null;
+        if (el) {
+            el.textContent = activeToast.message;
+            el.setAttribute('data-tone', activeToast.tone);
+            el.setAttribute('data-show', '1');
+        }
         if (toastTimer != null) clearTimeout(toastTimer);
         toastTimer = setTimeout(() => {
             toastTimer = null;
-            if (el) el.setAttribute('data-show', '0');
+            activeToast = null;
+            const liveEl = root ? root.querySelector('[data-camp-toast]') : null;
+            if (liveEl) liveEl.setAttribute('data-show', '0');
         }, 2400);
         toastTimer?.unref?.();
     }
@@ -4220,6 +4224,13 @@ export function createCampPanel({
                             : '已放弃当前事件（等同于「不管了」，无人接手致营地局势生变，主角行动已解锁）',
                         'info',
                     );
+                } else if (settleRes?.enqueued && !settleRes?.duplicate && settleRes?.status === 'auto-resolved') {
+                    const evAfter = settleRes.event || settleRes.eventBefore || evBefore || null;
+                    const ar = evAfter?.autoResolution || null;
+                    const tip = ar
+                        ? `${ar.actorName}（${(ar.actorTraits || []).join('·')}）自主处置「${evAfter.badgeLabel || evAfter.title}」：${ar.outcomeLabel}`
+                        : '已放弃当前事件（已由同伴接手处置，主角行动已解锁）';
+                    showToast(tip, ar?.tier === 'mishap' ? 'bad' : 'info');
                 } else if (settleRes?.status !== 'auto-resolved') {
                     showToast('已放弃当前事件进度，主角行动已解锁', 'info');
                 }
@@ -10820,7 +10831,7 @@ export function createCampPanel({
             ${deathFarewellModalHtml}
             ${gameOverModalHtml}
 
-            <div class="igs-camp-toast" data-camp-toast data-show="0"></div>
+            <div class="igs-camp-toast" data-camp-toast data-tone="${escapeHtml(activeToast?.tone || 'info')}" data-show="${activeToast ? '1' : '0'}">${escapeHtml(activeToast?.message || '')}</div>
           </div>
         `;
 
@@ -11194,6 +11205,7 @@ export function createCampPanel({
         try { doc()?.documentElement?.removeAttribute?.('data-camp-panel-open'); } catch { /* ignore */ }
         camp3d.destroy();
         if (toastTimer != null) clearTimeout(toastTimer);
+        activeToast = null;
         if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } }
         if (typeof offDrafts === 'function') { try { offDrafts(); } catch { /* ignore */ } }
         if (typeof offDirector === 'function') { try { offDirector(); } catch { /* ignore */ } }

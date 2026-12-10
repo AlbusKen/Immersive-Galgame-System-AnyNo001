@@ -2453,6 +2453,13 @@ export function bootstrapIGS(options = {}) {
                     ? '已放弃当前事件（等同于「改日再聊」，主角行动已解锁）'
                     : '已放弃当前事件（等同于「不管了」，无人接手致营地局势生变，主角行动已解锁）';
                 try { campPanel?.showToast?.(tip, 'info'); } catch { /* ignore */ }
+            } else if (settleRes.enqueued && settleRes.status === 'auto-resolved') {
+                const evAfter = settleRes.event || settleRes.eventBefore || null;
+                const ar = evAfter?.autoResolution || null;
+                const tip = ar
+                    ? `${ar.actorName}（${(ar.actorTraits || []).join('·')}）自主处置「${evAfter.badgeLabel || evAfter.title}」：${ar.outcomeLabel}`
+                    : '已放弃当前事件（已由同伴接手处置，主角行动已解锁）';
+                try { campPanel?.showToast?.(tip, ar?.tier === 'mishap' ? 'bad' : 'info'); } catch { /* ignore */ }
             } else if (!recBefore && settleRes.alreadySettled) {
                 // 重复放弃且已结算：幂等静默
             } else if (settleRes.status !== 'auto-resolved') {

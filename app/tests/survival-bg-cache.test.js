@@ -889,3 +889,99 @@ test('window pagehide/unload aborts in-flight fetches and revokes all blob URLs'
     assert.deepEqual(aborted, [manifest[1].url]);
     assert.deepEqual(env.revokedBlobs, [blob0]);
 });
+
+
+test('isRecoverableStorageError narrows fallback to storage errors only and rethrows generic DOMException or logic errors', async () => {
+    const manifest = makeTestManifest(2);
+
+    const makeOpenErrorIdb = (err) => ({
+        open() {
+            const req = {};
+            queueMicrotask(() => {
+                req.error = err;
+                req.onerror?.();
+            });
+            return req;
+        },
+    });
+
+    // 1. 泛化 DOMException（非具体存储错误名）不得被吞掉
+    {
+        const env = makeFakeGlobal({
+            indexedDB: makeOpenErrorIdb(Object.assign(new Error('unrelated dom failure'), { name: 'DOMException' })),
+            fetchImpl: async () => makeBlobResponse('x'),
+        });
+        const cache = createSurvivalBgCache(env.globalObj, { manifest });
+        await assert.rejects(() => cache.resolveDetailed(manifest[0].url), /unrelated dom failure/);
+        cache.destroy();
+    }
+
+    // 2. 消息含 idb / indexeddb / quota 的逻辑错误不得被当成存储错误吞掉
+    for (const logicErr of [
+        new TypeError('bad idb payload shape'),
+        new Error('indexeddb helper assertion failed'),
+        new Error('invalid quota parameter'),
+    ]) {
+        const env = makeFakeGlobal({
+            indexedDB: makeOpenErrorIdb(logicErr),
+            fetchImpl: async () => makeBlobResponse('x'),
+        });
+        const cache = createSurvivalBgCache(env.globalObj, { manifest });
+        await assert.rejects(() => cache.resolveDetailed(manifest[0].url), new RegExp(logicErr.message));
+        cache.destroy();
+    }
+
+    // 3. idb-connection 无 req.error 时抛出的明确 code（idb-open-failed）仍可正常回退
+    {
+        const env = makeFakeGlobal({
+            indexedDB: makeOpenErrorIdb(null),
+            fetchImpl: async () => makeBlobResponse('x'),
+        });
+        const cache = createSurvivalBgCache(env.globalObj, { manifest });
+        const res = await cache.resolveDetailed(manifest[0].url);
+        assert.equal(res.ok, false);
+        assert.equal(res.source, 'idb-unavailable');
+        assert.ok(env.debugLogs.some((line) => line.includes('idb-open-fallback')));
+        cache.destroy();
+    }
+});
+
+test('hydrateImage writes to IDB without swapping already-loaded original img, but still swaps reused img holding another blob', async () => {
+    const manifest = makeTestManifest(2);
+    const env = makeFakeGlobal({
+        fetchImpl: async (url) => makeBlobResponse(`bytes:${url}`),
+    });
+    const cache = createSurvivalBgCache(env.globalObj, { manifest });
+
+    // 原图已加载完成 -> 跳过替换 src，但确保写入 IDB 缓存
+    const imgOriginalLoaded = env.doc.createElement('img');
+    imgOriginalLoaded.setAttribute('src', manifest[0].url);
+    imgOriginalLoaded.setAttribute(SURVIVAL_BG_SRC_ATTR, manifest[0].url);
+    Object.defineProperty(imgOriginalLoaded, 'complete', { value: true });
+    Object.defineProperty(imgOriginalLoaded, 'naturalWidth', { value: 1280 });
+    env.doc.body.appendChild(imgOriginalLoaded);
+
+    const resLoaded = await cache.hydrateImage(imgOriginalLoaded);
+    assert.equal(resLoaded.ok, true);
+    assert.equal(resLoaded.replaced, false);
+    assert.equal(resLoaded.reason, 'already-loaded');
+    assert.equal(imgOriginalLoaded.getAttribute('src'), manifest[0].url);
+    const usage = await cache.getUsage();
+    assert.equal(usage.count, 1, 'already-loaded original image must still be persisted into IDB');
+
+    // 复用 img 元素持有上一张图的已加载 blob URL -> 必须切换为目标图的 blob URL
+    const imgReusedLoaded = env.doc.createElement('img');
+    imgReusedLoaded.setAttribute('src', cache.peek(manifest[0].url));
+    imgReusedLoaded.setAttribute(SURVIVAL_BG_SRC_ATTR, manifest[1].url);
+    Object.defineProperty(imgReusedLoaded, 'complete', { value: true });
+    Object.defineProperty(imgReusedLoaded, 'naturalWidth', { value: 1280 });
+    env.doc.body.appendChild(imgReusedLoaded);
+
+    const resReused = await cache.hydrateImage(imgReusedLoaded);
+    assert.equal(resReused.ok, true);
+    assert.equal(resReused.replaced, true);
+    assert.equal(resReused.reason, 'hydrated');
+    assert.equal(imgReusedLoaded.src, cache.peek(manifest[1].url));
+
+    cache.destroy();
+});

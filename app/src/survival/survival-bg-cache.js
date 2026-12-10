@@ -15,6 +15,7 @@ export const SURVIVAL_BG_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const SURVIVAL_BG_FILE_RE = /(?:^|\/)survival-bg\/([^/?#]+\.webp)(?:[?#]|$)/i;
 const STORAGE_ERROR_NAMES = new Set([
     'QuotaExceededError',
+    'NS_ERROR_DOM_QUOTA_REACHED',
     'SecurityError',
     'InvalidStateError',
     'UnknownError',
@@ -25,7 +26,13 @@ const STORAGE_ERROR_NAMES = new Set([
     'TransactionInactiveError',
     'ConstraintError',
     'ReadOnlyError',
-    'DOMException',
+]);
+const STORAGE_ERROR_CODES = new Set([
+    'idb-unavailable',
+    'idb-open-failed',
+    'idb-tx-failed',
+    'idb-tx-aborted',
+    'media-stopped',
 ]);
 const FATAL_IDB_ERROR_NAMES = new Set([
     'SecurityError',
@@ -55,9 +62,11 @@ function isRecoverableStorageError(error) {
     if (!error) return false;
     const name = String(error.name || '');
     if (STORAGE_ERROR_NAMES.has(name)) return true;
-    if (error.code === 'idb-unavailable') return true;
-    const msg = String(error.message || '');
-    return /media-stopped|打开失败|读写失败|被中止|quota|indexeddb|idb/i.test(msg);
+    if (isQuotaExceededError(error)) return true;
+    const code = typeof error.code === 'string' ? error.code : '';
+    if (code && STORAGE_ERROR_CODES.has(code)) return true;
+    if (error.message === 'media-stopped') return true;
+    return false;
 }
 
 function isQuotaExceededError(error) {
@@ -65,8 +74,7 @@ function isQuotaExceededError(error) {
     const name = String(error.name || '');
     if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
     if (error.code === 22 || error.code === 1014) return true;
-    const msg = String(error.message || '');
-    return /quota/i.test(msg);
+    return false;
 }
 
 export function buildSurvivalBgCacheKey(file, hash) {
@@ -739,8 +747,10 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
         if (imgEl.getAttribute?.(SURVIVAL_BG_SRC_ATTR) !== logicalUrl) {
             return { ok: false, replaced: false, source: result.source, reason: 'src-mismatch' };
         }
+        const liveSrc = String(imgEl.getAttribute?.('src') || imgEl.src || '').trim();
+        const holdingOtherBlob = liveSrc.startsWith('blob:') && liveSrc !== result.url;
         // 原图已完成显示则不再替换为 blob，避免二次闪烁（但缓存已经写入）。
-        if (imgEl.complete === true && Number(imgEl.naturalWidth) > 0) {
+        if (!holdingOtherBlob && imgEl.complete === true && Number(imgEl.naturalWidth) > 0) {
             return { ok: true, replaced: false, source: result.source, reason: 'already-loaded' };
         }
         imgEl.src = result.url;
