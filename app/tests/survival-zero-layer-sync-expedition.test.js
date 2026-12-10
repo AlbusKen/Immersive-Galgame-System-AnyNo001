@@ -1,7 +1,7 @@
 // OPT2 回归测试（T02/T13/T08/T16/T17/R25）：
 // 1. T02-IGS：原生输入变换注册/注销、自动打包 <surv-turn>、防重复打包、未发布不清草稿、发布命中后原子清草稿且保留并发新草稿；
 // 2. T13/P74：零层 pending 战斗奖励卡立即可见于卡组页并标注「待同步」，权威账本不被污染，发布后自动去重且消除待同步标记；
-// 3. T08-IGS：camp-event-runner 预生成重试上限（3次）+ 指数退避 + 切回合/手动重置；bootstrap 遇 persist-unknown 单飞只读 recoverZeroLayer({ abandonUnpublished: false })；
+// 3. T08-IGS：bootstrap 预生成失败止损（failed 态不自动重发 + 切回合/强制重置）；遇 persist-unknown 单飞只读 recoverZeroLayer({ abandonUnpublished: false })；
 // 4. T16：zero-layer-host-adapter 稳定返回最新逻辑楼层解决 no-message；onOpenReader 失败不误关营地；后台探险失败暴露重试与本地结算降级按钮；
 // 5. T17 & R25：紧急撤回二次确认；撤回/受挫/安全返营纪要区分文案；正常返营物资清单准确写入。
 
@@ -10,7 +10,6 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
 import { bootstrapIGS } from '../src/core/bootstrap-survival.js';
-import { createCampEventRunner } from '../src/survival/camp-event-runner.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { createTurnJournalTables } from '../src/survival/turn-journal-tables.js';
@@ -364,48 +363,18 @@ test('T13/P74: zero-layer pending combat loot card appears immediately in deck p
     panel.close();
 });
 
-test('T08-IGS: camp-event-runner enforces exponential backoff and 3-retry cap; bootstrap triggers single-flight read-only recoverZeroLayer({ abandonUnpublished: false }) on persist-unknown', async () => {
-    // Part A: camp-event-runner 退避与 3 次上限
-    let fakeNow = 100000;
-    const runner = createCampEventRunner({
-        storage: null,
-        pregenMaxRetries: 3,
-        pregenRetryBaseMs: 15000,
-        now: () => fakeNow,
-    });
-    runner.beginPregenerate({ linkedEventId: 'ev_1', title: '水井异响' });
-    const f1 = runner.markPregenerateFailed('ev_1', { reason: 'timeout', error: '超时1', turnId: 't-1' });
-    assert.equal(f1.retryCount, 1);
-    assert.equal(f1.exhausted, false);
-    assert.equal(runner.canPregenerate('ev_1', { turnId: 't-1' }).reason, 'pregen-cooldown');
-
-    fakeNow += 15001;
-    assert.equal(runner.canPregenerate('ev_1', { turnId: 't-1' }).ok, true);
-    runner.beginPregenerate({ linkedEventId: 'ev_1', title: '水井异响' });
-    const f2 = runner.markPregenerateFailed('ev_1', { reason: 'timeout', error: '超时2', turnId: 't-1' });
-    assert.equal(f2.retryCount, 2);
-    assert.equal(f2.backoffMs, 30000);
-    assert.equal(runner.canPregenerate('ev_1', { turnId: 't-1' }).reason, 'pregen-cooldown');
-
-    fakeNow += 30001;
-    runner.beginPregenerate({ linkedEventId: 'ev_1', title: '水井异响' });
-    const f3 = runner.markPregenerateFailed('ev_1', { reason: 'timeout', error: '超时3', turnId: 't-1' });
-    assert.equal(f3.retryCount, 3);
-    assert.equal(f3.exhausted, true);
-    assert.equal(runner.getEventState('ev_1')?.phase, 'error');
-    assert.equal(runner.canPregenerate('ev_1', { turnId: 't-1' }).reason, 'pregen-retry-exhausted');
-
-    // 切回合自动重置
-    assert.equal(runner.canPregenerate('ev_1', { turnId: 't-2' }).ok, true);
-
-    // Part B: bootstrap 遇 persist-unknown 单飞调用 recoverZeroLayer({ abandonUnpublished: false })
+test('T08-IGS: pregenerateImmersiveCampEvent stops silent retry on failed record; bootstrap triggers single-flight read-only recoverZeroLayer({ abandonUnpublished: false }) on persist-unknown', async () => {
     const dom = new JSDOM('<!doctype html><html><body><div id="chat"></div></body></html>', { url: 'https://example.test/' });
     const win = dom.window;
     let concurrentCalls = 0;
+    let failMode = 'timeout';
     const api = createFakeAcuZeroLayerApi({
         initialTurns: [makeStartTurn()],
         onConcurrent: async () => {
             concurrentCalls += 1;
+            if (failMode === 'timeout') {
+                return { ok: false, code: 'timeout', message: '超时' };
+            }
             const err = new Error('零层保存结果未知（persist-unknown）');
             err.code = 'persist-unknown';
             throw err;
@@ -431,7 +400,17 @@ test('T08-IGS: camp-event-runner enforces exponential backoff and 3-retry cap; b
     });
 
     try {
-        // 并发触发两个不同 linkedEvent 的预生成同时命中 persist-unknown -> 仅单飞一次只读恢复
+        // Part A: 常规失败后 segmentRunner 停在 failed 态，后续非强制预生成绝不静默重发后端请求
+        const fail1 = await igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_t08_fail', title: '水井异响' }, stageOnly: true });
+        assert.equal(fail1.ok, false);
+        assert.equal(concurrentCalls, 1);
+        const fail2 = await igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_t08_fail', title: '水井异响' }, stageOnly: true });
+        assert.equal(fail2.ok, false);
+        assert.equal(fail2.reason, 'event-pregen-failed');
+        assert.equal(concurrentCalls, 1, 'failed pregeneration must NOT auto-retry without explicit force/retry');
+
+        // Part B: 并发触发两个不同 linkedEvent 的预生成同时命中 persist-unknown -> 仅单飞一次只读恢复并暂停后续预生成
+        failMode = 'persist-unknown';
         const [r1, r2] = await Promise.all([
             igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_pu_1', title: '异响A' }, stageOnly: true }),
             igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_pu_2', title: '异响B' }, stageOnly: true }),

@@ -6,7 +6,7 @@ import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
 import { getCampUnlockStatus } from '../src/survival/camp-engine.js';
 import { createSurvivalIgsHud } from '../src/visual/survival/survival-igs-hud.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
-import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
+import { parseEventChoicesTag, replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { DEFAULT_REALTIME_DAY_MS } from '../src/survival/world-clock-sync.js';
 import { computeGameClock24h, computeSyncedRealtimeAdvance } from '../src/survival/realtime-clock-engine.js';
 import {
@@ -20,11 +20,10 @@ import { createDraftsStore, draftScopeKey } from '../src/survival/turn-journal/d
 import { compactPendingDraftOps, createTurnComposer } from '../src/survival/turn-composer.js';
 import {
     buildImmersiveEventOpeningPrompt,
-    createCampEventRunner,
     extractOutcomeNarrativeExcerpt,
-    parseImmersiveEventOpening,
     resolvePresetChoicePayload,
 } from '../src/survival/camp-event-runner.js';
+import { createImmersiveSegmentRunner } from '../src/survival/immersive-segment-runner.js';
 import { applyEventResolveOp, rollDailySpecialEvent } from '../src/survival/camp-events.js';
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { createCampEventDirector } from '../src/survival/camp-event-director.js';
@@ -706,46 +705,60 @@ test('Serialized DB concurrency: atomic drafts-store locking + priority turn-com
     assert.equal(resBusy.ok, true, 'queued submit resumes automatically once zero-layer returns to published');
 });
 
-test('Pre-generated event instant IGS entry & unified protagonist event-handle movement lock', () => {
+test('Pre-generated event instant IGS entry & unified protagonist event-handle movement lock', async () => {
     const mem = new Map();
     const storage = {
         getItem: (k) => mem.get(k) ?? null,
         setItem: (k, v) => mem.set(k, String(v)),
     };
-    const runner = createCampEventRunner({
+    let resolveOpening = null;
+    let resolveOutcome = null;
+    const runner = createImmersiveSegmentRunner({
         storage,
         getScopeKey: () => 'sess_ev|main',
+        submitSegment: async ({ segmentIndex }) => {
+            if (segmentIndex === 1) {
+                return new Promise((resolve) => { resolveOpening = resolve; });
+            }
+            return new Promise((resolve) => { resolveOutcome = resolve; });
+        },
+        commitSegment: async ({ segmentIndex }) => ({
+            ok: true,
+            turnId: segmentIndex === 1 ? 't_open_9' : 't_out_10',
+            ordinal: segmentIndex === 1 ? 9 : 10,
+        }),
     });
 
-    // 1. 后台按 linkedEventId 预生成开篇完成后，立即通过 getEventState 查询到 opening-ready，并支持 0ms 激活秒进 IGS
-    const started = runner.beginPregenerate({
-        linkedEventId: 'ev_raider_01',
-        day: 5,
+    // 1. 后台预生成开篇完成后，通过 getState 查询到 segment-ready（未锁定主角），openSegment 即时接入 IGS 并锁定主角
+    const pregenP = runner.start('camp-event', 'ev_raider_01', {
+        pregenerate: true,
         title: '铁锈帮侦察兵试探',
         badgeLabel: '铁锈帮试探',
-        xPct: 68,
-        yPct: 44,
+        playerText: '查看铁锈帮侦察兵试探',
+        meta: { linkedEventId: 'ev_raider_01', day: 5, xPct: 68, yPct: 44 },
     });
-    assert.equal(runner.getEventState('ev_raider_01').phase, 'pregenerating');
+    assert.equal(runner.getState('ev_raider_01').phase, 'generating');
+    assert.equal(runner.isProtagonistLocked(), false, 'background pregen must not lock protagonist');
 
-    runner.markOpeningReady({
-        eventId: started.eventId,
-        linkedEventId: 'ev_raider_01',
-        turnId: 't_open_9',
-        ordinal: 9,
-        bodyText: '[igs-scene:旧砖窖营火|黄昏|风沙]',
+    resolveOpening({
+        ok: true,
+        body: '[igs-scene:旧砖窖营火|黄昏|风沙]\n[surv:event-choices|铁锈帮侦察兵试探|铁锈帮试探|advance::拆穿对方虚张声势::当面质问斥候::我拆穿对方虚张声势|settle::鸣枪示警::逼退探子::探子被鸣枪惊退。::士气+1]',
+        sessionId: 'sess_ev',
+        branchId: 'main',
     });
-    const ready = runner.getEventState('ev_raider_01');
-    assert.equal(ready.phase, 'opening-ready');
-    assert.equal(ready.openingOrdinal, 9);
+    await pregenP;
+    const ready = runner.getState('ev_raider_01');
+    assert.equal(ready.phase, 'segment-ready');
+    assert.equal(runner.isProtagonistLocked(), false);
 
-    const activated = runner.activateLinkedEvent('ev_raider_01');
-    assert.equal(activated.linkedEventId, 'ev_raider_01');
-    assert.equal(runner.getState().openingOrdinal, 9);
+    const opened = await runner.openSegment('ev_raider_01');
+    assert.equal(opened.ok, true);
+    assert.equal(opened.ordinal, 9);
+    assert.equal(runner.isProtagonistLocked(), true, 'protagonist must be locked once engaged in camp event');
 
-    // 2. 提交选项后进入 processing 阶段：isProtagonistBusy 立刻变 true，同时漫游控制器在 event-handle 阶段锁死主角移动
-    runner.beginProcessingOutcome({ choiceText: '拆穿对方虚张声势' });
-    assert.equal(runner.isProtagonistBusy(), true, 'protagonist must be locked while event outcome is processing');
+    // 2. 提交自定义推进后继续保持主角锁定，同时漫游控制器在 event-handle 阶段锁死主角移动
+    const advP = runner.submitCustomAction('ev_raider_01', '拆穿对方虚张声势');
+    assert.equal(runner.isProtagonistLocked(), true, 'protagonist must remain locked while event outcome is generating');
 
     const cfg = buildSampleSurvivalConfig();
     const st = replayJournal([
@@ -772,9 +785,18 @@ test('Pre-generated event instant IGS entry & unified protagonist event-handle m
     assert.equal(ctrl.moveLeadTo(25, 65).ok, false, 'protagonist cannot wander while handling event');
     assert.equal(ctrl.moveLeadTo(25, 65).reason, 'busy');
 
-    // 3. 结算就绪并释放后，主角解除锁定
-    runner.markOutcomeReady({ turnId: 't_out_10', ordinal: 10, bodyText: '侦察兵被你当场震慑退走。' });
-    assert.equal(runner.isProtagonistBusy(), false);
+    // 3. 终段结案确认并释放任务后，主角解除锁定
+    resolveOutcome({
+        ok: true,
+        body: '侦察兵被你当场震慑退走。[surv:event-resolve|ev_raider_01|侦察兵退走]',
+        sessionId: 'sess_ev',
+        branchId: 'main',
+    });
+    await advP;
+    assert.equal(runner.isProtagonistLocked(), true, 'protagonist stays locked until conclusion is viewed and confirmed');
+    await runner.openSegment('ev_raider_01');
+    runner.confirmResolution('ev_raider_01');
+    assert.equal(runner.isProtagonistLocked(), false);
     ctrl.releaseTask('im_proc_ev1');
     assert.equal(ctrl.moveLeadTo(25, 65).ok, true, 'protagonist regains movement control once event completes');
     ctrl.destroy();
@@ -1170,57 +1192,57 @@ test('Ahead-of-time pool previewOnly staging, preferReady deployment, and dedupl
     assert.equal(peeked.length, 2, 'peekReadyEvents returns both upcoming pool events');
     assert.equal(director.getStatus(state).poolCount, 2, 'peekReadyEvents must not consume pool');
 
-    // 2. 用 stageOnly + staged(previewOnly) 提前缓存第 2 条事件的完整 IGS 开篇：绝不占位 current，刷新持久化后仍就绪
+    // 2. 用 immersive-segment-runner 的 pregenerate: true 提前缓存第 2 条事件的完整 IGS 开篇：绝不锁定主角，刷新持久化后仍就绪
     const runnerMem = new Map();
     const runnerStorage = {
         getItem: (k) => runnerMem.get(k) ?? null,
         setItem: (k, v) => runnerMem.set(k, String(v)),
         removeItem: (k) => runnerMem.delete(k),
     };
-    const runner = createCampEventRunner({ storage: runnerStorage, getScopeKey: () => 'sess_pool|main' });
+    const makePoolRunner = () => createImmersiveSegmentRunner({
+        storage: runnerStorage,
+        getScopeKey: () => 'sess_pool|main',
+        submitSegment: async () => ({
+            ok: true,
+            body: '[igs-scene:旧砖窖|黄昏|风沙]\n门框上的血印还未干透。\n[surv:event-choices|门框外的血手印|帆布血印|advance::持械追查::带武器顺迹查探::我带武器顺迹查探|settle::加固门栓::先守稳内院防线::外门插销重新夯实。::士气+1]',
+            sessionId: 'sess_pool',
+            branchId: 'main',
+        }),
+        commitSegment: async () => ({ ok: true, turnId: 'turn_7', ordinal: 7 }),
+    });
+    const runner = makePoolRunner();
     const targetEv = peeked[1];
-    const started = runner.beginPregenerate({
-        linkedEventId: targetEv.id,
-        stageOnly: true,
-        day: 1,
+    const startRes = await runner.start('camp-event', targetEv.id, {
+        pregenerate: true,
         title: targetEv.title,
         badgeLabel: targetEv.badgeLabel,
+        playerText: '[营地沉浸事件·开篇预生成]',
+        meta: { linkedEventId: targetEv.id, day: 1 },
     });
-    assert.equal(runner.getState(), null, 'stageOnly pregen must not pop phantom current pin before deployment');
-    runner.markOpeningReady({
-        eventId: started.eventId,
-        linkedEventId: targetEv.id,
-        staged: true,
-        openingInput: '[营地沉浸事件·开篇预生成]',
-        openingBody: '[igs-scene:旧砖窖|黄昏|风沙]\n门框上的血印还未干透。\n[surv:event-choices|门框外的血手印|帆布血印|持械追查::带武器顺迹查探|加固门栓::先守稳内院防线]',
-        expectedSessionId: 'sess_pool',
-        expectedBranchId: 'main',
-        bodyText: '[igs-scene:旧砖窖|黄昏|风沙]\n门框上的血印还未干透。\n[surv:event-choices|门框外的血手印|帆布血印|持械追查::带武器顺迹查探|加固门栓::先守稳内院防线]',
-    });
-    assert.equal(runner.getState(), null, 'staged opening stays off current until player opens it');
-    assert.equal(runner.isOpeningReady(targetEv.id), true, 'isOpeningReady recognizes staged previewOnly openings');
+    assert.equal(startRes.ok, true);
+    assert.equal(runner.isProtagonistLocked(), false, 'pregenerated opening stays unengaged until player opens it');
+    assert.equal(runner.getState(targetEv.id)?.phase, 'segment-ready');
 
-    // 模拟刷新页面重建 runner，验证 staged 缓存跨刷新留存
-    const reloadedRunner = createCampEventRunner({ storage: runnerStorage, getScopeKey: () => 'sess_pool|main' });
-    assert.equal(reloadedRunner.isOpeningReady(targetEv.id), true, 'staged opening survives reload');
-    const stagedState = reloadedRunner.getEventState(targetEv.id);
-    assert.equal(stagedState.staged, true);
+    // 模拟刷新页面重建 runner，验证 segment-ready 缓存跨刷新留存
+    const reloadedRunner = makePoolRunner();
+    const stagedState = reloadedRunner.getState(targetEv.id);
+    assert.equal(stagedState?.phase, 'segment-ready', 'pregenerated opening survives reload');
+    assert.equal(stagedState.segments[0]?.committed, false);
     assert.equal(stagedState.choices.length, 2);
 
     // 3. consumeReadyEvent 传入 preferFn 时优先投放已完成预生成的事件（实现出现即秒进！）
-    const deployed = director.consumeReadyEvent(state, (ev) => reloadedRunner.isOpeningReady(ev.id));
+    const deployed = director.consumeReadyEvent(state, (ev) => reloadedRunner.getState(ev.id)?.phase === 'segment-ready');
     assert.equal(deployed.id, targetEv.id, 'consumeReadyEvent prioritizes already-pregenerated pool event');
 
-    // 4. 地图渲染去重：同一事件即使同时挂在 specialEvents 和 immersiveEvent，也只渲染 1 个气泡且显示「⚡ ... · 秒进」
+    // 4. 地图渲染去重：同一事件即使同时挂在 specialEvents 和 immersiveEvent，也只渲染 1 个气泡且显示「⚡ ...」
     const activeEv = { ...deployed, status: 'active', xPct: 50, yPct: 44 };
-    const activated = reloadedRunner.activateLinkedEvent(targetEv.id);
     const mapHtml = renderRingMapHtml({
         camp: state.camp,
         config: cfg,
         survivors: state.survivors,
         clock: state.clock,
         specialEvents: [activeEv],
-        immersiveEvent: activated,
+        immersiveEvent: stagedState,
         eventStatesById: { [targetEv.id]: stagedState },
         viewMode: 'oil',
     });
@@ -1231,17 +1253,13 @@ test('Ahead-of-time pool previewOnly staging, preferReady deployment, and dedupl
     assert.equal(mapHtml.includes('秒进'), false, 'camp map must stay free of meta jargon like 秒进');
     assert.equal(mapHtml.includes('<svg'), false, 'zero inline SVG in camp map');
 
-    // 5. 玩家点击秒进回写入链后 markOpeningCommitted 清除临时 body 并锁定真实 ordinal
-    const committed = reloadedRunner.markOpeningCommitted({
-        eventId: activated.eventId,
-        linkedEventId: targetEv.id,
-        turnId: 'turn_7',
-        ordinal: 7,
-    });
-    assert.equal(committed.staged, false);
-    assert.equal(committed.openingOrdinal, 7);
-    assert.equal(committed.openingBody, '');
-    assert.equal(reloadedRunner.isOpeningReady(targetEv.id), true);
+    // 5. 玩家点击秒进回写入链后 openSegment 标记已接入并锁定真实 ordinal
+    const opened = await reloadedRunner.openSegment(targetEv.id);
+    assert.equal(opened.ok, true);
+    assert.equal(opened.phase, 'viewing');
+    assert.equal(opened.segment.committed, true);
+    assert.equal(opened.ordinal, 7);
+    assert.equal(reloadedRunner.getState(targetEv.id)?.phase, 'viewing');
 });
 
 test('Established prologue camp never re-locks if sole companion dies, and IGS event choice dock renders on embedded->web transition', async () => {
@@ -1318,21 +1336,18 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
         assert.ok(String(ch.outcomeText || '').trim().length >= 16, `static template choice ${ch.id} must have rich pre-authored outcomeText`);
     }
 
-    // 1. 开篇预生提示词携带既有预选项，parseImmersiveEventOpening 完整解析 4 段预制结果且不截断 >96 字说明
+    // 1. 开篇预生提示词携带既有预选项，parseEventChoicesTag 完整解析 4 段预制结果且不截断 >96 字说明
     const openingPrompt = buildImmersiveEventOpeningPrompt({ state, config: cfg, linkedEvent: ev });
     assert.match(openingPrompt, /本事件既有预选项/, 'opening prompt forwards linkedEvent preset choices');
     const longDesc = '凭已确认的踩点情报，断掉旧铁丝网的锈口做反打工工事，把废铁磨成尖桩埋进网外枯草（耗废铁3），趁对方站在闸口注意力全在谈判时先废掉他们的观察位，再回头谈价；这是唯一能真正削弱这趟踩点的机会，绝不能半途而废。';
     assert.ok(longDesc.length > 100, 'fixture itself exceeds old 96-char limit');
-    const parsed = parseImmersiveEventOpening(
-        `[igs-scene:北侧闸口|黄昏|阴天]\n铁桶敲响。\n[surv:event-choices|${ev.title}|${ev.badgeLabel}|${ev.choices[0].label}::${longDesc}::你当场拍板压住阵脚，对方见势不妙狼狈撤退，营地防线士气大振。::废铁+3,士气+4|情报反制伏击::借情报先手设伏::尖桩瞬间刺穿潜伏斥候退路，对方仓皇逃窜并丢下补给箱。::废铁-2,士气+3,威胁-4]`,
-        { fallbackTitle: ev.title, linkedChoices: ev.choices },
+    const parsed = parseEventChoicesTag(
+        `[igs-scene:北侧闸口|黄昏|阴天]\n铁桶敲响。\n[surv:event-choices|${ev.title}|${ev.badgeLabel}|settle::${ev.choices[0].label}::${longDesc}::你当场拍板压住阵脚，对方见势不妙狼狈撤退，营地防线士气大振。::废铁+3,士气+4|settle::情报反制伏击::借情报先手设伏::尖桩瞬间刺穿潜伏斥候退路，对方仓皇逃窜并丢下补给箱。::废铁-2,士气+3,威胁-4]`,
     );
     assert.equal(parsed.choices.length, 2);
-    assert.equal(parsed.choices[0].linkedChoiceId, ev.choices[0].id, 'matches linkedEvent preset choice by label');
     assert.ok(parsed.choices[0].desc.length > 100, 'desc > 96 chars is no longer prematurely clipped');
     assert.match(parsed.choices[0].presetOutcome, /当场拍板压住阵脚/, 'parses pre-authored presetOutcome');
     assert.equal(parsed.choices[1].intelAdvantage, true, 'detects intel advantage option');
-    assert.equal(parsed.choices[1].effects?.raidWeaken, 4, 'parses presetEffectsSpec raidWeaken');
 
     // 2. 匹配关联预选项与内联 IGS 预选项（含旧缓存无 presetOutcome 选项）均可 0ms 确定性走 event-resolve 结算
     const resolvedLinked = resolvePresetChoicePayload({
@@ -1343,6 +1358,13 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     });
     assert.equal(resolvedLinked.matchedLinkedChoiceId, ev.choices[0].id);
     assert.match(resolvedLinked.outcomeText, /当场拍板压住阵脚/);
+    const resolvedAdvantage = resolvePresetChoicePayload({
+        event: { title: ev.title, linkedEventId: ev.id },
+        action: parsed.choices[1],
+        linkedEvent: ev,
+        campResources: state.camp.resources,
+    });
+    assert.equal(resolvedAdvantage.effects?.raidWeaken, 4, 'parses presetEffectsSpec raidWeaken');
 
     const legacyCachedAction = {
         kind: 'choice',
@@ -1471,7 +1493,16 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     dom.window.document.querySelector('#igs-overlay #igs-survival-event-dock-slot [data-sh-action="pick-event-choice"]')?.click();
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(hudSubmittedChoice?.kind, 'choice');
-    assert.equal(hudSubmittedChoice?.linkedChoiceId, ev.choices[0].id);
+    assert.equal(hudSubmittedChoice?.label, ev.choices[0].label);
+    assert.equal(
+        resolvePresetChoicePayload({
+            event: { title: activeEv.title, linkedEventId: activeEv.id },
+            action: hudSubmittedChoice,
+            linkedEvent: ev,
+            campResources: state.camp.resources,
+        }).matchedLinkedChoiceId,
+        ev.choices[0].id,
+    );
     assert.match(hudSubmittedChoice?.presetOutcome || '', /当场拍板压住阵脚/);
 
     hud.showOutcomeModal({
@@ -1487,15 +1518,32 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     assert.match(hudModal.textContent, /动态推演落定/);
     hud.destroy();
 
-    // 5. 多事件状态隔离（绝不把旧事件残留为 processing 串台）
+    // 5. 多事件状态隔离（多条营地事件并发/切换状态互不串台）
     const memMap = new Map();
     const isoStorage = { getItem: (k) => (memMap.has(k) ? memMap.get(k) : null), setItem: (k, v) => memMap.set(k, String(v)), removeItem: (k) => memMap.delete(k) };
-    const isoRunner = createCampEventRunner({ storage: isoStorage, getScopeKey: () => 'iso|main' });
-    isoRunner.beginPregenerate({ linkedEventId: 'ev_1', stageOnly: true, title: '板车来客' });
-    isoRunner.markOpeningReady({ linkedEventId: 'ev_1', staged: true, openingBody: '[igs-scene:门口]\n来了。[surv:event-choices|板车来客|板车来客|迎接::说明::结果]' });
-    isoRunner.beginCustomProcessingForEvent({ linkedEvent: { id: 'ev_1', title: '板车来客' }, action: { text: '测试1' } });
-    isoRunner.markOutcomeError({ eventId: isoRunner.getState().eventId, error: '中断' });
-    isoRunner.beginCustomProcessingForEvent({ linkedEvent: { id: 'ev_2', title: '粉笔未干' }, action: { text: '测试2' } });
-    assert.equal(isoRunner.getEventState('ev_1')?.phase, 'opening-ready', 'switching to ev_2 must NOT leave ev_1 stuck in processing');
-    assert.equal(isoRunner.getEventState('ev_2')?.phase, 'processing');
+    let resolveEv2 = null;
+    const isoRunner = createImmersiveSegmentRunner({
+        storage: isoStorage,
+        getScopeKey: () => 'iso|main',
+        submitSegment: async ({ id }) => {
+            if (id === 'ev_1') {
+                return {
+                    ok: true,
+                    body: '[igs-scene:门口]\n来了。[surv:event-choices|板车来客|板车来客|settle::迎接::说明::结果::士气+1]',
+                    sessionId: 'iso',
+                    branchId: 'main',
+                };
+            }
+            return new Promise((resolve) => { resolveEv2 = resolve; });
+        },
+        commitSegment: async () => ({ ok: true, turnId: 't_iso', ordinal: 2 }),
+    });
+    await isoRunner.start('camp-event', 'ev_1', { pregenerate: true, title: '板车来客', playerText: '板车来客' });
+    const ev2P = isoRunner.start('camp-event', 'ev_2', { title: '粉笔未干', playerText: '粉笔未干' });
+    assert.equal(isoRunner.getState('ev_1')?.phase, 'segment-ready', 'starting ev_2 must NOT contaminate ev_1 segment-ready state');
+    assert.equal(isoRunner.getState('ev_2')?.phase, 'generating');
+    resolveEv2({ ok: false, code: 'interrupted', message: '中断' });
+    await ev2P;
+    assert.equal(isoRunner.getState('ev_1')?.phase, 'segment-ready', 'ev_2 failure must NOT contaminate ev_1');
+    assert.equal(isoRunner.getState('ev_2')?.phase, 'failed');
 });

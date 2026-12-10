@@ -21,10 +21,12 @@ import {
 } from '../src/survival/tactical-check-engine.js';
 import { buildSurvivalCombatSetup } from '../src/survival/survival-combat-session.js';
 import {
-    createCampEventRunner,
     extractOutcomeSettlementLines,
-    parseImmersiveEventOpening,
 } from '../src/survival/camp-event-runner.js';
+import {
+    createImmersiveSegmentRunner,
+    parseSegmentOutcome,
+} from '../src/survival/immersive-segment-runner.js';
 import { stripThinkBlocksForReader } from '../src/survival/logical-message-view.js';
 import { renderRingMapHtml } from '../src/visual/survival/camp-panel-map.js';
 import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
@@ -301,15 +303,13 @@ test('M1-4 tactical-check & combat depth: prepared advantage injects 0-cost trum
     assert.ok(dmgState.camp.lots['lot-1a'].durability < 60, '溃防必须真实扣损建筑耐久');
 });
 
-test('M1-5 camp-event-runner: full two-phase IGS event lifecycle, choice/settlement parsing, tag stripping, and reload retry preservation', () => {
+test('M1-5 immersive-segment-runner: multi-segment IGS event lifecycle, choice/settlement parsing, tag stripping, and reload retry preservation', async () => {
     const storage = createMemStorage();
-    const runner = createCampEventRunner({ storage, getScopeKey: () => 's1|main' });
-
     const openingBody = [
         '[igs-scene:旧砖窑药棚|夜晚|微雨]',
         '[igs-char:老陶|愤怒|这盒抗生素是我冒死从高速服务区背回来的！]',
         '[igs-char:许蘅|冷静|可伤员已经高烧三十九度了，再不给药明天就没命了。]',
-        '[surv:event-choices|药箱前的争执|药箱争执|按伤势优先分药::先救重伤员并给老陶补记功劳|平分并封存暗格::各自留一半，由营长统一看管]',
+        '[surv:event-choices|药箱前的争执|药箱争执|advance::按伤势优先分药::先救重伤员并给老陶补记功劳::我先救重伤员再补记功劳|settle::平分并封存暗格::各自留一半，由营长统一看管::两人各退一步，药箱封存暗格。::士气+1]',
     ].join('\n');
 
     // 阅读器展示文本必须剥离 [surv:event-choices] 与 [surv:clue] 标签，绝不裸露给玩家
@@ -317,44 +317,84 @@ test('M1-5 camp-event-runner: full two-phase IGS event lifecycle, choice/settlem
     assert.equal(displayOpening.includes('[surv:event-choices'), false);
     assert.ok(displayOpening.includes('这盒抗生素'));
 
-    const parsed = parseImmersiveEventOpening(openingBody);
+    const parsed = parseSegmentOutcome(openingBody, { kind: 'camp-event', id: 'ev_1' });
+    assert.equal(parsed.concluded, false);
     assert.equal(parsed.title, '药箱前的争执');
     assert.equal(parsed.badgeLabel, '药箱争执');
     assert.equal(parsed.choices.length, 2);
 
-    // 阶段 0 -> 1 -> 3 -> 页面刷新恢复错误重试 -> 4 -> 5
-    const s0 = runner.beginPregenerate({ eventId: 'ev_1', day: 18, npcName: '老陶' });
-    assert.equal(s0.phase, 'pregenerating');
-    assert.equal(runner.isProtagonistBusy(), false);
-
-    const s1 = runner.markOpeningReady({ eventId: 'ev_1', turnId: 'turn_18', ordinal: 18, bodyText: openingBody });
-    assert.equal(s1.phase, 'opening-ready');
-    assert.equal(s1.openingOrdinal, 18);
-    assert.equal(s1.choices.length, 2);
-
-    const s3 = runner.beginProcessingOutcome({
-        eventId: 'ev_1',
-        action: { kind: 'custom', text: '把抗生素锁进砖窑暗格，由我当面配发两剂先救人' },
-    });
-    assert.equal(s3.phase, 'processing');
-    assert.equal(runner.isProtagonistBusy(), true);
-
-    // 模拟刷新页面后重新加载状态机：processing 自动变为 error 且保留玩家自定义输入以便一键重试
-    const reloaded = createCampEventRunner({ storage, getScopeKey: () => 's1|main' });
-    assert.equal(reloaded.getState().phase, 'error');
-    assert.ok(reloaded.getState().chosenAction.text.includes('砖窑暗格'));
-
-    const outcomeBody = '经你果断拍板，两人总算平息下来。[surv:favor|许蘅|上升|公正救人][surv:morale|+3|稳住秩序][surv:clue|igs-event|老陶顺口提起高速口有尸群聚拢|老陶]';
+    let submitCount = 0;
+    let holdSecondSegment = null;
+    const outcomeBody = '经你果断拍板，两人总算平息下来。[surv:favor|许蘅|上升|公正救人][surv:morale|+3|稳住秩序][surv:clue|igs-event|老陶顺口提起高速口有尸群聚拢|老陶][surv:event-resolve|ev_1|药箱风波平息]';
     const settleLines = extractOutcomeSettlementLines(outcomeBody);
     assert.equal(settleLines.length, 3);
     assert.ok(settleLines.some((l) => l.kind === 'clue'));
 
-    const s4 = reloaded.markOutcomeReady({ eventId: 'ev_1', turnId: 'turn_19', ordinal: 19, bodyText: outcomeBody });
-    assert.equal(s4.phase, 'outcome-ready');
-    assert.equal(s4.outcomeOrdinal, 19);
+    const makeRunner = () => createImmersiveSegmentRunner({
+        storage,
+        getScopeKey: () => 's1|main',
+        submitSegment: async ({ segmentIndex }) => {
+            submitCount += 1;
+            if (segmentIndex === 1) {
+                return { ok: true, body: openingBody, sessionId: 's1', branchId: 'main' };
+            }
+            if (submitCount === 2) {
+                return new Promise((resolve) => { holdSecondSegment = resolve; });
+            }
+            return { ok: true, body: outcomeBody, sessionId: 's1', branchId: 'main' };
+        },
+        commitSegment: async ({ segmentIndex }) => ({
+            ok: true,
+            turnId: `turn_${17 + segmentIndex}`,
+            ordinal: 17 + segmentIndex,
+        }),
+    });
 
-    reloaded.completeEvent('ev_1');
-    assert.equal(reloaded.getState(), null);
+    const runner = makeRunner();
+    const s1 = await runner.start('camp-event', 'ev_1', {
+        pregenerate: true,
+        playerText: '查看药棚争执',
+        meta: { day: 18, npcName: '老陶' },
+    });
+    assert.equal(s1.ok, true);
+    assert.equal(s1.phase, 'segment-ready');
+    assert.equal(runner.isProtagonistLocked(), false);
+    assert.equal(s1.choices.length, 2);
+
+    const opened = await runner.openSegment('ev_1');
+    assert.equal(opened.ok, true);
+    assert.equal(opened.phase, 'viewing');
+    assert.equal(opened.ordinal, 18);
+    assert.equal(runner.isProtagonistLocked(), true);
+
+    // 发起自定义推进并在途中断，模拟刷新页面后重新加载状态机：自动转为 failed 且保留玩家自定义输入以便显式重试
+    const pendingCustom = runner.submitCustomAction('ev_1', '把抗生素锁进砖窑暗格，由我当面配发两剂先救人');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(runner.getState('ev_1').phase, 'generating');
+    assert.equal(runner.isProtagonistLocked(), true);
+
+    const reloaded = makeRunner();
+    assert.equal(reloaded.getState('ev_1').phase, 'failed');
+    assert.ok(reloaded.getState('ev_1').retrySnapshot.action.text.includes('砖窑暗格'));
+    assert.equal(reloaded.isProtagonistLocked(), true);
+
+    const retried = await reloaded.retry('ev_1');
+    assert.equal(retried.ok, true);
+    assert.equal(retried.phase, 'segment-ready');
+    assert.equal(retried.isConclusionSegment, true);
+
+    const openedOutcome = await reloaded.openSegment('ev_1');
+    assert.equal(openedOutcome.ok, true);
+    assert.equal(openedOutcome.ordinal, 19);
+
+    const done = reloaded.confirmResolution('ev_1');
+    assert.equal(done.ok, true);
+    assert.equal(reloaded.getState('ev_1').phase, 'resolved');
+    assert.equal(reloaded.isProtagonistLocked(), false);
+
+    // 释放挂起的旧 Promise 防止未决句柄残留
+    if (holdSecondSegment) holdSecondSegment({ ok: false, code: 'aborted' });
+    await pendingCustom;
 });
 
 test('M1-6 Oil vs Desk strict functional separation & parallax removal: Desk hides roamers/events, Oil shows them, zero micro-parallax button', () => {

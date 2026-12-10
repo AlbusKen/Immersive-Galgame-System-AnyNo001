@@ -2299,27 +2299,6 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-craft-tag {
   font-size: 11px; color: ${COPPER_LIGHT};
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choices {
-  display: flex; flex-direction: column; gap: 8px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
-  padding: 10px 12px; text-align: left;
-    border-radius: 6px;
-  background: rgba(17, 24, 32, 0.92); color: ${BONE}; cursor: pointer;
-  transition: background 0.14s ease, transform 0.12s ease;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn:hover:not(:disabled) {
-   
-  background: rgba(27, 36, 48, 0.95); transform: translateY(-1px);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-title {
-  font-size: 13px; font-weight: 700; color: ${BONE};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-desc {
-  font-size: 11.5px; color: ${MUTED}; line-height: 1.4;
-}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-story {
   font-size: 13.5px; line-height: 1.72; color: #dee5ee;
   padding: 12px 13px;
@@ -2327,12 +2306,6 @@ export const CAMP_PANEL_CSS = `
   
   background: rgba(14, 20, 28, 0.82);
   white-space: pre-wrap;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-outcome-card {
-  padding: 14px; display: flex; flex-direction: column; gap: 10px;
-  
-  
-  background: rgba(18, 28, 22, 0.86);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-outcome-modal {
   width: min(540px, 94vw);
@@ -4194,7 +4167,6 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chr-card,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-report-card,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-incident-card,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-outcome-card,
 #${CAMP_PANEL_ROOT_ID} .igs-oil-crew-card,
 #${CAMP_PANEL_ROOT_ID} .igs-threat-card,
 #${CAMP_PANEL_ROOT_ID} .igs-threat-strip,
@@ -5734,7 +5706,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   padding-top: 16px;
 }
 
-/* ====== 特殊事件抉择弹窗：纯暗岩磨砂玻璃选项卡片、剧情导语与行动底栏 ====== */
+/* ====== 特殊事件弹窗：剧情导语与行动底栏 ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-body {
   gap: 12px;
 }
@@ -5748,69 +5720,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   border: 1px solid rgba(232, 214, 184, 0.10);
   border-left: 2px solid rgba(232, 214, 184, 0.42);
   white-space: pre-wrap;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choices {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  width: 100%;
-  padding: 11px 13px;
-  text-align: left;
-  border-radius: 6px;
-  font-family: ${FONT_SANS};
-  letter-spacing: 0.02em;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(232, 214, 184, 0.14);
-  color: #eef4fc;
-  cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 248, 232, 0.06);
-  text-shadow: none;
-  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(232, 214, 184, 0.42);
-  color: #ffffff;
-  transform: translateY(-1px);
-  box-shadow:
-    0 8px 20px rgba(0, 0, 0, 0.36),
-    0 0 14px rgba(232, 214, 184, 0.14),
-    inset 0 1px 0 rgba(255, 248, 232, 0.14);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-btn:disabled {
-  opacity: 0.46;
-  cursor: not-allowed;
-  transform: none;
-  background: rgba(14, 18, 24, 0.42);
-  border-color: rgba(232, 214, 184, 0.08);
-  box-shadow: none;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  width: 100%;
-  font-size: 13px;
-  font-weight: 700;
-  color: #f0f5fc;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-choice-desc {
-  font-size: 11.5px;
-  color: #aab7c8;
-  line-height: 1.48;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-event-custom-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 2px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-foot {
   display: flex;
