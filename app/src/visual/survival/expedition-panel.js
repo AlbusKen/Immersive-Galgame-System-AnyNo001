@@ -64,6 +64,7 @@ export function createExpeditionPanel({
     draftsStore = null,
     explorationStatus = null,
     getExpeditionRuntime = null,
+    getProtagonistBusyLock = null,
     onRetryBackgroundExpeditionTurn = null,
     onFallbackSettleExpedition = null,
     onOpenReader = null,
@@ -124,6 +125,16 @@ export function createExpeditionPanel({
             const res = await draftsStore.enqueueOp(lastView.scope, op, { source: 'expedition-panel' });
             await refresh();
             return res;
+        }
+
+        // 主角亲征：先检查主角锁（营地事件进行中 / 待继续观看 / 失败待处理 / 设施使用中一律禁止亲征）
+        if (typeof getProtagonistBusyLock === 'function') {
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            if (busyLock) {
+                actionNotice = busyLock.message || '主角当前正忙于营地事务，暂无法亲征出发。';
+                render();
+                return { ok: false, reason: 'protagonist-locked', lock: busyLock, message: actionNotice };
+            }
         }
 
         // 主角亲征：打包所有待提交建设 ops + expedition-depart op 走酒馆零层异步生成流
@@ -342,6 +353,9 @@ export function createExpeditionPanel({
         `;
         }).join('');
 
+        const leadBusyLock = typeof getProtagonistBusyLock === 'function'
+            ? getProtagonistBusyLock(lastView?.preview)
+            : null;
         const destCards = destinations.map((d) => {
             const ringNum = Number(d.ring) || 1;
             const ringLabel = ringNum === 1 ? '近郊 R1' : (ringNum === 2 ? '中环 R2' : '禁区 R3');
@@ -357,7 +371,7 @@ export function createExpeditionPanel({
             </div>
             <div class="igs-exp-meta">${escapeHtml(d.description || '荒原搜刮点')}${traitsText ? ` · [${escapeHtml(traitsText)}]` : ''} · 探索度 ${progress}%${d.firstExploreBonusAvailable ? ' · ✨首探富矿 ×1.4' : ''}</div>
             <div class="igs-exp-actions">
-              <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${isExploring ? 'disabled' : ''}>亲征探索</button>
+              <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${(isExploring || leadBusyLock) ? 'disabled' : ''}${leadBusyLock ? ` title="${escapeHtml(leadBusyLock.message || '主角忙碌中')}"` : ''}>${leadBusyLock ? '主角忙碌中' : '亲征探索'}</button>
               <button type="button" class="igs-exp-btn" data-exp-action="depart-delegated" data-dest-id="${escapeHtml(d.id)}">小队代行</button>
             </div>
           </div>

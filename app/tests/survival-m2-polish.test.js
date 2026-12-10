@@ -19,11 +19,9 @@ import { getBuildingUseView } from '../src/survival/building-use-engine.js';
 import { createDraftsStore, draftScopeKey } from '../src/survival/turn-journal/drafts-store.js';
 import { compactPendingDraftOps, createTurnComposer } from '../src/survival/turn-composer.js';
 import {
-    buildCustomEventSecondaryMessages,
     buildImmersiveEventOpeningPrompt,
     createCampEventRunner,
     extractOutcomeNarrativeExcerpt,
-    parseCustomEventSecondaryResult,
     parseImmersiveEventOpening,
     resolvePresetChoicePayload,
 } from '../src/survival/camp-event-runner.js';
@@ -1402,7 +1400,6 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
             pendingItems: [],
         }),
         onOpenReader: ({ ordinal }) => { openedStoryOrdinal = ordinal; },
-        onSubmitCustomEventAction: async (payload) => { capturedCustomAction = payload; },
     });
     await panel.open({
         primaryMode: true,
@@ -1438,7 +1435,7 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(openedStoryOrdinal, 9, 'clicking open-outcome-story opens the generated AI outcome turn');
 
-    // 在据点事件弹窗直接输入自定义动作触发 AI 动态推演
+    // 在据点事件弹窗仅展示事件简介与「前往」/「准备中」，不渲染选项与自定义输入（P6 新契约）
     dom.window.document.querySelector('[data-camp-action="close-event-outcome"]')?.click();
     const bubbleBtn = dom.window.document.querySelector(`[data-camp-action="open-special-event"][data-event-id="${activeEv.id}"]`);
     assert.ok(bubbleBtn, 'active special event bubble exists on camp map');
@@ -1446,14 +1443,12 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     const evModalEl = dom.window.document.querySelector('[data-camp-event-modal="1"]');
     assert.ok(evModalEl, 'camp special event modal opens cleanly');
     assert.equal(/(?:AI|秒进|推演|预选项|弹窗)/.test(evModalEl.textContent || ''), false, 'camp special event modal stays free of meta/explanatory copy');
-    const customInput = dom.window.document.querySelector('[data-camp-event-custom-input="1"]');
-    assert.ok(customInput, 'camp special event modal provides custom action input');
-    assert.equal(/(?:AI|推演|弹窗)/.test(customInput.getAttribute('placeholder') || ''), false, 'custom input placeholder stays diegetic');
-    customInput.value = '拉响防空警报假装援军抵达';
-    customInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    dom.window.document.querySelector('[data-camp-action="resolve-special-event-custom"]')?.click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.equal(capturedCustomAction?.text, '拉响防空警报假装援军抵达');
+    assert.equal(dom.window.document.querySelector('[data-camp-event-choices="1"]'), null, 'camp special event modal no longer renders choice list');
+    assert.equal(dom.window.document.querySelector('[data-camp-event-custom-input="1"]'), null, 'camp special event modal no longer renders custom action input');
+    const goBtn = dom.window.document.querySelector('[data-camp-action="trigger-special-event"]');
+    assert.ok(goBtn, 'camp special event modal renders 前往/准备中 button');
+    assert.equal(goBtn.disabled, true, 'button is disabled while segment 1 is not ready');
+    assert.equal(goBtn.textContent.trim(), '准备中');
     panel.destroy();
 
     // SurvivalIgsHud 也支持在玩家切离据点时直接弹出 AI 动态结果插图弹窗
@@ -1492,27 +1487,7 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     assert.match(hudModal.textContent, /动态推演落定/);
     hud.destroy();
 
-    // 5. 副 API 动态推演解析 + 多事件状态隔离（绝不把旧事件残留为 processing 串台）
-    const secMsgs = buildCustomEventSecondaryMessages({
-        event: { title: activeEv.title },
-        linkedEvent: activeEv,
-        actionText: '拿木棍擦掉地上粉笔箭头并布下响铃线',
-        state: stateForPanel,
-    });
-    assert.equal(secMsgs.length, 2);
-    assert.match(secMsgs[1].content, /拿木棍擦掉地上粉笔箭头/);
-    const secParsed = parseCustomEventSecondaryResult(
-        '<think>简短思考</think>```json\n{"badgeLabel":"反制得手","tone":"good","outcomeText":"你擦去地上的粉笔记号并在暗角拉上铜铃线，夜里摸近的探子踢响警铃后仓皇逃窜，留下两捆废铁。","effects":{"resources":{"scrap":2,"water":-99},"morale":3,"raidWeaken":3},"clueText":"对方习惯在旧井北侧做标记"}\n```',
-        { event: activeEv, actionText: '擦掉记号', campResources: { water: 1, scrap: 5 }, hasNpc: false },
-    );
-    assert.equal(secParsed.ok, true);
-    assert.equal(secParsed.badgeLabel, '反制得手');
-    assert.equal(secParsed.effects.resources.scrap, 2);
-    assert.equal(secParsed.effects.resources.water, -1, 'negative resource delta clamped to available stock');
-    assert.equal(secParsed.effects.raidWeaken, 3);
-    assert.equal(secParsed.clueText, '对方习惯在旧井北侧做标记');
-
-    // 验证多事件切换处理时 readyByEventId 不被 processing 污染，旧事件绝不残留「处理中」
+    // 5. 多事件状态隔离（绝不把旧事件残留为 processing 串台）
     const memMap = new Map();
     const isoStorage = { getItem: (k) => (memMap.has(k) ? memMap.get(k) : null), setItem: (k, v) => memMap.set(k, String(v)), removeItem: (k) => memMap.delete(k) };
     const isoRunner = createCampEventRunner({ storage: isoStorage, getScopeKey: () => 'iso|main' });

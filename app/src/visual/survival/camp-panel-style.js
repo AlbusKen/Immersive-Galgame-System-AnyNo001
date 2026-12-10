@@ -1310,6 +1310,91 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pulse { width: 8px; height: 8px; background: ${COPPER}; }
 @keyframes igsCmdGlow { 0%, 100% { box-shadow: 0 0 10px rgba(225, 232, 241, 0.35), 0 8px 20px rgba(0,0,0,0.7); } 50% { box-shadow: 0 0 22px rgba(225, 232, 241, 0.75), 0 8px 20px rgba(0,0,0,0.7); } }
 
+/* 多段沉浸事件实时状态与恢复出口条（processing / segment-ready / failed / force-resolve-pending） */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-status-bar {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: min(360px, 100%);
+  padding: 9px 12px;
+  background: rgba(11, 17, 24, 0.94);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(196, 214, 236, 0.24);
+  border-left: 3px solid ${COPPER_LIGHT};
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.76);
+  color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-status-bar[data-camp-event-status-bar="segment-ready"] {
+  border-left-color: ${GOOD};
+  background: linear-gradient(135deg, rgba(16, 30, 26, 0.95), rgba(11, 17, 24, 0.96));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-status-bar[data-camp-event-status-bar="failed"] {
+  border-left-color: ${BAD};
+  background: linear-gradient(135deg, rgba(44, 16, 16, 0.95), rgba(14, 17, 24, 0.96));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-status-bar[data-camp-event-status-bar="force-resolve-pending"] {
+  border-left-color: #d99b42;
+  background: linear-gradient(135deg, rgba(42, 28, 12, 0.95), rgba(14, 17, 24, 0.96));
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-evbar-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: ${COPPER_LIGHT};
+  display: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-evbar-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-evbar-copy strong {
+  font-size: 12px;
+  font-weight: 800;
+  color: ${BONE};
+  line-height: 1.35;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-evbar-copy em {
+  font-style: normal;
+  font-size: 11px;
+  color: ${BONE_SUB};
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-evbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-recovery-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(54, 18, 16, 0.42);
+  border: 1px solid rgba(220, 108, 96, 0.36);
+  border-left: 3px solid ${BAD};
+  color: #f4d3ce;
+  font-size: 12px;
+  line-height: 1.5;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-recovery-box[data-tone="warn"] {
+  background: rgba(62, 42, 16, 0.42);
+  border-color: rgba(217, 155, 66, 0.4);
+  border-left-color: #d99b42;
+  color: #f4dec0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  justify-content: flex-end;
+}
+
 #${CAMP_PANEL_ROOT_ID} .igs-iso-events-layer { position: absolute; inset: 0; z-index: 120; pointer-events: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble {
   --igs-pin-tx: -50%;

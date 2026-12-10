@@ -834,18 +834,17 @@ test('R3-UI-5: 特殊事件弹窗改「提交行动」且去右上关闭，威�
             async enqueueOp() { return { ok: true, id: 'd_1' }; },
             async removeOp() { return { ok: true }; },
         },
-        onSubmitCustomEventAction: async () => ({ ok: true }),
     });
 
     await panel.open({ allowLocked: true });
     const root = globalObj.document.getElementById(CAMP_PANEL_ROOT_ID);
 
-    // 1. 打开特殊事件弹窗：输入框按钮为「提交行动」、保留「亲赴现场」、无右上「× 关闭」
+    // 1. 打开特殊事件弹窗（P6 契约）：移除选项与自定义输入，仅保留「前往」/「准备中」、无右上「× 关闭」
     await root.dispatchClick(makeActionBtn(globalObj.document, 'open-special-event', { 'data-event-id': 'ev_test_clean' }));
     assert.match(root.innerHTML, /data-camp-event-modal="1"/);
-    assert.match(root.innerHTML, /data-camp-action="resolve-special-event-custom"[^>]*>提交行动</);
-    assert.ok(!root.innerHTML.includes('>亲自处置<'), 'custom event button must be renamed from 亲自处置 to 提交行动');
-    assert.match(root.innerHTML, /data-camp-action="trigger-special-event"[^>]*>[^<]*亲赴现场/);
+    assert.ok(!root.innerHTML.includes('data-camp-action="resolve-special-event-custom"'), 'event modal must not render custom submit button');
+    assert.ok(!root.innerHTML.includes('data-camp-event-choices="1"'), 'event modal must not render choice buttons');
+    assert.match(root.innerHTML, /data-camp-action="trigger-special-event"[^>]*disabled[^>]*>准备中</);
     assert.ok(!root.innerHTML.includes('data-camp-action="close-special-event">× 关闭<'), 'event modal must not render duplicate top-right × 关闭 button');
     assert.match(root.innerHTML, /data-camp-action="close-special-event">稍后</);
     await root.dispatchClick(makeActionBtn(globalObj.document, 'close-special-event'));
@@ -944,14 +943,13 @@ test('R3-UI-6: 英文资源名彻底中文化(无 fuel1 裸露)，特殊事件�
                 return null;
             },
         },
-        onSubmitCustomEventAction: async () => ({ ok: true }),
         onOpenReader: () => {},
     });
 
     await panel.open({ allowLocked: true });
     const root = globalObj.document.getElementById(CAMP_PANEL_ROOT_ID);
 
-    // 1. 特殊事件抉择弹窗：磨砂玻璃 + 羽化氛围头图 + 人物侧影 + 彻底中文化资源消耗 + 无（物资不足）括号 + 提交行动/亲赴现场 + 无右上关闭
+    // 1. 特殊事件弹窗（P6 契约）：磨砂玻璃 + 羽化氛围头图 + 人物侧影 + 仅保留「准备中/前往」（无选项与自定义输入框）+ 无右上关闭
     await root.dispatchClick(makeActionBtn(globalObj.document, 'open-special-event', { 'data-event-id': 'ev_linlan_burn' }));
     assert.match(root.innerHTML, /data-camp-event-modal="1"/);
     assert.match(root.innerHTML, /igs-camp-outcome-modal igs-report-frosted igs-camp-event-modal/);
@@ -959,17 +957,11 @@ test('R3-UI-6: 英文资源名彻底中文化(无 fuel1 裸露)，特殊事件�
     assert.match(root.innerHTML, /igs-camp-outcome-hero" data-has-portrait="1"/);
     assert.match(root.innerHTML, /igs-camp-outcome-hero-img/);
     assert.match(root.innerHTML, /igs-camp-event-hero-portrait[\s\S]*?linlan\.webp/);
-    assert.match(root.innerHTML, /耗 废铁2 · 燃料1 · 精炼钢材1 · 精密零件1 · 化工原料1 · 能源核1 · 零件2 · 弹药1/);
-    for (const leaked of ['fuel1', 'alloy1', 'component1', 'chemical1', 'core_cell1', 'parts2', 'ammo1']) {
-        assert.ok(!root.innerHTML.includes(leaked), `must not leak raw English resource key: ${leaked}`);
-    }
-    assert.ok(!root.innerHTML.includes('（物资不足）'), 'unaffordable event choice must omit redundant （物资不足） parenthetical');
-    assert.match(root.innerHTML, /placeholder="写下你的自定义处置…"/);
-    assert.match(root.innerHTML, /data-camp-action="resolve-special-event-custom"[^>]*>提交行动</);
-    assert.match(root.innerHTML, /data-camp-action="trigger-special-event"[^>]*>[^<]*亲赴现场/);
+    assert.ok(!root.innerHTML.includes('data-camp-event-choices="1"'), 'event modal must not render choices under P6');
+    assert.ok(!root.innerHTML.includes('data-camp-event-custom-input'), 'event modal must not render custom input under P6');
+    assert.match(root.innerHTML, /data-camp-action="trigger-special-event"[^>]*disabled[^>]*>准备中</);
     const eventModalHtml = root.innerHTML.slice(root.innerHTML.indexOf('data-camp-event-modal="1"'));
     assert.ok(!eventModalHtml.includes('× 关闭'), 'event modal must not render top-right × 关闭');
-    assert.ok(!/\.igs-camp-event-choice-btn[\s\S]{0,420}?OIL_CARD|igs-camp-event-choice-btn[^{]*\{[^}]*url\(/.test(CAMP_PANEL_CSS), 'event choice buttons must use clean frosted glass without oil texture');
     await root.dispatchClick(makeActionBtn(globalObj.document, 'close-special-event'));
 
     // 2. 废土基石三选一弹窗：升级磨砂玻璃 + 顶部档案编号 + 羽化头图 + 去右上 × 稍后

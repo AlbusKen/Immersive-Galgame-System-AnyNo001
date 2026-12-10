@@ -293,7 +293,43 @@ const HUD_CSS = `
 #${IGS_HUD_ROOT_ID} .igs-sh-choice-cost-tag[data-lack="1"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-cost-tag[data-lack="1"] {
   background: rgba(120, 32, 24, 0.45);
   color: #c3d8f1;
-  
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-type-tag, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-type-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: rgba(84, 134, 198, 0.24);
+  color: #bdd8f7;
+  border: 1px solid rgba(144, 186, 236, 0.32);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-choice-type-tag[data-choice-type="settle"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-type-tag[data-choice-type="settle"] {
+  background: rgba(68, 140, 102, 0.24);
+  color: #b4e8c9;
+  border-color: rgba(120, 200, 152, 0.34);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-event-seg-badge, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-seg-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  background: rgba(225, 232, 241, 0.08);
+  color: #b8cae0;
+  border: 1px solid rgba(225, 232, 241, 0.16);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-event-diag, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-diag {
+  padding: 7px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #f3d7b0;
+  background: rgba(128, 76, 24, 0.28);
+  border-left: 3px solid #d49642;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-event-diag[data-tone="bad"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-diag[data-tone="bad"] {
+  color: #f6c8c3;
+  background: rgba(138, 36, 28, 0.3);
+  border-left-color: #df6657;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-outcome-modal {
   width: min(540px, 94vw);
@@ -742,6 +778,128 @@ function escapeHtml(text) {
         .replace(/"/g, '&quot;');
 }
 
+export function getSurvivalHudCss() {
+    return HUD_CSS;
+}
+
+export function renderEventStageDockHtml(eventStageOverlay, { campResources = null } = {}) {
+    if (!eventStageOverlay || typeof eventStageOverlay !== 'object') return '';
+    const mode = String(eventStageOverlay.mode || '');
+    const segIdx = Number.isInteger(eventStageOverlay.segmentIndex) ? eventStageOverlay.segmentIndex : null;
+    const maxSeg = Number.isInteger(eventStageOverlay.maxSegments) ? eventStageOverlay.maxSegments : null;
+    const segBadgeHtml = segIdx && maxSeg
+        ? `<span class="igs-sh-event-seg-badge">第 ${segIdx}/${maxSeg} 段</span>`
+        : '';
+
+    const hasCampRes = Boolean(campResources && typeof campResources === 'object');
+    const campRes = hasCampRes ? campResources : {};
+    const RES_LABELS = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
+
+    const renderChoicesHtml = (choices = []) => (Array.isArray(choices) ? choices : []).map((c, idx) => {
+        const choiceType = c?.type === 'advance' ? 'advance' : 'settle';
+        let canAfford = true;
+        const costBits = [];
+        for (const [rk, rawNeed] of Object.entries(c?.cost || {})) {
+            const need = Number(rawNeed) || 0;
+            if (need <= 0) continue;
+            const have = Number(campRes[rk] ?? (rk === 'medicine' ? campRes.meds : (rk === 'meds' ? campRes.medicine : 0))) || 0;
+            costBits.push(`${RES_LABELS[rk] || rk}${need}`);
+            if (hasCampRes && have + 1e-9 < need) canAfford = false;
+        }
+        const costTagHtml = costBits.length
+            ? `<span class="igs-sh-choice-cost-tag" data-lack="${canAfford ? '0' : '1'}">耗 ${escapeHtml(costBits.join('·'))}</span>`
+            : '';
+        const typeTagHtml = `<span class="igs-sh-choice-type-tag" data-choice-type="${choiceType}">${choiceType === 'advance' ? '推进' : '结案'}</span>`;
+        return `
+                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-choice-type="${choiceType}" data-adv="${c.intelAdvantage ? '1' : '0'}" ${canAfford ? '' : 'disabled'}>
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : ' · 物资不足'}${typeTagHtml}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
+                    ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
+                  </button>
+                `;
+    }).join('');
+
+    if (mode === 'opening' || mode === 'segment') {
+        const choicesHtml = renderChoicesHtml(eventStageOverlay.choices);
+        const allowCustom = eventStageOverlay.disableCustomInput !== true;
+        return `
+            <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
+                ${segBadgeHtml}
+              </div>
+              <div class="igs-sh-choices">
+                ${choicesHtml}
+              </div>
+              ${allowCustom ? `
+              <div class="igs-sh-custom-row">
+                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
+              </div>
+              ` : ''}
+            </div>
+        `;
+    }
+
+    if (mode === 'conclusion' || mode === 'outcome') {
+        return `
+            <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">★ ${escapeHtml(eventStageOverlay.title || '事态落定')}</div>
+                ${segBadgeHtml}
+              </div>
+              <div class="igs-sh-settle-list">
+                ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
+                    ? eventStageOverlay.settlementLines.map((ln) => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')
+                    : '<span class="igs-sh-settle-chip">事态已尘埃落定</span>')}
+              </div>
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">结束</button>
+              </div>
+            </div>
+        `;
+    }
+
+    if (mode === 'force-resolve-pending') {
+        const settleChoices = (Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).filter((c) => c && c.type !== 'advance');
+        const diagMsg = eventStageOverlay.diagnostic?.message
+            || `本事件已达段数上限（${maxSeg || 6}段）仍未检出结案标记，请选择结案方式以解除主角锁定。`;
+        return `
+            <div class="igs-sh-event-dock" data-sh-event-dock="force-resolve-pending">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">⚠ ${escapeHtml(eventStageOverlay.title || '营地事件')} · 待结案</div>
+                ${segBadgeHtml}
+              </div>
+              <div class="igs-sh-event-diag" data-tone="warn">${escapeHtml(diagMsg)}</div>
+              ${settleChoices.length ? `<div class="igs-sh-choices">${renderChoicesHtml(settleChoices)}</div>` : ''}
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="force-resolve-event">强制结案</button>
+                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="abandon-event">放弃</button>
+              </div>
+            </div>
+        `;
+    }
+
+    if (mode === 'failed') {
+        const errMsg = eventStageOverlay.error?.message || eventStageOverlay.error || '本段生成中断，未自动重发。';
+        return `
+            <div class="igs-sh-event-dock" data-sh-event-dock="failed">
+              <div class="igs-sh-event-head">
+                <div class="igs-sh-event-title">! ${escapeHtml(eventStageOverlay.title || '营地事件')} · 生成中断</div>
+                ${segBadgeHtml}
+              </div>
+              <div class="igs-sh-event-diag" data-tone="bad">${escapeHtml(errMsg)}</div>
+              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
+                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-event-segment">重试</button>
+                <button type="button" class="igs-sh-btn" data-sh-action="force-resolve-event">强制结案</button>
+                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="abandon-event">放弃</button>
+              </div>
+            </div>
+        `;
+    }
+
+    return '';
+}
+
 function extractPendingStoryCombat(view, activeLedExp = null) {
     const body = String(view?.snapshot?.currentBody || '');
     const reports = view?.preview?.combatLedger?.reports || view?.authoritative?.combatLedger?.reports || [];
@@ -1146,43 +1304,10 @@ export function createSurvivalIgsHud({
             );
             // 将事件选项浮层与遭遇战提示直接挂入 #igs-overlay 内部（与据点工具栏按钮同层），自动继承 --igs-dialog-h 并杜绝跨层隐藏！
             let dockHtml = '';
-            if (showEventDock && eventStageOverlay?.mode === 'opening') {
-                const hasCampRes = Boolean(auth?.camp?.resources && typeof auth.camp.resources === 'object');
-                const campRes = hasCampRes ? auth.camp.resources : {};
-                const RES_LABELS = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
-                dockHtml = `
-            <div class="igs-sh-event-dock" data-sh-event-dock="opening">
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
-              </div>
-              <div class="igs-sh-choices">
-                ${(Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).map((c, idx) => {
-                    let canAfford = true;
-                    const costBits = [];
-                    for (const [rk, rawNeed] of Object.entries(c?.cost || {})) {
-                        const need = Number(rawNeed) || 0;
-                        if (need <= 0) continue;
-                        const have = Number(campRes[rk] ?? (rk === 'medicine' ? campRes.meds : (rk === 'meds' ? campRes.medicine : 0))) || 0;
-                        costBits.push(`${RES_LABELS[rk] || rk}${need}`);
-                        if (hasCampRes && have + 1e-9 < need) canAfford = false;
-                    }
-                    const costTagHtml = costBits.length
-                        ? `<span class="igs-sh-choice-cost-tag" data-lack="${canAfford ? '0' : '1'}">耗 ${escapeHtml(costBits.join('·'))}</span>`
-                        : '';
-                    return `
-                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-adv="${c.intelAdvantage ? '1' : '0'}" ${canAfford ? '' : 'disabled'}>
-                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : ' · 物资不足'}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
-                    ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
-                  </button>
-                `;
-                }).join('')}
-              </div>
-              <div class="igs-sh-custom-row">
-                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
-              </div>
-            </div>
-                `;
+            if (showEventDock && eventStageOverlay) {
+                dockHtml = renderEventStageDockHtml(eventStageOverlay, {
+                    campResources: auth?.camp?.resources && typeof auth.camp.resources === 'object' ? auth.camp.resources : null,
+                });
             } else if (showCombatPrompt && pendingStoryCombat) {
                 dockHtml = `
             <div class="igs-sh-event-dock" data-sh-combat-prompt="1" style="border-left-color:#d86657;">
@@ -1200,22 +1325,6 @@ export function createSurvivalIgsHud({
               <div class="igs-sh-custom-row" style="justify-content:flex-end;">
                 <button type="button" class="igs-sh-btn" data-sh-action="dismiss-combat-prompt" data-combat-id="${escapeHtml(pendingStoryCombat.combatId || '')}">暂缓，留在剧情</button>
                 <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 立即迎战 →</button>
-              </div>
-            </div>
-                `;
-            } else if (showEventDock && eventStageOverlay?.mode === 'outcome') {
-                dockHtml = `
-            <div class="igs-sh-event-dock" data-sh-event-dock="outcome">
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">★ ${escapeHtml(eventStageOverlay.title || '事态落定')}</div>
-              </div>
-              <div class="igs-sh-settle-list">
-                ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
-                    ? eventStageOverlay.settlementLines.map((ln) => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')
-                    : '<span class="igs-sh-settle-chip">事态已尘埃落定</span>')}
-              </div>
-              <div class="igs-sh-custom-row" style="justify-content:flex-end;">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">返回据点</button>
               </div>
             </div>
                 `;
@@ -1590,18 +1699,20 @@ export function createSurvivalIgsHud({
                 render();
                 const res = await fn({
                     kind: 'choice',
+                    type: choice.type === 'advance' ? 'advance' : 'settle',
                     choiceIdx: idx,
                     choiceId: choice.id,
                     linkedChoiceId: choice.linkedChoiceId || null,
                     label: choice.label,
                     desc: choice.desc || '',
+                    actionText: choice.actionText || '',
                     presetOutcome: choice.presetOutcome || '',
                     presetEffectsSpec: choice.presetEffectsSpec || '',
                     cost: choice.cost || null,
                     effects: choice.effects || null,
                     check: choice.check || null,
                     intelAdvantage: Boolean(choice.intelAdvantage),
-                    text: choice.label,
+                    text: choice.actionText || choice.label,
                 });
                 if (res && res.ok === false && !eventStageOverlay) {
                     eventStageOverlay = prevOverlay;
@@ -1642,6 +1753,27 @@ export function createSurvivalIgsHud({
         }
         if (action === 'confirm-event-outcome') {
             const fn = eventStageOverlay?.onConfirmOutcome;
+            eventStageOverlay = null;
+            render();
+            if (typeof fn === 'function') await fn();
+            return;
+        }
+        if (action === 'retry-event-segment') {
+            const fn = eventStageOverlay?.onRetry;
+            eventStageOverlay = null;
+            render();
+            if (typeof fn === 'function') await fn();
+            return;
+        }
+        if (action === 'force-resolve-event') {
+            const fn = eventStageOverlay?.onForceResolve;
+            eventStageOverlay = null;
+            render();
+            if (typeof fn === 'function') await fn();
+            return;
+        }
+        if (action === 'abandon-event') {
+            const fn = eventStageOverlay?.onAbandon;
             eventStageOverlay = null;
             render();
             if (typeof fn === 'function') await fn();

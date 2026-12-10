@@ -323,6 +323,86 @@ function renderHangingWorkersHtml({ workerIds = [], survivors = null, portraitUr
     return `<div class="igs-iso-worker-rail" data-worker-count="${workerIds.length}">${pins}</div>`;
 }
 
+export function renderImmersiveEventStatusBarHtml(rec) {
+    if (!rec || typeof rec !== 'object' || rec.engaged !== true) return '';
+    const phase = String(rec.phase || '');
+    if (!phase || phase === 'idle' || phase === 'resolved') return '';
+    const id = String(rec.id || rec.eventId || '');
+    const title = String(rec.title || rec.badgeLabel || '营地事件');
+    const segIdx = Number.isInteger(rec.segmentIndex) ? rec.segmentIndex : 1;
+    const maxSeg = Number.isInteger(rec.maxSegments) ? rec.maxSegments : 6;
+    const summary = String(rec.pendingAction?.summary || rec.pendingAction?.label || title);
+
+    if (phase === 'processing' || phase === 'generating') {
+        return `
+          <div class="igs-camp-event-status-bar" data-camp-event-status-bar="processing" data-event-id="${escapeHtml(id)}">
+            <span class="igs-camp-evbar-dot" data-pulse="1" aria-hidden="true"></span>
+            <span class="igs-camp-evbar-copy">
+              <strong>主角正在进行：${escapeHtml(summary)}</strong>
+              <em>「${escapeHtml(title)}」· 第 ${segIdx}/${maxSeg} 段</em>
+            </span>
+          </div>
+        `;
+    }
+
+    if (phase === 'segment-ready' || phase === 'viewing') {
+        const subText = rec.isConclusionSegment
+            ? `「${title}」结案段落已就绪 · 第 ${segIdx}/${maxSeg} 段`
+            : `「${title}」第 ${segIdx}/${maxSeg} 段已就绪 · 主角等待继续`;
+        return `
+          <div class="igs-camp-event-status-bar" data-camp-event-status-bar="segment-ready" data-event-id="${escapeHtml(id)}">
+            <span class="igs-camp-evbar-dot" data-ready="1" aria-hidden="true"></span>
+            <span class="igs-camp-evbar-copy">
+              <strong>事件待继续</strong>
+              <em>${escapeHtml(subText)}</em>
+            </span>
+            <div class="igs-camp-evbar-actions">
+              <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-immersive-event" data-mode="continue" data-event-id="${escapeHtml(id)}">继续观看 →</button>
+            </div>
+          </div>
+        `;
+    }
+
+    if (phase === 'failed') {
+        const errText = String(rec.lastError?.message || rec.lastError || '后台生成中断，未自动重发');
+        return `
+          <div class="igs-camp-event-status-bar" data-camp-event-status-bar="failed" data-event-id="${escapeHtml(id)}">
+            <span class="igs-camp-evbar-dot" data-bad="1" aria-hidden="true"></span>
+            <span class="igs-camp-evbar-copy">
+              <strong>事件中断 · 「${escapeHtml(title)}」</strong>
+              <em>${escapeHtml(errText)}</em>
+            </span>
+            <div class="igs-camp-evbar-actions">
+              <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="retry-immersive-event" data-event-id="${escapeHtml(id)}">重试</button>
+              <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="force-resolve-immersive-event" data-event-id="${escapeHtml(id)}">强制结案</button>
+              <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(id)}">放弃</button>
+            </div>
+          </div>
+        `;
+    }
+
+    if (phase === 'force-resolve-pending') {
+        const diagText = String(rec.forceResolveDiagnostic?.message || `已达段数上限（${segIdx}/${maxSeg}段）但未检出结案标记`);
+        const hasSegBody = Array.isArray(rec.segments) && rec.segments.some((s) => s && typeof s.body === 'string' && s.body.trim());
+        return `
+          <div class="igs-camp-event-status-bar" data-camp-event-status-bar="force-resolve-pending" data-event-id="${escapeHtml(id)}">
+            <span class="igs-camp-evbar-dot" data-warn="1" aria-hidden="true"></span>
+            <span class="igs-camp-evbar-copy">
+              <strong>已达上限待结案 · 「${escapeHtml(title)}」</strong>
+              <em>${escapeHtml(diagText)}</em>
+            </span>
+            <div class="igs-camp-evbar-actions">
+              ${hasSegBody ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-immersive-event" data-mode="continue" data-event-id="${escapeHtml(id)}">继续观看</button>` : ''}
+              <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="force-resolve-immersive-event" data-event-id="${escapeHtml(id)}">强制结案</button>
+              <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(id)}">放弃</button>
+            </div>
+          </div>
+        `;
+    }
+
+    return '';
+}
+
 export function renderRingMapHtml({
     camp,
     config,
@@ -344,6 +424,7 @@ export function renderRingMapHtml({
     threatHud = null,
     realtimeInfo = null,
     immersiveEvent = null,
+    engagedImmersiveEvent = null,
     eventStatesById = {},
     activeZone = null,
     unlockedZones = [],
@@ -666,13 +747,18 @@ export function renderRingMapHtml({
     const eventBubblesHtml = visibleEvents.map((ev) => {
         const isHandling = Boolean(ev._handling || (activeHandlingEvent && ev.id === activeHandlingEvent.id));
         const evImState = (eventStatesById && eventStatesById[ev.id])
-            || (immersiveEvent && immersiveEvent.linkedEventId === ev.id ? immersiveEvent : null);
+            || (immersiveEvent && (immersiveEvent.linkedEventId === ev.id || immersiveEvent.id === ev.id || immersiveEvent.meta?.linkedEventId === ev.id) ? immersiveEvent : null);
         const imPhase = evImState?.phase || '';
-        const isImProcessing = imPhase === 'processing';
-        const isOutcomeReady = imPhase === 'outcome-ready';
-        const isImError = imPhase === 'error';
-        const isPregenReady = imPhase === 'opening-ready'
-            && (Number.isInteger(evImState?.openingOrdinal) || Boolean(evImState?.staged && evImState?.openingBody));
+        const isEngagedSeg = Boolean(evImState?.engaged);
+        const isImProcessing = imPhase === 'processing' || (imPhase === 'generating' && isEngagedSeg);
+        const isContinueReady = (imPhase === 'segment-ready' && isEngagedSeg)
+            || (imPhase === 'viewing' && isEngagedSeg)
+            || imPhase === 'outcome-ready';
+        const isImFailed = imPhase === 'failed' || imPhase === 'error';
+        const isImForceResolve = imPhase === 'force-resolve-pending';
+        const isPregenReady = (imPhase === 'segment-ready' && !isEngagedSeg)
+            || (imPhase === 'opening-ready'
+                && (Number.isInteger(evImState?.openingOrdinal) || Boolean(evImState?.staged && evImState?.openingBody)));
         const hasExpiresDay = Number.isFinite(Number(ev?.expiresDay));
         const remainDiff = hasExpiresDay ? Math.max(0, Math.floor(Number(ev.expiresDay)) - curDayNum) : null;
         const windowLabel = remainDiff === null
@@ -681,34 +767,42 @@ export function renderRingMapHtml({
         const windowUrgent = remainDiff === 0;
         const isAiEv = Boolean(ev.aiGenerated);
         const shortName = ev.badgeLabel || ev.title || '营地事件';
+        const pendingSummary = String(evImState?.pendingAction?.summary || evImState?.pendingAction?.label || '').trim();
         const lockedBusy = isHandling || isImProcessing;
         let actionAttr = 'open-special-event';
         let modeAttr = '';
         let icon = ev.kind === 'urgent' ? '!' : '◆';
         let label = shortName;
         let titleAttr = isLeadAway ? `${ev.title || shortName} · 外出中` : (ev.title || shortName);
-        if (isOutcomeReady) {
+        if (isContinueReady) {
             actionAttr = 'open-immersive-event';
-            modeAttr = ' data-mode="outcome"';
+            modeAttr = imPhase === 'outcome-ready' ? ' data-mode="outcome"' : ' data-mode="continue"';
             icon = '★';
-            label = `处理完毕 · ${shortName}`;
-            titleAttr = `「${ev.title || shortName}」已处理完毕`;
-        } else if (isImError) {
-            actionAttr = 'retry-immersive-event';
+            label = imPhase === 'outcome-ready' ? `处理完毕 · ${shortName}` : `继续观看 · ${shortName}`;
+            titleAttr = evImState?.isConclusionSegment
+                ? `「${ev.title || shortName}」结案段落已就绪，点击继续观看`
+                : `「${ev.title || shortName}」下一段已就绪，点击继续观看`;
+        } else if (isImForceResolve) {
+            actionAttr = 'open-special-event';
+            icon = '⚠';
+            label = `待结案 · ${shortName}`;
+            titleAttr = evImState?.forceResolveDiagnostic?.message || '已达段数上限，请强制结案或放弃';
+        } else if (isImFailed) {
+            actionAttr = imPhase === 'error' ? 'retry-immersive-event' : 'open-special-event';
             icon = '!';
-            label = `重试 · ${shortName}`;
-            titleAttr = evImState?.lastError || '现场处置中断';
+            label = isEngagedSeg ? `中断 · ${shortName}` : `重试 · ${shortName}`;
+            titleAttr = evImState?.lastError?.message || evImState?.lastError || '现场处置中断';
         } else if (lockedBusy) {
             actionAttr = '';
             icon = '▶';
-            label = `处理中 · ${shortName}`;
-            titleAttr = `正在现场处理：${ev.title || shortName}`;
+            label = pendingSummary ? `主角正在进行：${pendingSummary}` : `主角正在进行：${shortName}`;
+            titleAttr = pendingSummary ? `主角正在进行：${pendingSummary}` : `正在现场处理：${ev.title || shortName}`;
         } else if (isPregenReady) {
             icon = '⚡';
             label = shortName;
             titleAttr = ev.title || shortName;
         }
-        const showWindowTag = Boolean(windowLabel && !lockedBusy && !isOutcomeReady && !isImError);
+        const showWindowTag = Boolean(windowLabel && !lockedBusy && !isContinueReady && !isImFailed && !isImForceResolve);
         const estTextLen = String(label || '').length + (showWindowTag ? String(windowLabel).length + 2 : 0);
         const estW = Math.min(32, Math.max(16, estTextLen * 1.9 + 5));
         const estH = 8.0;
@@ -765,7 +859,7 @@ export function renderRingMapHtml({
             data-pregen-ready="${isPregenReady ? '1' : '0'}"
             ${imPhase ? `data-im-phase="${escapeHtml(imPhase)}"` : ''}
             data-lead-away="${isLeadAway ? '1' : '0'}"
-            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!lockedBusy && !isOutcomeReady && isLeadAway ? 'opacity:0.65;' : ''}"
+            style="left:${ex.toFixed(2)}%;top:${ey.toFixed(2)}%;${!lockedBusy && !isContinueReady && isLeadAway ? 'opacity:0.65;' : ''}"
             ${lockedBusy ? 'disabled' : ''}
             title="${escapeHtml(windowLabel ? `${titleAttr}（${windowLabel}）` : titleAttr)}"
           >
@@ -835,43 +929,48 @@ export function renderRingMapHtml({
         return slots === 0 || (lot.workers?.length || 0) > 0;
     }).length;
 
-    // 双阶段沉浸式 IGS 事件标（若该事件已绑定地图活跃事件，状态已直接合并到上面的单一事件气泡，绝不再重复叠出第二个气泡！）
+    // 多段沉浸式 IGS 事件标（若该事件已绑定地图活跃事件，状态已直接合并到上面的单一事件气泡，绝不再重复叠出第二个气泡！）
+    const imLinkedId = immersiveEvent?.linkedEventId || immersiveEvent?.meta?.linkedEventId || immersiveEvent?.id || null;
     const linkedImmersiveAlreadyOnMap = Boolean(
-        immersiveEvent?.linkedEventId
-        && visibleEvents.some((e) => e && e.id === immersiveEvent.linkedEventId),
+        imLinkedId
+        && visibleEvents.some((e) => e && e.id === imLinkedId),
     );
     let immersiveEventPinHtml = '';
     if (
         immersiveEvent
         && !linkedImmersiveAlreadyOnMap
-        && ['opening-ready', 'processing', 'outcome-ready', 'error'].includes(immersiveEvent.phase)
+        && ['opening-ready', 'segment-ready', 'viewing', 'processing', 'generating', 'outcome-ready', 'error', 'failed', 'force-resolve-pending'].includes(immersiveEvent.phase)
     ) {
         const phase = immersiveEvent.phase;
-        const rawIx = Number.isFinite(Number(immersiveEvent.xPct)) ? Number(immersiveEvent.xPct) : 50;
-        const rawIy = Number.isFinite(Number(immersiveEvent.yPct)) ? Number(immersiveEvent.yPct) : 44;
+        const isEng = Boolean(immersiveEvent.engaged);
+        const rawIx = Number.isFinite(Number(immersiveEvent.xPct ?? immersiveEvent.meta?.xPct)) ? Number(immersiveEvent.xPct ?? immersiveEvent.meta?.xPct) : 50;
+        const rawIy = Number.isFinite(Number(immersiveEvent.yPct ?? immersiveEvent.meta?.yPct)) ? Number(immersiveEvent.yPct ?? immersiveEvent.meta?.yPct) : 44;
         const imPlace = resolvePinEdgePlacement(rawIx, Math.max(12, rawIy - 9));
         const ix = imPlace.x;
         const iy = imPlace.y;
         const imEdgeAttrs = `data-edge-align="${imPlace.edgeAlign}" data-edge-valign="${imPlace.edgeValign}" data-view-mode="${mode}"`;
         const shortLbl = immersiveEvent.badgeLabel || immersiveEvent.title || '营地事件';
-        if (phase === 'opening-ready') {
+        const imId = immersiveEvent.id || immersiveEvent.eventId || '';
+        const pendingSum = String(immersiveEvent.pendingAction?.summary || immersiveEvent.pendingAction?.label || immersiveEvent.chosenAction?.label || shortLbl);
+        if (phase === 'opening-ready' || (phase === 'segment-ready' && !isEng)) {
             immersiveEventPinHtml = `
               <button
                 type="button"
                 class="igs-iso-event-bubble igs-im-event-pin"
                 data-camp-action="open-immersive-event"
                 data-mode="opening"
-                data-im-phase="opening-ready"
+                data-event-id="${escapeHtml(imId)}"
+                data-im-phase="${escapeHtml(phase)}"
                 data-cold-pulse="1"
                 ${imEdgeAttrs}
                 style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
-                title="${escapeHtml(immersiveEvent.title)}"
+                title="${escapeHtml(immersiveEvent.title || shortLbl)}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">⚡</span>
                 <span class="igs-iso-event-label">${escapeHtml(shortLbl)}</span>
               </button>
             `;
-        } else if (phase === 'processing') {
+        } else if (phase === 'processing' || (phase === 'generating' && isEng)) {
             immersiveEventPinHtml = `
               <div
                 class="igs-iso-event-bubble igs-im-event-pin"
@@ -879,42 +978,61 @@ export function renderRingMapHtml({
                 data-handling="1"
                 ${imEdgeAttrs}
                 style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
-                title="正在现场处理：${escapeHtml(immersiveEvent.chosenAction?.label || shortLbl)}"
+                title="主角正在进行：${escapeHtml(pendingSum)}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">▶</span>
-                <span class="igs-iso-event-label">处理中 · ${escapeHtml(shortLbl)}</span>
+                <span class="igs-iso-event-label">主角正在进行：${escapeHtml(pendingSum)}</span>
               </div>
             `;
-        } else if (phase === 'outcome-ready') {
+        } else if ((phase === 'segment-ready' && isEng) || (phase === 'viewing' && isEng) || phase === 'outcome-ready') {
             immersiveEventPinHtml = `
               <button
                 type="button"
                 class="igs-iso-event-bubble igs-im-event-pin"
                 data-camp-action="open-immersive-event"
-                data-mode="outcome"
-                data-im-phase="outcome-ready"
+                data-mode="${phase === 'outcome-ready' ? 'outcome' : 'continue'}"
+                data-event-id="${escapeHtml(imId)}"
+                data-im-phase="${escapeHtml(phase)}"
                 data-cold-pulse="1"
                 ${imEdgeAttrs}
                 style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
-                title="「${escapeHtml(immersiveEvent.title || shortLbl)}」已处理完毕"
+                title="「${escapeHtml(immersiveEvent.title || shortLbl)}」已就绪"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">★</span>
-                <span class="igs-iso-event-label">处理完毕 · ${escapeHtml(shortLbl)}</span>
+                <span class="igs-iso-event-label">${phase === 'outcome-ready' ? `处理完毕 · ${escapeHtml(shortLbl)}` : `继续观看 · ${escapeHtml(shortLbl)}`}</span>
               </button>
             `;
-        } else if (phase === 'error') {
+        } else if (phase === 'error' || phase === 'failed') {
             immersiveEventPinHtml = `
               <button
                 type="button"
                 class="igs-iso-event-bubble igs-im-event-pin"
                 data-camp-action="retry-immersive-event"
-                data-im-phase="error"
+                data-event-id="${escapeHtml(imId)}"
+                data-im-phase="${escapeHtml(phase)}"
                 ${imEdgeAttrs}
                 style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
-                title="${escapeHtml(immersiveEvent.lastError || '现场处置中断')}"
+                title="${escapeHtml(immersiveEvent.lastError?.message || immersiveEvent.lastError || '现场处置中断')}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">!</span>
-                <span class="igs-iso-event-label">重试 · ${escapeHtml(shortLbl)}</span>
+                <span class="igs-iso-event-label">中断 · ${escapeHtml(shortLbl)}</span>
+              </button>
+            `;
+        } else if (phase === 'force-resolve-pending') {
+            immersiveEventPinHtml = `
+              <button
+                type="button"
+                class="igs-iso-event-bubble igs-im-event-pin"
+                data-camp-action="open-immersive-event"
+                data-mode="continue"
+                data-event-id="${escapeHtml(imId)}"
+                data-im-phase="force-resolve-pending"
+                ${imEdgeAttrs}
+                style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
+                title="${escapeHtml(immersiveEvent.forceResolveDiagnostic?.message || '已达段数上限，请结案')}"
+              >
+                <span class="igs-iso-event-dot" aria-hidden="true">⚠</span>
+                <span class="igs-iso-event-label">待结案 · ${escapeHtml(shortLbl)}</span>
               </button>
             `;
         }
@@ -1272,7 +1390,8 @@ export function renderRingMapHtml({
         `
         : '';
 
-    const rightHudHtml = `${urgentAlertHtml || ''}${expHudCards || ''}`;
+    const engagedStatusBarHtml = renderImmersiveEventStatusBarHtml(engagedImmersiveEvent);
+    const rightHudHtml = `${engagedStatusBarHtml || ''}${urgentAlertHtml || ''}${expHudCards || ''}`;
 
     return `
       <div class="igs-camp-map-backdrop" data-view-mode="${mode}" data-zone-biome="${escapeHtml(zoneBiome)}"${isInitialCampZone && initialTerrain ? ` data-initial-terrain="${escapeHtml(initialTerrain.terrainId || '')}"` : ''} style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>

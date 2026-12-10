@@ -23,7 +23,9 @@ import {
     buildQuickGreeting,
 } from '../../survival/camp-interaction.js';
 import { recallChroniclesForNpc, sortChroniclesChronologically } from '../../survival/camp-chronicles.js';
-import { buildSpecialEventPrompt, getEventChoices, listActiveSpecialEvents } from '../../survival/camp-events.js';
+import { listActiveSpecialEvents } from '../../survival/camp-events.js';
+import { isLedExpeditionStoryEntry } from '../../survival/turn-journal/replay.js';
+import { parseTurnBlock } from '../../survival/turn-journal/block.js';
 import { buildEventSpawnOp } from '../../survival/camp-event-director.js';
 import {
     ARMORY_FORGE_RECIPES,
@@ -1532,11 +1534,13 @@ export function createCampPanel({
     guideStampDelayMs = undefined,
     reportStampTiming = null,
     worldClockSync = null,
+    segmentRunner = null,
     eventRunner = null,
     onPregenerateImmersiveEvent = null,
     onOpenImmersiveEvent = null,
     onRetryImmersiveEvent = null,
-    onSubmitCustomEventAction = null,
+    onForceResolveImmersiveEvent = null,
+    onAbandonImmersiveEvent = null,
     eventPregenDelayMs = 1800,
     turnComposer = null,
     readAcuTables = null,
@@ -1568,7 +1572,6 @@ export function createCampPanel({
     const dismissedThreatModalKeys = new Set(); // Wave 2：按 scope|threatId|dN 记录当日已手动关闭的迎战大弹窗
     let manualThreatModalOpen = false;
     let lastQuickCompletedExp = null; // Wave 2：记录刚刚由快速检定推进自动完成归队的探索结果卡片
-    const eventCustomDraftById = new Map();
     let resolvedEventOutcome = null; // { kind, title, badgeLabel, badgeTone, subtitle, imageUrl, imagePosition, outcomeText, detailLines, chips, storyOutcomeOrdinal?, immersiveEventId? }
     let pendingOutcomeModals = [];
     function enqueueOutcomeModal(payload) {
@@ -1753,6 +1756,7 @@ export function createCampPanel({
     let latestRtAdvance = null;
     let offlineCatchupBanner = '';
     let threatPlanRequestedKey = '';
+    let offSegmentRunner = null;
     let offEventRunner = null;
     const CAMP_VIEW_MODE_KEY = 'igs_surv_camp_view_mode_v1';
     function readCampViewMode() {
@@ -2027,7 +2031,7 @@ export function createCampPanel({
 
         const readyEv = eventDirector.consumeReadyEvent(
             preview,
-            (ev) => Boolean(ev?.id && eventRunner?.isOpeningReady?.(ev.id)),
+            (ev) => Boolean(ev?.id && isEventOpeningReady(ev.id)),
         );
         if (!readyEv) return false;
 
@@ -2296,12 +2300,7 @@ export function createCampPanel({
         return root;
     }
 
-    function handleKeydown(event) {
-        if (event.key === 'Enter' && event.target?.matches?.('[data-camp-event-custom-input]')) {
-            event.preventDefault();
-            const btn = root?.querySelector?.('[data-camp-action="resolve-special-event-custom"]');
-            if (btn && !btn.disabled) btn.click();
-        }
+    function handleKeydown(_event) {
     }
 
     function handleInput(event) {
@@ -2332,12 +2331,6 @@ export function createCampPanel({
         const topicEl = event.target?.closest?.('[data-camp-interact-topic]');
         if (topicEl && interactState) {
             interactState.customTopic = String(topicEl.value || '');
-            return;
-        }
-        const customEvEl = event.target?.closest?.('[data-camp-event-custom-input]');
-        if (customEvEl) {
-            const evId = customEvEl.getAttribute('data-event-id') || activeEventModalId || '';
-            if (evId) eventCustomDraftById.set(evId, String(customEvEl.value || ''));
             return;
         }
         const bpInputEl = event.target?.closest?.('[data-bp-proposal-input]');
@@ -2419,7 +2412,43 @@ export function createCampPanel({
         return queue.find((j) => j && j.status === 'running' && j.kind === 'building-use') || null;
     }
 
-    // 统一主角忙碌互斥锁：只要主角外出探险 / 正在处理特殊事件或沉浸事件 / 正在使用设施，一律禁止四处乱走或并发做事！
+    function getEventSegState(eventId) {
+        const id = String(eventId || '').trim();
+        if (!id) return null;
+        if (segmentRunner && typeof segmentRunner.getState === 'function') {
+            const rec = segmentRunner.getState(id);
+            if (rec) return rec;
+        }
+        return eventRunner?.getEventState?.(id) || null;
+    }
+
+    function isEventOpeningReady(eventId) {
+        const id = String(eventId || '').trim();
+        if (!id) return false;
+        if (segmentRunner && typeof segmentRunner.getState === 'function') {
+            const rec = segmentRunner.getState(id);
+            if (rec && (rec.phase === 'segment-ready' || rec.phase === 'viewing')) {
+                const seg = Array.isArray(rec.segments) ? rec.segments[rec.segments.length - 1] : null;
+                return Boolean(seg && typeof seg.body === 'string' && seg.body.trim());
+            }
+            return false;
+        }
+        const st = eventRunner?.getEventState?.(id);
+        return Boolean(
+            eventRunner?.isOpeningReady?.(id)
+            || (st && st.phase === 'opening-ready' && (Number.isInteger(st.openingOrdinal) || Boolean(st.staged && st.openingBody))),
+        );
+    }
+
+    function getEngagedCampEventRecord() {
+        if (segmentRunner && typeof segmentRunner.listActive === 'function') {
+            const list = segmentRunner.listActive();
+            return list.find((r) => r && r.kind === 'camp-event' && r.engaged === true) || null;
+        }
+        return null;
+    }
+
+    // 统一主角忙碌互斥锁：只要主角外出探险 / 正在处理或待继续观看沉浸事件 / 正在使用设施，一律禁止四处乱走或并发做事！
     function getProtagonistBusyLock(preview) {
         const leadName = getLeadName(preview);
         if (isLeadAway(preview)) {
@@ -2429,11 +2458,39 @@ export function createCampPanel({
                 message: `${leadName}正在外出探险，暂无法在营内行动`,
             };
         }
+        const segLock = segmentRunner?.getProtagonistLockInfo?.() || null;
+        if (segLock && segLock.kind === 'camp-event') {
+            const lbl = segLock.badgeLabel || segLock.title || '营地事件';
+            const rec = segmentRunner?.getState?.(segLock.id) || null;
+            const linkedEv = preview?.events?.byId?.[segLock.id] || null;
+            const summary = segLock.pendingActionSummary || lbl;
+            let message = `${leadName}正在进行「${summary}」，待告一段落后方可离开`;
+            if (segLock.phase === 'segment-ready' || segLock.phase === 'viewing') {
+                message = `「${lbl}」已有待观看段落，请先点击「继续观看」完成当前事件`;
+            } else if (segLock.phase === 'failed') {
+                message = `「${lbl}」生成中断，请先重试、强制结案或放弃后再行动`;
+            } else if (segLock.phase === 'force-resolve-pending') {
+                message = `「${lbl}」已达段数上限，请先强制结案或放弃后再行动`;
+            }
+            return {
+                kind: 'immersive-event',
+                eventId: segLock.id,
+                phase: segLock.phase,
+                taskId: `im_seg_${segLock.id}`,
+                x: Number.isFinite(Number(linkedEv?.xPct ?? rec?.meta?.xPct)) ? Number(linkedEv?.xPct ?? rec?.meta?.xPct) : 50,
+                y: Number.isFinite(Number(linkedEv?.yPct ?? rec?.meta?.yPct)) ? Number(linkedEv?.yPct ?? rec?.meta?.yPct) : 45,
+                label: lbl,
+                summary,
+                message,
+            };
+        }
         const imEv = eventRunner?.getState?.() || null;
         if (imEv && imEv.phase === 'processing') {
             const lbl = imEv.badgeLabel || imEv.title || '营地事件';
             return {
                 kind: 'immersive-event',
+                eventId: imEv.linkedEventId || imEv.eventId,
+                phase: imEv.phase,
                 taskId: `im_proc_${imEv.eventId}`,
                 x: Number.isFinite(Number(imEv.xPct)) ? Number(imEv.xPct) : 50,
                 y: Number.isFinite(Number(imEv.yPct)) ? Number(imEv.yPct) : 45,
@@ -2540,15 +2597,15 @@ export function createCampPanel({
         const acuApi = global && global.AutoCardUpdaterAPI;
         const canConcurrent = Boolean(acuApi && typeof acuApi.submitZeroLayerConcurrent === 'function');
         const canPreviewStage = Boolean(canConcurrent && typeof acuApi.commitZeroLayerPreparedTurn === 'function');
-        if (!canConcurrent && (storyTurnInFlight || activeHandlingEvent || eventRunner?.isProtagonistBusy?.())) return;
+        if (!canConcurrent && (storyTurnInFlight || activeHandlingEvent || segmentRunner?.isProtagonistLocked?.() || eventRunner?.isProtagonistBusy?.())) return;
 
         const now = Date.now();
         const isCandidateEligible = (ev) => {
             if (!ev || !ev.id) return false;
             if (inFlightPregenIds.has(ev.id)) return false;
-            if (eventRunner?.isOpeningReady?.(ev.id)) return false;
-            const st = eventRunner?.getEventState?.(ev.id);
-            if (st && (st.phase === 'pregenerating' || st.phase === 'processing' || st.phase === 'outcome-ready' || st.phase === 'opening-ready')) {
+            if (isEventOpeningReady(ev.id)) return false;
+            const st = getEventSegState(ev.id);
+            if (st && st.phase && st.phase !== 'idle' && st.phase !== 'resolved' && st.phase !== 'completed') {
                 return false;
             }
             const bk = pregenBackoff.get(ev.id);
@@ -2590,7 +2647,7 @@ export function createCampPanel({
             const curAcuApi = global && global.AutoCardUpdaterAPI;
             const curCanConcurrent = Boolean(curAcuApi && typeof curAcuApi.submitZeroLayerConcurrent === 'function');
             const curCanPreviewStage = Boolean(curCanConcurrent && typeof curAcuApi.commitZeroLayerPreparedTurn === 'function');
-            if (!curCanConcurrent && (storyTurnInFlight || activeHandlingEvent || eventRunner?.isProtagonistBusy?.())) return;
+            if (!curCanConcurrent && (storyTurnInFlight || activeHandlingEvent || segmentRunner?.isProtagonistLocked?.() || eventRunner?.isProtagonistBusy?.())) return;
             const cachedSnap = logicalSource?.getCached?.();
             if (!curCanConcurrent && cachedSnap && cachedSnap.ok === true && cachedSnap.status !== 'published') return;
 
@@ -2604,9 +2661,9 @@ export function createCampPanel({
             const nowRun = Date.now();
             const canLaunchNow = (ev) => {
                 if (!ev || !ev.id || pickedIds.has(ev.id) || inFlightPregenIds.has(ev.id)) return false;
-                if (eventRunner?.isOpeningReady?.(ev.id)) return false;
-                const st = eventRunner?.getEventState?.(ev.id);
-                if (st && st.phase !== 'completed') return false;
+                if (isEventOpeningReady(ev.id)) return false;
+                const st = getEventSegState(ev.id);
+                if (st && st.phase && st.phase !== 'idle' && st.phase !== 'resolved' && st.phase !== 'completed') return false;
                 const bk = pregenBackoff.get(ev.id);
                 if (bk && (bk.attempts >= 3 || nowRun < bk.retryAfter)) return false;
                 return true;
@@ -2806,48 +2863,6 @@ export function createCampPanel({
                 : '这场内部骚动已被迅速平息，大伙重新回到各自岗位。',
             detailLines: [],
             chips: [{ label: '营地恢复秩序', tone: 'good' }],
-        };
-    }
-
-    function buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr, resolvedEv = null) {
-        const title = evBefore?.title || '营地事件';
-        const chk = resolvedEv?.checkOutcome || null;
-        const outcomeRaw = String(resolvedEv?.outcomeText || choiceBefore?.outcomeText || '').trim();
-        const fallbackBody = [chr?.overview, chr?.details].filter(Boolean).join(' ')
-            || String(choiceBefore?.desc || evBefore?.summary || '营地已按你的决断完成处置。').trim();
-        const impactParts = String(chr?.impact || '')
-            .split(/[、·，,]/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-        const chips = impactParts.map((text) => ({
-            label: text,
-            tone: /威胁\s*[-－]/.test(text)
-                ? 'good'
-                : (/-[0-9]|受损|失|伤|降|无功/.test(text) ? 'bad' : (/\+[0-9]|回暖|稳|获|增|线索/.test(text) ? 'good' : 'accent')),
-        }));
-        const detailLines = [];
-        if (chk?.clueUnlocked && chk.clueText) {
-            detailLines.push(`查获威胁线索：${chk.clueText}`);
-        }
-        const art = getOutcomeIllustrationSpec({
-            kind: evBefore?.kind || 'event',
-            title: `${title} ${evBefore?.summary || ''} ${outcomeRaw}`,
-        });
-        const badgeLabel = chk ? chk.outcomeBadge : '处置落定';
-        const badgeTone = chk
-            ? (chk.passed ? 'good' : 'bad')
-            : (chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good') ? 'accent' : 'good');
-        return {
-            kind: 'event',
-            title,
-            badgeLabel,
-            badgeTone,
-            subtitle: choiceBefore?.label ? `抉择 · ${choiceBefore.label}` : '营地处置回执',
-            imageUrl: art.url,
-            imagePosition: art.focalPos,
-            outcomeText: outcomeRaw || fallbackBody,
-            detailLines,
-            chips,
         };
     }
 
@@ -4108,24 +4123,68 @@ export function createCampPanel({
             return;
         }
         if (action === 'open-immersive-event') {
-            const mode = target.getAttribute('data-mode') === 'outcome' ? 'outcome' : 'opening';
-            const linkedEventId = target.getAttribute('data-event-id') || null;
-            if (mode === 'opening') {
-                const busyLock = getProtagonistBusyLock(lastView?.preview);
-                if (busyLock && busyLock.kind !== 'immersive-event') {
-                    showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
-                    return;
-                }
+            const mode = target.getAttribute('data-mode') || 'continue';
+            const linkedEventId = target.getAttribute('data-event-id') || getEngagedCampEventRecord()?.id || null;
+            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            const isSameLockedEvent = Boolean(
+                busyLock
+                && busyLock.kind === 'immersive-event'
+                && linkedEventId
+                && busyLock.eventId === linkedEventId,
+            );
+            if (busyLock && !isSameLockedEvent) {
+                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
+                return;
             }
+            activeEventModalId = null;
             if (typeof onOpenImmersiveEvent === 'function') {
-                await onOpenImmersiveEvent(mode, linkedEventId);
+                const openRes = await onOpenImmersiveEvent(mode, linkedEventId);
+                if (openRes && openRes.ok === false && openRes.message) {
+                    showToast(openRes.message, 'bad');
+                }
             }
             return;
         }
         if (action === 'retry-immersive-event') {
+            const eventId = target.getAttribute('data-event-id') || getEngagedCampEventRecord()?.id || activeEventModalId || null;
             if (typeof onRetryImmersiveEvent === 'function') {
-                await onRetryImmersiveEvent();
+                const res = await onRetryImmersiveEvent(eventId);
+                if (res && res.ok === false && res.message) {
+                    showToast(res.message, 'bad');
+                }
             }
+            if (isOpen && !destroyed) renderCurrentView();
+            return;
+        }
+        if (action === 'force-resolve-immersive-event') {
+            const eventId = target.getAttribute('data-event-id') || getEngagedCampEventRecord()?.id || activeEventModalId || null;
+            if (activeEventModalId && (!eventId || activeEventModalId === eventId)) {
+                activeEventModalId = null;
+            }
+            if (typeof onForceResolveImmersiveEvent === 'function') {
+                const res = await onForceResolveImmersiveEvent(eventId);
+                if (res && res.ok === false && res.message) {
+                    showToast(res.message, 'bad');
+                }
+            }
+            if (isOpen && !destroyed) renderCurrentView();
+            return;
+        }
+        if (action === 'abandon-immersive-event') {
+            const eventId = target.getAttribute('data-event-id') || getEngagedCampEventRecord()?.id || activeEventModalId || null;
+            if (activeEventModalId && (!eventId || activeEventModalId === eventId)) {
+                activeEventModalId = null;
+            }
+            if (typeof onAbandonImmersiveEvent === 'function') {
+                const res = await onAbandonImmersiveEvent(eventId);
+                if (res && res.ok === false && res.message) {
+                    showToast(res.message, 'bad');
+                }
+            } else if (eventId && segmentRunner?.clearRecord) {
+                segmentRunner.clearRecord(eventId);
+                showToast('已放弃当前事件进度，主角行动已解锁', 'info');
+            }
+            if (isOpen && !destroyed) renderCurrentView();
             return;
         }
 
@@ -4177,21 +4236,26 @@ export function createCampPanel({
             const ev = eventId ? preview?.events?.byId?.[eventId] : null;
             if (!eventId || !ev) return;
             const busyLock = getProtagonistBusyLock(preview);
-            if (busyLock) {
+            const isSameLockedEvent = Boolean(
+                busyLock
+                && busyLock.kind === 'immersive-event'
+                && busyLock.eventId === eventId,
+            );
+            if (busyLock && !isSameLockedEvent) {
                 showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
             resolvedEventOutcome = null;
             activeEventModalId = eventId;
             activeEventAutoPopped = false;
-            // 若玩家点开事件卡时该事件尚未开始预生成（如刚遭遇重试或首次打开），立即抢先触发并发预生成
+            // 若玩家点开事件卡时该事件尚未开始预生成（且不处于失败/已就绪/进行中态），立即触发后台预生成（失败绝不自动重发）
             if (
                 typeof onPregenerateImmersiveEvent === 'function'
-                && !eventRunner?.isOpeningReady?.(eventId)
+                && !isEventOpeningReady(eventId)
                 && !inFlightPregenIds.has(eventId)
             ) {
-                const curEvSt = eventRunner?.getEventState?.(eventId);
-                if (!curEvSt || curEvSt.phase === 'completed') {
+                const curEvSt = getEventSegState(eventId);
+                if (!curEvSt || curEvSt.phase === 'idle' || curEvSt.phase === 'resolved' || curEvSt.phase === 'completed') {
                     const acuApi = global && global.AutoCardUpdaterAPI;
                     const canStage = Boolean(
                         acuApi
@@ -4218,6 +4282,7 @@ export function createCampPanel({
             if (!eventId) return;
             const evBefore = lastView?.preview?.events?.byId?.[eventId];
             activeEventModalId = null;
+            segmentRunner?.clearRecord?.(eventId);
             eventRunner?.clearLinkedEvent?.(eventId);
             const res = await enqueueCampOp({ v: 1, op: 'event-ignore', eventId }, '');
             if (res.ok) {
@@ -4225,67 +4290,6 @@ export function createCampPanel({
                 if (updatedEv?.status === 'ignored') {
                     showToast(evBefore?.kind === 'npc_visit' ? '已改日再聊' : '无人接手，营地局势生变', 'info');
                 }
-            }
-            return;
-        }
-        if (action === 'resolve-special-event') {
-            const eventId = target.getAttribute('data-event-id') || activeEventModalId;
-            const choiceId = target.getAttribute('data-choice-id');
-            if (!eventId || !choiceId) return;
-            const busyLock = getProtagonistBusyLock(lastView?.preview);
-            if (busyLock) {
-                showToast(busyLock.message, 'info');
-                return;
-            }
-            const evBefore = lastView?.preview?.events?.byId?.[eventId] || null;
-            const choiceBefore = evBefore ? (getEventChoices(evBefore).find((c) => c.id === choiceId) || null) : null;
-            activeEventModalId = null;
-            const res = await enqueueCampOp(
-                { v: 1, op: 'event-resolve', eventId, choiceId },
-                '',
-            );
-            if (!res.ok) {
-                activeEventModalId = eventId;
-                renderCurrentView();
-            } else {
-                eventRunner?.clearLinkedEvent?.(eventId);
-                const resolvedEv = lastView?.preview?.events?.byId?.[eventId] || null;
-                const chr = (lastView?.preview?.chronicles || []).find(
-                    (c) => c && (c.id === `chr_ev_res_${eventId}_${choiceId}` || c.id === `chr_ev_${eventId}`),
-                ) || sortChroniclesChronologically(lastView?.preview?.chronicles || [], { descending: true }).find(
-                    (c) => c && evBefore?.title && String(c.title || '').includes(evBefore.title),
-                );
-                resolvedEventOutcome = buildSpecialEventOutcomeModal(evBefore, choiceBefore, chr, resolvedEv);
-                renderCurrentView();
-            }
-            return;
-        }
-        if (action === 'resolve-special-event-custom') {
-            const eventId = target.getAttribute('data-event-id') || activeEventModalId;
-            const preview = lastView?.preview;
-            const ev = eventId ? preview?.events?.byId?.[eventId] : null;
-            if (!eventId || !ev) return;
-            const busyLock = getProtagonistBusyLock(preview);
-            if (busyLock) {
-                showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
-                return;
-            }
-            const inputEl = root?.querySelector?.(`[data-camp-event-custom-input][data-event-id="${eventId}"]`)
-                || root?.querySelector?.('[data-camp-event-custom-input]');
-            const customText = String(inputEl?.value ?? eventCustomDraftById.get(eventId) ?? '').trim();
-            if (!customText) {
-                showToast('请先输入你想采取的自定义行动', 'info');
-                try { inputEl?.focus?.(); } catch { /* ignore */ }
-                return;
-            }
-            eventCustomDraftById.delete(eventId);
-            activeEventModalId = null;
-            resolvedEventOutcome = null;
-            renderCurrentView();
-            if (typeof onSubmitCustomEventAction === 'function') {
-                void Promise.resolve(onSubmitCustomEventAction({ event: ev, text: customText })).catch(() => {});
-            } else {
-                showToast('眼下暂无法现场处置', 'bad');
             }
             return;
         }
@@ -4358,168 +4362,31 @@ export function createCampPanel({
             const preview = lastView?.preview;
             const ev = eventId ? preview?.events?.byId?.[eventId] : null;
             if (!ev || !preview) return;
-            const leadName = getLeadName(preview);
             const busyLock = getProtagonistBusyLock(preview);
-            if (busyLock) {
+            const isSameLockedEvent = Boolean(
+                busyLock
+                && busyLock.kind === 'immersive-event'
+                && busyLock.eventId === ev.id,
+            );
+            if (busyLock && !isSameLockedEvent) {
                 showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
+            const segState = getEventSegState(ev.id);
+            const isReadyNow = isEventOpeningReady(ev.id)
+                || Boolean(segState && (segState.phase === 'segment-ready' || segState.phase === 'viewing' || segState.phase === 'force-resolve-pending'));
+            if (!isReadyNow) {
+                showToast('现场仍在准备中，请稍候', 'info');
+                return;
+            }
             activeEventModalId = null;
-
-            // 0 秒秒进 IGS：若该事件已在后台预生成完毕（含零层并发 previewOnly 缓存态），直接原子入链并瞬间打开 IGS 全屏沉浸体验！
-            const pregenState = eventRunner?.getEventState?.(ev.id) || null;
-            const isPregenReadyNow = Boolean(
-                eventRunner?.isOpeningReady?.(ev.id)
-                || (
-                    pregenState
-                    && pregenState.phase === 'opening-ready'
-                    && (Number.isInteger(pregenState.openingOrdinal) || Boolean(pregenState.staged && pregenState.openingBody))
-                ),
-            );
-            if (isPregenReadyNow && typeof onOpenImmersiveEvent === 'function') {
-                const openRes = await onOpenImmersiveEvent('opening', ev.id);
-                if (!openRes || openRes.ok !== false) {
-                    return;
+            if (typeof onOpenImmersiveEvent === 'function') {
+                const openMode = segState?.engaged ? 'continue' : 'opening';
+                const openRes = await onOpenImmersiveEvent(openMode, ev.id);
+                if (openRes && openRes.ok === false) {
+                    showToast(openRes.message || '现场展开受阻，请稍后重试', 'bad');
+                    renderCurrentView();
                 }
-                showToast(openRes.message || '正在赶往现场…', 'bad');
-            }
-
-            const evLabel = ev.badgeLabel || ev.title || '营地事件';
-            const evCoords = resolveEventMapCoords(ev, preview.camp);
-            const byId = preview.survivors?.byId || {};
-            const taskId = `event_${ev.id}_${Date.now().toString(36)}`;
-
-            // 1. 立即让对应角色跑向事件现场并原地驻留处理，同时在地图上保留「处理中」现场标记，绝不继续乱晃！
-            activeTab = 'build';
-            activeHandlingEvent = {
-                id: ev.id,
-                title: ev.title,
-                badgeLabel: evLabel,
-                kind: ev.kind,
-                xPct: evCoords.x,
-                yPct: evCoords.y,
-                npcId: ev.npcId || null,
-            };
-            roaming.dispatchToTask({
-                taskId,
-                actorIds: ['lead'],
-                survivorsById: byId,
-                targetX: evCoords.x,
-                targetY: Math.min(84, evCoords.y + 4),
-                phase: 'event-handle',
-                walkBubbles: { lead: ev.kind === 'urgent' ? '马上过去！' : '我去看看' },
-                arriveBubbles: { lead: `正在处理「${evLabel}」…` },
-                faceX: evCoords.x,
-            });
-            if (ev.npcId && ev.npcId !== 'lead' && byId[ev.npcId]) {
-                roaming.anchorActorInPlace({
-                    taskId,
-                    actorId: ev.npcId,
-                    survivorsById: byId,
-                    faceX: evCoords.x,
-                    bubble: `${leadName}，快看这边！`,
-                    phase: 'event-handle',
-                });
-            }
-
-            // 若后台预生成恰好正在收尾（phase === 'pregenerating'），复用同一单飞 Promise 等其落盘后立刻打开 IGS，零重复请求！
-            if (
-                pregenState
-                && pregenState.phase === 'pregenerating'
-                && typeof onPregenerateImmersiveEvent === 'function'
-                && typeof onOpenImmersiveEvent === 'function'
-            ) {
-                storyTurnInFlight = true;
-                renderCurrentView();
-                showToast(`正在展开「${evLabel}」现场，马上进入剧情…`, 'info');
-                try {
-                    const preRes = await onPregenerateImmersiveEvent({ linkedEvent: ev, priority: 'foreground' });
-                    if (preRes?.ok && preRes.event?.phase === 'opening-ready') {
-                        await onOpenImmersiveEvent('opening', ev.id);
-                        return;
-                    }
-                } finally {
-                    storyTurnInFlight = false;
-                    activeHandlingEvent = null;
-                    roaming.releaseTask(taskId);
-                    if (isOpen) renderCurrentView();
-                }
-            }
-
-            await enqueueCampOp({ v: 1, op: 'event-trigger', eventId: ev.id, resolution: '前往现场处理' }, '');
-            const outIds = collectActiveExpeditionMemberIds(preview.expeditions);
-            const targetNpc = ev.npcId ? byId[ev.npcId] : null;
-            const nearbyNpcs = ev.npcId
-                ? roaming.getNearbySurvivors(ev.npcId, 34).map((x) => byId[x.id]).filter((s) => s && !outIds.has(s.id))
-                : Object.values(byId).filter((s) => s && s.id !== 'lead' && s.status === 'member' && !outIds.has(s.id)).slice(0, 2);
-            const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
-            const recalled = recallChroniclesForNpc({
-                mode: 'event',
-                queryText: `${ev.title || ''} ${ev.summary || ''}`.trim(),
-                recentTurns: recentMain.slice(-2),
-                target: targetNpc,
-                nearby: nearbyNpcs,
-                locationHint: preview?.camp?.name || '',
-                state: preview,
-                config: lastView?.config || null,
-                stateChronicles: preview.chronicles || [],
-                acuTableData: readSafeAcuTables(),
-                limit: 6,
-            });
-            try {
-                onRecordMemoryRecall?.({
-                    at: Date.now(),
-                    mode: 'event',
-                    queryText: `${ev.title || ''} ${ev.summary || ''}`.trim().slice(0, 160),
-                    source: 'camp-event',
-                    entries: recalled.entries,
-                    promptBlock: recalled.promptBlock,
-                    diagnostics: recalled.diagnostics,
-                });
-            } catch { /* ignore */ }
-            const promptText = buildSpecialEventPrompt({
-                event: ev,
-                camp: preview.camp,
-                clock: preview.clock,
-                targetNpc,
-                nearbyNpcs,
-                recalledChroniclesPrompt: recalled.promptBlock,
-            });
-            const activityText = `${leadName}正在处理「${evLabel}」`;
-            storyTurnInFlight = true;
-            renderCurrentView();
-            try {
-                if (typeof onSubmitStoryTurn === 'function') {
-                    await Promise.resolve(onSubmitStoryTurn({
-                        playerText: promptText,
-                        title: evLabel,
-                        activityText,
-                        actorName: leadName,
-                        kind: 'event',
-                    }));
-                } else {
-                    showToast(activityText, 'info');
-                    const res = turnComposer && typeof turnComposer.submitTurnQueued === 'function'
-                        ? await turnComposer.submitTurnQueued({ playerText: promptText, priority: 'foreground', concurrent: true, idleWaitMs: 180000 })
-                        : (turnComposer && typeof turnComposer.submitTurn === 'function'
-                            ? await turnComposer.submitTurn({ playerText: promptText })
-                            : { ok: true });
-                    if (res && res.ok !== false) {
-                        close();
-                        if (typeof onOpenReader === 'function') {
-                            await Promise.resolve(onOpenReader());
-                        }
-                    } else {
-                        showToast(`未能处理「${evLabel}」：${res?.guidance || res?.message || res?.reason || '请重试'}`, 'bad');
-                    }
-                }
-            } catch (err) {
-                showToast(`现场处理中断：${err?.message || err}`, 'bad');
-            } finally {
-                storyTurnInFlight = false;
-                activeHandlingEvent = null;
-                roaming.releaseTask(taskId);
-                if (isOpen) renderCurrentView();
             }
             return;
         }
@@ -6993,15 +6860,24 @@ export function createCampPanel({
                 </div>
               </div>
               <div class="igs-camp-kv-row" style="margin-top:6px;">
-                <button
+                ${(() => {
+                    const hasSelectedLead = validSelected.includes('lead');
+                    const leadLock = hasSelectedLead ? getProtagonistBusyLock(preview) : null;
+                    const departDisabled = !validSelected.length || Boolean(leadLock);
+                    const departLabel = leadLock
+                        ? '主角忙碌中 · 不可亲征'
+                        : `集结出发 · ${selectedModeLabel}`;
+                    return `<button
                   type="button"
                   class="igs-camp-btn"
                   data-variant="primary"
                   data-size="sm"
                   data-camp-action="exp-depart-squad"
                   data-dest-id="${escapeHtml(d.id)}"
-                  ${validSelected.length ? '' : 'disabled'}
-                >集结出发 · ${escapeHtml(selectedModeLabel)}</button>
+                  ${leadLock ? `data-lead-locked="1" title="${escapeHtml(leadLock.message || '主角忙碌中')}"` : ''}
+                  ${departDisabled ? 'disabled' : ''}
+                >${escapeHtml(departLabel)}</button>`;
+                })()}
               </div>
             </div>
           </div>
@@ -7693,116 +7569,67 @@ export function createCampPanel({
         const kindLabel = ev.kind === 'urgent' ? '紧急事件' : (ev.kind === 'npc_visit' ? '同伴来访' : '营地奇遇');
         const kindTone = ev.kind === 'urgent' ? 'bad' : 'accent';
         const leadBusyLock = getProtagonistBusyLock(view.preview);
-        const leadAway = Boolean(leadBusyLock);
-        const pregenState = eventRunner?.getEventState?.(ev.id) || null;
+        const isSameLockedEvent = Boolean(
+            leadBusyLock
+            && leadBusyLock.kind === 'immersive-event'
+            && leadBusyLock.eventId === ev.id,
+        );
+        const blockedByOther = Boolean(leadBusyLock && !isSameLockedEvent);
+        const segState = getEventSegState(ev.id);
+        const segPhase = segState?.phase || '';
+        const isEngaged = Boolean(segState?.engaged);
+        const isFailed = segPhase === 'failed' || segPhase === 'error';
+        const isForceResolvePending = segPhase === 'force-resolve-pending';
+        const isProcessing = segPhase === 'processing' || (segPhase === 'generating' && isEngaged);
         const pregenReady = Boolean(
-            eventRunner?.isOpeningReady?.(ev.id)
-            || (
-                pregenState
-                && pregenState.phase === 'opening-ready'
-                && (Number.isInteger(pregenState.openingOrdinal) || Boolean(pregenState.staged && pregenState.openingBody))
-            ),
+            isEventOpeningReady(ev.id)
+            || (segState && (segPhase === 'segment-ready' || segPhase === 'viewing')),
         );
-        const pregenBusy = Boolean(
-            (pregenState && pregenState.phase === 'pregenerating')
-            || inFlightPregenIds.has(ev.id),
+        const hasSegBody = Boolean(
+            Array.isArray(segState?.segments)
+            && segState.segments.some((s) => s && typeof s.body === 'string' && s.body.trim()),
         );
-        const activeThreat = view.preview.threat?.active || null;
-        const threatNeedsClue = Boolean(activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < activeThreat.maxIntel);
-        const campRes = view.preview.camp?.resources || {};
-        const resDefs = getResourceDefsMap(view.config);
-        const choices = getEventChoices(ev);
-        const choiceButtonsHtml = choices.length
-            ? `
-              <div class="igs-camp-event-choices" data-camp-event-choices="1">
-                ${choices.map((ch) => {
-                    let canAfford = true;
-                    const costLabels = [];
-                    for (const [k, need] of Object.entries(ch.cost || {})) {
-                        const amt = Number(need) || 0;
-                        if (amt <= 0) continue;
-                        const resKey = (k === 'medicine' || k === 'meds')
-                            ? resolveCampResourceId(view.preview.camp, view.config, ['medicine', 'meds'], '药品')
-                            : k;
-                        const label = CAMP_RESOURCE_LABELS[k] || CAMP_RESOURCE_LABELS[resKey] || resolveCampResourceLabel(resKey, resDefs);
-                        costLabels.push(`${label}${formatNumber(amt)}`);
-                        if ((Number(campRes[resKey]) || 0) + 1e-9 < amt) {
-                            canAfford = false;
-                        }
-                    }
-                    const checkPrev = ch.check
-                        ? previewCampSkillCheck({
-                            stat: ch.check.stat,
-                            dc: Number(ch.check.dc) || 12,
-                            score: resolveProtagonistStatScore(view.preview, ch.check.stat, getAbilityScore),
-                            bonus: (ev.npcId && ch.check.stat === 'cha' && (Number(view.preview.survivors?.byId?.[ev.npcId]?.dims?.好感) || 0) >= 35) ? 2 : 0,
-                        })
-                        : null;
-                    const checkBadgeHtml = checkPrev
-                        ? `<span class="igs-camp-tag" data-tone="${escapeHtml(checkPrev.graspTone)}" style="flex-shrink:0;">${escapeHtml(checkPrev.badgeText)}${ch.check.grantsThreatClue && threatNeedsClue ? ' · 线索' : ''}</span>`
-                        : '';
-                    const costBadgeHtml = costLabels.length
-                        ? `<span class="igs-camp-tag" data-tone="${canAfford ? 'accent' : 'bad'}" style="margin-left:auto;flex-shrink:0;">耗 ${escapeHtml(costLabels.join(' · '))}</span>`
-                        : (ev.aiGenerated
-                            ? '<span class="igs-camp-tag" data-tone="good" style="margin-left:auto;flex-shrink:0;">无消耗</span>'
-                            : '');
-                    const descHtml = ch.desc
-                        ? `<span class="igs-camp-event-choice-desc">${escapeHtml(ch.desc)}</span>`
-                        : '';
-                    return `
-                      <button
-                        type="button"
-                        class="igs-camp-event-choice-btn"
-                        data-camp-action="resolve-special-event"
-                        data-event-id="${escapeHtml(ev.id)}"
-                        data-choice-id="${escapeHtml(ch.id)}"
-                        ${canAfford ? '' : 'disabled'}
-                      >
-                        <span class="igs-camp-event-choice-title">
-                          <span>${escapeHtml(ch.label)}</span>
-                          ${checkBadgeHtml}
-                          ${costBadgeHtml}
-                        </span>
-                        ${descHtml}
-                      </button>
-                    `;
-                }).join('')}
-              </div>
-            `
-            : '';
 
         const storyBody = ev.storyLead && ev.storyLead !== ev.summary
             ? `<div class="igs-camp-event-story" data-ai-story-lead="1">${escapeHtml(ev.storyLead)}</div>`
             : `<div class="igs-camp-outcome-text">${escapeHtml(ev.summary)}</div>`;
 
-        const handleBtnLabel = leadAway
-            ? (leadBusyLock?.kind === 'expedition' ? '主角外出中' : '主角忙碌中')
-            : (pregenReady ? '⚡ 亲赴现场 →' : (pregenBusy ? '亲赴现场…' : '亲赴现场 →'));
-        const customDraft = eventCustomDraftById.get(ev.id) || '';
-        const customRowHtml = typeof onSubmitCustomEventAction === 'function'
-            ? `
-                <div class="igs-camp-event-custom-row">
-                  <input
-                    type="text"
-                    class="igs-camp-chat-input"
-                    data-camp-event-custom-input="1"
-                    data-event-id="${escapeHtml(ev.id)}"
-                    value="${escapeHtml(customDraft)}"
-                    placeholder="写下你的自定义处置…"
-                    maxlength="240"
-                    ${leadAway ? 'disabled' : ''}
-                  />
-                  <button
-                    type="button"
-                    class="igs-camp-btn"
-                    data-size="sm"
-                    data-camp-action="resolve-special-event-custom"
-                    data-event-id="${escapeHtml(ev.id)}"
-                    ${leadAway ? 'disabled' : ''}
-                  >提交行动</button>
+        let recoveryBoxHtml = '';
+        if (isFailed) {
+            const errMsg = String(segState?.lastError?.message || segState?.lastError || '事件生成中断，未自动重发。');
+            recoveryBoxHtml = `
+              <div class="igs-camp-event-recovery-box" data-event-recovery="failed" data-tone="bad">
+                <div><strong>生成中断</strong> · ${escapeHtml(errMsg)}</div>
+                <div class="igs-camp-event-recovery-actions">
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="retry-immersive-event" data-event-id="${escapeHtml(ev.id)}">重试</button>
+                  ${isEngaged ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="force-resolve-immersive-event" data-event-id="${escapeHtml(ev.id)}">强制结案</button>` : ''}
+                  ${isEngaged ? `<button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(ev.id)}">放弃</button>` : ''}
                 </div>
-              `
-            : '';
+              </div>
+            `;
+        } else if (isForceResolvePending) {
+            const diagMsg = String(
+                segState?.forceResolveDiagnostic?.message
+                || `已达段数上限（${segState?.maxSegments || 6}段）但未检出结案标记，请强制结案或放弃以解除主角锁定。`,
+            );
+            recoveryBoxHtml = `
+              <div class="igs-camp-event-recovery-box" data-event-recovery="force-resolve-pending" data-tone="warn">
+                <div><strong>已达段数上限</strong> · ${escapeHtml(diagMsg)}</div>
+                <div class="igs-camp-event-recovery-actions">
+                  ${hasSegBody ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-immersive-event" data-mode="continue" data-event-id="${escapeHtml(ev.id)}">继续观看</button>` : ''}
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="force-resolve-immersive-event" data-event-id="${escapeHtml(ev.id)}">强制结案</button>
+                  <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(ev.id)}">放弃</button>
+                </div>
+              </div>
+            `;
+        }
+
+        const canGoNow = !blockedByOther && !isFailed && !isForceResolvePending && !isProcessing && pregenReady;
+        const handleBtnLabel = blockedByOther
+            ? (leadBusyLock?.kind === 'expedition' ? '主角外出中' : '主角忙碌中')
+            : (isProcessing
+                ? '进行中'
+                : (pregenReady ? (isEngaged ? '继续观看' : '前往') : '准备中'));
 
         const evCurDay = Math.max(1, Number(view?.preview?.clock?.day) || 1);
         const evWindow = formatEventWindowRemainText(ev, evCurDay);
@@ -7841,14 +7668,13 @@ export function createCampPanel({
               </div>
               <div class="igs-camp-outcome-body igs-camp-event-body">
                 ${storyBody}
-                ${choiceButtonsHtml}
-                ${customRowHtml}
+                ${recoveryBoxHtml}
                 <div class="igs-camp-event-foot">
                   <div class="igs-camp-event-foot-left">
                     <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
-                    <button type="button" class="igs-camp-btn" data-variant="${ev.kind === 'npc_visit' ? '' : 'danger'}" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">${ev.kind === 'npc_visit' ? '改日再聊' : '不管了'}</button>
+                    ${!isEngaged ? `<button type="button" class="igs-camp-btn" data-variant="${ev.kind === 'npc_visit' ? '' : 'danger'}" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">${ev.kind === 'npc_visit' ? '改日再聊' : '不管了'}</button>` : ''}
                   </div>
-                  <button type="button" class="igs-camp-btn" data-variant="${pregenReady && !leadAway ? 'primary' : ''}" data-pregen-ready="${pregenReady ? '1' : '0'}" data-size="sm" data-camp-action="trigger-special-event" data-event-id="${escapeHtml(ev.id)}" ${leadAway ? 'disabled' : ''}>${escapeHtml(handleBtnLabel)}</button>
+                  ${(!isFailed && !isForceResolvePending) ? `<button type="button" class="igs-camp-btn" data-variant="${canGoNow ? 'primary' : ''}" data-pregen-ready="${pregenReady ? '1' : '0'}" data-size="sm" data-camp-action="trigger-special-event" data-event-id="${escapeHtml(ev.id)}" ${canGoNow ? '' : 'disabled'}>${escapeHtml(handleBtnLabel)}</button>` : ''}
                 </div>
               </div>
             </div>
@@ -8616,10 +8442,16 @@ export function createCampPanel({
             const timeLabel = sceneM ? String(sceneM[2] || '').trim() : '';
             const dayM = /第\s*(\d+)\s*天/.exec(`${rawInput} ${rawBody}`);
             const dayTag = dayM ? `第 ${dayM[1]} 天` : '';
+            const parsedBlock = (!t?.brief && rawInput.includes('<surv-turn')) ? parseTurnBlock(rawInput) : null;
+            const entryForClassify = {
+                brief: String(t?.brief || parsedBlock?.brief || ''),
+                playerText: String(t?.playerText || parsedBlock?.playerText || ''),
+                input: rawInput,
+            };
             let kindTag = '主线剧情';
             if (ordinal === 1) kindTag = '序幕启程';
-            else if (/\[主角带队探险/.test(rawInput)) kindTag = '带队探险';
-            else if (/营地事件|特殊事件|沉浸式/.test(rawInput)) kindTag = '营地事件';
+            else if (isLedExpeditionStoryEntry(entryForClassify)) kindTag = '带队探险';
+            else if (/\[surv:(?:event-resolve|event-choices)\|/i.test(rawBody) || /营地事件|特殊事件|沉浸式/.test(rawInput)) kindTag = '营地事件';
             else if (/羁绊|畅聊|谈谈|互动/.test(rawInput)) kindTag = '同伴互动';
             const cleanBody = stripThinkBlocksForReader(rawBody)
                 .replace(/\[igs-scene:[^\]]*\]/gi, '')
@@ -10393,11 +10225,14 @@ export function createCampPanel({
             active: Boolean(latestRtAdvance?.active),
             runningCount: Number(latestRtAdvance?.runningCount) || 0,
         };
-        const immersiveEvent = activeZone.id === 'kiln_yard' ? (eventRunner?.getState?.() || null) : null;
+        const engagedImmersiveEvent = getEngagedCampEventRecord();
+        const immersiveEvent = activeZone.id === 'kiln_yard'
+            ? (engagedImmersiveEvent || eventRunner?.getState?.() || null)
+            : null;
         const eventStatesById = {};
         for (const ev of activeSpecialEvents) {
             if (ev?.id) {
-                const st = eventRunner?.getEventState?.(ev.id);
+                const st = getEventSegState(ev.id);
                 if (st) eventStatesById[ev.id] = st;
             }
         }
@@ -10500,6 +10335,7 @@ export function createCampPanel({
                           threatHud,
                           realtimeInfo,
                           immersiveEvent,
+                          engagedImmersiveEvent,
                           eventStatesById,
                           activeZone,
                           unlockedZones,
@@ -11247,6 +11083,11 @@ export function createCampPanel({
             roaming.setChatterPool(pool);
         });
     }
+    if (segmentRunner && typeof segmentRunner.subscribe === 'function') {
+        offSegmentRunner = segmentRunner.subscribe(() => {
+            if (!destroyed && isOpen) renderCurrentView();
+        });
+    }
     if (eventRunner && typeof eventRunner.subscribe === 'function') {
         offEventRunner = eventRunner.subscribe(() => {
             if (!destroyed && isOpen) renderCurrentView();
@@ -11292,6 +11133,7 @@ export function createCampPanel({
         if (typeof offDrafts === 'function') { try { offDrafts(); } catch { /* ignore */ } }
         if (typeof offDirector === 'function') { try { offDirector(); } catch { /* ignore */ } }
         if (typeof offChatter === 'function') { try { offChatter(); } catch { /* ignore */ } }
+        if (typeof offSegmentRunner === 'function') { try { offSegmentRunner(); } catch { /* ignore */ } }
         if (typeof offEventRunner === 'function') { try { offEventRunner(); } catch { /* ignore */ } }
         if (windowKeydownBound && global && typeof global.removeEventListener === 'function') {
             global.removeEventListener('keydown', handleWindowKeydownCapture, true);
@@ -11332,6 +11174,7 @@ export function createCampPanel({
         showToast,
         mountLauncher,
         showEventOutcomeModal,
+        getProtagonistBusyLock,
         markExpeditionCommandSubmitted,
         markExpeditionTurnReady,
         getState,

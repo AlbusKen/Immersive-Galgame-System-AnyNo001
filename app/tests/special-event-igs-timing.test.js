@@ -24,7 +24,7 @@ function createDeferred() {
     return { promise, resolve, reject };
 }
 
-function createDeferredSpecialEventHost() {
+function createDeferredSpecialEventHost({ includeConcurrent = true } = {}) {
     const startBlock = formatTurnBlock({
         batchId: 'b_ev_start',
         ops: [
@@ -93,6 +93,43 @@ function createDeferredSpecialEventHost() {
                 return unsubscribe;
             },
         },
+        ...(includeConcurrent ? {
+            submitZeroLayerConcurrent(inputText, opts = {}) {
+                const d = createDeferred();
+                pendingSubmit = {
+                    inputText: String(inputText || ''),
+                    opts,
+                    finishSuccess(bodyText) {
+                        d.resolve({
+                            ok: true,
+                            body: bodyText,
+                            sessionId: 'sess-ev-timing',
+                            branchId: 'main',
+                        });
+                    },
+                    finishFailure(reason = 'mock-llm-error') {
+                        d.resolve({ ok: false, reason, message: '模拟正文模型超时' });
+                    },
+                };
+                return d.promise;
+            },
+            async commitZeroLayerPreparedTurn({ input, body }) {
+                const nextOrdinal = turns.length + 1;
+                const turnId = `t-new-${nextOrdinal}`;
+                turns.push({
+                    turnId,
+                    parentTurnId: turns[turns.length - 1].turnId,
+                    ordinal: nextOrdinal,
+                    input: String(input || ''),
+                    body: String(body || ''),
+                    createdAt: Date.now(),
+                });
+                revision += 1;
+                status = 'published';
+                emit();
+                return { ok: true, turnId, ordinal: nextOrdinal };
+            },
+        } : {}),
         submitZeroLayerInput(inputText) {
             const d = createDeferred();
             pendingSubmit = {
@@ -179,48 +216,37 @@ test('special event waits for generation to finish before closing camp and openi
         const activeEv = Object.values(view.preview?.events?.byId || {}).find((e) => e && e.status === 'active');
         assert.ok(activeEv, 'an active special event should exist on Day 1');
 
-        // 点击地图上的特殊事件标记打开详情弹窗，再点击「前往处理」
+        // 点击地图上的特殊事件标记打开详情弹窗：后台预生成尚未完成时显示「准备中」不可点，绝不提前弹出旧 IGS！
         const pin = campEl.querySelector(`[data-camp-action="open-special-event"][data-event-id="${activeEv.id}"]`)
             || campEl.querySelector('[data-camp-action="open-special-event"]');
         assert.ok(pin, 'special event trigger button should exist');
         pin.click();
-        await new Promise((r) => setTimeout(r, 20));
-
-        const goBtn = campEl.querySelector('[data-camp-action="trigger-special-event"]');
-        assert.ok(goBtn, '前往处理 button should exist in special event modal');
-        goBtn.click();
         await new Promise((r) => setTimeout(r, 40));
 
-        // 1. 生成尚未完成时：绝不能提前弹出 IGS（更不能展示上一轮「老陶」不相干对话！），必须停留在据点并展示生成等待条
-        assert.ok(api.getPendingSubmit(), 'special event turn should be in flight');
-        assert.equal(openedReaders.length, 0, 'IGS must NOT pop up while special event is still generating');
-        assert.equal(campEl.getAttribute('data-open'), '1', 'camp panel must stay open while generating');
+        const goBtnLoading = campEl.querySelector('[data-camp-action="trigger-special-event"]');
+        assert.ok(goBtnLoading, '准备中/前往 button should exist in special event modal');
+        assert.equal(goBtnLoading.disabled, true, 'button must be disabled while pregenerating');
+        assert.equal(goBtnLoading.textContent.trim(), '准备中');
+        assert.ok(api.getPendingSubmit(), 'special event pregen should be in flight via submitZeroLayerConcurrent');
+        assert.equal(openedReaders.length, 0, 'IGS must NOT pop up while special event is still pregenerating');
+        assert.equal(campEl.getAttribute('data-open'), '1', 'camp panel must stay open while pregenerating');
 
-        const hudEl = win.document.getElementById(IGS_HUD_ROOT_ID);
-        assert.ok(hudEl, 'survival HUD should mount diegetic activity banner');
-        const pendingBanner = hudEl.querySelector('[data-turn-pending="generating"]');
-        assert.ok(pendingBanner, 'diegetic activity banner must be visible over camp panel while waiting');
-        assert.match(pendingBanner.textContent, /正在处理/);
-        assert.equal(pendingBanner.textContent.includes('正在生成'), false, 'must NOT expose developer jargon 正在生成');
-        assert.equal(pendingBanner.textContent.includes('自动弹出 IGS'), false, 'must NOT expose developer jargon 自动弹出 IGS');
-
-        // 1b. 主角小人必须已跑往事件位置（data-phase="event-handle"），且事件现场标牌保持处理中状态而非消失
-        const leadRoamer = campEl.querySelector('[data-camp-roamer-id="lead"]');
-        assert.ok(leadRoamer, 'protagonist roamer must remain visible on camp map while handling event');
-        assert.equal(leadRoamer.getAttribute('data-phase'), 'event-handle', 'protagonist roamer must enter event-handle phase toward event site');
-        const handlingPin = campEl.querySelector('.igs-iso-event-bubble[data-handling="1"]');
-        assert.ok(handlingPin, 'event site should display handling beacon while protagonist is responding');
-
-        // 2. 模拟新回合生成完成并发布：此时才自动关闭据点并弹出 IGS，且展示的必须是新事件正文
+        // 2. 模拟首段预生成完成：按钮变为「前往」且可点，点击后经 commitZeroLayerPreparedTurn 接入并打开 IGS 第 2 幕
         api.getPendingSubmit().finishSuccess(
-            `[igs-scene:旧砖窖营火|上午|风沙]\n[igs-char:林野|警惕|特殊事件「${activeEv.title}」现场已经稳住！]`,
+            `[igs-scene:旧砖窖营火|上午|风沙]\n[igs-char:林野|警惕|特殊事件「${activeEv.title}」现场正僵持不下！]\n[surv:event-choices|${activeEv.title}|突发状况|advance::上前盘问::深入调查现场::我上前盘问来者|settle::当场稳住::迅速平息风波::你稳住了现场秩序。::士气+2]`,
         );
         await new Promise((r) => setTimeout(r, 80));
 
-        assert.equal(campEl.getAttribute('data-open'), '0', 'camp panel closes only after generation finishes');
-        assert.equal(openedReaders.length, 1, 'IGS should pop up exactly once after generation completes');
-        assert.equal(openedReaders[0].messageId, 2, 'IGS must open the newly generated turn 2, not previous turn 1');
-        assert.equal(hudEl.querySelector('[data-turn-pending]'), null, 'generating banner clears once IGS opens');
+        const goBtnReady = campEl.querySelector('[data-camp-action="trigger-special-event"]');
+        assert.ok(goBtnReady, '前往 button should exist once ready');
+        assert.equal(goBtnReady.disabled, false, 'button must become enabled once segment 1 is ready');
+        assert.equal(goBtnReady.textContent.trim(), '前往');
+        goBtnReady.click();
+        await new Promise((r) => setTimeout(r, 80));
+
+        assert.equal(campEl.getAttribute('data-open'), '0', 'camp panel closes after clicking 前往 and committing prepared turn');
+        assert.equal(openedReaders.length, 1, 'IGS should pop up exactly once after clicking 前往');
+        assert.equal(openedReaders[0].messageId, 2, 'IGS must open the newly committed turn 2, not previous turn 1');
     } finally {
         await instance.shutdown();
         dom.window.close();
@@ -267,18 +293,17 @@ test('special event keeps camp open and never pops up stale IGS when generation 
 
         const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
         campEl.querySelector('[data-camp-action="open-special-event"]').click();
-        await new Promise((r) => setTimeout(r, 20));
-        campEl.querySelector('[data-camp-action="trigger-special-event"]').click();
         await new Promise((r) => setTimeout(r, 40));
 
-        assert.ok(api.getPendingSubmit());
+        assert.ok(api.getPendingSubmit(), 'background pregen should be in flight');
         api.getPendingSubmit().finishFailure('llm-timeout');
-        await new Promise((r) => setTimeout(r, 60));
+        await new Promise((r) => setTimeout(r, 80));
 
         assert.equal(openedReaders.length, 0, 'failed special event must NEVER pop up stale previous IGS dialogue');
         assert.equal(campEl.getAttribute('data-open'), '1', 'camp panel remains open so player can retry');
-        const errBanner = win.document.getElementById(IGS_HUD_ROOT_ID)?.querySelector('[data-turn-pending="error"]');
-        assert.ok(errBanner, 'error banner with retry button should display');
+        const recoveryBox = campEl.querySelector('[data-event-recovery="failed"]');
+        assert.ok(recoveryBox, 'failed pregeneration displays visible recovery box with retry button');
+        assert.ok(recoveryBox.querySelector('[data-camp-action="retry-immersive-event"]'), 'retry button exists in recovery box');
     } finally {
         await instance.shutdown();
         dom.window.close();
@@ -288,7 +313,7 @@ test('special event keeps camp open and never pops up stale IGS when generation 
 test('zero-layer reader never triggers resumeReply recovery popup on host generation events or failed submit', async () => {
     const dom = new JSDOM('<!doctype html><html><body><div id="chat"><div class="mes" mesid="0" is_user="false"><div class="mes_text">&lt;start&gt;开场白&lt;/start&gt;</div></div></div></body></html>', { url: 'http://127.0.0.1:8000/' });
     const win = dom.window;
-    const api = createDeferredSpecialEventHost();
+    const api = createDeferredSpecialEventHost({ includeConcurrent: false });
     let submitCount = 0;
     const origSubmit = api.submitZeroLayerInput.bind(api);
     api.submitZeroLayerInput = (text) => {

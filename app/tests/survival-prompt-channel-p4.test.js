@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import {
     bootstrapIGS,
     buildImmersiveEventOpeningTurnPayload,
-    buildImmersiveEventOutcomeTurnPayload,
+    buildImmersiveEventSegmentTurnPayload,
     buildSurvivalZeroLayerContextSegment,
     buildZeroLayerSubmitOptions,
 } from '../src/core/bootstrap-survival.js';
@@ -367,26 +367,45 @@ test('P4-3: camp event opening & outcome prompts split playerText from system gu
     assert.match(openD0.content, /本轮绝不要替营长做决定/);
     assert.match(openD0.content, /输出严格格式化的选择标签/);
 
-    // 2. 结局拆分（自定义动作）
-    const outcome = buildImmersiveEventOutcomeTurnPayload({
-        event: { eventId: 'ev_1', title: ev.title, linkedEventId: ev.id, npcName: ev.npcName || '' },
+    // 2. 多段推进与终段结案拆分（自定义动作）
+    const midSegment = buildImmersiveEventSegmentTurnPayload({
+        event: { id: ev.id, title: ev.title, meta: { linkedEventId: ev.id, npcName: ev.npcName || '' } },
         action: { kind: 'custom', text: '我带人把铁门反锁，再从高处喊话试探对方来意。' },
         state,
         linkedEvent: ev,
+        segmentIndex: 2,
+        maxSegments: 6,
+        isFinalSegment: false,
     });
-    assert.equal(outcome.playerText, '我带人把铁门反锁，再从高处喊话试探对方来意。');
-    assert.doesNotMatch(outcome.playerText, /【演出硬性要求】|【当前权威实时状态|\[surv:event-resolve/);
+    assert.equal(midSegment.playerText, '我带人把铁门反锁，再从高处喊话试探对方来意。');
+    assert.doesNotMatch(midSegment.playerText, /【演出硬性要求】|【当前权威实时状态|\[surv:event-resolve/);
 
-    const outSys = outcome.turnPrompts.find((p) => p.position === 'system');
-    const outD0 = outcome.turnPrompts.find((p) => p.position === 'depth' && p.depth === 0);
-    assert.ok(outSys, 'outcome has system guide');
-    assert.ok(outSys.content.includes('[营地沉浸事件·结局结算'), 'outcome system guide carries header');
-    assert.ok(outSys.content.includes('【当前权威实时状态'), 'outcome system guide carries authoritative state');
-    assert.ok(outSys.content.includes('【演出硬性要求】'), 'outcome system guide carries rules');
-    assert.ok(outSys.content.includes(`[surv:event-resolve|${ev.id}|`), 'outcome system guide carries resolve protocol');
-    assert.doesNotMatch(outSys.content, /^营长没有采用预设选项/m, 'player action is moved out of system guide into playerText');
-    assert.ok(outD0, 'outcome has depth-0 reminder');
-    assert.match(outD0.content, /【极速精炼约束】/);
+    const midSys = midSegment.turnPrompts.find((p) => p.position === 'system');
+    const midD0 = midSegment.turnPrompts.find((p) => p.position === 'depth' && p.depth === 0);
+    assert.ok(midSys, 'mid segment has system guide');
+    assert.ok(midSys.content.includes('[营地沉浸事件·第2/6段推进'), 'mid segment system guide carries header');
+    assert.ok(midSys.content.includes('【当前权威实时状态'), 'mid segment system guide carries authoritative state');
+    assert.ok(midSys.content.includes('【演出硬性要求】'), 'mid segment system guide carries rules');
+    assert.ok(midSys.content.includes(`[surv:event-resolve|${ev.id}|`), 'mid segment system guide carries resolve protocol');
+    assert.ok(midSys.content.includes('advance::') && midSys.content.includes('settle::'), 'mid segment system guide teaches advance/settle choices');
+    assert.doesNotMatch(midSys.content, /^营长没有采用预设选项/m, 'player action is moved out of system guide into playerText');
+    assert.ok(midD0, 'mid segment has depth-0 reminder');
+    assert.match(midD0.content, /【极速精炼约束】/);
+
+    const finalSegment = buildImmersiveEventSegmentTurnPayload({
+        event: { id: ev.id, title: ev.title, meta: { linkedEventId: ev.id, npcName: ev.npcName || '' } },
+        action: { kind: 'custom', text: '我亮明底牌要求对方立刻撤离。' },
+        state,
+        linkedEvent: ev,
+        segmentIndex: 6,
+        maxSegments: 6,
+        isFinalSegment: true,
+    });
+    const finalSys = finalSegment.turnPrompts.find((p) => p.position === 'system');
+    const finalD0 = finalSegment.turnPrompts.find((p) => p.position === 'depth' && p.depth === 0);
+    assert.ok(finalSys.content.includes('终段必须结案'), 'final segment enforces mandatory conclusion');
+    assert.ok(finalSys.content.includes(`[surv:event-resolve|${ev.id}|`), 'final segment carries resolve tag');
+    assert.match(finalD0.content, /必须输出 \[surv:event-resolve/);
 });
 
 test('P4-4: buildLedExpeditionCommandPrompt splits player command from system guide, depth-1 recall, and depth-0 reminder without duplicating recall', async () => {
