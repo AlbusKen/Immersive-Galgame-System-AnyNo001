@@ -191,7 +191,7 @@ test('manifest stays strictly in sync with app/assets/survival-bg/*.webp', () =>
         .map((entry) => entry.name)
         .sort((a, b) => a.localeCompare(b, 'en'));
 
-    assert.ok(diskFiles.length >= 14, `expected at least 14 survival-bg webp assets, got ${diskFiles.length}`);
+    assert.ok(diskFiles.length >= 31, `expected at least 31 survival-bg webp assets, got ${diskFiles.length}`);
     assert.deepEqual(
         SURVIVAL_BG_MANIFEST.map((item) => item.file),
         diskFiles,
@@ -721,13 +721,23 @@ test('applyBackground and hydrateContainer enforce same-image verification acros
 });
 
 test('sync URL helpers remain unchanged and return original .webp URLs across all 4 asset categories', () => {
-    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'acid_rain' }).url.includes('evt-acid-rain.webp'));
+    const outcomeAcid = getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'acid_rain' });
+    const outcomeFallback = getOutcomeIllustrationSpec({ kind: 'event', title: '常规营地事务' });
+    assert.ok(outcomeAcid.url.includes('outcome-acid-rain.webp'));
+    assert.ok(outcomeFallback.url.includes('outcome-camp-general.webp'));
     assert.ok(getDestinationBgSpec('dest_clinic', '废墟社区诊所').url.includes('bg-abandoned-clinic.webp'));
     assert.ok(getDestinationBgUrl('dest_market', '废弃超市').includes('bg-ruined-supermarket.webp'));
     assert.ok(getEmotionArtUrl('death-farewell').includes('emotion-death-farewell.webp'));
     assert.ok(getEmotionArtUrl('gameover-shortage').includes('emotion-gameover-shortage.webp'));
     assert.ok(getEmotionArtUrl('gameover-burnout').includes('emotion-gameover-burnout.webp'));
     assert.ok(matchSurvivalBackground({ scene: '旧国道废墟' }).url.includes('bg-ash-highway.webp'));
+    assert.ok(matchSurvivalBackground({ scene: '旧砖窖避难所' }).url.includes('bg-brick-kiln-camp.webp'));
+
+    const cache = createSurvivalBgCache(makeFakeGlobal().globalObj);
+    assert.equal(cache.isManagedUrl(outcomeAcid.url), true, 'new outcome art is automatically managed by survival-bg-cache');
+    assert.equal(cache.isManagedUrl(outcomeFallback.url), true, 'fallback outcome art is automatically managed by survival-bg-cache');
+    assert.equal(cache.stats().manifestCount, 31);
+    cache.destroy();
 });
 
 test('QuotaExceededError stops background prefetch immediately and skips subsequent prefetch until clear()', async () => {
