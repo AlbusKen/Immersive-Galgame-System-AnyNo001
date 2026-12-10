@@ -152,6 +152,7 @@ export function createSurvivalCombatHost({
     combatLedger = null,
     getScope = null,
     spriteProvider = null,
+    survivalBgCache = null,
     getCombatSettings = null,
     onCombatSettled = null,
 } = {}) {
@@ -411,7 +412,11 @@ export function createSurvivalCombatHost({
         );
         currentBackdropUrl = bgMatch?.url || '';
         if (backdropEl) {
-            backdropEl.style.backgroundImage = currentBackdropUrl ? `url("${currentBackdropUrl}")` : '';
+            if (currentBackdropUrl && survivalBgCache && typeof survivalBgCache.applyBackground === 'function') {
+                void survivalBgCache.applyBackground(backdropEl, currentBackdropUrl);
+            } else {
+                backdropEl.style.backgroundImage = currentBackdropUrl ? `url("${currentBackdropUrl}")` : '';
+            }
         }
 
         const session = createSurvivalCombatSession({

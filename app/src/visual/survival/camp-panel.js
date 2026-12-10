@@ -1526,6 +1526,7 @@ export function createCampPanel({
     getAbilityScore = null,
     spriteProvider = null,
     spriteEditor = null,
+    survivalBgCache = null,
     survivorNpcChat = null,
     eventDirector = null,
     chatterDirector = null,
@@ -1558,6 +1559,16 @@ export function createCampPanel({
     let launcher = null;
     let isOpen = false;
     let primaryMode = false;
+
+    function bgImgSrcAttrs(url) {
+        const raw = String(url || '').trim();
+        if (!raw) return 'src=""';
+        const firstSrc = survivalBgCache?.firstFrameSrc?.(raw) || raw;
+        const managedAttr = survivalBgCache?.isManagedUrl?.(raw)
+            ? ` data-survival-bg-src="${escapeHtml(raw)}"`
+            : '';
+        return `src="${escapeHtml(firstSrc)}"${managedAttr} fetchpriority="high"`;
+    }
     let activeTab = 'build'; // 'build' | 'expedition' | 'survivors'
     let selectedSurvivorId = null;
     let activeChatSurvivorId = null;
@@ -4678,7 +4689,9 @@ export function createCampPanel({
             if (tab === 'expedition' && lastView) {
                 const hasRegionsState = Boolean(lastView.preview && typeof lastView.preview === 'object' && lastView.preview.regions && typeof lastView.preview.regions === 'object');
                 const warmDests = getAvailableDestinations(lastView.preview, lastView.config, { includeAllStatic: !hasRegionsState });
-                preloadDestinationBgUrls(warmDests, { ImageCtor: global?.Image });
+                if (!survivalBgCache) {
+                    preloadDestinationBgUrls(warmDests, { ImageCtor: global?.Image });
+                }
             }
             // 若顶栏仍停留在旧的 busy 快照但当前并未在提交正文，主动刷新一次零层状态防止「探索中」黄灯常亮
             if (
@@ -6704,7 +6717,9 @@ export function createCampPanel({
         const destinations = activeExpRingFilter === 'all'
             ? allDestinations
             : allDestinations.filter((d) => (Number(d.ring) || 1) === Number(activeExpRingFilter));
-        preloadDestinationBgUrls(allDestinations, { ImageCtor: global?.Image });
+        if (!survivalBgCache) {
+            preloadDestinationBgUrls(allDestinations, { ImageCtor: global?.Image });
+        }
         const byId = preview?.survivors?.byId || {};
         const outIds = collectActiveExpeditionMemberIds(preview?.expeditions);
         const campMembers = Object.values(byId).filter((s) => s && s.status === 'member');
@@ -6872,7 +6887,7 @@ export function createCampPanel({
             return `
           <div class="igs-camp-report-card igs-camp-dest-card" data-dest-card="${escapeHtml(d.id)}" data-ring="${ringNum}" data-danger="${escapeHtml(d.danger || 'medium')}" data-quest-rescue="${isQuestRescue ? '1' : '0'}">
             <div class="igs-camp-dest-media" style="background-color: #1a1d22; background-image: linear-gradient(135deg, #25201c 0%, #15181e 100%);">
-              <img class="igs-camp-dest-img" src="${escapeHtml(bgSpec.url)}" alt="${escapeHtml(d.name)}" style="object-position:${escapeHtml(bgSpec.focalPos || '50% 54%')};" decoding="async" draggable="false" />
+              <img class="igs-camp-dest-img" ${bgImgSrcAttrs(bgSpec.url)} alt="${escapeHtml(d.name)}" style="object-position:${escapeHtml(bgSpec.focalPos || '50% 54%')};" decoding="async" draggable="false" />
               <div class="igs-camp-dest-scrim" aria-hidden="true"></div>
               <div class="igs-camp-dest-top" style="flex-wrap:wrap;gap:5px;">
                 <span class="igs-camp-tag" data-tone="${isQuestRescue ? 'bad' : (d.danger === 'low' ? 'good' : (d.danger === 'medium' ? 'accent' : 'bad'))}">${isQuestRescue ? `⚡ 限时搜救 · 剩 ${d.remainDays ?? 1} 天 · ${escapeHtml(travelTiming.gameText)}` : `R${ringNum} · ${escapeHtml(dangerLabelMap[d.danger] || d.danger || '中危')} · ${escapeHtml(travelTiming.gameText)} (现实 ${escapeHtml(travelTiming.realText)})`}</span>
@@ -7567,7 +7582,7 @@ export function createCampPanel({
                 <div class="igs-camp-outcome-modal igs-report-frosted" data-tone="${escapeHtml(tone)}" data-outcome-kind="${escapeHtml(out.kind || 'event')}">
                   ${renderReportFileCodeHtml({ day: reportDay, campName: reportCampName, prefix: 'FILE' })}
                   <div class="igs-camp-outcome-hero">
-                    <img class="igs-camp-outcome-hero-img" src="${escapeHtml(heroUrl)}" alt="${escapeHtml(out.title)}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
+                    <img class="igs-camp-outcome-hero-img" ${bgImgSrcAttrs(heroUrl)} alt="${escapeHtml(out.title)}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
                     <div class="igs-camp-outcome-hero-vignette" aria-hidden="true"></div>
                     <div class="igs-camp-outcome-hero-bar">
                       <span class="igs-camp-tag" data-tone="${escapeHtml(tone)}">${escapeHtml(out.badgeLabel || '处置落定')}</span>
@@ -7695,7 +7710,7 @@ export function createCampPanel({
             <div class="igs-camp-outcome-modal igs-report-frosted igs-camp-event-modal" data-tone="${kindTone}" role="dialog" aria-label="${escapeHtml(ev.title || '营地事件')}">
               ${renderReportFileCodeHtml({ day: evCurDay, campName: evCampName, prefix: 'EVENT' })}
               <div class="igs-camp-outcome-hero"${npcPortraitUrl ? ' data-has-portrait="1"' : ''}>
-                <img class="igs-camp-outcome-hero-img" src="${escapeHtml(heroUrl)}" alt="${escapeHtml(ev.title)}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
+                <img class="igs-camp-outcome-hero-img" ${bgImgSrcAttrs(heroUrl)} alt="${escapeHtml(ev.title)}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
                 <div class="igs-camp-outcome-hero-vignette" aria-hidden="true"></div>
                 ${npcPortraitUrl ? `
                   <div class="igs-camp-event-hero-portrait" aria-hidden="true">
@@ -7744,7 +7759,7 @@ export function createCampPanel({
             <div class="igs-camp-outcome-modal igs-report-frosted igs-camp-cs-modal" data-tone="good" role="dialog" aria-label="${escapeHtml(ord.title)} · 废土基石">
               <div class="igs-report-file-code" aria-hidden="true">MILESTONE // 废土基石 · ${escapeHtml(csCampName)}</div>
               <div class="igs-camp-outcome-hero">
-                <img class="igs-camp-outcome-hero-img" src="${escapeHtml(csArt.url)}" alt="${escapeHtml(ord.title)}" style="object-position:${escapeHtml(csArt.focalPos || '50% 56%')};" decoding="async" draggable="false" />
+                <img class="igs-camp-outcome-hero-img" ${bgImgSrcAttrs(csArt.url)} alt="${escapeHtml(ord.title)}" style="object-position:${escapeHtml(csArt.focalPos || '50% 56%')};" decoding="async" draggable="false" />
                 <div class="igs-camp-outcome-hero-vignette" aria-hidden="true"></div>
                 <div class="igs-camp-outcome-hero-bar">
                   <span class="igs-camp-tag" data-tone="good">指令达成</span>
@@ -8608,7 +8623,7 @@ export function createCampPanel({
             <div class="igs-camp-outcome-modal igs-report-frosted" data-tone="accent" data-outcome-kind="region-discovery">
               ${renderReportFileCodeHtml({ day: discDay, campName: discCamp, prefix: `RECON-R${ringNum}` })}
               <div class="igs-camp-outcome-hero">
-                <img class="igs-camp-outcome-hero-img" src="${escapeHtml(bgSpec.url)}" alt="${escapeHtml(region.name)}" style="object-position:${escapeHtml(bgSpec.focalPos || '50% 54%')};" decoding="async" draggable="false" />
+                <img class="igs-camp-outcome-hero-img" ${bgImgSrcAttrs(bgSpec.url)} alt="${escapeHtml(region.name)}" style="object-position:${escapeHtml(bgSpec.focalPos || '50% 54%')};" decoding="async" draggable="false" />
                 <div class="igs-camp-outcome-hero-vignette" aria-hidden="true"></div>
                 <div class="igs-camp-outcome-hero-bar">
                   <span class="igs-camp-tag" data-tone="accent">🗺️ 新区域勘探简报 · ${escapeHtml(ringCfg.label)} (Ring ${ringNum})</span>
@@ -8707,7 +8722,7 @@ export function createCampPanel({
             <div class="igs-camp-outcome-modal igs-report-frosted igs-threat-arrival-modal" data-tone="bad" role="dialog" aria-label="威胁抵近迎战决策">
               ${renderReportFileCodeHtml({ day: threatDay, campName: camp.name || '废土据点', prefix: 'ALERT' })}
               <div class="igs-camp-outcome-hero">
-                <img class="igs-camp-outcome-hero-img" src="${escapeHtml(heroUrl)}" alt="${escapeHtml(threatHud.displayTitle)}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
+                <img class="igs-camp-outcome-hero-img" ${bgImgSrcAttrs(heroUrl)} alt="${escapeHtml(threatHud.displayTitle)}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
                 <div class="igs-camp-outcome-hero-vignette" aria-hidden="true"></div>
                 <div class="igs-camp-outcome-hero-bar">
                   <span class="igs-camp-tag" data-tone="bad">${escapeHtml(badgeText)}</span>
@@ -9249,7 +9264,7 @@ export function createCampPanel({
             <div class="igs-camp-outcome-modal igs-death-modal igs-report-frosted" data-tone="bad" data-stamp-tone="ash" role="dialog" aria-label="同伴阵亡告别">
               ${renderReportFileCodeHtml({ day, campName, prefix: 'OBIT' })}
               <div class="igs-emotion-art-slot" data-art-slot="death-farewell" data-has-art="1">
-                <img class="igs-emotion-art-img" src="${escapeHtml(getEmotionArtUrl('death-farewell'))}" alt="寒夜失伴 · 永诀" decoding="async">
+                <img class="igs-emotion-art-img" ${bgImgSrcAttrs(getEmotionArtUrl('death-farewell'))} alt="寒夜失伴 · 永诀" decoding="async">
                 <div class="igs-emotion-art-scrim" aria-hidden="true"></div>
               </div>
               <div class="igs-gameover-head">
@@ -9315,7 +9330,7 @@ export function createCampPanel({
             <div class="igs-camp-outcome-modal igs-report-frosted igs-gameover-modal" data-tone="bad" role="dialog" aria-label="营地陷落">
               <div class="igs-report-file-code" aria-hidden="true">ARCHIVE // FALLEN · DAY-${goDayStr} · ${escapeHtml(goCampName)}</div>
               <div class="igs-camp-outcome-hero igs-gameover-hero" data-art-slot="gameover-scene" data-gameover-kind="${escapeHtml(goKind)}" data-has-art="1">
-                <img class="igs-camp-outcome-hero-img igs-emotion-art-img" src="${escapeHtml(getEmotionArtUrl(goKind === 'shortage' ? 'gameover-shortage' : 'gameover-burnout'))}" alt="${escapeHtml(resolvedGoTitle)}" decoding="async" draggable="false" />
+                <img class="igs-camp-outcome-hero-img igs-emotion-art-img" ${bgImgSrcAttrs(getEmotionArtUrl(goKind === 'shortage' ? 'gameover-shortage' : 'gameover-burnout'))} alt="${escapeHtml(resolvedGoTitle)}" decoding="async" draggable="false" />
                 <div class="igs-camp-outcome-hero-vignette" aria-hidden="true"></div>
                 <div class="igs-camp-outcome-hero-bar">
                   <span class="igs-camp-tag" data-tone="bad">据点终结 · GAME OVER</span>
@@ -10808,6 +10823,10 @@ export function createCampPanel({
             <div class="igs-camp-toast" data-camp-toast data-show="0"></div>
           </div>
         `;
+
+        if (survivalBgCache) {
+            survivalBgCache.hydrateContainer(el);
+        }
 
         if (isOpen && activeTab === 'build') {
             const stage = el.querySelector('[data-camp-ring-stage]');

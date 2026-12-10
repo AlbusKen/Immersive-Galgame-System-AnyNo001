@@ -64,6 +64,7 @@ import { createExplorationStatusPill } from '../visual/survival/exploration-stat
 import { createCampPanel } from '../visual/survival/camp-panel.js';
 import { DIALOG_SKIN_WASTELAND_RUST } from '../visual/igs-ui/dialog-theme-wasteland.js';
 import { SURVIVAL_SCENE_NAMES } from '../survival/survival-bg-catalog.js';
+import { createSurvivalBgCache } from '../survival/survival-bg-cache.js';
 import { sceneAssetsForContext } from '../scene/asset-scope.js';
 import { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } from '../scene/creature-profile.js';
 import { localImageCacheFor } from '../media/tavern-image-cache.js';
@@ -618,6 +619,9 @@ export function bootstrapIGS(options = {}) {
     const events = options.events || createEventBus();
     const offRecoveryWake = events.on('igs:legacy-settings-updated', () => wakeRecoveringOperations(globalObject));
     const mediaCache = localImageCacheFor(globalObject);
+    const survivalBgCache = options.survivalBgCache || createSurvivalBgCache(globalObject, {
+        ...(options.indexedDB !== undefined ? { indexedDB: options.indexedDB } : {}),
+    });
     let destroying = null;
     let unifiedCache = null;
     let publicApi = null;
@@ -1482,6 +1486,7 @@ export function bootstrapIGS(options = {}) {
         },
         getScope: resolveCurrentDraftScope,
         spriteProvider,
+        survivalBgCache,
         getCombatSettings: () => {
             try { return getUnifiedSettingsSnapshot()?.readerSettings?.combatExpansion || {}; }
             catch { return {}; }
@@ -2593,6 +2598,7 @@ export function bootstrapIGS(options = {}) {
         getAbilityScore: readSurvivalAbilityScore,
         spriteProvider,
         spriteEditor,
+        survivalBgCache,
         survivorNpcChat,
         eventDirector: campEventDirector,
         chatterDirector: campChatterDirector,
@@ -2833,6 +2839,7 @@ export function bootstrapIGS(options = {}) {
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
         spriteProvider,
         regionDirector,
+        survivalBgCache,
         onOpenCampMain: (opts = {}) => campPanel.open({ primaryMode: true, ...opts }),
         onEnterFullscreen: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable('web', { skipTitle: true })
@@ -3305,6 +3312,7 @@ export function bootstrapIGS(options = {}) {
 
     app.igsUi = options.igsUi || createIgsReaderHost({
         global: globalObject,
+        survivalBgCache,
         statsLookup: () => (app.statsRuntime && typeof app.statsRuntime.metricsLookup === 'function' ? app.statsRuntime.metricsLookup() : null),
         statsCocSkill: (skill) => (app.statsRuntime && typeof app.statsRuntime.cocSkillOf === 'function' ? app.statsRuntime.cocSkillOf(skill) : null),
         statsIsCoc: () => !!(app.statsRuntime && typeof app.statsRuntime.investigatorSnapshot === 'function' && app.statsRuntime.investigatorSnapshot()),
@@ -3607,6 +3615,7 @@ export function bootstrapIGS(options = {}) {
     publicApi.openLocalCombat = (encounter, kind = 'expedition') => openLocalCombatForEncounter(encounter, kind);
     publicApi.survivorNpcChat = survivorNpcChat;
     publicApi.spriteCache = spriteCache;
+    publicApi.survivalBgCache = survivalBgCache;
     publicApi.spriteProvider = spriteProvider;
     publicApi.spriteKits = spriteKits;
     publicApi.spriteEditor = spriteEditor;
@@ -3995,6 +4004,9 @@ export function bootstrapIGS(options = {}) {
         });
 
     attachPublicApi(globalObject, publicApi);
+    if (options.autoPrefetchSurvivalBg !== false) {
+        survivalBgCache.schedulePrefetch();
+    }
 
     app.magicWandEntry = options.magicWandEntry || createMagicWandEntry({
         ...(options.magicWandEntryOptions || {}),
@@ -4926,6 +4938,7 @@ export function bootstrapIGS(options = {}) {
         close(() => logicalSource.destroy?.());
         close(() => unregisterZeroLayerRuntime(globalObject, zeroLayerRuntime));
         close(() => readerImageService.destroy?.());
+        close(() => survivalBgCache.destroy?.());
         close(() => app.igsUi?.destroy?.());
         close(() => app.magicWandEntry?.destroy?.());
         close(() => app.extensionPanel?.destroy?.());
