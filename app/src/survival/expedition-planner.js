@@ -2035,14 +2035,43 @@ export function buildLedExpeditionCommandPrompt({
         missionBlockLines.push(`地点特征：${questCtx.destDescription}`);
     }
 
-    return [
-        String(commandText || '').trim() || `我指挥小队继续谨慎推进「${destName}」任务。`,
-        '',
+    const playerText = String(commandText || '').trim() || `我指挥小队继续谨慎推进「${destName}」任务。`;
+    const systemGuide = [
         `[主角带队探险 · 指挥推进 · 第 ${day} 天 ${slotName}]`,
         `任务编号：${expedition?.expId || ''}｜当前所在外部地点：${destName}（尚未返回「${campName}」）${elapsedText}｜${rosterSpec}`,
         ...missionBlockLines,
-        String(recalledChroniclesPrompt || '').trim(),
         `强空间锁定与上下文隔离：本轮剧情必须发生在「${destName}」现场（[igs-scene:${destName}|${slotName}|...]），严禁在未撤离前突然切回「${campName}」描写留守营地人员或营地杂事！严格限定上述 ${count} 人在场，所有对话与动作须紧扣上述任务目标。`,
-        `输出规则：承接上一轮探险局势执行营长指令；请按本轮搜寻/交锋/跋涉实际耗时在文末附 [surv:time|+1段|原因]（每段=6小时，耗时较长可写 +2段），基地时间将严格随探险耗时同步流逝。若现场爆发需要进入战斗的敌对冲突，请附 [igs-combat-start|遭遇名|敌人名×数量|normal]；若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
+        `输出规则：承接上一轮探险局势执行营长指令；请按本轮搜寻/交锋/跋涉实际耗时在文末附 [surv:time|+1段|原因]（每段=6小时，耗时较长可写 +2段），基地时间将严格随探险耗时同步流逝。若现场爆发需要进入战斗的敌对冲突，请附 [igs-combat-start|遭遇名|敌人名×数量|normal]；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
     ].filter(Boolean).join('\n');
+
+    const turnPrompts = [
+        {
+            id: 'igs-survival-expedition-command-guide',
+            position: 'system',
+            role: 'system',
+            content: systemGuide,
+        },
+    ];
+    const recalledText = String(recalledChroniclesPrompt || '').trim();
+    if (recalledText) {
+        turnPrompts.push({
+            id: 'igs-survival-memory-recall',
+            position: 'depth',
+            depth: 1,
+            role: 'system',
+            content: recalledText,
+        });
+    }
+    turnPrompts.push({
+        id: 'igs-survival-expedition-command-reminder',
+        position: 'depth',
+        depth: 0,
+        role: 'system',
+        content: '若小队仍留在外部探险，请在下一处节点停下等待新指令（不要输出返营标签）。',
+    });
+
+    return {
+        playerText,
+        turnPrompts,
+    };
 }

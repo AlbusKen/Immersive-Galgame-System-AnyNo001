@@ -258,7 +258,9 @@ test('P0-3 & Directive-2: male companion infers masc base and fixed sprite detai
         camp: state.camp,
         clock: state.clock,
     });
-    assert.ok(cmdPrompt.includes('[igs-scene:旧诊所|'), 'P1-5: led expedition command prompt must lock scene header to destination');
+    assert.equal(cmdPrompt.playerText, '撬开药柜', 'P1-5: led expedition command playerText only contains player action');
+    const cmdGuide = cmdPrompt.turnPrompts.find((p) => p.position === 'system');
+    assert.ok(cmdGuide && cmdGuide.content.includes('[igs-scene:旧诊所|'), 'P1-5: led expedition command prompt must lock scene header to destination in system turnPrompt');
 });
 
 test('P1-1: renderRingMapHtml excludes active roamers from hanging building workers (zero duplicate avatar)', () => {

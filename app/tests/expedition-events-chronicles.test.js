@@ -597,7 +597,9 @@ test('Point 1: expedition prompt & scoped brief accurately reflect 1-person vs m
         camp: state.camp,
         clock: state.clock,
     });
-    assert.ok(duoCmd.includes('共 2 人') && duoCmd.includes('老陶') && !duoCmd.includes('苏禾'));
+    assert.equal(duoCmd.playerText, '分头检查前厅与配电箱');
+    const duoGuide = duoCmd.turnPrompts.find((p) => p.position === 'system');
+    assert.ok(duoGuide && duoGuide.content.includes('共 2 人') && duoGuide.content.includes('老陶') && !duoGuide.content.includes('苏禾'));
 });
 
 test('Point 2: NPC behavior logic algorithm matches traits to event types and settles autonomously when lead is away', () => {

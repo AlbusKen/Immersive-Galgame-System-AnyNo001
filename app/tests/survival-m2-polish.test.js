@@ -836,7 +836,9 @@ test('Quest rescue expedition carries full objective & clues in all prompts, loc
     assert.ok(brief.includes(exp.questTitle), 'scoped brief includes quest title');
     assert.ok(departPrompt.includes(exp.questTitle) && departPrompt.includes('小安'), 'depart prompt enforces rescue mission & victim');
     assert.ok(departPrompt.includes('前置线索'), 'depart prompt includes camp clues');
-    assert.ok(cmdPrompt.includes(exp.questTitle) && cmdPrompt.includes('小安'), 'follow-up command prompt retains rescue mission & victim');
+    assert.equal(cmdPrompt.playerText, '先贴着加油站墙根绕过去听动静', 'follow-up command playerText only contains player action');
+    const cmdGuide = cmdPrompt.turnPrompts.find((p) => p.position === 'system');
+    assert.ok(cmdGuide && cmdGuide.content.includes(exp.questTitle) && cmdGuide.content.includes('小安'), 'follow-up command prompt retains rescue mission & victim in system turnPrompt');
 
     // 4. 主角带队外出期间：基地实时同步时钟必须彻底停表锁定！
     const rtLocked = computeSyncedRealtimeAdvance({
@@ -855,7 +857,8 @@ test('Quest rescue expedition carries full objective & clues in all prompts, loc
         turnId: 't_5',
         parentTurnId: 't_4',
         ordinal: 5,
-        input: cmdPrompt,
+        // replay.js:1853 仍以 [主角带队探险 标记识别带队探险剧情回合（待 P5/P7 统一迁移）
+        input: `[主角带队探险 · 指挥推进]\n${cmdPrompt.playerText}`,
         body: '[igs-scene:旧公路加油站|下午|阴] 我们摸到加油站后墙，听见铁皮棚里传来微弱的哭声。',
     };
     const s4 = replayJournal([t0, t1, t2, t3, t4], cfg, { sessionId: 's-qexp' });

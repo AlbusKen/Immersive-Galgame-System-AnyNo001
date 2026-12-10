@@ -26,7 +26,7 @@ import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
 import { generateBatchId, stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
-import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, createTurnComposer } from '../survival/turn-composer.js';
+import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, createTurnComposer, mergeTurnPrompts } from '../survival/turn-composer.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
 import { createCampEventDirector } from '../survival/camp-event-director.js';
 import { createCampChatterDirector } from '../survival/camp-chatter-director.js';
@@ -337,8 +337,152 @@ export function buildSurvivalZeroLayerContextSegment(liveState, config = {}) {
         id: 'igs-survival-region-prologue-ctx',
         position: 'depth',
         depth: 1,
+        role: 'system',
         content: blocks.join('\n\n'),
     };
+}
+
+export const SURVIVAL_DB_ASSIST_DISABLED = Object.freeze({
+    plot: false,
+    hybridRecall: false,
+});
+
+export function buildZeroLayerSubmitOptions(submitOpts = null, { includeConcurrent = false } = {}) {
+    const src = submitOpts && typeof submitOpts === 'object' ? submitOpts : {};
+    const out = {
+        dbAssist: { plot: false, hybridRecall: false },
+    };
+    if (includeConcurrent && src.concurrent !== undefined) {
+        out.concurrent = Boolean(src.concurrent);
+    }
+    if (src.markerId !== undefined && src.markerId !== null) {
+        out.markerId = src.markerId;
+    }
+    if (src.previewOnly !== undefined) {
+        out.previewOnly = Boolean(src.previewOnly);
+    }
+    if (src.skipTableBackfill !== undefined) {
+        out.skipTableBackfill = Boolean(src.skipTableBackfill);
+    }
+    if (Array.isArray(src.turnPrompts) && src.turnPrompts.length > 0) {
+        out.turnPrompts = src.turnPrompts;
+    }
+    if (src.signal !== undefined) {
+        out.signal = src.signal;
+    }
+    if (typeof src.onPreview === 'function') {
+        out.onPreview = src.onPreview;
+    }
+    return out;
+}
+
+const EVENT_OPENING_STOP_CLAUSE = '把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**';
+const EVENT_OPENING_CHOICE_TAG_LEAD = '务必在正文最末尾另起一行输出严格格式化的选择标签';
+
+export function splitImmersiveEventOpeningPrompt(rawPrompt, { state = null, linkedEvent = null } = {}) {
+    const raw = String(rawPrompt || '').trim();
+    const title = String(linkedEvent?.title || linkedEvent?.badgeLabel || '').trim();
+    const campName = String(state?.camp?.name || '据点').trim();
+    const playerText = title
+        ? `我前往查看「${campName}」发生的「${title}」。`
+        : `我前往查看「${campName}」刚发生的营地突发状况。`;
+
+    let systemGuide = raw;
+    const reminderLines = [];
+
+    if (systemGuide.includes(`，${EVENT_OPENING_STOP_CLAUSE}`)) {
+        systemGuide = systemGuide.replace(`，${EVENT_OPENING_STOP_CLAUSE}`, '。');
+        reminderLines.push(EVENT_OPENING_STOP_CLAUSE);
+    } else if (systemGuide.includes(EVENT_OPENING_STOP_CLAUSE)) {
+        systemGuide = systemGuide.replace(EVENT_OPENING_STOP_CLAUSE, '');
+        reminderLines.push(EVENT_OPENING_STOP_CLAUSE);
+    }
+
+    if (systemGuide.includes(`3. ${EVENT_OPENING_CHOICE_TAG_LEAD}（`)) {
+        systemGuide = systemGuide.replace(`3. ${EVENT_OPENING_CHOICE_TAG_LEAD}（`, '3. 选择标签格式（');
+        reminderLines.push(`${EVENT_OPENING_CHOICE_TAG_LEAD}。`);
+    } else if (systemGuide.includes(EVENT_OPENING_CHOICE_TAG_LEAD)) {
+        reminderLines.push(`${EVENT_OPENING_CHOICE_TAG_LEAD}。`);
+    }
+
+    const turnPrompts = [];
+    if (systemGuide.trim()) {
+        turnPrompts.push({
+            id: 'igs-survival-event-opening-guide',
+            position: 'system',
+            role: 'system',
+            content: systemGuide.trim(),
+        });
+    }
+    if (reminderLines.length > 0) {
+        turnPrompts.push({
+            id: 'igs-survival-event-opening-reminder',
+            position: 'depth',
+            depth: 0,
+            role: 'system',
+            content: reminderLines.join('\n'),
+        });
+    }
+    return { playerText, turnPrompts };
+}
+
+export function buildImmersiveEventOpeningTurnPayload({ state, config = null, linkedEvent = null } = {}) {
+    const rawPrompt = buildImmersiveEventOpeningPrompt({ state, config, linkedEvent });
+    return splitImmersiveEventOpeningPrompt(rawPrompt, { state, linkedEvent });
+}
+
+export function splitImmersiveEventOutcomePrompt(rawPrompt, { action = null } = {}) {
+    const raw = String(rawPrompt || '').trim();
+    const customText = String(action?.text || action?.label || '').trim();
+    const choiceText = [
+        String(action?.label || action?.text || '介入处置').trim(),
+        action?.desc ? `（${action.desc}）` : '',
+    ].filter(Boolean).join('');
+    const playerText = action?.kind === 'custom'
+        ? (customText || '我亲自介入处置此事。')
+        : choiceText;
+
+    const lines = raw ? raw.split('\n') : [];
+    const systemLines = [];
+    const reminderLines = [];
+
+    for (const line of lines) {
+        if (/^营长(?:没有采用预设选项，而是亲自采取了自定义方案|做出了决断)：/.test(line)) {
+            continue;
+        }
+        const fastMatch = line.match(/^3\.\s*(【极速精炼约束】.+)$/);
+        if (fastMatch) {
+            reminderLines.push(fastMatch[1].trim());
+            continue;
+        }
+        systemLines.push(line);
+    }
+
+    const turnPrompts = [];
+    const systemGuide = systemLines.join('\n').trim();
+    if (systemGuide) {
+        turnPrompts.push({
+            id: 'igs-survival-event-outcome-guide',
+            position: 'system',
+            role: 'system',
+            content: systemGuide,
+        });
+    }
+    if (reminderLines.length > 0) {
+        turnPrompts.push({
+            id: 'igs-survival-event-outcome-reminder',
+            position: 'depth',
+            depth: 0,
+            role: 'system',
+            content: reminderLines.join('\n'),
+        });
+    }
+    return { playerText, turnPrompts };
+}
+
+export function buildImmersiveEventOutcomeTurnPayload({ event, action, state, linkedEvent = null } = {}) {
+    const rawPrompt = buildImmersiveEventOutcomePrompt({ event, action, state, linkedEvent });
+    return splitImmersiveEventOutcomePrompt(rawPrompt, { event, action });
 }
 const LEGACY_STATS_INTENT_PREFIXES = Object.freeze([
     'igs:stats-generation:pending:v1:',
@@ -725,7 +869,6 @@ export function bootstrapIGS(options = {}) {
             return false;
         }
     }
-    let activeMemoryRecallSegment = null;
     let lastMemoryRecallSnapshot = null;
 
     function stripTextForMemoryRecall(raw, maxLen = 320) {
@@ -766,47 +909,73 @@ export function bootstrapIGS(options = {}) {
         } catch { /* ignore */ }
     }
 
-    function prepareMainMemoryRecallBeforeSubmit({ playerText = '', snap = null, allOps = [] } = {}) {
+    function prepareMainMemoryRecallBeforeSubmit({
+        playerText = '',
+        snap = null,
+        allOps = [],
+        turnPrompts = [],
+        stateOverride = null,
+        configOverride = null,
+    } = {}) {
         const cleanPlayer = String(playerText || '').trim();
-        if (!cleanPlayer) {
-            activeMemoryRecallSegment = null;
-            return;
+        const callerTurnPrompts = Array.isArray(turnPrompts) ? turnPrompts : [];
+        const loaded = configOverride ? { ok: true, config: configOverride } : resolveActiveSurvivalConfig();
+        const effectiveConfig = (loaded && loaded.ok === true && loaded.config) ? loaded.config : null;
+        const effectiveSnap = snap || logicalSource.getCached();
+
+        let liveState = stateOverride || null;
+        if (!liveState && effectiveConfig) {
+            const replayed = replayWithPendingDrafts(
+                Array.isArray(effectiveSnap?.turns) ? effectiveSnap.turns : [],
+                Array.isArray(allOps) ? allOps : [],
+                effectiveConfig,
+                {
+                    sessionId: effectiveSnap?.sessionId || 'session',
+                    getAbilityScore: readSurvivalAbilityScore,
+                },
+            );
+            liveState = replayed?.preview || readCachedSurvivalPreview();
+        } else if (!liveState) {
+            liveState = readCachedSurvivalPreview();
         }
-        // 营地深入互动、特殊事件与亲征探险已将定制召回块拼入 playerText 时，避免在 system 段重复注入
-        if (/\[(相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(cleanPlayer)) {
-            activeMemoryRecallSegment = null;
+
+        const perTurnPrompts = [];
+        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, effectiveConfig || {});
+        if (survivalWorldSegment && survivalWorldSegment.content) {
+            perTurnPrompts.push({
+                id: survivalWorldSegment.id,
+                position: 'depth',
+                depth: 1,
+                role: 'system',
+                content: survivalWorldSegment.content,
+            });
+        }
+
+        if (!cleanPlayer) {
+            return { turnPrompts: perTurnPrompts };
+        }
+
+        // 营地深入互动、特殊事件与亲征探险已将定制召回块拼入 playerText 或 turnPrompts 时，避免重复注入
+        const hasRecallInTurnPrompts = callerTurnPrompts.some(
+            (tp) => tp && (tp.id === 'igs-survival-memory-recall' || /\[(相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(String(tp.content || ''))),
+        );
+        if (hasRecallInTurnPrompts || /\[(相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(cleanPlayer)) {
             recordMemoryRecallSnapshot({
                 at: Date.now(),
                 mode: 'inline',
                 queryText: cleanPlayer.slice(0, 160),
-                source: 'inline-player-prompt',
+                source: hasRecallInTurnPrompts ? 'turn-prompts' : 'inline-player-prompt',
                 entries: [],
                 promptBlock: '',
-                diagnostics: { skipped: 'already-inline' },
+                diagnostics: { skipped: hasRecallInTurnPrompts ? 'already-in-turn-prompts' : 'already-inline' },
             });
-            try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-            return;
+            return { turnPrompts: perTurnPrompts };
         }
-        const loaded = resolveActiveSurvivalConfig();
-        if (!loaded || loaded.ok !== true || !loaded.config) {
-            activeMemoryRecallSegment = null;
-            return;
+
+        if (!effectiveConfig || !liveState) {
+            return { turnPrompts: perTurnPrompts };
         }
-        const effectiveSnap = snap || logicalSource.getCached();
-        const replayed = replayWithPendingDrafts(
-            Array.isArray(effectiveSnap?.turns) ? effectiveSnap.turns : [],
-            Array.isArray(allOps) ? allOps : [],
-            loaded.config,
-            {
-                sessionId: effectiveSnap?.sessionId || 'session',
-                getAbilityScore: readSurvivalAbilityScore,
-            },
-        );
-        const liveState = replayed?.preview || readCachedSurvivalPreview();
-        if (!liveState) {
-            activeMemoryRecallSegment = null;
-            return;
-        }
+
         const activeLedExp = Object.values(liveState?.expeditions?.byId || {}).find(
             (e) => e && e.status === 'active' && e.mode === 'led',
         ) || null;
@@ -814,7 +983,8 @@ export function bootstrapIGS(options = {}) {
         const squadNames = activeLedExp
             ? Array.from(new Set((Array.isArray(activeLedExp.squad) ? activeLedExp.squad : ['lead']).map((id) => byId[id]?.name || '').filter(Boolean)))
             : [];
-        const isImmersiveEventPrompt = /\[营地沉浸事件/.test(cleanPlayer);
+        const isImmersiveEventPrompt = /\[营地沉浸事件/.test(cleanPlayer)
+            || callerTurnPrompts.some((tp) => tp && (String(tp.id || '').startsWith('igs-survival-event-') || /\[营地沉浸事件/.test(String(tp.content || ''))));
         const strippedQuery = isImmersiveEventPrompt
             ? cleanPlayer
                 .replace(/【演出硬性要求】[\s\S]*$/m, '')
@@ -830,7 +1000,7 @@ export function bootstrapIGS(options = {}) {
             recentTurns,
             locationHint: activeLedExp ? (activeLedExp.destName || '') : (liveState?.camp?.name || ''),
             state: liveState,
-            config: loaded.config,
+            config: effectiveConfig,
             stateChronicles: liveState?.chronicles || [],
             acuTableData: readSafeAcuTablesForRecall(),
             allowedEntityNames: activeLedExp ? [...squadNames, activeLedExp.destName || ''] : null,
@@ -841,15 +1011,21 @@ export function bootstrapIGS(options = {}) {
             mode,
             queryText: cleanPlayer.slice(0, 160),
             recentTurnsCount: recentTurns.length,
-            source: 'prompt-segment',
+            source: 'turn-prompt',
             entries: recalled.entries,
             promptBlock: recalled.promptBlock,
             diagnostics: recalled.diagnostics,
         });
-        activeMemoryRecallSegment = recalled.promptBlock
-            ? { id: 'igs-survival-memory-recall', position: 'depth', depth: 1, content: recalled.promptBlock }
-            : null;
-        try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+        if (recalled.promptBlock) {
+            perTurnPrompts.push({
+                id: 'igs-survival-memory-recall',
+                position: 'depth',
+                depth: 1,
+                role: 'system',
+                content: recalled.promptBlock,
+            });
+        }
+        return { turnPrompts: perTurnPrompts };
     }
 
     const turnComposer = options.turnComposer || createTurnComposer({
@@ -861,25 +1037,22 @@ export function bootstrapIGS(options = {}) {
                 return Promise.resolve({ ok: false, reason: 'submit-api-unavailable' });
             }
             if (submitOpts?.concurrent && typeof api.submitZeroLayerConcurrent === 'function') {
-                return api.submitZeroLayerConcurrent(input, {
-                    markerId: submitOpts.markerId,
-                    skipTableBackfill: Boolean(submitOpts.skipTableBackfill),
-                });
+                return api.submitZeroLayerConcurrent(
+                    input,
+                    buildZeroLayerSubmitOptions(submitOpts, { includeConcurrent: false }),
+                );
             }
             if (typeof api.submitZeroLayerInput !== 'function') {
                 return Promise.resolve({ ok: false, reason: 'submit-api-unavailable' });
             }
-            return api.submitZeroLayerInput(input, submitOpts || undefined);
+            return api.submitZeroLayerInput(
+                input,
+                buildZeroLayerSubmitOptions(submitOpts, { includeConcurrent: true }),
+            );
         },
         recoverZeroLayer: recoverZeroLayerSafe,
         getBrief: typeof options.getTurnBrief === 'function' ? options.getTurnBrief : buildAutoSurvivalBrief,
         onBeforeSubmit: prepareMainMemoryRecallBeforeSubmit,
-        onAfterSubmit: () => {
-            if (activeMemoryRecallSegment) {
-                activeMemoryRecallSegment = null;
-                try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-            }
-        },
     });
     const turnInputBar = options.turnInputBar || createTurnInputBar({
         global: globalObject,
@@ -1325,9 +1498,15 @@ export function bootstrapIGS(options = {}) {
         });
     }
 
-    async function submitBackgroundExpeditionTurn({ expId, playerText, title = '探险推进', brief = '' } = {}) {
+    async function submitBackgroundExpeditionTurn({ expId, playerText, title = '探险推进', brief = '', turnPrompts = null } = {}) {
         try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-        const lastPayload = { expId, playerText, title, brief };
+        const lastPayload = {
+            expId,
+            playerText,
+            title,
+            brief,
+            ...(Array.isArray(turnPrompts) && turnPrompts.length > 0 ? { turnPrompts } : {}),
+        };
         setExpeditionRuntime(expId, { status: 'submitting', error: '', reason: '', lastPayload });
         campPanel?.markExpeditionCommandSubmitted?.(expId);
         void expeditionPanel?.refresh?.().catch(() => {});
@@ -1347,6 +1526,7 @@ export function bootstrapIGS(options = {}) {
             }
             const res = await turnComposer.submitTurnQueued({
                 playerText,
+                ...(Array.isArray(turnPrompts) && turnPrompts.length > 0 ? { turnPrompts } : {}),
                 priority: 'foreground',
                 concurrent: true,
                 markerId: `exp_${expId || 'led'}_${Date.now()}`,
@@ -1483,7 +1663,7 @@ export function bootstrapIGS(options = {}) {
                 return { ok: false, reason: 'linked-event-not-active' };
             }
 
-            const openingPrompt = buildImmersiveEventOpeningPrompt({
+            const openingPayload = buildImmersiveEventOpeningTurnPayload({
                 state: preview,
                 config: view.config,
                 linkedEvent: targetEv,
@@ -1519,10 +1699,26 @@ export function bootstrapIGS(options = {}) {
                 if (canPreviewStage) {
                     let previewRes;
                     try {
-                        previewRes = await api.submitZeroLayerConcurrent(openingPrompt, {
-                            markerId: `pregen_${started.eventId}`,
-                            previewOnly: true,
+                        const perTurnCtx = prepareMainMemoryRecallBeforeSubmit({
+                            playerText: openingPayload.playerText,
+                            snap,
+                            allOps: [],
+                            turnPrompts: openingPayload.turnPrompts,
+                            stateOverride: preview,
+                            configOverride: view.config,
                         });
+                        const openingTurnPrompts = mergeTurnPrompts(
+                            openingPayload.turnPrompts,
+                            perTurnCtx?.turnPrompts || [],
+                        );
+                        previewRes = await api.submitZeroLayerConcurrent(
+                            openingPayload.playerText,
+                            buildZeroLayerSubmitOptions({
+                                markerId: `pregen_${started.eventId}`,
+                                previewOnly: true,
+                                turnPrompts: openingTurnPrompts,
+                            }, { includeConcurrent: false }),
+                        );
                     } catch (previewErr) {
                         console.warn('[IGS Survival] concurrent previewOnly pregen failed:', linkId, previewErr);
                         return handlePregenFailure(previewErr, 'preview-pregen-failed');
@@ -1541,7 +1737,7 @@ export function bootstrapIGS(options = {}) {
                         linkedEventId: linkId,
                         linkedChoices: Array.isArray(targetEv?.choices) ? targetEv.choices : null,
                         staged: true,
-                        openingInput: openingPrompt,
+                        openingInput: openingPayload.playerText,
                         openingBody: previewRes.body,
                         expectedSessionId: previewRes.sessionId || snap.sessionId || null,
                         expectedBranchId: previewRes.branchId || snap.branchId || null,
@@ -1555,7 +1751,8 @@ export function bootstrapIGS(options = {}) {
 
                 const canConcurrent = typeof api?.submitZeroLayerConcurrent === 'function';
                 const res = await turnComposer.submitTurnQueued({
-                    playerText: openingPrompt,
+                    playerText: openingPayload.playerText,
+                    turnPrompts: openingPayload.turnPrompts,
                     priority: priority === 'foreground' ? 'foreground' : 'background',
                     concurrent: canConcurrent,
                     markerId: `pregen_${started.eventId}`,
@@ -1964,7 +2161,7 @@ export function bootstrapIGS(options = {}) {
             );
         } catch { /* ignore */ }
 
-        const outcomePrompt = buildImmersiveEventOutcomePrompt({
+        const outcomePayload = buildImmersiveEventOutcomeTurnPayload({
             event: cur,
             action,
             state: preview,
@@ -1990,7 +2187,8 @@ export function bootstrapIGS(options = {}) {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
             const canConcurrent = typeof globalObject?.AutoCardUpdaterAPI?.submitZeroLayerConcurrent === 'function';
             const res = await turnComposer.submitTurnQueued({
-                playerText: outcomePrompt,
+                playerText: outcomePayload.playerText,
+                turnPrompts: outcomePayload.turnPrompts,
                 priority: 'foreground',
                 concurrent: canConcurrent,
                 markerId: `outcome_${cur.eventId}`,
@@ -2712,7 +2910,7 @@ export function bootstrapIGS(options = {}) {
             const expDest = (expConfig?.destinations || []).find((d) => d.id === activeLedExp.destId)
                 || listUnlockedQuestDestinations(auth).find((d) => d.id === activeLedExp.destId)
                 || null;
-            const promptText = buildLedExpeditionCommandPrompt({
+            const cmdPayload = buildLedExpeditionCommandPrompt({
                 expedition: { ...activeLedExp, squad: squadIds },
                 squadMembers,
                 commandText: text,
@@ -2727,7 +2925,8 @@ export function bootstrapIGS(options = {}) {
             await campPanel.open({ primaryMode: true, tab: 'build' });
             void submitBackgroundExpeditionTurn({
                 expId: activeLedExp.expId,
-                playerText: promptText,
+                playerText: cmdPayload.playerText,
+                turnPrompts: cmdPayload.turnPrompts,
                 brief: scopedBrief,
                 title: `探险 · ${activeLedExp.destName}`,
             }).catch(() => {});
@@ -4309,11 +4508,7 @@ export function bootstrapIGS(options = {}) {
         const combatRuleSegment = combatRule
             ? { id: 'igs-combat-rule', position: combatPlace ? combatPlace.position : 'system', depth: combatPlace ? combatPlace.depth : 0, content: combatRule, keys: ['combat'] }
             : null;
-        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(
-            readCachedSurvivalPreview(),
-            resolveActiveSurvivalConfig()?.config || {},
-        );
-        const segments = [...(grammar.segments || []), combatRuleSegment, ...combatPrompt.segments, survivalWorldSegment, activeMemoryRecallSegment].filter(Boolean);
+        const segments = [...(grammar.segments || []), combatRuleSegment, ...combatPrompt.segments].filter(Boolean);
         return promptInjector.inject(grammar.system, { placement, depth0Content, segments });
     }
 
@@ -4356,11 +4551,7 @@ export function bootstrapIGS(options = {}) {
             return { ok: true, reason: 'scene-assets-disabled' };
         }
         const depth0Content = split ? [DEPTH0_REMINDER, metaDigestRule].filter(Boolean).join('\n\n') : '';
-        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(
-            readCachedSurvivalPreview(),
-            resolveActiveSurvivalConfig()?.config || {},
-        );
-        const legacySegments = [...combatSegments, survivalWorldSegment, activeMemoryRecallSegment].filter(Boolean);
+        const legacySegments = [...combatSegments].filter(Boolean);
         return promptInjector.inject(rules.join('\n\n'), legacySegments.length ? { placement, depth0Content, segments: legacySegments } : { placement, depth0Content });
     }
 

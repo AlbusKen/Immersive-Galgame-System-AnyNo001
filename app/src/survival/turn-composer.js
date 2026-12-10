@@ -24,6 +24,46 @@ export const ZERO_LAYER_SUBMIT_GUIDANCE = Object.freeze({
     'recovery-required': '存在未保存的异常回合，请打开数据库面板点击「确认放弃未保存回合」后再继续。',
 });
 
+export function normalizeTurnPrompts(list) {
+    if (!Array.isArray(list) || list.length === 0) return [];
+    const out = [];
+    for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const id = String(item.id || '').trim();
+        const content = String(item.content || '').trim();
+        if (!id || !content) continue;
+        const position = item.position === 'depth' ? 'depth' : 'system';
+        const entry = {
+            id,
+            content,
+            position,
+        };
+        if (position === 'depth') {
+            entry.depth = Math.max(0, Number(item.depth) || 0);
+        }
+        if (item.role === 'system' || item.role === 'user' || item.role === 'assistant') {
+            entry.role = item.role;
+        }
+        out.push(entry);
+    }
+    return out;
+}
+
+export function mergeTurnPrompts(primaryList = [], secondaryList = []) {
+    const primary = normalizeTurnPrompts(primaryList);
+    const secondary = normalizeTurnPrompts(secondaryList);
+    if (primary.length === 0) return secondary;
+    if (secondary.length === 0) return primary;
+    const seen = new Set(primary.map((item) => item.id));
+    const merged = primary.slice();
+    for (const item of secondary) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        merged.push(item);
+    }
+    return merged;
+}
+
 // 压缩合并冗余待同步草稿（防止 40+ 条零碎点击撑爆单轮 <surv-turn> JSON，同时严格保留因果顺序）
 export function compactPendingDraftOps(rawOps = []) {
     const ops = Array.isArray(rawOps) ? rawOps.filter((o) => o && typeof o === 'object') : [];
@@ -446,6 +486,12 @@ export function createTurnComposer({
         concurrent = false,
         markerId = null,
         shouldProceed = null,
+        previewOnly = undefined,
+        turnPrompts = null,
+        skipTableBackfill = undefined,
+        signal = undefined,
+        onPreview = undefined,
+        dbAssist = undefined,
     } = {}) {
         if (typeof submitZeroLayerInput !== 'function' && !(concurrent && typeof submitZeroLayerConcurrent === 'function')) {
             return {
@@ -494,32 +540,45 @@ export function createTurnComposer({
             });
             if (!composed.ok) return { ...composed, draftPreserved: true };
 
+            const callerTurnPrompts = normalizeTurnPrompts(turnPrompts);
+            let beforeTurnPrompts = [];
             if (typeof onBeforeSubmit === 'function') {
                 try {
-                    await onBeforeSubmit({
+                    const beforeRes = await onBeforeSubmit({
                         playerText: composed.playerText,
                         input: composed.input,
                         snap,
                         allOps,
                         brief: resolvedBrief,
+                        turnPrompts: callerTurnPrompts,
                     });
+                    if (Array.isArray(beforeRes)) {
+                        beforeTurnPrompts = normalizeTurnPrompts(beforeRes);
+                    } else if (beforeRes && Array.isArray(beforeRes.turnPrompts)) {
+                        beforeTurnPrompts = normalizeTurnPrompts(beforeRes.turnPrompts);
+                    }
                 } catch { /* 记忆召回等前置增强绝不阻断正常发送 */ }
             }
+            const mergedTurnPrompts = mergeTurnPrompts(callerTurnPrompts, beforeTurnPrompts);
 
             // 调用数据库 submitZeroLayerConcurrent / submitZeroLayerInput（支持并发打标后原子回写）
             const resolvedMarkerId = markerId || (composed.batchId ? `igs_${composed.batchId}` : `igs_${Date.now()}`);
+            const submitOptions = {
+                concurrent: Boolean(concurrent),
+                markerId: resolvedMarkerId,
+                ...(previewOnly !== undefined ? { previewOnly: Boolean(previewOnly) } : {}),
+                ...(skipTableBackfill !== undefined ? { skipTableBackfill: Boolean(skipTableBackfill) } : {}),
+                ...(mergedTurnPrompts.length > 0 ? { turnPrompts: mergedTurnPrompts } : {}),
+                ...(signal !== undefined ? { signal } : {}),
+                ...(typeof onPreview === 'function' ? { onPreview } : {}),
+                ...(dbAssist && typeof dbAssist === 'object' ? { dbAssist } : {}),
+            };
             let submitRes;
             try {
                 if (concurrent && typeof submitZeroLayerConcurrent === 'function') {
-                    submitRes = await submitZeroLayerConcurrent(composed.input, {
-                        concurrent: true,
-                        markerId: resolvedMarkerId,
-                    });
+                    submitRes = await submitZeroLayerConcurrent(composed.input, submitOptions);
                 } else {
-                    submitRes = await submitZeroLayerInput(composed.input, {
-                        concurrent: Boolean(concurrent),
-                        markerId: resolvedMarkerId,
-                    });
+                    submitRes = await submitZeroLayerInput(composed.input, submitOptions);
                 }
             } catch (error) {
                 return {
@@ -535,6 +594,19 @@ export function createTurnComposer({
                     reason: submitRes.error?.code || submitRes.reason || 'submit-rejected',
                     message: String(submitRes.error?.message || submitRes.message || '零层拒绝了本轮提交。'),
                     draftPreserved: true,
+                };
+            }
+            if (previewOnly === true) {
+                return {
+                    ok: true,
+                    previewOnly: true,
+                    concurrent: Boolean(concurrent),
+                    batchId: composed.batchId,
+                    body: submitRes?.body ?? '',
+                    sessionId: submitRes?.sessionId ?? snap.sessionId ?? null,
+                    branchId: submitRes?.branchId ?? snap.branchId ?? null,
+                    response: submitRes,
+                    clearedDraft: false,
                 };
             }
 
