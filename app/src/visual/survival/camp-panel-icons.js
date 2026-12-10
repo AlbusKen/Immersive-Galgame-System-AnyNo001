@@ -46,6 +46,25 @@ const CAMP_ART_FILES = Object.freeze({
     emotionGameOverShortage: new URL('../../../assets/survival-bg/emotion-gameover-shortage.webp', import.meta.url).href,
     emotionGameOverBurnout: new URL('../../../assets/survival-bg/emotion-gameover-burnout.webp', import.meta.url).href,
 
+    // 事件与探险结果弹窗专属头图（17 张 16:9 厚涂油画，由 build-survival.js 自动同步 app/assets/survival-bg/*.webp）
+    outcomeCampGeneral: new URL('../../../assets/survival-bg/outcome-camp-general.webp', import.meta.url).href,
+    outcomeStrangerVisitor: new URL('../../../assets/survival-bg/outcome-stranger-visitor.webp', import.meta.url).href,
+    outcomeAcidRain: new URL('../../../assets/survival-bg/outcome-acid-rain.webp', import.meta.url).href,
+    outcomeHordeDefense: new URL('../../../assets/survival-bg/outcome-horde-defense.webp', import.meta.url).href,
+    outcomeBeastNightRaid: new URL('../../../assets/survival-bg/outcome-beast-night-raid.webp', import.meta.url).href,
+    outcomeColdSnap: new URL('../../../assets/survival-bg/outcome-cold-snap.webp', import.meta.url).href,
+    outcomeRaidClash: new URL('../../../assets/survival-bg/outcome-raid-clash.webp', import.meta.url).href,
+    outcomeMedicalCare: new URL('../../../assets/survival-bg/outcome-medical-care.webp', import.meta.url).href,
+    outcomeWaterFarm: new URL('../../../assets/survival-bg/outcome-water-farm.webp', import.meta.url).href,
+    outcomeSupplyTheft: new URL('../../../assets/survival-bg/outcome-supply-theft.webp', import.meta.url).href,
+    outcomeWorkshopCollapse: new URL('../../../assets/survival-bg/outcome-workshop-collapse.webp', import.meta.url).href,
+    outcomeCampDispute: new URL('../../../assets/survival-bg/outcome-camp-dispute.webp', import.meta.url).href,
+    outcomeExpeditionHaul: new URL('../../../assets/survival-bg/outcome-expedition-haul.webp', import.meta.url).href,
+    outcomeExpeditionRetreat: new URL('../../../assets/survival-bg/outcome-expedition-retreat.webp', import.meta.url).href,
+    outcomeExpeditionCombat: new URL('../../../assets/survival-bg/outcome-expedition-combat.webp', import.meta.url).href,
+    outcomeExpeditionRecruit: new URL('../../../assets/survival-bg/outcome-expedition-recruit.webp', import.meta.url).href,
+    outcomeExpeditionScavenge: new URL('../../../assets/survival-bg/outcome-expedition-scavenge.webp', import.meta.url).href,
+
     // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
     isoHearthLv1: new URL('../../../assets/survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
     isoHearthLv2: new URL('../../../assets/survival-camp/iso-hearth-lv2.webp', import.meta.url).href,
@@ -214,39 +233,67 @@ export function getDestinationBgUrl(destId = '', destName = '') {
 }
 
 export function getOutcomeIllustrationSpec({ kind = 'event', archetype = '', title = '' } = {}) {
+    const k = String(kind || 'event').toLowerCase();
     const arch = String(archetype || '').toLowerCase();
     const text = `${arch} ${String(title || '')}`.toLowerCase();
+
+    // 探险结果分流（5 类：负伤撤回 / 遇敌战斗 / 遇见幸存者招募 / 满载返营 / 废墟搜刮兜底）
+    if (k === 'expedition' || arch.startsWith('expedition')) {
+        if (arch === 'expedition_retreat' || arch === 'retreat' || arch === 'retreated' || arch === 'failed'
+            || /撤回|撤退|负伤撤|折返|受挫|突围|逃离|中止/.test(text)) {
+            return { url: CAMP_ART_FILES.outcomeExpeditionRetreat, focalPos: '50% 60%' };
+        }
+        if (arch === 'expedition_combat' || arch === 'combat' || arch === 'battle' || arch === 'ambush'
+            || /遇敌|交火|战斗|伏击|激战|击溃|火拼|迎战/.test(text)) {
+            return { url: CAMP_ART_FILES.outcomeExpeditionCombat, focalPos: '50% 60%' };
+        }
+        if (arch === 'expedition_recruit' || arch === 'recruit' || arch === 'survivor'
+            || /幸存者|招募|收留|结伴|同行|营救|救出/.test(text)) {
+            return { url: CAMP_ART_FILES.outcomeExpeditionRecruit, focalPos: '50% 60%' };
+        }
+        if (arch === 'expedition_haul' || arch === 'haul' || arch === 'returned' || arch === 'success'
+            || /满载|丰收|大获|归队|返营|带回物资|满囊/.test(text)) {
+            return { url: CAMP_ART_FILES.outcomeExpeditionHaul, focalPos: '50% 60%' };
+        }
+        return { url: CAMP_ART_FILES.outcomeExpeditionScavenge, focalPos: '50% 60%' };
+    }
+
+    // 营地事件与危机分流（12 类含通用兜底）
     if (arch === 'acid_rain' || /酸雨|酸蚀|酸雾/.test(text)) {
-        return { url: CAMP_ART_FILES.evtAcidRain, focalPos: '54% 52%' };
+        return { url: CAMP_ART_FILES.outcomeAcidRain, focalPos: '50% 60%' };
     }
     if (arch === 'zombie_horde' || /尸潮|丧尸|感染|尸群/.test(text)) {
-        return { url: CAMP_ART_FILES.evtZombieDefense, focalPos: '50% 52%' };
+        return { url: CAMP_ART_FILES.outcomeHordeDefense, focalPos: '50% 60%' };
     }
     if (arch === 'mutant_beasts' || arch === 'mutant_beast' || /兽群|狼群|变异兽|猎犬|野兽|夜袭血迹/.test(text)) {
-        return { url: CAMP_ART_FILES.evtBeastHunt, focalPos: '54% 58%' };
+        return { url: CAMP_ART_FILES.outcomeBeastNightRaid, focalPos: '50% 60%' };
     }
     if (arch === 'deep_freeze' || /寒潮|暴雪|冰霜|严寒|风雪|冻/.test(text)) {
-        return { url: CAMP_ART_FILES.bgColdNight, focalPos: '56% 54%' };
+        // 寒潮图 70%–80% 含亮雪而 80%–100% 为深炭暗区，将 focalPos 调至 50% 75%（画面上移）把深暗区托入标题带，配合既有双层渐变遮罩保证白字可读
+        return { url: CAMP_ART_FILES.outcomeColdSnap, focalPos: '50% 75%' };
     }
-    if (arch === 'raider_ambush' || kind === 'raid' || /铁锈帮|掠夺|突袭|伏击|来袭|强盗|火拼|叛/.test(text)) {
-        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '56% 64%' };
+    if (arch === 'raider_ambush' || k === 'raid' || /铁锈帮|掠夺|突袭|伏击|来袭|强盗|火拼|叛/.test(text)) {
+        return { url: CAMP_ART_FILES.outcomeRaidClash, focalPos: '50% 60%' };
     }
-    if (/药|诊所|伤|疫|病|医疗|急救/.test(text)) {
-        return { url: CAMP_ART_FILES.bgClinic, focalPos: '52% 60%' };
+    if (arch === 'medical_care' || /药|诊所|伤|疫|病|医疗|急救|救治/.test(text)) {
+        return { url: CAMP_ART_FILES.outcomeMedicalCare, focalPos: '50% 60%' };
     }
-    if (/水|井|林|农|菜|田|畜/.test(text)) {
-        return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 56%' };
+    if (arch === 'water_farm' || /水|井|林|农|菜|田|畜/.test(text)) {
+        return { url: CAMP_ART_FILES.outcomeWaterFarm, focalPos: '50% 60%' };
     }
-    if (/物资|粮|超市|货架|仓库|窃|争食/.test(text)) {
-        return { url: CAMP_ART_FILES.bgSupermarket, focalPos: '46% 60%' };
+    if (arch === 'supply_theft' || /物资|粮|超市|货架|仓库|储藏|窃|盗|偷|争食/.test(text)) {
+        return { url: CAMP_ART_FILES.outcomeSupplyTheft, focalPos: '50% 60%' };
     }
-    if (/国道|公路|哨站|废铁|工厂|工坊|坍塌|抢险/.test(text)) {
-        return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 52%' };
+    if (arch === 'workshop_collapse' || arch === 'camp_hazard' || /国道|公路|哨站|废铁|工厂|工坊|工棚|坍塌|塌方|抢险|失火|着火|冒烟/.test(text)) {
+        return { url: CAMP_ART_FILES.outcomeWorkshopCollapse, focalPos: '50% 60%' };
     }
-    if (kind === 'incident') {
-        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '56% 62%' };
+    if (arch === 'camp_dispute' || k === 'incident' || /争吵|争执|冲突|纠纷|骚动|内讧|口角|对峙|闹事/.test(text)) {
+        return { url: CAMP_ART_FILES.outcomeCampDispute, focalPos: '50% 60%' };
     }
-    return { url: CAMP_ART_FILES.bgBrickKiln, focalPos: '50% 62%' };
+    if (arch === 'stranger_visitor' || k === 'visitor' || k === 'stranger' || /来访|访客|陌生|叩门|敲门|流民|行商|旅人|流浪|借宿|拾荒者|过路|求救|求助/.test(text)) {
+        return { url: CAMP_ART_FILES.outcomeStrangerVisitor, focalPos: '50% 60%' };
+    }
+    return { url: CAMP_ART_FILES.outcomeCampGeneral, focalPos: '50% 60%' };
 }
 
 // 统一解析 9 类建筑对应的语义键（供 3D 模型素材表与运行动画共用）

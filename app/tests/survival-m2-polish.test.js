@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { JSDOM } from 'jsdom';
 import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
@@ -51,6 +53,9 @@ import {
 } from '../src/survival/expedition-planner.js';
 import { listUnlockedQuestDestinations } from '../src/survival/quest-chain-engine.js';
 import { isBuildingAllowedInBiome } from '../src/survival/zone-biome-rules.js';
+import { SURVIVAL_BG_MANIFEST } from '../src/survival/survival-bg-manifest.js';
+import { SURVIVAL_BG_ASSETS, matchSurvivalBackground } from '../src/survival/survival-bg-catalog.js';
+import { SURVIVAL_BG_ASSETS_DIR } from '../scripts/gen-survival-bg-manifest.mjs';
 
 function makeTurn(ordinal, ops = [], body = '营地一切如常。') {
     return {
@@ -380,12 +385,70 @@ test('Homestead z-index stacking & protagonist facility-use movement lock', () =
 
 test('Outcome modal artwork specs & expedition destination card focal framing', () => {
     // 1. 危机/袭击/事件结算插图按题材精准分流
-    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'acid_rain' }).url.includes('evt-acid-rain.webp'));
-    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'zombie_horde' }).url.includes('evt-zombie-defense.webp'));
-    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'mutant_beasts' }).url.includes('evt-beast-hunt.webp'));
-    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'deep_freeze' }).url.includes('bg-cold-night-shelter.webp'));
-    assert.ok(getOutcomeIllustrationSpec({ kind: 'raid', title: '铁锈帮夜袭' }).url.includes('bg-raider-ambush.webp'));
-    assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '旧砖窑篝火晚会' }).url.includes('bg-brick-kiln-camp.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'acid_rain' }).url.includes('outcome-acid-rain.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'zombie_horde' }).url.includes('outcome-horde-defense.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'mutant_beasts' }).url.includes('outcome-beast-night-raid.webp'));
+    const coldSpec = getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'deep_freeze' });
+    assert.ok(coldSpec.url.includes('outcome-cold-snap.webp'));
+    assert.equal(coldSpec.focalPos, '50% 75%', 'cold snap shifts upward to keep dark lower band behind white title');
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'raid', title: '铁锈帮夜袭' }).url.includes('outcome-raid-clash.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '伤病救治' }).url.includes('outcome-medical-care.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '蓄水池滤芯渗漏' }).url.includes('outcome-water-farm.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '储藏室物资失窃' }).url.includes('outcome-supply-theft.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '工坊棚架坍塌抢险' }).url.includes('outcome-workshop-collapse.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'threat', archetype: 'camp_hazard', title: '工棚失火' }).url.includes('outcome-workshop-collapse.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'incident', title: '营地骚动' }).url.includes('outcome-camp-dispute.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '营内分配争吵冲突' }).url.includes('outcome-camp-dispute.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'visitor', title: '过路行商' }).url.includes('outcome-stranger-visitor.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '东门陌生来访者叩门' }).url.includes('outcome-stranger-visitor.webp'));
+    // 通用兜底从 bg-brick-kiln-camp.webp 切换为 outcome-camp-general.webp
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '旧砖窑篝火晚会' }).url.includes('outcome-camp-general.webp'));
+    assert.ok(getOutcomeIllustrationSpec({}).url.includes('outcome-camp-general.webp'));
+
+    // 1b. 探险结果 5 类映射（含中性废墟搜刮兜底）
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', archetype: 'haul' }).url.includes('outcome-expedition-haul.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', title: '满载返营' }).url.includes('outcome-expedition-haul.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', archetype: 'retreat' }).url.includes('outcome-expedition-retreat.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', title: '负伤撤回' }).url.includes('outcome-expedition-retreat.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', archetype: 'combat' }).url.includes('outcome-expedition-combat.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', title: '遇敌交火战斗' }).url.includes('outcome-expedition-combat.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', archetype: 'recruit' }).url.includes('outcome-expedition-recruit.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', title: '废墟遇见幸存者招募' }).url.includes('outcome-expedition-recruit.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', archetype: 'scavenge' }).url.includes('outcome-expedition-scavenge.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', title: '废墟遗迹勘察' }).url.includes('outcome-expedition-scavenge.webp'));
+
+    // 1c. 17 张新配图全部落盘并登记进 survival-bg-manifest，且 bg-brick-kiln-camp 与阅读器背景映射未受影响
+    const expectedOutcomeFiles = [
+        'outcome-camp-general.webp',
+        'outcome-stranger-visitor.webp',
+        'outcome-acid-rain.webp',
+        'outcome-horde-defense.webp',
+        'outcome-beast-night-raid.webp',
+        'outcome-cold-snap.webp',
+        'outcome-raid-clash.webp',
+        'outcome-medical-care.webp',
+        'outcome-water-farm.webp',
+        'outcome-supply-theft.webp',
+        'outcome-workshop-collapse.webp',
+        'outcome-camp-dispute.webp',
+        'outcome-expedition-haul.webp',
+        'outcome-expedition-retreat.webp',
+        'outcome-expedition-combat.webp',
+        'outcome-expedition-recruit.webp',
+        'outcome-expedition-scavenge.webp',
+    ];
+    const manifestFiles = new Set(SURVIVAL_BG_MANIFEST.map((item) => item.file));
+    assert.equal(SURVIVAL_BG_MANIFEST.length, 31, 'manifest should contain 14 existing + 17 outcome assets');
+    for (const file of expectedOutcomeFiles) {
+        const absPath = path.join(SURVIVAL_BG_ASSETS_DIR, file);
+        assert.ok(fs.existsSync(absPath) && fs.statSync(absPath).size > 0, `missing or empty outcome asset: ${file}`);
+        assert.ok(manifestFiles.has(file), `outcome asset must be registered in SURVIVAL_BG_MANIFEST: ${file}`);
+    }
+    const brickKilnPath = path.join(SURVIVAL_BG_ASSETS_DIR, 'bg-brick-kiln-camp.webp');
+    assert.ok(fs.existsSync(brickKilnPath) && fs.statSync(brickKilnPath).size > 0, 'bg-brick-kiln-camp.webp must remain intact');
+    assert.ok(SURVIVAL_BG_ASSETS.brick_kiln_camp.includes('bg-brick-kiln-camp.webp'), 'reader catalog brick_kiln_camp URL unchanged');
+    assert.ok(matchSurvivalBackground({ scene: '旧砖窖避难所' }).url.includes('bg-brick-kiln-camp.webp'), 'reader scene matcher keeps brick kiln camp bg');
+    assert.ok(matchSurvivalBackground({ scene: '未知据点' }, { campEstablished: true }).url.includes('bg-brick-kiln-camp.webp'));
 
     // 2. 探险目的地卡片聚焦点按实景原画主体定制，且 16:9 独立画幅无遮挡
     const clinic = getDestinationBgSpec('dest_clinic', '废墟社区诊所');
@@ -401,8 +464,9 @@ test('Outcome modal artwork specs & expedition destination card focal framing', 
     assert.equal(market.focalPos, '46% 62%');
 
     const tower = getDestinationBgSpec('dest_tower', '北坡信号铁塔');
-    assert.ok(tower.url.includes('bg-raider-ambush.webp'));
-    assert.equal(tower.focalPos, '58% 66%');
+    // f3266924 将高架下货运站(depot)分配给 bg-raider-ambush，北坡信号铁塔(tower)改为 bg-forest-ruins (50% 58%) 以实现五处探索点互不撞图
+    assert.ok(tower.url.includes('bg-forest-ruins.webp'));
+    assert.equal(tower.focalPos, '50% 58%');
 
     assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-dest-media'), 'destination card uses dedicated unobstructed 16:9 media wrapper');
     assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-outcome-modal'), 'outcome modal styles included');
