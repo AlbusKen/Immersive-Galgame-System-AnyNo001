@@ -27,7 +27,7 @@ import {
 } from '../src/survival/camp-event-runner.js';
 import { createImmersiveSegmentRunner } from '../src/survival/immersive-segment-runner.js';
 import { applyEventResolveOp, rollDailySpecialEvent } from '../src/survival/camp-events.js';
-import { createCampPanel } from '../src/visual/survival/camp-panel.js';
+import { createCampPanel, resolveDestinationBgSpec } from '../src/visual/survival/camp-panel.js';
 import { createCampEventDirector } from '../src/survival/camp-event-director.js';
 import { previewCampSkillCheck } from '../src/survival/camp-skill-check.js';
 import {
@@ -404,6 +404,10 @@ test('Outcome modal artwork specs & expedition destination card focal framing', 
     // 通用兜底从 bg-brick-kiln-camp.webp 切换为 outcome-camp-general.webp
     assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '旧砖窑篝火晚会' }).url.includes('outcome-camp-general.webp'));
     assert.ok(getOutcomeIllustrationSpec({}).url.includes('outcome-camp-general.webp'));
+    // 同伴来访/谈心（kind: 'visit'）不误命中 stranger_visitor，走营地通用兜底
+    const companionVisit = getOutcomeIllustrationSpec({ kind: 'visit', title: '陈默端着热茶找你歇脚 在火塘边朝你招手想一起坐会儿闲聊' });
+    assert.ok(companionVisit.url.includes('outcome-camp-general.webp'));
+    assert.ok(!companionVisit.url.includes('outcome-stranger-visitor.webp'));
 
     // 1b. 探险结果 5 类映射（含中性废墟搜刮兜底）
     assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', archetype: 'haul' }).url.includes('outcome-expedition-haul.webp'));
@@ -467,6 +471,14 @@ test('Outcome modal artwork specs & expedition destination card focal framing', 
     // f3266924 将高架下货运站(depot)分配给 bg-raider-ambush，北坡信号铁塔(tower)改为 bg-forest-ruins (50% 58%) 以实现五处探索点互不撞图
     assert.ok(tower.url.includes('bg-forest-ruins.webp'));
     assert.equal(tower.focalPos, '50% 58%');
+
+    // bgColdNight 探索目的地卡保持旧场景图 bg-cold-night-shelter.webp（56% 54%），不与寒潮事件结果弹窗的 outcome-cold-snap 串用
+    const coldBunkerDest = resolveDestinationBgSpec({ id: 'reg_r2_cold', name: '雪夜冻土避难所', bgKey: 'bgColdNight' });
+    assert.ok(coldBunkerDest.url.includes('bg-cold-night-shelter.webp'));
+    assert.equal(coldBunkerDest.focalPos, '56% 54%');
+    const coldBunkerById = getDestinationBgSpec('cold_bunker', '');
+    assert.ok(coldBunkerById.url.includes('bg-cold-night-shelter.webp'));
+    assert.equal(coldBunkerById.focalPos, '56% 54%');
 
     assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-dest-media'), 'destination card uses dedicated unobstructed 16:9 media wrapper');
     assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-outcome-modal'), 'outcome modal styles included');

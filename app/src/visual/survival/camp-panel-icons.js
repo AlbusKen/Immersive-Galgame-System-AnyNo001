@@ -225,6 +225,9 @@ export function getDestinationBgSpec(destId = '', destName = '') {
     if (key.includes('forest') || key.includes('林') || key.includes('水')) {
         return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 58%' };
     }
+    if (key.includes('cold_bunker') || key.includes('bgcoldnight') || key.includes('cold_night')) {
+        return { url: CAMP_ART_FILES.bgColdNight, focalPos: '56% 54%' };
+    }
     return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 54%' };
 }
 

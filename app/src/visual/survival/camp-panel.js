@@ -666,7 +666,7 @@ export function resolveDestinationBgSpec(dest) {
     if (bgKey === 'bgClinic') return getDestinationBgSpec('clinic', '');
     if (bgKey === 'bgForestRuins') return getDestinationBgSpec('forest', '');
     if (bgKey === 'bgRaiderAmbush') return getDestinationBgSpec('depot', '');
-    if (bgKey === 'bgColdNight') return getOutcomeIllustrationSpec({ archetype: 'deep_freeze' });
+    if (bgKey === 'bgColdNight') return getDestinationBgSpec('cold_bunker', '');
     return getDestinationBgSpec(dest?.id || '', dest?.name || '');
 }
 
