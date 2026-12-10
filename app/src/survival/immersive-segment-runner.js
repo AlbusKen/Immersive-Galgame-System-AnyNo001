@@ -241,7 +241,30 @@ export function createImmersiveSegmentRunner({
     let runSeq = 0;
 
     const inFlight = new Map(); // `${scopeKey}::${id}` -> { controller, runId, scopeKey }
+    const invalidationEpoch = new Map(); // `${scopeKey}::${id}` -> 递增作废纪元，用于丢弃放弃/清理后的晚到结果
     const listeners = new Set();
+
+    function getFlightEpoch(flightKey) {
+        return invalidationEpoch.get(flightKey) || 0;
+    }
+
+    function bumpFlightEpoch(flightKey) {
+        const next = getFlightEpoch(flightKey) + 1;
+        invalidationEpoch.set(flightKey, next);
+        return next;
+    }
+
+    function discardedResult(extra = {}) {
+        return {
+            ok: false,
+            abandoned: true,
+            discarded: true,
+            phase: SEGMENT_PHASES.IDLE,
+            reason: 'record-cleared',
+            record: null,
+            ...extra,
+        };
+    }
 
     function resolveScope() {
         try {
@@ -503,8 +526,13 @@ export function createImmersiveSegmentRunner({
         return { ok: true, scopeKey: scope.scopeKey, storageKey: key };
     }
 
-    async function executeGeneration({ scope, originRecords, rec, requestSpec, externalSignal = null }) {
+    async function executeGeneration({ scope, originRecords, rec, requestSpec, externalSignal = null, expectedEpoch = null }) {
         const flightKey = `${scope.scopeKey}::${rec.id}`;
+        const myEpoch = expectedEpoch != null ? expectedEpoch : getFlightEpoch(flightKey);
+        const isInvalidated = () => getFlightEpoch(flightKey) !== myEpoch || originRecords[rec.id] !== rec;
+        if (isInvalidated()) {
+            return discardedResult();
+        }
         if (inFlight.has(flightKey)) {
             return {
                 ok: false,
@@ -552,6 +580,9 @@ export function createImmersiveSegmentRunner({
                     record: structuredClone(rec),
                 });
             } catch (err) {
+                if (isInvalidated()) {
+                    return discardedResult();
+                }
                 const aborted = controller.signal.aborted || err?.name === 'AbortError';
                 const code = aborted ? 'generation-aborted' : String(err?.code || 'segment-generation-failed');
                 const message = aborted
@@ -574,6 +605,10 @@ export function createImmersiveSegmentRunner({
                     error: structuredClone(rec.lastError),
                     record: structuredClone(rec),
                 };
+            }
+
+            if (isInvalidated()) {
+                return discardedResult();
             }
 
             if (controller.signal.aborted) {
@@ -756,6 +791,8 @@ export function createImmersiveSegmentRunner({
         const engaged = kind === 'expedition' ? true : opts.pregenerate !== true;
 
         const originRecords = records;
+        const flightKey = `${scope.scopeKey}::${entityId}`;
+        const myEpoch = getFlightEpoch(flightKey);
         const ts = nowMs();
         const rec = {
             kind,
@@ -801,6 +838,9 @@ export function createImmersiveSegmentRunner({
                     action: null,
                     record: structuredClone(rec),
                 });
+                if (getFlightEpoch(flightKey) !== myEpoch) {
+                    return discardedResult();
+                }
                 if (built && typeof built === 'object') {
                     if (opts.playerText == null && built.playerText != null) playerText = String(built.playerText);
                     if (opts.input == null) {
@@ -812,6 +852,9 @@ export function createImmersiveSegmentRunner({
                     if (!opts.markerId && built.markerId) markerId = String(built.markerId);
                 }
             } catch (err) {
+                if (getFlightEpoch(flightKey) !== myEpoch) {
+                    return discardedResult();
+                }
                 rec.phase = SEGMENT_PHASES.FAILED;
                 rec.lastError = {
                     code: 'build-turn-request-failed',
@@ -845,6 +888,9 @@ export function createImmersiveSegmentRunner({
             }
         }
 
+        if (getFlightEpoch(flightKey) !== myEpoch) {
+            return discardedResult();
+        }
         const requestSpec = {
             stage: 'opening',
             segmentIndex,
@@ -868,6 +914,7 @@ export function createImmersiveSegmentRunner({
             rec,
             requestSpec,
             externalSignal: opts.signal || null,
+            expectedEpoch: myEpoch,
         });
     }
 
@@ -929,6 +976,9 @@ export function createImmersiveSegmentRunner({
         }
 
         const originRecords = records;
+        const flightKey = `${scope.scopeKey}::${rec.id}`;
+        const myEpoch = getFlightEpoch(flightKey);
+        const isInvalidated = () => getFlightEpoch(flightKey) !== myEpoch || originRecords[rec.id] !== rec;
         let commitRes;
         try {
             commitRes = await commitSegment({
@@ -942,6 +992,9 @@ export function createImmersiveSegmentRunner({
                 expectedBranchId: opts.expectedBranchId ?? seg.branchId,
             });
         } catch (err) {
+            if (isInvalidated()) {
+                return discardedResult();
+            }
             rec.lastError = {
                 code: String(err?.code || 'commit-segment-failed'),
                 message: normalizeText(err?.message || String(err) || '接入段落失败', 240),
@@ -961,6 +1014,9 @@ export function createImmersiveSegmentRunner({
             };
         }
 
+        if (isInvalidated()) {
+            return discardedResult();
+        }
         if (!commitRes || commitRes.ok === false) {
             rec.lastError = {
                 code: String(commitRes?.code || commitRes?.reason || 'commit-segment-failed'),
@@ -1049,6 +1105,8 @@ export function createImmersiveSegmentRunner({
         }
 
         const originRecords = records;
+        const myEpoch = getFlightEpoch(flightKey);
+        const isInvalidated = () => getFlightEpoch(flightKey) !== myEpoch || originRecords[rec.id] !== rec;
         const nextSegmentIndex = rec.segmentIndex + 1;
         const nextIsFinalSegment = nextSegmentIndex >= rec.maxSegments;
 
@@ -1093,6 +1151,9 @@ export function createImmersiveSegmentRunner({
                     action: structuredClone(action),
                     record: structuredClone(rec),
                 });
+                if (isInvalidated()) {
+                    return discardedResult({ mode: stage === 'custom' ? 'custom' : 'advance' });
+                }
                 if (built && typeof built === 'object') {
                     if (opts.playerText == null && built.playerText != null) playerText = String(built.playerText);
                     if (opts.input == null) {
@@ -1104,6 +1165,9 @@ export function createImmersiveSegmentRunner({
                     if (!opts.markerId && built.markerId) markerId = String(built.markerId);
                 }
             } catch (err) {
+                if (isInvalidated()) {
+                    return discardedResult({ mode: stage === 'custom' ? 'custom' : 'advance' });
+                }
                 rec.phase = SEGMENT_PHASES.FAILED;
                 rec.lastError = {
                     code: 'build-turn-request-failed',
@@ -1126,6 +1190,9 @@ export function createImmersiveSegmentRunner({
             }
         }
 
+        if (isInvalidated()) {
+            return discardedResult({ mode: stage === 'custom' ? 'custom' : 'advance' });
+        }
         const requestSpec = {
             stage,
             segmentIndex: nextSegmentIndex,
@@ -1152,6 +1219,7 @@ export function createImmersiveSegmentRunner({
             rec,
             requestSpec,
             externalSignal: opts.signal || null,
+            expectedEpoch: myEpoch,
         });
         return {
             ...genRes,
@@ -1436,6 +1504,7 @@ export function createImmersiveSegmentRunner({
         };
 
         const originRecords = records;
+        const myEpoch = getFlightEpoch(flightKey);
         rec.segmentIndex = requestSpec.segmentIndex;
         rec.isFinalSegment = requestSpec.isFinalSegment;
         rec.retrySnapshot = structuredClone(requestSpec);
@@ -1451,17 +1520,29 @@ export function createImmersiveSegmentRunner({
             rec,
             requestSpec,
             externalSignal: ov.signal || null,
+            expectedEpoch: myEpoch,
         });
     }
 
-    function abort(id) {
+    function abort(id, opts = {}) {
         const scope = ensureLoaded();
         const entityId = String(id || '').trim();
         const flightKey = `${scope.scopeKey}::${entityId}`;
+        const discard = Boolean(opts && opts.discard === true);
+        if (discard && entityId) {
+            bumpFlightEpoch(flightKey);
+        }
         const flight = inFlight.get(flightKey);
-        if (!flight) return { ok: false, reason: 'not-in-flight' };
-        try { flight.controller.abort('user-aborted'); } catch { /* ignore */ }
-        return { ok: true, id: entityId };
+        if (!flight) {
+            return discard
+                ? { ok: true, id: entityId, abortedInFlight: false, invalidated: true }
+                : { ok: false, reason: 'not-in-flight' };
+        }
+        if (discard) {
+            inFlight.delete(flightKey);
+        }
+        try { flight.controller.abort(discard ? 'abandoned' : 'user-aborted'); } catch { /* ignore */ }
+        return { ok: true, id: entityId, abortedInFlight: true, invalidated: discard };
     }
 
     function clearRecord(id) {
@@ -1470,8 +1551,10 @@ export function createImmersiveSegmentRunner({
         if (blocked) return blocked;
 
         const entityId = String(id || '').trim();
+        if (entityId) {
+            abort(entityId, { discard: true });
+        }
         if (!records[entityId]) return { ok: false, reason: 'record-not-found' };
-        abort(entityId);
         delete records[entityId];
         persistCurrent(scope.scopeKey);
         notify('cleared', null, scope.scopeKey);

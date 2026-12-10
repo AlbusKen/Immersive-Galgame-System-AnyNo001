@@ -7,6 +7,7 @@ import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/surviv
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createImmersiveSegmentRunner, SEGMENT_PHASES } from '../src/survival/immersive-segment-runner.js';
+import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
 import { IGS_EVENT_DOCK_SLOT_ID, IGS_HUD_ROOT_ID } from '../src/visual/survival/survival-igs-hud.js';
@@ -766,6 +767,688 @@ test('P6-7: camp-panel story archive classifies led expedition via isLedExpediti
         assert.equal(tagByOrdinal.get(7), '主线剧情', 'plain player text mentioning marker without brief does NOT misclassify as 带队探险');
     } finally {
         panel.destroy();
+        dom.window.close();
+    }
+});
+
+function createP6aConsequenceHost({
+    eventId = 'ev_p6a_gate',
+    eventTitle = '净水箱渗漏告警',
+    eventKind = 'urgent',
+    onIgnore = { morale: -4, favorDelta: -6, resources: { water: -2, food: -1 }, note: '无人及时抢修，净水与口粮受损且士气受挫。' },
+    npcId = 'm1',
+    npcName = '老陶',
+    extraTurns = [],
+} = {}) {
+    const startBlock = formatTurnBlock({
+        batchId: 'b_p6a_start',
+        ops: [
+            {
+                v: 1,
+                op: 'start',
+                scenario: 'shelter',
+                difficulty: 'standard',
+                seed: 'seed_p6a_abandon',
+                protagonist: { name: '林野', occupation: '退役工兵' },
+            },
+            {
+                v: 1,
+                op: 'event-spawn',
+                eventId,
+                kind: eventKind,
+                title: eventTitle,
+                badgeLabel: '净水渗漏',
+                summary: '储水接口渗漏，急需检查处理。',
+                storyLead: '水箱下方积了一滩水渍，必须尽快决定是否接手。',
+                day: 1,
+                expiresDay: 3,
+                ...(npcId ? { npcId, npcName } : {}),
+                onIgnore,
+                choices: [
+                    {
+                        id: 'c_fix_valve',
+                        label: '紧固渗漏接口',
+                        desc: '临时修补水箱接口。',
+                        outcomeText: '你用防水布和铁箍重新紧固了渗漏处。',
+                        cost: {},
+                        effects: { morale: 2 },
+                    },
+                ],
+            },
+        ],
+        brief: '第1天，避难所运转中。',
+    });
+    assert.equal(startBlock.ok, true);
+
+    const turns = [
+        {
+            turnId: 't-1',
+            parentTurnId: null,
+            ordinal: 1,
+            input: `开局\n${startBlock.block}`,
+            body: `[igs-scene:旧砖窑内院|清晨|微风]\n[igs-char:林野|平和|检查营地水箱。]${npcId ? '\n[surv:favor|苏禾|-15|初见疏离]' : ''}`,
+            createdAt: 1000,
+        },
+        ...extraTurns,
+    ];
+    const listeners = new Set();
+    let revision = turns.length;
+    const concurrentCalls = [];
+    const commitCalls = [];
+
+    const buildSnapshot = () => {
+        const head = turns[turns.length - 1];
+        return {
+            protocolVersion: 1,
+            sessionId: 'sess-p6a',
+            branchId: 'main',
+            carrierRef: { carrierId: 'c0', swipeId: 0 },
+            headTurnId: head.turnId,
+            revision,
+            status: 'published',
+            currentBody: head.body,
+            currentPublicState: { availability: 'unavailable', value: null },
+            snapshotToken: `tok-${revision}`,
+        };
+    };
+
+    const emit = () => {
+        const snapshot = buildSnapshot();
+        for (const fn of [...listeners]) {
+            fn({ kind: 'changed', revision: snapshot.revision, headTurnId: snapshot.headTurnId, snapshot });
+        }
+    };
+
+    return {
+        concurrentCalls,
+        commitCalls,
+        turns,
+        zeroLayer: {
+            async getSnapshot() { return { ok: true, value: buildSnapshot() }; },
+            async readHistory() {
+                return { ok: true, value: { items: turns.map((t) => ({ ...t })), hasMore: false, nextCursor: null } };
+            },
+            subscribe(listenerOrReq, maybeListener) {
+                const fn = typeof listenerOrReq === 'function' ? listenerOrReq : maybeListener;
+                if (typeof fn === 'function') listeners.add(fn);
+                return () => { if (typeof fn === 'function') listeners.delete(fn); };
+            },
+        },
+        submitZeroLayerConcurrent(inputText, opts = {}) {
+            const d = createDeferred();
+            const entry = {
+                inputText: String(inputText || ''),
+                opts,
+                resolve(bodyText) {
+                    d.resolve({ ok: true, body: bodyText, sessionId: 'sess-p6a', branchId: 'main' });
+                },
+                fail(code = 'mock-timeout', message = '模拟超时') {
+                    d.resolve({ ok: false, code, reason: code, message });
+                },
+            };
+            concurrentCalls.push(entry);
+            return d.promise;
+        },
+        async commitZeroLayerPreparedTurn({ input, body, markerId }) {
+            const nextOrdinal = turns.length + 1;
+            const turnId = `t-${nextOrdinal}`;
+            commitCalls.push({ input, body, markerId, turnId, ordinal: nextOrdinal });
+            turns.push({
+                turnId,
+                parentTurnId: turns[turns.length - 1].turnId,
+                ordinal: nextOrdinal,
+                input: String(input || ''),
+                body: String(body || ''),
+                createdAt: Date.now(),
+            });
+            revision += 1;
+            emit();
+            return { ok: true, turnId, ordinal: nextOrdinal };
+        },
+    };
+}
+
+function pickConsequenceStateSnapshot(preview, eventId) {
+    return {
+        morale: preview?.camp?.morale,
+        resources: structuredClone(preview?.camp?.resources || {}),
+        survivorDims: Object.fromEntries(
+            Object.entries(preview?.survivors?.byId || {}).map(([id, s]) => [id, {
+                dims: structuredClone(s?.dims || {}),
+                wounds: structuredClone(s?.wounds || []),
+            }]),
+        ),
+        event: structuredClone(preview?.events?.byId?.[eventId] || null),
+        eventOps: structuredClone(preview?.events?.ops || []),
+        pendingBriefLines: structuredClone(preview?.pendingBriefLines || []),
+        chronicles: structuredClone(preview?.chronicles || []),
+        threat: structuredClone(preview?.threat || null),
+    };
+}
+
+test('P6a-1: abandon produces identical replay state diff to 不管了 (including preserving committed mid-event segments without refund or extra penalty)', async () => {
+    // 场景 A：同一个初始事件（无留守自治介入，直接触发 ignored 后果），分别走「不管了」与「已进入事件后失败放弃」
+    const extraSegmentTurn = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: '我前往查看净水箱渗漏告警',
+        body: '[igs-scene:储水区|上午|阴]\n你先顺手码好散落的木板。[surv:res|wood|+3|顺手抢收干木料]\n[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::拆阀检查::拆开止回阀::我拧开阀门|settle::收尾::收尾::收尾。::士气+1]',
+        createdAt: 2000,
+    };
+
+    // 分支 1：同样处于第 1 段已提交（t-2 含 wood+3）后的状态，点击「不管了」（ignore-special-event）
+    const ignoreResult = await (async () => {
+        const { dom, win } = createFakeReaderDom();
+        const api = createP6aConsequenceHost({ extraTurns: [extraSegmentTurn] });
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+
+        const igs = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            logicalSource,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+
+        try {
+            const beforeView = await igs.replayCampWithDrafts({ force: true });
+            const beforeSnap = pickConsequenceStateSnapshot(beforeView.preview, 'ev_p6a_gate');
+            await igs.openCampMain({ tab: 'build' });
+            await new Promise((r) => setTimeout(r, 20));
+            const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+            campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
+            await new Promise((r) => setTimeout(r, 20));
+            campEl.querySelector('[data-camp-action="ignore-special-event"][data-event-id="ev_p6a_gate"]').click();
+            await new Promise((r) => setTimeout(r, 50));
+
+            const afterView = await igs.replayCampWithDrafts({ force: true });
+            const afterSnap = pickConsequenceStateSnapshot(afterView.preview, 'ev_p6a_gate');
+            const bubbleGone = campEl.querySelector('.igs-iso-event-bubble[data-event-id="ev_p6a_gate"]') === null;
+            return { beforeSnap, afterSnap, bubbleGone };
+        } finally {
+            await igs.shutdown();
+            dom.window.close();
+        }
+    })();
+
+    // 分支 2：开局后真实走完段 1（commit 段 1 含 wood+3），推进段 2 失败后点击「放弃」
+    const abandonResult = await (async () => {
+        const { dom, win } = createFakeReaderDom();
+        const api = createP6aConsequenceHost();
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+
+        const igs = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            logicalSource,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+
+        try {
+            await igs.openCampMain({ tab: 'build' });
+            const p1 = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' } });
+            await new Promise((r) => setTimeout(r, 20));
+            api.concurrentCalls[0].resolve(extraSegmentTurn.body);
+            await p1;
+
+            // 前往并接入第 1 段（t-2 写入 wood+3）
+            await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+            const beforeView = await igs.replayCampWithDrafts({ force: true });
+            const beforeSnap = pickConsequenceStateSnapshot(beforeView.preview, 'ev_p6a_gate');
+
+            // 推进第 2 段并模拟失败
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+            await new Promise((r) => setTimeout(r, 30));
+            api.concurrentCalls[1].fail('llm-timeout', '模型超时');
+            await new Promise((r) => setTimeout(r, 50));
+
+            const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+            campEl.querySelector('[data-camp-event-status-bar="failed"] [data-camp-action="abandon-immersive-event"]').click();
+            await new Promise((r) => setTimeout(r, 60));
+
+            const afterView = await igs.replayCampWithDrafts({ force: true });
+            const afterSnap = pickConsequenceStateSnapshot(afterView.preview, 'ev_p6a_gate');
+            const bubbleGone = campEl.querySelector('.igs-iso-event-bubble[data-event-id="ev_p6a_gate"]') === null;
+            return {
+                beforeSnap,
+                afterSnap,
+                bubbleGone,
+                turnsLen: api.turns.length,
+                committedBody: api.turns[1]?.body || '',
+                locked: igs.segmentRunner.isProtagonistLocked(),
+            };
+        } finally {
+            await igs.shutdown();
+            dom.window.close();
+        }
+    })();
+
+    assert.deepEqual(abandonResult.beforeSnap, ignoreResult.beforeSnap, 'pre-settlement state must match');
+    assert.deepEqual(abandonResult.afterSnap, ignoreResult.afterSnap, '放弃与不管了 replay 后状态差异必须完全一致（ignored 惩罚路径）');
+    assert.equal(abandonResult.afterSnap.event.status, 'ignored');
+    assert.equal(abandonResult.afterSnap.morale, abandonResult.beforeSnap.morale - 4, 'morale penalty applied identically');
+    assert.equal(abandonResult.afterSnap.resources.water, abandonResult.beforeSnap.resources.water - 2, 'water penalty applied');
+    assert.equal(abandonResult.afterSnap.resources.food, abandonResult.beforeSnap.resources.food - 1, 'food penalty applied');
+    assert.equal(
+        abandonResult.afterSnap.survivorDims.m1.dims.好感,
+        abandonResult.beforeSnap.survivorDims.m1.dims.好感 - 6,
+        'npc favor penalty applied identically',
+    );
+    assert.equal(abandonResult.afterSnap.resources.wood, abandonResult.beforeSnap.resources.wood, 'committed segment wood+3 must NOT be refunded');
+    assert.equal(abandonResult.turnsLen, 2, 'committed segment turn must remain intact');
+    assert.match(abandonResult.committedBody, /\[surv:res\|wood\|\+3\|/);
+    assert.equal(abandonResult.bubbleGone, true, 'map event bubble disappears after abandon');
+    assert.equal(ignoreResult.bubbleGone, true, 'map event bubble disappears after ignore');
+    assert.equal(abandonResult.locked, false, 'protagonist unlocked after abandon');
+
+    // 场景 B：留守同伴可自主接手的紧急事件（npcId: null -> auto-resolved 路径），验证「放弃」与「不管了」replay 后状态差异同样完全一致
+    const autoSegTurn = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: '我前往查看净水箱渗漏告警',
+        body: '[igs-scene:储水区|上午|阴]\n开篇。[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::查阀::查阀::查阀]',
+        createdAt: 2000,
+    };
+    const runAutoBranch = async (mode) => {
+        const { dom, win } = createFakeReaderDom();
+        const api = createP6aConsequenceHost({
+            npcId: null,
+            npcName: '',
+            extraTurns: mode === 'ignore' ? [autoSegTurn] : [],
+        });
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+        const igs = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            logicalSource,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+        try {
+            await igs.openCampMain({ tab: 'build' });
+            if (mode === 'ignore') {
+                const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+                campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
+                await new Promise((r) => setTimeout(r, 20));
+                campEl.querySelector('[data-camp-action="ignore-special-event"][data-event-id="ev_p6a_gate"]').click();
+                await new Promise((r) => setTimeout(r, 50));
+            } else {
+                const p1 = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' } });
+                await new Promise((r) => setTimeout(r, 20));
+                api.concurrentCalls[0].resolve(autoSegTurn.body);
+                await p1;
+                await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+                win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+                await new Promise((r) => setTimeout(r, 30));
+                api.concurrentCalls[1].fail('llm-timeout', '超时');
+                await new Promise((r) => setTimeout(r, 40));
+                await igs.abandonImmersiveCampEvent('ev_p6a_gate');
+            }
+            const afterView = await igs.replayCampWithDrafts({ force: true });
+            return pickConsequenceStateSnapshot(afterView.preview, 'ev_p6a_gate');
+        } finally {
+            await igs.shutdown();
+            dom.window.close();
+        }
+    };
+    const autoIgnoreSnap = await runAutoBranch('ignore');
+    const autoAbandonSnap = await runAutoBranch('abandon');
+    assert.equal(autoIgnoreSnap.event.status, 'auto-resolved');
+    assert.deepEqual(autoAbandonSnap, autoIgnoreSnap, '放弃与不管了在同伴自主处置路径下 replay 后状态差异也必须完全一致');
+});
+
+test('P6a-2: abandon in failed, force-resolve-pending (HUD + camp), and processing all settle event-ignore & unlock; late processing result is discarded', async () => {
+    // 1. force-resolve-pending：从阅读器 HUD 停靠栏点击「放弃」（data-sh-action="abandon-event"）
+    {
+        const { dom, win } = createFakeReaderDom();
+        const api = createP6aConsequenceHost();
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+
+        const customRunner = createImmersiveSegmentRunner({
+            maxSegmentsByKind: { 'camp-event': 2, expedition: 10 },
+            submitSegment: async ({ playerText, signal }) => api.submitZeroLayerConcurrent(playerText, { previewOnly: true, signal }),
+            commitSegment: async ({ input, body, markerId }) => api.commitZeroLayerPreparedTurn({ input, body, markerId }),
+        });
+
+        const igs = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            logicalSource,
+            segmentRunner: customRunner,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+
+        try {
+            const beforeView = await igs.replayCampWithDrafts({ force: true });
+            const moraleBefore = beforeView.preview.camp.morale;
+
+            await igs.openCampMain({ tab: 'build' });
+            const p1 = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' } });
+            await new Promise((r) => setTimeout(r, 20));
+            api.concurrentCalls[0].resolve('第1段[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::深入检查::深入检查::我继续检查]');
+            await p1;
+            await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+
+            // 推进到第 2/2 段未结案 -> force-resolve-pending
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+            await new Promise((r) => setTimeout(r, 30));
+            api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::再查::再查::再查]');
+            await new Promise((r) => setTimeout(r, 50));
+
+            assert.equal(customRunner.getState('ev_p6a_gate')?.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
+            // 点「继续观看」进入阅读器并在 HUD 停靠栏点「放弃」
+            await igs.openImmersiveCampEvent('continue', 'ev_p6a_gate');
+            const hudAbandonBtn = win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="abandon-event"]`);
+            assert.ok(hudAbandonBtn, 'HUD force-resolve-pending dock exposes abandon-event button');
+            assert.match(hudAbandonBtn.getAttribute('title') || '', /不管了/, 'HUD abandon button explains consequence matches 不管了');
+            hudAbandonBtn.click();
+            await new Promise((r) => setTimeout(r, 80));
+
+            assert.equal(customRunner.isProtagonistLocked(), false, 'force-resolve-pending abandon unlocks protagonist');
+            assert.equal(customRunner.getState('ev_p6a_gate'), null, 'force-resolve-pending abandon clears runner record');
+            const afterView = await igs.replayCampWithDrafts({ force: true });
+            assert.equal(afterView.preview.events.byId.ev_p6a_gate.status, 'ignored', 'force-resolve-pending abandon settles event-ignore');
+            assert.equal(afterView.preview.camp.morale, moraleBefore - 4);
+        } finally {
+            await igs.shutdown();
+            dom.window.close();
+        }
+    }
+
+    // 2. processing 状态：点击状态栏「放弃」-> 中止在途生成、结算并解锁；晚到的预生成结果被丢弃，不写回不重锁
+    {
+        const { dom, win } = createFakeReaderDom();
+        const toasts = { error: [], success: [], warning: [], info: [] };
+        win.toastr = {
+            error: (m) => toasts.error.push(m),
+            success: (m) => toasts.success.push(m),
+            warning: (m) => toasts.warning.push(m),
+            info: (m) => toasts.info.push(m),
+        };
+        const api = createP6aConsequenceHost();
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+
+        const igs = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            logicalSource,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+
+        try {
+            const beforeView = await igs.replayCampWithDrafts({ force: true });
+            const moraleBefore = beforeView.preview.camp.morale;
+
+            await igs.openCampMain({ tab: 'build' });
+            const p1 = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' } });
+            await new Promise((r) => setTimeout(r, 20));
+            api.concurrentCalls[0].resolve('第1段[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::拆阀检查::拆阀::我拆阀检查]');
+            await p1;
+            await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+
+            // 触发推进进入 processing / generating 在途态
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+            await new Promise((r) => setTimeout(r, 40));
+
+            assert.equal(api.concurrentCalls.length, 2, 'segment 2 generation is in flight');
+            assert.equal(igs.segmentRunner.isProtagonistLocked(), true);
+
+            const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+            const procAbandonBtn = campEl.querySelector('[data-camp-event-status-bar="processing"] [data-camp-action="abandon-immersive-event"]');
+            assert.ok(procAbandonBtn, 'processing status bar exposes abandon button');
+            assert.match(procAbandonBtn.getAttribute('title') || '', /不管了/, 'processing status bar abandon button explains consequence matches 不管了');
+            procAbandonBtn.click();
+            await new Promise((r) => setTimeout(r, 80));
+
+            assert.equal(api.concurrentCalls[1].opts.signal?.aborted, true, 'in-flight request AbortSignal must be aborted');
+            assert.equal(igs.segmentRunner.isProtagonistLocked(), false, 'processing abandon immediately unlocks protagonist');
+            assert.equal(igs.segmentRunner.getState('ev_p6a_gate'), null, 'processing abandon clears runner record');
+            const afterAbandonView = await igs.replayCampWithDrafts({ force: true });
+            assert.equal(afterAbandonView.preview.events.byId.ev_p6a_gate.status, 'ignored', 'processing abandon settles event-ignore');
+            assert.equal(afterAbandonView.preview.camp.morale, moraleBefore - 4);
+
+            // 模拟宿主无视 AbortSignal，晚到返回第 2 段有效正文
+            const errorCountBeforeLate = toasts.error.length;
+            const successCountBeforeLate = toasts.success.length;
+            api.concurrentCalls[1].resolve('晚到的第2段正文[surv:event-choices|净水箱渗漏告警|净水渗漏|settle::收尾::收尾::收尾。::士气+2]');
+            await new Promise((r) => setTimeout(r, 60));
+
+            assert.equal(igs.segmentRunner.getState('ev_p6a_gate'), null, 'late processing result must be discarded (no write-back)');
+            assert.equal(igs.segmentRunner.isProtagonistLocked(), false, 'late processing result must NOT re-lock protagonist');
+            assert.equal(toasts.error.length, errorCountBeforeLate, 'late discarded result must NOT trigger error toast');
+            assert.equal(toasts.success.length, successCountBeforeLate, 'late discarded result must NOT trigger ready success toast');
+        } finally {
+            await igs.shutdown();
+            dom.window.close();
+        }
+    }
+});
+
+test('P6a-3: rapid double-click, repeated abandon calls, and page reload never double-deduct consequences', async () => {
+    const sharedDraftsStore = createDraftsStore({ indexedDB: null });
+    const sharedStorageMap = new Map();
+    const sharedLocalStorage = {
+        getItem: (k) => (sharedStorageMap.has(k) ? sharedStorageMap.get(k) : null),
+        setItem: (k, v) => sharedStorageMap.set(k, String(v)),
+        removeItem: (k) => sharedStorageMap.delete(k),
+    };
+    const api = createP6aConsequenceHost();
+
+    let moraleBefore;
+    let waterBefore;
+    let afterFirstAbandonSnap;
+
+    // 第一次会话：连点并发放弃 + 再次串行调用放弃
+    {
+        const { dom, win } = createFakeReaderDom();
+        Object.defineProperty(win, 'localStorage', { value: sharedLocalStorage, configurable: true });
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+
+        const igs = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            draftsStore: sharedDraftsStore,
+            logicalSource,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+
+        try {
+            const beforeView = await igs.replayCampWithDrafts({ force: true });
+            moraleBefore = beforeView.preview.camp.morale;
+            waterBefore = beforeView.preview.camp.resources.water;
+
+            await igs.openCampMain({ tab: 'build' });
+            const p1 = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' } });
+            await new Promise((r) => setTimeout(r, 20));
+            api.concurrentCalls[0].resolve('第1段[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::拆阀::拆阀::拆阀]');
+            await p1;
+            await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+            await new Promise((r) => setTimeout(r, 30));
+            api.concurrentCalls[1].fail('llm-timeout', '超时');
+            await new Promise((r) => setTimeout(r, 40));
+
+            // 并发连点 3 次 + 串行再调 2 次
+            await Promise.all([
+                igs.abandonImmersiveCampEvent('ev_p6a_gate'),
+                igs.abandonImmersiveCampEvent('ev_p6a_gate'),
+                igs.abandonImmersiveCampEvent('ev_p6a_gate'),
+            ]);
+            await igs.abandonImmersiveCampEvent('ev_p6a_gate');
+            await igs.abandonImmersiveCampEvent('ev_p6a_gate');
+
+            const scope = { sessionId: 'sess-p6a', branchId: 'main', headTurnId: 't-2' };
+            const loadedDraft = await sharedDraftsStore.load(scope);
+            const ignoreOps = (loadedDraft.draft?.items || []).filter((it) => it?.op?.op === 'event-ignore' && it.op.eventId === 'ev_p6a_gate');
+            assert.equal(ignoreOps.length, 1, 'draftsStore must contain at most 1 event-ignore op despite rapid clicks & repeats');
+
+            const afterView = await igs.replayCampWithDrafts({ force: true });
+            afterFirstAbandonSnap = pickConsequenceStateSnapshot(afterView.preview, 'ev_p6a_gate');
+            assert.equal(afterFirstAbandonSnap.morale, moraleBefore - 4, 'morale deducted exactly once');
+            assert.equal(afterFirstAbandonSnap.resources.water, waterBefore - 2, 'water deducted exactly once');
+            assert.equal(afterFirstAbandonSnap.chronicles.filter((c) => c.id === 'chr_ev_ign_ev_p6a_gate').length, 1, 'chronicle recorded once');
+        } finally {
+            await igs.shutdown();
+            dom.window.close();
+        }
+    }
+
+    // 模拟刷新页面：全新 bootstrapIGS 实例共用同一 persisted draftsStore 与 localStorage
+    {
+        const { dom, win } = createFakeReaderDom();
+        Object.defineProperty(win, 'localStorage', { value: sharedLocalStorage, configurable: true });
+        win.AutoCardUpdaterAPI = api;
+        const fakeIgsUi = createFakeIgsUi();
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+
+        const igsReloaded = bootstrapIGS({
+            global: win,
+            igsUi: fakeIgsUi,
+            indexedDB: null,
+            draftsStore: sharedDraftsStore,
+            logicalSource,
+            survivalConfig: getConfig(),
+            autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false,
+            autoEnterSurvivalUi: false,
+            startupDelayMs: 60000,
+            eventPregenDelayMs: 60000,
+        });
+
+        try {
+            const reloadedView = await igsReloaded.replayCampWithDrafts({ force: true });
+            const reloadedSnap = pickConsequenceStateSnapshot(reloadedView.preview, 'ev_p6a_gate');
+            assert.deepEqual(reloadedSnap, afterFirstAbandonSnap, 'reloaded state matches post-abandon state without double-deduction');
+            assert.equal(igsReloaded.segmentRunner.isProtagonistLocked(), false, 'protagonist stays unlocked after reload');
+            assert.equal(igsReloaded.segmentRunner.getState('ev_p6a_gate'), null);
+
+            // 刷新后再次重复调用放弃，仍不重复扣
+            await igsReloaded.abandonImmersiveCampEvent('ev_p6a_gate');
+            const afterSecondView = await igsReloaded.replayCampWithDrafts({ force: true });
+            assert.deepEqual(
+                pickConsequenceStateSnapshot(afterSecondView.preview, 'ev_p6a_gate'),
+                afterFirstAbandonSnap,
+                'repeated abandon after reload must not deduct again',
+            );
+        } finally {
+            await igsReloaded.shutdown();
+            dom.window.close();
+        }
+    }
+});
+
+test('P6a-4: unengaged event (engaged:false) keeps original 不管了 modal/action behavior unchanged', async () => {
+    const { dom, win } = createFakeReaderDom();
+    const api = createP6aConsequenceHost();
+    win.AutoCardUpdaterAPI = api;
+    const fakeIgsUi = createFakeIgsUi();
+    const logicalSource = createLogicalChatSource(() => api);
+    await logicalSource.read();
+
+    const igs = bootstrapIGS({
+        global: win,
+        igsUi: fakeIgsUi,
+        indexedDB: null,
+        logicalSource,
+        survivalConfig: getConfig(),
+        autoAttachExplorationPill: false,
+        autoAttachCampLauncher: false,
+        autoEnterSurvivalUi: false,
+        startupDelayMs: 60000,
+        eventPregenDelayMs: 60000,
+    });
+
+    try {
+        const beforeView = await igs.replayCampWithDrafts({ force: true });
+        const moraleBefore = beforeView.preview.camp.morale;
+
+        await igs.openCampMain({ tab: 'build' });
+        await new Promise((r) => setTimeout(r, 20));
+        const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+
+        // 打开事件卡触发预生成（engaged: false），然后模拟预生成失败
+        campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(igs.segmentRunner.getState('ev_p6a_gate')?.engaged, false);
+        assert.equal(igs.segmentRunner.isProtagonistLocked(), false);
+
+        api.concurrentCalls[0].fail('pregen-err', '预生成失败');
+        await new Promise((r) => setTimeout(r, 40));
+
+        // engaged: false 时：失败恢复框不显示「放弃」「强制结案」，底部保留「稍后」与「不管了」
+        assert.equal(campEl.querySelector('[data-camp-action="abandon-immersive-event"]'), null, 'engaged:false must NOT show 放弃');
+        assert.equal(campEl.querySelector('[data-camp-action="force-resolve-immersive-event"]'), null, 'engaged:false must NOT show 强制结案');
+        assert.ok(campEl.querySelector('[data-camp-action="close-special-event"]'), 'engaged:false keeps 稍后');
+        const ignoreBtn = campEl.querySelector('[data-camp-action="ignore-special-event"][data-event-id="ev_p6a_gate"]');
+        assert.ok(ignoreBtn, 'engaged:false keeps 不管了 button');
+        assert.equal(ignoreBtn.textContent.trim(), '不管了');
+
+        // 点击「不管了」：按原路径结算并清理预生成记录与地图气泡
+        ignoreBtn.click();
+        await new Promise((r) => setTimeout(r, 60));
+
+        const afterView = await igs.replayCampWithDrafts({ force: true });
+        assert.equal(afterView.preview.events.byId.ev_p6a_gate.status, 'ignored');
+        assert.equal(afterView.preview.camp.morale, moraleBefore - 4);
+        assert.equal(igs.segmentRunner.getState('ev_p6a_gate'), null);
+        assert.equal(campEl.querySelector('.igs-iso-event-bubble[data-event-id="ev_p6a_gate"]'), null);
+    } finally {
+        await igs.shutdown();
         dom.window.close();
     }
 });

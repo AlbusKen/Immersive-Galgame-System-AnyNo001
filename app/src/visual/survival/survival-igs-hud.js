@@ -862,7 +862,7 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
     if (mode === 'force-resolve-pending') {
         const settleChoices = (Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).filter((c) => c && c.type !== 'advance');
         const diagMsg = eventStageOverlay.diagnostic?.message
-            || `本事件已达段数上限（${maxSeg || 6}段）仍未检出结案标记，请选择结案方式以解除主角锁定。`;
+            || `本事件已达段数上限（${maxSeg || 6}段）仍未检出结案标记，请强制结案，或放弃（后果等同于「不管了」）以解除主角锁定。`;
         return `
             <div class="igs-sh-event-dock" data-sh-event-dock="force-resolve-pending">
               <div class="igs-sh-event-head">
@@ -873,7 +873,7 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
               ${settleChoices.length ? `<div class="igs-sh-choices">${renderChoicesHtml(settleChoices)}</div>` : ''}
               <div class="igs-sh-custom-row" style="justify-content:flex-end;">
                 <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="force-resolve-event">强制结案</button>
-                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="abandon-event">放弃</button>
+                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="abandon-event" title="放弃本事件，后果等同于「不管了」并解锁主角">放弃</button>
               </div>
             </div>
         `;
@@ -891,7 +891,7 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
               <div class="igs-sh-custom-row" style="justify-content:flex-end;">
                 <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-event-segment">重试</button>
                 <button type="button" class="igs-sh-btn" data-sh-action="force-resolve-event">强制结案</button>
-                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="abandon-event">放弃</button>
+                <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="abandon-event" title="放弃本事件，后果等同于「不管了」并解锁主角">放弃</button>
               </div>
             </div>
         `;

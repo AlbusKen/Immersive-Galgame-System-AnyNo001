@@ -774,3 +774,104 @@ test('parseSegmentOutcome: prioritizes conclusion tag over choices with diagnost
     assert.equal(out2.concluded, false);
     assert.ok(out2.diagnostics.some((d) => d.code === 'unexpected-conclusion-tag-kind'));
 });
+
+test('immersive-segment-runner: clearRecord / abort({ discard: true }) during processing and generating discards late results without re-locking protagonist', async () => {
+    const createDeferred = () => {
+        let resolve;
+        let reject;
+        const promise = new Promise((res, rej) => {
+            resolve = res;
+            reject = rej;
+        });
+        return { promise, resolve, reject };
+    };
+
+    const storage = createMemStorage();
+    const events = [];
+    let buildDeferred = null;
+    const submitDeferreds = [];
+
+    const runner = createImmersiveSegmentRunner({
+        storage,
+        sessionId: 'sess-abandon-race',
+        branchId: 'main',
+        buildTurnRequest: async ({ segmentIndex }) => {
+            if (segmentIndex === 2 && buildDeferred) {
+                return buildDeferred.promise;
+            }
+            return { playerText: `段${segmentIndex}`, turnPrompts: [] };
+        },
+        submitSegment: async (req) => {
+            if (req.segmentIndex === 1) {
+                return {
+                    ok: true,
+                    body: '开篇。[surv:event-choices|东门异响|东门异响|advance::追查::追查::我追查出去|settle::收尾::收尾::收尾。::士气+1]',
+                };
+            }
+            const d = createDeferred();
+            submitDeferreds.push({ req, d });
+            return d.promise;
+        },
+        commitSegment: async (req) => ({ ok: true, turnId: `t_${req.segmentIndex}`, ordinal: req.segmentIndex }),
+    });
+
+    runner.subscribe((ev) => events.push(`${ev.event}:${ev.record?.phase || 'none'}:lock=${ev.protagonistLocked}`));
+
+    // Case A: 在 processing（buildTurnRequest 挂起）期间放弃 -> 不应再触发 submitSegment，晚到 buildTurnRequest 被丢弃
+    buildDeferred = createDeferred();
+    await runner.start('camp-event', 'ev_proc', { pregenerate: true });
+    await runner.openSegment('ev_proc');
+    assert.equal(runner.isProtagonistLocked(), true);
+
+    const advProcPromise = runner.chooseOption('ev_proc', 'choice_1');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(runner.getState('ev_proc')?.phase, SEGMENT_PHASES.PROCESSING);
+
+    const clearProcRes = runner.clearRecord('ev_proc');
+    assert.equal(clearProcRes.ok, true);
+    assert.equal(runner.getState('ev_proc'), null);
+    assert.equal(runner.isProtagonistLocked(), false);
+
+    buildDeferred.resolve({ playerText: '晚到的构词结果', turnPrompts: [] });
+    const advProcRes = await advProcPromise;
+    assert.equal(advProcRes.ok, false);
+    assert.equal(advProcRes.abandoned, true);
+    assert.equal(advProcRes.discarded, true);
+    assert.equal(submitDeferreds.length, 0, 'processing 中被放弃后绝不可继续派发 submitSegment');
+    assert.equal(runner.getState('ev_proc'), null);
+    assert.equal(runner.isProtagonistLocked(), false);
+
+    // Case B: 在 generating（submitSegment 在途）期间先 abort({ discard: true }) 再 clearRecord -> 晚到成功正文被丢弃
+    buildDeferred = null;
+    await runner.start('camp-event', 'ev_gen', { pregenerate: true });
+    await runner.openSegment('ev_gen');
+    const advGenPromise = runner.chooseOption('ev_gen', 'choice_1');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(submitDeferreds.length, 1);
+    assert.equal(runner.getState('ev_gen')?.phase, SEGMENT_PHASES.GENERATING);
+
+    const eventsBeforeAbandon = events.length;
+    const abortRes = runner.abort('ev_gen', { discard: true });
+    assert.equal(abortRes.ok, true);
+    assert.equal(abortRes.abortedInFlight, true);
+    assert.equal(submitDeferreds[0].req.signal.aborted, true, 'abort must signal in-flight AbortController');
+    const clearGenRes = runner.clearRecord('ev_gen');
+    assert.equal(clearGenRes.ok, true);
+    assert.equal(runner.isProtagonistLocked(), false);
+
+    // 宿主忽略 AbortSignal 晚到返回有效正文
+    submitDeferreds[0].d.resolve({
+        ok: true,
+        body: '迟到的第2段正文。[surv:event-choices|东门异响|东门异响|settle::收尾::收尾::完毕。::士气+1]',
+    });
+    const advGenRes = await advGenPromise;
+    assert.equal(advGenRes.ok, false);
+    assert.equal(advGenRes.abandoned, true);
+    assert.equal(advGenRes.discarded, true);
+    assert.equal(runner.getState('ev_gen'), null, '晚到结果不得写回 records');
+    assert.equal(runner.isProtagonistLocked(), false, '晚到结果不得重新锁住主角');
+    const persistedAfter = JSON.parse(storage.getItem(runner.getStorageKey()));
+    assert.equal(persistedAfter.records.ev_gen, undefined, '晚到结果不得写回持久化存储');
+    const eventsAfterAbandon = events.slice(eventsBeforeAbandon);
+    assert.equal(eventsAfterAbandon.some((e) => e.startsWith('segment-ready:') || e.startsWith('failed:')), false, '晚到结果不得触发 segment-ready 或 failed 通知');
+});

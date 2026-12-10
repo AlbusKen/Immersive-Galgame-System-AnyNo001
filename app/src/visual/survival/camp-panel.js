@@ -23,7 +23,7 @@ import {
     buildQuickGreeting,
 } from '../../survival/camp-interaction.js';
 import { recallChroniclesForNpc, sortChroniclesChronologically } from '../../survival/camp-chronicles.js';
-import { listActiveSpecialEvents } from '../../survival/camp-events.js';
+import { listActiveSpecialEvents, settleCampEventIgnore } from '../../survival/camp-events.js';
 import { isLedExpeditionStoryEntry } from '../../survival/turn-journal/replay.js';
 import { parseTurnBlock } from '../../survival/turn-journal/block.js';
 import { buildEventSpawnOp } from '../../survival/camp-event-director.js';
@@ -4180,9 +4180,38 @@ export function createCampPanel({
                 if (res && res.ok === false && res.message) {
                     showToast(res.message, 'bad');
                 }
-            } else if (eventId && segmentRunner?.clearRecord) {
-                segmentRunner.clearRecord(eventId);
-                showToast('已放弃当前事件进度，主角行动已解锁', 'info');
+            } else if (eventId) {
+                const evBefore = lastView?.preview?.events?.byId?.[eventId];
+                segmentRunner?.abort?.(eventId, { discard: true });
+                const settleRes = draftsStore && lastView?.scope
+                    ? await settleCampEventIgnore({
+                        eventId,
+                        draftsStore,
+                        scope: lastView.scope,
+                        preview: lastView.preview,
+                        pendingRejected: lastView.pendingRejected,
+                        replay: async () => {
+                            await refresh();
+                            return lastView;
+                        },
+                        source: 'camp-panel-abandon',
+                    })
+                    : { ok: true, skipped: true };
+                if (settleRes && settleRes.ok === false && settleRes.reason !== 'event-not-found') {
+                    showToast(settleRes.message || settleRes.reason || '放弃结算失败', 'bad');
+                    return;
+                }
+                segmentRunner?.clearRecord?.(eventId);
+                if (settleRes?.enqueued && !settleRes?.duplicate && settleRes?.status === 'ignored') {
+                    showToast(
+                        evBefore?.kind === 'npc_visit'
+                            ? '已放弃当前事件（等同于「改日再聊」，主角行动已解锁）'
+                            : '已放弃当前事件（等同于「不管了」，无人接手致营地局势生变，主角行动已解锁）',
+                        'info',
+                    );
+                } else if (settleRes?.status !== 'auto-resolved') {
+                    showToast('已放弃当前事件进度，主角行动已解锁', 'info');
+                }
             }
             if (isOpen && !destroyed) renderCurrentView();
             return;
@@ -4284,12 +4313,24 @@ export function createCampPanel({
             activeEventModalId = null;
             segmentRunner?.clearRecord?.(eventId);
             eventRunner?.clearLinkedEvent?.(eventId);
-            const res = await enqueueCampOp({ v: 1, op: 'event-ignore', eventId }, '');
-            if (res.ok) {
-                const updatedEv = lastView?.preview?.events?.byId?.[eventId];
-                if (updatedEv?.status === 'ignored') {
-                    showToast(evBefore?.kind === 'npc_visit' ? '已改日再聊' : '无人接手，营地局势生变', 'info');
-                }
+            const res = await settleCampEventIgnore({
+                eventId,
+                draftsStore,
+                scope: lastView?.scope || null,
+                preview: lastView?.preview || null,
+                pendingRejected: lastView?.pendingRejected || null,
+                replay: async () => {
+                    await refresh();
+                    return lastView;
+                },
+                source: 'camp-panel',
+            });
+            if (!res.ok) {
+                showToast(res.message || res.reason || '操作入队失败', 'bad');
+                return;
+            }
+            if (res.enqueued && !res.duplicate && res.status === 'ignored') {
+                showToast(evBefore?.kind === 'npc_visit' ? '已改日再聊' : '无人接手，营地局势生变', 'info');
             }
             return;
         }
@@ -7594,6 +7635,10 @@ export function createCampPanel({
             ? `<div class="igs-camp-event-story" data-ai-story-lead="1">${escapeHtml(ev.storyLead)}</div>`
             : `<div class="igs-camp-outcome-text">${escapeHtml(ev.summary)}</div>`;
 
+        const ignoreActionLabel = ev.kind === 'npc_visit' ? '改日再聊' : '不管了';
+        const abandonTitleAttr = escapeHtml(
+            `放弃本事件，后果等同于「${ignoreActionLabel}」并解锁主角`,
+        );
         let recoveryBoxHtml = '';
         if (isFailed) {
             const errMsg = String(segState?.lastError?.message || segState?.lastError || '事件生成中断，未自动重发。');
@@ -7603,14 +7648,14 @@ export function createCampPanel({
                 <div class="igs-camp-event-recovery-actions">
                   <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="retry-immersive-event" data-event-id="${escapeHtml(ev.id)}">重试</button>
                   ${isEngaged ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="force-resolve-immersive-event" data-event-id="${escapeHtml(ev.id)}">强制结案</button>` : ''}
-                  ${isEngaged ? `<button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(ev.id)}">放弃</button>` : ''}
+                  ${isEngaged ? `<button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(ev.id)}" title="${abandonTitleAttr}">放弃</button>` : ''}
                 </div>
               </div>
             `;
         } else if (isForceResolvePending) {
             const diagMsg = String(
                 segState?.forceResolveDiagnostic?.message
-                || `已达段数上限（${segState?.maxSegments || 6}段）但未检出结案标记，请强制结案或放弃以解除主角锁定。`,
+                || `已达段数上限（${segState?.maxSegments || 6}段）但未检出结案标记，请强制结案，或放弃（后果等同于「${ignoreActionLabel}」）以解除主角锁定。`,
             );
             recoveryBoxHtml = `
               <div class="igs-camp-event-recovery-box" data-event-recovery="force-resolve-pending" data-tone="warn">
@@ -7618,7 +7663,7 @@ export function createCampPanel({
                 <div class="igs-camp-event-recovery-actions">
                   ${hasSegBody ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-immersive-event" data-mode="continue" data-event-id="${escapeHtml(ev.id)}">继续观看</button>` : ''}
                   <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="force-resolve-immersive-event" data-event-id="${escapeHtml(ev.id)}">强制结案</button>
-                  <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(ev.id)}">放弃</button>
+                  <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(ev.id)}" title="${abandonTitleAttr}">放弃</button>
                 </div>
               </div>
             `;
@@ -7673,6 +7718,7 @@ export function createCampPanel({
                   <div class="igs-camp-event-foot-left">
                     <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close-special-event">稍后</button>
                     ${!isEngaged ? `<button type="button" class="igs-camp-btn" data-variant="${ev.kind === 'npc_visit' ? '' : 'danger'}" data-size="sm" data-camp-action="ignore-special-event" data-event-id="${escapeHtml(ev.id)}">${ev.kind === 'npc_visit' ? '改日再聊' : '不管了'}</button>` : ''}
+                    ${isEngaged && isProcessing ? `<button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(ev.id)}" title="${abandonTitleAttr}">放弃</button>` : ''}
                   </div>
                   ${(!isFailed && !isForceResolvePending) ? `<button type="button" class="igs-camp-btn" data-variant="${canGoNow ? 'primary' : ''}" data-pregen-ready="${pregenReady ? '1' : '0'}" data-size="sm" data-camp-action="trigger-special-event" data-event-id="${escapeHtml(ev.id)}" ${canGoNow ? '' : 'disabled'}>${escapeHtml(handleBtnLabel)}</button>` : ''}
                 </div>
