@@ -1524,6 +1524,11 @@ export function bootstrapIGS(options = {}) {
                     }
                 } catch { /* ignore */ }
             }
+            if (!scopedBrief) {
+                scopedBrief = expId ? `【外部探险独立上下文】任务 ${expId}` : '【外部探险独立上下文】';
+            } else if (!scopedBrief.includes('【外部探险独立上下文】')) {
+                scopedBrief = `【外部探险独立上下文】${scopedBrief}`;
+            }
             const res = await turnComposer.submitTurnQueued({
                 playerText,
                 ...(Array.isArray(turnPrompts) && turnPrompts.length > 0 ? { turnPrompts } : {}),

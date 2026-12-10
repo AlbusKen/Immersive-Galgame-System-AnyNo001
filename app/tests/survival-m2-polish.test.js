@@ -851,19 +851,25 @@ test('Quest rescue expedition carries full objective & clues in all prompts, loc
     assert.equal(rtLocked.pausedByLeadExpedition, true);
     assert.equal(rtLocked.advanceSlots, 0, 'camp realtime clock must NEVER advance while lead is away');
 
-    // 5. 每轮探险剧情推进（即便 AI 漏写 [surv:time]）自动同步推进基地时间 +1 时段并累计离营耗时
+    // 5. 每轮探险剧情推进（即便引导文本已拆到 turnPrompts、playerText 不含 [主角带队探险 且 AI 漏写 [surv:time]）自动同步推进基地时间 +1 时段并累计离营耗时
     const slotBefore = s3.clock.totalSlots;
+    const t4Block = formatTurnBlock({
+        batchId: 'b_qexp_cmd_5',
+        ops: [],
+        brief,
+    });
+    assert.equal(t4Block.ok, true);
     const t4 = {
         turnId: 't_5',
         parentTurnId: 't_4',
         ordinal: 5,
-        // replay.js:1853 仍以 [主角带队探险 标记识别带队探险剧情回合（待 P5/P7 统一迁移）
-        input: `[主角带队探险 · 指挥推进]\n${cmdPrompt.playerText}`,
+        input: `${cmdPrompt.playerText}\n${t4Block.block}`,
         body: '[igs-scene:旧公路加油站|下午|阴] 我们摸到加油站后墙，听见铁皮棚里传来微弱的哭声。',
     };
     const s4 = replayJournal([t0, t1, t2, t3, t4], cfg, { sessionId: 's-qexp' });
     assert.equal(s4.clock.totalSlots, slotBefore + 1, 'led expedition story turn advances base clock by 1 slot');
     assert.equal(s4.expeditions.byId.exp_rescue_1.elapsedSlots, 1);
+    assert.equal(s4.expeditions.byId.exp_rescue_1.storyTurns, 1);
 
     // 6. 据点地图 HUD 绝不直接渲染 exp-combat 按钮（即使存在 pendingEncounter 也一律走 command-expedition 先看 IGS 剧情）
     const mapHtml = renderRingMapHtml({

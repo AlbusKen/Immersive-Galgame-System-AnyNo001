@@ -13,9 +13,9 @@ import { createLogicalChatSource } from '../src/survival/logical-chat-source.js'
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { createTurnComposer } from '../src/survival/turn-composer.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
-import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { isLedExpeditionStoryEntry, replayJournal } from '../src/survival/turn-journal/replay.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
-import { buildLedExpeditionCommandPrompt } from '../src/survival/expedition-planner.js';
+import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '../src/survival/expedition-planner.js';
 import { appendChronicleEntry } from '../src/survival/camp-chronicles.js';
 import { rollDailySpecialEvent } from '../src/survival/camp-events.js';
 
@@ -557,4 +557,149 @@ test('P4-6: buildZeroLayerSubmitOptions preserves defined fields and enforces db
         concurrent: false,
         markerId: 'm2',
     });
+});
+
+test('P4-7: replayJournal identifies led expedition turns via persisted <surv-turn> brief (new P4 format), keeps legacy prefix compat, and rejects non-expedition turns', async () => {
+    const cfg = getConfig();
+    const dest = cfg.destinations[0];
+    const t1 = makeStartTurn('t-1');
+    const t2 = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: formatTurnBlock({
+            batchId: 'b-p4-led-depart',
+            ops: [
+                { v: 1, op: 'expedition-depart', expId: 'exp_p4_led', leader: 'lead', squad: ['lead'], destId: dest.id },
+            ],
+        }).block,
+        body: '',
+    };
+    const baseState = replayJournal([t1, t2], cfg, { sessionId: 'sess-p4-led' });
+    const activeExp = baseState.expeditions.byId.exp_p4_led;
+    assert.ok(activeExp && activeExp.status === 'active' && activeExp.mode === 'led');
+    const baseSlots = baseState.clock.totalSlots;
+
+    // 1. 新格式（P4 拆分后 playerText 不含 [主角带队探险，凭 <surv-turn>.brief 中的【外部探险独立上下文】识别）
+    const cmdPayload = buildLedExpeditionCommandPrompt({
+        expedition: activeExp,
+        squadMembers: [baseState.survivors.byId.lead],
+        commandText: '绕到仓库西侧掀开铁皮门探查',
+        camp: baseState.camp,
+        clock: baseState.clock,
+        state: baseState,
+        dest,
+    });
+    assert.doesNotMatch(cmdPayload.playerText, /\[主角带队探险/);
+    const scopedBrief = formatExpeditionScopedBrief(baseState, activeExp, cfg);
+    const t3New = {
+        turnId: 't-3',
+        parentTurnId: 't-2',
+        ordinal: 3,
+        input: `${cmdPayload.playerText}\n${formatTurnBlock({ batchId: 'b-p4-led-new', ops: [], brief: scopedBrief }).block}`,
+        body: '[igs-scene:旧加油站|下午|阴] 仓库里散落着几只未开封的罐头箱，门外隐约传来脚步声。',
+    };
+    const sNew = replayJournal([t1, t2, t3New], cfg, { sessionId: 'sess-p4-led' });
+    assert.equal(sNew.clock.totalSlots, baseSlots + 1, 'new P4 led expedition turn advances base clock by +1 slot');
+    assert.equal(sNew.expeditions.byId.exp_p4_led.elapsedSlots, 1);
+    assert.equal(sNew.expeditions.byId.exp_p4_led.storyTurns, 1);
+    assert.equal(sNew.expeditions.byId.exp_p4_led.lastStoryTurnId, 't-3');
+    assert.ok(sNew.expeditions.byId.exp_p4_led.storyLogs.some((l) => l.includes('罐头箱')));
+
+    // 2. 旧档兼容（无 <surv-turn> 隔离简报，但 playerText 含 [主角带队探险 前缀）
+    const t3Legacy = {
+        turnId: 't-3-legacy',
+        parentTurnId: 't-2',
+        ordinal: 3,
+        input: '[主角带队探险 · 指挥推进 · 第 1 天 白天]\n绕到仓库西侧探查',
+        body: '[igs-scene:旧加油站|黄昏|阴] 旧档探险推进正文。',
+    };
+    const sLegacy = replayJournal([t1, t2, t3Legacy], cfg, { sessionId: 'sess-p4-led' });
+    assert.equal(sLegacy.clock.totalSlots, baseSlots + 1, 'legacy prefix led expedition turn remains compatible');
+    assert.equal(sLegacy.expeditions.byId.exp_p4_led.elapsedSlots, 1);
+    assert.equal(sLegacy.expeditions.byId.exp_p4_led.storyTurns, 1);
+    assert.equal(sLegacy.expeditions.byId.exp_p4_led.lastStoryTurnId, 't-3-legacy');
+
+    // 3. 非探险回合不误判（即使当前有活跃 led 探险，普通营地回合与玩家正文伪造标记均不得误判）
+    const t3Camp = {
+        turnId: 't-3-camp',
+        parentTurnId: 't-2',
+        ordinal: 3,
+        input: `营地里提到【外部探险独立上下文】的传闻\n${formatTurnBlock({ batchId: 'b-p4-non-exp', ops: [], brief: '【营地实况】灰烬营地运转正常' }).block}`,
+        body: '[igs-scene:灰烬营地|白天|晴] 留守营地成员各自清点储备。',
+    };
+    const sCamp = replayJournal([t1, t2, t3Camp], cfg, { sessionId: 'sess-p4-led' });
+    assert.equal(sCamp.clock.totalSlots, baseSlots, 'non-expedition turn must not auto-advance expedition clock');
+    assert.equal(sCamp.expeditions.byId.exp_p4_led.elapsedSlots || 0, 0);
+    assert.equal(sCamp.expeditions.byId.exp_p4_led.storyTurns || 0, 0);
+    assert.equal(isLedExpeditionStoryEntry({ playerText: '玩家说【外部探险独立上下文】', brief: '【营地实况】' }), false);
+
+    // 4. 端到端链路：submitBackgroundExpeditionTurn（即使省略 brief）也会落盘【外部探险独立上下文】并被 replay 识别
+    const env = createFakeZeroLayerEnv({ initialTurns: [t1, t2] });
+    const draftsStore = createDraftsStore({ indexedDB: null });
+    const logicalSource = createLogicalChatSource(() => env.api);
+    await logicalSource.read();
+    const igs = bootstrapIGS({
+        global: env.win,
+        indexedDB: null,
+        draftsStore,
+        logicalSource,
+        survivalConfig: cfg,
+        autoAttachExplorationPill: false,
+        autoAttachCampLauncher: false,
+        startupDelayMs: 60000,
+    });
+    try {
+        const bgRes = await igs.submitBackgroundExpeditionTurn({
+            expId: 'exp_p4_led',
+            playerText: cmdPayload.playerText,
+            turnPrompts: cmdPayload.turnPrompts,
+            title: `探险 · ${dest.name}`,
+        });
+        assert.equal(bgRes.ok, true);
+        assert.equal(env.concurrentCalls.length, 1);
+        assert.doesNotMatch(env.concurrentCalls[0].input, /\[主角带队探险/);
+        assert.match(env.concurrentCalls[0].input, /【外部探险独立上下文】/);
+
+        const replayed = await igs.replayCampWithDrafts({ force: true });
+        assert.equal(replayed.ok, true);
+        assert.equal(replayed.preview.expeditions.byId.exp_p4_led.storyTurns, 1);
+        assert.equal(replayed.preview.expeditions.byId.exp_p4_led.elapsedSlots, 1);
+        assert.equal(replayed.preview.clock.totalSlots, baseSlots + 1);
+    } finally {
+        igs.destroy?.();
+        env.dom.window.close();
+    }
+});
+
+test('P4-8: replayJournal archives fallback event chronicle on P4 outcome turn (prefix stripped from playerText) when [surv:event-resolve] is emitted without [surv:chronicle]', () => {
+    const cfg = getConfig();
+    const t1 = makeStartTurn('t-1');
+    const t2 = {
+        turnId: 't-2',
+        parentTurnId: 't-1',
+        ordinal: 2,
+        input: formatTurnBlock({
+            batchId: 'b-p4-ev-day2',
+            ops: [{ v: 1, op: 'clock', advance: 4, reason: '进入第2天' }],
+        }).block,
+        body: '第二天清晨。',
+    };
+    const s2 = replayJournal([t1, t2], cfg, { sessionId: 'sess-p4-ev' });
+    const activeEv = Object.values(s2.events?.byId || {}).find((e) => e && e.status === 'active');
+    assert.ok(activeEv, 'day 2 should roll an active camp special event');
+
+    // P4 结局提交：playerText 仅为玩家行动，无 [营地沉浸事件·结局结算 前缀；正文含 [surv:event-resolve] 但漏写 [surv:chronicle]
+    const t3 = {
+        turnId: 't-3',
+        parentTurnId: 't-2',
+        ordinal: 3,
+        input: '我亲自出面调解并安排轮值巡逻',
+        body: `[igs-scene:灰烬营地|黄昏|晴] 众人听完安排后情绪平复下来。\n[surv:morale|+2|妥善处置]\n[surv:event-resolve|${activeEv.id}|局势平息]`,
+    };
+    const s3 = replayJournal([t1, t2, t3], cfg, { sessionId: 'sess-p4-ev' });
+    assert.equal(s3.events.byId[activeEv.id].status, 'resolved');
+    const fallbackChr = (s3.chronicles || []).find((c) => c.id === 'chr_turn_t-3');
+    assert.ok(fallbackChr, 'should archive fallback event chronicle when [surv:event-resolve] is present');
+    assert.ok(fallbackChr.title.includes(activeEv.title.slice(0, 12)), `fallback chronicle title should include resolved event title (${activeEv.title}), got: ${fallbackChr.title}`);
 });

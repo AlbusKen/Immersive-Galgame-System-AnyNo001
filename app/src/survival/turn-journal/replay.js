@@ -851,10 +851,22 @@ function hashString32(str) {
     return h.toString(16).padStart(8, '0');
 }
 
+export const LED_EXPEDITION_BRIEF_MARKER = '【外部探险独立上下文】';
+
+export function isLedExpeditionStoryEntry(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    const brief = String(entry.brief || '');
+    if (brief.includes(LED_EXPEDITION_BRIEF_MARKER)) return true;
+    // 兼容 P4 之前旧档（playerText/input 仍含 [主角带队探险 前缀）
+    const rawInput = String(entry.playerText || entry.input || '');
+    return /\[主角带队探险/.test(rawInput);
+}
+
 function hashReplayEntry(entry, prevHash = 'root') {
     const opsStr = JSON.stringify(entry?.validOps || []);
     const rejStr = JSON.stringify((entry?.rejectedOps || []).map((r) => [r.index, r.reason, r.raw]));
-    return hashString32(`${prevHash}|${entry?.turnId || ''}|${entry?.ordinal || 0}|${entry?.batchId || ''}|${opsStr}|${rejStr}|${entry?.body || ''}`);
+    const ledFlag = isLedExpeditionStoryEntry(entry) ? 1 : 0;
+    return hashString32(`${prevHash}|${entry?.turnId || ''}|${entry?.ordinal || 0}|${entry?.batchId || ''}|${ledFlag}|${opsStr}|${rejStr}|${entry?.body || ''}`);
 }
 
 export function createReplayCheckpointCache(maxEntries = 32) {
@@ -1858,8 +1870,10 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
             }
+            let resolvedEventIds = [];
             if (turnEventResolveTags.length) {
-                applyBodyEventResolveTags(state, turnEventResolveTags);
+                const evResolveOutcome = applyBodyEventResolveTags(state, turnEventResolveTags);
+                resolvedEventIds = Array.isArray(evResolveOutcome?.resolved) ? evResolveOutcome.resolved : [];
             }
             if (turnClueTags.length) {
                 if (getCampUnlockStatus(state).unlocked) ensureActiveThreat(state, { sessionId });
@@ -1886,7 +1900,9 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 // 若正文未显式输出 [surv:chronicle|...]，为营地深入互动与特殊事件自动兜底归档包含「概要 + 经过 + 变动」的结构化纪要
                 const rawInput = String(entry.playerText || entry.input || '');
                 const isInteractTurn = rawInput.includes('[营地深入互动');
-                const isEventTurn = rawInput.includes('[营地特殊事件') || rawInput.includes('[营地沉浸事件·结局结算');
+                const isEventTurn = rawInput.includes('[营地特殊事件')
+                    || rawInput.includes('[营地沉浸事件·结局结算')
+                    || turnEventResolveTags.length > 0;
                 if (isInteractTurn || isEventTurn) {
                     const cleanBody = String(entry.body || '')
                         .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -1918,7 +1934,13 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                         appendChronicleEntry(state, rec);
                     } else if (isEventTurn) {
                         const evTitleMatch = rawInput.match(/事件摘要：([^\n]+)/);
-                        const evTitle = evTitleMatch?.[1]?.trim() || '营地突发状况';
+                        const resolvedEv = resolvedEventIds.length ? state.events?.byId?.[resolvedEventIds[0]] : null;
+                        const resolvedTagTitle = String(turnEventResolveTags[0]?.parts?.[0] || '').trim();
+                        const evTitle = evTitleMatch?.[1]?.trim()
+                            || resolvedEv?.title
+                            || resolvedEv?.badgeLabel
+                            || (resolvedTagTitle && !/^ev[_-]/i.test(resolvedTagTitle) ? resolvedTagTitle : '')
+                            || '营地突发状况';
                         appendChronicleEntry(state, {
                             id: `chr_turn_${entry.turnId}`,
                             kind: 'event',
@@ -1944,7 +1966,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 .replace(/\s+/g, ' ')
                 .trim()
                 .slice(0, 120);
-            const isLedExpeditionStoryTurn = /\[主角带队探险/.test(String(entry.playerText || entry.input || ''));
+            const isLedExpeditionStoryTurn = isLedExpeditionStoryEntry(entry);
             const activeLedList = Object.values(state.expeditions?.byId || {}).filter(
                 (exp) => exp && exp.status === 'active' && exp.mode === 'led',
             );
