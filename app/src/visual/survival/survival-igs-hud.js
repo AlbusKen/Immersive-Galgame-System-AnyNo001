@@ -1002,6 +1002,7 @@ export function createSurvivalIgsHud({
     replayCampWithDrafts = null,
     spriteProvider = null,
     regionDirector = null,
+    survivalBgCache = null,
     onOpenCampMain = null,
     onEnterFullscreen = null,
     onCloseReader = null,
@@ -1037,6 +1038,16 @@ export function createSurvivalIgsHud({
     let autoJumpTimer = null;
     let observer = null;
     let offSource = null;
+
+    function bgImgSrcAttrs(url) {
+        const raw = String(url || '').trim();
+        if (!raw) return 'src=""';
+        const firstSrc = survivalBgCache?.firstFrameSrc?.(raw) || raw;
+        const managedAttr = survivalBgCache?.isManagedUrl?.(raw)
+            ? ` data-survival-bg-src="${escapeHtml(raw)}"`
+            : '';
+        return `src="${escapeHtml(firstSrc)}"${managedAttr} fetchpriority="high"`;
+    }
 
     function doc() {
         try { return global && global.document ? global.document : null; }
@@ -1142,7 +1153,11 @@ export function createSurvivalIgsHud({
                     { campEstablished: established, fallbackText: bodyText },
                 );
                 if (fallbackBg?.url) {
-                    bgEl.style.backgroundImage = `url("${fallbackBg.url.replace(/"/g, '%22')}")`;
+                    if (survivalBgCache && typeof survivalBgCache.applyBackground === 'function') {
+                        void survivalBgCache.applyBackground(bgEl, fallbackBg.url);
+                    } else {
+                        bgEl.style.backgroundImage = `url("${fallbackBg.url.replace(/"/g, '%22')}")`;
+                    }
                     bgEl.setAttribute('data-igs-has-image', '1');
                 }
             }
@@ -1361,7 +1376,7 @@ export function createSurvivalIgsHud({
                 const waitBgUrl = HUD_HERO_BG || matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false })?.url || '';
                 nextHtml = `
               <div class="igs-sh-prologue-wait" data-prologue-status="${isErr ? 'error' : 'generating'}">
-                ${waitBgUrl ? `<img class="igs-sh-pw-bg" src="${escapeHtml(waitBgUrl)}" alt="" />` : ''}
+                ${waitBgUrl ? `<img class="igs-sh-pw-bg" ${bgImgSrcAttrs(waitBgUrl)} alt="" decoding="async" />` : ''}
                 <div class="igs-sh-pw-card">
                   <div class="igs-sh-pw-portrait">
                     ${prologuePending.portraitUrl ? `<img src="${escapeHtml(prologuePending.portraitUrl)}" alt="${escapeHtml(p.name || '主角')}" />` : ''}
@@ -1504,7 +1519,7 @@ export function createSurvivalIgsHud({
             <div class="igs-sh-modal-backdrop" data-sh-outcome-modal="1">
               <div class="igs-sh-outcome-modal" data-tone="${escapeHtml(tone)}">
                 <div class="igs-sh-outcome-hero">
-                  <img src="${escapeHtml(heroUrl)}" alt="${escapeHtml(out.title || '事件结果')}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
+                  <img ${bgImgSrcAttrs(heroUrl)} alt="${escapeHtml(out.title || '事件结果')}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
                   <div class="igs-sh-outcome-vignette" aria-hidden="true"></div>
                   <div class="igs-sh-outcome-bar">
                     <span class="igs-sh-outcome-badge" data-tone="${escapeHtml(tone)}">${escapeHtml(out.badgeLabel || '处置落定')}</span>
@@ -1542,6 +1557,9 @@ export function createSurvivalIgsHud({
             }
             if (el.innerHTML !== nextHtml) {
                 el.innerHTML = nextHtml;
+                if (survivalBgCache) {
+                    survivalBgCache.hydrateContainer(el);
+                }
             }
         } finally {
             isRendering = false;

@@ -1326,7 +1326,7 @@ export function createIgsReaderHost(options = {}) {
         const updatedUrls = floor?.assets?.takeUpdatedUrls() || [];
         if (!planChanged) for (const url of updatedUrls) {
             const concrete = concreteReaderAssetUrl(url);
-            if (concrete) imageResourceCache.load(concrete);
+            if (concrete && !options.survivalBgCache?.isManagedUrl?.(concrete)) imageResourceCache.load(concrete);
         }
         // 每楼只完整预热一次；缓存放不下的后续页图片由出场页按需读，不能在每次重绘中反复补满。
         const spriteRef = loadedImageId ? `igs-gen:${loadedImageId}` : '';
@@ -1339,7 +1339,7 @@ export function createIgsReaderHost(options = {}) {
         // 整楼预热用低优先级，让当前页要显示的图先下载。
         for (const url of floorAssetPlan.urls) {
             const concrete = concreteReaderAssetUrl(url, 'low');
-            if (concrete) imageResourceCache.load(concrete);
+            if (concrete && !options.survivalBgCache?.isManagedUrl?.(concrete)) imageResourceCache.load(concrete);
         }
     }
 
@@ -1348,6 +1348,29 @@ export function createIgsReaderHost(options = {}) {
         if (!source) return '';
         const leases = current.assetLeases ||= options.media?.cache ? createMediaLeaseScope(options.media.cache) : null;
         if (isGeneratedAssetUrl(source)) { leases?.use(`asset:${source.slice(8)}`); return concreteReaderAssetUrl(source); }
+        if (options.survivalBgCache?.isManagedUrl?.(source)) {
+            const cached = options.survivalBgCache.peek(source);
+            if (cached) return cached;
+            if (!current.assetLoadRequests.has(source)) {
+                const request = {};
+                current.assetLoadRequests.set(source, request);
+                options.survivalBgCache.resolveDetailed(source, { priority: 'high' }).then((res) => {
+                    if (current.assetLoadRequests.get(source) !== request) return;
+                    current.assetLoadRequests.delete(source);
+                    if (!res?.ok || !res.url || state.activeReader !== current) return;
+                    const content = current.snapshot && current.snapshot.content;
+                    if (!pageUsesAsset(content, source)) return;
+                    // IDB 命中尽快切到 blob 避开远端慢加载；远端回落/已写入后避免重复闪烁。
+                    if (res.source === 'idb') {
+                        updateMountedReader(current.snapshot);
+                    }
+                }, () => {
+                    if (current.assetLoadRequests.get(source) === request) current.assetLoadRequests.delete(source);
+                });
+            }
+            // 首帧绝不等待缓存，直接返回原始 URL 立即渲染。
+            return source;
+        }
         const ownedKey = options.media?.cache?.sourceId?.(source);
         if (ownedKey) leases?.use(ownedKey);
         const ready = imageResourceCache.get(source);
