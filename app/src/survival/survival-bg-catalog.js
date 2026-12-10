@@ -43,7 +43,7 @@ export const SURVIVAL_BG_CATALOG = Object.freeze([
         id: 'rusted_outpost',
         sceneName: '红砖五金厂',
         url: SURVIVAL_BG_ASSETS.rusted_outpost,
-        keywords: ['五金厂', '工厂', '哨站', '货运站', '高架', '检查站', '修理厂', '工坊', '电站', '发电', '水泵', '站台', '工业', '废铁', '车间', '钢架', '仓库区'],
+        keywords: ['五金厂', '工厂', '哨站', '检查站', '修理厂', '工坊', '电站', '发电', '水泵', '站台', '工业', '废铁', '车间', '钢架', '仓库区'],
     }),
     Object.freeze({
         id: 'cold_night_shelter',
@@ -62,7 +62,7 @@ export const SURVIVAL_BG_CATALOG = Object.freeze([
         id: 'raider_ambush',
         sceneName: '铁锈帮封锁线',
         url: SURVIVAL_BG_ASSETS.raider_ambush,
-        keywords: ['铁锈帮', '掠夺', '袭击', '伏击', '封锁', '路障', '交火', '敌营', '匪徒', '强盗', '灰狗', '战斗', '突袭', '火拼', '冲突'],
+        keywords: ['铁锈帮', '掠夺', '袭击', '伏击', '封锁', '路障', '交火', '敌营', '匪徒', '强盗', '灰狗', '战斗', '突袭', '火拼', '冲突', '高架下货运站', '货运站', '高架', 'depot'],
     }),
 ]);
 

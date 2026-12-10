@@ -194,11 +194,14 @@ export function getDestinationBgSpec(destId = '', destName = '') {
     if (key.includes('market') || key.includes('超市') || key.includes('商场')) {
         return { url: CAMP_ART_FILES.bgSupermarket, focalPos: '46% 62%' };
     }
-    if (key.includes('freight') || key.includes('outpost') || key.includes('高架') || key.includes('货运') || key.includes('哨站')) {
+    if (key.includes('depot') || key.includes('freight') || key.includes('高架') || key.includes('货运')) {
+        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '56% 64%' };
+    }
+    if (key.includes('outpost') || key.includes('哨站')) {
         return { url: CAMP_ART_FILES.bgRustedOutpost, focalPos: '50% 54%' };
     }
     if (key.includes('tower') || key.includes('signal') || key.includes('铁塔') || key.includes('信号') || key.includes('北坡')) {
-        return { url: CAMP_ART_FILES.bgRaiderAmbush, focalPos: '58% 66%' };
+        return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 58%' };
     }
     if (key.includes('forest') || key.includes('林') || key.includes('水')) {
         return { url: CAMP_ART_FILES.bgForestRuins, focalPos: '50% 58%' };
@@ -250,15 +253,15 @@ export function getOutcomeIllustrationSpec({ kind = 'event', archetype = '', tit
 export function resolveBuildingKind(buildingId, category = 'facility') {
     const id = String(buildingId || '').toLowerCase();
     const cat = String(category || 'facility').toLowerCase();
-    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || cat === 'core') return 'hearth';
-    if (id.includes('well') || id.includes('water') || id.includes('pump')) return 'well';
+    if (id.includes('hearth') || id.includes('fire') || id.includes('core') || id.includes('thermal') || cat === 'core') return 'hearth';
+    if (id.includes('well') || id.includes('water') || id.includes('pump') || id.includes('biogas')) return 'well';
     if (id.includes('garden') || id.includes('farm') || id.includes('crop') || id.includes('greenhouse')) return 'garden';
-    if (id.includes('salvage') || id.includes('lumber') || id.includes('wood') || id.includes('shed')) return 'salvage';
-    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || cat === 'medical') return 'medical';
+    if (id.includes('salvage') || id.includes('lumber') || id.includes('wood') || id.includes('shed') || id.includes('storage')) return 'salvage';
+    if (id.includes('med') || id.includes('clinic') || id.includes('infirmary') || id.includes('hospital') || id.includes('chem') || cat === 'medical') return 'medical';
     if (id.includes('wall') || id.includes('fence') || id.includes('barricade') || cat === 'wall') return 'wall';
-    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || cat === 'defense') return 'watchtower';
+    if (id.includes('tower') || id.includes('turret') || id.includes('bunker') || id.includes('guard') || id.includes('radar') || cat === 'defense') return 'watchtower';
     if (id.includes('tent') || id.includes('bunk') || id.includes('cabin') || id.includes('dorm') || cat === 'shelter') return 'tent';
-    if (id.includes('workshop') || id.includes('craft') || id.includes('forge') || id.includes('bench') || cat === 'facility') return 'workshop';
+    if (id.includes('workshop') || id.includes('craft') || id.includes('forge') || id.includes('bench') || id.includes('smelter') || id.includes('machine') || id.includes('diesel') || id.includes('battery') || id.includes('design') || id.includes('trade') || cat === 'facility') return 'workshop';
     if (cat === 'production') return 'salvage';
     return 'workshop';
 }
@@ -358,9 +361,9 @@ export function getResourceArtUrl(iconOrId) {
     if (key.includes('food') || key.includes('ration') || key.includes('meal')) return CAMP_ART_FILES.food;
     if (key.includes('water') || key.includes('aqua')) return CAMP_ART_FILES.water;
     if (key.includes('wood') || key.includes('lumber') || key.includes('timber')) return CAMP_ART_FILES.wood;
-    if (key.includes('scrap') || key.includes('iron') || key.includes('metal') || key.includes('steel')) return CAMP_ART_FILES.scrap;
-    if (key.includes('med') || key.includes('drug') || key.includes('herb')) return CAMP_ART_FILES.medicine;
-    if (key.includes('power') || key.includes('elec') || key.includes('energy') || key.includes('fuel') || key.includes('battery')) return CAMP_ART_FILES.power;
+    if (key.includes('scrap') || key.includes('iron') || key.includes('metal') || key.includes('steel') || key.includes('alloy') || key.includes('component') || key.includes('scrip')) return CAMP_ART_FILES.scrap;
+    if (key.includes('med') || key.includes('drug') || key.includes('herb') || key.includes('chem')) return CAMP_ART_FILES.medicine;
+    if (key.includes('power') || key.includes('elec') || key.includes('energy') || key.includes('fuel') || key.includes('battery') || key.includes('core_cell')) return CAMP_ART_FILES.power;
     return CAMP_ART_FILES.scrap;
 }
 

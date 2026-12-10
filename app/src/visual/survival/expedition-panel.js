@@ -6,6 +6,7 @@
 // - 遇敌节点直接提供本地开战入口（combatId、敌人、助战成员）。
 
 import { expeditionIconImg, getUiMetalTexUrl } from './camp-panel-icons.js';
+import { getAvailableDestinations, resolveDestinationById } from '../../survival/expedition-planner.js';
 
 export const EXPEDITION_PANEL_STYLE_ID = 'igs-survival-expedition-panel-style';
 export const EXPEDITION_PANEL_ROOT_ID = 'igs-survival-expedition-panel';
@@ -104,7 +105,7 @@ export function createExpeditionPanel({
 
     async function dispatchExpedition(destId, { mode = 'led', squad = [] } = {}) {
         if (!lastView || !lastView.ok) return { ok: false, reason: 'view-not-ready' };
-        const dest = (lastView.config?.destinations || []).find((d) => d.id === destId);
+        const dest = resolveDestinationById(lastView.preview, lastView.config, destId);
         if (!dest) return { ok: false, reason: 'destination-not-found' };
 
         const expId = `exp_${Date.now().toString(36)}_${++dispatchSeq}`;
@@ -289,7 +290,10 @@ export function createExpeditionPanel({
             ? '探险进行中'
             : (phase === 'ready-unread' ? '探险归来 · 查看战报' : '待命');
 
-        const destinations = lastView?.ok ? (lastView.config?.destinations || []) : [];
+        const hasRegionsState = Boolean(lastView?.preview && typeof lastView.preview === 'object' && lastView.preview.regions && typeof lastView.preview.regions === 'object');
+        const destinations = lastView?.ok
+            ? getAvailableDestinations(lastView.preview, lastView.config, { includeAllStatic: !hasRegionsState })
+            : [];
         const activeExps = Object.values(lastView?.preview?.expeditions?.byId || {}).filter((e) => e.status === 'active');
 
         const activeCards = activeExps.map((exp) => {
@@ -338,19 +342,27 @@ export function createExpeditionPanel({
         `;
         }).join('');
 
-        const destCards = destinations.map((d) => `
-          <div class="igs-exp-card" data-dest-card="${escapeHtml(d.id)}">
+        const destCards = destinations.map((d) => {
+            const ringNum = Number(d.ring) || 1;
+            const ringLabel = ringNum === 1 ? '近郊 R1' : (ringNum === 2 ? '中环 R2' : '禁区 R3');
+            const progress = Math.max(0, Math.min(100, Math.round(Number(d.progress) || 0)));
+            const traitsText = Array.isArray(d.traitDefs) && d.traitDefs.length
+                ? d.traitDefs.map((t) => t.shortLabel || t.name).filter(Boolean).join(' · ')
+                : '';
+            return `
+          <div class="igs-exp-card" data-dest-card="${escapeHtml(d.id)}" data-ring="${ringNum}">
             <div class="igs-exp-card-top">
               <span>${escapeHtml(d.name)}</span>
-              <span class="igs-exp-meta">危险 ★${d.danger} · ${d.travelSlots}段</span>
+              <span class="igs-exp-meta">${escapeHtml(ringLabel)} · 危险 ★${d.danger} · ${d.travelSlots}段</span>
             </div>
-            <div class="igs-exp-meta">${escapeHtml(d.description || '荒原搜刮点')}</div>
+            <div class="igs-exp-meta">${escapeHtml(d.description || '荒原搜刮点')}${traitsText ? ` · [${escapeHtml(traitsText)}]` : ''} · 探索度 ${progress}%${d.firstExploreBonusAvailable ? ' · ✨首探富矿 ×1.4' : ''}</div>
             <div class="igs-exp-actions">
               <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${isExploring ? 'disabled' : ''}>亲征探索</button>
               <button type="button" class="igs-exp-btn" data-exp-action="depart-delegated" data-dest-id="${escapeHtml(d.id)}">小队代行</button>
             </div>
           </div>
-        `).join('');
+        `;
+        }).join('');
 
         el.innerHTML = `
           <div class="igs-exp-shell">

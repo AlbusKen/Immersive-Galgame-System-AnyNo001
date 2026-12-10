@@ -4,8 +4,9 @@
 // 并支持 replayWithPendingDrafts 叠加本地待提交草稿供建设页纯程序即时演算部署（2026-11-25 助手裁决）。
 
 import { extractJournalLineage } from './lineage.js';
-import { applyBodyTimeTags, applyClockOp, createInitialClock } from '../clock.js';
+import { advanceToNextMilestone, applyBodyTimeTags, applyClockOp, createInitialClock, setClockSpeed } from '../clock.js';
 import {
+    advancePrologueHungerTurn,
     applyBodyIncidentTags,
     applyBodyMoraleTags,
     applyBodyResourceTags,
@@ -13,13 +14,19 @@ import {
     applyBuildDemolish,
     applyBuildStart,
     applyBuildUpgrade,
+    applyBuildUpgradeBranch,
     applyCampAssign,
     applyCampEstablish,
     applyCampTrade,
     applyCampUnassign,
+    applyFacilityModInstall,
+    applyFacilityModRemove,
     applyIncidentResolveOp,
+    applyLotPowerToggle,
+    applyProductionBillSet,
     applyResourceChange,
     createInitialCampState,
+    createInitialPrologueState,
     formatCampBrief,
     getCampUnlockStatus,
     recomputeCampDerived,
@@ -44,6 +51,7 @@ import {
     resolveCampResourceId,
 } from '../survivor-engine.js';
 import {
+    applyArmoryForgeOp,
     applyCampCraft,
     consumeCampCombatPrep,
 } from '../camp-arsenal.js';
@@ -59,8 +67,14 @@ import {
     applyExpeditionDepart,
     applyExpeditionQuickStep,
     applyExpeditionReturnOp,
+    applyRegionDiscoverOp,
+    applyRegionProgressUpdate,
+    createInitialRegionsState,
+    ensureRegionsState,
+    getUnlockedRegionRings,
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
+import { buildProtagonistProfile } from '../protagonist-profile.js';
 import {
     applyEdictOp,
     applyRaidCombatReport,
@@ -98,8 +112,11 @@ import {
 } from '../threat-intel-engine.js';
 import { resolveThreatArrivalOp } from '../tactical-check-engine.js';
 import {
+    applyLotClear,
     applyZoneExpandOp,
     createInitialZonesState,
+    evaluateLotAdjacency,
+    evaluateZoneSpecialization,
     syncZonesWithCampState,
 } from '../zone-map-engine.js';
 import {
@@ -121,6 +138,45 @@ import {
     completeTimedBuildingUseJob,
 } from '../building-use-engine.js';
 import { adjustSurvivorVitals } from '../survivor-vitals.js';
+import {
+    applyCustomBlueprintRegisterOp,
+    applyCustomBlueprintRemoveOp,
+    blueprintToBuildingDef,
+    createInitialCustomRegistryState as createCompilerCustomRegistryState,
+} from '../blueprint-compiler.js';
+import {
+    applyRelicReverseEngineerOp,
+    applyTechStartOp,
+    applyZeitgeistPickOp,
+    BACKBONE_TECH_MAP,
+    createInitialTechState,
+    registerDerivedTechNode,
+} from '../tech-zeitgeist-engine.js';
+import {
+    applyOutpostConvoyConfigOp,
+    applyOutpostEstablishOp,
+    applyVehicleModInstallOp,
+    applyVehicleRepairOp,
+    createInitialOutpostVehicleState,
+} from '../outpost-vehicle-engine.js';
+import {
+    applySettlementContractAcceptOp,
+    applySettlementContractFulfillOp,
+    applySettlementDiplomacyActionOp,
+    applySettlementTradeOp,
+    createInitialDiplomacyState,
+} from '../faction-diplomacy-engine.js';
+import {
+    applyCouncilVoteOp,
+    createInitialCouncilState,
+} from '../social-mastery-engine.js';
+import {
+    applyEndlessModeToggleOp,
+    applyMegaprojectContributeOp,
+    applyMegaprojectSelectOp,
+    createInitialMegaprojectState,
+    resolveMegaprojectCrisisOp,
+} from '../megaproject-engine.js';
 
 const SURV_TAG_RE = /(?:\[|【)surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
 
@@ -172,7 +228,10 @@ const NEUTRAL_STARTER_ABILITIES = Object.freeze({ str: 10, dex: 10, con: 10, int
 function hydrateStarterSurvivors(state, config, op) {
     const prot = op?.protagonist && typeof op.protagonist === 'object' ? op.protagonist : null;
     const hasConfiguredStarters = Array.isArray(config?.starterMembers) && config.starterMembers.length > 0;
-    if (!prot && !hasConfiguredStarters) return;
+    const autoProfile = buildProtagonistProfile(prot || {});
+    state.protagonist = structuredClone(autoProfile);
+
+    if (!prot && !hasConfiguredStarters && op?.prologue !== true) return;
 
     const heightLabel = { short: '偏矮', average: '中等身高', tall: '高挑' }[prot?.height || prot?.recipe?.body?.height || ''] || '';
     const buildLabel = { slim: '偏瘦', average: '匀称', stocky: '壮硕' }[prot?.build || prot?.recipe?.body?.build || ''] || '';
@@ -193,10 +252,10 @@ function hydrateStarterSurvivors(state, config, op) {
     const activeKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
     const activeKitVer = activeKitId === 'wasteland-v1' ? '4.0.0' : '2.0.0';
     const lead = ensureSurvivorRecord(state, 'lead', {
-        name: prot?.name || '营长',
+        name: autoProfile.name || '营长',
         status: 'member',
-        roleTitle: prot?.occupation || '营长',
-        abilities: { ...NEUTRAL_STARTER_ABILITIES },
+        roleTitle: autoProfile.occupation || '营长',
+        abilities: { ...autoProfile.abilities },
         recipe: prot?.recipe || {
             kitId: activeKitId,
             kitVersion: activeKitVer,
@@ -208,26 +267,53 @@ function hydrateStarterSurvivors(state, config, op) {
     });
     if (lead) {
         lead.status = 'member';
-        lead.name = String(prot?.name || lead.name || '营长').trim();
-        lead.roleTitle = String(prot?.occupation || lead.roleTitle || '营长').trim();
+        lead.name = String(prot?.name || lead.name || autoProfile.name || '营长').trim();
+        lead.roleTitle = String(prot?.occupation || lead.roleTitle || autoProfile.occupation || '营长').trim();
         lead.appearance = appearanceParts.join(appAlreadyDetailed ? '；' : '、');
         lead.bio = String(prot?.bio || '').trim();
-        lead.trait = String(prot?.trait || '').trim();
+        lead.trait = String(prot?.trait || autoProfile.trait || '').trim();
+        lead.abilities = { ...autoProfile.abilities };
+        lead.specialties = structuredClone(autoProfile.specialties);
+        lead.skills = [...autoProfile.skills];
+        lead.traits = [...autoProfile.traits];
+        lead.profileSummary = autoProfile.profileSummary;
+        lead.autoProfiled = true;
         if (prot?.recipe) lead.recipe = structuredClone(prot.recipe);
         attachFixedSpriteDescription(lead, activeKitId);
-        const bonus = prot ? OCCUPATION_BONUSES[lead.roleTitle] : null;
+
+        const bonus = prot ? (OCCUPATION_BONUSES[lead.roleTitle] || null) : null;
+        const starterResources = bonus?.resources || (prot ? autoProfile.starterResources : null);
         if (bonus) {
             for (const [k, v] of Object.entries(bonus.abilities || {})) {
                 lead.abilities[k] = Math.max(lead.abilities[k] || 10, v);
             }
-            if (state.camp) {
-                for (const [resId, amt] of Object.entries(bonus.resources || {})) {
-                    if (Object.prototype.hasOwnProperty.call(state.camp.resources || {}, resId)) {
-                        applyResourceChange(state.camp, config, resId, amt);
-                    }
+        }
+        if (starterResources && state.camp) {
+            for (const [resId, amt] of Object.entries(starterResources)) {
+                const targetResId = Object.prototype.hasOwnProperty.call(state.camp.resources || {}, resId)
+                    ? resId
+                    : (resId === 'medicine' && Object.prototype.hasOwnProperty.call(state.camp.resources || {}, 'meds') ? 'meds' : '');
+                if (targetResId) {
+                    applyResourceChange(state.camp, config, targetResId, amt);
                 }
             }
         }
+        state.protagonist = {
+            ...structuredClone(autoProfile),
+            id: 'lead',
+            name: lead.name,
+            occupation: lead.roleTitle,
+            roleTitle: lead.roleTitle,
+            abilities: { ...lead.abilities },
+            specialties: structuredClone(lead.specialties),
+            skills: [...lead.skills],
+            traits: [...lead.traits],
+            trait: lead.trait,
+            bio: lead.bio,
+            appearance: lead.appearance,
+            profileSummary: lead.profileSummary,
+            autoProfiled: true,
+        };
     }
 
     // 序章单人开局（op.prologue === true）：主角孤身一人，绝不预生成任何初始同伴或常驻在野访客！
@@ -316,7 +402,411 @@ function hasFullSurvivalConfig(config) {
     );
 }
 
-function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp }) {
+// ---------------------------------------------------------------------------
+// Phase 1A / 2A：本地严格校验新 Op（零修改 ops-schema.js 也能从 <surv-turn> 血统无缝接纳）
+// ---------------------------------------------------------------------------
+const V2_EXTENDED_OPS = new Set([
+    'lot-clear',
+    'upgrade-branch',
+    'mod-install',
+    'mod-remove',
+    'bill-set',
+    'power-toggle',
+    'clock-speed',
+    'custom-blueprint-register',
+    'custom-blueprint-remove',
+]);
+
+function isPlainObj(v) {
+    return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function isStrId(v, max = 96) {
+    return typeof v === 'string' && v.trim().length > 0 && v.trim().length <= max;
+}
+
+export function validatePhase1V2Op(raw) {
+    if (!isPlainObj(raw) || !Number.isInteger(raw.v) || raw.v < 1 || raw.v > 2) {
+        return { ok: false, reason: 'invalid-op-version' };
+    }
+    const op = typeof raw.op === 'string' ? raw.op.trim() : '';
+    if (!V2_EXTENDED_OPS.has(op)) return { ok: false, reason: 'unknown-op' };
+
+    if (op === 'lot-clear') {
+        if (!isStrId(raw.lotId, 64)) return { ok: false, reason: 'invalid-field-value', field: 'lotId' };
+        return { ok: true, value: structuredClone(raw) };
+    }
+    if (op === 'upgrade-branch') {
+        if (!isStrId(raw.lotId, 64)) return { ok: false, reason: 'invalid-field-value', field: 'lotId' };
+        if (raw.branch !== 'A' && raw.branch !== 'B') return { ok: false, reason: 'invalid-field-value', field: 'branch' };
+        return { ok: true, value: structuredClone(raw) };
+    }
+    if (op === 'mod-install' || op === 'mod-remove') {
+        if (!isStrId(raw.lotId, 64)) return { ok: false, reason: 'invalid-field-value', field: 'lotId' };
+        if (!isStrId(raw.modId, 64)) return { ok: false, reason: 'invalid-field-value', field: 'modId' };
+        return { ok: true, value: structuredClone(raw) };
+    }
+    if (op === 'bill-set') {
+        if (raw.remove !== true && !isStrId(raw.recipeId, 64)) return { ok: false, reason: 'invalid-field-value', field: 'recipeId' };
+        if (raw.mode !== undefined && !['keep_stock', 'make_count', 'continuous'].includes(raw.mode)) {
+            return { ok: false, reason: 'invalid-field-value', field: 'mode' };
+        }
+        return { ok: true, value: structuredClone(raw) };
+    }
+    if (op === 'power-toggle') {
+        if (!isStrId(raw.lotId, 64)) return { ok: false, reason: 'invalid-field-value', field: 'lotId' };
+        if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') return { ok: false, reason: 'invalid-field-value', field: 'enabled' };
+        return { ok: true, value: structuredClone(raw) };
+    }
+    if (op === 'clock-speed') {
+        if (raw.speed !== undefined && ![0, 1, 2].includes(Number(raw.speed))) {
+            return { ok: false, reason: 'invalid-field-value', field: 'speed' };
+        }
+        if (raw.advanceToMilestone !== undefined && typeof raw.advanceToMilestone !== 'boolean') {
+            return { ok: false, reason: 'invalid-field-value', field: 'advanceToMilestone' };
+        }
+        return { ok: true, value: structuredClone(raw) };
+    }
+    if (op === 'custom-blueprint-register') {
+        if (!isPlainObj(raw.blueprint) || !isStrId(raw.blueprint.id, 64)) {
+            return { ok: false, reason: 'invalid-field-value', field: 'blueprint' };
+        }
+        return { ok: true, value: structuredClone(raw) };
+    }
+    if (op === 'custom-blueprint-remove') {
+        if (!isStrId(raw.blueprintId, 64)) return { ok: false, reason: 'invalid-field-value', field: 'blueprintId' };
+        return { ok: true, value: structuredClone(raw) };
+    }
+    return { ok: false, reason: 'unknown-op' };
+}
+
+function createInitialCustomRegistryState() {
+    const base = createCompilerCustomRegistryState();
+    return {
+        ...base,
+        buildings: {},
+        mods: {},
+        recipes: {},
+        techs: {},
+        cards: {},
+        ops: [],
+    };
+}
+
+function sumBlueprintAtomAmount(atoms, atomId) {
+    let total = 0;
+    for (const a of Array.isArray(atoms) ? atoms : []) {
+        if (a && a.id === atomId && Number.isFinite(Number(a.amount))) {
+            total += Number(a.amount);
+        }
+    }
+    return total;
+}
+
+function buildEnrichedCustomBuildingDef(bp) {
+    const base = blueprintToBuildingDef(bp);
+    if (!base) return null;
+    const atoms = Array.isArray(bp.atoms) ? bp.atoms : [];
+    const baseNoise = Math.max(0, sumBlueprintAtomAmount(atoms, 'noise_delta'));
+    const basePollution = Math.max(0, sumBlueprintAtomAmount(atoms, 'pollution_delta'));
+    const heatOutput = Math.max(0, sumBlueprintAtomAmount(atoms, 'heat_aura'));
+    const insulation = Math.max(0, sumBlueprintAtomAmount(atoms, 'insulation'));
+    const powerDrawKw = Number(bp.powerDrawKw) || Math.max(0, sumBlueprintAtomAmount(atoms, 'power_draw'));
+    const powerGenKw = Number(bp.powerGenKw) || Math.max(0, sumBlueprintAtomAmount(atoms, 'power_gen'));
+    return {
+        ...base,
+        // 纪元 1 自创建筑允许建在 R1 或 R2 任意可用地块，避免不必要的环位受限
+        ring: bp.requiredEra >= 2 ? 2 : null,
+        maxModSlots: Math.max(1, Number(bp.buildingSpec?.modSlots) || 2),
+        powerDrawKw,
+        powerGenKw,
+        noise: baseNoise,
+        pollution: basePollution,
+        heatOutput,
+        insulation,
+        atoms: atoms.map((a) => ({ ...a })),
+        levels: (base.levels || []).map((lv) => ({
+            ...lv,
+            powerDrawKw,
+            powerGenKw,
+            noise: baseNoise,
+            pollution: basePollution,
+            heatOutput,
+            insulation,
+        })),
+    };
+}
+
+function buildCustomModDefFromBlueprint(bp) {
+    const atoms = Array.isArray(bp?.atoms) ? bp.atoms : [];
+    const effects = {};
+    let noiseFlat = 0;
+    let morale = 0;
+    let defense = 0;
+    let powerDrawKw = 0;
+    let powerGenKw = 0;
+    let heatOutput = 0;
+    let insulation = 0;
+    let storageCapBonus = 0;
+    let prodMult = 0;
+    let effMult = 0;
+    let heal = 0;
+    let pollutionDelta = 0;
+
+    for (const a of atoms) {
+        if (!a || !a.id) continue;
+        const amt = Number(a.amount) || 0;
+        if (a.id === 'noise_delta') noiseFlat += amt;
+        else if (a.id === 'morale_daily') morale += amt;
+        else if (a.id === 'camp_defense') defense += amt;
+        else if (a.id === 'power_draw') powerDrawKw += amt;
+        else if (a.id === 'power_gen') powerGenKw += amt;
+        else if (a.id === 'heat_aura') heatOutput += amt;
+        else if (a.id === 'insulation') insulation += amt;
+        else if (a.id === 'storage_cap') storageCapBonus += amt;
+        else if (a.id === 'craft_speed_bonus') effMult += amt / 100;
+        else if (a.id === 'trauma_heal') heal += amt * 5;
+        else if (a.id === 'pollution_delta') pollutionDelta += amt;
+    }
+
+    if (noiseFlat !== 0) effects.noiseFlat = noiseFlat;
+    if (morale !== 0) effects.morale = morale;
+    if (defense !== 0) effects.defense = defense;
+    if (powerDrawKw !== 0) effects.powerDrawKw = powerDrawKw;
+    if (powerGenKw !== 0) effects.powerGenKw = powerGenKw;
+    if (heatOutput !== 0) effects.heatOutput = heatOutput;
+    if (insulation !== 0) effects.insulation = insulation;
+    if (storageCapBonus !== 0) effects.storageCapBonus = storageCapBonus;
+    if (prodMult !== 0) effects.prodMult = prodMult;
+    if (effMult !== 0) effects.effMult = Math.round(effMult * 100) / 100;
+    if (heal !== 0) effects.heal = heal;
+    if (pollutionDelta < 0) effects.pollutionMult = Math.max(0.25, Math.round((1 + pollutionDelta * 0.08) * 100) / 100);
+
+    const rawTargets = Array.isArray(bp.modSpec?.targetCategories) ? bp.modSpec.targetCategories : ['any'];
+    const allowedCategories = rawTargets.some((t) => t === 'any' || t === 'all') ? ['all'] : rawTargets;
+
+    return {
+        id: bp.id,
+        name: bp.name,
+        category: 'custom',
+        isCustom: true,
+        customBlueprintId: bp.id,
+        cost: { ...(bp.buildCost || { scrap: 3 }) },
+        allowedCategories,
+        description: bp.description || (Array.isArray(bp.atomDescriptions) ? bp.atomDescriptions.join('；') : '自创改装插件'),
+        atoms: atoms.map((a) => ({ ...a })),
+        effects,
+    };
+}
+
+function buildCustomRecipeDefFromBlueprint(bp) {
+    const spec = bp?.recipeSpec || {};
+    const inputs = spec.inputs && typeof spec.inputs === 'object' ? { ...spec.inputs } : { scrap: 2 };
+    const outputs = spec.outputs && typeof spec.outputs === 'object' ? { ...spec.outputs } : { ration: 2 };
+    const primaryOutput = Object.keys(outputs)[0] || 'ration';
+    const station = String(spec.stationCategory || 'workshop').trim() || 'workshop';
+    return {
+        id: bp.id,
+        name: bp.name,
+        isCustom: true,
+        customBlueprintId: bp.id,
+        inputs,
+        outputs,
+        primaryOutput,
+        buildings: Array.from(new Set([station, 'workshop'])),
+        requiresPower: (Number(bp.powerDrawKw) || 0) > 0,
+    };
+}
+
+function ensureCustomRegistryShape(state) {
+    if (!state.customRegistry || typeof state.customRegistry !== 'object') {
+        state.customRegistry = createInitialCustomRegistryState();
+    }
+    const reg = state.customRegistry;
+    if (!reg.byId || typeof reg.byId !== 'object') reg.byId = {};
+    if (!Array.isArray(reg.order)) reg.order = Object.keys(reg.byId);
+    if (!Array.isArray(reg.removedIds)) reg.removedIds = [];
+    if (!reg.buildings || typeof reg.buildings !== 'object') reg.buildings = {};
+    if (!reg.mods || typeof reg.mods !== 'object') reg.mods = {};
+    if (!reg.recipes || typeof reg.recipes !== 'object') reg.recipes = {};
+    if (!reg.techs || typeof reg.techs !== 'object') reg.techs = {};
+    if (!reg.cards || typeof reg.cards !== 'object') reg.cards = {};
+    if (!Array.isArray(reg.ops)) reg.ops = [];
+    return reg;
+}
+
+function syncCustomRegistryBucketsFromById(state) {
+    const reg = ensureCustomRegistryShape(state);
+    for (const id of Object.keys(reg.byId)) {
+        const bp = reg.byId[id];
+        if (!bp || typeof bp !== 'object') continue;
+        if (!Array.isArray(bp.atoms)) continue;
+        const kind = String(bp.kind || 'custom_building');
+        if (kind === 'custom_building') {
+            const bDef = buildEnrichedCustomBuildingDef(bp);
+            if (bDef) reg.buildings[bp.id] = bDef;
+        } else if (kind === 'custom_mod') {
+            reg.mods[bp.id] = buildCustomModDefFromBlueprint(bp);
+        } else if (kind === 'custom_recipe') {
+            reg.recipes[bp.id] = buildCustomRecipeDefFromBlueprint(bp);
+        } else if (kind === 'custom_tech') {
+            reg.techs[bp.id] = bp;
+            if (state.tech && !state.tech.derivedNodes?.[bp.id]) {
+                const rawParent = String(bp.techSpec?.parentTechId || '').trim();
+                const parentHint = (rawParent && BACKBONE_TECH_MAP[rawParent] && state.tech.unlockedIds?.includes(rawParent))
+                    ? rawParent
+                    : (Array.isArray(state.tech.unlockedIds) && state.tech.unlockedIds.length > 0
+                        ? state.tech.unlockedIds[state.tech.unlockedIds.length - 1]
+                        : (rawParent && BACKBONE_TECH_MAP[rawParent] ? rawParent : 'eng_manual_salvage'));
+                registerDerivedTechNode(state, bp, parentHint);
+            }
+        } else if (kind === 'custom_tactical_card') {
+            reg.cards[bp.id] = bp;
+        }
+    }
+    return reg;
+}
+
+function applyCustomBlueprintRegisterDefault(state, op, ctx = {}) {
+    const reg = ensureCustomRegistryShape(state);
+    const hasAtomBlueprint = Boolean(
+        (op.blueprint && Array.isArray(op.blueprint.atoms))
+        || (op.draft && typeof op.draft === 'object'),
+    );
+    if (hasAtomBlueprint) {
+        const res = applyCustomBlueprintRegisterOp(state, op);
+        if (!res.ok) return res;
+        syncCustomRegistryBucketsFromById(state);
+        reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+        return res;
+    }
+    return applyCustomBlueprintRegisterFallback(state, op, ctx);
+}
+
+function applyCustomBlueprintRemoveDefault(state, op, ctx = {}) {
+    const reg = ensureCustomRegistryShape(state);
+    const targetId = String(op.blueprintId || op.id || '').trim();
+    if (targetId && reg.byId[targetId]) {
+        const res = applyCustomBlueprintRemoveOp(state, { ...op, blueprintId: targetId });
+        for (const bucket of ['buildings', 'mods', 'recipes', 'techs', 'cards']) {
+            if (reg[bucket] && Object.prototype.hasOwnProperty.call(reg[bucket], targetId)) {
+                delete reg[bucket][targetId];
+            }
+        }
+        reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+        return res;
+    }
+    return applyCustomBlueprintRemoveFallback(state, { ...op, blueprintId: targetId }, ctx);
+}
+
+const DEFAULT_CUSTOM_REGISTRY_HANDLERS = Object.freeze({
+    register: applyCustomBlueprintRegisterDefault,
+    remove: applyCustomBlueprintRemoveDefault,
+});
+
+function applyCustomBlueprintRegisterFallback(state, op, ctx = {}) {
+    const reg = ensureCustomRegistryShape(state);
+    const bp = structuredClone(op.blueprint);
+    const kind = String(op.kind || bp.kind || 'custom_building').trim();
+    const bucketMap = {
+        custom_building: 'buildings',
+        building: 'buildings',
+        custom_mod: 'mods',
+        mod: 'mods',
+        custom_recipe: 'recipes',
+        recipe: 'recipes',
+        custom_tech: 'techs',
+        tech: 'techs',
+        custom_tactical_card: 'cards',
+        card: 'cards',
+    };
+    const bucket = bucketMap[kind] || 'buildings';
+    reg[bucket][bp.id] = bp;
+    reg.byId[bp.id] = bp;
+    if (!reg.order.includes(bp.id)) reg.order.push(bp.id);
+    reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, bucket, id: bp.id };
+}
+
+function applyCustomBlueprintRemoveFallback(state, op, ctx = {}) {
+    const reg = ensureCustomRegistryShape(state);
+    const id = String(op.blueprintId || op.id || '').trim();
+    let removed = false;
+    for (const bucket of ['buildings', 'mods', 'recipes', 'techs', 'cards', 'byId']) {
+        if (reg[bucket] && Object.prototype.hasOwnProperty.call(reg[bucket], id)) {
+            delete reg[bucket][id];
+            removed = true;
+        }
+    }
+    reg.order = reg.order.filter((x) => x !== id);
+    if (removed && !reg.removedIds.includes(id)) reg.removedIds.push(id);
+    reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return { ok: true, removed, id };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1A：每 10 天确定性 Turn Journal 快照缓存（防止 100 天重放卡顿）
+// ---------------------------------------------------------------------------
+function hashString32(str) {
+    let h = 2166136261 >>> 0;
+    const text = String(str ?? '');
+    for (let i = 0; i < text.length; i += 1) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h.toString(16).padStart(8, '0');
+}
+
+function hashReplayEntry(entry, prevHash = 'root') {
+    const opsStr = JSON.stringify(entry?.validOps || []);
+    const rejStr = JSON.stringify((entry?.rejectedOps || []).map((r) => [r.index, r.reason, r.raw]));
+    return hashString32(`${prevHash}|${entry?.turnId || ''}|${entry?.ordinal || 0}|${entry?.batchId || ''}|${opsStr}|${rejStr}|${entry?.body || ''}`);
+}
+
+export function createReplayCheckpointCache(maxEntries = 32) {
+    const store = new Map();
+    let hits = 0;
+    let saves = 0;
+    return {
+        get(key) {
+            const val = store.get(key);
+            if (!val) return null;
+            hits += 1;
+            return val;
+        },
+        set(key, value) {
+            if (store.has(key)) store.delete(key);
+            store.set(key, value);
+            saves += 1;
+            while (store.size > maxEntries) {
+                const oldestKey = store.keys().next().value;
+                store.delete(oldestKey);
+            }
+        },
+        clear() {
+            store.clear();
+            hits = 0;
+            saves = 0;
+        },
+        stats() {
+            return { size: store.size, hits, saves, keys: Array.from(store.keys()) };
+        },
+    };
+}
+
+function refreshCampTopologyAndDerived(state, config, campCtx) {
+    syncZonesWithCampState(state);
+    const zoneSpecialization = evaluateZoneSpecialization(state.camp, state.zones, config, state.customRegistry);
+    const adjacency = evaluateLotAdjacency(state.camp, config, state.customRegistry);
+    recomputeCampDerived(state.camp, config, {
+        ...campCtx,
+        customRegistry: state.customRegistry,
+        zoneSpecialization,
+        adjacency,
+    });
+}
+
+function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers = null }) {
     const { turnId, ordinal, batchId, opIndex } = ctx;
 
     // 允许延迟首帧 start：只要尚未启动（!state.started）且尚未进入已建营态，允许首个 start op 正常落盘；仍严格拒收重复 start
@@ -337,6 +827,10 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             ...(op.prologue === true ? { prologue: true } : {}),
             ...(op.protagonist ? { protagonist: structuredClone(op.protagonist) } : {}),
         };
+        state.prologue = createInitialPrologueState({ prologue: op.prologue === true });
+        state.regions = createInitialRegionsState();
+        if (!state.flags || typeof state.flags !== 'object') state.flags = {};
+        state.protagonist = buildProtagonistProfile(op.protagonist || {});
         if (fullConfig) {
             const scen = config.scenarios?.[op.scenario];
             state.clock = createInitialClock(scen?.startingDay ?? 1, 0);
@@ -362,9 +856,234 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         return { ok: true };
     }
 
+    // R3：三环动态区域发现、区域探索度推进与启程行囊（幂等一次性发放）
+    if (op.op === 'region-discover') {
+        const res = applyRegionDiscoverOp(state, op, ctx);
+        if (!res.ok) return res;
+        return { ok: true };
+    }
+    if (op.op === 'region-progress') {
+        const res = applyRegionProgressUpdate(state, {
+            destId: op.destId,
+            delta: op.delta ?? 0,
+            exploreCountDelta: op.exploreCountDelta ?? 0,
+            clueText: op.clueText || '',
+        });
+        if (!res.ok) return res;
+        return { ok: true };
+    }
+    if (op.op === 'onboarding-gift') {
+        if (!state.flags || typeof state.flags !== 'object') state.flags = {};
+        if (state.flags.onboardingGiftClaimed === true) {
+            return { ok: true, alreadyClaimed: true };
+        }
+        if (!state.camp) state.camp = { lots: {}, resources: {}, morale: 60, ops: [] };
+        if (!state.camp.resources || typeof state.camp.resources !== 'object') state.camp.resources = {};
+        for (const [resId, rawAmt] of Object.entries(op.resources || {})) {
+            const amt = Number(rawAmt);
+            if (!Number.isFinite(amt) || amt <= 0) continue;
+            const mappedKey = Object.prototype.hasOwnProperty.call(state.camp.resources, resId)
+                ? resId
+                : (resId === 'medicine' && Object.prototype.hasOwnProperty.call(state.camp.resources, 'meds') ? 'meds' : resId);
+            if (fullConfig) {
+                applyResourceChange(state.camp, config, mappedKey, amt);
+            } else {
+                state.camp.resources[mappedKey] = (Number(state.camp.resources[mappedKey]) || 0) + amt;
+            }
+        }
+        state.flags.onboardingGiftClaimed = true;
+        if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+        state.pendingBriefLines.push('已领取新手启程行囊补给。');
+        return { ok: true, claimed: true };
+    }
+
     // 接入内置时钟与营地引擎（存在完整配置时）
     if (fullConfig) {
-        const campCtx = { day: state.clock.day, survivors: state.survivors, orders: state.orders, getAbilityScore };
+        const campCtx = {
+            day: state.clock.day,
+            survivors: state.survivors,
+            orders: state.orders,
+            expeditions: state.expeditions,
+            getAbilityScore,
+            customRegistry: state.customRegistry,
+        };
+        if (op.op === 'custom-blueprint-register') {
+            const res = typeof customRegistryHandlers?.register === 'function'
+                ? customRegistryHandlers.register(state, op, ctx)
+                : applyCustomBlueprintRegisterFallback(state, op, ctx);
+            if (res && res.ok !== false) refreshCampTopologyAndDerived(state, config, campCtx);
+            return res || { ok: true };
+        }
+        if (op.op === 'custom-blueprint-remove') {
+            const res = typeof customRegistryHandlers?.remove === 'function'
+                ? customRegistryHandlers.remove(state, op, ctx)
+                : applyCustomBlueprintRemoveFallback(state, op, ctx);
+            if (res && res.ok !== false) refreshCampTopologyAndDerived(state, config, campCtx);
+            return res || { ok: true };
+        }
+        // Phase 3：混合科技树、思潮、遗物逆向、载具前哨与聚落外交
+        if (op.op === 'tech-start') {
+            const res = applyTechStartOp(state, op);
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'zeitgeist-pick') {
+            const res = applyZeitgeistPickOp(state, op);
+            if (!res.ok) return res;
+            if (state.camp) state.camp.zeitgeist = state.tech?.zeitgeist || null;
+            return { ok: true };
+        }
+        if (op.op === 'relic-reverse') {
+            const res = applyRelicReverseEngineerOp(state, { ...op, day: op.day ?? state.clock?.day ?? 1 });
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'vehicle-repair') {
+            const res = applyVehicleRepairOp(state, op);
+            if (!res.ok) return res;
+            ensureRegionsState(state).unlockedRings = getUnlockedRegionRings(state);
+            return { ok: true };
+        }
+        if (op.op === 'vehicle-mod-install') {
+            const res = applyVehicleModInstallOp(state, op);
+            if (!res.ok) return res;
+            ensureRegionsState(state).unlockedRings = getUnlockedRegionRings(state);
+            return { ok: true };
+        }
+        if (op.op === 'outpost-establish') {
+            const res = applyOutpostEstablishOp(state, { ...op, day: op.day ?? state.clock?.day ?? 1 });
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'outpost-convoy') {
+            const res = applyOutpostConvoyConfigOp(state, op);
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'settlement-trade') {
+            const res = applySettlementTradeOp(state, {
+                ...op,
+                day: op.day ?? state.clock?.day ?? 1,
+                weather: op.weather ?? state.camp?.thermal?.weatherId ?? 'normal',
+            });
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'settlement-contract-accept') {
+            const res = applySettlementContractAcceptOp(state, { ...op, day: op.day ?? state.clock?.day ?? 1 });
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'settlement-contract-fulfill') {
+            const res = applySettlementContractFulfillOp(state, { ...op, day: op.day ?? state.clock?.day ?? 1 });
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'settlement-diplomacy') {
+            const res = applySettlementDiplomacyActionOp(state, { ...op, day: op.day ?? state.clock?.day ?? 1 });
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        // Phase 4：营火议事、终局奇迹工程、无尽沙盒与兵工厂锻造
+        if (op.op === 'council-vote') {
+            const res = applyCouncilVoteOp(state, op);
+            if (!res.ok) return res;
+            recomputeCampDerived(state.camp, config, campCtx);
+            return { ok: true };
+        }
+        if (op.op === 'megaproject-select') {
+            const res = applyMegaprojectSelectOp(state, op);
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'megaproject-contribute') {
+            const res = applyMegaprojectContributeOp(state, config, op);
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'megaproject-crisis-resolve') {
+            const res = resolveMegaprojectCrisisOp(state, op);
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'endless-toggle') {
+            const res = applyEndlessModeToggleOp(state, op);
+            if (!res.ok) return res;
+            return { ok: true };
+        }
+        if (op.op === 'armory-forge') {
+            const res = applyArmoryForgeOp(state, config, op, ctx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            recomputeCampDerived(state.camp, config, campCtx);
+            return { ok: true };
+        }
+        if (op.op === 'lot-clear') {
+            const res = applyLotClear(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            refreshCampTopologyAndDerived(state, config, campCtx);
+            return { ok: true };
+        }
+        if (op.op === 'upgrade-branch') {
+            const res = applyBuildUpgradeBranch(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            refreshCampTopologyAndDerived(state, config, campCtx);
+            return { ok: true };
+        }
+        if (op.op === 'mod-install') {
+            const res = applyFacilityModInstall(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            refreshCampTopologyAndDerived(state, config, campCtx);
+            return { ok: true };
+        }
+        if (op.op === 'mod-remove') {
+            const res = applyFacilityModRemove(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            refreshCampTopologyAndDerived(state, config, campCtx);
+            return { ok: true };
+        }
+        if (op.op === 'bill-set') {
+            const res = applyProductionBillSet(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return { ok: true };
+        }
+        if (op.op === 'power-toggle') {
+            const res = applyLotPowerToggle(state.camp, config, op, campCtx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            refreshCampTopologyAndDerived(state, config, campCtx);
+            return { ok: true };
+        }
+        if (op.op === 'clock-speed') {
+            if (op.speed !== undefined) {
+                const spRes = setClockSpeed(state.clock, op.speed);
+                if (!spRes.ok) return spRes;
+                state.clock = spRes.clock;
+            }
+            if (op.advanceToMilestone === true) {
+                const ms = advanceToNextMilestone(state, { maxSlots: op.maxSlots || 16 });
+                if (!ms.ok) return ms;
+                // 按 4 段步长拆分执行标准 clock 推进，确保每跨日严格走完 7 阶段结算与自动事件
+                let remain = ms.advanceSlots;
+                while (remain > 0) {
+                    const chunk = Math.min(4, remain);
+                    const subRes = applySingleOpToState(
+                        state,
+                        { v: 1, op: 'clock', advance: chunk, reason: ms.note || '推进至下一关键节点' },
+                        ctx,
+                        { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers },
+                    );
+                    if (subRes && subRes.ok === false) return subRes;
+                    remain -= chunk;
+                }
+            }
+            return { ok: true };
+        }
         if (op.op === 'camp-establish') {
             const res = applyCampEstablish(state, config, op);
             if (!res.ok) return res;
@@ -669,6 +1388,14 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 state.orders = settled.state.orders || state.orders;
                 state.milestones = settled.state.milestones || state.milestones;
                 state.chronicles = settled.state.chronicles || state.chronicles;
+                if (settled.state.tech) state.tech = settled.state.tech;
+                if (settled.state.strategic) state.strategic = settled.state.strategic;
+                if (settled.state.diplomacy) state.diplomacy = settled.state.diplomacy;
+                if (settled.state.council) state.council = settled.state.council;
+                if (settled.state.megaproject) state.megaproject = settled.state.megaproject;
+                if (settled.state.era !== undefined) state.era = settled.state.era;
+                if (settled.state.gameVictory !== undefined) state.gameVictory = settled.state.gameVictory;
+                syncCustomRegistryBucketsFromById(state);
                 if (settled.state._chronicleWriteSeq !== undefined) {
                     state._chronicleWriteSeq = settled.state._chronicleWriteSeq;
                 }
@@ -737,6 +1464,19 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
     const fullConfig = hasFullSurvivalConfig(config);
     const sessionId = String(handlers.sessionId || config?.sessionId || 'default-session');
     const getAbilityScore = typeof handlers.getAbilityScore === 'function' ? handlers.getAbilityScore : null;
+    const customRegistryHandlers = handlers.customRegistryHandlers || DEFAULT_CUSTOM_REGISTRY_HANDLERS;
+    const checkpointCache = handlers.checkpointCache || null;
+    const configHash = checkpointCache ? hashString32(JSON.stringify(config || {})) : '';
+
+    // 仅在启用 checkpointCache 时预计算确定性前缀哈希，避免无缓存批跑额外序列化开销
+    const prefixHashes = [];
+    if (checkpointCache) {
+        let runningHash = `${sessionId}|${configHash}`;
+        for (let i = 0; i < lineage.entries.length; i += 1) {
+            runningHash = hashReplayEntry(lineage.entries[i], runningHash);
+            prefixHashes.push(runningHash);
+        }
+    }
 
     const initialCamp = fullConfig
         ? createInitialCampState(config)
@@ -746,42 +1486,85 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         initialCamp.baseFound = false;
     }
 
-    const state = {
-        version: 1,
-        started: false,
-        startConfig: null,
-        clock: createInitialClock(1, 0),
-        camp: initialCamp,
-        survivors: createInitialSurvivorsState(),
-        raids: createInitialRaidsState(),
-        orders: createInitialOrdersState(),
-        milestones: { fullMoonCleared: false, fullMoonDay: null, fullMoonSummary: null, endlessWavesSpawned: [] },
-        expeditions: { byId: {}, ops: [] },
-        events: createInitialEventsState(),
-        threat: createInitialThreatState(),
-        zones: createInitialZonesState(),
-        quests: createInitialQuestsState(),
-        homestead: createInitialHomesteadState(),
-        chronicles: createInitialChroniclesState(),
-        combatLedger: { reports: [], panelEntries: [] },
-        statsLedger: { entries: [] },
-        timelineTriggered: [],
-        dayReports: [],
-        pendingBriefLines: [],
-        acceptedOps: [],
-        rejectedOps: [],
-        bodyTags: [],
-        diagnostics: [...(lineage.diagnostics || [])],
-        haltsWrite: Boolean(lineage.hasUnsupportedVersion),
-        headTurnId: lineage.headTurnId || null,
-        turnCount: lineage.entries.length,
-        brief: '',
-    };
+    let startEntryIndex = 0;
+    let lastCheckpointDay = 0;
+    let resumedCheckpointDay = null;
+    let state = null;
+
+    if (checkpointCache && typeof checkpointCache.get === 'function' && lineage.entries.length > 0 && !handlers.onOp && !handlers.onBodyTag) {
+        for (let idx = lineage.entries.length - 1; idx >= 0; idx -= 1) {
+            const hit = checkpointCache.get(prefixHashes[idx]);
+            if (hit && hit.state) {
+                state = structuredClone(hit.state);
+                startEntryIndex = idx + 1;
+                lastCheckpointDay = Number(hit.day) || 0;
+                resumedCheckpointDay = lastCheckpointDay;
+                // 同步外层最新血统元数据与快照之后的新解析期诊断
+                const laterTurnIds = new Set(lineage.entries.slice(startEntryIndex).map((e) => e.turnId));
+                for (const d of lineage.diagnostics || []) {
+                    if (d && laterTurnIds.has(d.turnId)) state.diagnostics.push(d);
+                }
+                state.haltsWrite = Boolean(lineage.hasUnsupportedVersion);
+                state.headTurnId = lineage.headTurnId || null;
+                state.turnCount = lineage.entries.length;
+                break;
+            }
+        }
+    }
+
+    if (!state) {
+        state = {
+            version: 1,
+            schemaVersion: Number(handlers.schemaVersion || Math.max(2, Number(config?.schemaVersion) || 2)),
+            started: false,
+            startConfig: null,
+            protagonist: null,
+            prologue: createInitialPrologueState({ prologue: false }),
+            regions: createInitialRegionsState(),
+            flags: {},
+            clock: createInitialClock(1, 0),
+            camp: initialCamp,
+            survivors: createInitialSurvivorsState(),
+            raids: createInitialRaidsState(),
+            orders: createInitialOrdersState(),
+            milestones: { fullMoonCleared: false, fullMoonDay: null, fullMoonSummary: null, endlessWavesSpawned: [] },
+            expeditions: { byId: {}, ops: [] },
+            events: createInitialEventsState(),
+            threat: createInitialThreatState(),
+            zones: createInitialZonesState(),
+            quests: createInitialQuestsState(),
+            homestead: createInitialHomesteadState(),
+            chronicles: createInitialChroniclesState(),
+            customRegistry: createInitialCustomRegistryState(),
+            tech: createInitialTechState(),
+            strategic: createInitialOutpostVehicleState(),
+            diplomacy: createInitialDiplomacyState(),
+            council: createInitialCouncilState(),
+            megaproject: createInitialMegaprojectState(),
+            era: 1,
+            endlessMode: false,
+            gameVictory: null,
+            combatLedger: { reports: [], panelEntries: [] },
+            statsLedger: { entries: [] },
+            timelineTriggered: [],
+            dayReports: [],
+            pendingBriefLines: [],
+            acceptedOps: [],
+            rejectedOps: [],
+            bodyTags: [],
+            diagnostics: [...(lineage.diagnostics || [])],
+            haltsWrite: Boolean(lineage.hasUnsupportedVersion),
+            headTurnId: lineage.headTurnId || null,
+            turnCount: lineage.entries.length,
+            brief: '',
+        };
+    }
 
     const onOp = typeof handlers.onOp === 'function' ? handlers.onOp : null;
     const onBodyTag = typeof handlers.onBodyTag === 'function' ? handlers.onBodyTag : null;
 
-    for (const entry of lineage.entries) {
+    for (let entryIdx = startEntryIndex; entryIdx < lineage.entries.length; entryIdx += 1) {
+        const entry = lineage.entries[entryIdx];
         const ctx = {
             turnId: entry.turnId,
             parentTurnId: entry.parentTurnId,
@@ -790,15 +1573,48 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             config,
         };
 
+        // 0. 按原顺序将本回合中被旧版 ops-schema 标为 unknown-op 的 Phase 1A/2A 扩展 op 经本地严格校验后无损提升执行
+        const rejectedByIndex = new Map((entry.rejectedOps || []).map((r) => [r.index, r]));
+        const totalOpsCount = entry.validOps.length + (entry.rejectedOps?.length || 0);
+        let validCursor = 0;
+        const effectiveValidOps = [];
+        const remainingRejected = [];
+        for (let origIdx = 0; origIdx < totalOpsCount; origIdx += 1) {
+            if (rejectedByIndex.has(origIdx)) {
+                const bad = rejectedByIndex.get(origIdx);
+                if (bad?.reason === 'unknown-op' && bad?.raw && V2_EXTENDED_OPS.has(String(bad.raw.op || '').trim())) {
+                    const v2Check = validatePhase1V2Op(bad.raw);
+                    if (v2Check.ok) {
+                        effectiveValidOps.push(v2Check.value);
+                        const dIdx = state.diagnostics.findIndex(
+                            (d) => d && d.code === 'unknown-op' && d.turnId === entry.turnId && d.opIndex === bad.index,
+                        );
+                        if (dIdx >= 0) state.diagnostics.splice(dIdx, 1);
+                        continue;
+                    }
+                    remainingRejected.push({ ...bad, reason: v2Check.reason || bad.reason });
+                } else {
+                    remainingRejected.push(bad);
+                }
+            } else if (validCursor < entry.validOps.length) {
+                effectiveValidOps.push(entry.validOps[validCursor++]);
+            }
+        }
+        while (validCursor < entry.validOps.length) {
+            effectiveValidOps.push(entry.validOps[validCursor++]);
+        }
+
         // 1. 先处理本回合 input 中的合法 ops
-        for (let opIndex = 0; opIndex < entry.validOps.length; opIndex += 1) {
-            const op = entry.validOps[opIndex];
+        const hadStartOpThisTurn = effectiveValidOps.some((o) => o && o.op === 'start');
+        for (let opIndex = 0; opIndex < effectiveValidOps.length; opIndex += 1) {
+            const op = effectiveValidOps[opIndex];
             const res = applySingleOpToState(state, op, { ...ctx, opIndex }, {
                 config,
                 fullConfig,
                 sessionId,
                 getAbilityScore,
                 onOp,
+                customRegistryHandlers,
             });
             if (res && res.ok === false) {
                 const reason = res.reason || 'op-rejected';
@@ -824,7 +1640,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         }
 
         // 记录解析期被拒收的非法 ops
-        for (const bad of entry.rejectedOps || []) {
+        for (const bad of remainingRejected) {
             state.rejectedOps.push({
                 turnId: entry.turnId,
                 ordinal: entry.ordinal,
@@ -1100,6 +1916,14 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.orders = settled.state.orders || state.orders;
                     state.milestones = settled.state.milestones || state.milestones;
                     state.chronicles = settled.state.chronicles || state.chronicles;
+                    if (settled.state.tech) state.tech = settled.state.tech;
+                    if (settled.state.strategic) state.strategic = settled.state.strategic;
+                    if (settled.state.diplomacy) state.diplomacy = settled.state.diplomacy;
+                    if (settled.state.council) state.council = settled.state.council;
+                    if (settled.state.megaproject) state.megaproject = settled.state.megaproject;
+                    if (settled.state.era !== undefined) state.era = settled.state.era;
+                    if (settled.state.gameVictory !== undefined) state.gameVictory = settled.state.gameVictory;
+                    syncCustomRegistryBucketsFromById(state);
                     if (settled.state._chronicleWriteSeq !== undefined) {
                         state._chronicleWriteSeq = settled.state._chronicleWriteSeq;
                     }
@@ -1136,15 +1960,44 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 settleDueDelegatedExpeditions(state, config, { getAbilityScore });
             }
             evaluatePersonalQuests(state);
-            recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore });
+            // 序章未建营回合推进：每回合扣减随身口粮并累加饥饿度（含断粮扣体/扣士气与警示）
+            const hasTurnActivity = Boolean(
+                String(entry.body || '').trim()
+                || String(entry.playerText || entry.input || '').trim()
+                || effectiveValidOps.some((o) => o && o.op !== 'start'),
+            );
+            if (!hadStartOpThisTurn && hasTurnActivity && state.started && state.camp && state.camp.established !== true) {
+                advancePrologueHungerTurn(state);
+            }
+            recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore, customRegistry: state.customRegistry });
+        }
+
+        // 每跨过 10 天写入一次确定性快照缓存，保障 100 天超长局重放零卡顿
+        if (checkpointCache && typeof checkpointCache.set === 'function' && !onOp && !onBodyTag) {
+            const curDay = Number(state.clock?.day) || 1;
+            const bucketDay = Math.floor(curDay / 10) * 10;
+            if (bucketDay >= 10 && bucketDay > lastCheckpointDay) {
+                checkpointCache.set(prefixHashes[entryIdx], {
+                    day: bucketDay,
+                    turnId: entry.turnId,
+                    entryIndex: entryIdx,
+                    state: structuredClone(state),
+                });
+                lastCheckpointDay = bucketDay;
+            }
         }
     }
 
     if (fullConfig) {
-        syncZonesWithCampState(state);
+        refreshCampTopologyAndDerived(state, config, { survivors: state.survivors, orders: state.orders, getAbilityScore });
         ensureHomesteadState(state);
         evaluatePersonalQuests(state);
+        ensureRegionsState(state).unlockedRings = getUnlockedRegionRings(state);
         state.brief = formatCampBrief(state, config);
+    }
+
+    if (resumedCheckpointDay !== null) {
+        state._replayedFromCheckpointDay = resumedCheckpointDay;
     }
 
     return state;
@@ -1159,6 +2012,7 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
     const sessionId = String(handlers.sessionId || config?.sessionId || 'default-session');
     const getAbilityScore = typeof handlers.getAbilityScore === 'function' ? handlers.getAbilityScore : null;
     const onOp = typeof handlers.onOp === 'function' ? handlers.onOp : null;
+    const customRegistryHandlers = handlers.customRegistryHandlers || DEFAULT_CUSTOM_REGISTRY_HANDLERS;
     const pendingAccepted = [];
     const pendingRejected = [];
     const nextOrdinal = (authoritative.turnCount || 0) + 1;
@@ -1171,7 +2025,7 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
             preview,
             op,
             { turnId: 'pending-draft', ordinal: nextOrdinal, batchId: 'pending', opIndex: i, config },
-            { config, fullConfig, sessionId, getAbilityScore, onOp },
+            { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers },
         );
         if (res && res.ok === false) {
             pendingRejected.push({ index: i, op, reason: res.reason || 'op-rejected', message: res.message || '' });
@@ -1181,10 +2035,10 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
     }
 
     if (fullConfig) {
-        syncZonesWithCampState(preview);
+        refreshCampTopologyAndDerived(preview, config, { survivors: preview.survivors, orders: preview.orders, getAbilityScore });
         ensureHomesteadState(preview);
+        ensureRegionsState(preview).unlockedRings = getUnlockedRegionRings(preview);
         evaluatePersonalQuests(preview);
-        recomputeCampDerived(preview.camp, config, { survivors: preview.survivors, orders: preview.orders, getAbilityScore });
         preview.brief = formatCampBrief(preview, config);
     }
 

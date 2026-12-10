@@ -4,6 +4,7 @@
 
 import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
 import { checkPartConstraints, rollRecipe, validateRecipeConstraints } from '../../survival/sprite/recipe.js';
+import { buildProtagonistProfile } from '../../survival/protagonist-profile.js';
 import { describeOccupationStarterPreview } from '../../survival/survival-starter-deck.js';
 import { describeEffects } from '../igs-ui/combat-card-art.js';
 import {
@@ -83,6 +84,20 @@ const BUST_OPTIONS = Object.freeze([
     { id: 'medium', label: '匀称适中' },
     { id: 'full', label: '丰满饱满' },
 ]);
+
+const ABILITY_META = Object.freeze([
+    { key: 'str', label: '力量' },
+    { key: 'dex', label: '敏捷' },
+    { key: 'con', label: '体质' },
+    { key: 'int', label: '智力' },
+    { key: 'wis', label: '感知' },
+    { key: 'cha', label: '魅力' },
+]);
+
+function formatAbilityMod(score) {
+    const mod = Math.floor(((Number(score) || 10) - 10) / 2);
+    return mod >= 0 ? `+${mod}` : String(mod);
+}
 
 const METAL_TEX = getUiMetalTexUrl();
 const PEDESTAL_BG = getPbrPedestalUrl();
@@ -331,6 +346,88 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11px; color: #df8a57; font-weight: 600; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] .igs-pc-occ-perk { color: #8c3d1b; }
 
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-auto-profile {
+  padding: 10px 12px;
+  border: 1px solid rgba(238, 234, 224, 0.18);
+  border-left: 3px solid #c86336;
+  background: rgba(11, 11, 10, 0.78);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #eeeae0;
+  letter-spacing: 0.06em;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-traits { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-trait {
+  padding: 1px 7px;
+  border: 1px solid rgba(200, 99, 54, 0.48);
+  background: rgba(200, 99, 54, 0.14);
+  color: #f0be96;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-abilities {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 10px;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
+  color: #b4ada0;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-val { color: #eeeae0; font-weight: 700; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-mod { color: #df8a57; font-size: 10.5px; font-weight: 700; margin-left: 3px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-bar-track {
+  height: 4px;
+  background: rgba(238, 234, 224, 0.14);
+  overflow: hidden;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #b8582e, #e5a56d);
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-specs { display: flex; flex-wrap: wrap; gap: 6px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge {
+  padding: 3px 8px;
+  border: 1px solid rgba(142, 184, 208, 0.34);
+  border-left: 2px solid #8eb8d0;
+  background: rgba(20, 27, 34, 0.72);
+  color: #dbe8f2;
+  font-size: 11px;
+  font-weight: 600;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-skills { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 11px; color: #9c9589; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-skill {
+  padding: 1px 7px;
+  border: 1px solid rgba(238, 234, 224, 0.18);
+  background: rgba(238, 234, 224, 0.05);
+  color: #d8d2c6;
+  font-size: 10.5px;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-summary {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #b4ada0;
+}
+
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-preview {
   padding: 9px 11px;
   border: 1px solid rgba(238, 234, 224, 0.14);
@@ -473,7 +570,7 @@ export function createProtagonistCreatorPanel({
 
     const defaultKitId = spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2';
     let form = {
-        scenario: 'shelter',
+        scenario: 'open_wasteland',
         difficulty: 'standard',
         name: '林野',
         occupation: '退役工兵',
@@ -666,13 +763,18 @@ export function createProtagonistCreatorPanel({
             mode: k.mode,
         }));
 
-        const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
+        const scenNames = { open_wasteland: '开放式废土序章', shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
         const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
         const baseMeta = getCurrentBaseMeta();
         const isFem = baseMeta.gender === 'fem';
         const isChild = isChildBase(kit, form.recipe.picks.base);
         const curBust = form.recipe.body?.bust || baseMeta.defaultBust || 'medium';
         const layersCount = Object.values(form.recipe.picks || {}).filter(Boolean).length + (previewWounds ? 1 : 0);
+        const autoProfile = buildProtagonistProfile({
+            name: form.name,
+            occupation: form.occupation,
+            bio: form.bio,
+        });
         const starterDeckPreview = describeOccupationStarterPreview(form.occupation);
         const heroSkillSummary = describeEffects(starterDeckPreview.heroSkillEffects || []);
 
@@ -723,6 +825,39 @@ export function createProtagonistCreatorPanel({
                         <span class="igs-pc-occ-perk">${escapeHtml(occ.perk)}</span>
                       </button>
                     `).join('')}
+                  </div>
+                  <div class="igs-pc-auto-profile" data-protagonist-auto-profile="1" data-occ="${escapeHtml(autoProfile.occupation)}">
+                    <div class="igs-pc-ap-head">
+                      <span>职业档案 · ${escapeHtml(autoProfile.occupation)}</span>
+                      <span class="igs-pc-ap-traits">
+                        ${(autoProfile.traits || []).map((t) => `<span class="igs-pc-ap-trait" data-pc-trait="${escapeHtml(t)}">${escapeHtml(t)}</span>`).join('')}
+                      </span>
+                    </div>
+                    <div class="igs-pc-ap-abilities">
+                      ${ABILITY_META.map((ab) => {
+                        const score = Number(autoProfile.abilities?.[ab.key]) || 10;
+                        const mod = formatAbilityMod(score);
+                        const pct = Math.max(20, Math.min(100, Math.round((score / 18) * 100)));
+                        return `
+                          <div class="igs-pc-ap-stat" data-ability="${ab.key}">
+                            <div class="igs-pc-ap-stat-top">
+                              <span>${escapeHtml(ab.label)}</span>
+                              <span><span class="igs-pc-ap-stat-val">${score}</span><span class="igs-pc-ap-stat-mod">(${escapeHtml(mod)})</span></span>
+                            </div>
+                            <div class="igs-pc-ap-bar-track"><div class="igs-pc-ap-bar-fill" style="width:${pct}%"></div></div>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                    <div class="igs-pc-ap-specs">
+                      ${(autoProfile.specialties || []).map((sp) => `
+                        <span class="igs-pc-ap-spec-badge" data-specialty-id="${escapeHtml(sp.id)}" title="${escapeHtml(sp.desc || '')}">${escapeHtml(sp.name)}${sp.bonusLabel ? ` · ${escapeHtml(sp.bonusLabel)}` : ''}</span>
+                      `).join('')}
+                    </div>
+                    <div class="igs-pc-ap-skills">
+                      <span>自带技能：</span>
+                      ${(autoProfile.skills || []).map((sk) => `<span class="igs-pc-ap-skill">${escapeHtml(sk)}</span>`).join('')}
+                    </div>
                   </div>
                   <div class="igs-pc-deck-preview" data-pc-starter-deck>
                     <div class="igs-pc-deck-head">
@@ -1108,8 +1243,16 @@ export function createProtagonistCreatorPanel({
                     });
                     if (composed?.url) portraitUrl = composed.url;
                 }
+                const autoProfile = buildProtagonistProfile({
+                    name: cleanName,
+                    occupation: occMeta.id,
+                    trait: occMeta.perk,
+                    bio: String(form.bio || '').trim(),
+                    appearance: buildAppearanceSummary(),
+                    recipe: structuredClone(form.recipe),
+                });
                 const payload = {
-                    scenario: form.scenario,
+                    scenario: form.scenario || 'open_wasteland',
                     difficulty: form.difficulty,
                     portraitUrl,
                     protagonist: {
@@ -1125,6 +1268,13 @@ export function createProtagonistCreatorPanel({
                         bio: String(form.bio || '').trim(),
                         appearance: buildAppearanceSummary(),
                         recipe: structuredClone(form.recipe),
+                        abilities: { ...autoProfile.abilities },
+                        specialties: structuredClone(autoProfile.specialties),
+                        skills: [...autoProfile.skills],
+                        traits: [...autoProfile.traits],
+                        profileSummary: autoProfile.profileSummary,
+                        starterResources: { ...(autoProfile.starterResources || {}) },
+                        autoProfiled: true,
                     },
                 };
                 submitting = false;
@@ -1140,9 +1290,9 @@ export function createProtagonistCreatorPanel({
         }
     }
 
-    async function open({ scenario = 'shelter', difficulty = 'standard' } = {}) {
+    async function open({ scenario = 'open_wasteland', difficulty = 'standard' } = {}) {
         if (destroyed) return { ok: false, reason: 'destroyed' };
-        form.scenario = String(scenario || 'shelter');
+        form.scenario = String(scenario || 'open_wasteland');
         form.difficulty = String(difficulty || 'standard');
         const activeId = spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || form.kitId;
         if (activeId && activeId !== form.kitId) {

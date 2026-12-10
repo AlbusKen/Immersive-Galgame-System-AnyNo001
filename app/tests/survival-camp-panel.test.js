@@ -153,7 +153,7 @@ test('T20 / T06 / T22 / T05: threat drawer forecast (intel 0 vs intel >= 1), rea
 
         const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
         // 切到布防图纸并打开威胁抽屉
-        root.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        root.querySelector('[data-camp-tab-mode="desk"]').click();
         root.querySelector('[data-camp-action="toggle-drawer"][data-drawer="threat"]').click();
 
         // T20 情报 0 级：不剧透，展示当前防御、布防数 0/3 与明确预警
@@ -294,7 +294,7 @@ test('T24 / T23 / T21 / T14 / T07 / T18: remedy fallback targeting, 0% durabilit
     try {
         await panel2.open({ lotId: 'lot-1b' });
         const root2 = dom2.window.document.getElementById(CAMP_PANEL_ROOT_ID);
-        root2.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        root2.querySelector('[data-camp-tab-mode="desk"]').click();
         root2.querySelector('[data-camp-select-lot="lot-1b"]').click();
 
         // T07：s1 已在 lot-1a 值守，在 lot-1b 下拉选中 s1 时展示「将从原岗位…撤下」
@@ -402,8 +402,9 @@ test('T25 & T26 DOM: dawn briefing aggregates duplicate shortages, explains non-
         assert.ok(deathModal, 'T25: obituary modal renders first');
         assert.ok(deathModal.textContent.includes('持续断水，脱水衰竭离世'));
 
-        // 关闭讣告 -> 进入第 2 层：黎明简报
+        // 关闭讣告（等待 R3 落印关闭动效 finishDelayMs=400ms 回调完成）-> 进入第 2 层：黎明简报
         deathModal.querySelector('[data-camp-action="close-death-modal"]').click();
+        await new Promise((r) => setTimeout(r, 480));
         const dailyModal = rootR.querySelector('[data-camp-daily-report-modal="1"]');
         assert.ok(dailyModal, 'T26: daily report modal renders after obituary');
         // 短缺按资源聚合去重（2.5 + 1 = 3.5，净水只出现一次）

@@ -484,7 +484,11 @@ function battleHtml(v) {
     const heroZone = `<div class="igs-combat-hero" style="--n:${b.allies.length || 1}">${heroCore}${matesHtml}${ended ? '' : resourceBarHtml(hero?.res)}</div>`;
     // 右下角回合操作组：撤退（透明底，只在允许撤退时出现）或选目标期间的取消、抽牌 / 弃牌数量、结束回合；作为底栏网格区，不压手牌。
     // 横向面板样式层竖排为撤退 / 取消、牌堆数量、结束回合；竖向 / 窄面板牌堆数量在上，撤退与结束回合同排。
-    const side = v.selected || picks.length ? iconBtn('cancel', '取消', RECORD_ICONS.undo) : b.canEscape ? (v.intimate === '主导' ? iconBtn('stop', '停下', RECORD_ICONS.back) : '') + iconBtn('escape', v.intimate ? (v.intimate === '主导' ? '甘拜下风' : '停下') : v.challenge ? CHALLENGE_LABELS.escape : '撤退', RECORD_ICONS.retreat) : '';
+    const escapeHtml = v.escapeArmed
+        ? `<button type="button" class="igs-combat-btn is-icon is-escape-btn is-escape-armed" data-combat-act="escape" data-escape-armed="1" aria-label="确认撤退" title="确认撤退？本次威胁不会被解除">${RECORD_ICONS.retreat}<span class="igs-combat-btn-txt">确认撤退</span></button>`
+            + '<button type="button" class="igs-combat-btn is-escape-cancel" data-combat-act="escape-cancel" aria-label="继续战斗" title="取消撤退，继续战斗">继续战斗</button>'
+        : iconBtn('escape', v.intimate ? (v.intimate === '主导' ? '甘拜下风' : '停下') : v.challenge ? CHALLENGE_LABELS.escape : '撤退', RECORD_ICONS.retreat);
+    const side = v.selected || picks.length ? iconBtn('cancel', '取消', RECORD_ICONS.undo) : b.canEscape ? (v.intimate === '主导' ? iconBtn('stop', '停下', RECORD_ICONS.back) : '') + escapeHtml : '';
     const turnBtn = choice ? btn('choose-confirm', `${CHOICE_VERB[choice.kind] || '选择'} ${picks.length}/${choice.count}`, { primary: true, disabled: picks.length !== choice.count })
         : iconBtn('end-turn', '结束回合', RECORD_ICONS.turnEnd, { primary: true, disabled: !b.canEndTurn });
     const turn = ended ? '' : `<div class="igs-combat-turn">${piles}<div class="igs-combat-turn-btns">${side}${turnBtn}</div></div>`;

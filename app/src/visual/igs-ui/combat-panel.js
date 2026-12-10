@@ -397,7 +397,7 @@ export function createCombatPanelController(doc, options = {}) {
         const s = session();
         const cur = s ? s.state() : { status: 'unavailable' };
         // 留档写入失败只提示、不阻断：面板自己没有提示时显示留档原因。
-        const view = { status: cur.status, reason: cur.reason || '', notice: notice || (cur.recordError ? combatReasonText(cur.recordError) : ''), pending, selected, controlledId, skin: skinOf(), abandonArmed };
+        const view = { status: cur.status, reason: cur.reason || '', notice: notice || (cur.recordError ? combatReasonText(cur.recordError) : ''), pending, selected, controlledId, skin: skinOf(), abandonArmed, escapeArmed };
         if (cur.status === 'blocked' && Array.isArray(cur.rejected)) {
             const lead = cur.rejected.find((r) => r?.fallback?.kind === 'blocked') || cur.rejected[0];
             view.cause = lead?.errors?.[0]?.reason || '';
@@ -622,12 +622,12 @@ export function createCombatPanelController(doc, options = {}) {
                 labelEl.textContent = escapeArmed ? '确认撤退' : '撤退';
                 escBtn.appendChild(labelEl);
             }
-            if (escapeArmed && typeof doc.createElement === 'function' && escBtn.parentNode) {
+            if (escapeArmed && typeof doc.createElement === 'function' && escBtn.parentNode && !escBtn.parentNode.querySelector?.('.is-escape-cancel, [data-combat-act="escape-cancel"]')) {
                 const cancelEsc = doc.createElement('button');
                 cancelEsc.type = 'button';
                 cancelEsc.className = 'igs-combat-btn is-escape-cancel';
                 cancelEsc.setAttribute('data-combat-act', 'escape-cancel');
-                cancelEsc.textContent = '取消撤退';
+                cancelEsc.textContent = '继续战斗';
                 escBtn.parentNode.insertBefore(cancelEsc, escBtn.nextSibling);
             }
         }

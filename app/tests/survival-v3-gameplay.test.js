@@ -376,7 +376,7 @@ test('Phase 4: deterministic wasteland visitor spawning supports reliable 3-5 cr
     assert.ok(v1 && v2);
     assert.notEqual(v1.id, v2.id);
     assert.equal(v1.status, 'wild');
-    assert.ok(v1.spriteDesc && v1.appearance.includes(v1.spriteDesc));
+    assert.ok(v1.spriteDesc && v1.spriteAppearance === v1.spriteDesc && v1.narrativeAppearance);
     assert.ok(v1.dims.好感 >= 18);
 });
 

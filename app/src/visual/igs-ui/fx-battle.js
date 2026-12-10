@@ -26,7 +26,19 @@ const ANCIENT_RESULT_GLYPHS = Object.freeze({ win: '胜', lose: '败', escape: '
 // | 'wuxia'（水墨武侠皮肤：任何世界观都挂 is-ancient is-wuxia，焦墨落笔，样式见 fx-battle-wuxia-style.js）。
 const eraClass = (className, ancient) => (ancient ? `${className} is-ancient${ancient === 'xianxia' || ancient === 'wuxia' ? ` is-${ancient}` : ''}` : className);
 // 换皮世界观（worldSkinOf）：在现代节点上追加 is-<id> 换皮，时间轴、文案与音效不变。
-const SHIELD_SVG = '<svg viewBox="0 0 100 100" width="100%" height="100%" aria-hidden="true"><polygon points="50,4 90,27 90,73 50,96 10,73 10,27" fill="none" stroke="currentColor" stroke-width="4"/><polygon points="50,18 78,34 78,66 50,82 22,66 22,34" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="2" stroke-opacity=".7"/></svg>';
+export const SHIELD_SVG = '<svg viewBox="0 0 100 100" width="100%" height="100%" aria-hidden="true"><polygon points="50,4 90,27 90,73 50,96 10,73 10,27" fill="none" stroke="currentColor" stroke-width="4"/><polygon points="50,18 78,34 78,66 50,82 22,66 22,34" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="2" stroke-opacity=".7"/></svg>';
+// 生存版废土暗铁铆钉防爆盾：深炭钢甲板 + 锈橙视窗与六点铆钉，仅在 data-combat-theme="wasteland" / 生存宿主下启用。
+export const WASTELAND_SHIELD_SVG = '<svg viewBox="0 0 100 100" width="100%" height="100%" aria-hidden="true" data-shield-theme="wasteland"><path d="M22 8 H78 L88 20 V68 L74 92 H26 L12 68 V20 Z" fill="#23272c" fill-opacity=".88" stroke="#8d97a2" stroke-width="4"/><path d="M28 16 H72 L80 25 V64 L69 84 H31 L20 64 V25 Z" fill="#16191d" fill-opacity=".84" stroke="#d97538" stroke-width="2" stroke-opacity=".88"/><rect x="30" y="27" width="40" height="11" rx="2" fill="#3a281d" stroke="#e48b48" stroke-width="1.8"/><path d="M24 50 H76 M50 42 V80" stroke="#6c7680" stroke-width="2.4" stroke-opacity=".78"/><circle cx="24" cy="22" r="2.6" fill="#d97538"/><circle cx="76" cy="22" r="2.6" fill="#d97538"/><circle cx="20" cy="62" r="2.6" fill="#9aa4ae"/><circle cx="80" cy="62" r="2.6" fill="#9aa4ae"/><circle cx="32" cy="82" r="2.4" fill="#d97538"/><circle cx="68" cy="82" r="2.4" fill="#d97538"/></svg>';
+
+function isWastelandTheme(root, options = {}) {
+    if (options?.combatTheme === 'wasteland' || options?.theme === 'wasteland') return true;
+    try {
+        if (root?.getAttribute?.('data-combat-theme') === 'wasteland') return true;
+        if (root?.id === 'igs-survival-combat-host') return true;
+        if (typeof root?.closest === 'function' && root.closest('[data-combat-theme="wasteland"], #igs-survival-combat-host')) return true;
+    } catch { /* ignore */ }
+    return false;
+}
 
 // 立绘受击反应：与舞台调度的立绘动作一样以 composite:add 叠加，不覆盖立绘自身的 transform / filter。
 const SPRITE_REACTIONS = Object.freeze({
@@ -193,12 +205,13 @@ function buildPhase(doc, event, ancient) {
     return node;
 }
 
-function buildImpact(doc, event, ancient) {
+function buildImpact(doc, event, ancient, wasteland = false) {
     const impact = el(doc, 'div', 'igs-fx-battle-impact');
     const onPlayer = event.targetKind === 'player';
     if (event.result === 'guard') {
-        const shield = el(doc, 'div', 'igs-fx-battle-shield');
-        shield.innerHTML = SHIELD_SVG;
+        const shield = el(doc, 'div', wasteland ? 'igs-fx-battle-shield is-wasteland' : 'igs-fx-battle-shield');
+        if (wasteland) shield.setAttribute('data-combat-theme', 'wasteland');
+        shield.innerHTML = wasteland ? WASTELAND_SHIELD_SVG : SHIELD_SVG;
         impact.appendChild(shield);
     } else if (event.result === 'heal') {
         for (let i = 0; i < 6; i += 1) {
@@ -219,8 +232,12 @@ function buildImpact(doc, event, ancient) {
     return impact;
 }
 
-function buildHit(doc, event, ancient) {
+function buildHit(doc, event, ancient, wasteland = false) {
     const node = el(doc, 'div', eraClass('igs-fx-battle-hit igs-fx-transient', ancient));
+    if (wasteland) {
+        node.className = `${node.className} is-wasteland`;
+        node.setAttribute('data-combat-theme', 'wasteland');
+    }
     node.setAttribute('data-igs-battle-result', event.result);
     node.setAttribute('data-igs-battle-target', event.targetKind || 'stage');
     if (ancient === 'wuxia') return buildWuxiaHit(doc, node, event);
@@ -233,7 +250,7 @@ function buildHit(doc, event, ancient) {
     // 主角受击是第一人称：屏幕边缘闪红，不在画面中间劈一刀。
     if (event.targetKind === 'player' && ['hit', 'crit', 'ko'].includes(event.result)) node.appendChild(el(doc, 'div', 'igs-fx-battle-hurt'));
     else if (event.result === 'crit' || event.result === 'ko') node.appendChild(el(doc, 'div', 'igs-fx-battle-flash'));
-    node.appendChild(buildImpact(doc, event, ancient));
+    node.appendChild(buildImpact(doc, event, ancient, wasteland));
     return node;
 }
 
@@ -388,6 +405,7 @@ export function applyBattleFxToDom(root, plan, options = {}) {
     if (options.motion === 'snappy') layers.motion.setAttribute(MOTION_ATTR, 'snappy');
     else layers.motion.removeAttribute(MOTION_ATTR);
     const ancient = options.wuxia === true ? 'wuxia' : options.ancient === true ? (options.xianxia === true ? 'xianxia' : true) : false;
+    const wasteland = !ancient && isWastelandTheme(root, options);
     const worldSkin = ancient ? '' : worldSkinOf(options.worldview);
     // 水墨武侠整体放慢：出场时刻、停留时长与快进结算一起乘节奏，计时器数量不变。
     const pace = ancient === 'wuxia' ? WUXIA_PACE : 1;
@@ -420,7 +438,7 @@ export function applyBattleFxToDom(root, plan, options = {}) {
         const life = Math.round((lifeOverride || event.life) * pace);
         let node;
         if (event.type === 'encounter') node = buildEncounter(doc, event, ancient);
-        else if (event.type === 'hit') node = buildHit(doc, event, ancient);
+        else if (event.type === 'hit') node = buildHit(doc, event, ancient, wasteland);
         else if (event.type === 'phase') node = buildPhase(doc, event, ancient);
         else node = buildResult(doc, event, ancient, (plan.plate && plan.plate.foe) || state.foe || '');
         setVar(node, '--igs-battle-life', `${life}ms`);
@@ -590,6 +608,7 @@ export const BATTLE_FX_STYLE_TEXT = `
 .igs-fx-battle-hurt{position:absolute;inset:0;box-shadow:inset 0 0 12vmin 3vmin rgba(210,0,20,.75);background:radial-gradient(ellipse at center,transparent 45%,rgba(160,0,10,.45) 100%);animation:igs-battle-hurt .7s ease-out both;}
 .igs-fx-battle-hit[data-igs-battle-result="crit"] .igs-fx-battle-hurt,.igs-fx-battle-hit[data-igs-battle-result="ko"] .igs-fx-battle-hurt{animation-duration:1.1s;box-shadow:inset 0 0 18vmin 5vmin rgba(230,0,20,.85);}
 .igs-fx-battle-shield{position:absolute;inset:14%;color:#8fd8ff;filter:drop-shadow(0 0 10px rgba(120,200,255,.9));animation:igs-battle-shield .9s ease-out both;}
+.igs-fx-battle-shield.is-wasteland,[data-combat-theme="wasteland"] .igs-fx-battle-shield{color:#c8cdd4;filter:drop-shadow(0 2px 6px rgba(0,0,0,.92)) drop-shadow(0 0 12px rgba(217,117,56,.82)) drop-shadow(0 0 22px rgba(140,152,166,.46));}
 .igs-fx-battle-spark{position:absolute;left:calc(22% + var(--i,0) * 11%);bottom:22%;width:12px;height:12px;border-radius:50%;background:radial-gradient(circle,#fff,#7dffb0 45%,transparent 70%);animation:igs-battle-spark 1.1s ease-out both;animation-delay:calc(var(--i,0) * .07s);}
 .igs-fx-battle-pop{position:absolute;left:50%;top:60%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;white-space:nowrap;animation:igs-battle-pop calc(var(--igs-battle-life,1.3s) * .85) cubic-bezier(.2,1.5,.4,1) both;animation-delay:.1s;}
 .igs-fx-battle-pop-label{font-size:clamp(24px,5vw,38px);font-weight:800;font-style:italic;letter-spacing:.08em;color:#fff;text-shadow:0 0 1px rgba(0,0,0,.9),0 2px 12px rgba(0,0,0,.6);}
@@ -598,6 +617,7 @@ export const BATTLE_FX_STYLE_TEXT = `
 .igs-fx-battle-hit[data-igs-battle-result="crit"] .igs-fx-battle-pop-label{color:var(--igs-battle-accent);font-size:clamp(30px,6.5vw,48px);}
 .igs-fx-battle-hit[data-igs-battle-result="miss"] .igs-fx-battle-pop-label{color:#c8d0e0;}
 .igs-fx-battle-hit[data-igs-battle-result="guard"] .igs-fx-battle-pop-label{color:#8fd8ff;}
+.igs-fx-battle-hit.is-wasteland[data-igs-battle-result="guard"] .igs-fx-battle-pop-label,[data-combat-theme="wasteland"] .igs-fx-battle-hit[data-igs-battle-result="guard"] .igs-fx-battle-pop-label{color:#eb9b58;text-shadow:0 1px 3px rgba(0,0,0,.95),0 0 12px rgba(217,117,56,.72);}
 .igs-fx-battle-hit[data-igs-battle-result="ko"] .igs-fx-battle-pop-label{color:#ff5a5a;}
 .igs-fx-battle-hit[data-igs-battle-result="heal"] .igs-fx-battle-pop-label{color:#7dffb0;}
 .igs-fx-battle-hit[data-igs-battle-target="player"]:not([data-igs-battle-result="heal"]):not([data-igs-battle-result="miss"]):not([data-igs-battle-result="guard"]) .igs-fx-battle-pop-label{color:#ff6a6a;}

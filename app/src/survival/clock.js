@@ -7,8 +7,14 @@ export const TIME_SLOTS = Object.freeze(['清晨', '白天', '黄昏', '夜晚']
 export const SLOTS_PER_DAY = TIME_SLOTS.length;
 export const MAX_BODY_TIME_ADVANCE = 2;
 export const MAX_CLOCK_OP_ADVANCE = 4;
+export const CLOCK_SPEEDS = Object.freeze([0, 1, 2]);
 
-export function createInitialClock(day = 1, slot = 0) {
+function normalizeClockSpeed(speed) {
+    const n = Number(speed);
+    return CLOCK_SPEEDS.includes(n) ? n : 1;
+}
+
+export function createInitialClock(day = 1, slot = 0, speed = 1) {
     const safeDay = Number.isInteger(day) && day >= 1 ? day : 1;
     const safeSlot = Number.isInteger(slot) && slot >= 0 && slot < SLOTS_PER_DAY ? slot : 0;
     return {
@@ -16,6 +22,25 @@ export function createInitialClock(day = 1, slot = 0) {
         slot: safeSlot,
         slotName: TIME_SLOTS[safeSlot],
         totalSlots: (safeDay - 1) * SLOTS_PER_DAY + safeSlot,
+        speed: normalizeClockSpeed(speed),
+    };
+}
+
+export function setClockSpeed(clock, speed) {
+    const base = createInitialClock(clock?.day, clock?.slot, clock?.speed);
+    if (!CLOCK_SPEEDS.includes(Number(speed))) {
+        return {
+            ok: false,
+            reason: 'invalid-clock-speed',
+            clock: base,
+            message: `时钟流速仅支持 0（暂停）/ 1（标准）/ 2（加速），收到：${String(speed)}`,
+        };
+    }
+    const nextSpeed = Number(speed);
+    return {
+        ok: true,
+        speed: nextSpeed,
+        clock: { ...base, speed: nextSpeed },
     };
 }
 
@@ -26,7 +51,7 @@ export function formatClock(clock) {
 }
 
 export function advanceClock(clock, deltaSlots, { reason = '', source = 'clock' } = {}) {
-    const base = createInitialClock(clock?.day, clock?.slot);
+    const base = createInitialClock(clock?.day, clock?.slot, clock?.speed);
     if (!Number.isInteger(deltaSlots) || deltaSlots <= 0) {
         return {
             ok: false,
@@ -60,8 +85,80 @@ export function advanceClock(clock, deltaSlots, { reason = '', source = 'clock' 
             slot: nextSlot,
             slotName: TIME_SLOTS[nextSlot],
             totalSlots: totalAfter,
+            speed: base.speed,
         },
         crossedDays,
+    };
+}
+
+// 推进至下一关键节点（纯函数计算）：自动查找最近一项施工竣工 / 跨日清晨 / 外派返程 / 作业完成 / 威胁抵近 / 事件到期
+export function advanceToNextMilestone(state, { maxSlots = 16 } = {}) {
+    const base = createInitialClock(state?.clock?.day, state?.clock?.slot, state?.clock?.speed);
+    const cap = Math.max(1, Math.min(64, Math.floor(Number(maxSlots) || 16)));
+    const slotsToNextDawn = Math.max(1, SLOTS_PER_DAY - base.slot);
+    const candidates = [
+        { slots: slotsToNextDawn, kind: 'dawn', label: `第 ${base.day + 1} 天清晨结算` },
+    ];
+
+    // 1. 作业队列即将完成的任务
+    for (const job of Array.isArray(state?.camp?.workQueue) ? state.camp.workQueue : []) {
+        if (!job || job.status !== 'running') continue;
+        const remain = Math.max(1, Math.ceil((Number(job.durationSlots) || 1) - (Number(job.progressSlots) || 0)));
+        candidates.push({ slots: remain, kind: 'work-job', label: `作业完成：${job.label || job.targetId || job.id}` });
+    }
+
+    // 2. 在建施工项目（按当前建造力推算预计竣工天数）
+    for (const lot of Object.values(state?.camp?.lots || {})) {
+        const proj = lot?.project;
+        if (!proj || proj.status !== 'building') continue;
+        const power = Number(proj.buildPower) || 0;
+        if (power <= 0) continue;
+        const remainDays = Math.max(1, Math.ceil(((Number(proj.buildDays) || 1) - (Number(proj.progress) || 0)) / power));
+        const slots = slotsToNextDawn + (remainDays - 1) * SLOTS_PER_DAY;
+        candidates.push({ slots, kind: 'build-complete', label: `设施竣工：${proj.buildingId}（${lot.label || lot.id}）` });
+    }
+
+    // 3. 外派代行小队 ETA 归队
+    for (const exp of Object.values(state?.expeditions?.byId || {})) {
+        if (!exp || exp.status !== 'active' || exp.mode !== 'delegated') continue;
+        const eta = Number(exp.etaSlot);
+        if (Number.isFinite(eta) && eta > base.totalSlots) {
+            candidates.push({ slots: eta - base.totalSlots, kind: 'expedition-return', label: `外派小队归队：${exp.destName || exp.expId}` });
+        }
+    }
+
+    // 4. 活跃威胁抵近倒计时
+    const activeThreat = state?.threat?.active;
+    if (activeThreat && activeThreat.status !== 'resolved' && activeThreat.status !== 'arrived') {
+        const cd = Math.ceil(Number(activeThreat.countdownSlots) || 0);
+        if (cd >= 1) {
+            candidates.push({ slots: cd, kind: 'threat-arrival', label: `威胁抵近：${activeThreat.intelLevel >= 2 ? activeThreat.title : '未知威胁'}` });
+        }
+    }
+
+    // 5. 活跃特殊事件到期前一天清晨
+    for (const ev of Object.values(state?.events?.byId || {})) {
+        if (!ev || ev.status !== 'active') continue;
+        const expDay = Number(ev.expiresDay) || Number(ev.day) || base.day;
+        if (expDay >= base.day) {
+            const daysAhead = (expDay + 1) - base.day;
+            const slots = slotsToNextDawn + Math.max(0, daysAhead - 1) * SLOTS_PER_DAY;
+            candidates.push({ slots, kind: 'event-expiry', label: `事件窗口截止：${ev.badgeLabel || ev.title}` });
+        }
+    }
+
+    candidates.sort((a, b) => a.slots - b.slots);
+    const chosen = candidates[0] || { slots: slotsToNextDawn, kind: 'dawn', label: `第 ${base.day + 1} 天清晨结算` };
+    const advanceSlots = Math.max(1, Math.min(cap, chosen.slots));
+    const stepped = advanceClock(base, advanceSlots, { reason: `推进至节点：${chosen.label}`, source: 'clock-milestone' });
+
+    return {
+        ...stepped,
+        milestoneKind: chosen.kind,
+        label: chosen.label,
+        advanceSlots,
+        targetDay: stepped.clock.day,
+        targetSlot: stepped.clock.slot,
     };
 }
 

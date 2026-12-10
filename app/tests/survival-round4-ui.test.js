@@ -220,8 +220,8 @@ test('R4-UI-2: Deep rest +6h shortcuts in dock, survivors tab, and edicts drawer
     try {
         await panelW.open();
         const rootW = domW.window.document.getElementById(CAMP_PANEL_ROOT_ID);
-        // 先关闭自动弹出的迎战大弹窗
-        rootW.querySelector('[data-camp-action="dismiss-threat-arrival-modal"]')?.click();
+        // 先通过左下「暂缓整备」关闭自动弹出的迎战大弹窗
+        rootW.querySelector('[data-camp-action="defer-threat-arrival-modal"]')?.click();
         const dockBtn = rootW.querySelector('[data-deep-rest-btn="dock"]');
         assert.ok(dockBtn);
         assert.equal(dockBtn.getAttribute('data-threat-arrived-warn'), '1');
@@ -325,6 +325,7 @@ test('R4-UI-4: Morning event auto-popup deduplicates per eventId+day, obeys prio
         badgeLabel: '拾荒客来访',
         summary: '清晨雾里走来一名背着油布包的拾荒客。',
         kind: 'npc_visit',
+        autoPopup: true,
         status: 'active',
         day: 1,
         expiresDay: 2,
@@ -452,13 +453,21 @@ test('R4-UI-5: Day 14 / arrived threat strong engagement big modal shows forecas
         const modal = root.querySelector('[data-camp-threat-arrival-modal="1"]');
         assert.ok(modal, 'Day 14 threat arrival big modal auto-opens');
         assert.equal(modal.getAttribute('data-day14-major'), '1');
-        assert.ok(modal.querySelector('[data-threat-modal-forecast="1"]'), 'modal renders hard-tank forecast');
-        assert.ok(modal.textContent.includes('当前防御 18'));
-        assert.ok(modal.textContent.includes('威胁强度 32'));
+        assert.ok(modal.querySelector('.igs-camp-outcome-modal.igs-report-frosted.igs-threat-arrival-modal'), 'threat modal uses frosted hero dossier layout');
+        assert.ok(modal.querySelector('.igs-camp-outcome-hero-img'), 'threat modal renders atmospheric battle hero image');
+        assert.ok(modal.textContent.includes('ALERT // DAY-14'), 'threat modal renders ALERT // DAY-XX watermark');
+        assert.ok(modal.textContent.includes('⚡ 大潮压境'), 'Day 14 threat shows 大潮压境 red badge');
+        assert.equal(modal.querySelector('[data-threat-modal-forecast="1"]'), null, 'threat modal removes cluttered red forecast box');
+        assert.equal(modal.querySelector('[data-camp-action="dismiss-threat-arrival-modal"]'), null, 'threat modal removes redundant top-right close button');
+        assert.ok(modal.textContent.includes('防线 18'));
+        assert.ok(modal.textContent.includes('强度 32'));
+        assert.equal(modal.querySelector('[data-camp-action="defer-threat-arrival-modal"]')?.textContent?.trim(), '暂缓整备');
+        assert.equal(modal.querySelector('[data-camp-action="resolve-threat-check"]')?.textContent?.trim(), '策略周旋');
 
-        // 点击「⚔️ 迎战（卡牌战）」走 onStartLocalCombat 并关闭弹窗
+        // 点击「⚔️ 迎战」走 onStartLocalCombat 并关闭弹窗
         const combatBtn = modal.querySelector('[data-camp-action="fight-threat-combat"]');
         assert.ok(combatBtn, 'modal offers direct card combat button');
+        assert.equal(combatBtn.textContent.trim(), '⚔️ 迎战');
         combatBtn.click();
         await new Promise((r) => setTimeout(r, 15));
         assert.equal(combatCalls.length, 1, 'combat button invokes onStartLocalCombat');
@@ -512,6 +521,9 @@ test('R4-UI-6: Expedition dual buttons (quick-step / immersive), inline result, 
         initialOps: [
             { v: 1, op: 'expedition-depart', expId: 'exp_r4_1', leader: 'lead', squad: ['lead'], destId },
         ],
+        mutatePreview: (preview) => {
+            preview.flags = { ...(preview.flags || {}), onboardingGiftClaimed: true };
+        },
         onStartLocalCombat: async (payload) => { combatCalls.push(payload); },
         onOpenReader: async (payload) => { readerCalls.push(payload); },
     });
@@ -733,7 +745,7 @@ test('T-DECREE-SIMPLIFY: edicts drawer removed, raids/incidents merged into thre
     assert.equal(normalizeDrawerTab(''), null);
     assert.ok(describeDailyNetAttributions({ activeEdict: 'rest_ration', lots: {} }, cfg, 'water').includes('休整排班工效 -10%'));
     assert.ok(describeDailyNetAttributions({ activeEdict: 'overtime', lots: {} }, cfg, 'water').includes('战时加班工效 +25%'));
-    assert.equal(EDICT_VITALS_MODIFIERS.overtime.workingStamina, -14);
+    assert.equal(EDICT_VITALS_MODIFIERS.overtime.workingStamina, -12);
     assert.equal(EDICT_VITALS_MODIFIERS.rest_ration.idleStamina, 14);
 
     // 2. 构建带运转产出设施、活跃袭击、营地危机与士气濒临瓦解的营地状态
@@ -818,7 +830,7 @@ test('T-DECREE-SIMPLIFY: edicts drawer removed, raids/incidents merged into thre
         const overtimeOpt = schedPreview.options.find((o) => o.id === 'overtime');
         assert.equal(overtimeOpt.workEffPct, 25);
         assert.equal(overtimeOpt.dailyMoraleDelta, -3);
-        assert.ok(overtimeOpt.vitalsSummary.includes('体-14/精-12'), 'vitals preview pulls directly from EDICT_VITALS_MODIFIERS');
+        assert.ok(overtimeOpt.vitalsSummary.includes('体-12/精-10'), 'vitals preview pulls directly from EDICT_VITALS_MODIFIERS');
         assert.ok(overtimeOpt.netDiffs.some((d) => d.resId === 'water' && d.diff > 0), 'engine preview computes positive water net gain when switching rest_ration -> overtime');
         assert.ok(schedBar.querySelector('[data-schedule-diff="overtime"]')?.textContent.includes('净水'), 'UI renders engine-calculated resource diff preview');
 

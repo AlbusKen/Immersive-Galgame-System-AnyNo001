@@ -275,3 +275,61 @@ test('day-settle: enforces exact 7-stage order, writes due timeline nodes to bri
     assert.ok(hardWorst.worstMorale <= stdWorst.worstMorale, 'hard difficulty worst-group morale should not exceed standard');
     assert.ok(hardWorst.worstWater <= stdWorst.worstWater, 'hard difficulty worst-group water should not exceed standard');
 });
+
+test('survival_config schema v2 extensions: optional schemaVersion/eras/megaprojects pass through while keeping v1 compatibility and fail-closed checks', () => {
+    const v1 = buildSampleSurvivalConfig();
+    const v1Res = validateSurvivalConfig(v1);
+    assert.equal(v1Res.ok, true, JSON.stringify(v1Res.errors));
+    assert.equal(v1Res.value.schemaVersion, 1, '未传 schemaVersion 时默认兼容为 1');
+    assert.equal(v1Res.value.eras, undefined);
+    assert.equal(v1Res.value.megaprojects, undefined);
+
+    // 2.0 角色卡配置：携带 schemaVersion: 2 + eras + megaprojects 校验通过并完整透传
+    const v2 = {
+        ...clone(v1),
+        schemaVersion: 2,
+        eras: [
+            { id: 'era_1', name: '纪元 I · 余烬求生', blueprintSlots: 3 },
+            { id: 'era_2', name: '纪元 II · 工业重启', blueprintSlots: 8 },
+        ],
+        megaprojects: [
+            { id: 'mega_radio_tower', name: '跨省复兴电台塔', stages: 4 },
+            { id: 'mega_geothermal_dome', name: '深井地热穹顶城邦', stages: 4 },
+        ],
+    };
+    const v2Res = validateSurvivalConfig(v2);
+    assert.equal(v2Res.ok, true, JSON.stringify(v2Res.errors));
+    assert.equal(v2Res.value.schemaVersion, 2);
+    assert.equal(v2Res.value.eras.length, 2);
+    assert.equal(v2Res.value.eras[0].id, 'era_1');
+    assert.equal(v2Res.value.eras[1].blueprintSlots, 8);
+    assert.equal(v2Res.value.megaprojects.length, 2);
+    assert.equal(v2Res.value.megaprojects[0].name, '跨省复兴电台塔');
+    assert.equal(v2Res.value.megaprojects[1].stages, 4);
+
+    // 非法 schemaVersion（越界/非整数）fail-closed 拒收
+    const badSchemaVer99 = { ...clone(v1), schemaVersion: 99 };
+    const bad99Res = validateSurvivalConfig(badSchemaVer99);
+    assert.equal(bad99Res.ok, false);
+    assert.ok(bad99Res.errors.some((e) => e.path === 'schemaVersion' && e.code === 'out-of-range'));
+
+    const badSchemaFloat = { ...clone(v1), schemaVersion: 1.5 };
+    const badFloatRes = validateSurvivalConfig(badSchemaFloat);
+    assert.equal(badFloatRes.ok, false);
+    assert.ok(badFloatRes.errors.some((e) => e.path === 'schemaVersion' && e.code === 'expected-integer'));
+
+    // 非法 eras / megaprojects 与未知顶层键仍 fail-closed 拒收
+    const badExt = {
+        ...clone(v1),
+        schemaVersion: 2,
+        eras: [{ id: 'era_1', name: '' }, { id: 'era_1', name: '重复纪元' }],
+        megaprojects: [{ id: '', name: '缺ID奇迹' }],
+        unknownTopKey: 123,
+    };
+    const badExtRes = validateSurvivalConfig(badExt);
+    assert.equal(badExtRes.ok, false);
+    assert.ok(badExtRes.errors.some((e) => e.path === 'eras[0].name' && e.code === 'required-text'));
+    assert.ok(badExtRes.errors.some((e) => e.path === 'eras[1].id' && e.code === 'duplicate-id'));
+    assert.ok(badExtRes.errors.some((e) => e.path === 'megaprojects[0].id' && e.code === 'required-text'));
+    assert.ok(badExtRes.errors.some((e) => e.path === 'unknownTopKey' && e.code === 'unknown-field'));
+});

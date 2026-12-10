@@ -163,7 +163,7 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
 
         // 0. 普通据点建设/派工绝不触发酒馆正文生成
         // 空地只在「布防图纸」模式渲染（camp-panel-map.js 非 desk 隐藏空地/锁定地块，面板默认 oil）
-        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        panel.querySelector('[data-camp-tab-mode="desk"]').click();
         await new Promise((r) => setTimeout(r, 15));
         panel.querySelector('[data-camp-select-lot="lot-1a"]').click();
         await new Promise((r) => setTimeout(r, 15));
@@ -171,7 +171,7 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         await new Promise((r) => setTimeout(r, 20));
         assert.equal(host.submittedInputs.length, 0, 'normal camp building/assign must NOT trigger story generation');
         // 事件气泡只在「据点实景」渲染（camp-panel-map.js 布防图纸不出气泡），建造完切回 oil
-        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="oil"]').click();
+        panel.querySelector('[data-camp-tab-mode="oil"]').click();
         await new Promise((r) => setTimeout(r, 15));
 
         // 校验第 2 天营地地图上亮起了特殊事件气泡
@@ -466,18 +466,19 @@ test('daily special map events: autonomous NPC handling when trait-matched membe
     assert.ok(autoChr, 'autonomous NPC event handling must write chronicle chr_ev_auto_*');
     assert.ok(autoChr.overview && autoChr.details && autoChr.impact, 'autonomous chronicle must include overview, details, and impact');
 
-    // 2. 场景 B：所有非主角成员全部外出探险（无人留守可响应）且主角放任不管跨日 -> 无人出手，触发过期惩罚 + 未处理变动纪要！
+    // 2. 场景 B：所有非主角成员外出探险未归且在野访客好感不足（无人可响应）+ 主角放任不管跨日 -> 无人出手，触发过期惩罚 + 未处理变动纪要！
     const otherMemberIds = Object.values(day2State.survivors?.byId || {})
         .filter((s) => s && s.id !== 'lead' && s.status === 'member')
         .map((s) => s.id);
     const farDest = cfg.destinations[cfg.destinations.length - 1] || cfg.destinations[0];
-    const t2EmptyCamp = {
-        turnId: 't-2e',
+    const t2PrepEmpty = {
+        turnId: 't-2e-prep',
         parentTurnId: 't-1',
         ordinal: 2,
         input: formatTurnBlock({
-            batchId: 'b-ev-2e',
+            batchId: 'b-ev-2e-prep',
             ops: [
+                { v: 1, op: 'clock', advance: 3, reason: '至第2天夜晚' },
                 {
                     v: 1,
                     op: 'expedition-depart',
@@ -486,12 +487,23 @@ test('daily special map events: autonomous NPC handling when trait-matched membe
                     destId: farDest.id,
                     squad: otherMemberIds,
                 },
-                { v: 1, op: 'clock', advance: 4, reason: '无人留守且主角未理会直接跨日' },
+            ],
+        }).block,
+        body: '留守同伴全员夜出，营外访客各自散去。\n[surv:favor|苏禾|暴跌|闭门谢客心存芥蒂]\n[surv:favor|陈默|暴跌|闭门谢客心存芥蒂]',
+    };
+    const t2EmptyCamp = {
+        turnId: 't-2e',
+        parentTurnId: 't-2e-prep',
+        ordinal: 3,
+        input: formatTurnBlock({
+            batchId: 'b-ev-2e',
+            ops: [
+                { v: 1, op: 'clock', advance: 1, reason: '无人留守且主角未理会直接跨日' },
             ],
         }).block,
         body: '据点空无一人接手。',
     };
-    const day3Ignored = replayJournal([t1, t2EmptyCamp], cfg, { sessionId: 'sess-ev-1' });
+    const day3Ignored = replayJournal([t1, t2PrepEmpty, t2EmptyCamp], cfg, { sessionId: 'sess-ev-1' });
     assert.equal(day3Ignored.events.byId[ev.id].status, 'expired', 'when no eligible NPC is in camp, unhandled event expires');
     const ignChr = (day3Ignored.chronicles || []).find((c) => c.id === `chr_ev_ign_${ev.id}`);
     assert.ok(ignChr && ignChr.overview && ignChr.details && ignChr.impact, 'expired event records structured chronicle with overview/details/impact');

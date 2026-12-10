@@ -26,6 +26,11 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 未发布 / 版本不详
 
+- 未发布（`survival/main` R1–R4 生存版深度优化：核心生存与探索体验、AI 三环区域、磨砂盖章与数值平衡，未升版本、仅推送自有远端独立分支 `fork/survival/main`，不触碰 `origin/main` 与主线标签）：
+  - 核心生存、序章与招募机制（`camp-engine.js` / `day-settle.js` / `survivor-engine.js` / `edict-raid-engine.js` / `tactical-check-engine.js` / `protagonist-profile.js` / `camp-arsenal.js` / `survival-combat-session.js`）：修复核心生存循环、成员自动调休返岗、装备耐久扣减与跳过战斗结算链路；落地序章口粮饥饿机制与主角自动建档及擅长项初始化；新增魅力/口才招募检定；调优次级袭击防秒杀阈值与中前期木材产出/寒潮消耗曲线；补齐跨日袭击防呆、伤员告急提醒与施工急调入口。
+  - AI 模块化三环探索区域与 2.5D 地形编译（`region-director.js` / `region-compiler.js` / `blueprint-director.js` / `blueprint-compiler.js` / `zone-map-engine.js` / `camp-kitbash-renderer.js` 及扩展战略子引擎）：接入 AI 模块化三环探索区域生成与 7 套初始 2.5D 地形编译，串联探索规划、蓝图拼装与营地实景渲染。
+  - 营地视觉、弹窗与二次元聚光灯引导（`camp-panel.js` / `camp-panel-map.js` / `camp-panel-style.js` / `camp-onboarding-guide.js` / `expedition-panel.js` / `survival-igs-hud.js`）：报告弹窗升级磨砂玻璃质感与五色公章盖章动效；新增 6 步二次元聚光灯新手引导；据点页默认以实景视角呈现并在顶栏新增「建设」快捷按钮；全量弹窗统一磨砂头图并收敛至单源中文资源名。
+  - 验证与 skipped：22 份定向行为回归测试 117/117 全绿，完成 `npm run build:survival` 重建 `app/dist/igs-survival.bundle.*` 及本地酒馆多轮实机 0 error 验收；skipped：手机端真机视口回归、`origin/main` 主线合入与版本标签暂未执行；既有未跟踪的 `app/dist/survival-*` 本地静态美术资产本轮保持不纳入，待后续独立资产同步。
 - 未发布（`survival/main` 第四轮评测驱动优化、独立记忆召回升级与营地作息排班重构，未升版本、仅推送自有远端独立分支 `fork/survival/main`，不触碰 `main` 与主线标签）：
   - 独立记忆召回升级（`camp-memory-recall.js`）：升级 PMI 关键词权重、MMR 多样性去重、RRF 多路融合、时间衰减回溯、闲聊场景门控与 LRU 查询缓存，完善 `survival-memory-recall.test.js` 回归覆盖。
   - 核心引擎数值与死亡螺旋平滑（`camp-engine.js` / `camp-events.js` / `day-settle.js` / `survivor-vitals.js` / `expedition-planner.js` / `ops-schema.js` / `replay.js`）：修复 `camp-locked` 自愈与延迟首帧 `start` 容错；基础生存产线产出效率保底、体精衰减与首次过劳预警缓冲；建筑竣工自动将原施工成员转入值守；增强显式「休整 +6h」恢复；新增士气归零 24h「濒临瓦解」缓冲窗与 2 天事件决策窗口；新增纯程序单步探索推进 op `expedition-quick-step`（支持遇敌卡牌战/强行突围与终点自动归队复岗）；抽离并导出 `EDICT_VITALS_MODIFIERS` 单一数据源。

@@ -21,7 +21,7 @@ import { createCombatOutbox } from '../survival/combat-outbox.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
 import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts } from '../survival/turn-journal/replay.js';
-import { getCampUnlockStatus } from '../survival/camp-engine.js';
+import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
 import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
 import { generateBatchId, stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
@@ -30,6 +30,8 @@ import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInp
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
 import { createCampEventDirector } from '../survival/camp-event-director.js';
 import { createCampChatterDirector } from '../survival/camp-chatter-director.js';
+import { createRegionDirector } from '../survival/region-director.js';
+import { compileInitialCampTerrain } from '../survival/region-compiler.js';
 import { createWorldClockSync } from '../survival/world-clock-sync.js';
 import {
     buildCustomEventSecondaryMessages,
@@ -44,7 +46,7 @@ import { getOutcomeIllustrationSpec } from '../visual/survival/camp-panel-icons.
 import { buildCombatTacticalPackage } from '../survival/tactical-check-engine.js';
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
-import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '../survival/expedition-planner.js';
+import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
@@ -143,7 +145,201 @@ const IGS_SURVIVAL_VERSION = '0.41.41-survival';
 const SCENE_ASSETS_INJECTION_INITIAL_DELAY_MS = 3000;
 const SCENE_ASSETS_INJECTION_RETRY_MS = 1500;
 const DEFAULT_STARTUP_DELAY_MS = 3000;
-const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze(['map', 'origin', 'inventory']);
+export const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze([
+    'map',
+    'origin',
+    'inventory',
+    'stress',
+    'money',
+    'points',
+]);
+const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money', 'points']));
+const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^(?:压力|积分)$/;
+
+export function filterSurvivalStatusHudMetrics(metrics) {
+    if (!Array.isArray(metrics)) return [];
+    return metrics.filter((m) => {
+        if (!m || typeof m !== 'object') return false;
+        const label = String(m.label || '').trim();
+        if (SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE.test(label)) return false;
+        const keys = [m.key, m.id, m.bar, m.metricKey]
+            .map((k) => String(k || '').trim().toLowerCase())
+            .filter(Boolean);
+        if (keys.some((k) => SURVIVAL_HIDDEN_HUD_METRIC_KEYS.has(k))) return false;
+        return true;
+    });
+}
+
+const START_OP_PROTAGONIST_ALLOWED_KEYS = Object.freeze([
+    'name', 'gender', 'ageGroup', 'faceShape', 'height', 'build', 'bust',
+    'occupation', 'trait', 'bio', 'appearance', 'recipe',
+]);
+
+function sanitizeProtagonistForStartOp(rawProtagonist) {
+    if (!rawProtagonist || typeof rawProtagonist !== 'object') return undefined;
+    const out = {};
+    for (const k of START_OP_PROTAGONIST_ALLOWED_KEYS) {
+        if (rawProtagonist[k] !== undefined) {
+            out[k] = k === 'recipe' && typeof rawProtagonist[k] === 'object'
+                ? structuredClone(rawProtagonist[k])
+                : rawProtagonist[k];
+        }
+    }
+    return out;
+}
+
+const REGION_BIOME_LABELS = Object.freeze({
+    highway: '旧国道',
+    urban_ruin: '城镇废墟',
+    industrial: '工业厂区',
+    clinic_ruin: '医疗废墟',
+    forest: '荒野林带',
+    ambush_zone: '高危伏击带',
+    cold_bunker: '旧世掩体',
+});
+
+const REGION_DANGER_LABELS = Object.freeze({
+    low: '低危',
+    medium: '中危',
+    high: '高危',
+    extreme: '极危',
+});
+
+/**
+ * 解析零层正文中的 [surv:region-clue|线索描述] 或 [surv:region-clue|destId|线索描述] 标签，
+ * 产出严格合法的 region-progress op（默认增加探索度 +35 与线索文本）。
+ */
+export function parseRegionClueBodyTags(bodyText, { state = null, config = null, fallbackDestId = '' } = {}) {
+    const cleaned = String(bodyText ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+    if (!cleaned || !/\[surv:region-clue\|/i.test(cleaned)) return [];
+
+    const avail = getAvailableDestinations(state || {}, config || {});
+    const byId = new Map();
+    const byName = new Map();
+    for (const d of avail) {
+        if (!d || !d.id) continue;
+        byId.set(String(d.id).toLowerCase(), d.id);
+        if (d.name) byName.set(String(d.name).trim(), d.id);
+    }
+
+    const resolveDefaultDestId = () => {
+        const exps = Object.values(state?.expeditions?.byId || {}).filter(Boolean);
+        const activeLed = exps.find((e) => e.status === 'active' && e.mode === 'led' && e.destId);
+        if (activeLed) return String(activeLed.destId).trim();
+        const activeAny = exps.find((e) => e.status === 'active' && e.destId);
+        if (activeAny) return String(activeAny.destId).trim();
+        const returned = [...exps].reverse().find((e) => e.status === 'returned' && e.destId);
+        if (returned) return String(returned.destId).trim();
+        if (fallbackDestId && String(fallbackDestId).trim()) return String(fallbackDestId).trim();
+        if (avail[0]?.id) return String(avail[0].id).trim();
+        return 'gas_station';
+    };
+
+    const re = /\[surv:region-clue\|([^\]]+)\]/gi;
+    const ops = [];
+    const seen = new Set();
+    let match;
+    while ((match = re.exec(cleaned)) !== null) {
+        const rawParts = String(match[1] || '').split('|').map((s) => s.trim()).filter(Boolean);
+        if (!rawParts.length) continue;
+
+        let destId = '';
+        let clueText = '';
+        if (rawParts.length >= 2) {
+            const first = rawParts[0];
+            const firstLower = first.toLowerCase();
+            if (byId.has(firstLower)) {
+                destId = byId.get(firstLower);
+                clueText = rawParts.slice(1).join(' | ');
+            } else if (byName.has(first)) {
+                destId = byName.get(first);
+                clueText = rawParts.slice(1).join(' | ');
+            } else if (/^[a-z0-9_-]{2,64}$/i.test(first)) {
+                destId = first;
+                clueText = rawParts.slice(1).join(' | ');
+            } else {
+                destId = resolveDefaultDestId();
+                clueText = rawParts.join(' | ');
+            }
+        } else {
+            destId = resolveDefaultDestId();
+            clueText = rawParts[0];
+        }
+
+        const cleanDestId = String(destId || '').trim().slice(0, 64);
+        const cleanClue = String(clueText || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+        if (!cleanDestId || !cleanClue) continue;
+        const dedupeKey = `${cleanDestId}|${cleanClue}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+
+        ops.push({
+            v: 1,
+            op: 'region-progress',
+            destId: cleanDestId,
+            delta: 35,
+            exploreCountDelta: 0,
+            clueText: cleanClue,
+        });
+        if (ops.length >= 2) break;
+    }
+    return ops;
+}
+
+/**
+ * 构建零层动态上下文注入段：
+ * 1) 序章未建营时注入随身口粮/饥饿紧迫感与地貌选址指引；
+ * 2) 注入当前已解锁的动态探索区域（环级、地貌、地标、特质摘要）及 [surv:region-clue|...] 线索协议。
+ */
+export function buildSurvivalZeroLayerContextSegment(liveState, config = {}) {
+    if (!liveState || typeof liveState !== 'object') return null;
+    const blocks = [];
+    const unlock = getCampUnlockStatus(liveState);
+
+    if (!unlock.unlocked) {
+        const hunger = getPrologueHungerStatus(liveState);
+        const lines = [
+            '【序章随身口粮与饥饿紧迫提示】',
+            `- 当前随身口粮：${hunger.rations}/${hunger.maxRations} 份｜饥饿度：${hunger.hunger}%（${hunger.label}）。`,
+        ];
+        if (hunger.urgentWarning) {
+            lines.push(`- 紧急警示：${hunger.urgentWarning}`);
+        } else if (hunger.rations <= 1 || hunger.starving) {
+            lines.push('- 紧急警示：随身口粮已所剩无几，饥饿感步步紧逼，请紧扣断粮危机推动主角尽快寻得同伴并择址立桩扎营！');
+        }
+        lines.push(
+            '- 选址与初始地形联动：序章无预设固定营地。当主角结识同伴并决定在某处落脚建营时，请在正文中自然描写具体地貌特征（如河岸浅滩/荒废农田/旧砖窑/废弃厂区/旧国道关口/残垣堡垒/旧变电站），并在文末输出 `[surv:camp-establish|据点名|地貌特征|初期补给]`，程序将自动匹配并生成对应的 2.5D 初始地形与加成。',
+        );
+        blocks.push(lines.join('\n'));
+    }
+
+    const destinations = getAvailableDestinations(liveState, config || {});
+    if (destinations.length > 0) {
+        const destLines = ['【当前已解锁废土探索区域（紧扣真实地标与特质描写）】'];
+        for (const d of destinations.slice(0, 12)) {
+            const ringLabel = `第${Number(d.ring) || 1}环`;
+            const biomeLabel = REGION_BIOME_LABELS[d.biome] || d.biome || '废土';
+            const dangerLabel = REGION_DANGER_LABELS[d.danger] || String(d.danger || 'low');
+            const landmarks = Array.isArray(d.landmarks) && d.landmarks.length
+                ? `｜地标：${d.landmarks.slice(0, 4).join('、')}`
+                : '';
+            const traitSummary = Array.isArray(d.traitDefs) && d.traitDefs.length
+                ? `｜特质：${d.traitDefs.map((t) => `${t.name}(${t.effectSummary})`).join('、')}`
+                : '';
+            destLines.push(`- ${d.name}（${ringLabel}｜${biomeLabel}｜${dangerLabel}｜探索度 ${Number(d.progress) || 0}%${landmarks}${traitSummary}）`);
+        }
+        destLines.push('探索线索协议：外出探索中若发现通往未知区域的新线索、无线电坐标或拾荒传闻，请在正文末尾输出 `[surv:region-clue|线索描述]`（或 `[surv:region-clue|区域ID|线索描述]`），推进探索度并解锁 AI 动态新区域。');
+        blocks.push(destLines.join('\n'));
+    }
+
+    if (!blocks.length) return null;
+    return {
+        id: 'igs-survival-region-prologue-ctx',
+        position: 'depth',
+        depth: 1,
+        content: blocks.join('\n\n'),
+    };
+}
 const LEGACY_STATS_INTENT_PREFIXES = Object.freeze([
     'igs:stats-generation:pending:v1:',
     'igs:hero-init:pending:v1:',
@@ -941,6 +1137,11 @@ export function bootstrapIGS(options = {}) {
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
     });
+    const regionDirector = options.regionDirector || createRegionDirector({
+        secondaryLlm,
+        getPresetName: readSecondaryPresetName,
+        storage: safeLocalStorage,
+    });
     const worldClockSync = options.worldClockSync || createWorldClockSync({
         fetchImpl: globalObject && typeof globalObject.fetch === 'function' ? globalObject.fetch.bind(globalObject) : null,
         storage: safeLocalStorage,
@@ -1033,7 +1234,12 @@ export function bootstrapIGS(options = {}) {
             ? (preview?.threat?.active || null)
             : null;
         const tacticalPackage = encounter?.tacticalPackage
-            || (activeThreatForCombat ? buildCombatTacticalPackage(activeThreatForCombat, preview?.camp) : null);
+            || (activeThreatForCombat
+                ? buildCombatTacticalPackage(activeThreatForCombat, preview?.camp, {
+                    day: Number(preview?.clock?.day || preview?.camp?.day || 1),
+                    difficulty: preview?.startConfig?.difficulty || preview?.meta?.difficulty || preview?.camp?.difficulty || 'standard',
+                })
+                : null);
 
         return survivalCombatHost.open({
             kind: effectiveKind,
@@ -2021,6 +2227,7 @@ export function bootstrapIGS(options = {}) {
         survivorNpcChat,
         eventDirector: campEventDirector,
         chatterDirector: campChatterDirector,
+        regionDirector,
         worldClockSync,
         eventRunner: campEventRunner,
         onPregenerateImmersiveEvent: pregenerateImmersiveCampEvent,
@@ -2158,24 +2365,28 @@ export function bootstrapIGS(options = {}) {
         global: globalObject,
         spriteProvider,
         spriteKits,
-        onConfirmStart: async ({ scenario, difficulty, protagonist, portraitUrl }) => {
+        onConfirmStart: async ({ scenario = 'open_wasteland', difficulty = 'standard', protagonist, portraitUrl }) => {
+            const effectiveScenario = String(scenario || 'open_wasteland');
             const seed = `surv_${Date.now().toString(36)}`;
             const startOp = {
                 v: 1,
                 op: 'start',
-                scenario,
+                scenario: effectiveScenario,
                 difficulty,
                 seed,
                 prologue: true,
-                protagonist,
+                protagonist: sanitizeProtagonistForStartOp(protagonist),
             };
-            const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
+            const scenNames = { open_wasteland: '开放式废土序章', shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
             const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
-            const openingPrompt = `【开局主角档案与起始状态】姓名：${protagonist.name}｜出身：${protagonist.occupation}（${protagonist.trait || ''}）｜外貌体态：${protagonist.appearance}${protagonist.bio ? `｜背景：${protagonist.bio}` : ''}｜开局方案：${scenNames[scenario] || scenario}（${diffNames[difficulty] || difficulty}）。\n【重要开局约束】当前只有主角「${protagonist.name}」独自 1 人在废土求生，尚未遇见任何同伴，也尚未建立任何据点（严禁凭空假设身边已有同伴或已有现成营地）。\n灰烬降临后的第 1 天清晨，随身求生系统已启动，我独自清点随身初始物资，在废墟与旧国道周边踏出第一步：一边搜寻其他幸存者尝试结伴同行（结伴入队时文末输出 [surv:companion|姓名|职业身份|外貌简述]），一边寻找第一处可立足建立避难所根据地的地点（选定根据地时文末输出 [surv:camp-establish|据点名|地貌特征|初期补给]）。`;
+            const specLine = Array.isArray(protagonist?.specialties) && protagonist.specialties.length
+                ? `｜擅长项：${protagonist.specialties.map((sp) => `${sp.name}(${sp.bonusLabel || ''})`).join('、')}`
+                : '';
+            const openingPrompt = `【开局主角档案与起始状态】姓名：${protagonist.name}｜出身：${protagonist.occupation}（${protagonist.trait || ''}）${specLine}｜外貌体态：${protagonist.appearance}${protagonist.bio ? `｜背景：${protagonist.bio}` : ''}｜开局方案：${scenNames[effectiveScenario] || effectiveScenario}（${diffNames[difficulty] || difficulty}）。\n【重要开局约束】当前只有主角「${protagonist.name}」独自 1 人携带有限随身口粮（4/4份）步入废土，尚未遇见任何同伴，也尚未建立任何据点（无固定预设营地，严禁凭空假设身边已有同伴或已有现成营地；每回合推进都会消耗随身口粮并积累饥饿感）。\n灰烬降临后的第 1 天清晨，随身求生系统已启动，我独自清点随身口粮与初始装备，在废墟与旧国道周边踏出第一步：一边搜寻其他幸存者尝试结伴同行（结伴入队时文末输出 [surv:companion|姓名|职业身份|外貌简述]），一边勘察周边地貌寻找第一处可立足建立避难所根据地的地点（选定根据地时自然描写具体地貌特征并在文末输出 [surv:camp-establish|据点名|地貌特征|初期补给]）。`;
 
             // 1. 锁存主角待生成档案，立刻亮起全屏等待舞台（展示已建立的主角缝合立绘，绝不遮挡或露出原始 <start>）
             pendingProtagonist = {
-                scenario,
+                scenario: effectiveScenario,
                 difficulty,
                 protagonist,
                 portraitUrl: portraitUrl || '',
@@ -2253,6 +2464,7 @@ export function bootstrapIGS(options = {}) {
             ? publicApi.replayCampWithDrafts(opts)
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
         spriteProvider,
+        regionDirector,
         onOpenCampMain: (opts = {}) => campPanel.open({ primaryMode: true, ...opts }),
         onEnterFullscreen: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable('web', { skipTitle: true })
@@ -2288,7 +2500,14 @@ export function bootstrapIGS(options = {}) {
             try { await campPanel.refresh({ force: true }); } catch { /* ignore */ }
             return res;
         },
-        onEstablishCamp: async ({ campName, terrainNote }) => {
+        onEstablishCamp: async ({ campName, terrainNote, terrainId, terrain } = {}) => {
+            const resolvedTerrain = (terrain && typeof terrain === 'object' && terrain.terrainId)
+                ? terrain
+                : compileInitialCampTerrain({
+                    terrainId: terrainId || '',
+                    campName,
+                    terrainDesc: terrainNote || '',
+                });
             const scope = await resolveCurrentDraftScope();
             if (scope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
                 await draftsStore.enqueueOp(scope, {
@@ -2296,11 +2515,13 @@ export function bootstrapIGS(options = {}) {
                     op: 'camp-establish',
                     campName,
                     terrainNote,
-                    initialSummary: `序章寻址完成，正式在「${campName}」立桩建营。`,
+                    terrainId: resolvedTerrain.terrainId,
+                    terrain: resolvedTerrain,
+                    initialSummary: `序章寻址完成，正式在「${campName}」（${resolvedTerrain.name}）立桩建营。`,
                 }, { source: 'survival-igs-hud' });
             }
             await campPanel.refresh();
-            return { ok: true };
+            return { ok: true, terrainId: resolvedTerrain.terrainId, terrain: resolvedTerrain };
         },
         onStartCombat: (encounter) => openLocalCombatForEncounter(encounter, encounter?.kind || 'expedition'),
         onStateSynced: (view) => {
@@ -2407,10 +2628,19 @@ export function bootstrapIGS(options = {}) {
             : (sceneLoc || (unlock.unlocked ? (preview.camp?.name || '据点') : '废土荒原'));
 
         // 把核心生存指标/序章进度喂进 IGS 原生状态栏进度条，同时激活 wasteland-rust 原生底板保证清晰对比度
-        const existingMetrics = Array.isArray(next.metrics) ? next.metrics.slice() : [];
+        // 过滤普通版数值系统无用的「压力」「积分」指标（含 metrics 与 hero.metrics）
+        if (next.hero && typeof next.hero === 'object') {
+            const filteredHeroMetrics = filterSurvivalStatusHudMetrics(next.hero.metrics);
+            next.hero = filteredHeroMetrics.length > 0
+                ? { ...next.hero, metrics: filteredHeroMetrics }
+                : null;
+        }
+        const existingMetrics = filterSurvivalStatusHudMetrics(next.metrics);
         const survMetrics = [];
         if (!unlock.unlocked) {
+            const hunger = getPrologueHungerStatus(preview);
             survMetrics.push(
+                { label: '口粮', percent: Math.round((hunger.rations / Math.max(1, hunger.maxRations)) * 100), display: `${hunger.rations}/${hunger.maxRations}份`, colorKey: hunger.rations <= 1 ? 'fear' : 'like' },
                 { label: '同伴', percent: unlock.hasCompanion ? 100 : 0, display: `${unlock.companionCount}/1`, colorKey: 'trust' },
                 { label: '根据地', percent: unlock.hasBase ? 100 : 0, display: unlock.hasBase ? '已选址' : '寻址中', colorKey: 'know' },
             );
@@ -3124,6 +3354,8 @@ export function bootstrapIGS(options = {}) {
     };
     publicApi.getLastMemoryRecall = () => lastMemoryRecallSnapshot;
     publicApi.eventDirector = campEventDirector;
+    publicApi.regionDirector = regionDirector;
+    publicApi.parseRegionClueBodyTags = parseRegionClueBodyTags;
 
     let lastObservedTurnCount = -1;
     let autoHealInFlight = false;
@@ -3251,6 +3483,38 @@ export function bootstrapIGS(options = {}) {
             .finally(() => { autoHealInFlight = false; });
     };
     let lastObservedHeadTurnId = null;
+    const processedRegionClueTurnKeys = new Set();
+
+    async function ingestPublishedRegionClueTags(snap) {
+        if (state.destroyed || !snap || snap.ok !== true || !Array.isArray(snap.turns) || !snap.turns.length) return 0;
+        const latestTurn = snap.turns[snap.turns.length - 1];
+        if (!latestTurn || !latestTurn.turnId || !latestTurn.body) return 0;
+        const turnKey = `${snap.sessionId || ''}|${snap.branchId || ''}|${latestTurn.turnId}`;
+        if (processedRegionClueTurnKeys.has(turnKey)) return 0;
+        if (!/\[surv:region-clue\|/i.test(String(latestTurn.body))) return 0;
+        processedRegionClueTurnKeys.add(turnKey);
+
+        const loaded = resolveActiveSurvivalConfig();
+        const cfg = loaded?.ok && loaded.config ? loaded.config : {};
+        const liveState = readCachedSurvivalPreview()
+            || (loaded?.ok && loaded.config ? replayJournal(snap.turns, loaded.config, { sessionId: snap.sessionId || 'session' }) : null);
+        const ops = parseRegionClueBodyTags(latestTurn.body, { state: liveState, config: cfg });
+        if (!ops.length || !draftsStore || typeof draftsStore.enqueueOp !== 'function') return 0;
+
+        const scope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
+        let added = 0;
+        for (const op of ops) {
+            const enq = await draftsStore.enqueueOp(scope, op, { source: 'body-region-clue' }).catch(() => null);
+            if (enq && enq.ok !== false) added += 1;
+        }
+        if (added > 0) {
+            void campPanel?.refresh?.().catch(() => {});
+            void expeditionPanel?.refresh?.().catch(() => {});
+            void survivalIgsHud?.refresh?.().catch(() => {});
+        }
+        return added;
+    }
+
     ensureZeroLayerInputTransformRegistered();
     const offLogicalSource = logicalSource.subscribe((ev) => {
         if (!state.destroyed) {
@@ -3268,6 +3532,7 @@ export function bootstrapIGS(options = {}) {
                 }
                 void reconcileNativePackedBatches(snap).catch(() => {});
                 void combatOutbox.acknowledgePublishedReports?.(snap.turns).catch(() => {});
+                void ingestPublishedRegionClueTags(snap).catch(() => {});
                 if (lastObservedTurnCount >= 0 && count > lastObservedTurnCount && !pendingProtagonist) {
                     const ov = globalObject?.document?.getElementById?.('igs-overlay');
                     const isEmbedded = Boolean(ov && (ov.classList?.contains?.('igs-mode-embedded') || ov.classList?.contains?.('igs-embedded-overlay')));
@@ -3824,9 +4089,13 @@ export function bootstrapIGS(options = {}) {
         // 避免开局误触后台「正在生成数值: 营长」及 stats-generation-record-conflict 提示条；
         // 若用户在生存版设置页显式开启（_survivalManual:true），仍尊重用户选择。
         const rawStats = bridge.stats && typeof bridge.stats === 'object' ? bridge.stats : {};
+        const rawStatsBars = rawStats.bars && typeof rawStats.bars === 'object' ? rawStats.bars : {};
         bridge.stats = {
             ...rawStats,
             enabled: rawStats._survivalManual === true && rawStats.enabled === true,
+            bars: rawStats._survivalManual === true
+                ? rawStatsBars
+                : { ...rawStatsBars, stress: false, money: false },
         };
         return {
             version: app.version,
@@ -4040,7 +4309,11 @@ export function bootstrapIGS(options = {}) {
         const combatRuleSegment = combatRule
             ? { id: 'igs-combat-rule', position: combatPlace ? combatPlace.position : 'system', depth: combatPlace ? combatPlace.depth : 0, content: combatRule, keys: ['combat'] }
             : null;
-        const segments = [...(grammar.segments || []), combatRuleSegment, ...combatPrompt.segments, activeMemoryRecallSegment].filter(Boolean);
+        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(
+            readCachedSurvivalPreview(),
+            resolveActiveSurvivalConfig()?.config || {},
+        );
+        const segments = [...(grammar.segments || []), combatRuleSegment, ...combatPrompt.segments, survivalWorldSegment, activeMemoryRecallSegment].filter(Boolean);
         return promptInjector.inject(grammar.system, { placement, depth0Content, segments });
     }
 
@@ -4083,7 +4356,11 @@ export function bootstrapIGS(options = {}) {
             return { ok: true, reason: 'scene-assets-disabled' };
         }
         const depth0Content = split ? [DEPTH0_REMINDER, metaDigestRule].filter(Boolean).join('\n\n') : '';
-        const legacySegments = [...combatSegments, activeMemoryRecallSegment].filter(Boolean);
+        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(
+            readCachedSurvivalPreview(),
+            resolveActiveSurvivalConfig()?.config || {},
+        );
+        const legacySegments = [...combatSegments, survivalWorldSegment, activeMemoryRecallSegment].filter(Boolean);
         return promptInjector.inject(rules.join('\n\n'), legacySegments.length ? { placement, depth0Content, segments: legacySegments } : { placement, depth0Content });
     }
 

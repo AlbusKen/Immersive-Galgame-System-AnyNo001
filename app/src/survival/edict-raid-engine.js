@@ -13,7 +13,7 @@ export const CAMP_EDICTS = Object.freeze({
         id: 'none',
         name: '常规作息',
         shortLabel: '常规',
-        description: '维持常规排班，无士气与工效修正。',
+        description: '维持常规排班（在岗体精 -10/-8，低体精 ≤15 自动撤岗休养 1 天），无士气与工效修正。',
         workEffDelta: 0,
         buildPowerBonus: 0,
         dailyMoraleDelta: 0,
@@ -22,7 +22,7 @@ export const CAMP_EDICTS = Object.freeze({
         id: 'overtime',
         name: '战时加班令',
         shortLabel: '加班令',
-        description: '以士气换效率：生产效率 +25%，施工建造力 +0.35/人，每日士气 -3。',
+        description: '以士气换效率：生产效率 +25%，施工建造力 +0.35/人，每日士气 -3，在岗体精消耗加重（-22/-18）且关闭自动调休保护。',
         workEffDelta: 0.25,
         buildPowerBonus: 0.35,
         dailyMoraleDelta: -3,
@@ -107,12 +107,38 @@ function releaseDeadMemberAssignments(camp, survivorId) {
     }
 }
 
-export function applyWoundToMember(state, survivorId, amount, reason = 'raid') {
+const AUTO_RAID_PROTAGONIST_CRITICAL_THRESHOLD = 85;
+const AUTO_RAID_MEMBER_HEALTHY_THRESHOLD = 70;
+const AUTO_RAID_NON_LETHAL_CAP = 82;
+const AUTO_RAID_PROBE_STRENGTH_MAX = 35;
+
+function computeAutoRaidInjuryCap(surv, { strength = 0, isHardcore = false } = {}) {
+    if (!surv) return null;
+    const before = Math.max(0, Number(surv.injury) || 0);
+    const isProtagonist = surv.id === 'lead' || Boolean(surv.isProtagonist);
+    if (isProtagonist) {
+        // 非濒危主角防秒杀保护：伤势 < 85 时钳位至危急警告态（<= 82），仅原本已濒危（>= 85）才允许阵亡
+        return before < AUTO_RAID_PROTAGONIST_CRITICAL_THRESHOLD ? AUTO_RAID_NON_LETHAL_CAP : null;
+    }
+    // 次级试探袭击（strength <= 35 或非硬核模式）下，原本未重伤（< 70）的守卫也不被单次自动结算直接秒杀
+    if ((Number(strength) <= AUTO_RAID_PROBE_STRENGTH_MAX || !isHardcore) && before < AUTO_RAID_MEMBER_HEALTHY_THRESHOLD) {
+        return AUTO_RAID_NON_LETHAL_CAP;
+    }
+    return null;
+}
+
+export function applyWoundToMember(state, survivorId, amount, reason = 'raid', options = {}) {
     const surv = state?.survivors?.byId?.[survivorId];
     if (!surv || surv.status !== 'member') return null;
     const add = Math.max(0, Math.round(Number(amount) || 0));
     if (add <= 0) return null;
-    surv.injury = Math.min(100, (Number(surv.injury) || 0) + add);
+    const before = Math.max(0, Number(surv.injury) || 0);
+    const rawNext = Math.min(100, before + add);
+    const rawCap = Number(options?.maxInjuryCap);
+    const hasCap = Number.isFinite(rawCap) && rawCap >= 0 && rawCap < 100;
+    const clampedByProtection = hasCap && rawNext > rawCap;
+    surv.injury = clampedByProtection ? Math.min(rawCap, rawNext) : rawNext;
+    const actualAdded = clampedByProtection ? Math.max(0, surv.injury - before) : add;
     const died = surv.injury >= 100;
     if (died) {
         surv.status = 'dead';
@@ -123,8 +149,12 @@ export function applyWoundToMember(state, survivorId, amount, reason = 'raid') {
     return {
         survivorId,
         name: surv.name || survivorId,
-        added: add,
+        isProtagonist: surv.id === 'lead' || Boolean(surv.isProtagonist),
+        before,
+        added: actualAdded,
+        rawAdded: add,
         total: surv.injury,
+        clampedByProtection,
         died,
         reason,
     };
@@ -300,6 +330,8 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
     if (state.camp && weaken > 0) state.camp.nextRaidWeaken = 0;
     const rng = createSeededRng(`${sessionId}|raid-settle|${raid.day}|${raid.id}`);
     const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const difficulty = String(state?.startConfig?.difficulty || state?.camp?.difficulty || 'standard').trim().toLowerCase();
+    const isHardcore = difficulty === 'hardcore';
 
     let moraleDelta = 0;
     let deltaPlan = {};
@@ -314,7 +346,8 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
         deltaPlan = { wood: -4, scrap: -3 };
         if (members.length > 0) {
             const victim = members[rng.int(0, members.length - 1)];
-            const w = applyWoundToMember(state, victim.id, 14, `raid:${raid.id}`);
+            const maxInjuryCap = computeAutoRaidInjuryCap(victim, { strength, isHardcore });
+            const w = applyWoundToMember(state, victim.id, 14, `raid:${raid.id}`, maxInjuryCap !== null ? { maxInjuryCap } : {});
             if (w) {
                 wounds.push(w);
                 if (w.died) deaths.push(w.survivorId);
@@ -336,7 +369,8 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
                 const idx = rng.int(0, shuffled.length - 1);
                 const victim = shuffled.splice(idx, 1)[0];
                 const dmg = rng.int(22, 34);
-                const w = applyWoundToMember(state, victim.id, dmg, `raid:${raid.id}`);
+                const maxInjuryCap = computeAutoRaidInjuryCap(victim, { strength, isHardcore });
+                const w = applyWoundToMember(state, victim.id, dmg, `raid:${raid.id}`, maxInjuryCap !== null ? { maxInjuryCap } : {});
                 if (w) {
                     wounds.push(w);
                     if (w.died) deaths.push(w.survivorId);
@@ -361,7 +395,6 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
     raid.wounds = wounds;
     raid.deaths = deaths;
 
-    const summaryLine = `第 ${raid.day} 天袭击「${raid.title}」防线结算：${outcomeLabel}（防御 ${defense} vs 威胁 ${strength}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）。`;
     const resLabelMap = {
         food: '食物',
         water: '净水',
@@ -377,13 +410,39 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
         .filter(([, v]) => Number(v) !== 0)
         .map(([k, v]) => `${resLabelMap[k] || k}${v > 0 ? `+${v}` : v}`);
     if (moraleDelta) deltaBits.push(`士气${moraleDelta > 0 ? `+${moraleDelta}` : moraleDelta}`);
+
+    const lossBits = Object.entries(resourceDeltas || {})
+        .filter(([, v]) => Number(v) < 0)
+        .map(([k, v]) => `${resLabelMap[k] || k}${v}`);
+    const livingWounds = wounds.filter((w) => w && !w.died);
+    const woundNotes = livingWounds.map((w) => {
+        const subject = w.isProtagonist ? `主角${w.name}` : `守卫${w.name}`;
+        const severe = w.clampedByProtection || w.total >= 70;
+        return severe ? `${subject}重伤告急（伤势 ${w.total}%）` : `${subject}负伤（伤势 ${w.total}%）`;
+    });
+    const consequenceParts = [];
+    if (outcome === 'breached' && lossBits.length > 0) {
+        consequenceParts.push(`物资失窃（${lossBits.join('、')}）`);
+    } else if (outcome === 'contested' && lossBits.length > 0) {
+        consequenceParts.push(`防线损耗（${lossBits.join('、')}）`);
+    }
+    if (woundNotes.length > 0) {
+        consequenceParts.push(woundNotes.join('、'));
+    }
+    const needsUrgentAdvice = outcome === 'breached' || livingWounds.some((w) => w.clampedByProtection || w.total >= 70);
+    if (needsUrgentAdvice) {
+        consequenceParts.push('请尽快救治伤员并修筑防线');
+    }
+    const consequenceSuffix = consequenceParts.length > 0 ? `；${consequenceParts.join('，')}` : '';
+
+    const summaryLine = `第 ${raid.day} 天袭击「${raid.title}」防线结算：${outcomeLabel}（防御 ${defense} vs 威胁 ${strength}${deaths.length ? `，阵亡 ${deaths.length} 人` : ''}）${consequenceSuffix}。`;
     appendChronicleEntry(state, {
         id: `chr_raid_${raid.id}`,
         kind: 'event',
         day: raid.day,
         title: `第${raid.day}天·${raid.title}（${outcomeLabel}）`,
         overview: `营地依托防线迎击「${raid.title}」，最终${outcomeLabel}。`,
-        details: `防线强度 ${defense} 对抗来袭威胁 ${strength}，${wounds.length ? `守卫中 ${wounds.length} 人挂彩` : '全员守住阵地'}${deaths.length ? `，${deaths.length} 人阵亡` : ''}。`,
+        details: `防线强度 ${defense} 对抗来袭威胁 ${strength}，${wounds.length ? `守卫中 ${wounds.length} 人挂彩` : '全员守住阵地'}${woundNotes.length ? `（${woundNotes.join('、')}）` : ''}${deaths.length ? `，${deaths.length} 人阵亡` : ''}${outcome === 'breached' ? '；部分物资失窃，亟需救治伤员并修筑防线' : ''}。`,
         impact: deltaBits.join('、') || '局势已定',
         location: state.camp?.name || '据点防线',
         outcome,

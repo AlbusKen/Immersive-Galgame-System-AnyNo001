@@ -381,7 +381,7 @@ export function previewThreatAutoDefense(state, config, threat = null) {
 }
 
 // 3. 为真实 IGS 卡牌战斗引擎构建战前筹码包（接入 survival-combat-session.js）
-export function buildCombatTacticalPackage(threat, camp) {
+export function buildCombatTacticalPackage(threat, camp, options = {}) {
     if (!threat) return null;
     const readiness = evaluateThreatReadiness(threat, camp);
     const matched = new Set(readiness.matchedPreps);
@@ -394,6 +394,15 @@ export function buildCombatTacticalPackage(threat, camp) {
     let enemyCountDelta = 0;
     let startEnergyDelta = 0;
     let extraDraw = 0;
+
+    const dayCandidates = [options?.day, camp?.day, camp?.currentDay, threat?.arrivalDay];
+    const effectiveDay = dayCandidates
+        .map((v) => Number(v))
+        .find((n) => Number.isFinite(n) && n > 0) ?? null;
+    const difficulty = String(
+        options?.difficulty ?? camp?.difficulty ?? camp?.startConfig?.difficulty ?? threat?.difficulty ?? '',
+    ).trim().toLowerCase();
+    const isEarlyTutorialAmbush = effectiveDay !== null && effectiveDay <= 6 && difficulty !== 'hardcore';
 
     if (readiness.advantageMode === 'advantage') {
         if (matched.has('flame_barrels')) {
@@ -439,18 +448,31 @@ export function buildCombatTacticalPackage(threat, camp) {
             });
         }
     } else if (readiness.advantageMode === 'disadvantage') {
-        // 一无所知大劣势：敌方伏击先手狂暴 + 主角首回合 -1 费 + 易伤 + 硬塞干扰废牌！
-        startEnergyDelta = -1;
-        enemyStartStatuses.strength = 2;
-        enemyStartStatuses.block = 10;
-        playerStartStatuses.vulnerable = 2;
-        if (threat.archetype === 'zombie_horde') {
-            enemyCountDelta = 1;
-            hazardCurseCards.push({ ...AMBUSH_HAZARD_CARDS.acid_fog }, { ...AMBUSH_HAZARD_CARDS.acid_fog });
-        } else if (threat.archetype === 'mutant_beasts' || threat.archetype === 'raider_ambush') {
-            hazardCurseCards.push({ ...AMBUSH_HAZARD_CARDS.pitch_dark }, { ...AMBUSH_HAZARD_CARDS.pitch_dark });
+        if (isEarlyTutorialAmbush) {
+            // 前 6 天非硬核首波威胁教学预警降压：不扣能量、易伤 1、格挡 6、无 +2 力量、不额外加怪、至多 1 张干扰牌
+            startEnergyDelta = 0;
+            enemyStartStatuses.block = 6;
+            playerStartStatuses.vulnerable = 1;
+            enemyCountDelta = 0;
+            if (threat.archetype === 'mutant_beasts' || threat.archetype === 'raider_ambush') {
+                hazardCurseCards.push({ ...AMBUSH_HAZARD_CARDS.pitch_dark });
+            } else {
+                hazardCurseCards.push({ ...AMBUSH_HAZARD_CARDS.acid_fog });
+            }
         } else {
-            hazardCurseCards.push({ ...AMBUSH_HAZARD_CARDS.acid_fog });
+            // 一无所知大劣势：敌方伏击先手狂暴 + 主角首回合 -1 费 + 易伤 + 硬塞干扰废牌！
+            startEnergyDelta = -1;
+            enemyStartStatuses.strength = 2;
+            enemyStartStatuses.block = 10;
+            playerStartStatuses.vulnerable = 2;
+            if (threat.archetype === 'zombie_horde') {
+                enemyCountDelta = 1;
+                hazardCurseCards.push({ ...AMBUSH_HAZARD_CARDS.acid_fog }, { ...AMBUSH_HAZARD_CARDS.acid_fog });
+            } else if (threat.archetype === 'mutant_beasts' || threat.archetype === 'raider_ambush') {
+                hazardCurseCards.push({ ...AMBUSH_HAZARD_CARDS.pitch_dark }, { ...AMBUSH_HAZARD_CARDS.pitch_dark });
+            } else {
+                hazardCurseCards.push({ ...AMBUSH_HAZARD_CARDS.acid_fog });
+            }
         }
     }
 
@@ -460,10 +482,13 @@ export function buildCombatTacticalPackage(threat, camp) {
         archetype: threat.archetype,
         readiness,
         mode: readiness.advantageMode,
+        tutorialGrace: readiness.advantageMode === 'disadvantage' && isEarlyTutorialAmbush,
         bannerTitle: readiness.advantageMode === 'advantage'
             ? `【天罗地网·优势开局】${threat.title}`
             : (readiness.advantageMode === 'disadvantage'
-                ? `【措手不及·伏击大劣势】${threat.title}`
+                ? (isEarlyTutorialAmbush
+                    ? `【首波遇袭·预警迎敌】${threat.title}`
+                    : `【措手不及·伏击大劣势】${threat.title}`)
                 : `【正面迎敌】${threat.title}`),
         bannerDetail: readiness.summary,
         enemyCountDelta,
@@ -534,6 +559,18 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         ? active.targetLots.map((id) => camp.lots?.[id]).filter((l) => l && l.building)
         : builtOuterLots.slice(0, 2));
 
+    // R2-3：纪元 1 非硬核模式启用威胁耐久扣减缓冲（避免前中期一波威胁把全部民生设施打瘫停机）
+    const rawEra = Number(state?.tech?.era ?? state?.era);
+    const isEra1 = Number.isFinite(rawEra) && rawEra > 0 ? rawEra <= 1 : day <= 11;
+    const difficulty = String(op?.difficulty || state?.startConfig?.difficulty || camp?.difficulty || 'standard').trim().toLowerCase();
+    const useEra1DurabilityGrace = isEra1 && difficulty !== 'hardcore';
+    const applyLotDurabilityLoss = (lot, loss, floor) => {
+        const curDur = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
+        const nextDur = curDur <= floor ? curDur : Math.max(floor, curDur - loss);
+        lot.durability = nextDur;
+        damagedLots.push({ lotId: lot.id, label: lot.label, loss, durability: nextDur });
+    };
+
     if (checkResult.tier === 'perfect_counter') {
         moraleDelta = 6;
         const bonus = active.archetype === 'acid_rain'
@@ -553,22 +590,25 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     } else if (checkResult.tier === 'clean_hold') {
         moraleDelta = 2;
         if (targetLots[0]) {
-            targetLots[0].durability = Math.max(10, (Number(targetLots[0].durability) || 100) - 8);
-            damagedLots.push({ lotId: targetLots[0].id, label: targetLots[0].label, loss: 8, durability: targetLots[0].durability });
+            const loss = useEra1DurabilityGrace ? 6 : 8;
+            const floor = useEra1DurabilityGrace ? 40 : 10;
+            applyLotDurabilityLoss(targetLots[0], loss, floor);
         }
     } else if (checkResult.tier === 'costly_hold') {
         moraleDelta = -3;
+        const loss = useEra1DurabilityGrace ? 14 : 22;
+        const floor = useEra1DurabilityGrace ? 35 : 10;
         for (const lot of targetLots.slice(0, 2)) {
-            lot.durability = Math.max(10, (Number(lot.durability) || 100) - 22);
-            damagedLots.push({ lotId: lot.id, label: lot.label, loss: 22, durability: lot.durability });
+            applyLotDurabilityLoss(lot, loss, floor);
         }
         applyResourceChange(camp, config, 'wood', -4);
         resourceDeltas.wood = -4;
     } else if (checkResult.tier === 'breached') {
         moraleDelta = -8;
+        const loss = useEra1DurabilityGrace ? 24 : 38;
+        const floor = useEra1DurabilityGrace ? 20 : 0;
         for (const lot of targetLots.slice(0, 2)) {
-            lot.durability = Math.max(0, (Number(lot.durability) || 100) - 38);
-            damagedLots.push({ lotId: lot.id, label: lot.label, loss: 38, durability: lot.durability });
+            applyLotDurabilityLoss(lot, loss, floor);
         }
         const lossMap = active.archetype === 'acid_rain' ? { food: -5, water: -5 } : { food: -4, wood: -5, scrap: -4 };
         for (const [k, v] of Object.entries(lossMap)) {
@@ -585,9 +625,11 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     } else {
         // catastrophic_collapse：大失败惨烈代价（建筑重损、物资大失、多人重伤）
         moraleDelta = -14;
-        for (const lot of builtOuterLots.slice(0, 3)) {
-            lot.durability = Math.max(0, (Number(lot.durability) || 100) - 52);
-            damagedLots.push({ lotId: lot.id, label: lot.label, loss: 52, durability: lot.durability });
+        const loss = useEra1DurabilityGrace ? 34 : 52;
+        const floor = useEra1DurabilityGrace ? 15 : 0;
+        const maxDamagedLots = useEra1DurabilityGrace ? 2 : 3;
+        for (const lot of builtOuterLots.slice(0, maxDamagedLots)) {
+            applyLotDurabilityLoss(lot, loss, floor);
         }
         const lossMap = { food: -7, water: -6, wood: -6, scrap: -5 };
         for (const [k, v] of Object.entries(lossMap)) {

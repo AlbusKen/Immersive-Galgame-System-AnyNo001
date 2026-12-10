@@ -204,8 +204,11 @@ test('P0-3 & Directive-2: male companion infers masc base and fixed sprite detai
 
     const lead = state.survivors.byId.lead;
     assert.ok(lead.spriteDesc && lead.spriteDesc.length > 8, 'protagonist must have spriteDesc');
-    assert.ok(lead.appearance.includes(lead.spriteDesc), 'protagonist appearance must embed fixed spriteDesc');
-    // 幂等防重复校验：即使多次刷新或经历旧存档 recipe-edit，也不得叠加两段立绘外貌前缀
+    assert.equal(lead.spriteAppearance, lead.spriteDesc, 'P0-5: spriteAppearance must equal spriteDesc');
+    assert.ok(lead.narrativeAppearance.includes('冷静干练'), 'P0-5: narrativeAppearance preserves protagonist appearance');
+    assert.ok(!lead.narrativeAppearance.includes(lead.spriteAppearance), 'P0-5: narrativeAppearance must stay separate from spriteAppearance');
+    assert.equal(lead.appearance, lead.narrativeAppearance, 'P0-5: appearance must NOT hard-concatenate spriteDesc');
+    // 幂等防重复校验：即使多次刷新或经历旧存档 recipe-edit，也不得污染叙事外貌
     const prevLeadApp = lead.appearance;
     attachFixedSpriteDescription(lead, 'wasteland-v2');
     assert.equal(lead.appearance, prevLeadApp, 'attachFixedSpriteDescription must be idempotent');
@@ -214,13 +217,15 @@ test('P0-3 & Directive-2: male companion infers masc base and fixed sprite detai
     assert.equal(companions.length, 1);
     const luo = companions[0];
     assert.ok(!luo.recipe.picks.base.startsWith('fem_'), `罗川 companion tag must not roll female base, got ${luo.recipe.picks.base}`);
-    assert.ok(luo.spriteDesc && luo.appearance.includes(luo.spriteDesc), 'companion appearance must embed fixed spriteDesc');
+    assert.ok(luo.spriteDesc && luo.spriteAppearance === luo.spriteDesc, 'companion must retain separated spriteAppearance/spriteDesc');
+    assert.equal(luo.narrativeAppearance, '满手油污、穿着耐脏工装');
     const firstDesc = luo.spriteDesc;
     const altHair = luo.recipe.picks.hair === 'short' ? 'messy' : 'short';
     luo.recipe = { ...luo.recipe, picks: { ...luo.recipe.picks, hair: altHair } };
     attachFixedSpriteDescription(luo, 'wasteland-v2');
     assert.notEqual(luo.spriteDesc, firstDesc, 'changing hair part must update spriteDesc');
-    assert.ok(!luo.appearance.includes(firstDesc), 'updating recipe must replace old spriteDesc instead of stacking two');
+    assert.equal(luo.spriteAppearance, luo.spriteDesc);
+    assert.ok(!luo.appearance.includes(firstDesc), 'updating recipe must never pollute narrative appearance');
     assert.ok(luo.appearance.includes('满手油污'), 'raw narrative appearance must be preserved');
 
     const brief = formatCampBrief(state, cfg, 900);
@@ -234,7 +239,7 @@ test('P0-3 & Directive-2: male companion infers masc base and fixed sprite detai
         clock: state.clock,
         config: cfg,
     });
-    assert.ok(deepPrompt.includes(luo.spriteDesc.slice(0, 8)), 'deep interaction prompt must include fixed sprite appearance');
+    assert.ok(deepPrompt.includes('满手油污'), 'deep interaction prompt must include companion narrative appearance');
 
     const departPrompt = buildLedExpeditionDepartPrompt({
         expedition: { expId: 'exp_1', destName: '旧诊所', squad: ['lead', luo.id], durationDays: 1 },
@@ -243,7 +248,7 @@ test('P0-3 & Directive-2: male companion infers masc base and fixed sprite detai
         camp: state.camp,
         clock: state.clock,
     });
-    assert.ok(departPrompt.includes(luo.spriteDesc.slice(0, 8)), 'led expedition prompt must include fixed sprite appearance');
+    assert.ok(departPrompt.includes('满手油污'), 'led expedition prompt must include companion narrative appearance');
 
     const cmdPrompt = buildLedExpeditionCommandPrompt({
         expedition: { expId: 'exp_1', destName: '旧诊所', squad: ['lead', luo.id] },
@@ -365,7 +370,7 @@ test('P2-2: Day 1 ambient chatter never mentions 昨晚 / 昨夜', () => {
     }
 });
 
-test('A+B Survivor Actions: treat cures combat wounds, gift grants +25% efficiency, spar boosts ability, and clinic heals wounds across days', () => {
+test('A+B Survivor Actions: post-establish companion runs persuasion check, treat cures wounds, gift grants buff, and spar boosts formal member ability', () => {
     const cfg = getConfig();
     const t1 = {
         turnId: 't-1',
@@ -382,9 +387,20 @@ test('A+B Survivor Actions: treat cures combat wounds, gift grants +25% efficien
     const s1 = replayJournal([t1], cfg, { sessionId: 'sess-ab' });
     const luo = Object.values(s1.survivors.byId).find((s) => s.name === '罗川');
     assert.ok(luo, 'companion 罗川 should exist');
+    // 建营后正文 [surv:companion|...] 必须经过魅力/口才交涉检定（而非无条件直招）
+    assert.ok(luo.lastPersuasionCheck && typeof luo.lastPersuasionCheck.dc === 'number', 'post-establishment companion tag must run persuasion check');
+    assert.ok(['member', 'wild'].includes(luo.status), 'companion becomes member on pass or wild visitor on fail');
+
+    // 使用正式成员（若罗川已过检定入队则用罗川，否则使用既有正式成员 m1）执行包扎/配给/切磋验证
+    const targetMember = luo.status === 'member'
+        ? luo
+        : Object.values(s1.survivors.byId).find((s) => s && s.id !== 'lead' && s.status === 'member');
+    assert.ok(targetMember && targetMember.status === 'member', 'must have a formal camp member for treat/gift/spar verification');
+
     const medBefore = s1.camp.resources.meds;
     const foodBefore = s1.camp.resources.food;
-    const sumAbBefore = ['str', 'con', 'dex', 'wis', 'int'].reduce((acc, k) => acc + (luo.abilities[k] || 10), 0);
+    const favorBefore = Number(targetMember.dims?.好感) || 0;
+    const sumAbBefore = ['str', 'con', 'dex', 'wis', 'int'].reduce((acc, k) => acc + (targetMember.abilities[k] || 10), 0);
 
     // 模拟一次战伤后再执行：包扎疗伤(treat) + 额外配给(gift) + 联合特训(spar)
     const t2 = {
@@ -394,21 +410,21 @@ test('A+B Survivor Actions: treat cures combat wounds, gift grants +25% efficien
         input: formatTurnBlock({
             batchId: 'b-ab-2',
             ops: [
-                { v: 1, op: 'combat-report', combatId: 'c-ab', reportId: 'r-ab', outcome: 'victory', used: [], wounds: [{ survivorId: luo.id, label: '轻度负伤', severity: 'minor' }], growth: {} },
-                { v: 1, op: 'survivor-action', survivorId: luo.id, action: 'treat' },
-                { v: 1, op: 'survivor-action', survivorId: luo.id, action: 'gift', resource: 'food' },
-                { v: 1, op: 'survivor-action', survivorId: luo.id, action: 'spar' },
+                { v: 1, op: 'combat-report', combatId: 'c-ab', reportId: 'r-ab', outcome: 'victory', used: [], wounds: [{ survivorId: targetMember.id, label: '轻度负伤', severity: 'minor' }], growth: {} },
+                { v: 1, op: 'survivor-action', survivorId: targetMember.id, action: 'treat' },
+                { v: 1, op: 'survivor-action', survivorId: targetMember.id, action: 'gift', resource: 'food' },
+                { v: 1, op: 'survivor-action', survivorId: targetMember.id, action: 'spar' },
             ],
         }).block,
         body: '完成营地整备。',
     };
     const s2 = replayJournal([t1, t2], cfg, { sessionId: 'sess-ab' });
-    const luo2 = s2.survivors.byId[luo.id];
-    assert.equal(luo2.wounds.length, 0, 'treat action must cure combat wound');
+    const memberAfter = s2.survivors.byId[targetMember.id];
+    assert.equal(memberAfter.wounds.length, 0, 'treat action must cure combat wound');
     assert.equal(s2.camp.resources.meds, medBefore - 1, 'treat must spend 1 meds');
     assert.equal(s2.camp.resources.food, foodBefore - 1, 'gift must spend 1 food');
-    assert.ok(luo2.motivatedUntilDay >= 2, 'gift must grant motivatedUntilDay buff');
-    const sumAbAfter = ['str', 'con', 'dex', 'wis', 'int'].reduce((acc, k) => acc + (luo2.abilities[k] || 10), 0);
+    assert.ok(memberAfter.motivatedUntilDay >= 2, 'gift must grant motivatedUntilDay buff');
+    const sumAbAfter = ['str', 'con', 'dex', 'wis', 'int'].reduce((acc, k) => acc + (memberAfter.abilities[k] || 10), 0);
     assert.equal(sumAbAfter, sumAbBefore + 1, 'spar must permanently raise one ability by +1');
-    assert.ok(luo2.dims.好感 >= 12, `treat(+4)+gift(+5)+spar(+3) must raise favor, got ${luo2.dims.好感}`);
+    assert.ok(memberAfter.dims.好感 >= favorBefore + 12, `treat(+4)+gift(+5)+spar(+3) must raise favor by >=12, got ${memberAfter.dims.好感} (before ${favorBefore})`);
 });

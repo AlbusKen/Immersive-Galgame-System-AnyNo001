@@ -93,6 +93,8 @@ test('T25: classifyShortageKind and defaultSettleInjury distinguish water-only, 
 test('T26: members who die during day settlement (burnout or shortage) are removed from exhaustedNames and briefLines', () => {
     const cfg = getConfig();
     const state = makeBaseState(cfg);
+    // 常规排班已启用低体精自动调休（方案 A），过劳致死场景需显式切至战时加班排班
+    state.camp.activeEdict = 'overtime';
     // s1 体力精力归零且重伤 90%，本轮会因过劳直接阵亡；lead 仅体力归零且无伤，存活并保持透支
     state.camp.assignments = { s1: 'lot-1a', lead: 'lot-1b' };
     state.survivors.byId.s1.stamina = 0;

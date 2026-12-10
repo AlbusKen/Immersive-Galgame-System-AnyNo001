@@ -4,7 +4,7 @@
 // - 严禁导入 visual / host / core。
 
 import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
-import { resolveCampResourceId } from './survivor-engine.js';
+import { assignPersonalQuest, evaluateRecruitPersuasionCheck, resolveCampResourceId } from './survivor-engine.js';
 import { spawnWastelandVisitor } from './expedition-planner.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
@@ -32,12 +32,83 @@ function createPrng(seedText) {
     };
 }
 
+export const DEFAULT_EVENT_COOLDOWN_DAYS = 6;
+
 export function createInitialEventsState() {
     return {
         byId: {},
         spawnedDays: [],
+        triggeredHistory: {},
+        onceTriggeredIds: [],
         ops: [],
     };
+}
+
+export function ensureEventsHistoryState(state) {
+    if (!state.events) state.events = createInitialEventsState();
+    if (!state.events.triggeredHistory || typeof state.events.triggeredHistory !== 'object') {
+        state.events.triggeredHistory = {};
+    }
+    if (!Array.isArray(state.events.onceTriggeredIds)) {
+        state.events.onceTriggeredIds = Array.isArray(state.events.uniqueTriggeredIds)
+            ? state.events.uniqueTriggeredIds.slice()
+            : [];
+    }
+    return state.events;
+}
+
+export function buildEventDedupeKeys(spec = {}) {
+    const keys = [];
+    const code = String(spec.code || spec.templateId || '').trim();
+    const kind = String(spec.kind || '').trim();
+    const npcKey = String(spec.npcId || spec.npcName || '').trim();
+    const titleKey = String(spec.title || spec.badgeLabel || '').trim();
+
+    if (code && code !== 'ai_director') {
+        keys.push(`tpl:${code}`);
+        if (npcKey) keys.push(`tpl:${code}:${npcKey}`);
+    }
+    if (kind === 'npc_visit' && npcKey) {
+        keys.push(`npc_visit:${npcKey}`);
+    }
+    if ((!code || code === 'ai_director') && titleKey) {
+        keys.push(`title:${titleKey}`);
+    }
+    return Array.from(new Set(keys));
+}
+
+export function checkEventCooldown(state, spec = {}, targetDay = 1) {
+    const events = ensureEventsHistoryState(state);
+    const day = Math.max(1, Number(targetDay) || 1);
+    const onceId = String(spec.onceId || spec.uniqueId || spec.code || spec.templateId || spec.eventId || spec.title || '').trim();
+    if (spec.onceOnly === true && onceId && events.onceTriggeredIds.includes(onceId)) {
+        return { blocked: true, reason: 'event-once-only', onceId };
+    }
+    const rawCd = Number(spec.cooldownDays);
+    const cooldownDays = Number.isFinite(rawCd) && rawCd >= 0 ? rawCd : DEFAULT_EVENT_COOLDOWN_DAYS;
+    if (cooldownDays > 0) {
+        for (const key of buildEventDedupeKeys(spec)) {
+            const lastDay = Number(events.triggeredHistory[key]);
+            if (Number.isFinite(lastDay) && (day - lastDay) < cooldownDays) {
+                return { blocked: true, reason: 'event-cooldown', key, lastDay, cooldownDays };
+            }
+        }
+    }
+    return { blocked: false, reason: null };
+}
+
+export function recordEventTriggeredHistory(state, record = {}, targetDay = 1) {
+    const events = ensureEventsHistoryState(state);
+    const day = Math.max(1, Number(targetDay) || Number(record.day) || 1);
+    for (const key of buildEventDedupeKeys(record)) {
+        events.triggeredHistory[key] = day;
+    }
+    if (record.onceOnly === true) {
+        const onceId = String(record.onceId || record.uniqueId || record.code || record.templateId || record.id || record.title || '').trim();
+        if (onceId && !events.onceTriggeredIds.includes(onceId)) {
+            events.onceTriggeredIds.push(onceId);
+        }
+    }
 }
 
 const URGENT_TEMPLATES = Object.freeze([
@@ -615,9 +686,68 @@ const ANOMALY_TEMPLATES = Object.freeze([
     },
 ]);
 
+export function shouldEventAutoPopup(kind) {
+    return kind === 'urgent' || kind === 'crisis';
+}
+
+const EARLY_RECRUIT_TEMPLATE = Object.freeze({
+    code: 'early_direct_recruit',
+    onceOnly: true,
+    kind: 'urgent',
+    badgeLabel: '流民求助',
+    title: '铁门外有逃难幸存者叩门求助',
+    summary: '一名精疲力竭的流浪幸存者避开尸群逃到营地外围，恳求一顿口粮与落脚处，但神色间仍带着几分戒备。',
+    anchorType: 'coord',
+    anchorId: 'south-gate',
+    xPct: 46,
+    yPct: 78,
+    onIgnore: { morale: -2, note: '门外的逃难者等了许久只得另寻去处，营地错失了一名帮手。' },
+    choices: [
+        {
+            id: 'welcome_recruit',
+            label: '开门分粮并诚意游说入营',
+            desc: '口粮 -1 → 魅力/口才检定（口粮诚意 +2），通过正式入队，未过转在野访客留待再招，士气 +4',
+            outcomeText: '你拉开门闩递上热汤干粮，诚恳说明据点规矩与前景，对方卸下戒心郑重拍了拍胸口，整理行囊成为营地正式一员。',
+            cost: { food: 1 },
+            effects: {
+                morale: 4,
+                persuasionRecruit: {
+                    initialFavor: 24,
+                    offerBonus: 2,
+                    extraOffer: { food: 1 },
+                    sourceNote: '早期叩门救助游说',
+                },
+            },
+        },
+        {
+            id: 'welcome_shelter',
+            label: '敞开营门倾诚游说收留',
+            desc: '零消耗 → 魅力/口才检定，通过正式入队，未过转在野访客留待再招，士气 +2',
+            outcomeText: '哪怕仓里并不宽裕，你还是敞开营门诚恳相邀。对方被你的气度打动，红着眼眶道谢并立刻加入营地值守。',
+            cost: {},
+            effects: {
+                morale: 2,
+                persuasionRecruit: {
+                    initialFavor: 18,
+                    offerBonus: 0,
+                    sourceNote: '早期敞门游说收留',
+                },
+            },
+        },
+        {
+            id: 'turn_away',
+            label: '物资吃紧暂拒入营',
+            desc: '零消耗 → 维持当前编制，士气 -2',
+            outcomeText: '你隔着铁门委婉回绝，对方沉默片刻后转身没入废墟暮色之中。',
+            cost: {},
+            effects: { morale: -2 },
+        },
+    ],
+});
+
 const ALL_TEMPLATES_BY_CODE = Object.freeze(
     Object.fromEntries(
-        [...URGENT_TEMPLATES, ...NPC_VISIT_TEMPLATES, ...ANOMALY_TEMPLATES].map((t) => [t.code, t]),
+        [EARLY_RECRUIT_TEMPLATE, ...URGENT_TEMPLATES, ...NPC_VISIT_TEMPLATES, ...ANOMALY_TEMPLATES].map((t) => [t.code, t]),
     ),
 );
 
@@ -644,10 +774,10 @@ export function listActiveSpecialEvents(state) {
     return Object.values(state?.events?.byId || {}).filter((ev) => ev && ev.status === 'active');
 }
 
-// 每日按确定性概率刷新 0~1 个特殊地图气泡事件
+// 每日按确定性概率刷新 0~1 个特殊地图气泡事件（共享跨日冷却与 onceOnly 去重校验）
 export function rollDailySpecialEvent(state, config, { sessionId = 'default', day = 1, force = false } = {}) {
     if (!state || !state.camp || state.camp.established === false) return null;
-    if (!state.events) state.events = createInitialEventsState();
+    ensureEventsHistoryState(state);
     const targetDay = Math.max(1, Number(day) || state.clock?.day || 1);
     if (state.events.spawnedDays.includes(targetDay)) return null;
     state.events.spawnedDays.push(targetDay);
@@ -657,35 +787,101 @@ export function rollDailySpecialEvent(state, config, { sessionId = 'default', da
     if (existingActive.length >= 2) return null;
 
     const rand = createPrng(`special-event|${sessionId}|day-${targetDay}`);
-    // 每天约 68% 概率触发特殊气泡；第 2 天保底刷出 1 个以便体验鲜活营地
+    // 前 2–4 天若正式成员 <=2 且尚未触发早期增员事件，优先刷出 1 次低门槛直接入营求助事件
+    const formalMemberCount = Object.values(state.survivors?.byId || {}).filter(
+        (s) => s && s.status === 'member',
+    ).length;
+    const earlyRecruitTriggered = Boolean(
+        state.events.earlyRecruitTriggered
+        || state.events.onceTriggeredIds.includes(EARLY_RECRUIT_TEMPLATE.code),
+    );
+    const earlyRecruitEligible = targetDay >= 2 && targetDay <= 4 && formalMemberCount <= 2 && !earlyRecruitTriggered;
+
+    // 常规每天 50% 概率触发特殊气泡；前 2–4 天人手不足时优先触发早期直招事件
     const roll = rand();
-    const shouldSpawn = force || targetDay === 2 || roll < 0.68;
+    const shouldSpawn = force || earlyRecruitEligible || roll < 0.50;
     if (!shouldSpawn) return null;
+
+    if (earlyRecruitEligible) {
+        const tpl = EARLY_RECRUIT_TEMPLATE;
+        const eventId = `ev_d${targetDay}_urgent_${Math.floor(rand() * 9000 + 1000)}`;
+        const record = {
+            id: eventId,
+            day: targetDay,
+            expiresDay: targetDay,
+            kind: 'urgent',
+            autoPopup: shouldEventAutoPopup('urgent'),
+            code: tpl.code,
+            onceOnly: true,
+            badgeLabel: tpl.badgeLabel,
+            title: tpl.title,
+            summary: tpl.summary,
+            anchorType: tpl.anchorType,
+            anchorId: tpl.anchorId,
+            npcId: null,
+            npcName: '',
+            xPct: tpl.xPct,
+            yPct: tpl.yPct,
+            status: 'active',
+            choices: tpl.choices.map((c) => structuredClone(c)),
+            onIgnore: {
+                morale: tpl.onIgnore.morale ?? -2,
+                resources: null,
+                note: tpl.onIgnore.note,
+            },
+        };
+        state.events.earlyRecruitTriggered = true;
+        state.events.byId[eventId] = record;
+        recordEventTriggeredHistory(state, record, targetDay);
+        return record;
+    }
+
+    const hasNonUrgentToday = Object.values(state.events.byId || {}).some(
+        (ev) => ev && Number(ev.day) === targetDay && !shouldEventAutoPopup(ev.kind),
+    );
 
     const outIds = getActiveExpeditionMemberSet(state);
     const presentNpcs = Object.values(state.survivors?.byId || {}).filter(
         (s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild') && !outIds.has(s.id),
     );
+    const eligibleNpcPairs = hasNonUrgentToday ? [] : [];
+    if (!hasNonUrgentToday) {
+        for (const npc of presentNpcs) {
+            for (const tpl of NPC_VISIT_TEMPLATES) {
+                const cd = checkEventCooldown(state, { kind: 'npc_visit', code: tpl.code, npcId: npc.id, npcName: npc.name, onceOnly: tpl.onceOnly, cooldownDays: tpl.cooldownDays }, targetDay);
+                if (!cd.blocked) eligibleNpcPairs.push({ npc, tpl });
+            }
+        }
+    }
+    const eligibleUrgent = URGENT_TEMPLATES.filter((tpl) => !checkEventCooldown(state, { kind: 'urgent', code: tpl.code, onceOnly: tpl.onceOnly, cooldownDays: tpl.cooldownDays }, targetDay).blocked);
+    const eligibleAnomaly = hasNonUrgentToday
+        ? []
+        : ANOMALY_TEMPLATES.filter((tpl) => !checkEventCooldown(state, { kind: 'anomaly', code: tpl.code, onceOnly: tpl.onceOnly, cooldownDays: tpl.cooldownDays }, targetDay).blocked);
 
     const kindRoll = rand();
     let kind = 'urgent';
-    if (presentNpcs.length > 0 && kindRoll < 0.28) kind = 'npc_visit';
-    else if (kindRoll < 0.66) kind = 'urgent';
-    else kind = 'anomaly';
+    if (eligibleNpcPairs.length > 0 && kindRoll < 0.28) kind = 'npc_visit';
+    else if (kindRoll < 0.66 && eligibleUrgent.length > 0) kind = 'urgent';
+    else if (eligibleAnomaly.length > 0) kind = 'anomaly';
+    else if (eligibleUrgent.length > 0) kind = 'urgent';
+    else if (eligibleNpcPairs.length > 0) kind = 'npc_visit';
+    else return null;
 
     const eventId = `ev_d${targetDay}_${kind}_${Math.floor(rand() * 9000 + 1000)}`;
     let record;
 
-    if (kind === 'npc_visit' && presentNpcs.length > 0) {
-        const npc = presentNpcs[Math.floor(rand() * presentNpcs.length) % presentNpcs.length];
-        const tpl = NPC_VISIT_TEMPLATES[Math.floor(rand() * NPC_VISIT_TEMPLATES.length) % NPC_VISIT_TEMPLATES.length];
+    if (kind === 'npc_visit' && eligibleNpcPairs.length > 0) {
+        const pickedPair = eligibleNpcPairs[Math.floor(rand() * eligibleNpcPairs.length) % eligibleNpcPairs.length];
+        const { npc, tpl } = pickedPair;
         const npcName = npc.name || npc.id;
         record = {
             id: eventId,
             day: targetDay,
             expiresDay: targetDay,
             kind: 'npc_visit',
+            autoPopup: shouldEventAutoPopup('npc_visit'),
             code: tpl.code,
+            onceOnly: Boolean(tpl.onceOnly),
             badgeLabel: `${npcName}${tpl.badgeSuffix}`,
             title: tpl.titleTpl.replace(/\{npc\}/g, npcName),
             summary: tpl.summaryTpl.replace(/\{npc\}/g, npcName),
@@ -704,14 +900,16 @@ export function rollDailySpecialEvent(state, config, { sessionId = 'default', da
                 note: tpl.onIgnore.noteTpl.replace(/\{npc\}/g, npcName),
             },
         };
-    } else if (kind === 'anomaly') {
-        const tpl = ANOMALY_TEMPLATES[Math.floor(rand() * ANOMALY_TEMPLATES.length) % ANOMALY_TEMPLATES.length];
+    } else if (kind === 'anomaly' && eligibleAnomaly.length > 0) {
+        const tpl = eligibleAnomaly[Math.floor(rand() * eligibleAnomaly.length) % eligibleAnomaly.length];
         record = {
             id: eventId,
             day: targetDay,
             expiresDay: targetDay,
             kind: 'anomaly',
+            autoPopup: shouldEventAutoPopup('anomaly'),
             code: tpl.code,
+            onceOnly: Boolean(tpl.onceOnly),
             badgeLabel: tpl.badgeLabel,
             title: tpl.title,
             summary: tpl.summary,
@@ -726,13 +924,16 @@ export function rollDailySpecialEvent(state, config, { sessionId = 'default', da
             onIgnore: { ...tpl.onIgnore },
         };
     } else {
-        const tpl = URGENT_TEMPLATES[Math.floor(rand() * URGENT_TEMPLATES.length) % URGENT_TEMPLATES.length];
+        const pool = eligibleUrgent.length > 0 ? eligibleUrgent : URGENT_TEMPLATES;
+        const tpl = pool[Math.floor(rand() * pool.length) % pool.length];
         record = {
             id: eventId,
             day: targetDay,
             expiresDay: targetDay,
             kind: 'urgent',
+            autoPopup: shouldEventAutoPopup('urgent'),
             code: tpl.code,
+            onceOnly: Boolean(tpl.onceOnly),
             badgeLabel: tpl.badgeLabel,
             title: tpl.title,
             summary: tpl.summary,
@@ -753,6 +954,7 @@ export function rollDailySpecialEvent(state, config, { sessionId = 'default', da
     }
 
     state.events.byId[eventId] = record;
+    recordEventTriggeredHistory(state, record, targetDay);
     return record;
 }
 
@@ -960,7 +1162,97 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         impactBits.push(`战术包+${CRAFT_ITEM_LABEL_MAP[eff.craftItem] || eff.craftItem}`);
     }
     let spawnedVisitor = null;
-    if (eff.spawnVisitor) {
+    let recruitedMember = null;
+    let persuasionCheck = null;
+    let recruitNote = '';
+    const recruitCfg = eff.persuasionRecruit || eff.directRecruit || null;
+    if (recruitCfg) {
+        const spawned = spawnWastelandVisitor(state, config, {
+            seed: `ev-rec|${ev.id}|${choice.id}`,
+            initialFavor: Number(recruitCfg.initialFavor) || 20,
+            sourceNote: recruitCfg.sourceNote || ev.title,
+        });
+        if (spawned) {
+            const eventDay = state.clock?.day || ev.day || 1;
+            const resolvedOfferBonus = Number.isFinite(Number(recruitCfg.offerBonus))
+                ? Number(recruitCfg.offerBonus)
+                : (Object.keys(resolvedCosts).length > 0 ? 2 : 0);
+            persuasionCheck = evaluateRecruitPersuasionCheck(state, spawned, {
+                offerBonus: resolvedOfferBonus,
+                extraOffer: recruitCfg.extraOffer,
+                dc: recruitCfg.dc,
+                seed: op?.persuasionSeed || `${ctx?.sessionId || state.startConfig?.seed || 'default'}|ev-recruit|${ev.id}|${choice.id}|${spawned.id}`,
+                rollOverride: op?.rollOverride,
+                day: eventDay,
+                attempt: spawned.recruitAttempts || 0,
+                getAbilityScore: ctx?.getAbilityScore || null,
+            });
+            spawned.lastPersuasionCheck = persuasionCheck;
+            spawned.recruitAttempts = (Number(spawned.recruitAttempts) || 0) + 1;
+
+            if (persuasionCheck.ok) {
+                spawned.status = 'member';
+                spawned.recruitedDay = eventDay;
+                assignPersonalQuest(spawned, state.startConfig?.seed || 'default');
+                if (camp) {
+                    const memberCountNow = Object.values(state.survivors?.byId || {}).filter(
+                        (s) => s && s.status === 'member',
+                    ).length;
+                    camp.memberCount = Math.max(Number(camp.memberCount) || 1, memberCountNow);
+                }
+                recruitedMember = spawned;
+                spawnedVisitor = spawned;
+                recruitNote = `魅力/口才交涉通过（${persuasionCheck.breakdown}），${spawned.name}正式加入营地！`;
+                impactBits.push(`魅力/口才交涉通过（${persuasionCheck.breakdown}），新成员「${spawned.name}」正式入营`);
+            } else {
+                // 检定未通过：不白嫖入队也不赶走，转为暂留营地外围的在野访客
+                spawned.status = 'wild';
+                if (!spawned.dims || typeof spawned.dims !== 'object') spawned.dims = { 好感: 0, 信任: 0, 愧疚: 0 };
+                spawned.dims.好感 = Math.min(100, (Number(spawned.dims.好感) || 0) + 2);
+                recruitedMember = null;
+                spawnedVisitor = spawned;
+                recruitNote = `魅力/口才交涉未过（${persuasionCheck.breakdown}），${spawned.name}暂时心存戒备，留在外围观察（转为在野访客，好感+2），可在成员页通过互动提升好感或补给筹码再次游说招募。`;
+                impactBits.push(`魅力/口才交涉未过（${persuasionCheck.breakdown}），「${spawned.name}」转为在野访客暂留外围`);
+            }
+
+            if (!checkOutcome) {
+                checkOutcome = {
+                    passed: persuasionCheck.ok,
+                    tier: persuasionCheck.critSuccess ? 'crit_pass' : (persuasionCheck.critFail ? 'crit_fail' : (persuasionCheck.ok ? 'pass' : 'fail')),
+                    stat: 'cha',
+                    statLabel: '魅力/口才',
+                    outcomeBadge: persuasionCheck.ok
+                        ? (persuasionCheck.critSuccess ? '口才大成' : '魅力/口才交涉通过')
+                        : '魅力/口才交涉未过',
+                    breakdown: persuasionCheck.breakdown,
+                    failAdvice: persuasionCheck.failAdvice,
+                    persuasionCheck,
+                    clueUnlocked: false,
+                    clueText: '',
+                };
+            }
+            if (camp) {
+                camp.lastSkillCheckOutcome = {
+                    kind: 'event-recruit-persuasion',
+                    day: eventDay,
+                    survivorId: spawned.id,
+                    survivorName: spawned.name,
+                    passed: persuasionCheck.ok,
+                    stat: 'cha',
+                    statLabel: '魅力/口才',
+                    outcomeBadge: checkOutcome.outcomeBadge,
+                    breakdown: persuasionCheck.breakdown,
+                    failAdvice: persuasionCheck.failAdvice,
+                    persuasionCheck,
+                    message: recruitNote,
+                };
+            }
+        } else if (camp) {
+            applyResourceChange(camp, config, 'food', 3);
+            applyResourceChange(camp, config, 'scrap', 3);
+            impactBits.push('旅人赠礼：口粮+3、废铁+3');
+        }
+    } else if (eff.spawnVisitor) {
         spawnedVisitor = spawnWastelandVisitor(state, config, {
             seed: `ev-vis|${ev.id}|${choice.id}`,
             initialFavor: Number(eff.spawnVisitor.initialFavor) || 15,
@@ -1007,10 +1299,17 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     ev.resolution = choice.label;
     ev.chosenId = choice.id;
     ev.checkOutcome = checkOutcome;
+    ev.persuasionCheck = persuasionCheck;
     const overrideOutcome = String(op.outcomeTextOverride || '').trim().slice(0, 320);
-    const baseOutcomeText = checkFailed
+    let baseOutcomeText = checkFailed
         ? String(choice.check?.failOutcomeText || `尝试「${choice.label}」时未能如愿，只得草草收场。`).trim()
         : String(overrideOutcome || choice.outcomeText || (clueUnlocked ? clueTextUnlocked : '')).trim();
+    if (persuasionCheck && recruitNote) {
+        baseOutcomeText = persuasionCheck.ok
+            ? `${recruitNote}${baseOutcomeText ? ` ${baseOutcomeText}` : ''}`
+            : recruitNote;
+        ev.notes = recruitNote;
+    }
     ev.outcomeText = baseOutcomeText;
     state.events.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
 
@@ -1025,6 +1324,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         ? `${baseOutcomeText} 决策变动：${impactText}。`
         : `${ev.summary || ev.title} 决策结果：${impactText}。`;
 
+    const isCheckFailOutcome = checkFailed || Boolean(persuasionCheck && !persuasionCheck.ok);
     appendChronicleEntry(state, {
         id: `chr_ev_res_${ev.id}_${choice.id}`,
         kind: 'event',
@@ -1036,28 +1336,78 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         impact: impactText,
         participants: [ev.npcName, spawnedVisitor?.name].filter(Boolean),
         location: camp?.name || '据点',
-        outcome: checkFailed ? 'check_failed' : 'resolved',
+        outcome: isCheckFailOutcome ? 'check_failed' : 'resolved',
         tags: ['即时决策', ...(checkOutcome ? [checkOutcome.outcomeBadge] : []), ev.kind === 'urgent' ? '突发险情' : (ev.kind === 'npc_visit' ? '同伴往来' : '营地事件')],
         source: ev.aiGenerated ? 'ai-director-event' : 'special-event',
     });
 
-    return { ok: true, event: ev, choice, impactText, outcomeText: ev.outcomeText, spawnedVisitor, checkOutcome };
+    return {
+        ok: true,
+        event: ev,
+        choice,
+        impactText,
+        outcomeText: ev.outcomeText,
+        notes: ev.notes || '',
+        summary: summaryLine,
+        spawnedVisitor,
+        recruitedMember,
+        checkOutcome,
+        persuasionCheck,
+    };
 }
 
-// 注入 AI 静默导演预生成的动态事件（确定性落盘，可无缝替代当日尚未触碰的静态占位事件）
+// 注入 AI 静默导演预生成的动态事件（确定性落盘，可无缝替代当日尚未触碰的静态占位事件，并共享跨日冷却与 onceOnly 去重）
 export function applyEventSpawnOp(state, op, ctx = {}) {
     if (!state || !state.camp) return { ok: false, reason: 'camp-unavailable', message: '营地尚未建立' };
-    if (!state.events) state.events = createInitialEventsState();
+    ensureEventsHistoryState(state);
     const targetDay = Math.max(1, Number(op.day) || state.clock?.day || 1);
     if (state.events.byId[op.eventId]) {
         return { ok: true, event: state.events.byId[op.eventId], alreadySpawned: true };
     }
 
-    // 若当日刚刚随出过一条未触碰的静态模板事件，优先由这条贴合前文记忆的 AI 动态事件取代，避免同日气泡堆叠
+    // 若当日刚刚随出过一条未触碰的静态模板事件，先回撤其同日占位记录，再执行跨日冷却去重校验
+    const replacedStaticIds = [];
     for (const [existingId, existingEv] of Object.entries(state.events.byId)) {
         if (existingEv && !existingEv.aiGenerated && existingEv.status === 'active' && Number(existingEv.day) === targetDay) {
-            delete state.events.byId[existingId];
+            replacedStaticIds.push({ id: existingId, ev: existingEv });
         }
+    }
+    const backupHistory = { ...state.events.triggeredHistory };
+    for (const item of replacedStaticIds) {
+        for (const k of buildEventDedupeKeys(item.ev)) {
+            if (state.events.triggeredHistory[k] === targetDay) {
+                delete state.events.triggeredHistory[k];
+            }
+        }
+    }
+
+    if (op.bypassCooldown !== true) {
+        const cdCheck = checkEventCooldown(state, {
+            eventId: op.eventId,
+            code: op.code || op.templateId || 'ai_director',
+            kind: op.kind || 'anomaly',
+            npcId: op.npcId ?? null,
+            npcName: op.npcName || '',
+            title: op.title,
+            badgeLabel: op.badgeLabel,
+            onceOnly: Boolean(op.onceOnly),
+            onceId: op.onceId || op.uniqueId || '',
+            cooldownDays: op.cooldownDays,
+        }, targetDay);
+        if (cdCheck.blocked) {
+            state.events.triggeredHistory = backupHistory;
+            return {
+                ok: false,
+                reason: cdCheck.reason,
+                message: cdCheck.reason === 'event-once-only'
+                    ? `一次性事件「${op.title || op.eventId}」已触发过，已跳过重复投放。`
+                    : `事件「${op.title || op.eventId}」仍处于跨日冷却中（上次触发：第 ${cdCheck.lastDay} 天，冷却 ${cdCheck.cooldownDays} 天）。`,
+            };
+        }
+    }
+
+    for (const item of replacedStaticIds) {
+        delete state.events.byId[item.id];
     }
 
     if (!state.events.spawnedDays.includes(targetDay)) {
@@ -1067,12 +1417,16 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
     const explicitExpiresDay = Number.isInteger(op.expiresDay) && op.expiresDay >= targetDay
         ? op.expiresDay
         : null;
+    const eventKind = op.kind || 'anomaly';
     const record = {
         id: op.eventId,
         day: targetDay,
         expiresDay: explicitExpiresDay ?? (targetDay + 1),
-        kind: op.kind || 'anomaly',
-        code: 'ai_director',
+        kind: eventKind,
+        autoPopup: typeof op.autoPopup === 'boolean' ? op.autoPopup : shouldEventAutoPopup(eventKind),
+        code: op.code || op.templateId || 'ai_director',
+        onceOnly: Boolean(op.onceOnly),
+        ...(op.onceId || op.uniqueId ? { onceId: String(op.onceId || op.uniqueId) } : {}),
         aiGenerated: op.aiGenerated !== false,
         badgeLabel: op.badgeLabel || op.title,
         title: op.title,
@@ -1093,6 +1447,7 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
     };
 
     state.events.byId[op.eventId] = record;
+    recordEventTriggeredHistory(state, record, targetDay);
     state.events.ops.push({ v: 1, op: 'event-spawn', eventId: op.eventId, day: targetDay, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, event: record };
 }

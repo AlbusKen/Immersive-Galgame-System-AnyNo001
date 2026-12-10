@@ -5,7 +5,8 @@
 // 2. 向后兼容：原有存档的所有地块（lot-core / lot-1a..2b）默认归属 kiln_yard，既有测试与旧存档零破坏；
 // 3. 每个分区自带双态视觉元数据（油画实景 / 布防图纸底图键）、可行走区边界、路标坐标与分区专属地块模板。
 
-import { deductResources, hasEnoughResources } from './camp-engine.js';
+import { applyResourceChange, deductResources, hasEnoughResources } from './camp-engine.js';
+import { computeLotModBonuses, ensureV2ResourcesOnCamp, getBuildingDefV2 } from './industry-engine.js';
 export {
     ZONE_BIOME_RULES,
     resolveBuildingSemanticKind,
@@ -262,6 +263,18 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
         zoneLots: [
             { id: 'z-gate-1', ring: 1, label: '北门哨卡位', xOil: 23, yOil: 50, xDesk: 24, yDesk: 50 },
             { id: 'z-gate-2', ring: 2, label: '路障掩体位', xOil: 77, yOil: 50, xDesk: 76, yDesk: 50 },
+            {
+                id: 'z-gate-3',
+                ring: 2,
+                label: '堵路货柜堆（待清障）',
+                xOil: 26,
+                yOil: 68,
+                xDesk: 27,
+                yDesk: 68,
+                needsClear: true,
+                clearCost: { wood: 4, scrap: 2 },
+                clearReward: { scrap: 6, scrip: 3, component: 1 },
+            },
         ],
     },
     {
@@ -284,6 +297,18 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
         zoneLots: [
             { id: 'z-farm-1', ring: 2, label: '东坡棚舍位', xOil: 30, yOil: 37, xDesk: 38, yDesk: 38 },
             { id: 'z-farm-2', ring: 2, label: '坡顶蓄水位', xOil: 71, yOil: 38, xDesk: 64, yDesk: 40 },
+            {
+                id: 'z-farm-3',
+                ring: 2,
+                label: '荒坡旧谷仓（待清障）',
+                xOil: 68,
+                yOil: 66,
+                xDesk: 62,
+                yDesk: 65,
+                needsClear: true,
+                clearCost: { wood: 4 },
+                clearReward: { food: 8, wood: 6, fuel: 2 },
+            },
         ],
         hasHomestead: true,
     },
@@ -308,6 +333,18 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
             { id: 'z-wall-1', ring: 2, label: '南防堡垒位', xOil: 25, yOil: 44, xDesk: 26, yDesk: 44 },
             { id: 'z-wall-2', ring: 2, label: '南坡哨位', xOil: 74, yOil: 42, xDesk: 73, yDesk: 42 },
             { id: 'z-wall-3', ring: 2, label: '工防修械位', xOil: 52, yOil: 56, xDesk: 52, yDesk: 56 },
+            {
+                id: 'z-wall-4',
+                ring: 2,
+                label: '塌方弹药壕（待清障）',
+                xOil: 50,
+                yOil: 36,
+                xDesk: 52,
+                yDesk: 35,
+                needsClear: true,
+                clearCost: { wood: 5, scrap: 4 },
+                clearReward: { alloy: 3, chemical: 2, scrap: 6 },
+            },
         ],
     },
     {
@@ -330,6 +367,18 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
             { id: 'z-scrap-1', ring: 2, label: '拆解坪东', xOil: 30, yOil: 45, xDesk: 31, yDesk: 45 },
             { id: 'z-scrap-2', ring: 2, label: '拆解坪西', xOil: 68, yOil: 45, xDesk: 67, yDesk: 45 },
             { id: 'z-scrap-3', ring: 2, label: '废车棚位', xOil: 50, yOil: 65, xDesk: 50, yDesk: 65 },
+            {
+                id: 'z-scrap-4',
+                ring: 2,
+                label: '报废重卡残骸（待清障）',
+                xOil: 50,
+                yOil: 34,
+                xDesk: 50,
+                yDesk: 35,
+                needsClear: true,
+                clearCost: { wood: 4, fuel: 1 },
+                clearReward: { scrap: 12, alloy: 3, component: 3 },
+            },
         ],
     },
     {
@@ -351,6 +400,18 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
         zoneLots: [
             { id: 'z-river-1', ring: 2, label: '河滩水井位', xOil: 30, yOil: 48, xDesk: 31, yDesk: 48 },
             { id: 'z-river-2', ring: 2, label: '淤泥垦殖位', xOil: 70, yOil: 46, xDesk: 69, yDesk: 46 },
+            {
+                id: 'z-river-3',
+                ring: 2,
+                label: '淤塞滤水闸（待清障）',
+                xOil: 52,
+                yOil: 68,
+                xDesk: 52,
+                yDesk: 68,
+                needsClear: true,
+                clearCost: { wood: 4, scrap: 3 },
+                clearReward: { water: 10, chemical: 3, component: 1 },
+            },
         ],
         hasHomestead: true,
     },
@@ -374,6 +435,19 @@ export const BUILTIN_ZONE_CATALOG = Object.freeze([
             { id: 'z-sub-1', ring: 2, label: '配电室基座', xOil: 34, yOil: 46, xDesk: 35, yDesk: 46 },
             { id: 'z-sub-2', ring: 2, label: '铁塔哨台位', xOil: 68, yOil: 44, xDesk: 67, yDesk: 44 },
             { id: 'z-sub-3', ring: 2, label: '外环截击位', xOil: 52, yOil: 68, xDesk: 52, yDesk: 68 },
+            {
+                id: 'z-sub-4',
+                ring: 2,
+                label: '受损主变压器（待清障修复）',
+                xOil: 52,
+                yOil: 34,
+                xDesk: 52,
+                yDesk: 34,
+                needsClear: true,
+                clearCost: { scrap: 6, component: 2 },
+                clearReward: { component: 2, scrap: 4 },
+                clearBonusKw: 15,
+            },
         ],
     },
 ]);
@@ -480,9 +554,16 @@ export function materializeZoneLotsIntoCamp(state, zoneId) {
             ring: Number.isInteger(def.ring) ? def.ring : 2,
             label: def.label || `${zone.shortName}营位${idx + 1}`,
             angle: idx * 90,
-            unlocked: true,
+            unlocked: !def.needsClear,
+            needsClear: Boolean(def.needsClear),
+            cleared: !def.needsClear,
+            ...(def.clearCost ? { clearCost: { ...def.clearCost } } : {}),
+            ...(def.clearReward ? { clearReward: { ...def.clearReward } } : {}),
+            ...(Number.isFinite(Number(def.clearBonusKw)) ? { clearBonusKw: Number(def.clearBonusKw) } : {}),
             building: null,
             project: null,
+            mods: [],
+            powerEnabled: true,
             workers: [],
             efficiencyMult: 0,
             durability: 100,
@@ -838,4 +919,285 @@ export function assignRoamerZoneId(survivorId, unlockedZones = [], { camp = null
 
 export function getCatalogZoneById(zoneId) {
     return CATALOG_BY_ID.get(zoneId) || null;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1A：7 分区特化光环（同类建筑达 3 座触发 T1，5 座触发 T2）
+// ---------------------------------------------------------------------------
+export const ZONE_SPECIALIZATION_RULES = Object.freeze({
+    yard: {
+        biome: 'yard',
+        title: '宜居社区',
+        matchBuildings: ['hearth', 'core-fire', 'tent', 'medical', 'clinic', 'design_studio'],
+        matchCategories: ['shelter', 'medical'],
+        tier1: { minCount: 3, label: '宜居社区 I', bonuses: { energyRecBonus: 10, moraleBonus: 3, sanityDecayMult: 0.85 } },
+        tier2: { minCount: 5, label: '宜居社区 II', bonuses: { energyRecBonus: 18, moraleBonus: 6, sanityDecayMult: 0.75 } },
+    },
+    farm: {
+        biome: 'farm',
+        title: '生态农牧区',
+        matchBuildings: ['garden', 'farm', 'well', 'biogas_digester', 'water_tower'],
+        matchCategories: ['production'],
+        tier1: { minCount: 3, label: '生态农牧区 I', bonuses: { foodMult: 1.15, acidResistMult: 1.5, biogasPowerBonus: 3 } },
+        tier2: { minCount: 5, label: '生态农牧区 II', bonuses: { foodMult: 1.25, acidResistMult: 2.0, biogasPowerBonus: 6 } },
+    },
+    scrapyard: {
+        biome: 'scrapyard',
+        title: '重工制造区',
+        matchBuildings: ['smelter', 'machine_shop', 'salvage_shed', 'workshop'],
+        matchCategories: ['facility', 'production'],
+        tier1: { minCount: 3, label: '重工制造区 I', bonuses: { prodMult: 1.12, craftSpeedMult: 1.15, noiseDelta: 4 } },
+        tier2: { minCount: 5, label: '重工制造区 II', bonuses: { prodMult: 1.2, craftSpeedMult: 1.25, noiseDelta: 8 } },
+    },
+    substation: {
+        biome: 'substation',
+        title: '能源枢纽区',
+        matchBuildings: ['diesel_gen', 'battery_bank', 'thermal_hub', 'biogas_digester', 'workshop'],
+        matchCategories: ['facility'],
+        tier1: { minCount: 3, label: '能源枢纽区 I', bonuses: { fuelSaveRatio: 0.15, batteryCapMult: 1.5 } },
+        tier2: { minCount: 5, label: '能源枢纽区 II', bonuses: { fuelSaveRatio: 0.25, batteryCapMult: 2.0 } },
+    },
+    river: {
+        biome: 'river',
+        title: '水文化工区',
+        matchBuildings: ['well', 'water_tower', 'chem_lab', 'medical'],
+        matchCategories: ['production', 'medical'],
+        tier1: { minCount: 3, label: '水文化工区 I', bonuses: { waterMult: 1.2, chemMult: 1.15 } },
+        tier2: { minCount: 5, label: '水文化工区 II', bonuses: { waterMult: 1.35, chemMult: 1.25 } },
+    },
+    gate: {
+        biome: 'gate',
+        title: '商贸物流区',
+        matchBuildings: ['trade_post', 'storage_hub', 'watchtower', 'salvage_shed'],
+        matchCategories: ['facility'],
+        tier1: { minCount: 3, label: '商贸物流区 I', bonuses: { tradeDiscount: 0.1, storageCapMult: 1.15 } },
+        tier2: { minCount: 5, label: '商贸物流区 II', bonuses: { tradeDiscount: 0.15, storageCapMult: 1.3 } },
+    },
+    wall: {
+        biome: 'wall',
+        title: '钢铁防线区',
+        matchBuildings: ['wall', 'watchtower', 'auto_turret', 'radar_station'],
+        matchCategories: ['wall', 'defense'],
+        tier1: { minCount: 3, label: '钢铁防线区 I', bonuses: { defenseMult: 1.15, turretBonus: 1 } },
+        tier2: { minCount: 5, label: '钢铁防线区 II', bonuses: { defenseMult: 1.25, turretBonus: 2 } },
+    },
+});
+
+export function evaluateZoneSpecialization(camp, zones = null, config = null, customRegistry = null) {
+    const byZone = {};
+    const activeSpecializations = [];
+    const grouped = new Map();
+
+    for (const lot of Object.values(camp?.lots || {})) {
+        if (!lot?.building) continue;
+        const zId = lot.zoneId || 'kiln_yard';
+        const biome = lot.biome || zones?.byId?.[zId]?.biome || 'yard';
+        if (!grouped.has(zId)) grouped.set(zId, { zoneId: zId, biome, lots: [] });
+        grouped.get(zId).lots.push(lot);
+    }
+
+    for (const [zId, entry] of grouped.entries()) {
+        const rule = ZONE_SPECIALIZATION_RULES[entry.biome] || ZONE_SPECIALIZATION_RULES.yard;
+        let matchingCount = 0;
+        for (const lot of entry.lots) {
+            const bId = lot.building.buildingId;
+            const bDef = getBuildingDefV2(bId, config, customRegistry);
+            const matched = rule.matchBuildings.includes(bId)
+                || (bDef && rule.matchCategories.includes(bDef.category));
+            if (matched) matchingCount += 1;
+        }
+        let tier = 0;
+        let label = `${rule.title}（未成型）`;
+        let bonuses = {};
+        if (matchingCount >= rule.tier2.minCount) {
+            tier = 2;
+            label = rule.tier2.label;
+            bonuses = { ...rule.tier2.bonuses };
+        } else if (matchingCount >= rule.tier1.minCount) {
+            tier = 1;
+            label = rule.tier1.label;
+            bonuses = { ...rule.tier1.bonuses };
+        }
+        const record = {
+            zoneId: zId,
+            biome: entry.biome,
+            title: rule.title,
+            label,
+            matchingCount,
+            tier,
+            bonuses,
+        };
+        byZone[zId] = record;
+        if (tier > 0) activeSpecializations.push(record);
+    }
+
+    return { byZone, activeSpecializations };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1A：地块清障（applyLotClear）——清理废墟/阻障地块，解锁营位并获得惊喜零件/电力奖励
+// ---------------------------------------------------------------------------
+export function applyLotClear(camp, config, op = {}, context = {}) {
+    if (!camp?.lots) return { ok: false, reason: 'camp-missing', message: '营地尚未初始化。' };
+    const lotId = String(op.lotId || '').trim();
+    const lot = camp.lots[lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${lotId}` };
+    if (!lot.needsClear) {
+        return { ok: false, reason: 'lot-already-clear', message: `地块 ${lot.label || lotId} 无需清障或已清理完毕。` };
+    }
+
+    ensureV2ResourcesOnCamp(camp);
+    const cost = op.free ? {} : (lot.clearCost || { wood: 4, scrap: 2 });
+    const afford = hasEnoughResources(camp.resources, cost);
+    if (!afford.ok) {
+        return {
+            ok: false,
+            reason: 'insufficient-resources',
+            missing: afford.missing,
+            message: `清障材料不足，无法清理 ${lot.label || lotId}。`,
+        };
+    }
+
+    deductResources(camp, cost);
+    lot.needsClear = false;
+    lot.cleared = true;
+    lot.unlocked = true;
+    if (typeof lot.label === 'string') {
+        lot.label = lot.label.replace(/（待清障[^）]*）/, '');
+    }
+
+    const rewards = {};
+    for (const [resId, amt] of Object.entries(lot.clearReward || { scrap: 6, component: 1 })) {
+        const gain = Number(amt) || 0;
+        if (gain <= 0) continue;
+        applyResourceChange(camp, config, resId, gain);
+        rewards[resId] = gain;
+    }
+
+    let bonusKw = 0;
+    if (Number.isFinite(Number(lot.clearBonusKw)) && Number(lot.clearBonusKw) > 0) {
+        bonusKw = Number(lot.clearBonusKw);
+        camp.substationBonusKw = (Number(camp.substationBonusKw) || 0) + bonusKw;
+    }
+
+    return {
+        ok: true,
+        lotId,
+        zoneId: lot.zoneId || 'kiln_yard',
+        cost,
+        rewards,
+        bonusKw,
+        day: context.day || 1,
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1A：相邻地块连线效应（枢纽光环加成 + 重工紧邻居住/医疗污染惩罚）
+// ---------------------------------------------------------------------------
+const HEAVY_POLLUTER_IDS = new Set(['smelter', 'chem_lab', 'diesel_gen', 'machine_shop']);
+const SENSITIVE_LIVING_IDS = new Set(['tent', 'medical', 'clinic', 'hearth', 'core-fire']);
+
+function getLotCoord(lot, fallbackIndex = 0) {
+    if (Number.isFinite(Number(lot?.xOil)) && Number.isFinite(Number(lot?.yOil))) {
+        return { x: Number(lot.xOil), y: Number(lot.yOil) };
+    }
+    if (lot?.ring === 0) return { x: 50, y: 50 };
+    const angle = Number.isFinite(Number(lot?.angle)) ? Number(lot.angle) : fallbackIndex * 90;
+    const rad = (angle * Math.PI) / 180;
+    const radius = (Number(lot?.ring) || 1) * 18;
+    return { x: 50 + Math.cos(rad) * radius, y: 50 + Math.sin(rad) * radius };
+}
+
+export function evaluateLotAdjacency(camp, config = null, customRegistry = null, { radius = 40 } = {}) {
+    const byLot = {};
+    const links = [];
+    let totalMoraleDelta = 0;
+
+    const lotsByZone = new Map();
+    for (const lot of Object.values(camp?.lots || {})) {
+        if (!lot) continue;
+        const zId = lot.zoneId || 'kiln_yard';
+        if (!lotsByZone.has(zId)) lotsByZone.set(zId, []);
+        lotsByZone.get(zId).push(lot);
+        byLot[lot.id] = {
+            lotId: lot.id,
+            neighbors: [],
+            effDelta: 0,
+            heatBonus: 0,
+            powerSaveRatio: 0,
+            moraleDelta: 0,
+            pollutionPenalty: 0,
+        };
+    }
+
+    const seenPairs = new Set();
+    for (const zoneLots of lotsByZone.values()) {
+        const coords = zoneLots.map((l, idx) => getLotCoord(l, idx));
+        for (let i = 0; i < zoneLots.length; i += 1) {
+            for (let j = i + 1; j < zoneLots.length; j += 1) {
+                const a = zoneLots[i];
+                const b = zoneLots[j];
+                const dx = coords[i].x - coords[j].x;
+                const dy = coords[i].y - coords[j].y;
+                const dist = Math.hypot(dx, dy);
+                if (dist > radius) continue;
+
+                byLot[a.id].neighbors.push(b.id);
+                byLot[b.id].neighbors.push(a.id);
+
+                if (!a.building || !b.building) continue;
+                const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+                if (seenPairs.has(pairKey)) continue;
+                seenPairs.add(pairKey);
+
+                const applyDirected = (src, dst) => {
+                    const srcId = src.building.buildingId;
+                    const dstId = dst.building.buildingId;
+                    const srcDef = getBuildingDefV2(srcId, config, customRegistry);
+                    const dstDef = getBuildingDefV2(dstId, config, customRegistry);
+                    const srcMod = computeLotModBonuses(src, customRegistry);
+                    const targetRec = byLot[dst.id];
+
+                    // 1. 仓储枢纽：对相邻生产/工坊提供效率光环
+                    if (srcId === 'storage_hub' && ['production', 'facility'].includes(dstDef?.category)) {
+                        const bonus = src.building.branch === 'B' ? 0.25 : (src.building.branch === 'A' ? 0.22 : 0.15);
+                        targetRec.effDelta = Math.round((targetRec.effDelta + bonus) * 100) / 100;
+                        links.push({ from: src.id, to: dst.id, kind: 'logistics_aura', label: `仓储枢纽 +${Math.round(bonus * 100)}% 效率` });
+                    }
+                    // 2. 热力枢纽 / 保温蒸汽管插件：对相邻地块提供热力与节能光环
+                    if (srcId === 'thermal_hub' || srcMod.adjHeatBonus > 0) {
+                        const hBonus = (srcId === 'thermal_hub' ? (src.building.branch === 'B' ? 20 : (src.building.branch === 'A' ? 16 : 10)) : 0) + srcMod.adjHeatBonus;
+                        const pSave = srcId === 'thermal_hub' ? 0.1 : 0;
+                        targetRec.heatBonus += hBonus;
+                        targetRec.powerSaveRatio = Math.min(0.35, Math.round((targetRec.powerSaveRatio + pSave) * 100) / 100);
+                        links.push({ from: src.id, to: dst.id, kind: 'thermal_aura', label: `热力连线 +${hBonus} 热力` });
+                    }
+                    // 3. 发电/蓄电设施邻接用电设施：线损降低 -10% 功耗
+                    if (['diesel_gen', 'battery_bank', 'biogas_digester'].includes(srcId) && (Number(dstDef?.powerDrawKw) || 0) > 0) {
+                        targetRec.powerSaveRatio = Math.min(0.35, Math.round((targetRec.powerSaveRatio + 0.1) * 100) / 100);
+                        links.push({ from: src.id, to: dst.id, kind: 'power_aura', label: '就近供电 -10% 功耗' });
+                    }
+                    // 4. 重工/化工紧邻居住/医疗：污染与噪音惩罚
+                    const rawPoll = Number(srcDef?.pollution) || 0;
+                    const isPolluter = HEAVY_POLLUTER_IDS.has(srcId) || rawPoll >= 5;
+                    const isSensitive = SENSITIVE_LIVING_IDS.has(dstId) || ['shelter', 'medical'].includes(dstDef?.category);
+                    if (isPolluter && isSensitive && src.powerEnabled !== false) {
+                        const mitigated = srcMod.pollutionMult * (srcMod.noiseMult < 1 ? 0.7 : 1);
+                        const moraleDrop = -Math.max(1, Math.round(3 * mitigated));
+                        const effDrop = -Math.round(0.1 * mitigated * 100) / 100;
+                        targetRec.moraleDelta += moraleDrop;
+                        targetRec.effDelta = Math.round((targetRec.effDelta + effDrop) * 100) / 100;
+                        targetRec.pollutionPenalty += Math.abs(moraleDrop);
+                        totalMoraleDelta += moraleDrop;
+                        links.push({ from: src.id, to: dst.id, kind: 'pollution_penalty', label: `重工污染 士气${moraleDrop}` });
+                    }
+                };
+
+                applyDirected(a, b);
+                applyDirected(b, a);
+            }
+        }
+    }
+
+    return { byLot, totalMoraleDelta, links };
 }

@@ -1,7 +1,26 @@
 // 回合日志 ops v1 判别联合 schema 校验。
 // 覆盖设计 7.2 节全部 op；严格校验 v === 1，未知高版本 fail-closed，未知字段一律拒收。
 
+import {
+    CAMP_TERRAIN_CATALOG,
+    REGION_BIOME_BG_MAP,
+    RING_BUDGET_CONFIG,
+    VALID_CAMP_TERRAIN_IDS,
+    VALID_REGION_BIOMES,
+    VALID_REGION_TRAIT_IDS,
+} from '../region-compiler.js';
+
 export const OP_SCHEMA_VERSION = 1;
+
+const VALID_CAMP_TERRAIN_SET = new Set(VALID_CAMP_TERRAIN_IDS);
+const VALID_CAMP_OIL_ART_KEY_SET = new Set(Object.values(CAMP_TERRAIN_CATALOG).map((t) => t.oilArtKey));
+const VALID_CAMP_DESK_ART_KEY_SET = new Set(Object.values(CAMP_TERRAIN_CATALOG).map((t) => t.deskArtKey));
+const VALID_REGION_BIOME_SET = new Set(VALID_REGION_BIOMES);
+const VALID_REGION_BG_KEY_SET = new Set(Object.values(REGION_BIOME_BG_MAP));
+const VALID_REGION_TRAIT_SET = new Set(VALID_REGION_TRAIT_IDS);
+const ALLOWED_ONBOARDING_RESOURCE_SET = new Set([
+    'food', 'water', 'wood', 'scrap', 'medicine', 'fuel', 'ration', 'alloy', 'component', 'power', 'scrip',
+]);
 
 function isPlainObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -78,6 +97,90 @@ function isResourceMap(value) {
     return entries.every(([k, v]) => isNonEmptyString(k, 64) && typeof v === 'number' && Number.isFinite(v) && v > 0);
 }
 
+function isOnboardingGiftResourceMap(value) {
+    if (!isPlainObject(value)) return false;
+    const entries = Object.entries(value);
+    if (entries.length < 1 || entries.length > 6) return false;
+    return entries.every(([k, v]) => ALLOWED_ONBOARDING_RESOURCE_SET.has(k) && isPosInt(v, 1, 5));
+}
+
+function isCampTerrainShape(value) {
+    if (!isPlainObject(value)) return false;
+    const allowed = new Set(['terrainId', 'name', 'oilArtKey', 'deskArtKey', 'traits', 'bonuses', 'summary']);
+    for (const k of Object.keys(value)) {
+        if (!allowed.has(k)) return false;
+    }
+    if (!VALID_CAMP_TERRAIN_SET.has(value.terrainId)) return false;
+    if (!isNonEmptyString(value.name, 64)) return false;
+    if (!VALID_CAMP_OIL_ART_KEY_SET.has(value.oilArtKey)) return false;
+    if (!VALID_CAMP_DESK_ART_KEY_SET.has(value.deskArtKey)) return false;
+    if (value.traits !== undefined && !isStringArray(value.traits, { min: 0, max: 6 })) return false;
+    if (value.bonuses !== undefined) {
+        if (!isPlainObject(value.bonuses)) return false;
+        const entries = Object.entries(value.bonuses);
+        if (entries.length > 12) return false;
+        if (!entries.every(([k, v]) => isNonEmptyString(k, 48) && typeof v === 'number' && Number.isFinite(v))) {
+            return false;
+        }
+    }
+    if (!isOptionalString(value.summary, 240)) return false;
+    return true;
+}
+
+function isDynamicRegionShape(value) {
+    if (!isPlainObject(value)) return false;
+    const allowed = new Set([
+        'id', 'name', 'ring', 'biome', 'bgKey', 'danger', 'travelSlots',
+        'description', 'rumor', 'landmarks', 'factionPresence', 'traitIds',
+        'lootTable', 'survivorChance', 'source', 'discoveredDay',
+    ]);
+    for (const k of Object.keys(value)) {
+        if (!allowed.has(k)) return false;
+    }
+    if (!isNonEmptyString(value.id, 64) || !/^[a-z0-9_-]+$/i.test(value.id)) return false;
+    if (!isNonEmptyString(value.name, 64)) return false;
+    if (!isPosInt(value.ring, 1, 3)) return false;
+    const ringCfg = RING_BUDGET_CONFIG[value.ring];
+    if (!ringCfg) return false;
+    if (!VALID_REGION_BIOME_SET.has(value.biome)) return false;
+    if (!VALID_REGION_BG_KEY_SET.has(value.bgKey)) return false;
+    if (!ringCfg.allowedDangers.includes(value.danger)) return false;
+    if (!isPosInt(value.travelSlots, ringCfg.travelSlotsMin, ringCfg.travelSlotsMax)) return false;
+    if (!isNonEmptyString(value.description, 320)) return false;
+    if (!isOptionalString(value.rumor, 240)) return false;
+    if (value.landmarks !== undefined && !isStringArray(value.landmarks, { min: 0, max: 6 })) return false;
+    if (!isOptionalString(value.factionPresence, 64)) return false;
+    if (value.traitIds !== undefined) {
+        if (!Array.isArray(value.traitIds) || value.traitIds.length > 4) return false;
+        const seenTraits = new Set();
+        for (const tid of value.traitIds) {
+            if (typeof tid !== 'string' || !VALID_REGION_TRAIT_SET.has(tid) || seenTraits.has(tid)) return false;
+            seenTraits.add(tid);
+        }
+    }
+    if (!isPlainObject(value.lootTable)) return false;
+    const lootEntries = Object.entries(value.lootTable);
+    if (lootEntries.length < 1 || lootEntries.length > 6) return false;
+    const allowedResSet = new Set(ringCfg.allowedResources);
+    for (const [resKey, range] of lootEntries) {
+        if (!allowedResSet.has(resKey)) return false;
+        if (!Array.isArray(range) || range.length !== 2) return false;
+        const [lo, hi] = range;
+        const capMax = ringCfg.lootRanges[resKey]?.capMax ?? 10;
+        if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 0 || hi < 1 || lo > hi || hi > capMax) {
+            return false;
+        }
+    }
+    if (value.survivorChance !== undefined) {
+        if (typeof value.survivorChance !== 'number' || !Number.isFinite(value.survivorChance) || value.survivorChance < 0 || value.survivorChance > 1) {
+            return false;
+        }
+    }
+    if (value.source !== undefined && !['ai', 'procedural'].includes(value.source)) return false;
+    if (value.discoveredDay !== undefined && !isPosInt(value.discoveredDay, 1, 9999)) return false;
+    return true;
+}
+
 const OP_SPECS = Object.freeze({
     start: {
         allowed: ['v', 'op', 'scenario', 'difficulty', 'seed', 'protagonist', 'prologue'],
@@ -91,13 +194,16 @@ const OP_SPECS = Object.freeze({
         },
     },
     'camp-establish': {
-        allowed: ['v', 'op', 'campName', 'terrainNote', 'initialSummary', 'bonusResources', 'unlockedRing'],
+        allowed: ['v', 'op', 'campName', 'terrainNote', 'initialSummary', 'bonusResources', 'unlockedRing', 'terrainId', 'terrain'],
         validate(raw) {
             if (!isNonEmptyString(raw.campName, 64)) return 'campName';
             if (!isOptionalString(raw.terrainNote, 180)) return 'terrainNote';
             if (!isOptionalString(raw.initialSummary, 240)) return 'initialSummary';
             if (raw.bonusResources !== undefined && !isResourceMap(raw.bonusResources)) return 'bonusResources';
             if (raw.unlockedRing !== undefined && !isPosInt(raw.unlockedRing, 1, 2)) return 'unlockedRing';
+            if (raw.terrainId !== undefined && !VALID_CAMP_TERRAIN_SET.has(raw.terrainId)) return 'terrainId';
+            if (raw.terrain !== undefined && !isCampTerrainShape(raw.terrain)) return 'terrain';
+            if (raw.terrainId !== undefined && raw.terrain !== undefined && raw.terrainId !== raw.terrain.terrainId) return 'terrainId';
             return null;
         },
     },
@@ -533,6 +639,304 @@ const OP_SPECS = Object.freeze({
             if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
             if (!isNonEmptyString(raw.actionId, 48)) return 'actionId';
             if (raw.targetSurvivorId !== undefined && !isNonEmptyString(raw.targetSurvivorId, 64)) return 'targetSurvivorId';
+            return null;
+        },
+    },
+    // Phase 1A / 2A：营地 2.0 工业产线、电网热网、7 分区清障、Lv.3 分支、改装插件、流速控制与 AI 自创蓝图注册
+    'lot-clear': {
+        allowed: ['v', 'op', 'lotId', 'free'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (raw.free !== undefined && typeof raw.free !== 'boolean') return 'free';
+            return null;
+        },
+    },
+    'upgrade-branch': {
+        allowed: ['v', 'op', 'lotId', 'branch', 'buildingId', 'instant'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (raw.branch !== 'A' && raw.branch !== 'B') return 'branch';
+            if (raw.buildingId !== undefined && !isNonEmptyString(raw.buildingId, 64)) return 'buildingId';
+            if (raw.instant !== undefined && typeof raw.instant !== 'boolean') return 'instant';
+            return null;
+        },
+    },
+    'mod-install': {
+        allowed: ['v', 'op', 'lotId', 'modId', 'free'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (!isNonEmptyString(raw.modId, 64)) return 'modId';
+            if (raw.free !== undefined && typeof raw.free !== 'boolean') return 'free';
+            return null;
+        },
+    },
+    'mod-remove': {
+        allowed: ['v', 'op', 'lotId', 'modId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (!isNonEmptyString(raw.modId, 64)) return 'modId';
+            return null;
+        },
+    },
+    'bill-set': {
+        allowed: ['v', 'op', 'billId', 'id', 'recipeId', 'mode', 'targetAmount', 'remainingCount', 'enabled', 'remove', 'lotId', 'priority'],
+        validate(raw) {
+            if (raw.billId !== undefined && !isNonEmptyString(raw.billId, 64)) return 'billId';
+            if (raw.id !== undefined && !isNonEmptyString(raw.id, 64)) return 'id';
+            if (raw.remove !== undefined && typeof raw.remove !== 'boolean') return 'remove';
+            if (raw.remove === true) {
+                if (!isNonEmptyString(raw.billId || raw.id, 64)) return 'billId';
+            } else if (!isNonEmptyString(raw.recipeId, 64)) {
+                return 'recipeId';
+            }
+            if (raw.mode !== undefined && !['keep_stock', 'make_count', 'continuous'].includes(raw.mode)) return 'mode';
+            if (raw.targetAmount !== undefined && (!Number.isInteger(raw.targetAmount) || raw.targetAmount < 0 || raw.targetAmount > 999)) return 'targetAmount';
+            if (raw.remainingCount !== undefined && (!Number.isInteger(raw.remainingCount) || raw.remainingCount < 0 || raw.remainingCount > 999)) return 'remainingCount';
+            if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') return 'enabled';
+            if (raw.lotId !== undefined && raw.lotId !== null && !isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (raw.priority !== undefined && (!Number.isInteger(raw.priority) || raw.priority < -99 || raw.priority > 99)) return 'priority';
+            return null;
+        },
+    },
+    'power-toggle': {
+        allowed: ['v', 'op', 'lotId', 'enabled'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') return 'enabled';
+            return null;
+        },
+    },
+    'clock-speed': {
+        allowed: ['v', 'op', 'speed', 'advanceToMilestone', 'maxSlots'],
+        validate(raw) {
+            if (raw.speed !== undefined && (!Number.isInteger(raw.speed) || ![0, 1, 2].includes(raw.speed))) return 'speed';
+            if (raw.advanceToMilestone !== undefined && typeof raw.advanceToMilestone !== 'boolean') return 'advanceToMilestone';
+            if (raw.maxSlots !== undefined && !isPosInt(raw.maxSlots, 1, 64)) return 'maxSlots';
+            if (raw.speed === undefined && raw.advanceToMilestone !== true) return 'speed';
+            return null;
+        },
+    },
+    'custom-blueprint-register': {
+        allowed: ['v', 'op', 'kind', 'blueprint', 'draft', 'era', 'capStrategy', 'bypassSlotLimit'],
+        validate(raw) {
+            if (raw.kind !== undefined && !isNonEmptyString(raw.kind, 48)) return 'kind';
+            const hasBp = isPlainObject(raw.blueprint);
+            const hasDraft = isPlainObject(raw.draft);
+            if (!hasBp && !hasDraft) return 'blueprint';
+            if (hasBp && !isNonEmptyString(raw.blueprint.id || raw.blueprint.name, 64)) return 'blueprint';
+            if (raw.era !== undefined && !isPosInt(raw.era, 1, 4)) return 'era';
+            if (raw.capStrategy !== undefined && !['lock', 'clamp'].includes(raw.capStrategy)) return 'capStrategy';
+            if (raw.bypassSlotLimit !== undefined && typeof raw.bypassSlotLimit !== 'boolean') return 'bypassSlotLimit';
+            return null;
+        },
+    },
+    'custom-blueprint-remove': {
+        allowed: ['v', 'op', 'blueprintId', 'id'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.blueprintId || raw.id, 64)) return 'blueprintId';
+            return null;
+        },
+    },
+    // Phase 3：混合科技树、思潮、遗物逆向、载具前哨与聚落外交
+    'tech-start': {
+        allowed: ['v', 'op', 'techId', 'id', 'queueIfBusy'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.techId || raw.id, 64)) return 'techId';
+            if (raw.queueIfBusy !== undefined && typeof raw.queueIfBusy !== 'boolean') return 'queueIfBusy';
+            return null;
+        },
+    },
+    'zeitgeist-pick': {
+        allowed: ['v', 'op', 'routeId', 'zeitgeist', 'bypassEraCheck'],
+        validate(raw) {
+            const route = raw.routeId || raw.zeitgeist;
+            if (!['iron_curtain', 'oasis_symbiosis', 'nomad_warband'].includes(route)) return 'routeId';
+            if (raw.bypassEraCheck !== undefined && typeof raw.bypassEraCheck !== 'boolean') return 'bypassEraCheck';
+            return null;
+        },
+    },
+    'relic-reverse': {
+        allowed: ['v', 'op', 'relicId', 'relicName', 'mode', 'targetTechId', 'boostPoints', 'customTechBlueprint', 'parentBackboneId', 'day'],
+        validate(raw) {
+            if (raw.relicId !== undefined && !isNonEmptyString(raw.relicId, 64)) return 'relicId';
+            if (raw.relicName !== undefined && !isNonEmptyString(raw.relicName, 64)) return 'relicName';
+            if (raw.mode !== undefined && !['research_boost', 'derived_tech'].includes(raw.mode)) return 'mode';
+            if (raw.targetTechId !== undefined && !isNonEmptyString(raw.targetTechId, 64)) return 'targetTechId';
+            if (raw.boostPoints !== undefined && !isPosInt(raw.boostPoints, 1, 500)) return 'boostPoints';
+            if (raw.customTechBlueprint !== undefined && !isPlainObject(raw.customTechBlueprint)) return 'customTechBlueprint';
+            if (raw.parentBackboneId !== undefined && !isNonEmptyString(raw.parentBackboneId, 64)) return 'parentBackboneId';
+            if (raw.day !== undefined && !isPosInt(raw.day, 1, 9999)) return 'day';
+            return null;
+        },
+    },
+    'vehicle-repair': {
+        allowed: ['v', 'op', 'condition', 'name'],
+        validate(raw) {
+            if (raw.condition !== undefined && !isPosInt(raw.condition, 1, 100)) return 'condition';
+            if (raw.name !== undefined && !isNonEmptyString(raw.name, 40)) return 'name';
+            return null;
+        },
+    },
+    'vehicle-mod-install': {
+        allowed: ['v', 'op', 'modId', 'id'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.modId || raw.id, 64)) return 'modId';
+            return null;
+        },
+    },
+    'outpost-establish': {
+        allowed: ['v', 'op', 'nodeId', 'kind', 'outpostId', 'name', 'intervalDays', 'escortLevel', 'convoyEnabled', 'requireCleared', 'day'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.nodeId, 64)) return 'nodeId';
+            if (raw.kind !== undefined && !['mining', 'oil', 'farm', 'radar', 'relay'].includes(raw.kind)) return 'kind';
+            if (raw.outpostId !== undefined && !isNonEmptyString(raw.outpostId, 64)) return 'outpostId';
+            if (raw.name !== undefined && !isNonEmptyString(raw.name, 48)) return 'name';
+            if (raw.intervalDays !== undefined && !isPosInt(raw.intervalDays, 1, 7)) return 'intervalDays';
+            if (raw.escortLevel !== undefined && (!Number.isInteger(raw.escortLevel) || raw.escortLevel < 0 || raw.escortLevel > 3)) return 'escortLevel';
+            if (raw.convoyEnabled !== undefined && typeof raw.convoyEnabled !== 'boolean') return 'convoyEnabled';
+            if (raw.requireCleared !== undefined && typeof raw.requireCleared !== 'boolean') return 'requireCleared';
+            if (raw.day !== undefined && !isPosInt(raw.day, 1, 9999)) return 'day';
+            return null;
+        },
+    },
+    'outpost-convoy': {
+        allowed: ['v', 'op', 'outpostId', 'id', 'enabled', 'intervalDays', 'escortLevel'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.outpostId || raw.id, 64)) return 'outpostId';
+            if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') return 'enabled';
+            if (raw.intervalDays !== undefined && !isPosInt(raw.intervalDays, 1, 7)) return 'intervalDays';
+            if (raw.escortLevel !== undefined && (!Number.isInteger(raw.escortLevel) || raw.escortLevel < 0 || raw.escortLevel > 3)) return 'escortLevel';
+            return null;
+        },
+    },
+    'settlement-trade': {
+        allowed: ['v', 'op', 'settlementId', 'action', 'resource', 'quantity', 'payResource', 'weather', 'day'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.settlementId, 64)) return 'settlementId';
+            if (!['buy', 'sell', 'barter'].includes(raw.action)) return 'action';
+            if (!isNonEmptyString(raw.resource, 48)) return 'resource';
+            if (!isPosInt(raw.quantity, 1, 999)) return 'quantity';
+            if (raw.payResource !== undefined && !isNonEmptyString(raw.payResource, 48)) return 'payResource';
+            if (raw.weather !== undefined && !isNonEmptyString(raw.weather, 32)) return 'weather';
+            if (raw.day !== undefined && !isPosInt(raw.day, 1, 9999)) return 'day';
+            return null;
+        },
+    },
+    'settlement-contract-accept': {
+        allowed: ['v', 'op', 'contract', 'id', 'settlementId', 'title', 'resource', 'quantity', 'rewardScrip', 'rewardResources', 'repReward', 'deadlineDay', 'day'],
+        validate(raw) {
+            if (raw.contract !== undefined) {
+                if (!isPlainObject(raw.contract)) return 'contract';
+                if (!isNonEmptyString(raw.contract.settlementId, 64)) return 'contract';
+                if (!isNonEmptyString(raw.contract.resource, 48)) return 'contract';
+            } else {
+                if (!isNonEmptyString(raw.settlementId, 64)) return 'settlementId';
+                if (!isNonEmptyString(raw.resource, 48)) return 'resource';
+            }
+            if (raw.id !== undefined && !isNonEmptyString(raw.id, 64)) return 'id';
+            if (raw.title !== undefined && !isNonEmptyString(raw.title, 80)) return 'title';
+            if (raw.quantity !== undefined && !isPosInt(raw.quantity, 1, 999)) return 'quantity';
+            if (raw.rewardScrip !== undefined && (!Number.isInteger(raw.rewardScrip) || raw.rewardScrip < 0 || raw.rewardScrip > 9999)) return 'rewardScrip';
+            if (raw.rewardResources !== undefined && !isPlainObject(raw.rewardResources)) return 'rewardResources';
+            if (raw.repReward !== undefined && !isPosInt(raw.repReward, 1, 100)) return 'repReward';
+            if (raw.deadlineDay !== undefined && !isPosInt(raw.deadlineDay, 1, 9999)) return 'deadlineDay';
+            if (raw.day !== undefined && !isPosInt(raw.day, 1, 9999)) return 'day';
+            return null;
+        },
+    },
+    'settlement-contract-fulfill': {
+        allowed: ['v', 'op', 'contractId', 'id', 'day'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.contractId || raw.id, 64)) return 'contractId';
+            if (raw.day !== undefined && !isPosInt(raw.day, 1, 9999)) return 'day';
+            return null;
+        },
+    },
+    'settlement-diplomacy': {
+        allowed: ['v', 'op', 'settlementId', 'action', 'giftResource', 'giftAmount', 'durationDays', 'reparationsScrip', 'day'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.settlementId, 64)) return 'settlementId';
+            if (!['intel_exchange', 'gift', 'borrow_troops', 'declare_war', 'make_peace'].includes(raw.action)) return 'action';
+            if (raw.giftResource !== undefined && !isNonEmptyString(raw.giftResource, 48)) return 'giftResource';
+            if (raw.giftAmount !== undefined && !isPosInt(raw.giftAmount, 1, 99)) return 'giftAmount';
+            if (raw.durationDays !== undefined && !isPosInt(raw.durationDays, 1, 14)) return 'durationDays';
+            if (raw.reparationsScrip !== undefined && !isPosInt(raw.reparationsScrip, 1, 999)) return 'reparationsScrip';
+            if (raw.day !== undefined && !isPosInt(raw.day, 1, 9999)) return 'day';
+            return null;
+        },
+    },
+    // Phase 4：营火议事、终局奇迹工程、无尽沙盒与兵工厂锻造
+    'council-vote': {
+        allowed: ['v', 'op', 'issueId', 'choiceId'],
+        validate(raw) {
+            if (raw.issueId !== undefined && !isNonEmptyString(raw.issueId, 64)) return 'issueId';
+            if (!isNonEmptyString(raw.choiceId, 48)) return 'choiceId';
+            return null;
+        },
+    },
+    'megaproject-select': {
+        allowed: ['v', 'op', 'megaprojectId', 'id', 'allowSwitch'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.megaprojectId || raw.id, 64)) return 'megaprojectId';
+            if (raw.allowSwitch !== undefined && typeof raw.allowSwitch !== 'boolean') return 'allowSwitch';
+            return null;
+        },
+    },
+    'megaproject-contribute': {
+        allowed: ['v', 'op', 'megaprojectId', 'stageIndex', 'resources'],
+        validate(raw) {
+            if (raw.megaprojectId !== undefined && !isNonEmptyString(raw.megaprojectId, 64)) return 'megaprojectId';
+            if (raw.stageIndex !== undefined && (!Number.isInteger(raw.stageIndex) || raw.stageIndex < 0 || raw.stageIndex > 3)) return 'stageIndex';
+            if (raw.resources !== undefined && !isPlainObject(raw.resources)) return 'resources';
+            return null;
+        },
+    },
+    'megaproject-crisis-resolve': {
+        allowed: ['v', 'op', 'crisisId', 'outcome'],
+        validate(raw) {
+            if (raw.crisisId !== undefined && !isNonEmptyString(raw.crisisId, 64)) return 'crisisId';
+            if (raw.outcome !== undefined && !['victory', 'survived', 'cleared', 'defeat'].includes(raw.outcome)) return 'outcome';
+            return null;
+        },
+    },
+    'endless-toggle': {
+        allowed: ['v', 'op', 'enabled', 'force'],
+        validate(raw) {
+            if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') return 'enabled';
+            if (raw.force !== undefined && typeof raw.force !== 'boolean') return 'force';
+            return null;
+        },
+    },
+    'armory-forge': {
+        allowed: ['v', 'op', 'gearId', 'recipeId', 'allowDuplicate'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.gearId || raw.recipeId, 64)) return 'gearId';
+            if (raw.allowDuplicate !== undefined && typeof raw.allowDuplicate !== 'boolean') return 'allowDuplicate';
+            return null;
+        },
+    },
+    // R3：AI 模块化三环探索区域发现、探索进度推进与新手单次启程行囊
+    'region-discover': {
+        allowed: ['v', 'op', 'region'],
+        validate(raw) {
+            if (!isDynamicRegionShape(raw.region)) return 'region';
+            return null;
+        },
+    },
+    'region-progress': {
+        allowed: ['v', 'op', 'destId', 'delta', 'exploreCountDelta', 'clueText'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.destId, 64)) return 'destId';
+            if (raw.delta !== undefined && (!Number.isInteger(raw.delta) || raw.delta < 0 || raw.delta > 100)) return 'delta';
+            if (raw.exploreCountDelta !== undefined && (!Number.isInteger(raw.exploreCountDelta) || raw.exploreCountDelta < 0 || raw.exploreCountDelta > 10)) return 'exploreCountDelta';
+            if (!isOptionalString(raw.clueText, 240)) return 'clueText';
+            return null;
+        },
+    },
+    'onboarding-gift': {
+        allowed: ['v', 'op', 'resources'],
+        validate(raw) {
+            if (!isOnboardingGiftResourceMap(raw.resources)) return 'resources';
             return null;
         },
     },

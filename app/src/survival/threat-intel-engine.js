@@ -814,10 +814,37 @@ export function applyCampWorkStartOp(state, config, op) {
         if (!lot || !lot.building) return { ok: false, reason: 'lot-no-building', message: '该地块暂无可检修建筑' };
         const curDur = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
         if (curDur >= 98) return { ok: false, reason: 'already-intact', message: '该设施状态完好，无需检修' };
-        const cost = resolvePrepCost({ wood: 3, scrap: 2 }, camp, config);
-        for (const [resId, need] of Object.entries(cost)) {
-            if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
-                return { ok: false, reason: 'insufficient-resources', missing: resId, need, message: '抢修需要木材 3、废铁 2' };
+        const isCivilianFacility = ['tent', 'well', 'garden', 'farm', 'salvage_shed', 'medical', 'clinic', 'hearth'].includes(lot.building.buildingId);
+        const standardCost = resolvePrepCost(
+            isCivilianFacility ? { wood: 2, scrap: 1 } : { wood: 3, scrap: 2 },
+            camp,
+            config,
+        );
+        const hasEnough = (costMap) => {
+            for (const [resId, need] of Object.entries(costMap)) {
+                if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
+                    return { ok: false, missing: resId, need };
+                }
+            }
+            return { ok: true };
+        };
+
+        let cost = standardCost;
+        let emergencyWood = false;
+        let repairAmount = 45;
+        const stdCheck = hasEnough(standardCost);
+        if (!stdCheck.ok) {
+            const haveScrap = Number(camp.resources?.scrap) || 0;
+            const emergencyCost = resolvePrepCost({ wood: 4 }, camp, config);
+            if (isCivilianFacility && haveScrap + 1e-9 < 1 && hasEnough(emergencyCost).ok) {
+                cost = emergencyCost;
+                emergencyWood = true;
+                repairAmount = 35;
+            } else {
+                const msg = isCivilianFacility
+                    ? '民生设施抢修需要木材 2、废铁 1（无废铁时可用木材 4 进行应急木修）'
+                    : '抢修需要木材 3、废铁 2';
+                return { ok: false, reason: 'insufficient-resources', missing: stdCheck.missing, need: stdCheck.need, message: msg };
             }
         }
         for (const [resId, need] of Object.entries(cost)) {
@@ -827,14 +854,17 @@ export function applyCampWorkStartOp(state, config, op) {
             id: jobId,
             kind: 'repair',
             targetId,
-            label: `抢修·${lot.label || targetId}`,
+            label: `${emergencyWood ? '应急木修' : '抢修'}·${lot.label || targetId}`,
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             progressSlots: 0,
             status: 'running',
             startedDay: day,
+            repairAmount,
+            emergencyWood,
+            cost,
         };
         camp.workQueue.push(job);
-        return { ok: true, job };
+        return { ok: true, job, emergencyWood, repairAmount, cost };
     }
 
     if (kind === 'recon') {
@@ -907,10 +937,20 @@ function finalizeWorkJob(state, job, hooks = {}) {
 
     if (job.kind === 'repair') {
         const lot = camp.lots?.[job.targetId];
+        const repairAmount = Number.isFinite(Number(job.repairAmount))
+            ? Number(job.repairAmount)
+            : (job.emergencyWood ? 35 : 45);
         if (lot) {
-            lot.durability = Math.min(100, (Number(lot.durability) || 0) + 45);
+            lot.durability = Math.min(100, (Number(lot.durability) || 0) + repairAmount);
         }
-        return { kind: 'repair', targetId: job.targetId, label: job.label, durability: lot?.durability ?? 100 };
+        return {
+            kind: 'repair',
+            targetId: job.targetId,
+            label: job.label,
+            durability: lot?.durability ?? 100,
+            repairAmount,
+            emergencyWood: Boolean(job.emergencyWood),
+        };
     }
 
     if (job.kind === 'recon') {

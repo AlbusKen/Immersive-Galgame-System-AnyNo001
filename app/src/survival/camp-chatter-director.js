@@ -6,6 +6,7 @@
 // - 严禁导入 visual / host / core。
 
 import { extractDirectorJson } from './camp-event-director.js';
+import { getWeatherForDay } from './grid-thermal-engine.js';
 import { computeGameClock24h } from './realtime-clock-engine.js';
 import { getThreatHudView } from './threat-intel-engine.js';
 import { readMorale } from './morale.js';
@@ -44,6 +45,70 @@ function listPresentSurvivors(state) {
     );
 }
 
+function extractChatterV2Context(state) {
+    const day = Number(state?.clock?.day) || 1;
+    const camp = state?.camp || {};
+    const customRegMap = state?.customRegistry?.buildings && typeof state.customRegistry.buildings === 'object'
+        ? state.customRegistry.buildings
+        : {};
+    const builtCustomNames = [];
+    for (const lot of Object.values(camp.lots || {})) {
+        const b = lot?.building;
+        if (!b) continue;
+        const reg = customRegMap[b.buildingId] || (b.customBlueprintId ? customRegMap[b.customBlueprintId] : null);
+        if (reg || b.isCustom) {
+            const name = String(reg?.name || b.name || b.buildingId || '').trim();
+            if (name && !builtCustomNames.includes(name)) builtCustomNames.push(name);
+        }
+    }
+    for (const item of Array.isArray(camp.customFacilities) ? camp.customFacilities : []) {
+        const name = String(typeof item === 'string' ? item : (item?.name || '')).trim();
+        if (name && !builtCustomNames.includes(name)) builtCustomNames.push(name);
+    }
+    const grid = camp.grid || state?.grid || null;
+    const gridBlackout = Boolean(grid && grid.blackout);
+    const gridOverloaded = Boolean(grid && (grid.overloaded || gridBlackout));
+
+    const explicitWeather = state?.weather || camp.weather || state?.climate || null;
+    const weather = explicitWeather && typeof explicitWeather === 'object'
+        ? explicitWeather
+        : (typeof explicitWeather === 'string'
+            ? { id: explicitWeather, name: explicitWeather }
+            : getWeatherForDay(day));
+    const seasonId = String(weather?.id || 'ash_mist');
+
+    const rawZeit = state?.tech?.zeitgeist ?? state?.zeitgeist ?? camp.zeitgeist ?? state?.ideology ?? '';
+    const zeitgeistId = String(typeof rawZeit === 'object' ? (rawZeit?.id || rawZeit?.name || '') : (rawZeit || '')).trim();
+
+    const rawOutposts = state?.outposts?.byId || state?.regional?.outposts || camp.outposts || state?.outposts || null;
+    const outpostList = Array.isArray(rawOutposts)
+        ? rawOutposts
+        : (rawOutposts && typeof rawOutposts === 'object' ? Object.values(rawOutposts) : []);
+    const activeOutposts = outpostList.filter((o) => o && o.status !== 'abandoned');
+    const convoyReturning = activeOutposts.some((o) => o.convoyStatus === 'returning' || o.supplyIncoming || o.hasConvoy)
+        || Boolean(state?.regional?.convoyReturning || state?.convoy?.returning);
+
+    const hasMaster = listPresentSurvivors(state).some(
+        (s) => Boolean(s.masterTitle || s.mastery?.title || s.isMaster || /大师/.test(String(s.roleTitle || ''))),
+    ) || Boolean(state?.masters && Object.keys(state.masters).length > 0);
+
+    const mega = state?.megaproject || camp.megaproject || null;
+    const megaName = mega && typeof mega === 'object' ? String(mega.name || mega.title || '').trim() : '';
+
+    return {
+        builtCustomNames,
+        gridBlackout,
+        gridOverloaded,
+        seasonId,
+        seasonName: String(weather?.name || weather?.shortLabel || seasonId),
+        zeitgeistId,
+        activeOutposts,
+        convoyReturning,
+        hasMaster,
+        megaName,
+    };
+}
+
 export function computeChatterStateSignature(state) {
     const day = Number(state?.clock?.day) || 1;
     const slot = Number.isInteger(state?.clock?.slot) ? state.clock.slot : (Number(state?.clock?.slotIndex) || 0);
@@ -60,7 +125,11 @@ export function computeChatterStateSignature(state) {
     const thKey = th ? `${th.id}:${th.status}:${th.intelLevel || 0}` : 'none';
     const members = listPresentSurvivors(state).map((s) => `${s.id}:${(s.wounds?.length || 0) > 0 ? 1 : 0}`).sort().join(',');
     const activeQ = Object.values(state?.quests?.byId || {}).filter((q) => q && (q.status === 'active' || q.status === 'expedition_unlocked')).map((q) => q.id).join(',');
-    return `d${day}|${period}|m${moraleTier}|r${tight}|th${thKey}|q${activeQ}|u${members}`;
+    const v2 = extractChatterV2Context(state);
+    const customKey = `${v2.builtCustomNames.length}:${v2.builtCustomNames[0] || ''}`;
+    const gridKey = v2.gridBlackout ? 'blk' : (v2.gridOverloaded ? 'ovl' : 'ok');
+    const zeitKey = v2.zeitgeistId || 'none';
+    return `d${day}|${period}|m${moraleTier}|r${tight}|th${thKey}|q${activeQ}|u${members}|cf${customKey}|g${gridKey}|wx${v2.seasonId}|z${zeitKey}`;
 }
 
 // 随营地实时局势变化的本地语境台词池（离线 / AI 响应前兜底，绝不死板复读同一组话）
@@ -76,8 +145,62 @@ export function buildContextualFallbackChatterPool(state) {
         (q) => q && (q.status === 'active' || q.status === 'expedition_unlocked'),
     );
     const hasFarm = Boolean(state?.zones?.byId?.farm_slope?.unlocked);
+    const v2 = extractChatterV2Context(state);
 
-    const sharedSolo = [];
+    const v2Solo = [];
+    const customRep = v2.builtCustomNames[0] || '';
+    const shortCustom = customRep.slice(0, 8);
+    if (customRep) {
+        if (/ktv|歌厅|唱|影院|舞台|音乐/i.test(customRep)) {
+            v2Solo.push(
+                `谁在「${shortCustom}」抢麦跑调，震得铁皮直响！`,
+                `收工去「${shortCustom}」吼两嗓子解解闷。`,
+            );
+        } else if (/酒馆|酒坊|酒吧|茶馆/i.test(customRep)) {
+            v2Solo.push(
+                `「${shortCustom}」那桶土酿，闻着就叫人走不动道。`,
+                `歇班去「${shortCustom}」蹭半杯暖暖胃。`,
+            );
+        } else if (/澡堂|浴室|温泉/i.test(customRep)) {
+            v2Solo.push(`「${shortCustom}」烧上热水了，冲净灰土最痛快！`);
+        } else {
+            v2Solo.push(`营长画的「${shortCustom}」居然真跑起来了！`);
+        }
+    }
+    if (v2.gridBlackout) {
+        v2Solo.push('全网停电了，快去抢修配电箱和保险丝！');
+    } else if (v2.gridOverloaded) {
+        v2Solo.push('电网又过载跳闸了，先把大功率机器拉闸！');
+    }
+    if (v2.seasonId === 'deep_freeze') {
+        v2Solo.push('这极寒季哈气成霜，供暖燃料可别断档。');
+    } else if (v2.seasonId === 'acid_rain') {
+        v2Solo.push('酸雨浇得铁皮滋滋响，防酸棚顶得压严实。');
+    } else if (v2.seasonId === 'dust_storm') {
+        v2Solo.push('沙暴糊了一嘴灰，机器轴承又得清沙了。');
+    }
+    if (v2.hasMaster) {
+        v2Solo.push('工坊大师调过的家伙就是顺手，省料又耐造。');
+    }
+    if (v2.convoyReturning || v2.activeOutposts.length > 0) {
+        v2Solo.push(
+            v2.convoyReturning
+                ? '前哨补给车队返程了，快去大门口帮忙卸货！'
+                : '前哨站补给线稳住了，营地心里踏实不少。',
+        );
+    }
+    if (v2.megaName) {
+        v2Solo.push(`「${v2.megaName.slice(0, 8)}」进度又推了一截，大伙有奔头了。`);
+    }
+    if (v2.zeitgeistId === 'iron_curtain') {
+        v2Solo.push('铁幕路线规矩虽硬，防线看着像铁桶一样。');
+    } else if (v2.zeitgeistId === 'oasis_symbiosis') {
+        v2Solo.push('绿洲共生这套活法，倒让废土有了点人味。');
+    } else if (v2.zeitgeistId === 'nomad_warband') {
+        v2Solo.push('战团引擎一响，荒原上谁敢小瞧咱们！');
+    }
+
+    const sharedSolo = [...v2Solo];
     if (clock24.phaseKey === 'morning') {
         sharedSolo.push('晨雾还没散透，先清点家伙什。', '天刚亮，趁凉快把活儿理顺。');
     } else if (clock24.phaseKey === 'noon') {
@@ -126,7 +249,7 @@ export function buildContextualFallbackChatterPool(state) {
         else if (/医|药|护/.test(role)) lines.unshift('草药晾得差不多了，得收进干匣。', '大伙儿别硬扛小伤，早点包扎。');
         else if (/斥|猎|哨|兵/.test(role)) lines.unshift('刚在墙外转了一圈，风向有变。', '靴带系紧，随时能拔腿出外勤。');
         else if (s.status === 'wild') lines.unshift('借贵地火塘歇口气，多谢照应。');
-        solo[s.id] = Array.from(new Set(lines.map((l) => cleanLine(l, day)).filter(Boolean))).slice(0, 6);
+        solo[s.id] = Array.from(new Set(lines.map((l) => cleanLine(l, day)).filter(Boolean))).slice(0, 8);
     }
 
     const pairs = [];
@@ -134,6 +257,23 @@ export function buildContextualFallbackChatterPool(state) {
     if (npcs.length >= 2) {
         const a = npcs[0];
         const b = npcs[1];
+        if (customRep && /ktv|歌厅|唱|酒馆|酒坊|酒吧/i.test(customRep)) {
+            pairs.push({
+                a: a.id,
+                b: b.id,
+                lineA: /酒/i.test(customRep) ? `下工去「${shortCustom}」碰一杯？` : `「${shortCustom}」今晚别再抢麦跑调啦！`,
+                lineB: /酒/i.test(customRep) ? '走着，留点力气别喝趴下就行。' : '少废话，今儿我非把那首老歌唱顺不可！',
+            });
+        }
+        if (v2.gridOverloaded) {
+            pairs.push({ a: a.id, b: b.id, lineA: '刚又跳闸了，电网负荷撑不住了。', lineB: '我去把冗余设备拉闸，免得烧保险丝。' });
+        }
+        if (v2.hasMaster) {
+            pairs.push({ a: a.id, b: b.id, lineA: '工坊大师刚打的那批零件真扎实。', lineB: '多跟着偷师两招，咱手艺也能涨一截。' });
+        }
+        if (v2.convoyReturning || v2.activeOutposts.length > 0) {
+            pairs.push({ a: a.id, b: b.id, lineA: '前哨补给车队这趟带回不少好货吧？', lineB: '快去大门口帮着清点入库。' });
+        }
         if (threatHud && threatHud.intelStage === 0) {
             pairs.push({ a: a.id, b: b.id, lineA: '听见外头那股怪响了吗？', lineB: '听见了，得赶紧查清是什么路数。' });
         } else if (threatHud && threatHud.archetype === 'acid_rain') {
@@ -194,6 +334,15 @@ export function buildChatterPromptMessages({ state, config = null } = {}) {
     const resSummary = (config?.resources || [])
         .map((r) => `${r.name}:${Math.round(Number(res[r.id]) || 0)}`)
         .join('、') || `口粮:${res.food ?? 0}、净水:${res.water ?? 0}、木材:${res.wood ?? 0}`;
+    const v2 = extractChatterV2Context(state);
+    const v2BriefParts = [];
+    if (v2.builtCustomNames.length) v2BriefParts.push(`自创设施:${v2.builtCustomNames.slice(0, 4).join('、')}`);
+    if (v2.gridOverloaded) v2BriefParts.push(v2.gridBlackout ? '电网:停电' : '电网:过载跳闸');
+    if (v2.seasonId !== 'ash_mist') v2BriefParts.push(`气候:${v2.seasonName}`);
+    if (v2.zeitgeistId) v2BriefParts.push(`思潮:${v2.zeitgeistId}`);
+    if (v2.activeOutposts.length) v2BriefParts.push(`前哨站:${v2.activeOutposts.length}座`);
+    if (v2.megaName) v2BriefParts.push(`奇迹工程:${v2.megaName}`);
+    const v2BriefLine = v2BriefParts.length ? `基地生态：${v2BriefParts.join('｜')}` : '';
 
     const systemPrompt = [
         '你是末世废土生存据点的实时环境台词导演，负责为营地地图上闲逛的幸存者小人撰写简短鲜活的头顶气泡台词。',
@@ -207,12 +356,13 @@ export function buildChatterPromptMessages({ state, config = null } = {}) {
     const userPrompt = [
         `据点：「${camp.name || '旧砖窑避难所'}」｜第 ${day} 天 ${clock24.hhmm}（${clock24.phaseLabel}）｜士气 ${camp.morale ?? 60}/100`,
         `物资：${resSummary}`,
+        v2BriefLine,
         `局势：${threatDesc}`,
         `活跃调查：${questLines}`,
         `近期纪要：\n${chrLines}`,
         `当前在营人员：\n${rosterLines || '- id="lead" 姓名:营长'}`,
         '请为以上每位人员生成 3~4 条贴合此刻时间与营地近况的简短自语，并为在营同伴之间生成 2~3 组双人碰面微对话（纯 JSON）。',
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 
     return [
         { role: 'system', content: systemPrompt },

@@ -130,7 +130,46 @@ export const WASTELAND_CONCEPT_SLOTS = Object.freeze([
         id: 'arsenal',
         terms: ['战备', '破片雷', '手雷', '炸药', '铁蒺藜', '拒马', '烟雾弹', '肾上腺素针', '武器', '装备', '卡组', '卡牌', '遗物', '战术'],
     },
+    // Phase 5B 2.0 新增 4 个核心语义概念槽（18 -> 22）
+    {
+        id: 'custom_inventions',
+        label: '#自创设施与发明',
+        terms: ['蓝图', '自创', '自创设施', '自研', '改装', '歌厅', 'KTV', 'ktv', '隔音', '酒坊', '酒馆', '澡堂', '浴室', '创意', '发明', '插件', '改造', '工程图', '试制'],
+    },
+    {
+        id: 'industry_grid',
+        label: '#电网与工业事故',
+        terms: ['电网', '停电', '过载', '跳闸', '工单', '炼钢', '精炼钢', '零件', '精密零件', '燃料', '柴油', '供暖', '热网', '极寒', '酸雨', '噪音', '维修', '保险丝', '配电'],
+    },
+    {
+        id: 'regional_diplomacy',
+        label: '#聚落外交与商队',
+        terms: ['前哨', '前哨站', '补给线', '车队', '载具', '聚落', '商队', '铁锈驿站', '灰岭农社', '红盾', '红盾堡', '游帮', '贸易', '声望', '合同', '外交', '信用票'],
+    },
+    {
+        id: 'council_megaproject',
+        label: '#派系议会与奇迹进度',
+        terms: ['议会', '营火', '营火议会', '派系', '思潮', '铁幕', '重工铁幕', '绿洲', '绿洲共生', '战团', '流浪战团', '大师', '工种大师', '奇迹', '奇迹工程', '电台塔', '地热穹顶', '远征列车'],
+    },
 ]);
+
+const WASTELAND_SLOT_IDS = WASTELAND_CONCEPT_SLOTS.map((slot) => slot.id);
+const WASTELAND_SLOT_PREFIX_INDEX = new Map();
+for (let slotIdx = 0; slotIdx < WASTELAND_CONCEPT_SLOTS.length; slotIdx += 1) {
+    const seenKw = new Set();
+    for (const rawKw of WASTELAND_CONCEPT_SLOTS[slotIdx].terms) {
+        const kw = String(rawKw || '').toLowerCase();
+        if (kw.length < 2 || seenKw.has(kw)) continue;
+        seenKw.add(kw);
+        const prefix = kw.slice(0, 2);
+        let bucket = WASTELAND_SLOT_PREFIX_INDEX.get(prefix);
+        if (!bucket) {
+            bucket = [];
+            WASTELAND_SLOT_PREFIX_INDEX.set(prefix, bucket);
+        }
+        bucket.push({ slotIdx, kw });
+    }
+}
 
 // 高频虚词/泛化词过滤（不参与 BM25 2-gram 匹配，避免假阳性）
 const STOP_WORDS = new Set([
@@ -259,6 +298,9 @@ export function extractGameEntityTerms({ state = null, config = null, extraNames
     }
 
     for (const b of Array.isArray(config?.buildings) ? config.buildings : []) add(b?.name);
+    for (const cb of Object.values(state?.customRegistry?.buildings || {})) add(cb?.name);
+    for (const st of Object.values(state?.diplomacy?.settlements || state?.settlements?.byId || {})) add(st?.name);
+    if (state?.megaproject?.name) add(state.megaproject.name);
     for (const d of Array.isArray(config?.destinations) ? config.destinations : []) add(d?.name);
     for (const r of Array.isArray(config?.resources) ? config.resources : []) add(r?.name);
     for (const name of Array.isArray(extraNames) ? extraNames : []) add(name);
@@ -299,23 +341,31 @@ export function tokenizeMemoryText(text, entityTerms = []) {
         }
     }
 
-    // 2. 废土语义概念槽映射（对称展开，消除同义词鸿沟）
-    const seenSlot = new Set();
-    for (const slot of WASTELAND_CONCEPT_SLOTS) {
-        let hitCount = 0;
-        for (const kw of slot.terms) {
-            if (raw.includes(kw)) {
-                hitCount += 1;
-                if (hitCount >= 2) break;
+    // 2. 废土语义概念槽映射（O(L) 2-char 前缀索引，与全量扫描语义等价且保持 22 槽高吞吐）
+    const slotHits = new Uint8Array(WASTELAND_SLOT_IDS.length);
+    const seenSlotKw = new Set();
+    for (let i = 0; i <= lower.length - 2; i += 1) {
+        const bucket = WASTELAND_SLOT_PREFIX_INDEX.get(lower.slice(i, i + 2));
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b += 1) {
+            const { slotIdx, kw } = bucket[b];
+            if (slotHits[slotIdx] >= 2) continue;
+            if (kw.length === 2 || lower.startsWith(kw, i)) {
+                const pairKey = `${slotIdx}:${kw}`;
+                if (!seenSlotKw.has(pairKey)) {
+                    seenSlotKw.add(pairKey);
+                    slotHits[slotIdx] += 1;
+                }
             }
         }
+    }
+    for (let slotIdx = 0; slotIdx < slotHits.length; slotIdx += 1) {
+        const hitCount = slotHits[slotIdx];
         if (hitCount > 0) {
-            if (!seenSlot.has(slot.id)) {
-                seenSlot.add(slot.id);
-                matchedSlots.push(slot.id);
-            }
-            tokens.push(`__slot:${slot.id}`);
-            if (hitCount >= 2) tokens.push(`__slot:${slot.id}`);
+            const sid = WASTELAND_SLOT_IDS[slotIdx];
+            matchedSlots.push(sid);
+            tokens.push(`__slot:${sid}`);
+            if (hitCount >= 2) tokens.push(`__slot:${sid}`);
         }
     }
 

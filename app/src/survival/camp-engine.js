@@ -12,7 +12,20 @@ import {
 } from './edict-raid-engine.js';
 import { hasCornerstone } from './camp-orders.js';
 import { getZoneBiomeRule, isBuildingAllowedInBiome } from './zone-biome-rules.js';
-import { getSurvivorVitalTier } from './survivor-vitals.js';
+import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
+import { compileInitialCampTerrain } from './region-compiler.js';
+import {
+    computeLotModBonuses,
+    ensureV2ResourcesOnCamp,
+    getBuildingDefV2,
+    getDurabilityStatus,
+    getEffectiveBuildingLevelDef,
+    getFacilityModDef,
+    getProductionRecipe,
+    INDUSTRY_RESOURCES_BY_ID,
+    V2_BUILDING_CATALOG,
+} from './industry-engine.js';
+import { evaluateCampNoise, evaluatePowerGrid } from './grid-thermal-engine.js';
 
 export const DEFAULT_ABILITY_SCORE = 10;
 
@@ -31,18 +44,43 @@ export function abilityEfficiencyMultiplier(score) {
     return round2(clamp(1 + (num - DEFAULT_ABILITY_SCORE) * 0.05, 0.6, 1.8));
 }
 
+const cachedResDefsByConfig = new WeakMap();
+const cachedBldgDefsByConfig = new WeakMap();
+
 export function getResourceDefsMap(config) {
+    if (config && typeof config === 'object' && cachedResDefsByConfig.has(config)) {
+        return cachedResDefsByConfig.get(config);
+    }
     const map = new Map();
+    for (const def of Object.values(INDUSTRY_RESOURCES_BY_ID)) {
+        map.set(def.id, def);
+    }
     for (const def of config?.resources || []) {
         map.set(def.id, def);
     }
+    if (config && typeof config === 'object') cachedResDefsByConfig.set(config, map);
     return map;
 }
 
-export function getBuildingDefsMap(config) {
+export function getBuildingDefsMap(config, customRegistry = null) {
+    const hasCustom = Boolean(customRegistry?.buildings && Object.keys(customRegistry.buildings).length > 0);
+    if (!hasCustom && config && typeof config === 'object' && cachedBldgDefsByConfig.has(config)) {
+        return cachedBldgDefsByConfig.get(config);
+    }
     const map = new Map();
-    for (const def of config?.buildings || []) {
+    for (const def of V2_BUILDING_CATALOG) {
         map.set(def.id, def);
+    }
+    for (const def of config?.buildings || []) {
+        const merged = getBuildingDefV2(def.id, config, customRegistry);
+        map.set(def.id, merged || def);
+    }
+    if (hasCustom) {
+        for (const [id, def] of Object.entries(customRegistry.buildings)) {
+            if (def) map.set(id, def);
+        }
+    } else if (config && typeof config === 'object') {
+        cachedBldgDefsByConfig.set(config, map);
     }
     return map;
 }
@@ -115,10 +153,15 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
             label: lotDef.label || lotDef.id,
             angle: lotDef.angle ?? null,
             unlocked: lotDef.ring <= (scenario?.unlockedRing ?? 1),
+            needsClear: false,
+            cleared: true,
             building: lotDef.initialBuilding ? { buildingId: lotDef.initialBuilding.buildingId, level: lotDef.initialBuilding.level } : null,
             project: null,
+            mods: [],
+            powerEnabled: true,
             workers: [],
             efficiencyMult: 1,
+            durability: 100,
         };
     }
 
@@ -128,6 +171,9 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
         pendingBonusResources: null,
         name: String(scenario?.name || '灰烬避难所'),
         terrainNote: String(scenario?.description || ''),
+        terrainId: null,
+        initialTerrain: null,
+        terrainBonuses: {},
         initialSummary: '',
         establishedDay: 1,
         baseUnlockedRing: Number.isInteger(scenario?.unlockedRing) ? scenario.unlockedRing : 1,
@@ -148,6 +194,15 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
         healPower: 0,
         moraleBonus: 0,
         wallLevel: 0,
+        storageCap: 200,
+        substationBonusKw: 0,
+        productionBills: [],
+        modInventory: {},
+        grid: null,
+        thermal: null,
+        noise: null,
+        zoneSpecialization: null,
+        adjacency: null,
         battleBuff: null,
         tacticalBag: {},
         cornerstones: [],
@@ -172,11 +227,50 @@ function getWorkerAbilityScore(survivorId, abilityKey, context = {}) {
     return DEFAULT_ABILITY_SCORE;
 }
 
+function computeTerrainLotOutputMult(buildingId, lvDef, terrainBonuses = {}) {
+    if (!terrainBonuses || typeof terrainBonuses !== 'object') return 1;
+    let mult = 1;
+    const bId = String(buildingId || '').trim().toLowerCase();
+    const produce = lvDef?.effects?.produce || {};
+
+    const wellMult = Number(terrainBonuses.wellOutputMult);
+    if (Number.isFinite(wellMult) && wellMult > 0 && wellMult !== 1) {
+        const isWaterFacility = ['well', 'water_tower', 'water_purifier', 'rain_collector'].includes(bId)
+            || (Number(produce.water) || 0) > 0;
+        if (isWaterFacility) mult *= wellMult;
+    }
+
+    const gardenMult = Number(terrainBonuses.gardenOutputMult);
+    if (Number.isFinite(gardenMult) && gardenMult > 0 && gardenMult !== 1) {
+        const isFoodFacility = ['farm', 'garden', 'greenhouse', 'hydroponics', 'field'].includes(bId)
+            || (Number(produce.food) || 0) > 0
+            || (Number(produce.food_raw) || 0) > 0;
+        if (isFoodFacility) mult *= gardenMult;
+    }
+
+    const salvageMult = Number(terrainBonuses.salvageOutputMult);
+    if (Number.isFinite(salvageMult) && salvageMult > 0 && salvageMult !== 1) {
+        const isSalvageFacility = ['salvage', 'salvage_shed', 'scrap_yard', 'workshop', 'lumber_mill', 'sawmill', 'smelter', 'recycling'].includes(bId)
+            || (Number(produce.scrap) || 0) > 0
+            || (Number(produce.wood) || 0) > 0
+            || (Number(produce.alloy) || 0) > 0;
+        if (isSalvageFacility) mult *= salvageMult;
+    }
+
+    return mult;
+}
+
 // 纯函数重算营地派生字段：环形解锁、围墙等级、床位/防御/医疗、每个地块的六维岗位效率与在建项目建造力。
 export function recomputeCampDerived(camp, config, context = {}) {
-    const bDefs = getBuildingDefsMap(config);
+    const customRegistry = context.customRegistry || null;
+    const bDefs = getBuildingDefsMap(config, customRegistry);
     const wallId = config?.rules?.wallBuildingId || 'wall';
     const baseBuildPower = Number(config?.rules?.baseBuildPower) || 1;
+    const adjacencyByLot = context.adjacency?.byLot || camp.adjacency?.byLot || {};
+    const zoneSpecByZone = context.zoneSpecialization?.byZone || camp.zoneSpecialization?.byZone || {};
+    const terrainBonuses = camp?.initialTerrain?.bonuses && typeof camp.initialTerrain.bonuses === 'object'
+        ? camp.initialTerrain.bonuses
+        : {};
 
     let unlockedRing = Number.isInteger(camp.baseUnlockedRing) ? camp.baseUnlockedRing : 1;
     let beds = 0;
@@ -184,6 +278,7 @@ export function recomputeCampDerived(camp, config, context = {}) {
     let healPower = 0;
     let moraleBonus = 0;
     let wallLevel = 0;
+    let storageCap = 200;
 
     if (Array.isArray(context.orders?.cornerstones)) {
         camp.cornerstones = context.orders.cornerstones.slice();
@@ -212,7 +307,13 @@ export function recomputeCampDerived(camp, config, context = {}) {
 
         if (lot.building) {
             const bDef = bDefs.get(lot.building.buildingId);
-            const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+            const lvDef = getEffectiveBuildingLevelDef(
+                lot.building.buildingId,
+                lot.building.level || 1,
+                lot.building.branch || null,
+                config,
+                customRegistry,
+            );
             if (bDef && lvDef) {
                 if (bDef.id === wallId) wallLevel = Math.max(wallLevel, lot.building.level);
                 const eff = lvDef.effects || {};
@@ -220,20 +321,29 @@ export function recomputeCampDerived(camp, config, context = {}) {
                     unlockedRing = Math.max(unlockedRing, eff.unlock.ring);
                 }
                 const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
+                const modBonus = computeLotModBonuses(lot, customRegistry);
+                const adjInfo = adjacencyByLot[lot.id] || null;
+                const zoneSpec = zoneSpecByZone[lot.zoneId || 'kiln_yard'] || null;
                 const durRaw = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
-                const durMult = durRaw < 80 ? Math.max(0.45, (durRaw + 20) / 100) : 1;
+                const durMult = durRaw < 40 ? (durRaw <= 0 ? 0 : 0.5) : (durRaw < 80 ? Math.max(0.65, (durRaw + 20) / 100) : 1);
                 const hasPowerBoost = (Number(camp.resources?.power) || 0) >= 1
                     && ['workshop', 'watchtower', 'medical', 'clinic'].includes(bDef.id);
                 const powerMult = hasPowerBoost ? 1.15 : 1;
-                beds += Number(eff.capacity?.beds) || 0;
-                defense += Math.round((Number(eff.defense) || 0) * (Number(biomeRule.defenseMult) || 1) * durMult * powerMult);
-                healPower += Math.round((Number(eff.heal) || 0) * (Number(biomeRule.healMult) || 1) * durMult * powerMult);
-                moraleBonus += (Number(eff.morale) || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
+                const wallSpecMult = zoneSpec?.bonuses?.defenseMult || 1;
+                const lotPowerOn = lot.powerEnabled !== false;
 
-                // 岗位效率 = 基础 × 六维倍率 × 体力精力倍率 × 耐久系数 × 电力加成 × 法令修正 × 基石班组修正
+                beds += Number(eff.capacity?.beds) || 0;
+                storageCap += (Number(lvDef.storageCapBonus ?? bDef.storageCapBonus) || 0) + modBonus.storageCapBonus;
+                defense += Math.round(((Number(eff.defense) || 0) + modBonus.defense) * (Number(biomeRule.defenseMult) || 1) * wallSpecMult * durMult * powerMult * (lotPowerOn ? 1 : 0.4));
+                healPower += Math.round(((Number(eff.heal) || 0) + modBonus.heal) * (Number(biomeRule.healMult) || 1) * durMult * powerMult);
+                moraleBonus += (Number(eff.morale) || 0) + modBonus.morale + (adjInfo?.moraleDelta || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
+
+                // 岗位效率 = 基础 × 六维倍率 × 体力精力倍率 × 耐久系数 × 电力加成 × 排班修正 × 基石班组修正 × 插件/邻接修正 × 初始地形加成
+                const modAdjMult = Math.max(0.5, 1 + modBonus.effMult + (adjInfo?.effDelta || 0) + ((zoneSpec?.bonuses?.prodMult || 1) - 1));
+                const terrainOutMult = computeTerrainLotOutputMult(bDef.id, lvDef, terrainBonuses);
                 const slots = Number(lvDef.workerSlots) || 0;
                 if (slots <= 0) {
-                    lot.efficiencyMult = round2(1 * durMult * powerMult * edictWorkMult * crewSynergyMult);
+                    lot.efficiencyMult = round2(1 * durMult * powerMult * edictWorkMult * crewSynergyMult * modAdjMult * terrainOutMult);
                 } else if (prodWorkers.length === 0) {
                     lot.efficiencyMult = 0;
                 } else {
@@ -247,7 +357,7 @@ export function recomputeCampDerived(camp, config, context = {}) {
                         const motivatedBonus = (Number(wSurv?.motivatedUntilDay) || 0) >= curDay ? 1.25 : 1;
                         sumMult += abilityEfficiencyMultiplier(score) * vitalMult * motivatedBonus;
                     }
-                    lot.efficiencyMult = round2((sumMult / slots) * durMult * powerMult * edictWorkMult * crewSynergyMult);
+                    lot.efficiencyMult = round2((sumMult / slots) * durMult * powerMult * edictWorkMult * crewSynergyMult * modAdjMult * terrainOutMult);
                 }
             } else {
                 lot.efficiencyMult = 1;
@@ -271,18 +381,72 @@ export function recomputeCampDerived(camp, config, context = {}) {
         }
     }
 
+    // 初始营地 7 大地形派生加成：fortress_wall 基础防御 +10、highway_gate 防线 ×1.15、brick_kiln 士气 +2
+    if (Number.isFinite(Number(terrainBonuses.baseDefenseDelta)) && Number(terrainBonuses.baseDefenseDelta) !== 0) {
+        defense += Number(terrainBonuses.baseDefenseDelta);
+    }
+    if (Number.isFinite(Number(terrainBonuses.defenseMult)) && Number(terrainBonuses.defenseMult) > 0 && Number(terrainBonuses.defenseMult) !== 1) {
+        defense = Math.round(defense * Number(terrainBonuses.defenseMult));
+    }
+    if (Number.isFinite(Number(terrainBonuses.nightMoraleDelta)) && Number(terrainBonuses.nightMoraleDelta) !== 0) {
+        moraleBonus += Number(terrainBonuses.nightMoraleDelta);
+    }
+
     camp.unlockedRing = unlockedRing;
     camp.wallLevel = wallLevel;
     camp.beds = beds;
     camp.defense = defense;
     camp.healPower = healPower;
     camp.moraleBonus = moraleBonus;
+    camp.terrainBonuses = { ...terrainBonuses };
+    const gateSpec = Object.values(zoneSpecByZone).find((z) => z && z.biome === 'gate' && z.tier > 0);
+    camp.storageCap = Math.round(storageCap * (gateSpec?.bonuses?.storageCapMult || 1));
+    if (context.zoneSpecialization) camp.zoneSpecialization = context.zoneSpecialization;
+    if (context.adjacency) camp.adjacency = context.adjacency;
     if (Number.isInteger(camp.collapseGraceDay) && readMorale(camp.morale) >= 10) {
         camp.collapseGraceDay = null;
     }
 
+    const shouldComputeGridNoise = Boolean(
+        camp.v2Enabled
+        || context.includeGridNoise === true
+        || Number(camp.substationBonusKw) > 0
+        || (customRegistry?.buildings && Object.keys(customRegistry.buildings).length > 0),
+    );
+    if (shouldComputeGridNoise) {
+        const subSpec = Object.values(zoneSpecByZone).find((z) => z && z.biome === 'substation' && z.tier > 0);
+        const scrapSpec = Object.values(zoneSpecByZone).find((z) => z && z.biome === 'scrapyard' && z.tier > 0);
+        const gridPreview = evaluatePowerGrid(camp, config, customRegistry, {
+            day: Number(context.currentDay ?? context.day) || 1,
+            substationSpecTier: subSpec?.tier || 0,
+            adjacencyByLot,
+        });
+        camp.grid = {
+            capacityKw: gridPreview.capacityKw,
+            loadKw: gridPreview.loadKw,
+            netKw: gridPreview.netKw,
+            batteryCap: gridPreview.batteryCap,
+            batteryStored: camp.grid && Number.isFinite(Number(camp.grid.batteryStored))
+                ? Math.min(gridPreview.batteryCap, Math.max(0, Number(camp.grid.batteryStored)))
+                : gridPreview.batteryStored,
+            ratio: gridPreview.ratio,
+            overloaded: gridPreview.overloaded,
+            fuelRequired: gridPreview.fuelRequired,
+        };
+        const noisePreview = evaluateCampNoise(camp, config, customRegistry, { scrapyardSpecTier: scrapSpec?.tier || 0 });
+        camp.noise = {
+            noiseLevel: noisePreview.noiseLevel,
+            tier: noisePreview.tier,
+            label: noisePreview.label,
+            raidPressureBonus: noisePreview.raidPressureBonus,
+            threatCountdownAccel: noisePreview.threatCountdownAccel,
+        };
+    }
+
     for (const lot of Object.values(camp.lots || {})) {
-        if (lot.zoneId && lot.zoneId !== 'kiln_yard') {
+        if (lot.needsClear) {
+            lot.unlocked = false;
+        } else if (lot.zoneId && lot.zoneId !== 'kiln_yard') {
             lot.unlocked = true;
         } else {
             lot.unlocked = lot.ring <= unlockedRing;
@@ -368,7 +532,7 @@ export function transitionProjectWorkersOnComplete(camp, lotId, config, context 
     }
 
     const lot = camp.lots?.[lotId];
-    const bDefs = getBuildingDefsMap(config);
+    const bDefs = getBuildingDefsMap(config, context.customRegistry);
     const bDef = lot?.building ? bDefs.get(lot.building.buildingId) : null;
     const lvDef = bDef?.levels?.[(lot?.building?.level || 1) - 1] || null;
     const slots = Math.max(0, Number(lvDef?.workerSlots) || 0);
@@ -408,11 +572,12 @@ export function applyBuildStart(camp, config, op, context = {}) {
     recomputeCampDerived(camp, config, context);
     const lot = camp.lots?.[op.lotId];
     if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    if (lot.needsClear) return { ok: false, reason: 'lot-needs-clear', message: `地块 ${lot.label || op.lotId} 尚有废墟阻障，请先执行清障` };
     if (!lot.unlocked) return { ok: false, reason: 'lot-locked', message: `地块 ${op.lotId}（第 ${lot.ring} 环）尚未解锁` };
     if (lot.building) return { ok: false, reason: 'lot-occupied', message: `地块 ${op.lotId} 已有建筑` };
     if (lot.project) return { ok: false, reason: 'lot-already-building', message: `地块 ${op.lotId} 已有在建项目` };
 
-    const bDef = getBuildingDefsMap(config).get(op.buildingId);
+    const bDef = getBuildingDefsMap(config, context.customRegistry).get(op.buildingId);
     if (!bDef) return { ok: false, reason: 'building-not-found', message: `未知建筑：${op.buildingId}` };
     if (bDef.ring !== null && bDef.ring !== undefined && bDef.ring !== lot.ring) {
         return { ok: false, reason: 'building-ring-mismatch', message: `${bDef.name} 只能建造在第 ${bDef.ring} 环` };
@@ -445,6 +610,9 @@ export function applyBuildStart(camp, config, op, context = {}) {
     }
 
     deductResources(camp, lvDef.cost);
+    let autoAssignedWorkerId = null;
+    let autoAssignedWorkerName = '';
+    const effectiveCtx = context?.survivors ? context : (context?.state?.survivors ? { ...context, survivors: context.state.survivors } : context);
     if (lvDef.buildDays === 0) {
         lot.building = { buildingId: bDef.id, level: 1 };
         lot.project = null;
@@ -462,9 +630,50 @@ export function applyBuildStart(camp, config, op, context = {}) {
             buildPower: 0,
             delayedDays: 0,
         };
+        const shouldAutoAssign = op?.autoAssign !== false && context?.autoAssign !== false;
+        const survivorsById = effectiveCtx?.survivors?.byId || null;
+        if (shouldAutoAssign && survivorsById && typeof survivorsById === 'object') {
+            const activeExpIds = new Set();
+            const expById = context?.expeditions?.byId || context?.state?.expeditions?.byId || null;
+            if (expById && typeof expById === 'object') {
+                for (const exp of Object.values(expById)) {
+                    if (exp && exp.status === 'active') {
+                        for (const id of exp.squad || []) activeExpIds.add(id);
+                        if (exp.mode === 'led') activeExpIds.add('lead');
+                    }
+                }
+            }
+            const candidates = Object.values(survivorsById).filter((s) => {
+                if (!s || s.status !== 'member') return false;
+                if (camp.assignments?.[s.id]) return false;
+                if (activeExpIds.has(s.id)) return false;
+                if ((Number(s.injury) || 0) >= 70) return false;
+                const vt = getSurvivorVitalTier(s);
+                return vt.stamina >= 30 && vt.energy >= 30;
+            });
+            candidates.sort((a, b) => (
+                getWorkerAbilityScore(b.id, 'str', effectiveCtx) - getWorkerAbilityScore(a.id, 'str', effectiveCtx)
+            ));
+            const picked = candidates[0] || null;
+            if (picked) {
+                if (!camp.assignments || typeof camp.assignments !== 'object') camp.assignments = {};
+                camp.assignments[picked.id] = `build:${lot.id}`;
+                lot.project.workers = [picked.id];
+                autoAssignedWorkerId = picked.id;
+                autoAssignedWorkerName = picked.name || picked.id;
+            }
+        }
     }
-    recomputeCampDerived(camp, config, context);
-    return { ok: true, lotId: lot.id, buildingId: bDef.id, level: 1, instant: lvDef.buildDays === 0 };
+    recomputeCampDerived(camp, config, effectiveCtx);
+    return {
+        ok: true,
+        lotId: lot.id,
+        buildingId: bDef.id,
+        level: 1,
+        instant: lvDef.buildDays === 0,
+        autoAssignedWorkerId,
+        autoAssignedWorkerName,
+    };
 }
 
 export function applyBuildCancel(camp, config, op, context = {}) {
@@ -544,6 +753,191 @@ export function applyBuildUpgrade(camp, config, op, context = {}) {
     return { ok: true, lotId: lot.id, buildingId: bDef.id, level: nextLevel, instant: lvDef.buildDays === 0 };
 }
 
+// Phase 1A：建筑 Lv.2 → Lv.3A / Lv.3B 战略分支专精升级
+export function applyBuildUpgradeBranch(camp, config, op, context = {}) {
+    recomputeCampDerived(camp, config, context);
+    const lot = camp.lots?.[op.lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    if (!lot.building) return { ok: false, reason: 'lot-empty', message: `地块 ${op.lotId} 没有已建成建筑` };
+    if (lot.project) return { ok: false, reason: 'lot-already-building', message: `地块 ${op.lotId} 已有在建项目` };
+    if (op.buildingId && lot.building.buildingId !== op.buildingId) {
+        return { ok: false, reason: 'building-mismatch', message: `地块 ${op.lotId} 建筑不匹配` };
+    }
+    const branch = String(op.branch || '').trim().toUpperCase();
+    if (branch !== 'A' && branch !== 'B') {
+        return { ok: false, reason: 'invalid-branch', message: `升级分支必须为 A 或 B，收到：${String(op.branch)}` };
+    }
+    if ((Number(lot.building.level) || 1) < 2) {
+        return { ok: false, reason: 'requires-level-2', message: '必须先将建筑升级至 Lv.2 才能选择 Lv.3A/3B 分支专精' };
+    }
+    if ((Number(lot.building.level) || 1) >= 3) {
+        return { ok: false, reason: 'already-branched', message: '该建筑已完成 Lv.3 分支专精，无法重复分叉' };
+    }
+
+    const bDef = getBuildingDefsMap(config, context.customRegistry).get(lot.building.buildingId);
+    if (!bDef) return { ok: false, reason: 'building-not-found', message: `未知建筑：${lot.building.buildingId}` };
+    const branchDef = bDef.branches?.[branch];
+    if (!branchDef) {
+        return { ok: false, reason: 'branch-not-supported', message: `${bDef.name} 暂不支持 Lv.3${branch} 分支` };
+    }
+
+    ensureV2ResourcesOnCamp(camp);
+    const afford = hasEnoughResources(camp.resources, branchDef.cost);
+    if (!afford.ok) {
+        return {
+            ok: false,
+            reason: 'insufficient-resources',
+            missing: afford.missing,
+            message: `资源不足，无法将 ${bDef.name} 专精升级为「${branchDef.name}」`,
+        };
+    }
+
+    deductResources(camp, branchDef.cost);
+    const buildDays = Number(branchDef.buildDays) || 0;
+    if (buildDays <= 0 || op.instant === true) {
+        lot.building = { buildingId: bDef.id, level: 3, branch };
+        lot.project = null;
+    } else {
+        lot.project = {
+            status: 'building',
+            kind: 'upgrade-branch',
+            buildingId: bDef.id,
+            targetLevel: 3,
+            targetBranch: branch,
+            buildDays,
+            progress: 0,
+            paidCost: { ...(branchDef.cost || {}) },
+            requiredWorkers: 1,
+            workers: [],
+            buildPower: 0,
+            delayedDays: 0,
+        };
+    }
+    camp.v2Enabled = true;
+    recomputeCampDerived(camp, config, context);
+    return {
+        ok: true,
+        lotId: lot.id,
+        buildingId: bDef.id,
+        level: 3,
+        branch,
+        branchName: branchDef.name,
+        instant: buildDays <= 0 || op.instant === true,
+    };
+}
+
+// Phase 1A：安装设施改装插件（支持库存免耗复用或即时消耗原料安装）
+export function applyFacilityModInstall(camp, config, op, context = {}) {
+    const lot = camp.lots?.[op.lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    if (!lot.building) return { ok: false, reason: 'lot-empty', message: `地块 ${op.lotId} 没有已建成建筑` };
+
+    const modId = String(op.modId || '').trim();
+    const modDef = getFacilityModDef(modId, context.customRegistry);
+    if (!modDef) return { ok: false, reason: 'mod-not-found', message: `未知设施插件：${modId}` };
+
+    const bDef = getBuildingDefsMap(config, context.customRegistry).get(lot.building.buildingId);
+    const maxSlots = Math.max(1, Number(bDef?.maxModSlots) || 2);
+    if (!Array.isArray(lot.mods)) lot.mods = [];
+    if (lot.mods.includes(modId)) {
+        return { ok: false, reason: 'mod-already-installed', message: `该设施已安装插件「${modDef.name}」` };
+    }
+    if (lot.mods.length >= maxSlots) {
+        return { ok: false, reason: 'mod-slots-full', message: `${bDef?.name || lot.id} 插件槽已满（${lot.mods.length}/${maxSlots}）` };
+    }
+    const allowed = Array.isArray(modDef.allowedCategories) ? modDef.allowedCategories : ['all'];
+    if (!allowed.includes('all') && bDef?.category && !allowed.includes(bDef.category)) {
+        return { ok: false, reason: 'mod-category-incompatible', message: `插件「${modDef.name}」不兼容 ${bDef.name}` };
+    }
+
+    ensureV2ResourcesOnCamp(camp);
+    if (!camp.modInventory || typeof camp.modInventory !== 'object') camp.modInventory = {};
+    const fromInventory = (Number(camp.modInventory[modId]) || 0) > 0;
+    if (fromInventory) {
+        camp.modInventory[modId] = Math.max(0, Number(camp.modInventory[modId]) - 1);
+    } else if (!op.free) {
+        const afford = hasEnoughResources(camp.resources, modDef.cost);
+        if (!afford.ok) {
+            return {
+                ok: false,
+                reason: 'insufficient-resources',
+                missing: afford.missing,
+                message: `资源不足，无法安装插件「${modDef.name}」`,
+            };
+        }
+        deductResources(camp, modDef.cost);
+    }
+
+    lot.mods.push(modId);
+    camp.v2Enabled = true;
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, lotId: lot.id, modId, modName: modDef.name, fromInventory, mods: lot.mods.slice() };
+}
+
+// Phase 1A：拆卸设施改装插件并存入 camp.modInventory 以便无损转移至其他设施
+export function applyFacilityModRemove(camp, config, op, context = {}) {
+    const lot = camp.lots?.[op.lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    const modId = String(op.modId || '').trim();
+    if (!Array.isArray(lot.mods) || !lot.mods.includes(modId)) {
+        return { ok: false, reason: 'mod-not-installed', message: `地块 ${op.lotId} 未安装插件 ${modId}` };
+    }
+    lot.mods = lot.mods.filter((id) => id !== modId);
+    if (!camp.modInventory || typeof camp.modInventory !== 'object') camp.modInventory = {};
+    camp.modInventory[modId] = (Number(camp.modInventory[modId]) || 0) + 1;
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, lotId: lot.id, modId, inventoryCount: camp.modInventory[modId], mods: lot.mods.slice() };
+}
+
+// Phase 1A：配置/更新/删除自动化生产工单（keep_stock / make_count / continuous）
+export function applyProductionBillSet(camp, config, op, context = {}) {
+    if (!camp) return { ok: false, reason: 'camp-missing', message: '营地尚未初始化' };
+    if (!Array.isArray(camp.productionBills)) camp.productionBills = [];
+    const billId = String(op.billId || op.id || `bill_${op.recipeId || 'x'}_${camp.productionBills.length + 1}`).trim();
+
+    if (op.remove === true) {
+        const before = camp.productionBills.length;
+        camp.productionBills = camp.productionBills.filter((b) => b && b.id !== billId);
+        return { ok: true, removed: camp.productionBills.length < before, billId, billsCount: camp.productionBills.length };
+    }
+
+    const recipe = getProductionRecipe(op.recipeId, context.customRegistry);
+    if (!recipe) {
+        return { ok: false, reason: 'unknown-recipe', message: `未知加工配方：${op.recipeId}` };
+    }
+    const mode = ['keep_stock', 'make_count', 'continuous'].includes(op.mode) ? op.mode : 'keep_stock';
+    const targetAmount = Math.max(0, Math.floor(Number(op.targetAmount ?? 10) || 0));
+    const entry = {
+        id: billId,
+        recipeId: recipe.id,
+        mode,
+        targetAmount,
+        ...(mode === 'make_count' ? { remainingCount: Math.max(0, Math.floor(Number(op.remainingCount ?? targetAmount) || 0)) } : {}),
+        enabled: op.enabled !== false,
+        lotId: op.lotId ? String(op.lotId).trim() : null,
+        priority: Number.isFinite(Number(op.priority)) ? Number(op.priority) : 0,
+    };
+
+    const idx = camp.productionBills.findIndex((b) => b && b.id === billId);
+    if (idx >= 0) camp.productionBills[idx] = entry;
+    else camp.productionBills.push(entry);
+    ensureV2ResourcesOnCamp(camp);
+    camp.v2Enabled = true;
+    return { ok: true, bill: entry, billsCount: camp.productionBills.length };
+}
+
+// Phase 1A：单地块拉闸断电/通电开关（错峰降载与控噪）
+export function applyLotPowerToggle(camp, config, op, context = {}) {
+    const lot = camp.lots?.[op.lotId];
+    if (!lot) return { ok: false, reason: 'lot-not-found', message: `地块不存在：${op.lotId}` };
+    if (!lot.building) return { ok: false, reason: 'lot-empty', message: `地块 ${op.lotId} 没有可通断电的建筑` };
+    const nextEnabled = typeof op.enabled === 'boolean' ? op.enabled : (lot.powerEnabled === false);
+    lot.powerEnabled = nextEnabled;
+    camp.v2Enabled = true;
+    recomputeCampDerived(camp, config, context);
+    return { ok: true, lotId: lot.id, powerEnabled: nextEnabled, grid: camp.grid, noise: camp.noise };
+}
+
 // 拆除已建成的非核心建筑（退还累计造价 50%，释放驻守工人；已开辟的外环保持解锁，防止 R1 建满后永久锁死 R2）
 export function applyBuildDemolish(camp, config, op, context = {}) {
     recomputeCampDerived(camp, config, context);
@@ -558,7 +952,7 @@ export function applyBuildDemolish(camp, config, op, context = {}) {
         return { ok: false, reason: 'building-mismatch', message: `地块 ${lot.label || lot.id} 建筑不匹配` };
     }
 
-    const bDefs = getBuildingDefsMap(config);
+    const bDefs = getBuildingDefsMap(config, context.customRegistry);
     const bDef = bDefs.get(lot.building.buildingId);
     const curLv = Math.max(1, Number(lot.building.level) || 1);
     const totalCost = {};
@@ -616,7 +1010,7 @@ export function applyCampAssign(camp, config, op, context = {}) {
             return { ok: false, reason: 'post-capacity-full', message: `施工岗位 ${post} 已满` };
         }
     } else if (lot.building) {
-        const bDef = getBuildingDefsMap(config).get(lot.building.buildingId);
+        const bDef = getBuildingDefsMap(config, context.customRegistry).get(lot.building.buildingId);
         const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
         const slots = Number(lvDef?.workerSlots) || 0;
         if (slots <= 0) {
@@ -888,9 +1282,15 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
     if (state?.camp && Array.isArray(state?.orders?.cornerstones)) {
         state.camp.cornerstones = state.orders.cornerstones.slice();
     }
-    recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore, currentDay: settledDay });
+    recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore, currentDay: settledDay, customRegistry: state.customRegistry });
     const preRaidResources = { ...(state?.camp?.resources || {}) };
     const preRaidMorale = readMorale(state?.camp?.morale);
+    const preSettleDurability = {};
+    for (const [lId, lObj] of Object.entries(state?.camp?.lots || {})) {
+        if (lObj && Number.isFinite(Number(lObj.durability))) {
+            preSettleDurability[lId] = Number(lObj.durability);
+        }
+    }
     // 若上一日存在未亲自迎战也未手动回应的挂起袭击，跨日时自动以当前营地防御值结算
     const overdueRaids = settleOverdueRaidsAuto(state, config, { sessionId, currentDay: nextDay });
     const result = settleDay(state, config, {
@@ -899,13 +1299,57 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
         nextDay,
         difficultyId,
     });
+
+    // R3 初始营地 7 地形跨日特质兑现（brick_kiln 夜间士气 +2 / fortress_wall 设施磨损 -15% / substation 科技研发 +15%）
+    const campTerrainBonuses = result.state?.camp?.initialTerrain?.bonuses || {};
+    if (!result.state?.camp?.gameOver) {
+        const nightMoraleDelta = Number(campTerrainBonuses.nightMoraleDelta) || 0;
+        if (nightMoraleDelta !== 0) {
+            const beforeM = readMorale(result.state.camp.morale);
+            const afterM = clamp(Math.round(beforeM + nightMoraleDelta), 0, 100);
+            result.state.camp.morale = afterM;
+            if (result.report?.morale && typeof result.report.morale === 'object') {
+                result.report.morale.after = afterM;
+                result.report.morale.delta = (Number(result.report.morale.delta) || 0) + (afterM - beforeM);
+                if (Array.isArray(result.report.morale.breakdown)) {
+                    result.report.morale.breakdown.push({
+                        key: 'initial_terrain',
+                        label: `地形加成（${result.state.camp.initialTerrain?.name || '据点地形'}）`,
+                        delta: afterM - beforeM,
+                    });
+                }
+            }
+        }
+        const wearRateMult = Number(campTerrainBonuses.wearRateMult);
+        if (Number.isFinite(wearRateMult) && wearRateMult > 0 && wearRateMult < 1) {
+            const saveRatio = 1 - wearRateMult;
+            for (const [lId, lObj] of Object.entries(result.state.camp?.lots || {})) {
+                if (!lObj?.building || !Object.prototype.hasOwnProperty.call(preSettleDurability, lId)) continue;
+                const beforeD = preSettleDurability[lId];
+                const afterD = Number(lObj.durability);
+                const worn = beforeD - afterD;
+                if (worn >= 2 && afterD > 0) {
+                    const saved = Math.max(1, Math.round(worn * saveRatio));
+                    lObj.durability = Math.min(beforeD, afterD + saved);
+                }
+            }
+        }
+        const techResearchMult = Number(campTerrainBonuses.techResearchMult);
+        if (Number.isFinite(techResearchMult) && techResearchMult > 1 && result.state.tech && result.report?.tech) {
+            const basePts = Number(result.report.tech.pointsAdded ?? result.report.tech.gainedPoints ?? result.report.tech.researchPower) || 0;
+            const bonusPts = basePts > 0 ? Math.max(1, Math.round(basePts * (techResearchMult - 1))) : 2;
+            result.state.tech.researchPoints = (Number(result.state.tech.researchPoints) || 0) + bonusPts;
+            result.report.tech.terrainBonusPoints = bonusPts;
+        }
+    }
     // 竣工项目自动将原施工成员转入值守岗位（超槽位者释放为空闲），并同步竣工转岗文案与派生字段
-    const bDefsForComplete = getBuildingDefsMap(config);
+    const bDefsForComplete = getBuildingDefsMap(config, result.state.customRegistry);
     for (const done of result.report.build?.completed || []) {
         const transition = transitionProjectWorkersOnComplete(result.state.camp, done.lotId, config, {
             survivors: result.state.survivors,
             expeditions: result.state.expeditions,
             projectWorkers: done.projectWorkers,
+            customRegistry: result.state.customRegistry,
         });
         done.assignedIds = transition.assignedIds;
         done.releasedIds = transition.releasedIds;
@@ -938,7 +1382,7 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
             done.transitionNote = '';
         }
     }
-    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, orders: result.state.orders, getAbilityScore, currentDay: nextDay });
+    recomputeCampDerived(result.state.camp, config, { survivors: result.state.survivors, orders: result.state.orders, getAbilityScore, currentDay: nextDay, customRegistry: result.state.customRegistry });
     // 挂起当日到期的时间线袭击节点 + 第二幕无尽袭击波次，供玩家选择「亲自迎战」或「依托防线迎击」
     const newRaids = [
         ...registerTimelineRaids(result.state, config, result.report.timeline?.dueNodes || [], {
@@ -993,6 +1437,112 @@ export function settleCampDay(state, config, { sessionId = 'default-session', se
     return result;
 }
 
+export function createInitialPrologueState({ prologue = false } = {}) {
+    return {
+        active: prologue === true,
+        rations: 4,
+        maxRations: 4,
+        hunger: 0,
+        turnsWithoutCamp: 0,
+        urgentWarning: '',
+    };
+}
+
+export function getPrologueHungerStatus(state) {
+    const established = state?.camp?.established === true;
+    const raw = (state?.prologue && typeof state.prologue === 'object')
+        ? state.prologue
+        : createInitialPrologueState({ prologue: !established && state?.startConfig?.prologue === true });
+    const maxRations = Math.max(1, Number(raw.maxRations) || 4);
+    const rations = clamp(Math.round(Number(raw.rations ?? maxRations) || 0), 0, maxRations);
+    const turnsWithoutCamp = Math.max(0, Math.round(Number(raw.turnsWithoutCamp) || 0));
+
+    if (established) {
+        return {
+            active: false,
+            tier: 'camped',
+            label: '已建据点',
+            rations,
+            maxRations,
+            hunger: 0,
+            turnsWithoutCamp,
+            urgentWarning: '',
+            starving: false,
+        };
+    }
+
+    const hunger = clamp(Math.round(Number(raw.hunger) || 0), 0, 100);
+    const starving = rations <= 0 || hunger >= 60;
+    const tier = rations <= 0
+        ? (hunger >= 75 ? 'critical' : 'starving')
+        : (hunger >= 35 ? 'hungry' : 'carrying');
+    const label = rations <= 0
+        ? (hunger >= 75 ? '极度饥饿' : '断粮挨饿')
+        : (hunger >= 35 ? '腹中饥饿' : '行军口粮');
+    const urgentWarning = String(raw.urgentWarning || '').trim();
+
+    return {
+        active: true,
+        tier,
+        label,
+        rations,
+        maxRations,
+        hunger,
+        turnsWithoutCamp,
+        urgentWarning,
+        starving,
+    };
+}
+
+export function advancePrologueHungerTurn(state) {
+    if (!state || typeof state !== 'object') return { advanced: false };
+    if (!state.prologue || typeof state.prologue !== 'object') {
+        state.prologue = createInitialPrologueState({ prologue: state.camp?.established !== true });
+    }
+    if (state.camp?.established === true) {
+        state.prologue.active = false;
+        state.prologue.hunger = 0;
+        state.prologue.urgentWarning = '';
+        return { advanced: false, ...getPrologueHungerStatus(state) };
+    }
+
+    state.prologue.active = true;
+    state.prologue.maxRations = Math.max(1, Number(state.prologue.maxRations) || 4);
+    state.prologue.turnsWithoutCamp = Math.max(0, Number(state.prologue.turnsWithoutCamp) || 0) + 1;
+
+    const currentRations = Math.max(0, Math.round(Number(state.prologue.rations ?? state.prologue.maxRations) || 0));
+    const currentHunger = clamp(Math.round(Number(state.prologue.hunger) || 0), 0, 100);
+    const hadRations = currentRations > 0;
+
+    if (hadRations) {
+        const nextRations = Math.max(0, currentRations - 1);
+        const nextHunger = Math.min(100, currentHunger + 12);
+        state.prologue.rations = nextRations;
+        state.prologue.hunger = nextHunger;
+        if (nextRations === 0) {
+            state.prologue.urgentWarning = '随身口粮已见底！下个回合起将陷入断粮饥饿，必须尽快找到同伴并选定根据地扎营！';
+        } else if (nextRations === 1) {
+            state.prologue.urgentWarning = '随身口粮仅剩最后 1 份，务必尽快寻找同伴并确立根据地！';
+        } else {
+            state.prologue.urgentWarning = '';
+        }
+    } else {
+        const nextHunger = Math.min(100, currentHunger + 28);
+        state.prologue.rations = 0;
+        state.prologue.hunger = nextHunger;
+        const lead = state.survivors?.byId?.lead || null;
+        if (lead && lead.status === 'member') {
+            adjustSurvivorVitals(lead, { staminaDelta: -10 });
+        }
+        if (state.camp) {
+            state.camp.morale = Math.max(0, readMorale(state.camp.morale) - 6);
+        }
+        state.prologue.urgentWarning = '随身口粮已耗尽！饥饿感正飞速吞噬体力，必须尽快找到同伴并确立根据地扎营！';
+    }
+
+    return { advanced: true, hadRations, ...getPrologueHungerStatus(state) };
+}
+
 export function getCampUnlockStatus(state) {
     const started = Boolean(state?.started);
     const isPrologueFlow = state?.startConfig?.prologue === true;
@@ -1023,8 +1573,22 @@ export function applyCampEstablish(state, config, payload = {}) {
     const initialSummary = String(payload.initialSummary || '').trim().slice(0, 240);
 
     const alreadyEstablished = state.camp.established === true;
+    const initialTerrain = (payload.terrain && typeof payload.terrain === 'object' && payload.terrain.terrainId)
+        ? structuredClone(payload.terrain)
+        : compileInitialCampTerrain(
+            {
+                terrainId: payload.terrainId || state.camp.terrainId || '',
+                campName,
+                terrainDesc: terrainNote || state.camp.terrainNote || '',
+                summary: initialSummary || state.camp.initialSummary || '',
+            },
+            { seed: state.startConfig?.seed || campName },
+        );
+
     state.camp.baseFound = true;
     state.camp.name = campName;
+    state.camp.initialTerrain = initialTerrain;
+    state.camp.terrainId = initialTerrain.terrainId;
     if (terrainNote) state.camp.terrainNote = terrainNote;
     if (initialSummary) state.camp.initialSummary = initialSummary;
     if (Number.isInteger(payload.unlockedRing) && payload.unlockedRing > state.camp.baseUnlockedRing) {
@@ -1042,6 +1606,8 @@ export function applyCampEstablish(state, config, payload = {}) {
             campName,
             terrainNote,
             initialSummary,
+            terrainId: initialTerrain.terrainId,
+            initialTerrain,
             granted: {},
             newlyEstablished: false,
             pendingCompanion: true,
@@ -1052,6 +1618,27 @@ export function applyCampEstablish(state, config, payload = {}) {
     if (!state.started) state.started = true;
     state.camp.established = true;
     if (!state.camp.establishedDay) state.camp.establishedDay = state.clock?.day || 1;
+
+    // 建营后清零序章饥饿紧迫态
+    if (state.prologue && typeof state.prologue === 'object') {
+        state.prologue.active = false;
+        state.prologue.hunger = 0;
+        state.prologue.urgentWarning = '';
+    }
+
+    // 首次建营一次性落地初始地形开局加成（substation +2 kW 供电 / brick_kiln 士气 +2）
+    if (!alreadyEstablished) {
+        const initPowerKw = Number(initialTerrain.bonuses?.initialPowerKw) || 0;
+        if (initPowerKw > 0 && !state.camp._initialTerrainPowerApplied) {
+            state.camp.substationBonusKw = (Number(state.camp.substationBonusKw) || 0) + initPowerKw;
+            state.camp._initialTerrainPowerApplied = true;
+        }
+        const initMoraleDelta = Number(initialTerrain.bonuses?.nightMoraleDelta) || 0;
+        if (initMoraleDelta !== 0 && !state.camp._initialTerrainMoraleApplied) {
+            state.camp.morale = clamp(readMorale(state.camp.morale) + initMoraleDelta, 0, 100);
+            state.camp._initialTerrainMoraleApplied = true;
+        }
+    }
 
     // 根据剧情初期发现补给按上限落账（仅在首次正式建营时发放，避免重放重复刷资源）
     const granted = {};
@@ -1078,7 +1665,17 @@ export function applyCampEstablish(state, config, payload = {}) {
         if (coreDef) coreLot.building = { buildingId: coreDef.id, level: 1 };
     }
     recomputeCampDerived(state.camp, config, { survivors: state.survivors });
-    return { ok: true, campName, terrainNote, initialSummary, granted, newlyEstablished: !alreadyEstablished, pendingCompanion: false };
+    return {
+        ok: true,
+        campName,
+        terrainNote,
+        initialSummary,
+        terrainId: initialTerrain.terrainId,
+        initialTerrain,
+        granted,
+        newlyEstablished: !alreadyEstablished,
+        pendingCompanion: false,
+    };
 }
 
 export function tryCompletePendingCampEstablishment(state, config) {
@@ -1091,6 +1688,8 @@ export function tryCompletePendingCampEstablishment(state, config) {
         campName: state.camp.name,
         terrainNote: state.camp.terrainNote,
         initialSummary: state.camp.initialSummary,
+        terrainId: state.camp.terrainId || undefined,
+        terrain: state.camp.initialTerrain || undefined,
         bonusResources: state.camp.pendingBonusResources,
     });
     return { completed: Boolean(res?.ok && res.newlyEstablished), result: res };
@@ -1108,8 +1707,12 @@ export function formatCampBrief(state, config, maxLen = 600) {
 
     const unlock = getCampUnlockStatus(state);
     if (state?.camp && !unlock.unlocked) {
+        const hungerStatus = getPrologueHungerStatus(state);
         parts.push(`【序章·独自求生与建营前置】当前时间：第 ${day} 天${slotName}`);
         if (leadTag) parts.push(leadTag);
+        parts.push(
+            `随身口粮：${hungerStatus.rations}/${hungerStatus.maxRations}份，饥饿度：${hungerStatus.hunger}%（${hungerStatus.label}）${hungerStatus.urgentWarning ? `；紧迫警示：${hungerStatus.urgentWarning}` : ''}`,
+        );
         if (!unlock.hasCompanion) {
             parts.push('当前队伍：仅主角 1 人独行（尚无同伴、未建立据点），严禁凭空假设已有同伴或已有现成营地');
         } else {
@@ -1117,7 +1720,7 @@ export function formatCampBrief(state, config, maxLen = 600) {
             parts.push(`当前队伍：主角 + 同伴「${compNames}」（共 ${unlock.companionCount + 1} 人，同伴条件已达成）`);
         }
         if (!unlock.hasBase) {
-            parts.push('根据地任务：尚未选定可立足建立避难所的根据地');
+            parts.push('根据地任务：尚未选定可立足建立避难所的根据地，须尽快寻找同伴并扎营');
         } else {
             parts.push(`根据地任务：已选定候选根据地「${state.camp.name}」（找到同伴后即可正式启用建营）`);
         }
@@ -1136,7 +1739,7 @@ export function formatCampBrief(state, config, maxLen = 600) {
             .join('、');
         if (resSummary) parts.push(`物资:${resSummary}`);
         const edict = getEdictDef(state.camp.activeEdict);
-        const edictText = edict.id !== 'none' ? `,法令:${edict.name}` : '';
+        const edictText = edict.id !== 'none' ? `,排班:${edict.name}` : '';
         parts.push(`士气${state.camp.morale ?? 60},防御${state.camp.defense ?? 0},床位${state.camp.memberCount ?? 1}/${state.camp.beds ?? 0}${edictText}`);
     }
 

@@ -99,7 +99,7 @@ test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match
         // 打开面板后默认油画实景（仅展示已建成建筑，隐藏空地与锁定废墟位）；切至「布防图纸」进行全环地块建设
         assert.equal(panel.querySelectorAll('.igs-camp-lot-node[data-locked="1"]').length, 0, 'oil mode hides locked build pads');
         assert.equal(panel.querySelectorAll('.igs-camp-lot-node[data-empty="1"]').length, 0, 'oil mode hides empty build pads');
-        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        panel.querySelector('[data-camp-tab-mode="desk"]').click();
         await new Promise((r) => setTimeout(r, 15));
 
         // 校验环形地块：core、lot-1a..1d 解锁，lot-2a/2b 未解锁；且全部采用正规 WebP 美术素材，零 SVG 简笔画
@@ -128,7 +128,10 @@ test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match
         const assignSelect = panel.querySelector('select[data-camp-assign-select="build:lot-1a"]');
         assert.ok(assignSelect, 'assign worker dropdown should render');
         assert.ok(!assignSelect.textContent.includes('lot-1a'), 'dropdown must not expose raw lot IDs');
-        assert.ok(assignSelect.options[0]?.textContent?.includes('闲置'), 'idle workers should sort first');
+        assert.ok(
+            assignSelect.options[0]?.textContent?.includes('·闲') || assignSelect.options[0]?.textContent?.includes('闲置'),
+            'idle workers should sort first',
+        );
 
         // 指派施工工人到 build:lot-1a
         const assignBtn = panel.querySelector('[data-camp-action="assign-worker"][data-post="build:lot-1a"]');
@@ -206,7 +209,7 @@ test('camp-panel: remains fully interactive during zero-layer busy exploration a
         const exploreBadge = panel.querySelector('.igs-camp-explore-tag');
         assert.equal(exploreBadge?.getAttribute('data-busy'), '1');
         assert.equal(panel.querySelector('.igs-camp-pending-drawer'), null);
-        panel.querySelector('[data-camp-action="switch-map-mode"][data-mode="desk"]').click();
+        panel.querySelector('[data-camp-tab-mode="desk"]').click();
         await new Promise((r) => setTimeout(r, 15));
 
         const buildWellBtn = panel.querySelector('[data-camp-action="build-start"][data-lot-id="lot-1b"][data-building-id="well"]');

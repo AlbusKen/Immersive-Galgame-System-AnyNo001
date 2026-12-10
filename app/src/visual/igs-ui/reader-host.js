@@ -2799,8 +2799,15 @@ export function createIgsReaderHost(options = {}) {
         if (normalizedAction === 'first-page') {
             return jumpReaderSegment(0);
         }
-        if (normalizedAction === 'last-page') {
-            return jumpReaderSegment(Number.MAX_SAFE_INTEGER);
+        if (normalizedAction === 'last-page' || normalizedAction === 'skip-end') {
+            cancelTypewriter(state.activeReader.dom && state.activeReader.dom.text, { finish: true });
+            const res = jumpReaderSegment(Number.MAX_SAFE_INTEGER);
+            const active = state.activeReader;
+            const controls = active?.dom?.overlay?.querySelector?.('.igs-controls');
+            if (controls && active && active.mode !== 'embedded' && active.mode !== 'dock' && !(Number(active.turnOffset) > 0) && isReaderLastPage(active.snapshot)) {
+                controls.style.display = '';
+            }
+            return res;
         }
         if (normalizedAction === 'clear-cg') {
             return clearCurrentIllustration();
@@ -5862,6 +5869,63 @@ ${row.key}`;
                 state.activeReader.inputValue = String(event.target.value || '');
             }
         });
+        const isEditableKeyboardTarget = (node) => {
+            if (!node || typeof node !== 'object') return false;
+            const tag = String(node.tagName || '').toUpperCase();
+            if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+            if (node.isContentEditable === true) return true;
+            if (typeof node.getAttribute === 'function') {
+                const ce = node.getAttribute('contenteditable');
+                if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+            }
+            if (typeof node.closest === 'function') {
+                if (node.closest('input, textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]')) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        const isReaderOverlayActiveVisible = (current) => {
+            if (!current || isEmbeddedReaderMode(current.mode)) return false;
+            const ov = current.dom && (current.dom.overlay || current.dom.root);
+            if (!ov || ov.isConnected === false || ov.hidden) return false;
+            if (ov.style && (ov.style.display === 'none' || ov.style.visibility === 'hidden')) return false;
+            return true;
+        };
+        // P0-1: 全屏 VN 激活可见态下在 window capture 阶段拦截方向键/翻页键，阻断事件穿透到 SillyTavern 触发 message_swiped。
+        const windowNavKeydownHandler = (event) => {
+            const current = state.activeReader;
+            if (!isReaderOverlayActiveVisible(current)) return;
+            if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+            if (current.mode === 'dock' && event.target?.closest?.('#form_sheld')) return;
+            if (state.activeSettings || pageModal.isOpen() || current.live2dPanel) return;
+            if (waitStage.isPlaying() || waitStage.hasGame?.()) return;
+            const domRef = current.dom;
+            if (domRef?.originPageController?.isOpen?.()
+                || domRef?.mapController?.isOpen?.()
+                || domRef?.recordController?.isOpen?.()
+                || domRef?.dbController?.isOpen?.()
+                || domRef?.combatController?.isOpen?.()
+                || domRef?.combatDeckController?.isOpen?.()) {
+                return;
+            }
+            if (doc.querySelector?.('#igs-survival-camp-panel[data-open="1"], #igs-survival-protagonist-creator[data-open="1"]')) {
+                return;
+            }
+            if (isEditableKeyboardTarget(event.target) || isEditableKeyboardTarget(doc.activeElement)) return;
+            const navKey = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
+                ? 'Space'
+                : (event.key || event.code || '');
+            if (!['ArrowRight', 'ArrowLeft', 'Space', 'PageDown', 'PageUp'].includes(navKey)) return;
+            event.preventDefault();
+            if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+            if (typeof event.stopPropagation === 'function') event.stopPropagation();
+            if (navKey === 'ArrowRight' || navKey === 'Space' || navKey === 'PageDown') {
+                void handleReaderAction('next');
+            } else if (navKey === 'ArrowLeft' || navKey === 'PageUp') {
+                void handleReaderAction('prev');
+            }
+        };
         const keydownHandler = (event) => {
             // 全屏阅读器里的 Esc 归 IGS：酒馆在 document 上把 Esc 当「中止生成」，不能让它冒泡过去。
             // 全屏留输入框：焦点在酒馆输入区时，按键全部归酒馆。
@@ -5935,8 +5999,12 @@ ${row.key}`;
                 hideOptionBubbles(optionLayer);
                 return;
             }
-            // Focused controls own their keyboard input; sliders must not turn pages.
-            if (event.key !== 'Escape' && event.target?.closest?.('button, input, select, textarea, [role="button"], [role="slider"], .igs-dfx-document-scroll, .igs-ancient-panel-scroll')) return;
+            // Focused controls own their keyboard input; sliders and contenteditable must not turn pages.
+            if (event.key !== 'Escape' && (
+                isEditableKeyboardTarget(event.target)
+                || isEditableKeyboardTarget(doc.activeElement)
+                || event.target?.closest?.('button, input, select, textarea, [role="button"], [role="slider"], .igs-dfx-document-scroll, .igs-ancient-panel-scroll')
+            )) return;
             const input = state.activeReader.dom && state.activeReader.dom.input;
             if (doc.activeElement === input && event.key !== 'Escape') return;
             if (event.key === 'Escape') {
@@ -5948,6 +6016,8 @@ ${row.key}`;
             const action = findShortcutAction(resolveShortcuts(reader && reader.shortcuts), eventToShortcut(event));
             if (!action) return;
             event.preventDefault();
+            if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+            if (typeof event.stopPropagation === 'function') event.stopPropagation();
             if (action === 'bilingual-toggle') {
                 const reader = state.activeReader.snapshot && state.activeReader.snapshot.readerSettings;
                 const display = reader ? resolveBilingualDisplay(reader.bilingual, reader._bilingualDisplay) : '';
@@ -5970,6 +6040,10 @@ ${row.key}`;
             const closed = closeReader();
             if (closed.ok !== false) armEditReopen(doc, messageId, mode);
         };
+        const ownerWin = getOwnerWindow(root) || doc.defaultView || options.global || globalThis;
+        if (ownerWin && typeof ownerWin.addEventListener === 'function') {
+            ownerWin.addEventListener('keydown', windowNavKeydownHandler, { capture: true });
+        }
         if (typeof doc.addEventListener === 'function') {
             doc.addEventListener('keydown', keydownHandler, true);
             doc.addEventListener('click', hostEditHandler, true);
@@ -6206,6 +6280,9 @@ ${row.key}`;
             heroManualModal,
             embeddedMount,
             dispose() {
+                if (ownerWin && typeof ownerWin.removeEventListener === 'function') {
+                    ownerWin.removeEventListener('keydown', windowNavKeydownHandler, { capture: true });
+                }
                 if (typeof doc.removeEventListener === 'function') {
                     doc.removeEventListener('keydown', keydownHandler, true);
                     doc.removeEventListener('click', hostEditHandler, true);
@@ -6512,6 +6589,7 @@ ${row.key}`;
             onCgPortraitMove: (statusHud) => saveReaderSettingsPatch({ statusHud }),
             onLivePortraitMove: (liveFx) => saveReaderSettingsPatch({ liveFx }),
         });
+        syncSkipEndButton(current, snapshot);
         syncLogLayer(current, snapshot);
         syncScrubber(current, snapshot);
         // 首次挂载时阅读器可能还没量出尺寸：量出来后判断变了就补渲染一次（每次打开只补一次）。
@@ -6530,6 +6608,44 @@ ${row.key}`;
         syncMissedAssetsHint(current, snapshot);
         syncCombatEntryAfterRender(current, snapshot);
         if (generationStripRemount) { generationStripRemount = false; generationStrip.remount(); }
+    }
+
+    // P0-2: 在 #igs-dialog-bar 紧挨 #igs-btn-next 与 #igs-btn-next-turn 旁挂载紧凑图标按钮 #igs-btn-skip-end（一键跳本轮末句显出输入框）。
+    function syncSkipEndButton(current, snapshot) {
+        const overlay = current && current.dom && current.dom.overlay;
+        if (!overlay || typeof overlay.querySelector !== 'function') return;
+        const dialogBar = overlay.querySelector('#igs-dialog-bar');
+        if (!dialogBar) return;
+        const doc = overlay.ownerDocument;
+        if (!doc || typeof doc.createElement !== 'function') return;
+        let btn = overlay.querySelector('#igs-btn-skip-end');
+        if (!btn) {
+            btn = doc.createElement('button');
+            btn.id = 'igs-btn-skip-end';
+            btn.className = 'igs-icon-btn';
+            btn.type = 'button';
+            btn.setAttribute('data-act', 'skip-end');
+            btn.setAttribute('title', '跳至本轮末句（显出输入框）');
+            btn.setAttribute('aria-label', '跳至本轮末句（显出输入框）');
+            btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6l6 6-6 6"/><path d="M12 6l6 6-6 6"/><line x1="20" y1="6" x2="20" y2="18"/></svg>';
+        }
+        const nextTurnBtn = dialogBar.querySelector('#igs-btn-next-turn');
+        const nextBtn = dialogBar.querySelector('#igs-btn-next');
+        if (nextTurnBtn && nextTurnBtn.parentNode === dialogBar) {
+            if (btn.parentNode !== dialogBar || btn.nextSibling !== nextTurnBtn) {
+                dialogBar.insertBefore(btn, nextTurnBtn);
+            }
+        } else if (nextBtn && nextBtn.parentNode === dialogBar) {
+            if (btn.parentNode !== dialogBar || btn.previousSibling !== nextBtn) {
+                dialogBar.insertBefore(btn, nextBtn.nextSibling);
+            }
+        } else if (btn.parentNode !== dialogBar) {
+            dialogBar.appendChild(btn);
+        }
+        const atEnd = isReaderLastPage(snapshot);
+        btn.setAttribute('data-at-end', atEnd ? '1' : '0');
+        btn.style.opacity = atEnd ? '0.48' : '';
+        dialogBar.removeAttribute('hidden');
     }
 
     // 「返回战斗」悬浮按钮与 combat-resume 动作共用：有未打完的战斗时回到最新楼，阅读器渲染时按存档断点续打。

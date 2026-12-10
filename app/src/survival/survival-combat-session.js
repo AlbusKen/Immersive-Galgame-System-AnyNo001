@@ -4,7 +4,7 @@
 
 import { applyAction, createBattle, legalActions, seedFor } from '../combat/engine.js';
 import { enemyArtKeyFor } from '../combat/enemy-art.js';
-import { chooseAllyPlay } from '../combat/policy.js';
+import { chooseAllyPlay, pickCards } from '../combat/policy.js';
 import { injuryLevel, reportIdFor } from '../combat/report.js';
 import { COMBAT_RULES } from '../combat/rules.js';
 import { createAttributePolicy } from '../combat/attribute-policy.js';
@@ -16,7 +16,81 @@ import { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext } from './su
 import { buildTacticalCombatItems } from './camp-arsenal.js';
 import { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
 
-const AUTO_STEP_LIMIT = 80;
+const AUTO_STEP_LIMIT = 400;
+const SKIP_AUTO_STEP_LIMIT = 800;
+
+function resolveAutoPendingChoice(battle) {
+    const pending = battle?.pending;
+    if (!pending) return null;
+    const options = Array.isArray(pending.options) ? pending.options : [];
+    const count = Number.isInteger(pending.count) && pending.count > 0 ? pending.count : 1;
+    if (options.length >= count) {
+        const mode = pending.kind === 'discard' || pending.kind === 'exhaust' ? 'discard' : 'keep';
+        let picked = null;
+        try {
+            const autoPicked = pickCards(battle, options, count, mode);
+            if (
+                Array.isArray(autoPicked)
+                && autoPicked.length === count
+                && new Set(autoPicked).size === count
+                && autoPicked.every((inst) => options.includes(inst))
+            ) {
+                picked = autoPicked;
+            }
+        } catch {
+            picked = null;
+        }
+        return { type: 'choose', insts: picked || options.slice(0, count) };
+    }
+    return legalActions(battle).find((action) => action?.type === 'choose') || null;
+}
+
+function chooseAutoSupportAction(battle) {
+    const legal = legalActions(battle);
+    const awakenAct = legal.find((a) => a?.type === 'awaken');
+    if (awakenAct) return awakenAct;
+    const skillActs = legal.filter((a) => a?.type === 'hero-skill');
+    if (!skillActs.length) return null;
+    if (skillActs.length === 1 || !skillActs[0].targetId) return skillActs[0];
+    const units = battle?.units || {};
+    const firstTarget = units[skillActs[0].targetId];
+    if (firstTarget?.side === 'enemy') {
+        return skillActs.slice().sort((a, b) => {
+            const ua = units[a.targetId];
+            const ub = units[b.targetId];
+            return ((Number(ua?.hp) || 0) + (Number(ua?.block) || 0)) - ((Number(ub?.hp) || 0) + (Number(ub?.block) || 0));
+        })[0];
+    }
+    if (firstTarget?.side === 'ally') {
+        return skillActs.slice().sort((a, b) => {
+            const ua = units[a.targetId];
+            const ub = units[b.targetId];
+            const ra = (Number(ua?.hp) || 0) / Math.max(1, Number(ua?.maxHp) || 1);
+            const rb = (Number(ub?.hp) || 0) / Math.max(1, Number(ub?.maxHp) || 1);
+            return ra - rb;
+        })[0];
+    }
+    return skillActs[0];
+}
+
+function isAllyClearlyDisadvantaged(battle) {
+    const units = Object.values(battle?.units || {});
+    const allies = units.filter((u) => u && u.side === 'ally');
+    const enemies = units.filter((u) => u && u.side === 'enemy');
+    const livingAllies = allies.filter((u) => u.alive && (Number(u.hp) || 0) > 0);
+    const livingEnemies = enemies.filter((u) => u.alive && (Number(u.hp) || 0) > 0);
+    if (!livingEnemies.length) return false;
+    if (!livingAllies.length) return true;
+    const hero = battle?.units?.[battle.controlledId];
+    if (hero && !hero.alive) return true;
+    const allyHp = livingAllies.reduce((sum, u) => sum + Math.max(0, Number(u.hp) || 0), 0);
+    const allyMaxHp = Math.max(1, allies.reduce((sum, u) => sum + Math.max(1, Number(u.maxHp) || 1), 0));
+    const enemyHp = livingEnemies.reduce((sum, u) => sum + Math.max(0, Number(u.hp) || 0), 0);
+    const enemyMaxHp = Math.max(1, enemies.reduce((sum, u) => sum + Math.max(1, Number(u.maxHp) || 1), 0));
+    const allyRatio = allyHp / allyMaxHp;
+    const enemyRatio = enemyHp / enemyMaxHp;
+    return allyRatio < 0.35 && allyRatio + 0.2 < enemyRatio;
+}
 
 function clamp(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
@@ -489,17 +563,56 @@ function buildSingleEnemyUnit({ id, name, hp, baseDmg, speed, tier, isBeast, isB
     };
 }
 
+const ENEMY_EVENT_SUFFIX_RE = /(?:夜袭|压境|来袭|突袭|围攻|围城|伏击|袭击|劫掠|侵袭|掠夺)+$/g;
+const ENEMY_EVENT_VERB_RE = /袭击|夜袭|压境|围攻|突袭|伏击|来袭|围城|劫掠|掠夺(?![者兵手头首匪帮队团客])/;
+const ENEMY_RAIDER_GROUP_SUFFIX_RE = /(?:掠夺队|突袭队|夜袭队|武装队|匪队|团伙|帮众|队伍|群|队|伙)$/;
+
+export function normalizeEnemyDisplayName(rawName, threatKind = '') {
+    const text = String(rawName || '').trim();
+    if (!text) return '废土暴徒';
+
+    if (/腐狼|狼群|野狼/.test(text)) {
+        return '灰皮腐狼王';
+    }
+    if (/尸群|酸液感染者|丧尸|腐尸/.test(text)) {
+        return '酸液巨尸';
+    }
+    const stripped = text.replace(ENEMY_EVENT_SUFFIX_RE, '').trim();
+    if (/铁锈帮|掠夺|劫匪|暴徒|匪徒/.test(stripped) || /铁锈帮/.test(text)) {
+        const hasEventVerb = ENEMY_EVENT_VERB_RE.test(text);
+        const isGroupTitle = ENEMY_RAIDER_GROUP_SUFFIX_RE.test(stripped);
+        if (hasEventVerb || isGroupTitle) {
+            if (/铁锈帮/.test(text)) {
+                if (!/掠夺/.test(text)) {
+                    return threatKind === 'boss' ? '锈刀掠夺者头目' : '铁锈帮突击手';
+                }
+                if (!isGroupTitle) {
+                    return '铁锈帮掠夺头目';
+                }
+            }
+            return '锈刀掠夺者头目';
+        }
+        return text;
+    }
+    if (/变异兽|畸变犬|猎犬/.test(text)) {
+        return '畸变荒原巨犬';
+    }
+    const cleaned = text.replace(ENEMY_EVENT_SUFFIX_RE, '').trim();
+    return cleaned || '废土暴徒';
+}
+
 function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList }) {
     const threat = clamp(Number(enemyThreat) || 18, 10, 80);
     const partyScale = 1 + Math.min(2, allyCount) * 0.24;
-    const cleanName = String(enemyName || '废土暴徒').trim() || '废土暴徒';
-    const isBeast = /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异|丧尸/.test(cleanName);
+    const rawName = String(enemyName || '废土暴徒').trim() || '废土暴徒';
+    const cleanName = normalizeEnemyDisplayName(rawName, kind);
+    const isBeast = /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异|丧尸/.test(cleanName) || /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异|丧尸/.test(rawName);
     const tier = threat >= 36 ? 'boss' : (threat >= 24 ? 'elite' : 'normal');
 
     if (Array.isArray(enemyList) && enemyList.length > 0) {
         return enemyList.slice(0, 3).map((item, idx) => {
             const t = clamp(Number(item?.threat) || threat, 10, 80);
-            const itemName = String(item?.name || cleanName);
+            const itemName = normalizeEnemyDisplayName(item?.name || rawName, kind);
             const itemTier = item?.tier || (t >= 36 ? 'boss' : (t >= 24 ? 'elite' : 'normal'));
             return buildSingleEnemyUnit({
                 id: `foe_${idx + 1}`,
@@ -514,7 +627,7 @@ function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList })
         });
     }
 
-    const looksLikeGroup = /队|群|伙|贼|匪|掠夺队|劫掠|武装队/.test(cleanName);
+    const looksLikeGroup = /队|群|伙|贼|匪|掠夺队|劫掠|武装队/.test(rawName);
     const multiEnemy = (kind === 'raid' && threat >= 25) || looksLikeGroup || threat >= 25;
 
     if (!multiEnemy) {
@@ -533,7 +646,7 @@ function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList })
     }
 
     const flankName = isBeast
-        ? '畸变潜伏犬'
+        ? (/尸|丧尸/.test(cleanName) ? '游荡腐尸' : '畸变潜伏犬')
         : (kind === 'raid' ? '铁锈帮哨兵' : '废土掠夺打手');
     const leaderHp = Math.round((30 + threat * 1.05) * partyScale);
     const flankHp = Math.round((22 + threat * 0.78) * partyScale);
@@ -1185,16 +1298,30 @@ export function createSurvivalCombatSession(config = {}) {
         return { ok: true, events: applied.events };
     }
 
-    function autoPlay() {
+    function autoPlay({ stepLimit = AUTO_STEP_LIMIT } = {}) {
         if (disposed) return { ok: false, reason: 'request-stale' };
         if (current.status === 'lobby') {
             const started = start();
             if (!started.ok) return started;
         }
-        for (let step = 0; step < AUTO_STEP_LIMIT && current.status === 'battle'; step += 1) {
-            if (current.battle?.pending) return { ok: false, reason: 'choice-pending' };
+        const limit = Math.max(1, Math.floor(Number(stepLimit) || AUTO_STEP_LIMIT));
+        for (let step = 0; step < limit && current.status === 'battle'; step += 1) {
+            if (current.battle?.pending) {
+                const choiceAction = resolveAutoPendingChoice(current.battle);
+                let choiceRes = choiceAction ? act(choiceAction) : null;
+                if (!choiceRes?.ok && current.battle?.pending) {
+                    const fallbackChoice = legalActions(current.battle).find((a) => a?.type === 'choose');
+                    if (fallbackChoice) choiceRes = act(fallbackChoice);
+                }
+                if (!choiceRes?.ok) return choiceRes || { ok: false, reason: 'choice-pending' };
+                continue;
+            }
             const pick = chooseAllyPlay(current.battle, current.battle.controlledId);
             let res = pick ? act({ type: 'play', ...pick }) : null;
+            if (!res?.ok) {
+                const supportAct = chooseAutoSupportAction(current.battle);
+                if (supportAct) res = act(supportAct);
+            }
             if (!res?.ok) res = act({ type: 'end-turn' });
             if (!res.ok) return res;
         }
@@ -1323,12 +1450,18 @@ export function createSurvivalCombatSession(config = {}) {
     async function skip() {
         if (disposed) return { ok: false, reason: 'request-stale' };
         if (current.status === 'lobby' || current.status === 'battle') {
-            const autoRes = autoPlay();
+            const autoRes = autoPlay({ stepLimit: SKIP_AUTO_STEP_LIMIT });
             if (autoRes.ok || current.status === 'ended') {
                 return { ok: true };
             }
-            const esc = act({ type: 'escape' });
-            if (esc.ok) return { ok: true };
+            if (current.status === 'battle' && current.battle) {
+                if (isAllyClearlyDisadvantaged(current.battle)) {
+                    const esc = act({ type: 'escape' });
+                    if (esc.ok) return { ok: true };
+                }
+                return { ok: false, reason: autoRes.reason || 'combat-auto-stalled' };
+            }
+            return autoRes;
         }
         return { ok: true };
     }

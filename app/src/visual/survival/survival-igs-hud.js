@@ -3,7 +3,8 @@
 // 2. 仅在 IGS 原生工具栏 #igs-ctrl-bar 内按需挂载极简生存动作按钮（解锁后的「据点」、寻伴后的「建立据点」、内嵌页的「全屏」、遇敌时的「战斗」）；
 // 3. 保留首回合生成等待过场（prologuePending）、建营解锁瞬间提示条（establishBanner）与手动建营命名弹窗（establishModal）。
 
-import { getCampUnlockStatus } from '../../survival/camp-engine.js';
+import { getCampUnlockStatus, getPrologueHungerStatus } from '../../survival/camp-engine.js';
+import { compileInitialCampTerrain } from '../../survival/region-compiler.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
 import {
     getOutcomeIllustrationSpec,
@@ -442,6 +443,133 @@ const HUD_CSS = `
   font-size: 13px;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-modal input:focus { outline: none; box-shadow: 0 0 12px rgba(206, 224, 248, 0.72);  }
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger {
+  pointer-events: auto;
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100vw - 260px));
+  min-width: 240px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(225, 232, 241, 0.16);
+  border-left: 3px solid #7ea8d6;
+  background: rgba(10, 15, 22, 0.86);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="warn"] {
+  border-left-color: #e2a44b;
+  background: rgba(28, 21, 11, 0.9);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] {
+  border-left-color: #e05a4f;
+  background: rgba(42, 14, 13, 0.93);
+  box-shadow: 0 12px 36px rgba(155, 32, 24, 0.45);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e6edf7;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-badge {
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: rgba(126, 168, 214, 0.22);
+  color: #cfe3f8;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="warn"] .igs-sh-ph-badge {
+  background: rgba(226, 164, 75, 0.24);
+  color: #f7d294;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] .igs-sh-ph-badge {
+  background: rgba(224, 90, 79, 0.28);
+  color: #ffcac4;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-meter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #b5c0d2;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-track {
+  flex: 1 1 auto;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(225, 232, 241, 0.14);
+  overflow: hidden;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #6fa3d6, #a8ccef);
+  transition: width 0.25s ease;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="warn"] .igs-sh-ph-fill {
+  background: linear-gradient(90deg, #c97f2d, #f0be67);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] .igs-sh-ph-fill {
+  background: linear-gradient(90deg, #c63b30, #ff7a6b);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-warn {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #c2ccd9;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] .igs-sh-ph-warn {
+  color: #ffd3ce;
+  font-weight: 700;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-terrain-preview {
+  padding: 9px 11px;
+  border-radius: 5px;
+  border: 1px solid rgba(206, 224, 248, 0.18);
+  border-left: 3px solid #7ea8d6;
+  background: rgba(7, 11, 16, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-tp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e6edf7;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-tp-traits { display: flex; flex-wrap: wrap; gap: 5px; }
+#${IGS_HUD_ROOT_ID} .igs-sh-tp-trait {
+  padding: 1px 7px;
+  border-radius: 3px;
+  background: rgba(126, 168, 214, 0.18);
+  color: #cbe0f6;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-tp-summary { font-size: 11.5px; line-height: 1.45; color: #a7b4c6; }
+#${IGS_HUD_ROOT_ID} .igs-sh-tp-hints { display: flex; flex-wrap: wrap; gap: 5px; }
+#${IGS_HUD_ROOT_ID} .igs-sh-tp-hint-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: rgba(225, 232, 241, 0.08);
+  color: #c7d2e0;
+  font-size: 11px;
+  cursor: pointer;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-tp-hint-chip:hover { background: rgba(225, 232, 241, 0.18); color: #fff; }
 #${IGS_HUD_ROOT_ID} .igs-sh-prologue-wait {
   pointer-events: auto;
   position: absolute;
@@ -573,7 +701,13 @@ const HUD_CSS = `
   filter: var(--igs-portrait-grade) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.82));
 }
 
-/* 生存版补齐 IGS 原生 #igs-status-hud 网格排版与透明资料箭头样式 */
+/* 生存版补齐 IGS 原生 #igs-status-hud 网格排版、P0-6 冷暗石板毛玻璃底衬与透明资料箭头样式 */
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed){padding:calc(7px * var(--igs-hud-scale,1)) calc(11px * var(--igs-hud-scale,1));border-radius:8px;background:rgba(14, 18, 24, 0.72);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255, 255, 255, 0.12);box-shadow:0 8px 24px rgba(0, 0, 0, 0.38);color:#eef3f9;text-shadow:0 1px 2px rgba(0, 0, 0, 0.75);}
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed) .igs-hud-emotion,
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed) .igs-hud-location-label,
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed) .igs-hud-metric-label,
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed) .igs-hud-metric-value{color:#eef3f9;text-shadow:0 1px 2px rgba(0, 0, 0, 0.75);}
+#igs-status-hud.igs-hud-collapsed:not([hidden]) .igs-hud-toggle{background:rgba(14, 18, 24, 0.72);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255, 255, 255, 0.12);color:#eef3f9;text-shadow:0 1px 2px rgba(0, 0, 0, 0.75);}
 #igs-status-hud .igs-hud-toggle{z-index:0;}
 #igs-status-hud .igs-hud-identity{display:contents;}
 #igs-status-hud .igs-hud-avatar-frame{position:relative;grid-column:1;grid-row:1;align-self:center;width:calc(46px * var(--igs-hud-scale,1));height:calc(46px * var(--igs-hud-scale,1));}
@@ -586,15 +720,15 @@ const HUD_CSS = `
 #igs-status-hud.igs-hud-no-metrics .igs-hud-metrics{display:none;}
 #igs-status-hud .igs-hud-avatar-empty{box-sizing:border-box;padding:calc(9px * var(--igs-hud-scale,1));background:rgba(255,255,255,.16);color:rgba(255,255,255,.62);}
 #igs-status-hud .igs-hud-overflow{grid-column:3;grid-row:2;}
-#igs-status-hud .igs-hud-entry-arrow{position:relative;display:grid;place-items:center;flex:none;width:14px;height:20px;margin-left:calc(-2px * var(--igs-hud-scale,1));padding:0;background:transparent !important;box-shadow:none !important;color:rgba(232,230,226,.72);cursor:pointer;pointer-events:auto;}
+#igs-status-hud .igs-hud-entry-arrow{position:relative;display:grid;place-items:center;flex:none;width:14px;height:20px;margin-left:calc(-2px * var(--igs-hud-scale,1));padding:0;background:transparent !important;box-shadow:none !important;color:rgba(235,241,248,.88);text-shadow:0 1px 2px rgba(0,0,0,0.75);cursor:pointer;pointer-events:auto;}
 #igs-status-hud .igs-hud-entry-arrow::after{content:"";position:absolute;inset:-6px -8px;}
 #igs-status-hud .igs-hud-entry-arrow svg{width:12px;height:12px;transition:transform .15s ease;}
 #igs-status-hud .igs-hud-entry-arrow[aria-expanded="true"] svg{transform:rotate(-90deg);}
-#igs-status-hud .igs-hud-location-icon{display:flex;flex:0 0 auto;width:calc(14px * var(--igs-hud-scale,1));height:calc(14px * var(--igs-hud-scale,1));color:rgba(212, 219, 227, .72);pointer-events:none;}
+#igs-status-hud .igs-hud-location-icon{display:flex;flex:0 0 auto;width:calc(14px * var(--igs-hud-scale,1));height:calc(14px * var(--igs-hud-scale,1));color:rgba(235, 241, 248, .88);pointer-events:none;}
 #igs-status-hud .igs-hud-location-icon svg{display:block;width:100%;height:100%;}
 #igs-status-hud .igs-hud-entry-menu{position:relative;z-index:3;display:flex;flex-direction:row;align-items:center;gap:1px;margin-left:calc(2px * var(--igs-hud-scale,1));padding-left:calc(4px * var(--igs-hud-scale,1));pointer-events:none;}
 #igs-status-hud .igs-hud-entry-menu[hidden]{display:none;}
-#igs-status-hud .igs-hud-entry-item{display:flex;align-items:center;gap:3px;min-width:0;padding:3px;background:transparent !important;box-shadow:none !important;color:rgba(232,230,226,.64);font-size:13px;white-space:nowrap;cursor:pointer;pointer-events:auto;}
+#igs-status-hud .igs-hud-entry-item{display:flex;align-items:center;gap:3px;min-width:0;padding:3px;background:transparent !important;box-shadow:none !important;color:rgba(235,241,248,.84);text-shadow:0 1px 2px rgba(0,0,0,0.75);font-size:13px;white-space:nowrap;cursor:pointer;pointer-events:auto;}
 #igs-status-hud .igs-hud-entry-item:hover{color:#fff;}
 #igs-status-hud .igs-hud-entry-item svg{width:12.4px;height:12.4px;flex:none;}
 #igs-status-hud.igs-hud-suppressed .igs-hud-toggle,#igs-status-hud.igs-hud-suppressed .igs-hud-entry-anchor{pointer-events:none;visibility:hidden;}
@@ -709,6 +843,7 @@ export function createSurvivalIgsHud({
     logicalSource = null,
     replayCampWithDrafts = null,
     spriteProvider = null,
+    regionDirector = null,
     onOpenCampMain = null,
     onEnterFullscreen = null,
     onCloseReader = null,
@@ -729,6 +864,8 @@ export function createSurvivalIgsHud({
     let wantEventDockSlot = false;
     let isRendering = false;
     let establishModalOpen = false;
+    let establishing = false;
+    let establishDraft = { campName: '', terrainNote: '' };
     let lastView = null;
     let wasEstablished = null;
     let establishBanner = null;
@@ -780,9 +917,60 @@ export function createSurvivalIgsHud({
             root.id = IGS_HUD_ROOT_ID;
             root.setAttribute('data-visible', '0');
             root.addEventListener('click', handleActionClick);
+            root.addEventListener('input', handleRootInput);
             (d.documentElement || d.body).appendChild(root);
         }
         return root;
+    }
+
+    function resolvePrologueHungerBadge(hungerStatus) {
+        if (!hungerStatus) return { label: '平稳', tone: 'calm' };
+        if (hungerStatus.rations <= 0 || hungerStatus.tier === 'critical' || hungerStatus.tier === 'starving') {
+            return { label: '断粮危急', tone: 'critical' };
+        }
+        if (hungerStatus.tier === 'hungry' || hungerStatus.hunger >= 35 || hungerStatus.rations <= 1) {
+            return { label: '饥肠辘辘', tone: 'warn' };
+        }
+        return { label: '平稳', tone: 'calm' };
+    }
+
+    function renderTerrainPreviewInnerHtml(terrain) {
+        const t = terrain || compileInitialCampTerrain('');
+        const traits = Array.isArray(t.traits) ? t.traits : [];
+        return `
+          <div class="igs-sh-tp-head">
+            <span>匹配初始地形 · ${escapeHtml(t.name || '旧砖窑营地')}</span>
+          </div>
+          <div class="igs-sh-tp-traits">
+            ${traits.map((tr) => `<span class="igs-sh-tp-trait">${escapeHtml(tr)}</span>`).join('')}
+          </div>
+          <div class="igs-sh-tp-summary">${escapeHtml(t.summary || '')}</div>
+        `;
+    }
+
+    function updateEstablishTerrainPreview() {
+        const previewEl = root?.querySelector?.('[data-sh-est-preview="1"]');
+        if (!previewEl) return;
+        const compiled = compileInitialCampTerrain({
+            campName: establishDraft.campName,
+            terrainDesc: establishDraft.terrainNote,
+            storyExcerpt: String(lastView?.snapshot?.currentBody || '').slice(0, 240),
+        });
+        previewEl.setAttribute('data-terrain-id', compiled.terrainId);
+        previewEl.innerHTML = renderTerrainPreviewInnerHtml(compiled);
+    }
+
+    function handleRootInput(ev) {
+        const input = ev.target?.closest?.('[data-sh-est]');
+        if (!input) return;
+        const field = input.getAttribute('data-sh-est');
+        if (field === 'name') {
+            establishDraft.campName = String(input.value || '').slice(0, 40);
+            updateEstablishTerrainPreview();
+        } else if (field === 'terrain') {
+            establishDraft.terrainNote = String(input.value || '').slice(0, 120);
+            updateEstablishTerrainPreview();
+        }
     }
 
     function applyFallbackStageBackground(auth, established, slotName) {
@@ -1034,7 +1222,16 @@ export function createSurvivalIgsHud({
             }
             syncNativeEventDockSlot(ov, dockHtml);
 
-            const hasTransientOverlay = Boolean(prologuePending || turnPending || establishBanner || establishModalOpen || outcomeModal);
+            const hungerStatus = auth ? getPrologueHungerStatus(auth) : null;
+            const showPrologueHunger = Boolean(
+                ov
+                && auth
+                && !unlock.unlocked
+                && (auth.started || auth.camp?.established === false)
+                && hungerStatus?.active
+                && !prologuePending,
+            );
+            const hasTransientOverlay = Boolean(showPrologueHunger || prologuePending || turnPending || establishBanner || establishModalOpen || outcomeModal);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -1049,7 +1246,7 @@ export function createSurvivalIgsHud({
             let nextHtml = '';
             if (prologuePending) {
                 const p = prologuePending.protagonist || {};
-                const scenNames = { shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
+                const scenNames = { open_wasteland: '开放式废土序章', shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
                 const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
                 const isErr = prologuePending.status === 'error';
                 const waitBgUrl = HUD_HERO_BG || matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false })?.url || '';
@@ -1067,7 +1264,7 @@ export function createSurvivalIgsHud({
                     </div>
                     <h2 class="igs-sh-pw-title">${escapeHtml(p.name || '林野')} · ${escapeHtml(p.occupation || '幸存者')}</h2>
                     <div class="igs-sh-pw-meta">
-                      <div>${escapeHtml(scenNames[prologuePending.scenario] || prologuePending.scenario || '旧砖窖营火')} · ${escapeHtml(diffNames[prologuePending.difficulty] || prologuePending.difficulty || '标准求生')}</div>
+                      <div>${escapeHtml(scenNames[prologuePending.scenario] || prologuePending.scenario || '开放式废土序章')} · ${escapeHtml(diffNames[prologuePending.difficulty] || prologuePending.difficulty || '标准求生')}</div>
                       ${p.trait ? `<div>${escapeHtml(p.trait)}</div>` : ''}
                     </div>
                     ${isErr ? `
@@ -1088,7 +1285,27 @@ export function createSurvivalIgsHud({
               </div>
             `;
             } else {
-                const defaultCampName = lastView?.config?.scenarios?.[auth?.startConfig?.scenario]?.name || '旧砖窖避难所';
+                const inputCampName = String(establishDraft.campName || '');
+                const previewCampName = inputCampName.trim() || '灰烬避难所';
+                const defaultTerrainNote = establishDraft.terrainNote !== ''
+                    ? establishDraft.terrainNote
+                    : (auth?.camp?.terrainNote || '');
+                const previewTerrain = establishModalOpen
+                    ? compileInitialCampTerrain({
+                        campName: previewCampName,
+                        terrainDesc: defaultTerrainNote,
+                        storyExcerpt: String(lastView?.snapshot?.currentBody || '').slice(0, 240),
+                    })
+                    : null;
+                const hungerBadge = showPrologueHunger ? resolvePrologueHungerBadge(hungerStatus) : null;
+                const hungerWarnText = showPrologueHunger
+                    ? (hungerStatus.urgentWarning
+                        || (hungerStatus.rations <= 0 || hungerStatus.starving
+                            ? '随身口粮告急！饥饿感正持续上升，必须尽快找到同伴并选定根据地扎营！'
+                            : (hungerStatus.rations <= 1
+                                ? '随身口粮仅剩最后 1 份，务必尽快寻找同伴并确立根据地！'
+                                : '废土流亡序章：口粮随回合消耗，请尽快寻得同伴并选定地貌扎营。')))
+                    : '';
                 const pendingLeadText = turnPending
                     ? (turnPending.status === 'error'
                         ? `未能进入「${turnPending.title || '现场'}」· ${turnPending.error || '请重试'}`
@@ -1098,6 +1315,21 @@ export function createSurvivalIgsHud({
                                 : `正在处理「${turnPending.title || '营地事务'}」`)))
                     : '';
                 nextHtml = `
+          ${showPrologueHunger ? `
+            <div class="igs-sh-prologue-hunger" data-prologue-hunger-bar="1" data-tone="${escapeHtml(hungerBadge.tone)}" data-rations="${hungerStatus.rations}" data-hunger="${hungerStatus.hunger}">
+              <div class="igs-sh-ph-top">
+                <span class="igs-sh-ph-rations">🍞 随身口粮 ${hungerStatus.rations}/${hungerStatus.maxRations}</span>
+                <span class="igs-sh-ph-badge" data-hunger-badge="${escapeHtml(hungerBadge.tone)}">${escapeHtml(hungerBadge.label)}</span>
+              </div>
+              <div class="igs-sh-ph-meter">
+                <span>饥饿度</span>
+                <div class="igs-sh-ph-track"><div class="igs-sh-ph-fill" style="width:${Math.max(0, Math.min(100, hungerStatus.hunger))}%"></div></div>
+                <span class="igs-sh-ph-pct">${hungerStatus.hunger}%</span>
+              </div>
+              <div class="igs-sh-ph-warn">${escapeHtml(hungerWarnText)}</div>
+            </div>
+          ` : ''}
+
           ${turnPending ? `
             <div class="igs-sh-banner" data-turn-pending="${escapeHtml(turnPending.status || 'generating')}">
               <span class="igs-sh-activity-lead">
@@ -1126,18 +1358,26 @@ export function createSurvivalIgsHud({
           ${establishModalOpen ? `
             <div class="igs-sh-modal-backdrop">
               <div class="igs-sh-modal">
-                <h3>建立据点</h3>
+                <h3>建立据点 · 选址勘测</h3>
                 <label>
                   据点名称
-                  <input type="text" data-sh-est="name" value="${escapeHtml(defaultCampName)}" maxlength="40" />
+                  <input type="text" data-sh-est="name" value="${escapeHtml(inputCampName)}" maxlength="40" placeholder="如：青禾渡口（留空默认灰烬避难所）" />
                 </label>
                 <label>
-                  地貌备注
-                  <input type="text" data-sh-est="terrain" value="废弃砖窑与浅井遗迹" maxlength="120" />
+                  地貌特征
+                  <input type="text" data-sh-est="terrain" value="${escapeHtml(defaultTerrainNote)}" maxlength="120" placeholder="如：河岸浅滩 / 荒废农田 / 旧变电站 / 废弃厂区 / 旧国道关口 / 残垣堡垒" />
                 </label>
+                <div class="igs-sh-tp-hints">
+                  ${['河岸浅滩与防洪堤', '荒废农田谷地', '旧变电站配电房', '废弃厂区与钢架堆场', '旧国道关口高架桥', '残垣旧哨站堡垒', '废弃砖窑与浅井'].map((hint) => `
+                    <button type="button" class="igs-sh-tp-hint-chip" data-sh-action="pick-terrain-hint" data-terrain-hint="${escapeHtml(hint)}">${escapeHtml(hint.slice(0, 6))}</button>
+                  `).join('')}
+                </div>
+                <div class="igs-sh-terrain-preview" data-sh-est-preview="1" data-terrain-id="${escapeHtml(previewTerrain.terrainId)}">
+                  ${renderTerrainPreviewInnerHtml(previewTerrain)}
+                </div>
                 <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-                  <button type="button" class="igs-sh-btn" data-sh-action="close-establish">取消</button>
-                  <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-establish">确认建营</button>
+                  <button type="button" class="igs-sh-btn" data-sh-action="close-establish" ${establishing ? 'disabled' : ''}>取消</button>
+                  <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-establish" ${establishing ? 'disabled' : ''}>${establishing ? '勘测立桩中…' : '确认建营'}</button>
                 </div>
               </div>
             </div>
@@ -1259,22 +1499,39 @@ export function createSurvivalIgsHud({
             return;
         }
         if (action === 'open-establish') {
-            const unlock = getCampUnlockStatus(lastView?.preview || lastView?.authoritative);
+            const auth = lastView?.preview || lastView?.authoritative || null;
+            const unlock = getCampUnlockStatus(auth);
             if (unlock.isPrologueFlow && !unlock.hasCompanion) {
                 try { global?.toastr?.info?.('须先找到至少 1 名同伴，再确定根据地解锁据点建设', '尚无同伴'); } catch { /* ignore */ }
                 return;
             }
+            establishDraft = {
+                campName: '',
+                terrainNote: String(auth?.camp?.terrainNote || '').trim(),
+            };
+            establishing = false;
             establishModalOpen = true;
             render();
             return;
         }
+        if (action === 'pick-terrain-hint') {
+            const hint = String(btn.getAttribute('data-terrain-hint') || '').trim();
+            establishDraft.terrainNote = hint;
+            const terrainEl = root?.querySelector?.('[data-sh-est="terrain"]');
+            if (terrainEl) terrainEl.value = hint;
+            updateEstablishTerrainPreview();
+            return;
+        }
         if (action === 'close-establish') {
+            if (establishing) return;
             establishModalOpen = false;
             render();
             return;
         }
         if (action === 'confirm-establish') {
-            const unlock = getCampUnlockStatus(lastView?.preview || lastView?.authoritative);
+            if (establishing) return;
+            const auth = lastView?.preview || lastView?.authoritative || null;
+            const unlock = getCampUnlockStatus(auth);
             if (unlock.isPrologueFlow && !unlock.hasCompanion) {
                 establishModalOpen = false;
                 try { global?.toastr?.info?.('须先找到至少 1 名同伴，才可正式建立并解锁据点', '据点建设未解锁'); } catch { /* ignore */ }
@@ -1283,11 +1540,40 @@ export function createSurvivalIgsHud({
             }
             const nameEl = root?.querySelector('[data-sh-est="name"]');
             const terrainEl = root?.querySelector('[data-sh-est="terrain"]');
-            const campName = String(nameEl?.value || '旧砖窖避难所').trim() || '旧砖窖避难所';
-            const terrainNote = String(terrainEl?.value || '').trim();
+            const campName = String(nameEl?.value || establishDraft.campName || '灰烬避难所').trim() || '灰烬避难所';
+            const terrainNote = String(terrainEl?.value ?? establishDraft.terrainNote ?? '').trim();
+            const storyExcerpt = String(lastView?.snapshot?.currentBody || '').slice(0, 320);
+            establishing = true;
+            render();
+            let compiledTerrain = null;
+            try {
+                if (regionDirector && typeof regionDirector.generateInitialTerrain === 'function') {
+                    const gen = await regionDirector.generateInitialTerrain({
+                        campName,
+                        terrainDesc: terrainNote,
+                        storyExcerpt,
+                        seed: auth?.startConfig?.seed || campName,
+                    });
+                    if (gen && gen.ok && gen.terrain && gen.terrain.terrainId) {
+                        compiledTerrain = gen.terrain;
+                    }
+                }
+            } catch { /* fallback to deterministic compiler */ }
+            if (!compiledTerrain) {
+                compiledTerrain = compileInitialCampTerrain(
+                    { campName, terrainDesc: terrainNote, storyExcerpt },
+                    { seed: auth?.startConfig?.seed || campName },
+                );
+            }
+            establishing = false;
             establishModalOpen = false;
             if (typeof onEstablishCamp === 'function') {
-                await onEstablishCamp({ campName, terrainNote });
+                await onEstablishCamp({
+                    campName,
+                    terrainNote,
+                    terrainId: compiledTerrain.terrainId,
+                    terrain: compiledTerrain,
+                });
             }
             if (typeof onCloseReader === 'function') await onCloseReader();
             if (typeof onOpenCampMain === 'function') await onOpenCampMain({ primaryMode: true });
@@ -1382,7 +1668,7 @@ export function createSurvivalIgsHud({
             render();
             if (typeof onReopenCreator === 'function') {
                 await onReopenCreator({
-                    scenario: prev?.scenario || 'shelter',
+                    scenario: prev?.scenario || 'open_wasteland',
                     difficulty: prev?.difficulty || 'standard',
                 });
             }
@@ -1482,6 +1768,7 @@ export function createSurvivalIgsHud({
         removeEventDockSlot();
         if (root) {
             root.removeEventListener('click', handleActionClick);
+            root.removeEventListener('input', handleRootInput);
             root.remove();
             root = null;
         }

@@ -8,7 +8,7 @@ import {
     stageOf,
 } from '../scene/stats/stat-favor.js';
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
-import { describeSpriteRecipe, mergeSpriteDescription, rollRecipe } from './sprite/recipe.js';
+import { describeSpriteRecipe, rollRecipe } from './sprite/recipe.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { hasCornerstone } from './camp-orders.js';
 import { applyThreatClueOp } from './threat-intel-engine.js';
@@ -25,7 +25,8 @@ function getSpriteKitById(kitId = 'wasteland-v2') {
     return cachedSpriteKits.get(id);
 }
 
-// 根据角色定型后的固定立绘配方生成标准视觉外貌描述，并写入 surv.spriteDesc 与 surv.appearance（幂等，绝不叠加两份立绘描述）
+// P0-5：彻底分离立绘视觉特征（spriteAppearance）与剧情/档案展示外貌（narrativeAppearance），
+// 不再把程序立绘描述硬拼进 AI 剧情外貌；保留 spriteDesc / rawAppearance / appearance 向后兼容读取。
 export function attachFixedSpriteDescription(surv, kitIdOverride = '') {
     if (!surv || !surv.recipe) return surv;
     const kitId = kitIdOverride || surv.recipe.kitId || 'wasteland-v2';
@@ -33,21 +34,36 @@ export function attachFixedSpriteDescription(surv, kitIdOverride = '') {
         const kit = getSpriteKitById(kitId);
         const spriteDesc = describeSpriteRecipe(kit, surv.recipe);
         if (spriteDesc) {
-            if (surv.rawAppearance === undefined) {
-                const prevDesc = String(surv.spriteDesc || '').trim();
-                let baseApp = String(surv.appearance || '').trim();
-                if (prevDesc && baseApp.startsWith(`${prevDesc}；`)) {
-                    baseApp = baseApp.slice(prevDesc.length + 1).trim();
-                } else if (prevDesc && baseApp === prevDesc) {
-                    baseApp = '';
-                }
-                surv.rawAppearance = baseApp;
+            const prevDesc = String(surv.spriteAppearance || surv.spriteDesc || '').trim();
+            const curApp = String(surv.appearance || '').trim();
+            let baseNarrative = '';
+            if (curApp && curApp !== prevDesc && curApp !== spriteDesc) {
+                baseNarrative = prevDesc && curApp.startsWith(`${prevDesc}；`)
+                    ? curApp.slice(prevDesc.length + 1).trim()
+                    : curApp;
+            } else if (surv.narrativeAppearance !== undefined && String(surv.narrativeAppearance).trim()) {
+                baseNarrative = String(surv.narrativeAppearance).trim();
+            } else if (surv.rawAppearance !== undefined && String(surv.rawAppearance).trim()) {
+                baseNarrative = String(surv.rawAppearance).trim();
             }
+            surv.spriteAppearance = spriteDesc;
             surv.spriteDesc = spriteDesc;
-            surv.appearance = mergeSpriteDescription(surv.rawAppearance || '', spriteDesc);
+            surv.narrativeAppearance = baseNarrative;
+            surv.rawAppearance = baseNarrative;
+            surv.appearance = baseNarrative || spriteDesc;
         }
     } catch { /* ignore */ }
     return surv;
+}
+
+export function getSurvivorDisplayAppearance(surv) {
+    if (!surv || typeof surv !== 'object') return '';
+    return String(surv.narrativeAppearance || surv.rawAppearance || surv.appearance || surv.spriteAppearance || surv.spriteDesc || '').trim();
+}
+
+export function getSurvivorSpriteAppearance(surv) {
+    if (!surv || typeof surv !== 'object') return '';
+    return String(surv.spriteAppearance || surv.spriteDesc || '').trim();
 }
 
 export const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
@@ -82,6 +98,229 @@ function hashSeed(text) {
         h = Math.imul(h, 16777619) >>> 0;
     }
     return h >>> 0;
+}
+
+function hashSeedAvalanche(text) {
+    let h = hashSeed(text);
+    // Murmur3 32-bit avalanche finalizer，消除短后缀低位偏斜，保证确定性 1d20 均匀分布
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35) >>> 0;
+    h ^= h >>> 16;
+    return h >>> 0;
+}
+
+const RECRUIT_SPEECH_KEYWORD_RE = /交涉|口才|魅力|领袖|谈判|说服|游说|外交|persuasion|charisma|diplomacy|leader/i;
+const RECRUIT_HIGH_VALUE_ROLE_RE = /医|药|诊|护|工|技|修|电|械|焊|军|警|兵|特|狙|斥候|猎|指挥|队长|学者|专家|科学家|退伍|退役|哨|铁匠|博士/i;
+
+function collectTextTokens(value, out = []) {
+    if (!value) return out;
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (trimmed) out.push(trimmed);
+        return out;
+    }
+    if (Array.isArray(value)) {
+        for (const item of value) collectTextTokens(item, out);
+        return out;
+    }
+    if (typeof value === 'object') {
+        for (const key of ['name', 'label', 'title', 'id', 'desc', 'description']) {
+            if (typeof value[key] === 'string' && value[key].trim()) {
+                out.push(value[key].trim());
+            }
+        }
+    }
+    return out;
+}
+
+function resolveProtagonistChaScore(state, options = {}) {
+    if (Number.isFinite(Number(options.chaScore))) {
+        return clamp(Math.round(Number(options.chaScore)), 1, 30);
+    }
+    if (typeof options.getAbilityScore === 'function') {
+        try {
+            const v = Number(options.getAbilityScore('lead', 'cha'));
+            if (Number.isFinite(v) && v >= 1 && v <= 30) return Math.round(v);
+        } catch { /* fall through */ }
+    }
+    const lead = state?.survivors?.byId?.lead;
+    const direct = lead?.abilities?.cha
+        ?? lead?.attributes?.cha
+        ?? lead?.stats?.cha
+        ?? state?.startConfig?.protagonist?.abilities?.cha;
+    if (direct !== undefined && direct !== null && direct !== '' && Number.isFinite(Number(direct))) {
+        return clamp(Math.round(Number(direct)), 1, 30);
+    }
+    return 10;
+}
+
+function resolveProtagonistSpeechBonus(state, options = {}) {
+    if (Number.isFinite(Number(options.speechBonus))) {
+        return Math.max(0, Math.round(Number(options.speechBonus)));
+    }
+    const lead = state?.survivors?.byId?.lead;
+    const prot = state?.startConfig?.protagonist;
+    const tokens = [];
+    collectTextTokens(lead?.specialties, tokens);
+    collectTextTokens(lead?.skills, tokens);
+    collectTextTokens(lead?.traits, tokens);
+    collectTextTokens(lead?.trait, tokens);
+    collectTextTokens(lead?.roleTitle, tokens);
+    collectTextTokens(prot?.specialties, tokens);
+    collectTextTokens(prot?.skills, tokens);
+    collectTextTokens(prot?.traits, tokens);
+    collectTextTokens(prot?.trait, tokens);
+    collectTextTokens(prot?.occupation, tokens);
+    return tokens.some((t) => RECRUIT_SPEECH_KEYWORD_RE.test(t)) ? 2 : 0;
+}
+
+function resolveRecruitAffinityBonus(affinity) {
+    if (affinity >= 65) return 6;
+    if (affinity >= 50) return 4;
+    if (affinity >= 30) return 2;
+    if (affinity >= 15) return 1;
+    return 0;
+}
+
+function resolveRecruitOfferBonus(options = {}) {
+    if (Number.isFinite(Number(options.offerBonus))) {
+        return Math.max(0, Math.round(Number(options.offerBonus)));
+    }
+    const extra = options.extraOffer;
+    if (!extra) return 0;
+    if (extra === true) return 2;
+    if (typeof extra === 'number') {
+        if (!Number.isFinite(extra) || extra <= 0) return 0;
+        return extra >= 3 ? 3 : 2;
+    }
+    if (typeof extra === 'string') {
+        const trimmed = extra.trim();
+        if (!trimmed) return 0;
+        return /medicine|meds|药|医/i.test(trimmed) ? 3 : 2;
+    }
+    if (typeof extra === 'object') {
+        let totalQty = 0;
+        let hasMedicine = false;
+        for (const [rawKey, rawAmt] of Object.entries(extra)) {
+            const amt = Number(rawAmt) || 0;
+            if (amt <= 0) continue;
+            totalQty += amt;
+            if (/medicine|meds|药|医/i.test(rawKey)) hasMedicine = true;
+        }
+        if (totalQty <= 0) return 0;
+        return (hasMedicine || totalQty >= 3) ? 3 : 2;
+    }
+    return 0;
+}
+
+function resolveRecruitCandidateDc(candidate, options = {}) {
+    if (Number.isFinite(Number(options.dc))) {
+        return Math.max(1, Math.round(Number(options.dc)));
+    }
+    if (Number.isFinite(Number(candidate?.recruitDc))) {
+        return Math.max(1, Math.round(Number(candidate.recruitDc)));
+    }
+    const roleText = [
+        candidate?.roleTitle,
+        candidate?.occupation,
+        candidate?.className,
+        candidate?.bio,
+    ].filter(Boolean).join(' ');
+    return RECRUIT_HIGH_VALUE_ROLE_RE.test(roleText) ? 13 : 11;
+}
+
+function formatSignedMod(n) {
+    return n >= 0 ? `+${n}` : `${n}`;
+}
+
+function buildRecruitFailAdvice({ roll, total, dc, affinity, offerBonus, morale }) {
+    const hints = [];
+    if (affinity < 30) {
+        hints.push(`先互动提升好感（当前 ${affinity}，达 30/50/65 可获 +2/+4/+6 加值）`);
+    } else if (affinity < 65) {
+        hints.push(`继续互动拉高好感至 ${affinity < 50 ? '50(+4)' : '65(+6)'}`);
+    }
+    if (offerBonus <= 0) {
+        hints.push('备齐口粮/净水/药品筹码（+2~+3）');
+    }
+    if (morale < 35) {
+        hints.push('先拉升营地士气摆脱士气减值');
+    }
+    const gapText = roll === 1
+        ? '本次交涉意外失言（大失败）'
+        : `还差 ${Math.max(1, dc - total)} 点说服力`;
+    const actionText = hints.length ? hints.join('或') : '提升主角魅力/口才或择日再试';
+    return `对方仍心存戒备（${gapText}），可${actionText}后再来游说。`;
+}
+
+// 统一废土招募魅力/口才检定（纯函数、确定性可重放，绝不使用无种子 Math.random）
+export function evaluateRecruitPersuasionCheck(state, candidate, options = {}) {
+    const day = Number(options.day ?? state?.clock?.day ?? state?.day) || 1;
+    const attempt = Number.isFinite(Number(options.attempt))
+        ? Math.max(0, Math.round(Number(options.attempt)))
+        : Math.max(0, Number(candidate?.recruitAttempts) || 0);
+    const candKey = String(candidate?.id || candidate?.name || 'npc').trim() || 'npc';
+    const seed = String(
+        options.seed
+        || `${state?.startConfig?.seed || 'default'}|recruit-persuasion|d${day}|${candKey}|att${attempt}`,
+    );
+
+    const roll = Number.isFinite(Number(options.rollOverride))
+        ? clamp(Math.round(Number(options.rollOverride)), 1, 20)
+        : (hashSeedAvalanche(seed) % 20) + 1;
+
+    const chaScore = resolveProtagonistChaScore(state, options);
+    const chaMod = Math.floor((chaScore - 10) / 2);
+    const speechBonus = resolveProtagonistSpeechBonus(state, options);
+
+    const affinity = Number.isFinite(Number(options.affinity))
+        ? Number(options.affinity)
+        : (Number(candidate?.dims?.好感 ?? candidate?.affinity ?? candidate?.favor ?? 0) || 0);
+    const affinityBonus = resolveRecruitAffinityBonus(affinity);
+
+    const offerBonus = resolveRecruitOfferBonus(options);
+
+    const morale = readMorale(options.morale ?? state?.camp?.morale);
+    const moraleBonus = morale >= 70 ? 1 : (morale < 35 ? -1 : 0);
+
+    const dc = resolveRecruitCandidateDc(candidate, options);
+    const total = roll + chaMod + speechBonus + affinityBonus + offerBonus + moraleBonus;
+    const critSuccess = roll === 20;
+    const critFail = roll === 1;
+    const ok = critSuccess || (!critFail && total >= dc);
+    const margin = total - dc;
+
+    const parts = [`1d20(${roll})`, `魅力(${formatSignedMod(chaMod)})`];
+    if (speechBonus !== 0) parts.push(`口才(${formatSignedMod(speechBonus)})`);
+    if (affinityBonus !== 0) parts.push(`好感(${formatSignedMod(affinityBonus)})`);
+    if (offerBonus !== 0) parts.push(`筹码(${formatSignedMod(offerBonus)})`);
+    if (moraleBonus !== 0) parts.push(`士气(${formatSignedMod(moraleBonus)})`);
+    const critTag = critSuccess ? ' [大成功]' : (critFail ? ' [大失败]' : '');
+    const breakdown = `${parts.join(' + ')} = ${total} vs DC ${dc}${critTag}`;
+    const failAdvice = ok ? '' : buildRecruitFailAdvice({ roll, total, dc, affinity, offerBonus, morale });
+
+    return {
+        ok,
+        roll,
+        chaScore,
+        chaMod,
+        speechBonus,
+        affinityBonus,
+        offerBonus,
+        moraleBonus,
+        total,
+        dc,
+        margin,
+        affinity,
+        morale,
+        critSuccess,
+        critFail,
+        seed,
+        breakdown,
+        failAdvice,
+    };
 }
 
 // 确定性生成幸存者默认六维（8..15），若外部 stats 系统已有档案则优先以外部为准
@@ -210,10 +449,29 @@ export function applySurvivorMeet(state, config, op, ctx = {}) {
     return { ok: true, survivor: surv };
 }
 
-// 2. recruit: wild -> member，校验好感 / 士气 / 床位
+// 2. recruit: wild -> member，校验好感 / 士气 / 床位，并强制执行魅力/口才检定（废除无条件一拉即入队）
 export function applySurvivorRecruit(state, config, op, ctx = {}) {
+    if (op === undefined && config && typeof config === 'object' && ('survivorId' in config || config.op === 'recruit')) {
+        op = config;
+        config = null;
+    }
     const id = String(op?.survivorId || '').trim();
-    const surv = state.survivors?.byId?.[id];
+    if (!id) {
+        return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
+    }
+    let surv = state.survivors?.byId?.[id] || null;
+    if (!surv && op?.name) {
+        surv = ensureSurvivorRecord(state, id, {
+            name: op.name,
+            status: 'wild',
+            roleTitle: op.roleTitle,
+            recipe: op.recipe,
+            favor: Number(op.favor) || 0,
+            trust: Number(op.trust) || 0,
+        });
+        surv.status = 'wild';
+        surv.metTurnId = ctx.turnId || null;
+    }
     if (!surv) {
         return { ok: false, reason: 'survivor-not-found', message: `未遇见幸存者：${id}` };
     }
@@ -225,6 +483,9 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
     }
     if (surv.status === 'hostile') {
         return { ok: false, reason: 'survivor-hostile', message: `${surv.name} 与营地敌对，无法招募` };
+    }
+    if (surv.status === 'unmet' && (op?.name || op?.allowUnmet)) {
+        surv.status = 'wild';
     }
     if (surv.status !== 'wild') {
         return { ok: false, reason: 'recruit-not-wild', message: `${surv.name} 当前状态（${surv.status}）不可招募` };
@@ -239,15 +500,18 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
         return {
             ok: false,
             reason: 'recruit-favor-too-low',
+            survivor: surv,
+            failAdvice: `当前好感 ${favor}，需先互动提升至 >= ${effectiveMinFavor} 才能正式游说招募。`,
             message: `${surv.name} 好感不足（当前 ${favor}，需要 >= ${effectiveMinFavor}）`,
         };
     }
 
-    const morale = Number(state.camp?.morale) || 0;
+    const morale = readMorale(state.camp?.morale, 0);
     if (morale < req.minMorale) {
         return {
             ok: false,
             reason: 'recruit-morale-too-low',
+            survivor: surv,
             message: `营地士气不足（当前 ${morale}，招募需要 >= ${req.minMorale}）`,
         };
     }
@@ -259,17 +523,159 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
             return {
                 ok: false,
                 reason: 'recruit-no-beds',
+                survivor: surv,
                 message: `营地床位已满（${members}/${beds}），请先建造庇护所`,
             };
         }
     }
 
+    // 若携带额外招募物资筹码对象且营地库存包含对应资源，先校验库存充足（仅交涉通过正式入队时扣除）
+    const pendingOfferCosts = [];
+    if (op?.extraOffer && typeof op.extraOffer === 'object' && !Array.isArray(op.extraOffer) && state.camp?.resources) {
+        const resDefs = new Map((config?.resources || []).map((r) => [r.id, r]));
+        for (const [rawKey, rawQty] of Object.entries(op.extraOffer)) {
+            const qty = Number(rawQty) || 0;
+            if (qty <= 0) continue;
+            const resKey = (rawKey === 'medicine' || rawKey === 'meds')
+                ? resolveCampResourceId(state.camp, config, ['medicine', 'meds'], '药品')
+                : rawKey;
+            if (!Object.prototype.hasOwnProperty.call(state.camp.resources, resKey)) continue;
+            const have = Number(state.camp.resources[resKey]) || 0;
+            if (have + 1e-9 < qty) {
+                return {
+                    ok: false,
+                    reason: 'insufficient-resources',
+                    survivor: surv,
+                    missing: resKey,
+                    message: `${resDefs.get(resKey)?.name || resKey}不足（筹码需要 ${qty}，当前 ${Math.floor(have)}）`,
+                };
+            }
+            pendingOfferCosts.push({ resKey, qty });
+        }
+    }
+
+    const currentDay = Number(state.clock?.day) || 1;
+    let persuasionCheck = null;
+    if (op?.bypassPersuasion !== true) {
+        persuasionCheck = evaluateRecruitPersuasionCheck(state, surv, {
+            extraOffer: op?.extraOffer,
+            offerBonus: op?.offerBonus,
+            dc: op?.dc,
+            seed: op?.persuasionSeed || op?.seed,
+            rollOverride: op?.rollOverride,
+            day: currentDay,
+            attempt: surv.recruitAttempts || 0,
+            getAbilityScore: ctx?.getAbilityScore || null,
+        });
+        surv.lastPersuasionCheck = persuasionCheck;
+        surv.recruitAttempts = (Number(surv.recruitAttempts) || 0) + 1;
+
+        if (!persuasionCheck.ok) {
+            // 检定未通过：绝不删除 NPC，保留在野访客身份，好感微涨 +2（已搭上线）
+            surv.status = 'wild';
+            if (!surv.dims || typeof surv.dims !== 'object') surv.dims = { 好感: 0, 信任: 0, 愧疚: 0 };
+            surv.dims.好感 = clamp((Number(surv.dims.好感) || 0) + 2, -100, 100);
+            const failMsg = `【口才交涉未通过】${surv.name}暂未答应入队（${persuasionCheck.breakdown}）。${persuasionCheck.failAdvice}`;
+            if (state.camp) {
+                state.camp.lastSkillCheckOutcome = {
+                    kind: 'recruit-persuasion',
+                    day: currentDay,
+                    survivorId: surv.id,
+                    survivorName: surv.name,
+                    passed: false,
+                    stat: 'cha',
+                    statLabel: '魅力/口才',
+                    outcomeBadge: persuasionCheck.critFail ? '口才交涉大失手' : '口才交涉未过',
+                    breakdown: persuasionCheck.breakdown,
+                    failAdvice: persuasionCheck.failAdvice,
+                    persuasionCheck,
+                    message: failMsg,
+                };
+            }
+            if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(`[招募游说未果] ${surv.name}（${persuasionCheck.breakdown}）— 保留在野访客，好感 +2`);
+            state.survivors.ops.push({
+                ...op,
+                turnId: ctx.turnId,
+                ordinal: ctx.ordinal,
+                outcome: 'persuasion-failed',
+                persuasionCheck,
+            });
+            return {
+                ok: false,
+                reason: 'recruit-persuasion-failed',
+                survivor: surv,
+                persuasionCheck,
+                failAdvice: persuasionCheck.failAdvice,
+                message: failMsg,
+            };
+        }
+    }
+
+    // 交涉通过后兑现额外招募物资筹码
+    if (pendingOfferCosts.length && state.camp?.resources && op?.consumeOffer !== false) {
+        for (const { resKey, qty } of pendingOfferCosts) {
+            const have = Number(state.camp.resources[resKey]) || 0;
+            state.camp.resources[resKey] = Math.max(0, Math.round((have - qty) * 100) / 100);
+        }
+    }
+
     surv.status = 'member';
-    surv.recruitedDay = state.clock?.day || 1;
+    surv.recruitedDay = currentDay;
     assignPersonalQuest(surv, state.startConfig?.seed || 'default');
     syncCampMemberCount(state, 1);
-    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
-    return { ok: true, survivor: surv };
+
+    const successMsg = persuasionCheck
+        ? `【口才交涉成功】${surv.name}正式加入营地（${persuasionCheck.breakdown}）`
+        : `${surv.name}正式加入营地`;
+    if (persuasionCheck) {
+        if (state.camp) {
+            state.camp.lastSkillCheckOutcome = {
+                kind: 'recruit-persuasion',
+                day: currentDay,
+                survivorId: surv.id,
+                survivorName: surv.name,
+                passed: true,
+                stat: 'cha',
+                statLabel: '魅力/口才',
+                outcomeBadge: persuasionCheck.critSuccess ? '口才大成' : '口才交涉成功',
+                breakdown: persuasionCheck.breakdown,
+                failAdvice: '',
+                persuasionCheck,
+                message: successMsg,
+            };
+        }
+        if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+        state.pendingBriefLines.push(`[招募成功] ${successMsg}`);
+        appendChronicleEntry(state, {
+            id: `chr_recruit_${surv.id}_d${currentDay}_att${surv.recruitAttempts || 1}`,
+            kind: 'interaction',
+            day: currentDay,
+            title: `第${currentDay}天·游说招揽「${surv.name}」入队`,
+            overview: `凭借魅力与口才打动了${surv.name}，对方正式加入营地。`,
+            details: `${successMsg}。`,
+            impact: `新成员入队（${persuasionCheck.breakdown}）`,
+            summary: `【第${currentDay}天｜口才交涉成功】${surv.name}正式加入营地（${persuasionCheck.breakdown}）。`,
+            participants: ['lead', surv.id],
+            location: state.camp?.name || '据点',
+            outcome: 'recruited',
+            tags: ['招募', '口才交涉'],
+            source: 'survival',
+        });
+    }
+
+    state.survivors.ops.push({
+        ...op,
+        turnId: ctx.turnId,
+        ordinal: ctx.ordinal,
+        ...(persuasionCheck ? { persuasionCheck } : {}),
+    });
+    return {
+        ok: true,
+        survivor: surv,
+        persuasionCheck,
+        message: successMsg,
+    };
 }
 
 // 3. expel: member -> wild（若好感跌破结仇阈值则转 hostile），扣好感并释放全部岗位
@@ -1141,16 +1547,23 @@ export function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appea
 const LEAD_ALIAS_SET = new Set(['lead', '主角', '营长', '你', '我', '玩家']);
 
 // 解析并应用正文中的 [surv:companion|姓名|职业身份|外貌简述] / [surv:recruit|...] / [surv:meet|...] 标签
+// 仅在序章尚未建营且正式成员 < 2 时允许第一个同伴按剧情直招破冰；建营后或满 2 人起强制走魅力/口才检定（未过留在营地外围作在野访客）
 export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     const joined = [];
     const met = [];
+    const persuasionChecks = [];
     const diagnostics = [];
-    if (!state) return { ok: true, joined, met, diagnostics };
+    if (!state) return { ok: true, joined, met, persuasionChecks, diagnostics };
     if (!state.survivors) state.survivors = createInitialSurvivorsState();
     const byId = state.survivors.byId || {};
     const leadName = String(byId.lead?.name || '').trim();
     const sessionSeed = String(state.startConfig?.seed || 'default');
     const configuredKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    const currentDay = Number(state.clock?.day) || 1;
+
+    const countFormalMembers = () => Object.values(state.survivors.byId || {}).filter(
+        (s) => s && s.status === 'member',
+    ).length;
 
     for (const tag of Array.isArray(tags) ? tags : []) {
         const kind = String(tag?.kind || '').toLowerCase();
@@ -1174,24 +1587,36 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
             diagnostics.push({ code: 'companion-dead', tag: tag?.raw || '', message: `角色「${name}」已死亡，忽略入队标签` });
             continue;
         }
+        if (surv && surv.status === 'hostile' && kind !== 'meet') {
+            diagnostics.push({ code: 'companion-hostile', tag: tag?.raw || '', message: `角色「${name}」与营地敌对，无法直接入队` });
+            continue;
+        }
+
         const isNew = !surv;
         const wasMember = Boolean(surv && surv.status === 'member');
+        const isPrologueIcebreaker = !state.camp?.established && countFormalMembers() < 2;
+
         if (!surv) {
             const generatedId = `comp_${hashSeed(`${sessionSeed}|${name}`).toString(36).slice(0, 7)}`;
+            const initialStatus = (kind === 'meet' || !isPrologueIcebreaker) ? 'wild' : 'member';
             surv = ensureSurvivorRecord(state, generatedId, {
                 name,
-                status: kind === 'meet' ? 'wild' : 'member',
+                status: initialStatus,
                 roleTitle,
                 recipe: deriveCompanionRecipeFromText({ name, roleTitle, appearance, seed: `${sessionSeed}|${generatedId}`, kitId: configuredKitId }),
-                favor: kind === 'meet' ? 10 : 25,
-                trust: kind === 'meet' ? 8 : 20,
+                favor: initialStatus === 'member' ? 25 : 10,
+                trust: initialStatus === 'member' ? 20 : 8,
             });
             surv.metTurnId = ctx.turnId || null;
         }
 
         if (name) surv.name = name;
         if (parts[1]) surv.roleTitle = roleTitle;
-        if (appearance) surv.appearance = appearance;
+        if (appearance) {
+            surv.narrativeAppearance = appearance;
+            surv.rawAppearance = appearance;
+            surv.appearance = appearance;
+        }
         if (bio) surv.bio = bio;
         if (!surv.recipe) {
             surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance: surv.appearance, seed: `${sessionSeed}|${surv.id}`, kitId: configuredKitId });
@@ -1201,15 +1626,62 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         if (kind === 'meet') {
             if (surv.status === 'unmet') surv.status = 'wild';
             met.push(surv);
-        } else {
+        } else if (wasMember) {
+            // 已是营地正式成员：仅刷新外貌/简介，不再重复检定
+            if (!surv.recruitedDay) surv.recruitedDay = currentDay;
+        } else if (isPrologueIcebreaker) {
+            // 序章尚未建营且不足 2 人：允许首位序章同伴按剧情破冰入伙，避免建营前置条件死锁
             surv.status = 'member';
-            if (!surv.recruitedDay) surv.recruitedDay = state.clock?.day || 1;
+            if (!surv.recruitedDay) surv.recruitedDay = currentDay;
+            assignPersonalQuest(surv, sessionSeed);
             if (surv.dims) {
                 surv.dims.好感 = Math.max(Number(surv.dims.好感) || 0, 25);
                 surv.dims.信任 = Math.max(Number(surv.dims.信任) || 0, 20);
             }
-            if (isNew || !wasMember) {
+            joined.push(surv);
+        } else {
+            // 营地已建立（或已满 2 人）：强制过魅力/口才检定，未通过留在营地外围作在野访客
+            const checkRes = evaluateRecruitPersuasionCheck(state, surv, {
+                day: currentDay,
+                attempt: surv.recruitAttempts || 0,
+                seed: ctx?.persuasionSeed,
+                rollOverride: ctx?.rollOverride,
+                extraOffer: ctx?.extraOffer,
+                offerBonus: ctx?.offerBonus,
+                dc: ctx?.dc,
+                getAbilityScore: ctx?.getAbilityScore || null,
+            });
+            surv.lastPersuasionCheck = checkRes;
+            surv.recruitAttempts = (Number(surv.recruitAttempts) || 0) + 1;
+            persuasionChecks.push({ survivorId: surv.id, name: surv.name, check: checkRes });
+
+            if (checkRes.ok) {
+                surv.status = 'member';
+                if (!surv.recruitedDay) surv.recruitedDay = currentDay;
+                assignPersonalQuest(surv, sessionSeed);
+                if (surv.dims) {
+                    surv.dims.好感 = Math.max(Number(surv.dims.好感) || 0, 20);
+                    surv.dims.信任 = Math.max(Number(surv.dims.信任) || 0, 15);
+                }
+                if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+                state.pendingBriefLines.push(`[口才交涉成功] ${surv.name}正式入队（${checkRes.breakdown}）`);
                 joined.push(surv);
+            } else {
+                surv.status = 'wild';
+                if (!surv.dims || typeof surv.dims !== 'object') surv.dims = { 好感: 0, 信任: 0, 愧疚: 0 };
+                surv.dims.好感 = clamp((Number(surv.dims.好感) || 0) + 2, -100, 100);
+                if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+                state.pendingBriefLines.push(`[在野访客] ${surv.name}暂未入队（${checkRes.breakdown}），已留在营地外围`);
+                diagnostics.push({
+                    code: 'companion-persuasion-failed',
+                    survivorId: surv.id,
+                    name: surv.name,
+                    tag: tag?.raw || '',
+                    persuasionCheck: checkRes,
+                    failAdvice: checkRes.failAdvice,
+                    message: `【口才交涉未通过】${surv.name}暂留营地外围作在野访客（${checkRes.breakdown}）。${checkRes.failAdvice}`,
+                });
+                met.push(surv);
             }
         }
     }
@@ -1219,5 +1691,5 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         state.camp.memberCount = Math.max(1, memberTotal);
     }
 
-    return { ok: true, joined, met, diagnostics };
+    return { ok: true, joined, met, persuasionChecks, diagnostics };
 }

@@ -14,6 +14,36 @@ import { getBiomeResourceMultiplier, getZoneBiomeRule } from './zone-biome-rules
 import { ensureSurvivorVitals, adjustSurvivorVitals } from './survivor-vitals.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
+import {
+    computeLotModBonuses,
+    ensureV2ResourcesOnCamp,
+    getBuildingDefV2,
+    getDurabilityStatus,
+    getEffectiveBuildingLevelDef,
+    hasV2IndustryActive,
+    INDUSTRY_RESOURCES_BY_ID,
+    processProductionBills,
+    settleFacilityWearAndMaintenance,
+} from './industry-engine.js';
+import {
+    evaluateCampNoise,
+    evaluatePowerGrid,
+    evaluateThermalNetwork,
+    getWeatherForDay,
+} from './grid-thermal-engine.js';
+import { evaluateCustomBuildingDailyEffects } from './blueprint-compiler.js';
+import { settleTechDailyProgress } from './tech-zeitgeist-engine.js';
+import { settleOutpostsDaily } from './outpost-vehicle-engine.js';
+import { settleDiplomacyDaily } from './faction-diplomacy-engine.js';
+import {
+    awardCraftXp,
+    evaluateCampNeedsLadder,
+    rollCouncilIssue,
+} from './social-mastery-engine.js';
+import {
+    evaluateEraProgression,
+    settleMegaprojectDaily,
+} from './megaproject-engine.js';
 
 export const DAY_SETTLE_ORDER = Object.freeze([
     'build',
@@ -73,16 +103,32 @@ function clamp(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
 }
 
+const cachedDayResDefs = new WeakMap();
+
 function resourceDefsMap(config) {
+    if (config && typeof config === 'object' && cachedDayResDefs.has(config)) {
+        return cachedDayResDefs.get(config);
+    }
     const map = new Map();
+    for (const def of Object.values(INDUSTRY_RESOURCES_BY_ID)) map.set(def.id, def);
     for (const def of config?.resources || []) map.set(def.id, def);
+    if (config && typeof config === 'object') cachedDayResDefs.set(config, map);
     return map;
 }
 
-function buildingDefsMap(config) {
+function buildingDefsMap(config, customRegistry = null) {
     const map = new Map();
     for (const def of config?.buildings || []) map.set(def.id, def);
-    return map;
+    // 确保 22 种原生建筑与自定义蓝图在日结中同样可解析
+    const proxy = {
+        get(id) {
+            return map.get(id) ? getBuildingDefV2(id, config, customRegistry) : getBuildingDefV2(id, config, customRegistry);
+        },
+        has(id) {
+            return Boolean(getBuildingDefV2(id, config, customRegistry));
+        },
+    };
+    return proxy;
 }
 
 function applyResourceDelta(resources, resDefs, resId, delta) {
@@ -118,9 +164,19 @@ function defaultSettleBuild(state, config) {
         proj.progress = Math.round(((Number(proj.progress) || 0) + power) * 100) / 100;
         if (proj.progress >= (Number(proj.buildDays) || 1)) {
             const projectWorkers = Array.isArray(proj.workers) ? proj.workers.slice() : [];
-            lot.building = { buildingId: proj.buildingId, level: proj.targetLevel };
+            lot.building = {
+                buildingId: proj.buildingId,
+                level: proj.targetLevel,
+                ...(proj.targetBranch ? { branch: proj.targetBranch } : {}),
+            };
             lot.project = null;
-            completed.push({ lotId, buildingId: proj.buildingId, level: proj.targetLevel, projectWorkers });
+            completed.push({
+                lotId,
+                buildingId: proj.buildingId,
+                level: proj.targetLevel,
+                ...(proj.targetBranch ? { branch: proj.targetBranch } : {}),
+                projectWorkers,
+            });
         }
     }
     return { completed, delayed };
@@ -136,7 +192,7 @@ export function classifyShortageKind(shortages) {
     return null;
 }
 
-function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
+function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport = null, customRegistry = null, isV2Mode = false } = {}) {
     const produced = {};
     const resourceMult = Number(diff?.resourceMult) || 1;
     const moralePenalty = Number(state.camp?.workPenalty) || 0;
@@ -144,18 +200,26 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff) {
 
     for (const lot of Object.values(lots)) {
         if (!lot?.building) continue;
-        // T23：设施完好度跌至 0% 时损毁停工，不再继续产出（集水井与菜圃口径一致）
-        if (Number.isFinite(Number(lot.durability)) && Number(lot.durability) <= 0) continue;
-        const bDef = bDefs.get(lot.building.buildingId);
-        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
+        // Phase 2A/2B：原子化自创建筑统一交由 evaluateCustomBuildingDailyEffects 结算，避免与传统产线重复计算
+        const customBp = customRegistry?.byId?.[lot.building.buildingId];
+        if (customBp && Array.isArray(customBp.atoms)) continue;
+        // T23 & Phase 1A：设施完好度跌至 0%（或 v2 模式下 < 15% 故障停机）不再产出
+        const durNum = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
+        if (durNum <= 0 || (isV2Mode && getDurabilityStatus(durNum).status === 'halted')) continue;
+        const lvDef = getEffectiveBuildingLevelDef(lot.building.buildingId, lot.building.level || 1, lot.building.branch || null, config, customRegistry);
         const prod = lvDef?.effects?.produce;
         if (!prod) continue;
         const effMult = Number.isFinite(lot.efficiencyMult) ? lot.efficiencyMult : 1;
-        let mult = Math.max(0, effMult * resourceMult * (1 - moralePenalty));
+        const modBonus = computeLotModBonuses(lot, customRegistry);
+        const gridEntry = gridReport?.lotPowerMap?.[lot.id];
+        const powerMult = (isV2Mode && gridEntry) ? gridEntry.powerMult : 1;
+        if (powerMult <= 0) continue;
+
+        let mult = Math.max(0, effMult * resourceMult * (1 - moralePenalty) * (1 + modBonus.prodMult) * powerMult);
         if (effMult > 0) {
             const prodKeys = Object.keys(prod);
             const isBasicSurvivalLine = prodKeys.some((k) => k === 'food' || k === 'water' || k === 'wood');
-            const floorMult = (isBasicSurvivalLine ? 0.6 : 0.5) * resourceMult;
+            const floorMult = (isBasicSurvivalLine ? 0.6 : 0.5) * resourceMult * powerMult;
             if (mult < floorMult) mult = floorMult;
         }
         const lotBiome = lot.biome || 'yard';
@@ -197,7 +261,17 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
         const need = Math.round(perMember * memberCount * consumeMult * csMult * 100) / 100;
         const res = applyResourceDelta(state.camp.resources, resDefs, def.id, -need);
         consumed[def.id] = Math.round(((consumed[def.id] || 0) + Math.abs(res.delta)) * 100) / 100;
-        if (res.deficit > 0) shortages.push({ resource: def.id, deficit: res.deficit });
+        let remainDeficit = res.deficit;
+        // Phase 1A：生粮不足时自动优先食用已烹制的 T2 加工军粮（ration）顶替口粮，避免守着军粮挨饿
+        if (def.id === 'food' && remainDeficit > 0 && (Number(state.camp.resources?.ration) || 0) > 0) {
+            const rationRes = applyResourceDelta(state.camp.resources, resDefs, 'ration', -remainDeficit);
+            const covered = Math.abs(rationRes.delta);
+            if (covered > 0) {
+                consumed.ration = Math.round(((consumed.ration || 0) + covered) * 100) / 100;
+                remainDeficit = Math.max(0, Math.round((remainDeficit - covered) * 100) / 100);
+            }
+        }
+        if (remainDeficit > 0) shortages.push({ resource: def.id, deficit: remainDeficit });
     }
 
     // 2. 建筑每日维护消耗（空岗停转的需人设施不白扣维护费；高阶用电设施有电时消耗 1 点电力换取 +15% 增效）
@@ -229,32 +303,50 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
 // 营地作息排班（activeEdict）对跨日体精结算的单一数据源修正表（供 day-settle 与 UI 即时预览共享，杜绝硬编码分叉）
 export const EDICT_VITALS_MODIFIERS = Object.freeze({
     none: Object.freeze({ workingStamina: 0, workingEnergy: 0, idleStamina: 0, idleEnergy: 0 }),
-    overtime: Object.freeze({ workingStamina: -14, workingEnergy: -12, idleStamina: 0, idleEnergy: 0 }),
+    overtime: Object.freeze({ workingStamina: -12, workingEnergy: -10, idleStamina: 0, idleEnergy: 0 }),
     rest_ration: Object.freeze({ workingStamina: 10, workingEnergy: 10, idleStamina: 14, idleEnergy: 12 }),
 });
 
-function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
+function defaultSettleVitalsAndBurnout(state, shortages, nextDay, {
+    settledDay = nextDay - 1,
+    config = null,
+    bDefs = null,
+    customRegistry = null,
+} = {}) {
     const camp = state?.camp;
     const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
     const hasSevereShortage = shortages.some((s) => s.resource === 'food' || s.resource === 'water');
     const hasBed = (Number(camp?.memberCount) || members.length || 1) <= (Number(camp?.beds) || 0);
     const edict = camp?.activeEdict || 'none';
     const edictVitals = EDICT_VITALS_MODIFIERS[edict] || EDICT_VITALS_MODIFIERS.none;
+    const activeExpMembers = new Set();
+    for (const exp of Object.values(state?.expeditions?.byId || {})) {
+        if (exp && exp.status === 'active' && Array.isArray(exp.squad)) {
+            for (const mId of exp.squad) activeExpMembers.add(mId);
+        }
+    }
     const exhaustedNames = [];
     const overworkWarnings = [];
     const burnoutWorsened = [];
     const burnoutDeaths = [];
+    const autoRested = [];
+    const autoReturned = [];
 
     for (const member of members) {
         ensureSurvivorVitals(member);
         const assignedPost = camp?.assignments?.[member.id] || '';
         const isWorking = Boolean(assignedPost);
+        // 玩家已在休养当天手动指派新岗位时，清空自动调休返岗标记，绝不覆盖玩家排班
+        if (isWorking && (member.autoRestUntilDay != null || member.autoRestReturnPost)) {
+            delete member.autoRestUntilDay;
+            delete member.autoRestReturnPost;
+        }
         let staminaDelta = 0;
         let energyDelta = 0;
 
         if (isWorking) {
-            staminaDelta -= 20;
-            energyDelta -= 16;
+            staminaDelta -= 10;
+            energyDelta -= 8;
             staminaDelta += edictVitals.workingStamina;
             energyDelta += edictVitals.workingEnergy;
             if (!hasBed) {
@@ -278,6 +370,118 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
         }
 
         adjustSurvivorVitals(member, { staminaDelta, energyDelta });
+
+        // 休养满 1 个完整白天/跨日后（settledDay >= autoRestUntilDay）体精恢复健康且不在活跃远征中：自动返回原岗位（含施工竣工转值守）
+        if (
+            !isWorking
+            && member.status === 'member'
+            && member.autoRestUntilDay != null
+            && settledDay >= Number(member.autoRestUntilDay)
+            && member.stamina >= 35
+            && member.energy >= 35
+            && (Number(member.injury) || 0) < 70
+            && !activeExpMembers.has(member.id)
+        ) {
+            const rawReturnPost = String(member.autoRestReturnPost || '').trim();
+            let resolvedPost = '';
+            let resolvedLot = null;
+            let buildingName = '';
+
+            if (rawReturnPost && camp?.lots) {
+                if (!camp.assignments || typeof camp.assignments !== 'object') {
+                    camp.assignments = {};
+                }
+                const isBuildPost = rawReturnPost.startsWith('build:');
+                const lotId = isBuildPost ? rawReturnPost.slice(6) : rawReturnPost;
+                const lot = camp.lots[lotId];
+
+                if (isBuildPost && lot?.project?.status === 'building') {
+                    const currentBuilders = Object.entries(camp.assignments)
+                        .filter(([id, p]) => p === rawReturnPost && id !== member.id)
+                        .length;
+                    if (currentBuilders < 4) {
+                        resolvedPost = rawReturnPost;
+                        resolvedLot = lot;
+                        buildingName = bDefs?.get?.(lot.project.buildingId)?.name || lot.label || lotId;
+                    }
+                } else if (lot?.building) {
+                    const bDef = bDefs?.get?.(lot.building.buildingId) || null;
+                    const lvDef = getEffectiveBuildingLevelDef(
+                        lot.building.buildingId,
+                        lot.building.level || 1,
+                        lot.building.branch || null,
+                        config,
+                        customRegistry,
+                    ) || bDef?.levels?.[(lot.building.level || 1) - 1] || null;
+                    const slots = Math.max(0, Number(lvDef?.workerSlots) || 0);
+                    const currentOnLot = Object.entries(camp.assignments)
+                        .filter(([id, p]) => p === lotId && id !== member.id)
+                        .length;
+                    if (slots > 0 && currentOnLot < slots) {
+                        resolvedPost = lotId;
+                        resolvedLot = lot;
+                        buildingName = bDef?.name || lot.label || lotId;
+                    }
+                }
+
+                if (resolvedPost && resolvedLot) {
+                    camp.assignments[member.id] = resolvedPost;
+                    if (resolvedPost.startsWith('build:')) {
+                        if (resolvedLot.project) {
+                            if (!Array.isArray(resolvedLot.project.workers)) resolvedLot.project.workers = [];
+                            if (!resolvedLot.project.workers.includes(member.id)) {
+                                resolvedLot.project.workers.push(member.id);
+                            }
+                            if (!(Number(resolvedLot.project.buildPower) > 0)) {
+                                resolvedLot.project.buildPower = Number(config?.rules?.baseBuildPower) || 1;
+                            }
+                        }
+                    } else {
+                        if (!Array.isArray(resolvedLot.workers)) resolvedLot.workers = [];
+                        if (!resolvedLot.workers.includes(member.id)) {
+                            resolvedLot.workers.push(member.id);
+                        }
+                        if (Number(resolvedLot.efficiencyMult) <= 0) {
+                            resolvedLot.efficiencyMult = 1;
+                        }
+                    }
+                    const memberName = member.name || member.id;
+                    autoReturned.push({
+                        id: member.id,
+                        name: memberName,
+                        post: resolvedPost,
+                        buildingName,
+                        brief: `【自动返岗】${memberName} 休养完毕，已自动返回「${buildingName}」继续值守`,
+                    });
+                }
+            }
+
+            delete member.autoRestUntilDay;
+            delete member.autoRestReturnPost;
+        }
+
+        // 自动防过劳休养保护（仅非战时加班排班且无粮水断供时生效）：在岗扣减后体精任一项 ≤15 且仍存活，自动撤岗休养 1 天并当即回补体精 +25/+22
+        if (isWorking && edict !== 'overtime' && !hasSevereShortage && member.status === 'member' && (member.stamina <= 15 || member.energy <= 15)) {
+            if (camp?.assignments && Object.prototype.hasOwnProperty.call(camp.assignments, member.id)) {
+                delete camp.assignments[member.id];
+            }
+            member.autoRestUntilDay = nextDay;
+            member.autoRestReturnPost = assignedPost;
+            adjustSurvivorVitals(member, { staminaDelta: 25, energyDelta: 22 });
+            member.overworkWarned = false;
+            member.exhaustionDays = 0;
+            const memberName = member.name || member.id;
+            autoRested.push({
+                survivorId: member.id,
+                name: memberName,
+                formerPost: assignedPost,
+                stamina: member.stamina,
+                energy: member.energy,
+                brief: `【自动调休】${memberName} 体精偏低已暂离岗位休养恢复`,
+            });
+            continue;
+        }
+
         if (member.stamina <= 0 || member.energy <= 0) {
             const priorExhaustionDays = Number(member.exhaustionDays) || 0;
             member.exhaustionDays = priorExhaustionDays + 1;
@@ -294,7 +498,7 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
                     });
                 } else {
                     member.overworkWarned = true;
-                    const added = (member.stamina === 0 && member.energy === 0) ? 18 : 12;
+                    const added = (member.stamina === 0 && member.energy === 0) ? 12 : 8;
                     member.injury = Math.min(100, (Number(member.injury) || 0) + added);
                     burnoutWorsened.push({ survivorId: member.id, name: member.name || member.id, added, total: member.injury, reason: 'burnout' });
                     if (member.injury >= 100) {
@@ -337,7 +541,7 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay) {
             member.exhaustionDays = 0;
         }
     }
-    return { exhaustedNames, overworkWarnings, burnoutWorsened, burnoutDeaths };
+    return { exhaustedNames, overworkWarnings, burnoutWorsened, burnoutDeaths, autoRested, autoReturned };
 }
 
 function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) {
@@ -466,7 +670,117 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
     return { healPower, healed, worsened, deaths };
 }
 
-function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport, rng) {
+function resolveInstalledModsForCustomBuilding(lot, customRegistry) {
+    const modIds = Array.isArray(lot?.mods) ? lot.mods : [];
+    const out = [];
+    for (const modId of modIds) {
+        const bpMod = customRegistry?.byId?.[modId];
+        if (bpMod && Array.isArray(bpMod.atoms)) {
+            out.push(bpMod);
+            continue;
+        }
+        const rawMod = customRegistry?.mods?.[modId];
+        if (rawMod && Array.isArray(rawMod.atoms)) {
+            out.push(rawMod);
+            continue;
+        }
+        // 原生设施插件若装在自定义建筑上，将其噪声/士气效果折算为兼容原子参与日结评估
+        const modBonus = computeLotModBonuses({ mods: [modId] }, customRegistry);
+        const syntheticAtoms = [];
+        if (modBonus.noiseFlat) syntheticAtoms.push({ id: 'noise_delta', amount: modBonus.noiseFlat });
+        if (modBonus.morale) syntheticAtoms.push({ id: 'morale_daily', amount: modBonus.morale });
+        if (modBonus.powerDrawKw) syntheticAtoms.push({ id: 'power_draw', amount: modBonus.powerDrawKw });
+        if (modBonus.powerGenKw) syntheticAtoms.push({ id: 'power_gen', amount: modBonus.powerGenKw });
+        if (syntheticAtoms.length) {
+            out.push({ id: modId, atoms: syntheticAtoms });
+        }
+    }
+    return out;
+}
+
+function settleCustomBuildingsDaily(state, config, resDefs, { gridReport = null, customRegistry = null, isV2Mode = false, produceTarget = null } = {}) {
+    const items = [];
+    let totalMorale = 0;
+    let totalNoise = 0;
+    let totalStamina = 0;
+    let totalEnergy = 0;
+    const lots = state.camp?.lots || {};
+    if (!customRegistry?.byId) {
+        return { items, morale: 0, noise: 0, stamina: 0, energy: 0 };
+    }
+
+    for (const lot of Object.values(lots)) {
+        if (!lot?.building) continue;
+        const bp = customRegistry.byId[lot.building.buildingId];
+        if (!bp || !Array.isArray(bp.atoms)) continue;
+        const durNum = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
+        if (durNum <= 0 || (isV2Mode && getDurabilityStatus(durNum).status === 'halted')) continue;
+
+        const gridEntry = gridReport?.lotPowerMap?.[lot.id] || null;
+        const needsPower = (Number(bp.powerDrawKw) || 0) > 0;
+        const powered = lot.powerEnabled !== false && (!needsPower || !gridEntry || gridEntry.powered !== false);
+        const workersEff = Number(bp.workSlots) > 0
+            ? (Number.isFinite(lot.efficiencyMult) ? lot.efficiencyMult : 1)
+            : 1;
+        const installedMods = resolveInstalledModsForCustomBuilding(lot, customRegistry);
+        const fx = evaluateCustomBuildingDailyEffects(bp, { powered, workersEff, installedMods });
+
+        for (const [resId, amt] of Object.entries(fx.resources || {})) {
+            if (!Number.isFinite(Number(amt)) || Number(amt) === 0) continue;
+            const res = applyResourceDelta(state.camp.resources, resDefs, resId, Number(amt));
+            if (produceTarget && res.delta > 0) {
+                produceTarget[resId] = Math.round(((produceTarget[resId] || 0) + res.delta) * 100) / 100;
+            }
+        }
+        for (const [resId, amt] of Object.entries(fx.upkeep || {})) {
+            if (!Number.isFinite(Number(amt)) || Number(amt) <= 0) continue;
+            applyResourceDelta(state.camp.resources, resDefs, resId, -Number(amt));
+        }
+
+        const moraleGain = Math.round(Number(fx.morale) || 0);
+        const staminaGain = Math.round(Number(fx.stamina) || 0);
+        const energyGain = Math.round(Number(fx.energy) || 0);
+        const noiseOut = Math.max(0, Math.round(Number(fx.noise) || 0));
+
+        totalMorale += moraleGain;
+        totalStamina += staminaGain;
+        totalEnergy += energyGain;
+        totalNoise += noiseOut;
+
+        items.push({
+            lotId: lot.id,
+            blueprintId: bp.id,
+            name: bp.name || bp.id,
+            powered: fx.powered,
+            powerScale: fx.powerScale,
+            workersEff: fx.workersEff,
+            installedModIds: Array.isArray(lot.mods) ? lot.mods.slice() : [],
+            resources: fx.resources,
+            upkeep: fx.upkeep,
+            morale: moraleGain,
+            stamina: staminaGain,
+            energy: energyGain,
+            noise: noiseOut,
+        });
+    }
+
+    if (totalStamina > 0 || totalEnergy > 0) {
+        for (const surv of Object.values(state.survivors?.byId || {})) {
+            if (!surv || surv.status !== 'member') continue;
+            adjustSurvivorVitals(surv, { staminaDelta: totalStamina, energyDelta: totalEnergy });
+        }
+    }
+
+    return {
+        items,
+        morale: totalMorale,
+        noise: totalNoise,
+        stamina: totalStamina,
+        energy: totalEnergy,
+    };
+}
+
+function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport, rng, { customDaily = null, customRegistry = null } = {}) {
     if (state.camp?.gameOver) {
         const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 0;
         state.camp.morale = 0;
@@ -480,11 +794,17 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
     let buildingMorale = 0;
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
+        const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
+        const customBp = customRegistry?.byId?.[lot.building.buildingId];
+        if (customBp && Array.isArray(customBp.atoms)) {
+            buildingMorale += (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
+            continue;
+        }
         const bDef = bDefs.get(lot.building.buildingId);
         const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
-        const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
         buildingMorale += (Number(lvDef?.effects?.morale) || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
     }
+    const customMorale = Math.round(Number(customDaily?.morale) || 0);
     const shortagePen = shortages.length > 0 ? -(shortages.length * 8) : 0;
     const exhaustCount = injuryReport?.exhaustedNames?.length || 0;
     const exhaustPen = exhaustCount > 0 ? -Math.min(12, exhaustCount * 3) : 0;
@@ -496,14 +816,15 @@ function defaultSettleMorale(state, config, bDefs, diff, shortages, injuryReport
 
     const breakdown = [];
     if (diffShift) breakdown.push({ key: 'difficulty', label: '难度修正', delta: diffShift });
-    if (effectiveEdictDelta) breakdown.push({ key: 'edict', label: '法令影响', delta: effectiveEdictDelta });
+    if (effectiveEdictDelta) breakdown.push({ key: 'edict', label: '作息排班影响', delta: effectiveEdictDelta });
     if (buildingMorale) breakdown.push({ key: 'buildings', label: '设施与环境', delta: buildingMorale });
+    if (customMorale) breakdown.push({ key: 'custom_buildings', label: '自创设施效果', delta: customMorale });
     if (shortagePen) breakdown.push({ key: 'shortages', label: `物资断供（缺 ${shortages.length} 项）`, delta: shortagePen });
     if (exhaustPen) breakdown.push({ key: 'exhaustion', label: `体精透支（${exhaustCount} 人）`, delta: exhaustPen });
     if (worsenedPen) breakdown.push({ key: 'worsened', label: `伤势恶化（${worsenedMemberCount} 人 / ${worsenedCount} 次）`, delta: worsenedPen });
     if (deathsPen) breakdown.push({ key: 'deaths', label: `成员阵亡（${deathsCount} 人）`, delta: deathsPen });
 
-    const delta = diffShift + effectiveEdictDelta + buildingMorale + shortagePen + exhaustPen + worsenedPen + deathsPen;
+    const delta = diffShift + effectiveEdictDelta + buildingMorale + customMorale + shortagePen + exhaustPen + worsenedPen + deathsPen;
 
     const minMorale = hasIronWill ? 45 : 0;
     const before = Number.isFinite(state.camp?.morale) ? state.camp.morale : 60;
@@ -608,21 +929,50 @@ export function settleDay(inputState, config, {
     nextDay = settledDay + 1,
     difficultyId = null,
     callbacks = {},
+    enableV2Systems = null,
 } = {}) {
     const state = structuredClone(inputState || {});
     if (!state.camp) state.camp = { lots: {}, resources: {}, morale: 60 };
     if (!state.camp.resources) state.camp.resources = {};
     if (!state.camp.lots) state.camp.lots = {};
+    const isV2Mode = enableV2Systems === true || (enableV2Systems !== false && hasV2IndustryActive(state, config));
+    if (isV2Mode) ensureV2ResourcesOnCamp(state.camp);
+    const customRegistry = state.customRegistry || null;
     const resourcesBefore = { ...state.camp.resources };
 
     const resDefs = resourceDefsMap(config);
-    const bDefs = buildingDefsMap(config);
+    const bDefs = buildingDefsMap(config, customRegistry);
     const diffKey = difficultyId || state.startConfig?.difficulty || Object.keys(config?.difficulty || {})[0];
     const diff = config?.difficulty?.[diffKey] || {};
 
     const daySeed = `${sessionId}|${settledDay}`;
     const stagesExecuted = [];
     const briefLines = [];
+    const weather = getWeatherForDay(settledDay);
+
+    // Phase 1A-1：实时电网评估（计算可用千瓦、负载、电池充放与发电燃料消耗）
+    const gridReport = evaluatePowerGrid(state.camp, config, customRegistry, {
+        day: settledDay,
+        weather,
+        enforceFuel: isV2Mode,
+        adjacencyByLot: state.camp?.adjacency?.byLot || {},
+    });
+    if (isV2Mode && gridReport.fuelRequired > 0) {
+        applyResourceDelta(state.camp.resources, resDefs, 'fuel', -gridReport.fuelRequired);
+    }
+    state.camp.grid = {
+        capacityKw: gridReport.capacityKw,
+        loadKw: gridReport.loadKw,
+        netKw: gridReport.netKw,
+        batteryCap: gridReport.batteryCap,
+        batteryStored: gridReport.batteryStored,
+        ratio: gridReport.ratio,
+        overloaded: gridReport.overloaded,
+        fuelRequired: gridReport.fuelRequired,
+    };
+    if (isV2Mode && gridReport.overloaded) {
+        briefLines.push(`第 ${nextDay} 天：【电网过载】负载 ${gridReport.loadKw}kW 超出供电 ${gridReport.capacityKw}kW，部分用电设施降效运行。`);
+    }
 
     // 1. 工期
     stagesExecuted.push('build');
@@ -634,11 +984,75 @@ export function settleDay(inputState, config, {
         briefLines.push(`第 ${nextDay} 天：${bName}（Lv.${c.level}）已竣工。`);
     }
 
-    // 2. 产出
+    // 2. 产出 + Phase 1A-2 自动化生产工单加工
     stagesExecuted.push('produce');
     const produce = typeof callbacks.produce === 'function'
-        ? callbacks.produce(state, config, { seed: `${daySeed}|produce`, settledDay, nextDay, diff })
-        : defaultSettleProduce(state, config, resDefs, bDefs, diff);
+        ? callbacks.produce(state, config, { seed: `${daySeed}|produce`, settledDay, nextDay, diff, gridReport })
+        : defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport, customRegistry, isV2Mode });
+    const customDaily = settleCustomBuildingsDaily(state, config, resDefs, {
+        gridReport,
+        customRegistry,
+        isV2Mode,
+        produceTarget: produce?.produced || null,
+    });
+    const billsReport = processProductionBills(state.camp, state.camp.productionBills, {
+        powerScale: gridReport.ratio,
+        workerEfficiency: Math.max(0.5, 1 - (Number(state.camp?.workPenalty) || 0)),
+        customRegistry,
+    });
+
+    // Phase 1A-3：设施耐久损耗与自动保养维护（仅在 v2 工业模式激活时产生磨损与自动维护扣料，保持 v1 老测试 0 回归）
+    const currentEra = Number(state.tech?.era ?? state.era ?? 1) || 1;
+    const wearReport = settleFacilityWearAndMaintenance(state.camp, config, {
+        weather,
+        gridReport,
+        customRegistry,
+        autoMaintain: isV2Mode,
+        applyChanges: isV2Mode,
+        era: currentEra,
+    });
+
+    // Phase 1A-4：4 季热网气候与营地噪音结算
+    const thermalReport = evaluateThermalNetwork(state.camp, settledDay, config, customRegistry, {
+        weather,
+        gridRatio: gridReport.ratio,
+        adjacencyByLot: state.camp?.adjacency?.byLot || {},
+    });
+    if (isV2Mode && thermalReport.heatingFuelNeeded > 0) {
+        const fuelHave = Number(state.camp.resources?.fuel) || 0;
+        if (fuelHave >= thermalReport.heatingFuelNeeded) {
+            applyResourceDelta(state.camp.resources, resDefs, 'fuel', -thermalReport.heatingFuelNeeded);
+        } else {
+            const rem = Math.max(0, thermalReport.heatingFuelNeeded - fuelHave);
+            if (fuelHave > 0) applyResourceDelta(state.camp.resources, resDefs, 'fuel', -fuelHave);
+            // 燃料不足时以木材 1.5:1 应急助燃，单日封顶 6 木避免寒潮一夜烧光建墙木材
+            const woodNeed = Math.min(6, Math.ceil(rem * 1.5));
+            if ((Number(state.camp.resources?.wood) || 0) >= woodNeed) {
+                applyResourceDelta(state.camp.resources, resDefs, 'wood', -woodNeed);
+            }
+        }
+    }
+    state.camp.thermal = {
+        weatherId: weather.id,
+        weatherName: weather.name,
+        ambientTemp: weather.ambientTemp,
+        overallCoverage: thermalReport.overallCoverage,
+        frostbiteRisk: thermalReport.frostbiteRisk,
+        heatingFuelNeeded: thermalReport.heatingFuelNeeded,
+    };
+
+    const noiseReport = evaluateCampNoise(state.camp, config, customRegistry);
+    state.camp.noise = {
+        noiseLevel: noiseReport.noiseLevel,
+        tier: noiseReport.tier,
+        label: noiseReport.label,
+        raidPressureBonus: noiseReport.raidPressureBonus,
+        threatCountdownAccel: noiseReport.threatCountdownAccel,
+    };
+    state.camp.noiseRaidPressure = noiseReport.raidPressureBonus;
+    if (isV2Mode && thermalReport.frostbiteRisk >= 0.35) {
+        briefLines.push(`第 ${nextDay} 天：【极寒预警】营地供暖覆盖率仅 ${Math.round(thermalReport.overallCoverage * 100)}%，存在严寒冻伤风险。`);
+    }
 
     // 3. 消耗
     stagesExecuted.push('consume');
@@ -652,7 +1066,12 @@ export function settleDay(inputState, config, {
 
     // 4. 体力精力透支 & 伤病
     stagesExecuted.push('injury');
-    const vitals = defaultSettleVitalsAndBurnout(state, consume?.shortages || [], nextDay);
+    const vitals = defaultSettleVitalsAndBurnout(state, consume?.shortages || [], nextDay, {
+        settledDay,
+        config,
+        bDefs,
+        customRegistry,
+    });
     const injuryRng = createSeededRng(`${daySeed}|injury`);
     const injury = typeof callbacks.injury === 'function'
         ? callbacks.injury(state, config, { rng: injuryRng, shortages: consume?.shortages || [], settledDay, nextDay })
@@ -675,6 +1094,14 @@ export function settleDay(inputState, config, {
     }
     injury.exhaustedNames = (vitals.exhaustedNames || []).filter((n) => !deadTodayNames.has(n));
     injury.overworkWarnings = (vitals.overworkWarnings || []).filter((w) => !deadTodayNames.has(w.name) && !deadTodayNames.has(w.survivorId));
+    injury.autoRested = (vitals.autoRested || []).filter((r) => !deadTodayNames.has(r.name) && !deadTodayNames.has(r.survivorId));
+    injury.autoReturned = (vitals.autoReturned || []).filter((r) => !deadTodayNames.has(r.name) && !deadTodayNames.has(r.id));
+    for (const rested of injury.autoRested) {
+        briefLines.push(`第 ${nextDay} 天：${rested.brief}`);
+    }
+    for (const returned of injury.autoReturned) {
+        briefLines.push(`第 ${nextDay} 天：${returned.brief}`);
+    }
     if (injury.overworkWarnings.length > 0) {
         const warnNames = injury.overworkWarnings.map((w) => w.name).join('、');
         briefLines.push(`第 ${nextDay} 天：【过劳预警】${warnNames}首次体精透支归零，今日暂不叠伤；请及时撤岗或休整，次日持续透支将产生过劳伤。`);
@@ -706,7 +1133,7 @@ export function settleDay(inputState, config, {
     const moraleRng = createSeededRng(`${daySeed}|morale`);
     const morale = typeof callbacks.morale === 'function'
         ? callbacks.morale(state, config, { rng: moraleRng, diff, shortages: consume?.shortages || [], injury, settledDay, nextDay })
-        : defaultSettleMorale(state, config, bDefs, diff, consume?.shortages || [], injury, moraleRng);
+        : defaultSettleMorale(state, config, bDefs, diff, consume?.shortages || [], injury, moraleRng, { customDaily, customRegistry });
     for (const ev of morale?.triggeredEvents || []) {
         briefLines.push(ev.brief);
     }
@@ -816,6 +1243,96 @@ export function settleDay(inputState, config, {
         if (d !== 0) resourceDeltas[k] = d;
     }
 
+    // Phase 3 & 4：安全挂接跨日战略子系统（若对应子状态存在即结算，向后兼容 v1 老测试）
+    let techReport = null;
+    if (state.tech && typeof state.tech === 'object') {
+        const hasLab = Object.values(state.camp.lots || {}).some(
+            (l) => l?.building && ['chem_lab', 'design_studio', 'machine_shop', 'workshop'].includes(l.building.buildingId),
+        );
+        const memberCountNow = Math.max(1, Object.values(state.survivors?.byId || {}).filter((s) => s?.status === 'member').length || 1);
+        const researchPower = Math.max(8, 8 + memberCountNow * 2);
+        techReport = settleTechDailyProgress(state, {
+            researchPower,
+            hasLab,
+            powerScale: gridReport?.ratio ?? 1,
+        });
+        for (const cid of techReport?.completedIds || []) {
+            briefLines.push(`第 ${nextDay} 天：【科研突破】科技「${cid}」研发完成。`);
+        }
+    }
+
+    let outpostsReport = null;
+    if (state.strategic && Array.isArray(state.strategic.outpostOrder) && state.strategic.outpostOrder.length > 0) {
+        outpostsReport = settleOutpostsDaily(state, { day: settledDay, weather: weather.id });
+        for (const amb of outpostsReport?.ambushEvents || []) {
+            briefLines.push(`第 ${nextDay} 天：【补给遇袭】${amb.message}`);
+        }
+    }
+
+    let diplomacyReport = null;
+    if (state.diplomacy && typeof state.diplomacy === 'object') {
+        diplomacyReport = settleDiplomacyDaily(state, { day: nextDay, weather: weather.id });
+    }
+
+    const masteryGains = [];
+    if (state.survivors?.byId && state.camp?.assignments) {
+        const inferLotCraftDomain = (post) => {
+            if (String(post).startsWith('build:')) return 'construction';
+            const lot = state.camp.lots?.[post];
+            const bId = lot?.building?.buildingId || '';
+            const bDef = bDefs.get(bId);
+            const cat = String(bDef?.category || '');
+            if (cat === 'medical' || bId === 'medical' || bId === 'clinic') return 'medicine';
+            if (cat === 'defense' || cat === 'wall' || bId === 'watchtower' || bId === 'auto_turret') return 'combat';
+            if (bId === 'garden' || bId === 'farm' || bId === 'well' || bId === 'water_tower') return 'agronomy';
+            return 'mechanics';
+        };
+        for (const [survId, post] of Object.entries(state.camp.assignments)) {
+            const surv = state.survivors.byId[survId];
+            if (!surv || surv.status !== 'member' || !post) continue;
+            const domain = inferLotCraftDomain(post);
+            const gainRes = awardCraftXp(surv, domain, 12);
+            if (gainRes?.ok) {
+                masteryGains.push({ survivorId: survId, name: surv.name || survId, domain, xpAdded: gainRes.xpAdded, levelAfter: gainRes.levelAfter, leveledUp: gainRes.leveledUp });
+            }
+        }
+    }
+
+    const needsLadder = evaluateCampNeedsLadder(state.camp, state.survivors?.byId || {}, customRegistry);
+    let councilRolled = null;
+    if (state.council && typeof state.council === 'object' && !state.council.activeIssue) {
+        const daysSinceIssue = nextDay - (Number(state.council.lastIssueDay) || 0);
+        if (daysSinceIssue >= 4) {
+            const rolled = rollCouncilIssue(state);
+            if (rolled?.ok && rolled.issue) {
+                councilRolled = rolled.issue;
+                briefLines.push(`第 ${nextDay} 天：【营火议事】新议题「${rolled.issue.title}」待营长表决。`);
+            }
+        }
+    }
+
+    let megaprojectReport = null;
+    let eraReport = null;
+    if (state.megaproject && typeof state.megaproject === 'object') {
+        const unlockedZonesCount = Object.values(state.zones?.byId || {}).filter((z) => z?.unlocked).length || undefined;
+        megaprojectReport = settleMegaprojectDaily(state, config, {
+            day: nextDay,
+            gridReport,
+            thermalReport: { coverageRatio: thermalReport.overallCoverage },
+            unlockedZones: unlockedZonesCount,
+        });
+        eraReport = megaprojectReport?.eraReport || evaluateEraProgression(state, { day: nextDay, gridReport, unlockedZones: unlockedZonesCount });
+        if (megaprojectReport?.stageCompleted) {
+            briefLines.push(`第 ${nextDay} 天：【奇迹工程】阶段竣工「${megaprojectReport.stageCompleted.name}」。`);
+        }
+        if (megaprojectReport?.triggeredCrisis) {
+            briefLines.push(`第 ${nextDay} 天：【奇迹危机】${megaprojectReport.triggeredCrisis.title} 已触发！`);
+        }
+        if (megaprojectReport?.victoryTriggered && megaprojectReport?.victoryEnding) {
+            briefLines.push(`第 ${nextDay} 天：【终局胜利】${megaprojectReport.victoryEnding.title}！`);
+        }
+    }
+
     const report = {
         settledDay,
         nextDay,
@@ -833,6 +1350,24 @@ export function settleDay(inputState, config, {
         morale,
         timeline,
         randomEvents,
+        weather,
+        grid: gridReport,
+        thermal: thermalReport,
+        noise: noiseReport,
+        industry: {
+            v2Active: isV2Mode,
+            bills: billsReport,
+            maintenance: wearReport,
+        },
+        customBuildings: customDaily,
+        tech: techReport,
+        outposts: outpostsReport,
+        diplomacy: diplomacyReport,
+        masteryGains,
+        needsLadder,
+        councilRolled,
+        megaproject: megaprojectReport,
+        era: eraReport,
         briefLines,
     };
 

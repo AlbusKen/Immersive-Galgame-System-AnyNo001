@@ -201,7 +201,7 @@ test('survival-combat-host mounts real IGS combat frontend (#igs-combat-panel), 
     assert.ok(startBtn, 'lobby renders start combat button');
     startBtn.click();
 
-    // 进入真实卡牌战斗界面（初始方案）：显示手牌、敌人、能量与我方立绘；通用敌方不误用缝合立绘
+    // 进入真实卡牌战斗界面（初始方案）：显示手牌、敌人、能量与我方立绘；废土人类匪徒命中多层立绘，野兽/怪物走官方图集
     const cards = panelEl.querySelectorAll('[data-combat-act="card"]');
     assert.ok(cards.length >= 4, `real card hand rendered (${cards.length} cards)`);
     assert.ok(panelEl.innerHTML.includes('林野'), 'protagonist name rendered');
@@ -210,7 +210,7 @@ test('survival-combat-host mounts real IGS combat frontend (#igs-combat-panel), 
     const viewSnap = opened.controller.view();
     assert.ok(viewSnap.portraits['林野'], 'protagonist gets stitched portrait');
     assert.ok(viewSnap.portraits['老陶'], 'ally gets stitched portrait');
-    assert.equal(viewSnap.portraits['荒原拾荒贼'], '', 'generic wasteland enemy uses official enemy atlas instead of stitched survivor fallback');
+    assert.ok(viewSnap.portraits['荒原拾荒贼'], 'wasteland human bandit hits spriteProvider multi-layer portrait');
 
     // 使用托管打完战斗并点击「发送战报」落账关闭
     assert.equal(opened.session.autoPlay().ok, true);
@@ -224,6 +224,23 @@ test('survival-combat-host mounts real IGS combat frontend (#igs-combat-panel), 
     assert.equal(validateOp(enqueued[0]).ok, true);
     assert.equal(settled.length, 1);
     assert.equal(host.getState().open, false, 'combat host closes cleanly after finishing');
+
+    // 野兽/怪物敌人继续走官方图集，不命中人形 spriteProvider 多层立绘
+    const beastOpened = await host.open({
+        kind: 'raid',
+        combatId: 'fe_cbt_beast_01',
+        enemyName: '灰皮腐狼王',
+        enemyThreat: 18,
+        playerName: '林野',
+        playerSurvivor: { id: 'lead', name: '林野', occupation: '退役工兵', abilities: { str: 15, dex: 13, con: 14, int: 11, wis: 11, cha: 10 }, wounds: [] },
+        allies: [],
+        medsAvailable: 1,
+    });
+    assert.equal(beastOpened.ok, true);
+    const beastView = beastOpened.controller.view();
+    assert.equal(beastView.portraits['灰皮腐狼王'], '', 'beast/monster enemy skips human spriteProvider and uses official enemy atlas');
+    assert.ok(beastView.lobby?.enemies?.some((e) => e.name === '灰皮腐狼王'), 'beast enemy present in lobby');
+
     host.destroy();
     dom.window.close();
 });

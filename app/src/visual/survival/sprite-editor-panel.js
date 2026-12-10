@@ -181,6 +181,14 @@ function escapeHtml(text) {
         .replace(/"/g, '&quot;');
 }
 
+export function resolveSpriteEditorTitleName(name, id) {
+    const cleanName = String(name || '').trim();
+    if (cleanName && cleanName.toLowerCase() !== 'lead') return cleanName;
+    const cleanId = String(id || '').trim();
+    if (!cleanId || cleanId.toLowerCase() === 'lead') return '主角';
+    return cleanId;
+}
+
 export function createSpriteEditorPanel({
     global = globalThis.window || globalThis,
     spriteProvider = null,
@@ -390,7 +398,7 @@ export function createSpriteEditorPanel({
             <div class="igs-se-head">
               <div class="igs-se-title-row">
                 ${shelterCrestImg(28, 'igs-se-crest')}
-                <h3 class="igs-se-title">立绘定制 · ${escapeHtml(currentSurvivorName || currentSurvivorId)}</h3>
+                <h3 class="igs-se-title">立绘定制 · ${escapeHtml(resolveSpriteEditorTitleName(currentSurvivorName, currentSurvivorId))}</h3>
               </div>
               <button type="button" class="igs-se-btn" data-se-action="close">× 关闭</button>
             </div>

@@ -16,6 +16,7 @@ export const EFFECT_PRIMITIVES = Object.freeze(['produce', 'capacity', 'defense'
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const TOP_LEVEL_KEYS = Object.freeze([
     'version',
+    'schemaVersion',
     'resources',
     'buildings',
     'lots',
@@ -26,6 +27,8 @@ const TOP_LEVEL_KEYS = Object.freeze([
     'spriteKit',
     'rules',
     'starterMembers',
+    'eras',
+    'megaprojects',
 ]);
 
 function isPlainObject(v) {
@@ -722,6 +725,10 @@ export function validateSurvivalConfig(raw) {
     const errors = [];
     checkAllowedKeys(raw, TOP_LEVEL_KEYS, '', errors);
 
+    const schemaVersion = raw.schemaVersion === undefined
+        ? 1
+        : checkNumber(raw.schemaVersion, 'schemaVersion', errors, { min: 1, max: 2, integer: true, fallback: 1 });
+
     const { list: resources, ids: resourceIds } = validateResources(raw.resources, errors);
     const { list: buildings, byId: buildingById } = validateBuildings(raw.buildings, resourceIds, errors);
     const lots = validateLots(raw.lots, buildingById, errors);
@@ -731,6 +738,39 @@ export function validateSurvivalConfig(raw) {
     const scenarios = validateScenarios(raw.scenarios, resourceIds, errors);
     const spriteKit = validateSpriteKit(raw.spriteKit, errors);
     const rules = validateRules(raw.rules, resourceIds, errors);
+
+    const validateNamedObjectArray = (rawList, fieldName, label) => {
+        if (rawList === undefined) return undefined;
+        if (!Array.isArray(rawList)) {
+            addErr(errors, fieldName, 'expected-array', `${fieldName} 必须为对象数组`);
+            return undefined;
+        }
+        const out = [];
+        const seenIds = new Set();
+        for (let i = 0; i < rawList.length; i += 1) {
+            const item = rawList[i];
+            const p = `${fieldName}[${i}]`;
+            if (!isPlainObject(item)) {
+                addErr(errors, p, 'expected-object', `${label}项必须为对象`);
+                continue;
+            }
+            const id = checkText(item.id, `${p}.id`, errors, { max: 64 });
+            if (id) {
+                if (seenIds.has(id)) addErr(errors, `${p}.id`, 'duplicate-id', `重复的${label} ID：${id}`);
+                seenIds.add(id);
+            }
+            const name = checkText(item.name, `${p}.name`, errors, { max: 64 });
+            out.push({
+                ...structuredClone(item),
+                id,
+                name,
+            });
+        }
+        return out;
+    };
+
+    const eras = validateNamedObjectArray(raw.eras, 'eras', '纪元');
+    const megaprojects = validateNamedObjectArray(raw.megaprojects, 'megaprojects', '奇迹工程');
     const starterMembers = [];
     if (raw.starterMembers !== undefined) {
         if (!Array.isArray(raw.starterMembers)) {
@@ -775,6 +815,7 @@ export function validateSurvivalConfig(raw) {
         errors: [],
         value: {
             version: SURVIVAL_CONFIG_VERSION,
+            schemaVersion,
             resources,
             buildings,
             lots,
@@ -785,6 +826,8 @@ export function validateSurvivalConfig(raw) {
             spriteKit,
             rules,
             ...(starterMembers.length ? { starterMembers } : {}),
+            ...(eras !== undefined ? { eras } : {}),
+            ...(megaprojects !== undefined ? { megaprojects } : {}),
         },
     };
 }

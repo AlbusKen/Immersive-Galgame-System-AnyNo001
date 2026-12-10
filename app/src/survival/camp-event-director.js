@@ -10,13 +10,24 @@
 // - 严禁导入 visual / host / core。
 
 import { extractAcuChroniclesFromTables, recallCampMemories } from './camp-chronicles.js';
+import { getWeatherForDay } from './grid-thermal-engine.js';
 
 const DIRECTOR_STORAGE_PREFIX = 'igs_surv_event_director_v1:';
 const DIRECTOR_ENABLED_KEY = 'igs_surv_event_director_enabled_v1';
 const MAX_PERSISTED_BYTES = 48000;
-const ALLOWED_RESOURCES = new Set(['wood', 'food', 'water', 'scrap', 'medicine', 'power']);
+export const ALLOWED_DIRECTOR_RESOURCES = Object.freeze([
+    'food', 'water', 'wood', 'scrap', 'medicine', 'power',
+    'fuel', 'ration', 'alloy', 'component', 'chemical', 'core_cell', 'scrip',
+]);
+const ALLOWED_RESOURCES = new Set(ALLOWED_DIRECTOR_RESOURCES);
 const ALLOWED_CRAFT_ITEMS = new Set(['frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb']);
 const ALLOWED_KINDS = new Set(['urgent', 'anomaly', 'npc_visit']);
+
+const ZEITGEIST_LABELS = Object.freeze({
+    iron_curtain: '重工铁幕派',
+    oasis_symbiosis: '绿洲共生派',
+    nomad_warband: '流浪战团派',
+});
 
 const ANCHOR_PRESETS = Object.freeze({
     core: { anchorType: 'lot', anchorId: 'lot-core', xPct: 50, yPct: 48 },
@@ -297,6 +308,132 @@ export function evaluateDirectorEventPreconditions(ev, state) {
     return { ok: true, reason: 'ready', drop: false };
 }
 
+function buildDirectorV2ContextLines(state, day) {
+    const lines = [];
+    const camp = state?.camp || {};
+
+    // 1. 已入库/已建成的自定义设施（含供电与噪音概况）
+    const customRegMap = state?.customRegistry?.buildings && typeof state.customRegistry.buildings === 'object'
+        ? state.customRegistry.buildings
+        : {};
+    const builtCustom = [];
+    const builtCustomIds = new Set();
+    for (const lot of Object.values(camp.lots || {})) {
+        const b = lot?.building;
+        if (!b) continue;
+        const reg = customRegMap[b.buildingId] || (b.customBlueprintId ? customRegMap[b.customBlueprintId] : null);
+        if (reg || b.isCustom) {
+            const name = reg?.name || b.name || b.buildingId;
+            const powerNote = lot.powerEnabled === false ? '已断电' : (camp.grid?.overloaded ? '供电紧张' : '运行中');
+            const noiseVal = Number(reg?.noise ?? b.noise ?? 0) || 0;
+            const noiseNote = noiseVal > 0 ? `、噪音${noiseVal}` : '';
+            builtCustom.push(`「${name}」Lv.${b.level || 1}(${powerNote}${noiseNote})`);
+            builtCustomIds.add(b.buildingId);
+            if (b.customBlueprintId) builtCustomIds.add(b.customBlueprintId);
+        }
+    }
+    const extraCustomList = Array.isArray(camp.customFacilities) ? camp.customFacilities : [];
+    for (const item of extraCustomList) {
+        const name = typeof item === 'string' ? item : item?.name;
+        if (name && !builtCustom.some((s) => s.includes(name))) {
+            builtCustom.push(`「${name}」`);
+        }
+    }
+    const registeredUnbuilt = Object.values(customRegMap)
+        .filter((reg) => reg && reg.id && !builtCustomIds.has(reg.id) && reg.name)
+        .map((reg) => `「${reg.name}」`);
+    if (builtCustom.length || registeredUnbuilt.length) {
+        const parts = [];
+        if (builtCustom.length) parts.push(`已建成：${builtCustom.slice(0, 6).join('、')}`);
+        if (registeredUnbuilt.length) parts.push(`蓝图库待建：${registeredUnbuilt.slice(0, 4).join('、')}`);
+        lines.push(`自定义设施：${parts.join('｜')}`);
+    }
+
+    // 2. 电网过载/停电、4 季气候与营地噪音级别
+    const envParts = [];
+    const grid = camp.grid || state?.grid || null;
+    if (grid && typeof grid === 'object') {
+        const cap = Number(grid.capacityKw);
+        const load = Number(grid.loadKw);
+        const status = grid.blackout
+            ? '全网停电'
+            : (grid.overloaded ? '电网过载跳闸风险' : '供电稳定');
+        const kwInfo = Number.isFinite(cap) || Number.isFinite(load)
+            ? `${Number.isFinite(cap) ? cap : 0}kW/${Number.isFinite(load) ? load : 0}kW `
+            : '';
+        envParts.push(`电网 ${kwInfo}(${status})`);
+    }
+    const explicitWeather = state?.weather || camp.weather || state?.climate || null;
+    const seasonInfo = explicitWeather && typeof explicitWeather === 'object'
+        ? explicitWeather
+        : (typeof explicitWeather === 'string'
+            ? { id: explicitWeather, name: explicitWeather }
+            : getWeatherForDay(day));
+    const hasExplicitWeather = Boolean(explicitWeather);
+    if (seasonInfo && (hasExplicitWeather || (seasonInfo.id && seasonInfo.id !== 'ash_mist'))) {
+        const seasonLabel = seasonInfo.name || seasonInfo.shortLabel || seasonInfo.id;
+        const tempStr = Number.isFinite(Number(seasonInfo.ambientTemp)) ? ` ${seasonInfo.ambientTemp}℃` : '';
+        envParts.push(`气候：${seasonLabel}${tempStr}`);
+    }
+    const rawNoise = camp.noise ?? state?.noise ?? null;
+    if (rawNoise != null) {
+        const noiseLevel = typeof rawNoise === 'object' ? Number(rawNoise.noiseLevel ?? rawNoise.level ?? 0) : Number(rawNoise);
+        const noiseLabel = (typeof rawNoise === 'object' && rawNoise.label)
+            ? rawNoise.label
+            : (noiseLevel >= 60 ? '轰鸣震耳' : (noiseLevel >= 35 ? '工业喧嚣' : (noiseLevel >= 15 ? '微有动静' : '静默隐蔽')));
+        if (Number.isFinite(noiseLevel)) {
+            envParts.push(`营地噪音：${Math.round(noiseLevel)}（${noiseLabel}）`);
+        }
+    }
+    if (envParts.length) {
+        lines.push(`能源与环境：${envParts.join('｜')}`);
+    }
+
+    // 3. 思潮路线、外部聚落声望、前哨站与奇迹工程进度
+    const macroParts = [];
+    const rawZeit = state?.tech?.zeitgeist ?? state?.zeitgeist ?? camp.zeitgeist ?? state?.ideology ?? null;
+    if (rawZeit) {
+        const zKey = typeof rawZeit === 'object' ? (rawZeit.id || rawZeit.name || '') : String(rawZeit);
+        const zLabel = (typeof rawZeit === 'object' && (rawZeit.name || rawZeit.label))
+            || ZEITGEIST_LABELS[zKey]
+            || zKey;
+        if (zLabel) macroParts.push(`思潮路线：${zLabel}`);
+    }
+    const rawSettlements = state?.diplomacy?.settlements || state?.settlements?.byId || state?.factions?.byId || state?.regional?.settlements || null;
+    const settlementItems = Array.isArray(rawSettlements)
+        ? rawSettlements
+        : (rawSettlements && typeof rawSettlements === 'object' ? Object.values(rawSettlements) : []);
+    if (settlementItems.length) {
+        const repText = settlementItems
+            .filter((s) => s && (s.name || s.id))
+            .slice(0, 4)
+            .map((s) => `${s.name || s.id}(声望${s.reputation ?? s.rep ?? s.standing ?? 0}${s.tier ? `/${s.tier}` : ''})`)
+            .join('、');
+        if (repText) macroParts.push(`聚落外交：${repText}`);
+    }
+    const rawOutposts = state?.outposts?.byId || state?.regional?.outposts || camp.outposts || state?.outposts || null;
+    const outpostItems = Array.isArray(rawOutposts)
+        ? rawOutposts
+        : (rawOutposts && typeof rawOutposts === 'object' ? Object.values(rawOutposts) : []);
+    const activeOutposts = outpostItems.filter((o) => o && o.status !== 'abandoned' && (o.name || o.id));
+    if (activeOutposts.length) {
+        macroParts.push(`前哨站(${activeOutposts.length})：${activeOutposts.slice(0, 3).map((o) => o.name || o.id).join('、')}`);
+    }
+    const rawMega = state?.megaproject || camp.megaproject || (Array.isArray(state?.megaprojects) ? state.megaprojects.find((m) => m && m.status !== 'locked') : null) || null;
+    if (rawMega && typeof rawMega === 'object' && (rawMega.name || rawMega.title || rawMega.id)) {
+        const megaName = rawMega.name || rawMega.title || rawMega.id;
+        const stageText = rawMega.stage != null
+            ? `第${rawMega.stage}${rawMega.maxStage ? `/${rawMega.maxStage}` : ''}阶段`
+            : (rawMega.progress != null ? `${Math.round(Number(rawMega.progress))}%` : '筹备中');
+        macroParts.push(`奇迹工程：「${megaName}」(${stageText})`);
+    }
+    if (macroParts.length) {
+        lines.push(`战略格局：${macroParts.join('｜')}`);
+    }
+
+    return lines;
+}
+
 // 构造后台静默预生成提示词（结合当前营地态 + 混合记忆召回高显著度纪要）
 export function buildDirectorPromptMessages({
     state,
@@ -313,16 +450,24 @@ export function buildDirectorPromptMessages({
         ? resDefs.map((r) => `${r.name}(${r.id}):${Math.round((Number(camp.resources?.[r.id]) || 0) * 10) / 10}`).join('、')
         : Object.entries(camp.resources || {}).map(([k, v]) => `${k}:${v}`).join('、');
 
+    const customRegMap = state?.customRegistry?.buildings && typeof state.customRegistry.buildings === 'object'
+        ? state.customRegistry.buildings
+        : {};
     const bDefs = new Map((Array.isArray(config?.buildings) ? config.buildings : []).map((b) => [b.id, b.name]));
+    for (const [cid, cdef] of Object.entries(customRegMap)) {
+        if (cdef?.name) bDefs.set(cid, cdef.name);
+    }
     const builtNames = Object.values(camp.lots || {})
         .filter((l) => l && l.building)
-        .map((l) => `${bDefs.get(l.building.buildingId) || l.building.buildingId}Lv.${l.building.level || 1}`);
+        .map((l) => `${bDefs.get(l.building.buildingId) || l.building.name || l.building.buildingId}Lv.${l.building.level || 1}`);
 
     const presentNpcs = listPresentNpcs(state);
     const npcLines = presentNpcs.map((s) => {
         const wounds = Array.isArray(s.wounds) && s.wounds.length ? `，伤势:${s.wounds.map((w) => w.label || w).join('/')}` : '';
         const quest = s.personalQuest?.title ? `，心愿「${s.personalQuest.title}」(${s.personalQuest.completed ? '已达成' : '未达成'})` : '';
-        return `- ${s.name}（${s.roleTitle || '幸存者'}，好感${s.dims?.好感 ?? 0}，信任${s.dims?.信任 ?? 0}${wounds}${quest}）`;
+        const mastery = s.masterTitle || s.mastery?.title || s.specialization || '';
+        const masterStr = mastery ? `，工种大师:${mastery}` : '';
+        return `- ${s.name}（${s.roleTitle || '幸存者'}，好感${s.dims?.好感 ?? 0}，信任${s.dims?.信任 ?? 0}${wounds}${quest}${masterStr}）`;
     });
 
     const pendingRaids = Object.values(state?.raids?.byId || {})
@@ -330,10 +475,11 @@ export function buildDirectorPromptMessages({
         .sort((a, b) => (Number(a.day) || 0) - (Number(b.day) || 0));
     const nextRaid = pendingRaids[0] || null;
     const raidLine = nextRaid ? `下波来袭：第${nextRaid.day}天「${nextRaid.title}」(威胁${nextRaid.effectiveStrength || nextRaid.strength || 18})` : '暂无近期来袭';
+    const v2ContextLines = buildDirectorV2ContextLines(state, day);
 
     const recalled = recallCampMemories({
         mode: 'event',
-        queryText: '伏笔 线索 约定 心愿 伤势 失火 水源 铁锈帮 来袭 探险 信号 零件 菜种',
+        queryText: '伏笔 线索 约定 心愿 伤势 失火 水源 铁锈帮 来袭 探险 信号 零件 菜种 蓝图 自创 电网 停电 过载 酸雨 极寒 聚落 商队 前哨 议会 思潮 奇迹',
         state,
         config,
         stateChronicles: state?.chronicles || [],
@@ -345,10 +491,10 @@ export function buildDirectorPromptMessages({
         '你是末日生存策略游戏《末日求生卡》的幕后「事件导演」。',
         '任务：根据当前据点状况与过往纪要伏笔，一次性提前编写 2~3 个将在未来 1~4 天内发生的具体营地突发/奇遇/同伴互动事件，使玩家点击地图气泡时能立刻游玩、无需等待。',
         '强硬规则：',
-        '1. 必须高度承接给定过往纪要里的真实人物、伏笔、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板。',
+        '1. 必须高度承接给定过往纪要里的真实人物、伏笔、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板；若据点已建成玩家自创设施（如 KTV/酒坊/澡堂等）、面临电网过载/极端气候/高噪音，或已接入聚落商队、工种大师、前哨补给线与奇迹工程，应优先围绕这些真实元素自然取材（如设施烧保险丝、噪音引怪、商队密约或奇迹施工难题）。',
         '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
         '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）；可为其中 1 个涉及察言观色/套话/拆检/追查的选项附加 check 字段（如 {"stat":"wis","dc":12,"grantsThreatClue":true,"failOutcomeText":"失手后的简短叙事","failEffects":{"morale":-1}}，stat 限 str/dex/con/int/wis/cha），让部分线索与高回报需要过判定获得。',
-        '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。storyLead 与 outcomeText 只写沉浸式画面与角色对白，严禁夹带“（药品+2）”“承接第X天”等系统注释或数值括号。',
+        '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power / fuel / ration / alloy / component / chemical / core_cell / scrip；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。storyLead 与 outcomeText 只写沉浸式画面与角色对白，严禁夹带“（药品+2）”“承接第X天”等系统注释或数值括号。',
         '5. 请精简思考、直接输出严格合法的紧凑 JSON 对象，不要输出任何解释、XML 标签或 Markdown 以外的多余文字。',
         '输出 JSON 模板：',
         '{"events":[{"kind":"npc_visit|anomaly|urgent","badgeLabel":"6字内气泡标签","title":"事件标题","memoryHook":"承接的前文线索(20字内)","storyLead":"110~180字生动现场经过与角色对白","summary":"35~60字简明摘要","npcName":"在营同伴姓名或空串","anchorHint":"npc|core|perimeter|water|medical|workshop","validDays":5,"choices":[{"id":"c1","label":"选项短标题","desc":"简短说明与代价收益","outcomeText":"45~85字选择后的生动结果反馈","cost":{"scrap":2},"effects":{"resources":{"power":1},"morale":3,"favorDelta":6,"raidWeaken":0,"craftItem":""}}],"onIgnoreNote":"暂缓或忽略时的简短收尾"}]}',
@@ -358,6 +504,7 @@ export function buildDirectorPromptMessages({
         `当前进度：第 ${day} 天 ${slotName}｜据点「${camp.name || '避难所'}」｜士气 ${camp.morale ?? 60}/100｜防御 ${camp.defense ?? 0}`,
         `当前资源：${resLine || '未知'}`,
         `已建建筑：${builtNames.length ? builtNames.join('、') : '仅初始火塘'}`,
+        ...v2ContextLines,
         raidLine,
         `当前在营同伴（仅限从此名单选用 npcName）：\n${npcLines.length ? npcLines.join('\n') : '（当前无留守同伴，所有事件 npcName 必须为空串）'}`,
         recalled.promptBlock ? `\n${recalled.promptBlock}` : '\n[近期尚无历史纪要，请结合当前资源短板与据点初期生存压力创作]',

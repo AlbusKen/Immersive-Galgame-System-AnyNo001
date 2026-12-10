@@ -11,10 +11,77 @@ import { CLASH_STYLE_TEXT } from '../igs-ui/fx-clash.js';
 import { RESULT_FX_STYLE_TEXT } from '../igs-ui/fx-result.js';
 import { createSurvivalCombatSession } from '../../survival/survival-combat-session.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
+import { enemyArtKeyFor } from '../../combat/enemy-art.js';
 
 export const SURVIVAL_COMBAT_HOST_ID = 'igs-survival-combat-host';
 export const SURVIVAL_COMBAT_HOST_STYLE_ID = 'igs-survival-combat-host-style';
 export const SURVIVAL_COMBAT_CORE_STYLE_ID = 'igs-survival-combat-core-style';
+
+const MONSTER_ENEMY_ART_KEYS = new Set([
+    'beast', 'undead', 'demon', 'giant', 'golem', 'swarm', 'dragon', 'wyvern', 'serpent', 'basilisk',
+    'goblin', 'slime', 'ghost', 'orc', 'lizardfolk', 'werewolf', 'mimic', 'gargoyle',
+    'spider', 'bat', 'rat', 'elemental',
+]);
+
+const WASTELAND_RAIDER_PRESETS_MALE = Object.freeze([
+    Object.freeze({ base: 'masc_raider', outfit: 'raider_armor', hair: 'masc_spiky', gear: 'goggles', hairColor: '#231f20' }),
+    Object.freeze({ base: 'masc_broad', outfit: 'tactical_vest', hair: 'older_short', gear: 'scarf', hairColor: '#4a3528' }),
+    Object.freeze({ base: 'masc_older', outfit: 'heavy_exo_vest', hair: 'messy', gear: 'eyepatch', hairColor: '#a9b0ba' }),
+    Object.freeze({ base: 'masc_raider', outfit: 'fitted_jacket', hair: 'short', gear: 'bandana_mask', hairColor: '#231f20' }),
+    Object.freeze({ base: 'masc_broad', outfit: 'engineer', hair: 'masc_spiky', gear: 'mask_respirator', hairColor: '#5b6355' }),
+]);
+
+const WASTELAND_RAIDER_PRESETS_FEMALE = Object.freeze([
+    Object.freeze({ base: 'fem_scarred', outfit: 'raider_armor', hair: 'wolf_cut', gear: 'goggles', hairColor: '#231f20' }),
+    Object.freeze({ base: 'fem_tough_tomboy', outfit: 'tactical_vest', hair: 'pixie_short', gear: 'scarf', hairColor: '#4a3528' }),
+]);
+
+function hashRaiderName(str) {
+    let h = 2166136261 >>> 0;
+    const text = String(str || '');
+    for (let i = 0; i < text.length; i += 1) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+}
+
+export function isMonsterEnemyArtKey(artKey) {
+    return MONSTER_ENEMY_ART_KEYS.has(String(artKey || '').trim());
+}
+
+export function buildWastelandRaiderRecipe(name, foe = null) {
+    const clean = String(name || '废土暴徒').trim() || '废土暴徒';
+    const artKey = enemyArtKeyFor({ art: foe?.art, name: clean, tier: foe?.tier });
+    const isFemale = artKey.endsWith('-f');
+    const h = hashRaiderName(clean);
+    let preset;
+    if (isFemale) {
+        preset = WASTELAND_RAIDER_PRESETS_FEMALE[h % WASTELAND_RAIDER_PRESETS_FEMALE.length];
+    } else if (/纵火|爆破|燃烧/.test(clean)) {
+        preset = { base: 'masc_raider', outfit: 'engineer', hair: 'messy', gear: 'mask_respirator', hairColor: '#4a3528' };
+    } else if (/哨兵|斥候|狙击|探子/.test(clean)) {
+        preset = { base: 'masc_young', outfit: 'scout', hair: 'short', gear: 'bandana_mask', hairColor: '#231f20' };
+    } else if (foe?.tier === 'boss' || /头目|首领|老大|帮主/.test(clean)) {
+        preset = { base: 'masc_raider', outfit: 'raider_armor', hair: 'masc_spiky', gear: 'eyepatch', hairColor: '#231f20' };
+    } else {
+        preset = WASTELAND_RAIDER_PRESETS_MALE[h % WASTELAND_RAIDER_PRESETS_MALE.length];
+    }
+    const picks = {
+        base: preset.base,
+        outfit: preset.outfit,
+        hair: preset.hair,
+        gear: preset.gear,
+        ...(preset.hair === 'wolf_cut' ? { hair_back: 'wolf_cut_back' } : {}),
+    };
+    return {
+        kitId: 'wasteland-v2',
+        kitVersion: '1.1.1',
+        seed: `raider:${clean}`,
+        picks,
+        palette: { hair: preset.hairColor },
+    };
+}
 
 const HOST_WRAPPER_CSS = `
 #${SURVIVAL_COMBAT_HOST_ID} {
@@ -97,6 +164,7 @@ export function createSurvivalCombatHost({
     let isOpen = false;
     let destroyed = false;
     const portraitMap = new Map();
+    const enemyRecipeMap = new Map();
     const knownPortraitNames = new Set();
     const portraitSubscribers = new Set();
 
@@ -181,7 +249,10 @@ export function createSurvivalCombatHost({
         if (portraitMap.has(key)) return portraitMap.get(key) || '';
         if (spriteProvider && typeof spriteProvider.resolveSync === 'function') {
             try {
-                const sync = spriteProvider.resolveSync(key, '紧张');
+                const raiderRecipe = enemyRecipeMap.get(key) || null;
+                const sync = raiderRecipe
+                    ? spriteProvider.resolveSync(key, '愤怒', { recipe: raiderRecipe, ignoreManual: true })
+                    : spriteProvider.resolveSync(key, '紧张');
                 if (sync?.url) {
                     portraitMap.set(key, sync.url);
                     return sync.url;
@@ -200,6 +271,7 @@ export function createSurvivalCombatHost({
             hostEl = d.createElement('div');
             hostEl.id = SURVIVAL_COMBAT_HOST_ID;
             hostEl.setAttribute('data-open', '0');
+            hostEl.setAttribute('data-combat-theme', 'wasteland');
             backdropEl = d.createElement('div');
             backdropEl.className = 'igs-sc-backdrop';
             hostEl.appendChild(backdropEl);
@@ -246,14 +318,15 @@ export function createSurvivalCombatHost({
 
     async function prewarmPortraits({ protagonist, allies = [], foeUnits = [], survivorsById = null } = {}) {
         knownPortraitNames.clear();
+        enemyRecipeMap.clear();
         const tasks = [];
-        const resolveOne = (name, emotion, survivor = null) => {
+        const resolveOne = (name, emotion, ctx = {}) => {
             const key = String(name || '').trim();
             if (!key) return;
             knownPortraitNames.add(key);
             if (!spriteProvider || typeof spriteProvider.resolveAsync !== 'function') return;
             tasks.push(
-                Promise.resolve(spriteProvider.resolveAsync(key, emotion, survivor ? { survivor } : {}))
+                Promise.resolve(spriteProvider.resolveAsync(key, emotion, ctx))
                     .then((res) => {
                         if (res?.url) portraitMap.set(key, res.url);
                     })
@@ -261,18 +334,30 @@ export function createSurvivalCombatHost({
             );
         };
 
-        if (protagonist?.name) resolveOne(protagonist.name, '紧张', protagonist);
+        if (protagonist?.name) resolveOne(protagonist.name, '紧张', { survivor: protagonist });
         for (const ally of Array.isArray(allies) ? allies : []) {
-            if (ally?.name) resolveOne(ally.name, '紧张', ally);
+            if (ally?.name) resolveOne(ally.name, '紧张', { survivor: ally });
         }
-        // 仅当敌方确实是营地已登记的具名幸存者（如叛乱/暗杀事件）时使用缝合立绘；
-        // 通用废土匪徒与荒原怪物统一走官方 IGS 敌人图集（urban / western），避免误用默认女性立绘
+        // 敌方立绘分流：
+        // 1) 营地已登记具名幸存者（如叛乱/暗杀事件）使用其档案缝合立绘；
+        // 2) 非怪物类通用废土人类匪徒，若 spriteProvider 可用，以确定性废土匪徒多层配方实时缝合，告别都市西装特工/迷彩兵；
+        // 3) 野兽/丧尸/变异体等怪物槽位继续走 IGS 怪物图集。
         const allSurvs = survivorsById ? Object.values(survivorsById) : [];
         for (const foe of Array.isArray(foeUnits) ? foeUnits : []) {
             const name = String(foe?.name || '').trim();
             if (!name) continue;
             const matched = allSurvs.find((s) => s && s.name && (s.name === name || name.startsWith(`${s.name}（`)));
-            if (matched) resolveOne(name, '愤怒', matched);
+            if (matched) {
+                resolveOne(name, '愤怒', { survivor: matched });
+                continue;
+            }
+            const artKey = enemyArtKeyFor({ art: foe?.art, name, tier: foe?.tier });
+            if (isMonsterEnemyArtKey(artKey)) continue;
+            if (spriteProvider && typeof spriteProvider.resolveAsync === 'function') {
+                const recipe = buildWastelandRaiderRecipe(name, foe);
+                enemyRecipeMap.set(name, recipe);
+                resolveOne(name, '愤怒', { recipe, ignoreManual: true });
+            }
         }
         await Promise.all(tasks);
     }

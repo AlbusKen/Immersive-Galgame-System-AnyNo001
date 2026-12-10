@@ -209,3 +209,534 @@ export function consumeCampCombatPrep(camp, usedList = []) {
         }
     }
 }
+
+// ============================================================================
+// Phase 4：兵工厂精良军械锻造、自动炮台支援与战经闭环载荷聚合
+// ============================================================================
+
+function round2(v) {
+    return Math.round(v * 100) / 100;
+}
+
+export const ARMORY_FORGE_RECIPES = Object.freeze([
+    {
+        id: 'serrated_machete',
+        name: '锯齿砍刀',
+        slot: 'weapon',
+        shortTag: '永久注入「锯齿劈斩」· 攻击+2',
+        description: '精炼钢材淬火开刃的锯齿砍刀，永久向卡组注入「锯齿劈斩」并提升基础攻击力。',
+        cost: { alloy: 4, scrap: 6 },
+        statBonus: { atk: 2 },
+        card: {
+            cardId: 'armory_serrated_slash',
+            name: '锯齿劈斩',
+            cost: 1,
+            type: 'attack',
+            copies: 1,
+            source: 'armory_forge',
+            effects: [
+                { op: 'damage', amount: 11, target: 'enemy' },
+                { op: 'status', status: 'bleed', stacks: 2, target: 'enemy' },
+            ],
+            description: '造成 11 点伤害并施加 2 层流血。',
+        },
+    },
+    {
+        id: 'reinforced_plate',
+        name: '加固防弹板',
+        slot: 'armor',
+        shortTag: '永久注入「防弹架势」· 防御+3 护盾+4',
+        description: '双层钢板配精密铆钉的胸挂护甲，永久注入「防弹架势」并提供开场护盾。',
+        cost: { alloy: 5, component: 2 },
+        statBonus: { def: 3, shield: 4 },
+        card: {
+            cardId: 'armory_ballistic_brace',
+            name: '防弹架势',
+            cost: 1,
+            type: 'skill',
+            copies: 1,
+            source: 'armory_forge',
+            effects: [
+                { op: 'block', amount: 12, target: 'self' },
+                { op: 'status', status: 'thorns', stacks: 2, target: 'self' },
+            ],
+            description: '获得 12 点格挡并获得 2 层反伤荆棘。',
+        },
+    },
+    {
+        id: 'incendiary_shells',
+        name: '燃烧霰弹',
+        slot: 'ammo',
+        shortTag: '永久注入「铝热齐射」· 攻击+2',
+        description: '填装化工铝热剂与燃油的霰弹弹鼓，永久向卡组注入全体灼烧牌「铝热齐射」。',
+        cost: { alloy: 3, chemical: 3, fuel: 2 },
+        statBonus: { atk: 2 },
+        card: {
+            cardId: 'armory_incendiary_blast',
+            name: '铝热齐射',
+            cost: 2,
+            type: 'attack',
+            copies: 1,
+            source: 'armory_forge',
+            effects: [
+                { op: 'damage', amount: 12, target: 'all-enemies' },
+                { op: 'status', status: 'burn', stacks: 3, target: 'all-enemies' },
+            ],
+            description: '对全体敌人造成 12 点伤害并施加 3 层灼烧。',
+        },
+    },
+    {
+        id: 'emp_grenade',
+        name: '电磁脉冲雷',
+        slot: 'gadget',
+        shortTag: '永久注入「电磁脉冲」· 暴击+1',
+        description: '精密电容绕制的脉冲干扰雷，永久注入破盾控场牌「电磁脉冲」。',
+        cost: { component: 4, chemical: 2 },
+        statBonus: { crit: 1 },
+        card: {
+            cardId: 'armory_emp_disrupt',
+            name: '电磁脉冲',
+            cost: 1,
+            type: 'skill',
+            copies: 1,
+            source: 'armory_forge',
+            effects: [
+                { op: 'damage', amount: 8, target: 'all-enemies' },
+                { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' },
+            ],
+            description: '对全体敌人造成 8 点穿透伤害并施加 2 层虚弱。',
+        },
+    },
+    {
+        id: 'tactical_scope',
+        name: '高倍瞄具',
+        slot: 'optic',
+        shortTag: '永久注入「弱点锁定」· 暴击+3',
+        description: '旧世光学棱镜校准的战术瞄具，永久注入 0 费过牌易伤卡「弱点锁定」。',
+        cost: { component: 4, alloy: 2 },
+        statBonus: { crit: 3 },
+        card: {
+            cardId: 'armory_precision_mark',
+            name: '弱点锁定',
+            cost: 0,
+            type: 'skill',
+            copies: 1,
+            source: 'armory_forge',
+            effects: [
+                { op: 'draw', amount: 1 },
+                { op: 'status', status: 'vulnerable', stacks: 2, target: 'enemy' },
+            ],
+            description: '抽 1 张牌并令目标陷入 2 层易伤。',
+        },
+    },
+    {
+        id: 'field_med_kit',
+        name: '野战急救组',
+        slot: 'support',
+        shortTag: '永久注入「战地止血」· 生命+8',
+        description: '外科急救包配自动止血注射器，永久注入「战地止血」并提高作战最大生命。',
+        cost: { medicine: 3, chemical: 2, component: 1 },
+        statBonus: { maxHp: 8 },
+        card: {
+            cardId: 'armory_field_triage',
+            name: '战地止血',
+            cost: 1,
+            type: 'skill',
+            copies: 1,
+            source: 'armory_forge',
+            effects: [
+                { op: 'heal', amount: 10, target: 'self' },
+                { op: 'block', amount: 5, target: 'self' },
+            ],
+            description: '回复 10 点生命并获得 5 点格挡。',
+        },
+    },
+]);
+
+export const SUPPORTED_FORGE_IDS = Object.freeze(ARMORY_FORGE_RECIPES.map((r) => r.id));
+
+export function getArmoryForgeRecipe(gearId) {
+    const key = String(gearId || '').trim();
+    return ARMORY_FORGE_RECIPES.find((r) => r.id === key) || null;
+}
+
+export function canForgeArmoryGear(camp, config, gearId, { allowDuplicate = false } = {}) {
+    const recipe = getArmoryForgeRecipe(gearId);
+    if (!recipe || !camp) return { ok: false, reason: 'armory-forge-unknown' };
+    const existing = Array.isArray(camp.forgedGear) ? camp.forgedGear : [];
+    if (!allowDuplicate && existing.some((g) => g?.gearId === recipe.id || g?.id === recipe.id)) {
+        return { ok: false, reason: 'armory-gear-already-forged', message: `「${recipe.name}」已锻造装备` };
+    }
+    const cost = resolveRecipeCost(recipe, camp, config);
+    const res = camp.resources || {};
+    for (const [resId, need] of Object.entries(cost)) {
+        if ((Number(res[resId]) || 0) + 1e-9 < need) {
+            return { ok: false, reason: 'insufficient-resources', missing: resId, need };
+        }
+    }
+    return { ok: true, recipe, cost };
+}
+
+export function applyArmoryForgeOp(state, config, op = {}, ctx = {}) {
+    const camp = state?.camp;
+    const gearId = String(op?.gearId || op?.recipeId || '').trim();
+    const check = canForgeArmoryGear(camp, config, gearId, { allowDuplicate: Boolean(op?.allowDuplicate) });
+    if (!check.ok) return check;
+
+    const { recipe, cost } = check;
+    for (const [resId, need] of Object.entries(cost)) {
+        camp.resources[resId] = Math.max(0, round2((Number(camp.resources[resId]) || 0) - need));
+    }
+    if (!Array.isArray(camp.forgedGear)) camp.forgedGear = [];
+    const day = Number(state.clock?.day) || 1;
+    const gearEntry = {
+        gearId: recipe.id,
+        name: recipe.name,
+        slot: recipe.slot,
+        forgedDay: day,
+        statBonus: { ...(recipe.statBonus || {}) },
+        card: JSON.parse(JSON.stringify(recipe.card)),
+    };
+    camp.forgedGear.push(gearEntry);
+
+    appendChronicleEntry(state, {
+        id: `chr_forge_${recipe.id}_d${day}_${ctx.ordinal || camp.forgedGear.length}`,
+        kind: 'note',
+        day,
+        title: `第${day}天·兵工厂锻造「${recipe.name}」`,
+        overview: `在兵工厂成功锻造精良军械「${recipe.name}」（${recipe.shortTag}）。`,
+        details: recipe.description,
+        impact: `已装备「${recipe.name}」，战斗卡组永久加入「${recipe.card.name}」`,
+        participants: [],
+        location: camp.name || '据点',
+        outcome: 'forged',
+        tags: ['兵工厂', '精良军械'],
+    });
+
+    return { ok: true, gear: gearEntry, recipe, cost };
+}
+
+function lookupCustomBlueprint(customRegistry, id, groupKey = 'buildings') {
+    if (!customRegistry || !id) return null;
+    if (customRegistry.byId && customRegistry.byId[id]) {
+        const removed = Array.isArray(customRegistry.removedIds) && customRegistry.removedIds.includes(id);
+        return removed ? null : customRegistry.byId[id];
+    }
+    if (customRegistry[groupKey] && customRegistry[groupKey][id]) {
+        return customRegistry[groupKey][id];
+    }
+    return null;
+}
+
+function collectCustomTacticalCardsFromRegistry(customRegistry) {
+    if (!customRegistry || typeof customRegistry !== 'object') return [];
+    const cards = [];
+    const removedSet = new Set(Array.isArray(customRegistry.removedIds) ? customRegistry.removedIds : []);
+
+    // 1. blueprint-compiler.js 格式：customRegistry.byId[id] with kind === 'custom_tactical_card'
+    if (customRegistry.byId && typeof customRegistry.byId === 'object') {
+        const order = Array.isArray(customRegistry.order) ? customRegistry.order : Object.keys(customRegistry.byId);
+        for (const id of order) {
+            if (removedSet.has(id)) continue;
+            const bp = customRegistry.byId[id];
+            if (!bp || bp.kind !== 'custom_tactical_card') continue;
+            if (bp.lockedByResearch === true) continue;
+            const injectAtom = (Array.isArray(bp.atoms) ? bp.atoms : []).find((a) => (a?.id || a?.type) === 'battle_card_inject');
+            cards.push({
+                cardId: bp.id,
+                name: injectAtom?.cardName || bp.name || '自制战术王牌',
+                cost: Number.isFinite(Number(bp.energyCost)) ? Number(bp.energyCost) : 1,
+                type: bp.cardType || 'skill',
+                copies: Math.max(1, Math.min(3, Math.floor(Number(injectAtom?.copies ?? bp.copies) || 1))),
+                source: 'custom_tactical_card',
+                blueprintId: bp.id,
+                effects: Array.isArray(bp.effects) ? JSON.parse(JSON.stringify(bp.effects)) : [],
+                description: injectAtom?.effectText || bp.description || `${bp.name}（AI 自定义王牌卡）`,
+            });
+        }
+    }
+
+    // 2. 兼容分组字典格式：customRegistry.cards（对象或数组）
+    const directCards = customRegistry.cards;
+    if (directCards) {
+        const list = Array.isArray(directCards) ? directCards : Object.values(directCards);
+        for (const c of list) {
+            if (!c || typeof c !== 'object') continue;
+            const cid = c.cardId || c.id;
+            if (cid && cards.some((x) => x.cardId === cid)) continue;
+            cards.push({
+                cardId: cid || `custom_card_${cards.length + 1}`,
+                name: c.name || c.cardName || '自制战术王牌',
+                cost: Number.isFinite(Number(c.cost)) ? Number(c.cost) : 1,
+                type: c.type || 'skill',
+                copies: Math.max(1, Math.min(3, Math.floor(Number(c.copies) || 1))),
+                source: 'custom_tactical_card',
+                blueprintId: c.blueprintId || cid || null,
+                effects: Array.isArray(c.effects) ? JSON.parse(JSON.stringify(c.effects)) : [],
+                description: c.description || c.effectText || 'AI 自定义王牌卡',
+            });
+        }
+    }
+
+    return cards;
+}
+
+/**
+ * 战经深度闭环统一战斗载荷构造器：
+ * 汇总战前热餐 Buff、随身战术道具、兵工厂永久锻造装备牌、防线自动炮台/高压铁幕/自创炮台每回合齐射支援、
+ * 载具野外支援牌、反制布置 0 费王牌卡，以及 AI 自创 custom_tactical_card 王牌卡！
+ */
+export function buildCombatBridgePayload(
+    camp,
+    {
+        customRegistry = null,
+        vehicleBonuses = null,
+        isBaseDefense = true,
+        deployedPreps = null,
+        gridReport = null,
+    } = {},
+) {
+    const safeCamp = camp && typeof camp === 'object' ? camp : {};
+    const battleBuff = safeCamp.battleBuff ? { ...safeCamp.battleBuff } : null;
+    const tacticalItems = buildTacticalCombatItems(safeCamp.tacticalBag);
+
+    const statBonuses = {
+        atk: 0,
+        def: 0,
+        shield: 0,
+        crit: 0,
+        maxHp: Number(battleBuff?.maxHpBonus) || 0,
+        startEnergy: Number(battleBuff?.startEnergy) || 0,
+    };
+
+    // 1. 兵工厂永久锻造军械与注入卡
+    const forgedGear = [];
+    const forgedCards = [];
+    for (const rawGear of Array.isArray(safeCamp.forgedGear) ? safeCamp.forgedGear : []) {
+        const gearId = typeof rawGear === 'string' ? rawGear : (rawGear?.gearId || rawGear?.id);
+        const recipe = getArmoryForgeRecipe(gearId);
+        const gearObj = typeof rawGear === 'object' && rawGear !== null ? rawGear : null;
+        const name = gearObj?.name || recipe?.name || gearId;
+        const sb = gearObj?.statBonus || recipe?.statBonus || {};
+        const card = gearObj?.card || recipe?.card || null;
+        if (!gearId) continue;
+
+        for (const k of ['atk', 'def', 'shield', 'crit', 'maxHp', 'startEnergy']) {
+            if (Number.isFinite(Number(sb[k]))) statBonuses[k] += Number(sb[k]);
+        }
+        forgedGear.push({ gearId, name, slot: gearObj?.slot || recipe?.slot || 'gear' });
+        if (card) {
+            forgedCards.push({
+                ...JSON.parse(JSON.stringify(card)),
+                gearId,
+                source: 'armory_forge',
+            });
+        }
+    }
+
+    // 2. 防线自动炮台 / 高压通电铁幕 / 探照灯 / 自创建筑炮台齐射 & 战备原子
+    const turretSalvos = [];
+    const customFacilityCards = [];
+    const gridOverloaded = gridReport?.overloaded === true || safeCamp.grid?.overloaded === true;
+
+    for (const lot of Object.values(safeCamp.lots || {})) {
+        if (!lot?.building) continue;
+        const bId = lot.building.buildingId;
+        const lv = Number(lot.building.level) || 1;
+        const branch = lot.building.branch || null;
+        const mods = Array.isArray(lot.mods) ? lot.mods : [];
+        const dur = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
+        if (dur < 15) continue;
+        const durMult = dur < 40 ? 0.5 : 1;
+        const powered = lot.powerEnabled !== false && !gridOverloaded;
+
+        if (isBaseDefense !== false) {
+            if (bId === 'auto_turret' && powered) {
+                let dmg = lv === 1 ? 6 : (lv === 2 ? 10 : (branch === 'A' ? 16 : 14));
+                const effects = [{ op: 'damage', amount: round2(dmg * durMult), target: 'random-enemy' }];
+                let label = `自动哨戒塔 Lv.${lv}`;
+                if (lv >= 3 && branch === 'A') {
+                    label = '重型机炮阵列 Lv.3A';
+                    effects.push({ op: 'status', status: 'vulnerable', stacks: 1, target: 'random-enemy' });
+                } else if (lv >= 3 && branch === 'B') {
+                    label = '高能激光防空阵 Lv.3B';
+                    effects.push({ op: 'status', status: 'weak', stacks: 1, target: 'all-enemies' });
+                }
+                turretSalvos.push({
+                    lotId: lot.id,
+                    source: bId,
+                    name: label,
+                    damagePerTurn: round2(dmg * durMult),
+                    effects,
+                });
+            }
+
+            if (bId === 'wall' && lv >= 3 && branch === 'A' && powered) {
+                const dmg = round2(5 * durMult);
+                turretSalvos.push({
+                    lotId: lot.id,
+                    source: 'wall_hv_curtain',
+                    name: '高压通电铁幕 Lv.3A',
+                    damagePerTurn: dmg,
+                    effects: [
+                        { op: 'damage', amount: dmg, target: 'all-enemies' },
+                        { op: 'status', status: 'weak', stacks: 1, target: 'all-enemies' },
+                    ],
+                });
+            }
+
+            if (mods.includes('hv_fence') && powered) {
+                const dmg = round2(4 * durMult);
+                turretSalvos.push({
+                    lotId: lot.id,
+                    source: 'mod_hv_fence',
+                    name: '高压电网围栏',
+                    damagePerTurn: dmg,
+                    effects: [{ op: 'damage', amount: dmg, target: 'random-enemy' }],
+                });
+            }
+
+            if ((bId === 'watchtower' && lv >= 3) || mods.includes('searchlight')) {
+                const dmg = round2((bId === 'watchtower' && lv >= 3 ? 4 : 2) * durMult);
+                turretSalvos.push({
+                    lotId: lot.id,
+                    source: mods.includes('searchlight') ? 'mod_searchlight' : 'watchtower_sniper',
+                    name: mods.includes('searchlight') ? '探照灯火力标定' : '狙击哨塔压制',
+                    damagePerTurn: dmg,
+                    effects: [
+                        { op: 'damage', amount: dmg, target: 'random-enemy' },
+                        { op: 'status', status: 'vulnerable', stacks: 1, target: 'random-enemy' },
+                    ],
+                });
+            }
+        }
+
+        // 自创建筑/插件中的 turret_salvo / battle_card_inject / combat_stat_buff 原子
+        if (customRegistry) {
+            const bp = lookupCustomBlueprint(customRegistry, bId, 'buildings');
+            const atoms = [];
+            if (bp && Array.isArray(bp.atoms)) atoms.push(...bp.atoms);
+            for (const mId of mods) {
+                const mbp = lookupCustomBlueprint(customRegistry, mId, 'mods');
+                if (mbp && Array.isArray(mbp.atoms)) atoms.push(...mbp.atoms);
+            }
+            for (const atom of atoms) {
+                const aId = atom?.id || atom?.type || atom?.atom;
+                if (aId === 'turret_salvo' && isBaseDefense !== false && powered) {
+                    const dmg = round2((Number(atom.amount ?? atom.value ?? 2) || 2) * durMult);
+                    turretSalvos.push({
+                        lotId: lot.id,
+                        source: bp?.id || bId,
+                        name: `${bp?.name || bId}·齐射支援`,
+                        damagePerTurn: dmg,
+                        effects: [{ op: 'damage', amount: dmg, target: 'random-enemy' }],
+                    });
+                } else if (aId === 'battle_card_inject') {
+                    customFacilityCards.push({
+                        cardId: atom.cardId || `custom_bcard_${bp?.id || bId}`,
+                        name: atom.cardName || `${bp?.name || bId}战术卡`,
+                        cost: 1,
+                        type: 'skill',
+                        copies: Math.max(1, Math.min(3, Math.floor(Number(atom.copies ?? atom.amount) || 1))),
+                        source: 'custom_building_atom',
+                        blueprintId: bp?.id || bId,
+                        effects: [],
+                        description: atom.effectText || `${bp?.name || bId} 提供的战斗战术支援卡`,
+                    });
+                } else if (aId === 'combat_stat_buff') {
+                    const stat = String(atom.stat || 'atk').trim();
+                    const amt = Number(atom.amount ?? atom.value ?? 0) || 0;
+                    if (Object.prototype.hasOwnProperty.call(statBonuses, stat)) {
+                        statBonuses[stat] += amt;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. 载具野外支援牌与属性加成
+    const vehicleSupportCards = [];
+    if (vehicleBonuses && typeof vehicleBonuses === 'object') {
+        for (const k of ['atk', 'def', 'shield', 'crit', 'maxHp', 'startEnergy']) {
+            if (Number.isFinite(Number(vehicleBonuses[k]))) statBonuses[k] += Number(vehicleBonuses[k]);
+        }
+        if (Number(vehicleBonuses.armorBonus) > 0) {
+            statBonuses.shield += Number(vehicleBonuses.armorBonus);
+        }
+        if (Array.isArray(vehicleBonuses.cards)) {
+            for (const vc of vehicleBonuses.cards) {
+                if (!vc) continue;
+                vehicleSupportCards.push({
+                    ...JSON.parse(JSON.stringify(vc)),
+                    source: 'vehicle_support',
+                });
+            }
+        } else if (Number(vehicleBonuses.mountedWeaponDamage) > 0) {
+            const dmg = Number(vehicleBonuses.mountedWeaponDamage);
+            vehicleSupportCards.push({
+                cardId: 'vehicle_mounted_salvo',
+                name: vehicleBonuses.vehicleName ? `${vehicleBonuses.vehicleName}·车载机枪` : '车载机枪扫射',
+                cost: 1,
+                type: 'attack',
+                copies: 1,
+                source: 'vehicle_support',
+                effects: [{ op: 'damage', amount: dmg, target: 'all-enemies' }],
+                description: `载具火力支援：对全体敌人造成 ${dmg} 点伤害。`,
+            });
+        }
+    }
+
+    // 4. AI 自定义战术王牌卡（Registry + 自创建筑注入）
+    const customTacticalCards = [
+        ...collectCustomTacticalCardsFromRegistry(customRegistry),
+        ...customFacilityCards,
+    ];
+
+    // 5. 反制布置 0 费反制王牌卡
+    const prepCounterCards = [];
+    for (const prep of Array.isArray(deployedPreps) ? deployedPreps : []) {
+        if (!prep) continue;
+        const prepId = typeof prep === 'string' ? prep : (prep.id || prep.prepId);
+        if (!prepId) continue;
+        prepCounterCards.push({
+            cardId: `prep_counter_${prepId}`,
+            name: (typeof prep === 'object' && prep.cardName) || (typeof prep === 'object' && prep.name ? `反制·${prep.name}` : `战备反制·${prepId}`),
+            cost: 0,
+            type: 'skill',
+            copies: 1,
+            source: 'counter_prep',
+            prepId,
+            effects: Array.isArray(prep.effects) ? JSON.parse(JSON.stringify(prep.effects)) : [
+                { op: 'block', amount: 8, target: 'self' },
+                { op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' },
+            ],
+            description: (typeof prep === 'object' && prep.description) || '提前布置的针对性反制手段（0 费王牌卡）。',
+        });
+    }
+
+    const totalTurretDamagePerTurn = round2(
+        turretSalvos.reduce((sum, s) => sum + (Number(s.damagePerTurn) || 0), 0),
+    );
+
+    const allInjectedCards = [
+        ...forgedCards,
+        ...vehicleSupportCards,
+        ...customTacticalCards,
+        ...prepCounterCards,
+    ];
+
+    return {
+        isBaseDefense: isBaseDefense !== false,
+        battleBuff,
+        tacticalItems,
+        forgedGear,
+        forgedCards,
+        turretSalvos,
+        totalTurretDamagePerTurn,
+        vehicleSupportCards,
+        customTacticalCards,
+        prepCounterCards,
+        allInjectedCards,
+        statBonuses,
+    };
+}

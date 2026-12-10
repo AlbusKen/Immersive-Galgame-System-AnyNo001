@@ -12,6 +12,8 @@ import { TIME_SLOTS } from './clock.js';
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { rollRecipe } from './sprite/recipe.js';
 import { listUnlockedQuestDestinations, tryResolveQuestByExpedition } from './quest-chain-engine.js';
+import { getRegionTraitDefs } from './region-compiler.js';
+import { hasProtagonistSpecialty } from './protagonist-profile.js';
 
 function hashFnv1a(str) {
     let h = 2166136261 >>> 0;
@@ -69,16 +71,468 @@ function weightedPick(list, rand) {
     return list[list.length - 1] || null;
 }
 
+function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+}
+
+function resolveLootResourceKey(camp, config, resId) {
+    const key = String(resId || '').trim();
+    if (!key) return key;
+    const campRes = camp?.resources || {};
+    if (Object.prototype.hasOwnProperty.call(campRes, key)) return key;
+    if (key === 'medicine' && Object.prototype.hasOwnProperty.call(campRes, 'meds')) return 'meds';
+    if (key === 'meds' && Object.prototype.hasOwnProperty.call(campRes, 'medicine')) return 'medicine';
+    return key;
+}
+
+export function createInitialRegionsState() {
+    return {
+        discovered: [],
+        progressById: {},
+        unlockedRings: [1],
+        pendingClues: 0,
+        totalExpeditions: 0,
+        clueLogs: [],
+    };
+}
+
+export function ensureRegionsState(state) {
+    if (!state || typeof state !== 'object') return createInitialRegionsState();
+    if (!state.regions || typeof state.regions !== 'object') {
+        state.regions = createInitialRegionsState();
+    }
+    if (!Array.isArray(state.regions.discovered)) state.regions.discovered = [];
+    if (!state.regions.progressById || typeof state.regions.progressById !== 'object') {
+        state.regions.progressById = {};
+    }
+    if (!Array.isArray(state.regions.unlockedRings) || state.regions.unlockedRings.length === 0) {
+        state.regions.unlockedRings = [1];
+    }
+    if (!Number.isFinite(Number(state.regions.pendingClues))) state.regions.pendingClues = 0;
+    if (!Number.isFinite(Number(state.regions.totalExpeditions))) state.regions.totalExpeditions = 0;
+    if (!Array.isArray(state.regions.clueLogs)) state.regions.clueLogs = [];
+    return state.regions;
+}
+
+export function getUnlockedRegionRings(state) {
+    const rings = [1];
+    const totalExpeditions = Math.max(
+        Number(state?.regions?.totalExpeditions) || 0,
+        Object.values(state?.expeditions?.byId || {}).filter((e) => e && e.status === 'returned').length,
+    );
+    const era = Number(state?.era) || 1;
+    const vehicle = state?.strategic?.vehicle || null;
+    const vehicleRepaired = Boolean(vehicle && vehicle.repaired === true);
+    const hasVehicleMod = Boolean(vehicle && Array.isArray(vehicle.mods) && vehicle.mods.length > 0);
+
+    const ring3Unlocked = era >= 3 || hasVehicleMod;
+    const ring2Unlocked = ring3Unlocked || totalExpeditions >= 3 || era >= 2 || vehicleRepaired;
+    if (ring2Unlocked) rings.push(2);
+    if (ring3Unlocked) rings.push(3);
+    return rings;
+}
+
+export function computeRegionTraitModifiers(destOrTraitIds) {
+    const rawIds = Array.isArray(destOrTraitIds)
+        ? destOrTraitIds
+        : (Array.isArray(destOrTraitIds?.traitIds) ? destOrTraitIds.traitIds : []);
+    const traitDefs = getRegionTraitDefs(rawIds);
+    let survivorChanceDelta = 0;
+    let encounterRateDelta = 0;
+    let victoryLootMult = 1;
+    let extraStaminaCost = 0;
+    let firstExploreTechPoints = 0;
+    let soloSafeBonus = false;
+    const lootMultByResource = {};
+
+    for (const def of traitDefs) {
+        const mod = def?.modifiers || {};
+        if (Number.isFinite(Number(mod.survivorChanceDelta))) {
+            survivorChanceDelta += Number(mod.survivorChanceDelta);
+        }
+        if (Number.isFinite(Number(mod.encounterRateDelta))) {
+            encounterRateDelta += Number(mod.encounterRateDelta);
+        }
+        if (Number.isFinite(Number(mod.victoryLootMult)) && Number(mod.victoryLootMult) > 0) {
+            victoryLootMult *= Number(mod.victoryLootMult);
+        }
+        if (Number.isFinite(Number(mod.extraStaminaCost)) && Number(mod.extraStaminaCost) > 0) {
+            extraStaminaCost += Number(mod.extraStaminaCost);
+        }
+        if (Number.isFinite(Number(mod.firstExploreTechPoints)) && Number(mod.firstExploreTechPoints) > 0) {
+            firstExploreTechPoints += Number(mod.firstExploreTechPoints);
+        }
+        if (mod.soloSafeBonus === true) soloSafeBonus = true;
+        if (mod.lootMultByResource && typeof mod.lootMultByResource === 'object') {
+            for (const [resKey, mult] of Object.entries(mod.lootMultByResource)) {
+                const m = Number(mult);
+                if (!Number.isFinite(m) || m <= 0) continue;
+                lootMultByResource[resKey] = (lootMultByResource[resKey] || 1) * m;
+                if (resKey === 'medicine') {
+                    lootMultByResource.meds = (lootMultByResource.meds || 1) * m;
+                }
+            }
+        }
+    }
+
+    return {
+        traitIds: traitDefs.map((t) => t.id),
+        traitDefs,
+        survivorChanceDelta,
+        encounterRateDelta,
+        victoryLootMult,
+        extraStaminaCost,
+        firstExploreTechPoints,
+        soloSafeBonus,
+        lootMultByResource,
+    };
+}
+
+function normalizeLootTableEntries(rawLootTable) {
+    if (Array.isArray(rawLootTable)) {
+        return rawLootTable
+            .filter((entry) => entry && entry.resource)
+            .map((entry) => ({
+                resource: String(entry.resource).trim(),
+                min: Math.max(0, Number(entry.min) || 0),
+                max: Math.max(1, Number(entry.max) || Number(entry.min) || 1),
+                weight: Math.max(1, Number(entry.weight) || 10),
+            }));
+    }
+    if (rawLootTable && typeof rawLootTable === 'object') {
+        const out = [];
+        for (const [resource, range] of Object.entries(rawLootTable)) {
+            if (!Array.isArray(range) || range.length < 2) continue;
+            const lo = Math.max(0, Number(range[0]) || 0);
+            const hi = Math.max(lo, Number(range[1]) || 1);
+            out.push({ resource: String(resource).trim(), min: lo, max: Math.max(1, hi), weight: 25 });
+        }
+        return out;
+    }
+    return [];
+}
+
+function pickStarterStaticDestinations(staticList) {
+    if (!Array.isArray(staticList) || staticList.length === 0) return [];
+    if (staticList.length <= 2) return staticList.slice();
+
+    const gasRe = /gas|fuel|加油站|油站/i;
+    const clinicPrimaryRe = /clinic|诊所|卫生所|医务/i;
+    const clinicFallbackRe = /hospital|医院/i;
+
+    const gas = staticList.find((d) => gasRe.test(`${d?.id || ''} ${d?.name || ''}`)) || null;
+    const clinic = staticList.find((d) => d !== gas && clinicPrimaryRe.test(`${d?.id || ''} ${d?.name || ''}`))
+        || staticList.find((d) => d !== gas && clinicFallbackRe.test(`${d?.id || ''} ${d?.name || ''}`))
+        || null;
+
+    const chosen = [];
+    if (gas) chosen.push(gas);
+    if (clinic && !chosen.includes(clinic)) chosen.push(clinic);
+    for (const d of staticList) {
+        if (chosen.length >= 2) break;
+        if (!chosen.includes(d)) chosen.push(d);
+    }
+    return chosen.slice(0, 2);
+}
+
+function attachRegionProgressMetadata(dest, state, extra = {}) {
+    const progressEntry = state?.regions?.progressById?.[dest.id] || null;
+    const progress = clamp(Math.round(Number(progressEntry?.progress) || 0), 0, 100);
+    const exploreCount = Math.max(0, Math.round(Number(progressEntry?.exploreCount) || 0));
+    const traitIds = Array.isArray(dest.traitIds) ? dest.traitIds.slice() : [];
+    const traitDefs = getRegionTraitDefs(traitIds);
+    return {
+        ...dest,
+        ...extra,
+        ring: Number(dest.ring) || Number(extra.ring) || 1,
+        progress,
+        exploreCount,
+        firstExploreBonusAvailable: exploreCount === 0,
+        traitIds,
+        traitDefs,
+        milestonesTriggered: Array.isArray(progressEntry?.milestonesTriggered)
+            ? progressEntry.milestonesTriggered.slice()
+            : [],
+    };
+}
+
+export function getAvailableDestinations(state, config, options = {}) {
+    const staticList = Array.isArray(config?.destinations) ? config.destinations : [];
+    const starterList = options.includeAllStatic === true
+        ? staticList.slice()
+        : pickStarterStaticDestinations(staticList);
+    const starterIds = new Set(starterList.map((d) => d?.id).filter(Boolean));
+
+    // 兼容旧存档：若已有探索记录或进度引用了原有静态地点，不丢失
+    const referencedStaticIds = new Set();
+    for (const exp of Object.values(state?.expeditions?.byId || {})) {
+        if (exp?.destId) referencedStaticIds.add(exp.destId);
+    }
+    for (const destId of Object.keys(state?.regions?.progressById || {})) {
+        referencedStaticIds.add(destId);
+    }
+
+    const out = [];
+    const seen = new Set();
+    const pushDest = (raw, extra = {}) => {
+        if (!raw || !raw.id || seen.has(raw.id)) return;
+        seen.add(raw.id);
+        out.push(attachRegionProgressMetadata(raw, state, extra));
+    };
+
+    for (const d of starterList) {
+        pushDest(d, { ring: Number(d.ring) || 1, starter: true });
+    }
+    if (options.includeAllStatic !== true) {
+        for (const d of staticList) {
+            if (!d?.id || starterIds.has(d.id)) continue;
+            if (referencedStaticIds.has(d.id)) {
+                pushDest(d, { ring: Number(d.ring) || 1, legacyReferenced: true });
+            }
+        }
+    }
+    for (const dyn of Array.isArray(state?.regions?.discovered) ? state.regions.discovered : []) {
+        pushDest(dyn, { isDynamic: true });
+    }
+    for (const qd of listUnlockedQuestDestinations(state)) {
+        pushDest(qd, { isQuest: true });
+    }
+    return out;
+}
+
+export function resolveDestinationById(state, config, destId) {
+    const id = String(destId || '').trim();
+    if (!id) return null;
+    const avail = getAvailableDestinations(state, config);
+    const found = avail.find((d) => d.id === id);
+    if (found) return found;
+    const fallbackStatic = (config?.destinations || []).find((d) => d && d.id === id) || null;
+    if (fallbackStatic) {
+        return attachRegionProgressMetadata(fallbackStatic, state, { ring: Number(fallbackStatic.ring) || 1 });
+    }
+    return null;
+}
+
+export function applyRegionDiscoverOp(state, op, ctx = {}) {
+    void ctx;
+    const regions = ensureRegionsState(state);
+    const rawRegion = op?.region;
+    if (!rawRegion || typeof rawRegion !== 'object' || !rawRegion.id) {
+        return { ok: false, reason: 'invalid-region', message: '区域数据缺失或缺少 id' };
+    }
+    const existing = regions.discovered.find((r) => r && (r.id === rawRegion.id || r.name === rawRegion.name));
+    if (existing) {
+        regions.unlockedRings = getUnlockedRegionRings(state);
+        return {
+            ok: true,
+            duplicate: true,
+            region: existing,
+            discoveredCount: regions.discovered.length,
+            pendingClues: regions.pendingClues,
+        };
+    }
+
+    const cloned = structuredClone(rawRegion);
+    regions.discovered.push(cloned);
+    if (regions.pendingClues > 0) {
+        regions.pendingClues = Math.max(0, regions.pendingClues - 1);
+    }
+    regions.unlockedRings = getUnlockedRegionRings(state);
+    if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+    state.pendingBriefLines.push(`勘探线索落地：发现新区域「${cloned.name}」（第 ${cloned.ring || 1} 环）。`);
+
+    return {
+        ok: true,
+        duplicate: false,
+        region: cloned,
+        discoveredCount: regions.discovered.length,
+        pendingClues: regions.pendingClues,
+        unlockedRings: regions.unlockedRings.slice(),
+    };
+}
+
+export function applyRegionProgressUpdate(state, {
+    destId,
+    dest = null,
+    delta = 35,
+    exploreCountDelta = 1,
+    clueText = '',
+} = {}) {
+    const id = String(destId || dest?.id || '').trim();
+    if (!id) return { ok: false, reason: 'missing-dest-id', message: '缺少区域 destId' };
+
+    const regions = ensureRegionsState(state);
+    if (!regions.progressById[id] || typeof regions.progressById[id] !== 'object') {
+        regions.progressById[id] = {
+            destId: id,
+            progress: 0,
+            exploreCount: 0,
+            milestonesTriggered: [],
+            clues: [],
+        };
+    }
+    const entry = regions.progressById[id];
+    if (!Array.isArray(entry.milestonesTriggered)) entry.milestonesTriggered = [];
+    if (!Array.isArray(entry.clues)) entry.clues = [];
+
+    const prevProgress = clamp(Math.round(Number(entry.progress) || 0), 0, 100);
+    const prevCount = Math.max(0, Math.round(Number(entry.exploreCount) || 0));
+    const wasFirstExplore = prevCount === 0;
+    const addProgress = Math.max(0, Math.round(Number(delta) || 0));
+    const addCount = Math.max(0, Math.round(Number(exploreCountDelta) || 0));
+
+    const nextProgress = clamp(prevProgress + addProgress, 0, 100);
+    entry.progress = nextProgress;
+    entry.exploreCount = prevCount + addCount;
+
+    const cluesTriggered = [];
+    const destLabel = dest?.name || id;
+    for (const threshold of [50, 100]) {
+        if (prevProgress < threshold && nextProgress >= threshold && !entry.milestonesTriggered.includes(threshold)) {
+            entry.milestonesTriggered.push(threshold);
+            regions.pendingClues = Math.max(0, Number(regions.pendingClues) || 0) + 1;
+            cluesTriggered.push(threshold);
+            const autoClue = clueText
+                || (threshold === 50
+                    ? `「${destLabel}」探索度达到 50%，发现指向周边未知区域的线索！`
+                    : `「${destLabel}」已彻底摸清（100%），拼凑出一条全新探索区域的坐标线索！`);
+            entry.clues.push(autoClue);
+            regions.clueLogs.push({
+                destId: id,
+                destName: destLabel,
+                threshold,
+                day: Number(state?.clock?.day) || 1,
+                text: autoClue,
+            });
+            if (regions.clueLogs.length > 20) regions.clueLogs.splice(0, regions.clueLogs.length - 20);
+            if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(autoClue);
+        }
+    }
+
+    if (clueText && cluesTriggered.length === 0 && !entry.clues.includes(clueText)) {
+        entry.clues.push(String(clueText).trim().slice(0, 240));
+    }
+
+    regions.unlockedRings = getUnlockedRegionRings(state);
+    return {
+        ok: true,
+        destId: id,
+        prevProgress,
+        progress: entry.progress,
+        exploreCount: entry.exploreCount,
+        wasFirstExplore,
+        cluesTriggered,
+        pendingClues: regions.pendingClues,
+        unlockedRings: regions.unlockedRings.slice(),
+    };
+}
+
+function finalizeExpeditionRegionRewards(state, config, exp, dest, { isLed = false, succeeded = true } = {}) {
+    if (!exp || exp._regionRewardsSettled) return null;
+    exp._regionRewardsSettled = true;
+
+    const regions = ensureRegionsState(state);
+    const destId = dest?.id || exp.destId;
+    const traitMods = computeRegionTraitModifiers(dest);
+
+    // 酸雾滞留带：额外体精消耗 -10（若快速探索单步尚未结算则在此统一扣除）
+    if (traitMods.extraStaminaCost > 0 && !exp._acidHazeApplied) {
+        exp._acidHazeApplied = true;
+        exp.acidHazeExtraCost = traitMods.extraStaminaCost;
+        for (const sId of Array.isArray(exp.squad) ? exp.squad : []) {
+            const sObj = state?.survivors?.byId?.[sId];
+            if (sObj && sObj.status === 'member') {
+                adjustSurvivorVitals(sObj, {
+                    staminaDelta: -traitMods.extraStaminaCost,
+                    energyDelta: -traitMods.extraStaminaCost,
+                });
+            }
+        }
+    }
+
+    if (!succeeded) {
+        regions.unlockedRings = getUnlockedRegionRings(state);
+        return {
+            firstExploreBonus: false,
+            firstExploreBonusLoot: {},
+            techPointsGained: 0,
+            regionProgress: null,
+            acidHazeExtraCost: exp.acidHazeExtraCost || 0,
+        };
+    }
+
+    regions.totalExpeditions = Math.max(0, Number(regions.totalExpeditions) || 0) + 1;
+
+    const prevExploreCount = Math.max(0, Number(regions.progressById?.[destId]?.exploreCount) || 0);
+    const wasFirstExplore = prevExploreCount === 0;
+    const firstExploreBonusLoot = {};
+    let techPointsGained = 0;
+
+    // 首探 ×1.4 富矿红利（在现有收获基础上叠加 +40%）
+    if (wasFirstExplore) {
+        exp.firstExploreBonus = true;
+        for (const [resId, rawAmt] of Object.entries(exp.collectedLoot || {})) {
+            const baseAmt = Number(rawAmt) || 0;
+            if (baseAmt <= 0) continue;
+            const bonusAmt = Math.max(1, Math.round(baseAmt * 0.4));
+            const mappedKey = resolveLootResourceKey(state.camp, config, resId);
+            if (state.camp) {
+                applyResourceChange(state.camp, config, mappedKey, bonusAmt);
+            }
+            exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + bonusAmt;
+            firstExploreBonusLoot[mappedKey] = (firstExploreBonusLoot[mappedKey] || 0) + bonusAmt;
+        }
+        exp.firstExploreBonusLoot = firstExploreBonusLoot;
+
+        // 旧世蓝图残片（tech_relics）：首次探索必得 tech.researchPoints += 15
+        if (traitMods.firstExploreTechPoints > 0) {
+            if (!state.tech || typeof state.tech !== 'object') {
+                state.tech = { researchPoints: 0 };
+            }
+            state.tech.researchPoints = (Number(state.tech.researchPoints) || 0) + traitMods.firstExploreTechPoints;
+            techPointsGained = traitMods.firstExploreTechPoints;
+            exp.techPointsGained = techPointsGained;
+            if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(`「${exp.destName}」旧世蓝图残片首次探索奖励：科技点数 +${techPointsGained}！`);
+        }
+    } else {
+        exp.firstExploreBonus = false;
+    }
+
+    // 探索度累积（带队/快速探索 +50%，外派代行 +35%）并检测 50%/100% 线索触发
+    const progressDelta = isLed ? 50 : 35;
+    const regionProgress = applyRegionProgressUpdate(state, {
+        destId,
+        dest,
+        delta: progressDelta,
+        exploreCountDelta: 1,
+    });
+    exp.regionProgressResult = regionProgress;
+    regions.unlockedRings = getUnlockedRegionRings(state);
+
+    return {
+        firstExploreBonus: wasFirstExplore,
+        firstExploreBonusLoot,
+        techPointsGained,
+        regionProgress,
+        acidHazeExtraCost: exp.acidHazeExtraCost || 0,
+    };
+}
+
 function rollLootBundle(dest, rand, mult = 1) {
     const out = {};
-    const table = Array.isArray(dest?.lootTable) ? dest.lootTable : [];
+    const table = normalizeLootTableEntries(dest?.lootTable);
     if (!table.length) return out;
+    const traitMods = computeRegionTraitModifiers(dest);
     const rolls = 1 + (rand() < 0.55 ? 1 : 0);
     for (let i = 0; i < rolls; i += 1) {
         const entry = weightedPick(table, rand);
         if (!entry) continue;
         const span = Math.max(0, entry.max - entry.min);
-        const amt = Math.max(1, Math.round((entry.min + Math.floor(rand() * (span + 1))) * mult));
+        const rawBase = Math.max(1, entry.min + Math.floor(rand() * (span + 1)));
+        const resTraitMult = traitMods.lootMultByResource[entry.resource] || 1;
+        const amt = Math.max(1, Math.round(rawBase * mult * resTraitMult));
         out[entry.resource] = (out[entry.resource] || 0) + amt;
     }
     return out;
@@ -220,8 +674,8 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     return surv;
 }
 
-// 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId, kitId = 'wasteland-v2')
-export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v2') {
+// 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId, kitId = 'wasteland-v2', options = {})
+export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v2', options = {}) {
     if (!dest || typeof dest !== 'object') {
         return { ok: false, reason: 'destination-missing', nodes: [] };
     }
@@ -230,12 +684,71 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
     const rand = createPrng(`plan|${seedStr}|${dest.id}`);
     const nodeCount = Math.min(4, Math.max(2, (Number(dest.travelSlots) || 1) + 1));
     const danger = normalizeDangerLevel(dest.danger);
-    const enemyChance = Math.min(0.85, 0.25 + danger * 0.14);
-    const survChance = Number.isFinite(dest.survivorChance) ? dest.survivorChance : 0.25;
-    const nodes = [];
+    const traitMods = computeRegionTraitModifiers(dest);
+    const enemyChance = clamp(0.25 + danger * 0.14 + traitMods.encounterRateDelta, 0.05, 0.92);
+    const baseSurvChance = Number.isFinite(dest.survivorChance) ? dest.survivorChance : 0.25;
+    let survChance = clamp(baseSurvChance + traitMods.survivorChanceDelta, 0.05, 0.95);
 
+    const opt = (options && typeof options === 'object') ? options : {};
+    const state = opt.state || null;
+    const hasEarlyContext = Boolean(
+        state
+        || opt.memberCount !== undefined
+        || opt.wildCount !== undefined
+        || opt.earlySurvivorPity !== undefined
+        || opt.totalExpeditions !== undefined
+        || opt.forceGuaranteeSurvivor === true,
+    );
+    let earlyPityActive = false;
+    let mustGuaranteeSurvivor = false;
+    if (hasEarlyContext) {
+        const day = Number(clock?.day ?? state?.clock?.day) || 1;
+        const memberCount = opt.memberCount !== undefined
+            ? Number(opt.memberCount)
+            : Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member').length;
+        const wildCount = opt.wildCount !== undefined
+            ? Number(opt.wildCount)
+            : Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'wild').length;
+        earlyPityActive = opt.earlySurvivorPity !== undefined
+            ? Boolean(opt.earlySurvivorPity)
+            : (memberCount <= 3 && wildCount < 2 && day <= 8);
+        if (earlyPityActive) {
+            survChance = Math.max(survChance, 0.65);
+        }
+        if (Array.isArray(squad) && squad.includes('lead') && state && hasProtagonistSpecialty(state, 'recon')) {
+            survChance = clamp(survChance + 0.12, 0.05, 0.95);
+        }
+        const totalExp = opt.totalExpeditions !== undefined
+            ? Number(opt.totalExpeditions)
+            : Math.max(
+                Number(state?.regions?.totalExpeditions) || 0,
+                Object.keys(state?.expeditions?.byId || {}).length,
+            );
+        mustGuaranteeSurvivor = opt.forceGuaranteeSurvivor === true || totalExp < 2;
+    }
+
+    const buildSurvivorNode = (index, tagSuffix = '') => {
+        const sHash = hashFnv1a(`${seedStr}|surv|${index}${tagSuffix}`).toString(36).slice(0, 6);
+        const survivorId = `s_${sHash}`;
+        const name = SURVIVOR_NAME_POOL[Math.floor(rand() * SURVIVOR_NAME_POOL.length) % SURVIVOR_NAME_POOL.length];
+        const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
+        const recipe = rollRecipe(kit, { seed: `${seedStr}|${survivorId}` }).recipe;
+        return {
+            index,
+            kind: 'survivor',
+            title: `偶遇幸存者：${name}`,
+            survivorId,
+            survivorName: name,
+            recipe,
+            resolved: false,
+            brief: `在${dest.name}节点#${index + 1}发现幸存者「${name}」（${survivorId}），可选择接触或绕行。`,
+        };
+    };
+
+    const nodes = [];
     let hasEnemy = false;
     let hasLoot = false;
+    let hasSurvivor = false;
 
     for (let index = 0; index < nodeCount; index += 1) {
         const roll = rand();
@@ -258,7 +771,7 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
             const enemyName = pool[Math.floor(rand() * pool.length) % pool.length];
             const tier = dangerToTier(danger);
             const combatId = computeExpeditionCombatId(turnIdPart, expIdPart, index);
-            const rewardLoot = rollLootBundle(dest, rand, 1.15);
+            const rewardLoot = rollLootBundle(dest, rand, 1.15 * traitMods.victoryLootMult);
             nodes.push({
                 index,
                 kind: 'enemy',
@@ -273,21 +786,8 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
                 brief: `在${dest.name}节点#${index + 1}遭遇${enemyName}（危险档 ${tier}，战斗ID ${combatId}）。`,
             });
         } else if (kind === 'survivor') {
-            const sHash = hashFnv1a(`${seedStr}|surv|${index}`).toString(36).slice(0, 6);
-            const survivorId = `s_${sHash}`;
-            const name = SURVIVOR_NAME_POOL[Math.floor(rand() * SURVIVOR_NAME_POOL.length) % SURVIVOR_NAME_POOL.length];
-            const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
-            const recipe = rollRecipe(kit, { seed: `${seedStr}|${survivorId}` }).recipe;
-            nodes.push({
-                index,
-                kind: 'survivor',
-                title: `偶遇幸存者：${name}`,
-                survivorId,
-                survivorName: name,
-                recipe,
-                resolved: false,
-                brief: `在${dest.name}节点#${index + 1}发现幸存者「${name}」（${survivorId}），可选择接触或绕行。`,
-            });
+            hasSurvivor = true;
+            nodes.push(buildSurvivorNode(index));
         } else {
             hasLoot = true;
             const loot = rollLootBundle(dest, rand, 1);
@@ -303,6 +803,21 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
         }
     }
 
+    // 前 2 次探索必遇人 + 早期 65% 遇人独立保底掷骰（避免高遇敌率挤占遇人区间）
+    let guaranteedSurvivorApplied = false;
+    if (!hasSurvivor && nodes.length > 0) {
+        const pityRoll = earlyPityActive ? rand() : 1;
+        if (mustGuaranteeSurvivor || (earlyPityActive && pityRoll < survChance)) {
+            let replaceIdx = nodes.findIndex((n, i) => n.kind === 'loot' && i < nodes.length - 1);
+            if (replaceIdx < 0) replaceIdx = nodes.length >= 2 ? 0 : 0;
+            const survNode = buildSurvivorNode(replaceIdx, '|pity');
+            survNode.guaranteedEarly = mustGuaranteeSurvivor;
+            nodes[replaceIdx] = survNode;
+            hasSurvivor = true;
+            guaranteedSurvivorApplied = mustGuaranteeSurvivor;
+        }
+    }
+
     return {
         ok: true,
         seed: seedStr,
@@ -312,6 +827,11 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
         travelSlots: Number(dest.travelSlots) || 1,
         squad: Array.isArray(squad) ? [...squad] : [],
         departedAt: { day: clock.day || 1, slotIndex: clock.slotIndex || 0 },
+        effectiveEnemyChance: Math.round(enemyChance * 1000) / 1000,
+        effectiveSurvivorChance: Math.round(survChance * 1000) / 1000,
+        earlyPityActive,
+        guaranteedSurvivorApplied,
+        traitIds: traitMods.traitIds,
         nodes,
     };
 }
@@ -339,8 +859,8 @@ function computeSquadPower(state, squadIds, getAbilityScore) {
 // 1. expedition-depart: 主角亲征（立即进入节点流）或小队代行（登记 ETA 到期程序结算）
 export function applyExpeditionDepart(state, config, op, ctx = {}) {
     if (!state.expeditions) state.expeditions = { byId: {}, ops: [] };
-    const dest = (config?.destinations || []).find((d) => d.id === op.destId)
-        || listUnlockedQuestDestinations(state).find((d) => d.id === op.destId);
+    ensureRegionsState(state);
+    const dest = resolveDestinationById(state, config, op.destId);
     if (!dest) {
         return { ok: false, reason: 'destination-not-found', message: `未知目的地：${op.destId}` };
     }
@@ -383,10 +903,15 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
     }
 
     const seed = `${ctx.turnId || 't0'}|${op.expId}`;
-    const plan = planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id || 'wasteland-v2');
+    const plan = planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id || 'wasteland-v2', { state });
     const isDelegated = op.leader !== 'lead';
     const nowSlot = getSlotTotal(state.clock);
-    const etaSlot = nowSlot + Math.max(1, dest.travelSlots || 1);
+    const rawTravelSlots = Math.max(1, Number(dest.travelSlots) || 1);
+    const travelMult = Number(state.camp?.initialTerrain?.bonuses?.expeditionTravelMult) || 1;
+    const effectiveTravelSlots = travelMult < 1
+        ? Math.max(1, Math.round(rawTravelSlots * travelMult))
+        : rawTravelSlots;
+    const etaSlot = nowSlot + effectiveTravelSlots;
 
     const record = {
         expId: op.expId,
@@ -414,7 +939,9 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         elapsedSlots: 0,
         departedSlot: nowSlot,
         etaSlot,
-        travelSlots: Math.max(1, dest.travelSlots || 1),
+        travelSlots: effectiveTravelSlots,
+        ring: Number(dest.ring) || 1,
+        traitIds: Array.isArray(dest.traitIds) ? dest.traitIds.slice() : [],
         currentNodeIndex: 0,
         nodes: plan.nodes,
         collectedLoot: {},
@@ -467,6 +994,8 @@ function advanceExpeditionNode(state, expedition, config = null) {
     const nextIdx = expedition.currentNodeIndex + 1;
     if (nextIdx >= expedition.nodes.length) {
         expedition.status = 'returned';
+        const dest = resolveDestinationById(state, config, expedition.destId);
+        finalizeExpeditionRegionRewards(state, config, expedition, dest, { isLed: true, succeeded: true });
         expedition.summary = `完成${expedition.destName}探索并安全归队。`;
         if (!state.pendingBriefLines) state.pendingBriefLines = [];
         state.pendingBriefLines.push(expedition.summary);
@@ -502,8 +1031,9 @@ export function applyExpeditionChoice(state, config, op, ctx = {}) {
     if (node.kind === 'loot') {
         if (choice !== 'skip') {
             for (const [resId, amt] of Object.entries(node.loot || {})) {
-                applyResourceChange(state.camp, config, resId, amt);
-                exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
+                const mappedKey = resolveLootResourceKey(state.camp, config, resId);
+                applyResourceChange(state.camp, config, mappedKey, amt);
+                exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + amt;
             }
         }
         node.resolved = true;
@@ -591,9 +1121,8 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
     }
 
     const resDefs = getResourceDefsMap(config);
-    const dest = (config?.destinations || []).find((d) => d.id === exp.destId)
-        || listUnlockedQuestDestinations(state).find((d) => d.id === exp.destId)
-        || null;
+    const dest = resolveDestinationById(state, config, exp.destId);
+    const traitMods = computeRegionTraitModifiers(dest);
     const danger = normalizeDangerLevel(dest?.danger ?? exp.danger ?? 1);
     const action = String(op?.action || 'step').trim();
 
@@ -638,9 +1167,10 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
         for (const [resId, rawAmt] of Object.entries(bundle || {})) {
             const amt = Math.round(Number(rawAmt) || 0);
             if (amt <= 0) continue;
-            applyResourceChange(state.camp, config, resId, amt);
-            exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
-            lootGained[resId] = (lootGained[resId] || 0) + amt;
+            const mappedKey = resolveLootResourceKey(state.camp, config, resId);
+            applyResourceChange(state.camp, config, mappedKey, amt);
+            exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + amt;
+            lootGained[mappedKey] = (lootGained[mappedKey] || 0) + amt;
         }
     };
 
@@ -691,17 +1221,18 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
         encounterKind = 'survivor';
         node.resolved = true;
         node.choice = 'quick-step';
+        const meetRes = applySurvivorMeet(state, config, {
+            v: 1,
+            op: 'survivor-meet',
+            survivorId: node.survivorId,
+            name: node.survivorName,
+            recipe: node.recipe,
+        }, ctx);
+        exp._visitorMet = true;
         if (checkRes.passed) {
-            const meetRes = applySurvivorMeet(state, config, {
-                v: 1,
-                op: 'survivor-meet',
-                survivorId: node.survivorId,
-                name: node.survivorName,
-                recipe: node.recipe,
-            }, ctx);
             if (meetRes?.survivor?.dims) {
-                const favorBoost = checkRes.tier === 'crit_pass' ? 8 : 4;
-                meetRes.survivor.dims.好感 = Math.min(100, (Number(meetRes.survivor.dims.好感) || 0) + favorBoost);
+                const targetFavor = checkRes.tier === 'crit_pass' ? 20 : 16;
+                meetRes.survivor.dims.好感 = Math.min(100, Math.max(targetFavor, (Number(meetRes.survivor.dims.好感) || 0) + (checkRes.tier === 'crit_pass' ? 8 : 4)));
             }
             if (dest) {
                 grantLoot(rollLootBundle(dest, rand, 0.5));
@@ -710,9 +1241,13 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
             const lootStr = formatLootStr(lootGained);
             summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 结识幸存者】${actor.name}顺利与「${node.survivorName}」建立联系（${checkRes.outcomeBadge}）${lootStr ? `，交换得 ${lootStr}` : ''}。`;
         } else {
-            node.outcome = 'missed';
-            riskNotes.push(`「${node.survivorName}」戒心甚重，短暂对视后隐入废墟`);
-            summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 擦肩而过】${actor.name}尝试安抚「${node.survivorName}」未果（${checkRes.outcomeBadge}），对方警觉退入废墟深处。`;
+            // 检定失败不再白跑擦肩而过：降级为交换暗号并指明营地方向，写入在野访客（初始好感 8）
+            if (meetRes?.survivor?.dims) {
+                meetRes.survivor.dims.好感 = Math.max(8, Number(meetRes.survivor.dims.好感) || 0);
+            }
+            node.outcome = 'contacted-cautious';
+            riskNotes.push(`「${node.survivorName}」尚存戒心，仅交换暗号并记下营地方向（在野访客，初始好感 ${meetRes?.survivor?.dims?.好感 ?? 8}）`);
+            summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 交换暗号】${actor.name}未能立刻说服「${node.survivorName}」（${checkRes.outcomeBadge}），但仍交换暗号并指明了营地方向，对方已作为在野访客记入名册，回营后可进行魅力/口才招募。`;
         }
         shouldAdvance = true;
     } else {
@@ -745,6 +1280,17 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
         shouldAdvance = true;
     }
 
+    // 酸雾滞留带特质：首次进入时额外叠加体精消耗 +10
+    if (traitMods.extraStaminaCost > 0 && !exp._acidHazeApplied) {
+        exp._acidHazeApplied = true;
+        exp.acidHazeExtraCost = traitMods.extraStaminaCost;
+        vitalsCost = {
+            stamina: vitalsCost.stamina - traitMods.extraStaminaCost,
+            energy: vitalsCost.energy - traitMods.extraStaminaCost,
+        };
+        riskNotes.push(`酸雾滞留带侵蚀，小队额外消耗体精 -${traitMods.extraStaminaCost}`);
+    }
+
     // 结算本步小队体精消耗
     for (const sId of Array.isArray(exp.squad) ? exp.squad : []) {
         const sObj = state.survivors?.byId?.[sId];
@@ -756,6 +1302,7 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
 
     // 推进节点或到达终点自动完成并归队
     let completed = false;
+    let regionRewardSummary = null;
     if (shouldAdvance) {
         const nextIdx = nodeIndex + 1;
         if (nextIdx >= exp.nodes.length) {
@@ -763,13 +1310,15 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
             if (Object.keys(exp.collectedLoot || {}).length === 0 && dest) {
                 grantLoot(rollLootBundle(dest, rand, 0.8));
             }
+            regionRewardSummary = finalizeExpeditionRegionRewards(state, config, exp, dest, { isLed: true, succeeded: true });
             exp.status = 'returned';
             exp.outcome = 'returned';
             exp.pendingEncounter = null;
             exp.currentNodeIndex = exp.nodes.length;
             const squadNames = resolveSquadDisplayNames(state, exp.squad);
             const totalLootText = formatLootStr(exp.collectedLoot) || '零散补给';
-            exp.summary = `${squadNames.join('、')}完成「${exp.destName}」全部节点探索并安全归队（总计带回：${totalLootText}）。`;
+            const firstTag = regionRewardSummary?.firstExploreBonus ? '（含首探×1.4富矿红利）' : '';
+            exp.summary = `${squadNames.join('、')}完成「${exp.destName}」全部节点探索并安全归队（总计带回：${totalLootText}${firstTag}）。`;
             if (!state.pendingBriefLines) state.pendingBriefLines = [];
             state.pendingBriefLines.push(exp.summary);
             restoreExpeditionPosts(state, config, exp);
@@ -833,6 +1382,9 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
         enemyTier: combatEncounter?.enemyTier || null,
         encounter: combatEncounter || null,
         totalCollectedLoot: { ...(exp.collectedLoot || {}) },
+        firstExploreBonus: Boolean(regionRewardSummary?.firstExploreBonus),
+        techPointsGained: Number(regionRewardSummary?.techPointsGained) || 0,
+        regionProgress: regionRewardSummary?.regionProgress || null,
     };
 
     exp.stepHistory.push(stepResult);
@@ -915,8 +1467,9 @@ export function applyCombatReportOp(state, config, op, ctx = {}) {
 
         if (op.outcome === 'victory') {
             for (const [resId, amt] of Object.entries(node.rewardLoot || {})) {
-                applyResourceChange(state.camp, config, resId, amt);
-                exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
+                const mappedKey = resolveLootResourceKey(state.camp, config, resId);
+                applyResourceChange(state.camp, config, mappedKey, amt);
+                exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + amt;
             }
             if (!state.pendingBriefLines) state.pendingBriefLines = [];
             state.pendingBriefLines.push(`在${exp.destName}击败${node.enemyName}（战报 ${op.reportId}），继续推进。`);
@@ -996,8 +1549,8 @@ function restoreExpeditionPosts(state, config, exp) {
 export function settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore = null } = {}) {
     if (!exp || exp.status !== 'active') return null;
     const resDefs = getResourceDefsMap(config);
-    const dest = (config?.destinations || []).find((d) => d.id === exp.destId)
-        || listUnlockedQuestDestinations(state).find((d) => d.id === exp.destId);
+    const dest = resolveDestinationById(state, config, exp.destId);
+    const traitMods = computeRegionTraitModifiers(dest);
     const danger = normalizeDangerLevel(dest?.danger);
     const power = computeSquadPower(state, exp.squad, getAbilityScore);
     const threshold = danger * 30;
@@ -1005,20 +1558,27 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
     const rand = createPrng(`delegate|${exp.seed}|${exp.etaSlot}`);
 
     const successRoll = rand();
-    const winChance = Math.min(0.95, Math.max(0.2, 0.45 + (ratio - 0.8) * 0.45));
+    const winChance = Math.min(0.95, Math.max(0.2, 0.45 + (ratio - 0.8) * 0.45 - traitMods.encounterRateDelta * 0.5));
     const succeeded = successRoll <= winChance;
 
     const salvageMult = hasCornerstone(state, 'cs_salvage_masters') ? 1.25 : 1;
-    const lootMult = (succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) : 0.35) * salvageMult;
+    const victoryTraitMult = succeeded ? traitMods.victoryLootMult : 1;
+    const lootMult = (succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) * victoryTraitMult : 0.35) * salvageMult;
     const loot = dest ? rollLootBundle(dest, rand, lootMult) : {};
     for (const [resId, amt] of Object.entries(loot)) {
-        applyResourceChange(state.camp, config, resId, amt);
-        exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
+        const mappedKey = resolveLootResourceKey(state.camp, config, resId);
+        applyResourceChange(state.camp, config, mappedKey, amt);
+        exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + amt;
+    }
+
+    const regionRewardSummary = finalizeExpeditionRegionRewards(state, config, exp, dest, { isLed: false, succeeded });
+    for (const [resId, bonusAmt] of Object.entries(regionRewardSummary?.firstExploreBonusLoot || {})) {
+        loot[resId] = (loot[resId] || 0) + bonusAmt;
     }
 
     // 伤亡由程序按危险度与战力比确定性掷定
     const casualties = [];
-    const woundRisk = Math.max(0.05, Math.min(0.75, (succeeded ? 0.12 : 0.45) + (danger - ratio) * 0.1));
+    const woundRisk = Math.max(0.05, Math.min(0.75, (succeeded ? 0.12 : 0.45) + (danger - ratio) * 0.1 + traitMods.encounterRateDelta * 0.5));
     for (const mId of exp.squad) {
         if (rand() < woundRisk) {
             const lethal = !succeeded && danger >= 4 && rand() < 0.25;
@@ -1034,7 +1594,7 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
         const wildCount = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'wild').length;
         const recruitRollChance = memberCount <= 2 && wildCount === 0
             ? 0.65
-            : Math.max(Number(dest?.survivorChance) || 0.35, 0.38);
+            : clamp(Math.max(Number(dest?.survivorChance) || 0.35, 0.38) + traitMods.survivorChanceDelta, 0.1, 0.95);
         if (wildCount < 2 && rand() < recruitRollChance) {
             broughtVisitor = spawnWastelandVisitor(state, config, {
                 seed: `deleg-vis|${exp.seed}|${exp.etaSlot}`,
@@ -1075,7 +1635,18 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
     exp.chronicleId = chronicle.id;
     tryResolveQuestByExpedition(state, config, exp, { victory: succeeded });
 
-    return { expId: exp.expId, succeeded, loot, casualties, broughtVisitor, summary: exp.summary, chronicle };
+    return {
+        expId: exp.expId,
+        succeeded,
+        loot,
+        casualties,
+        broughtVisitor,
+        firstExploreBonus: Boolean(regionRewardSummary?.firstExploreBonus),
+        techPointsGained: Number(regionRewardSummary?.techPointsGained) || 0,
+        regionProgress: regionRewardSummary?.regionProgress || null,
+        summary: exp.summary,
+        chronicle,
+    };
 }
 
 // 4. 小队代行到期结算：按战力分 × 危险档位确定性结算收获与伤亡，并在下一回合 brief 与纪要账本中记录
@@ -1114,17 +1685,16 @@ export function applyExpeditionReturnOp(state, config, op, { getAbilityScore = n
 
 function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', returnNote = '', bonusLoot = null } = {}) {
     const resDefs = getResourceDefsMap(config);
-    const dest = (config?.destinations || []).find((d) => d.id === exp.destId)
-        || listUnlockedQuestDestinations(state).find((d) => d.id === exp.destId)
-        || null;
+    const dest = resolveDestinationById(state, config, exp.destId);
     const settledLoot = {};
 
     if (bonusLoot && typeof bonusLoot === 'object') {
         for (const [resId, amt] of Object.entries(bonusLoot)) {
             if (Number(amt) > 0) {
-                applyResourceChange(state.camp, config, resId, Number(amt));
-                exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + Number(amt);
-                settledLoot[resId] = (settledLoot[resId] || 0) + Number(amt);
+                const mappedKey = resolveLootResourceKey(state.camp, config, resId);
+                applyResourceChange(state.camp, config, mappedKey, Number(amt));
+                exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + Number(amt);
+                settledLoot[mappedKey] = (settledLoot[mappedKey] || 0) + Number(amt);
             }
         }
     } else if (outcome !== 'failed' && outcome !== 'retreated' && Object.keys(exp.collectedLoot || {}).length === 0 && dest) {
@@ -1132,13 +1702,38 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
         const rand = createPrng(`led-return|${exp.seed}|${state.clock?.day || 1}`);
         const baseLoot = rollLootBundle(dest, rand, 1.0);
         for (const [resId, amt] of Object.entries(baseLoot)) {
-            applyResourceChange(state.camp, config, resId, amt);
-            exp.collectedLoot[resId] = (exp.collectedLoot[resId] || 0) + amt;
-            settledLoot[resId] = (settledLoot[resId] || 0) + amt;
+            const mappedKey = resolveLootResourceKey(state.camp, config, resId);
+            applyResourceChange(state.camp, config, mappedKey, amt);
+            exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + amt;
+            settledLoot[mappedKey] = (settledLoot[mappedKey] || 0) + amt;
         }
     }
 
     const isRetreatOrFail = outcome === 'failed' || outcome === 'retreated';
+    const regionRewardSummary = finalizeExpeditionRegionRewards(state, config, exp, dest, { isLed: true, succeeded: !isRetreatOrFail });
+    for (const [resId, bonusAmt] of Object.entries(regionRewardSummary?.firstExploreBonusLoot || {})) {
+        settledLoot[resId] = (settledLoot[resId] || 0) + bonusAmt;
+    }
+
+    // 主角带队返营早期遇人保底（仅针对未走快检节点的剧情探索，共享 65% 早期遇人保底）
+    let broughtVisitor = null;
+    if (!isRetreatOrFail && !exp._visitorMet && (!Array.isArray(exp.stepHistory) || exp.stepHistory.length === 0)) {
+        const day = Number(state.clock?.day) || 1;
+        const memberCount = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member').length;
+        const wildCount = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'wild').length;
+        if (memberCount <= 3 && wildCount < 2 && day <= 8) {
+            const traitMods = computeRegionTraitModifiers(dest);
+            const ledRand = createPrng(`led-vis|${exp.seed}|d${day}`);
+            const pityChance = clamp(Math.max(0.65, (Number(dest?.survivorChance) || 0.25) + traitMods.survivorChanceDelta), 0.65, 0.95);
+            if (ledRand() < pityChance) {
+                broughtVisitor = spawnWastelandVisitor(state, config, {
+                    seed: `led-vis|${exp.seed}|d${day}`,
+                    initialFavor: 12,
+                    sourceNote: `主角带队探索「${exp.destName}」`,
+                });
+            }
+        }
+    }
     exp.outcome = outcome;
     exp.status = outcome === 'retreated' ? 'retreated' : (outcome === 'failed' ? 'failed' : 'returned');
     exp.pendingEncounter = null;
@@ -1184,7 +1779,17 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
     exp.chronicleId = chronicle.id;
     tryResolveQuestByExpedition(state, config, exp, { victory: !isRetreatOrFail });
     const fullLoot = { ...(exp.collectedLoot || {}) };
-    return { ok: true, expedition: exp, loot: fullLoot, settledLoot, chronicle };
+    return {
+        ok: true,
+        expedition: exp,
+        loot: fullLoot,
+        settledLoot,
+        broughtVisitor,
+        firstExploreBonus: Boolean(regionRewardSummary?.firstExploreBonus),
+        techPointsGained: Number(regionRewardSummary?.techPointsGained) || 0,
+        regionProgress: regionRewardSummary?.regionProgress || null,
+        chronicle,
+    };
 }
 
 // 6. 解析正文中的 [surv:exp-return|expId或目的地|返营简述]，仅当主角小队决定返回并成功抵达基地时结算
@@ -1258,9 +1863,7 @@ export function formatExpeditionScopedBrief(state, expedition, config = {}, maxL
     const day = state?.clock?.day || 1;
     const slotName = state?.clock?.slotName || '白天';
     const byId = state?.survivors?.byId || {};
-    const dest = (config?.destinations || []).find((d) => d.id === expedition.destId)
-        || listUnlockedQuestDestinations(state).find((d) => d.id === expedition.destId)
-        || null;
+    const dest = resolveDestinationById(state, config, expedition.destId);
     const destName = dest?.name || expedition.destName || '外部废墟';
     const questCtx = resolveExpeditionQuestContext(state, expedition, dest);
     const squadIds = Array.from(new Set((Array.isArray(expedition.squad) ? expedition.squad : ['lead']).filter(Boolean)));

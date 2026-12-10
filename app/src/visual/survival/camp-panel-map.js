@@ -5,7 +5,6 @@
 
 import { getBuildingDefsMap } from '../../survival/camp-engine.js';
 import { getLotsForZone } from '../../survival/zone-map-engine.js';
-import { getZoneBiomeRule } from '../../survival/zone-biome-rules.js';
 import { getCropDef, getLivestockDef } from '../../survival/homestead-engine.js';
 import { getThreatActionLabels } from '../../survival/threat-intel-engine.js';
 import {
@@ -20,6 +19,7 @@ import {
     resolveBuildingKind,
     uiArtImg,
 } from './camp-panel-icons.js';
+import { getKitbashShellFallbackUrl } from './camp-kitbash-renderer.js';
 
 function escapeHtml(text) {
     return String(text ?? '')
@@ -33,6 +33,45 @@ function escapeHtml(text) {
 function toRomanLevel(lv) {
     const n = Math.max(1, Number(lv) || 1);
     return n === 1 ? 'Ⅰ' : (n === 2 ? 'Ⅱ' : (n === 3 ? 'Ⅲ' : `Lv.${n}`));
+}
+
+const INITIAL_TERRAIN_TO_BIOME = Object.freeze({
+    brick_kiln: 'yard',
+    riverbank: 'river',
+    farmland: 'farm',
+    scrapyard: 'scrapyard',
+    highway_gate: 'gate',
+    fortress_wall: 'wall',
+    substation: 'substation',
+    isoTerrain: 'yard',
+    deskMapBg: 'yard',
+    zoneRiverOil: 'river',
+    zoneRiverDesk: 'river',
+    zoneFarmOil: 'farm',
+    zoneFarmDesk: 'farm',
+    zoneScrapyardOil: 'scrapyard',
+    zoneScrapyardDesk: 'scrapyard',
+    zoneGateOil: 'gate',
+    zoneGateDesk: 'gate',
+    zoneWallOil: 'wall',
+    zoneWallDesk: 'wall',
+    zoneSubstationOil: 'substation',
+    zoneSubstationDesk: 'substation',
+});
+
+export function resolveInitialTerrainMapUrl(initialTerrain = null, viewMode = 'oil', timePhase = 'dusk') {
+    const mode = viewMode === 'desk' ? 'desk' : 'oil';
+    if (!initialTerrain || typeof initialTerrain !== 'object') {
+        return mode === 'desk' ? getDeskMapBgUrl() : getIsoTerrainUrl(timePhase);
+    }
+    const artKey = mode === 'desk'
+        ? String(initialTerrain.deskArtKey || '').trim()
+        : String(initialTerrain.oilArtKey || '').trim();
+    const terrainId = String(initialTerrain.terrainId || '').trim().toLowerCase();
+    const mappedBiome = INITIAL_TERRAIN_TO_BIOME[artKey]
+        || INITIAL_TERRAIN_TO_BIOME[terrainId]
+        || 'yard';
+    return getZoneTerrainUrl({ biome: mappedBiome }, mode, timePhase);
 }
 
 // 地图浮动气泡/路标的四边防裁切钳位与边缘锚点计算（靠右向左内缩、靠左向右内缩、靠上向下展开、靠下向上展开）
@@ -315,10 +354,17 @@ export function renderRingMapHtml({
     activeQuests = [],
     expandableFrontiers = [],
     liveTaskMap = null,
+    customRegistry = null,
+    heatmapLayer = 'none',
+    powerGrid = null,
+    thermalReport = null,
+    zoneSpec = null,
+    adjacencyReport = null,
 } = {}) {
     const mode = viewMode === 'desk' ? 'desk' : 'oil';
     const isDesk = mode === 'desk';
-    const bDefs = getBuildingDefsMap(config);
+    const activeHeatmap = ['power', 'thermal', 'adjacency'].includes(heatmapLayer) ? heatmapLayer : 'none';
+    const bDefs = getBuildingDefsMap(config, customRegistry);
     const zoneId = activeZone?.id || 'kiln_yard';
     const zoneBiome = activeZone?.biome || 'yard';
     const zoneLots = getLotsForZone(camp, zoneId);
@@ -326,9 +372,13 @@ export function renderRingMapHtml({
     const unlockedRing = Number.isInteger(camp?.unlockedRing) ? camp.unlockedRing : 1;
     const slotIdx = Number.isInteger(clock?.slot) ? clock.slot : (Number(clock?.slotIndex) || 0);
     const timePhase = slotIdx === 0 ? 'morning' : (slotIdx === 1 ? 'noon' : (slotIdx === 2 ? 'dusk' : 'night'));
-    const terrainUrl = activeZone
-        ? getZoneTerrainUrl(activeZone, mode, timePhase)
-        : (isDesk ? getDeskMapBgUrl() : getIsoTerrainUrl(timePhase));
+    const initialTerrain = camp?.initialTerrain && typeof camp.initialTerrain === 'object' ? camp.initialTerrain : null;
+    const isInitialCampZone = !activeZone || zoneId === 'kiln_yard' || zoneBiome === 'yard';
+    const terrainUrl = (isInitialCampZone && initialTerrain)
+        ? resolveInitialTerrainMapUrl(initialTerrain, mode, timePhase)
+        : (activeZone
+            ? getZoneTerrainUrl(activeZone, mode, timePhase)
+            : (isDesk ? getDeskMapBgUrl() : getIsoTerrainUrl(timePhase)));
 
     const outerLockedOverlay = '';
 
@@ -344,19 +394,21 @@ export function renderRingMapHtml({
 
     const nodes = layout.placed.map(({ lot, xPct, yPct, zIndex }) => {
         const isSelected = lot.id === selectedLotId;
-        const isLocked = !lot.unlocked;
+        const needsClear = Boolean(lot.needsClear);
+        const isLocked = !lot.unlocked && !needsClear;
         const proj = lot.project && lot.project.status === 'building' ? lot.project : null;
         const bDef = lot.building ? bDefs.get(lot.building.buildingId) : null;
         const pDef = proj ? bDefs.get(proj.buildingId) : null;
-        const isEmpty = !lot.building && !proj;
+        const customBp = lot.building ? (customRegistry?.byId?.[lot.building.buildingId] || null) : null;
+        const isEmpty = !lot.building && !proj && !needsClear;
         // 严格功能分离：油画实景不渲染空地建设位与封锁废墟位，只呈现已建成（或施工中）的实景建筑供主角走近使用！
-        if (!isDesk && (isLocked || isEmpty)) {
+        if (!isDesk && (isLocked || isEmpty || needsClear)) {
             return '';
         }
         const curLevel = lot.building?.level || 1;
         const kind = lot.building
             ? resolveBuildingKind(lot.building.buildingId, bDef?.category)
-            : (proj ? resolveBuildingKind(proj.buildingId, pDef?.category) : 'empty');
+            : (proj ? resolveBuildingKind(proj.buildingId, pDef?.category) : (needsClear ? 'debris' : 'empty'));
 
         let modelHtml = '';
         let nameText = lot.label || lot.id;
@@ -366,8 +418,18 @@ export function renderRingMapHtml({
         let fxHtml = '';
         let assignedIds = [];
         let pipStatus = 'empty';
+        let clearActionHtml = '';
 
-        if (isLocked) {
+        if (needsClear) {
+            pipStatus = 'locked';
+            modelHtml = `<span class="igs-desk-debris-mark" aria-hidden="true"><span>⛏</span></span>`;
+            const costBits = Object.entries(lot.clearCost || { wood: 4, scrap: 2 })
+                .filter(([, v]) => Number(v) > 0)
+                .map(([k, v]) => `${k === 'wood' ? '木' : (k === 'scrap' ? '铁' : k)}${v}`)
+                .join(' ');
+            metaText = `待清障${costBits ? ` · 耗 ${costBits}` : ''}${lot.clearBonusKw ? ` · +${lot.clearBonusKw}kW` : ''}`;
+            clearActionHtml = `<button type="button" class="igs-lot-clear-btn" data-camp-action="lot-clear" data-lot-id="${escapeHtml(lot.id)}" title="清理废墟障碍解锁新地块并获得惊喜奖励">清障拓地</button>`;
+        } else if (isLocked) {
             pipStatus = 'locked';
             if (isDesk) {
                 modelHtml = `<span class="igs-desk-locked-mark" aria-hidden="true"><span>×</span></span>`;
@@ -397,13 +459,22 @@ export function renderRingMapHtml({
             progressHtml = `<div class="igs-lot-progress"><div class="igs-lot-progress-bar" data-live-job-bar="build:${escapeHtml(lot.id)}" style="width:${livePct}%"></div></div>`;
             if (!isDesk) fxHtml = renderBuildingFxHtml(kind, { building: true, level: proj.targetLevel || 1 });
         } else if (lot.building) {
-            const lvDef = bDef?.levels?.[curLevel - 1];
+            const lvDef = (curLevel >= 3 && lot.building.branch && bDef?.branches?.[lot.building.branch])
+                ? bDef.branches[lot.building.branch]
+                : bDef?.levels?.[curLevel - 1];
             const slots = Number(lvDef?.workerSlots) || 0;
             assignedIds = (Array.isArray(lot.workers) ? lot.workers : []).filter((id) => !outOnExpIds.has(id));
             const workers = assignedIds.length;
-            isRunning = slots === 0 || workers > 0;
+            isRunning = (lot.powerEnabled !== false) && (slots === 0 || workers > 0);
             pipStatus = isRunning ? 'run' : 'idle';
-            if (isDesk) {
+            if (customBp && customBp.visualSpec) {
+                const fallbackUrl = getKitbashShellFallbackUrl(customBp, { viewMode: mode, level: curLevel });
+                const imgCls = isDesk
+                    ? `igs-camp-art-img igs-desk-sketch-img ${isRunning ? 'igs-desk-running' : 'igs-desk-idle'}`
+                    : `igs-camp-art-img igs-iso-model-img ${isRunning ? 'igs-iso-running' : 'igs-iso-idle'}`;
+                const spriteSize = isDesk ? 128 : (curLevel >= 2 ? 128 : 118);
+                modelHtml = `<img class="${imgCls}" src="${escapeHtml(fallbackUrl)}" data-kitbash-lot-img="${escapeHtml(customBp.id)}" data-kitbash-mode="${mode}" width="${spriteSize}" height="${spriteSize}" alt="${escapeHtml(bDef?.name || customBp.name || lot.building.buildingId)}" decoding="async" draggable="false">`;
+            } else if (isDesk) {
                 const skUrl = getDeskSketchUrl(lot.building.buildingId, bDef?.category || 'facility', false);
                 modelHtml = `<img class="igs-camp-art-img igs-desk-sketch-img ${isRunning ? 'igs-desk-running' : 'igs-desk-idle'}" src="${escapeHtml(skUrl)}" width="128" height="128" alt="${escapeHtml(bDef?.name || lot.building.buildingId)}" decoding="async" draggable="false">`;
             } else {
@@ -417,10 +488,14 @@ export function renderRingMapHtml({
                     bDef?.name || lot.building.buildingId,
                 );
             }
-            nameText = `${bDef?.name || lot.building.buildingId} · ${toRomanLevel(curLevel)}`;
-            metaText = slots > 0
-                ? (workers > 0 ? `值守 ${workers}/${slots}` : `空岗 0/${slots}`)
-                : (lot.ring === 0 ? '据点核心' : '正常运转');
+            const branchSuffix = lot.building.branch ? `${lot.building.branch}` : '';
+            const customTag = customBp ? ' · 自创' : '';
+            nameText = `${bDef?.name || lot.building.buildingId} · ${toRomanLevel(curLevel)}${branchSuffix}${customTag}`;
+            metaText = lot.powerEnabled === false
+                ? '已拉闸停电'
+                : (slots > 0
+                    ? (workers > 0 ? `值守 ${workers}/${slots}` : `空岗 0/${slots}`)
+                    : (lot.ring === 0 ? '据点核心' : '正常运转'));
             if (!isDesk) fxHtml = renderBuildingFxHtml(kind, { running: isRunning, level: curLevel });
         } else {
             pipStatus = 'empty';
@@ -453,13 +528,55 @@ export function renderRingMapHtml({
         } else {
             widthPct = isEmpty ? 6.8 : (isLocked ? 10.4 : (kind === 'hearth' ? 15.2 : (kind === 'watchtower' ? 14.4 : 13.6)));
         }
+        // 热力层叠加角标（⚡电网 / 🔥热网 / 🔗邻接）
+        let heatmapBadgeHtml = '';
+        if (activeHeatmap !== 'none' && lot.building) {
+            if (activeHeatmap === 'power') {
+                const pEntry = powerGrid?.lotPowerMap?.[lot.id] || null;
+                if (pEntry) {
+                    if (pEntry.halted) {
+                        heatmapBadgeHtml = '<span class="igs-lot-heatmap-badge" data-heatmap-kind="power" data-tone="bad">⚠ 故障停机</span>';
+                    } else if (!pEntry.powerEnabled) {
+                        heatmapBadgeHtml = '<span class="igs-lot-heatmap-badge" data-heatmap-kind="power" data-tone="warn">🔌 已拉闸</span>';
+                    } else if (pEntry.genKw > 0) {
+                        heatmapBadgeHtml = `<span class="igs-lot-heatmap-badge" data-heatmap-kind="power" data-tone="good">⚡ +${pEntry.genKw}kW</span>`;
+                    } else if (pEntry.drawKw > 0) {
+                        const tone = pEntry.powered ? 'accent' : 'bad';
+                        heatmapBadgeHtml = `<span class="igs-lot-heatmap-badge" data-heatmap-kind="power" data-tone="${tone}">⚡ -${pEntry.drawKw}kW${pEntry.powered ? '' : ' 缺电'}</span>`;
+                    }
+                }
+            } else if (activeHeatmap === 'thermal') {
+                const zTh = thermalReport?.byZone?.[zoneId] || null;
+                const heatOut = Number(bDef?.heatOutput || 0);
+                const covPct = zTh ? Math.round((Number(zTh.coverageRatio) || 0) * 100) : 100;
+                const tone = zTh && zTh.frostbiteRisk >= 0.35 ? 'bad' : (heatOut > 0 ? 'good' : 'accent');
+                const txt = heatOut > 0 ? `🔥 产热+${heatOut}` : `🔥 供暖${covPct}%`;
+                heatmapBadgeHtml = `<span class="igs-lot-heatmap-badge" data-heatmap-kind="thermal" data-tone="${tone}">${txt}</span>`;
+            } else if (activeHeatmap === 'adjacency') {
+                const adjEntry = adjacencyReport?.byLot?.[lot.id] || null;
+                const bits = [];
+                let tone = 'accent';
+                if (adjEntry) {
+                    if (adjEntry.effDelta > 0) { bits.push(`+${Math.round(adjEntry.effDelta * 100)}%效`); tone = 'good'; }
+                    if (adjEntry.heatBonus > 0) { bits.push(`+${adjEntry.heatBonus}热`); tone = 'good'; }
+                    if (adjEntry.powerSaveRatio > 0) { bits.push(`-${Math.round(adjEntry.powerSaveRatio * 100)}%耗电`); tone = 'good'; }
+                    if (adjEntry.pollutionPenalty > 0) { bits.push(`污染-${adjEntry.pollutionPenalty}士气`); tone = 'bad'; }
+                }
+                if (bits.length) {
+                    heatmapBadgeHtml = `<span class="igs-lot-heatmap-badge" data-heatmap-kind="adjacency" data-tone="${tone}">🔗 ${escapeHtml(bits.join(' · '))}</span>`;
+                }
+            }
+        }
+
         const nodeZ = isSelected ? 90 : zIndex;
         return `
           <div
             class="igs-iso-lot-anchor igs-painterly-anchor"
             data-lot-anchor="${escapeHtml(lot.id)}"
+            data-lot-id="${escapeHtml(lot.id)}"
             data-selected="${isSelected ? '1' : '0'}"
             data-building-kind="${escapeHtml(kind)}"
+            data-needs-clear="${needsClear ? '1' : '0'}"
             style="left:${xPct.toFixed(2)}%;top:${yPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%;z-index:${nodeZ};"
           >
             ${hangingWorkersHtml}
@@ -473,6 +590,7 @@ export function renderRingMapHtml({
               data-ring="${lot.ring}"
               data-selected="${isSelected ? '1' : '0'}"
               data-locked="${isLocked ? '1' : '0'}"
+              data-needs-clear="${needsClear ? '1' : '0'}"
               data-empty="${isEmpty ? '1' : '0'}"
               data-building-project="${proj ? '1' : '0'}"
               data-running="${isRunning ? '1' : '0'}"
@@ -485,12 +603,14 @@ export function renderRingMapHtml({
                 ${fxHtml}
               </span>
               <span class="igs-oil-pip" data-status="${pipStatus}" aria-hidden="true"></span>
+              ${heatmapBadgeHtml}
               <span class="igs-iso-plate igs-painterly-plate">
                 <span class="igs-lot-name">${escapeHtml(nameText)}</span>
                 <span class="igs-lot-meta">${escapeHtml(metaText)}</span>
                 ${progressHtml}
               </span>
             </button>
+            ${clearActionHtml}
           </div>
         `;
     }).join('');
@@ -833,7 +953,7 @@ export function renderRingMapHtml({
         ? unlockedZones
         : [{ id: zoneId, name: activeZone?.name || '据点内院', shortName: activeZone?.shortName || '内院' }];
 
-    const zoneTabsHtml = zoneList.length > 1 || (Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0)
+    const zoneTabsHtml = zoneList.length > 1 || (isDesk && Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0)
         ? `
           <div class="igs-zone-switcher" role="group" aria-label="营地连通分区">
             ${zoneList.map((z) => {
@@ -1123,12 +1243,31 @@ export function renderRingMapHtml({
         `
         : '';
 
-    const biomeRule = getZoneBiomeRule(zoneBiome);
-    const biomeTraitStripHtml = biomeRule && zoneBiome !== 'yard'
+    const zoneSpecBadgeHtml = isDesk && zoneSpec && zoneSpec.tier > 0
+        ? `<span class="igs-legend-sep" aria-hidden="true"></span><span class="igs-biome-badge igs-zone-spec-pill" data-zone-spec-tier="${zoneSpec.tier}" title="分区特化光环已激活">★ ${escapeHtml(zoneSpec.label)}</span>`
+        : '';
+
+    const heatmapSwitchHtml = `
+      <div class="igs-camp-heatmap-switch" data-camp-heatmap-bar="1" role="group" aria-label="地图热力层">
+        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="none" data-active="${activeHeatmap === 'none' ? '1' : '0'}">实景</button>
+        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="power" data-active="${activeHeatmap === 'power' ? '1' : '0'}">⚡电网</button>
+        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="thermal" data-active="${activeHeatmap === 'thermal' ? '1' : '0'}">🔥热网</button>
+        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="adjacency" data-active="${activeHeatmap === 'adjacency' ? '1' : '0'}">🔗邻接</button>
+      </div>
+    `;
+
+    const deskLegendHtml = isDesk
         ? `
-          <div class="igs-zone-biome-strip" data-zone-biome="${escapeHtml(zoneBiome)}" title="${escapeHtml(biomeRule.allowHint || '')}">
-            <span class="igs-biome-label">${escapeHtml(biomeRule.label)}</span>
-            ${(biomeRule.traitBadges || []).map((b) => `<span class="igs-biome-badge">${escapeHtml(b)}</span>`).join('')}
+          <div class="igs-camp-map-legend">
+            ${heatmapSwitchHtml}
+            <span class="igs-legend-sep" aria-hidden="true"></span>
+            <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong></span>
+            <span class="igs-legend-sep" aria-hidden="true"></span>
+            <span class="igs-legend-item">运转 <strong>${runningCount}</strong></span>
+            <span class="igs-legend-sep" aria-hidden="true"></span>
+            <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
+            ${zoneSpecBadgeHtml}
+            ${rtBadgeHtml}
           </div>
         `
         : '';
@@ -1136,24 +1275,11 @@ export function renderRingMapHtml({
     const rightHudHtml = `${urgentAlertHtml || ''}${expHudCards || ''}`;
 
     return `
-      <div class="igs-camp-map-backdrop" data-view-mode="${mode}" data-zone-biome="${escapeHtml(zoneBiome)}" style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
+      <div class="igs-camp-map-backdrop" data-view-mode="${mode}" data-zone-biome="${escapeHtml(zoneBiome)}"${isInitialCampZone && initialTerrain ? ` data-initial-terrain="${escapeHtml(initialTerrain.terrainId || '')}"` : ''} style="background-image:url('${escapeHtml(terrainUrl)}')" aria-hidden="true"></div>
       <div class="igs-camp-map-hud-row" data-camp-map-hud-row="1">
         <div class="igs-camp-map-hud-top">
-          <div class="igs-camp-map-legend">
-            <div class="igs-camp-mode-switch" role="group" aria-label="据点视图模式">
-              <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="oil" data-active="${!isDesk ? '1' : '0'}">据点实景</button>
-              <button type="button" class="igs-camp-mode-pill" data-camp-action="switch-map-mode" data-mode="desk" data-active="${isDesk ? '1' : '0'}">布防图纸</button>
-            </div>
-            <span class="igs-legend-sep" aria-hidden="true"></span>
-            <span class="igs-legend-item"><strong>R0–R${unlockedRing}</strong></span>
-            <span class="igs-legend-sep" aria-hidden="true"></span>
-            <span class="igs-legend-item">运转 <strong>${runningCount}</strong></span>
-            <span class="igs-legend-sep" aria-hidden="true"></span>
-            <span class="igs-legend-item">围墙 <strong>Lv.${camp?.wallLevel || 0}</strong></span>
-            ${rtBadgeHtml}
-          </div>
+          ${deskLegendHtml}
           ${zoneTabsHtml}
-          ${biomeTraitStripHtml}
           ${threatStripHtml}
           ${questCaseStripHtml}
           ${questPillHtml}
@@ -1168,6 +1294,7 @@ export function renderRingMapHtml({
           data-view-mode="${mode}"
           data-zone-id="${escapeHtml(zoneId)}"
           data-zone-biome="${escapeHtml(zoneBiome)}"
+          ${isInitialCampZone && initialTerrain ? `data-initial-terrain="${escapeHtml(initialTerrain.terrainId || '')}"` : ''}
           data-time-phase="${timePhase}"
           data-cam-3d="0"
         >
