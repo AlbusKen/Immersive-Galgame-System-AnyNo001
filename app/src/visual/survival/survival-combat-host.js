@@ -155,6 +155,7 @@ export function createSurvivalCombatHost({
     survivalBgCache = null,
     getCombatSettings = null,
     onCombatSettled = null,
+    getHandoffPhase = null,
 } = {}) {
     let hostEl = null;
     let backdropEl = null;
@@ -522,11 +523,13 @@ export function createSurvivalCombatHost({
                     // 战报已入草稿，结算即完成；后续交接失败不得重发战报。
                     void Promise.resolve().then(() => onCombatSettled(reportOp, summary)).then((result) => {
                         if (result?.ok === false) {
-                            throw new Error(result.error?.message || result.message || result.reason);
+                            throw Object.assign(new Error(result.error?.message || result.message || result.reason), { phase: result.phase });
                         }
                     }).catch((err) => {
+                        const guidance = (getHandoffPhase?.() || err?.phase) === 'failed'
+                            ? '请使用段落重试入口。' : '可继续行动。';
                         global?.toastr?.error?.(
-                            `战报已保存，下一段交接失败：${err?.message || String(err)}。可继续行动或使用段落重试入口。`,
+                            `战报已保存，下一段交接失败：${err?.message || String(err)}。${guidance}`,
                             '战报交接失败',
                         );
                     });

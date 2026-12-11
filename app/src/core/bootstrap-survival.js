@@ -1424,8 +1424,14 @@ export function bootstrapIGS(options = {}) {
                 Array.isArray(turnPrompts) ? turnPrompts : [],
                 perTurnCtx?.turnPrompts || [],
             );
+            let modelInput = playerText;
+            if (kind === 'expedition' && view.pendingOps.some((op) => op.op === 'combat-report')) {
+                const composed = composeTurnInput({ playerText, ops: compactPendingDraftOps(view.pendingOps), brief: '【外部探险独立上下文】' });
+                if (!composed.ok) return composed;
+                modelInput = composed.input;
+            }
             const previewRes = await api.submitZeroLayerConcurrent(
-                playerText,
+                modelInput,
                 buildZeroLayerSubmitOptions({
                     markerId: markerId || `seg_camp_${id}_${segmentIndex}`,
                     previewOnly: true,
@@ -1530,16 +1536,13 @@ export function bootstrapIGS(options = {}) {
             try { return getUnifiedSettingsSnapshot()?.readerSettings?.combatExpansion || {}; }
             catch { return {}; }
         },
+        getHandoffPhase: () => segmentRunner.listActive().find((record) => record.kind === 'expedition')?.phase,
         onCombatSettled: async (reportOp, summary) => {
             if (summary?.ledgerError) campPanel.showToast(summary.ledgerError, 'bad');
             const expedition = segmentRunner.listActive().find((record) => record.kind === 'expedition' && record.phase === SEGMENT_PHASES.VIEWING);
             if (expedition && summary.kind === 'expedition' && reportOp.reportId) {
-                const text = `combat-report\n${JSON.stringify(reportOp)}`;
-                if (!expedition.segments.some((segment) => segment.playerText === text)
-                    && expedition.retrySnapshot?.playerText !== text) {
-                    return handleImmersiveSegmentAction(expedition.id, { kind: 'custom', text });
-                }
-                return;
+                const text = '承接刚结束的战斗，以本轮程序块中的战报为准续写探险，不要重复结算战斗。';
+                return handleImmersiveSegmentAction(expedition.id, { kind: 'custom', text });
             }
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
             try { await expeditionPanel?.refresh?.(); } catch { /* ignore */ }

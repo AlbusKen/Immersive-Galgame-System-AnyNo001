@@ -1189,6 +1189,17 @@ export function createImmersiveSegmentRunner({
         };
     }
 
+    function snapshotWriteFailed(scope, rec, persisted, stage, segmentIndex) {
+        rec.phase = SEGMENT_PHASES.FAILED;
+        rec.lastError = { ...persisted.error, stage, segmentIndex };
+        if (resolveScope().scopeKey === scope.scopeKey) notify('failed', rec, scope.scopeKey);
+        return {
+            ok: false, reason: 'storage-write-error',
+            mode: stage === 'custom' ? 'custom' : 'advance', phase: rec.phase,
+            error: structuredClone(rec.lastError), record: structuredClone(rec),
+        };
+    }
+
     async function advanceWithAction(scope, rec, { stage, action, opts = {} }) {
         if (typeof submitSegment !== 'function') {
             return { ok: false, reason: 'submit-segment-unavailable', message: '未注入 submitSegment 回调' };
@@ -1244,17 +1255,6 @@ export function createImmersiveSegmentRunner({
         let turnPrompts = cloneTurnPrompts(opts.turnPrompts);
         let markerId = String(opts.markerId || makeDefaultMarkerId(rec.kind, rec.id, nextSegmentIndex));
 
-        const snapshotWriteFailed = (persisted) => {
-            rec.phase = SEGMENT_PHASES.FAILED;
-            rec.lastError = { ...persisted.error, stage, segmentIndex: nextSegmentIndex };
-            if (resolveScope().scopeKey === scope.scopeKey) notify('failed', rec, scope.scopeKey);
-            return {
-                ok: false, reason: 'storage-write-error',
-                mode: stage === 'custom' ? 'custom' : 'advance', phase: rec.phase,
-                error: structuredClone(rec.lastError), record: structuredClone(rec),
-            };
-        };
-
         // 在进入异步构词/生成前先落盘 processing 态与基础 retrySnapshot，确保中途刷新可诊断并恢复重试
         rec.retrySnapshot = {
             stage,
@@ -1269,7 +1269,7 @@ export function createImmersiveSegmentRunner({
             retryCount: 0,
         };
         const processingSaved = persistCurrent(scope.scopeKey);
-        if (!processingSaved.ok) return snapshotWriteFailed(processingSaved);
+        if (!processingSaved.ok) return snapshotWriteFailed(scope, rec, processingSaved, stage, nextSegmentIndex);
         notify('processing', rec, scope.scopeKey);
 
         if (typeof buildTurnRequest === 'function' && (opts.playerText == null || opts.turnPrompts == null)) {
@@ -1342,7 +1342,7 @@ export function createImmersiveSegmentRunner({
         rec.phase = SEGMENT_PHASES.GENERATING;
         rec.updatedAt = nowMs();
         const generatingSaved = persistMapToScope(scope.scopeKey, originRecords, true);
-        if (!generatingSaved.ok) return snapshotWriteFailed(generatingSaved);
+        if (!generatingSaved.ok) return snapshotWriteFailed(scope, rec, generatingSaved, stage, nextSegmentIndex);
         if (resolveScope().scopeKey === scope.scopeKey) {
             notify('generating', rec, scope.scopeKey);
         }
@@ -1660,7 +1660,8 @@ export function createImmersiveSegmentRunner({
         rec.phase = SEGMENT_PHASES.GENERATING;
         rec.lastError = null;
         rec.updatedAt = nowMs();
-        persistCurrent(scope.scopeKey);
+        const generatingSaved = persistCurrent(scope.scopeKey);
+        if (!generatingSaved.ok) return snapshotWriteFailed(scope, rec, generatingSaved, requestSpec.stage, requestSpec.segmentIndex);
         notify('generating', rec, scope.scopeKey);
 
         return executeGeneration({

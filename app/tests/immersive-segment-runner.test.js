@@ -909,8 +909,9 @@ for (const failedPhase of ['processing', 'generating']) test(`F3: ${failedPhase}
     await runner.openSegment('exp-report');
     const setItem = storage.setItem;
     let failWrite = true;
+    let retrying = false;
     t.mock.method(storage, 'setItem', (key, value) => {
-        if (failWrite && JSON.parse(value).records['exp-report']?.phase === failedPhase) throw new Error('report-snapshot-full');
+        if (failWrite && (retrying || JSON.parse(value).records['exp-report']?.phase === failedPhase)) throw new Error('report-snapshot-full');
         return setItem(key, value);
     });
     const text = 'combat-report\n{"reportId":"report-storage"}';
@@ -922,6 +923,15 @@ for (const failedPhase of ['processing', 'generating']) test(`F3: ${failedPhase}
     assert.equal(runner.getState('exp-report').retrySnapshot.playerText, text);
     assert.equal(runner.isProtagonistLocked(), true);
     assert.equal(submits, 1, 'failed snapshot must not dispatch the next model request');
+    const snapshot = runner.getState('exp-report').retrySnapshot;
+    retrying = true;
+    const blockedRetry = await runner.retry('exp-report');
+    assert.equal(blockedRetry.reason, 'storage-write-error');
+    assert.equal(blockedRetry.phase, 'failed');
+    assert.match(blockedRetry.error.message, /report-snapshot-full/);
+    assert.equal(blockedRetry.record.retrySnapshot.playerText, snapshot.playerText);
+    assert.equal(blockedRetry.record.retrySnapshot.segmentIndex, snapshot.segmentIndex);
+    assert.equal(submits, 1, 'persistent storage failure must also block explicit retry');
     failWrite = false;
     assert.equal((await runner.retry('exp-report')).ok, true);
     assert.equal(submits, 2);

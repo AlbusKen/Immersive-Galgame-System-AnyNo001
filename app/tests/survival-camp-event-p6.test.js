@@ -2051,7 +2051,7 @@ test('P7-3: retreat settlement persists return before unlock and presents expedi
     } finally { await h.close(); }
 });
 
-test('P7-4: combat report is the player action for next expedition segment', async () => {
+test('P7-4: combat handoff publishes one draft report with narrative-only player action', async () => {
     const h = await createP7Harness();
     try {
         await h.ready('仓库遇袭。[igs-combat-start|仓库遭遇|废土暴徒|normal]'); await h.departure;
@@ -2065,10 +2065,23 @@ test('P7-4: combat report is the player action for next expedition segment', asy
         assert.equal(settled.ok, true);
         await h.tick();
         assert.match(h.api.concurrentCalls[1].inputText, /combat-report/);
+        assert.equal(h.api.concurrentCalls[1].inputText.split(settled.reportOp.reportId).length - 1, 1);
+        assert.match(parseTurnBlock(h.api.concurrentCalls[1].inputText).playerText, /承接刚结束的战斗/);
         const view = await h.igs.replayCampWithDrafts();
         assert.ok((await h.store.load(view.scope)).draft.items.some((item) => item.op.op === 'combat-report'));
+        await h.igs.survivalCombatHost.getSession().finish();
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 2, 'settled session must not hand off twice');
         await h.ready();
         assert.equal(h.igs.segmentRunner.getState(h.id).segmentIndex, 2);
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        const input = h.api.commitCalls.at(-1).input;
+        assert.equal(input.split(settled.reportOp.reportId).length - 1, 1, 'entire published input has exactly one report');
+        assert.equal(input.split('combat-report').length - 1, 1);
+        const published = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(published.pendingOps.filter((op) => op.op === 'combat-report').length, 0);
+        assert.deepEqual(published.authoritative.camp.resources, view.preview.camp.resources);
+        assert.deepEqual(published.authoritative.survivors.byId.lead.wounds, view.preview.survivors.byId.lead.wounds);
     } finally { await h.close(); }
 });
 
@@ -2253,6 +2266,14 @@ for (const failure of ['reject', 'throw']) test(`P7-B3: ${failure} loot ledger s
         const view = await h.igs.replayCampWithDrafts({ force: true });
         assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report' && op.reportId === finished.reportOp.reportId).length, 1);
         assert.equal(writes, 1);
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        const input = h.api.commitCalls.at(-1).input;
+        assert.equal(input.split(finished.reportOp.reportId).length - 1, 1, 'model-failure retry publishes a single report across the entire input');
+        assert.equal(input.split('combat-report').length - 1, 1);
+        const published = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(published.pendingOps.filter((op) => op.op === 'combat-report').length, 0);
+        assert.deepEqual(published.authoritative.camp.resources, view.preview.camp.resources);
+        assert.deepEqual(published.authoritative.survivors.byId.lead.wounds, view.preview.survivors.byId.lead.wounds);
     } finally { await h.close(); }
 });
 
@@ -2321,43 +2342,55 @@ for (const mode of ['abandon', 'ignore', 'panel-abandon']) test(`F1: engaged P6 
 });
 
 
-for (const failure of ['throw', 'return']) test(`F3: ${failure} handoff cannot retry settled combat; next player action publishes its saved report exactly once`, async () => {
+test('F3: storage read failure leaves viewing handoff recoverable by next player action with one saved report', async (t) => {
     const h = await createP7Harness();
     const notices = [];
     h.win.toastr = { error: (message) => notices.push(message) };
-    let host;
     try {
         await h.ready(); await h.departure;
         await h.igs.openImmersiveCampEvent('continue', h.id);
-        let handoffs = 0;
-        host = createSurvivalCombatHost({ global: h.win, draftsStore: h.store,
-            getScope: async () => (await h.igs.replayCampWithDrafts()).scope,
-            onCombatSettled: async () => {
-                handoffs += 1;
-                if (failure === 'throw') throw new Error('handoff-unavailable');
-                return { ok: false, reason: 'handoff-unavailable' };
-            } });
-        const opened = await host.open({ kind: 'expedition', combatId: `handoff-${failure}`, enemyName: '游荡尸', enemyThreat: 6 });
+        const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: 'handoff-read', enemyName: '游荡尸', enemyThreat: 6 });
+        const listScopes = h.store.listScopes;
+        let failRead = true;
+        t.mock.method(h.store, 'listScopes', async (...args) => {
+            // 同一存储边界也服务自动刷新；只在交接读取时注入一次故障，保留真实宿主与运行器链。
+            if (failRead && new Error().stack.includes('handleImmersiveSegmentAction')) {
+                failRead = false;
+                throw new Error('handoff-unavailable');
+            }
+            return listScopes(...args);
+        });
         const finished = await opened.session.abandon();
         await h.tick();
         assert.equal(finished.ok, true);
         assert.equal(opened.session.state().status, 'done');
         assert.equal((await opened.session.retrySend()).ok, true, 'done session returns the saved report without resending');
         await opened.session.finish();
-        assert.equal(handoffs, 1);
         assert.ok(notices.some((message) => message.includes('handoff-unavailable')));
+        assert.ok(notices.some((message) => message.includes('可继续行动。') && !message.includes('段落重试')));
+        assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'viewing');
+        assert.equal(h.api.concurrentCalls.length, 1);
+        failRead = false;
         let view = await h.igs.replayCampWithDrafts({ force: true });
+        const settledState = view.preview;
         assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report').length, 1);
         const continued = h.igs.submitBackgroundExpeditionTurn({ expId: h.id, playerText: '战后继续检查仓库' });
         await h.tick(); await h.ready();
+        assert.equal(h.api.concurrentCalls.at(-1).inputText.split(finished.reportOp.reportId).length - 1, 1);
+        assert.equal(h.api.concurrentCalls.at(-1).inputText.split('combat-report').length - 1, 1);
         assert.equal((await continued).ok, true);
         await h.igs.openImmersiveCampEvent('continue', h.id);
-        const packed = parseTurnBlock(h.api.commitCalls.at(-1).input);
+        const input = h.api.commitCalls.at(-1).input;
+        assert.equal(input.split(finished.reportOp.reportId).length - 1, 1);
+        assert.equal(input.split('combat-report').length - 1, 1);
+        const packed = parseTurnBlock(input);
         assert.equal(packed.ops.filter((op) => op.op === 'combat-report' && op.reportId === finished.reportOp.reportId).length, 1);
         view = await h.igs.replayCampWithDrafts({ force: true });
         assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report').length, 0, 'published draft is cleared');
+        assert.deepEqual(view.authoritative.camp.resources, settledState.camp.resources);
+        assert.deepEqual(view.authoritative.survivors.byId.lead.wounds, settledState.survivors.byId.lead.wounds);
         assert.equal(h.api.commitCalls.reduce((count, call) => count + parseTurnBlock(call.input).ops.filter((op) => op.op === 'combat-report').length, 0), 1);
-    } finally { host?.destroy(); await h.close(); }
+    } finally { await h.close(); }
 });
 
 test('F3: bootstrap observes report snapshot write failure without reopening combat settlement', async (t) => {
@@ -2371,7 +2404,7 @@ test('F3: bootstrap observes report snapshot write failure without reopening com
         let failWrite = true;
         t.mock.method(h.win.Storage.prototype, 'setItem', function (key, value) {
             const rec = key === h.igs.segmentRunner.getStorageKey() ? JSON.parse(value).records[h.id] : null;
-            if (failWrite && rec?.phase === 'processing') throw new Error('handoff-snapshot-full');
+            if (failWrite && rec) throw new Error('handoff-snapshot-full');
             return setItem.call(this, key, value);
         });
         const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: 'snapshot-handoff', enemyName: '游荡尸', enemyThreat: 6 });
@@ -2381,14 +2414,40 @@ test('F3: bootstrap observes report snapshot write failure without reopening com
         assert.equal(opened.session.state().status, 'done');
         assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'failed');
         assert.ok(errors.some((message) => message.includes('handoff-snapshot-full')));
+        assert.ok(errors.some((message) => message.includes('请使用段落重试入口。') && !message.includes('可继续行动')));
         assert.equal(h.api.concurrentCalls.length, 1);
         assert.equal((await opened.session.retrySend()).ok, true, 'done session returns the saved report without resending');
+        const settled = await h.igs.replayCampWithDrafts({ force: true });
+        await h.igs.campPanel.refresh();
+        const retryButton = h.win.document.querySelector('[data-camp-event-status-bar="failed"] [data-camp-action="retry-immersive-event"]');
+        assert.ok(retryButton, 'real camp map HUD renders failed segment retry button');
+        retryButton.click();
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 1, 'persistent storage failure blocks retry model call');
+        assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'failed');
+        assert.equal(h.igs.segmentRunner.getState(h.id).lastError.code, 'storage-write-error');
+        assert.match(h.igs.segmentRunner.getState(h.id).retrySnapshot.playerText, /承接刚结束的战斗/);
         failWrite = false;
-        const retry = h.igs.retryBackgroundExpeditionTurn(h.id);
+        await h.igs.campPanel.refresh();
+        const recoveredRetryButton = h.win.document.querySelector('[data-camp-event-status-bar="failed"] [data-camp-action="retry-immersive-event"]');
+        assert.ok(recoveredRetryButton);
+        recoveredRetryButton.click();
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 2);
+        assert.equal(h.api.concurrentCalls[1].inputText.split(finished.reportOp.reportId).length - 1, 1);
         await h.tick(); await h.ready();
-        assert.equal((await retry).ok, true);
+        assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'segment-ready');
         await h.igs.openImmersiveCampEvent('continue', h.id);
-        assert.equal(parseTurnBlock(h.api.commitCalls.at(-1).input).ops.filter((op) => op.op === 'combat-report').length, 1);
-        assert.equal((await h.igs.replayCampWithDrafts({ force: true })).pendingOps.filter((op) => op.op === 'combat-report').length, 0);
+        const input = h.api.commitCalls.at(-1).input;
+        assert.equal(input.split(finished.reportOp.reportId).length - 1, 1);
+        assert.equal(input.split('combat-report').length - 1, 1);
+        assert.equal(parseTurnBlock(input).ops.filter((op) => op.op === 'combat-report').length, 1);
+        const published = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(published.pendingOps.filter((op) => op.op === 'combat-report').length, 0);
+        assert.deepEqual(published.authoritative.camp.resources, settled.preview.camp.resources);
+        assert.deepEqual(published.authoritative.survivors.byId.lead.wounds, settled.preview.survivors.byId.lead.wounds);
+        await opened.session.finish();
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 2, 'recovered handoff never settles again');
     } finally { await h.close(); }
 });
