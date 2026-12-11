@@ -185,6 +185,58 @@ async function readIdbKeys(idb) {
     });
 }
 
+// 在 fake IDB 的异步 put job 内注入错误，保留其事务回滚/串行提交语义；不修改共享 helper。
+function injectPutFailures(idb, errors, { beforeDelete } = {}) {
+    const puts = [];
+    const deletes = [];
+    let transactionId = 0;
+    const open = idb.open.bind(idb);
+    idb.open = (...args) => {
+        const request = open(...args);
+        Object.defineProperty(request, 'onsuccess', {
+            set(callback) {
+                this.onOpen = () => {
+                    const db = request.result;
+                    const transaction = db.transaction.bind(db);
+                    db.transaction = (...txArgs) => {
+                        const tx = transaction(...txArgs);
+                        const id = ++transactionId;
+                        const objectStore = tx.objectStore.bind(tx);
+                        tx.objectStore = (name) => {
+                            const store = objectStore(name);
+                            const put = store.put;
+                            const remove = store.delete;
+                            store.put = (value) => {
+                                const committedKeys = [...idb.databases.get(SURVIVAL_BG_CACHE_DB_NAME).stores.get(name).rows.keys()];
+                                puts.push({ id, key: value.key, committedKeys });
+                                const error = errors.shift();
+                                if (!error) return put(value);
+                                return put(Object.defineProperty({}, store.keyPath, { get() { throw error; } }));
+                            };
+                            store.delete = (key) => {
+                                deletes.push({ id, key });
+                                beforeDelete?.();
+                                return remove(key);
+                            };
+                            return store;
+                        };
+                        return tx;
+                    };
+                    callback?.();
+                };
+            },
+            get() { return this.onOpen; },
+        });
+        return request;
+    };
+    return { puts, deletes };
+}
+
+function cacheRow(entry, bytes = 100, lastUsedAt = 1) {
+    return { ...entry, key: buildSurvivalBgCacheKey(entry.file, entry.hash), bytes,
+        blob: new Blob(['x'.repeat(bytes)], { type: 'image/webp' }), updatedAt: lastUsedAt, lastUsedAt };
+}
+
 test('manifest stays strictly in sync with app/assets/survival-bg/*.webp', () => {
     const diskFiles = fs.readdirSync(SURVIVAL_BG_ASSETS_DIR, { withFileTypes: true })
         .filter((entry) => entry.isFile() && entry.name.endsWith('.webp'))
@@ -817,16 +869,15 @@ test('32MB default capacity limit, LRU eviction under maxBytes, getUsage(), and 
         },
     });
 
-    const b0 = await smallCache.resolve(manifest[0].url);
-    assert.ok(b0.startsWith('blob:'));
-    const b1 = await smallCache.resolve(manifest[1].url);
-    assert.ok(b1.startsWith('blob:'));
+    // 未暴露 blob URL 的磁盘缓存才可驱逐；已显示的图由后续保护用例覆盖。
+    await seedIdbEntry(idbSmall, cacheRow(manifest[0], 45, 1));
+    await seedIdbEntry(idbSmall, cacheRow(manifest[1], 45, 2));
 
     const usageAfter2 = await smallCache.getUsage();
     assert.equal(usageAfter2.count, 2);
     assert.equal(usageAfter2.bytes, 90);
     assert.equal(usageAfter2.maxBytes, 100);
-    assert.equal(usageAfter2.memoryBlobCount, 2);
+    assert.equal(usageAfter2.memoryBlobCount, 0);
 
     // Writing item 2 (45 bytes) evicts oldest item 0 so total remains 90 <= 100
     const b2 = await smallCache.resolve(manifest[2].url);
@@ -850,8 +901,8 @@ test('32MB default capacity limit, LRU eviction under maxBytes, getUsage(), and 
     const clearRes = await smallCache.clear();
     assert.equal(clearRes.ok, true);
     assert.equal(clearRes.clearedIdb, true);
-    assert.equal(clearRes.revokedCount, 3);
-    assert.equal(envSmall.revokedBlobs.length, 3);
+    assert.equal(clearRes.revokedCount, 1);
+    assert.equal(envSmall.revokedBlobs.length, 1);
     assert.equal(smallCache.peek(manifest[1].url), '');
 
     const usageAfterClear = await smallCache.getUsage();
@@ -994,4 +1045,233 @@ test('hydrateImage writes to IDB without swapping already-loaded original img, b
     assert.equal(imgReusedLoaded.src, cache.peek(manifest[1].url));
 
     cache.destroy();
+});
+
+
+test('quota name/code variants evict the LRU entry in a separate committed transaction and retry once', async (t) => {
+    for (const marker of [
+        { name: 'QuotaExceededError' },
+        { name: 'NS_ERROR_DOM_QUOTA_REACHED' },
+        { name: 'DOMException', code: 22 },
+        { name: 'DOMException', code: 1014 },
+    ]) {
+        await t.test(JSON.stringify(marker), async () => {
+            const manifest = makeTestManifest(4);
+            const idb = createFakeIndexedDB();
+            const rows = [cacheRow(manifest[0], 100, 30), cacheRow(manifest[1], 100, 10), cacheRow(manifest[2], 100, 20)];
+            for (const row of rows) await seedIdbEntry(idb, row);
+            const trace = injectPutFailures(idb, [Object.assign(new Error('disk full'), marker)]);
+            const env = makeFakeGlobal({ indexedDB: idb, fetchImpl: async () => makeBlobResponse('x'.repeat(40)) });
+            const cache = createSurvivalBgCache(env.globalObj, { manifest });
+            t.after(() => cache.destroy());
+            const result = await cache.resolveDetailed(manifest[3].url);
+            assert.equal(result.ok, true);
+            assert.equal(result.source, 'network');
+            assert.equal(trace.puts.length, 2, 'one failed put and exactly one retry');
+            assert.deepEqual(trace.deletes.map((item) => item.key), [rows[1].key], 'lastUsedAt, not row order, determines LRU');
+            assert.notEqual(trace.deletes[0].id, trace.puts[0].id);
+            assert.notEqual(trace.deletes[0].id, trace.puts[1].id);
+            assert.ok(!trace.puts[1].committedKeys.includes(rows[1].key), 'deletion must commit before retry');
+            assert.equal(cache.stats().quotaExceeded, false);
+            assert.equal(cache.stats().quotaEvictedCount, 1);
+            assert.equal((await cache.getUsage()).quotaEvictedCount, 1);
+        });
+    }
+});
+
+test('quota retry failure stops prefetch, cancels scheduled work, and on-demand fallback never evicts or downloads again', async (t) => {
+    const manifest = makeTestManifest(4);
+    const idb = createFakeIndexedDB();
+    await seedIdbEntry(idb, cacheRow(manifest[0], 100, 1));
+    await seedIdbEntry(idb, cacheRow(manifest[1], 100, 2));
+    const quota = () => Object.assign(new Error('disk full'), { name: 'QuotaExceededError' });
+    const trace = injectPutFailures(idb, [quota(), quota()]);
+    let downloads = 0;
+    const env = makeFakeGlobal({ indexedDB: idb, fetchImpl: async () => { downloads += 1; return makeBlobResponse('x'.repeat(40)); } });
+    const cache = createSurvivalBgCache(env.globalObj, { manifest, prefetchConcurrency: 1 });
+    t.after(() => cache.destroy());
+    cache.schedulePrefetch();
+    const result = await cache.prefetch();
+    assert.equal(result.stoppedByQuota, true);
+    assert.equal(result.failed, 1);
+    assert.equal(downloads, 1);
+    assert.equal(trace.puts.length, 2);
+    assert.equal(trace.deletes.length, 1);
+    assert.equal(cache.stats().quotaExceeded, true);
+    assert.equal(env.idleQueue[0].cancelled, true);
+    for (let i = 0; i < 2; i += 1) {
+        const img = env.doc.createElement('img');
+        img.src = manifest[3].url;
+        img.setAttribute(SURVIVAL_BG_SRC_ATTR, manifest[3].url);
+        const hydrated = await cache.hydrateImage(img);
+        assert.equal(hydrated.ok, false);
+        assert.equal(img.getAttribute('src'), manifest[3].url);
+    }
+    assert.equal((await cache.prefetch()).skipped, 'quota-exceeded');
+    assert.equal(cache.schedulePrefetch().skipped, 'quota-exceeded');
+    assert.equal(downloads, 1);
+    assert.equal(trace.puts.length, 2);
+    assert.equal(trace.deletes.length, 1);
+    // Quota only disables writes/misses; existing disk hits remain usable.
+    assert.equal((await cache.resolveDetailed(manifest[1].url)).source, 'idb');
+    await cache.clear();
+    assert.equal(cache.stats().quotaExceeded, false);
+    assert.equal(cache.stats().quotaEvictedCount, 0);
+});
+
+test('empty cache quota failure performs one put, no deletion and no retry loop', async (t) => {
+    const manifest = makeTestManifest(2);
+    const idb = createFakeIndexedDB();
+    const trace = injectPutFailures(idb, [Object.assign(new Error('full'), { name: 'QuotaExceededError' })]);
+    const env = makeFakeGlobal({ indexedDB: idb, fetchImpl: async () => makeBlobResponse('x') });
+    const cache = createSurvivalBgCache(env.globalObj, { manifest });
+    t.after(() => cache.destroy());
+    assert.equal(await cache.resolve(manifest[0].url), '');
+    assert.equal(await cache.resolve(manifest[1].url), '');
+    assert.equal(trace.puts.length, 1);
+    assert.equal(trace.deletes.length, 0);
+    assert.equal(cache.stats().quotaExceeded, true);
+    assert.equal(cache.stats().quotaEvictedCount, 0);
+});
+
+test('quota eviction protects displayed blobs, pending hydration and the incoming entry', async (t) => {
+    const manifest = makeTestManifest(4);
+    const idb = createFakeIndexedDB();
+    const displayed = cacheRow(manifest[0], 100, 1);
+    const hydrating = cacheRow(manifest[1], 100, 2);
+    const unused = cacheRow(manifest[2], 100, 3);
+    await seedIdbEntry(idb, displayed);
+    await seedIdbEntry(idb, unused);
+    // 已有同键但无有效 blob 的记录也不能成为配额驱逐对象。
+    const incoming = { ...cacheRow(manifest[3], 100, 0), blob: null };
+    await seedIdbEntry(idb, incoming);
+    const started = deferred();
+    const gate = deferred();
+    const env = makeFakeGlobal({ indexedDB: idb, fetchImpl: async (url) => {
+        if (url === manifest[1].url) { started.resolve(); return gate.promise; }
+        return makeBlobResponse('x'.repeat(40));
+    } });
+    // 不让读取更新的内存时间掩盖保护逻辑：显示中/待 hydrate 的条目仍是最老两个。
+    const cache = createSurvivalBgCache(env.globalObj, { manifest, now: () => 0 });
+    t.after(() => cache.destroy());
+    const img = env.doc.createElement('img');
+    img.src = manifest[0].url;
+    img.setAttribute(SURVIVAL_BG_SRC_ATTR, manifest[0].url);
+    await cache.hydrateImage(img);
+    const displayedUrl = img.src;
+    const pendingImg = env.doc.createElement('img');
+    pendingImg.src = manifest[1].url;
+    pendingImg.setAttribute(SURVIVAL_BG_SRC_ATTR, manifest[1].url);
+    const pending = cache.hydrateImage(pendingImg);
+    await started.promise;
+    // Simulate another connection committing the pending key while hydration is waiting on fetch.
+    await seedIdbEntry(idb, hydrating);
+    idb.controls.failNextWrite = { store: SURVIVAL_BG_CACHE_STORE, message: 'full' };
+    const result = await cache.resolveDetailed(manifest[3].url);
+    assert.equal(result.ok, true);
+    const keys = await readIdbKeys(idb);
+    assert.ok(keys.includes(displayed.key));
+    assert.ok(keys.includes(hydrating.key));
+    assert.ok(!keys.includes(unused.key));
+    assert.ok(keys.includes(buildSurvivalBgCacheKey(manifest[3].file, manifest[3].hash)));
+    assert.equal(img.src, displayedUrl);
+    assert.deepEqual(env.revokedBlobs, []);
+    assert.equal(cache.stats().quotaEvictedCount, 1);
+    gate.resolve(makeBlobResponse('x'.repeat(40)));
+    assert.equal((await pending).ok, true);
+});
+
+test('quota eviction respects the eight-entry cap and 25 percent headroom without partial destructive eviction', async (t) => {
+    for (const incomingBytes of [64, 65]) {
+        await t.test(`incoming=${incomingBytes}`, async () => {
+            const manifest = Array.from({ length: 11 }, (_, i) => ({
+                file: `bg-${i}.webp`, hash: `hash${i}`, bytes: 10,
+                url: `https://cdn.example.test/survival-bg/bg-${i}.webp`,
+            }));
+            const idb = createFakeIndexedDB();
+            for (let i = 0; i < 10; i += 1) await seedIdbEntry(idb, cacheRow(manifest[i], 10, i + 1));
+            const trace = injectPutFailures(idb, [Object.assign(new Error('full'), { name: 'QuotaExceededError' })]);
+            const env = makeFakeGlobal({ indexedDB: idb, fetchImpl: async () => makeBlobResponse('x'.repeat(incomingBytes)) });
+            const cache = createSurvivalBgCache(env.globalObj, { manifest });
+            t.after(() => cache.destroy());
+            const result = await cache.resolveDetailed(manifest[10].url);
+            assert.equal(result.ok, incomingBytes === 64);
+            assert.equal(trace.deletes.length, incomingBytes === 64 ? 8 : 0);
+            assert.equal(trace.puts.length, incomingBytes === 64 ? 2 : 1);
+            assert.equal(cache.stats().quotaExceeded, incomingBytes !== 64);
+        });
+    }
+});
+
+test('non-quota storage and logic failures never trigger quota eviction or retry', async (t) => {
+    for (const error of [Object.assign(new Error('read only'), { name: 'ReadOnlyError' }), new RangeError('logic bug')]) {
+        await t.test(error.name, async () => {
+            const manifest = makeTestManifest(2);
+            const idb = createFakeIndexedDB();
+            const row = cacheRow(manifest[0]);
+            await seedIdbEntry(idb, row);
+            const trace = injectPutFailures(idb, [error]);
+            const env = makeFakeGlobal({ indexedDB: idb, fetchImpl: async () => makeBlobResponse('x') });
+            const cache = createSurvivalBgCache(env.globalObj, { manifest });
+            t.after(() => cache.destroy());
+            if (error.name === 'RangeError') await assert.rejects(() => cache.resolve(manifest[1].url), /logic bug/);
+            else assert.equal(await cache.resolve(manifest[1].url), '');
+            assert.equal(trace.puts.length, 1);
+            assert.deepEqual(trace.deletes, []);
+            assert.deepEqual(await readIdbKeys(idb), [row.key]);
+            assert.equal(cache.stats().quotaExceeded, false);
+        });
+    }
+});
+
+test('internal budget eviction also preserves all exposed blob entries', async (t) => {
+    const manifest = makeTestManifest(3);
+    const env = makeFakeGlobal({ fetchImpl: async () => makeBlobResponse('x'.repeat(45)) });
+    const cache = createSurvivalBgCache(env.globalObj, { manifest, maxBytes: 100 });
+    t.after(() => cache.destroy());
+    assert.ok((await cache.resolve(manifest[0].url)).startsWith('blob:'));
+    assert.ok((await cache.resolve(manifest[1].url)).startsWith('blob:'));
+    assert.equal(await cache.resolve(manifest[2].url), '');
+    const usage = await cache.getUsage();
+    assert.equal(usage.count, 2);
+    assert.equal(usage.bytes, 90);
+    assert.equal(cache.stats().quotaExceeded, false);
+});
+
+
+test('quota recovery sees budget victims restored by the failed write transaction rollback', async (t) => {
+    const manifest = makeTestManifest(3);
+    const idb = createFakeIndexedDB();
+    const rows = [cacheRow(manifest[0], 45, 1), cacheRow(manifest[1], 45, 2)];
+    for (const row of rows) await seedIdbEntry(idb, row);
+    const trace = injectPutFailures(idb, [Object.assign(new Error('full'), { name: 'QuotaExceededError' })]);
+    const env = makeFakeGlobal({ indexedDB: idb, fetchImpl: async () => makeBlobResponse('x'.repeat(40)) });
+    const cache = createSurvivalBgCache(env.globalObj, { manifest, maxBytes: 100 });
+    t.after(() => cache.destroy());
+    assert.ok((await cache.resolve(manifest[2].url)).startsWith('blob:'));
+    assert.equal(trace.puts.length, 2);
+    assert.deepEqual(trace.deletes.map((item) => item.key), [rows[0].key, rows[0].key, rows[1].key]);
+    assert.equal(trace.deletes[0].id, trace.puts[0].id, 'first budget deletion rolls back with failed put');
+    assert.equal(cache.stats().quotaEvictedCount, 2, 'only committed quota deletions are counted');
+    assert.equal((await cache.getUsage()).bytes, 40);
+});
+
+
+test('quota eviction transaction failure rolls back deletion and falls back without a retry', async (t) => {
+    const manifest = makeTestManifest(2);
+    const idb = createFakeIndexedDB();
+    const row = cacheRow(manifest[0]);
+    await seedIdbEntry(idb, row);
+    const trace = injectPutFailures(idb, [Object.assign(new Error('full'), { name: 'QuotaExceededError' })], {
+        beforeDelete() { idb.controls.failNextWrite = { store: SURVIVAL_BG_CACHE_STORE, message: 'delete blocked' }; },
+    });
+    const env = makeFakeGlobal({ indexedDB: idb, fetchImpl: async () => makeBlobResponse('x'.repeat(40)) });
+    const cache = createSurvivalBgCache(env.globalObj, { manifest });
+    t.after(() => cache.destroy());
+    assert.equal(await cache.resolve(manifest[1].url), '');
+    assert.equal(cache.stats().quotaExceeded, true);
+    assert.equal(cache.stats().quotaEvictedCount, 0);
+    assert.deepEqual(await readIdbKeys(idb), [row.key]);
+    assert.equal(trace.puts.length, 1);
+    assert.equal(trace.deletes.length, 1);
 });

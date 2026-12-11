@@ -12,6 +12,10 @@ export const SURVIVAL_BG_CACHE_STORE = 'entries';
 export const SURVIVAL_BG_SRC_ATTR = 'data-survival-bg-src';
 export const SURVIVAL_BG_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 
+// 配额恢复最多驱逐 8 条（31 张清单约四分之一），避免一次失败清空缓存；额外留 25% 给记录/索引开销。
+const QUOTA_EVICTION_MAX_ENTRIES = 8;
+const QUOTA_EVICTION_HEADROOM_RATIO = 1.25;
+
 const SURVIVAL_BG_FILE_RE = /(?:^|\/)survival-bg\/([^/?#]+\.webp)(?:[?#]|$)/i;
 const STORAGE_ERROR_NAMES = new Set([
     'QuotaExceededError',
@@ -138,6 +142,7 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
     const blobUrls = new Set();
     const lastAccessAt = new Map(); // cacheKey -> timestamp
     const inFlight = new Map(); // cacheKey -> { priority, promise, cancelQueued }
+    const resolvingKeys = new Map(); // cacheKey -> pending resolve count (含 IDB 读取/hydrate)
     const pauseWaiters = new Set();
 
     let destroyed = false;
@@ -145,6 +150,7 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
     let idbMissingLogged = false;
     let idbOpened = false;
     let quotaExceeded = false;
+    let quotaEvictedCount = 0;
     let highPriorityPending = 0;
     let prefetchPromise = null;
     let idleHandle = null;
@@ -293,8 +299,106 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
         }
     }
 
+    function rowBytes(row) {
+        return Math.max(0, Number(row?.bytes) || 0);
+    }
+
+    function lruCandidates(rows, incomingKey) {
+        return rows.filter((row) => row && row.key !== incomingKey
+            && !inFlight.has(row.key) && !resolvingKeys.has(row.key) && !memoryBlobs.has(row.key))
+            .sort((a, b) => {
+                const ta = Math.max(Number(a.lastUsedAt) || Number(a.updatedAt) || 0, lastAccessAt.get(a.key) || 0);
+                const tb = Math.max(Number(b.lastUsedAt) || Number(b.updatedAt) || 0, lastAccessAt.get(b.key) || 0);
+                return ta - tb;
+            });
+    }
+
+    async function writeBlobOnce(entry, blob, incomingBytes, ts) {
+        const evictedKeys = [];
+        let fitsBudget = true;
+        await conn.transact(
+            SURVIVAL_BG_CACHE_STORE,
+            'readwrite',
+            (tx) => {
+                const store = tx.objectStore(SURVIVAL_BG_CACHE_STORE);
+                const req = store.getAll();
+                req.onsuccess = () => {
+                    const rows = Array.isArray(req.result) ? req.result : [];
+                    let totalBytes = incomingBytes + rows.reduce((sum, row) => sum + (row?.key === entry.key ? 0 : rowBytes(row)), 0);
+                    const victims = [];
+                    for (const row of lruCandidates(rows, entry.key)) {
+                        if (totalBytes <= maxBytes) break;
+                        victims.push(row);
+                        totalBytes -= rowBytes(row);
+                    }
+                    // 使用中的条目不可删；空间不足时不提交任何部分驱逐。
+                    if (totalBytes > maxBytes) {
+                        fitsBudget = false;
+                        return;
+                    }
+                    for (const row of victims) {
+                        store.delete(row.key);
+                        evictedKeys.push(row.key);
+                    }
+                    store.put({
+                        key: entry.key,
+                        file: entry.file,
+                        hash: entry.hash,
+                        bytes: incomingBytes,
+                        blob,
+                        updatedAt: ts,
+                        lastUsedAt: ts,
+                    });
+                };
+            },
+            { signal: masterController?.signal },
+        );
+        if (!fitsBudget) return { ok: false, reason: 'over-budget', quotaExceeded: false };
+        for (const key of evictedKeys) lastAccessAt.delete(key);
+        lastAccessAt.set(entry.key, ts);
+        return { ok: true, evictedKeys, quotaExceeded: false };
+    }
+
+    async function evictForQuota(entry, incomingBytes) {
+        const evictedKeys = [];
+        const targetBytes = Math.ceil(incomingBytes * QUOTA_EVICTION_HEADROOM_RATIO);
+        // 必须独立提交删除：失败写事务中的删除会随配额错误一起回滚。
+        await conn.transact(
+            SURVIVAL_BG_CACHE_STORE,
+            'readwrite',
+            (tx) => {
+                const store = tx.objectStore(SURVIVAL_BG_CACHE_STORE);
+                const req = store.getAll();
+                req.onsuccess = () => {
+                    if (quotaExceeded) return;
+                    const rows = Array.isArray(req.result) ? req.result : [];
+                    const victims = [];
+                    let freedBytes = 0;
+                    for (const row of lruCandidates(rows, entry.key)) {
+                        if (freedBytes >= targetBytes || victims.length >= QUOTA_EVICTION_MAX_ENTRIES) break;
+                        if (rowBytes(row) <= 0) continue;
+                        victims.push(row);
+                        freedBytes += rowBytes(row);
+                    }
+                    if (freedBytes < targetBytes) return;
+                    for (const row of victims) {
+                        store.delete(row.key);
+                        evictedKeys.push(row.key);
+                    }
+                };
+            },
+            { signal: masterController?.signal },
+        );
+        for (const key of evictedKeys) lastAccessAt.delete(key);
+        quotaEvictedCount += evictedKeys.length;
+        debugLog('idb-quota-evicted', `${entry.key}: ${evictedKeys.length} entries`);
+        return evictedKeys.length;
+    }
+
     async function idbPutBlob(entry, blob) {
+        if (quotaExceeded) return { ok: false, reason: 'quota-exceeded', quotaExceeded: true };
         if (!await ensureIdbReady()) return { ok: false, reason: 'idb-unavailable', quotaExceeded: false };
+        if (quotaExceeded) return { ok: false, reason: 'quota-exceeded', quotaExceeded: true };
         const incomingBytes = Number.isFinite(Number(blob?.size)) && Number(blob.size) > 0
             ? Number(blob.size)
             : entry.bytes;
@@ -304,51 +408,22 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
         }
         const ts = now();
         try {
-            const evictedKeys = [];
-            await conn.transact(
-                SURVIVAL_BG_CACHE_STORE,
-                'readwrite',
-                (tx) => {
-                    const store = tx.objectStore(SURVIVAL_BG_CACHE_STORE);
-                    const req = store.getAll();
-                    req.onsuccess = () => {
-                        const rows = Array.isArray(req.result) ? req.result : [];
-                        const others = rows
-                            .filter((row) => row && row.key !== entry.key)
-                            .sort((a, b) => {
-                                const ta = Math.max(Number(a.lastUsedAt) || Number(a.updatedAt) || 0, lastAccessAt.get(a.key) || 0);
-                                const tb = Math.max(Number(b.lastUsedAt) || Number(b.updatedAt) || 0, lastAccessAt.get(b.key) || 0);
-                                return ta - tb;
-                            });
-                        let totalBytes = incomingBytes + others.reduce((sum, row) => sum + Math.max(0, Number(row.bytes) || 0), 0);
-                        while (totalBytes > maxBytes && others.length > 0) {
-                            const victim = others.shift();
-                            if (!victim) break;
-                            store.delete(victim.key);
-                            evictedKeys.push(victim.key);
-                            totalBytes -= Math.max(0, Number(victim.bytes) || 0);
-                        }
-                        store.put({
-                            key: entry.key,
-                            file: entry.file,
-                            hash: entry.hash,
-                            bytes: incomingBytes,
-                            blob,
-                            updatedAt: ts,
-                            lastUsedAt: ts,
-                        });
-                    };
-                    return () => evictedKeys;
-                },
-                { signal: masterController?.signal },
-            );
-            for (const evicted of evictedKeys) lastAccessAt.delete(evicted);
-            lastAccessAt.set(entry.key, ts);
-            return { ok: true, evictedKeys, quotaExceeded: false };
+            return await writeBlobOnce(entry, blob, incomingBytes, ts);
         } catch (error) {
             if (!isRecoverableStorageError(error)) throw error;
             if (isQuotaExceededError(error)) {
+                try {
+                    if (!quotaExceeded && await evictForQuota(entry, incomingBytes) > 0 && !quotaExceeded) {
+                        const result = await writeBlobOnce(entry, blob, incomingBytes, ts);
+                        if (result.ok) return result;
+                    }
+                } catch (retryError) {
+                    if (!isRecoverableStorageError(retryError)) throw retryError;
+                    if (FATAL_IDB_ERROR_NAMES.has(retryError?.name)) idbUnavailable = true;
+                    debugLog('idb-quota-retry-fallback', entry.key, retryError);
+                }
                 quotaExceeded = true;
+                cancelScheduledPrefetch();
                 debugLog('idb-write-fallback', `${entry.key} (quota-exceeded)`, error);
                 return { ok: false, reason: 'quota-exceeded', quotaExceeded: true };
             }
@@ -471,7 +546,19 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
         return hit;
     }
 
-    async function resolveDetailed(url, { priority = 'high' } = {}) {
+    async function resolveDetailed(url, opts = {}) {
+        const key = resolveEntry(url)?.key;
+        if (key) resolvingKeys.set(key, (resolvingKeys.get(key) || 0) + 1);
+        try {
+            return await resolveEntryDetailed(url, opts);
+        } finally {
+            const remaining = (resolvingKeys.get(key) || 0) - 1;
+            if (remaining > 0) resolvingKeys.set(key, remaining);
+            else resolvingKeys.delete(key);
+        }
+    }
+
+    async function resolveEntryDetailed(url, { priority = 'high' } = {}) {
         if (destroyed) return { ok: false, url: '', source: 'destroyed', key: '' };
         const entry = resolveEntry(url);
         if (!entry) return { ok: false, url: '', source: 'unmanaged', key: '' };
@@ -493,6 +580,8 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
             if (blobUrl) return { ok: true, url: blobUrl, source: 'idb', key: entry.key };
             return { ok: false, url: '', source: 'fallback', key: entry.key };
         }
+
+        if (quotaExceeded) return { ok: false, url: '', source: 'quota-exceeded', key: entry.key };
 
         if (!fetchImpl) {
             return { ok: false, url: '', source: 'no-fetch', key: entry.key };
@@ -805,6 +894,8 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
             bytes: 0,
             maxBytes,
             memoryBlobCount: memoryBlobs.size,
+            quotaExceeded,
+            quotaEvictedCount,
             entries: [],
             idbUnavailable,
         };
@@ -832,6 +923,8 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
                 bytes,
                 maxBytes,
                 memoryBlobCount: memoryBlobs.size,
+                quotaExceeded,
+                quotaEvictedCount,
                 entries,
                 idbUnavailable: false,
             };
@@ -860,6 +953,7 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
         const revokedCount = revokeAllBlobUrls();
         lastAccessAt.clear();
         quotaExceeded = false;
+        quotaEvictedCount = 0;
         if (destroyed || !await ensureIdbReady()) {
             return { ok: !destroyed && !idbUnavailable, revokedCount, clearedIdb: false };
         }
@@ -897,6 +991,7 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
         revokeAllBlobUrls();
         lastAccessAt.clear();
         inFlight.clear();
+        resolvingKeys.clear();
         if (conn) void conn.close().catch(() => {});
         return { ok: true };
     }
@@ -925,6 +1020,7 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
             highPriorityPending,
             maxBytes,
             quotaExceeded,
+            quotaEvictedCount,
             idbUnavailable,
             destroyed,
             queue: bgQueue.stats(),
