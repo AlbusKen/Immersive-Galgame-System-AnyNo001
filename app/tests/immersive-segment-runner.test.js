@@ -876,3 +876,22 @@ test('immersive-segment-runner: clearRecord / abort({ discard: true }) during pr
     const eventsAfterAbandon = events.slice(eventsBeforeAbandon);
     assert.equal(eventsAfterAbandon.some((e) => e.startsWith('segment-ready:') || e.startsWith('failed:')), false, '晚到结果不得触发 segment-ready 或 failed 通知');
 });
+
+test('immersive-segment-runner: clearing expedition propagates storage failure and retains lock until persisted removal', async (t) => {
+    const storage = createMemStorage();
+    const runner = createImmersiveSegmentRunner({ storage, sessionId: 'p7-clear',
+        submitSegment: async () => ({ ok: true, body: '尚在探索。' }) });
+    await runner.start('expedition', 'exp_clear');
+    const before = runner.getState('exp_clear');
+    const write = t.mock.method(storage, 'setItem', () => { throw new Error('p7-clear-quota'); });
+    const failed = runner.clearRecord('exp_clear');
+    assert.equal(failed.ok, false);
+    assert.match(failed.error.message, /p7-clear-quota/);
+    assert.deepEqual(runner.getState('exp_clear'), before);
+    assert.equal(runner.isProtagonistLocked(), true);
+    write.mock.restore();
+    assert.equal(runner.clearRecord('exp_clear').ok, true);
+    const reloaded = createImmersiveSegmentRunner({ storage, sessionId: 'p7-clear' });
+    assert.equal(reloaded.isProtagonistLocked(), false);
+    assert.equal(reloaded.getState('exp_clear'), null);
+});

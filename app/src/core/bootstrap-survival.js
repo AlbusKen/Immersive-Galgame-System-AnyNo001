@@ -1381,7 +1381,7 @@ export function bootstrapIGS(options = {}) {
     const segmentRunner = options.segmentRunner || createImmersiveSegmentRunner({
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
-        submitSegment: async ({ kind, id, segmentIndex, maxSegments, isFinalSegment, playerText, turnPrompts, markerId, signal }) => {
+        submitSegment: async ({ kind, id, segmentIndex, maxSegments, isFinalSegment, playerText, turnPrompts, markerId, signal, record }) => {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api || typeof api.submitZeroLayerConcurrent !== 'function') {
@@ -1395,10 +1395,14 @@ export function bootstrapIGS(options = {}) {
                 const exp = view.preview.expeditions.byId[id];
                 const squadMembers = exp.squad.map((memberId) => view.preview.survivors.byId[memberId]);
                 const dest = getAvailableDestinations(view.preview, view.config).find((d) => d.id === exp.destId);
-                const payload = segmentIndex === 1
+                const payload = segmentIndex === 1 && record.meta.departure === true
                     ? { playerText: buildLedExpeditionDepartPrompt({ expedition: exp, squadMembers, dest, camp: view.preview.camp, clock: view.preview.clock, state: view.preview }), turnPrompts: [] }
                     : buildLedExpeditionCommandPrompt({ expedition: exp, squadMembers, dest, commandText: playerText, camp: view.preview.camp, clock: view.preview.clock, state: view.preview });
                 playerText = payload.playerText;
+                if (segmentIndex === 1 && record.meta.departure === true) {
+                    recordMemoryRecallSnapshot({ at: Date.now(), mode: 'expedition', source: 'expedition-depart',
+                        queryText: exp.destName, entries: [], promptBlock: playerText, diagnostics: [] });
+                }
                 turnPrompts = [...payload.turnPrompts, ...(turnPrompts || []), {
                     id: 'igs-survival-expedition-segment', position: 'system', role: 'system',
                     content: `${formatExpeditionScopedBrief(view.preview, exp, view.config)}\n当前第 ${segmentIndex}/${maxSegments} 段。${isFinalSegment
@@ -1527,17 +1531,19 @@ export function bootstrapIGS(options = {}) {
             catch { return {}; }
         },
         onCombatSettled: async (reportOp, summary) => {
+            if (summary?.ledgerError) campPanel.showToast(summary.ledgerError, 'bad');
             const expedition = segmentRunner.listActive().find((record) => record.kind === 'expedition' && record.phase === SEGMENT_PHASES.VIEWING);
-            if (expedition && summary.kind === 'expedition' && !summary.ledgerError) {
-                void handleImmersiveSegmentAction(expedition.id, { kind: 'custom', text: `combat-report\n${JSON.stringify(reportOp)}` });
+            if (expedition && summary.kind === 'expedition' && reportOp.reportId) {
+                const text = `combat-report\n${JSON.stringify(reportOp)}`;
+                if (!expedition.segments.some((segment) => segment.playerText === text)
+                    && expedition.retrySnapshot?.playerText !== text) {
+                    void handleImmersiveSegmentAction(expedition.id, { kind: 'custom', text });
+                }
                 return;
             }
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
             try { await expeditionPanel?.refresh?.(); } catch { /* ignore */ }
             try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
-            if (summary?.ledgerError) {
-                try { campPanel?.showToast?.(summary.ledgerError, 'bad'); } catch { /* ignore */ }
-            }
         },
     });
     async function openLocalCombatForEncounter(encounter, kind = 'expedition') {
@@ -1628,7 +1634,6 @@ export function bootstrapIGS(options = {}) {
             autoStart: encounter?.autoStart === true,
         });
     }
-    const expeditionRuntimeById = new Map(); // expId -> { expId, status: 'submitting'|'ready'|'failed', error, reason, lastPayload, updatedAt }
     function getExpeditionRuntime(expId) {
         if (!expId) return null;
         const segment = segmentRunner.getState(expId);
@@ -1637,18 +1642,7 @@ export function bootstrapIGS(options = {}) {
             status: [SEGMENT_PHASES.GENERATING, SEGMENT_PHASES.PROCESSING].includes(segment.phase) ? 'submitting' : (segment.phase === SEGMENT_PHASES.FAILED ? 'failed' : 'ready'),
             error: segment.lastError?.message || '',
         };
-        const rec = expeditionRuntimeById.get(String(expId));
-        return rec ? { ...rec, lastPayload: rec.lastPayload ? { ...rec.lastPayload } : null } : null;
-    }
-    function setExpeditionRuntime(expId, patch) {
-        if (!expId) return;
-        const key = String(expId);
-        if (!patch) {
-            expeditionRuntimeById.delete(key);
-            return;
-        }
-        const prev = expeditionRuntimeById.get(key) || { expId: key };
-        expeditionRuntimeById.set(key, { ...prev, ...patch, expId: key, updatedAt: Date.now() });
+        return null;
     }
 
     async function fallbackSettleExpedition(expId) {
@@ -1667,7 +1661,6 @@ export function bootstrapIGS(options = {}) {
             summary: '按本地探索保底结算并安全返营。',
         }, { source: 'expedition-fallback-settle' });
         if (!enq || enq.ok === false) return enq || { ok: false, reason: 'fallback-settle-failed' };
-        setExpeditionRuntime(key, null);
         await campPanel?.refresh?.().catch(() => {});
         await expeditionPanel?.refresh?.().catch(() => {});
         void survivalIgsHud?.refresh?.().catch(() => {});
@@ -1678,10 +1671,6 @@ export function bootstrapIGS(options = {}) {
     async function retryBackgroundExpeditionTurn(expId) {
         const key = String(expId || '').trim();
         if (segmentRunner.getState(key)) return retryImmersiveCampEvent(key);
-        const rt = getExpeditionRuntime(key);
-        if (rt?.lastPayload) {
-            return submitBackgroundExpeditionTurn(rt.lastPayload);
-        }
         const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? await publicApi.replayCampWithDrafts()
             : null;
@@ -1694,7 +1683,7 @@ export function bootstrapIGS(options = {}) {
         });
     }
 
-    async function submitBackgroundExpeditionTurn({ expId, playerText, title = '探险推进', brief = '', turnPrompts = null } = {}) {
+    async function submitBackgroundExpeditionTurn({ expId, playerText, turnPrompts = null, departure = false } = {}) {
         const rec = segmentRunner.getState(expId);
         if (rec) return handleImmersiveSegmentAction(expId, { kind: 'custom', text: playerText });
         const view = await publicApi.replayCampWithDrafts({ force: true });
@@ -1702,7 +1691,7 @@ export function bootstrapIGS(options = {}) {
         const exp = view.preview.expeditions.byId[expId];
         const run = segmentRunner.start('expedition', expId, {
             pregenerate: true, title: `探险 · ${exp.destName}`, badgeLabel: '亲征探险',
-            playerText, turnPrompts: turnPrompts || [], meta: { kind: 'expedition', destName: exp.destName },
+            playerText, turnPrompts: turnPrompts || [], meta: { kind: 'expedition', destName: exp.destName, departure },
         });
         await campPanel.refresh();
         void expeditionPanel.refresh();
@@ -4986,7 +4975,6 @@ export function bootstrapIGS(options = {}) {
         close(offLogicalSource);
         close(detachZeroLayerInputTransform);
         close(() => pendingNativePackedBatches.clear());
-        close(() => expeditionRuntimeById.clear());
         close(() => survivalCombatHost.destroy?.());
         close(() => survivalIgsHud.destroy?.());
         close(() => protagonistCreator.destroy?.());

@@ -1964,9 +1964,13 @@ test('FX4-E1: B1 force-resolution followed by a committed late tag never settles
     } finally { await igs.shutdown(); dom.window.close(); }
 });
 
-async function createP7Harness() {
+async function createP7Harness({ legacy = false } = {}) {
     const { dom, win } = createFakeReaderDom();
-    const api = createMockHost();
+    const legacyOps = formatTurnBlock({ batchId: 'b_p7_legacy', ops: [
+        { v: 1, op: 'expedition-depart', expId: 'exp_legacy', leader: 'lead', squad: ['lead'], destId: 'ruined-gas' },
+    ] });
+    const api = createMockHost({ extraTurns: legacy ? [{ turnId: 't-2', parentTurnId: 't-1', ordinal: 2,
+        input: legacyOps.block, body: '已抵达仓库后门。[surv:time|+2段|搜寻仓库]' }] : [] });
     win.AutoCardUpdaterAPI = api;
     const logicalSource = createLogicalChatSource(() => api);
     await logicalSource.read();
@@ -1979,10 +1983,10 @@ async function createP7Harness() {
         startupDelayMs: 60000, eventPregenDelayMs: 60000 });
     const tick = () => new Promise((resolve) => setTimeout(resolve, 60));
     await igs.expeditionPanel.open();
-    const departure = igs.expeditionPanel.dispatchExpedition('ruined-gas');
+    const departure = legacy ? null : igs.expeditionPanel.dispatchExpedition('ruined-gas');
     await tick();
     const rec = igs.segmentRunner.listActive().find((record) => record.kind === 'expedition');
-    return { dom, win, api, store, igs, tick, departure, id: rec.id,
+    return { dom, win, api, store, igs, tick, departure, id: legacy ? 'exp_legacy' : rec.id,
         async ready(body = '探索现场。[surv:event-choices|探险决断|探险|advance::继续搜索::检查仓库|settle::撤离返营::带队撤回::小队返营]') {
             api.concurrentCalls.at(-1).resolve(body);
             await tick();
@@ -2113,5 +2117,140 @@ test('P7-6: return persistence failure retains protagonist lock and recovery doc
         assert.deepEqual(h.igs.segmentRunner.getState(h.id), before, 'runner persistence failure rolls back the complete expedition record');
         assert.equal(h.igs.segmentRunner.isProtagonistLocked(), true);
         assert.ok(h.win.document.querySelector('[data-sh-action="abandon-event"]'));
+    } finally { await h.close(); }
+});
+
+for (const phase of ['generating', 'segment-ready']) test(`P7-B1: quick return clears ${phase} runner, discards late generation and stays unlocked after reload`, async () => {
+    const h = await createP7Harness();
+    try {
+        if (phase === 'segment-ready') { await h.ready(); await h.departure; }
+        await h.igs.campPanel.open({ tab: 'expedition', allowLocked: true });
+        h.win.document.querySelector('[data-guide-action="skip"]')?.click();
+        await h.igs.campPanel.open({ tab: 'expedition', allowLocked: true });
+        let view = await h.igs.replayCampWithDrafts();
+        const nodes = view.preview.expeditions.byId[h.id].nodes;
+        for (let i = 0; i < nodes.length; i += 1) {
+            const step = h.win.document.querySelector(`[data-camp-action="exp-quick-step"][data-exp-id="${h.id}"]`);
+            assert.ok(step, `quick step ${i + 1} is available`);
+            step.click(); await h.tick();
+        }
+        view = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(view.preview.expeditions.byId[h.id].status, 'returned');
+        assert.equal(h.igs.segmentRunner.getState(h.id), null);
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), false);
+        if (phase === 'generating') {
+            assert.equal(h.api.concurrentCalls[0].opts.signal.aborted, true);
+            await h.ready('迟到的出发剧情。');
+            assert.equal((await h.departure).discarded, true);
+        }
+        assert.equal(h.igs.segmentRunner.load().ok, true);
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), false);
+        const reloaded = await h.igs.replayCampWithDrafts({ force: true });
+        assert.deepEqual(reloaded.preview.camp.resources, view.preview.camp.resources);
+        assert.deepEqual(reloaded.preview.expeditions.byId[h.id].collectedLoot, view.preview.expeditions.byId[h.id].collectedLoot);
+        assert.equal(reloaded.pendingOps.filter((op) => op.op === 'expedition-return').length, 0);
+        assert.equal(reloaded.pendingOps.filter((op) => op.op === 'expedition-quick-step').length, nodes.length);
+        assert.equal(h.api.commitCalls.length, 0);
+    } finally { await h.close(); }
+});
+
+test('P7-B2: first legacy active expedition continuation preserves command and elapsed history without departure prompt', async () => {
+    const h = await createP7Harness({ legacy: true });
+    try {
+        assert.equal(h.igs.segmentRunner.getState(h.id), null);
+        const result = await h.igs.submitReaderInput('沿仓库后门追踪脚印，不再集结');
+        assert.equal(result.routed, 'expedition-command');
+        await h.tick();
+        const sent = h.api.concurrentCalls[0];
+        assert.equal(sent.inputText, '沿仓库后门追踪脚印，不再集结');
+        const prompts = sent.opts.turnPrompts.map((prompt) => prompt.content).join('\n');
+        assert.match(prompts, /指挥推进/);
+        assert.match(prompts, /已离营.*12/);
+        assert.doesNotMatch(sent.inputText + prompts, /主角带队探险 · 出发|从「.*」出发|本轮只写小队抵达/);
+        assert.equal(h.igs.segmentRunner.getState(h.id).maxSegments, 10);
+        await h.ready();
+    } finally { await h.close(); }
+});
+
+test('P7-recovery: real expedition opening generation failure retries explicitly then retreats without duplicate return', async () => {
+    const h = await createP7Harness();
+    try {
+        h.api.concurrentCalls[0].fail('p7-opening-timeout');
+        assert.equal((await h.departure).ok, false);
+        assert.equal(h.igs.getExpeditionRuntime(h.id).status, 'failed');
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 1);
+        const retry = h.igs.retryBackgroundExpeditionTurn(h.id);
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 2);
+        assert.match(h.api.concurrentCalls[1].inputText, /主角带队探险 · 出发/);
+        const retreat = await h.igs.fallbackSettleExpedition(h.id);
+        assert.equal(retreat.ok, true);
+        assert.equal(h.api.concurrentCalls[1].opts.signal.aborted, true);
+        await h.ready();
+        assert.equal((await retry).discarded, true);
+        const view = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(view.preview.expeditions.byId[h.id].status, 'retreated');
+        assert.equal(view.pendingOps.filter((op) => op.op === 'expedition-return').length, 1);
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), false);
+        h.igs.segmentRunner.load();
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), false);
+    } finally { await h.close(); }
+});
+
+for (const failure of ['reject', 'throw']) test(`P7-B3: ${failure} loot ledger still hands saved report off once across repeated finish and runner reload`, async (t) => {
+    const h = await createP7Harness();
+    try {
+        await h.ready(); await h.departure;
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        const ledger = h.igs.combatServices.getLedger();
+        assert.ok(ledger);
+        const heroState = await ledger.effectiveState({ includePendingRewards: true });
+        assert.equal(heroState.ok, true);
+        const hero = [...heroState.characters.values()].find((character) => character.kind === 'deck-character');
+        assert.ok(hero);
+        let writes = 0;
+        t.mock.method(ledger, 'append', async () => {
+            writes += 1;
+            if (failure === 'throw') throw new Error('p7-ledger-throw');
+            return { ok: false, rejected: [{ id: 'p7-loot', reason: 'p7-ledger-reject' }] };
+        });
+        const notices = [];
+        t.mock.method(h.igs.campPanel, 'showToast', (message) => notices.push(message));
+        const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: `p7-ledger-${failure}`,
+            enemyName: '弱化游荡尸', enemyThreat: 6, defenseBonus: 20, heroLedgerView: hero,
+            playerSurvivor: { id: 'lead', name: '林野', abilities: { str: 18, dex: 16, con: 18, int: 14, wis: 14, cha: 12 }, wounds: [] } });
+        assert.equal(opened.session.start().ok, true);
+        assert.equal(opened.session.autoPlay().ok, true);
+        assert.equal(opened.session.state().battle.outcome, 'victory');
+        const finished = await opened.session.finish({ allowIncompleteFlip: true });
+        assert.equal(finished.ok, true);
+        assert.equal(finished.ledgerOk, false);
+        assert.match(finished.ledgerError, new RegExp(`p7-ledger-${failure}`));
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 2);
+        assert.match(h.api.concurrentCalls[1].inputText, new RegExp(finished.reportOp.reportId));
+        assert.ok(notices.some((message) => message.includes(`p7-ledger-${failure}`)));
+        await opened.session.finish({ allowIncompleteFlip: true });
+        assert.equal(writes, 1);
+        h.api.concurrentCalls[1].fail('p7-report-generation-interrupted');
+        await h.tick();
+        assert.equal(h.igs.segmentRunner.load().ok, true);
+        assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'failed');
+        const retry = h.igs.retryBackgroundExpeditionTurn(h.id);
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 3);
+        assert.match(h.api.concurrentCalls[2].inputText, new RegExp(finished.reportOp.reportId));
+        await h.ready();
+        assert.equal((await retry).ok, true);
+        const record = h.igs.segmentRunner.getState(h.id);
+        assert.equal(record.segmentIndex, 2);
+        assert.equal(h.igs.segmentRunner.load().ok, true);
+        await opened.session.finish({ allowIncompleteFlip: true });
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 3);
+        const view = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report' && op.reportId === finished.reportOp.reportId).length, 1);
+        assert.equal(writes, 1);
     } finally { await h.close(); }
 });

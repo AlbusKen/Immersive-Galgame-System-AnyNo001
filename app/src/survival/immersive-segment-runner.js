@@ -1691,8 +1691,13 @@ export function createImmersiveSegmentRunner({
             abort(entityId, { discard: true });
         }
         if (!records[entityId]) return { ok: false, reason: 'record-not-found' };
+        const record = records[entityId];
         delete records[entityId];
-        persistCurrent(scope.scopeKey);
+        const persisted = persistCurrent(scope.scopeKey);
+        if (!persisted.ok) {
+            records[entityId] = record;
+            return { ok: false, reason: 'storage-write-error', error: persisted.error };
+        }
         notify('cleared', null, scope.scopeKey);
         return { ok: true, id: entityId };
     }

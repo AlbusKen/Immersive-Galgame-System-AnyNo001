@@ -519,7 +519,7 @@ export function createSurvivalCombatHost({
                     } catch { /* ignore */ }
                 }
                 if (typeof onCombatSettled === 'function') {
-                    try { await onCombatSettled(reportOp, summary); } catch { /* ignore */ }
+                    await onCombatSettled(reportOp, summary);
                 }
                 return { ok: true };
             },

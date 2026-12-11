@@ -141,7 +141,7 @@ export function createExpeditionPanel({
         const enqueued = await draftsStore.enqueueOp(lastView.scope, op, { source: 'expedition-panel' });
         if (!enqueued.ok) return enqueued;
         await refresh();
-        const run = onSubmitBackgroundExpeditionTurn({ expId, playerText: `整装出发前往「${dest.name}」展开实地探索。` });
+        const run = onSubmitBackgroundExpeditionTurn({ expId, departure: true });
         await refresh();
         const result = await run;
         await refresh();

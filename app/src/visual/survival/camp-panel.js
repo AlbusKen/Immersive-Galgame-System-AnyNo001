@@ -38,7 +38,6 @@ import {
 import { getCornerstoneDefs, hasCornerstone, listActiveOrders } from '../../survival/camp-orders.js';
 import { deriveNpcBehaviorProfile, getEventBehaviorSpec } from '../../survival/camp-npc-autonomy.js';
 import {
-    buildLedExpeditionDepartPrompt,
     getAvailableDestinations,
     getUnlockedRegionRings,
     resolveDestinationById,
@@ -4860,7 +4859,14 @@ export function createCampPanel({
             if (res?.ok !== false) {
                 const afterExp = lastView?.preview?.expeditions?.byId?.[expId] || null;
                 const stepRes = afterExp?.lastQuickStepResult || null;
-                if (stepRes?.completed || afterExp?.status === 'returned') {
+                if (afterExp?.status === 'returned') {
+                    if (segmentRunner?.getState(expId)) {
+                        const cleared = segmentRunner.clearRecord(expId);
+                        if (!cleared.ok) {
+                            showToast(cleared.error?.message || cleared.reason, 'bad');
+                            return cleared;
+                        }
+                    }
                     const lootText = formatLootText(stepRes?.totalCollectedLoot || afterExp?.collectedLoot);
                     lastQuickCompletedExp = {
                         expId,
@@ -5031,49 +5037,7 @@ export function createCampPanel({
 
             // 4. 若主角带队：留在据点页面，后台异步触发酒馆零层生成 + 正常填表；生成完毕后自动点亮「小队需要指挥」
             if (mode === 'led') {
-                const expObj = lastView?.preview?.expeditions?.byId?.[expId] || { expId, destId, destName, squad, mode: 'led' };
-                const actualSquadIds = Array.from(new Set((Array.isArray(expObj.squad) && expObj.squad.length ? expObj.squad : squad).filter(Boolean)));
-                const squadMembers = actualSquadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });
-                const squadNames = squadMembers.map((s) => s.name || s.id).filter(Boolean);
-                // 严格上下文隔离：仅召回与本次探险目的地或随行队员直接相关的过往经历，绝不混入留守营地无关琐事
-                const expRecalled = recallChroniclesForNpc({
-                    mode: 'expedition',
-                    queryText: `${destName} ${dest?.description || ''}`.trim(),
-                    locationHint: destName,
-                    state: preview,
-                    config: lastView?.config || null,
-                    stateChronicles: preview.chronicles || [],
-                    acuTableData: readSafeAcuTables(),
-                    allowedEntityNames: [...squadNames, destName],
-                    limit: 4,
-                });
-                try {
-                    onRecordMemoryRecall?.({
-                        at: Date.now(),
-                        mode: 'expedition',
-                        queryText: destName,
-                        source: 'expedition-depart',
-                        entries: expRecalled.entries,
-                        promptBlock: expRecalled.promptBlock,
-                        diagnostics: expRecalled.diagnostics,
-                    });
-                } catch { /* ignore */ }
-                const promptText = buildLedExpeditionDepartPrompt({
-                    expedition: { ...expObj, squad: actualSquadIds },
-                    squadMembers,
-                    dest,
-                    camp: preview.camp,
-                    clock: preview.clock,
-                    state: preview,
-                    recalledChroniclesPrompt: expRecalled.promptBlock,
-                });
-                const runBgTurn = typeof onSubmitBackgroundExpeditionTurn === 'function'
-                    ? onSubmitBackgroundExpeditionTurn({ expId, playerText: promptText, title: `探险 · ${destName}` })
-                    : (turnComposer && typeof turnComposer.submitTurnQueued === 'function'
-                        ? turnComposer.submitTurnQueued({ playerText: promptText, priority: 'foreground', concurrent: true, idleWaitMs: 180000 })
-                        : (turnComposer && typeof turnComposer.submitTurn === 'function'
-                            ? turnComposer.submitTurn({ playerText: promptText })
-                            : Promise.resolve({ ok: false, reason: 'composer-unavailable' })));
+                const runBgTurn = onSubmitBackgroundExpeditionTurn({ expId, departure: true });
                 void Promise.resolve(runBgTurn).then(async (turnRes) => {
                     if (destroyed) return;
                     if (turnRes && turnRes.ok) {
