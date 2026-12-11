@@ -1971,8 +1971,10 @@ async function createP7Harness() {
     const logicalSource = createLogicalChatSource(() => api);
     await logicalSource.read();
     const store = createDraftsStore({ indexedDB: null });
+    const config = getConfig();
+    config.destinations.find((dest) => dest.id === 'ruined-gas').enemyPool = [];
     const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
-        draftsStore: store, logicalSource, survivalConfig: getConfig(),
+        draftsStore: store, logicalSource, survivalConfig: config,
         autoAttachExplorationPill: false, autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
         startupDelayMs: 60000, eventPregenDelayMs: 60000 });
     const tick = () => new Promise((resolve) => setTimeout(resolve, 60));
@@ -2050,11 +2052,16 @@ test('P7-4: combat report is the player action for next expedition segment', asy
         await h.igs.openImmersiveCampEvent('continue', h.id);
         await h.igs.survivalIgsHud.refresh();
         assert.ok(h.win.document.querySelector('[data-sh-action="start-story-combat"]'));
-        const report = { v: 1, op: 'combat-report', combatId: 'p7-combat', reportId: 'p7-report', outcome: 'victory', loot: {}, wounds: [] };
-        const next = h.igs.submitBackgroundExpeditionTurn({ expId: h.id, playerText: `combat-report\n${JSON.stringify(report)}` });
+        h.win.document.querySelector('[data-sh-action="start-story-combat"]').click();
         await h.tick();
-        assert.match(h.api.concurrentCalls[1].inputText, /combat-report.*p7-report/s);
-        await h.ready(); await next;
+        assert.equal(h.igs.survivalCombatHost.getState().open, true);
+        const settled = await h.igs.survivalCombatHost.getSession().abandon();
+        assert.equal(settled.ok, true);
+        await h.tick();
+        assert.match(h.api.concurrentCalls[1].inputText, /combat-report/);
+        const view = await h.igs.replayCampWithDrafts();
+        assert.ok((await h.store.load(view.scope)).draft.items.some((item) => item.op.op === 'combat-report'));
+        await h.ready();
         assert.equal(h.igs.segmentRunner.getState(h.id).segmentIndex, 2);
     } finally { await h.close(); }
 });

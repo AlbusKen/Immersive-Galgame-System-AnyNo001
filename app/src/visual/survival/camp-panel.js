@@ -4142,10 +4142,8 @@ export function createCampPanel({
             const linkedEventId = target.getAttribute('data-event-id') || getEngagedCampEventRecord()?.id || null;
             const busyLock = getProtagonistBusyLock(lastView?.preview);
             const isSameLockedEvent = Boolean(
-                busyLock
-                && busyLock.kind === 'immersive-event'
-                && linkedEventId
-                && busyLock.eventId === linkedEventId,
+                linkedEventId && (busyLock?.eventId === linkedEventId
+                    || segmentRunner?.getProtagonistLockInfo()?.id === linkedEventId),
             );
             if (busyLock && !isSameLockedEvent) {
                 showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');

@@ -1528,7 +1528,7 @@ export function bootstrapIGS(options = {}) {
         },
         onCombatSettled: async (reportOp, summary) => {
             const expedition = segmentRunner.listActive().find((record) => record.kind === 'expedition' && record.phase === SEGMENT_PHASES.VIEWING);
-            if (expedition && !summary?.ledgerError) {
+            if (expedition && summary.kind === 'expedition' && !summary.ledgerError) {
                 void handleImmersiveSegmentAction(expedition.id, { kind: 'custom', text: `combat-report\n${JSON.stringify(reportOp)}` });
                 return;
             }

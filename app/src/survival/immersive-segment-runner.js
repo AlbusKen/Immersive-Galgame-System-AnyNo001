@@ -1383,6 +1383,7 @@ export function createImmersiveSegmentRunner({
                     record: structuredClone(rec),
                 };
             }
+            const before = rec.kind === 'expedition' ? structuredClone(rec) : null;
             const ts = nowMs();
             const resolution = {
                 mode: 'preset-settle',
@@ -1404,7 +1405,11 @@ export function createImmersiveSegmentRunner({
             rec.retrySnapshot = null;
             rec.forceResolveRequired = false;
             rec.updatedAt = ts;
-            persistCurrent(scope.scopeKey);
+            const persisted = persistCurrent(scope.scopeKey);
+            if (before && !persisted.ok) {
+                Object.assign(rec, before);
+                return { ok: false, reason: 'storage-write-error', error: persisted.error };
+            }
             notify('resolved', rec, scope.scopeKey);
             return {
                 ok: true,

@@ -217,7 +217,7 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         assert.ok(!host.submittedInputs[0].includes('在营同伴'), 'expedition <surv-turn> brief must NOT leak stay-at-camp NPCs');
         assert.ok(!host.submittedInputs[0].includes('[未处理事件]'), 'expedition <surv-turn> brief must NOT leak camp events');
         assert.ok(!host.submittedInputs[0].includes('[相关纪要召回'), 'expedition prompt must NOT inject unrelated camp chronicles');
-        const cmdBtn = panel.querySelector('[data-camp-action="command-expedition"]');
+        const cmdBtn = panel.querySelector('[data-camp-action="open-immersive-event"][data-mode="continue"]');
         assert.ok(
             cmdBtn && cmdBtn.textContent.includes('继续观看'),
             'after generation finishes, camp HUD shows 小队需要指挥 or 剧情遭遇',
@@ -254,7 +254,7 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         assert.equal(host.submittedInputs.length, 2, 'command submits turn to SillyTavern + table-fill');
         assert.ok(host.submittedInputs[1].includes('共 1 人'), 'expedition follow-up command must preserve exact count (共 1 人)');
         assert.ok(!host.submittedInputs[1].includes('在营同伴'), 'expedition follow-up command <surv-turn> brief must stay isolated from camp');
-        const cmdBtn2 = panel.querySelector('[data-camp-action="command-expedition"]');
+        const cmdBtn2 = panel.querySelector('[data-camp-action="open-immersive-event"][data-mode="continue"]');
         assert.ok(
             cmdBtn2 && cmdBtn2.textContent.includes('继续观看'),
             'still exploring -> 小队需要指挥 or 剧情遭遇 lights up again',
