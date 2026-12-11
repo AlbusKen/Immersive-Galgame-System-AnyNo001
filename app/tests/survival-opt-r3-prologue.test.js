@@ -319,6 +319,8 @@ test('R3-Prologue-4: opening-regex.html removes 3 camp preset cards and stays sy
     const html = fs.readFileSync(htmlPath, 'utf8');
     const card = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
 
+    assert.equal(card.data.extensions.zero_layer, true, '本卡必须保持零层模式');
+    assert.equal(card.data.extensions.regex_scripts.length, 1, '只打包欢迎页面正则');
     // 1) opening-regex.html 已移除 #scenarioGrid 与 3 张固定营地选择卡，改为开放式废土序章
     assert.equal(html.includes('id="scenarioGrid"'), false, 'opening-regex.html must not contain #scenarioGrid');
     assert.equal(/data-scenario\s*=\s*"(?:shelter|caravan|ruin_outpost)"/.test(html), false, 'opening-regex.html must remove the 3 camp preset cards');
@@ -327,16 +329,17 @@ test('R3-Prologue-4: opening-regex.html removes 3 camp preset cards and stays sy
     assert.equal(html.includes('无预设固定营地'), false, 'opening-regex.html must remove 无预设固定营地 manual tag');
     assert.ok(html.includes('id="difficultyGrid"'), 'difficulty selector must remain');
     assert.ok(html.includes('id="startBtn"'), 'start button must remain');
-    assert.ok(html.includes("scenario: 'open_wasteland'"), 'start button must launch openProtagonistCreator with open_wasteland');
+    assert.ok(html.includes("scenario: 'open_wasteland'"), 'legacy CDN fallback must launch openProtagonistCreator with open_wasteland');
 
-    // 2) 末日求生卡.json 中 regex_scripts[0] 与 opening-regex.html 严格同步，且 base64 模板/预设资产无损
+    // 2) 模板继续内嵌；剧情预设由用户配置，卡片不得捆绑或替换其占位符。
     const replaceStr = card?.data?.extensions?.regex_scripts?.[0]?.replaceString || '';
     assert.ok(replaceStr.startsWith('```html\n') && replaceStr.endsWith('\n```'), 'replaceString must keep ```html wrapper');
 
     const tplMatch = replaceStr.match(/const EMBEDDED_TEMPLATE_BASE64 = "([^"]+)";/);
     const presetMatch = replaceStr.match(/const EMBEDDED_PRESET_BASE64 = "([^"]+)";/);
     assert.ok(tplMatch && tplMatch[1].length > 1000 && tplMatch[1] !== '{{TEMPLATE_BASE64}}', 'EMBEDDED_TEMPLATE_BASE64 must be preserved intact');
-    assert.ok(presetMatch && presetMatch[1].length > 1000 && presetMatch[1] !== '{{PRESET_BASE64}}', 'EMBEDDED_PRESET_BASE64 must be preserved intact');
+    assert.equal(presetMatch?.[1], '{{PRESET_BASE64}}', '剧情预设必须保持未捆绑占位符');
+    assert.equal(Object.hasOwn(card.data.extensions, 'plotPreset'), false);
 
     const innerHtml = replaceStr.replace(/^```html\n/, '').replace(/\n```$/, '');
     const normalizedJsonHtml = innerHtml

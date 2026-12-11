@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { JSDOM } from 'jsdom';
 
 import {
     DIPLOMACY_TIER_LABELS,
@@ -231,6 +232,39 @@ test('M4-13: welcome card HTML and 末日求生卡.json use 星脉数据库 III 
         assert.ok(content.includes('星脉数据库 III → API'), `${label} must reference 星脉数据库 III → API`);
         assert.ok(content.includes('未检测到零层数据库'), `${label} must include missing zero-layer DB guidance`);
         assert.ok(content.includes('已检测到数据库但主 LLM 生成失败（请检查 API 连接与模型名称）'), `${label} must distinguish 502/LLM failure when DB exists`);
+        assert.ok(content.includes('await igs.openWelcome()'), `${label} must prefer the fullscreen welcome API`);
+        assert.ok(content.includes('await igs.openProtagonistCreator({'), `${label} must preserve the old CDN creator path`);
+        assert.equal(/caravan|ruin_outpost/.test(content), false, `${label} must remove unused scene layers`);
+    }
+    const bg = fs.readFileSync(new URL('../assets/survival-bg/bg-cold-night-shelter.webp', import.meta.url));
+    const embeddedBg = html.match(/data-bg="shelter"\] \{ background-image: url\("data:image\/webp;base64,([^"]+)"/);
+    assert.ok(embeddedBg, 'single shelter background must remain embedded for the iframe');
+    assert.deepEqual(Buffer.from(embeddedBg[1], 'base64'), bg, 'welcome card must use the cold-night shelter image');
+});
+
+test('M4-13 DOM: 欢迎卡优先 openWelcome，旧 CDN 运行时回退捏脸并保留难度', async (t) => {
+    const html = fs.readFileSync('E:/xiangmu/奶龙王一键制卡/output/末日求生卡/frontend/opening-regex.html', 'utf8');
+    for (const modern of [true, false]) {
+        await t.test(modern ? '全屏欢迎层 API' : '旧版 creator API', async () => {
+            const calls = [];
+            const dom = new JSDOM(html, {
+                url: 'http://localhost/', runScripts: 'dangerously',
+                beforeParse(win) {
+                    win.AutoCardUpdaterAPI = { zeroLayer: { getSnapshot: async () => ({ ok: true, value: { status: 'published', turns: [] } }) } };
+                    win.IGS = { openProtagonistCreator: async (opts) => calls.push(['creator', { ...opts }]) };
+                    if (modern) win.IGS.openWelcome = async () => calls.push(['welcome']);
+                },
+            });
+            try {
+                dom.window.document.querySelector('[data-difficulty="hard"]').click();
+                dom.window.document.getElementById('startBtn').click();
+                await new Promise((resolve) => setImmediate(resolve));
+                assert.deepEqual(calls, modern ? [['welcome']] : [['creator', { scenario: 'open_wasteland', difficulty: 'hard' }]]);
+                assert.equal(dom.window.document.getElementById('startBtn').disabled, false);
+            } finally {
+                dom.window.close();
+            }
+        });
     }
 });
 

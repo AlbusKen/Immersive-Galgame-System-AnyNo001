@@ -55,6 +55,7 @@ import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } fro
 import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
 import { createExpeditionPanel } from '../visual/survival/expedition-panel.js';
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
+import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
 import { createSurvivalIgsHud, deriveActiveSystemQuest } from '../visual/survival/survival-igs-hud.js';
 import { createSurvivalCombatHost } from '../visual/survival/survival-combat-host.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
@@ -2892,6 +2893,11 @@ export function bootstrapIGS(options = {}) {
             return { ok: true, pending: true };
         },
     });
+    const welcomePanel = createSurvivalWelcomePanel({
+        global: globalObject,
+        protagonistCreator,
+        survivalBgCache,
+    });
     const survivalIgsHud = options.survivalIgsHud || createSurvivalIgsHud({
         global: globalObject,
         logicalSource,
@@ -3675,6 +3681,7 @@ export function bootstrapIGS(options = {}) {
     publicApi.submitReaderInput = submitReaderNativeInput;
     publicApi.protagonistCreator = protagonistCreator;
     publicApi.openProtagonistCreator = (opts = {}) => protagonistCreator.open(opts);
+    publicApi.openWelcome = () => welcomePanel.open();
     publicApi.survivalIgsHud = survivalIgsHud;
     publicApi.survivalCombatHost = survivalCombatHost;
     publicApi.localCombatModal = survivalCombatHost;
@@ -3822,6 +3829,22 @@ export function bootstrapIGS(options = {}) {
     let autoEnterRetryTimer = null;
     let embeddedDockTimer = null;
     const attemptedAutoHealKeys = new Set();
+    let welcomeChatEpoch = 0;
+    let welcomeChecked = false;
+
+    function maybeAutoOpenWelcome() {
+        if (state.destroyed || welcomeChecked) return;
+        const epoch = welcomeChatEpoch;
+        void Promise.resolve().then(async () => {
+            if (state.destroyed || epoch !== welcomeChatEpoch) return;
+            const view = await publicApi.replayCampWithDrafts();
+            if (state.destroyed || epoch !== welcomeChatEpoch) return;
+            if (view.ok) welcomeChecked = true;
+            welcomePanel.autoOpen(view, Boolean(pendingProtagonist || protagonistCreator.getState?.().open));
+        }).catch((error) => {
+            console.error('[IGS Survival] welcome replay failed:', error);
+        });
+    }
 
     function resolveZeroLayerCarrierFloor(doc) {
         if (!doc || typeof doc.querySelector !== 'function') return null;
@@ -4002,19 +4025,22 @@ export function bootstrapIGS(options = {}) {
                 }
                 lastObservedTurnCount = count;
                 maybeAutoEnterSurvivalIgs(snap);
+                maybeAutoOpenWelcome();
             }
         }
     });
     const probeInitialSnapshotAndAutoEnter = (attempt = 0) => {
         if (state.destroyed) return;
+        const epoch = welcomeChatEpoch;
         ensureZeroLayerInputTransformRegistered();
         void logicalSource.read().then((snap) => {
-            if (state.destroyed) return;
+            if (state.destroyed || epoch !== welcomeChatEpoch) return;
             if (snap && snap.ok === true) {
                 if (snap.status === 'recovery-required') maybeAutoHealRecovery(snap);
                 if (Array.isArray(snap.turns)) {
                     lastObservedTurnCount = snap.turns.length;
                     maybeAutoEnterSurvivalIgs(snap);
+                    maybeAutoOpenWelcome();
                 }
                 void campPanel.refresh?.().catch(() => {});
                 void survivalIgsHud.refresh?.().catch(() => {});
@@ -4868,6 +4894,9 @@ export function bootstrapIGS(options = {}) {
         const onChatChanged = () => {
             if (state.destroyed) return;
             clearChatChangedTimer();
+            welcomeChatEpoch += 1;
+            welcomeChecked = false;
+            welcomePanel.unmount();
             clearAutoEnterRetry();
             if (embeddedDockTimer) { clearTimer(embeddedDockTimer); embeddedDockTimer = null; }
             autoEnteredScopeKey = null;
@@ -4989,6 +5018,7 @@ export function bootstrapIGS(options = {}) {
         close(() => survivalCombatHost.destroy?.());
         close(() => survivalIgsHud.destroy?.());
         close(() => protagonistCreator.destroy?.());
+        close(() => welcomePanel.destroy());
         close(() => {
             if (globalObject && globalObject.__IGS_SURVIVAL_SPRITE_RESOLVE__ === survivalSpriteResolverFn) {
                 delete globalObject.__IGS_SURVIVAL_SPRITE_RESOLVE__;
