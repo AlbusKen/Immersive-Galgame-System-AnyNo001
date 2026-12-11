@@ -1,0 +1,332 @@
+TAP version 13
+# Subtest: 清单共 24 个情绪，大笑并入开心，新增五个
+ok 1 - 清单共 24 个情绪，大笑并入开心，新增五个
+  ---
+  duration_ms: 0.8713
+  type: 'test'
+  ...
+# Subtest: 情绪匹配：情绪名、近义词、id，不中的名字返回 null
+ok 2 - 情绪匹配：情绪名、近义词、id，不中的名字返回 null
+  ---
+  duration_ms: 7.6784
+  type: 'test'
+  ...
+# Subtest: 挑图：自带的 catalog 时优先 persona 相符，否则按 seed 稳定挑一张
+ok 3 - 挑图：自带的 catalog 时优先 persona 相符，否则按 seed 稳定挑一张
+  ---
+  duration_ms: 0.4057
+  type: 'test'
+  ...
+# Subtest: 设置默认值与规范化
+ok 4 - 设置默认值与规范化
+  ---
+  duration_ms: 3.3826
+  type: 'test'
+  ...
+# Subtest: 剥离：标签在所有默认出口都看不到，含全角写法与回帖内嵌
+ok 5 - 剥离：标签在所有默认出口都看不到，含全角写法与回帖内嵌
+  ---
+  duration_ms: 0.7441
+  type: 'test'
+  ...
+# Subtest: 台词里内嵌的标签挪到指令后面，不再提前收口
+ok 6 - 台词里内嵌的标签挪到指令后面，不再提前收口
+  ---
+  duration_ms: 0.5865
+  type: 'test'
+  ...
+# Subtest: 归属：台词后同行、单独成行算上一个说话人，心里话与开头无说话人丢弃，不认识的情绪静默丢弃
+ok 7 - 归属：台词后同行、单独成行算上一个说话人，心里话与开头无说话人丢弃，不认识的情绪静默丢弃
+  ---
+  duration_ms: 1.6162
+  type: 'test'
+  ...
+# Subtest: 论坛回帖正则允许内嵌表情包：带 1 个、2 个、以及与 | 字段组合都不截断
+ok 8 - 论坛回帖正则允许内嵌表情包：带 1 个、2 个、以及与 | 字段组合都不截断
+  ---
+  duration_ms: 0.5119
+  type: 'test'
+  ...
+# Subtest: 渲染 HTML：认识的出真实图片（加载失败才用占位 SVG），不认识的丢弃，文本里的标签被替换
+ok 9 - 渲染 HTML：认识的出真实图片（加载失败才用占位 SVG），不认识的丢弃，文本里的标签被替换
+  ---
+  duration_ms: 65.8343
+  type: 'test'
+  ...
+# Subtest: 提示词：只在线上聊天或论坛开着且开关开着时出现，两种都开时清单只写一次
+ok 10 - 提示词：只在线上聊天或论坛开着且开关开着时出现，两种都开时清单只写一次
+  ---
+  duration_ms: 5.6027
+  type: 'test'
+  ...
+# Subtest: chatReader：文字气泡后同组连发无底色的图片气泡，头像只一个；样式用变量
+ok 11 - chatReader：文字气泡后同组连发无底色的图片气泡，头像只一个；样式用变量
+  ---
+  duration_ms: 19.101
+  type: 'test'
+  ...
+# Subtest: 停用的图不会被挑中；某情绪的图全部停用时等同名字不中
+ok 12 - 停用的图不会被挑中；某情绪的图全部停用时等同名字不中
+  ---
+  duration_ms: 0.3855
+  type: 'test'
+  ...
+# Subtest: 表情包子页：按套组、情绪分组，未分类单列；停用与改过的图带标记，不写署名
+ok 13 - 表情包子页：按套组、情绪分组，未分类单列；停用与改过的图带标记，不写署名
+  ---
+  duration_ms: 10.4714
+  type: 'test'
+  ...
+# Subtest: 表情包子页已登记为设置页，设置搜索搜得到，聊天与论坛设置里有进入按钮
+ok 14 - 表情包子页已登记为设置页，设置搜索搜得到，聊天与论坛设置里有进入按钮
+  ---
+  duration_ms: 3.7082
+  type: 'test'
+  ...
+# Subtest: 只有表情没有文字的台词：不出垃圾页，标签改写成带说话人，聊天里表情归该说话人
+ok 15 - 只有表情没有文字的台词：不出垃圾页，标签改写成带说话人，聊天里表情归该说话人
+  ---
+  duration_ms: 35.0727
+  type: 'test'
+  ...
+# Subtest: 聊天右侧（User 一侧）的表情包同样无底色无内边距无尾巴
+ok 16 - 聊天右侧（User 一侧）的表情包同样无底色无内边距无尾巴
+  ---
+  duration_ms: 8.0991
+  type: 'test'
+  ...
+# Subtest: 正式素材：数据与图片文件一一对应，AC娘原样保留（PNG、原始宽高）
+ok 17 - 正式素材：数据与图片文件一一对应，AC娘原样保留（PNG、原始宽高）
+  ---
+  duration_ms: 36.7097
+  type: 'test'
+  ...
+# Subtest: 未分类（没有情绪的图）：用情绪名、近义词、id 都挑不到
+ok 18 - 未分类（没有情绪的图）：用情绪名、近义词、id 都挑不到
+  ---
+  duration_ms: 18.9287
+  type: 'test'
+  ...
+# Subtest: AC娘套组：21 个情绪有图，困、晚安、抱抱没有；没有图的情绪不显示，也不退回呆猫八条
+ok 19 - AC娘套组：21 个情绪有图，困、晚安、抱抱没有；没有图的情绪不显示，也不退回呆猫八条
+  ---
+  duration_ms: 0.4315
+  type: 'test'
+  ...
+# Subtest: persona 优先：人物性格相符的图优先；性格未知或没有相符的图时按种子稳定挑
+ok 20 - persona 优先：人物性格相符的图优先；性格未知或没有相符的图时按种子稳定挑
+  ---
+  duration_ms: 0.6927
+  type: 'test'
+  ...
+# Subtest: 描述匹配：标签内容可以是画面描述；低分静默丢弃；未分类的图可被描述命中；结果稳定
+ok 21 - 描述匹配：标签内容可以是画面描述；低分静默丢弃；未分类的图可被描述命中；结果稳定
+  ---
+  duration_ms: 30.9408
+  type: 'test'
+  ...
+# Subtest: 提示词：补一句画面描述写法；可用清单只列有图的情绪，AC娘不列没有图的
+ok 22 - 提示词：补一句画面描述写法；可用清单只列有图的情绪，AC娘不列没有图的
+  ---
+  duration_ms: 2.8989
+  type: 'test'
+  ...
+# Subtest: 线上聊天固定呆猫八条（即使设置里选了 AC娘），并按说话人 persona 挑图
+ok 23 - 线上聊天固定呆猫八条（即使设置里选了 AC娘），并按说话人 persona 挑图
+  ---
+  duration_ms: 11.0241
+  type: 'test'
+  ...
+# Subtest: 论坛套组：默认呆猫八条另起一行；AC娘行内小图跟在文字里，缺情绪时不显示
+ok 24 - 论坛套组：默认呆猫八条另起一行；AC娘行内小图跟在文字里，缺情绪时不显示
+  ---
+  duration_ms: 62.2159
+  type: 'test'
+  ...
+# Subtest: AC娘样式：浅色直接叠加，深色只垫一小块变量底色；没有卡片、阴影、边框；按原尺寸，放大倍数是变量
+not ok 25 - AC娘样式：浅色直接叠加，深色只垫一小块变量底色；没有卡片、阴影、边框；按原尺寸，放大倍数是变量
+  ---
+  duration_ms: 0.804
+  type: 'test'
+  location: 'D:\\VS项目\\漫画预设\\integrations\\igs-wt-integ\\app\\tests\\stickers.test.js:462:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+
+    3 !== 2
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 2
+  actual: 3
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///D:/VS%E9%A1%B9%E7%9B%AE/%E6%BC%AB%E7%94%BB%E9%A2%84%E8%AE%BE/integrations/igs-wt-integ/app/tests/stickers.test.js:464:12)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: 用户自定义含义：改情绪、新情绪进提示词、改描述、恢复默认、失效键忽略
+ok 26 - 用户自定义含义：改情绪、新情绪进提示词、改描述、恢复默认、失效键忽略
+  ---
+  duration_ms: 28.4777
+  type: 'test'
+  ...
+# Subtest: overrides 规范化：只存差异，去重去括号，丢掉空条目与危险键
+ok 27 - overrides 规范化：只存差异，去重去括号，丢掉空条目与危险键
+  ---
+  duration_ms: 0.8715
+  type: 'test'
+  ...
+# Subtest: 论坛配色：classic 改名杏仁奶茶（id 不变），新增麦芽信笺排在其后，规范化与设置列表都认
+not ok 28 - 论坛配色：classic 改名杏仁奶茶（id 不变），新增麦芽信笺排在其后，规范化与设置列表都认
+  ---
+  duration_ms: 6.6204
+  type: 'test'
+  location: 'D:\\VS项目\\漫画预设\\integrations\\igs-wt-integ\\app\\tests\\stickers.test.js:550:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    The expression evaluated to a falsy value:
+
+      assert.ok(fields.includes('readerSettings.stickers.set') && fields.includes('NGA AC娘') && fields.includes('呆猫八条'))
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///D:/VS%E9%A1%B9%E7%9B%AE/%E6%BC%AB%E7%94%BB%E9%A2%84%E8%AE%BE/integrations/igs-wt-integ/app/tests/stickers.test.js:565:12)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: 呆猫八条大图带圆角（变量），AC娘行内小图不加；都没有底色阴影边框
+ok 29 - 呆猫八条大图带圆角（变量），AC娘行内小图不加；都没有底色阴影边框
+  ---
+  duration_ms: 0.157
+  type: 'test'
+  ...
+# Subtest: 1. 同义词槽与 BM25F：口语问“喝水的东西还漏水吗”能精准命中“储水装置渗漏”纪要
+ok 30 - 1. 同义词槽与 BM25F：口语问“喝水的东西还漏水吗”能精准命中“储水装置渗漏”纪要
+  ---
+  duration_ms: 6.6852
+  type: 'test'
+  ...
+# Subtest: 2. 显著度保底槽：25 条日常搬砖刷屏后，第 3 天的宿怨/冲突依然保底召回
+ok 31 - 2. 显著度保底槽：25 条日常搬砖刷屏后，第 3 天的宿怨/冲突依然保底召回
+  ---
+  duration_ms: 4.5639
+  type: 'test'
+  ...
+# Subtest: 3. 分层淘汰：写入 160 条纪要后总量 <= 140 且早期 milestone 一条不丢
+ok 32 - 3. 分层淘汰：写入 160 条纪要后总量 <= 140 且早期 milestone 一条不丢
+  ---
+  duration_ms: 1.9827
+  type: 'test'
+  ...
+# Subtest: 4. 近 2 轮上下文指代补全：本轮只问“那件事她好点了吗”也能拉出上轮提及的旧诊所伤员
+ok 33 - 4. 近 2 轮上下文指代补全：本轮只问“那件事她好点了吗”也能拉出上轮提及的旧诊所伤员
+  ---
+  duration_ms: 1.1019
+  type: 'test'
+  ...
+# Subtest: 5. 跨源融合 + ACU 天数解析 + 去重：老 ACU 第 2 天行不会白嫖满分新近度且重复项去重
+ok 34 - 5. 跨源融合 + ACU 天数解析 + 去重：老 ACU 第 2 天行不会白嫖满分新近度且重复项去重
+  ---
+  duration_ms: 0.9144
+  type: 'test'
+  ...
+# Subtest: 6. 主线降噪与探险严格隔离：主线无意义短句不塞垃圾，亲征不泄漏无关留守人员私聊
+ok 35 - 6. 主线降噪与探险严格隔离：主线无意义短句不塞垃圾，亲征不泄漏无关留守人员私聊
+  ---
+  duration_ms: 0.8948
+  type: 'test'
+  ...
+# Subtest: 7. NPC 私聊持久化、作用域隔离与近 2 轮对话摘要提取
+ok 36 - 7. NPC 私聊持久化、作用域隔离与近 2 轮对话摘要提取
+  ---
+  duration_ms: 1.2263
+  type: 'test'
+  ...
+# Subtest: 8. turnComposer onBeforeSubmit / onAfterSubmit 钩子在提交前后准确触发且不污染 playerText
+ok 37 - 8. turnComposer onBeforeSubmit / onAfterSubmit 钩子在提交前后准确触发且不污染 playerText
+  ---
+  duration_ms: 2.5033
+  type: 'test'
+  ...
+# Subtest: 9. 性能与规模压测：140 条纪要 + 20 条 ACU 混合检索在 30ms 内完成
+ok 38 - 9. 性能与规模压测：140 条纪要 + 20 条 ACU 混合检索在 30ms 内完成
+  ---
+  duration_ms: 20.701
+  type: 'test'
+  ...
+# Subtest: 10. 跨天同模板探险不误去重：第 3 天与第 7 天同地点遇险（后者老陶负伤）两条均完整保留并优先召回
+ok 39 - 10. 跨天同模板探险不误去重：第 3 天与第 7 天同地点遇险（后者老陶负伤）两条均完整保留并优先召回
+  ---
+  duration_ms: 0.6649
+  type: 'test'
+  ...
+# Subtest: 11. 主线极简无实体过渡句不因上轮长上下文过度穿透
+ok 40 - 11. 主线极简无实体过渡句不因上轮长上下文过度穿透
+  ---
+  duration_ms: 0.5491
+  type: 'test'
+  ...
+# Subtest: 12. 1-hop 正向 PMI 共现图谱间接因果召回与高频 Hub 抑制
+ok 41 - 12. 1-hop 正向 PMI 共现图谱间接因果召回与高频 Hub 抑制
+  ---
+  duration_ms: 1.4249
+  type: 'test'
+  ...
+# Subtest: 13. 选条阶段 MMR 多样性惩罚：防止跨天同质日常扎堆挤占全部槽位
+ok 42 - 13. 选条阶段 MMR 多样性惩罚：防止跨天同质日常扎堆挤占全部槽位
+  ---
+  duration_ms: 1.8577
+  type: 'test'
+  ...
+# Subtest: 14. 多路 RRF（k=24）融合：多通道共振候选项稳定胜出单一通道候选
+ok 43 - 14. 多路 RRF（k=24）融合：多通道共振候选项稳定胜出单一通道候选
+  ---
+  duration_ms: 0.3688
+  type: 'test'
+  ...
+# Subtest: 15. 0ms 时间回溯线索识别 + 平滑指数半衰期：回溯提问精准召回第 2 天早期源头事件
+ok 44 - 15. 0ms 时间回溯线索识别 + 平滑指数半衰期：回溯提问精准召回第 2 天早期源头事件
+  ---
+  duration_ms: 0.7503
+  type: 'test'
+  ...
+# Subtest: 16. 纯闲聊门控（Chitchat Gating）：无实体/概念/指代时近 2 轮权重降为 0.2 且不串味穿透
+ok 45 - 16. 纯闲聊门控（Chitchat Gating）：无实体/概念/指代时近 2 轮权重降为 0.2 且不串味穿透
+  ---
+  duration_ms: 0.4559
+  type: 'test'
+  ...
+# Subtest: 17. 语料与共现图谱指纹 LRU 缓存（容量 8）：命中、内容变更失效、可变引用隔离与容量淘汰
+ok 46 - 17. 语料与共现图谱指纹 LRU 缓存（容量 8）：命中、内容变更失效、可变引用隔离与容量淘汰
+  ---
+  duration_ms: 1.7189
+  type: 'test'
+  ...
+# Subtest: 18. 回归守卫：1-hop 图谱扩散绝不穿透 expedition 白名单，且 npc 锚点保底不受 MMR 退化
+ok 47 - 18. 回归守卫：1-hop 图谱扩散绝不穿透 expedition 白名单，且 npc 锚点保底不受 MMR 退化
+  ---
+  duration_ms: 1.438
+  type: 'test'
+  ...
+1..47
+# tests 47
+# suites 0
+# pass 45
+# fail 2
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 16923.7077

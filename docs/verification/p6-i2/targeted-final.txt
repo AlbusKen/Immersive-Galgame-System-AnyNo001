@@ -1,0 +1,458 @@
+TAP version 13
+# Subtest: replay.js: backward-compatible event-choices parsing (legacy formats default to settle, new formats parse advance/settle & aliases)
+ok 1 - replay.js: backward-compatible event-choices parsing (legacy formats default to settle, new formats parse advance/settle & aliases)
+  ---
+  duration_ms: 4.4384
+  type: 'test'
+  ...
+# Subtest: immersive-segment-runner: full multi-segment lifecycle (opening -> advance -> custom -> conclusion -> resolved) and protagonist lock
+ok 2 - immersive-segment-runner: full multi-segment lifecycle (opening -> advance -> custom -> conclusion -> resolved) and protagonist lock
+  ---
+  duration_ms: 3.2819
+  type: 'test'
+  ...
+# Subtest: immersive-segment-runner: settle option resolves immediately without triggering next generation
+ok 3 - immersive-segment-runner: settle option resolves immediately without triggering next generation
+  ---
+  duration_ms: 0.5364
+  type: 'test'
+  ...
+# Subtest: immersive-segment-runner: segment limits (camp-event=6, expedition=10), isFinalSegment flag, and force-resolve-pending when final segment omits resolution tag
+ok 4 - immersive-segment-runner: segment limits (camp-event=6, expedition=10), isFinalSegment flag, and force-resolve-pending when final segment omits resolution tag
+  ---
+  duration_ms: 9.0366
+  type: 'test'
+  ...
+# Subtest: immersive-segment-runner: failure never auto-resubmits; only explicit retry() resends same segment snapshot
+ok 5 - immersive-segment-runner: failure never auto-resubmits; only explicit retry() resends same segment snapshot
+  ---
+  duration_ms: 65.4346
+  type: 'test'
+  ...
+# Subtest: immersive-segment-runner: commit failure in openSegment preserves generated body without regenerating LLM
+ok 6 - immersive-segment-runner: commit failure in openSegment preserves generated body without regenerating LLM
+  ---
+  duration_ms: 0.5349
+  type: 'test'
+  ...
+# Subtest: immersive-segment-runner: sessionId|branchId isolation with new storage key and legacy key ignored
+ok 7 - immersive-segment-runner: sessionId|branchId isolation with new storage key and legacy key ignored
+  ---
+  duration_ms: 0.7074
+  type: 'test'
+  ...
+# Subtest: immersive-segment-runner: reload recovery (segment-ready opens directly; generating & processing without body become failed without auto-resubmit)
+ok 8 - immersive-segment-runner: reload recovery (segment-ready opens directly; generating & processing without body become failed without auto-resubmit)
+  ---
+  duration_ms: 32.0599
+  type: 'test'
+  ...
+# Subtest: immersive-segment-runner: corrupt JSON in storage surfaces structured diagnostic error and never silently overwrites
+ok 9 - immersive-segment-runner: corrupt JSON in storage surfaces structured diagnostic error and never silently overwrites
+  ---
+  duration_ms: 1.1759
+  type: 'test'
+  ...
+# Subtest: parseSegmentOutcome: prioritizes conclusion tag over choices with diagnostic and checks wrong kind tag
+ok 10 - parseSegmentOutcome: prioritizes conclusion tag over choices with diagnostic and checks wrong kind tag
+  ---
+  duration_ms: 0.5255
+  type: 'test'
+  ...
+# Subtest: immersive-segment-runner: clearRecord / abort({ discard: true }) during processing and generating discards late results without re-locking protagonist
+ok 11 - immersive-segment-runner: clearRecord / abort({ discard: true }) during processing and generating discards late results without re-locking protagonist
+  ---
+  duration_ms: 27.89
+  type: 'test'
+  ...
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS Survival] event opening pre-generated & staged: ev_d1_anomaly_2435 破旧收音机突然传出断续人声
+# Subtest: special event waits for generation to finish before closing camp and opening IGS (never pops up previous unrelated dialogue)
+ok 12 - special event waits for generation to finish before closing camp and opening IGS (never pops up previous unrelated dialogue)
+  ---
+  duration_ms: 1738.0042
+  type: 'test'
+  ...
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [csstree-match] BREAK after 15000 iterations
+# [csstree-match] BREAK after 15000 iterations
+# [csstree-match] BREAK after 15000 iterations
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: special event keeps camp open and never pops up stale IGS when generation fails
+ok 13 - special event keeps camp open and never pops up stale IGS when generation fails
+  ---
+  duration_ms: 1472.9064
+  type: 'test'
+  ...
+# Not implemented: Window's scrollTo() method
+# Subtest: zero-layer reader never triggers resumeReply recovery popup on host generation events or failed submit
+ok 14 - zero-layer reader never triggers resumeReply recovery popup on host generation events or failed submit
+  ---
+  duration_ms: 30026.9258
+  type: 'test'
+  ...
+# Subtest: manifest stays strictly in sync with app/assets/survival-bg/*.webp
+ok 15 - manifest stays strictly in sync with app/assets/survival-bg/*.webp
+  ---
+  duration_ms: 42.6875
+  type: 'test'
+  ...
+# Subtest: prefetch skips already cached same-hash entries, prunes stale hash entries, and does not create blob URLs eagerly
+ok 16 - prefetch skips already cached same-hash entries, prunes stale hash entries, and does not create blob URLs eagerly
+  ---
+  duration_ms: 58.531
+  type: 'test'
+  ...
+# Subtest: on-demand request jumps ahead with priority:high, pauses background queue until done, then resumes
+ok 17 - on-demand request jumps ahead with priority:high, pauses background queue until done, then resumes
+  ---
+  duration_ms: 124.6774
+  type: 'test'
+  ...
+# Subtest: prefetch is skipped when navigator.connection.saveData is true
+ok 18 - prefetch is skipped when navigator.connection.saveData is true
+  ---
+  duration_ms: 5.2699
+  type: 'test'
+  ...
+# Subtest: background prefetch pauses while page is hidden and resumes when visible again
+ok 19 - background prefetch pauses while page is hidden and resumes when visible again
+  ---
+  duration_ms: 111.7835
+  type: 'test'
+  ...
+# Subtest: CORS TypeError or opaque response falls back to original URL with console.debug, while logic errors are not swallowed
+ok 20 - CORS TypeError or opaque response falls back to original URL with console.debug, while logic errors are not swallowed
+  ---
+  duration_ms: 7.1773
+  type: 'test'
+  ...
+# Subtest: IDB unavailable or QuotaExceededError falls back cleanly without blanking image
+ok 21 - IDB unavailable or QuotaExceededError falls back cleanly without blanking image
+  ---
+  duration_ms: 13.8514
+  type: 'test'
+  ...
+# Subtest: destroy revokes all created blob URLs and aborts in-flight requests
+ok 22 - destroy revokes all created blob URLs and aborts in-flight requests
+  ---
+  duration_ms: 29.026
+  type: 'test'
+  ...
+# Subtest: hydrateImage enforces same-image verification, skips flicker when original already loaded, and swaps when matching
+ok 23 - hydrateImage enforces same-image verification, skips flicker when original already loaded, and swaps when matching
+  ---
+  duration_ms: 53.7656
+  type: 'test'
+  ...
+# Subtest: schedulePrefetch supports requestIdleCallback, setTimeout fallback, and cancellation on destroy
+ok 24 - schedulePrefetch supports requestIdleCallback, setTimeout fallback, and cancellation on destroy
+  ---
+  duration_ms: 93.005
+  type: 'test'
+  ...
+# Subtest: applyBackground and hydrateContainer enforce same-image verification across background layers and camp modal/card containers
+ok 25 - applyBackground and hydrateContainer enforce same-image verification across background layers and camp modal/card containers
+  ---
+  duration_ms: 59.827
+  type: 'test'
+  ...
+# Subtest: sync URL helpers remain unchanged and return original .webp URLs across all 4 asset categories
+ok 26 - sync URL helpers remain unchanged and return original .webp URLs across all 4 asset categories
+  ---
+  duration_ms: 4.4277
+  type: 'test'
+  ...
+# Subtest: QuotaExceededError stops background prefetch immediately and skips subsequent prefetch until clear()
+ok 27 - QuotaExceededError stops background prefetch immediately and skips subsequent prefetch until clear()
+  ---
+  duration_ms: 4.5193
+  type: 'test'
+  ...
+# Subtest: 32MB default capacity limit, LRU eviction under maxBytes, getUsage(), and clear()
+ok 28 - 32MB default capacity limit, LRU eviction under maxBytes, getUsage(), and clear()
+  ---
+  duration_ms: 8.2449
+  type: 'test'
+  ...
+# Subtest: window pagehide/unload aborts in-flight fetches and revokes all blob URLs
+ok 29 - window pagehide/unload aborts in-flight fetches and revokes all blob URLs
+  ---
+  duration_ms: 21.9691
+  type: 'test'
+  ...
+# Subtest: isRecoverableStorageError narrows fallback to storage errors only and rethrows generic DOMException or logic errors
+ok 30 - isRecoverableStorageError narrows fallback to storage errors only and rethrows generic DOMException or logic errors
+  ---
+  duration_ms: 16.5585
+  type: 'test'
+  ...
+# Subtest: hydrateImage writes to IDB without swapping already-loaded original img, but still swaps reused img holding another blob
+ok 31 - hydrateImage writes to IDB without swapping already-loaded original img, but still swaps reused img holding another blob
+  ---
+  duration_ms: 5.926
+  type: 'test'
+  ...
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS Survival] event opening pre-generated & staged: ev_p6_gate 东门铁网异响
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: P6-1 & P6-2: map event modal shows only 准备中/前往 (no choices/custom), commits prepared turn on 前往, and settle choice resolves locally with outcome modal
+ok 32 - P6-1 & P6-2: map event modal shows only 准备中/前往 (no choices/custom), commits prepared turn on 前往, and settle choice resolves locally with outcome modal
+  ---
+  duration_ms: 1740.9647
+  type: 'test'
+  ...
+# [IGS Survival] event opening pre-generated & staged: ev_p6_gate 东门铁网异响
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: P6-3 & P6-4: advance + custom action enter processing with HUD status, continue-watching marker, and conclusion 结束 button resolves with outcome modal
+ok 33 - P6-3 & P6-4: advance + custom action enter processing with HUD status, continue-watching marker, and conclusion 结束 button resolves with outcome modal
+  ---
+  duration_ms: 2536.1781
+  type: 'test'
+  ...
+# [IGS Survival] event opening pre-generated & staged: ev_p6_gate 东门铁网异响
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS Survival] event opening pre-generated & staged: ev_p6_gate 东门铁网异响
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: P6-5: failed (no auto-retry) and force-resolve-pending expose visible retry / forceResolve / abandon exits that unlock protagonist
+ok 34 - P6-5: failed (no auto-retry) and force-resolve-pending expose visible retry / forceResolve / abandon exits that unlock protagonist
+  ---
+  duration_ms: 4329.7469
+  type: 'test'
+  ...
+# [IGS Survival] event opening pre-generated & staged: ev_p6_gate 东门铁网异响
+# [IGS Survival] event opening pre-generated & staged: ev_p6_well 水井滤网堵塞
+# Subtest: P6-6: protagonist lock covers segment-ready and blocks reader native input, led expedition depart, and opening another event while allowing delegated crew ops and 继续观看
+ok 35 - P6-6: protagonist lock covers segment-ready and blocks reader native input, led expedition depart, and opening another event while allowing delegated crew ops and 继续观看
+  ---
+  duration_ms: 2046.0005
+  type: 'test'
+  ...
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: P6-7: camp-panel story archive classifies led expedition via isLedExpeditionStoryEntry (brief marker + legacy prefix) and camp events via body tags + legacy prefix
+ok 36 - P6-7: camp-panel story archive classifies led expedition via isLedExpeditionStoryEntry (brief marker + legacy prefix) and camp events via body tags + legacy prefix
+  ---
+  duration_ms: 1009.5703
+  type: 'test'
+  ...
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS Survival] event opening pre-generated & staged: ev_p6a_gate 净水箱渗漏告警
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS Survival] event opening pre-generated & staged: ev_p6a_gate 净水箱渗漏告警
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: P6a-1: abandon produces identical replay state diff to 不管了 (including preserving committed mid-event segments without refund or extra penalty)
+ok 37 - P6a-1: abandon produces identical replay state diff to 不管了 (including preserving committed mid-event segments without refund or extra penalty)
+  ---
+  duration_ms: 6657.7753
+  type: 'test'
+  ...
+# [IGS Survival] event opening pre-generated & staged: ev_p6a_gate 净水箱渗漏告警
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS Survival] event opening pre-generated & staged: ev_p6a_gate 净水箱渗漏告警
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: P6a-2: abandon in failed, force-resolve-pending (HUD + camp), and processing all settle event-ignore & unlock; late processing result is discarded
+ok 38 - P6a-2: abandon in failed, force-resolve-pending (HUD + camp), and processing all settle event-ignore & unlock; late processing result is discarded
+  ---
+  duration_ms: 4005.9627
+  type: 'test'
+  ...
+# [IGS Survival] event opening pre-generated & staged: ev_p6a_gate 净水箱渗漏告警
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: P6a-3: rapid double-click, repeated abandon calls, and page reload never double-deduct consequences
+ok 39 - P6a-3: rapid double-click, repeated abandon calls, and page reload never double-deduct consequences
+  ---
+  duration_ms: 3276.2382
+  type: 'test'
+  ...
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: P6a-4: unengaged event (engaged:false) keeps original 不管了 modal/action behavior unchanged
+ok 40 - P6a-4: unengaged event (engaged:false) keeps original 不管了 modal/action behavior unchanged
+  ---
+  duration_ms: 1430.4884
+  type: 'test'
+  ...
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS Survival] event opening pre-generated & staged: ev_p6a_gate 净水箱渗漏告警
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when camp panel was never opened) and shows no outcome modal
+ok 41 - P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when camp panel was never opened) and shows no outcome modal
+  ---
+  duration_ms: 2767.17
+  type: 'test'
+  ...
+# [IGS Survival] event opening pre-generated & staged: ev_p6a_gate 净水箱渗漏告警
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [IGS Survival] event opening pre-generated & staged: ev_p6a_gate 净水箱渗漏告警
+# Subtest: P6a-6: failed settleCampEventIgnore leaves processing/failed event recoverable via retryable abandon button (camp UI & HUD) without deadlock
+ok 42 - P6a-6: failed settleCampEventIgnore leaves processing/failed event recoverable via retryable abandon button (camp UI & HUD) without deadlock
+  ---
+  duration_ms: 3507.1127
+  type: 'test'
+  ...
+# Subtest: Homestead art assets: maps all crop/livestock states to dedicated Oil cutouts and Desk charcoal sketches with zero SVG
+ok 43 - Homestead art assets: maps all crop/livestock states to dedicated Oil cutouts and Desk charcoal sketches with zero SVG
+  ---
+  duration_ms: 12.2109
+  type: 'test'
+  ...
+# Subtest: Timed building-use & real-time clock continuity: consumes real time, ticks 24h clock proportionally, and NEVER snaps clock backwards on completion
+ok 44 - Timed building-use & real-time clock continuity: consumes real time, ticks 24h clock proportionally, and NEVER snaps clock backwards on completion
+  ---
+  duration_ms: 6.2409
+  type: 'test'
+  ...
+# Subtest: Earned threat clues: archetype-matched facility deduction, elimination hints, ground traces, and passive recon cap
+ok 45 - Earned threat clues: archetype-matched facility deduction, elimination hints, ground traces, and passive recon cap
+  ---
+  duration_ms: 28.5506
+  type: 'test'
+  ...
+# Subtest: Context-aware threat action labels: fog-of-war uses 遭遇 without spoiling, combat/disaster types use tailored verbs
+ok 46 - Context-aware threat action labels: fog-of-war uses 遭遇 without spoiling, combat/disaster types use tailored verbs
+  ---
+  duration_ms: 0.1887
+  type: 'test'
+  ...
+# Subtest: AI-driven roamer chatter director: generates fog-safe dynamic lines via secondary LLM and injects into camp-roaming controller
+ok 47 - AI-driven roamer chatter director: generates fog-safe dynamic lines via secondary LLM and injects into camp-roaming controller
+  ---
+  duration_ms: 13.3348
+  type: 'test'
+  ...
+# Subtest: Homestead z-index stacking & protagonist facility-use movement lock
+ok 48 - Homestead z-index stacking & protagonist facility-use movement lock
+  ---
+  duration_ms: 6.2491
+  type: 'test'
+  ...
+# Subtest: Outcome modal artwork specs & expedition destination card focal framing
+ok 49 - Outcome modal artwork specs & expedition destination card focal framing
+  ---
+  duration_ms: 1.7799
+  type: 'test'
+  ...
+# Subtest: RPG Maker twinkling star sparkle clues: Oil map renders subtle sparkles without loud text pills and zero SVG
+ok 50 - RPG Maker twinkling star sparkle clues: Oil map renders subtle sparkles without loud text pills and zero SVG
+  ---
+  duration_ms: 2.4477
+  type: 'test'
+  ...
+# Subtest: Unified skill checks: facility use, companion clue probing, and special-event choices evaluate deterministically with diegetic copy
+ok 51 - Unified skill checks: facility use, companion clue probing, and special-event choices evaluate deterministically with diegetic copy
+  ---
+  duration_ms: 21.9024
+  type: 'test'
+  ...
+# Subtest: Serialized DB concurrency: atomic drafts-store locking + priority turn-composer queue prevents overlapping zero-layer writes
+ok 52 - Serialized DB concurrency: atomic drafts-store locking + priority turn-composer queue prevents overlapping zero-layer writes
+  ---
+  duration_ms: 77.6711
+  type: 'test'
+  ...
+# Subtest: Pre-generated event instant IGS entry & unified protagonist event-handle movement lock
+ok 53 - Pre-generated event instant IGS entry & unified protagonist event-handle movement lock
+  ---
+  duration_ms: 3.7551
+  type: 'test'
+  ...
+# Subtest: Quest rescue expedition carries full objective & clues in all prompts, locks camp realtime clock, and advances base time from story turns
+ok 54 - Quest rescue expedition carries full objective & clues in all prompts, locks camp realtime clock, and advances base time from story turns
+  ---
+  duration_ms: 10.5578
+  type: 'test'
+  ...
+# Subtest: Multi-terrain maps, biome-exclusive building placement, differentiated daily yields, and viewport-fit proportions
+ok 55 - Multi-terrain maps, biome-exclusive building placement, differentiated daily yields, and viewport-fit proportions
+  ---
+  duration_ms: 8.3011
+  type: 'test'
+  ...
+# Subtest: Quest chain never fabricates fake 小安 with <2 companions and faint_radio_sos recruits a real survivor on rescue
+ok 56 - Quest chain never fabricates fake 小安 with <2 companions and faint_radio_sos recruits a real survivor on rescue
+  ---
+  duration_ms: 3.9234
+  type: 'test'
+  ...
+# Subtest: Survivor stamina & energy vitals drain under overtime, recover via rest action, and prolonged burnout causes death & Game Over
+ok 57 - Survivor stamina & energy vitals drain under overtime, recover via rest action, and prolonged burnout causes death & Game Over
+  ---
+  duration_ms: 29.5659
+  type: 'test'
+  ...
+# Subtest: All 7 biomes (scrapyard/river/substation) pass zone-expand validation and emergency expedition retreat unlocks camp
+ok 58 - All 7 biomes (scrapyard/river/substation) pass zone-expand validation and emergency expedition retreat unlocks camp
+  ---
+  duration_ms: 2.6993
+  type: 'test'
+  ...
+# Subtest: compactPendingDraftOps collapses redundant ops and submitTurnQueued({ concurrent: true }) routes via submitZeroLayerConcurrent
+ok 59 - compactPendingDraftOps collapses redundant ops and submitTurnQueued({ concurrent: true }) routes via submitZeroLayerConcurrent
+  ---
+  duration_ms: 0.4968
+  type: 'test'
+  ...
+# Subtest: Ahead-of-time pool previewOnly staging, preferReady deployment, and deduplicated single map event bubble
+ok 60 - Ahead-of-time pool previewOnly staging, preferReady deployment, and deduplicated single map event bubble
+  ---
+  duration_ms: 4.5363
+  type: 'test'
+  ...
+# Subtest: Established prologue camp never re-locks if sole companion dies, and IGS event choice dock renders on embedded->web transition
+ok 61 - Established prologue camp never re-locks if sole companion dies, and IGS event choice dock renders on embedded->web transition
+  ---
+  duration_ms: 226.1644
+  type: 'test'
+  ...
+# Subtest: Preset choices resolve immediately with pre-authored outcomes + modal, and custom actions render AI dynamic outcome modal
+ok 62 - Preset choices resolve immediately with pre-authored outcomes + modal, and custom actions render AI dynamic outcome modal
+  ---
+  duration_ms: 832.4602
+  type: 'test'
+  ...
+# Subtest: R3-UI-1: 5 类汇报弹窗全部移除右上关闭按钮，套用磨砂档案风与五色公章按钮，并验证落印动效/防重入/素灰不震动
+ok 63 - R3-UI-1: 5 类汇报弹窗全部移除右上关闭按钮，套用磨砂档案风与五色公章按钮，并验证落印动效/防重入/素灰不震动
+  ---
+  duration_ms: 312.3428
+  type: 'test'
+  ...
+# Subtest: R3-UI-2: 营地首入自动拉起 6 步聚光灯引导并派发 onboarding-gift，顶栏不常驻「? 引导」按钮
+ok 64 - R3-UI-2: 营地首入自动拉起 6 步聚光灯引导并派发 onboarding-gift，顶栏不常驻「? 引导」按钮
+  ---
+  duration_ms: 14.6749
+  type: 'test'
+  ...
+# Subtest: R3-UI-3: 探索页默认显示 2 近郊起点、三环胶囊、特质/探索度/首探富矿与磨砂迷雾卡，破译新区域弹出靛蓝盖章简报
+ok 65 - R3-UI-3: 探索页默认显示 2 近郊起点、三环胶囊、特质/探索度/首探富矿与磨砂迷雾卡，破译新区域弹出靛蓝盖章简报
+  ---
+  duration_ms: 6.7902
+  type: 'test'
+  ...
+# Subtest: R3-UI-4: 7 套双态地形底图精确映射，成员页展示主角擅长项与在野访客魅力/口才游说骰点明细
+ok 66 - R3-UI-4: 7 套双态地形底图精确映射，成员页展示主角擅长项与在野访客魅力/口才游说骰点明细
+  ---
+  duration_ms: 14.6959
+  type: 'test'
+  ...
+# Subtest: R3-UI-5: 特殊事件弹窗改「提交行动」且去右上关闭，威胁抵近弹窗升级磨砂大图风并清除冗余注释与括号说明
+ok 67 - R3-UI-5: 特殊事件弹窗改「提交行动」且去右上关闭，威胁抵近弹窗升级磨砂大图风并清除冗余注释与括号说明
+  ---
+  duration_ms: 7.6737
+  type: 'test'
+  ...
+# Subtest: R3-UI-6: 英文资源名彻底中文化(无 fuel1 裸露)，特殊事件与废土基石/幸存者互动/过往剧情/Game Over 全量弹窗统一磨砂玻璃与羽化头图质感
+ok 68 - R3-UI-6: 英文资源名彻底中文化(无 fuel1 裸露)，特殊事件与废土基石/幸存者互动/过往剧情/Game Over 全量弹窗统一磨砂玻璃与羽化头图质感
+  ---
+  duration_ms: 15.6043
+  type: 'test'
+  ...
+1..68
+# tests 68
+# suites 0
+# pass 68
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 35555.9269

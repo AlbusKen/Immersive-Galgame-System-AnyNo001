@@ -1,0 +1,20 @@
+TAP version 13
+# Subtest: tests\\survival-prologue-unlock.test.js
+not ok 1 - tests\\survival-prologue-unlock.test.js
+  ---
+  duration_ms: 90006.51
+  type: 'test'
+  location: 'D:\\VS项目\\漫画预设\\integrations\\igs-wt-integ\\app\\tests\\survival-prologue-unlock.test.js:1:1'
+  failureType: 'testTimeoutFailure'
+  error: 'test timed out after 90000ms'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 0
+# cancelled 1
+# skipped 0
+# todo 0
+# duration_ms 90024.0291

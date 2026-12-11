@@ -1,0 +1,46 @@
+TAP version 13
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# Subtest: protagonist-led expedition: rally/depart on camp without jump -> 小队需要指挥 -> IGS bottom command -> return to camp -> [surv:exp-return] settles; blocks NPC/event while lead is away
+ok 1 - protagonist-led expedition: rally/depart on camp without jump -> 小队需要指挥 -> IGS bottom command -> return to camp -> [surv:exp-return] settles; blocks NPC/event while lead is away
+  ---
+  duration_ms: 3127.5741
+  type: 'test'
+  ...
+# [IGS survival-bg-cache] idb-unavailable-fallback (igs-survival-bg-cache)
+# [csstree-match] BREAK after 15000 iterations
+# [csstree-match] BREAK after 15000 iterations
+# [csstree-match] BREAK after 15000 iterations
+# Not implemented: Window's scrollTo() method
+# Subtest: non-protagonist squad expedition: auto-returns after time without SillyTavern generation, records chronicle, and NPC dialogue recalls both survival chronicles and ACU summary table
+ok 2 - non-protagonist squad expedition: auto-returns after time without SillyTavern generation, records chronicle, and NPC dialogue recalls both survival chronicles and ACU summary table
+  ---
+  duration_ms: 26125.3236
+  type: 'test'
+  ...
+# Subtest: daily special map events: autonomous NPC handling when trait-matched members stay in camp, fallback consequence when nobody can step up, and manual handling branch
+ok 3 - daily special map events: autonomous NPC handling when trait-matched members stay in camp, fallback consequence when nobody can step up, and manual handling branch
+  ---
+  duration_ms: 12.8593
+  type: 'test'
+  ...
+# Subtest: Point 1: expedition prompt & scoped brief accurately reflect 1-person vs multi-person squad and strictly isolate camp context
+ok 4 - Point 1: expedition prompt & scoped brief accurately reflect 1-person vs multi-person squad and strictly isolate camp context
+  ---
+  duration_ms: 3.3869
+  type: 'test'
+  ...
+# Subtest: Point 2: NPC behavior logic algorithm matches traits to event types and settles autonomously when lead is away
+ok 5 - Point 2: NPC behavior logic algorithm matches traits to event types and settles autonomously when lead is away
+  ---
+  duration_ms: 9.3267
+  type: 'test'
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 31400.659

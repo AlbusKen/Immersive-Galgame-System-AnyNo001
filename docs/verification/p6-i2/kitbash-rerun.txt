@@ -1,0 +1,49 @@
+TAP version 13
+# [csstree-match] BREAK after 15000 iterations
+# [csstree-match] BREAK after 15000 iterations
+# [csstree-match] BREAK after 15000 iterations
+# Subtest: P0-1 & P0-2: fullscreen VN intercepts ArrowRight/Left/Space/PageDown/PageUp without leaking to SillyTavern, respects editable focus, cleans up on close, and \#igs-btn-skip-end jumps to last page
+ok 1 - P0-1 & P0-2: fullscreen VN intercepts ArrowRight/Left/Space/PageDown/PageUp without leaking to SillyTavern, respects editable focus, cleans up on close, and \#igs-btn-skip-end jumps to last page
+  ---
+  duration_ms: 25015.8077
+  type: 'test'
+  ...
+# Subtest: P0-6: survival-igs-hud injects dark frosted slate backdrop and high-contrast text-shadow for \#igs-status-hud
+ok 2 - P0-6: survival-igs-hud injects dark frosted slate backdrop and high-contrast text-shadow for \#igs-status-hud
+  ---
+  duration_ms: 781.5441
+  type: 'test'
+  ...
+# Subtest: Phase 2B camp-kitbash-renderer: 15 shells, 5 tints, 28 props, 0ms fallbacks, and headless graceful degradation
+ok 3 - Phase 2B camp-kitbash-renderer: 15 shells, 5 tints, 28 props, 0ms fallbacks, and headless graceful degradation
+  ---
+  duration_ms: 2.19
+  type: 'test'
+  ...
+# Subtest: Phase 2B camp-kitbash-renderer: Sobel charcoal filter extracts edges & makes white/transparent background transparent
+ok 4 - Phase 2B camp-kitbash-renderer: Sobel charcoal filter extracts edges & makes white/transparent background transparent
+  ---
+  duration_ms: 0.7444
+  type: 'test'
+  ...
+# Subtest: Phase 2B camp-kitbash-renderer: mocked Canvas pipeline renders all 28 props and caches oil + desk data URLs
+ok 5 - Phase 2B camp-kitbash-renderer: mocked Canvas pipeline renders all 28 props and caches oil + desk data URLs
+  ---
+  duration_ms: 14.7224
+  type: 'test'
+  ...
+# Subtest: Phase 2B camp-kitbash-renderer: archive card HTML and personal blueprint library CRUD
+ok 6 - Phase 2B camp-kitbash-renderer: archive card HTML and personal blueprint library CRUD
+  ---
+  duration_ms: 2.3676
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 27779.1123

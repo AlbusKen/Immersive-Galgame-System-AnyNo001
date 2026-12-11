@@ -293,7 +293,7 @@ export function getOutcomeIllustrationSpec({ kind = 'event', archetype = '', tit
     if (arch === 'camp_dispute' || k === 'incident' || /争吵|争执|冲突|纠纷|骚动|内讧|口角|对峙|闹事/.test(text)) {
         return { url: CAMP_ART_FILES.outcomeCampDispute, focalPos: '50% 60%' };
     }
-    if (arch === 'stranger_visitor' || k === 'visitor' || k === 'stranger' || /来访|访客|陌生|叩门|敲门|流民|行商|旅人|流浪|借宿|拾荒者|过路|求救|求助/.test(text)) {
+    if (k !== 'visit' && (arch === 'stranger_visitor' || k === 'visitor' || k === 'stranger' || /来访|访客|陌生|叩门|敲门|流民|行商|旅人|流浪|借宿|拾荒者|过路|求救|求助/.test(text))) {
         return { url: CAMP_ART_FILES.outcomeStrangerVisitor, focalPos: '50% 60%' };
     }
     return { url: CAMP_ART_FILES.outcomeCampGeneral, focalPos: '50% 60%' };

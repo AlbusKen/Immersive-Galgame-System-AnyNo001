@@ -408,6 +408,7 @@ test('Outcome modal artwork specs & expedition destination card focal framing', 
     const companionVisit = getOutcomeIllustrationSpec({ kind: 'visit', title: '陈默端着热茶找你歇脚 在火塘边朝你招手想一起坐会儿闲聊' });
     assert.ok(companionVisit.url.includes('outcome-camp-general.webp'));
     assert.ok(!companionVisit.url.includes('outcome-stranger-visitor.webp'));
+    assert.ok(getOutcomeIllustrationSpec({ kind: 'visit', title: '同伴来访，敲门邀你谈心' }).url.includes('outcome-camp-general.webp'), 'companion visits must not be classified as strangers by title keywords');
 
     // 1b. 探险结果 5 类映射（含中性废墟搜刮兜底）
     assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', archetype: 'haul' }).url.includes('outcome-expedition-haul.webp'));
