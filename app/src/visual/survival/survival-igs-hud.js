@@ -1307,7 +1307,7 @@ export function createSurvivalIgsHud({
             const eventOrdinalOk = eventStageOverlay?.targetOrdinal == null
                 || currentReaderMessageId == null
                 || Number(currentReaderMessageId) === Number(eventStageOverlay.targetOrdinal);
-            const showEventDock = Boolean(eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
+            const showEventDock = Boolean(!(eventStageOverlay?.kind === 'expedition' && pendingStoryCombat) && eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
             const showCombatPrompt = Boolean(
                 pendingStoryCombat
                 && typeof onStartCombat === 'function'

@@ -1,6 +1,5 @@
 // 异步外出探索面板（2026-11-25 助手裁决 / 计划第 15 节）：
-// - 探索页独占酒馆零层正文并采用异步流：派遣探索时打包待提交建设 ops 与 expedition-depart op
-//   调用 turnComposer.submitTurn（submitZeroLayerInput）；
+// - 亲征先登记出发，再由共享多段运行器后台生成；小队代行仍走纯程序草稿。
 // - 生成期间探索卡显示「正在探索…」（玩家可随时切去建设页或基地 NPC 互动，不被阻塞）；
 // - 酒馆生成完毕后切换为「探索完成 · 点击调阅」，点击即打开 IGS 阅读器调阅正文；
 // - 遇敌节点直接提供本地开战入口（combatId、敌人、助战成员）。
@@ -64,6 +63,8 @@ export function createExpeditionPanel({
     draftsStore = null,
     explorationStatus = null,
     getExpeditionRuntime = null,
+    segmentRunner = null,
+    onSubmitBackgroundExpeditionTurn = null,
     getProtagonistBusyLock = null,
     onRetryBackgroundExpeditionTurn = null,
     onFallbackSettleExpedition = null,
@@ -137,20 +138,14 @@ export function createExpeditionPanel({
             }
         }
 
-        // 主角亲征：打包所有待提交建设 ops + expedition-depart op 走酒馆零层异步生成流
-        if (!turnComposer || typeof turnComposer.submitTurn !== 'function') {
-            return { ok: false, reason: 'turn-composer-unavailable' };
-        }
-        explorationStatus?.setSubmitting?.(true);
-        render();
-        const submitPromise = turnComposer.submitTurn({
-            playerText: `整装出发前往「${dest.name}」展开实地探索。`,
-            extraOps: [op],
-        });
-        const res = await submitPromise;
-        explorationStatus?.setSubmitting?.(false);
+        const enqueued = await draftsStore.enqueueOp(lastView.scope, op, { source: 'expedition-panel' });
+        if (!enqueued.ok) return enqueued;
         await refresh();
-        return res;
+        const run = onSubmitBackgroundExpeditionTurn({ expId, playerText: `整装出发前往「${dest.name}」展开实地探索。` });
+        await refresh();
+        const result = await run;
+        await refresh();
+        return result;
     }
 
     async function handleClick(event) {
@@ -166,7 +161,7 @@ export function createExpeditionPanel({
         }
         if (action === 'read-body') {
             if (typeof onOpenReader === 'function') {
-                const res = await onOpenReader();
+                const res = await onOpenReader(btn.getAttribute('data-exp-id'));
                 if (res && res.ok === false) {
                     actionNotice = res.message || `无法调阅正文（${res.reason || 'unknown'}）`;
                     render();
@@ -245,7 +240,10 @@ export function createExpeditionPanel({
             if (!expId || actionBusy) return;
             actionBusy = true;
             try {
-                if (!draftsStore || !lastView?.scope) {
+                if (segmentRunner?.getState(expId)) {
+                    const res = await onFallbackSettleExpedition(expId);
+                    actionNotice = res.ok ? '小队已撤离返营。' : res.message;
+                } else if (!draftsStore || !lastView?.scope) {
                     actionNotice = '当前草稿库不可用，无法登记撤回。';
                 } else {
                     const res = await draftsStore.enqueueOp(lastView.scope, {
@@ -336,7 +334,7 @@ export function createExpeditionPanel({
             ${exp.mode === 'led' ? `
               <div class="igs-exp-actions">
                 ${!isFailed ? `<button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="fast-forward-return" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>快进/推进至返营</button>` : ''}
-                <button type="button" class="igs-exp-btn" data-exp-action="read-body">调阅现场</button>
+                <button type="button" class="igs-exp-btn" data-exp-action="read-body" data-exp-id="${escapeHtml(exp.expId)}" ${isSubmitting ? 'disabled' : ''}>${runtime?.status === 'ready' ? '继续观看' : '调阅现场'}</button>
                 ${!confirmingRetreat ? `<button type="button" class="igs-exp-btn" data-danger="1" data-exp-action="retreat-request" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>紧急撤回</button>` : ''}
               </div>
             ` : ''}

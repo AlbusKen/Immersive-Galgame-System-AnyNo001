@@ -2458,7 +2458,7 @@ export function createCampPanel({
     function getEngagedCampEventRecord() {
         if (segmentRunner && typeof segmentRunner.listActive === 'function') {
             const list = segmentRunner.listActive();
-            return list.find((r) => r && r.kind === 'camp-event' && r.engaged === true) || null;
+            return list.find((r) => r && r.engaged === true) || null;
         }
         return null;
     }
@@ -2474,7 +2474,7 @@ export function createCampPanel({
             };
         }
         const segLock = segmentRunner?.getProtagonistLockInfo?.() || null;
-        if (segLock && segLock.kind === 'camp-event') {
+        if (segLock) {
             const lbl = segLock.badgeLabel || segLock.title || '营地事件';
             const rec = segmentRunner?.getState?.(segLock.id) || null;
             const linkedEv = preview?.events?.byId?.[segLock.id] || null;
@@ -5115,6 +5115,10 @@ export function createCampPanel({
         if (action === 'exp-emergency-retreat') {
             const expId = target.getAttribute('data-exp-id');
             if (!expId) return;
+            if (segmentRunner?.getState(expId)) {
+                await onAbandonImmersiveEvent(expId);
+                return;
+            }
             const res = await enqueueCampOp({
                 v: 1,
                 op: 'expedition-return',
@@ -6822,6 +6826,8 @@ export function createCampPanel({
             ? activeExps.map((exp) => {
                 const names = (exp.squad || []).map((id) => byId[id]?.name || (id === 'lead' ? '主角' : id)).join('、');
                 const uiSt = ledExpUi.get(exp.expId) || {};
+                const segment = segmentRunner?.getState(exp.expId);
+                const segmentReady = segment && ['segment-ready', 'viewing', 'force-resolve-pending'].includes(segment.phase);
                 const prog = delegatedTimers.get(exp.expId);
                 const elapsedHours = Math.max(0, (Number(exp.elapsedSlots) || 0) * 6);
                 const hasStoryEncounter = Boolean(exp.mode === 'led' && exp.pendingEncounter && (Number(exp.storyTurns) || 0) >= 1);
@@ -6845,7 +6851,7 @@ export function createCampPanel({
                     ${exp.mode === 'led' ? `
                       <div class="igs-camp-kv-row" style="margin-top:6px;">
                         ${canQuickStep ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="exp-quick-step" data-exp-id="${escapeHtml(exp.expId)}">⚡ 快速检定推进</button>` : ''}
-                        <button type="button" class="igs-camp-btn" data-variant="${canQuickStep ? '' : 'primary'}" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(exp.expId)}">${hasStoryEncounter ? '📖 沉浸探索 · 剧情遭遇' : (uiSt.needsCommand ? '📖 沉浸探索 · 需指挥' : '📖 沉浸探索')}</button>
+                        <button type="button" class="igs-camp-btn" data-variant="${canQuickStep ? '' : 'primary'}" data-size="sm" data-camp-action="command-expedition" data-exp-id="${escapeHtml(exp.expId)}">${segmentReady ? '继续观看' : hasStoryEncounter ? '📖 沉浸探索 · 剧情遭遇' : (uiSt.needsCommand ? '📖 沉浸探索 · 需指挥' : '📖 沉浸探索')}</button>
                         <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="exp-emergency-retreat" data-exp-id="${escapeHtml(exp.expId)}">紧急撤回</button>
                       </div>
                     ` : `
