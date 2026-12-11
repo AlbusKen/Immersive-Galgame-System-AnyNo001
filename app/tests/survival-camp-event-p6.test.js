@@ -1705,3 +1705,129 @@ test('P6a-6: failed settleCampEventIgnore leaves processing/failed event recover
         }
     }
 });
+
+for (const failure of ['enqueue-false', 'enqueue-throw', 'replay-rejected', 'replay-failed', 'replay-throw', 'runner-write']) {
+    test(`FX1-B1: ${failure} retains lock, restores HUD, reloads and retries exactly once`, async () => {
+        const { dom, win } = createFakeReaderDom();
+        const api = createMockHost();
+        win.AutoCardUpdaterAPI = api;
+        const errors = [];
+        win.toastr.error = (message) => errors.push(message);
+        const map = new Map();
+        let inject = true;
+        const storage = {
+            getItem: (key) => map.get(key) ?? null,
+            setItem(key, value) {
+                if (inject && failure === 'runner-write' && JSON.parse(value).records.ev_p6_gate?.phase === 'resolved') throw new Error('runner disk full');
+                map.set(key, value);
+            },
+        };
+        const makeRunner = () => createImmersiveSegmentRunner({
+            storage, sessionId: 'sess-p6', branchId: 'main', maxSegmentsByKind: { 'camp-event': 1 },
+            submitSegment: async () => ({ ok: true, body: '等待营长拍板。' }),
+            commitSegment: (req) => api.commitZeroLayerPreparedTurn(req),
+        });
+        const realStore = createDraftsStore({ indexedDB: null });
+        let enqueues = 0;
+        let enqueued = false;
+        const store = { ...realStore, async enqueueOp(scope, op, meta) {
+            if (op.op === 'event-resolve') {
+                enqueues += 1;
+                if (inject && failure === 'enqueue-false') return { ok: false, reason: 'injected-write-failure' };
+                if (inject && failure === 'enqueue-throw') throw new Error('injected store exception');
+            }
+            const res = await realStore.enqueueOp(scope, op, meta);
+            if (op.op === 'event-resolve') enqueued = true;
+            return res;
+        } };
+        let runner = makeRunner();
+        await runner.start('camp-event', 'ev_p6_gate', { title: '东门铁网异响' });
+        const boot = async () => {
+            const logicalSource = createLogicalChatSource(() => api);
+            await logicalSource.read();
+            const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
+                draftsStore: store, segmentRunner: runner, logicalSource, survivalConfig: getConfig(),
+                autoAttachExplorationPill: false, autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
+                startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+            const replay = igs.replayCampWithDrafts.bind(igs);
+            igs.replayCampWithDrafts = async (opts) => {
+                if (inject && enqueued) {
+                    if (failure === 'replay-failed') return { ok: false };
+                    if (failure === 'replay-throw') throw new Error('injected replay exception');
+                    if (failure === 'replay-rejected') {
+                        const view = await replay(opts);
+                        return { ...view, preview: { ...view.preview, events: { ...view.preview.events,
+                            byId: { ...view.preview.events.byId, ev_p6_gate: { ...view.preview.events.byId.ev_p6_gate, status: 'active' } } } } };
+                    }
+                }
+                return replay(opts);
+            };
+            return igs;
+        };
+        let igs = await boot();
+        try {
+            await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
+            const failed = await igs.forceResolveImmersiveCampEvent('ev_p6_gate');
+            assert.equal(failed.ok, false);
+            assert.match(failed.message, /结案保存失败/);
+            assert.equal(runner.getState('ev_p6_gate').phase, 'force-resolve-pending');
+            assert.equal(runner.isProtagonistLocked(), true);
+            // HUD 会先清空 dock；第二次从真实按钮触发失败必须重新挂载。
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="force-resolve-event"]`).click();
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            assert.ok(win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="force-resolve-event"]`));
+            assert.ok(win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="abandon-event"]`));
+            assert.ok(errors.length > 0);
+            await igs.shutdown();
+            runner = makeRunner();
+            assert.equal(runner.getState('ev_p6_gate').phase, 'force-resolve-pending');
+            assert.equal(runner.isProtagonistLocked(), true);
+            inject = false;
+            igs = await boot();
+            const results = await Promise.all([igs.forceResolveImmersiveCampEvent('ev_p6_gate'), igs.forceResolveImmersiveCampEvent('ev_p6_gate')]);
+            assert.equal(results.every((res) => res.ok), true);
+            assert.equal(results[1].duplicate, true);
+            assert.equal(runner.getState('ev_p6_gate').phase, 'resolved');
+            assert.equal(runner.isProtagonistLocked(), false);
+            const view = await igs.replayCampWithDrafts({ force: true });
+            assert.equal(view.preview.events.byId.ev_p6_gate.status, 'resolved');
+            const draft = await store.load(view.scope);
+            assert.equal(draft.draft.items.filter((item) => item.op.op === 'event-resolve').length, 1);
+            assert.equal(enqueues, failure.startsWith('enqueue-') ? 3 : 1);
+        } finally { await igs.shutdown(); dom.window.close(); }
+    });
+}
+
+test('FX1-B1: mismatched narrative tag leaves linked event active; failed fallback enqueue retains conclusion and HUD', async () => {
+    const { dom, win } = createFakeReaderDom();
+    const api = createMockHost();
+    win.AutoCardUpdaterAPI = api;
+    const runner = createImmersiveSegmentRunner({
+        submitSegment: async () => ({ ok: true, body: '结局。[surv:event-resolve|wrong_event|收场]' }),
+        commitSegment: (req) => api.commitZeroLayerPreparedTurn(req),
+    });
+    await runner.start('camp-event', 'ev_p6_gate');
+    const logicalSource = createLogicalChatSource(() => api);
+    await logicalSource.read();
+    const realStore = createDraftsStore({ indexedDB: null });
+    let fail = true;
+    const store = { ...realStore, enqueueOp: (...args) => fail ? Promise.resolve({ ok: false, reason: 'narrative-write-failure' }) : realStore.enqueueOp(...args) };
+    const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
+        draftsStore: store, segmentRunner: runner, logicalSource, survivalConfig: getConfig(),
+        autoAttachExplorationPill: false, autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
+        startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+    try {
+        await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
+        assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId.ev_p6_gate.status, 'active');
+        win.document.querySelector('[data-sh-action="confirm-event-outcome"]').click();
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        assert.equal(runner.getState('ev_p6_gate').phase, 'viewing');
+        assert.equal(runner.isProtagonistLocked(), true);
+        assert.ok(win.document.querySelector('[data-sh-action="confirm-event-outcome"]'));
+        fail = false;
+        win.document.querySelector('[data-sh-action="confirm-event-outcome"]').click();
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        assert.equal(runner.getState('ev_p6_gate').phase, 'resolved');
+        assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId.ev_p6_gate.status, 'resolved');
+    } finally { await igs.shutdown(); dom.window.close(); }
+});

@@ -1363,6 +1363,7 @@ export function createImmersiveSegmentRunner({
             };
         }
 
+        const before = structuredClone(rec);
         const ts = nowMs();
         const extraData = isPlainObject(extra) ? { ...extra } : {};
         delete extraData.allowUnopened;
@@ -1379,7 +1380,11 @@ export function createImmersiveSegmentRunner({
         rec.lastError = null;
         rec.retrySnapshot = null;
         rec.updatedAt = ts;
-        persistCurrent(scope.scopeKey);
+        const persisted = persistCurrent(scope.scopeKey);
+        if (!persisted.ok) {
+            Object.assign(rec, before);
+            return { ok: false, reason: 'storage-write-error', error: persisted.error };
+        }
         notify('resolved', rec, scope.scopeKey);
         return {
             ok: true,
@@ -1420,6 +1425,7 @@ export function createImmersiveSegmentRunner({
             };
         }
 
+        const before = structuredClone(rec);
         const ts = nowMs();
         const resolution = {
             mode: 'force-resolved',
@@ -1440,7 +1446,11 @@ export function createImmersiveSegmentRunner({
         rec.retrySnapshot = null;
         rec.lastError = null;
         rec.updatedAt = ts;
-        persistCurrent(scope.scopeKey);
+        const persisted = persistCurrent(scope.scopeKey);
+        if (!persisted.ok) {
+            Object.assign(rec, before);
+            return { ok: false, reason: 'storage-write-error', error: persisted.error };
+        }
         notify('resolved', rec, scope.scopeKey);
 
         return {

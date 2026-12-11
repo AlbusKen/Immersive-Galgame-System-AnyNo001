@@ -2225,6 +2225,57 @@ export function bootstrapIGS(options = {}) {
         return advanceRes;
     }
 
+    // 营地结算持久化并经重放接受后，才允许运行器提交终态。
+    async function persistImmersiveEventResolution(rec, { summary, label, source }) {
+        try {
+            const view = await publicApi.replayCampWithDrafts({ force: true });
+            if (!view?.ok) return { ok: false, reason: 'resolution-replay-failed' };
+            const id = rec.meta?.linkedEventId || rec.id;
+            const event = view.preview?.events?.byId?.[id];
+            if (!event) return { ok: false, reason: 'resolution-event-not-found' };
+            if (event.status === 'resolved') return { ok: true, event };
+            if (event.status !== 'active') return { ok: false, reason: 'resolution-event-not-active' };
+            const scope = view.scope || await resolveCurrentDraftScope();
+            if (!scope || typeof draftsStore?.enqueueOp !== 'function') return { ok: false, reason: 'resolution-store-unavailable' };
+            const loaded = await draftsStore.load(scope);
+            if (!loaded?.ok) return { ok: false, reason: 'resolution-draft-read-failed' };
+            // 上次入队成功但重放中断时，只重放，不重复入队。
+            const pending = (loaded.draft?.items || []).some((item) => item?.op?.op === 'event-resolve' && item.op.eventId === id);
+            if (!pending) {
+                const choiceId = `immersive_res_${rec.id}`;
+                const enqueued = await draftsStore.enqueueOp(scope, {
+                    v: 1, op: 'event-resolve', eventId: id, choiceId,
+                    presetChoice: { id: choiceId, label, desc: '', outcomeText: summary, cost: {}, effects: {} },
+                }, { source });
+                if (!enqueued?.ok) return { ok: false, reason: enqueued?.reason || 'resolution-enqueue-failed' };
+            }
+            const after = await publicApi.replayCampWithDrafts({ force: true });
+            if (!after?.ok) return { ok: false, reason: 'resolution-replay-failed' };
+            if (after.preview?.events?.byId?.[id]?.status !== 'resolved') return { ok: false, reason: 'resolution-replay-rejected' };
+            return { ok: true, event };
+        } catch (error) {
+            return { ok: false, reason: 'resolution-persistence-failed', message: error?.message || String(error) };
+        }
+    }
+
+    function reportImmersiveResolutionFailure(rec, result) {
+        const message = `结案保存失败（${result?.reason || 'storage-write-error'}）：${result?.message || result?.error?.message || '请重试结案或放弃，事件记录与主角锁已保留'}`;
+        try { globalObject?.toastr?.error?.(message, '结案失败'); } catch { /* ignore */ }
+        const seg = rec.segments?.[rec.segments.length - 1];
+        if (seg?.committed) survivalIgsHud?.setEventStageOverlay?.({
+            mode: rec.isConclusionSegment ? 'conclusion' : 'force-resolve-pending',
+            eventId: rec.id, title: rec.title || '营地事件',
+            segmentIndex: rec.segmentIndex, maxSegments: rec.maxSegments,
+            targetOrdinal: seg.ordinal, diagnostic: rec.forceResolveDiagnostic,
+            choices: (rec.choices || []).filter((c) => c.type !== 'advance'), disableCustomInput: true,
+            settlementLines: extractOutcomeSettlementLines(seg.body || ''),
+            onConfirmOutcome: () => confirmImmersiveCampEventConclusion(rec.id),
+            onForceResolve: () => forceResolveImmersiveCampEvent(rec.id),
+            onAbandon: () => abandonImmersiveCampEvent(rec.id),
+        });
+        return { ...result, ok: false, message };
+    }
+
     async function confirmImmersiveCampEventConclusion(eventId) {
         const targetId = resolveSegmentTargetId(eventId);
         const rec = targetId ? segmentRunner.getState(targetId) : null;
@@ -2235,40 +2286,13 @@ export function bootstrapIGS(options = {}) {
             : null;
         const bodyText = String(lastSeg?.body || '');
         const pendingRes = rec.pendingResolution || null;
+        if (rec.phase !== SEGMENT_PHASES.VIEWING || !rec.isConclusionSegment || !pendingRes) return { ok: false, reason: 'no-pending-conclusion' };
+        const narrative = pendingRes.summary || extractOutcomeNarrativeExcerpt(bodyText, 340);
+        const settlement = await persistImmersiveEventResolution(rec, { summary: narrative, label: '剧情结案', source: 'immersive-event-conclusion' });
+        if (!settlement.ok) return reportImmersiveResolutionFailure(rec, settlement);
+        const linkedEv = settlement.event;
         const confRes = segmentRunner.confirmResolution(rec.id);
-        if (!confRes || confRes.ok === false) {
-            return confRes || { ok: false, reason: 'confirm-resolution-failed' };
-        }
-
-        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
-            ? await publicApi.replayCampWithDrafts({ force: true }).catch(() => null)
-            : null;
-        const preview = view?.ok ? view.preview : null;
-        const linkedEventId = rec.meta?.linkedEventId || rec.id;
-        const linkedEv = linkedEventId ? preview?.events?.byId?.[linkedEventId] : null;
-        const narrative = pendingRes?.summary || extractOutcomeNarrativeExcerpt(bodyText, 340);
-
-        if (linkedEv && linkedEv.status === 'active') {
-            const scope = view?.scope || await resolveCurrentDraftScope();
-            if (scope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
-                const choiceId = `narrative_${Date.now().toString(36).slice(-4)}`;
-                await draftsStore.enqueueOp(scope, {
-                    v: 1,
-                    op: 'event-resolve',
-                    eventId: linkedEv.id,
-                    choiceId,
-                    presetChoice: {
-                        id: choiceId,
-                        label: '剧情结案',
-                        desc: '',
-                        outcomeText: narrative,
-                        cost: {},
-                        effects: {},
-                    },
-                }, { source: 'immersive-event-conclusion' }).catch(() => {});
-                await publicApi.replayCampWithDrafts({ force: true }).catch(() => null);
-            }
-        }
+        if (!confRes?.ok) return reportImmersiveResolutionFailure(rec, confRes);
 
         const settleLines = extractOutcomeSettlementLines(bodyText);
         const { chips, detailLines } = buildOutcomeChipsFromSettlementLines(settleLines);
@@ -2320,7 +2344,19 @@ export function bootstrapIGS(options = {}) {
         return res;
     }
 
+    const forceResolveEventPromises = new Map();
+
     async function forceResolveImmersiveCampEvent(eventId = null, customSummary = '') {
+        const targetId = resolveSegmentTargetId(eventId);
+        const key = `${resolveSyncScopeKey()}::${targetId}`;
+        if (forceResolveEventPromises.has(key)) return { ...await forceResolveEventPromises.get(key), duplicate: true };
+        const run = commitForceResolveImmersiveCampEvent(targetId, customSummary);
+        forceResolveEventPromises.set(key, run);
+        try { return await run; }
+        finally { if (forceResolveEventPromises.get(key) === run) forceResolveEventPromises.delete(key); }
+    }
+
+    async function commitForceResolveImmersiveCampEvent(eventId = null, customSummary = '') {
         const targetId = resolveSegmentTargetId(eventId);
         const recBefore = targetId ? segmentRunner.getState(targetId) : null;
         if (!recBefore) return { ok: false, reason: 'record-not-found', message: '未找到待结案的事件记录' };
@@ -2332,42 +2368,15 @@ export function bootstrapIGS(options = {}) {
         const reason = recBefore.phase === SEGMENT_PHASES.FAILED
             ? 'user-force-resolve-after-failure'
             : 'user-force-resolve-segment-cap';
-        const forceRes = segmentRunner.forceResolve(targetId, {
-            outcome: 'force-resolved',
-            summary,
-            reason,
-        });
-        if (!forceRes || forceRes.ok === false) {
-            return forceRes || { ok: false, reason: 'force-resolve-failed' };
+        if (![SEGMENT_PHASES.FAILED, SEGMENT_PHASES.FORCE_RESOLVE_PENDING].includes(recBefore.phase)) {
+            if (recBefore.phase === SEGMENT_PHASES.RESOLVED) return { ok: true, alreadyResolved: true };
+            return { ok: false, reason: 'invalid-phase-for-force-resolve' };
         }
-
-        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
-            ? await publicApi.replayCampWithDrafts().catch(() => null)
-            : null;
-        const preview = view?.ok ? view.preview : null;
-        const linkedEventId = recBefore.meta?.linkedEventId || recBefore.id;
-        const linkedEv = linkedEventId ? preview?.events?.byId?.[linkedEventId] : null;
-        if (linkedEv && linkedEv.status === 'active') {
-            const scope = view?.scope || await resolveCurrentDraftScope();
-            if (scope && draftsStore && typeof draftsStore.enqueueOp === 'function') {
-                const choiceId = `force_res_${Date.now().toString(36).slice(-4)}`;
-                await draftsStore.enqueueOp(scope, {
-                    v: 1,
-                    op: 'event-resolve',
-                    eventId: linkedEv.id,
-                    choiceId,
-                    presetChoice: {
-                        id: choiceId,
-                        label: '强制结案',
-                        desc: '营长果断收束现场',
-                        outcomeText: summary,
-                        cost: {},
-                        effects: {},
-                    },
-                }, { source: 'immersive-event-force-resolve' }).catch(() => {});
-                await publicApi.replayCampWithDrafts({ force: true }).catch(() => null);
-            }
-        }
+        const settlement = await persistImmersiveEventResolution(recBefore, { summary, label: '强制结案', source: 'immersive-event-force-resolve' });
+        if (!settlement.ok) return reportImmersiveResolutionFailure(recBefore, settlement);
+        const linkedEv = settlement.event;
+        const forceRes = segmentRunner.forceResolve(targetId, { outcome: 'force-resolved', summary, reason });
+        if (!forceRes?.ok) return reportImmersiveResolutionFailure(recBefore, forceRes);
 
         const art = getOutcomeIllustrationSpec({
             kind: linkedEv?.kind || recBefore.meta?.kind || 'event',
