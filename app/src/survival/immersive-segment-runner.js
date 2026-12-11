@@ -7,12 +7,13 @@
 //   - 任意生成失败或重载发现后台中断 -> failed（保留 lastError 与 retrySnapshot；绝不自动重发，仅显式 retry() 才重发）
 //   - 到达段数上限（营地事件 6 段、探险 10 段）仍未输出结案标签 -> force-resolve-pending（附可诊断标志，不擅自伪造结果）
 // 持久化：
-//   - 使用全新键名 igs.survival.segmentRunner.v1:<sessionId>|<branchId>（不兼容旧键）
+//   - 使用全新键名 igs.survival.segmentRunner.v1:<sessionId>|<branchId>（旧营地运行器仅做数据迁移）
 //   - 存储 JSON 损坏时返回结构化可诊断错误，不静默伪装为空状态，也不隐式覆盖损坏数据。
 
 import { parseBodySurvivalTags, parseEventChoicesTag } from './turn-journal/replay.js';
 
 export const SEGMENT_RUNNER_STORAGE_PREFIX = 'igs.survival.segmentRunner.v1:';
+const LEGACY_CAMP_RUNNER_STORAGE_PREFIX = 'igs_surv_immersive_event_runner_v1:';
 
 export const SEGMENT_RUNNER_KINDS = Object.freeze(['camp-event', 'expedition']);
 
@@ -236,6 +237,7 @@ export function createImmersiveSegmentRunner({
     let loadedScopeKey = null;
     let records = {};
     let loadError = null;
+    let migrationDiagnostic = null;
     let corruptBlocked = false;
     let lastStorageWriteError = null;
     let runSeq = 0;
@@ -405,6 +407,117 @@ export function createImmersiveSegmentRunner({
         return { nextRecords, recoveredIds, changed };
     }
 
+    // 只迁移持久化数据，不启动或导入旧运行器。完整原档留在 envelope 中供诊断/恢复。
+    function mapLegacyCampRecords(envelope, scope) {
+        const mapped = {};
+        const candidates = Object.entries(isPlainObject(envelope?.readyByEventId) ? envelope.readyByEventId : {});
+        if (envelope?.event != null) candidates.push(['', envelope.event]); // current 覆盖同一事件的预生成副本
+        if (!isPlainObject(envelope) || envelope.v !== 2 || !isPlainObject(envelope.readyByEventId)) {
+            candidates.push(['legacy-recovery', { phase: 'invalid-envelope' }]);
+        }
+        for (const [key, value] of candidates) {
+            const old = isPlainObject(value) ? value : {};
+            const id = String(old.linkedEventId || key || old.eventId || 'legacy-recovery');
+            const outcomeStage = old.phase === 'processing' || old.phase === 'outcome-ready' || old.retryStage === 'outcome';
+            const index = outcomeStage ? 2 : 1;
+            const max = resolvedMaxByKind['camp-event'];
+            const ts = Number(old.updatedAt) || nowMs();
+            const body = typeof old.openingBody === 'string' ? old.openingBody : '';
+            const committed = Number.isInteger(old.openingOrdinal) && old.openingOrdinal >= 1;
+            const parsed = parseSegmentOutcome(body, { kind: 'camp-event', id, title: old.title });
+            const choices = (Array.isArray(old.choices) && old.choices.length ? old.choices : parsed.choices)
+                .filter(isPlainObject).map((choice) => ({ ...choice, type: choice.type === 'advance' ? 'advance' : 'settle' }));
+            const segments = [];
+            const makeSegment = (segmentIndex, text, ordinal, turnId, input) => ({
+                segmentIndex, markerId: makeDefaultMarkerId('camp-event', id, segmentIndex, 'legacy'),
+                input: String(input || ''), playerText: String(input || ''), turnPrompts: [], body: text,
+                sessionId: old.expectedSessionId || scope.sessionId, branchId: old.expectedBranchId || scope.branchId,
+                committed: Number.isInteger(ordinal) && ordinal >= 1, ordinal: ordinal ?? null, turnId: turnId || null,
+                createdAt: ts, committedAt: Number.isInteger(ordinal) ? ts : null,
+            });
+            if (body.trim() || committed) segments.push(makeSegment(1, body, old.openingOrdinal, old.openingTurnId, old.openingInput));
+            let phase = SEGMENT_PHASES.FAILED;
+            let diagnostic = 'legacy-state-requires-recovery';
+            let pendingResolution = null;
+            if (old.phase === 'opening-ready' && body.trim() && old.staged && !committed) {
+                phase = SEGMENT_PHASES.SEGMENT_READY;
+                diagnostic = 'legacy-opening-migrated';
+                pendingResolution = parsed.pendingResolution;
+            } else if (old.phase === 'opening-ready' && committed) {
+                phase = SEGMENT_PHASES.VIEWING;
+                diagnostic = 'legacy-committed-opening-migrated';
+            } else if (old.phase === 'outcome-ready' && Number.isInteger(old.outcomeOrdinal) && old.outcomeOrdinal >= 1) {
+                phase = SEGMENT_PHASES.VIEWING;
+                diagnostic = 'legacy-outcome-migrated';
+                segments.push(makeSegment(2, '', old.outcomeOrdinal, old.outcomeTurnId, old.chosenAction?.text));
+                pendingResolution = { kind: 'event-resolve', targetId: id, summary: String(old.outcomeNarrative || ''),
+                    settlementTags: [], legacySettlementLines: structuredClone(old.settlementLines || []) };
+            } else if (old.phase === 'idle' || old.phase === 'completed') {
+                phase = old.phase === 'completed' ? SEGMENT_PHASES.RESOLVED : SEGMENT_PHASES.IDLE;
+                diagnostic = 'legacy-terminal-migrated';
+            }
+            const action = isPlainObject(old.chosenAction) ? structuredClone(old.chosenAction) : null;
+            const playerText = String((outcomeStage ? action?.text || action?.label : old.openingInput) || `继续处理营地事件「${old.title || id}」`);
+            mapped[id] = {
+                kind: 'camp-event', id, title: String(old.title || '旧版营地事件恢复'), badgeLabel: String(old.badgeLabel || '旧档恢复'),
+                phase, engaged: outcomeStage || committed || (!old.stageOnly && !['pregenerating', 'opening-ready'].includes(old.phase) && old.retryStage !== 'pregenerate'),
+                segmentIndex: index, maxSegments: max, isFinalSegment: index >= max, segments, choices,
+                pendingAction: action, isConclusionSegment: Boolean(pendingResolution), pendingResolution,
+                resolution: old.phase === 'completed' ? { mode: 'legacy-completed' } : null,
+                forceResolveRequired: false, forceResolved: false, forceResolveDiagnostic: null,
+                diagnostics: [{ code: diagnostic, previousPhase: old.phase || null, at: nowMs() }],
+                lastError: phase === SEGMENT_PHASES.FAILED ? { code: diagnostic,
+                    message: `旧版事件需手动恢复：${String(old.lastError || old.phase || '记录损坏')}；可重试、强制结案或放弃`, stage: outcomeStage ? 'custom' : 'opening', at: nowMs() } : null,
+                retrySnapshot: phase === SEGMENT_PHASES.FAILED ? {
+                    stage: outcomeStage ? 'custom' : 'opening', segmentIndex: index, maxSegments: max, isFinalSegment: index >= max,
+                    playerText, input: playerText, markerId: makeDefaultMarkerId('camp-event', id, index, 'legacy'),
+                    turnPrompts: [{ position: 'system', content: `旧版营地事件恢复。事件：${old.title || id}。已知开篇：${body}。玩家行动：${action?.text || action?.label || ''}。请承接现场生成${outcomeStage ? '处置结局' : '开篇'}，保留 IGS 舞台与生存标签。` }],
+                    action, retryCount: Number(old.retryCount) || 0,
+                } : null,
+                meta: { linkedEventId: old.linkedEventId || key || old.eventId || id, legacyRecord: structuredClone(value),
+                    day: old.day, anchorType: old.anchorType, anchorId: old.anchorId, npcName: old.npcName,
+                    xPct: old.xPct, yPct: old.yPct,
+                    legacySettlementLines: structuredClone(old.settlementLines || []) },
+                createdAt: ts, updatedAt: ts,
+            };
+        }
+        return mapped;
+    }
+
+    function migrateLegacyCampStorage(scope, key, newRaw) {
+        const oldKey = `${LEGACY_CAMP_RUNNER_STORAGE_PREFIX}${scope.scopeKey}`;
+        let oldRaw;
+        try { oldRaw = storage.getItem(oldKey); }
+        catch (error) {
+            if (newRaw != null && newRaw !== '') {
+                migrationDiagnostic = { code: 'legacy-storage-read-failed', legacyStorageKey: oldKey,
+                    reason: 'new-storage-authoritative', message: error?.message || String(error) };
+                return newRaw;
+            }
+            throw error;
+        }
+        if (oldRaw == null || oldRaw === '') return newRaw;
+        if (newRaw != null && newRaw !== '') {
+            migrationDiagnostic = { code: 'legacy-and-new-storage-coexist', storageKey: key, legacyStorageKey: oldKey, reason: 'new-storage-authoritative' };
+            return newRaw;
+        }
+        let legacy;
+        try { legacy = JSON.parse(oldRaw); } catch { legacy = null; }
+        const next = { v: 1, scopeKey: scope.scopeKey, updatedAt: nowMs(),
+            records: mapLegacyCampRecords(legacy, scope),
+            migration: { sourceKey: oldKey, sourceRaw: oldRaw, at: nowMs() } };
+        const serialized = JSON.stringify(next);
+        if (typeof storage.setItem !== 'function') throw new Error('legacy-migration-storage-not-writable');
+        storage.setItem(key, serialized);
+        if (storage.getItem(key) !== serialized) throw new Error('legacy-migration-readback-mismatch');
+        // 校验新档后才标记旧档；标记失败也不删除源数据，新档仍为权威。
+        storage.setItem(oldKey, JSON.stringify({ ...(isPlainObject(legacy) ? legacy : { sourceRaw: oldRaw }),
+            segmentRunnerMigration: { storageKey: key, verifiedAt: nowMs() } }));
+        migrationDiagnostic = { code: 'legacy-storage-migrated', storageKey: key, legacyStorageKey: oldKey,
+            recoveredIds: Object.keys(next.records) };
+        return serialized;
+    }
+
     function load() {
         const scope = resolveScope();
         const key = storageKeyFor(scope.scopeKey);
@@ -412,6 +525,7 @@ export function createImmersiveSegmentRunner({
         records = {};
         loadError = null;
         corruptBlocked = false;
+        migrationDiagnostic = null;
 
         if (!storage || typeof storage.getItem !== 'function') {
             return { ok: true, scopeKey: scope.scopeKey, storageKey: key, records: {}, recoveredIds: [] };
@@ -420,10 +534,16 @@ export function createImmersiveSegmentRunner({
         let raw = null;
         try {
             raw = storage.getItem(key);
+            try { raw = migrateLegacyCampStorage(scope, key, raw); }
+            catch (error) {
+                const wrapped = new Error(`legacy-migration-failed: ${error?.message || String(error)}`);
+                wrapped.code = 'legacy-migration-failed';
+                throw wrapped;
+            }
         } catch (err) {
             loadError = {
                 ok: false,
-                code: 'storage-read-error',
+                code: err?.code || 'storage-read-error',
                 scopeKey: scope.scopeKey,
                 storageKey: key,
                 message: `段落运行器读取存储失败（${key}）：${err?.message || String(err)}`,
@@ -483,6 +603,7 @@ export function createImmersiveSegmentRunner({
             storageKey: key,
             records: structuredClone(records),
             recoveredIds,
+            migrationDiagnostic: migrationDiagnostic ? structuredClone(migrationDiagnostic) : null,
         };
     }
 
@@ -1625,6 +1746,7 @@ export function createImmersiveSegmentRunner({
             lockInfo,
             loadError: loadError ? structuredClone(loadError) : null,
             storageWriteError: lastStorageWriteError ? structuredClone(lastStorageWriteError) : null,
+            migrationDiagnostic: migrationDiagnostic ? structuredClone(migrationDiagnostic) : null,
         };
     }
 

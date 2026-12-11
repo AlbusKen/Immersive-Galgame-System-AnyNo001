@@ -2294,7 +2294,7 @@ export function bootstrapIGS(options = {}) {
         const confRes = segmentRunner.confirmResolution(rec.id);
         if (!confRes?.ok) return reportImmersiveResolutionFailure(rec, confRes);
 
-        const settleLines = extractOutcomeSettlementLines(bodyText);
+        const settleLines = bodyText.trim() ? extractOutcomeSettlementLines(bodyText) : (rec.meta?.legacySettlementLines || []);
         const { chips, detailLines } = buildOutcomeChipsFromSettlementLines(settleLines);
         const hasBadOnly = chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good');
         const art = getOutcomeIllustrationSpec({
@@ -2571,7 +2571,7 @@ export function bootstrapIGS(options = {}) {
                 onAbandon: () => abandonImmersiveCampEvent(openRec.id),
             });
         } else if (openRec.isConclusionSegment) {
-            const settlementLines = extractOutcomeSettlementLines(lastSeg?.body || '');
+            const settlementLines = lastSeg?.body?.trim() ? extractOutcomeSettlementLines(lastSeg.body) : (openRec.meta?.legacySettlementLines || []);
             survivalIgsHud?.setEventStageOverlay?.({
                 mode: 'conclusion',
                 eventId: openRec.id,

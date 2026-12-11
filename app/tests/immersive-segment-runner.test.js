@@ -520,9 +520,9 @@ test('immersive-segment-runner: commit failure in openSegment preserves generate
     assert.equal(submitCount, 1, '重试接入不得重复调用 submitSegment');
 });
 
-test('immersive-segment-runner: sessionId|branchId isolation with new storage key and legacy key ignored', async () => {
+test('immersive-segment-runner: sessionId|branchId isolation with migrated legacy storage', async () => {
     const storage = createMemStorage({
-        // 写入旧版运行器存储键，验证 D5 绝不读取旧键
+        // 缺正文的旧记录迁移为显式恢复状态，不影响 scope 隔离
         'igs_surv_immersive_event_runner_v1:sessA|main': JSON.stringify({
             v: 2,
             event: { eventId: 'legacy_ev', phase: 'opening-ready' },
@@ -541,9 +541,10 @@ test('immersive-segment-runner: sessionId|branchId isolation with new storage ke
         commitSegment: async () => ({ ok: true, turnId: 't1', ordinal: 1 }),
     });
 
-    // 不读取旧键
-    assert.equal(runner.getState('legacy_ev'), null);
-    assert.equal(runner.listActive().length, 0);
+    // 旧键迁移后可诊断恢复
+    assert.equal(runner.getState('legacy_ev').phase, SEGMENT_PHASES.FAILED);
+    assert.equal(runner.listActive().length, 1);
+    runner.clearRecord('legacy_ev');
     assert.equal(runner.getStorageKey(), `${SEGMENT_RUNNER_STORAGE_PREFIX}sessA|main`);
 
     // 在 sessA|main 启动事件

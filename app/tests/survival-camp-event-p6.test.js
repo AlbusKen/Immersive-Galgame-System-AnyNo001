@@ -1831,3 +1831,41 @@ test('FX1-B1: mismatched narrative tag leaves linked event active; failed fallba
         assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId.ev_p6_gate.status, 'resolved');
     } finally { await igs.shutdown(); dom.window.close(); }
 });
+
+test('FX1-B2: bootstrap upgrades staged opening and committed outcome with settlement HUD and no regeneration', async () => {
+    for (const phase of ['opening-ready', 'outcome-ready']) {
+        const { dom, win } = createFakeReaderDom();
+        const api = createMockHost();
+        win.AutoCardUpdaterAPI = api;
+        const old = { eventId: 'imev_ev_p6_gate', linkedEventId: 'ev_p6_gate', phase, title: '东门铁网异响',
+            stageOnly: phase === 'opening-ready', staged: phase === 'opening-ready',
+            openingBody: phase === 'opening-ready' ? '旧档开篇。[surv:event-choices|东门铁网异响|铁网|收尾::安抚::已平息::士气+1]' : '',
+            openingOrdinal: phase === 'outcome-ready' ? 1 : null,
+            outcomeOrdinal: phase === 'outcome-ready' ? 1 : null,
+            outcomeNarrative: '旧档处置落定', settlementLines: [{ kind: 'morale', text: '营地士气 +3' }],
+            choices: [{ id: 'legacy-settle', label: '收尾', presetOutcome: '已平息', effects: { morale: 1 } }] };
+        win.localStorage.setItem('igs_surv_immersive_event_runner_v1:sess-p6|main', JSON.stringify({ v: 2,
+            event: phase === 'outcome-ready' ? old : null, readyByEventId: phase === 'opening-ready' ? { ev_p6_gate: old } : {} }));
+        const logicalSource = createLogicalChatSource(() => api);
+        await logicalSource.read();
+        const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
+            logicalSource, survivalConfig: getConfig(), autoAttachExplorationPill: false,
+            autoAttachCampLauncher: false, autoEnterSurvivalUi: false, startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+        try {
+            const opened = await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
+            assert.notEqual(opened.ok, false);
+            assert.equal(api.concurrentCalls.length, 0);
+            assert.equal(api.commitCalls.length, phase === 'opening-ready' ? 1 : 0);
+            assert.equal(igs.segmentRunner.isProtagonistLocked(), true);
+            if (phase === 'outcome-ready') {
+                assert.match(win.document.getElementById(IGS_EVENT_DOCK_SLOT_ID).textContent, /营地士气 \+3/);
+                win.document.querySelector('[data-sh-action="confirm-event-outcome"]').click();
+                await new Promise((resolve) => setTimeout(resolve, 60));
+                assert.equal(igs.segmentRunner.getState('ev_p6_gate').phase, 'resolved');
+                assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId.ev_p6_gate.status, 'resolved');
+            } else {
+                assert.ok(win.document.querySelector('[data-sh-action="pick-event-choice"]'));
+            }
+        } finally { await igs.shutdown(); dom.window.close(); }
+    }
+});
