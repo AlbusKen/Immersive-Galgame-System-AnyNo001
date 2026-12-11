@@ -1,5 +1,0 @@
-
-> igs-app@0.41.41 build:survival
-> node scripts/build-survival.js
-
-build:survival generated (960 modules, 9892.7 KB minified)
