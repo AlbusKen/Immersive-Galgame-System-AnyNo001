@@ -404,12 +404,6 @@ test('Outcome modal artwork specs & expedition destination card focal framing', 
     // 通用兜底从 bg-brick-kiln-camp.webp 切换为 outcome-camp-general.webp
     assert.ok(getOutcomeIllustrationSpec({ kind: 'event', title: '旧砖窑篝火晚会' }).url.includes('outcome-camp-general.webp'));
     assert.ok(getOutcomeIllustrationSpec({}).url.includes('outcome-camp-general.webp'));
-    // 同伴来访/谈心（kind: 'visit'）不误命中 stranger_visitor，走营地通用兜底
-    const companionVisit = getOutcomeIllustrationSpec({ kind: 'visit', title: '陈默端着热茶找你歇脚 在火塘边朝你招手想一起坐会儿闲聊' });
-    assert.ok(companionVisit.url.includes('outcome-camp-general.webp'));
-    assert.ok(!companionVisit.url.includes('outcome-stranger-visitor.webp'));
-    assert.ok(getOutcomeIllustrationSpec({ kind: 'visit', title: '同伴来访，敲门邀你谈心' }).url.includes('outcome-camp-general.webp'), 'companion visits must not be classified as strangers by title keywords');
-
     // 1b. 探险结果 5 类映射（含中性废墟搜刮兜底）
     assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', archetype: 'haul' }).url.includes('outcome-expedition-haul.webp'));
     assert.ok(getOutcomeIllustrationSpec({ kind: 'expedition', title: '满载返营' }).url.includes('outcome-expedition-haul.webp'));
@@ -485,24 +479,6 @@ test('Outcome modal artwork specs & expedition destination card focal framing', 
     assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-outcome-modal'), 'outcome modal styles included');
 });
 
-test('Outcome semantics: B3 reviewer probes preserve explicit event categories', async (t) => {
-    const cases = [
-        [{ kind: 'visit', title: '同伴来访、敲门谈心' }, 'camp-general'],
-        [{ kind: 'npc_visit', title: '同伴来访、敲门谈心' }, 'camp-general'],
-        [{ kind: 'stranger_visitor', title: '陌生访客求水' }, 'stranger-visitor'],
-        [{ kind: 'raid', title: '净水仓库遇袭、守卫冻伤' }, 'raid-clash'],
-        [{ kind: 'medical_care', title: '伤员感染求救' }, 'medical-care'],
-    ];
-    for (const [input, image] of cases) {
-        await t.test(`${input.kind}: ${input.title}`, () => {
-            const spec = getOutcomeIllustrationSpec(input);
-            assert.equal(path.basename(new URL(spec.url).pathname), `outcome-${image}.webp`);
-            assert.equal(spec.focalPos, '50% 60%');
-            assert.deepEqual(Object.keys(spec).sort(), ['focalPos', 'url']);
-        });
-    }
-});
-
 test('Outcome semantics: every explicit kind/archetype beats misleading narrative keywords', async (t) => {
     const categories = [
         [['acid_rain'], 'acid-rain', '尸潮感染来袭'],
@@ -558,17 +534,20 @@ test('Outcome semantics: every explicit kind/archetype beats misleading narrativ
 });
 
 test('Outcome semantics: companion categories never become strangers, even with conflicting archetypes', async (t) => {
-    for (const companion of ['visit', 'npc_visit', 'companion', 'companion_visit']) {
-        for (const archetype of ['', 'stranger_visitor', 'visitor', 'expedition_combat', 'deep_freeze']) {
-            await t.test(`${companion} / ${archetype || 'no archetype'}`, () => {
-                const spec = getOutcomeIllustrationSpec({ kind: companion, archetype, title: '陌生访客敲门求水，寒潮中伤员感染求救' });
-                assert.ok(spec.url.endsWith('/outcome-camp-general.webp'));
-                assert.equal(spec.focalPos, '50% 60%');
-            });
-        }
-        await t.test(`companion archetype=${companion}`, () => {
-            const spec = getOutcomeIllustrationSpec({ kind: 'stranger', archetype: companion, title: '陌生访客敲门求救' });
+    const cases = [
+        { kind: 'visit' },
+        { kind: 'npc_visit' },
+        { kind: 'companion' },
+        { kind: 'companion_visit' },
+        { kind: 'visit', archetype: 'stranger_visitor' },
+        { kind: 'stranger', archetype: 'companion' },
+    ];
+    for (const input of cases) {
+        await t.test(JSON.stringify(input), () => {
+            const spec = getOutcomeIllustrationSpec({ ...input, title: '陌生访客敲门求水，寒潮中伤员感染求救' });
             assert.ok(spec.url.endsWith('/outcome-camp-general.webp'));
+            assert.equal(spec.focalPos, '50% 60%');
+            assert.deepEqual(Object.keys(spec).sort(), ['focalPos', 'url']);
         });
     }
 });

@@ -1870,6 +1870,56 @@ test('FX1-B2: bootstrap upgrades staged opening and committed outcome with settl
     }
 });
 
+test('FX6-B2: triggered legacy outcome-ready ends once and releases the protagonist lock', async () => {
+    const { dom, win } = createFakeReaderDom();
+    const block = formatTurnBlock({ batchId: 'b_legacy_outcome',
+        ops: [{ v: 1, op: 'event-trigger', eventId: 'ev_p6_gate', resolution: '已亲赴处理' }] });
+    assert.equal(block.ok, true);
+    const api = createMockHost({ extraTurns: [{ turnId: 't-2', parentTurnId: 't-1', ordinal: 2,
+        input: block.block, body: '旧档处置落定。[surv:morale|+3|旧档结局]' }] });
+    win.AutoCardUpdaterAPI = api;
+    const old = { eventId: 'imev_ev_p6_gate', linkedEventId: 'ev_p6_gate', phase: 'outcome-ready',
+        title: '东门铁网异响', openingOrdinal: 1, outcomeOrdinal: 2, outcomeNarrative: '旧档处置落定',
+        settlementLines: [{ kind: 'morale', text: '营地士气 +3' }] };
+    win.localStorage.setItem('igs_surv_immersive_event_runner_v1:sess-p6|main',
+        JSON.stringify({ v: 2, event: old, readyByEventId: {} }));
+    const logicalSource = createLogicalChatSource(() => api);
+    await logicalSource.read();
+    const store = createDraftsStore({ indexedDB: null });
+    const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
+        draftsStore: store, logicalSource, survivalConfig: getConfig(), autoAttachExplorationPill: false,
+        autoAttachCampLauncher: false, autoEnterSurvivalUi: false, startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+    try {
+        const opened = await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
+        assert.notEqual(opened.ok, false);
+        const migrated = igs.segmentRunner.getState('ev_p6_gate');
+        assert.equal(migrated.phase, 'viewing');
+        assert.equal(migrated.pendingResolution.targetId, 'ev_p6_gate');
+        assert.equal(igs.segmentRunner.isProtagonistLocked(), true);
+        const before = await igs.replayCampWithDrafts({ force: true });
+        assert.equal(before.preview.events.byId.ev_p6_gate.status, 'triggered');
+        const finish = win.document.querySelector('[data-sh-action="confirm-event-outcome"]');
+        assert.ok(finish);
+        finish.click();
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        assert.equal(igs.segmentRunner.getState('ev_p6_gate').phase, 'resolved');
+        assert.equal(igs.segmentRunner.isProtagonistLocked(), false);
+        const after = await igs.replayCampWithDrafts({ force: true });
+        assert.equal(after.preview.events.byId.ev_p6_gate.status, 'resolved');
+        assert.deepEqual(after.preview.camp, before.preview.camp, 'legacy body settlement is not applied again');
+        assert.equal(after.preview.events.ops.filter((op) => op.op === 'event-resolve').length, 1);
+        const draft = await store.load(after.scope);
+        assert.equal(draft.draft.items.filter((item) => item.op.op === 'event-resolve').length, 1);
+        finish.click();
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        const repeated = await igs.replayCampWithDrafts({ force: true });
+        assert.deepEqual(repeated.preview.events, after.preview.events);
+        assert.deepEqual(repeated.preview.camp, after.preview.camp);
+        assert.equal((await store.load(repeated.scope)).draft.items.filter((item) => item.op.op === 'event-resolve').length, 1);
+        assert.equal(api.concurrentCalls.length, 0);
+    } finally { await igs.shutdown(); dom.window.close(); }
+});
+
 
 test('FX4-E1: B1 force-resolution followed by a committed late tag never settles twice', async () => {
     const { dom, win } = createFakeReaderDom();

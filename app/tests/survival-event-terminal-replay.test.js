@@ -29,7 +29,7 @@ function initial(terminalOps = []) {
             protagonist: { name: '林野', occupation: '工兵' } },
         { v: 1, op: 'event-spawn', eventId, kind: 'npc_visit', npcId: 'm1', title: '水箱检查',
             badgeLabel: '检查水箱', summary: '检查接口。', day: 1, expiresDay: 30,
-            choices: [{ id: 'settle', label: '修补', cost: {}, outcomeText: '完成修补。',
+            choices: [{ id: 'settle', label: '修补', cost: { scrap: 1 }, outcomeText: '完成修补。',
                 effects: { resources: { water: 2 }, morale: 3, favorDelta: 4, allMemberFavorDelta: 1 } }] },
         ...terminalOps,
     ]);
@@ -73,12 +73,17 @@ test('FX5: triggered accepts body conclusion or event-resolve once', () => {
     const opSettled = replayJournal([...entries, turn(2, [resolveOp])], cfg);
     assert.equal(opSettled.events.byId[eventId].status, 'resolved');
     assert.equal(opSettled.events.byId[eventId].chosenId, 'settle');
+    assert.equal(opSettled.camp.resources.scrap, before.camp.resources.scrap - 1);
     assert.equal(opSettled.camp.resources.water, before.camp.resources.water + 2);
     assert.equal(opSettled.camp.morale, before.camp.morale + 3);
     assert.equal(opSettled.survivors.byId.m1.dims.好感, before.survivors.byId.m1.dims.好感 + 5);
     const opSnapshot = structuredClone(economic(opSettled));
     assert.equal(applyEventResolveOp(opSettled, cfg, resolveOp).alreadyHandled, true);
-    assert.deepEqual(economic(opSettled), opSnapshot, 'duplicate op cannot settle rewards twice');
+    assert.deepEqual(economic(opSettled), opSnapshot, 'duplicate op cannot apply costs or rewards twice');
+
+    const bothSettled = replayJournal([...entries, turn(2, [resolveOp], conclusion)], cfg);
+    assert.deepEqual(economic(bothSettled), opSnapshot, 'input op and body conclusion in the same turn settle only once');
+    assert.equal(bothSettled.diagnostics.filter((d) => d.code === 'event-not-active' && d.eventId === eventId).length, 1);
 });
 
 test('FX5: triggered conclusion rejects duplicate body tag with replay diagnostics', () => {

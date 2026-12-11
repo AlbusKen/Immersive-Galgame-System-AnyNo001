@@ -2234,7 +2234,7 @@ export function bootstrapIGS(options = {}) {
             const event = view.preview?.events?.byId?.[id];
             if (!event) return { ok: false, reason: 'resolution-event-not-found' };
             if (event.status === 'resolved') return { ok: true, event };
-            if (event.status !== 'active') return { ok: false, reason: 'resolution-event-not-active' };
+            if (event.status !== 'active' && event.status !== 'triggered') return { ok: false, reason: 'resolution-event-not-active' };
             const scope = view.scope || await resolveCurrentDraftScope();
             if (!scope || typeof draftsStore?.enqueueOp !== 'function') return { ok: false, reason: 'resolution-store-unavailable' };
             const loaded = await draftsStore.load(scope);
@@ -2356,8 +2356,7 @@ export function bootstrapIGS(options = {}) {
         finally { if (forceResolveEventPromises.get(key) === run) forceResolveEventPromises.delete(key); }
     }
 
-    async function commitForceResolveImmersiveCampEvent(eventId = null, customSummary = '') {
-        const targetId = resolveSegmentTargetId(eventId);
+    async function commitForceResolveImmersiveCampEvent(targetId, customSummary) {
         const recBefore = targetId ? segmentRunner.getState(targetId) : null;
         if (!recBefore) return { ok: false, reason: 'record-not-found', message: '未找到待结案的事件记录' };
 
