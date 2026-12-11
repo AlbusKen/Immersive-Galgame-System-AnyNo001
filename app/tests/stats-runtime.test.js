@@ -82,6 +82,81 @@ test('总开关关闭时不挂任何监听；打开后挂上，再关掉全部�
     assert.equal(host.eventSource.count(), 0);
 });
 
+test('CHAT_CHANGED 监听快照在同轮先销毁 runtime 后不再访问 attributeAccess', t => {
+    const host = fakeHost();
+    const tables = fakeTables();
+    let destroyed = false;
+    let accesses = 0;
+    let lateAccesses = 0;
+    host.eventSource.on(T.CHAT_CHANGED, () => {
+        runtime.destroy();
+        destroyed = true;
+    });
+    const runtime = createStatsRuntime({
+        getContext: () => host.ctx, readSettings: () => ({ enabled: true, sheetGen: 'off', backfill: 'off' }),
+        statsTables: tables.api,
+        attributeAccess: () => {
+            if (destroyed) { lateAccesses += 1; throw new Error('survival-chat-store-disposed'); }
+            accesses += 1;
+            return { status: () => ({ ok: true }), source: () => null };
+        },
+    });
+    t.after(() => runtime.destroy());
+    runtime.sync();
+    assert.ok(accesses > 0);
+    const before = accesses;
+    assert.doesNotThrow(() => host.eventSource.emit(T.CHAT_CHANGED));
+    assert.equal(destroyed, true);
+    assert.equal(host.eventSource.count(), 1, 'stats 监听已注销，但 emit 快照仍持有旧回调');
+    assert.equal(accesses, before);
+    assert.equal(lateAccesses, 0);
+});
+
+test('未销毁时 CHAT_CHANGED 仍通过 load 刷新 attributeAccess', t => {
+    const host = fakeHost();
+    const tables = fakeTables();
+    let accesses = 0;
+    const runtime = createStatsRuntime({
+        getContext: () => host.ctx, readSettings: () => ({ enabled: true, sheetGen: 'off', backfill: 'off' }),
+        statsTables: tables.api,
+        attributeAccess: () => {
+            accesses += 1;
+            return { status: () => ({ ok: true }), source: () => null };
+        },
+    });
+    t.after(() => runtime.destroy());
+    runtime.sync();
+    const before = accesses;
+    assert.doesNotThrow(() => host.eventSource.emit(T.CHAT_CHANGED));
+    assert.ok(accesses > before);
+});
+
+test('数据库更新与填表开始的旧回调在销毁后不读依赖或重建计时器', t => {
+    const host = fakeHost();
+    const tables = fakeTables();
+    let updated, fillStart;
+    let reads = 0;
+    const client = {
+        registerCallback(fn) { updated = fn; },
+        unregisterCallback(fn) { assert.equal(fn, updated); },
+        registerFillStartCallback(fn) { fillStart = fn; },
+        unregisterFillStartCallback(fn) { assert.equal(fn, fillStart); },
+        readTables() { reads += 1; return { ok: true, data: {} }; },
+    };
+    const runtime = createStatsRuntime({
+        getContext: () => host.ctx, readSettings: () => ({ enabled: true, sheetGen: 'off', backfill: 'off' }),
+        statsTables: tables.api, getPushClient: () => client,
+    });
+    t.after(() => runtime.destroy());
+    runtime.sync();
+    runtime.destroy();
+    const before = reads;
+    t.mock.method(globalThis, 'setTimeout', () => assert.fail('销毁后不得创建填表计时器'));
+    assert.doesNotThrow(() => updated({}));
+    assert.equal(reads, before);
+    assert.doesNotThrow(() => fillStart());
+});
+
 test('本聊天暂停时不注入、不结算（易错点 H2）；数值总开关打开后新聊天直接自动启用', () => {
     const { host, rt, tables } = setup();
     assert.equal(rt.isChatEnabled(), true);

@@ -1305,7 +1305,7 @@ test('永久六维：属性保存中断后提示可恢复；换 owner、切聊�
     assert.ok(notice(s.rt));
     s.rt.destroy();
     count = inserts();
-    assert.equal((await s.rt.noticeAction('attribute-save', 'retry')).reason, 'request-stale');
+    assert.equal(await s.rt.noticeAction('attribute-save', 'retry'), undefined, '销毁后的入口直接返回，不执行旧动作');
     assert.equal(inserts(), count);
     assert.equal(pending(), true);
     const cold = s.make({ getBackgroundRequest: () => () => assert.fail('恢复属性不得请求模型') });

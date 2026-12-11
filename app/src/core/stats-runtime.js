@@ -267,6 +267,7 @@ export function createStatsRuntime({
         try { return combatEnabled() === true; } catch (error) { return false; }
     };
     const inEvent = (fn) => (...args) => {
+        if (disposed) return;
         const outer = eventCombat;
         if (outer === null) { try { eventCombat = combatEnabled() === true; } catch (error) { eventCombat = false; } }
         try { return fn(...args); } finally { if (outer === null) eventCombat = null; }
@@ -1337,6 +1338,7 @@ export function createStatsRuntime({
         if (fillTimer) { clearTimeout(fillTimer); fillTimer = null; }
     };
     const onTableFillStart = () => {
+        if (disposed) return;
         closeFillWindow();
         fillOpen = true;
         // 兜底超时也留余波：慢填表在超时后才到的更新仍按 AI 填表处理（宁可盖回，不误采纳）。
@@ -1429,6 +1431,7 @@ export function createStatsRuntime({
     let awaitingTableReload = false;
     let sameChatTableCleared = false;
     const onTableUpdated = (data) => {
+        if (disposed) return;
         tableCache = null;
         managedCache = null;
         const liveData = (() => { try { const r = getPushClient()?.readTables?.(); return r?.ok ? r.data : undefined; } catch { return undefined; } })();
