@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
-import { applyBodyEventResolveTags, applyEventIgnoreOp, applyEventResolveOp } from '../src/survival/camp-events.js';
+import { applyBodyEventResolveTags, applyEventIgnoreOp, applyEventResolveOp, settleExpiredSpecialEvents } from '../src/survival/camp-events.js';
 import { createReplayCheckpointCache, parseBodySurvivalTags, replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 
 const eventId = 'ev_terminal';
@@ -40,7 +40,7 @@ function economic(state) {
         pendingBriefLines: state.pendingBriefLines, chronicles: state.chronicles, events: state.events };
 }
 
-for (const status of ['ignored', 'resolved', 'triggered', 'expired', 'auto-resolved']) {
+for (const status of ['ignored', 'resolved', 'expired', 'auto-resolved']) {
     test(`FX4-E1: ${status} rejects body conclusion and both terminal ops before any settlement`, () => {
         const cfg = config();
         const state = replayJournal([initial()], cfg);
@@ -56,6 +56,57 @@ for (const status of ['ignored', 'resolved', 'triggered', 'expired', 'auto-resol
         assert.deepEqual(economic(state), before, 'no costs, rewards, relationship changes or settlement chronicle');
     });
 }
+
+test('FX5: triggered accepts body conclusion or event-resolve once', () => {
+    const cfg = config();
+    const entries = [initial([{ v: 1, op: 'event-trigger', eventId }])];
+    const before = replayJournal(entries, cfg);
+    assert.equal(before.events.byId[eventId].status, 'triggered');
+    const bodySettled = replayJournal([...entries, turn(2, [], conclusion)], cfg);
+    assert.equal(bodySettled.events.byId[eventId].status, 'resolved');
+    assert.equal(bodySettled.events.byId[eventId].resolution, '正文已处理');
+    assert.deepEqual(bodySettled.camp, before.camp, 'body conclusion does not apply choice rewards');
+    const bodySnapshot = structuredClone(economic(bodySettled));
+    assert.equal(applyEventResolveOp(bodySettled, cfg, resolveOp).alreadyHandled, true);
+    assert.deepEqual(economic(bodySettled), bodySnapshot);
+
+    const opSettled = replayJournal([...entries, turn(2, [resolveOp])], cfg);
+    assert.equal(opSettled.events.byId[eventId].status, 'resolved');
+    assert.equal(opSettled.events.byId[eventId].chosenId, 'settle');
+    assert.equal(opSettled.camp.resources.water, before.camp.resources.water + 2);
+    assert.equal(opSettled.camp.morale, before.camp.morale + 3);
+    assert.equal(opSettled.survivors.byId.m1.dims.好感, before.survivors.byId.m1.dims.好感 + 5);
+    const opSnapshot = structuredClone(economic(opSettled));
+    assert.equal(applyEventResolveOp(opSettled, cfg, resolveOp).alreadyHandled, true);
+    assert.deepEqual(economic(opSettled), opSnapshot, 'duplicate op cannot settle rewards twice');
+});
+
+test('FX5: triggered conclusion rejects duplicate body tag with replay diagnostics', () => {
+    const cfg = config();
+    const entries = [initial([{ v: 1, op: 'event-trigger', eventId }])];
+    const once = replayJournal([...entries, turn(2, [], conclusion)], cfg);
+    const repeated = replayJournal([...entries, turn(2, [], conclusion + conclusion)], cfg);
+    assert.equal(repeated.events.byId[eventId].status, 'resolved');
+    assert.deepEqual(economic(repeated), economic(once));
+    const diagnostics = repeated.diagnostics.filter((d) => d.code === 'event-not-active');
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0].eventId, eventId);
+    assert.equal(diagnostics[0].turnId, 't2');
+    assert.equal(diagnostics[0].ordinal, 2);
+    assert.equal(diagnostics[0].tag, conclusion);
+    assert.match(diagnostics[0].message, /resolved/);
+});
+
+test('FX5: triggered ignores neither explicitly nor on expiry, matching pre-FX4 behavior', () => {
+    const cfg = config();
+    const state = replayJournal([initial([{ v: 1, op: 'event-trigger', eventId }])], cfg);
+    assert.equal(state.events.byId[eventId].status, 'triggered');
+    const before = structuredClone(economic(state));
+    assert.equal(applyEventIgnoreOp(state, cfg, ignoreOp).alreadyHandled, true);
+    assert.deepEqual(economic(state), before, 'ignore cannot apply consequences or autonomy');
+    assert.deepEqual(settleExpiredSpecialEvents(state, cfg, { currentDay: 31 }), []);
+    assert.deepEqual(economic(state), before, 'expiry cannot apply consequences or autonomy');
+});
 
 test('FX4-E1: ignored journal event preserves terminal, rewards and diagnostics on late conclusion', () => {
     const cfg = config();

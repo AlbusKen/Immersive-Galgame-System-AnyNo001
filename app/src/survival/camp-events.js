@@ -1041,10 +1041,11 @@ function sanitizeInlinePresetChoice(rawChoice, fallbackId = 'preset_1') {
     };
 }
 
-// 终态按重放顺序先到先得；triggered / expired / auto-resolved 同样不可再次结算。
+// 终态按重放顺序先到先得；triggered 是主角处理中，仅允许继续结案。
+// 忽略仍只接受 active，避免已介入的事件重新触发忽略后果。
 // 判定必须先于任何消耗、奖励或忽略后果。
-function canApplyEventTerminalTransition(event) {
-    return event.status === 'active';
+function canApplyEventTerminalTransition(event, targetStatus) {
+    return event.status === 'active' || (targetStatus === 'resolved' && event.status === 'triggered');
 }
 
 // Phase 5：零等待多选事件决策结算（event-resolve op；同时支持 IGS 沉浸事件预选项的预制结果内联结算）
@@ -1052,7 +1053,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     if (!state.events) state.events = createInitialEventsState();
     const ev = state.events.byId[op.eventId];
     if (!ev) return { ok: false, reason: 'event-not-found', message: `特殊事件不存在：${op.eventId}` };
-    if (!canApplyEventTerminalTransition(ev)) return { ok: true, event: ev, alreadyHandled: true };
+    if (!canApplyEventTerminalTransition(ev, 'resolved')) return { ok: true, event: ev, alreadyHandled: true };
 
     const choices = getEventChoices(ev);
     let choice = choices.find((c) => c.id === op.choiceId) || null;
@@ -1602,7 +1603,7 @@ export function applyEventIgnoreOp(state, config, op, ctx = {}) {
     if (!state.events) state.events = createInitialEventsState();
     const ev = state.events.byId[op.eventId];
     if (!ev) return { ok: false, reason: 'event-not-found', message: `特殊事件不存在：${op.eventId}` };
-    if (!canApplyEventTerminalTransition(ev)) return { ok: true, event: ev, alreadyHandled: true };
+    if (!canApplyEventTerminalTransition(ev, 'ignored')) return { ok: true, event: ev, alreadyHandled: true };
     // 日常闲聊跳过直接温和收尾（零惩罚，无需自治介入）
     if (ev.kind === 'npc_visit') {
         ev.status = 'ignored';
@@ -1824,7 +1825,7 @@ export function applyBodyEventResolveTags(state, tags) {
         const [eventId, note = ''] = tag.parts || [];
         const ev = state.events.byId[eventId]
             || Object.values(state.events.byId).find((x) => x.status === 'active' && (x.title === eventId || x.badgeLabel === eventId));
-        if (!ev || !canApplyEventTerminalTransition(ev)) {
+        if (!ev || !canApplyEventTerminalTransition(ev, 'resolved')) {
             diagnostics.push({
                 code: ev ? 'event-not-active' : 'event-not-found',
                 eventId: ev?.id || eventId,
