@@ -485,6 +485,131 @@ test('Outcome modal artwork specs & expedition destination card focal framing', 
     assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-outcome-modal'), 'outcome modal styles included');
 });
 
+test('Outcome semantics: B3 reviewer probes preserve explicit event categories', async (t) => {
+    const cases = [
+        [{ kind: 'visit', title: '同伴来访、敲门谈心' }, 'camp-general'],
+        [{ kind: 'npc_visit', title: '同伴来访、敲门谈心' }, 'camp-general'],
+        [{ kind: 'stranger_visitor', title: '陌生访客求水' }, 'stranger-visitor'],
+        [{ kind: 'raid', title: '净水仓库遇袭、守卫冻伤' }, 'raid-clash'],
+        [{ kind: 'medical_care', title: '伤员感染求救' }, 'medical-care'],
+    ];
+    for (const [input, image] of cases) {
+        await t.test(`${input.kind}: ${input.title}`, () => {
+            const spec = getOutcomeIllustrationSpec(input);
+            assert.equal(path.basename(new URL(spec.url).pathname), `outcome-${image}.webp`);
+            assert.equal(spec.focalPos, '50% 60%');
+            assert.deepEqual(Object.keys(spec).sort(), ['focalPos', 'url']);
+        });
+    }
+});
+
+test('Outcome semantics: every explicit kind/archetype beats misleading narrative keywords', async (t) => {
+    const categories = [
+        [['acid_rain'], 'acid-rain', '尸潮感染来袭'],
+        [['zombie_horde'], 'horde-defense', '酸雨侵袭'],
+        [['mutant_beasts', 'mutant_beast'], 'beast-night-raid', '酸雨侵袭'],
+        [['deep_freeze'], 'cold-snap', '酸雨侵袭'],
+        [['raider_ambush', 'raid'], 'raid-clash', '寒潮中净水仓库遇袭、守卫冻伤'],
+        [['medical_care'], 'medical-care', '伤员感染求救，尸群远去'],
+        [['water_farm'], 'water-farm', '酸雨侵袭'],
+        [['supply_theft'], 'supply-theft', '水井旁的仓库'],
+        [['workshop_collapse', 'camp_hazard'], 'workshop-collapse', '水井旁的仓库'],
+        [['camp_dispute', 'incident'], 'camp-dispute', '酸雨侵袭'],
+        [['stranger_visitor', 'visitor', 'stranger'], 'stranger-visitor', '陌生访客求水，伤员感染'],
+        [['camp_general'], 'camp-general', '寒潮酸雨尸潮来袭'],
+        [['expedition_retreat'], 'expedition-retreat', '满载返营'],
+        [['expedition_combat'], 'expedition-combat', '负伤撤回'],
+        [['expedition_recruit'], 'expedition-recruit', '遇敌战斗，负伤撤回'],
+        [['expedition_haul'], 'expedition-haul', '负伤撤回，遇敌战斗'],
+        [['expedition_scavenge'], 'expedition-scavenge', '负伤撤回，满载返营'],
+    ];
+    for (const [aliases, image, title] of categories) {
+        for (const category of aliases) {
+            for (const field of ['kind', 'archetype']) {
+                await t.test(`${field}=${category}`, () => {
+                    const input = { kind: 'unknown', archetype: 'unknown', title, [field]: category };
+                    const spec = getOutcomeIllustrationSpec(input);
+                    assert.equal(path.basename(new URL(spec.url).pathname), `outcome-${image}.webp`);
+                    assert.equal(spec.focalPos, image === 'cold-snap' ? '50% 75%' : '50% 60%');
+                });
+            }
+        }
+    }
+    const expeditionAliases = [
+        [['retreat', 'retreated', 'failed'], 'retreat', '满载返营'],
+        [['combat', 'battle', 'ambush'], 'combat', '负伤撤回'],
+        [['recruit', 'survivor'], 'recruit', '负伤撤回，遇敌战斗'],
+        [['haul', 'returned', 'success'], 'haul', '负伤撤回，遇敌战斗'],
+        [['scavenge'], 'scavenge', '负伤撤回，满载返营'],
+    ];
+    for (const [aliases, image, title] of expeditionAliases) {
+        for (const category of aliases) {
+            await t.test(`expedition archetype=${category}`, () => {
+                const spec = getOutcomeIllustrationSpec({ kind: 'expedition', archetype: category, title });
+                assert.equal(path.basename(new URL(spec.url).pathname), `outcome-expedition-${image}.webp`);
+                assert.equal(spec.focalPos, '50% 60%');
+            });
+        }
+    }
+    await t.test('specific archetype takes precedence over a conflicting kind', () => {
+        const spec = getOutcomeIllustrationSpec({ kind: 'raid', archetype: 'medical_care', title: '寒潮来袭' });
+        assert.ok(spec.url.endsWith('/outcome-medical-care.webp'));
+    });
+});
+
+test('Outcome semantics: companion categories never become strangers, even with conflicting archetypes', async (t) => {
+    for (const companion of ['visit', 'npc_visit', 'companion', 'companion_visit']) {
+        for (const archetype of ['', 'stranger_visitor', 'visitor', 'expedition_combat', 'deep_freeze']) {
+            await t.test(`${companion} / ${archetype || 'no archetype'}`, () => {
+                const spec = getOutcomeIllustrationSpec({ kind: companion, archetype, title: '陌生访客敲门求水，寒潮中伤员感染求救' });
+                assert.ok(spec.url.endsWith('/outcome-camp-general.webp'));
+                assert.equal(spec.focalPos, '50% 60%');
+            });
+        }
+        await t.test(`companion archetype=${companion}`, () => {
+            const spec = getOutcomeIllustrationSpec({ kind: 'stranger', archetype: companion, title: '陌生访客敲门求救' });
+            assert.ok(spec.url.endsWith('/outcome-camp-general.webp'));
+        });
+    }
+});
+
+test('Outcome semantics: unknown categories use narrative fallback and snow requires cold-wave phrases', async (t) => {
+    const cases = [
+        [{ kind: 'unknown', title: '酸雨侵袭' }, 'acid-rain'],
+        [{ kind: 'unknown', title: '丧尸围城' }, 'horde-defense'],
+        [{ kind: 'unknown', title: '变异兽夜袭' }, 'beast-night-raid'],
+        ...['寒潮', '暴雪', '极寒', '严寒', '风雪'].map((title) => [{ kind: 'unknown', title }, 'cold-snap']),
+        [{ kind: 'unknown', title: '铁锈帮突袭' }, 'raid-clash'],
+        [{ kind: 'unknown', title: '医疗救治' }, 'medical-care'],
+        [{ kind: 'unknown', title: '水井修复' }, 'water-farm'],
+        [{ kind: 'unknown', title: '物资失窃' }, 'supply-theft'],
+        [{ kind: 'unknown', title: '工棚坍塌' }, 'workshop-collapse'],
+        [{ kind: 'unknown', title: '争吵纠纷' }, 'camp-dispute'],
+        [{ kind: 'unknown', title: '陌生访客叩门' }, 'stranger-visitor'],
+        [{ kind: 'unknown', title: '守卫冻伤' }, 'medical-care'],
+        ...['冻', '冷', '冰', '冷风吹过营门', '冰霜色的铁牌'].map((title) => [{ kind: 'unknown', title }, 'camp-general']),
+        [{ kind: 'unknown', archetype: 'unknown', title: '篝火晚会' }, 'camp-general'],
+        [{ kind: 'event', archetype: '未知寒潮类别', title: '篝火晚会' }, 'camp-general'],
+        [{ archetype: 'unknown', title: '医疗救治' }, 'medical-care'],
+        [{ kind: '', archetype: '', title: '水井修复' }, 'water-farm'],
+        [{ kind: 'expedition', archetype: 'unknown', title: '负伤撤回' }, 'expedition-retreat'],
+        [{ kind: 'expedition', archetype: 'unknown', title: '遇敌交火' }, 'expedition-combat'],
+        [{ kind: 'expedition', archetype: 'unknown', title: '救出幸存者' }, 'expedition-recruit'],
+        [{ kind: 'expedition', archetype: 'unknown', title: '满载返营' }, 'expedition-haul'],
+        [{ kind: 'expedition', archetype: 'unknown', title: '废墟勘察' }, 'expedition-scavenge'],
+        [{}, 'camp-general'],
+        [undefined, 'camp-general'],
+    ];
+    for (const [input, image] of cases) {
+        await t.test(JSON.stringify(input) || 'no input', () => {
+            const spec = getOutcomeIllustrationSpec(input);
+            assert.equal(path.basename(new URL(spec.url).pathname), `outcome-${image}.webp`);
+            assert.equal(spec.focalPos, image === 'cold-snap' ? '50% 75%' : '50% 60%');
+        });
+    }
+});
+
+
 test('RPG Maker twinkling star sparkle clues: Oil map renders subtle sparkles without loud text pills and zero SVG', () => {
     const cfg = buildSampleSurvivalConfig();
     const st = replayJournal([
