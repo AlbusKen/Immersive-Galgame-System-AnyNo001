@@ -1244,6 +1244,17 @@ export function createImmersiveSegmentRunner({
         let turnPrompts = cloneTurnPrompts(opts.turnPrompts);
         let markerId = String(opts.markerId || makeDefaultMarkerId(rec.kind, rec.id, nextSegmentIndex));
 
+        const snapshotWriteFailed = (persisted) => {
+            rec.phase = SEGMENT_PHASES.FAILED;
+            rec.lastError = { ...persisted.error, stage, segmentIndex: nextSegmentIndex };
+            if (resolveScope().scopeKey === scope.scopeKey) notify('failed', rec, scope.scopeKey);
+            return {
+                ok: false, reason: 'storage-write-error',
+                mode: stage === 'custom' ? 'custom' : 'advance', phase: rec.phase,
+                error: structuredClone(rec.lastError), record: structuredClone(rec),
+            };
+        };
+
         // 在进入异步构词/生成前先落盘 processing 态与基础 retrySnapshot，确保中途刷新可诊断并恢复重试
         rec.retrySnapshot = {
             stage,
@@ -1257,7 +1268,8 @@ export function createImmersiveSegmentRunner({
             action: structuredClone(action),
             retryCount: 0,
         };
-        persistCurrent(scope.scopeKey);
+        const processingSaved = persistCurrent(scope.scopeKey);
+        if (!processingSaved.ok) return snapshotWriteFailed(processingSaved);
         notify('processing', rec, scope.scopeKey);
 
         if (typeof buildTurnRequest === 'function' && (opts.playerText == null || opts.turnPrompts == null)) {
@@ -1329,7 +1341,8 @@ export function createImmersiveSegmentRunner({
         rec.retrySnapshot = structuredClone(requestSpec);
         rec.phase = SEGMENT_PHASES.GENERATING;
         rec.updatedAt = nowMs();
-        persistMapToScope(scope.scopeKey, originRecords, true);
+        const generatingSaved = persistMapToScope(scope.scopeKey, originRecords, true);
+        if (!generatingSaved.ok) return snapshotWriteFailed(generatingSaved);
         if (resolveScope().scopeKey === scope.scopeKey) {
             notify('generating', rec, scope.scopeKey);
         }

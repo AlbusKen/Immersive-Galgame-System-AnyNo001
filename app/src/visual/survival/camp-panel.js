@@ -4184,13 +4184,11 @@ export function createCampPanel({
         }
         if (action === 'abandon-immersive-event') {
             const eventId = target.getAttribute('data-event-id') || getEngagedCampEventRecord()?.id || activeEventModalId || null;
-            if (activeEventModalId && (!eventId || activeEventModalId === eventId)) {
-                activeEventModalId = null;
-            }
             if (typeof onAbandonImmersiveEvent === 'function') {
                 const res = await onAbandonImmersiveEvent(eventId);
-                if (res && res.ok === false && res.message) {
-                    showToast(res.message, 'bad');
+                if (res?.ok === false) {
+                    showToast(res.message || res.error?.message || res.reason, 'bad');
+                    return res;
                 }
             } else if (eventId) {
                 const evBefore = lastView?.preview?.events?.byId?.[eventId];
@@ -4213,7 +4211,11 @@ export function createCampPanel({
                     showToast(settleRes.message || settleRes.reason || '放弃结算失败', 'bad');
                     return;
                 }
-                segmentRunner?.clearRecord?.(eventId);
+                const cleared = segmentRunner?.getState?.(eventId) ? segmentRunner.clearRecord(eventId) : null;
+                if (cleared?.ok === false) {
+                    showToast(cleared.error?.message || cleared.message || cleared.reason, 'bad');
+                    return cleared;
+                }
                 if (settleRes?.enqueued && !settleRes?.duplicate && settleRes?.status === 'ignored') {
                     showToast(
                         evBefore?.kind === 'npc_visit'
@@ -4231,6 +4233,9 @@ export function createCampPanel({
                 } else if (settleRes?.status !== 'auto-resolved') {
                     showToast('已放弃当前事件进度，主角行动已解锁', 'info');
                 }
+            }
+            if (activeEventModalId && (!eventId || activeEventModalId === eventId)) {
+                activeEventModalId = null;
             }
             if (isOpen && !destroyed) renderCurrentView();
             return;
@@ -4329,8 +4334,12 @@ export function createCampPanel({
             const eventId = target.getAttribute('data-event-id') || activeEventModalId;
             if (!eventId) return;
             const evBefore = lastView?.preview?.events?.byId?.[eventId];
+            const cleared = segmentRunner?.getState?.(eventId) ? segmentRunner.clearRecord(eventId) : null;
+            if (cleared?.ok === false) {
+                showToast(cleared.error?.message || cleared.message || cleared.reason, 'bad');
+                return cleared;
+            }
             activeEventModalId = null;
-            segmentRunner?.clearRecord?.(eventId);
             eventRunner?.clearLinkedEvent?.(eventId);
             const res = await settleCampEventIgnore({
                 eventId,

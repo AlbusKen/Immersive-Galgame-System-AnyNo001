@@ -519,7 +519,17 @@ export function createSurvivalCombatHost({
                     } catch { /* ignore */ }
                 }
                 if (typeof onCombatSettled === 'function') {
-                    await onCombatSettled(reportOp, summary);
+                    // 战报已入草稿，结算即完成；后续交接失败不得重发战报。
+                    void Promise.resolve().then(() => onCombatSettled(reportOp, summary)).then((result) => {
+                        if (result?.ok === false) {
+                            throw new Error(result.error?.message || result.message || result.reason);
+                        }
+                    }).catch((err) => {
+                        global?.toastr?.error?.(
+                            `战报已保存，下一段交接失败：${err?.message || String(err)}。可继续行动或使用段落重试入口。`,
+                            '战报交接失败',
+                        );
+                    });
                 }
                 return { ok: true };
             },

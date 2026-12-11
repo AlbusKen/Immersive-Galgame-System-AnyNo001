@@ -1537,7 +1537,7 @@ export function bootstrapIGS(options = {}) {
                 const text = `combat-report\n${JSON.stringify(reportOp)}`;
                 if (!expedition.segments.some((segment) => segment.playerText === text)
                     && expedition.retrySnapshot?.playerText !== text) {
-                    void handleImmersiveSegmentAction(expedition.id, { kind: 'custom', text });
+                    return handleImmersiveSegmentAction(expedition.id, { kind: 'custom', text });
                 }
                 return;
             }
@@ -1776,7 +1776,8 @@ export function bootstrapIGS(options = {}) {
             }
 
             if (force && existing && existing.phase === SEGMENT_PHASES.FAILED && !existing.engaged) {
-                segmentRunner.clearRecord(linkId);
+                const cleared = segmentRunner.clearRecord(linkId);
+                if (!cleared.ok) return reportImmersiveResolutionFailure(existing, cleared);
             }
 
             const openingPayload = buildImmersiveEventOpeningTurnPayload({
@@ -1813,7 +1814,8 @@ export function bootstrapIGS(options = {}) {
                 if (isPersistUnknownError(errObj)) {
                     const rec = await recoverPersistUnknownOnce('pregenerate');
                     if (rec.ok && rec.recovered) {
-                        segmentRunner.clearRecord(entityId);
+                        const cleared = segmentRunner.clearRecord(entityId);
+                        if (!cleared.ok) return reportImmersiveResolutionFailure(startRes.record, cleared);
                         resetPregenFailureGuard(linkId);
                         return { ok: false, reason: 'persist-unknown-recovered', recovered: true, message: '零层只读回读恢复成功，事件预生成已重置。' };
                     }
@@ -1847,7 +1849,8 @@ export function bootstrapIGS(options = {}) {
 
             const curSnapAfter = logicalSource.getCached();
             if (curSnapAfter && curSnapAfter.ok === true && `${curSnapAfter.sessionId}|${curSnapAfter.branchId}` !== originScope) {
-                segmentRunner.clearRecord(entityId);
+                const cleared = segmentRunner.clearRecord(entityId);
+                if (!cleared.ok) return reportImmersiveResolutionFailure(startRes.record, cleared);
                 return { ok: false, reason: 'scope-changed' };
             }
 
@@ -2480,6 +2483,7 @@ export function bootstrapIGS(options = {}) {
             const clearRes = recBefore
                 ? segmentRunner.clearRecord(targetId)
                 : { ok: true, id: targetId, alreadyCleared: true };
+            if (!clearRes.ok) return reportImmersiveResolutionFailure(recBefore, clearRes);
             survivalIgsHud?.setEventStageOverlay?.(null);
             try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
             try { await campPanel?.open?.({ primaryMode: true }); } catch { /* ignore */ }

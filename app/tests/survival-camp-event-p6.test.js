@@ -5,13 +5,14 @@ import { JSDOM } from 'jsdom';
 import { bootstrapIGS } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
-import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { formatTurnBlock, parseTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createImmersiveSegmentRunner, SEGMENT_PHASES } from '../src/survival/immersive-segment-runner.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
 import { IGS_EVENT_DOCK_SLOT_ID, IGS_HUD_ROOT_ID } from '../src/visual/survival/survival-igs-hud.js';
 import { EXPEDITION_PANEL_ROOT_ID } from '../src/visual/survival/expedition-panel.js';
+import { createSurvivalCombatHost } from '../src/visual/survival/survival-combat-host.js';
 
 function getConfig() {
     const res = validateSurvivalConfig(buildSampleSurvivalConfig());
@@ -2252,5 +2253,142 @@ for (const failure of ['reject', 'throw']) test(`P7-B3: ${failure} loot ledger s
         const view = await h.igs.replayCampWithDrafts({ force: true });
         assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report' && op.reportId === finished.reportOp.reportId).length, 1);
         assert.equal(writes, 1);
+    } finally { await h.close(); }
+});
+
+
+for (const mode of ['abandon', 'ignore', 'panel-abandon']) test(`F1: engaged P6 ${mode} retains lock and actionable entrance after clear storage failure`, async (t) => {
+    const { dom, win } = createFakeReaderDom();
+    const api = createP6aConsequenceHost();
+    win.AutoCardUpdaterAPI = api;
+    const errors = [];
+    win.toastr = { error: (message) => errors.push(message) };
+    const logicalSource = createLogicalChatSource(() => api);
+    await logicalSource.read();
+    const store = createDraftsStore({ indexedDB: null });
+    const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
+        logicalSource, draftsStore: store, survivalConfig: getConfig(), autoAttachExplorationPill: false,
+        autoAttachCampLauncher: false, autoEnterSurvivalUi: false, startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+    let panel = null;
+    try {
+        const pending = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' } });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        api.concurrentCalls[0].resolve('检查水箱。[surv:event-choices|水箱|水箱|advance::追查::追查]');
+        await pending;
+        await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+        assert.equal(igs.segmentRunner.getState('ev_p6a_gate').engaged, true);
+        const storageKey = igs.segmentRunner.getStorageKey();
+        const setItem = win.Storage.prototype.setItem;
+        let failWrite = true;
+        t.mock.method(win.Storage.prototype, 'setItem', function (key, value) {
+            if (failWrite && key === storageKey && !JSON.parse(value).records.ev_p6a_gate) throw new Error('p6-clear-full');
+            return setItem.call(this, key, value);
+        });
+        let act;
+        if (mode === 'abandon') {
+            act = () => igs.abandonImmersiveCampEvent('ev_p6a_gate');
+        } else {
+            // 真实面板与运行器；仅截取已注册的真实 DOM 处理函数以检查异步返回值。
+            let clickHandler;
+            const add = win.EventTarget.prototype.addEventListener;
+            t.mock.method(win.EventTarget.prototype, 'addEventListener', function (type, listener, ...rest) {
+                if (this.id === CAMP_PANEL_ROOT_ID && type === 'click') clickHandler = listener;
+                return add.call(this, type, listener, ...rest);
+            });
+            igs.campPanel.destroy();
+            panel = createCampPanel({ global: win, segmentRunner: igs.segmentRunner,
+                draftsStore: store, replayCampWithDrafts: (opts) => igs.replayCampWithDrafts(opts) });
+            await panel.open({ primaryMode: true });
+            const root = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+            const button = win.document.createElement('button');
+            button.setAttribute('data-camp-action', mode === 'ignore' ? 'ignore-special-event' : 'abandon-immersive-event');
+            button.setAttribute('data-event-id', 'ev_p6a_gate');
+            root.append(button);
+            act = () => clickHandler({ target: button });
+        }
+        const result = await act();
+        assert.equal(result.ok, false);
+        assert.equal(result.reason, 'storage-write-error');
+        assert.equal(igs.segmentRunner.isProtagonistLocked(), true);
+        const toast = win.document.querySelector('[data-camp-toast]')?.textContent || '';
+        assert.match(errors.join('\n') + toast, /p6-clear-full/);
+        assert.doesNotMatch(errors.join('\n') + toast, /主角行动已解锁/);
+        failWrite = false;
+        await act();
+        assert.equal(igs.segmentRunner.getState('ev_p6a_gate'), null);
+        assert.equal(igs.segmentRunner.isProtagonistLocked(), false);
+    } finally { panel?.destroy(); await igs.shutdown(); dom.window.close(); }
+});
+
+
+for (const failure of ['throw', 'return']) test(`F3: ${failure} handoff cannot retry settled combat; next player action publishes its saved report exactly once`, async () => {
+    const h = await createP7Harness();
+    const notices = [];
+    h.win.toastr = { error: (message) => notices.push(message) };
+    let host;
+    try {
+        await h.ready(); await h.departure;
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        let handoffs = 0;
+        host = createSurvivalCombatHost({ global: h.win, draftsStore: h.store,
+            getScope: async () => (await h.igs.replayCampWithDrafts()).scope,
+            onCombatSettled: async () => {
+                handoffs += 1;
+                if (failure === 'throw') throw new Error('handoff-unavailable');
+                return { ok: false, reason: 'handoff-unavailable' };
+            } });
+        const opened = await host.open({ kind: 'expedition', combatId: `handoff-${failure}`, enemyName: '游荡尸', enemyThreat: 6 });
+        const finished = await opened.session.abandon();
+        await h.tick();
+        assert.equal(finished.ok, true);
+        assert.equal(opened.session.state().status, 'done');
+        assert.equal((await opened.session.retrySend()).ok, true, 'done session returns the saved report without resending');
+        await opened.session.finish();
+        assert.equal(handoffs, 1);
+        assert.ok(notices.some((message) => message.includes('handoff-unavailable')));
+        let view = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report').length, 1);
+        const continued = h.igs.submitBackgroundExpeditionTurn({ expId: h.id, playerText: '战后继续检查仓库' });
+        await h.tick(); await h.ready();
+        assert.equal((await continued).ok, true);
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        const packed = parseTurnBlock(h.api.commitCalls.at(-1).input);
+        assert.equal(packed.ops.filter((op) => op.op === 'combat-report' && op.reportId === finished.reportOp.reportId).length, 1);
+        view = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report').length, 0, 'published draft is cleared');
+        assert.equal(h.api.commitCalls.reduce((count, call) => count + parseTurnBlock(call.input).ops.filter((op) => op.op === 'combat-report').length, 0), 1);
+    } finally { host?.destroy(); await h.close(); }
+});
+
+test('F3: bootstrap observes report snapshot write failure without reopening combat settlement', async (t) => {
+    const h = await createP7Harness();
+    const errors = [];
+    h.win.toastr = { error: (message) => errors.push(message) };
+    try {
+        await h.ready(); await h.departure;
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        const setItem = h.win.Storage.prototype.setItem;
+        let failWrite = true;
+        t.mock.method(h.win.Storage.prototype, 'setItem', function (key, value) {
+            const rec = key === h.igs.segmentRunner.getStorageKey() ? JSON.parse(value).records[h.id] : null;
+            if (failWrite && rec?.phase === 'processing') throw new Error('handoff-snapshot-full');
+            return setItem.call(this, key, value);
+        });
+        const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: 'snapshot-handoff', enemyName: '游荡尸', enemyThreat: 6 });
+        const finished = await opened.session.abandon();
+        await h.tick();
+        assert.equal(finished.ok, true);
+        assert.equal(opened.session.state().status, 'done');
+        assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'failed');
+        assert.ok(errors.some((message) => message.includes('handoff-snapshot-full')));
+        assert.equal(h.api.concurrentCalls.length, 1);
+        assert.equal((await opened.session.retrySend()).ok, true, 'done session returns the saved report without resending');
+        failWrite = false;
+        const retry = h.igs.retryBackgroundExpeditionTurn(h.id);
+        await h.tick(); await h.ready();
+        assert.equal((await retry).ok, true);
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        assert.equal(parseTurnBlock(h.api.commitCalls.at(-1).input).ops.filter((op) => op.op === 'combat-report').length, 1);
+        assert.equal((await h.igs.replayCampWithDrafts({ force: true })).pendingOps.filter((op) => op.op === 'combat-report').length, 0);
     } finally { await h.close(); }
 });

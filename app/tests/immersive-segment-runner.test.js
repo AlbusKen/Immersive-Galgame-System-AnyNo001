@@ -895,3 +895,34 @@ test('immersive-segment-runner: clearing expedition propagates storage failure a
     assert.equal(reloaded.isProtagonistLocked(), false);
     assert.equal(reloaded.getState('exp_clear'), null);
 });
+
+
+for (const failedPhase of ['processing', 'generating']) test(`F3: ${failedPhase} report snapshot write failure stops generation and exposes explicit retry`, async (t) => {
+    const storage = createMemStorage();
+    let submits = 0;
+    const runner = createImmersiveSegmentRunner({
+        storage, sessionId: 'report-storage', branchId: 'main',
+        submitSegment: async () => { submits += 1; return { ok: true, body: '探索现场。' }; },
+        commitSegment: async () => ({ ok: true, turnId: 't1', ordinal: 1 }),
+    });
+    await runner.start('expedition', 'exp-report', { playerText: '出发' });
+    await runner.openSegment('exp-report');
+    const setItem = storage.setItem;
+    let failWrite = true;
+    t.mock.method(storage, 'setItem', (key, value) => {
+        if (failWrite && JSON.parse(value).records['exp-report']?.phase === failedPhase) throw new Error('report-snapshot-full');
+        return setItem(key, value);
+    });
+    const text = 'combat-report\n{"reportId":"report-storage"}';
+    const result = await runner.submitCustomAction('exp-report', text);
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'storage-write-error');
+    assert.match(result.error.message, /report-snapshot-full/);
+    assert.equal(runner.getState('exp-report').phase, 'failed');
+    assert.equal(runner.getState('exp-report').retrySnapshot.playerText, text);
+    assert.equal(runner.isProtagonistLocked(), true);
+    assert.equal(submits, 1, 'failed snapshot must not dispatch the next model request');
+    failWrite = false;
+    assert.equal((await runner.retry('exp-report')).ok, true);
+    assert.equal(submits, 2);
+});
