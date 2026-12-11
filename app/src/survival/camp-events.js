@@ -1041,12 +1041,18 @@ function sanitizeInlinePresetChoice(rawChoice, fallbackId = 'preset_1') {
     };
 }
 
+// 终态按重放顺序先到先得；triggered / expired / auto-resolved 同样不可再次结算。
+// 判定必须先于任何消耗、奖励或忽略后果。
+function canApplyEventTerminalTransition(event) {
+    return event.status === 'active';
+}
+
 // Phase 5：零等待多选事件决策结算（event-resolve op；同时支持 IGS 沉浸事件预选项的预制结果内联结算）
 export function applyEventResolveOp(state, config, op, ctx = {}) {
     if (!state.events) state.events = createInitialEventsState();
     const ev = state.events.byId[op.eventId];
     if (!ev) return { ok: false, reason: 'event-not-found', message: `特殊事件不存在：${op.eventId}` };
-    if (ev.status !== 'active') return { ok: true, event: ev, alreadyHandled: true };
+    if (!canApplyEventTerminalTransition(ev)) return { ok: true, event: ev, alreadyHandled: true };
 
     const choices = getEventChoices(ev);
     let choice = choices.find((c) => c.id === op.choiceId) || null;
@@ -1596,7 +1602,7 @@ export function applyEventIgnoreOp(state, config, op, ctx = {}) {
     if (!state.events) state.events = createInitialEventsState();
     const ev = state.events.byId[op.eventId];
     if (!ev) return { ok: false, reason: 'event-not-found', message: `特殊事件不存在：${op.eventId}` };
-    if (ev.status !== 'active') return { ok: true, event: ev, alreadyHandled: true };
+    if (!canApplyEventTerminalTransition(ev)) return { ok: true, event: ev, alreadyHandled: true };
     // 日常闲聊跳过直接温和收尾（零惩罚，无需自治介入）
     if (ev.kind === 'npc_visit') {
         ev.status = 'ignored';
@@ -1810,19 +1816,32 @@ export async function settleCampEventIgnore({
 }
 
 export function applyBodyEventResolveTags(state, tags) {
-    if (!state?.events?.byId) return { resolved: [] };
+    if (!state?.events?.byId) return { resolved: [], diagnostics: [] };
     const resolved = [];
+    const diagnostics = [];
     for (const tag of Array.isArray(tags) ? tags : []) {
         if (!tag || tag.kind !== 'event-resolve') continue;
         const [eventId, note = ''] = tag.parts || [];
         const ev = state.events.byId[eventId]
             || Object.values(state.events.byId).find((x) => x.status === 'active' && (x.title === eventId || x.badgeLabel === eventId));
-        if (!ev) continue;
+        if (!ev || !canApplyEventTerminalTransition(ev)) {
+            diagnostics.push({
+                code: ev ? 'event-not-active' : 'event-not-found',
+                eventId: ev?.id || eventId,
+                turnId: tag.turnId,
+                ordinal: tag.ordinal,
+                tag: tag.raw,
+                message: ev
+                    ? `正文结案标签未生效：事件 ${ev.id} 已是 ${ev.status}，保留先到达的终态。`
+                    : `正文结案标签未生效：特殊事件不存在：${eventId}`,
+            });
+            continue;
+        }
         ev.status = 'resolved';
         ev.resolution = note || '正文已处理';
         resolved.push(ev.id);
     }
-    return { resolved };
+    return { resolved, diagnostics };
 }
 
 export function buildSpecialEventPrompt({

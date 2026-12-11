@@ -1869,3 +1869,47 @@ test('FX1-B2: bootstrap upgrades staged opening and committed outcome with settl
         } finally { await igs.shutdown(); dom.window.close(); }
     }
 });
+
+
+test('FX4-E1: B1 force-resolution followed by a committed late tag never settles twice', async () => {
+    const { dom, win } = createFakeReaderDom();
+    const api = createMockHost();
+    win.AutoCardUpdaterAPI = api;
+    const runner = createImmersiveSegmentRunner({
+        maxSegmentsByKind: { 'camp-event': 1 },
+        submitSegment: async () => ({ ok: true, body: '等待营长拍板。' }),
+        commitSegment: (req) => api.commitZeroLayerPreparedTurn(req),
+    });
+    const source = createLogicalChatSource(() => api);
+    await source.read();
+    const store = createDraftsStore({ indexedDB: null });
+    const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
+        draftsStore: store, segmentRunner: runner, logicalSource: source, survivalConfig: getConfig(),
+        autoAttachExplorationPill: false, autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
+        startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+    try {
+        await runner.start('camp-event', 'ev_p6_gate', { title: '东门铁网异响' });
+        await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
+        assert.equal((await igs.forceResolveImmersiveCampEvent('ev_p6_gate')).ok, true);
+        const forced = await igs.replayCampWithDrafts({ force: true });
+        assert.equal(forced.preview.events.byId.ev_p6_gate.status, 'resolved');
+        const pending = await store.load(forced.scope);
+        const ops = pending.draft.items.map((item) => item.op);
+        assert.equal(ops.filter((op) => op.op === 'event-resolve').length, 1);
+        // 真实顺序：B1 草稿先提交进 journal，随后另一个已提交回合才到达结案标签。
+        const block = formatTurnBlock({ batchId: 'b_force_terminal', ops, brief: '强制结案' });
+        assert.equal(block.ok, true);
+        await api.commitZeroLayerPreparedTurn({ input: block.block, body: '', markerId: 'force-terminal' });
+        const before = await igs.replayCampWithDrafts({ force: true });
+        await api.commitZeroLayerPreparedTurn({ input: '后续正文',
+            body: '[surv:event-resolve|ev_p6_gate|迟到的结案]', markerId: 'late-terminal' });
+        const after = await igs.replayCampWithDrafts({ force: true });
+        assert.equal(after.authoritative.events.byId.ev_p6_gate.status, 'resolved');
+        assert.equal(after.preview.events.byId.ev_p6_gate.resolution, before.preview.events.byId.ev_p6_gate.resolution);
+        assert.deepEqual(pickConsequenceStateSnapshot(after.preview, 'ev_p6_gate'),
+            pickConsequenceStateSnapshot(before.preview, 'ev_p6_gate'));
+        assert.ok(after.preview.diagnostics.some((d) => d.code === 'event-not-active' && d.eventId === 'ev_p6_gate'));
+        assert.equal(runner.getState('ev_p6_gate').phase, 'resolved');
+        assert.equal(runner.isProtagonistLocked(), false);
+    } finally { await igs.shutdown(); dom.window.close(); }
+});

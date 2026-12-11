@@ -1874,6 +1874,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             if (turnEventResolveTags.length) {
                 const evResolveOutcome = applyBodyEventResolveTags(state, turnEventResolveTags);
                 resolvedEventIds = Array.isArray(evResolveOutcome?.resolved) ? evResolveOutcome.resolved : [];
+                state.diagnostics.push(...evResolveOutcome.diagnostics);
             }
             if (turnClueTags.length) {
                 if (getCampUnlockStatus(state).unlocked) ensureActiveThreat(state, { sessionId });
@@ -1900,9 +1901,12 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 // 若正文未显式输出 [surv:chronicle|...]，为营地深入互动与特殊事件自动兜底归档包含「概要 + 经过 + 变动」的结构化纪要
                 const rawInput = String(entry.playerText || entry.input || '');
                 const isInteractTurn = rawInput.includes('[营地深入互动');
-                const isEventTurn = rawInput.includes('[营地特殊事件')
-                    || rawInput.includes('[营地沉浸事件·结局结算')
-                    || turnEventResolveTags.length > 0;
+                // 被拒绝/重复的结案标签不生成「已妥善收尾」的兜底结算纪要。
+                // 独立正文数值与显式纪要标签仍按原日志重放，避免追溯撤销旧档收益。
+                const isEventTurn = turnEventResolveTags.length > 0
+                    ? resolvedEventIds.length > 0
+                    : rawInput.includes('[营地特殊事件')
+                        || rawInput.includes('[营地沉浸事件·结局结算');
                 if (isInteractTurn || isEventTurn) {
                     const cleanBody = String(entry.body || '')
                         .replace(/<think>[\s\S]*?<\/think>/gi, '')
