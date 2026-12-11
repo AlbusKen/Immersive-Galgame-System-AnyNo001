@@ -268,10 +268,25 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         await new Promise((r) => setTimeout(r, 30));
         const cmdRes2 = await appApi.submitReaderInput('清点物资，全队安全返回据点');
         assert.equal(cmdRes2.ok, true);
-        await new Promise((r) => setTimeout(r, 140));
-        await appApi.openImmersiveCampEvent('continue', activeExpId);
-        const conclusion = dom.window.document.querySelector('[data-sh-action="confirm-event-outcome"]');
-        assert.ok(conclusion);
+        assert.equal((await appApi.openImmersiveCampEvent('continue', activeExpId)).ok, true);
+        // 阅读器打开不等待 HUD 的异步 refresh/prewarm 完成；等待真实结案入口挂载。
+        const conclusion = await new Promise((resolve, reject) => {
+            const find = () => dom.window.document.querySelector('[data-sh-action="confirm-event-outcome"]');
+            const ready = find();
+            if (ready) { resolve(ready); return; }
+            const observer = new dom.window.MutationObserver(() => {
+                const button = find();
+                if (!button) return;
+                observer.disconnect();
+                clearTimeout(timeout);
+                resolve(button);
+            });
+            const timeout = setTimeout(() => {
+                observer.disconnect();
+                reject(new Error('结案 HUD 入口未挂载'));
+            }, 5000);
+            observer.observe(dom.window.document.documentElement, { childList: true, subtree: true });
+        });
         conclusion.click();
         await new Promise((r) => setTimeout(r, 60));
         assert.equal(appApi.segmentRunner.isProtagonistLocked(), false);
