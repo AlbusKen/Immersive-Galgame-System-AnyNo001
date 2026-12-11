@@ -1406,7 +1406,7 @@ export function bootstrapIGS(options = {}) {
                         : '未返营时文末输出 [surv:event-choices|探险决断|探险|advance::继续探索::行动说明|settle::撤离返营::带队撤回::小队返营]；推进类用 advance，撤离返营用 settle。'}`,
                 }];
             }
-            const perTurnCtx = snap && snap.ok === true
+            const perTurnCtx = kind !== 'expedition' && snap && snap.ok === true
                 ? prepareMainMemoryRecallBeforeSubmit({
                     playerText,
                     snap,

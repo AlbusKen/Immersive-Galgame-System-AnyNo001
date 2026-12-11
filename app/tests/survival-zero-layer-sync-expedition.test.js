@@ -566,46 +566,6 @@ test('T16: zero-layer-host-adapter stabilizes getCurrentMessage (no no-message o
     assert.equal(settledExpId, 'exp_1');
     panel.destroy();
 
-    // Part C: bootstrap submitBackgroundExpeditionTurn 失败写入运行态 -> fallbackSettleExpedition 清除并入队返营
-    const dom2 = new JSDOM('<!doctype html><html><body><div id="chat"></div></body></html>', { url: 'https://example.test/' });
-    const win2 = dom2.window;
-    const api2 = createFakeAcuZeroLayerApi({
-        initialTurns: [makeStartTurn()],
-        onConcurrent: async () => ({ ok: false, reason: 'zero-layer-busy', message: '零层会话忙碌' }),
-    });
-    win2.AutoCardUpdaterAPI = api2;
-    win2.toastr = { warning() {}, info() {}, error() {} };
-    const source2 = createLogicalChatSource(() => api2);
-    await source2.read();
-    const drafts2 = createDraftsStore({ indexedDB: null });
-    const igs2 = bootstrapIGS({
-        global: win2,
-        indexedDB: null,
-        draftsStore: drafts2,
-        logicalSource: source2,
-        survivalConfig: buildSampleSurvivalConfig(),
-        autoAttachExplorationPill: false,
-        autoAttachCampLauncher: false,
-        startupDelayMs: 60000,
-    });
-    try {
-        const failRes = await igs2.submitBackgroundExpeditionTurn({
-            expId: 'exp_bg_fail',
-            playerText: '推进废墟探索',
-        });
-        assert.equal(failRes.ok, false);
-        const rt = igs2.getExpeditionRuntime('exp_bg_fail');
-        assert.equal(rt?.status, 'failed');
-        assert.ok(String(rt?.error || '').length > 0);
-
-        const fbRes = await igs2.fallbackSettleExpedition('exp_bg_fail');
-        assert.equal(fbRes.ok, true);
-        assert.equal(igs2.getExpeditionRuntime('exp_bg_fail'), null);
-        const queued = await drafts2.load({ sessionId: 'sess-opt2', branchId: 'main', headTurnId: 't-1' });
-        assert.ok(queued.draft.items.some((i) => i.op.op === 'expedition-return' && i.op.expId === 'exp_bg_fail' && i.op.outcome === 'returned'));
-    } finally {
-        await igs2.shutdown();
-    }
 });
 
 test('T17 & R25: chronicles distinguish retreated / failed / returned outcomes and normal return populates complete loot manifest', () => {

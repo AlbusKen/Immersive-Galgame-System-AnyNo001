@@ -108,7 +108,7 @@ function createMockZeroLayerHost(initialTurns, acuTables = null) {
 
 test('protagonist-led expedition: rally/depart on camp without jump -> 小队需要指挥 -> IGS bottom command -> return to camp -> [surv:exp-return] settles; blocks NPC/event while lead is away', async () => {
     const cfg = getSampleConfig();
-    const dom = new JSDOM('<!doctype html><html><body><div id="igs-overlay" style="display:none;width:1200px;height:800px;"></div></body></html>', { url: 'http://127.0.0.1:8000/' });
+    const dom = new JSDOM('<!doctype html><html><body><div id="igs-overlay" style="display:none;width:1200px;height:800px;"><div id="igs-ctrl-bar"></div><div id="igs-bg"></div></div></body></html>', { url: 'http://127.0.0.1:8000/' });
     const t1 = {
         turnId: 't-1',
         parentTurnId: null,

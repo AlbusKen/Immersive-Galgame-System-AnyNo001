@@ -1997,6 +1997,7 @@ test('P7-1: led departure queues depart and locks protagonist during background 
         assert.equal(h.api.nativeInputCalls.length, 0);
         assert.equal(h.api.concurrentCalls.length, 1);
         assert.equal(h.api.concurrentCalls[0].opts.previewOnly, true);
+        assert.match(h.api.concurrentCalls[0].opts.turnPrompts.map((prompt) => prompt.content).join('\n'), /【外部探险独立上下文】/);
         assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'generating');
         assert.equal(h.igs.segmentRunner.isProtagonistLocked(), true);
         assert.equal((await h.igs.replayCampWithDrafts()).preview.expeditions.byId[h.id].status, 'active');
@@ -2085,7 +2086,7 @@ test('P7-5: exp-return conclusion ends once, preserves body settlement and unloc
     } finally { await h.close(); }
 });
 
-test('P7-6: return persistence failure retains protagonist lock and recovery dock', async () => {
+test('P7-6: return persistence failure retains protagonist lock and recovery dock', async (t) => {
     const h = await createP7Harness();
     try {
         await h.ready(); await h.departure;
@@ -2098,5 +2099,19 @@ test('P7-6: return persistence failure retains protagonist lock and recovery doc
         assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'viewing');
         assert.ok(h.win.document.querySelector('[data-sh-action="abandon-event"]'));
         h.store.enqueueOp = enqueue;
+        const before = h.igs.segmentRunner.getState(h.id);
+        const setItem = h.win.Storage.prototype.setItem;
+        t.mock.method(h.win.Storage.prototype, 'setItem', function (key, value) {
+            if (key === h.igs.segmentRunner.getStorageKey() && JSON.parse(value).records[h.id]?.phase === 'resolved') {
+                throw new Error('p7-runner-write-failed');
+            }
+            return setItem.call(this, key, value);
+        });
+        const failed = await h.igs.segmentRunner.chooseOption(h.id, before.choices.find((choice) => choice.type === 'settle'));
+        assert.equal(failed.ok, false);
+        assert.equal(failed.reason, 'storage-write-error');
+        assert.deepEqual(h.igs.segmentRunner.getState(h.id), before, 'runner persistence failure rolls back the complete expedition record');
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), true);
+        assert.ok(h.win.document.querySelector('[data-sh-action="abandon-event"]'));
     } finally { await h.close(); }
 });
