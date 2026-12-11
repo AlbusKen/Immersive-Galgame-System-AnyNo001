@@ -2450,7 +2450,7 @@ export function bootstrapIGS(options = {}) {
 
         const run = (async () => {
             const recBefore = segmentRunner.getState(targetId);
-            if (recBefore.kind === 'expedition') {
+            if (recBefore?.kind === 'expedition') {
                 const settlement = await persistImmersiveEventResolution(recBefore, { summary: '小队结束探险并返营整顿。', label: '返营', source: 'immersive-expedition-abandon', outcome: 'retreated' });
                 if (!settlement.ok) return reportImmersiveResolutionFailure(recBefore, settlement);
                 segmentRunner.abort(targetId, { discard: true });
@@ -3119,6 +3119,10 @@ export function bootstrapIGS(options = {}) {
         const text = String(rawText ?? '').trim();
         if (!text) return { ok: false, reason: 'empty-input' };
         const segLock = segmentRunner?.getProtagonistLockInfo?.() || null;
+        if (segLock?.kind === 'expedition') {
+            const result = await handleImmersiveSegmentAction(segLock.id, { kind: 'custom', text });
+            return { ...result, routed: 'expedition-command' };
+        }
         if (segLock) {
             const msg = `当前营地事件「${segLock.badgeLabel || segLock.title || '营地事件'}」进行中，请使用末页事件停靠栏或返回据点继续观看`;
             try { globalObject?.toastr?.info?.(msg, '主角忙碌中'); } catch { /* ignore */ }

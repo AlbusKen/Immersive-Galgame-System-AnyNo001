@@ -1963,3 +1963,133 @@ test('FX4-E1: B1 force-resolution followed by a committed late tag never settles
         assert.equal(runner.isProtagonistLocked(), false);
     } finally { await igs.shutdown(); dom.window.close(); }
 });
+
+async function createP7Harness() {
+    const { dom, win } = createFakeReaderDom();
+    const api = createMockHost();
+    win.AutoCardUpdaterAPI = api;
+    const logicalSource = createLogicalChatSource(() => api);
+    await logicalSource.read();
+    const store = createDraftsStore({ indexedDB: null });
+    const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
+        draftsStore: store, logicalSource, survivalConfig: getConfig(),
+        autoAttachExplorationPill: false, autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
+        startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 60));
+    await igs.expeditionPanel.open();
+    const departure = igs.expeditionPanel.dispatchExpedition('ruined-gas');
+    await tick();
+    const rec = igs.segmentRunner.listActive().find((record) => record.kind === 'expedition');
+    return { dom, win, api, store, igs, tick, departure, id: rec.id,
+        async ready(body = '探索现场。[surv:event-choices|探险决断|探险|advance::继续搜索::检查仓库|settle::撤离返营::带队撤回::小队返营]') {
+            api.concurrentCalls.at(-1).resolve(body);
+            await tick();
+        },
+        async close() { await igs.shutdown(); dom.window.close(); },
+    };
+}
+
+test('P7-1: led departure queues depart and locks protagonist during background first segment', async () => {
+    const h = await createP7Harness();
+    try {
+        assert.equal(h.api.nativeInputCalls.length, 0);
+        assert.equal(h.api.concurrentCalls.length, 1);
+        assert.equal(h.api.concurrentCalls[0].opts.previewOnly, true);
+        assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'generating');
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), true);
+        assert.equal((await h.igs.replayCampWithDrafts()).preview.expeditions.byId[h.id].status, 'active');
+        await h.ready();
+        assert.equal((await h.departure).ok, true);
+        assert.match(h.win.document.getElementById(EXPEDITION_PANEL_ROOT_ID).textContent, /继续观看/);
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        assert.match(h.api.commitCalls[0].input, /expedition-depart/);
+        assert.equal((await h.igs.replayCampWithDrafts({ force: true })).authoritative.expeditions.byId[h.id].status, 'active');
+    } finally { await h.close(); }
+});
+
+test('P7-2: advance choice and custom input generate following segments while keeping lock', async () => {
+    const h = await createP7Harness();
+    try {
+        await h.ready(); await h.departure;
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        h.win.document.querySelector('[data-sh-action="pick-event-choice"][data-choice-type="advance"]').click();
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 2);
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), true);
+        await h.ready();
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        const custom = h.igs.submitBackgroundExpeditionTurn({ expId: h.id, playerText: '绕到仓库后门调查' });
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 3);
+        assert.match(h.api.concurrentCalls[2].inputText, /绕到仓库后门调查/);
+        await h.ready(); await custom;
+        assert.equal(h.igs.segmentRunner.getState(h.id).segmentIndex, 3);
+    } finally { await h.close(); }
+});
+
+test('P7-3: retreat settlement persists return before unlock and presents expedition outcome', async () => {
+    const h = await createP7Harness();
+    try {
+        await h.ready(); await h.departure;
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        h.win.document.querySelector('[data-sh-action="pick-event-choice"][data-choice-type="settle"]').click();
+        await h.tick();
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), false);
+        const view = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(view.preview.expeditions.byId[h.id].status, 'retreated');
+        assert.equal((await h.store.load(view.scope)).draft.items.filter((item) => item.op.op === 'expedition-return').length, 1);
+        assert.match(h.win.document.querySelector('[data-sh-outcome-modal="1"]').textContent, /废弃加油站.*探险结果/s);
+        assert.equal(h.api.concurrentCalls.length, 1);
+    } finally { await h.close(); }
+});
+
+test('P7-4: combat report is the player action for next expedition segment', async () => {
+    const h = await createP7Harness();
+    try {
+        await h.ready('仓库遇袭。[igs-combat-start|仓库遭遇|废土暴徒|normal]'); await h.departure;
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        await h.igs.survivalIgsHud.refresh();
+        assert.ok(h.win.document.querySelector('[data-sh-action="start-story-combat"]'));
+        const report = { v: 1, op: 'combat-report', combatId: 'p7-combat', reportId: 'p7-report', outcome: 'victory', loot: {}, wounds: [] };
+        const next = h.igs.submitBackgroundExpeditionTurn({ expId: h.id, playerText: `combat-report\n${JSON.stringify(report)}` });
+        await h.tick();
+        assert.match(h.api.concurrentCalls[1].inputText, /combat-report.*p7-report/s);
+        await h.ready(); await next;
+        assert.equal(h.igs.segmentRunner.getState(h.id).segmentIndex, 2);
+    } finally { await h.close(); }
+});
+
+test('P7-5: exp-return conclusion ends once, preserves body settlement and unlocks', async () => {
+    const h = await createP7Harness();
+    try {
+        await h.ready(`安全返营。[surv:res|废铁|+2|带回零件][surv:exp-return|${h.id}|带回补给]`); await h.departure;
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        const before = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(before.preview.expeditions.byId[h.id].status, 'returned');
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), true);
+        const finish = h.win.document.querySelector('[data-sh-action="confirm-event-outcome"]');
+        assert.equal(finish.textContent.trim(), '结束');
+        finish.click(); await h.tick(); finish.click(); await h.tick();
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), false);
+        assert.ok(h.win.document.querySelector('[data-sh-outcome-modal="1"]'));
+        const after = await h.igs.replayCampWithDrafts({ force: true });
+        assert.deepEqual(after.preview.camp, before.preview.camp);
+        assert.equal((await h.store.load(after.scope)).draft.items.filter((item) => item.op.op === 'expedition-return').length, 0);
+    } finally { await h.close(); }
+});
+
+test('P7-6: return persistence failure retains protagonist lock and recovery dock', async () => {
+    const h = await createP7Harness();
+    try {
+        await h.ready(); await h.departure;
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        const enqueue = h.store.enqueueOp;
+        h.store.enqueueOp = async () => ({ ok: false, reason: 'p7-write-failed' });
+        h.win.document.querySelector('[data-sh-action="pick-event-choice"][data-choice-type="settle"]').click();
+        await h.tick();
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), true);
+        assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'viewing');
+        assert.ok(h.win.document.querySelector('[data-sh-action="abandon-event"]'));
+        h.store.enqueueOp = enqueue;
+    } finally { await h.close(); }
+});

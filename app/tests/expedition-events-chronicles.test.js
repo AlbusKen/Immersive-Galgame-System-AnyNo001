@@ -39,6 +39,20 @@ function createMockZeroLayerHost(initialTurns, acuTables = null) {
 
     const api = {
         exportTableAsJson: () => acuTables || {},
+        async submitZeroLayerConcurrent(input, opts) {
+            if (!opts.previewOnly) return api.submitZeroLayerInput(input);
+            submittedInputs.push(`${input}\n${opts.turnPrompts.map((prompt) => prompt.content).join('\n')}`);
+            return { ok: true, body: nextBodyResponder(input, turns.length + 1), sessionId: 'sess-exp-v2', branchId: 'main' };
+        },
+        async commitZeroLayerPreparedTurn({ input, body }) {
+            const parent = turns.at(-1);
+            const ordinal = turns.length + 1;
+            const turnId = `t-${ordinal}`;
+            turns.push({ turnId, parentTurnId: parent.turnId, ordinal, input, body });
+            revision += 1;
+            emit();
+            return { ok: true, turnId, ordinal };
+        },
         async submitZeroLayerInput(input) {
             submittedInputs.push(input);
             status = 'busy';
@@ -147,8 +161,8 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
             destroy: () => ({ ok: true }),
         },
     });
-    const origOpenLatest = appApi.openLatestAvailable;
-    appApi.openLatestAvailable = async (...args) => {
+    const origOpenLatest = appApi.openViewerFromMessage;
+    appApi.openViewerFromMessage = async (...args) => {
         readerOpenCount += 1;
         const ov = dom.window.document.getElementById('igs-overlay');
         if (ov) { ov.style.display = 'flex'; ov.classList.add('open'); }
@@ -205,7 +219,7 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         assert.ok(!host.submittedInputs[0].includes('[相关纪要召回'), 'expedition prompt must NOT inject unrelated camp chronicles');
         const cmdBtn = panel.querySelector('[data-camp-action="command-expedition"]');
         assert.ok(
-            cmdBtn && (cmdBtn.textContent.includes('小队需要指挥') || cmdBtn.textContent.includes('剧情遭遇')),
+            cmdBtn && cmdBtn.textContent.includes('继续观看'),
             'after generation finishes, camp HUD shows 小队需要指挥 or 剧情遭遇',
         );
 
@@ -242,7 +256,7 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         assert.ok(!host.submittedInputs[1].includes('在营同伴'), 'expedition follow-up command <surv-turn> brief must stay isolated from camp');
         const cmdBtn2 = panel.querySelector('[data-camp-action="command-expedition"]');
         assert.ok(
-            cmdBtn2 && (cmdBtn2.textContent.includes('小队需要指挥') || cmdBtn2.textContent.includes('剧情遭遇')),
+            cmdBtn2 && cmdBtn2.textContent.includes('继续观看'),
             'still exploring -> 小队需要指挥 or 剧情遭遇 lights up again',
         );
 
@@ -255,6 +269,12 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
         const cmdRes2 = await appApi.submitReaderInput('清点物资，全队安全返回据点');
         assert.equal(cmdRes2.ok, true);
         await new Promise((r) => setTimeout(r, 140));
+        await appApi.openImmersiveCampEvent('continue', activeExpId);
+        const conclusion = dom.window.document.querySelector('[data-sh-action="confirm-event-outcome"]');
+        assert.ok(conclusion);
+        conclusion.click();
+        await new Promise((r) => setTimeout(r, 60));
+        assert.equal(appApi.segmentRunner.isProtagonistLocked(), false);
 
         const afterReturn = await appApi.replayCampWithDrafts({ force: true });
         assert.equal(afterReturn.preview.expeditions.byId[activeExpId]?.status, 'returned', 'expedition settles on [surv:exp-return]');
