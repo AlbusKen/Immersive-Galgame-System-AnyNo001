@@ -1425,8 +1425,12 @@ export function bootstrapIGS(options = {}) {
                 perTurnCtx?.turnPrompts || [],
             );
             let modelInput = playerText;
-            if (kind === 'expedition' && view.pendingOps.some((op) => op.op === 'combat-report')) {
-                const composed = composeTurnInput({ playerText, ops: compactPendingDraftOps(view.pendingOps), brief: '【外部探险独立上下文】' });
+            const expedition = kind === 'expedition' ? view.preview.expeditions.byId[id] : null;
+            const reports = expedition ? view.pendingOps.filter((op) => op.op === 'combat-report'
+                && (expedition.nodes.some((node) => node.combatId === op.combatId)
+                    || expedition.lastStoryCombatId === op.combatId)) : [];
+            if (reports.length) {
+                const composed = composeTurnInput({ playerText, ops: reports, brief: '【外部探险独立上下文】' });
                 if (!composed.ok) return composed;
                 modelInput = composed.input;
             }

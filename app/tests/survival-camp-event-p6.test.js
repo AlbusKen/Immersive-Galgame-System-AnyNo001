@@ -1965,7 +1965,7 @@ test('FX4-E1: B1 force-resolution followed by a committed late tag never settles
     } finally { await igs.shutdown(); dom.window.close(); }
 });
 
-async function createP7Harness({ legacy = false } = {}) {
+async function createP7Harness({ legacy = false, backend = undefined } = {}) {
     const { dom, win } = createFakeReaderDom();
     const legacyOps = formatTurnBlock({ batchId: 'b_p7_legacy', ops: [
         { v: 1, op: 'expedition-depart', expId: 'exp_legacy', leader: 'lead', squad: ['lead'], destId: 'ruined-gas' },
@@ -1975,7 +1975,7 @@ async function createP7Harness({ legacy = false } = {}) {
     win.AutoCardUpdaterAPI = api;
     const logicalSource = createLogicalChatSource(() => api);
     await logicalSource.read();
-    const store = createDraftsStore({ indexedDB: null });
+    const store = createDraftsStore({ indexedDB: null, backend });
     const config = getConfig();
     config.destinations.find((dest) => dest.id === 'ruined-gas').enemyPool = [];
     const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
@@ -1994,6 +1994,35 @@ async function createP7Harness({ legacy = false } = {}) {
         },
         async close() { await igs.shutdown(); dom.window.close(); },
     };
+}
+
+async function queueMixedCampDrafts(h) {
+    const view = await h.igs.replayCampWithDrafts({ force: true });
+    const ops = [
+        { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'tent' },
+        { v: 1, op: 'edict', edictId: 'overtime' },
+        { v: 1, op: 'assign', survivorId: 'm1', post: 'build:lot-1a' },
+        { v: 1, op: 'combat-report', combatId: 'foreign-combat', reportId: 'foreign-report', outcome: 'flee' },
+    ];
+    for (const op of ops) assert.equal((await h.store.enqueueOp(view.scope, op)).ok, true);
+    assert.equal((await h.igs.replayCampWithDrafts()).pendingRejected.length, 0);
+    return ops;
+}
+
+function assertScopedReportInput(input, reportOp) {
+    const packed = parseTurnBlock(input);
+    assert.equal(packed.ok, true);
+    assert.deepEqual(packed.ops, [reportOp]);
+    assert.equal(input.split(reportOp.reportId).length - 1, 1);
+    assert.equal(input.split('combat-report').length - 1, 1);
+    assert.doesNotMatch(input, /build-start|overtime|build:lot-1a|foreign-report/);
+}
+
+function assertMixedPublishedInput(input, reportOp, mixedOps) {
+    const packed = parseTurnBlock(input);
+    assert.equal(packed.ok, true);
+    assert.deepEqual(packed.ops, [...mixedOps, reportOp]);
+    assert.equal(input.split(reportOp.reportId).length - 1, 1);
 }
 
 test('P7-1: led departure queues depart and locks protagonist during background first segment', async () => {
@@ -2217,6 +2246,7 @@ for (const failure of ['reject', 'throw']) test(`P7-B3: ${failure} loot ledger s
     try {
         await h.ready(); await h.departure;
         await h.igs.openImmersiveCampEvent('continue', h.id);
+        const mixedOps = await queueMixedCampDrafts(h);
         const ledger = h.igs.combatServices.getLedger();
         assert.ok(ledger);
         const heroState = await ledger.effectiveState({ includePendingRewards: true });
@@ -2231,7 +2261,7 @@ for (const failure of ['reject', 'throw']) test(`P7-B3: ${failure} loot ledger s
         });
         const notices = [];
         t.mock.method(h.igs.campPanel, 'showToast', (message) => notices.push(message));
-        const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: `p7-ledger-${failure}`,
+        const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: `story_p7-ledger-${failure}`,
             enemyName: '弱化游荡尸', enemyThreat: 6, defenseBonus: 20, heroLedgerView: hero,
             playerSurvivor: { id: 'lead', name: '林野', abilities: { str: 18, dex: 16, con: 18, int: 14, wis: 14, cha: 12 }, wounds: [] } });
         assert.equal(opened.session.start().ok, true);
@@ -2243,7 +2273,10 @@ for (const failure of ['reject', 'throw']) test(`P7-B3: ${failure} loot ledger s
         assert.match(finished.ledgerError, new RegExp(`p7-ledger-${failure}`));
         await h.tick();
         assert.equal(h.api.concurrentCalls.length, 2);
-        assert.match(h.api.concurrentCalls[1].inputText, new RegExp(finished.reportOp.reportId));
+        assert.equal(h.api.concurrentCalls[1].inputText.split(finished.reportOp.reportId).length - 1, 1);
+        assert.equal(h.api.concurrentCalls[1].inputText.split('combat-report').length - 1, 1);
+        assert.equal(parseTurnBlock(h.api.concurrentCalls[1].inputText).ops.length, 1);
+        assertScopedReportInput(h.api.concurrentCalls[1].inputText, finished.reportOp);
         assert.ok(notices.some((message) => message.includes(`p7-ledger-${failure}`)));
         await opened.session.finish({ allowIncompleteFlip: true });
         assert.equal(writes, 1);
@@ -2254,7 +2287,10 @@ for (const failure of ['reject', 'throw']) test(`P7-B3: ${failure} loot ledger s
         const retry = h.igs.retryBackgroundExpeditionTurn(h.id);
         await h.tick();
         assert.equal(h.api.concurrentCalls.length, 3);
-        assert.match(h.api.concurrentCalls[2].inputText, new RegExp(finished.reportOp.reportId));
+        assert.equal(h.api.concurrentCalls[2].inputText.split(finished.reportOp.reportId).length - 1, 1);
+        assert.equal(h.api.concurrentCalls[2].inputText.split('combat-report').length - 1, 1);
+        assert.equal(parseTurnBlock(h.api.concurrentCalls[2].inputText).ops.length, 1);
+        assertScopedReportInput(h.api.concurrentCalls[2].inputText, finished.reportOp);
         await h.ready();
         assert.equal((await retry).ok, true);
         const record = h.igs.segmentRunner.getState(h.id);
@@ -2269,11 +2305,13 @@ for (const failure of ['reject', 'throw']) test(`P7-B3: ${failure} loot ledger s
         await h.igs.openImmersiveCampEvent('continue', h.id);
         const input = h.api.commitCalls.at(-1).input;
         assert.equal(input.split(finished.reportOp.reportId).length - 1, 1, 'model-failure retry publishes a single report across the entire input');
-        assert.equal(input.split('combat-report').length - 1, 1);
+        assertMixedPublishedInput(input, finished.reportOp, mixedOps);
         const published = await h.igs.replayCampWithDrafts({ force: true });
-        assert.equal(published.pendingOps.filter((op) => op.op === 'combat-report').length, 0);
+        assert.equal(published.pendingOps.length, 0);
         assert.deepEqual(published.authoritative.camp.resources, view.preview.camp.resources);
         assert.deepEqual(published.authoritative.survivors.byId.lead.wounds, view.preview.survivors.byId.lead.wounds);
+        assert.deepEqual(published.authoritative.camp.assignments, view.preview.camp.assignments);
+        assert.deepEqual(published.authoritative.camp.lots, view.preview.camp.lots);
     } finally { await h.close(); }
 });
 
@@ -2342,54 +2380,62 @@ for (const mode of ['abandon', 'ignore', 'panel-abandon']) test(`F1: engaged P6 
 });
 
 
-test('F3: storage read failure leaves viewing handoff recoverable by next player action with one saved report', async (t) => {
-    const h = await createP7Harness();
+test('F3: malformed persisted draft leaves viewing handoff recoverable by next player action with one saved report', async () => {
+    const records = new Map();
+    let corruptRead = true;
+    const h = await createP7Harness({ backend: { kind: 'memory',
+        async get(key) {
+            const record = structuredClone(records.get(key));
+            if (corruptRead && new Error().stack.includes('handleImmersiveSegmentAction')) {
+                corruptRead = false;
+                return { ...record, items: null };
+            }
+            return record;
+        },
+        async put(key, record) { records.set(key, structuredClone(record)); },
+        async delete(key) { records.delete(key); },
+        async keys() { return [...records.keys()]; },
+    } });
     const notices = [];
     h.win.toastr = { error: (message) => notices.push(message) };
     try {
         await h.ready(); await h.departure;
         await h.igs.openImmersiveCampEvent('continue', h.id);
-        const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: 'handoff-read', enemyName: '游荡尸', enemyThreat: 6 });
-        const listScopes = h.store.listScopes;
-        let failRead = true;
-        t.mock.method(h.store, 'listScopes', async (...args) => {
-            // 同一存储边界也服务自动刷新；只在交接读取时注入一次故障，保留真实宿主与运行器链。
-            if (failRead && new Error().stack.includes('handleImmersiveSegmentAction')) {
-                failRead = false;
-                throw new Error('handoff-unavailable');
-            }
-            return listScopes(...args);
-        });
+        const mixedOps = await queueMixedCampDrafts(h);
+        const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: 'story_handoff-read', enemyName: '游荡尸', enemyThreat: 6 });
         const finished = await opened.session.abandon();
         await h.tick();
         assert.equal(finished.ok, true);
         assert.equal(opened.session.state().status, 'done');
         assert.equal((await opened.session.retrySend()).ok, true, 'done session returns the saved report without resending');
         await opened.session.finish();
-        assert.ok(notices.some((message) => message.includes('handoff-unavailable')));
+        assert.ok(notices.some((message) => message.includes('null')));
         assert.ok(notices.some((message) => message.includes('可继续行动。') && !message.includes('段落重试')));
         assert.equal(h.igs.segmentRunner.getState(h.id).phase, 'viewing');
         assert.equal(h.api.concurrentCalls.length, 1);
-        failRead = false;
+        corruptRead = false;
         let view = await h.igs.replayCampWithDrafts({ force: true });
         const settledState = view.preview;
-        assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report').length, 1);
+        assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report' && op.reportId === finished.reportOp.reportId).length, 1);
         const continued = h.igs.submitBackgroundExpeditionTurn({ expId: h.id, playerText: '战后继续检查仓库' });
         await h.tick(); await h.ready();
         assert.equal(h.api.concurrentCalls.at(-1).inputText.split(finished.reportOp.reportId).length - 1, 1);
         assert.equal(h.api.concurrentCalls.at(-1).inputText.split('combat-report').length - 1, 1);
+        assertScopedReportInput(h.api.concurrentCalls.at(-1).inputText, finished.reportOp);
         assert.equal((await continued).ok, true);
         await h.igs.openImmersiveCampEvent('continue', h.id);
         const input = h.api.commitCalls.at(-1).input;
         assert.equal(input.split(finished.reportOp.reportId).length - 1, 1);
-        assert.equal(input.split('combat-report').length - 1, 1);
+        assertMixedPublishedInput(input, finished.reportOp, mixedOps);
         const packed = parseTurnBlock(input);
         assert.equal(packed.ops.filter((op) => op.op === 'combat-report' && op.reportId === finished.reportOp.reportId).length, 1);
         view = await h.igs.replayCampWithDrafts({ force: true });
-        assert.equal(view.pendingOps.filter((op) => op.op === 'combat-report').length, 0, 'published draft is cleared');
+        assert.equal(view.pendingOps.length, 0, 'all published drafts are cleared');
         assert.deepEqual(view.authoritative.camp.resources, settledState.camp.resources);
         assert.deepEqual(view.authoritative.survivors.byId.lead.wounds, settledState.survivors.byId.lead.wounds);
-        assert.equal(h.api.commitCalls.reduce((count, call) => count + parseTurnBlock(call.input).ops.filter((op) => op.op === 'combat-report').length, 0), 1);
+        assert.deepEqual(view.authoritative.camp.assignments, settledState.camp.assignments);
+        assert.deepEqual(view.authoritative.camp.lots, settledState.camp.lots);
+        assert.equal(h.api.commitCalls.reduce((count, call) => count + parseTurnBlock(call.input).ops.filter((op) => op.op === 'combat-report' && op.reportId === finished.reportOp.reportId).length, 0), 1);
     } finally { await h.close(); }
 });
 
@@ -2407,7 +2453,7 @@ test('F3: bootstrap observes report snapshot write failure without reopening com
             if (failWrite && rec) throw new Error('handoff-snapshot-full');
             return setItem.call(this, key, value);
         });
-        const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: 'snapshot-handoff', enemyName: '游荡尸', enemyThreat: 6 });
+        const opened = await h.igs.survivalCombatHost.open({ kind: 'expedition', combatId: 'story_snapshot-handoff', enemyName: '游荡尸', enemyThreat: 6 });
         const finished = await opened.session.abandon();
         await h.tick();
         assert.equal(finished.ok, true);

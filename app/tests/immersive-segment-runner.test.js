@@ -936,3 +936,30 @@ for (const failedPhase of ['processing', 'generating']) test(`F3: ${failedPhase}
     assert.equal((await runner.retry('exp-report')).ok, true);
     assert.equal(submits, 2);
 });
+
+for (const kind of ['expedition', 'camp-event']) test(`FX10: ${kind} opening snapshot write failure blocks model until explicit retry persists`, async (t) => {
+    const storage = createMemStorage();
+    let submits = 0;
+    const runner = createImmersiveSegmentRunner({ storage, sessionId: 'opening-storage',
+        submitSegment: async ({ playerText }) => {
+            submits += 1;
+            assert.equal(playerText, '首段请求');
+            return { ok: true, body: '现场展开。' };
+        },
+    });
+    const write = t.mock.method(storage, 'setItem', () => { throw new Error('opening-snapshot-full'); });
+    const failed = await runner.start(kind, 'opening', { playerText: '首段请求' });
+    assert.equal(failed.reason, 'storage-write-error');
+    assert.equal(failed.phase, 'failed');
+    assert.match(failed.error.message, /opening-snapshot-full/);
+    assert.equal(runner.getState('opening').retrySnapshot.stage, 'opening');
+    assert.equal(runner.getState('opening').retrySnapshot.segmentIndex, 1);
+    assert.equal(submits, 0);
+    assert.equal((await runner.retry('opening')).reason, 'storage-write-error');
+    assert.equal(runner.getState('opening').phase, 'failed');
+    assert.equal(submits, 0);
+    write.mock.restore();
+    assert.equal((await runner.retry('opening')).ok, true);
+    assert.equal(runner.getState('opening').phase, 'segment-ready');
+    assert.equal(submits, 1);
+});

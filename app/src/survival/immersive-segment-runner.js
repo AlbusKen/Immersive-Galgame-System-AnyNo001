@@ -1026,7 +1026,8 @@ export function createImmersiveSegmentRunner({
         };
         rec.retrySnapshot = structuredClone(requestSpec);
         originRecords[entityId] = rec;
-        persistCurrent(scope.scopeKey);
+        const persisted = persistCurrent(scope.scopeKey);
+        if (!persisted.ok) return snapshotWriteFailed(scope, rec, persisted, 'opening', segmentIndex);
         notify('generating', rec, scope.scopeKey);
 
         return executeGeneration({
