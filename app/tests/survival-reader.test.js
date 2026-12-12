@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
+import { buildIgsTextPayload } from '../src/scene/message-source.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import {
     stripThinkBlocksForReader,
@@ -130,7 +131,7 @@ test('logical-message-view strips <think>/<thinking> for reader while preserving
     });
     assert.equal(view.body, raw, 'raw body must remain untouched');
     assert.equal(view.text.includes('<think>'), false, 'reader text must strip think block');
-    assert.ok(view.text.includes('风沙卷过锈铁围墙'));
+    assert.equal(view.visibleText, '[igs-char:凛|警惕|东北方有动静。]');
 
     const current = toCurrentReaderMessage({
         ok: true,
@@ -139,12 +140,58 @@ test('logical-message-view strips <think>/<thinking> for reader while preserving
         revision: 2,
         headTurnId: 't-1',
         status: 'published',
-        currentBody: '<thinking>预览思考</thinking>\n最新正文抵达营地。',
+        currentBody: '<thinking>[igs-scene:预览|早晨]预览思考</thinking>\n最新正文抵达营地。</content>后记',
         turns: [{ turnId: 't-1', parentTurnId: null, ordinal: 1, input: '观察', body: raw }],
     });
     assert.equal(current.ok, true);
     assert.equal(current.message.text, '最新正文抵达营地。');
     assert.ok(current.message.body.includes('<thinking>'));
+    assert.equal(buildIgsTextPayload(current.message).sourceKind, 'tagged-content');
+    assert.equal(current.messages[0].visibleText, view.visibleText);
+});
+
+test('生存版阅读投影从首条 IGS 指令开始，保留两个场景之间和末尾的正文', () => {
+    const body = `<wave_plan>六节写作计划</wave_plan>
+
+<content>
+> **🕰 起：2029-01-01 07:00:00 ｜ 旧国道边缘荒原 → 止：2029-01-01 07:46:00 ｜ 旧国道加油站外围** <!--wave-clock:1|1|旧城近郊|常态|常规-->
+<wave_weather>
+当前天气：多云
+气温：低温
+风向：西北
+能见度：良好
+</wave_weather>
+
+[igs-scene:旧国道废墟|早晨|多云]
+
+我在断裂的路肩旁重新清点随身物品。
+我沿旧国道继续前行。
+[igs-scene:旧国道加油站|早晨|多云]
+我抵达加油站外围。[surv:time|+1段|沿旧国道勘察并抵达加油站外围]
+</content>后记`;
+    const view = toLogicalMessageView({ turnId: 't-1', ordinal: 1, body });
+    assert.equal(view.body, body);
+    assert.equal(view.rawHtml, '');
+    assert.equal(view.text, view.visibleText);
+    assert.ok(view.visibleText.startsWith('[igs-scene:旧国道废墟|早晨|多云]'));
+    assert.doesNotMatch(view.visibleText, /wave_plan|wave_weather|<!--|<\/?content|起：2029|\[surv:|后记/);
+    assert.ok(view.visibleText.endsWith('我抵达加油站外围。'));
+
+    const payload = buildIgsTextPayload(view, { sceneAssets: { enabled: true } });
+    assert.equal(payload.sourceKind, 'tagged-content');
+    assert.equal(payload.usedFallback, false);
+    assert.equal(payload.sceneDirectives.length, 2);
+    assert.deepEqual(payload.textSegments, ['我在断裂的路肩旁重新清点随身物品。', '我沿旧国道继续前行。', '我抵达加油站外围。']);
+});
+
+test('逻辑回合忽略起点前的闭标签，#0 开场仍保留指令前旁白', () => {
+    const scene = '[igs-scene:营地|早晨|多云]';
+    const view = toLogicalMessageView({ turnId: 't-1', ordinal: 1, body: `前言</content>[igs-unknown:无效]${scene}正文</content>后记</content>` });
+    assert.equal(view.visibleText, `${scene}正文`);
+
+    const seed = toCurrentReaderMessage({ ok: true, turns: [], currentBody: `<start>开场白。${scene}正文</start>` });
+    assert.equal(seed.message.text, `开场白。${scene}正文`);
+    assert.equal(seed.message.rawHtml, seed.message.text);
 });
 
 test('zero-layer-slot-guard hides .acu-zero-layer-body only when snapshot is readable and auto-restores on read failure, fault, or destroy', async () => {

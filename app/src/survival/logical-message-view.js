@@ -1,6 +1,8 @@
 // 生存版逻辑消息视图：把零层逻辑回合（LogicalTurn）投影成 IGS 阅读器、标签扫描器与聊天列表消费的消息视图。
 // 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
 
+import { IGS_DIRECTIVE_START_RE } from '../scene/directive-tags.js';
+
 const THINK_BLOCK_RE = /<(?:think|thinking)\b[^>]*>[\s\S]*?<\/(?:think|thinking)\s*>/gi;
 const CONTENT_WRAPPER_RE = /<\/?(?:content|start)\b[^>]*>/gi;
 const SURV_TAG_DISPLAY_RE = /(?:\[|【)(?:surv:[a-z0-9_-]+|igs-combat-start)(?:\||｜)[^\]】]*(?:\]|】)/gi;
@@ -12,18 +14,27 @@ export function normalizeLegacyFourColIgsTags(raw) {
     return String(raw ?? '').replace(FOUR_COL_CHAR_TAG_RE, '[igs-$1:$2|$3|$4]');
 }
 
-// 阅读器展示文本剥离成对的 <think>/<thinking> 思考块、<content>/<start> 包装标签与 [surv:...] 系统标签；
-// 保留原始 body 给标签与账本扫描。若剥离后无任何正文，回退保留原文避免误报 no-readable-text。
-export function stripThinkBlocksForReader(raw) {
-    const source = String(raw ?? '');
-    if (!source) return '';
-    const stripped = normalizeLegacyFourColIgsTags(source)
-        .replace(THINK_BLOCK_RE, '')
+function stripDisplayTags(source) {
+    return source
         .replace(CONTENT_WRAPPER_RE, '')
         .replace(SURV_TAG_DISPLAY_RE, '')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
-    return stripped || source;
+}
+
+// 开场白和营地展示仍清理整段，不截掉首个 IGS 指令之前的旁白。
+export function stripThinkBlocksForReader(raw) {
+    const source = String(raw ?? '');
+    return stripDisplayTags(normalizeLegacyFourColIgsTags(source).replace(THINK_BLOCK_RE, '')) || source;
+}
+
+function logicalReaderFields(body) {
+    const source = body.replace(THINK_BLOCK_RE, '');
+    const start = Math.max(0, source.search(IGS_DIRECTIVE_START_RE));
+    const [range] = source.slice(start).split(/<\/content\s*>/i, 1);
+    const text = stripDisplayTags(range);
+    // getMessagePrimaryText 先读 rawHtml 再读 html；逻辑回合没有宿主 HTML，只给解析输入补壳。
+    return { text, rawHtml: '', html: `<content>${text}</content>`, visibleText: text };
 }
 
 export function toLogicalMessageView(turn, fallbackOrdinal = null) {
@@ -35,7 +46,6 @@ export function toLogicalMessageView(turn, fallbackOrdinal = null) {
     if (!Number.isInteger(ordinal) || ordinal < 1) return null;
     const input = String(turn.input ?? '');
     const body = normalizeLegacyFourColIgsTags(turn.body ?? '');
-    const displayBody = stripThinkBlocksForReader(body);
     return Object.freeze({
         ordinal,
         turnId: turn.turnId,
@@ -44,9 +54,7 @@ export function toLogicalMessageView(turn, fallbackOrdinal = null) {
         body,
         // IGS 阅读器与消息源兼容字段
         id: ordinal,
-        text: displayBody,
-        rawHtml: displayBody,
-        visibleText: displayBody,
+        ...logicalReaderFields(body),
         isUser: false,
         isSystem: false,
         isHidden: false,
@@ -145,9 +153,8 @@ export function toCurrentReaderMessage(snapshot) {
     const last = (projected.headTurnId && findLogicalTurnById(projected.messages, projected.headTurnId))
         || projected.messages[projected.messages.length - 1];
     const currentBody = normalizeLegacyFourColIgsTags(projected.currentBody);
-    const displayCurrent = stripThinkBlocksForReader(currentBody);
     const message = currentBody && currentBody !== last.body
-        ? Object.freeze({ ...last, body: currentBody, text: displayCurrent, rawHtml: displayCurrent, visibleText: displayCurrent })
+        ? Object.freeze({ ...last, body: currentBody, ...logicalReaderFields(currentBody) })
         : last;
     return {
         ok: true,
