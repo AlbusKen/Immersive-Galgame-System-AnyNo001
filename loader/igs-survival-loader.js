@@ -1,10 +1,8 @@
-// Immersive Galgame System — 生存版独立 Loader（只指向 AlbusKen fork 的 survival/main）
-// 禁止覆盖或指向原仓库 Anyno001 的 main/tag；支持本地通过 window.IGS_SURVIVAL_BASE_URL 指向调试地址。
+// Immersive Galgame System — 生存版独立 Loader，支持通过 window.IGS_SURVIVAL_BASE_URL 指向本地调试地址。
 (function () {
     'use strict';
 
-    const REPOSITORY = 'AlbusKen/Immersive-Galgame-System-AnyNo001';
-    const DEFAULT_REF = 'survival/main';
+    const RUNTIME_BASE = 'https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-runtime@0000000000000000000000000000000000000000';
     const INSTANCE_KEY = '__IGS_SURVIVAL_LOADER__';
     const CSS_ID = 'igs-survival-loader-css';
     const SCRIPT_ID = 'igs-survival-loader-js';
@@ -32,6 +30,7 @@
     }
     Promise.resolve(loadSurvivalRuntime()).catch((error) => {
         console.error('[IGS Survival Loader] 启动失败：', error);
+        root.toastr.error('IGS 生存版加载失败，请检查网络后刷新页面');
     });
 
     function resolveRootWindow() {
@@ -64,22 +63,7 @@
         const customBase = typeof root.IGS_SURVIVAL_BASE_URL === 'string' && root.IGS_SURVIVAL_BASE_URL.trim()
             ? root.IGS_SURVIVAL_BASE_URL.trim().replace(/\/+$/, '')
             : '';
-        if (customBase) return [customBase];
-        const ref = typeof root.IGS_SURVIVAL_REF === 'string' && root.IGS_SURVIVAL_REF.trim()
-            ? root.IGS_SURVIVAL_REF.trim()
-            : DEFAULT_REF;
-        const urls = [];
-        try {
-            const host = String(root.location?.hostname || '');
-            if (host === '127.0.0.1' || host === 'localhost') {
-                urls.push('http://127.0.0.1:18099');
-            }
-        } catch { /* ignore */ }
-        urls.push(
-            `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${ref}/app/dist`,
-            `https://fastly.jsdelivr.net/gh/${REPOSITORY}@${ref}/app/dist`,
-        );
-        return urls;
+        return customBase || RUNTIME_BASE;
     }
 
     function injectCss(url) {
@@ -93,41 +77,28 @@
         link.href = url;
     }
 
-    async function importModuleInRoot(jsUrl) {
-        if (root !== window && typeof root.Function === 'function') {
-            try {
-                const dynamicImport = root.Function('u', 'return import(u);');
-                return await dynamicImport(jsUrl);
-            } catch { /* fallback to current realm import with explicit { global: root } */ }
-        }
-        return import(jsUrl);
+    function importModuleInRoot(jsUrl) {
+        if (root === window) return import(jsUrl);
+        const dynamicImport = root.Function('u', 'return import(u);');
+        return dynamicImport(jsUrl);
     }
 
     async function loadSurvivalRuntime() {
         if (root.IGS && root.IGS.runtimeMode === 'survival') {
             return { ok: true, reused: true };
         }
-        const bases = resolveBaseUrls();
+        const base = resolveBaseUrls();
         const bundleName = root.IGS_DEBUG === true ? 'igs-survival.bundle.debug.js' : 'igs-survival.bundle.js';
-        let lastErr = null;
-        for (const base of bases) {
-            const cssUrl = `${base}/igs-survival.bundle.css`;
-            const jsUrl = `${base}/${bundleName}`;
-            try {
-                injectCss(cssUrl);
-                const prev = doc.getElementById(SCRIPT_ID);
-                if (prev) prev.remove();
-                const mod = await importModuleInRoot(jsUrl);
-                if (!root.IGS && mod && typeof mod.bootstrapSurvivalIGS === 'function') {
-                    mod.bootstrapSurvivalIGS({ global: root });
-                }
-                root[INSTANCE_KEY] = { repository: REPOSITORY, base, loadedAt: Date.now() };
-                return { ok: true, base };
-            } catch (error) {
-                lastErr = error;
-                console.warn('[IGS Survival Loader] 尝试地址失败，切换备用源：', base, error);
-            }
+        const cssUrl = `${base}/igs-survival.bundle.css`;
+        const jsUrl = `${base}/${bundleName}`;
+        injectCss(cssUrl);
+        const prev = doc.getElementById(SCRIPT_ID);
+        if (prev) prev.remove();
+        const mod = await importModuleInRoot(jsUrl);
+        if (!root.IGS && mod && typeof mod.bootstrapSurvivalIGS === 'function') {
+            mod.bootstrapSurvivalIGS({ global: root });
         }
-        throw lastErr || new Error('无法加载 IGS 生存版运行时');
+        root[INSTANCE_KEY] = { base, loadedAt: Date.now() };
+        return { ok: true, base };
     }
 })();

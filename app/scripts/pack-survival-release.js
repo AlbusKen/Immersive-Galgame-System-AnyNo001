@@ -23,24 +23,18 @@ const dist = path.join(appRoot, 'dist');
 const release = path.join(appRoot, 'release');
 const assetsDir = path.join(release, 'assets');
 const fontsDir = path.join(release, 'fonts');
-const extDir = path.join(release, 'ext');
+const runtimeDir = path.join(release, 'runtime');
 
 function mirrorBase({ repo, ref }) {
     return `https://cdn.jsdmirror.com/gh/${repo}@${ref}/`;
 }
 
-function writeJson(file, data) {
-    fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
-}
-
-for (const dir of [assetsDir, fontsDir]) {
+for (const dir of [assetsDir, fontsDir, runtimeDir]) {
     fs.mkdirSync(dir, { recursive: true });
     for (const name of fs.readdirSync(dir)) {
         if (name !== '.git') fs.rmSync(path.join(dir, name), { recursive: true, force: true });
     }
 }
-fs.rmSync(extDir, { recursive: true, force: true });
-fs.mkdirSync(extDir, { recursive: true });
 
 const fontBase = mirrorBase(fonts);
 await runSurvivalBuild({ assetBase: mirrorBase(assets), fontBase });
@@ -59,19 +53,8 @@ for (const name of entries) {
 }
 fs.writeFileSync(path.join(fontsDir, 'README.md'), `字体和切片来自 IGS 的 app/dist/fonts，供 IGS ${version} 加载。许可文件见本目录下的 .txt 文件。\n`);
 
-// 不声明 js / css：由末日卡加载，避免酒馆启动时自动引导。
-writeJson(path.join(extDir, 'manifest.json'), {
-    display_name: 'IGS 生存版',
-    version,
-    author: 'AlbusKen',
-});
 for (const file of [entry, style]) {
-    fs.copyFileSync(path.join(dist, file), path.join(extDir, file));
+    fs.copyFileSync(path.join(dist, file), path.join(runtimeDir, file));
 }
-fs.writeFileSync(path.join(extDir, 'README.md'), `# IGS 生存版 ${version}
-
-将本目录安装为酒馆第三方扩展 igs-survival-ext。由末日卡加载脚本和样式，不自动启动。
-
-- 素材：${assets.repo}@${assets.ref}
-- 字体：${fonts.repo}@${fonts.ref}
-`);
+fs.writeFileSync(path.join(runtimeDir, 'README.md'), '# IGS 生存版\n\n由末日卡加载本目录中的主程序和样式。\n');
+console.log(`素材：${assets.repo}@${assets.ref}，字体：${fonts.repo}@${fonts.ref}`);
