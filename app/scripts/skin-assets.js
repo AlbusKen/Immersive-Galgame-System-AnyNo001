@@ -81,8 +81,8 @@ function replaceOnce(text, from, to) {
     return text.replace(from, to);
 }
 
-// 皮肤素材按主题输出到 dist/skins/<theme>/，焦散纹理输出到 dist/ui/；运行时相对 bundle 的 import.meta.url 取址。
-export async function externalizeSkinAssets(bundle, { srcRoot, distRoot, cache = {} }) {
+// 皮肤素材按主题输出到 skins/<theme>/，焦散纹理输出到 ui/；默认相对 bundle 取址。
+export async function externalizeSkinAssets(bundle, { srcRoot, distRoot, assetBase = './', cache = {} }) {
     const themeDir = path.join(srcRoot, 'visual', 'igs-ui', 'assets', 'dialog-themes');
     const skinsDir = path.join(distRoot, 'skins');
     const uiDir = path.join(distRoot, 'ui');
@@ -96,9 +96,9 @@ export async function externalizeSkinAssets(bundle, { srcRoot, distRoot, cache =
     }
     if (!exts.size) throw new Error('No dialog skin asset placeholders found in bundle.');
     let result = bundle.replace(SKIN_ASSET_TOKEN_RE, (_match, theme, part) => `__IGS_ASSET__${theme}/${part}.${exts.get(`${theme}/${part}`)}__`);
-    result = replaceOnce(result, "new URL('./assets/dialog-themes/', import.meta.url)", "new URL('./skins/', import.meta.url)");
+    result = replaceOnce(result, "new URL('./assets/dialog-themes/', import.meta.url)", `new URL('${assetBase}skins/', import.meta.url)`);
     const causticExt = await emit(path.join(srcRoot, 'styles', 'assets', 'caustic-art.png'), path.join(uiDir, 'caustic-art'), report, cache, written);
-    result = replaceOnce(result, "new URL('./assets/caustic-art.png', import.meta.url)", `new URL('./ui/caustic-art.${causticExt}', import.meta.url)`);
+    result = replaceOnce(result, "new URL('./assets/caustic-art.png', import.meta.url)", `new URL('${assetBase}ui/caustic-art.${causticExt}', import.meta.url)`);
     pruneUnwritten(skinsDir, written);
     pruneUnwritten(uiDir, written);
     return { bundle: result, report };

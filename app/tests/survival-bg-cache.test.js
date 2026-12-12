@@ -14,6 +14,7 @@ import {
     SURVIVAL_BG_SRC_ATTR,
     buildSurvivalBgCacheKey,
     createSurvivalBgCache,
+    extractSurvivalBgFilename,
 } from '../src/survival/survival-bg-cache.js';
 import {
     SURVIVAL_BG_ASSETS_DIR,
@@ -236,6 +237,11 @@ function cacheRow(entry, bytes = 100, lastUsedAt = 1) {
     return { ...entry, key: buildSurvivalBgCacheKey(entry.file, entry.hash), bytes,
         blob: new Blob(['x'.repeat(bytes)], { type: 'image/webp' }), updatedAt: lastUsedAt, lastUsedAt };
 }
+
+test('extractSurvivalBgFilename reads an absolute package URL with query and fragment', () => {
+    const url = 'https://registry.npmmirror.com/@example/igs-assets/1.0.0/files/survival-bg/bg-camp.webp?v=1#scene';
+    assert.equal(extractSurvivalBgFilename(url), 'bg-camp.webp');
+});
 
 test('manifest stays strictly in sync with app/assets/survival-bg/*.webp', () => {
     const diskFiles = fs.readdirSync(SURVIVAL_BG_ASSETS_DIR, { withFileTypes: true })

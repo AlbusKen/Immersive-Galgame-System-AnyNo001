@@ -11,7 +11,7 @@ const entryFile = path.join(srcRoot, 'index-survival.js');
 const stampFile = path.join(appRoot, '.cache', 'build-stamps.json');
 const packageJson = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
 const survivalVersion = `${packageJson.version}-survival`;
-const SURVIVAL_BUNDLE_ASSET_RE = /\.\/((?:survival-camp|survival-bg|survival-cards)\/[\w.-]+\.webp)/g;
+const SURVIVAL_BUNDLE_ASSET_RE = /\/((?:survival-camp|survival-bg|survival-cards)\/[\w.-]+\.webp)/g;
 
 export function verifySurvivalBundleAssets(bundleText, targetDistRoot = distRoot) {
     const source = String(bundleText || '');
@@ -113,7 +113,15 @@ function resolveSurvivalTarget(fromFile, resolvedAbs) {
     return resolvedAbs;
 }
 
-export async function runSurvivalBuild() {
+export async function runSurvivalBuild({
+    assetBase = process.env.IGS_SURVIVAL_ASSET_BASE || './',
+    fontBase = process.env.IGS_SURVIVAL_FONT_BASE || './',
+} = {}) {
+    assetBase = assetBase.replace(/\/?$/, '/');
+    fontBase = fontBase.replace(/\/?$/, '/');
+    const release = URL.canParse(assetBase) && URL.canParse(fontBase);
+    const assetRoot = release ? path.join(appRoot, 'release', 'assets') : distRoot;
+    const fontRoot = fontBase === './' ? './fonts/' : fontBase;
     fs.mkdirSync(distRoot, { recursive: true });
     const stamps = readStamps();
     const graph = buildModuleGraph(entryFile);
@@ -122,41 +130,41 @@ export async function runSurvivalBuild() {
 
 // 素材路径改写：只改写生存版实际引用到的素材，不强制要求已被裁剪的地图/小游戏资源。
 const BACKGROUND_ASSET_RE = /(?:\.\.?\/)+assets\/backgrounds\/([\w.-]+\.webp)/g;
-const withBackgrounds = compiled.replace(BACKGROUND_ASSET_RE, (_match, file) => `./backgrounds/${file}`);
+const withBackgrounds = compiled.replace(BACKGROUND_ASSET_RE, (_match, file) => `${assetBase}backgrounds/${file}`);
 
 const BGM_ASSET_RE = /(?:\.\.?\/)+assets\/bgm\/([\w.-]+\.(?:mp3|ogg))/g;
-const withBgm = withBackgrounds.replace(BGM_ASSET_RE, (_match, file) => `./bgm/${file}`);
+const withBgm = withBackgrounds.replace(BGM_ASSET_RE, (_match, file) => `${assetBase}bgm/${file}`);
 
 const VOICE_ASSET_RE = /(?:\.\.?\/)+assets\/voice\/([\w.-]+\.mp3)/g;
-const withVoice = withBgm.replace(VOICE_ASSET_RE, (_match, file) => `./voice/${file}`);
+const withVoice = withBgm.replace(VOICE_ASSET_RE, (_match, file) => `${assetBase}voice/${file}`);
 
 const ENEMY_ATLAS_ASSET_RE = /(?:\.\.?\/)+assets\/combat-enemy-atlas\/([\w.-]+\.webp)/g;
-const withEnemyAtlas = withVoice.replace(ENEMY_ATLAS_ASSET_RE, (_match, file) => `./enemy-atlas/${file}`);
+const withEnemyAtlas = withVoice.replace(ENEMY_ATLAS_ASSET_RE, (_match, file) => `${assetBase}enemy-atlas/${file}`);
 
 const COMBAT_VFX_ASSET_RE = /(?:\.\.?\/)+assets\/combat-vfx\/([a-z0-9-]+\/[\w.-]+\.webp)/g;
-const withCombatVfx = withEnemyAtlas.replace(COMBAT_VFX_ASSET_RE, (_match, rel) => `./combat-vfx/${rel}`);
+const withCombatVfx = withEnemyAtlas.replace(COMBAT_VFX_ASSET_RE, (_match, rel) => `${assetBase}combat-vfx/${rel}`);
 
 const STICKER_ASSET_RE = /(?:\.\.?\/)+assets\/stickers\/(daimao|nga)\//g;
-const withStickers = withCombatVfx.replace(STICKER_ASSET_RE, (_match, dir) => `./stickers/${dir}/`);
+const withStickers = withCombatVfx.replace(STICKER_ASSET_RE, (_match, dir) => `${assetBase}stickers/${dir}/`);
 
 const SURVIVAL_CAMP_ASSET_RE = /(?:\.\.?\/)+assets\/survival-camp\/([\w.-]+\.webp)/g;
-const withSurvivalCamp = withStickers.replace(SURVIVAL_CAMP_ASSET_RE, (_match, file) => `./survival-camp/${file}`);
+const withSurvivalCamp = withStickers.replace(SURVIVAL_CAMP_ASSET_RE, (_match, file) => `${assetBase}survival-camp/${file}`);
 
 const SURVIVAL_SPRITE_ASSET_RE = /(?:\.\.?\/)+assets\/survival-sprite\/([\w.-]+\.webp)/g;
-const withSurvivalSprite = withSurvivalCamp.replace(SURVIVAL_SPRITE_ASSET_RE, (_match, file) => `./survival-sprite/${file}`);
+const withSurvivalSprite = withSurvivalCamp.replace(SURVIVAL_SPRITE_ASSET_RE, (_match, file) => `${assetBase}survival-sprite/${file}`);
 
 const SURVIVAL_SPRITE_V2_ASSET_RE = /(?:\.\.?\/)+assets\/survival-sprite-v2\//g;
-const withSurvivalSpriteV2 = withSurvivalSprite.replace(SURVIVAL_SPRITE_V2_ASSET_RE, './survival-sprite-v2/');
+const withSurvivalSpriteV2 = withSurvivalSprite.replace(SURVIVAL_SPRITE_V2_ASSET_RE, () => `${assetBase}survival-sprite-v2/`);
 
 const SURVIVAL_BG_ASSET_RE = /(?:\.\.?\/)+assets\/survival-bg\/([\w.-]+\.webp)/g;
-const withSurvivalBg = withSurvivalSpriteV2.replace(SURVIVAL_BG_ASSET_RE, (_match, file) => `./survival-bg/${file}`);
+const withSurvivalBg = withSurvivalSpriteV2.replace(SURVIVAL_BG_ASSET_RE, (_match, file) => `${assetBase}survival-bg/${file}`);
 
 const SURVIVAL_CARDS_ASSET_RE = /(?:\.\.?\/)+assets\/survival-cards\/([\w.-]+\.webp)/g;
-const withSurvivalCards = withSurvivalBg.replace(SURVIVAL_CARDS_ASSET_RE, (_match, file) => `./survival-cards/${file}`);
+const withSurvivalCards = withSurvivalBg.replace(SURVIVAL_CARDS_ASSET_RE, (_match, file) => `${assetBase}survival-cards/${file}`);
 
 for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'survival-cards']) {
     const srcDir = path.join(appRoot, 'assets', folder);
-    const dstDir = path.join(distRoot, folder);
+    const dstDir = path.join(assetRoot, folder);
     if (fs.existsSync(srcDir)) {
         fs.mkdirSync(dstDir, { recursive: true });
         for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
@@ -169,7 +177,7 @@ for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'surviv
 // 随包复制 wasteland-v2 完整多层立绘素材（110 张精修 PNG + sprite-kit.json）
 {
     const v2Src = path.join(appRoot, 'assets', 'survival-sprite-v2');
-    const v2Dst = path.join(distRoot, 'survival-sprite-v2');
+    const v2Dst = path.join(assetRoot, 'survival-sprite-v2');
     if (fs.existsSync(v2Src)) {
         const copyV2Tree = (from, to) => {
             fs.mkdirSync(to, { recursive: true });
@@ -189,7 +197,7 @@ for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'surviv
 // 随包复制敌人图集与战斗命中特效（供真实 IGS 战斗前端开箱即用，零额外下载）
 {
     const atlasSrc = path.join(appRoot, 'assets', 'combat-enemy-atlas');
-    const atlasDst = path.join(distRoot, 'enemy-atlas');
+    const atlasDst = path.join(assetRoot, 'enemy-atlas');
     if (fs.existsSync(atlasSrc)) {
         fs.mkdirSync(atlasDst, { recursive: true });
         for (const entry of fs.readdirSync(atlasSrc, { withFileTypes: true })) {
@@ -198,7 +206,7 @@ for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'surviv
         }
     }
     const vfxSrc = path.join(appRoot, 'assets', 'combat-vfx');
-    const vfxDst = path.join(distRoot, 'combat-vfx');
+    const vfxDst = path.join(assetRoot, 'combat-vfx');
     if (fs.existsSync(vfxSrc)) {
         const copyTree = (from, to) => {
             fs.mkdirSync(to, { recursive: true });
@@ -213,7 +221,7 @@ for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'surviv
     }
 }
 
-const skinAssets = await externalizeSkinAssets(withSurvivalCards, { srcRoot, distRoot, cache: stamps });
+const skinAssets = await externalizeSkinAssets(withSurvivalCards, { srcRoot, distRoot: assetRoot, assetBase, cache: stamps });
 const bundle = inlineTypewriterAudio(skinAssets.bundle);
 
 // 生存版 CSS：复用字体声明和舞台基础布局规则。
@@ -262,8 +270,8 @@ for (const asset of bundledFontAssets) {
 const hostedFontStylesheets = ['https://fontsapi.zeoseven.com/88/main/result.css'];
 const css = [
     ...hostedFontStylesheets.map((url) => `@import url("${url}");`),
-    ...[...slicedFonts].map(([file, sliced]) => `@import url("./fonts/${fontSliceName(file)}/font.css?v=${contentHash(sliced.css)}");`),
-    ...bundledFontAssets.filter(({ file }) => !slicedFonts.has(file)).map(({ family, file, weight, style, format }) => `@font-face { font-family: "${family}"; font-style: ${style}; font-weight: ${weight}; font-display: swap; src: url("./fonts/${file}") format("${format}"); }`),
+    ...[...slicedFonts].map(([file, sliced]) => `@import url("${fontRoot}${fontSliceName(file)}/font.css?v=${contentHash(sliced.css)}");`),
+    ...bundledFontAssets.filter(({ file }) => !slicedFonts.has(file)).map(({ family, file, weight, style, format }) => `@font-face { font-family: "${family}"; font-style: ${style}; font-weight: ${weight}; font-display: swap; src: url("${fontRoot}${file}") format("${format}"); }`),
     '.igs-stage { position: relative; width: 100%; height: 100%; min-height: 320px; overflow: hidden; background: #0b0d12; }',
     '.igs-background-layer, .igs-generated-layer, .igs-effect-layer, .igs-character-layer, .igs-avatar-layer, .igs-dialogue-layer, .igs-hud-layer, .igs-choice-layer, .igs-system-layer { position: absolute; inset: 0; }',
     '.igs-dialogue-layer { left: 0; right: 0; bottom: 0; width: 100%; min-height: 96px; padding: 24px; }',
@@ -287,8 +295,8 @@ fs.writeFileSync(path.join(distRoot, 'manifest-survival.json'), `${JSON.stringif
 if (bundle.includes('__IGS_TYPEWRITER_AUDIO__')) {
     throw new Error('Survival build output contains unresolved typewriter audio placeholders.');
 }
-verifySkinAssets(bundle, distRoot);
-verifySurvivalBundleAssets(bundle, distRoot);
+verifySkinAssets(bundle, assetRoot);
+verifySurvivalBundleAssets(bundle, assetRoot);
 
 for (const name of ['igs-survival.bundle.js', 'igs-survival.bundle.debug.js', 'igs-survival.bundle.css', 'manifest-survival.json']) {
     const file = path.join(distRoot, name);
