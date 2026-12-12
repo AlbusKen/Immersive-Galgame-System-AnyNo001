@@ -27,6 +27,7 @@ local-data/
 
 # 过程日志与临时产物
 *.log
+/app/release/
 .tmp-*/
 tmp/
 __pycache__/
