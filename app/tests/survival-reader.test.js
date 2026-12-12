@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
+import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import {
     stripThinkBlocksForReader,
@@ -274,6 +275,28 @@ test('exploration-status-pill transitions idle -> exploring -> ready-unread -> c
         assert.equal(dom.window.document.getElementById(EXPLORATION_PILL_STYLE_ID), null);
         dom.window.close();
     }
+});
+
+test('生存版开启物品演出时可打开首回合，跳过账本事件与物品提及', async (t) => {
+    const dom = new JSDOM('<div id="chat"></div>', { url: 'http://127.0.0.1:8000/' });
+    const win = dom.window;
+    win.AutoCardUpdaterAPI = createFakeZeroLayerApi([
+        { turnId: 't-1', parentTurnId: null, ordinal: 1, input: '出发', body: '营地里还有滤芯。' },
+    ]);
+    win.SillyTavern = { getContext: () => ({ chatId: 'chat-item-fx', chat: [] }) };
+    const igs = bootstrapSurvivalIGS({ global: win, indexedDB: null, autoAttachMagicWand: false, autoEnterSurvivalUi: false });
+    t.after(async () => { await igs.shutdown(); win.close(); });
+    await igs.logicalSource.read();
+    const { readerSettings } = igs.getUnifiedSettings();
+    igs.saveUnifiedSettings({ readerSettings: { ...readerSettings, itemFx: { enabled: true, mention: true } } });
+    assert.equal(igs.getUnifiedSettings().readerSettings.itemFx.enabled, true);
+
+    const opened = await igs.openViewerFromMessage(1, 'pc', { skipTitle: true });
+    assert.equal(opened.ok, true);
+    const { content } = igs.getState().igsUi.activeReader.snapshot;
+    assert.match(content.displayText, /滤芯/);
+    assert.deepEqual(content.fx.items, []);
+    assert.equal(content.fx.itemMentions, undefined);
 });
 
 test('bundled igs-survival.bundle.js defaults to wasteland-rust skin, reads logical turns into reader, hides slot and restores on fault', async () => {

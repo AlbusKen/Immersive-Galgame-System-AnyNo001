@@ -34,7 +34,6 @@ export function createItemAndCgServices() {
             ...disabledController(),
             syncIndex: () => featureDisabledAsync({ entries: [] }),
         },
-        itemLedger: disabledController(),
         onItemImageUpdated: noopUnsubscribe,
     };
 }
