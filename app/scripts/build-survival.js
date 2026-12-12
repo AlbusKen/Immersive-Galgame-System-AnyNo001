@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contentHash, fontSliceName, readSliceManifest, renderSliceFontFaces } from './font-slices.js';
 import { externalizeSkinAssets, verifySkinAssets } from './skin-assets.js';
+import { STICKER_SETS } from '../src/stickers/sticker-catalog.js';
 
 const appRoot = path.resolve(import.meta.dirname, '..');
 const srcRoot = path.join(appRoot, 'src');
@@ -12,12 +13,19 @@ const stampFile = path.join(appRoot, '.cache', 'build-stamps.json');
 const packageJson = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
 const survivalVersion = `${packageJson.version}-survival`;
 const SURVIVAL_BUNDLE_ASSET_RE = /\/((?:survival-camp|survival-bg|survival-cards)\/[\w.-]+\.webp)/g;
+const RELEASE_STICKER_SETS = [STICKER_SETS.daimao, STICKER_SETS.nga];
 
-export function verifySurvivalBundleAssets(bundleText, targetDistRoot = distRoot) {
+export function verifySurvivalBundleAssets(bundleText, targetDistRoot = distRoot, release = false) {
     const source = String(bundleText || '');
     const referenced = new Set();
     for (const match of source.matchAll(SURVIVAL_BUNDLE_ASSET_RE)) {
         referenced.add(match[1]);
+    }
+    // bundle 只写入表情目录基址，stickerImageUrl 在运行时拼接清单中的文件名。
+    if (release) {
+        for (const { id, items } of RELEASE_STICKER_SETS) {
+            for (const { file } of items) referenced.add(`stickers/${id}/${file}`);
+        }
     }
     const missing = [];
     for (const relPath of referenced) {
@@ -221,6 +229,13 @@ for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'surviv
     }
 }
 
+if (release) {
+    for (const { id } of RELEASE_STICKER_SETS) {
+        const folder = path.join('stickers', id);
+        fs.cpSync(path.join(appRoot, 'assets', folder), path.join(assetRoot, folder), { recursive: true });
+    }
+}
+
 const skinAssets = await externalizeSkinAssets(withSurvivalCards, { srcRoot, distRoot: assetRoot, assetBase, cache: stamps });
 const bundle = inlineTypewriterAudio(skinAssets.bundle);
 
@@ -296,7 +311,7 @@ if (bundle.includes('__IGS_TYPEWRITER_AUDIO__')) {
     throw new Error('Survival build output contains unresolved typewriter audio placeholders.');
 }
 verifySkinAssets(bundle, assetRoot);
-verifySurvivalBundleAssets(bundle, assetRoot);
+verifySurvivalBundleAssets(bundle, assetRoot, release);
 
 for (const name of ['igs-survival.bundle.js', 'igs-survival.bundle.debug.js', 'igs-survival.bundle.css', 'manifest-survival.json']) {
     const file = path.join(distRoot, name);

@@ -239,7 +239,7 @@ function cacheRow(entry, bytes = 100, lastUsedAt = 1) {
 }
 
 test('extractSurvivalBgFilename reads an absolute package URL with query and fragment', () => {
-    const url = 'https://registry.npmmirror.com/@example/igs-assets/1.0.0/files/survival-bg/bg-camp.webp?v=1#scene';
+    const url = 'https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@1111111111111111111111111111111111111111/survival-bg/bg-camp.webp?v=1#scene';
     assert.equal(extractSurvivalBgFilename(url), 'bg-camp.webp');
 });
 
