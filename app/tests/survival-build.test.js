@@ -108,6 +108,29 @@ test('survival bundle artifacts exist and contain no forbidden stubbed feature s
     for (const sig of forbidden) {
         assert.equal(code.includes(sig), false, `forbidden signature found in survival bundle: ${sig}`);
     }
+
+    // 只排除清单和包专用模块；保留 fx-pack-registry、fx-pack-fields 及日常演出共用的模型和效果。
+    const packModules = [
+        'fx-pack-transform', 'fx-transform', 'fx-transform-model', 'fx-transform-sfx', 'fx-transform-style',
+        'fx-pack-beats', 'fx-beats-model', 'fx-beats-build', 'fx-beats-sfx', 'fx-beats-style',
+        'fx-pack-festival', 'fx-festival-build', 'fx-festival-sfx', 'fx-festival-style',
+        'fx-pack-variety', 'fx-variety', 'fx-variety-ambience', 'fx-variety-model', 'fx-variety-sfx', 'fx-variety-style',
+        'fx-pack-harem', 'fx-harem', 'fx-harem-ambience', 'fx-harem-model', 'fx-harem-sfx', 'fx-harem-style',
+        'fx-pack-abo', 'fx-abo-model', 'fx-abo-build', 'fx-abo-sfx', 'fx-abo-style',
+        'fx-pack-myth', 'fx-myth', 'fx-myth-ambience', 'fx-myth-model', 'fx-myth-sfx', 'fx-myth-style',
+        'fx-pack-wuxia', 'fx-wuxia', 'fx-wuxia-model', 'fx-wuxia-sfx', 'fx-wuxia-style',
+        'fx-pack-nsfw', 'fx-nsfw-model', 'fx-nsfw-build', 'fx-nsfw-sfx', 'fx-nsfw-style',
+        'fx-pack-coc', 'fx-pack-coc-ambience', 'fx-pack-coc-build', 'fx-pack-coc-model', 'fx-pack-coc-sfx',
+        'fx-pack-coc-style', 'fx-pack-coc-css-base', 'fx-pack-coc-css-a', 'fx-pack-coc-css-b', 'fx-pack-coc-css-c',
+        'fx-pack-places', 'fx-places-model', 'fx-places-render', 'fx-places-sfx', 'fx-places-style', 'fx-places-voices',
+        'fx-pack-idol', 'fx-idol', 'fx-idol-ambience', 'fx-idol-model', 'fx-idol-sfx', 'fx-idol-style',
+        'fx-pack-camera', 'fx-camera', 'fx-camera-parts', 'fx-camera-sfx', 'fx-camera-style', 'camera-steps-audio',
+        'ancient-panel-layout',
+    ];
+    for (const name of packModules) {
+        const modulePath = `src/visual/igs-ui/${name}.js`;
+        assert.equal(code.includes(modulePath), false, `unexpected FX pack module: ${modulePath}`);
+    }
 });
 
 test('bootstrapSurvivalIGS boots cleanly in jsdom, disables image generation, and shuts down', async () => {

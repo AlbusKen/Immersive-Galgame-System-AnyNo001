@@ -53,6 +53,7 @@ const SURVIVAL_UI_ALIASES = new Map([
     ['visual/igs-ui/reader-sprite-asset.js', 'survival/reader-sprite-asset-survival.js'],
     ['visual/igs-ui/onboarding-guide-controller.js', 'stubs/onboarding-disabled.js'],
     ['scene/asset-match.js', 'survival/asset-match-survival.js'],
+    ['scene/fx-packs.js', 'survival/fx-packs-survival.js'],
     // s06 零层物理写入禁令与逻辑源替代
     ['combat/floor-note.js', 'survival/floor-note-survival.js'],
     ['host/combat-chat-record.js', 'survival/combat-outbox-adapter.js'],
