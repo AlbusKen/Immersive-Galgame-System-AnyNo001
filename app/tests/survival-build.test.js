@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { compileFunction } from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 import { FEATURE_DISABLED_REASON, featureDisabled } from '../src/stubs/feature-disabled.js';
@@ -91,6 +92,8 @@ test('survival bundle artifacts exist and contain no forbidden stubbed feature s
     assert.ok(fs.existsSync(survivalCssPath), 'igs-survival.bundle.css missing');
     const code = fs.readFileSync(survivalBundlePath, 'utf8');
     assert.ok(code.includes('bootstrapSurvivalIGS'));
+    assert.equal(/(?:\.\/|assets\/)(?:bgm|backgrounds)\//.test(code), false, 'survival bundle contains built-in BGM or background URLs');
+    assert.equal([...code.matchAll(/\.\/voice\/[\w.-]+\.mp3/g)].length, 1860, 'survival bundle should keep all built-in voice URLs');
     const forbidden = [
         'nai-official-client',
         'igs-cg-index',
@@ -133,6 +136,24 @@ test('survival bundle artifacts exist and contain no forbidden stubbed feature s
     }
 });
 
+test('survival bundle: empty BGM and background packs keep user tracks and scenes', () => {
+    // 只运行调试包的模块注册段，取构建实际绑定的消费方，不启动宿主或改动公开导出。
+    const debug = new URL('../dist/igs-survival.bundle.debug.js', import.meta.url);
+    const [modules] = fs.readFileSync(debug, 'utf8').split('const __igsEntry =');
+    const fromBundle = compileFunction(`${modules.replaceAll('import.meta.url', 'bundleUrl')}\nreturn __igsRequire;`, ['bundleUrl'])(debug.href);
+    const { mergeDefaultBgm } = fromBundle('src/bgm/merge-default-bgm.js');
+    const { pickBgmTrack, applySceneAudio } = fromBundle('src/visual/igs-ui/scene-audio.js');
+    const bgm = { enabled: true, tracks: mergeDefaultBgm([]).tracks };
+    assert.deepEqual(bgm.tracks, []);
+    assert.equal(pickBgmTrack(bgm.tracks), null);
+    assert.equal(applySceneAudio(null, { bgm }).track, null);
+    const track = { id: 'mine', url: 'https://example.org/music.ogg', keywords: [] };
+    assert.equal(pickBgmTrack(mergeDefaultBgm([track]).tracks).url, track.url);
+    const { mergeDefaultBackgrounds } = fromBundle('src/backgrounds/merge-default-backgrounds.js');
+    const scenes = { camp: { url: 'https://example.org/camp.webp' } };
+    assert.deepEqual(mergeDefaultBackgrounds(scenes), { scenes, added: [], skipped: [] });
+});
+
 test('bootstrapSurvivalIGS boots cleanly in jsdom, disables image generation, and shuts down', async () => {
     const dom = new JSDOM('<!doctype html><html><body><div id="extensionsMenu"></div><div id="extensions_settings2"></div></body></html>', {
         url: 'http://127.0.0.1:8000/',
@@ -164,12 +185,35 @@ test('bundled igs-survival.bundle.js runs end-to-end in jsdom with exactly 6 set
     let api = null;
     try {
         const mod = await import(`../dist/igs-survival.bundle.js?t=${Date.now()}`);
+        const storage = dom.window.localStorage;
+        const tracks = [
+            { id: 'mine', name: '营地', url: 'https://example.org/music.ogg', keywords: ['营地'] },
+            {
+                id: 'maou-acoustic27', name: 'アコースティック27', url: 'https://example.org/bgm/maoudamashii-bgm_acoustic27.mp3',
+                keywords: [], credit: '魔王魂', source: 'https://maou.audio/bgm_acoustic27/',
+                packs: ['modern'], moods: ['daily'], scenes: ['school', 'street'],
+            },
+        ];
+        const scenes = {
+            双人卧室: {
+                url: 'https://example.org/backgrounds/r-2228bfbe0d4a.webp', words: ['卧室', '主卧', '卧房', '寝室', '家中主卧'],
+                times: { 白天: { url: 'https://example.org/backgrounds/r-4260310d62cb.webp', weathers: {} } },
+            },
+        };
+        storage.setItem('igs-reader-settings-v9-default', JSON.stringify({ bgm: { enabled: true, tracks } }));
+        storage.setItem('igs_bridge_config', JSON.stringify({
+            sceneAssets: { characterVoices: { Iris: { pack: 'amitaro' } }, scenes },
+        }));
         api = mod.bootstrapIGS({
             global: dom.window,
             startupDelayMs: 0,
             autoAttachMagicWand: false,
         });
         assert.equal(api.runtimeMode, 'survival');
+        const initial = api.getUnifiedSettings();
+        assert.equal(initial.bridge.sceneAssets.characterVoices.Iris.pack, 'amitaro');
+        assert.deepEqual(initial.readerSettings.bgm.tracks, tracks);
+        assert.deepEqual(initial.bridge.sceneAssets.scenes, scenes);
         const opened = api.openSettings({});
         assert.equal(opened.ok, true, 'openSettings should succeed');
         assert.ok(opened.snapshot && opened.snapshot.tabs, 'openSettings should return snapshot with tabs');
@@ -189,6 +233,11 @@ test('bundled igs-survival.bundle.js runs end-to-end in jsdom with exactly 6 set
         assert.ok(closeBtn, 'close button should exist');
         closeBtn.click();
         assert.equal(dom.window.document.getElementById('igs-unified-settings'), null, 'settings panel should close on click');
+        const saved = JSON.parse(storage.getItem('igs_bridge_config'));
+        const reader = JSON.parse(storage.getItem('igs-reader-settings-v9-default'));
+        assert.deepEqual(reader.bgm.tracks, tracks, 'closing survival settings must preserve user and previously merged default tracks');
+        assert.deepEqual(saved.sceneAssets.scenes, scenes, 'closing survival settings must preserve previously merged default backgrounds');
+        assert.equal(saved.sceneAssets.characterVoices.Iris?.pack, 'amitaro', 'closing survival settings must preserve the full-version voice binding');
 
         const reopened = api.openSettings({ tab: 'combat' });
         assert.equal(reopened.ok, true);

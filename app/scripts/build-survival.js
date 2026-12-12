@@ -26,6 +26,7 @@ export function verifySurvivalBundleAssets(bundleText, targetDistRoot = distRoot
         for (const { id, items } of RELEASE_STICKER_SETS) {
             for (const { file } of items) referenced.add(`stickers/${id}/${file}`);
         }
+        for (const match of source.matchAll(/\/(voice\/[\w.-]+\.mp3)/g)) referenced.add(match[1]);
     }
     const missing = [];
     for (const relPath of referenced) {
@@ -60,6 +61,8 @@ const SURVIVAL_UI_ALIASES = new Map([
     ['visual/igs-ui/original-reader-source.js', 'survival/original-reader-source-survival.js'],
     ['visual/igs-ui/reader-sprite-asset.js', 'survival/reader-sprite-asset-survival.js'],
     ['visual/igs-ui/onboarding-guide-controller.js', 'stubs/onboarding-disabled.js'],
+    ['bgm/default-bgm-pack.js', 'stubs/builtin-asset-packs.js'],
+    ['backgrounds/default-background-pack.js', 'stubs/builtin-asset-packs.js'],
     ['scene/asset-match.js', 'survival/asset-match-survival.js'],
     ['scene/fx-packs.js', 'survival/fx-packs-survival.js'],
     // s06 零层物理写入禁令与逻辑源替代
@@ -137,14 +140,8 @@ export async function runSurvivalBuild({
     const compiled = renderBundle(graph, moduleId(entryFile));
 
 // 素材路径改写：只改写生存版实际引用到的素材，不强制要求已被裁剪的地图/小游戏资源。
-const BACKGROUND_ASSET_RE = /(?:\.\.?\/)+assets\/backgrounds\/([\w.-]+\.webp)/g;
-const withBackgrounds = compiled.replace(BACKGROUND_ASSET_RE, (_match, file) => `${assetBase}backgrounds/${file}`);
-
-const BGM_ASSET_RE = /(?:\.\.?\/)+assets\/bgm\/([\w.-]+\.(?:mp3|ogg))/g;
-const withBgm = withBackgrounds.replace(BGM_ASSET_RE, (_match, file) => `${assetBase}bgm/${file}`);
-
 const VOICE_ASSET_RE = /(?:\.\.?\/)+assets\/voice\/([\w.-]+\.mp3)/g;
-const withVoice = withBgm.replace(VOICE_ASSET_RE, (_match, file) => `${assetBase}voice/${file}`);
+const withVoice = compiled.replace(VOICE_ASSET_RE, (_match, file) => `${assetBase}voice/${file}`);
 
 const ENEMY_ATLAS_ASSET_RE = /(?:\.\.?\/)+assets\/combat-enemy-atlas\/([\w.-]+\.webp)/g;
 const withEnemyAtlas = withVoice.replace(ENEMY_ATLAS_ASSET_RE, (_match, file) => `${assetBase}enemy-atlas/${file}`);
@@ -230,6 +227,7 @@ for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'surviv
 }
 
 if (release) {
+    fs.cpSync(path.join(appRoot, 'assets', 'voice'), path.join(assetRoot, 'voice'), { recursive: true });
     for (const { id } of RELEASE_STICKER_SETS) {
         const folder = path.join('stickers', id);
         fs.cpSync(path.join(appRoot, 'assets', folder), path.join(assetRoot, folder), { recursive: true });
