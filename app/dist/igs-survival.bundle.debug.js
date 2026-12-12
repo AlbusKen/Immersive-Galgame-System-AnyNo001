@@ -3525,7 +3525,6 @@ function bootstrapIGS(options = {}) {
         itemImages: itemCg.itemImages,
         cgGallery: itemCg.cgGallery,
         onItemImageUpdated: itemCg.onItemImageUpdated,
-        itemLedger: itemCg.itemLedger,
         requestMoodClassification({ system, user }, llmSettings) {
             return secondaryLlm.request({ system, user }, {
                 ...(llmSettings && typeof llmSettings === 'object' ? llmSettings : {}),
@@ -218345,7 +218344,6 @@ function createItemAndCgServices() {
             ...disabledController(),
             syncIndex: () => featureDisabledAsync({ entries: [] }),
         },
-        itemLedger: disabledController(),
         onItemImageUpdated: noopUnsubscribe,
     };
 }
