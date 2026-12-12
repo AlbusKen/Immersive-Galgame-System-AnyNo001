@@ -105,7 +105,9 @@ test('开始求生关闭欢迎层并将玩家选择的难度交给现有 creator
 test('destroy 清理 DOM、样式及旧节点监听，不可重新挂载', async (t) => {
     const { dom, igs, calls } = await fixture(t);
     const root = dom.window.document.getElementById(WELCOME_ROOT_ID);
+    assert.equal(dom.window.document.documentElement.classList.contains('igs-survival-active'), true);
     igs.destroy();
+    assert.equal(dom.window.document.documentElement.classList.contains('igs-survival-active'), false);
     assert.equal(dom.window.document.getElementById(WELCOME_ROOT_ID), null);
     assert.equal(dom.window.document.getElementById(WELCOME_STYLE_ID), null);
     root.querySelector('[data-welcome-start]').click();

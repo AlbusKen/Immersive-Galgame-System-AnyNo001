@@ -4396,6 +4396,7 @@ export function bootstrapIGS(options = {}) {
         startupTimer?.unref?.();
     }
 
+    globalObject.document?.documentElement.classList.add('igs-survival-active');
     events.emit('igs:ready', publicApi);
     return publicApi;
 
@@ -5037,6 +5038,7 @@ export function bootstrapIGS(options = {}) {
         close(() => app.magicWandEntry?.destroy?.());
         close(() => app.extensionPanel?.destroy?.());
         close(() => media.destroy());
+        close(() => globalObject.document?.documentElement.classList.remove('igs-survival-active'));
         close(() => detachPublicApi(globalObject, publicApi));
         close(() => events.emit('igs:destroy', publicApi));
         close(() => events.clear());
