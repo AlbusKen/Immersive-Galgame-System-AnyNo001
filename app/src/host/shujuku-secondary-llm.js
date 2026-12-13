@@ -1,6 +1,6 @@
 // 生存版副 API 数据库适配器：统一经 AutoCardUpdaterAPI.callAI 发起副请求。
 // 约束：
-// 1. 预设名必填，缺失时报 secondary-preset-missing，不回退主 API；
+// 1. 预设名留空时省略 presetName，由数据库使用当前 API 预设；
 // 2. callAI 返回 null/空时归一为 secondary-llm-empty，不自动重发；
 // 3. options 严格只保留 presetName 和 max_tokens 白名单字段；
 // 4. 发出后不可取消：调用方 signal 中止或 shouldStart 失效时立即拒收迟到结果，
@@ -40,10 +40,7 @@ function staleError() {
 
 export function buildCallAiOptions(presetName, llm = {}) {
     const cleanPreset = String(presetName || '').trim();
-    if (!cleanPreset) {
-        throw new SecondaryLlmError('secondary-preset-missing', '未配置副 API 数据库预设名，请在设置 → 副 API 中填写。');
-    }
-    const options = { presetName: cleanPreset };
+    const options = cleanPreset ? { presetName: cleanPreset } : {};
     const rawMaxTokens = llm && typeof llm === 'object' ? llm.max_tokens : undefined;
     if (rawMaxTokens !== undefined && rawMaxTokens !== null && rawMaxTokens !== '') {
         const parsed = Math.floor(Number(rawMaxTokens));
@@ -139,18 +136,13 @@ export function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) 
             throw staleError();
         }
 
-        // 1. 预设名必填（不回退主 API）与 options 白名单构造
+        // 1. 解析预设名并构造白名单 options
         const rawPresetName = Object.prototype.hasOwnProperty.call(opts, 'presetName')
             ? opts.presetName
             : getPresetName();
-        let callOptions;
-        try {
-            callOptions = buildCallAiOptions(rawPresetName, opts);
-        } catch (error) {
-            addLog('error', `未配置预设 · ${purpose || '副请求'} · 拒绝：${error.reason}`, { reason: error.reason });
-            throw error;
-        }
-        const head = `${callOptions.presetName} · ${purpose || '副请求'}`;
+        const callOptions = buildCallAiOptions(rawPresetName, opts);
+        const presetLabel = callOptions.presetName || '数据库当前预设';
+        const head = `${presetLabel} · ${purpose || '副请求'}`;
 
         // 2. 校验消息数组（不追加旧生图附加词）
         const messages = secondaryLlmMessages(req, {});
@@ -197,7 +189,7 @@ export function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) 
         }
 
         // 5. 发起不可取消的 callAI 请求；租约保留到底层 Promise 真正 settle
-        addLog('info', `${head} · 已发出 · 发送${chars}字`, { presetName: callOptions.presetName, chars, leaseKey });
+        addLog('info', `${head} · 已发出 · 发送${chars}字`, { presetName: presetLabel, chars, leaseKey });
 
         let rawPromise;
         try {
@@ -279,7 +271,7 @@ export function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) 
             }
 
             addLog('success', `${head} · ${Date.now() - startedAt}ms · 发送${chars}字 · 返回${text.length}字\n返回：${clip(text, 120)}`, {
-                presetName: callOptions.presetName,
+                presetName: presetLabel,
                 durationMs: Date.now() - startedAt,
                 chars,
                 replyChars: text.length,

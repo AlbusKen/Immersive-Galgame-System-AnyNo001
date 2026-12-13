@@ -50,8 +50,8 @@ export function createSettingsRenderer(deps) {
                 survivalSecondaryPresetField: field(
                     'bridge.survival.secondaryPresetName',
                     '数据库副 API 预设名',
-                    textInput('bridge.survival.secondaryPresetName', presetName, '例如：Minimax'),
-                    '填写数据库 API 页已配置的 custom 预设名，用于数值与战斗等副请求（不读取或存储密钥）',
+                    textInput('bridge.survival.secondaryPresetName', presetName, '留空则使用数据库当前 API 预设'),
+                    '留空时使用星脉数据库当前选中的 API 预设；如需单独指定，填写数据库 API 页已配置的预设名。用于数值与战斗等副请求（不读取或存储密钥）',
                 ),
                 survivalApiNote: '副请求统一经 AutoCardUpdaterAPI.callAI 调用，仅在零层快照 published 时放行。',
                 survivalLlmLogList: logHtml,

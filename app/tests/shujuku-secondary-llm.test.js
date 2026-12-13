@@ -56,15 +56,9 @@ function makeFakeApi({
     };
 }
 
-test('buildCallAiOptions: requires presetName and strictly whitelists presetName + positive int max_tokens', () => {
-    assert.throws(
-        () => buildCallAiOptions(''),
-        (err) => err instanceof SecondaryLlmError && err.reason === 'secondary-preset-missing',
-    );
-    assert.throws(
-        () => buildCallAiOptions('   '),
-        (err) => err instanceof SecondaryLlmError && err.reason === 'secondary-preset-missing',
-    );
+test('buildCallAiOptions: omits blank presetName and strictly whitelists presetName + positive int max_tokens', () => {
+    assert.deepEqual(buildCallAiOptions(''), {});
+    assert.deepEqual(buildCallAiOptions('   ', { max_tokens: 256.9 }), { max_tokens: 256 });
 
     const basic = buildCallAiOptions('  Minimax  ', {
         apiKey: 'sk-secret',
@@ -88,7 +82,7 @@ test('buildCallAiOptions: requires presetName and strictly whitelists presetName
     }
 });
 
-test('missing preset rejects with secondary-preset-missing and never falls back to main API or callAI', async () => {
+test('blank preset calls callAI without presetName after the zero-layer check and never calls the main API', async () => {
     const fake = makeFakeApi();
     let generateRawCalled = 0;
     const fakeGlobal = {
@@ -99,15 +93,15 @@ test('missing preset rejects with secondary-preset-missing and never falls back 
     const log = createSecondaryLlmCallLog();
     const llm = createShujukuSecondaryLlm(fakeGlobal, { getPresetName: () => '', log });
 
-    await assert.rejects(
-        () => llm.request({ system: 'sys', user: 'usr' }),
-        (err) => err instanceof SecondaryLlmError && err.reason === 'secondary-preset-missing',
-    );
-    assert.equal(fake.callAiCalls.length, 0);
-    assert.equal(fake.snapshotCalls.length, 0);
+    assert.equal(await llm.request({ system: 'sys', user: 'usr' }), 'ok');
+    assert.deepEqual(fake.snapshotCalls, [{ version: 1 }]);
+    assert.equal(fake.callAiCalls.length, 1);
+    assert.deepEqual(fake.callAiCalls[0].options, {});
     assert.equal(generateRawCalled, 0);
-    assert.equal(log.list().length, 1);
-    assert.equal(log.list()[0].meta.reason, 'secondary-preset-missing');
+    const entries = log.list();
+    assert.equal(entries.length, 2);
+    assert.ok(entries.every((e) => e.message.startsWith('数据库当前预设 · sys · ')));
+    assert.doesNotMatch(JSON.stringify(entries), /secondary-preset-missing|未配置预设|拒绝/);
 });
 
 test('callAI returning null, undefined, empty string, or unclosed think normalizes to secondary-llm-empty without retry', async () => {
@@ -326,11 +320,10 @@ test('bundled igs-survival persists bridge.survival.secondaryPresetName via sett
             startupDelayMs: 0,
             autoAttachMagicWand: false,
         });
-        // 未配置预设名时拒绝
-        await assert.rejects(
-            () => api.secondaryLlm.request({ system: 'stats-test', user: 'hi' }),
-            (err) => err?.reason === 'secondary-preset-missing',
-        );
+        // 留空时由数据库使用当前 API 预设
+        assert.equal(await api.secondaryLlm.request({ system: 'stats-test', user: 'hi' }), '{"protagonist":"ok"}');
+        assert.equal(fake.callAiCalls.length, 1);
+        assert.deepEqual(fake.callAiCalls[0].options, {});
 
         // 通过设置面板 UI 填写 bridge.survival.secondaryPresetName 并关闭落盘
         const openedEdit = api.openSettings({ tab: 'secondary-api' });
@@ -348,8 +341,8 @@ test('bundled igs-survival persists bridge.survival.secondaryPresetName via sett
             { max_tokens: 64, leaseKey: 'stats', apiKey: 'must-strip' },
         );
         assert.equal(reply, '{"protagonist":"ok"}');
-        assert.equal(fake.callAiCalls.length, 1);
-        assert.deepEqual(fake.callAiCalls[0].options, { presetName: 'Minimax', max_tokens: 64 });
+        assert.equal(fake.callAiCalls.length, 2);
+        assert.deepEqual(fake.callAiCalls[1].options, { presetName: 'Minimax', max_tokens: 64 });
 
         // 重新打开副 API 设置页检查输入框持久化值与日志渲染
         const opened = api.openSettings({ tab: 'secondary-api' });
