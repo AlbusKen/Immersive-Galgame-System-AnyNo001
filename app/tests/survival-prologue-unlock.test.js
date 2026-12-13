@@ -86,9 +86,12 @@ function waitTicks(ms = 60) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function setupPrologueCreator(t) {
+async function setupPrologueCreator(t, characterRows = []) {
     const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
     const { api } = makeFakeZeroLayerEnv();
+    api.exportTableAsJson = () => ({
+        sheet_people: { uid: 'sheet_people', name: '重要角色表', content: [[null, '姓名', '编号'], ...characterRows] },
+    });
     const ctx = {
         chatId: 'chat-creator', name1: '陈默', chat: [], chatMetadata: {},
         powerUserSettings: { persona_description: '酒馆旧人设' },
@@ -118,8 +121,8 @@ async function setupPrologueCreator(t) {
     return { dom, api, ctx, igs, requests, confirm, retry };
 }
 
-test('生存版捏脸：写入主角后刷新零层开局表格，再提交序章，提交失败重试不重复插入', async t => {
-    const { api, igs, confirm, retry } = await setupPrologueCreator(t);
+test('生存版捏脸：同名角色编号不是 lead 时先写入主角，再刷新零层并提交序章', async t => {
+    const { api, igs, confirm } = await setupPrologueCreator(t, [['0', '林野', 'npc']]);
     const inserted = Promise.withResolvers();
     const refreshed = Promise.withResolvers();
     const insert = t.mock.method(api, 'insertRow', () => inserted.promise);
@@ -143,11 +146,25 @@ test('生存版捏脸：写入主角后刷新零层开局表格，再提交序�
         编号: 'lead', 姓名: '林野', 一句话介绍: '退役工兵', 外貌特征: start.protagonist.appearance,
         当前状态: '主角（在场）', 近期记忆与备注: '灰烬历前在工程抢修队服役，习惯先看水源与承重墙。',
     }]);
+    assert.equal(enable.mock.callCount(), 1);
+    assert.equal(submit.mock.callCount(), 1);
+});
 
-    await retry();
-    assert.equal(insert.mock.callCount(), 1);
-    assert.equal(enable.mock.callCount(), 2);
-    assert.equal(submit.mock.callCount(), 2);
+test('生存版捏脸：零回合重新确认时表里已有 lead，跳过插入，刷新零层后再提交序章', async t => {
+    const { api, igs, confirm } = await setupPrologueCreator(t, [['0', '陈默', 'npc'], ['1', '林野', 'lead']]);
+    const refreshed = Promise.withResolvers();
+    const insert = t.mock.method(api, 'insertRow');
+    const enable = t.mock.method(api, 'setZeroLayerEnabled', () => refreshed.promise);
+    const submit = t.mock.method(igs.turnComposer, 'submitTurn', async () => ({ ok: false, reason: 'not-published' }));
+
+    await confirm();
+    assert.equal(insert.mock.callCount(), 0);
+    assert.deepEqual(enable.mock.calls[0].arguments, [true]);
+    assert.equal(submit.mock.callCount(), 0);
+    refreshed.resolve({ enabled: true });
+    await waitTicks(0);
+    assert.equal(enable.mock.callCount(), 1);
+    assert.equal(submit.mock.callCount(), 1);
 });
 
 test('生存版捏脸：主角插入失败不提交，重试补写后零层刷新失败仍走序章错误提示', async t => {
@@ -158,9 +175,11 @@ test('生存版捏脸：主角插入失败不提交，重试补写后零层刷�
     const submit = t.mock.method(igs.turnComposer, 'submitTurn');
     const pending = t.mock.method(igs.survivalIgsHud, 'setProloguePending');
     await confirm();
+    assert.equal(insert.mock.callCount(), 1);
     assert.equal(enable.mock.callCount(), 0);
     assert.equal(submit.mock.callCount(), 0);
     assert.equal(pending.mock.calls.at(-1).arguments[0].status, 'error');
+    assert.equal(pending.mock.calls.at(-1).arguments[0].error, '主角档案写入重要角色表失败');
     await retry();
     assert.equal(insert.mock.callCount(), 2);
     assert.equal(enable.mock.callCount(), 1);

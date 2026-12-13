@@ -2826,21 +2826,21 @@ export function bootstrapIGS(options = {}) {
 
             // 2. 立刻确保 IGS 舞台标签提示词已注入，随后把主角信息与起始状态异步发给酒馆触发零层生成（不阻塞 UI）
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
-            let leadInserted = false;
             const triggerPrologueTurn = async () => {
                 if (!pendingProtagonist) return { ok: false, reason: 'cancelled' };
                 pendingProtagonist = { ...pendingProtagonist, status: 'generating', error: '' };
                 survivalIgsHud?.setProloguePending?.(pendingProtagonist);
                 try {
                     const api = globalObject.AutoCardUpdaterAPI;
-                    if (!leadInserted) {
+                    const characters = parseTables(api.exportTableAsJson()).find(table => table.name === '重要角色表');
+                    const idColumn = characters.columns.indexOf('编号');
+                    if (!characters.rows.some(row => row[idColumn] === 'lead')) {
                         const { name, occupation, appearance, bio } = startOp.protagonist;
                         const row = await api.insertRow('重要角色表', {
                             编号: 'lead', 姓名: name, 一句话介绍: occupation, 外貌特征: appearance,
                             当前状态: '主角（在场）', 近期记忆与备注: bio,
                         });
                         if (row === -1) throw new Error('主角档案写入重要角色表失败');
-                        leadInserted = true;
                     }
                     // 零回合按写入后的物理表刷新开局基线；数据库成功时直接返回带 enabled 的存档。
                     const zeroLayer = await api.setZeroLayerEnabled(true);
