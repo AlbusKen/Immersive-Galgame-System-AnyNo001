@@ -99,6 +99,8 @@ function createFakeZeroLayerEnv({ initialTurns = [makeStartTurn()] } = {}) {
     };
 
     const api = {
+        async insertRow() { return 1; },
+        async setZeroLayerEnabled(enabled) { return { enabled }; },
         zeroLayer: {
             async getSnapshot() { return { ok: true, value: buildSnapshot() }; },
             async readHistory() {
