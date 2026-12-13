@@ -6101,10 +6101,10 @@ ${row.key}`;
             statsProtagonistLookup: () => (typeof options.statsProtagonistLookup === 'function' ? options.statsProtagonistLookup() : null),
             statsFavorOverview: () => (typeof options.statsFavorOverview === 'function' ? options.statsFavorOverview() : null),
             statsGenerate: (name) => (typeof options.statsOp === 'function' ? options.statsOp('generate', '', name) : null),
-            statsAssignHero: () => (typeof options.statsOp === 'function' ? options.statsOp('hero', 'assign', '', { overwrite: false }) : null),
+            statsAssignHero: typeof options.statsOp === 'function' ? () => options.statsOp('hero', 'assign', '', { overwrite: false }) : null,
             resolvePersonPortrait: (name) => resolveRecordPersonPortrait(name),
             subscribePortraits: (handler) => (typeof options.onGeneratedAssetUpdated === 'function'
-                ? options.onGeneratedAssetUpdated((detail) => { if (detail && (detail.reason === 'image-loaded' || detail.reason === 'image-lost' || detail.reason === 'combat-prewarm')) handler(detail); }) : null),
+                ? options.onGeneratedAssetUpdated((detail) => { if (detail && (detail.reason === 'image-loaded' || detail.reason === 'image-lost' || detail.reason === 'combat-prewarm' || detail.reason === 'sprite-composed')) handler(detail); }) : null),
             subscribeStats: (handler) => (typeof options.onStatsUpdated === 'function' ? options.onStatsUpdated(handler) : null),
             // 背包「使用」（P7c）：有装配定义的回复道具走场外使用；返回 draft 时照旧填草稿。
             useInventoryItem: typeof options.useCombatInventoryItem === 'function' ? (name) => options.useCombatInventoryItem(name) : null,

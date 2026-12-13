@@ -162,6 +162,43 @@ test('composer.js: skips missing optional parts, falls back to silhouette on mis
     assert.equal(planMissingReq.silhouetteUrl, 'silhouette.webp');
 });
 
+test('立绘预热：未合成时只给剪影，同配方重绘复用成图，持久缓存回读也通知一次', async () => {
+    const kit = buildWastelandV2Kit();
+    const cache = createSpriteCache({ indexedDB: null });
+    const recipe = { kitId: kit.kitId, picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy' } };
+    const url = 'data:image/webp;base64,Y29tcG9zZWQ=';
+    let compositions = 0;
+    const composer = async () => { compositions++; return { url, source: 'composed' }; };
+    for (const cold of [true, false]) {
+        const updates = [];
+        const provider = createSurvivalSpriteProvider({
+            kits: { [kit.kitId]: kit }, cache, composer,
+            onComposed: () => updates.push(provider.resolveSync('林野', '平和', { recipe })),
+        });
+        const preview = provider.resolveSync('林野', '平和', { recipe });
+        assert.equal(preview.source, 'silhouette');
+        assert.equal(preview.url, kit.silhouetteUrl);
+        provider.resolveSync('林野', '平和', { recipe });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(updates.length, 1, cold ? '首次合成' : '持久缓存命中');
+        assert.equal(updates[0].url, url);
+        assert.equal(compositions, 1);
+        if (!cold) {
+            assert.equal(provider.resolveSync('林野', '高兴', { recipe }).url, url);
+            await new Promise(resolve => setImmediate(resolve));
+        }
+    }
+});
+
+test('立绘预热异常上报原始失败原因', async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const error = new Error('canvas-export-failed');
+    const provider = createSurvivalSpriteProvider({ kits: { v2: buildWastelandV2Kit() }, composer: async () => { throw error; } });
+    assert.equal(provider.resolveSync('林野').source, 'silhouette');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(warn.mock.calls[0].arguments.at(-1), error);
+});
+
 test('cache.js & provider.js: cache key invalidates on kitVersion bump, and priority enforces manual > composed > silhouette', async () => {
     const cache = createSpriteCache({ indexedDB: null });
     const recipe = { kitId: 'wasteland-v1', kitVersion: '1.0.0', picks: { base: 'medic' } };

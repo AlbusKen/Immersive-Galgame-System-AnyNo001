@@ -253,6 +253,7 @@ export function createStatsRuntime({
     const askedFill = new Set();
     const heroAsked = new Set();
     const heroPickAsked = new Set();
+    const heroSkillAutoAttempts = new Set();
     const heroManualPickOpen = new Set();
     const notices = new Map();
     const diagnostics = [];
@@ -320,7 +321,20 @@ export function createStatsRuntime({
             throw Object.assign(new Error('stats-generation-conflict'), { reason: 'stats-generation-conflict' });
     }
     const generationSave = createStatsGenerationSave({
-        intents: generationIntents, tables: () => tables(), chatId: () => chatIdOf(ctx()),
+        intents: generationIntents, chatId: () => chatIdOf(ctx()),
+        tables: () => {
+            const db = tables();
+            if (!db.zeroLayer) return db;
+            // 零层草稿回读附加的 pending 不是记录载荷，不能参与生成结果的逐字段冲突校验。
+            return {
+                ...db,
+                read(options) {
+                    const snapshot = db.read(options);
+                    if (!snapshot.ok) return snapshot;
+                    return { ...snapshot, stats: snapshot.stats.map(({ pending, ...record }) => record) };
+                },
+            };
+        },
     });
     // 生成类提交队列：只串行极短的落库临界区，不阻塞主角/NPC 并发模型请求，也不会因另一方正在提交而误报 pending。
     let generationCommitTail = Promise.resolve();
@@ -3451,6 +3465,17 @@ export function createStatsRuntime({
         return !hasLearnedHeroSkill();
     }
 
+    async function autoAssignHeroSkills() {
+        const chatId = chatIdOf(ctx());
+        if (!settings().enabled || !chatId || heroSkillAutoAttempts.has(chatId)) return;
+        // 序章通过零层发布，可能没有酒馆的 GENERATION_ENDED；按原有首楼门禁接管新账本。
+        ensureLoaded();
+        if (!ledger) autoEnable();
+        if (!active() || catalog.heroSkillsManual === true || !needsHeroPick() || !requester()) return;
+        heroSkillAutoAttempts.add(chatId);
+        return assignHeroSkills({ overwrite: false });
+    }
+
     function refreshHeroPick() {
         const chatId = chatIdOf(ctx());
         const offer = Boolean(chatId) && active() && !needsHeroInitChoice() && !heroPickAsked.has(chatId) && needsHeroPick();
@@ -4334,8 +4359,9 @@ export function createStatsRuntime({
             checkGeneration(job);
             if (!parsed || !parsed.ok) {
                 const reason = parsed ? parsed.reason : 'stats-hero-skills-request-failed';
-                diag(reason);
-                try { console.warn('[IGS 数值] 主角擅长技能生成失败：', reason); } catch { /* */ }
+                const details = parsed?.discarded ? { discarded: parsed.discarded } : {};
+                diag(reason, details);
+                console.warn('[IGS 数值] 主角擅长技能生成失败：', reason, details);
                 setNotice('hero-skills', { kind: 'onboarding', order: 2, retry: true, text: `主角擅长技能生成失败（${reason}），可重试`, actions: [['assign', '重试'], ['later', '稍后']] });
                 return { ok: false, reason };
             }
@@ -5788,6 +5814,7 @@ export function createStatsRuntime({
         noteRomanceSeen: ev(noteRomanceSeen),
         skillOp: ev(skillOp),
         heroOp: ev(heroOp),
+        autoAssignHeroSkills: ev(autoAssignHeroSkills),
         // 旧版备份已不再写入；这里只保留「删除旧版备份」按钮的清理入口。
         dropBackup: () => store.dropBackup(),
         // 设置页「存档」区用：只用缓存（总开关关闭时不读表），暂停的聊天也显示冻结的数值。

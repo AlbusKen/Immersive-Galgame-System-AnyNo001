@@ -386,11 +386,12 @@ ${historyText ? `最近剧情与用户输入：\n${historyText}\n` : ''}${worldR
     };
 }
 
-// 返回 { ok, tiers: { 技能: 档 }, demoted }：只收清单内技能与白名单档位，含数字的项整项丢弃；
+// discarded 按原因保留丢弃的原键，不记录回复原文。demoted 是降档次数（含降档后仍保留的项）。
 // 档位名额按回复顺序占用，超额降一档直到有空位（降到未学则不写）。全部为未学或没有有效项视为失败。
 export function parseHeroSkillReply(reply, { skills = [], registry = null } = {}) {
     const obj = extractJson(reply);
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, reason: 'stats-hero-skills-invalid', tiers: {} };
+    const discarded = { outside: [], numeric: [], invalid: [], unlearned: [], duplicate: [], demoted: [] };
+    if (!obj) return { ok: false, reason: 'stats-hero-skills-invalid', tiers: {}, discarded };
     const allowed = new Set(skills);
     const used = {};
     const tiers = {};
@@ -401,17 +402,20 @@ export function parseHeroSkillReply(reply, { skills = [], registry = null } = {}
         const canon = canonicalSkillName(trimmed);
         const skill = allowed.has(trimmed) ? trimmed
             : (resolved && allowed.has(resolved) ? resolved : (allowed.has(canon) ? canon : null));
-        if (!skill || Object.hasOwn(tiers, skill)) continue;
+        if (!skill) { discarded.outside.push(key); continue; }
+        if (Object.hasOwn(tiers, skill)) { discarded.duplicate.push(key); continue; }
         let tier = skillTier(raw);
-        if (!tier || tier === '未学') continue;
+        if (!tier) { (NUMERIC.test(raw) ? discarded.numeric : discarded.invalid).push(key); continue; }
+        if (tier === '未学') { discarded.unlearned.push(key); continue; }
         let i = SKILL_TIER_ORDER.indexOf(tier);
         while (i > 0 && (used[SKILL_TIER_ORDER[i]] || 0) >= HERO_TIER_LIMITS[SKILL_TIER_ORDER[i]]) { i -= 1; demoted += 1; }
         tier = SKILL_TIER_ORDER[i];
-        if (tier === '未学') continue;
+        if (tier === '未学') { discarded.demoted.push(key); continue; }
         used[tier] = (used[tier] || 0) + 1;
         tiers[skill] = tier;
     }
-    return Object.keys(tiers).length ? { ok: true, tiers, demoted } : { ok: false, reason: 'stats-hero-skills-empty', tiers };
+    return Object.keys(tiers).length ? { ok: true, tiers, demoted, discarded }
+        : { ok: false, reason: 'stats-hero-skills-empty', tiers, discarded };
 }
 
 // 起始关系一次性补填：people 为 [{ name, summary }]，回复格式 { "角色名": "关系档" }。

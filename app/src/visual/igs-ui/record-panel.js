@@ -134,6 +134,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
     let activeUid = '';
     let selectedId = '';
     let relationshipPersonId = '';
+    let heroSkillMessage = '';
     let diaryBook = '';
     let diaryView = 'books';
     let prefsOpen = false;
@@ -341,6 +342,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         activeUid = '';
         selectedId = '';
         relationshipPersonId = '';
+        heroSkillMessage = '';
         diaryBook = '';
         prefsOpen = false;
         turn = '';
@@ -795,9 +797,22 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
             return;
         }
         if (action === 'stats-hero-skills' && category === 'relationships' && typeof options.statsAssignHero === 'function') {
+            const panel = root;
             button.disabled = true;
             button.textContent = '生成中…';
-            Promise.resolve(options.statsAssignHero()).catch(() => null).finally(() => { if (root) reload(); });
+            heroSkillMessage = '';
+            Promise.resolve(options.statsAssignHero()).catch(error => {
+                console.warn('[IGS 档案] 生成擅长失败：', error);
+                return { ok: false, reason: error.reason || error.message };
+            }).then(result => {
+                if (root !== panel) return;
+                if (result.reason === 'needs-confirm') heroSkillMessage = '已有技能，需在数值设置中确认覆盖';
+                else if (!result.ok) heroSkillMessage = `生成失败（${result.reason}），可重试`;
+                else if (result.skipped === 'manual-protected') heroSkillMessage = '已跳过，保留手动设置';
+                else if (result.skipped === 'already-assigned') heroSkillMessage = '已跳过，擅长已由其他任务生成';
+                else if (result.skipped) heroSkillMessage = '已跳过，没有可分配的技能';
+                reload();
+            });
             return;
         }
         if (action === 'person' && category === 'relationships') {
@@ -987,10 +1002,9 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         const { metrics, stages, sheet, attributes, attributesRelative, bio: generatedHeroBio } = chosen ? metricsOf(chosen.name) : { metrics: [], stages: [] };
         const stageLive = chosen ? relationLive.get(chosen.name) : null;
         // 数值系统的角色卡：主角展示擅长技能（未生成可一键按人设生成）；NPC 展示资历与擅长项（没有卡时给「生成数值」）。
+        const heroSkills = sheet?.hero ? [sheet.strong?.join('、'), heroSkillMessage].filter(Boolean).join('；') : '';
         const sheetHtml = !sheet ? '' : sheet.hero
-            ? (sheet.strong?.length
-                ? `<p class="igs-record-stage"><span>擅长</span><strong>${escapeHtml(sheet.strong.join('、'))}</strong></p>`
-                : `<p class="igs-record-stage"><span>擅长</span><strong>未生成</strong></p>${typeof options.statsAssignHero === 'function' ? '<button type="button" class="igs-rp-btn" data-record-act="stats-hero-skills">按人设生成擅长</button>' : ''}`)
+            ? `<p class="igs-record-stage"><span>擅长</span><strong>${escapeHtml(heroSkills || '未生成')}</strong></p>${!sheet.strong?.length && typeof options.statsAssignHero === 'function' ? '<button type="button" class="igs-rp-btn" data-record-act="stats-hero-skills">按人设生成擅长</button>' : ''}`
             : sheet.missing
                 ? `<p class="igs-record-stage"><span>角色数值</span><strong>未生成</strong></p><button type="button" class="igs-rp-btn" data-record-act="stats-sheet" data-record-id="${escapeHtml(sheet.name)}">生成数值</button>`
                 : `<p class="igs-record-stage"><span>资历</span><strong>${escapeHtml(sheet.rank)}${sheet.provisional ? '（部分待定）' : ''}</strong></p>${sheet.strong.length ? `<p class="igs-record-stage"><span>擅长</span><strong>${escapeHtml(sheet.strong.join('、'))}</strong></p>` : ''}`;

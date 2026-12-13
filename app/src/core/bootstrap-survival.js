@@ -1153,26 +1153,19 @@ export function bootstrapIGS(options = {}) {
             }
             return null;
         },
-        onComposed: ({ character, url }) => {
-            try { events.emit('igs:survival-sprite-composed', { character, url }); } catch { /* ignore */ }
-            // 若全屏阅读器正打开且中央立绘正显示该角色的素体预览图，立刻无闪烁热替换为完整多层缝合立绘
-            try {
-                const doc = globalObject?.document;
-                const sp = doc?.getElementById?.('igs-sprite');
-                const curSpeaker = doc?.querySelector?.('#igs-name, .igs-speaker-name, .igs-name')?.textContent?.trim() || '';
-                if (sp && url && sp.style?.display !== 'none') {
-                    const bg = String(sp.style.backgroundImage || '');
-                    const isBasePreview = bg.includes('/survival-sprite/base-')
-                        || bg.includes('/survival-sprite-v2/bases/')
-                        || bg.includes('portrait-silhouette')
-                        || bg.includes('/silhouette.png');
-                    const speakerMatch = !curSpeaker || curSpeaker === character || curSpeaker.includes(character);
-                    if (isBasePreview && speakerMatch) {
-                        sp.style.backgroundImage = `url("${String(url).replace(/"/g, '%22')}")`;
-                    }
+        onComposed: ({ character, url, silhouetteUrl }) => {
+            events.emit('igs:survival-sprite-composed', { character, url });
+            // 阅读器会合并刷新当前场景和 HUD，档案面板也从同一总线重绘。
+            events.emit(GENERATED_ASSET_UPDATED_EVENT, { reason: 'sprite-composed', character });
+            // 只热替换当前说话人的套件剪影，不覆盖手动立绘。
+            const doc = globalObject?.document;
+            const sp = doc?.getElementById?.('igs-sprite');
+            if (sp && sp.style.display !== 'none' && silhouetteUrl && sp.style.backgroundImage.includes(silhouetteUrl)) {
+                const curSpeaker = doc.querySelector('#igs-name, .igs-speaker-name, .igs-name')?.textContent?.trim();
+                if (!curSpeaker || curSpeaker.includes(character)) {
+                    sp.style.backgroundImage = `url("${String(url).replace(/"/g, '%22')}")`;
                 }
-            } catch { /* ignore */ }
-            try { app?.igsUi?.refreshCurrentScene?.(); } catch { /* ignore */ }
+            }
         },
     });
     function inferNpcAppearanceClues(character, ctx) {
@@ -2805,6 +2798,7 @@ export function bootstrapIGS(options = {}) {
         spriteProvider,
         spriteKits,
         onConfirmStart: async ({ scenario = 'open_wasteland', difficulty = 'standard', protagonist, portraitUrl }) => {
+            const epoch = welcomeChatEpoch;
             const effectiveScenario = String(scenario || 'open_wasteland');
             const seed = `surv_${Date.now().toString(36)}`;
             const startOp = {
@@ -2862,12 +2856,15 @@ export function bootstrapIGS(options = {}) {
                     survivalIgsHud?.setProloguePending?.(null);
                     try {
                         const view = await publicApi.replayCampWithDrafts({ force: true });
+                        if (!state.destroyed && epoch === welcomeChatEpoch && view.authoritative?.survivors?.byId?.lead) {
+                            void statsRuntime.autoAssignHeroSkills().catch(error => console.warn('[IGS 生存] 建档后生成主角擅长失败：', error));
+                        }
                         if (view?.ok && view.preview?.survivors?.byId) {
                             for (const s of Object.values(view.preview.survivors.byId)) {
                                 await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
                             }
                         }
-                    } catch { /* ignore */ }
+                    } catch (error) { console.warn('[IGS 生存] 序章档案回放或立绘预热失败：', error); }
                     if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
                         await publicApi.openLatestAvailable('web', { skipTitle: true }).catch(() => {});
                     }

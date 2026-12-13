@@ -10,6 +10,11 @@ import { createLogicalChatSource } from '../src/survival/logical-chat-source.js'
 import { toLogicalChatList } from '../src/survival/logical-message-view.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { createTurnJournalTables } from '../src/survival/turn-journal-tables.js';
+import { createSurvivalChatStore } from '../src/survival/survival-chat-store.js';
+import { createStatsRuntime } from '../src/core/stats-runtime.js';
+import { parseHeroSkillReply } from '../src/scene/stats/stat-sheets.js';
+import { createMemoryStorage } from '../src/storage/preset-store.js';
+import { createRecordPanelController } from '../src/visual/igs-ui/record-panel.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { computeEffectiveState, createCombatLedger, normalizeSnapshot } from '../src/combat/ledger.js';
 import { buildSurvivalCombatSetup, createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
@@ -93,6 +98,146 @@ function createStartTurnApi({ occupation = '退役工兵', heroName = '林野' }
         },
     };
 }
+
+const heroReply = '{"烹饪":"未学","家务":"未学","学习":"未学","运动":"精通","艺术":"未学","话术":"未学","照顾":"未学","应变":"熟练","侦查":"熟练","聆听":"入门","察言观色":"未学","医术":"入门"}';
+
+async function startHeroStats(t, request) {
+    const api = createStartTurnApi();
+    const logicalSource = createLogicalChatSource(() => api);
+    const snap = await logicalSource.read();
+    const storage = createMemoryStorage();
+    const ctx = {
+        name1: '林野', chat: toLogicalChatList(snap).chat, chatMetadata: {},
+        getCurrentChatId: () => snap.sessionId,
+        eventTypes: { GENERATION_STARTED: 'gs', GENERATION_ENDED: 'ge', CHAT_CHANGED: 'cc' },
+        eventSource: { on() {}, removeListener() {} },
+    };
+    const store = createSurvivalChatStore({
+        logicalSource, draftsStore: createDraftsStore({ indexedDB: null }), storage,
+        chatId: ctx.getCurrentChatId, userName: () => ctx.name1, chat: () => ctx.chat,
+    });
+    // 生存版未手动开启数值时由默认战斗开关接管；未保存 promptsVersion 的设置沿用 CoC 日常档。
+    const settings = { enabled: false, bars: { stress: false, money: false } };
+    const rt = createStatsRuntime({
+        getContext: () => ctx, readSettings: () => settings, combatEnabled: () => true,
+        generationIdentity: store.get, statsTables: () => store.get().statsAccess,
+        attributeAccess: () => store.get().attributeAccess, currencyEditStorage: storage,
+        getBackgroundRequest: () => request,
+    });
+    t.after(() => { rt.destroy(); store.dispose(); });
+    rt.sync();
+    await rt.whenSaved();
+    return { ctx, rt, store };
+}
+
+function openHeroCard(t, { ctx, rt }, assign) {
+    const dom = new JSDOM('<div id="overlay"></div>');
+    const doc = dom.window.document;
+    let assignment;
+    const panel = createRecordPanelController(doc, {
+        SillyTavern: { getContext: () => ctx },
+        AutoCardUpdaterAPI: { exportTableAsJson: () => ({
+            sheet_people: { uid: 'sheet_people', name: '重要角色表', content: [[null, '姓名', '外貌']] },
+        }) },
+    }, null, {
+        statsProtagonistLookup: () => rt.protagonistLookup(),
+        statsAssignHero: () => (assignment = assign()),
+    });
+    t.after(() => { panel.close(); dom.window.close(); });
+    panel.open(doc.querySelector('#overlay'), {}, 'relationships');
+    return {
+        text: () => doc.querySelector('.igs-record-relationship-detail').textContent,
+        generate: async () => {
+            doc.querySelector('[data-record-act="stats-hero-skills"]').click();
+            const result = await assignment;
+            await new Promise(resolve => setImmediate(resolve));
+            return result;
+        },
+    };
+}
+
+test('生存版：零层建档后，副 API 的五项擅长写入数值日志并回显到主角卡', async t => {
+    const { ctx, rt, store } = await startHeroStats(t, async () => heroReply);
+    const card = openHeroCard(t, { ctx, rt }, () => rt.heroOp('assign', '', { overwrite: false }));
+    const result = await card.generate();
+    const rows = store.get().statsAccess.read().stats;
+    const base = rows.filter(row => row.payload?.key?.startsWith('base:'));
+    assert.equal(base.length, 5);
+    assert.ok(base.every(row => row.pending));
+    assert.equal(result.ok, true, result.reason);
+    assert.deepEqual(result.assigned, ['运动 精通', '应变 熟练', '侦查 熟练', '聆听 入门', '医术 入门']);
+    const levels = rt.getCatalog().protagonistBase;
+    assert.equal(Object.keys(levels).length, 5);
+    const strong = rt.protagonistLookup()('林野').sheet.strong;
+    assert.deepEqual([...strong].sort(), Object.entries(levels).map(([skill, value]) => `${skill} ${value}`).sort());
+    assert.ok(card.text().includes(strong.join('、')));
+    assert.equal(await rt.autoAssignHeroSkills(), undefined, '已分配者不再启动生成任务');
+});
+
+test('生存版：手动设置即使尚未达到入门也不被建档自动分配覆盖', async t => {
+    let calls = 0;
+    const { rt } = await startHeroStats(t, async () => { calls++; return heroReply; });
+    assert.equal(rt.heroOp('set', '运动', { value: 10 }).ok, true);
+    await rt.whenSaved();
+    assert.equal(rt.getCatalog().heroSkillsManual, true);
+    assert.equal(rt.archive().needsPick, true);
+    await rt.autoAssignHeroSkills();
+    assert.equal(calls, 0);
+    assert.equal(rt.getCatalog().protagonistEdit.运动.value, 10);
+});
+
+test('生存版：建档自动分配成功后可直接读取，未配置模型时不生成', async t => {
+    const noModel = await startHeroStats(t, null);
+    assert.equal(await noModel.rt.autoAssignHeroSkills(), undefined);
+    assert.equal(noModel.rt.getCatalog().heroAssigned, false);
+    const { rt } = await startHeroStats(t, async () => heroReply);
+    const result = await rt.autoAssignHeroSkills();
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(rt.protagonistLookup()('林野').sheet.strong.length, 5);
+});
+
+test('主角卡：解析失败同时报告丢弃键和可重试原因，跳过、待确认与重试成功各自回显', async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    let reply = '{"无此技能":"精通","运动":"精通９０","医术":"未学"}';
+    const env = await startHeroStats(t, async () => reply);
+    const results = [null, { ok: true, skipped: 'manual-protected' }, { ok: false, reason: 'needs-confirm' }];
+    const card = openHeroCard(t, env, () => results.shift() || env.rt.heroOp('assign'));
+    await card.generate();
+    assert.match(card.text(), /擅长生成失败（stats-hero-skills-empty），可重试/);
+    const { discarded } = env.rt.getDiagnostics().find(item => item.code === 'stats-hero-skills-empty');
+    assert.deepEqual(discarded.outside, ['无此技能']);
+    assert.deepEqual(discarded.numeric, ['运动']);
+    assert.deepEqual(discarded.unlearned, ['医术']);
+    assert.ok(warn.mock.calls.some(call => call.arguments[2]?.discarded === discarded));
+    await card.generate();
+    assert.match(card.text(), /已跳过，保留手动设置/);
+    await card.generate();
+    assert.match(card.text(), /需在数值设置中确认覆盖/);
+    reply = heroReply;
+    await card.generate();
+    assert.match(card.text(), /擅长运动/);
+    assert.doesNotMatch(card.text(), /生成失败|已跳过|确认覆盖/);
+});
+
+test('主角擅长：入门名额已满后，降到未学的原键可追溯', () => {
+    const skills = ['烹饪', '家务', '学习', '运动', '艺术', '话术', '照顾', '应变', '侦查'];
+    const result = parseHeroSkillReply(JSON.stringify(Object.fromEntries(skills.map(skill => [skill, '入门']))), { skills });
+    assert.equal(result.ok, true);
+    assert.equal(result.demoted, 1);
+    assert.deepEqual(result.discarded.demoted, ['侦查']);
+});
+
+test('生存版：零层仍拒绝同 ID 不同技能值的草稿，不把真实冲突当作 pending 标记', async t => {
+    const { rt, store } = await startHeroStats(t, async () => heroReply);
+    const access = store.get().statsAccess;
+    const append = access.append;
+    access.append = (records, options) => append(records.map(record => record.payload.key === 'base:运动'
+        ? { ...record, payload: { ...record.payload, value: 1 } } : record), options);
+    const result = await rt.heroOp('assign');
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'stats-generation-record-conflict');
+    assert.deepEqual(rt.protagonistLookup()('林野').sheet.strong, []);
+});
 
 test('survival-starter-deck: all 4 preset occupations + custom occupation produce valid 20-card starter deck, class & attributes', () => {
     for (const occ of ['退役工兵', '战地医护', '荒原斥候', '拾荒木工', '流浪机械师']) {

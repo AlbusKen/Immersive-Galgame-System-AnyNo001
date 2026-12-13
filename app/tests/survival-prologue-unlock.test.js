@@ -84,6 +84,44 @@ function waitTicks(ms = 60) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+test('生存版捏脸：只在序章建档发布后分配擅长，同一聊天自动请求失败后不重复触发', async t => {
+    const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    const { api } = makeFakeZeroLayerEnv();
+    const ctx = {
+        chatId: 'chat-creator', name1: '林野', chat: [], chatMetadata: {},
+        eventTypes: { GENERATION_STARTED: 'gs', GENERATION_ENDED: 'ge', CHAT_CHANGED: 'cc' },
+        eventSource: { on() {}, removeListener() {} },
+    };
+    dom.window.AutoCardUpdaterAPI = api;
+    dom.window.SillyTavern = { getContext: () => ctx };
+    const requests = [];
+    const igs = bootstrapSurvivalIGS({
+        global: dom.window, indexedDB: null, startupDelayMs: 0, autoEnterSurvivalUi: false,
+        survivalConfig: getSampleConfig(),
+        secondaryLlm: { request: async prompt => { requests.push(prompt); return '{"运动":"未学"}'; } },
+    });
+    t.after(async () => { await igs.shutdown(); dom.window.close(); });
+    await igs.logicalSource.read();
+    igs.openLatestAvailable = async () => ({ ok: true });
+    const confirm = async () => {
+        await igs.openProtagonistCreator();
+        dom.window.document.querySelector('[data-pc-action="confirm"]').click();
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    igs.turnComposer.submitTurn = async () => ({ ok: false, reason: 'not-published' });
+    await confirm();
+    assert.equal(requests.length, 0);
+    const turn = makeStartTurn();
+    api.pushTurn(turn);
+    ctx.chat = [{ is_user: false, mes: turn.body }];
+    igs.turnComposer.submitTurn = async () => ({ ok: true, headTurnId: turn.turnId });
+    await confirm();
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].user, /可分配技能：/);
+    await confirm();
+    assert.equal(requests.length, 1);
+});
+
 test('solo prologue: spawns ONLY lead (1 person), requires BOTH companion and base to unlock camp', () => {
     const cfg = getSampleConfig();
     const t1 = makeStartTurn();
@@ -326,7 +364,7 @@ test('UI flow: already-unlocked started chat auto-transforms ST floor 0 into emb
     }
 });
 
-test('P0 regression: survival-igs-hud does NOT infinite-loop MutationObserver on Turn 0 fullscreen prologue wait, and resolves NPC gender from narrative clues', async () => {
+test('P0 regression: survival-igs-hud does NOT infinite-loop MutationObserver on Turn 0 fullscreen prologue wait, and resolves NPC gender from narrative clues', async t => {
     const cfg = getSampleConfig();
     const dom = new JSDOM(`<!doctype html><html><body>
       <div id="igs-overlay"><div id="igs-ctrl-bar"></div><div id="igs-bg"></div></div>
@@ -373,12 +411,14 @@ test('P0 regression: survival-igs-hud does NOT infinite-loop MutationObserver on
 
         // 2. 首次登场的男性 NPC 陶青山应按正文线索匹配男性素体而非随机成女性
         await appApi.logicalSource.read({ force: true });
-        const resolved = dom.window.__IGS_SURVIVAL_SPRITE_RESOLVE__('陶青山', '警惕', {});
-        assert.ok(resolved && resolved.url, 'resolved sprite must have url');
-        assert.ok(
-            resolved.url.includes('/bases/male_') || resolved.url.includes('base-masc'),
-            `male NPC 陶青山 must resolve to male base, got: ${resolved.url}`,
-        );
+        const sync = t.mock.method(appApi.spriteProvider, 'resolveSync');
+        const preview = dom.window.__IGS_SURVIVAL_SPRITE_RESOLVE__('陶青山', '警惕', {});
+        assert.equal(preview.source, 'silhouette');
+        // 同一组正文线索应生成男性配方；Node 无画布时首层不能冒充合成图回填。
+        const args = sync.mock.calls[0].arguments;
+        const resolved = await appApi.spriteProvider.resolveAsync(...args);
+        assert.match(resolved.recipe.picks.base, /^masc_/);
+        assert.equal(appApi.spriteProvider.resolveSync(...args).source, 'silhouette');
     } finally {
         await appApi.shutdown();
         dom.window.close();

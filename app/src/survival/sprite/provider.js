@@ -21,6 +21,7 @@ export function createSurvivalSpriteProvider({
     let activeDefaultKitId = String(defaultKitId || 'wasteland-v1');
     const syncMemory = new Map(); // cacheKey (with mood) -> url
     const syncByRecipe = new Map(); // recipeKey (mood-agnostic) -> url
+    const warming = new Set();
 
     function registerKit(kit) {
         if (!kit || !kit.kitId) return;
@@ -126,33 +127,23 @@ export function createSurvivalSpriteProvider({
             wounds,
         });
 
-        if (cache && typeof cache.get === 'function') {
-            const cached = await cache.get(cacheKey);
-            if (cached && cached.url) {
-                syncMemory.set(cacheKey, cached.url);
-                syncByRecipe.set(recipeKey, cached.url);
-                return {
-                    ok: true,
-                    character,
-                    mood,
-                    url: cached.url,
-                    source: cached.source || 'composed-cache',
-                    cacheHit: true,
-                    cacheKey,
-                    recipe,
-                    diagnostics,
-                };
-            }
-        }
-
-        const composed = await composer(kit, recipe, { mood, wounds });
+        // 冷启动从持久缓存取回的成图也要通知已显示剪影的同步读方。
+        const cached = cache && typeof cache.get === 'function' ? await cache.get(cacheKey) : null;
+        const cacheHit = Boolean(cached?.url && cached.source !== 'composed-direct-fallback');
+        const composed = cacheHit ? cached : await composer(kit, recipe, { mood, wounds });
         diagnostics.push(...(composed.diagnostics || []));
 
-        if (composed && composed.url && !composed.fallback) {
+        if (composed.url && !composed.fallback) {
+            const result = {
+                ok: true, character, mood, url: composed.url, cacheHit, cacheKey, recipe, diagnostics,
+                source: composed.source || (cacheHit ? 'composed-cache' : 'composed'),
+            };
+            // 无画布时合成器只给出第一层供异步调用方参考，不能作为成图回填或缓存。
+            if (result.source === 'composed-direct-fallback') return result;
             const wasNew = !syncMemory.has(cacheKey) || syncMemory.get(cacheKey) !== composed.url;
             syncMemory.set(cacheKey, composed.url);
             syncByRecipe.set(recipeKey, composed.url);
-            if (cache && typeof cache.set === 'function') {
+            if (!cacheHit && cache && typeof cache.set === 'function') {
                 await cache.set(cacheKey, {
                     url: composed.url,
                     kitId: kit.kitId,
@@ -161,19 +152,9 @@ export function createSurvivalSpriteProvider({
                 });
             }
             if (wasNew && typeof onComposed === 'function') {
-                try { onComposed({ character, mood, url: composed.url, cacheKey, recipe }); } catch { /* ignore */ }
+                onComposed({ character, mood, url: composed.url, cacheKey, recipe, silhouetteUrl: fallbackSilhouette });
             }
-            return {
-                ok: true,
-                character,
-                mood,
-                url: composed.url,
-                source: composed.source || 'composed',
-                cacheHit: false,
-                cacheKey,
-                recipe,
-                diagnostics,
-            };
+            return result;
         }
 
         // 3. 兜底优先级：剪影
@@ -190,7 +171,7 @@ export function createSurvivalSpriteProvider({
         };
     }
 
-    // 同步读口（供 IGS 阅读器同步 resolveSpriteAsset 管线直接调用，未命中时同步触发异步预热并返回单层图或剪影）
+    // 同步读口：未命中时触发异步预热，成图就绪前仅显示剪影。
     function resolveSync(character, mood = '平和', ctx = {}, outfit = '') {
         const manual = resolveManual(character, mood, ctx, outfit);
         if (manual) return manual;
@@ -213,26 +194,20 @@ export function createSurvivalSpriteProvider({
             return { url: syncMemory.get(cacheKey), character, mood, source: 'composed-cache', reason: '' };
         }
 
-        // 后台预热精确 mood 版本
-        void resolveAsync(character, mood, ctx, outfit).catch(() => {});
+        // 头像、大图和通知重绘可能同时请求同一配方，只预热一次。
+        if (!warming.has(cacheKey)) {
+            warming.add(cacheKey);
+            void resolveAsync(character, mood, ctx, outfit)
+                .catch(error => console.warn('[IGS 生存] 立绘预热失败：', character, mood, error))
+                .finally(() => warming.delete(cacheKey));
+        }
 
         // 若同配方（如「平和」情绪）已完成多层缝合，立刻复用完整多层缝合图，绝不退回裸素体！
         if (syncByRecipe.has(recipeKey)) {
             return { url: syncByRecipe.get(recipeKey), character, mood, source: 'composed-cache', reason: '' };
         }
 
-        // 若是单层过渡套件或已有主图层 URL，可立即直出避免闪黑；否则返回剪影
-        const primaryLayer = kit.layers.find((l) => l.required) || kit.layers[0];
-        const partId = primaryLayer ? recipe?.picks?.[primaryLayer.id] : null;
-        const part = primaryLayer?.parts?.find((p) => p.id === partId);
-        const instantUrl = (mood && part?.moodVariants?.[mood]) || part?.src || fallbackSilhouette;
-        return {
-            url: instantUrl,
-            character,
-            mood,
-            source: instantUrl === fallbackSilhouette ? 'silhouette' : 'composed-preview',
-            reason: '',
-        };
+        return { url: fallbackSilhouette, character, mood, source: 'silhouette', reason: '' };
     }
 
     return {

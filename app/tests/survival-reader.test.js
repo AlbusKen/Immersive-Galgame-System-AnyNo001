@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildIgsTextPayload } from '../src/scene/message-source.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
+import { composeSprite } from '../src/survival/sprite/composer.js';
 import {
     stripThinkBlocksForReader,
     toCurrentReaderMessage,
@@ -344,6 +345,63 @@ test('生存版开启物品演出时可打开首回合，跳过账本事件与�
     assert.match(content.displayText, /滤芯/);
     assert.deepEqual(content.fx.items, []);
     assert.equal(content.fx.itemMentions, undefined);
+});
+
+test('生存版阅读器：打开的档案收到合成通知后，剪影自动换为多层立绘和头像', async t => {
+    const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    const win = dom.window;
+    win.AutoCardUpdaterAPI = createFakeZeroLayerApi([
+        { turnId: 't-1', parentTurnId: null, ordinal: 1, input: '出发', body: '[igs-scene:荒原|清晨|阴]\n起风了。' },
+    ]);
+    win.AutoCardUpdaterAPI.exportTableAsJson = () => ({
+        sheet_people: { uid: 'sheet_people', name: '重要角色表', content: [[null, '姓名', '年龄', '外貌', '人际关系'], ['0', '林野', '26', '青年', '']] },
+    });
+    win.SillyTavern = { getContext: () => ({ chatId: 'chat-portrait', chat: [], name1: '林野' }) };
+    const prevAuto = globalThis.IGS_AUTO_BOOTSTRAP;
+    const prevResolver = globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__;
+    globalThis.IGS_AUTO_BOOTSTRAP = false;
+    const bundle = await import('../dist/igs-survival.bundle.js');
+    const { promise, resolve } = Promise.withResolvers();
+    const igs = bundle.bootstrapIGS({
+        global: win, autoEnterSurvivalUi: false, indexedDB: null, autoAttachMagicWand: false,
+        spriteCache: { get: () => promise },
+    });
+    // 在浏览器里 globalThis 就是阅读器所在的窗口。
+    globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__ = win.__IGS_SURVIVAL_SPRITE_RESOLVE__;
+    t.after(async () => {
+        if (prevResolver === undefined) delete globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__;
+        else globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__ = prevResolver;
+        if (prevAuto === undefined) delete globalThis.IGS_AUTO_BOOTSTRAP;
+        else globalThis.IGS_AUTO_BOOTSTRAP = prevAuto;
+        await igs.shutdown();
+        win.close();
+    });
+    const kit = igs.spriteProvider.getKit(igs.spriteProvider.getDefaultKitId());
+    kit.silhouetteUrl = 'https://example.org/silhouette.png';
+    await igs.logicalSource.read();
+    const opened = await igs.openViewerFromMessage(1, 'pc', { skipTitle: true });
+    assert.equal(opened.ok, true);
+    const doc = win.document;
+    doc.querySelector('[data-act="relationships"]').click();
+    const portrait = () => doc.querySelector('.igs-record-person-portrait img')?.src;
+    assert.equal(portrait(), kit.silhouetteUrl);
+    const sprite = doc.getElementById('igs-sprite');
+    sprite.style.display = 'block';
+    sprite.style.backgroundImage = `url("${kit.silhouetteUrl}")`;
+    doc.body.insertAdjacentHTML('afterbegin', '<div id="igs-name">林野</div>');
+    const composed = await composeSprite(kit, { picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy' } }, {
+        loadImage: async src => ({ src }),
+        createCanvas: () => ({
+            getContext: () => ({ clearRect() {}, drawImage() {}, fillRect() {} }),
+            toDataURL: () => 'data:image/webp;base64,YmFzZStvdXRmaXQraGFpcg==',
+        }),
+    });
+    assert.deepEqual(composed.drawnLayers, ['base', 'outfit', 'hair']);
+    resolve({ url: composed.url, source: composed.source });
+    await new Promise(done => setImmediate(done));
+    assert.equal(portrait(), composed.url);
+    assert.equal(doc.querySelector('.igs-record-avatar-img').src, composed.url);
+    assert.ok(sprite.style.backgroundImage.includes(composed.url));
 });
 
 test('bundled igs-survival.bundle.js defaults to wasteland-rust skin, reads logical turns into reader, hides slot and restores on fault', async () => {
