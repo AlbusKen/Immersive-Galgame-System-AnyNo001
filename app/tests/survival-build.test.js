@@ -136,11 +136,36 @@ test('survival bundle artifacts exist and contain no forbidden stubbed feature s
     }
 });
 
-test('survival bundle: empty BGM and background packs keep user tracks and scenes', () => {
+function loadSurvivalBundle() {
     // 只运行调试包的模块注册段，取构建实际绑定的消费方，不启动宿主或改动公开导出。
     const debug = new URL('../dist/igs-survival.bundle.debug.js', import.meta.url);
     const [modules] = fs.readFileSync(debug, 'utf8').split('const __igsEntry =');
-    const fromBundle = compileFunction(`${modules.replaceAll('import.meta.url', 'bundleUrl')}\nreturn __igsRequire;`, ['bundleUrl'])(debug.href);
+    return compileFunction(`${modules.replaceAll('import.meta.url', 'bundleUrl')}\nreturn __igsRequire;`, ['bundleUrl'])(debug.href);
+}
+
+test('survival DLC stub: syncDlcFx returns an array', () => {
+    assert.ok(Array.isArray(dlcModsStub.syncDlcFx()));
+});
+
+test('survival bundle: applyFxToDom returns a played array with fxTags enabled', (t) => {
+    const fromBundle = loadSurvivalBundle();
+    const { applyFxToDom } = fromBundle('src/visual/igs-ui/fx-runtime.js');
+    const dom = new JSDOM('<div id="igs-stage-motion"></div>');
+    t.after(() => dom.window.close());
+    const root = dom.window.document.body;
+    const snapshot = {
+        messageId: 1,
+        content: { currentIndex: 0 },
+        readerSettings: { fxTags: { enabled: true } },
+    };
+    let result;
+    assert.doesNotThrow(() => { result = applyFxToDom(root, snapshot); });
+    assert.ok(root.querySelector('#igs-fx-stage'));
+    assert.ok(Array.isArray(result.played));
+});
+
+test('survival bundle: empty BGM and background packs keep user tracks and scenes', () => {
+    const fromBundle = loadSurvivalBundle();
     const { mergeDefaultBgm } = fromBundle('src/bgm/merge-default-bgm.js');
     const { pickBgmTrack, applySceneAudio } = fromBundle('src/visual/igs-ui/scene-audio.js');
     const bgm = { enabled: true, tracks: mergeDefaultBgm([]).tracks };

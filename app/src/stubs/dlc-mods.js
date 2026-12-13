@@ -24,7 +24,7 @@ export function createUiSkinsApi() {
 export function drainDlcQueue() { return featureDisabled(); }
 export function cancelDlcFx() { return featureDisabled(); }
 export function hasDlcFx() { return false; }
-export function syncDlcFx() { return featureDisabled(); }
+export function syncDlcFx() { return []; }
 export function dlcBorrowSkin() { return ''; }
 export function dlcSkinVersion() { return 0; }
 export function getDlcSkin() { return null; }
