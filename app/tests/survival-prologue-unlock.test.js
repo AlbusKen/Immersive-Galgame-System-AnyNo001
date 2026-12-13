@@ -88,7 +88,8 @@ test('生存版捏脸：只在序章建档发布后分配擅长，同一聊天�
     const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
     const { api } = makeFakeZeroLayerEnv();
     const ctx = {
-        chatId: 'chat-creator', name1: '林野', chat: [], chatMetadata: {},
+        chatId: 'chat-creator', name1: '陈默', chat: [], chatMetadata: {},
+        powerUserSettings: { persona_description: '酒馆旧人设' },
         eventTypes: { GENERATION_STARTED: 'gs', GENERATION_ENDED: 'ge', CHAT_CHANGED: 'cc' },
         eventSource: { on() {}, removeListener() {} },
     };
@@ -111,15 +112,45 @@ test('生存版捏脸：只在序章建档发布后分配擅长，同一聊天�
     igs.turnComposer.submitTurn = async () => ({ ok: false, reason: 'not-published' });
     await confirm();
     assert.equal(requests.length, 0);
-    const turn = makeStartTurn();
-    api.pushTurn(turn);
+    const turn = makeStartTurn({ name: '林野', occupation: '退役工兵', appearance: '身穿做旧机修工装皮夹克', bio: '曾修复旧国道' });
     ctx.chat = [{ is_user: false, mes: turn.body }];
+    const replay = igs.replayCampWithDrafts;
+    const gate = Promise.withResolvers();
+    igs.replayCampWithDrafts = async opts => { await gate.promise; return replay(opts); };
     igs.turnComposer.submitTurn = async () => ({ ok: true, headTurnId: turn.turnId });
     await confirm();
+    assert.equal(igs.survivalIgsHud.getState().prologuePending, true);
+    assert.equal(requests.length, 0);
+    const sync = t.mock.method(igs.spriteProvider, 'resolveSync');
+    dom.window.__IGS_SURVIVAL_SPRITE_RESOLVE__('陈默', '平和', {});
+    const [, , pending] = sync.mock.calls.at(-1).arguments;
+    assert.equal(pending.survivor.id, 'lead');
+    assert.ok(pending.recipe.picks);
+    api.pushTurn(turn);
+    gate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(igs.survivalIgsHud.getState().prologuePending, false);
     assert.equal(requests.length, 1);
     assert.match(requests[0].user, /可分配技能：/);
+    assert.match(requests[0].user, /姓名：林野[\s\S]*身份：退役工兵[\s\S]*外貌：身穿做旧机修工装皮夹克[\s\S]*背景：曾修复旧国道[\s\S]*工程抢修.*掩体构筑.*拆解回收/);
+    assert.doesNotMatch(requests[0].user, /酒馆旧人设/);
+    const access = igs.chatStore.get().attributeAccess;
+    const hero = access.readHero('陈默');
+    assert.equal(hero.ok, true, hero.reason);
+    assert.deepEqual(hero.view.scores, { str: 14, dex: 11, con: 14, int: 12, wis: 11, cha: 10 });
+    const scores = { ...hero.view.scores, str: 16, con: 12 };
+    const input = formatTurnBlock({ batchId: 'b-edited', ops: [{
+        v: 1, op: 'combat-panel', kind: 'table-append', table: 'attribute', entries: [{
+            id: `hero-base|${hero.view.key}`, type: 'hero-base', character: hero.view.key,
+            createdAt: 2, anchor: null, change: '初始化', payload: { scores },
+        }],
+    }] }).block;
+    api.pushTurn({ turnId: 't-2', parentTurnId: turn.turnId, ordinal: 2, input, body: '天色暗了。' });
+    const init = t.mock.method(access, 'initHero');
     await confirm();
     assert.equal(requests.length, 1);
+    assert.equal(init.mock.callCount(), 0);
+    assert.deepEqual(access.readHero('林野').view.scores, scores);
 });
 
 test('solo prologue: spawns ONLY lead (1 person), requires BOTH companion and base to unlock camp', () => {

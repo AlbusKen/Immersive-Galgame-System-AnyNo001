@@ -1,9 +1,12 @@
 // 生存版逻辑消息视图：把零层逻辑回合（LogicalTurn）投影成 IGS 阅读器、标签扫描器与聊天列表消费的消息视图。
 // 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
 
-import { hasAnyIgsFormatTag, IGS_DIRECTIVE_START_RE } from '../scene/directive-tags.js';
+import { hasAnyIgsFormatTag } from '../scene/directive-tags.js';
+import { stripSurvTurnTags } from './turn-journal/block.js';
 
 const THINK_BLOCK_RE = /<(?:think|thinking)\b[^>]*>[\s\S]*?<\/(?:think|thinking)\s*>/gi;
+const WAVE_BLOCK_RE = /<(wave_[\w-]+)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const WAVE_CLOCK_RE = /^[ \t]*>[^\r\n]*?<!--\s*wave-clock:[^\r\n]*?-->/gim;
 const CONTENT_WRAPPER_RE = /<\/?(?:content|start)\b[^>]*>/gi;
 const SURV_TAG_DISPLAY_RE = /(?:\[|【)(?:surv:[a-z0-9_-]+|igs-combat-start)(?:\||｜)[^\]】]*(?:\]|】)/gi;
 // 若 AI 偶发输出 4 栏 [igs-char:角色|表情|服装|对白] 或 [igs-thought:角色|表情|服装|心里话]，
@@ -34,11 +37,19 @@ function inferUntaggedText(text, inferSpeakers) {
 }
 
 function logicalReaderFields(body, inferSpeakers) {
-    const source = normalizeLegacyFourColIgsTags(body).replace(THINK_BLOCK_RE, '');
-    const start = source.search(IGS_DIRECTIVE_START_RE);
-    const [range] = source.slice(Math.max(0, start)).split(/<\/content\s*>/i, 1);
-    const display = stripDisplayTags(range);
-    const text = start < 0 ? inferUntaggedText(display, inferSpeakers) : display;
+    // 正文以 content 为界，场景/对白指令不是正文起点。先去掉可能也含指令和包装的控制块。
+    const source = stripSurvTurnTags(body.replace(THINK_BLOCK_RE, '').replace(WAVE_BLOCK_RE, '')
+        .replace(WAVE_CLOCK_RE, '').replace(/<!--[\s\S]*?-->/g, ''));
+    const [prefix, content] = source.split(/<content\b[^>]*>/i, 2);
+    const ranges = (content ?? prefix).split(/<\/content\s*>/i);
+    // 旧回合可能缺少开标签，且正文前已有孤立闭标签；只跳过这种前言和起首的无效指令。
+    let range = ranges[0];
+    if (content === undefined && ranges.length > 2 && !hasAnyIgsFormatTag(range)) {
+        const tagged = ranges.slice(1, -1).find(hasAnyIgsFormatTag);
+        if (tagged) range = tagged.replace(/^\s*\[igs-[\w-]+:[^\]\n]*\]/i, tag => hasAnyIgsFormatTag(tag) ? tag : '');
+    }
+    const display = stripDisplayTags(normalizeLegacyFourColIgsTags(range));
+    const text = inferUntaggedText(display, inferSpeakers);
     // getMessagePrimaryText 先读 rawHtml 再读 html；逻辑回合没有宿主 HTML，只给解析输入补壳。
     return { text, rawHtml: '', html: `<content>${text}</content>`, visibleText: text };
 }

@@ -298,8 +298,7 @@ test('turn-journal-tables + combat ledger: published start op auto-hydrates prot
     assert.equal(hero.deckErrors.length, 0);
     assert.equal(hero.attributes.protagonist, true);
     assert.equal(hero.attributes.initialized, true);
-    assert.equal(hero.attributes.scores.str, 13);
-    assert.equal(hero.attributes.scores.con, 13);
+    assert.deepEqual(hero.attributes.scores, { str: 14, dex: 11, con: 14, int: 12, wis: 11, cha: 10 });
 
     // 验证战斗会话优先使用账本真实 20 张卡组与职业/个人被动
     const battleSetup = buildSurvivalCombatSetup({

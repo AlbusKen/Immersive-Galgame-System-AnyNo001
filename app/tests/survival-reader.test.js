@@ -136,7 +136,7 @@ test('logical-message-view strips <think>/<thinking> for reader while preserving
     });
     assert.equal(view.body, raw, 'raw body must remain untouched');
     assert.equal(view.text.includes('<think>'), false, 'reader text must strip think block');
-    assert.equal(view.visibleText, '[igs-char:凛|警惕|东北方有动静。]');
+    assert.equal(view.visibleText, '风沙卷过锈铁围墙。\n[igs-char:凛|警惕|东北方有动静。]');
 
     const current = toCurrentReaderMessage({
         ok: true,
@@ -187,6 +187,20 @@ test('生存版阅读投影从首条 IGS 指令开始，保留两个场景之间
     assert.equal(payload.usedFallback, false);
     assert.equal(payload.sceneDirectives.length, 2);
     assert.deepEqual(payload.textSegments, ['我在断裂的路肩旁重新清点随身物品。', '我沿旧国道继续前行。', '我抵达加油站外围。']);
+});
+
+test('首个 IGS 标签前的叙事保留；控制块、思考、注释和闭标签后的指令不进入阅读投影', () => {
+    const body = `<think>[igs-char:白墨||不要显示]</think><wave_plan>开场</wave_plan>
+<content><surv-turn v="1" batch="test">{"ops":[]}</surv-turn><!--说明-->
+林野推开门。[igs-scene:旧砖窖|清晨|阴]\n你看见陶青山站在门口。</content>[igs-char:白墨||后记]`;
+    const view = toLogicalMessageView({ turnId: 't-1', ordinal: 1, body });
+    const payload = buildIgsTextPayload(view, { sceneAssets: { enabled: true } });
+    assert.equal(view.body, body);
+    assert.equal(view.visibleText, '林野推开门。[igs-scene:旧砖窖|清晨|阴]\n你看见陶青山站在门口。');
+    assert.deepEqual(payload.textSegments, ['林野推开门。', '你看见陶青山站在门口。']);
+    assert.equal(payload.sceneDirectives.length, 1);
+    const unwrapped = '林野推开门。</content>[igs-char:白墨||后记]';
+    assert.equal(toLogicalMessageView({ turnId: 't-2', ordinal: 2, body: unwrapped }).text, '林野推开门。');
 });
 
 const inferSpeakers = createNoTagSpeakerFallback({
@@ -298,6 +312,65 @@ test('生存版宿主按 lead 档案、幸存者和阅读器别名推断说话�
     assert.equal(content.speakerKey, '林野');
     assert.equal(content.spriteCharacter, '林野');
     assert.equal(content.spriteImage, sprite.url);
+});
+
+test('生存版种子主角、酒馆陈默、回放林野：档案及舞台只用捏脸配方，旁白点名当前存档', async t => {
+    const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    const win = dom.window;
+    const recipe = {
+        kitId: 'wasteland-v2', kitVersion: '1.1.0',
+        picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy', gear: 'goggles' },
+        palette: { hair: '#231f20' },
+    };
+    const input = formatTurnBlock({ batchId: 'b-identity', ops: [{
+        v: 1, op: 'start', seed: 'identity', scenario: 'shelter', difficulty: 'standard', prologue: true,
+        protagonist: { name: '林野', occupation: '退役工兵', appearance: '身穿机修工装，佩戴额头黄铜风镜', recipe },
+    }] }).block;
+    const turns = [
+        { turnId: 't-1', ordinal: 1, input, body: '林野推开门。\n[igs-scene:旧砖窖|清晨|阴]\n[surv:companion|陶青山|机械师|灰发]' },
+        { turnId: 't-2', ordinal: 2, parentTurnId: 't-1', input: '观察', body: '你看见陶青山站在门口。' },
+        { turnId: 't-3', ordinal: 3, parentTurnId: 't-2', input: '继续', body: '陈默点了点头。' },
+        { turnId: 't-4', ordinal: 4, parentTurnId: 't-3', input: '回话', body: '我说：“出发。”' },
+    ];
+    win.AutoCardUpdaterAPI = createFakeZeroLayerApi(turns);
+    win.AutoCardUpdaterAPI.exportTableAsJson = () => ({
+        sheet_people: { uid: 'sheet_people', name: '重要角色表', content: [[null, '编号', '姓名', '外貌特征'], ['0', 'lead', '主角', '默认行装']] },
+    });
+    win.SillyTavern = { getContext: () => ({ chatId: 'chat-identity', chat: [], name1: '陈默' }) };
+    win.localStorage.setItem('igs_bridge_config', JSON.stringify({ sceneAssets: {
+        enabled: true, userCharacter: '旧角色', characterAliases: { 旧角色: ['林野'] },
+        characters: { 陈默: { 默认: 'https://example.org/chen.png' }, 旧角色: { 默认: 'https://example.org/old.png' } },
+    } }));
+    const prevAuto = globalThis.IGS_AUTO_BOOTSTRAP;
+    globalThis.IGS_AUTO_BOOTSTRAP = false;
+    const bundle = await import('../dist/igs-survival.bundle.js');
+    const igs = bundle.bootstrapIGS({
+        global: win, indexedDB: null, autoEnterSurvivalUi: false, autoAttachMagicWand: false,
+        survivalConfig: buildSampleSurvivalConfig(),
+        spriteCache: { get: async key => ({ url: key.includes('goggles') && key.includes('#231f20')
+            ? 'https://example.org/lead.png' : 'https://example.org/other.png', source: 'composed-cache' }) },
+    });
+    t.after(async () => {
+        if (prevAuto === undefined) delete globalThis.IGS_AUTO_BOOTSTRAP;
+        else globalThis.IGS_AUTO_BOOTSTRAP = prevAuto;
+        await igs.shutdown();
+        win.close();
+    });
+    const { lead } = (await igs.replayCampWithDrafts({ force: true })).authoritative.survivors.byId;
+    const sprite = await igs.spriteProvider.resolveAsync(lead.name, '平和', { survivor: lead });
+    assert.deepEqual(sprite.recipe, recipe);
+    assert.equal(sprite.url, 'https://example.org/lead.png');
+    assert.equal((await igs.hostAdapter.getCurrentMessage()).text, '我说：[igs-char:林野||出发。]');
+    for (const [id, expected] of [[1, '林野'], [2, '陶青山'], [3, '林野']]) {
+        assert.equal((await igs.openViewerFromMessage(id, 'pc', { skipTitle: true })).ok, true);
+        const { content } = igs.getState().igsUi.activeReader.snapshot;
+        assert.equal(content.userChar.key, '林野');
+        assert.equal(content.spriteCharacter, expected, `第 ${id} 楼`);
+        if (expected === '林野') assert.equal(content.spriteImage, sprite.url);
+    }
+    win.document.querySelector('[data-act="relationships"]').click();
+    assert.equal(win.document.querySelector('.igs-record-person-portrait img').src, sprite.url);
+    assert.equal(igs.getUnifiedSettings({}).bridge.sceneAssets.characters.陶青山, undefined);
 });
 
 test('逻辑回合忽略起点前的闭标签，#0 开场仍保留指令前旁白', () => {

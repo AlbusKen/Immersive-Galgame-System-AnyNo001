@@ -1273,6 +1273,10 @@ export function createIgsReaderHost(options = {}) {
         const userName = String(stCtx?.name1 || '').trim();
         const userChar = String(sceneAssets.userCharacter || '').trim();
         const isHeroTarget = isUserName(raw, userName) || (Boolean(userChar) && raw === userChar);
+        const lead = options.getSurvivalCast?.(sceneAssets).lead;
+        if (lead && (isHeroTarget || raw === lead.name)) {
+            return concreteReaderAssetUrl(options.survivalSpriteResolve(lead.name, '平和', { survivor: lead }).url, 'high');
+        }
         const seedNames = isHeroTarget
             ? [...new Set([userChar, raw, userName, '主角'].filter(Boolean))]
             : [raw];
@@ -5186,6 +5190,7 @@ ${row.key}`;
         const chatId = typeof options.getCurrentChatId === 'function' ? options.getCurrentChatId() : '';
         tableData.useFloor(`${chatId}|${payload.messageId ?? ''}`);
         const userName = String((getSillyTavernContext(options.global || globalThis) || {}).name1 || '');
+        const survivalCast = options.getSurvivalCast?.(readerSettings._sceneAssets);
         const prepared = sourceCache.prepare(sourceSignature, [
             scene.text, scene.formattedText, scene.speaker, payload.formattedText, payload.textSegments, payload.raw,
             payload.inheritedSceneState, payload.inheritedOutfits, payload.inheritedDread,
@@ -5194,6 +5199,7 @@ ${row.key}`;
             JSON.stringify([readerSettings.liveFx?.darkAll, readerSettings.liveFx?.darkSkin, readerSettings.liveFx?.terminalTone]),
             readerSettings.feedFx?.enabled === true, readerSettings.feedFx?.storm?.enabled !== false,
             readerSettings.cgHoldPages, userName, chatId,
+            survivalCast && JSON.stringify([survivalCast.characterAliases, survivalCast.lead?.recipe, survivalCast.lead?.wounds]),
             JSON.stringify([readerSettings._live2d?.enabled, Object.keys(readerSettings._live2d?.bindings || {})]),
         ], () => {
             // A matched exclusion must never be undone by stale scene/payload text.
@@ -5237,7 +5243,7 @@ ${row.key}`;
                 });
             segments = visibleSegments.length ? visibleSegments : enforceExcludedText ? [] : [''];
 
-            const floor = prepareReaderFloor({ text, segments, extracted, payload, scene, readerSettings, userName });
+            const floor = prepareReaderFloor({ text, segments, extracted, payload, scene, readerSettings, userName, survivalCast });
             noteFloorMoods(firstDefined(payload.messageId, payload.message && payload.message.id, ''), floor.sceneDirectives, readerSettings._sceneAssets);
             if (readerSettings._sceneAssets?.enabled) noteUnlistedOutfits(floor.outfitDirectives, readerSettings._sceneAssets);
             return floor;
@@ -5300,6 +5306,8 @@ ${row.key}`;
         const assetMatchCtx = {
             chatId,
             sceneAssets,
+            survivalLead: survivalCast?.lead,
+            survivalSpriteResolve: options.survivalSpriteResolve,
             generatedAssets: sceneAssets && sceneAssets.generated,
             imageAvailability: readerSpriteAvailability,
             strict: readerSettings._strictBackgroundMatch === true,

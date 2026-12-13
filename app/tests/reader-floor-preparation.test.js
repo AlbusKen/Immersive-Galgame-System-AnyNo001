@@ -14,7 +14,7 @@ import { createStatusHudRowLookup, findStatusHudRow } from '../src/data/shujuku/
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-function reader(t, { raw, sceneAssets, statusHud, table, generatedAssets } = {}) {
+function reader(t, { raw, sceneAssets, statusHud, table, generatedAssets, getSurvivalCast } = {}) {
     let tables = table || {};
     let exports = 0, revision = 1;
     const callbacks = new Set();
@@ -26,7 +26,7 @@ function reader(t, { raw, sceneAssets, statusHud, table, generatedAssets } = {})
         unregisterTableUpdateCallback(fn) { callbacks.delete(fn); },
     } };
     const cache = createLocalImageCache(g);
-    const host = createIgsReaderHost({ global: g, media: { cache }, generatedAssets, pageRenderGapMs: 0,
+    const host = createIgsReaderHost({ global: g, media: { cache }, generatedAssets, getSurvivalCast, pageRenderGapMs: 0,
         getUnifiedSettings: () => ({ bridge, readerSettings: { titleScreen: false, typewriter: { enabled: false }, statusHud } }),
         getSettingsRevision: () => revision, getCurrentChatId: () => 'floor-preparation-fixture',
         onGeneratedAssetUpdated(fn) { imageEvent = fn; return () => { imageEvent = null; }; },
@@ -60,6 +60,35 @@ test('正文缓存超出八楼后批量释放解析和准备结果，最近阅�
     cache.get('floor-9', '9'); assert.equal(cache.size(), 7);
     assert.equal(cache.get('floor-4', '4').hit, true);
     assert.equal(cache.getParseCount(), 10); cache.invalidate(); assert.equal(cache.size(), 0);
+});
+
+test('没有生存名单时仍按原版 User 指定立绘与素材准入点名', () => {
+    const sceneAssets = { enabled: true, userCharacter: '老陈', characters: { 老陈: { 默认: 'chen.png' } } };
+    const segments = ['陈默推开门。', '[小雪]：等等。'];
+    const floor = prepareReaderFloor({ text: segments.join('\n'), segments, extracted: {}, scene: {}, payload: {},
+        readerSettings: { _sceneAssets: sceneAssets }, userName: '陈默' });
+    assert.equal(floor.userKey, '老陈');
+    assert.equal(floor.pages[0].spriteChar, '老陈');
+    assert.deepEqual(floor.castAliases, { 老陈: ['陈默'] });
+    const missing = prepareReaderFloor({ text: '林野推开门。', segments: ['林野推开门。'], extracted: {}, scene: {}, payload: {},
+        readerSettings: { _sceneAssets: { enabled: true, characters: {} } }, userName: '林野' });
+    assert.equal(missing.pages[0].spriteChar, '');
+});
+
+test('生存名单或别名变化会重新准备同楼；不会把自动立绘人名写入素材库', t => {
+    const sceneAssets = { enabled: true, characters: {} };
+    const lead = { name: '林野' };
+    const characterAliases = { 林野: ['陈默'] };
+    const r = reader(t, { raw: '你看见老陶站在门口。', sceneAssets, getSurvivalCast: () => ({ lead, characterAliases }) });
+    assert.equal(r.content().userChar.key, '林野');
+    assert.notEqual(r.content().spriteMatch?.character, '陶青山');
+    characterAliases.陶青山 = ['老陶'];
+    r.host.refreshCurrentScene();
+    assert.equal(r.content().spriteMatch.character, '陶青山');
+    characterAliases.陶青山 = ['青山'];
+    r.host.refreshCurrentScene();
+    assert.notEqual(r.content().spriteMatch?.character, '陶青山');
+    assert.deepEqual(sceneAssets.characters, {});
 });
 
 test('单图丢失与恢复只补受影响的匹配，其他角色不重查', async t => {

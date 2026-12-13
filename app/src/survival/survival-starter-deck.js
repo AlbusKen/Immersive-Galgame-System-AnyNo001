@@ -13,6 +13,7 @@ import {
     solveCardTemplate,
 } from '../combat/card-templates.js';
 import { prefsFromScores } from '../combat/abilities.js';
+import { getOccupationProfileTemplate } from './protagonist-profile.js';
 import {
     ledgerEntryId,
     normalizeAttributeRecord,
@@ -221,7 +222,8 @@ export function buildSurvivalStarterCombatRecords(startOp, { userName = '', crea
         return { ok: false, reason: 'starter-shape-invalid', errors: deckCheck.errors, profiles: [], attributes: [] };
     }
 
-    const scores = { ...spec.abilities };
+    // start 已有捏脸档案时，派生的 init 与回放使用同一职业模板，不抢先填入卡组旧六维。
+    const scores = prot ? getOccupationProfileTemplate(prot.occupation).abilities : spec.abilities;
     const prefs = prefsFromScores(scores);
     const rawAttr = {
         id: ledgerEntryId(heroId, 'init'),

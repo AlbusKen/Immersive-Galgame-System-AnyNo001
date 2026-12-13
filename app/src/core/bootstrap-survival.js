@@ -1120,41 +1120,31 @@ export function bootstrapIGS(options = {}) {
     let pendingProtagonist = null;
     let lastPrologueRetry = null;
     let cachedHudPreview = null;
+    function readSurvivors(snapshot = logicalSource.getCached()) {
+        const byId = readCachedSurvivalPreview(snapshot)?.survivors?.byId || {};
+        const pending = pendingProtagonist?.protagonist;
+        return !byId.lead && pending ? { ...byId, lead: pending } : byId;
+    }
+    function leadAliases(sceneAssets) {
+        return ['lead', '主角', '营长', '玩家', resolveTavernContext()?.name1?.trim(), sceneAssets.userCharacter].filter(Boolean);
+    }
+    function getSurvivorByRef(ref) {
+        const key = String(ref || '').trim();
+        if (!key) return null;
+        const byId = readSurvivors();
+        const lead = byId.lead;
+        if (lead && (key === lead.name || key === '你' || key === '我' || leadAliases(getUnifiedSettingsSnapshot().bridge.sceneAssets).includes(key))) return lead;
+        return byId[key] || Object.values(byId).find(s => s.name === key || (s.name && key.includes(s.name))) || null;
+    }
     const spriteProvider = options.spriteProvider || createSurvivalSpriteProvider({
         kits: builtinKits,
         defaultKitId: initialDefaultKitId,
         cache: spriteCache,
-        resolveManualSprite: (character, mood, ctx, outfit) => resolveSpriteAsset(character, mood, {
+        resolveManualSprite: (character, mood, ctx, outfit) => ctx?.survivor?.id === 'lead' ? null : resolveSpriteAsset(character, mood, {
             sceneAssets: (getUnifiedSettingsSnapshot()?.bridge || {}).sceneAssets,
             ...(ctx && typeof ctx === 'object' ? ctx : {}),
         }, outfit),
-        getSurvivorByRef: (ref) => {
-            const key = String(ref || '').trim();
-            if (!key) return null;
-            const cached = logicalSource.getCached();
-            const loaded = resolveActiveSurvivalConfig();
-            if (cached && cached.ok === true && loaded.ok && loaded.config) {
-                const rep = replayJournal(cached.turns, loaded.config, { sessionId: cached.sessionId || 'session' });
-                const byId = rep.survivors?.byId || {};
-                if (byId[key]) return byId[key];
-                if (['主角', '营长', '你', '我', '玩家'].includes(key) && byId.lead) return byId.lead;
-                const matched = Object.values(byId).find((s) => s.name === key || (s.name && key.includes(s.name)));
-                if (matched) return matched;
-            }
-            if (pendingProtagonist && pendingProtagonist.protagonist) {
-                const p = pendingProtagonist.protagonist;
-                if (key === 'lead' || ['主角', '营长', '你', '我', '玩家'].includes(key) || key === p.name || (p.name && key.includes(p.name))) {
-                    return {
-                        id: 'lead',
-                        name: p.name || '林野',
-                        roleTitle: p.occupation || '营长',
-                        status: 'member',
-                        recipe: p.recipe || null,
-                    };
-                }
-            }
-            return null;
-        },
+        getSurvivorByRef,
         onComposed: ({ character, url, silhouetteUrl }) => {
             events.emit('igs:survival-sprite-composed', { character, url });
             // 阅读器会合并刷新当前场景和 HUD，档案面板也从同一总线重绘。
@@ -1258,11 +1248,12 @@ export function bootstrapIGS(options = {}) {
     }
 
     const survivalSpriteResolverFn = (character, mood, ctx, outfit) => {
+        const survivor = ctx?.survivor || getSurvivorByRef(character);
+        if (survivor?.id === 'lead') {
+            return spriteProvider.resolveSync(survivor.name, mood, { survivor, recipe: survivor.recipe });
+        }
         const inferred = inferNpcAppearanceClues(character, ctx);
-        const enrichedCtx = inferred && !ctx?.appearanceText
-            ? { ...(ctx && typeof ctx === 'object' ? ctx : {}), appearanceText: inferred }
-            : ctx;
-        return spriteProvider.resolveSync(character, mood, enrichedCtx, outfit);
+        return spriteProvider.resolveSync(character, mood, { ...ctx, survivor, appearanceText: inferred }, outfit);
     };
     if (globalObject && typeof globalObject === 'object') {
         globalObject.__IGS_SURVIVAL_SPRITE_RESOLVE__ = survivalSpriteResolverFn;
@@ -2825,7 +2816,7 @@ export function bootstrapIGS(options = {}) {
             pendingProtagonist = {
                 scenario: effectiveScenario,
                 difficulty,
-                protagonist,
+                protagonist: { ...protagonist, id: 'lead', roleTitle: protagonist.occupation, status: 'member' },
                 portraitUrl: portraitUrl || '',
                 status: 'generating',
                 error: '',
@@ -2855,13 +2846,22 @@ export function bootstrapIGS(options = {}) {
                         }
                         return res;
                     }
-                    // 4. 首回合生成完毕：预热全员缝合立绘，撤掉等待层，立刻把全屏 IGS 切换到新生成的序章第 1 回合
-                    pendingProtagonist = null;
-                    survivalIgsHud?.setProloguePending?.(null);
+                    // 4. 提交成功不代表同步缓存已更新，回放接管主角配方后才撤掉等待层。
                     try {
                         const view = await publicApi.replayCampWithDrafts({ force: true });
-                        if (!state.destroyed && epoch === welcomeChatEpoch && view.authoritative?.survivors?.byId?.lead) {
+                        const lead = view.authoritative?.survivors?.byId?.lead;
+                        if (!state.destroyed && epoch === welcomeChatEpoch && lead) {
+                            pendingProtagonist = null;
+                            survivalIgsHud?.setProloguePending?.(null);
                             void statsRuntime.autoAssignHeroSkills().catch(error => console.warn('[IGS 生存] 建档后生成主角擅长失败：', error));
+                            const { attributeAccess } = chatStore.get();
+                            const heroName = resolveSurvivalCombatUserName();
+                            const hero = attributeAccess.readHero(heroName);
+                            if (!hero.ok) console.warn('[IGS 生存] 读取主角属性失败：', hero.reason);
+                            else if (!hero.view.initialized) {
+                                const result = await attributeAccess.initHero(heroName, lead.abilities);
+                                if (!result.ok) console.warn('[IGS 生存] 初始化主角属性失败：', result.reason);
+                            }
                         }
                         if (view?.ok && view.preview?.survivors?.byId) {
                             for (const s of Object.values(view.preview.survivors.byId)) {
@@ -2975,22 +2975,36 @@ export function bootstrapIGS(options = {}) {
             try { app?.igsUi?.refreshCurrentScene?.(); } catch { /* ignore */ }
         },
     });
+    // 仅给本次阅读准备名字和别名，不把幸存者注册为持久化素材。
+    function getSurvivalCast(sceneAssets, snapshot) {
+        const byId = readSurvivors(snapshot);
+        const lead = byId.lead;
+        const characterAliases = Object.create(null);
+        if (lead) characterAliases[lead.name] = leadAliases(sceneAssets);
+        for (const { id, name } of Object.values(byId)) {
+            if (name && name !== lead?.name) characterAliases[name] = [id];
+        }
+        return { lead, characterAliases };
+    }
+
     // 整次逻辑投影共享一份名单；仅当无指令正文出现引号时才读取档案和素材。
     function createSpeakerFallback(snap) {
         let infer;
         return text => {
             if (!infer) {
-                const byId = readCachedSurvivalPreview(snap)?.survivors?.byId || {};
                 const assets = sceneAssetsNow(getUnifiedSettingsSnapshot().bridge.sceneAssets);
-                const characters = { ...assets.generated?.characters, ...assets.characters };
-                for (const { name } of Object.values(byId)) {
-                    if (name) characters[name] = true;
+                const { lead, characterAliases: aliases } = getSurvivalCast(assets, snap);
+                const characters = { ...aliases, ...assets.generated?.characters, ...assets.characters };
+                if (lead) for (const alias of aliases[lead.name]) {
+                    if (alias !== lead.name) delete characters[alias];
                 }
                 const characterAliases = { ...assets.generated?.characterAliases };
-                for (const [key, list] of Object.entries(assets.characterAliases || {})) {
-                    characterAliases[key] = [...(characterAliases[key] || []), ...list];
+                for (const map of [assets.characterAliases, aliases]) {
+                    for (const [key, list] of Object.entries(map || {})) {
+                        characterAliases[key] = [...(characterAliases[key] || []), ...list];
+                    }
                 }
-                infer = createNoTagSpeakerFallback({ characters, characterAliases, leadName: byId.lead?.name });
+                infer = createNoTagSpeakerFallback({ characters, characterAliases, leadName: lead?.name });
             }
             return infer(text);
         };
@@ -3410,6 +3424,8 @@ export function bootstrapIGS(options = {}) {
     app.igsUi = options.igsUi || createIgsReaderHost({
         global: globalObject,
         survivalBgCache,
+        getSurvivalCast,
+        survivalSpriteResolve: survivalSpriteResolverFn,
         statsLookup: () => (app.statsRuntime && typeof app.statsRuntime.metricsLookup === 'function' ? app.statsRuntime.metricsLookup() : null),
         statsCocSkill: (skill) => (app.statsRuntime && typeof app.statsRuntime.cocSkillOf === 'function' ? app.statsRuntime.cocSkillOf(skill) : null),
         statsIsCoc: () => !!(app.statsRuntime && typeof app.statsRuntime.investigatorSnapshot === 'function' && app.statsRuntime.investigatorSnapshot()),
@@ -4234,6 +4250,14 @@ export function bootstrapIGS(options = {}) {
         const out = [];
         for (const name of names) {
             if (name === '主角') {
+                const { lead } = readSurvivors();
+                if (lead) {
+                    const specialties = lead.specialties.map(sp => `${sp.name}（${sp.bonusLabel}）`).join('、');
+                    const own = [`姓名：${lead.name}`, `身份：${lead.roleTitle}`, `外貌：${lead.appearance}`,
+                        lead.bio && `背景：${lead.bio}`, `职业擅长：${specialties}`].filter(Boolean).join('\n');
+                    out.push({ name, summary: own, own, world: '' });
+                    continue;
+                }
                 const own = String((c && c.powerUserSettings && c.powerUserSettings.persona_description) || '').trim();
                 let world = '';
                 const userName = String((c && c.name1) || '').trim();

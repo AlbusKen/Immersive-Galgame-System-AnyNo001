@@ -138,7 +138,7 @@ export function attachStickers(pages, offsets, source) {
 }
 
 // 只准备可复用的正文数据和资源身份；不在这里读取或永久保存 blob URL。
-export function prepareReaderFloor({ text, segments, extracted, payload, scene, readerSettings, userName = '' }) {
+export function prepareReaderFloor({ text, segments, extracted, payload, scene, readerSettings, userName = '', survivalCast }) {
     const sceneAssets = readerSettings._sceneAssets || null;
     const sceneDirectives = Array.isArray(extracted.sceneDirectives) ? extracted.sceneDirectives
         : Array.isArray(payload.sceneDirectives) ? payload.sceneDirectives : [];
@@ -198,19 +198,29 @@ export function prepareReaderFloor({ text, segments, extracted, payload, scene, 
     }
     // 角色名单：上传区 + 生成区（AI 生成的角色和别名只登记在生成区），同名时上传区优先；每楼合并一次，主名换算、点名、沿用共用。
     const generatedLib = sceneAssets?.generated && typeof sceneAssets.generated === 'object' ? sceneAssets.generated : {};
-    const castCharacters = { ...(generatedLib.characters || {}), ...(sceneAssets?.characters || {}) };
+    const leadName = survivalCast?.lead?.name;
+    const survivorAliases = survivalCast?.characterAliases;
+    // 点名按首个显式名字认领：存档主角及其别名先于同名素材，已有素材槽仍保留。
+    const survivors = survivorAliases && Object.fromEntries(Object.keys(survivorAliases).map(name => [name, {}]));
+    const castCharacters = { ...survivors, ...(generatedLib.characters || {}), ...(sceneAssets?.characters || {}) };
     const castAliases = {};
     // 手动指定的 USER 立绘角色（须在名单里）：酒馆用户名在本次解析中归到它名下，只改这份新拼的别名表，不碰存储。
     const userCharacter = String(sceneAssets?.userCharacter || '').trim();
     // 名单含默认槽或衣柜里有图都算：换装后的立绘只登记在衣柜，不影响「你」开头的旁白换成主角。
-    const userCharKey = userCharacter && (Object.hasOwn(castCharacters, userCharacter)
+    const userCharKey = !leadName && userCharacter && (Object.hasOwn(castCharacters, userCharacter)
         || Object.keys(outfitsOfCharacter(sceneAssets?.characterOutfits, sceneAssets?.characterAliases, userCharacter).outfits).length > 0) ? userCharacter : '';
-    for (const map of [generatedLib.characterAliases, sceneAssets?.characterAliases]) {
+    for (const map of [generatedLib.characterAliases, sceneAssets?.characterAliases, survivorAliases]) {
         for (const [key, list] of Object.entries(map && typeof map === 'object' ? map : {})) {
             if (Array.isArray(list)) castAliases[key] = [...(castAliases[key] || []), ...list];
         }
     }
-    if (userCharKey && userName && !castAliases[userCharKey]?.includes(userName)) castAliases[userCharKey] = [...(castAliases[userCharKey] || []), userName];
+    if (leadName) {
+        // resolveCharacterKey 会先查素材主名再查别名；只在本楼移除与主角别名冲突的键。
+        castAliases[leadName].push('我', '你');
+        for (const alias of castAliases[leadName]) if (alias !== leadName) delete castCharacters[alias];
+    } else if (userCharKey && userName && !castAliases[userCharKey]?.includes(userName)) {
+        castAliases[userCharKey] = [...(castAliases[userCharKey] || []), userName];
+    }
     // 只有模型、没有静态图的角色也参加新版旁白点名与场景继承。仅扩展本楼名单，不写静态素材库。
     if (readerSettings._live2d?.enabled) for (const name of Object.keys(readerSettings._live2d.bindings || {})) {
         const key = resolveCharacterKey(castCharacters, castAliases, name) || name;
@@ -232,17 +242,18 @@ export function prepareReaderFloor({ text, segments, extracted, payload, scene, 
         if (!othersMemo.has(key)) othersMemo.set(key, otherNamesOf(castCharacters, castAliases, key, [userName]));
         return othersMemo.get(key);
     };
-    const userKey = userCharKey || (userName ? castKeyOf(userName) : '');
+    const userKey = leadName || userCharKey || (userName ? castKeyOf(userName) : '');
     const selfNames = userKey ? [...new Set([userName, ...(castAliases[userKey] || [])].filter(Boolean))] : [];
     // 换场景判断同行 / 留下时的「主角」：酒馆用户名（没对应角色时也算）加上 User 立绘的别名。
-    const selfAll = [...new Set([userName, ...selfNames].filter(Boolean))];
+    const selfAll = [...new Set([leadName, userName, ...selfNames].filter(Boolean))];
     const genderMemo = new Map();
     const genderOf = key => {
         if (!genderMemo.has(key)) genderMemo.set(key, detectVoiceGender(characterDnaText(sceneAssets, key)));
         return genderMemo.get(key);
     };
     // 绑定了 Live2D、默认槽有图、或图只在衣柜里（换装后的立绘），都算有素材。
-    const hasSprites = key => Boolean(resolveCharacterLive2dBinding(readerSettings._live2d, sceneAssets, key))
+    const hasSprites = key => (survivorAliases && Object.hasOwn(survivorAliases, key))
+        || Boolean(resolveCharacterLive2dBinding(readerSettings._live2d, sceneAssets, key))
         || Object.keys(castCharacters[key] || {}).length > 0
         || Object.keys(outfitsOfCharacter(sceneAssets?.characterOutfits, sceneAssets?.characterAliases, key).outfits).length > 0;
     // 旁白点名：主角要有素材才上；其他人要在名单里。句首主语 / 感知者 / 被看见的人算本楼露面；只是句中顺口提到的，须本楼或前 3 个 AI 楼露过面（宿主没给前楼名单时不拦）。
@@ -256,7 +267,7 @@ export function prepareReaderFloor({ text, segments, extracted, payload, scene, 
         probe(pageText);
         return !probe.gone;
     };
-    const namer = createNarrationNamer({ characters: castCharacters, aliases: castAliases, userKey, userNames: selfNames, genderOf, youLead: Boolean(userCharKey),
+    const namer = createNarrationNamer({ characters: castCharacters, aliases: castAliases, userKey, userNames: selfNames, genderOf, youLead: Boolean(leadName || userCharKey),
         allow: (key, { mention = false } = {}) => (!goneKeys.has(key) || wroteBack(key)) && (key === userKey ? hasSprites(key) : Object.hasOwn(castCharacters, key) && (castNearby === null || castNearby.has(key) || !mention)) });
     // 换场景时谁跟过来（见 carriesAcrossScene）：每个场景标签、每个人只判一次，主立绘与同屏陪衬共用结果。
     const carryMode = ['strict', 'smart', 'loose'].includes(sceneAssets?.sceneCarryMode) ? sceneAssets.sceneCarryMode : 'smart';
@@ -549,6 +560,7 @@ export function prepareReaderFloor({ text, segments, extracted, payload, scene, 
             if (demonOwner) lastBubble = { ...(classified || {}), speaker: demonOwner, mood: spriteMood, index: normalizedIndex };
         } else if (classified && classified.speaker) lastBubble = { ...classified, index: normalizedIndex };
         if (bubbleSpeaker && !demonParsed && (textType === 'dialogue' || textType === 'thought')) lastPlainSpeaker = bubbleSpeaker;
+        if (spriteChar && leadName && castKeyOf(spriteChar) === leadName) spriteChar = leadName;
         if (spriteChar && spriteMood) lastMoodByKey.set(castKeyOf(spriteChar), spriteMood);
         pages.push({ textType, bubbleSpeaker, bubbleMood, segmentBody, systemSpeaker, spriteChar, spriteMood,
             narrationDropped, narrationDroppedKey, spriteLeft, currentOffset: offsets[normalizedIndex], sceneStateForBg,
