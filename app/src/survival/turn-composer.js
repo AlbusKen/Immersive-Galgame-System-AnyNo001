@@ -15,6 +15,7 @@ import {
 import { validateOps } from './turn-journal/ops-schema.js';
 import { extractJournalLineage, hasBatchInTurns } from './turn-journal/lineage.js';
 import { draftScopeKey } from './turn-journal/drafts-store.js';
+import { SURVIVAL_FORMAT_INPUT_PROMPT } from './format-input-prompt.js';
 
 export { BRIEF_MAX_CHARS };
 
@@ -32,7 +33,7 @@ export function normalizeTurnPrompts(list) {
         const id = String(item.id || '').trim();
         const content = String(item.content || '').trim();
         if (!id || !content) continue;
-        const position = item.position === 'depth' ? 'depth' : 'system';
+        const position = item.position === 'depth' || item.position === 'input' ? item.position : 'system';
         const entry = {
             id,
             content,
@@ -41,7 +42,7 @@ export function normalizeTurnPrompts(list) {
         if (position === 'depth') {
             entry.depth = Math.max(0, Number(item.depth) || 0);
         }
-        if (item.role === 'system' || item.role === 'user' || item.role === 'assistant') {
+        if (position !== 'input' && (item.role === 'system' || item.role === 'user' || item.role === 'assistant')) {
             entry.role = item.role;
         }
         out.push(entry);
@@ -560,6 +561,7 @@ export function createTurnComposer({
                 } catch { /* 记忆召回等前置增强绝不阻断正常发送 */ }
             }
             const mergedTurnPrompts = mergeTurnPrompts(callerTurnPrompts, beforeTurnPrompts);
+            mergedTurnPrompts.push(SURVIVAL_FORMAT_INPUT_PROMPT);
 
             // 调用数据库 submitZeroLayerConcurrent / submitZeroLayerInput（支持并发打标后原子回写）
             const resolvedMarkerId = markerId || (composed.batchId ? `igs_${composed.batchId}` : `igs_${Date.now()}`);
@@ -568,7 +570,7 @@ export function createTurnComposer({
                 markerId: resolvedMarkerId,
                 ...(previewOnly !== undefined ? { previewOnly: Boolean(previewOnly) } : {}),
                 ...(skipTableBackfill !== undefined ? { skipTableBackfill: Boolean(skipTableBackfill) } : {}),
-                ...(mergedTurnPrompts.length > 0 ? { turnPrompts: mergedTurnPrompts } : {}),
+                turnPrompts: mergedTurnPrompts,
                 ...(signal !== undefined ? { signal } : {}),
                 ...(typeof onPreview === 'function' ? { onPreview } : {}),
                 ...(dbAssist && typeof dbAssist === 'object' ? { dbAssist } : {}),

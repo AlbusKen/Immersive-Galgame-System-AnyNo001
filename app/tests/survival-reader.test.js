@@ -6,9 +6,13 @@ import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildIgsTextPayload } from '../src/scene/message-source.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import { composeSprite } from '../src/survival/sprite/composer.js';
+import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
+import { createNoTagSpeakerFallback } from '../src/survival/no-tag-speaker-fallback.js';
 import {
     stripThinkBlocksForReader,
     toCurrentReaderMessage,
+    toLogicalChatList,
     toLogicalMessageView,
 } from '../src/survival/logical-message-view.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
@@ -183,6 +187,117 @@ test('生存版阅读投影从首条 IGS 指令开始，保留两个场景之间
     assert.equal(payload.usedFallback, false);
     assert.equal(payload.sceneDirectives.length, 2);
     assert.deepEqual(payload.textSegments, ['我在断裂的路肩旁重新清点随身物品。', '我沿旧国道继续前行。', '我抵达加油站外围。']);
+});
+
+const inferSpeakers = createNoTagSpeakerFallback({
+    characters: { 白墨: {}, 小雪: {}, 苏青禾: {} },
+    characterAliases: { 白墨: ['老白'] },
+    leadName: '林野',
+});
+
+test('无标签只投影引号内对白：就近点名、前后相邻句、别名与第一人称', () => {
+    for (const [body, expected] of [
+        ['白墨看向小雪：「别动！」', '白墨看向小雪：[igs-char:小雪||别动！]'],
+        ['“我找小雪。”老白低声说。', '[igs-char:白墨||我找小雪。]老白低声说。'],
+        ['白墨点头。\n"知道了。"', '白墨点头。\n[igs-char:白墨||知道了。]'],
+        ['「起风了。」\n小雪抬头。', '[igs-char:小雪||起风了。]\n小雪抬头。'],
+        ['青禾说：“别跑。”', '青禾说：[igs-char:苏青禾||别跑。]'],
+        ['我对白墨说：“走吧。”', '我对白墨说：[igs-char:林野||走吧。]'],
+        ['「等等。」我喊住了小雪。', '[igs-char:林野||等等。]我喊住了小雪。'],
+        ['我守在门口。风停了。"走。"', '我守在门口。风停了。[igs-char:林野||走。]'],
+        ['我先走了。小雪对我说：“再见。”', '我先走了。小雪对我说：[igs-char:小雪||再见。]'],
+        ['白墨点头。天黑了。风停了。「我去找小雪。」', '白墨点头。天黑了。风停了。「我去找小雪。」'],
+        ['白墨说：“先走。”\n小雪摇头：「不。」', '白墨说：[igs-char:白墨||先走。]\n小雪摇头：[igs-char:小雪||不。]'],
+        ['白墨说：“走。”小雪说：“好。”', '白墨说：[igs-char:白墨||走。]小雪说：[igs-char:小雪||好。]'],
+        ['白墨低声说：“A|B”', '白墨低声说：“A|B”'],
+        ['路牌上写着“营地”。', '路牌上写着“营地”。'],
+    ]) {
+        const turn = { turnId: 't-1', ordinal: 1, body };
+        const view = toLogicalMessageView(turn, null, inferSpeakers);
+        assert.equal(view.text, expected, body);
+        assert.equal(view.visibleText, expected);
+        assert.equal(view.html, `<content>${expected}</content>`);
+        assert.equal(view.rawHtml, '');
+        assert.equal(view.body, body);
+        assert.equal(turn.body, body);
+    }
+});
+
+test('已有 IGS 指令不猜对白；当前正文覆盖只影响当前显示，历史和原文不含推断标签', () => {
+    for (const tag of ['[igs-scene:营地|清晨|阴]', '[igs-fx:风]', '[igs-char:白墨||好的。]', '【igs-thought：小雪｜平和｜嗯】']) {
+        const turn = { turnId: 't-1', ordinal: 1, body: `${tag}\n白墨说：“走吧。”` };
+        assert.deepEqual(toLogicalMessageView(turn, null, inferSpeakers), toLogicalMessageView(turn));
+    }
+    const body = '<think>[igs-scene:计划|白天|晴]</think><content>我说：「走。」[surv:time|+1段|出发]</content>';
+    const legacy = '[igs-char:白墨|平和|常服|你好。]';
+    const legacyView = toLogicalMessageView({ turnId: 't-1', ordinal: 1, body: legacy }, null, inferSpeakers);
+    assert.equal(legacyView.body, legacy);
+    assert.equal(legacyView.text, '[igs-char:白墨|平和|你好。]');
+    const currentBody = '小雪说：“等等。”';
+    const snap = { ok: true, turns: [{ turnId: 't-1', ordinal: 1, body }], currentBody };
+    const { message, messages } = toCurrentReaderMessage(snap, inferSpeakers);
+    assert.equal(message.text, '小雪说：[igs-char:小雪||等等。]');
+    assert.equal(message.body, currentBody);
+    assert.equal(messages[0].text, '我说：[igs-char:林野||走。]');
+    assert.equal(messages[0].body, body);
+    assert.equal(toLogicalChatList(snap).chat.at(-1).mes, body);
+    const seed = toCurrentReaderMessage({ ok: true, turns: [], currentBody }, inferSpeakers).message;
+    assert.equal(seed.rawHtml, message.text);
+    assert.equal(seed.body, currentBody);
+});
+
+test('生存版宿主按 lead 档案、幸存者和阅读器别名推断说话人，楼层和当前视图一致', async t => {
+    const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    const win = dom.window;
+    const input = formatTurnBlock({ batchId: 'b-speakers', ops: [{
+        v: 1, op: 'start', seed: 'speaker', scenario: 'shelter', difficulty: 'standard',
+        prologue: true, protagonist: { name: '林野', occupation: '退役工兵' },
+    }] }).block;
+    const tagged = '前言。\n[igs-scene:营地|清晨|阴]\n我说：“你好。”\n[surv:companion|陈默|机械师|灰发]';
+    const body = '「出发。」我说。\n陈默说：“好。”\n老白说："等等。"';
+    win.AutoCardUpdaterAPI = createFakeZeroLayerApi([
+        { turnId: 't-1', ordinal: 1, input, body: tagged },
+        { turnId: 't-2', parentTurnId: 't-1', ordinal: 2, input: '出发', body },
+    ]);
+    win.SillyTavern = { getContext: () => ({ chatId: 'chat-speakers', chat: [], name1: '酒馆用户名' }) };
+    win.localStorage.setItem('igs_bridge_config', JSON.stringify({ sceneAssets: {
+        characters: { 白墨: { 平和: 'https://example.org/b.png' } }, characterAliases: { 白墨: ['老白'] },
+    } }));
+    const prevResolver = globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__;
+    const prevAuto = globalThis.IGS_AUTO_BOOTSTRAP;
+    globalThis.IGS_AUTO_BOOTSTRAP = false;
+    const bundle = await import('../dist/igs-survival.bundle.js');
+    const igs = bundle.bootstrapIGS({
+        global: win, indexedDB: null, autoEnterSurvivalUi: false, autoAttachMagicWand: false,
+        survivalConfig: buildSampleSurvivalConfig(),
+        spriteCache: { get: async () => ({ url: 'https://example.org/composed.png', source: 'composed-cache' }) },
+    });
+    globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__ = win.__IGS_SURVIVAL_SPRITE_RESOLVE__;
+    t.after(async () => {
+        if (prevResolver === undefined) delete globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__;
+        else globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__ = prevResolver;
+        if (prevAuto === undefined) delete globalThis.IGS_AUTO_BOOTSTRAP;
+        else globalThis.IGS_AUTO_BOOTSTRAP = prevAuto;
+        await igs.shutdown();
+        win.close();
+    });
+    await igs.logicalSource.read();
+    const current = await igs.hostAdapter.getCurrentMessage();
+    assert.equal(current.body, body);
+    assert.equal(current.text, '[igs-char:林野||出发。]我说。\n陈默说：[igs-char:陈默||好。]\n老白说：[igs-char:白墨||等等。]');
+    assert.equal((await igs.hostAdapter.getMessageById(2)).text, current.text);
+    assert.equal(igs.messageHost.readFloor(1).text, tagged);
+    assert.equal(igs.messageHost.readFloor(2).text, current.text);
+    assert.equal(igs.logicalSource.getCached().turns[1].body, body);
+    assert.deepEqual(igs.messageHost.readPreviousAiTexts(3), [tagged, body]);
+    const lead = (await igs.replayCampWithDrafts()).preview.survivors.byId.lead;
+    const sprite = await igs.spriteProvider.resolveAsync('林野', '平和');
+    assert.deepEqual(sprite.recipe.picks, lead.recipe.picks);
+    assert.equal((await igs.openViewerFromMessage(2, 'pc', { skipTitle: true })).ok, true);
+    const { content } = igs.getState().igsUi.activeReader.snapshot;
+    assert.equal(content.speakerKey, '林野');
+    assert.equal(content.spriteCharacter, '林野');
+    assert.equal(content.spriteImage, sprite.url);
 });
 
 test('逻辑回合忽略起点前的闭标签，#0 开场仍保留指令前旁白', () => {

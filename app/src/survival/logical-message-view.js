@@ -1,7 +1,7 @@
 // 生存版逻辑消息视图：把零层逻辑回合（LogicalTurn）投影成 IGS 阅读器、标签扫描器与聊天列表消费的消息视图。
 // 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
 
-import { IGS_DIRECTIVE_START_RE } from '../scene/directive-tags.js';
+import { hasAnyIgsFormatTag, IGS_DIRECTIVE_START_RE } from '../scene/directive-tags.js';
 
 const THINK_BLOCK_RE = /<(?:think|thinking)\b[^>]*>[\s\S]*?<\/(?:think|thinking)\s*>/gi;
 const CONTENT_WRAPPER_RE = /<\/?(?:content|start)\b[^>]*>/gi;
@@ -28,16 +28,30 @@ export function stripThinkBlocksForReader(raw) {
     return stripDisplayTags(normalizeLegacyFourColIgsTags(source).replace(THINK_BLOCK_RE, '')) || source;
 }
 
-function logicalReaderFields(body) {
-    const source = body.replace(THINK_BLOCK_RE, '');
-    const start = Math.max(0, source.search(IGS_DIRECTIVE_START_RE));
-    const [range] = source.slice(start).split(/<\/content\s*>/i, 1);
-    const text = stripDisplayTags(range);
+function inferUntaggedText(text, inferSpeakers) {
+    // 也跳过阅读器能识别的非标准写法（如全角标签）。
+    return inferSpeakers && /[「“"]/.test(text) && !hasAnyIgsFormatTag(text) ? inferSpeakers(text) : text;
+}
+
+function logicalReaderFields(body, inferSpeakers) {
+    const source = normalizeLegacyFourColIgsTags(body).replace(THINK_BLOCK_RE, '');
+    const start = source.search(IGS_DIRECTIVE_START_RE);
+    const [range] = source.slice(Math.max(0, start)).split(/<\/content\s*>/i, 1);
+    const display = stripDisplayTags(range);
+    const text = start < 0 ? inferUntaggedText(display, inferSpeakers) : display;
     // getMessagePrimaryText 先读 rawHtml 再读 html；逻辑回合没有宿主 HTML，只给解析输入补壳。
     return { text, rawHtml: '', html: `<content>${text}</content>`, visibleText: text };
 }
 
-export function toLogicalMessageView(turn, fallbackOrdinal = null) {
+// 按楼层读取原本直接返回正文；没有推断出对白时不截掉前言、包装或结算标签。
+export function logicalFloorText(body, inferSpeakers) {
+    if (!inferSpeakers || !/[「“"]/.test(body)) return body;
+    const display = logicalReaderFields(body).text;
+    const text = inferUntaggedText(display, inferSpeakers);
+    return text === display ? body : text;
+}
+
+export function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers = null) {
     if (!turn || typeof turn !== 'object' || typeof turn.turnId !== 'string' || !turn.turnId.trim()) {
         return null;
     }
@@ -45,7 +59,7 @@ export function toLogicalMessageView(turn, fallbackOrdinal = null) {
     const ordinal = Number(rawOrdinal);
     if (!Number.isInteger(ordinal) || ordinal < 1) return null;
     const input = String(turn.input ?? '');
-    const body = normalizeLegacyFourColIgsTags(turn.body ?? '');
+    const body = String(turn.body ?? '');
     return Object.freeze({
         ordinal,
         turnId: turn.turnId,
@@ -54,7 +68,7 @@ export function toLogicalMessageView(turn, fallbackOrdinal = null) {
         body,
         // IGS 阅读器与消息源兼容字段
         id: ordinal,
-        ...logicalReaderFields(body),
+        ...logicalReaderFields(body, inferSpeakers),
         isUser: false,
         isSystem: false,
         isHidden: false,
@@ -68,13 +82,13 @@ export function toLogicalMessageView(turn, fallbackOrdinal = null) {
 }
 
 // 零层刚启用、0 个已发布回合时的开场白视图（ordinal = 0，turnId = null）
-export function toOpeningSeedView(snapshot) {
+export function toOpeningSeedView(snapshot, inferSpeakers = null) {
     if (!snapshot || snapshot.ok !== true) return null;
     const body = [snapshot.currentBody, snapshot.openingBody, snapshot.seedBody, snapshot.carrierBody]
         .map((v) => String(v ?? ''))
         .find((s) => s.trim().length > 0) || '';
     if (!body) return null;
-    const displayBody = stripThinkBlocksForReader(body);
+    const displayBody = inferUntaggedText(stripThinkBlocksForReader(body), inferSpeakers);
     return Object.freeze({
         ordinal: 0,
         turnId: null,
@@ -99,7 +113,7 @@ export function toOpeningSeedView(snapshot) {
 }
 
 // 把逻辑聊天源的 read() 结果投影成有序消息视图列表；失败态透传错误，绝不返回空数组。
-export function toLogicalTurnMessages(snapshot) {
+export function toLogicalTurnMessages(snapshot, inferSpeakers = null) {
     if (!snapshot || snapshot.ok !== true || !Array.isArray(snapshot.turns)) {
         return {
             ok: false,
@@ -112,7 +126,7 @@ export function toLogicalTurnMessages(snapshot) {
     const messages = [];
     for (let i = 0; i < snapshot.turns.length; i += 1) {
         const turn = snapshot.turns[i];
-        const view = toLogicalMessageView(turn, i + 1);
+        const view = toLogicalMessageView(turn, i + 1, inferSpeakers);
         if (!view) {
             return {
                 ok: false,
@@ -138,11 +152,11 @@ export function toLogicalTurnMessages(snapshot) {
 }
 
 // 阅读器当前显示回合视图：有已发布回合时以 currentBody 渲染末回合，0 回合时渲染开场白 seedBody。
-export function toCurrentReaderMessage(snapshot) {
-    const projected = toLogicalTurnMessages(snapshot);
+export function toCurrentReaderMessage(snapshot, inferSpeakers = null) {
+    const projected = toLogicalTurnMessages(snapshot, inferSpeakers);
     if (!projected.ok) return projected;
     if (projected.messages.length === 0) {
-        const seed = toOpeningSeedView(snapshot);
+        const seed = toOpeningSeedView(snapshot, inferSpeakers);
         return {
             ok: true,
             state: 'ready',
@@ -152,9 +166,9 @@ export function toCurrentReaderMessage(snapshot) {
     }
     const last = (projected.headTurnId && findLogicalTurnById(projected.messages, projected.headTurnId))
         || projected.messages[projected.messages.length - 1];
-    const currentBody = normalizeLegacyFourColIgsTags(projected.currentBody);
+    const currentBody = projected.currentBody;
     const message = currentBody && currentBody !== last.body
-        ? Object.freeze({ ...last, body: currentBody, ...logicalReaderFields(currentBody) })
+        ? Object.freeze({ ...last, body: currentBody, ...logicalReaderFields(currentBody, inferSpeakers) })
         : last;
     return {
         ok: true,

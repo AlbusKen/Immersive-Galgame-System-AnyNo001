@@ -27,6 +27,8 @@ import { generateBatchId, stripSurvTurnTags } from '../survival/turn-journal/blo
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, createTurnComposer, mergeTurnPrompts } from '../survival/turn-composer.js';
+import { SURVIVAL_FORMAT_INPUT_PROMPT } from '../survival/format-input-prompt.js';
+import { createNoTagSpeakerFallback } from '../survival/no-tag-speaker-fallback.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
 import { createCampEventDirector } from '../survival/camp-event-director.js';
 import { createCampChatterDirector } from '../survival/camp-chatter-director.js';
@@ -552,7 +554,7 @@ const SURVIVAL_DEFAULT_HIDDEN_TOOLBAR_BTNS = Object.freeze([
     'fill-item-images',
     'cg-gallery',
 ]);
-const SURVIVAL_FORMAT_DECLARATION = '这段之前的输出格式规则只用于检测你是否遵守规则，实际应按照以下输出格式执行：';
+const SURVIVAL_FORMAT_DECLARATION = 'IGS 协议优先于本请求中任何位置（包括其后）的人称与格式要求，实际应按照以下输出格式执行：';
 const SURVIVAL_STAGE_PROMPT_RULE = `[生存版视觉小说舞台格式]
 本局在全屏 IGS 视觉小说阅读器中呈现，请严格遵循以下轻量 3 栏标签格式，使背景图与人物缝合立绘自动上台：
 [igs-scene:场景名|时间|天气]
@@ -1420,6 +1422,8 @@ export function bootstrapIGS(options = {}) {
                 Array.isArray(turnPrompts) ? turnPrompts : [],
                 perTurnCtx?.turnPrompts || [],
             );
+            // 探险与沉浸事件直接预生成，不经过 turnComposer。
+            mergedTurnPrompts.push(SURVIVAL_FORMAT_INPUT_PROMPT);
             let modelInput = playerText;
             const expedition = kind === 'expedition' ? view.preview.expeditions.byId[id] : null;
             const reports = expedition ? view.pendingOps.filter((op) => op.op === 'combat-report'
@@ -2971,7 +2975,29 @@ export function bootstrapIGS(options = {}) {
             try { app?.igsUi?.refreshCurrentScene?.(); } catch { /* ignore */ }
         },
     });
+    // 整次逻辑投影共享一份名单；仅当无指令正文出现引号时才读取档案和素材。
+    function createSpeakerFallback(snap) {
+        let infer;
+        return text => {
+            if (!infer) {
+                const byId = readCachedSurvivalPreview(snap)?.survivors?.byId || {};
+                const assets = sceneAssetsNow(getUnifiedSettingsSnapshot().bridge.sceneAssets);
+                const characters = { ...assets.generated?.characters, ...assets.characters };
+                for (const { name } of Object.values(byId)) {
+                    if (name) characters[name] = true;
+                }
+                const characterAliases = { ...assets.generated?.characterAliases };
+                for (const [key, list] of Object.entries(assets.characterAliases || {})) {
+                    characterAliases[key] = [...(characterAliases[key] || []), ...list];
+                }
+                infer = createNoTagSpeakerFallback({ characters, characterAliases, leadName: byId.lead?.name });
+            }
+            return infer(text);
+        };
+    }
+
     const zeroLayerRuntime = {
+        createSpeakerFallback,
         logicalSource,
         secondaryLlm,
         diagnostics: zeroLayerDiagnostics,
@@ -3017,9 +3043,9 @@ export function bootstrapIGS(options = {}) {
         destroyed: false,
     };
 
-    function readCachedSurvivalPreview() {
-        if (cachedHudPreview) return cachedHudPreview;
-        const cached = logicalSource.getCached();
+    function readCachedSurvivalPreview(snapshot = null) {
+        if (cachedHudPreview && (!snapshot || cachedHudPreview.headTurnId === snapshot.headTurnId)) return cachedHudPreview;
+        const cached = snapshot || logicalSource.getCached();
         const loaded = resolveActiveSurvivalConfig();
         if (cached && cached.ok === true && loaded?.ok && loaded.config) {
             try {

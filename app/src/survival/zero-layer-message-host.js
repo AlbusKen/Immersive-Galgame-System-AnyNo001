@@ -6,7 +6,7 @@
 
 import { createIllustrationMessageHost } from '../host/illustration-message-host.js';
 import { getZeroLayerRuntime, zeroLayerWriteForbidden } from './zero-layer-guard.js';
-import { toOpeningSeedView } from './logical-message-view.js';
+import { logicalFloorText, toOpeningSeedView } from './logical-message-view.js';
 
 export function createZeroLayerMessageHost(globalObject = globalThis, options = {}) {
     const base = createIllustrationMessageHost(globalObject, options);
@@ -20,6 +20,7 @@ export function createZeroLayerMessageHost(globalObject = globalThis, options = 
         const snap = source && typeof source.getCached === 'function' ? source.getCached() : null;
         if (!snap || snap.ok !== true) return null;
 
+        const inferSpeakers = (options.createSpeakerFallback || getRuntime()?.createSpeakerFallback)?.(snap);
         const chatId = base.getChatId();
         const turns = Array.isArray(snap.turns) ? snap.turns : [];
         if (turns.length === 0) {
@@ -35,7 +36,7 @@ export function createZeroLayerMessageHost(globalObject = globalThis, options = 
                 isAi: true,
                 isLatest: true,
                 isLogical: true,
-                text: seed.body,
+                text: logicalFloorText(seed.body, inferSpeakers),
             };
         }
 
@@ -53,7 +54,7 @@ export function createZeroLayerMessageHost(globalObject = globalThis, options = 
             isAi: true,
             isLatest: matched.turnId === latest.turnId,
             isLogical: true,
-            text: matched.body,
+            text: logicalFloorText(matched.body, inferSpeakers),
         };
     }
 

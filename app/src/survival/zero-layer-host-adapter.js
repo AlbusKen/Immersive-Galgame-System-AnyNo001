@@ -83,6 +83,7 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
     const getSecondaryLlm = () => deps.secondaryLlm || getRuntime()?.secondaryLlm || null;
     const getDiagnostics = () => deps.diagnostics || getRuntime()?.diagnostics || null;
     const getSubmitHandler = () => submitTurnHandler || getRuntime()?.submitTurnHandler || null;
+    const speakerFallback = snap => (deps.createSpeakerFallback || getRuntime()?.createSpeakerFallback)?.(snap);
 
     async function readSnapshot({ force = false } = {}) {
         const source = getLogicalSource();
@@ -119,12 +120,13 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
 
     async function readProjectedViews() {
         const snap = await readSnapshot();
-        const projected = toLogicalTurnMessages(snap);
+        const inferSpeakers = speakerFallback(snap);
+        const projected = toLogicalTurnMessages(snap, inferSpeakers);
         if (!projected.ok) return { ok: false, snapshot: snap, projected, views: [] };
         if (projected.messages.length > 0) {
             return { ok: true, snapshot: snap, projected, views: projected.messages };
         }
-        const seed = toOpeningSeedView(snap);
+        const seed = toOpeningSeedView(snap, inferSpeakers);
         return { ok: true, snapshot: snap, projected, views: seed ? [seed] : [] };
     }
 
@@ -147,18 +149,19 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
 
         async getCurrentMessage() {
             const snap = await readSnapshot();
-            const current = toCurrentReaderMessage(snap);
+            const current = toCurrentReaderMessage(snap, speakerFallback(snap));
             if (current.ok && current.message) return current.message;
             // 若当前读取失败或开场白暂未同步，强制重读一次并按投影列表回退最新逻辑楼层，避免误报 no-message
             const refreshed = await readSnapshot({ force: true });
-            const retryCurrent = toCurrentReaderMessage(refreshed);
+            const inferSpeakers = speakerFallback(refreshed);
+            const retryCurrent = toCurrentReaderMessage(refreshed, inferSpeakers);
             if (retryCurrent.ok && retryCurrent.message) return retryCurrent.message;
-            const projected = toLogicalTurnMessages(refreshed);
+            const projected = toLogicalTurnMessages(refreshed, inferSpeakers);
             if (projected.ok) {
                 if (projected.messages.length > 0) {
                     return projected.messages[projected.messages.length - 1];
                 }
-                return toOpeningSeedView(refreshed);
+                return toOpeningSeedView(refreshed, inferSpeakers);
             }
             return null;
         },

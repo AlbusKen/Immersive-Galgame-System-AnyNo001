@@ -381,6 +381,9 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         assert.ok(procBar, 'HUD status bar shows processing state');
         assert.match(procBar.textContent, /主角正在进行：摸近盘问/);
         assert.equal(api.concurrentCalls.length, 2, 'advance triggers background segment 2 generation');
+        const segmentPrompts = api.concurrentCalls[1].opts.turnPrompts;
+        assert.deepEqual(segmentPrompts.filter(p => p.position === 'input').map(p => p.id), ['igs-survival-format-input']);
+        assert.ok(segmentPrompts.some(p => p.id === 'igs-survival-event-segment-guide' && p.position === 'system'));
 
         // 2. 第 2 段生成完成（仍含选项） -> 地图与 HUD 显示「继续观看」
         api.concurrentCalls[1].resolve([

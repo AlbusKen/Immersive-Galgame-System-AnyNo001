@@ -4,6 +4,9 @@ import { carriesAcrossScene, sceneCarryOf, narrationCastLeft } from '../src/scen
 import { createNarrationNamer } from '../src/scene/narration-focus.js';
 import { pickCastMembers } from '../src/scene/stage-cast.js';
 import { extractSceneDirectives } from '../src/scene/scene-directives.js';
+import { buildIgsTextPayload } from '../src/scene/message-source.js';
+import { toLogicalMessageView } from '../src/survival/logical-message-view.js';
+import { createNoTagSpeakerFallback } from '../src/survival/no-tag-speaker-fallback.js';
 import { prepareReaderFloor } from '../src/visual/igs-ui/reader-floor-plan.js';
 import { prepareReaderFloorAssets } from '../src/visual/igs-ui/reader-floor-assets.js';
 
@@ -49,6 +52,24 @@ const ASSETS = {
     characterDna: { 白墨: { triggerWords: '1boy' } },
     generated: { characters: { 严尚义: { 平和: 'g1', 愤怒: 'g2' } }, characterAliases: { 严尚义: ['尚义嬷嬷'] } },
 };
+
+test('生存版无指令正文经投影和真实分页后保留旁白，并让点名角色与主角上台', () => {
+    const body = '白墨低声说：“这里有人。”\n我对小雪说：「走吧。」';
+    const infer = createNoTagSpeakerFallback({ characters: ASSETS.characters, leadName: '林远' });
+    const message = toLogicalMessageView({ ordinal: 1, turnId: 't1', body }, null, infer);
+    const extracted = buildIgsTextPayload(message, { sceneAssets: ASSETS });
+    const { pages } = prepareReaderFloor({
+        text: extracted.textSegments.join('\n'), segments: extracted.textSegments, extracted,
+        payload: { raw: message.html }, scene: { speaker: '' }, userName: '林远',
+        readerSettings: { _sceneAssets: ASSETS, stageCast: { enabled: true } },
+    });
+    assert.deepEqual(pages.map(p => p.textType), ['narration', 'dialogue', 'narration', 'dialogue']);
+    assert.deepEqual(pages.filter(p => p.textType === 'dialogue').map(p => [p.bubbleSpeaker, p.spriteChar, p.segmentBody]), [
+        ['白墨', '白墨', '这里有人。'],
+        ['林远', '林远', '走吧。'],
+    ]);
+    assert.equal(message.body, body);
+});
 
 function floorOf(lines, { assets = ASSETS, userName = '林远', recentCast = null, stageCast } = {}) {
     const raw = [], segments = [];

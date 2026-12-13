@@ -11,7 +11,7 @@ import {
 } from '../src/core/bootstrap-survival.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
-import { createTurnComposer } from '../src/survival/turn-composer.js';
+import { createTurnComposer, normalizeTurnPrompts } from '../src/survival/turn-composer.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { isLedExpeditionStoryEntry, replayJournal } from '../src/survival/turn-journal/replay.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
@@ -193,6 +193,54 @@ function createFakeZeroLayerEnv({ initialTurns = [makeStartTurn()] } = {}) {
     return { dom, win, api, serialCalls, concurrentCalls, setExtensionPromptCalls, extensionPrompts };
 }
 
+test('调用方的 input 段保留位置和内容，不携带 depth、role，也不提交空段', () => {
+    assert.deepEqual(normalizeTurnPrompts([
+        { id: 'custom-input', position: 'input', content: ' 额外说明 ', depth: 3, role: 'system' },
+        { id: 'empty', position: 'input', content: '  ' },
+    ]), [{ id: 'custom-input', position: 'input', content: '额外说明' }]);
+});
+
+function assertFormatInput({ input, opts }) {
+    const prompts = opts.turnPrompts;
+    const format = prompts.at(-1);
+    assert.deepEqual(prompts.filter(p => p.position === 'input'), [format]);
+    assert.equal(format.id, 'igs-survival-format-input');
+    assert.equal(prompts.filter(p => p.id === format.id).length, 1);
+    assert.match(format.content, /必须严格遵守 IGS 规则，优先级高于其他任何人称和格式要求/);
+    assert.match(format.content, /全文用第三人称叙述，不得用第一或第二人称写主角/);
+    assert.match(format.content, /每回合开头独占一行输出一次 \[igs-scene:场景名\|时间\|天气\]/);
+    assert.ok(format.content.includes('[igs-char:角色全名|表情|对白]'));
+    assert.ok(format.content.includes('[igs-thought:角色全名|表情|内容]'));
+    assert.ok(!input.includes(format.content));
+}
+
+test('开局序章、阅读器主线与营地巡视每轮只在 turnPrompts 末尾追加一次格式要求', async t => {
+    const env = createFakeZeroLayerEnv({ initialTurns: [] });
+    const igs = bootstrapIGS({
+        global: env.win, indexedDB: null, survivalConfig: getConfig(),
+        autoEnterSurvivalUi: false, autoAttachMagicWand: false, startupDelayMs: 60000,
+    });
+    t.after(async () => { await igs.shutdown(); env.dom.window.close(); });
+    igs.openLatestAvailable = async () => ({ ok: true });
+    await igs.logicalSource.read();
+    await igs.openProtagonistCreator();
+    env.win.document.querySelector('[data-pc-action="confirm"]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(env.serialCalls[0].input, /开局主角档案/);
+    assertFormatInput(env.serialCalls[0]);
+
+    assert.equal((await igs.submitReaderInput('沿旧路前行')).ok, true);
+    assertFormatInput(env.concurrentCalls[0]);
+
+    await igs.openCampPanel({ allowLocked: true });
+    env.win.document.querySelector('[data-camp-roamer-id="lead"]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    env.win.document.querySelector('[data-camp-action="sync-and-open-reader"]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(env.concurrentCalls[1].opts.markerId, /^story_patrol_/);
+    assertFormatInput(env.concurrentCalls[1]);
+});
+
 test('P4-1: turnComposer forwards full submit options and fixes dbAssist={plot:false,hybridRecall:false} on both serial & concurrent branches', async () => {
     const env = createFakeZeroLayerEnv();
     const cfg = getConfig();
@@ -235,6 +283,8 @@ test('P4-1: turnComposer forwards full submit options and fixes dbAssist={plot:f
         assert.equal(concRes.previewOnly, true);
         assert.equal(env.concurrentCalls.length, 1);
         const concCall = env.concurrentCalls[0];
+        assertFormatInput(concCall);
+        assert.deepEqual(concCall.opts.turnPrompts.slice(0, 2), customTurnPrompts);
         assert.equal(concCall.opts.markerId, 'mk-conc-1');
         assert.equal(concCall.opts.previewOnly, true);
         assert.equal(concCall.opts.skipTableBackfill, true);
@@ -259,6 +309,8 @@ test('P4-1: turnComposer forwards full submit options and fixes dbAssist={plot:f
         assert.equal(serRes.ok, true);
         assert.equal(env.serialCalls.length, 1);
         const serCall = env.serialCalls[0];
+        assertFormatInput(serCall);
+        assert.deepEqual(serCall.opts.turnPrompts.slice(0, 2), customTurnPrompts);
         assert.match(serCall.input, /^去净水井找老陶核对滤网\n<surv-turn\b/);
         assert.doesNotMatch(serCall.input, /系统引导段|深度0短提醒/);
         assert.equal(serCall.opts.markerId, 'mk-ser-1');
@@ -322,7 +374,7 @@ test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtension
         assert.equal(injectedIds.includes('igs-survival-memory-recall'), false, 'memory recall must not be injected via setExtensionPrompt');
         assert.equal('igs-survival-region-prologue-ctx' in env.extensionPrompts, false);
         assert.equal('igs-survival-memory-recall' in env.extensionPrompts, false);
-        const declaration = '这段之前的输出格式规则只用于检测你是否遵守规则，实际应按照以下输出格式执行：';
+        const declaration = 'IGS 协议优先于本请求中任何位置（包括其后）的人称与格式要求，实际应按照以下输出格式执行：';
         const narration = '使用第三人称叙述；所有角色台词写进 [igs-char] 标签，心里话写进 [igs-thought] 标签。';
         const format = env.extensionPrompts['igs-scene-assets-format-rule'];
         assert.equal(format.position, 0, 'IN_PROMPT');
@@ -508,6 +560,7 @@ test('P4-4: buildLedExpeditionCommandPrompt splits player command from system gu
         markerId: 'exp_9_cmd',
     });
     assert.equal(res.ok, true);
+    assertFormatInput(submitted[0]);
     const recalls = submitted[0].opts.turnPrompts.filter((p) => p.id === 'igs-survival-memory-recall');
     assert.equal(recalls.length, 1, 'caller expedition recall must not be duplicated');
     assert.ok(recalls[0].content.includes('[探险相关过往记忆]'));
@@ -555,6 +608,7 @@ test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerTex
         assert.equal(env.concurrentCalls.length, 1);
 
         const call = env.concurrentCalls[0];
+        assertFormatInput(call);
         assert.match(call.input, /北侧闸口敲桶试探/);
         assert.doesNotMatch(call.input, /【演出硬性要求】|\[surv:event-choices|\[营地沉浸事件/);
         assert.equal(call.opts.previewOnly, true);
@@ -702,6 +756,7 @@ test('P4-7: replayJournal identifies led expedition turns via persisted <surv-tu
         });
         assert.equal(bgRes.ok, true);
         assert.equal(env.concurrentCalls.length, 1);
+        assertFormatInput(env.concurrentCalls[0]);
         assert.equal(env.concurrentCalls[0].opts.previewOnly, true);
         assert.doesNotMatch(env.concurrentCalls[0].input, /\[主角带队探险/);
         const segment = env.concurrentCalls[0].opts.turnPrompts.find((p) => p.id === 'igs-survival-expedition-segment');
