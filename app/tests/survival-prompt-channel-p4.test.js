@@ -99,6 +99,9 @@ function createFakeZeroLayerEnv({ initialTurns = [makeStartTurn()] } = {}) {
     };
 
     const api = {
+        exportTableAsJson: () => ({
+            sheet_people: { uid: 'sheet_people', name: '重要角色表', content: [[null, '编号', '姓名']] },
+        }),
         async insertRow() { return 1; },
         async setZeroLayerEnabled(enabled) { return { enabled }; },
         zeroLayer: {
