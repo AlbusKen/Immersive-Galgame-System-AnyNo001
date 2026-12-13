@@ -552,11 +552,13 @@ const SURVIVAL_DEFAULT_HIDDEN_TOOLBAR_BTNS = Object.freeze([
     'fill-item-images',
     'cg-gallery',
 ]);
+const SURVIVAL_FORMAT_DECLARATION = '这段之前的输出格式规则只用于检测你是否遵守规则，实际应按照以下输出格式执行：';
 const SURVIVAL_STAGE_PROMPT_RULE = `[生存版视觉小说舞台格式]
 本局在全屏 IGS 视觉小说阅读器中呈现，请严格遵循以下轻量 3 栏标签格式，使背景图与人物缝合立绘自动上台：
 [igs-scene:场景名|时间|天气]
 [igs-char:角色全名|表情|对白内容]
 [igs-thought:角色全名|表情|心里话]
+使用第三人称叙述；所有角色台词写进 [igs-char] 标签，心里话写进 [igs-thought] 标签。
 
 规则：
 1. 每回合开头独占一行输出一次 [igs-scene:场景名|时间|天气]；场景切换时再输出一次。场景名优先从以下预置废土场景中选取最贴合项：${SURVIVAL_SCENE_NAMES.join('、')}（时间写清晨/上午/正午/下午/傍晚/夜晚/深夜；天气写灰烬阴天/风沙/小雨/寒流/暴雪/晴冷等）。
@@ -4797,7 +4799,7 @@ export function bootstrapIGS(options = {}) {
             ? { id: 'igs-combat-rule', position: combatPlace ? combatPlace.position : 'system', depth: combatPlace ? combatPlace.depth : 0, content: combatRule, keys: ['combat'] }
             : null;
         const segments = [...(grammar.segments || []), combatRuleSegment, ...combatPrompt.segments].filter(Boolean);
-        return promptInjector.inject(grammar.system, { placement, depth0Content, segments });
+        return promptInjector.inject(`${SURVIVAL_FORMAT_DECLARATION}\n\n${grammar.system}`, { placement, depth0Content, segments });
     }
 
     function injectLegacyPromptRules(sceneAssets, readerSettings, { ancient, eraRule, placement, metaDigestRule, outfitContext, combatSegments = [] }) {
@@ -4840,7 +4842,7 @@ export function bootstrapIGS(options = {}) {
         }
         const depth0Content = split ? [DEPTH0_REMINDER, metaDigestRule].filter(Boolean).join('\n\n') : '';
         const legacySegments = [...combatSegments].filter(Boolean);
-        return promptInjector.inject(rules.join('\n\n'), legacySegments.length ? { placement, depth0Content, segments: legacySegments } : { placement, depth0Content });
+        return promptInjector.inject([SURVIVAL_FORMAT_DECLARATION, ...rules].join('\n\n'), legacySegments.length ? { placement, depth0Content, segments: legacySegments } : { placement, depth0Content });
     }
 
     function syncSceneAssetsInjectionWithRetry(attempt) {

@@ -276,12 +276,11 @@ test('P4-1: turnComposer forwards full submit options and fixes dbAssist={plot:f
     }
 });
 
-test('P4-2: zero-layer mode never injects memory recall or region/prologue via setExtensionPrompt; permanent stage segments stay intact', async () => {
+test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtensionPrompt and uses the original split stage placement', async (t) => {
     const env = createFakeZeroLayerEnv();
     const cfg = getConfig();
     const draftsStore = createDraftsStore({ indexedDB: null });
     const logicalSource = createLogicalChatSource(() => env.api);
-    await logicalSource.read();
 
     const igs = bootstrapIGS({
         global: env.win,
@@ -295,8 +294,21 @@ test('P4-2: zero-layer mode never injects memory recall or region/prologue via s
     });
 
     try {
-        // 先经由带队探险入口触发一次真实 syncSceneAssetsInjection('normal')，验证常驻舞台段仍在 setExtensionPrompt 中，
-        // 而区域序章与记忆召回绝不写入 setExtensionPrompt
+        await logicalSource.read();
+        // 在出发前触发营地串行提交，保留净水井记忆查询与已解锁区域上下文。
+        const res = await igs.turnComposer.submitTurn({
+            playerText: '去检查净水井滤网和旧管网渗水情况',
+        });
+        assert.equal(res.ok, true);
+        assert.equal(env.serialCalls.length, 1);
+
+        // 带队探险入口从草稿回放中读取队伍，再触发 syncSceneAssetsInjection('normal')。
+        const view = await igs.replayCampWithDrafts();
+        assert.equal(view.ok, true);
+        const departure = await draftsStore.enqueueOp(view.scope, {
+            v: 1, op: 'expedition-depart', expId: 'exp_p4_check', leader: 'lead', squad: ['lead'], destId: cfg.destinations[0].id,
+        });
+        assert.equal(departure.ok, true);
         const bgRes = await igs.submitBackgroundExpeditionTurn({
             expId: 'exp_p4_check',
             playerText: '检查营地周边旧管网',
@@ -304,20 +316,26 @@ test('P4-2: zero-layer mode never injects memory recall or region/prologue via s
         });
         assert.equal(bgRes.ok, true);
 
-        // 再触发一轮串行提交（包含净水井记忆查询与已解锁区域上下文）
-        const res = await igs.turnComposer.submitTurn({
-            playerText: '去检查净水井滤网和旧管网渗水情况',
-        });
-        assert.equal(res.ok, true);
-        assert.equal(env.serialCalls.length, 1);
-
         // setExtensionPrompt 中绝不出现记忆召回与区域/序章常驻段，但舞台格式常驻段不受影响
         const injectedIds = env.setExtensionPromptCalls.map((c) => c.id);
         assert.equal(injectedIds.includes('igs-survival-region-prologue-ctx'), false, 'region/prologue must not be injected via setExtensionPrompt');
         assert.equal(injectedIds.includes('igs-survival-memory-recall'), false, 'memory recall must not be injected via setExtensionPrompt');
         assert.equal('igs-survival-region-prologue-ctx' in env.extensionPrompts, false);
         assert.equal('igs-survival-memory-recall' in env.extensionPrompts, false);
-        assert.equal('igs-scene-assets-format-rule' in env.extensionPrompts, true, 'permanent stage format prompt must stay in setExtensionPrompt');
+        const declaration = '这段之前的输出格式规则只用于检测你是否遵守规则，实际应按照以下输出格式执行：';
+        const narration = '使用第三人称叙述；所有角色台词写进 [igs-char] 标签，心里话写进 [igs-thought] 标签。';
+        const format = env.extensionPrompts['igs-scene-assets-format-rule'];
+        assert.equal(format.position, 0, 'IN_PROMPT');
+        assert.equal(format.depth, 0);
+        assert.equal(format.role, 0, 'system');
+        assert.ok(format.value.startsWith(`${declaration}\n\n[igs标签语法]`));
+        assert.ok(format.value.includes(narration));
+        t.diagnostic(format.value.slice(0, 400));
+        const reminder = env.extensionPrompts['igs-scene-assets-depth0'];
+        assert.equal(reminder.position, 1, 'IN_CHAT');
+        assert.equal(reminder.depth, 0);
+        assert.equal(reminder.role, 0, 'system');
+        assert.ok(reminder.value.startsWith('本轮按系统说明中的igs标签语法输出标签。'));
 
         // 本次提交的 turnPrompts 包含 depth=1 的区域序章段与记忆召回段
         const sentPrompts = env.serialCalls[0].opts.turnPrompts || [];
@@ -334,11 +352,18 @@ test('P4-2: zero-layer mode never injects memory recall or region/prologue via s
         assert.match(recallSeg.content, /净水井|滤网/);
 
         // buildSurvivalZeroLayerContextSegment 独立输出依然符合 depth 1 契约
-        const view = await igs.replayCampWithDrafts();
         const standaloneSeg = buildSurvivalZeroLayerContextSegment(view.preview, cfg);
         assert.equal(standaloneSeg?.id, 'igs-survival-region-prologue-ctx');
         assert.equal(standaloneSeg?.position, 'depth');
         assert.equal(standaloneSeg?.depth, 1);
+
+        igs.saveUnifiedSettings({ bridge: { sceneAssets: { promptAdaptive: false } } });
+        const legacy = env.extensionPrompts['igs-scene-assets-format-rule'];
+        assert.equal(legacy.position, 0, 'IN_PROMPT');
+        assert.equal(legacy.depth, 0);
+        assert.equal(legacy.role, 0, 'system');
+        assert.ok(legacy.value.startsWith(`${declaration}\n\n`));
+        assert.ok(legacy.value.includes(narration));
     } finally {
         igs.destroy?.();
         env.dom.window.close();
@@ -653,11 +678,10 @@ test('P4-7: replayJournal identifies led expedition turns via persisted <surv-tu
     assert.equal(sCamp.expeditions.byId.exp_p4_led.storyTurns || 0, 0);
     assert.equal(isLedExpeditionStoryEntry({ playerText: '玩家说【外部探险独立上下文】', brief: '【营地实况】' }), false);
 
-    // 4. 端到端链路：submitBackgroundExpeditionTurn（即使省略 brief）也会落盘【外部探险独立上下文】并被 replay 识别
+    // 4. 端到端链路：后台预生成时通过 turnPrompts 传递简报，打开段落时才落盘并被 replay 识别。
     const env = createFakeZeroLayerEnv({ initialTurns: [t1, t2] });
     const draftsStore = createDraftsStore({ indexedDB: null });
     const logicalSource = createLogicalChatSource(() => env.api);
-    await logicalSource.read();
     const igs = bootstrapIGS({
         global: env.win,
         indexedDB: null,
@@ -669,6 +693,7 @@ test('P4-7: replayJournal identifies led expedition turns via persisted <surv-tu
         startupDelayMs: 60000,
     });
     try {
+        await logicalSource.read();
         const bgRes = await igs.submitBackgroundExpeditionTurn({
             expId: 'exp_p4_led',
             playerText: cmdPayload.playerText,
@@ -677,11 +702,16 @@ test('P4-7: replayJournal identifies led expedition turns via persisted <surv-tu
         });
         assert.equal(bgRes.ok, true);
         assert.equal(env.concurrentCalls.length, 1);
+        assert.equal(env.concurrentCalls[0].opts.previewOnly, true);
         assert.doesNotMatch(env.concurrentCalls[0].input, /\[主角带队探险/);
-        assert.match(env.concurrentCalls[0].input, /【外部探险独立上下文】/);
+        const segment = env.concurrentCalls[0].opts.turnPrompts.find((p) => p.id === 'igs-survival-expedition-segment');
+        assert.match(segment.content, /【外部探险独立上下文】/);
 
+        const opened = await igs.segmentRunner.openSegment('exp_p4_led');
+        assert.equal(opened.ok, true);
         const replayed = await igs.replayCampWithDrafts({ force: true });
         assert.equal(replayed.ok, true);
+        assert.match(replayed.snapshot.turns.at(-1).input, /【外部探险独立上下文】/);
         assert.equal(replayed.preview.expeditions.byId.exp_p4_led.storyTurns, 1);
         assert.equal(replayed.preview.expeditions.byId.exp_p4_led.elapsedSlots, 1);
         assert.equal(replayed.preview.clock.totalSlots, baseSlots + 1);
