@@ -154,21 +154,56 @@ export const WASTELAND_CONCEPT_SLOTS = Object.freeze([
 ]);
 
 const WASTELAND_SLOT_IDS = WASTELAND_CONCEPT_SLOTS.map((slot) => slot.id);
+const WASTELAND_SLOT_TOKENS = WASTELAND_SLOT_IDS.map((id) => `__slot:${id}`);
 const WASTELAND_SLOT_PREFIX_INDEX = new Map();
+let WASTELAND_SLOT_KW_COUNT = 0;
 for (let slotIdx = 0; slotIdx < WASTELAND_CONCEPT_SLOTS.length; slotIdx += 1) {
     const seenKw = new Set();
     for (const rawKw of WASTELAND_CONCEPT_SLOTS[slotIdx].terms) {
         const kw = String(rawKw || '').toLowerCase();
         if (kw.length < 2 || seenKw.has(kw)) continue;
         seenKw.add(kw);
-        const prefix = kw.slice(0, 2);
-        let bucket = WASTELAND_SLOT_PREFIX_INDEX.get(prefix);
+        const prefixKey = (kw.charCodeAt(0) << 16) | kw.charCodeAt(1);
+        let bucket = WASTELAND_SLOT_PREFIX_INDEX.get(prefixKey);
         if (!bucket) {
             bucket = [];
-            WASTELAND_SLOT_PREFIX_INDEX.set(prefix, bucket);
+            WASTELAND_SLOT_PREFIX_INDEX.set(prefixKey, bucket);
         }
-        bucket.push({ slotIdx, kw });
+        bucket.push({ slotIdx, kw, kwId: WASTELAND_SLOT_KW_COUNT });
+        WASTELAND_SLOT_KW_COUNT += 1;
     }
+}
+
+const _slotHitsBuf = new Uint8Array(WASTELAND_SLOT_IDS.length);
+const _slotKwEpochBuf = new Uint32Array(Math.max(1, WASTELAND_SLOT_KW_COUNT));
+let _slotScanEpoch = 0;
+const TOKEN_SEGMENT_RE = /[a-z0-9_-]{2,}|[\u3400-\u9fff]+/g;
+
+function compileEntityIndex(entityTerms) {
+    const entries = [];
+    const prefixMap = new Map();
+    if (Array.isArray(entityTerms)) {
+        for (let i = 0; i < entityTerms.length; i += 1) {
+            const term = entityTerms[i];
+            if (!term || term.length < 2) continue;
+            const key = term.toLowerCase();
+            const entryIdx = entries.length;
+            entries.push({ term, key, entToken: `ent:${key}` });
+            const prefixKey = (key.charCodeAt(0) << 16) | key.charCodeAt(1);
+            let bucket = prefixMap.get(prefixKey);
+            if (!bucket) {
+                bucket = [];
+                prefixMap.set(prefixKey, bucket);
+            }
+            bucket.push(entryIdx);
+        }
+    }
+    return {
+        entries,
+        prefixMap,
+        seenEpochBuf: new Uint32Array(Math.max(1, entries.length)),
+        epoch: 0,
+    };
 }
 
 // 高频虚词/泛化词过滤（不参与 BM25 2-gram 匹配，避免假阳性）
@@ -317,88 +352,143 @@ export function extractGameEntityTerms({ state = null, config = null, extraNames
 }
 
 // 文本分词：精确动态实体 + 去停用词中文 2/3-gram（无单字噪声）+ 英文数字 + 废土语义槽
-export function tokenizeMemoryText(text, entityTerms = []) {
+export function tokenizeMemoryText(text, entityTerms = [], compiledEntityIndex = null) {
     const raw = String(text || '').trim();
     if (!raw) return { tokens: [], entities: [], slots: [] };
 
     const lower = raw.toLowerCase();
+    const len = lower.length;
     const tokens = [];
     const matchedEntities = [];
     const matchedSlots = [];
 
-    // 1. 动态游戏实体精确匹配（产出高权 ent:xxx 及原词）
-    const seenEnt = new Set();
-    for (const term of entityTerms) {
-        if (!term || term.length < 2) continue;
-        if (raw.includes(term) || lower.includes(term.toLowerCase())) {
-            const key = term.toLowerCase();
-            if (!seenEnt.has(key)) {
-                seenEnt.add(key);
-                matchedEntities.push(term);
-            }
-            tokens.push(`ent:${key}`);
-            tokens.push(key);
+    // 1 + 2. 单次 O(L) 2-char 整型前缀扫描，同时完成动态实体匹配（若提供预编译索引）与 22 语义概念槽匹配
+    _slotScanEpoch += 1;
+    if (_slotScanEpoch >= 0x7fffffff) {
+        _slotKwEpochBuf.fill(0);
+        _slotScanEpoch = 1;
+    }
+    const slotEpoch = _slotScanEpoch;
+    _slotHitsBuf.fill(0);
+
+    const useEntityIndex = compiledEntityIndex && compiledEntityIndex.entries.length > 0;
+    let entMatchedIndices = null;
+    let entEpoch = 0;
+    if (useEntityIndex) {
+        compiledEntityIndex.epoch += 1;
+        if (compiledEntityIndex.epoch >= 0x7fffffff) {
+            compiledEntityIndex.seenEpochBuf.fill(0);
+            compiledEntityIndex.epoch = 1;
         }
+        entEpoch = compiledEntityIndex.epoch;
     }
 
-    // 2. 废土语义概念槽映射（O(L) 2-char 前缀索引，与全量扫描语义等价且保持 22 槽高吞吐）
-    const slotHits = new Uint8Array(WASTELAND_SLOT_IDS.length);
-    const seenSlotKw = new Set();
-    for (let i = 0; i <= lower.length - 2; i += 1) {
-        const bucket = WASTELAND_SLOT_PREFIX_INDEX.get(lower.slice(i, i + 2));
-        if (!bucket) continue;
-        for (let b = 0; b < bucket.length; b += 1) {
-            const { slotIdx, kw } = bucket[b];
-            if (slotHits[slotIdx] >= 2) continue;
-            if (kw.length === 2 || lower.startsWith(kw, i)) {
-                const pairKey = `${slotIdx}:${kw}`;
-                if (!seenSlotKw.has(pairKey)) {
-                    seenSlotKw.add(pairKey);
-                    slotHits[slotIdx] += 1;
+    if (len >= 2) {
+        const entPrefixMap = useEntityIndex ? compiledEntityIndex.prefixMap : null;
+        const entEntries = useEntityIndex ? compiledEntityIndex.entries : null;
+        const entEpochBuf = useEntityIndex ? compiledEntityIndex.seenEpochBuf : null;
+
+        for (let i = 0; i <= len - 2; i += 1) {
+            const pairKey = (lower.charCodeAt(i) << 16) | lower.charCodeAt(i + 1);
+
+            if (entPrefixMap) {
+                const eBucket = entPrefixMap.get(pairKey);
+                if (eBucket) {
+                    for (let eb = 0; eb < eBucket.length; eb += 1) {
+                        const entryIdx = eBucket[eb];
+                        if (entEpochBuf[entryIdx] === entEpoch) continue;
+                        const kw = entEntries[entryIdx].key;
+                        if (kw.length === 2 || lower.startsWith(kw, i)) {
+                            entEpochBuf[entryIdx] = entEpoch;
+                            if (!entMatchedIndices) entMatchedIndices = [entryIdx];
+                            else entMatchedIndices.push(entryIdx);
+                        }
+                    }
+                }
+            }
+
+            const sBucket = WASTELAND_SLOT_PREFIX_INDEX.get(pairKey);
+            if (sBucket) {
+                for (let b = 0; b < sBucket.length; b += 1) {
+                    const item = sBucket[b];
+                    if (_slotHitsBuf[item.slotIdx] >= 2) continue;
+                    if (_slotKwEpochBuf[item.kwId] === slotEpoch) continue;
+                    if (item.kw.length === 2 || lower.startsWith(item.kw, i)) {
+                        _slotKwEpochBuf[item.kwId] = slotEpoch;
+                        _slotHitsBuf[item.slotIdx] += 1;
+                    }
                 }
             }
         }
     }
-    for (let slotIdx = 0; slotIdx < slotHits.length; slotIdx += 1) {
-        const hitCount = slotHits[slotIdx];
+
+    if (useEntityIndex) {
+        if (entMatchedIndices) {
+            if (entMatchedIndices.length > 1) entMatchedIndices.sort((a, b) => a - b);
+            const seenEnt = entMatchedIndices.length > 1 ? new Set() : null;
+            for (let m = 0; m < entMatchedIndices.length; m += 1) {
+                const entry = compiledEntityIndex.entries[entMatchedIndices[m]];
+                if (!seenEnt || !seenEnt.has(entry.key)) {
+                    if (seenEnt) seenEnt.add(entry.key);
+                    matchedEntities.push(entry.term);
+                }
+                tokens.push(entry.entToken);
+                tokens.push(entry.key);
+            }
+        }
+    } else if (Array.isArray(entityTerms) && entityTerms.length > 0) {
+        const seenEnt = new Set();
+        for (let i = 0; i < entityTerms.length; i += 1) {
+            const term = entityTerms[i];
+            if (!term || term.length < 2) continue;
+            const key = term.toLowerCase();
+            if (lower.includes(key)) {
+                if (!seenEnt.has(key)) {
+                    seenEnt.add(key);
+                    matchedEntities.push(term);
+                }
+                tokens.push(`ent:${key}`);
+                tokens.push(key);
+            }
+        }
+    }
+
+    for (let slotIdx = 0; slotIdx < _slotHitsBuf.length; slotIdx += 1) {
+        const hitCount = _slotHitsBuf[slotIdx];
         if (hitCount > 0) {
-            const sid = WASTELAND_SLOT_IDS[slotIdx];
-            matchedSlots.push(sid);
-            tokens.push(`__slot:${sid}`);
-            if (hitCount >= 2) tokens.push(`__slot:${sid}`);
+            matchedSlots.push(WASTELAND_SLOT_IDS[slotIdx]);
+            const slotTok = WASTELAND_SLOT_TOKENS[slotIdx];
+            tokens.push(slotTok);
+            if (hitCount >= 2) tokens.push(slotTok);
         }
     }
 
     // 3. 词法切分：中文片段仅产 2-gram（核心）与 3-gram（长词补充），严禁产生单字噪声；英文数字保留
-    const segmentRe = /[a-z0-9_-]{2,}|[\u3400-\u9fff]+/gi;
+    TOKEN_SEGMENT_RE.lastIndex = 0;
     let m;
-    while ((m = segmentRe.exec(lower)) !== null) {
+    while ((m = TOKEN_SEGMENT_RE.exec(lower)) !== null) {
         const seg = m[0];
-        if (!seg) continue;
-        if (/^[\u3400-\u9fff]+$/u.test(seg)) {
-            if (seg.length === 1) {
-                // 仅当整段是极少见的独立单字且为专名时不丢，否则一律跳过防单字串台
-                continue;
-            }
-            if (seg.length === 2) {
+        const segLen = seg.length;
+        if (segLen < 2) continue;
+        const firstCode = seg.charCodeAt(0);
+        if (firstCode >= 0x3400 && firstCode <= 0x9fff) {
+            if (segLen === 2) {
                 if (!STOP_WORDS.has(seg)) tokens.push(seg);
                 continue;
             }
-            for (let i = 0; i <= seg.length - 2; i += 1) {
+            for (let i = 0; i <= segLen - 2; i += 1) {
                 const bi = seg.slice(i, i + 2);
                 if (!STOP_WORDS.has(bi)) tokens.push(bi);
             }
             // 对较短的 3-4 字核心短语补 3-gram 提升专名区分度
-            if (seg.length >= 3 && seg.length <= 12) {
-                for (let i = 0; i <= seg.length - 3; i += 1) {
+            if (segLen <= 12) {
+                for (let i = 0; i <= segLen - 3; i += 1) {
                     const tri = seg.slice(i, i + 3);
                     if (!STOP_WORDS.has(tri)) tokens.push(tri);
                 }
             }
-        } else {
-            if (seg.length >= 2 && !STOP_WORDS.has(seg)) {
-                tokens.push(seg);
-            }
+        } else if (!STOP_WORDS.has(seg)) {
+            tokens.push(seg);
         }
     }
 
@@ -710,8 +800,26 @@ export function computeGraphSourceHubDamp(df, totalDocs, isConcept = false) {
     return Math.max(0.08, 0.35 * Math.exp(-5.0 * (dfRatio - 0.55)));
 }
 
+function getDocDedupBigrams(doc) {
+    if (!doc._dedupBigrams) {
+        const summaryBody = String(doc.rec.overview || doc.rec.summary || '');
+        doc._dedupBigrams = textBigramSet(`${doc.rec.title || ''} ${summaryBody}`);
+    }
+    return doc._dedupBigrams;
+}
+
+function getDocMmrBigrams(doc) {
+    if (!doc._mmrBigrams) {
+        const normTitle = stripDayPrefix(doc.rec.title || '');
+        const summaryBody = String(doc.rec.overview || doc.rec.summary || '');
+        doc._mmrBigrams = textBigramSet(`${normTitle} ${summaryBody}`);
+    }
+    return doc._mmrBigrams;
+}
+
 // BM25F 多字段建索引
-function buildBm25fCorpus(records, entityTerms) {
+function buildBm25fCorpus(records, entityTerms, compiledEntityIndex = null) {
+    const entIndex = compiledEntityIndex || compileEntityIndex(entityTerms);
     const df = new Map();
     const fieldTotals = Object.fromEntries(FIELD_SPEC.map((f) => [f.key, 0]));
     const docs = records.map((rec, idx) => {
@@ -735,7 +843,7 @@ function buildBm25fCorpus(records, entityTerms) {
         const slotKeys = new Set();
 
         for (const spec of FIELD_SPEC) {
-            const parsed = tokenizeMemoryText(fieldTexts[spec.key], entityTerms);
+            const parsed = tokenizeMemoryText(fieldTexts[spec.key], entityTerms, entIndex);
             const tf = new Map();
             for (const tok of parsed.tokens) {
                 tf.set(tok, (tf.get(tok) || 0) + 1);
@@ -757,9 +865,6 @@ function buildBm25fCorpus(records, entityTerms) {
             df.set(tok, (df.get(tok) || 0) + 1);
         }
 
-        const normTitle = stripDayPrefix(rec.title || '');
-        const summaryBody = String(rec.overview || rec.summary || '');
-
         return {
             rec,
             idx,
@@ -768,8 +873,8 @@ function buildBm25fCorpus(records, entityTerms) {
             slots: docSlots,
             entityKeys,
             slotKeys,
-            dedupBigrams: textBigramSet(`${rec.title || ''} ${summaryBody}`),
-            mmrBigrams: textBigramSet(`${normTitle} ${summaryBody}`),
+            _dedupBigrams: null,
+            _mmrBigrams: null,
         };
     });
 
@@ -786,42 +891,93 @@ function buildBm25fCorpus(records, entityTerms) {
 // 不同天数的独立探险/事件（如第 3 天与第 7 天两次去同一诊所）绝不互吃！
 function deduplicateCorpusDocs(docs) {
     const dedupDocs = [];
+    const dedupMeta = [];
+    const byDay = new Map(); // day -> number[] (indices into dedupDocs)
     const seenExactKey = new Set();
+
+    const addDayBucket = (day, idx) => {
+        const list = byDay.get(day);
+        if (list) list.push(idx);
+        else byDay.set(day, [idx]);
+    };
+
+    const isDupMatch = (existing, existingMeta, doc, isAcu, dayB, prefix) => {
+        const crossSource = isAcu !== existingMeta.isAcu;
+        const dayA = existingMeta.day;
+        const sameWindow = dayA === 0 || dayB === 0 || Math.abs(dayA - dayB) <= 1;
+        if (!sameWindow) return false;
+        if (!crossSource && existing.rec.id && doc.rec.id && existing.rec.id !== doc.rec.id && dayA !== dayB) {
+            return false;
+        }
+        if (existingMeta.prefix === prefix) return true;
+        return jaccardSimilarity(getDocDedupBigrams(existing), getDocDedupBigrams(doc)) >= 0.74;
+    };
+
     for (const doc of docs) {
         const prefix = cleanText(doc.rec.overview || doc.rec.summary || doc.rec.title || '', 72);
         if (!prefix) continue;
         const isAcu = doc.rec.source === 'acu-table';
-        const exactKey = `${isAcu ? 'acu' : 'surv'}|${doc.rec.day || 0}|${prefix}`;
+        const dayB = Number(doc.rec.day) || 0;
+        const exactKey = `${isAcu ? 'acu' : 'surv'}|${dayB}|${prefix}`;
         if (seenExactKey.has(exactKey)) continue;
 
-        const dupIdx = dedupDocs.findIndex((existing) => {
-            const existingAcu = existing.rec.source === 'acu-table';
-            const crossSource = isAcu !== existingAcu;
-            const dayA = Number(existing.rec.day) || 0;
-            const dayB = Number(doc.rec.day) || 0;
-            const sameWindow = dayA === 0 || dayB === 0 || Math.abs(dayA - dayB) <= 1;
-            if (!sameWindow) return false;
-            if (!crossSource && existing.rec.id && doc.rec.id && existing.rec.id !== doc.rec.id && dayA !== dayB) {
-                return false;
+        let dupIdx = -1;
+        if (dayB === 0) {
+            for (let i = 0; i < dedupDocs.length; i += 1) {
+                if (isDupMatch(dedupDocs[i], dedupMeta[i], doc, isAcu, dayB, prefix)) {
+                    dupIdx = i;
+                    break;
+                }
             }
-            const existingPrefix = cleanText(existing.rec.overview || existing.rec.summary || existing.rec.title || '', 72);
-            if (existingPrefix === prefix) return true;
-            return jaccardSimilarity(existing.dedupBigrams, doc.dedupBigrams) >= 0.74;
-        });
+        } else {
+            const candidateDays = [0, dayB - 1, dayB, dayB + 1];
+            for (let c = 0; c < candidateDays.length; c += 1) {
+                const bucket = byDay.get(candidateDays[c]);
+                if (!bucket) continue;
+                for (let b = 0; b < bucket.length; b += 1) {
+                    const idx = bucket[b];
+                    if (dupIdx >= 0 && idx >= dupIdx) break;
+                    if (isDupMatch(dedupDocs[idx], dedupMeta[idx], doc, isAcu, dayB, prefix)) {
+                        dupIdx = idx;
+                        break;
+                    }
+                }
+            }
+        }
+
+        const curRich = String(doc.rec.details || '').length
+            + (doc.rec._estimatedDay ? 0 : 40)
+            + (isAcu ? 0 : 80);
+
         if (dupIdx >= 0) {
             // 优先保留结构更完整的生存纪要（带显式地点/参与者/类型），其次比较详情长度
-            const prev = dedupDocs[dupIdx];
-            const prevRich = String(prev.rec.details || '').length
-                + (prev.rec._estimatedDay ? 0 : 40)
-                + (prev.rec.source === 'acu-table' ? 0 : 80);
-            const curRich = String(doc.rec.details || '').length
-                + (doc.rec._estimatedDay ? 0 : 40)
-                + (doc.rec.source === 'acu-table' ? 0 : 80);
-            if (curRich > prevRich) dedupDocs[dupIdx] = doc;
+            const prevMeta = dedupMeta[dupIdx];
+            if (curRich > prevMeta.rich) {
+                const prevDay = prevMeta.day;
+                dedupDocs[dupIdx] = doc;
+                dedupMeta[dupIdx] = { prefix, isAcu, day: dayB, rich: curRich };
+                if (prevDay !== dayB) {
+                    const prevBucket = byDay.get(prevDay);
+                    if (prevBucket) {
+                        const pos = prevBucket.indexOf(dupIdx);
+                        if (pos >= 0) prevBucket.splice(pos, 1);
+                    }
+                    const nextBucket = byDay.get(dayB);
+                    if (!nextBucket) {
+                        byDay.set(dayB, [dupIdx]);
+                    } else {
+                        nextBucket.push(dupIdx);
+                        nextBucket.sort((a, b) => a - b);
+                    }
+                }
+            }
             continue;
         }
         seenExactKey.add(exactKey);
+        const newIdx = dedupDocs.length;
         dedupDocs.push(doc);
+        dedupMeta.push({ prefix, isAcu, day: dayB, rich: curRich });
+        addDayBucket(dayB, newIdx);
     }
     return dedupDocs;
 }
@@ -1488,7 +1644,7 @@ export function recallCampMemories({
 
     const applyMmrFromPicked = (pickedDoc) => {
         if (effectiveMmrPenalty >= 1.0) return;
-        const pickedBigrams = pickedDoc?.mmrBigrams;
+        const pickedBigrams = pickedDoc ? getDocMmrBigrams(pickedDoc) : null;
         if (!pickedBigrams || !pickedBigrams.size) return;
         const pSize = pickedBigrams.size;
 
@@ -1496,7 +1652,7 @@ export function recallCampMemories({
             const other = scored[i];
             const otherId = other.rec.id || `${other.doc.idx}`;
             if (pickedIds.has(otherId)) continue;
-            const otherBigrams = other.doc.mmrBigrams;
+            const otherBigrams = getDocMmrBigrams(other.doc);
             if (!otherBigrams || !otherBigrams.size) continue;
             const oSize = otherBigrams.size;
             // 精确数学上界剪枝：Jaccard <= min(|A|,|B|) / max(|A|,|B|)
