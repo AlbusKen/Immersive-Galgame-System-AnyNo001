@@ -145,7 +145,7 @@ import {
 import { createAlphaMatte, createIndexedDbGeneratedAssetStore } from '../stubs/media-disabled.js';
 import { createItemAndCgServices } from '../stubs/cg-gallery.js';
 
-const IGS_SURVIVAL_VERSION = '0.41.41-survival';
+const IGS_SURVIVAL_VERSION = '0.41.90-survival';
 const SCENE_ASSETS_INJECTION_INITIAL_DELAY_MS = 3000;
 const SCENE_ASSETS_INJECTION_RETRY_MS = 1500;
 const DEFAULT_STARTUP_DELAY_MS = 3000;

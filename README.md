@@ -22,7 +22,7 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ## 当前状态
 
-当前版本：`0.41.41`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
+当前版本：`0.41.90`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
 
 ### 未发布 / 版本不详
 
@@ -67,6 +67,11 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 0.41.x
 
+- `0.41.90`（`zl/ext-release` 生存版第九次发布；因共享本地 `.git` 已存在 `v0.41.42`–`v0.41.87` 且上游 `origin` 占用 `v0.41.88`–`v0.41.89`，按不覆盖旧标签规则递增至 `0.41.90`）：
+  - 立绘刷新与回归锁（S3/S3b）：核实 `zl/ext-release` 立绘失效已由 `c0fcb7fc` 修复；`survival-reader.test.js` 改为临时目录现场构建，并新增 `survival-sprite-composed-refresh.test.js` 回归锁住 `sprite-composed` → `invalidate` + `scheduleImageRefresh` 刷新链路。
+  - 字体与 HUD 治理（S4a/S4b）：将生存版 HUD（`#igs-survival-igs-hud`）纳入 `font-guard` 保护，全量统一 `IGS_UI_FONT_SANS` / `IGS_UI_FONT_SERIF` 与 `camp-panel-style.js` 及小样式字重以消除合成粗体；修复左上角 HUD 入口按钮漏写 `border: 0` 问题，还原原版无边框透明按钮样式。
+  - 性能与测试对齐（S5a/S5b）：优化 `camp-memory-recall.js` 召回性能，对齐 `f3266924` / `3b45b5a1` 引擎与视觉测试断言；`survival-build.test.js` 改用临时目录现场构建避免依赖陈旧产物。
+  - 技术债与未验证范围：`bootstrap-survival.js` 已超过 5000 行，建议后续迭代拆分模块化；`survival-balance-30d.test.js` 第 4 子测试因 10 seeds × 2 遍模拟耗时约 113–125s 触及 120s 单命令上限（1-seed 实测 5.665s，非死循环）；真实酒馆桌面端与手机端实机验收留待 S8。
 - `0.41.41`：优化主角擅长技能引导提示（`hero-pick`）：改为明确询问「是否同意自动填写？」，提供「是」（同意自动填写并立即结束提示）与「手动填写」（直接跳转「我的角色」展开 3+5 手动填写区），移除容易引起误解的「稍后」按钮。未真机验证。
 - `0.41.40`：修复主角擅长技能单独弹出 `stats-generation-conflict` 报错的问题（增强 `heroInit` 单批技能容错解析以支持空格、注册表别名与嵌套/数组格式；单批自动初始化进行中不再暴露重复的「按人设生成」按钮；`assignHeroSkills` 在 `heroInit` 先行落库或用户手选完成时静默退出并清理忙提示，不再误报 `stats-generation-conflict`，同时保护 `finishGenerationSave` 并发 `adopt(merged)` 不回滚主角初始化内存状态）；修复「人际关系」页在重要角色表为空、缺表或未收录主角时不显示已生成六维/擅长/生活条的问题，自动并入主角及数值系统已登记角色并订阅 `igs:stats-updated` 即时刷新。未真机验证。
 - `0.41.39`：支持主角擅长项混合选择规则（保留「自动生成」单批请求）：用户手动填写/选择擅长项时直接完整清空并覆盖先前 AI 回包，并持久化 `heroSkillsManual` 标记确保任何在途或迟到的 AI 回包都无法覆盖用户手选；点「手动选择」期间 AI 回包不会顶掉 3+5 选择区，且「我的角色 › 高级 › 擅长技能」新增「手动重选擅长（覆盖当前）」入口。未真机验证。
