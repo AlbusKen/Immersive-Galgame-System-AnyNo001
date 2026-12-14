@@ -918,6 +918,7 @@ function deduplicateCorpusDocs(docs) {
         if (!prefix) continue;
         const isAcu = doc.rec.source === 'acu-table';
         const dayB = Number(doc.rec.day) || 0;
+        const bucketB = dayB === 0 ? 0 : Math.floor(dayB);
         const exactKey = `${isAcu ? 'acu' : 'surv'}|${dayB}|${prefix}`;
         if (seenExactKey.has(exactKey)) continue;
 
@@ -930,9 +931,12 @@ function deduplicateCorpusDocs(docs) {
                 }
             }
         } else {
-            const candidateDays = [0, dayB - 1, dayB, dayB + 1];
-            for (let c = 0; c < candidateDays.length; c += 1) {
-                const bucket = byDay.get(candidateDays[c]);
+            // |dayA - dayB| <= 1 蕴含 |floor(dayA) - floor(dayB)| <= 1（兼容非整数 day），外加 dayA === 0 桶
+            const candidateBuckets = bucketB >= -1 && bucketB <= 1
+                ? [...new Set([0, bucketB - 1, bucketB, bucketB + 1])]
+                : [0, bucketB - 1, bucketB, bucketB + 1];
+            for (let c = 0; c < candidateBuckets.length; c += 1) {
+                const bucket = byDay.get(candidateBuckets[c]);
                 if (!bucket) continue;
                 for (let b = 0; b < bucket.length; b += 1) {
                     const idx = bucket[b];
@@ -953,18 +957,18 @@ function deduplicateCorpusDocs(docs) {
             // 优先保留结构更完整的生存纪要（带显式地点/参与者/类型），其次比较详情长度
             const prevMeta = dedupMeta[dupIdx];
             if (curRich > prevMeta.rich) {
-                const prevDay = prevMeta.day;
+                const prevBucketKey = prevMeta.bucket;
                 dedupDocs[dupIdx] = doc;
-                dedupMeta[dupIdx] = { prefix, isAcu, day: dayB, rich: curRich };
-                if (prevDay !== dayB) {
-                    const prevBucket = byDay.get(prevDay);
+                dedupMeta[dupIdx] = { prefix, isAcu, day: dayB, bucket: bucketB, rich: curRich };
+                if (prevBucketKey !== bucketB) {
+                    const prevBucket = byDay.get(prevBucketKey);
                     if (prevBucket) {
                         const pos = prevBucket.indexOf(dupIdx);
                         if (pos >= 0) prevBucket.splice(pos, 1);
                     }
-                    const nextBucket = byDay.get(dayB);
+                    const nextBucket = byDay.get(bucketB);
                     if (!nextBucket) {
-                        byDay.set(dayB, [dupIdx]);
+                        byDay.set(bucketB, [dupIdx]);
                     } else {
                         nextBucket.push(dupIdx);
                         nextBucket.sort((a, b) => a - b);
@@ -976,8 +980,8 @@ function deduplicateCorpusDocs(docs) {
         seenExactKey.add(exactKey);
         const newIdx = dedupDocs.length;
         dedupDocs.push(doc);
-        dedupMeta.push({ prefix, isAcu, day: dayB, rich: curRich });
-        addDayBucket(dayB, newIdx);
+        dedupMeta.push({ prefix, isAcu, day: dayB, bucket: bucketB, rich: curRich });
+        addDayBucket(bucketB, newIdx);
     }
     return dedupDocs;
 }
