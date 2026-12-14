@@ -3,6 +3,7 @@
 // 实时展示主角缝合立绘、敌方状态与战术行动，战后幂等生成标准 combat-report op 写入 draftsStore。
 
 import { WASTELAND_HAZARD, wastelandRust, wastelandStripes } from '../igs-ui/dialog-theme-wasteland.js';
+import { IGS_UI_FONT_SANS } from '../../styles/ui-material.js';
 
 export const LOCAL_COMBAT_STYLE_ID = 'igs-survival-local-combat-style';
 export const LOCAL_COMBAT_ROOT_ID = 'igs-survival-local-combat';
@@ -21,7 +22,7 @@ const COMBAT_CSS = `
   padding: 16px;
   background: rgba(10, 8, 7, 0.84);
   box-sizing: border-box;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: ${IGS_UI_FONT_SANS};
   color: #ece3cf;
 }
 #${LOCAL_COMBAT_ROOT_ID}[data-open="1"] { display: flex; }
@@ -47,7 +48,7 @@ const COMBAT_CSS = `
 }
 #${LOCAL_COMBAT_ROOT_ID} .igs-lc-title-row { display: flex; align-items: center; gap: 8px; }
 #${LOCAL_COMBAT_ROOT_ID} .igs-lc-hazard { width: 18px; height: 9px; background: ${wastelandStripes(4)}; }
-#${LOCAL_COMBAT_ROOT_ID} .igs-lc-title { margin: 0; font-size: 15px; font-weight: 800; letter-spacing: 0.08em; color: #ffdfd5; }
+#${LOCAL_COMBAT_ROOT_ID} .igs-lc-title { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.08em; color: #ffdfd5; }
 #${LOCAL_COMBAT_ROOT_ID} .igs-lc-arena {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -122,13 +123,14 @@ const COMBAT_CSS = `
   background: #2b2620;
   color: #ece3cf;
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
 }
 #${LOCAL_COMBAT_ROOT_ID} .igs-lc-btn[data-primary="1"] {
   border-color: rgba(227, 174, 47, 0.85);
   background: rgba(150, 72, 30, 0.6);
   color: #fff2ce;
+  font-weight: 700;
 }
 #${LOCAL_COMBAT_ROOT_ID} .igs-lc-btn[data-danger="1"] {
   border-color: rgba(223, 106, 84, 0.85);
@@ -207,7 +209,7 @@ export function createLocalCombatModal({
                 <span class="igs-lc-hazard"></span>
                 <h2 class="igs-lc-title">${escapeHtml(battle.kind === 'raid' ? '营地迎战' : '战术交火')} · 第 ${battle.round} 回合</h2>
               </div>
-              <span style="font-size:12px;color:#e4b668;font-weight:700;">${escapeHtml(battle.settled ? battle.outcomeLabel : '交火中')}</span>
+              <span style="font-size:12px;color:#e4b668;font-weight:600;">${escapeHtml(battle.settled ? battle.outcomeLabel : '交火中')}</span>
             </div>
 
             <div class="igs-lc-arena">
@@ -223,7 +225,7 @@ export function createLocalCombatModal({
 
               <div class="igs-lc-card" data-side="enemy">
                 <div class="igs-lc-enemy-emblem">
-                  <div style="font-size:20px;font-weight:800;letter-spacing:0.12em;color:#ffb4a2;">${escapeHtml(battle.enemyName)}</div>
+                  <div style="font-size:20px;font-weight:700;letter-spacing:0.12em;color:#ffb4a2;">${escapeHtml(battle.enemyName)}</div>
                   <div style="font-size:12px;color:#e2a898;">威胁 ${battle.enemyThreat}</div>
                 </div>
                 <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;">

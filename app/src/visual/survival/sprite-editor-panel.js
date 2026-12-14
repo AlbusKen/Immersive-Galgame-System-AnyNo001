@@ -5,6 +5,7 @@
 import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
 import { checkPartConstraints, rollRecipe, validateRecipeConstraints } from '../../survival/sprite/recipe.js';
 import { getPbrPedestalUrl, getUiMetalTexUrl, shelterCrestImg } from './camp-panel-icons.js';
+import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 
 export const SPRITE_EDITOR_STYLE_ID = 'igs-survival-sprite-editor-style';
 export const SPRITE_EDITOR_ROOT_ID = 'igs-survival-sprite-editor';
@@ -27,7 +28,7 @@ const EDITOR_CSS = `
   background: rgba(6, 6, 5, 0.86);
   backdrop-filter: blur(8px);
   box-sizing: border-box;
-  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  font-family: ${IGS_UI_FONT_SANS};
   color: #eeeae0;
   text-shadow: none;
 }
@@ -61,11 +62,11 @@ const EDITOR_CSS = `
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-crest { width: 28px; height: 28px; object-fit: contain; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-title {
   margin: 0;
-  font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  color: #eeeae0;
+  font-family: ${IGS_UI_FONT_SERIF};
+  font-size: 17px;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  color: #f5f1e8;
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-body {
   display: grid;
@@ -114,7 +115,7 @@ const EDITOR_CSS = `
   border-left: 2px solid rgba(238, 234, 224, 0.26);
   background: rgba(18, 17, 15, 0.82);
 }
-#${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 700; color: #eeeae0; letter-spacing: 0.06em; }
+#${SPRITE_EDITOR_ROOT_ID} .igs-se-layer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; color: #eeeae0; letter-spacing: 0.06em; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-select {
   width: 100%;
   height: 32px;
@@ -144,7 +145,7 @@ const EDITOR_CSS = `
   background: rgba(238, 234, 224, 0.05);
   color: #eeeae0;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.06em;
   cursor: pointer;
   transition: all 0.14s ease;
@@ -155,7 +156,7 @@ const EDITOR_CSS = `
   border-left: 3px solid #c86336;
   background: #eeeae0;
   color: #11110f;
-  font-weight: 800;
+  font-weight: 700;
 }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-btn[data-primary="1"]:hover { background: #ffffff; }
 #${SPRITE_EDITOR_ROOT_ID} .igs-se-foot {
@@ -407,7 +408,7 @@ export function createSpriteEditorPanel({
                 <div class="igs-se-preview-stage">
                   <img class="igs-se-preview-img" src="${escapeHtml(previewUrl || currentKit.silhouetteUrl || '')}" alt="">
                 </div>
-                ${baseMeta ? `<div style="font-size:12px;font-weight:700;color:#cbd5e1;text-align:center;">${escapeHtml(baseMeta.shortLabel)}</div>` : ''}
+                ${baseMeta ? `<div style="font-size:12px;font-weight:600;color:#cbd5e1;text-align:center;">${escapeHtml(baseMeta.shortLabel)}</div>` : ''}
                 <button type="button" class="igs-se-btn" style="width:100%;" data-se-action="reroll-all">随机外观</button>
               </div>
               <div class="igs-se-controls">${kitRow}${bodyRow}${layerRows}</div>

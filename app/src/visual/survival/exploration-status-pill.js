@@ -5,6 +5,7 @@
 // - 异常或未启用零层：展示简明引导状态。
 
 import { getUiMetalTexUrl } from './camp-panel-icons.js';
+import { IGS_UI_FONT_SANS } from '../../styles/ui-material.js';
 
 export const EXPLORATION_PILL_STYLE_ID = 'igs-survival-explore-pill-style';
 export const EXPLORATION_PILL_ROOT_ID = 'igs-survival-explore-pill';
@@ -29,7 +30,7 @@ const EXPLORATION_PILL_CSS = `
   backdrop-filter: blur(12px);
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
   color: #eeeae0;
-  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  font-family: ${IGS_UI_FONT_SANS};
   font-size: 12px;
   line-height: 1.3;
   cursor: pointer;
@@ -56,8 +57,8 @@ const EXPLORATION_PILL_CSS = `
 #${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="exploring"] .igs-surv-pill-dot { background: #d49a4a; animation: igs-surv-pill-pulse 1.15s ease-in-out infinite; }
 #${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="ready-unread"] .igs-surv-pill-dot { background: #c86336; }
 #${EXPLORATION_PILL_ROOT_ID}[data-explore-phase="attention"] .igs-surv-pill-dot { background: #d86657; }
-#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-label { font-weight: 700; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-sub { padding: 1px 6px; border: 1px solid rgba(200, 99, 54, 0.5); background: rgba(200, 99, 54, 0.16); color: #df8a57; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-label { font-weight: 600; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#${EXPLORATION_PILL_ROOT_ID} .igs-surv-pill-sub { padding: 1px 6px; border: 1px solid rgba(200, 99, 54, 0.5); background: rgba(200, 99, 54, 0.16); color: #df8a57; font-size: 10.5px; font-weight: 600; white-space: nowrap; }
 @keyframes igs-surv-pill-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 @media (max-width: 640px) { #${EXPLORATION_PILL_ROOT_ID} { right: 10px; bottom: 72px; padding: 6px 10px; font-size: 11.5px; } }
 `.trim();

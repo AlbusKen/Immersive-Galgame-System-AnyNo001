@@ -1,6 +1,7 @@
 // 本卡的新存档欢迎舞台：挂到宿主文档，不依赖 #0 消息 iframe 的尺寸。
 import { SURVIVAL_BG_ASSETS } from '../../survival/survival-bg-catalog.js';
 import { shelterCrestImg } from './camp-panel-icons.js';
+import { IGS_UI_FONT_SANS } from '../../styles/ui-material.js';
 
 export const WELCOME_ROOT_ID = 'igs-survival-welcome';
 export const WELCOME_STYLE_ID = 'igs-survival-welcome-style';
@@ -10,7 +11,7 @@ const WELCOME_CSS = `
   position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh;
   z-index: 2147483069; display: none; overflow: auto; overscroll-behavior: contain;
   background: #0a0c10; color: #eeeae0; isolation: isolate;
-  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: ${IGS_UI_FONT_SANS};
   text-shadow: none; box-sizing: border-box;
 }
 #${WELCOME_ROOT_ID}[data-open="1"] { display: flex; }
