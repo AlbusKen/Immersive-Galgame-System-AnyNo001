@@ -7,6 +7,7 @@ import { checkPartConstraints, rollRecipe, validateRecipeConstraints } from '../
 import { buildProtagonistProfile } from '../../survival/protagonist-profile.js';
 import { describeOccupationStarterPreview } from '../../survival/survival-starter-deck.js';
 import { describeEffects } from '../igs-ui/combat-card-art.js';
+import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 import {
     getPbrPedestalUrl,
     getUiMetalTexUrl,
@@ -120,7 +121,7 @@ const CREATOR_CSS = `
     url("${HERO_BG}") center / cover no-repeat;
   backdrop-filter: blur(6px);
   box-sizing: border-box;
-  font-family: "Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  font-family: ${IGS_UI_FONT_SANS};
   color: #eeeae0;
   text-shadow: none;
   -webkit-font-smoothing: antialiased;
@@ -161,11 +162,11 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-crest { width: 32px; height: 32px; object-fit: contain; filter: drop-shadow(0 3px 8px rgba(0,0,0,0.8)); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title {
   margin: 0;
-  font-family: "Source Han Serif CN", "Huiwen Mincho", "Songti SC", Georgia, serif;
-  font-size: 18px;
-  font-weight: 700;
+  font-family: ${IGS_UI_FONT_SERIF};
+  font-size: 19px;
+  font-weight: 400;
   letter-spacing: 0.18em;
-  color: #eeeae0;
+  color: #f5f1e8;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag {
   padding: 3px 11px;
@@ -256,10 +257,11 @@ const CREATOR_CSS = `
   color: #8e887d;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta strong {
-  font-family: "Source Han Serif CN", serif;
-  color: #eeeae0;
-  font-size: 15px;
-  letter-spacing: 0.06em;
+  font-family: ${IGS_UI_FONT_SERIF};
+  color: #f5f1e8;
+  font-size: 16px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-actions { display: flex; gap: 8px; }
 
@@ -282,11 +284,11 @@ const CREATOR_CSS = `
   gap: 10px;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sec-title {
-  font-family: "Source Han Serif CN", "Huiwen Mincho", serif;
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  color: #eeeae0;
+  font-family: ${IGS_UI_FONT_SERIF};
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  color: #f5f1e8;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -304,7 +306,7 @@ const CREATOR_CSS = `
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sub-label {
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.1em;
   color: #8e887d;
 }
@@ -342,7 +344,7 @@ const CREATOR_CSS = `
   background: #eeeae0;
   color: #11110f;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-name { font-family: "Source Han Serif CN", serif; font-size: 14px; font-weight: 700; letter-spacing: 0.06em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-name { font-family: ${IGS_UI_FONT_SERIF}; font-size: 15px; font-weight: 400; letter-spacing: 0.08em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11px; color: #df8a57; font-weight: 600; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] .igs-pc-occ-perk { color: #8c3d1b; }
 
@@ -362,7 +364,7 @@ const CREATOR_CSS = `
   flex-wrap: wrap;
   gap: 6px;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   color: #eeeae0;
   letter-spacing: 0.06em;
 }
@@ -373,7 +375,7 @@ const CREATOR_CSS = `
   background: rgba(200, 99, 54, 0.14);
   color: #f0be96;
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 600;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-abilities {
   display: grid;
@@ -393,8 +395,8 @@ const CREATOR_CSS = `
   font-size: 11px;
   color: #b4ada0;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-val { color: #eeeae0; font-weight: 700; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-mod { color: #df8a57; font-size: 10.5px; font-weight: 700; margin-left: 3px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-val { font-family: "IGS Oswald", ${IGS_UI_FONT_SANS}; color: #eeeae0; font-weight: 600; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-mod { font-family: "IGS Oswald", ${IGS_UI_FONT_SANS}; color: #df8a57; font-size: 10.5px; font-weight: 600; margin-left: 3px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-bar-track {
   height: 4px;
   background: rgba(238, 234, 224, 0.14);
@@ -436,7 +438,7 @@ const CREATOR_CSS = `
   flex-direction: column;
   gap: 7px;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12px; color: #eeeae0; font-weight: 700; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12px; color: #eeeae0; font-weight: 600; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-meta { font-size: 11.5px; color: #b4ada0; line-height: 1.5; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cards { display: flex; flex-wrap: wrap; gap: 5px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card {
@@ -454,7 +456,7 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="attack"] { border-left: 2px solid #d86657; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="skill"] { border-left: 2px solid #8eb8d0; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="power"] { border-left: 2px solid #d49a4a; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cost { font-family: "IGS Oswald", sans-serif; color: #df8a57; font-weight: 700; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cost { font-family: "IGS Oswald", ${IGS_UI_FONT_SANS}; color: #df8a57; font-weight: 600; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-qty { color: #8e887d; font-size: 10.5px; }
 
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chips { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -475,7 +477,7 @@ const CREATOR_CSS = `
   border-color: #eeeae0;
   background: #eeeae0;
   color: #11110f;
-  font-weight: 800;
+  font-weight: 700;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip:disabled { opacity: 0.3; cursor: not-allowed; text-decoration: line-through; }
 
@@ -500,7 +502,7 @@ const CREATOR_CSS = `
   background: rgba(238, 234, 224, 0.05);
   color: #eeeae0;
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.08em;
   cursor: pointer;
   transition: all 0.14s ease;
@@ -511,10 +513,10 @@ const CREATOR_CSS = `
   border-left: 4px solid #c86336;
   background: #eeeae0;
   color: #11110f;
-  font-family: "Source Han Serif CN", serif;
-  font-size: 14px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
+  font-family: ${IGS_UI_FONT_SERIF};
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: 0.18em;
   padding: 0 26px;
   clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
 }

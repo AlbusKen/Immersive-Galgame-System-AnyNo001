@@ -1,6 +1,8 @@
 // 生存版最小可用输入框（显示“N 项待提交”与零层状态门禁提示）。
 // 严格遵守 Z3：不拦截、不隐藏宿主 #send_textarea 的 Enter；宿主 Enter 发送后待提交草稿保留，面板持续提示“N 项待提交”。
 
+import { IGS_UI_FONT_SANS } from '../../styles/ui-material.js';
+
 const STYLE_ID = 'igs-survival-turn-bar-style';
 const ROOT_ID = 'igs-survival-turn-bar';
 
@@ -8,10 +10,10 @@ const TURN_BAR_CSS = `
 #${ROOT_ID} {
   display: flex; flex-direction: column; gap: 7px; padding: 10px 12px;
   border: 1px solid rgba(238, 234, 224, 0.24); border-left: 3px solid #c86336; border-radius: 0;
-  background: #121110; color: #eeeae0; font-size: 13px; box-sizing: border-box;
+  background: #121110; color: #eeeae0; font-family: ${IGS_UI_FONT_SANS}; font-size: 13px; box-sizing: border-box;
 }
 #${ROOT_ID} .igs-surv-turn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
-#${ROOT_ID} .igs-surv-pending-badge { display: inline-flex; align-items: center; padding: 2px 9px; border: 1px solid rgba(200, 99, 54, 0.55); background: rgba(200, 99, 54, 0.14); color: #df8a57; font-weight: 700; }
+#${ROOT_ID} .igs-surv-pending-badge { display: inline-flex; align-items: center; padding: 2px 9px; border: 1px solid rgba(200, 99, 54, 0.55); background: rgba(200, 99, 54, 0.14); color: #df8a57; font-weight: 600; }
 #${ROOT_ID} .igs-surv-status-note { color: #8e887d; font-size: 12px; }
 #${ROOT_ID} .igs-surv-turn-row { display: flex; gap: 8px; align-items: flex-end; }
 #${ROOT_ID} textarea[data-survival-turn-input] {
@@ -21,7 +23,7 @@ const TURN_BAR_CSS = `
 #${ROOT_ID} textarea[data-survival-turn-input]:focus { outline: none; border-color: #eeeae0; }
 #${ROOT_ID} button[data-survival-turn-submit] {
   padding: 9px 18px; border: 1px solid #eeeae0; border-left: 3px solid #c86336; border-radius: 0;
-  background: #eeeae0; color: #11110f; font: inherit; font-weight: 800; letter-spacing: 0.08em; cursor: pointer; white-space: nowrap;
+  background: #eeeae0; color: #11110f; font: inherit; font-weight: 700; letter-spacing: 0.08em; cursor: pointer; white-space: nowrap;
 }
 #${ROOT_ID} button[data-survival-turn-submit]:disabled { opacity: 0.4; cursor: not-allowed; }
 `.trim();
