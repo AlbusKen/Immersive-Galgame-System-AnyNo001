@@ -1,7 +1,9 @@
-import test from 'node:test';
+import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { JSDOM } from 'jsdom';
 
@@ -23,10 +25,27 @@ import * as dlcModsStub from '../src/stubs/dlc-mods.js';
 import { SETTINGS_CATEGORIES, SETTINGS_PAGES, DEFAULT_SETTINGS_PAGE, resolveSettingsPage } from '../src/survival/settings-pages.js';
 import { ORIGINAL_READER_TOOLBAR_BUTTONS, SURVIVAL_REMOVED_TOOLBAR_IDS, getOriginalReaderHtml } from '../src/survival/original-reader-source-survival.js';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
+import { runSurvivalBuild } from '../scripts/build-survival.js';
 
-const appRoot = path.resolve(import.meta.dirname, '..');
-const survivalBundlePath = path.join(appRoot, 'dist', 'igs-survival.bundle.js');
-const survivalCssPath = path.join(appRoot, 'dist', 'igs-survival.bundle.css');
+let buildOutDir = '';
+let survivalBundlePath = '';
+let survivalDebugBundlePath = '';
+let survivalCssPath = '';
+
+before(async () => {
+    // 每次测试在临时目录现构当前源码，避免读取仓库里滞后的 app/dist 产物或弄脏工作区。
+    buildOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'igs-survival-build-'));
+    await runSurvivalBuild({ outDir: buildOutDir });
+    survivalBundlePath = path.join(buildOutDir, 'igs-survival.bundle.js');
+    survivalDebugBundlePath = path.join(buildOutDir, 'igs-survival.bundle.debug.js');
+    survivalCssPath = path.join(buildOutDir, 'igs-survival.bundle.css');
+});
+
+after(() => {
+    if (buildOutDir) {
+        fs.rmSync(buildOutDir, { recursive: true, force: true });
+    }
+});
 
 test('survival stubs: all disabled features fail-closed with feature-disabled without host probing', async () => {
     assert.deepEqual(featureDisabled(), { ok: false, reason: FEATURE_DISABLED_REASON });
@@ -138,7 +157,7 @@ test('survival bundle artifacts exist and contain no forbidden stubbed feature s
 
 function loadSurvivalBundle() {
     // 只运行调试包的模块注册段，取构建实际绑定的消费方，不启动宿主或改动公开导出。
-    const debug = new URL('../dist/igs-survival.bundle.debug.js', import.meta.url);
+    const debug = pathToFileURL(survivalDebugBundlePath);
     const [modules] = fs.readFileSync(debug, 'utf8').split('const __igsEntry =');
     return compileFunction(`${modules.replaceAll('import.meta.url', 'bundleUrl')}\nreturn __igsRequire;`, ['bundleUrl'])(debug.href);
 }
@@ -209,7 +228,7 @@ test('bundled igs-survival.bundle.js runs end-to-end in jsdom with exactly 6 set
     globalThis.IGS_AUTO_BOOTSTRAP = false;
     let api = null;
     try {
-        const mod = await import(`../dist/igs-survival.bundle.js?t=${Date.now()}`);
+        const mod = await import(`${pathToFileURL(survivalBundlePath).href}?t=${Date.now()}`);
         const storage = dom.window.localStorage;
         const tracks = [
             { id: 'mine', name: '营地', url: 'https://example.org/music.ogg', keywords: ['营地'] },

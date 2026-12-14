@@ -127,13 +127,15 @@ function resolveSurvivalTarget(fromFile, resolvedAbs) {
 export async function runSurvivalBuild({
     assetBase = process.env.IGS_SURVIVAL_ASSET_BASE || './',
     fontBase = process.env.IGS_SURVIVAL_FONT_BASE || './',
+    outDir = distRoot,
 } = {}) {
     assetBase = assetBase.replace(/\/?$/, '/');
     fontBase = fontBase.replace(/\/?$/, '/');
     const release = URL.canParse(assetBase) && URL.canParse(fontBase);
-    const assetRoot = release ? path.join(appRoot, 'release', 'assets') : distRoot;
+    const targetDistRoot = path.resolve(outDir);
+    const assetRoot = release ? path.join(appRoot, 'release', 'assets') : targetDistRoot;
     const fontRoot = fontBase === './' ? './fonts/' : fontBase;
-    fs.mkdirSync(distRoot, { recursive: true });
+    fs.mkdirSync(targetDistRoot, { recursive: true });
     const stamps = readStamps();
     const graph = buildModuleGraph(entryFile);
     verifyGraphExports(graph);
@@ -301,10 +303,10 @@ const manifest = {
 };
 
 const minified = await minifyBundle(bundle);
-fs.writeFileSync(path.join(distRoot, 'igs-survival.bundle.debug.js'), bundle, 'utf8');
-fs.writeFileSync(path.join(distRoot, 'igs-survival.bundle.js'), minified, 'utf8');
-fs.writeFileSync(path.join(distRoot, 'igs-survival.bundle.css'), css, 'utf8');
-fs.writeFileSync(path.join(distRoot, 'manifest-survival.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+fs.writeFileSync(path.join(targetDistRoot, 'igs-survival.bundle.debug.js'), bundle, 'utf8');
+fs.writeFileSync(path.join(targetDistRoot, 'igs-survival.bundle.js'), minified, 'utf8');
+fs.writeFileSync(path.join(targetDistRoot, 'igs-survival.bundle.css'), css, 'utf8');
+fs.writeFileSync(path.join(targetDistRoot, 'manifest-survival.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
 if (bundle.includes('__IGS_TYPEWRITER_AUDIO__')) {
     throw new Error('Survival build output contains unresolved typewriter audio placeholders.');
@@ -313,7 +315,7 @@ verifySkinAssets(bundle, assetRoot);
 verifySurvivalBundleAssets(bundle, assetRoot, release);
 
 for (const name of ['igs-survival.bundle.js', 'igs-survival.bundle.debug.js', 'igs-survival.bundle.css', 'manifest-survival.json']) {
-    const file = path.join(distRoot, name);
+    const file = path.join(targetDistRoot, name);
     if (!fs.existsSync(file) || fs.statSync(file).size === 0) {
         throw new Error(`Survival build output is missing or empty: ${name}`);
     }
@@ -336,8 +338,10 @@ if (/^\s*import\s/m.test(minified) || minified.includes("from '../src/index")) {
     throw new Error('Survival build output must be self-contained and must not import app/src modules at runtime.');
 }
 
-fs.mkdirSync(path.dirname(stampFile), { recursive: true });
-fs.writeFileSync(stampFile, `${JSON.stringify(stamps, null, 1)}\n`, 'utf8');
+if (targetDistRoot === distRoot) {
+    fs.mkdirSync(path.dirname(stampFile), { recursive: true });
+    fs.writeFileSync(stampFile, `${JSON.stringify(stamps, null, 1)}\n`, 'utf8');
+}
 
 console.log(`build:survival generated (${graph.size} modules, ${(minified.length / 1024).toFixed(1)} KB minified)`);
 }

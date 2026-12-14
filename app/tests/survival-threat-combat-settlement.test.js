@@ -460,6 +460,7 @@ test('createCampPanel: combat threat outcome modal, dedup/no-replay/check-filter
 
         const panel = createCampPanel({
             global: dom.window,
+            reportStampTiming: { closeDelayMs: 10, finishDelayMs: 25 },
             replayCampWithDrafts: async () => ({
                 ok: true,
                 config: cfg,
@@ -503,8 +504,11 @@ test('createCampPanel: combat threat outcome modal, dedup/no-replay/check-filter
         assert.ok(modal.textContent.includes('亲率迎战'));
         assert.ok(modal.textContent.includes('本场结算：'), 'outcome modal must include ledger line 本场结算：');
 
-        // 关闭后二次 refresh() 不重复弹
-        root.querySelector('[data-camp-action="close-event-outcome"]').click();
+        // 关闭后二次 refresh() 不重复弹（f3266924 起战报按钮采用异步盖章动效关闭）
+        const closeWinBtn = root.querySelector('[data-camp-action="close-event-outcome"]');
+        closeWinBtn.click();
+        assert.equal(closeWinBtn.classList.contains('is-stamping'), true, 'clicking outcome stamp button must trigger stamp animation');
+        await new Promise((r) => setTimeout(r, 40));
         assert.equal(root.querySelector('[data-camp-event-outcome-modal="1"]'), null);
         await panel.refresh();
         assert.equal(root.querySelector('[data-camp-event-outcome-modal="1"]'), null, 'second refresh with same lastResolution must not re-open modal');
@@ -532,7 +536,11 @@ test('createCampPanel: combat threat outcome modal, dedup/no-replay/check-filter
         assert.ok(modal.textContent.includes('铁锈帮夜袭队'));
         assert.ok(modal.textContent.includes('迎战失利'));
         assert.ok(modal.textContent.includes('本场结算：'));
-        root.querySelector('[data-camp-action="close-event-outcome"]').click();
+        const closeLossBtn = root.querySelector('[data-camp-action="close-event-outcome"]');
+        closeLossBtn.click();
+        assert.equal(closeLossBtn.classList.contains('is-stamping'), true);
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(root.querySelector('[data-camp-event-outcome-modal="1"]'), null);
 
         // mode: 'check' 的威胁结算不应在 refresh() 中重复弹
         currentState = structuredClone(currentState);
@@ -579,6 +587,7 @@ test('createCampPanel: combat threat outcome modal, dedup/no-replay/check-filter
 
         const panel = createCampPanel({
             global: dom.window,
+            reportStampTiming: { closeDelayMs: 10, finishDelayMs: 25 },
             replayCampWithDrafts: async () => ({
                 ok: true,
                 config: cfg,
@@ -644,7 +653,10 @@ test('createCampPanel: combat threat outcome modal, dedup/no-replay/check-filter
         assert.equal(root.querySelector('[data-camp-gameover-modal="1"]'), null, 'GAME OVER must wait behind first outcome modal');
 
         // 关闭第 1 层 -> 自动弹出队列中的袭击亲自迎战战报（不降级 toast），GAME OVER 仍被阻塞
-        root.querySelector('[data-camp-action="close-event-outcome"]').click();
+        const closeFirstBtn = root.querySelector('[data-camp-action="close-event-outcome"]');
+        closeFirstBtn.click();
+        assert.equal(closeFirstBtn.classList.contains('is-stamping'), true);
+        await new Promise((r) => setTimeout(r, 40));
         assert.ok(root.querySelector('[data-camp-event-outcome-modal="1"]')?.textContent.includes('外墙掠夺袭击'));
         assert.equal(root.querySelector('[data-camp-gameover-modal="1"]'), null, 'GAME OVER must wait behind queued raid outcome modal');
 
@@ -656,7 +668,10 @@ test('createCampPanel: combat threat outcome modal, dedup/no-replay/check-filter
         assert.equal(root.querySelector('[data-camp-gameover-modal="1"]'), null, 'GAME OVER must wait behind queued threat outcome modal');
 
         // 关闭最后一条结果弹层 -> 队列清空，GAME OVER 此时才出现
-        root.querySelector('[data-camp-action="close-event-outcome"]').click();
+        const closeLastBtn = root.querySelector('[data-camp-action="close-event-outcome"]');
+        closeLastBtn.click();
+        assert.equal(closeLastBtn.classList.contains('is-stamping'), true);
+        await new Promise((r) => setTimeout(r, 40));
         assert.equal(root.querySelector('[data-camp-event-outcome-modal="1"]'), null);
         assert.ok(root.querySelector('[data-camp-gameover-modal="1"]'), 'GAME OVER must appear after all queued outcome modals are dismissed');
 

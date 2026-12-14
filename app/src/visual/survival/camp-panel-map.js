@@ -702,7 +702,7 @@ export function renderRingMapHtml({
         `;
     }).join('');
 
-    // 功能分离：布防图纸不显示漫步小人、不显示事件气泡；油画实景完整承载小人与全部沉浸/突发事件！
+    // 功能分离：布防图纸不显示漫步小人、路标与物证微光；事件气泡按 3b45b5a1 设计在双视角均展示冷光脉冲提示（通过 data-view-mode 区分样式），油画实景额外承载小人与全部现场要素！
     const roamerNodes = isDesk ? '' : (Array.isArray(roamers) ? roamers : []).map((r) => {
         const surv = survivors?.byId?.[r.id] || r;
         const isLead = r.id === 'lead';
