@@ -1,7 +1,12 @@
-import test from 'node:test';
+import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 
+import { runSurvivalBuild } from '../scripts/build-survival.js';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildIgsTextPayload } from '../src/scene/message-source.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
@@ -27,6 +32,22 @@ import {
     EXPLORATION_PILL_STYLE_ID,
     createExplorationStatusPill,
 } from '../src/visual/survival/exploration-status-pill.js';
+
+let buildOutDir = '';
+let survivalBundleUrl = '';
+
+before(async () => {
+    // 每次测试在临时目录现构当前源码，避免读取仓库里滞后的 app/dist 产物或弄脏工作区。
+    buildOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'igs-survival-reader-'));
+    await runSurvivalBuild({ outDir: buildOutDir });
+    survivalBundleUrl = pathToFileURL(path.join(buildOutDir, 'igs-survival.bundle.js')).href;
+});
+
+after(() => {
+    if (buildOutDir) {
+        fs.rmSync(buildOutDir, { recursive: true, force: true });
+    }
+});
 
 function createFakeZeroLayerApi(initialTurns = []) {
     let turns = initialTurns.map((t) => ({ ...t }));
@@ -280,7 +301,7 @@ test('生存版宿主按 lead 档案、幸存者和阅读器别名推断说话�
     const prevResolver = globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__;
     const prevAuto = globalThis.IGS_AUTO_BOOTSTRAP;
     globalThis.IGS_AUTO_BOOTSTRAP = false;
-    const bundle = await import('../dist/igs-survival.bundle.js');
+    const bundle = await import(survivalBundleUrl);
     const igs = bundle.bootstrapIGS({
         global: win, indexedDB: null, autoEnterSurvivalUi: false, autoAttachMagicWand: false,
         survivalConfig: buildSampleSurvivalConfig(),
@@ -343,7 +364,7 @@ test('生存版种子主角、酒馆陈默、回放林野：档案及舞台只�
     } }));
     const prevAuto = globalThis.IGS_AUTO_BOOTSTRAP;
     globalThis.IGS_AUTO_BOOTSTRAP = false;
-    const bundle = await import('../dist/igs-survival.bundle.js');
+    const bundle = await import(survivalBundleUrl);
     const igs = bundle.bootstrapIGS({
         global: win, indexedDB: null, autoEnterSurvivalUi: false, autoAttachMagicWand: false,
         survivalConfig: buildSampleSurvivalConfig(),
@@ -548,7 +569,7 @@ test('生存版阅读器：打开的档案收到合成通知后，剪影自动�
     const prevAuto = globalThis.IGS_AUTO_BOOTSTRAP;
     const prevResolver = globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__;
     globalThis.IGS_AUTO_BOOTSTRAP = false;
-    const bundle = await import('../dist/igs-survival.bundle.js');
+    const bundle = await import(survivalBundleUrl);
     const { promise, resolve } = Promise.withResolvers();
     const igs = bundle.bootstrapIGS({
         global: win, autoEnterSurvivalUi: false, indexedDB: null, autoAttachMagicWand: false,
@@ -616,7 +637,7 @@ test('bundled igs-survival.bundle.js defaults to wasteland-rust skin, reads logi
         }),
     };
 
-    const bundle = await import('../dist/igs-survival.bundle.js');
+    const bundle = await import(survivalBundleUrl);
     const igs = bundle.bootstrapIGS({
         global: win,
         startupDelayMs: 0,
