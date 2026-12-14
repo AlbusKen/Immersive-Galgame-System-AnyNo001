@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 
 import { runSurvivalBuild } from '../scripts/build-survival.js';
+import { createEventBus } from '../src/core/event-bus.js';
 import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
 import { GENERATED_ASSET_UPDATED_EVENT } from '../src/stubs/generated-images.js';
 
@@ -62,7 +63,11 @@ function createFakeZeroLayerApi(turns) {
 test('立绘首次同步命中剪影后，拼装完成派发 sprite-composed 使楼层缓存失效并刷新 snapshot.spriteImage 与 #igs-sprite', async (t) => {
     const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
     const win = dom.window;
-    const silhouetteUrl = 'https://example.org/silhouette-pending.png';
+    // jsdom 默认不加载图片且无 Image.prototype.decode，提供即刻完成的解码桩以贴近浏览器真实绘帧行为。
+    win.Image = class FakeImage {
+        decode() { return Promise.resolve(); }
+    };
+    const silhouetteUrl = 'data:image/webp;base64,c2lsaG91ZXR0ZS1wZW5kaW5n';
     const composedUrl = 'data:image/webp;base64,Y29tcG9zZWQtcmluLXNwcml0ZQ==';
 
     win.AutoCardUpdaterAPI = createFakeZeroLayerApi([
@@ -82,8 +87,14 @@ test('立绘首次同步命中剪影后，拼装完成派发 sprite-composed 使
 
     const bundle = await import(survivalDebugBundleUrl);
     const cachePending = Promise.withResolvers();
+    const events = createEventBus();
+    const updatedEvents = [];
+    const offUpdated = events.on(GENERATED_ASSET_UPDATED_EVENT, (detail) => {
+        updatedEvents.push(detail);
+    });
     const igs = bundle.bootstrapIGS({
         global: win,
+        events,
         indexedDB: null,
         autoEnterSurvivalUi: false,
         autoAttachMagicWand: false,
@@ -92,11 +103,6 @@ test('立绘首次同步命中剪影后，拼装完成派发 sprite-composed 使
     });
     // 浏览器中 globalThis 与阅读器窗口同一对象；jsdom 下同步挂载解析钩子以复现真实阅读器链路。
     globalThis.__IGS_SURVIVAL_SPRITE_RESOLVE__ = win.__IGS_SURVIVAL_SPRITE_RESOLVE__;
-
-    const updatedEvents = [];
-    const offUpdated = igs.events.on(GENERATED_ASSET_UPDATED_EVENT, (detail) => {
-        updatedEvents.push(detail);
-    });
 
     t.after(async () => {
         offUpdated();
@@ -115,6 +121,7 @@ test('立绘首次同步命中剪影后，拼装完成派发 sprite-composed 使
     await igs.logicalSource.read();
     const opened = await igs.openViewerFromMessage(1, 'pc', { skipTitle: true });
     assert.equal(opened.ok, true, JSON.stringify(opened));
+    await new Promise((resolve) => setImmediate(resolve));
 
     // 1. 首次同步解析：拼装尚未完成，floor.assets 命中并缓存剪影 URL，舞台立绘显示剪影。
     const beforeSnapshot = igs.getState().igsUi.activeReader.snapshot.content;
@@ -135,8 +142,9 @@ test('立绘首次同步命中剪影后，拼装完成派发 sprite-composed 使
         `expected sprite-composed event for 凛, got: ${JSON.stringify(updatedEvents)}`,
     );
 
-    // 3. 等待 reader-host 节流重绘窗口（IMAGE_REFRESH_BATCH_MS = 120ms）完成，验证 invalidate 使楼层缓存失效并刷新成图。
+    // 3. 等待 reader-host 节流重绘窗口（IMAGE_REFRESH_BATCH_MS = 120ms）与图片解码微任务完成，验证 invalidate 使楼层缓存失效并刷新成图。
     await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => setImmediate(resolve));
 
     const afterSnapshot = igs.getState().igsUi.activeReader.snapshot.content;
     assert.equal(
