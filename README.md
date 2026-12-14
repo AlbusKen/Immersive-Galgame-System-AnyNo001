@@ -22,7 +22,7 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ## 当前状态
 
-当前版本：`0.41.90`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
+当前版本：`0.41.91`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
 
 ### 未发布 / 版本不详
 
@@ -67,6 +67,10 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 0.41.x
 
+- `0.41.91`（`zl/ext-release` 生存版第十次发布）：
+  - 立绘缩放保护（S10）：修复生存版「立绘」设置页误用 0..1 音量滑块导致 `spriteDisplayScale` 写入 `0.05` 使立绘亚像素隐形的问题，改为百分数输入框（`min="10"`），并在 `normalizeSpriteDisplayScale` / `normalizeSpriteHeight` 加入 `< 10` 自动自愈回 `100` 保护。
+  - 对话框与选项牌半透明化（S11）：将生存版默认对话框（`wasteland-rust`）与选项牌参考原版改为联动 `--igs-glass-fill-alpha`（默认 `0.62`）与 `--igs-dialog-blur` 的半透明废土暗钢质感。
+  - 验证与未验项：完成 `app/tests/unit.test.js`、`npm run build`、`pack-survival-release.js`、CDN 实测下载与语法解析及 `verify-build-card-survival.js` 校验；真实 Chrome 与手机端实机目测留待导入新版末日求生卡后复验。
 - `0.41.90`（`zl/ext-release` 生存版第九次发布；因共享本地 `.git` 已存在 `v0.41.42`–`v0.41.87` 且上游 `origin` 占用 `v0.41.88`–`v0.41.89`，按不覆盖旧标签规则递增至 `0.41.90`）：
   - 立绘刷新与回归锁（S3/S3b）：核实 `zl/ext-release` 立绘失效已由 `c0fcb7fc` 修复；`survival-reader.test.js` 改为临时目录现场构建，并新增 `survival-sprite-composed-refresh.test.js` 回归锁住 `sprite-composed` → `invalidate` + `scheduleImageRefresh` 刷新链路。
   - 字体与 HUD 治理（S4a/S4b）：将生存版 HUD（`#igs-survival-igs-hud`）纳入 `font-guard` 保护，全量统一 `IGS_UI_FONT_SANS` / `IGS_UI_FONT_SERIF` 与 `camp-panel-style.js` 及小样式字重以消除合成粗体；修复左上角 HUD 入口按钮漏写 `border: 0` 问题，还原原版无边框透明按钮样式。

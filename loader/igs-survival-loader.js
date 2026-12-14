@@ -2,7 +2,7 @@
 (function () {
     'use strict';
 
-    const RUNTIME_BASE = 'https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-runtime@dc9492fb0a4f60a1b731987358c0e231776a4e3a';
+    const RUNTIME_BASE = 'https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-runtime@7c914dda6bb1b08d97948591d53975a67bf81654';
     const INSTANCE_KEY = '__IGS_SURVIVAL_LOADER__';
     const CSS_ID = 'igs-survival-loader-css';
     const SCRIPT_ID = 'igs-survival-loader-js';
