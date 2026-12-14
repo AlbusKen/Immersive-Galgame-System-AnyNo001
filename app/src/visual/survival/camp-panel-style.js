@@ -8,6 +8,10 @@ import {
     getUiOilSurfaceCardUrl,
     getWelcomeHeroUrl,
 } from './camp-panel-icons.js';
+import {
+    IGS_UI_FONT_SANS,
+    IGS_UI_FONT_SERIF,
+} from '../../styles/ui-material.js';
 
 export const CAMP_PANEL_STYLE_ID = 'igs-survival-camp-panel-style';
 export const CAMP_PANEL_ROOT_ID = 'igs-survival-camp-panel';
@@ -26,9 +30,9 @@ const GOOD = '#6fd19c';
 const WARN = '#9aaef0';
 const BAD = '#e06666';
 
-const FONT_SERIF = '"Source Han Serif CN", "Huiwen Mincho", "Songti SC", Georgia, serif';
-const FONT_NUM = '"IGS Oswald", "Source Han Sans CN", -apple-system, sans-serif';
-const FONT_SANS = '"Source Han Sans CN", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif';
+const FONT_SERIF = IGS_UI_FONT_SERIF;
+const FONT_NUM = `"IGS Oswald", ${IGS_UI_FONT_SANS}`;
+const FONT_SANS = IGS_UI_FONT_SANS;
 
 const METAL_TEX = getUiMetalTexUrl();
 const OIL_DARK = getUiOilCanvasDarkUrl();
@@ -226,7 +230,7 @@ export const CAMP_PANEL_CSS = `
   margin: 0;
   font-family: ${FONT_SERIF};
   font-size: 17px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.14em;
   color: ${BONE};
   white-space: nowrap;
@@ -293,7 +297,7 @@ export const CAMP_PANEL_CSS = `
   color: ${MUTED};
   font-family: ${FONT_SERIF};
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.1em;
   cursor: pointer;
   white-space: nowrap;
@@ -518,7 +522,7 @@ export const CAMP_PANEL_CSS = `
   color: ${MUTED};
   font-family: ${FONT_SERIF};
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.08em;
   cursor: pointer;
   transition: all 0.16s ease;
@@ -548,7 +552,7 @@ export const CAMP_PANEL_CSS = `
   backdrop-filter: blur(8px);
   font-family: ${FONT_SERIF};
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   color: ${BONE};
 }
@@ -827,7 +831,7 @@ export const CAMP_PANEL_CSS = `
   color: rgba(146, 38, 28, 0.85);
   font-family: ${FONT_SERIF};
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 400;
   transition: all 0.16s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-desk-empty-mark,
@@ -1116,7 +1120,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-lot-name {
   font-family: ${FONT_SERIF};
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.04em;
   color: ${BONE};
   line-height: 1.2;
@@ -1180,7 +1184,7 @@ export const CAMP_PANEL_CSS = `
   overflow: hidden; display: flex; align-items: center; justify-content: center;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-avatar-img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 14%; display: block; }
-#${CAMP_PANEL_ROOT_ID} .igs-iso-avatar-fallback { font-size: 13px; font-weight: 800; color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-avatar-fallback { font-size: 13px; font-weight: 700; color: ${BONE}; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-pin-dot { position: absolute; right: 0; bottom: 0; width: 9px; height: 9px; border-radius: 50%; background: ${GOOD};  }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-pin-dot[data-build="1"] { background: ${COPPER_LIGHT}; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-pin-name { padding: 1px 6px; background: rgba(8, 13, 19, 0.92);  color: ${BONE}; font-size: 9.5px; font-weight: 700; white-space: nowrap; }
@@ -1252,7 +1256,7 @@ export const CAMP_PANEL_CSS = `
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px;
   max-width: 100%; white-space: normal; text-align: left; line-height: 1.35; overflow-wrap: anywhere; word-break: break-word;
   background: rgba(58, 16, 14, 0.94); backdrop-filter: blur(10px);
-  color: #e1e8f1; font-size: 11.5px; font-weight: 800; cursor: pointer;
+  color: #e1e8f1; font-size: 11.5px; font-weight: 700; cursor: pointer;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.72);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-urgent-pill[data-tone="warn"] {
@@ -1267,7 +1271,7 @@ export const CAMP_PANEL_CSS = `
   background: rgba(12, 17, 24, 0.95); backdrop-filter: blur(12px);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.66);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-title { font-size: 11px; font-weight: 800; letter-spacing: 0.06em; color: #9fb4cc; padding: 0 2px 3px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-title { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: #9fb4cc; padding: 0 2px 3px; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-item {
   display: flex; align-items: flex-start; gap: 7px; width: 100%; text-align: left;
   padding: 6px 8px; border: 0; border-radius: 4px; background: rgba(28, 38, 52, 0.72);
@@ -1277,7 +1281,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} button.igs-camp-remedy-item:hover { background: rgba(44, 62, 86, 0.9); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-item[data-depth="1"] { margin-left: 14px; width: calc(100% - 14px); background: rgba(22, 30, 42, 0.72); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind {
-  flex: 0 0 auto; padding: 0 6px; border-radius: 3px; font-size: 10.5px; font-weight: 800;
+  flex: 0 0 auto; padding: 0 6px; border-radius: 3px; font-size: 10.5px; font-weight: 700;
   background: rgba(70, 110, 160, 0.42); color: #cfe2f7;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="staff"] { background: rgba(60, 140, 110, 0.42); color: #c9f0dd; }
@@ -1303,7 +1307,7 @@ export const CAMP_PANEL_CSS = `
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px;
   max-width: 100%; white-space: normal; text-align: left; line-height: 1.35; overflow-wrap: anywhere;
   background: ${BONE}; color: #0d131a;
-  font-size: 12px; font-weight: 800; cursor: pointer;
+  font-size: 12px; font-weight: 400; cursor: pointer;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.72);
   animation: igsCmdGlow 1.7s ease-in-out infinite;
 }
@@ -1353,7 +1357,7 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-evbar-copy strong {
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   color: ${BONE};
   line-height: 1.35;
 }
@@ -1403,7 +1407,7 @@ export const CAMP_PANEL_CSS = `
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px 5px 9px;
   max-width: min(260px, calc(100% - 16px));
   background: rgba(10, 15, 22, 0.94); color: ${BONE};
-  font-family: ${FONT_SERIF}; font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em;
+  font-family: ${FONT_SERIF}; font-size: 11.5px; font-weight: 400; letter-spacing: 0.04em;
   white-space: nowrap; cursor: pointer;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.8);
   animation: igsEventBubbleBob 1.9s ease-in-out infinite;
@@ -1440,7 +1444,7 @@ export const CAMP_PANEL_CSS = `
   display: inline-flex; align-items: center; justify-content: center;
   width: 15px; height: 15px; flex: 0 0 auto;
   background: ${COPPER}; color: #0d131a;
-  font-family: ${FONT_NUM}; font-size: 10px; font-weight: 800; line-height: 1;
+  font-family: ${FONT_NUM}; font-size: 10px; font-weight: 700; line-height: 1;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-event-kind="urgent"] .igs-iso-event-dot {
   background: ${BAD}; color: #120807;
@@ -1510,7 +1514,7 @@ export const CAMP_PANEL_CSS = `
   background: transparent;
   color: ${MUTED};
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   line-height: 1.3;
   white-space: nowrap;
   cursor: pointer;
@@ -1547,7 +1551,7 @@ export const CAMP_PANEL_CSS = `
   background: rgba(17, 24, 32, 0.9);
   color: ${BONE_SUB};
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.03em;
   cursor: pointer;
   transition: all 0.14s ease;
@@ -1574,7 +1578,7 @@ export const CAMP_PANEL_CSS = `
   color: ${BONE};
   font-family: ${FONT_NUM};
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-badge[data-tone="accent"] {
   background: ${COPPER};
@@ -1616,7 +1620,7 @@ export const CAMP_PANEL_CSS = `
   gap: 8px;
   font-family: ${FONT_SERIF};
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   color: ${BONE};
 }
@@ -1670,7 +1674,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-build-card[data-disabled="1"] { opacity: 0.55; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-build-card-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-build-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-build-name { display: inline-flex; align-items: center; gap: 6px; font-family: ${FONT_SERIF}; font-size: 13.5px; font-weight: 700; color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-build-name { display: inline-flex; align-items: center; gap: 6px; font-family: ${FONT_SERIF}; font-size: 13.5px; font-weight: 400; color: ${BONE}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-kv-row { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; color: ${MUTED}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-kv-pill {
   display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px 1px 3px;
@@ -1706,7 +1710,7 @@ export const CAMP_PANEL_CSS = `
   background: rgba(225, 232, 241, 0.04);
   color: ${BONE};
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 400;
   letter-spacing: 0.06em;
   cursor: pointer;
   white-space: nowrap;
@@ -1725,7 +1729,7 @@ export const CAMP_PANEL_CSS = `
   
   background: rgba(225, 232, 241, 0.1);
   color: ${BONE};
-  font-weight: 700;
+  font-weight: 400;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
   
@@ -1739,7 +1743,7 @@ export const CAMP_PANEL_CSS = `
   
   background: ${BONE};
   color: #0d131a;
-  font-weight: 800;
+  font-weight: 400;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
@@ -1801,11 +1805,11 @@ export const CAMP_PANEL_CSS = `
   display: inline-flex; align-items: center; gap: 7px; padding: 4px 12px 4px 5px;
    border-radius: 6px;
   background: rgba(10, 15, 22, 0.88); color: ${BONE_SUB};
-  font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.14s ease;
+  font-size: 12px; font-weight: 400; cursor: pointer; transition: all 0.14s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip:hover:not(:disabled) {  color: ${BONE}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip[data-selected="1"] {
-   background: ${BONE}; color: #0d131a; font-weight: 800;
+   background: ${BONE}; color: #0d131a; font-weight: 400;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip:disabled { opacity: 0.4; cursor: not-allowed; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip img { width: 22px; height: 22px; object-fit: cover; object-position: 50% 15%;  }
@@ -1890,7 +1894,7 @@ export const CAMP_PANEL_CSS = `
   justify-content: space-between;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dest-name {
-  font-family: ${FONT_SERIF}; font-size: 15.5px; font-weight: 700; letter-spacing: 0.06em;
+  font-family: ${FONT_SERIF}; font-size: 15.5px; font-weight: 400; letter-spacing: 0.06em;
   color: ${BONE}; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.72);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dest-sub {
@@ -1929,7 +1933,7 @@ export const CAMP_PANEL_CSS = `
   z-index: 1;
   font-family: ${FONT_SERIF};
   font-size: 88px;
-  font-weight: 900;
+  font-weight: 400;
   letter-spacing: 0.14em;
   color: rgba(225, 232, 241, 0.085);
   text-shadow: none;
@@ -1978,7 +1982,7 @@ export const CAMP_PANEL_CSS = `
   margin: 0;
   font-family: ${FONT_SERIF};
   font-size: 28px;
-  font-weight: 800;
+  font-weight: 400;
   letter-spacing: 0.12em;
   color: ${BONE};
   line-height: 1.15;
@@ -2050,7 +2054,7 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 4px 8px; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-name { font-family: ${FONT_SERIF}; font-size: 16px; font-weight: 700; color: ${BONE}; letter-spacing: 0.06em; white-space: nowrap; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-surv-name { font-family: ${FONT_SERIF}; font-size: 16px; font-weight: 400; color: ${BONE}; letter-spacing: 0.06em; white-space: nowrap; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-role { font-size: 11.5px; color: ${COPPER_LIGHT}; font-weight: 600; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; flex-shrink: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-meta { font-size: 11.5px; color: ${MUTED}; }
@@ -2144,7 +2148,7 @@ export const CAMP_PANEL_CSS = `
   background: linear-gradient(135deg, #7dabdf 0%, #93bdec 100%) !important;
   
   color: #0d1219 !important;
-  font-weight: 800;
+  font-weight: 700;
   box-shadow: 0 0 18px rgba(147, 189, 236, 0.35);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn-dot {
@@ -2369,7 +2373,7 @@ export const CAMP_PANEL_CSS = `
   margin: 0;
   font-family: ${FONT_SERIF};
   font-size: 18px;
-  font-weight: 800;
+  font-weight: 400;
   letter-spacing: 0.08em;
   color: #e5ecf6;
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92);
@@ -2486,7 +2490,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-threat-badge {
   padding: 1px 6px;
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: 0.06em;
   background: rgba(117, 163, 217, 0.24);
   
@@ -2500,7 +2504,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-threat-title {
   font-family: ${FONT_SERIF};
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   color: ${BONE};
 }
@@ -2546,7 +2550,7 @@ export const CAMP_PANEL_CSS = `
   background: rgba(225, 232, 241, 0.12);
   color: ${BONE};
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.05em;
   cursor: pointer;
 }
@@ -2597,7 +2601,7 @@ export const CAMP_PANEL_CSS = `
   justify-content: center;
   font-family: ${FONT_SERIF};
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 400;
   color: #9c251b;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-desk-stamp-copy {
@@ -2609,6 +2613,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-desk-stamp-copy strong {
   font-family: ${FONT_SERIF};
   font-size: 11px;
+  font-weight: 400;
   color: #46120c;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-desk-stamp-copy em {
@@ -2689,7 +2694,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-biome-label {
   font-family: ${FONT_SERIF};
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   color: #d1e2f6;
   letter-spacing: 0.06em;
 }
@@ -2707,7 +2712,7 @@ export const CAMP_PANEL_CSS = `
   gap: 7px;
   font-family: ${FONT_SERIF};
   font-size: 13.5px;
-  font-weight: 700;
+  font-weight: 400;
   color: ${BONE};
   letter-spacing: 0.06em;
   min-width: 0;
@@ -2785,7 +2790,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-story-chapter-title {
   font-family: ${FONT_SERIF};
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 400;
   color: #e2e9f3;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-story-chapter-meta {
@@ -2824,7 +2829,7 @@ export const CAMP_PANEL_CSS = `
   color: ${BONE_SUB};
   font-family: ${FONT_SERIF};
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   cursor: pointer;
   backdrop-filter: blur(8px);
@@ -2880,7 +2885,7 @@ export const CAMP_PANEL_CSS = `
   color: #dce3ec;
   font-family: ${FONT_SERIF};
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   cursor: pointer;
   white-space: nowrap;
@@ -2909,7 +2914,7 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-portal-arrow {
   color: #9fc7f4;
-  font-weight: 800;
+  font-weight: 700;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-portal-cue {
   color: #cbdef4;
@@ -3089,7 +3094,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-hs-title {
   font-family: ${FONT_SERIF};
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-hs-meta {
@@ -3140,12 +3145,12 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-quest-case-badge {
   color: #c4d9f1;
-  font-weight: 800;
+  font-weight: 700;
   font-size: 10.5px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-quest-case-title {
   font-family: ${FONT_SERIF};
-  font-weight: 700;
+  font-weight: 400;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-quest-case-meta {
   color: #a8b2c3;
@@ -3157,7 +3162,7 @@ export const CAMP_PANEL_CSS = `
   background: rgba(204, 86, 56, 0.32);
   color: #e3eaf4;
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 400;
   cursor: pointer;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-roamer[data-is-lead="1"] .igs-iso-roamer-avatar {
@@ -3348,7 +3353,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-clock-day {
   font-family: ${FONT_SERIF};
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   color: #c5d0de;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-clock-hhmm {
@@ -3388,7 +3393,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"] {
   background: linear-gradient(180deg, #edf2f9 0%, #ccd7e6 100%);
   color: #101620;
-  font-weight: 700;
+  font-weight: 400;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.46);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
@@ -3432,7 +3437,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-active="1"] {
   background: linear-gradient(180deg, #e8eff8, #c4d2e4);
   color: #101620;
-  font-weight: 700;
+  font-weight: 400;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-map-legend {
@@ -3531,7 +3536,7 @@ export const CAMP_PANEL_CSS = `
   font-style: normal;
   font-family: ${FONT_SERIF};
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 400;
   color: #d6e4f6;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta {
@@ -3543,6 +3548,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta strong {
   font-family: ${FONT_SERIF};
   font-size: 13px;
+  font-weight: 400;
   color: #edf3fa;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta span {
@@ -3688,6 +3694,7 @@ export const CAMP_PANEL_CSS = `
   margin: 0;
   font-family: ${FONT_SERIF};
   font-size: 20px;
+  font-weight: 400;
   letter-spacing: 0.12em;
   color: #dfe6ef;
 }
@@ -3806,6 +3813,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-emotion-art-caption strong {
   font-family: ${FONT_SERIF};
   font-size: 19px;
+  font-weight: 400;
   letter-spacing: 0.14em;
   color: #edf2fa;
 }
@@ -3821,6 +3829,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-emotion-art-placeholder strong {
   font-family: ${FONT_SERIF};
   font-size: 18px;
+  font-weight: 400;
   color: rgba(235, 240, 248, 0.88);
   letter-spacing: 0.16em;
 }
@@ -3836,6 +3845,7 @@ export const CAMP_PANEL_CSS = `
   margin: 6px 0 0;
   font-family: ${FONT_SERIF};
   font-size: 19px;
+  font-weight: 400;
   letter-spacing: 0.1em;
   color: #edf1f7;
 }
@@ -3947,6 +3957,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_LAUNCHER_ID} {
   border-radius: 4px;
   font-family: ${FONT_SERIF};
+  font-weight: 400;
   background:
     linear-gradient(164deg, rgba(18, 25, 36, 0.52) 0%, rgba(9, 13, 20, 0.68) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
@@ -3986,7 +3997,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(175deg, rgba(44, 58, 78, 0.44) 0%, rgba(22, 31, 45, 0.56) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #cdd9e8;
-  font-weight: 700;
+  font-weight: 400;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34);
   transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
@@ -4004,7 +4015,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(175deg, rgba(132, 156, 188, 0.38) 0%, rgba(64, 82, 108, 0.52) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #f7faff;
-  font-weight: 800;
+  font-weight: 400;
   text-shadow: 0 1px 2px rgba(6, 10, 18, 0.8);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
 }
@@ -4074,7 +4085,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(174deg, rgba(44, 58, 78, 0.48) 0%, rgba(22, 31, 45, 0.62) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #cddae9;
-  font-weight: 700;
+  font-weight: 400;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
   text-shadow: 0 1px 2px rgba(4, 8, 16, 0.85);
   transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
@@ -4085,7 +4096,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(172deg, rgba(60, 78, 102, 0.62) 0%, rgba(34, 46, 64, 0.78) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #e6effa;
-  font-weight: 700;
+  font-weight: 400;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.48);
   text-shadow: 0 1px 2px rgba(4, 8, 16, 0.85);
   transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
@@ -4109,7 +4120,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(174deg, rgba(136, 160, 192, 0.42) 0%, rgba(68, 86, 114, 0.58) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #f7faff;
-  font-weight: 800;
+  font-weight: 400;
   text-shadow: 0 1px 2px rgba(6, 10, 18, 0.8);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.52);
 }
@@ -4188,7 +4199,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(174deg, rgba(44, 58, 78, 0.48) 0%, rgba(22, 31, 45, 0.62) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #ccd9e8;
-  font-weight: 700;
+  font-weight: 400;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
   transition: transform 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
@@ -4215,7 +4226,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(174deg, rgba(132, 156, 188, 0.42) 0%, rgba(66, 84, 112, 0.56) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #f7faff;
-  font-weight: 800;
+  font-weight: 400;
   text-shadow: 0 1px 2px rgba(6, 10, 18, 0.8);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.46);
 }
@@ -4232,7 +4243,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(172deg, rgba(68, 88, 114, 0.66) 0%, rgba(44, 60, 82, 0.78) 54%, rgba(30, 42, 60, 0.86) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #eef4fc;
-  font-weight: 700;
+  font-weight: 400;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.46);
   text-shadow: 0 1px 2px rgba(4, 8, 16, 0.82);
   transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
@@ -4264,7 +4275,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(172deg, rgba(232, 237, 244, 0.74) 0%, rgba(198, 208, 222, 0.80) 100%),
     url("${OIL_LIGHT}") center / cover no-repeat;
   color: #10151e;
-  font-weight: 800;
+  font-weight: 400;
   text-shadow: none;
   box-shadow: 0 7px 18px rgba(0, 0, 0, 0.52);
 }
@@ -4349,7 +4360,7 @@ export const CAMP_PANEL_CSS = `
     linear-gradient(174deg, rgba(144, 142, 138, 0.42) 0%, rgba(78, 78, 76, 0.56) 100%),
     url("${OIL_CARD}") center / cover no-repeat;
   color: #faf8f4;
-  font-weight: 800;
+  font-weight: 400;
   text-shadow: 0 1px 2px rgba(10, 10, 12, 0.8);
   box-shadow: 0 5px 14px rgba(0, 0, 0, 0.48);
 }
@@ -4552,7 +4563,7 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-lot-name {
   color: #181a1e;
-  font-weight: 800;
+  font-weight: 400;
   text-shadow: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-lot-meta {
@@ -5668,7 +5679,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   margin: 0;
   font-family: ${FONT_SERIF};
   font-size: 19px;
-  font-weight: 800;
+  font-weight: 400;
   letter-spacing: 0.08em;
   color: #edf2f9;
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.92);
@@ -5961,7 +5972,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   color: var(--igs-stamp-ink-strong);
   font-family: ${FONT_SERIF};
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 400;
   letter-spacing: 0.14em;
   line-height: 1.25;
   text-align: center;
@@ -6001,7 +6012,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   display: block;
   font-family: ${FONT_SERIF};
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 400;
   letter-spacing: 0.14em;
   color: inherit;
 }
@@ -6431,7 +6442,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   justify-content: center;
   font-family: ${FONT_SERIF};
   font-size: 38px;
-  font-weight: 800;
+  font-weight: 400;
   color: rgba(232, 214, 184, 0.54);
   letter-spacing: 0.06em;
 }
@@ -6447,7 +6458,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-guide-nameplate strong {
   font-family: ${FONT_SERIF};
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 400;
   letter-spacing: 0.08em;
   color: #f4efe4;
 }
@@ -6502,7 +6513,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   margin: 0;
   font-family: ${FONT_SERIF};
   font-size: 16px;
-  font-weight: 800;
+  font-weight: 400;
   letter-spacing: 0.06em;
   color: #f4efe6;
 }
