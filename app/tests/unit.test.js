@@ -453,4 +453,32 @@ test('spriteDisplayScale: heals sub-min corrupted values (e.g. 0.05) to 100 whil
     assert.match(html, /data-path="readerSettings\.spriteDefaultScale"[^>]*type="number"[^>]*min="10"[^>]*value="100"/);
 });
 
+import {
+    WASTELAND_CHOICE_STYLE,
+    WASTELAND_DIALOG_STYLE,
+    WASTELAND_STEEL,
+    wastelandSteel,
+} from '../src/visual/igs-ui/dialog-theme-wasteland.js';
+
+test('wasteland-rust dialog and choices use translucent 0.62 glass steel while preserving solid WASTELAND_STEEL', () => {
+    assert.ok(WASTELAND_DIALOG_STYLE.includes('rgba(59,55,47,var(--igs-glass-fill-alpha,.62))'));
+    assert.ok(WASTELAND_DIALOG_STYLE.includes('var(--igs-dialog-blur,none)'));
+    assert.equal(WASTELAND_DIALOG_STYLE.includes('#3b372f'), false, 'dialog must not fall back to opaque solid steel');
+    assert.equal(WASTELAND_DIALOG_STYLE.includes('backdrop-filter:none'), false, 'dialog must honor --igs-dialog-blur instead of forcing none');
+    assert.ok(WASTELAND_DIALOG_STYLE.includes('dashed rgba(214,190,150,.18)'), 'preserves inner weld seam');
+    assert.ok(WASTELAND_DIALOG_STYLE.includes('#e3ae2f'), 'preserves hazard stripe accents');
+
+    assert.ok(WASTELAND_CHOICE_STYLE.includes('rgba(59,55,47,.68)'));
+    assert.ok(WASTELAND_CHOICE_STYLE.includes('rgba(59,55,47,.78)'));
+    assert.ok(WASTELAND_CHOICE_STYLE.includes('var(--igs-choice-blur,none)'));
+    assert.equal(WASTELAND_CHOICE_STYLE.includes('#3b372f'), false, 'choices must not fall back to opaque solid steel');
+
+    assert.ok(WASTELAND_STEEL.includes('#3b372f'), 'keeps solid WASTELAND_STEEL intact for non-dialog badges/banners');
+    assert.equal(
+        wastelandSteel('.62'),
+        'linear-gradient(180deg,rgba(59,55,47,.62),rgba(42,39,34,.62) 60%,rgba(33,30,26,.62))',
+    );
+});
+
+
 
