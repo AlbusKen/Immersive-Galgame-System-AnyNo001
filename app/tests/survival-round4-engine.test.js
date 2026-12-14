@@ -153,26 +153,35 @@ test('R4-2.1: vital workMult curve, production floor under collapsed+low-morale,
     assert.equal(floorRes.report.produce.produced.food, 3.6, 'basic food line must respect 0.60 * resourceMult floor');
     assert.equal(floorRes.report.produce.produced.power, 2, 'non-basic power line must respect 0.50 * resourceMult floor');
 
-    // 3. 过劳伤平滑：无严重断供时，首次透支仅记录预警不叠伤，次日持续透支叠 18/12 伤；脱离透支清除预警
-    assert.equal(floorRes.state.survivors.byId.lead.injury, 0, 'first overwork day without severe shortage must warn only (0 injury)');
-    assert.equal(floorRes.state.survivors.byId.lead.overworkWarned, true, 'overworkWarned must be set on first overwork day');
-    assert.ok((floorRes.report.injury.overworkWarnings || []).some((w) => w.survivorId === 'lead'));
-    assert.ok(floorRes.report.briefLines.some((l) => l.includes('过劳预警')));
+    // 3. R2-1 自动调休保护 + 过劳伤平滑（f3266924）：
+    //    - 非战时加班且无断供时，体精 <= 15 触发自动调休撤岗并回补 +25/+22，不叠伤、清空 overworkWarned
+    assert.equal(floorRes.state.survivors.byId.lead.injury, 0, 'normal schedule without severe shortage must auto-rest with 0 injury');
+    assert.equal(floorRes.state.survivors.byId.lead.overworkWarned, false, 'auto-rest protection clears overworkWarned');
+    assert.ok((floorRes.report.injury.autoRested || []).some((w) => w.survivorId === 'lead'), 'autoRested must include lead under normal schedule');
 
-    // 次日继续透支：lead 双归零 -> +18；s1 仅 stamina 归零 -> +12
-    const day2State = structuredClone(floorRes.state);
+    //    - 战时加班（activeEdict = overtime）且无严重断供时关闭自动调休：首次透支仅记录过劳预警不叠伤，次日持续透支叠 12/8 伤；脱离透支清除预警
+    const overtimeState = structuredClone(lowState);
+    overtimeState.camp.activeEdict = 'overtime';
+    const overtimeDay1Res = settleDay(overtimeState, floorCfg, { sessionId: 'r4-floor-ot', settledDay: 3, nextDay: 4 });
+    assert.equal(overtimeDay1Res.state.survivors.byId.lead.injury, 0, 'first overwork day without severe shortage must warn only (0 injury)');
+    assert.equal(overtimeDay1Res.state.survivors.byId.lead.overworkWarned, true, 'overworkWarned must be set on first overwork day under overtime');
+    assert.ok((overtimeDay1Res.report.injury.overworkWarnings || []).some((w) => w.survivorId === 'lead'));
+    assert.ok(overtimeDay1Res.report.briefLines.some((l) => l.includes('过劳预警')));
+
+    // 次日继续透支（f3266924 平滑为 12/8）：lead 双归零 -> +12；s1 仅 stamina 归零 -> +8
+    const day2State = structuredClone(overtimeDay1Res.state);
     day2State.survivors.byId.s1.stamina = 0;
     day2State.survivors.byId.s1.energy = 50;
-    const day2Res = settleDay(day2State, floorCfg, { sessionId: 'r4-floor', settledDay: 4, nextDay: 5 });
-    assert.equal(day2Res.state.survivors.byId.lead.injury, 18, 'second consecutive dual-zero overwork day should add 18 injury');
-    assert.equal(day2Res.state.survivors.byId.s1.injury, 12, 'second consecutive single-zero overwork day should add 12 injury');
+    const day2Res = settleDay(day2State, floorCfg, { sessionId: 'r4-floor-ot', settledDay: 4, nextDay: 5 });
+    assert.equal(day2Res.state.survivors.byId.lead.injury, 12, 'second consecutive dual-zero overwork day should add 12 injury');
+    assert.equal(day2Res.state.survivors.byId.s1.injury, 8, 'second consecutive single-zero overwork day should add 8 injury');
 
     // 脱离透支后清除预警标记
     const recoverState = structuredClone(day2Res.state);
     delete recoverState.camp.assignments.lead;
     recoverState.survivors.byId.lead.stamina = 10;
     recoverState.survivors.byId.lead.energy = 10;
-    const recoverRes = settleDay(recoverState, floorCfg, { sessionId: 'r4-floor', settledDay: 5, nextDay: 6 });
+    const recoverRes = settleDay(recoverState, floorCfg, { sessionId: 'r4-floor-ot', settledDay: 5, nextDay: 6 });
     assert.equal(recoverRes.state.survivors.byId.lead.overworkWarned, false, 'leaving 0-vital overwork must clear overworkWarned');
 
     // 4. 标准难度 2 人稳健打法（使用真实末日求生卡配置）存活至 Day 15
@@ -409,16 +418,8 @@ test('R4-2.3: explicit rest +6h clock grants 16/14 (with bed) and 10/9 (no bed),
     assert.equal(afterNoBed.survivors.byId.lead.stamina - beforeNoBed.survivors.byId.lead.stamina, Math.round(10 * 0.7));
     assert.equal(afterNoBed.survivors.byId.lead.energy - beforeNoBed.survivors.byId.lead.energy, Math.round(9 * 0.7));
 
-    // 3. 有床位 + 供足：体力 +16、精力 +14（从足够低的初始体精测量避免触顶截断）
-    const beforeSupplied = replayJournal([
-        makeTurn('t1', null, 1, [
-            { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'r4-rest-ok', protagonist: { name: '林野', occupation: '退役工兵' } },
-            { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'well' },
-            { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },
-            { v: 1, op: 'clock', advance: 4, reason: 'day1' },
-        ]),
-    ], cfg, { sessionId: 'r4-rest-ok' });
-    const afterSupplied = replayJournal([
+    // 3. 有床位 + 供足：体力 +16、精力 +14（f3266924 将日常在岗跨日消耗降至 -10/-8，需连续工作 2 日降至 80/84 以避免 +16/+14 触顶 100 截断）
+    const suppliedPreTurns = [
         makeTurn('t1', null, 1, [
             { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'r4-rest-ok', protagonist: { name: '林野', occupation: '退役工兵' } },
             { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'well' },
@@ -426,6 +427,17 @@ test('R4-2.3: explicit rest +6h clock grants 16/14 (with bed) and 10/9 (no bed),
             { v: 1, op: 'clock', advance: 4, reason: 'day1' },
         ]),
         makeTurn('t2', 't1', 2, [
+            { v: 1, op: 'clock', advance: 4, reason: 'day2' },
+        ]),
+    ];
+    const beforeSupplied = replayJournal(suppliedPreTurns, cfg, { sessionId: 'r4-rest-ok' });
+    assert.ok(
+        beforeSupplied.survivors.byId.lead.stamina <= 84 && beforeSupplied.survivors.byId.lead.energy <= 86,
+        `lead vitals must leave >= 16/14 headroom below 100 (got ${beforeSupplied.survivors.byId.lead.stamina}/${beforeSupplied.survivors.byId.lead.energy})`,
+    );
+    const afterSupplied = replayJournal([
+        ...suppliedPreTurns,
+        makeTurn('t3', 't2', 3, [
             { v: 1, op: 'clock', advance: 1, reason: '休整 +6h' },
         ]),
     ], cfg, { sessionId: 'r4-rest-ok' });

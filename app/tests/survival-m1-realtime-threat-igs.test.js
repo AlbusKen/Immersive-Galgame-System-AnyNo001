@@ -300,7 +300,9 @@ test('M1-4 tactical-check & combat depth: prepared advantage injects 0-cost trum
         { v: 1, op: 'threat-resolve', threatId: 'thr_acid', mode: 'combat-defeat' },
     ]);
     const dmgState = replayJournal([t1], config, { sessionId: 'm1_dmg' });
-    assert.ok(dmgState.camp.lots['lot-1a'].durability < 60, '溃防必须真实扣损建筑耐久');
+    // R2-3 (f3266924)：纪元 1 非硬核模式溃防扣损 34（下限 15），100 -> 66；纪元 2 与硬核维持 -52
+    assert.equal(dmgState.camp.lots['lot-1a'].durability, 66, '纪元1标准难度溃防必须真实扣损建筑耐久 34（100→66）');
+    assert.equal(dmgState.threat.lastResolution?.damagedLots?.[0]?.loss, 34);
 });
 
 test('M1-5 immersive-segment-runner: multi-segment IGS event lifecycle, choice/settlement parsing, tag stripping, and reload retry preservation', async () => {
