@@ -397,7 +397,7 @@ test('M1-5 immersive-segment-runner: multi-segment IGS event lifecycle, choice/s
     await pendingCustom;
 });
 
-test('M1-6 Oil vs Desk strict functional separation & parallax removal: Desk hides roamers/events, Oil shows them, zero micro-parallax button', () => {
+test('M1-6 Oil vs Desk strict functional separation & parallax removal: Desk hides roamers and shows desk-mode events/threat stamp, Oil shows roamers/events, zero micro-parallax button', () => {
     const config = buildSampleSurvivalConfig();
     const t1 = makeTurn('t1', null, 1, [
         { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'm1_sep' },
@@ -436,7 +436,8 @@ test('M1-6 Oil vs Desk strict functional separation & parallax removal: Desk hid
     });
     assert.equal(deskHtml.includes('toggle-cam-3d'), false, '布防图纸亦不得出现微视差按钮');
     assert.equal(deskHtml.includes('data-camp-roamer-id'), false, '布防图纸严禁显示漫步小人');
-    assert.equal(deskHtml.includes('igs-iso-events-layer'), false, '布防图纸严禁显示事件气泡');
+    assert.ok(deskHtml.includes('data-camp-events-layer data-view-mode="desk"'), '布防图纸应以 desk 视图模式展示事件气泡层（3b45b5a1 双视角冷光脉冲气泡）');
+    assert.ok(deskHtml.includes('药箱争执'), '布防图纸应展示事件气泡入口');
     assert.ok(deskHtml.includes('igs-desk-threat-stamp'), '布防图纸应显示红铅笔威胁批注印章');
 });
 
