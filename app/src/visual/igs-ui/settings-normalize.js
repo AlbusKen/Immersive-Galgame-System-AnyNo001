@@ -328,7 +328,8 @@ export function normalizeSpriteHeight(value, fallback = null) {
     if (value == null || String(value).trim() === '') return fallback;
     const n = Number(value);
     if (!Number.isFinite(n) || n === 0) return fallback;
-    return Math.round(n);
+    const rounded = Math.round(n);
+    return rounded === 0 ? fallback : rounded;
 }
 
 // 矮多少：留空或非数字用 fallback，其余夹到 0–60 取整（不接受负数，免得老人反而更高）。
@@ -352,10 +353,13 @@ export function normalizeSpriteGenderScale(value) {
     };
 }
 
-// 全局显示比例：100 是当前占满舞台的高度，所有立绘一起乘上它。不设上下限，非法或非正数回到 100。
+// 全局显示比例：100 是当前占满舞台的高度，所有立绘一起乘上它。
+// 不设上限；低于下限（如 0.05 等误写/残留小数倍率导致亚像素隐形）、非法或非正数一律回到 100。
+export const SPRITE_DISPLAY_SCALE_MIN = 10;
+
 export function normalizeSpriteDisplayScale(value) {
     const n = Number(value);
-    return Number.isFinite(n) && n > 0 ? n : 100;
+    return Number.isFinite(n) && n >= SPRITE_DISPLAY_SCALE_MIN ? n : 100;
 }
 
 export function applySpriteDisplayScale(layout, displayScale) {

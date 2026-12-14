@@ -22,7 +22,19 @@ import {
 } from '../src/scene/image-slots.js';
 import { parseSceneText } from '../src/scene/text-parser.js';
 import { applyAlignStyle, pinEmbeddedHostFrame, syncEmbeddedHostFrame, watchEmbeddedFrameResize } from '../src/visual/igs-ui/reader-dom-render.js';
-import { applySpriteDisplayScale, resolveSpriteLayout, resolveActiveTheme, renderDialogueHtml, spriteStoredScale } from '../src/visual/igs-ui/settings-normalize.js';
+import {
+    SPRITE_DISPLAY_SCALE_MIN,
+    applySpriteDisplayScale,
+    normalizeSettingsValue,
+    normalizeSpriteDefaultScale,
+    normalizeSpriteDisplayScale,
+    resolveSpriteLayout,
+    resolveActiveTheme,
+    renderDialogueHtml,
+    spriteStoredScale,
+} from '../src/visual/igs-ui/settings-normalize.js';
+import { normalizeReaderSettings } from '../src/visual/igs-ui/settings-host-normalize.js';
+import { createSettingsRenderer as createSurvivalSettingsRenderer } from '../src/survival/settings-host-render-survival.js';
 import {
     DIALOG_SKIN_BLACK_WHITE_MANGA,
     DIALOG_SKIN_CUTE_PINK,
@@ -396,4 +408,49 @@ test('gate:choices:dice-dc-d20-local-and-unknown-params-fail-closed', async () =
 
 import { detachPublicApi } from '../src/api/public-api.js';
 import { createWaitGamesApi, getWaitStageGamePack, subscribeWaitStageGamePack, WAIT_GAMES_GLOBAL_KEY, WAIT_GAMES_QUEUE_KEY } from '../src/visual/igs-ui/wait-stage-games-api.js';
+
+test('spriteDisplayScale: heals sub-min corrupted values (e.g. 0.05) to 100 while preserving valid/enlarged percentages and survival sprite UI', () => {
+    assert.equal(SPRITE_DISPLAY_SCALE_MIN, 10);
+    // 极小小数倍率残留、非正数与非法值一律自愈回 100
+    for (const bad of [0.05, '0.05', 0.5, 1, 9.99, 0, -10, NaN, Infinity, -Infinity, null, undefined, '']) {
+        assert.equal(normalizeSpriteDisplayScale(bad), 100, `expected ${String(bad)} to fall back to 100`);
+    }
+    // 合法下限边界、常规值与放大值原样保留（不设上限）
+    for (const ok of [10, 25, 80, 100, 150, 250, 300]) {
+        assert.equal(normalizeSpriteDisplayScale(ok), ok);
+        assert.equal(normalizeSpriteDisplayScale(String(ok)), ok);
+    }
+
+    // 单字段归一化与整体 readerSettings 归一化均自愈 0.05
+    assert.equal(normalizeSettingsValue('readerSettings.spriteDisplayScale', 0.05), 100);
+    assert.equal(normalizeSettingsValue('readerSettings.spriteDisplayScale', 150), 150);
+    assert.equal(normalizeReaderSettings({ spriteDisplayScale: 0.05 }).spriteDisplayScale, 100);
+    assert.equal(normalizeReaderSettings({ spriteDisplayScale: 180 }).spriteDisplayScale, 180);
+
+    // 默认基准高度遇到 0.05 也不会四舍五入成 0
+    assert.equal(normalizeSpriteDefaultScale(0.05), 100);
+    assert.equal(normalizeSpriteDefaultScale(120), 120);
+
+    // applySpriteDisplayScale 与 spriteStoredScale 联动
+    assert.equal(applySpriteDisplayScale({ posX: 50, posY: 100, scale: 100 }, 0.05).scale, 100);
+    assert.equal(applySpriteDisplayScale({ posX: 50, posY: 100, scale: 100 }, 150).scale, 150);
+    assert.equal(applySpriteDisplayScale({ posX: 50, posY: 100, scale: 80 }, 25).scale, 20);
+    assert.equal(spriteStoredScale(120, 0.05), 120);
+    assert.equal(spriteStoredScale(150, 150), 100);
+
+    // 生存版「立绘」设置页必须使用百分数 numberInput（带 min="10"），不能再误用 0..1 音量滑块 rangeInput
+    const renderer = createSurvivalSettingsRenderer({
+        normalizeUnifiedSettings: (draft) => draft,
+        options: { version: 'test' },
+        settingsShellHtml: new WeakMap(),
+    });
+    const html = renderer.renderSettingsBody('sprite', {
+        bridge: {},
+        readerSettings: { spriteDefaultScale: 0.05, spriteDisplayScale: 0.05 },
+    });
+    assert.equal(html.includes('type="range"'), false, 'survival sprite scale must not render 0..1 volume range slider');
+    assert.match(html, /data-path="readerSettings\.spriteDisplayScale"[^>]*type="number"[^>]*min="10"[^>]*value="100"/);
+    assert.match(html, /data-path="readerSettings\.spriteDefaultScale"[^>]*type="number"[^>]*min="10"[^>]*value="100"/);
+});
+
 

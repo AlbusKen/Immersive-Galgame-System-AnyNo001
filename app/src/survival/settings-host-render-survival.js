@@ -5,8 +5,8 @@ import { SETTINGS_CATEGORIES, categoryLabel, categoryOfPage, currentSettingsPage
 import { getPageTemplate } from './settings-tabs.js';
 import { normalizeSettingsTheme, renderSettingsThemeSwitch } from '../visual/igs-ui/settings-theme.js';
 import { SETTINGS_PANEL_REQUIRED_SELECTORS, SETTINGS_PANEL_TAB_CONTRACT } from '../visual/igs-ui/reader-host-constants.js';
-import { field, rangeInput, renderTemplate, textInput } from '../visual/igs-ui/settings-fields.js';
-import { normalizeSpriteDefaultScale, normalizeSpriteDisplayScale } from '../visual/igs-ui/settings-normalize.js';
+import { field, numberInput, renderTemplate, textInput } from '../visual/igs-ui/settings-fields.js';
+import { SPRITE_DISPLAY_SCALE_MIN, normalizeSpriteDefaultScale, normalizeSpriteDisplayScale } from '../visual/igs-ui/settings-normalize.js';
 import { esc } from '../visual/igs-ui/reader-value-utils.js';
 
 const SURVIVAL_CUSTOM_PAGES = new Set(['camp', 'sprite', 'secondary-api']);
@@ -28,8 +28,8 @@ export function createSettingsRenderer(deps) {
             const defaultScale = normalizeSpriteDefaultScale(reader.spriteDefaultScale);
             const displayScale = normalizeSpriteDisplayScale(reader.spriteDisplayScale);
             return renderTemplate(getPageTemplate('sprite'), {
-                spriteDefaultScaleField: field('readerSettings.spriteDefaultScale', '默认立绘缩放', rangeInput('readerSettings.spriteDefaultScale', defaultScale, '默认立绘缩放')),
-                spriteDisplayScaleField: field('readerSettings.spriteDisplayScale', '全局立绘显示比例', rangeInput('readerSettings.spriteDisplayScale', displayScale, '全局立绘显示比例')),
+                spriteDefaultScaleField: field('readerSettings.spriteDefaultScale', '默认立绘缩放 %', numberInput('readerSettings.spriteDefaultScale', defaultScale, SPRITE_DISPLAY_SCALE_MIN)),
+                spriteDisplayScaleField: field('readerSettings.spriteDisplayScale', '全局立绘显示比例 %', numberInput('readerSettings.spriteDisplayScale', displayScale, SPRITE_DISPLAY_SCALE_MIN)),
                 spriteKitNote: '生存版使用分层拼装立绘与占位套件，已移除自动生图与 Live2D。',
             });
         }
