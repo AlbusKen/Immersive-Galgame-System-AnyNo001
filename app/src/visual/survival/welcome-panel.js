@@ -35,7 +35,10 @@ const WELCOME_CSS = `
 #${WELCOME_ROOT_ID} .igs-welcome-setup { max-width: 640px; }
 #${WELCOME_ROOT_ID} h2 { margin: 0 0 14px; font-size: 21px; letter-spacing: .08em; color: #e1b580; }
 #${WELCOME_ROOT_ID} .igs-welcome-desc { margin: 0 0 28px; font-size: 16px; line-height: 1.9; color: #dbd7ce; }
-#${WELCOME_ROOT_ID} .igs-welcome-difficulties { display: flex; gap: 10px; margin-bottom: 18px; }
+#${WELCOME_ROOT_ID} .igs-welcome-difficulties { display: flex; gap: 10px; margin-bottom: 10px; }
+#${WELCOME_ROOT_ID} .igs-welcome-diff-hint { margin: 0 0 18px; font-size: 13px; line-height: 1.65; color: #b7b0a5; }
+#${WELCOME_ROOT_ID} .igs-welcome-topbar { display: flex; justify-content: flex-end; }
+#${WELCOME_ROOT_ID} [data-welcome-close] { padding: 7px 14px; font-size: 13px; color: #c5c3bc; background: rgba(13,16,20,.72); }
 #${WELCOME_ROOT_ID} button {
   appearance: none; font: inherit; cursor: pointer; border-radius: 3px;
   border: 1px solid #68625a; color: #e8e1d4; background: rgba(13,16,20,.8);
@@ -53,6 +56,12 @@ const WELCOME_CSS = `
   #${WELCOME_ROOT_ID} .igs-welcome-desc { font-size: 14px; }
 }
 `;
+
+const DIFFICULTY_HINTS = Object.freeze({
+    relaxed: '休整模式：产出 1.2× · 消耗 0.85× · 威胁 0.8× · 初始士气 70（偏重叙事与建设体验）',
+    standard: '标准求生：产出 1.0× · 消耗 1.0× · 威胁 1.0× · 初始士气 62（严苛但可控的废土节奏）',
+    hard: '焦土硬核：产出 0.9× · 消耗 1.15× · 威胁 1.2× · 初始士气 56（高危高耗，每步精打细算）',
+});
 
 export function createSurvivalWelcomePanel({ global, protagonistCreator, survivalBgCache }) {
     const doc = global.document;
@@ -72,15 +81,27 @@ export function createSurvivalWelcomePanel({ global, protagonistCreator, surviva
     }
 
     function handleClick(event) {
+        if (event.target.closest('[data-welcome-close]')) {
+            close();
+            return;
+        }
         const choice = event.target.closest('[data-difficulty]');
         if (choice) {
             difficulty = choice.dataset.difficulty;
             root.querySelectorAll('[data-difficulty]').forEach((button) => {
                 button.setAttribute('aria-pressed', String(button === choice));
             });
+            const hintEl = root.querySelector('[data-welcome-diff-hint]');
+            if (hintEl) hintEl.textContent = DIFFICULTY_HINTS[difficulty] || DIFFICULTY_HINTS.standard;
         } else if (event.target.closest('[data-welcome-start]')) {
             close();
             void protagonistCreator.open({ scenario: 'open_wasteland', difficulty });
+        }
+    }
+
+    function handleKeydown(event) {
+        if (event.key === 'Escape' && root?.dataset.open === '1') {
+            close();
         }
     }
 
@@ -101,6 +122,9 @@ export function createSurvivalWelcomePanel({ global, protagonistCreator, surviva
                 <div class="igs-welcome-bg" aria-hidden="true"></div>
                 <div class="igs-welcome-vignette" aria-hidden="true"></div>
                 <div class="igs-welcome-shell">
+                    <div class="igs-welcome-topbar">
+                        <button type="button" data-welcome-close>返回酒馆</button>
+                    </div>
                     <header class="igs-welcome-brand">
                         ${shelterCrestImg(88, 'igs-welcome-crest')}
                         <div><h1 id="igs-welcome-title">灰烬避难所</h1>
@@ -114,10 +138,12 @@ export function createSurvivalWelcomePanel({ global, protagonistCreator, surviva
                             <button type="button" data-difficulty="standard" aria-pressed="true">标准<span>1.0×</span></button>
                             <button type="button" data-difficulty="hard" aria-pressed="false">焦土硬核<span>0.9×</span></button>
                         </div>
+                        <p class="igs-welcome-diff-hint" data-welcome-diff-hint>${DIFFICULTY_HINTS[difficulty] || DIFFICULTY_HINTS.standard}</p>
                         <button type="button" data-welcome-start>开始求生</button>
                     </section>
                 </div>`;
             root.addEventListener('click', handleClick);
+            doc.addEventListener('keydown', handleKeydown);
             (doc.documentElement || doc.body).appendChild(root);
             void survivalBgCache.applyBackground(root.querySelector('.igs-welcome-bg'), SURVIVAL_BG_ASSETS.cold_night_shelter);
         }
@@ -136,6 +162,7 @@ export function createSurvivalWelcomePanel({ global, protagonistCreator, surviva
     }
 
     function unmount() {
+        doc?.removeEventListener('keydown', handleKeydown);
         if (root) {
             root.removeEventListener('click', handleClick);
             root.remove();

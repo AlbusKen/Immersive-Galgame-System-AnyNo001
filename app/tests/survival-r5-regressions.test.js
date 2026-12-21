@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createAttributeStore } from '../src/scene/stats/attribute-store.js';
 import { createAttributeIntent } from '../src/storage/attribute-intent.js';
 import { stripThinkBlocksForReader } from '../src/survival/logical-message-view.js';
-import { extractVisibleStoryExcerpt, parseBodySurvivalTags, parseEventChoicesTag } from '../src/survival/turn-journal/replay.js';
+import { extractVisibleStoryExcerpt, parseBodySurvivalTags, parseEventChoicesTag, replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { formatLedExpeditionChronicle } from '../src/survival/camp-chronicles.js';
 import { parsePresetEffectsSpec } from '../src/survival/camp-event-runner.js';
 import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
@@ -14,6 +14,12 @@ import { buildRaidCombatEncounter } from '../src/survival/edict-raid-engine.js';
 import { rollRecipe } from '../src/survival/sprite/recipe.js';
 import { WASTELAND_V2_MANIFEST } from '../src/survival/sprite/wasteland-v2-manifest.js';
 import { createWorldClockSync } from '../src/survival/world-clock-sync.js';
+import { spawnWastelandVisitor, WASTELAND_VISITOR_POOL } from '../src/survival/expedition-planner.js';
+import { applySurvivorAction } from '../src/survival/survivor-engine.js';
+import { getWeatherForDay } from '../src/survival/grid-thermal-engine.js';
+import { formatStockInteger } from '../src/visual/survival/camp-panel.js';
+import { CAMP_PANEL_CSS } from '../src/visual/survival/camp-panel-style.js';
+import { createImmersiveSegmentRunner } from '../src/survival/immersive-segment-runner.js';
 
 function makeMemStorage() {
     const m = new Map();
@@ -331,4 +337,196 @@ test('R6-Layering: projectSurvivalPromptInput strips <surv-turn> raw ops JSON an
 
     // Non-survival plain text stays untouched
     assert.equal(projectSurvivalPromptInput('普通的玩家对话文本'), '普通的玩家对话文本');
+});
+
+test('R7-P0-1: expedition-depart seed is invariant between pending preview and committed replay (zero rollback)', () => {
+    const config = {
+        version: 1,
+        schemaVersion: 2,
+        resources: [
+            { id: 'food', name: '口粮', initial: 30, min: 0 },
+            { id: 'water', name: '净水', initial: 30, min: 0 },
+            { id: 'wood', name: '木材', initial: 30, min: 0 },
+            { id: 'scrap', name: '废铁', initial: 30, min: 0 },
+            { id: 'medicine', name: '药品', initial: 8, min: 0 },
+        ],
+        buildings: [
+            { id: 'hearth', name: '营地火塘', category: 'facility', ring: 0, maxCount: 1, levels: [{ level: 1, cost: {}, buildDays: 0, workerSlots: 0, effects: { capacity: { beds: 4 } } }] },
+        ],
+        scenarios: { shelter: { id: 'shelter', name: '旧砖窑营火', startingMembers: 1, startingDay: 1, unlockedRing: 1 } },
+        difficulty: { standard: { id: 'standard', name: '标准求生', resourceMult: 1, consumeMult: 1, dangerMult: 1, moraleShift: 0, startingMorale: 62 } },
+        starterMembers: [],
+        rules: { randomEventChance: 0 },
+        timeline: [],
+        lots: [{ id: 'lot-core', ring: 0, label: '核心', angle: 0, initialBuilding: { buildingId: 'hearth', level: 1 } }],
+        destinations: [
+            {
+                id: 'clinic',
+                name: '废墟社区诊所',
+                danger: 'medium',
+                travelSlots: 2,
+                survivorChance: 0.5,
+                lootTable: [
+                    { resource: 'medicine', min: 2, max: 5, weight: 50 },
+                    { resource: 'scrap', min: 4, max: 8, weight: 50 },
+                ],
+                enemyPool: ['持械药贩'],
+            },
+        ],
+    };
+    const baseTurn = {
+        turnId: 'turn-uuid-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: composeTurnInput({
+            playerText: '启程',
+            ops: [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard' }],
+            batchId: 'b_r7_0001',
+        }).input,
+        body: '[surv:companion|宋宁|流浪护士|二十五岁短发女性]\n[surv:camp-establish|红砖窑营地|旧砖窑高地|基础补给]',
+    };
+    const expOps = [
+        { v: 1, op: 'expedition-depart', expId: 'exp_stable_1', leader: 'lead', squad: ['lead'], destId: 'clinic' },
+        { v: 1, op: 'expedition-quick-step', expeditionId: 'exp_stable_1', action: 'step' },
+    ];
+    const committedTurn2 = {
+        turnId: 'turn-uuid-2-real',
+        parentTurnId: 'turn-uuid-1',
+        ordinal: 2,
+        input: composeTurnInput({
+            playerText: '推进探险',
+            ops: expOps,
+            batchId: 'b_r7_0002',
+        }).input,
+        body: '',
+    };
+    const pendingRes = replayWithPendingDrafts([baseTurn], expOps, config, { sessionId: 'sess-r7' }).preview;
+    const committedRes = replayJournal([baseTurn, committedTurn2], config, { sessionId: 'sess-r7' });
+    const pExp = pendingRes.expeditions.byId.exp_stable_1;
+    const cExp = committedRes.expeditions.byId.exp_stable_1;
+    assert.equal(pExp.seed, cExp.seed, 'seed must match between pending-draft and committed UUID turnId');
+    assert.deepEqual(pExp.nodes, cExp.nodes, 'generated nodes and combatIds must match bit-for-bit');
+    assert.deepEqual(pendingRes.camp.resources, committedRes.camp.resources, 'resources must match without rollback');
+});
+
+test('R7-P1-1: spawnWastelandVisitor respects WASTELAND_VISITOR_POOL picks/gender instead of rolling fem_elder', () => {
+    const state = {
+        clock: { day: 3 },
+        camp: { name: '红砖窑营地', resources: {} },
+        survivors: { byId: {}, ops: [] },
+        orders: { cornerstones: [] },
+        chronicles: [],
+    };
+    const ajiu = WASTELAND_VISITOR_POOL.find((v) => v.id === 'w_ajiu');
+    assert.ok(ajiu);
+    // Test multiple seeds until w_ajiu is picked
+    let spawned = null;
+    for (let i = 0; i < 40; i += 1) {
+        state.survivors.byId = {};
+        const v = spawnWastelandVisitor(state, {}, { seed: `seed_${i}` });
+        if (v && v.id === 'w_ajiu') {
+            spawned = v;
+            break;
+        }
+    }
+    assert.ok(spawned, 'should spawn w_ajiu within 40 seeds');
+    assert.equal(spawned.gender, 'male');
+    assert.equal(spawned.recipe?.picks?.base, 'masc_young');
+    assert.equal(spawned.recipe?.picks?.outfit, 'engineer');
+});
+
+test('R7-P1-2 & P1-3 & P1-4 & P1-5 & P1-6: self-treat omits favor, delegated chronicle label, Day 7 cold snap weather, Day 14 multi-enemy raid, and floor stock integer', () => {
+    // 1. Self-treat omits favor+4
+    const state = {
+        clock: { day: 5 },
+        camp: { name: '红砖窑营地', morale: 60, resources: { medicine: 3 } },
+        survivors: {
+            byId: {
+                lead: { id: 'lead', name: '林默', status: 'member', injury: 34, wounds: ['擦伤'], dims: { 好感: 0, 信任: 0 }, actionLog: {} },
+            },
+            ops: [],
+        },
+        chronicles: [],
+    };
+    const treatRes = applySurvivorAction(state, { resources: [{ id: 'medicine', name: '药品' }] }, {
+        v: 1,
+        op: 'survivor-action',
+        survivorId: 'lead',
+        action: 'treat',
+        resource: 'medicine',
+    });
+    assert.equal(treatRes.ok, true);
+    assert.ok(!treatRes.summary.includes('好感+4'), 'self treat must not claim favor gain');
+    assert.equal(state.survivors.byId.lead.dims.好感, 0);
+
+    // 2. Delegated expedition chronicle label
+    const delChr = formatLedExpeditionChronicle({
+        expedition: { expId: 'exp_d1', mode: 'delegated', squad: ['comp_1'] },
+        destName: '废弃热电冷却塔',
+        squadNames: ['宋宁'],
+        day: 12,
+    });
+    assert.ok(delChr.title.includes('外派纪要'), 'delegated expedition must be titled 外派纪要');
+    assert.ok(!delChr.overview.includes('亲征'), 'delegated expedition overview must not say 亲征');
+
+    // 3. Day 7 cold snap weather reflects timeline event
+    const coldWeather = getWeatherForDay(7, {
+        timeline: [{ id: 'tl_cold_snap', day: 7, title: '灰烬寒流过境', kind: 'weather', brief: '气温骤降' }],
+    });
+    assert.equal(coldWeather.name, '灰烬寒流');
+    assert.equal(coldWeather.freezeRisk, true);
+    assert.ok(coldWeather.ambientTemp < 0);
+
+    // 4. Day 14 scripted raid generates multi-enemy squad
+    const raidEnc = buildRaidCombatEncounter(
+        { camp: { defense: 10 }, survivors: { byId: {} } },
+        { id: 'tl_first_raid', day: 14, title: '铁锈帮试探袭击', effectiveStrength: 22, combatId: 'raid_d14' },
+        {},
+    );
+    assert.ok(Array.isArray(raidEnc.enemies) && raidEnc.enemies.length >= 2, 'Day 14 raid must spawn a multi-enemy squad');
+
+    // 5. formatStockInteger floors positive fractional stocks to match affordability
+    assert.equal(formatStockInteger(7.8), '7');
+    assert.equal(formatStockInteger(8.0), '8');
+    assert.equal(formatStockInteger(7.9999999), '8');
+});
+
+test('R7-P1-7: segment-ready auto-transitions to viewing on advanceWithAction and drawer tabs wrap without clipping', async () => {
+    const store = makeMemStorage();
+    let submitted = 0;
+    const runner = createImmersiveSegmentRunner({
+        storage: store,
+        resolveScope: () => ({ scopeKey: 'scope-r7' }),
+        submitSegment: async () => {
+            submitted += 1;
+            if (submitted === 1) {
+                return {
+                    ok: true,
+                    body: '开篇段落正文\n[surv:event-choices|加油站探索|加油站|advance::深入检查::摸清里面动静]',
+                    ordinal: 2,
+                    turnId: 't-open',
+                };
+            }
+            return {
+                ok: true,
+                body: '第二段推进正文\n[surv:exp-return|exp_r7|顺利返营]',
+                ordinal: 3,
+                turnId: 't-next',
+            };
+        },
+        commitSegment: async () => ({ ok: true, ordinal: 2, turnId: 't-open' }),
+    });
+    const prep = await runner.start('expedition', 'exp_r7', { title: '加油站探索' });
+    assert.equal(prep.ok, true);
+    const st = runner.getState('exp_r7');
+    assert.equal(st?.phase, 'segment-ready');
+    const firstOptId = st?.choices?.[0]?.id || 'choice_1';
+    // Calling chooseOption directly while phase is still segment-ready must auto-open instead of failing invalid-phase-for-action
+    const adv = await runner.chooseOption('exp_r7', firstOptId);
+    assert.equal(adv.ok, true);
+    assert.equal(submitted, 2);
+
+    // Drawer tabs wrap cleanly and split-pane only engages >= 1100px
+    assert.ok(CAMP_PANEL_CSS.includes('@media (min-width: 1100px)'), 'drawer split pane should only shift map at >= 1100px');
+    assert.ok(!CAMP_PANEL_CSS.includes('flex-wrap: nowrap;\n  overflow-x: auto;'), 'drawer tabs must wrap instead of clipping');
 });

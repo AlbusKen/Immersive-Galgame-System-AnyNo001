@@ -991,7 +991,7 @@ export function settleDay(inputState, config, {
     const daySeed = `${sessionId}|${settledDay}`;
     const stagesExecuted = [];
     const briefLines = [];
-    const weather = getWeatherForDay(settledDay);
+    const weather = getWeatherForDay(settledDay, config);
 
     // Phase 1A-1：实时电网评估（计算可用千瓦、负载、电池充放与发电燃料消耗）
     const gridReport = evaluatePowerGrid(state.camp, config, customRegistry, {

@@ -80,12 +80,36 @@ export const WEATHER_SEASONS = Object.freeze([
     },
 ]);
 
-export function getWeatherForDay(day = 1) {
+export function getWeatherForDay(day = 1, config = null) {
     const safeDay = Math.max(1, Math.floor(Number(day) || 1));
     const zeroBased = safeDay - 1;
     const seasonIndex = Math.floor(zeroBased / SEASON_LENGTH_DAYS) % WEATHER_SEASONS.length;
     const dayInSeason = (zeroBased % SEASON_LENGTH_DAYS) + 1;
     const season = WEATHER_SEASONS[seasonIndex] || WEATHER_SEASONS[0];
+    const timeline = Array.isArray(config?.timeline) ? config.timeline : null;
+    const weatherEvent = timeline
+        ? timeline.find((node) => node && node.kind === 'weather' && Number(node.day) === safeDay)
+        : null;
+    if (weatherEvent) {
+        const title = String(weatherEvent.title || '异常寒流');
+        const isCold = /寒|冻|雪|霜/.test(title);
+        return {
+            ...season,
+            id: isCold ? 'cold_snap' : 'timeline_weather',
+            name: title.replace(/过境$/, ''),
+            shortLabel: isCold ? '寒流过境' : title.slice(0, 4),
+            ambientTemp: isCold ? -12 : season.ambientTemp,
+            heatDemandPerZone: isCold ? Math.max(16, Number(season.heatDemandPerZone) || 0) : season.heatDemandPerZone,
+            freezeRisk: isCold ? true : season.freezeRisk,
+            description: weatherEvent.brief || season.description,
+            day: safeDay,
+            dayInSeason,
+            daysRemaining: 0,
+            nextSeasonId: season.id,
+            nextSeasonName: season.name,
+            timelineWeatherId: weatherEvent.id || null,
+        };
+    }
     return {
         ...season,
         day: safeDay,

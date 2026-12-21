@@ -146,7 +146,7 @@ import {
 import { createAlphaMatte, createIndexedDbGeneratedAssetStore } from '../stubs/media-disabled.js';
 import { createItemAndCgServices } from '../stubs/cg-gallery.js';
 
-const IGS_SURVIVAL_VERSION = '0.41.93-survival';
+const IGS_SURVIVAL_VERSION = '0.41.94-survival';
 const SCENE_ASSETS_INJECTION_INITIAL_DELAY_MS = 3000;
 const SCENE_ASSETS_INJECTION_RETRY_MS = 1500;
 const DEFAULT_STARTUP_DELAY_MS = 3000;
@@ -1601,8 +1601,32 @@ export function bootstrapIGS(options = {}) {
                 for (const id of Array.isArray(e.squad) ? e.squad : []) activeOutIds.add(id);
             }
         }
+        let controlledSurvivor = lead;
         let allies = [];
-        if (Array.isArray(encounter?.squad) && encounter.squad.length > 0) {
+        const expSquad = Array.isArray(encounter?.squad) && encounter.squad.length > 0
+            ? encounter.squad
+            : (effectiveKind === 'expedition' && encounter?.expId && preview?.expeditions?.byId?.[encounter.expId]?.squad
+                ? preview.expeditions.byId[encounter.expId].squad
+                : null);
+
+        if (effectiveKind === 'expedition' && Array.isArray(expSquad) && expSquad.length > 0) {
+            const validSquad = expSquad
+                .map((id) => byId[id])
+                .filter((s) => s && s.status === 'member');
+            if (validSquad.length > 0) {
+                const hasLeadInSquad = validSquad.some((s) => s.id === 'lead');
+                if (hasLeadInSquad) {
+                    controlledSurvivor = lead || validSquad[0];
+                    allies = validSquad.filter((s) => s.id !== controlledSurvivor.id);
+                } else {
+                    // 外派小队代行遇敌：主角留守营地不得越界参战，由外派小队领队作为本场主控单位出战
+                    const expRec = encounter?.expId ? preview?.expeditions?.byId?.[encounter.expId] : null;
+                    const leaderObj = (expRec?.leader && validSquad.find((s) => s.id === expRec.leader)) || validSquad[0];
+                    controlledSurvivor = leaderObj;
+                    allies = validSquad.filter((s) => s.id !== controlledSurvivor.id);
+                }
+            }
+        } else if (Array.isArray(encounter?.squad) && encounter.squad.length > 0) {
             allies = encounter.squad
                 .filter((id) => id !== 'lead')
                 .map((id) => byId[id])
@@ -1611,12 +1635,6 @@ export function bootstrapIGS(options = {}) {
             allies = Object.values(byId)
                 .filter((s) => s && s.id !== 'lead' && s.status === 'member' && !activeOutIds.has(s.id))
                 .slice(0, 2);
-        } else if (effectiveKind === 'expedition' && encounter?.expId && preview?.expeditions?.byId?.[encounter.expId]) {
-            const exp = preview.expeditions.byId[encounter.expId];
-            allies = (exp.squad || [])
-                .filter((id) => id !== 'lead')
-                .map((id) => byId[id])
-                .filter((s) => s && s.status === 'member');
         }
 
         // 优先从 IGS 战斗账本读取主角当前真实卡组（含初始 20 张卡、升级、抽卡、特质、装备被动及零层待同步战斗奖励），确保「人物状态 -> 卡组」与实战完全统一
@@ -1662,9 +1680,9 @@ export function bootstrapIGS(options = {}) {
             threatId: encounter?.threatId || null,
             incidentId: encounter?.incidentId || null,
             cornerstones: preview?.orders?.cornerstones || preview?.camp?.cornerstones || [],
-            playerName: lead?.name || '营长',
-            playerSurvivor: lead,
-            heroLedgerView,
+            playerName: controlledSurvivor?.name || lead?.name || '营长',
+            playerSurvivor: controlledSurvivor || lead,
+            heroLedgerView: (!controlledSurvivor || controlledSurvivor.id === 'lead') ? heroLedgerView : null,
             allies,
             survivorsById: byId,
             destName: encounter?.destName || '',
@@ -2774,7 +2792,35 @@ export function bootstrapIGS(options = {}) {
         ...(Number.isFinite(options.delegatedSlotMs) ? { delegatedSlotMs: options.delegatedSlotMs } : {}),
         ...(options.departureAnimMs ? { departureAnimMs: options.departureAnimMs } : {}),
         onOpenReader: async (opts = {}) => {
-            if (opts.expeditionId && segmentRunner.getState(opts.expeditionId)) return openImmersiveCampEvent('continue', opts.expeditionId);
+            if (opts.expeditionId) {
+                const segRec = segmentRunner.getState(opts.expeditionId);
+                if (segRec) {
+                    if (segRec.phase === SEGMENT_PHASES.GENERATING || segRec.phase === SEGMENT_PHASES.PROCESSING) {
+                        const msg = '探险剧情正在后台生成中，请稍候片刻…';
+                        try { campPanel?.showToast?.(msg, 'info'); } catch { /* ignore */ }
+                        return { ok: false, reason: 'expedition-generating', phase: segRec.phase, message: msg };
+                    }
+                    if (segRec.phase === SEGMENT_PHASES.FAILED || segRec.phase === SEGMENT_PHASES.ERROR) {
+                        try { campPanel?.showToast?.('上次探险剧情生成中断，正在重新发起生成…', 'info'); } catch { /* ignore */ }
+                        return retryImmersiveCampEvent(opts.expeditionId);
+                    }
+                    const openRes = await openImmersiveCampEvent('continue', opts.expeditionId);
+                    if (openRes && openRes.ok === false) {
+                        try { campPanel?.showToast?.(openRes.message || '探险现场暂未就绪，请稍候重试', 'bad'); } catch { /* ignore */ }
+                    }
+                    return openRes;
+                }
+                // 尚未建立沉浸探险段落记录：若主角亲征尚无开篇记录，则主动启动沉浸探险生成并明确提示，避免静默跳回无关旧楼层
+                try {
+                    const liveView = await publicApi?.replayCampWithDrafts?.();
+                    const expRec = liveView?.preview?.expeditions?.byId?.[opts.expeditionId];
+                    if (expRec && expRec.status === 'active' && expRec.mode === 'led' && !expRec.lastStoryTurnId) {
+                        try { campPanel?.showToast?.(`正在生成「${expRec.destName || '废墟'}」沉浸探险现场，请稍候…`, 'info'); } catch { /* ignore */ }
+                        void submitBackgroundExpeditionTurn({ expId: opts.expeditionId, departure: true }).catch(() => {});
+                        return { ok: false, reason: 'expedition-starting', message: '正在生成沉浸探险开篇' };
+                    }
+                } catch { /* ignore */ }
+            }
             let res;
             if (opts && Number.isInteger(opts.ordinal) && opts.ordinal >= 1
                 && publicApi && typeof publicApi.openViewerFromMessage === 'function') {

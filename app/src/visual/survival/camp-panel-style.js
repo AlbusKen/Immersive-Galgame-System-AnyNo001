@@ -1288,8 +1288,8 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="gap"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="none"] { background: rgba(150, 52, 62, 0.42); color: #ffd3d6; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-text { min-width: 0; }
-/* R29：桌面端抽屉滑出时地图视口让出抽屉宽度（舞台按 cqw/cqh 自适应缩放），营位不再被抽屉压住；窄屏抽屉近全宽，保持覆盖 + 点地图收起 */
-@media (min-width: 821px) {
+/* R29：宽屏桌面端（>=1100px）抽屉滑出时地图视口让出抽屉宽度；中等视口（821–1099px，如 927px）与窄屏保持右侧浮层，避免把沙盘地图挤出视口 */
+@media (min-width: 1100px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane { transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-pane { right: calc(min(360px, 100% - 20px) + 10px); }
 }
@@ -3232,8 +3232,9 @@ export const CAMP_PANEL_CSS = `
   backdrop-filter: blur(4px);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tabs {
-  flex-wrap: nowrap;
-  overflow-x: auto;
+  flex-wrap: wrap;
+  overflow-x: visible;
+  row-gap: 4px;
   scrollbar-width: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tabs::-webkit-scrollbar {
@@ -3242,7 +3243,8 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab {
   white-space: nowrap;
   flex: 0 0 auto;
-  padding: 5px 8px;
+  padding: 4px 7px;
+  font-size: 11.5px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-clue-modal-card {
   width: min(440px, 92%);

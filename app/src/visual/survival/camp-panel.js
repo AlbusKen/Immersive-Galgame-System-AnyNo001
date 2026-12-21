@@ -541,12 +541,12 @@ function round1(n) {
     return Object.is(r, -0) ? 0 : r;
 }
 
-// Wave 2：库存值统一四舍五入为干净整数，消除碎小数与 -0
+// Wave 2：库存值统一按可实际消耗整数展示（非负数向下取整，避免 7.6 显示为 8 却在建造 8 耗材时报错「资源不足」），消除碎小数与 -0
 export function formatStockInteger(n) {
     const num = Number(n);
     if (!Number.isFinite(num)) return '0';
-    const rounded = Math.round(num);
-    return String(Object.is(rounded, -0) ? 0 : rounded);
+    const floored = num >= 0 ? Math.floor(num + 1e-6) : Math.ceil(num - 1e-6);
+    return String(Object.is(floored, -0) ? 0 : floored);
 }
 
 // Wave 2：日净变化（/日）去碎小数格式化：
@@ -4444,7 +4444,8 @@ export function createCampPanel({
             const segState = getEventSegState(ev.id);
             const isReadyNow = isEventOpeningReady(ev.id)
                 || Boolean(segState && (segState.phase === 'segment-ready' || segState.phase === 'viewing' || segState.phase === 'force-resolve-pending'));
-            if (!isReadyNow) {
+            const isStillPregenGenerating = Boolean(segState && (segState.phase === 'generating' || segState.phase === 'processing'));
+            if (!isReadyNow && isStillPregenGenerating) {
                 showToast('现场仍在准备中，请稍候', 'info');
                 return;
             }
@@ -5190,7 +5191,9 @@ export function createCampPanel({
                 : null;
             const op = { v: 1, op: 'survivor-action', survivorId, action: actKind, ...(resId ? { resource: resId } : {}) };
             const toastMap = {
-                treat: `已为 ${surv.name} 包扎疗伤（好感+4、士气+3）`,
+                treat: surv.id === 'lead'
+                    ? `已为 ${surv.name} 清创包扎（士气+3）`
+                    : `已为 ${surv.name} 包扎疗伤（好感+4、士气+3）`,
                 gift: `已向 ${surv.name} 发放额外配给（好感+5、次日工效+25%）`,
                 spar: `与 ${surv.name} 完成联合特训（属性+1、好感+3，+1 时段）`,
                 inspire: `已与 ${surv.name} 完成战前动员（士气+4、好感+3）`,
@@ -7089,7 +7092,10 @@ export function createCampPanel({
         // R32：所有受伤成员卡片 / 聚焦卡直接给「包扎」，药品不足时禁用并写明原因（不再藏在互动菜单里）
         const renderTreatBtn = (surv, { size = 'sm', variant = '' } = {}) => {
             const noMed = medCount < 1;
-            return `<button type="button" class="igs-camp-btn" ${variant ? `data-variant="${variant}" ` : ''}${size ? `data-size="${size}" ` : ''}data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" data-camp-treat="${escapeHtml(surv.id)}" title="${noMed ? '药品不足：需 药品×1' : '耗 药品×1 · 治愈伤势 · 好感+4'}" ${noMed || leadAway ? 'disabled' : ''}>${noMed ? '包扎（药品不足）' : '包扎 · 药1'}</button>`;
+            const treatTip = noMed
+                ? '药品不足：需 药品×1'
+                : (surv.id === 'lead' ? '耗 药品×1 · 治愈伤势 · 士气+3' : '耗 药品×1 · 治愈伤势 · 好感+4');
+            return `<button type="button" class="igs-camp-btn" ${variant ? `data-variant="${variant}" ` : ''}${size ? `data-size="${size}" ` : ''}data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" data-camp-treat="${escapeHtml(surv.id)}" title="${treatTip}" ${noMed || leadAway ? 'disabled' : ''}>${noMed ? '包扎（药品不足）' : '包扎 · 药1'}</button>`;
         };
 
         const renderActionMenuHtml = (surv) => {
@@ -7408,6 +7414,8 @@ export function createCampPanel({
             const targetSurv = preview.survivors.byId[activeChatSurvivorId];
             const thread = survivorNpcChat?.getThread?.(activeChatSurvivorId);
             const msgs = Array.isArray(thread?.messages) ? thread.messages : [];
+            const isNpcGenerating = chatSending || thread?.phase === 'generating';
+            const npcErrMsg = thread?.phase === 'error' ? String(thread?.lastError || '副 API 暂时无回应，请稍后重试') : '';
             chatBoxHtml = `
               <div class="igs-camp-chat-box" data-camp-npc-chat="${escapeHtml(activeChatSurvivorId)}">
                 <div class="igs-camp-section-head">
@@ -7419,10 +7427,12 @@ export function createCampPanel({
                 </div>
                 <div class="igs-camp-chat-log">
                   ${msgs.length ? msgs.map((m) => `<div class="igs-camp-chat-msg" data-role="${m.role === 'user' ? 'user' : 'npc'}"><strong>${m.role === 'user' ? '你' : escapeHtml(targetSurv.name)}：</strong>${escapeHtml(m.text)}</div>`).join('') : ''}
+                  ${isNpcGenerating ? `<div class="igs-camp-chat-msg" data-role="status" style="opacity:.78;">${escapeHtml(targetSurv.name)}正在思考回应…</div>` : ''}
+                  ${npcErrMsg && !isNpcGenerating ? `<div class="igs-camp-chat-msg" data-role="error" style="color:#f4a29c;">回应失败：${escapeHtml(npcErrMsg)}（可修改输入或再次点击「发送」重试）</div>` : ''}
                 </div>
                 <div style="display:flex;gap:8px;">
                   <input type="text" class="igs-camp-chat-input" data-camp-chat-input value="${escapeHtml(chatDraftText)}" placeholder="对 ${escapeHtml(targetSurv.name)} 说点什么…" />
-                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="send-npc-chat" ${chatSending ? 'disabled' : ''}>${chatSending ? '发送中…' : '发送'}</button>
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="send-npc-chat" ${isNpcGenerating ? 'disabled' : ''}>${isNpcGenerating ? '发送中…' : '发送'}</button>
                 </div>
               </div>
             `;
@@ -7675,12 +7685,13 @@ export function createCampPanel({
             `;
         }
 
-        const canGoNow = !blockedByOther && !isFailed && !isForceResolvePending && !isProcessing && pregenReady;
+        const isPregenGenerating = segPhase === 'generating' && !isEngaged;
+        const canGoNow = !blockedByOther && !isFailed && !isForceResolvePending && !isProcessing && !isPregenGenerating;
         const handleBtnLabel = blockedByOther
             ? (leadBusyLock?.kind === 'expedition' ? '主角外出中' : '主角忙碌中')
             : (isProcessing
                 ? '进行中'
-                : (pregenReady ? (isEngaged ? '继续观看' : '前往') : '准备中'));
+                : (isPregenGenerating ? '准备中' : (isEngaged ? '继续观看' : '前往')));
 
         const evCurDay = Math.max(1, Number(view?.preview?.clock?.day) || 1);
         const evWindow = formatEventWindowRemainText(ev, evCurDay);
@@ -9095,11 +9106,12 @@ export function createCampPanel({
         if ((Number(r.morale?.workPenalty) || 0) > 0) {
             prodDropNotes.push(`低士气工效 -${Math.round(Number(r.morale.workPenalty) * 100)}%`);
         }
+        const damagedBDefsMap = getBuildingDefsMap(view?.config || {}, view?.preview?.customRegistry || null);
         const damagedFacilityNames = Object.values(view?.preview?.camp?.lots || {})
             .filter((l) => l?.building && Number.isFinite(Number(l.durability)) && Number(l.durability) < 80)
             .map((l) => {
                 const dur = Math.round(Number(l.durability));
-                const bn = getEffectiveBuildingDef(l.building.buildingId, view?.config, view?.preview?.customRegistry)?.name
+                const bn = damagedBDefsMap.get(l.building.buildingId)?.name
                     || bNameMap.get(l.building.buildingId)
                     || l.building.buildingId;
                 return dur <= 0 ? `${bn}损毁停工(0%)` : `${bn}受损(${dur}%)`;
@@ -9377,7 +9389,7 @@ export function createCampPanel({
         const customRegistry = preview?.customRegistry || null;
         const curDay = Math.max(1, Number(preview?.clock?.day) || 1);
         const resDefs = getResourceDefsMap(config);
-        const weather = getWeatherForDay(curDay);
+        const weather = getWeatherForDay(curDay, config);
         const adjacency = evaluateLotAdjacency(camp, config, customRegistry);
         const grid = evaluatePowerGrid(camp, config, customRegistry, {
             day: curDay,
@@ -9908,7 +9920,7 @@ export function createCampPanel({
             `;
         } else if (activeStrategySubTab === 'diplomacy') {
             const dip = preview.diplomacy || { settlements: {}, activeContracts: [], activeCaravans: [] };
-            const weather = getWeatherForDay(curDay);
+            const weather = getWeatherForDay(curDay, config);
             const allSettlements = Object.values(WASTELAND_SETTLEMENTS);
             const curSid = WASTELAND_SETTLEMENTS[activeDiplomacySettlementId] ? activeDiplomacySettlementId : allSettlements[0]?.id;
             const curDef = WASTELAND_SETTLEMENTS[curSid] || allSettlements[0];
@@ -10185,7 +10197,7 @@ export function createCampPanel({
         if (activeZone && activeZone.id !== activeZoneId) activeZoneId = activeZone.id;
         const customRegistry = preview?.customRegistry || null;
         const curDayForV2 = Math.max(1, Number(clock?.day) || 1);
-        const curWeather = getWeatherForDay(curDayForV2);
+        const curWeather = getWeatherForDay(curDayForV2, config);
         const adjacencyReport = evaluateLotAdjacency(camp, config, customRegistry);
         const zoneSpecReport = evaluateZoneSpecialization(camp, preview.zones, config, customRegistry);
         const activeZoneSpec = zoneSpecReport?.byZone?.[activeZone.id] || null;
@@ -10322,7 +10334,12 @@ export function createCampPanel({
         if (foodOrWaterUrgent && hasCaravanInCamp) {
             urgentAlertBits.push('<button type="button" class="igs-camp-urgent-pill" data-tone="accent" data-camp-caravan-remedy-hint="1" data-camp-action="open-strategy-diplomacy">🛒 商队在营 · 战略 → 聚落实时行市救急</button>');
         }
-        const damagedCampLots = listDamagedCampLots(camp, 70);
+        const repairingLotIds = new Set(
+            (Array.isArray(camp?.workQueue) ? camp.workQueue : [])
+                .filter((j) => j && j.status === 'running' && j.kind === 'repair' && j.targetId)
+                .map((j) => String(j.targetId)),
+        );
+        const damagedCampLots = listDamagedCampLots(camp, 70).filter((l) => !repairingLotIds.has(String(l.id)));
         if (damagedCampLots.length > 0) {
             urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-tone="warn" data-camp-quick-repair-all="1" data-camp-action="quick-repair-damaged">🔧 设施受损 (${damagedCampLots.length}座) · 一键抢修</button>`);
         }
@@ -10818,10 +10835,10 @@ export function createCampPanel({
             ${fullMoonModalHtml}
             ${clueNoticeModalHtml}
             ${regionDiscoveryModalHtml}
-            ${storyArchiveModalHtml}
             ${dailySettleModalHtml}
             ${deathFarewellModalHtml}
-            ${gameOverModalHtml}
+            ${storyArchiveOpen ? '' : gameOverModalHtml}
+            ${storyArchiveModalHtml}
 
             <div class="igs-camp-toast" data-camp-toast data-tone="${escapeHtml(activeToast?.tone || 'info')}" data-show="${activeToast ? '1' : '0'}">${escapeHtml(activeToast?.message || '')}</div>
           </div>

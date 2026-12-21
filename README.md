@@ -22,7 +22,7 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ## 当前状态
 
-当前版本：`0.41.93`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
+当前版本：`0.41.94`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
 
 ### 未发布 / 版本不详
 
@@ -67,6 +67,11 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 0.41.x
 
+- `0.41.94`（`zl/ext-release` 生存版第十三次发布：第六轮从零实测止血——根治跨日崩溃、零层远征回档与沉浸/编队/抽屉体验缺陷）：
+  - 零层远征防回档与跨日崩溃止血（`expedition-planner.js` / `replay.js` / `camp-panel.js`）：将 `applyExpeditionDepart` 种子由随提交变化的 `ctx.turnId|expId` 改为稳定 `sessionId|expId`，消除草稿预览与落盘重放间的节点/`combatId`/掉落/访客重摇回档（第六轮真实 108-op 存档复验 5/5 维度比特级一致）；修复黎明简报引用未定义 `getEffectiveBuildingDef` 导致的跨日假死崩溃，改用 `getBuildingDefsMap`；修复 `GAME OVER` 覆层遮挡「翻阅过往剧情」目录。
+  - 沉浸探索、外派战斗编队与访客/寒流/袭击修正（`bootstrap-survival.js` / `immersive-segment-runner.js` / `edict-raid-engine.js` / `grid-thermal-engine.js` / `day-settle.js` / `survivor-engine.js` / `camp-chronicles.js`）：补全 `onOpenReader` 在沉浸探险生成中/失败/未建档时的明确提示与启动/重试分支，并在 `advanceWithAction` 对 `segment-ready` 自动补齐 `openSegment` 避免误报 `invalid-phase-for-action`；外派小队代行遇敌时由外派领队主控出战，不再误拉留守主角参战；修复 `spawnWastelandVisitor` 丢弃预设 `picks/gender` 导致 `阿九` 等访客立绘错配；第 7 天寒流同步至天气状态，第 14/28 天脚本袭击补足 2–3 人多敌编队；修复自疗误加好感、原始 ID `lead/w_ajiu` 泄漏与 `小队代行` 误写 `亲征纪要`。
+  - 界面细节打磨（`camp-panel.js` / `camp-panel-style.js` / `welcome-panel.js`）：`formatStockInteger` 非负数改为向下取整对齐建造校验；`聊一聊` 增加内联思考态/失败原因提示；突发事件不再永久禁用 `准备中`；`一键抢修` 胶囊排除抢修中地块；右侧抽屉在 `821–1099px` 中等视口改为浮层不挤压地图且页签自动换行防裁切；欢迎页补齐难度倍率说明、`返回酒馆` 按钮与 `Escape` 退出。
+  - 验证：新增 R7 回归测试，核心回归套件全绿；完成 `npm run build`、`pack-survival-release.js`、推送 `igs-survival-runtime` 与重新打包同步《末日求生卡》。
 - `0.41.93`（`zl/ext-release` 生存版第十二次发布：零层持久化原文与发模提示词投影分层解耦）：
   - 零层发模投影注册（`turn-composer.js` / `bootstrap-survival.js`）：新增并导出 `projectSurvivalPromptInput(rawInput)`，并在 `ensureZeroLayerInputTransformRegistered` 中向数据库通用钩子 `AutoCardUpdaterAPI.registerZeroLayerPromptInputTransform` 注册生存版发模投影器（`destroy()` 时同步注销）。数据库侧继续保持业务无关、完整持久化原始 `turn.input`（含 `<surv-turn>` 完整 `ops` 供程序重放与读档），发往大模型的历史与当前楼层输入以及世界书扫描仅投射「玩家正文 + `【营地程序摘要】` 中文 `brief`」，彻底消除大体积 `<surv-turn>` 机器指令 JSON 对大模型上下文的 token 占用与污染。
   - 验证：新增 `R6-Layering` 单测与 `T02-IGS` 注册/投影/注销端到端断言，生存版核心回归测试全绿；配套数据库 `shujuku` 同步发布 `2.1.7`（`registerZeroLayerPromptInputTransform` 通用发模投影钩子），完成 `npm run build`、`pack-survival-release.js`、CDN 可达性与 `verify-build-card-survival.js` 校验。

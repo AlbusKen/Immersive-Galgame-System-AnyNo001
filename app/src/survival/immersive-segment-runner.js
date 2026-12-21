@@ -1215,6 +1215,12 @@ export function createImmersiveSegmentRunner({
                 record: structuredClone(rec),
             };
         }
+        if (rec.phase === SEGMENT_PHASES.SEGMENT_READY) {
+            // 玩家经由旧楼层/目录直接点开并触发停靠栏推进时，若段落仍停在 segment-ready，先无感补齐 openSegment 转入 viewing，避免报 invalid-phase-for-action
+            try {
+                await openSegment(rec.id);
+            } catch { /* ignore */ }
+        }
         if (rec.phase !== SEGMENT_PHASES.VIEWING) {
             return {
                 ok: false,
@@ -1389,6 +1395,9 @@ export function createImmersiveSegmentRunner({
         const optionType = option.type === 'advance' ? 'advance' : 'settle';
 
         if (optionType === 'settle') {
+            if (rec.phase === SEGMENT_PHASES.SEGMENT_READY) {
+                try { await openSegment(rec.id); } catch { /* ignore */ }
+            }
             if (rec.phase !== SEGMENT_PHASES.VIEWING && rec.phase !== SEGMENT_PHASES.FORCE_RESOLVE_PENDING) {
                 return {
                     ok: false,

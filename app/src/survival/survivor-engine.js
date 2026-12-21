@@ -656,7 +656,7 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
             details: `${successMsg}。`,
             impact: `新成员入队（${persuasionCheck.breakdown}）`,
             summary: `【第${currentDay}天｜口才交涉成功】${surv.name}正式加入营地（${persuasionCheck.breakdown}）。`,
-            participants: ['lead', surv.id],
+            participants: [state.survivors?.byId?.lead?.name || '营长', surv.name || surv.id],
             location: state.camp?.name || '据点',
             outcome: 'recruited',
             tags: ['招募', '口才交涉'],
@@ -708,7 +708,7 @@ export function applySurvivorExpel(state, config, op, ctx = {}) {
         details: becameHostile ? `${surv.name}怀恨离去并转为敌对。` : `${surv.name}收拾行囊离开据点，流落荒原。`,
         impact: becameHostile ? '关系破裂·结仇' : '成员离队',
         summary: `【第${state.clock?.day || 1}天｜驱逐】将${surv.name}逐出营地${becameHostile ? '（已结仇）' : ''}。`,
-        participants: ['lead', surv.id],
+        participants: [state.survivors?.byId?.lead?.name || '营长', surv.name || surv.id],
         tags: ['驱逐', '离队'],
         source: 'survival',
     });
@@ -750,7 +750,7 @@ export function applySurvivorAttack(state, config, op, ctx = {}) {
         details: `${surv.name}在冲突中负伤脱身，此后将视避难所为仇敌。`,
         impact: '彻底结仇',
         summary: `【第${state.clock?.day || 1}天｜冲突】与${surv.name}动武并彻底结仇。`,
-        participants: ['lead', surv.id],
+        participants: [state.survivors?.byId?.lead?.name || '营长', surv.name || surv.id],
         tags: ['冲突', '敌对'],
         source: 'survival',
     });
@@ -874,18 +874,24 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
         if ((Number(surv.injury) || 0) > 0) {
             surv.injury = Math.max(0, Number(surv.injury) - 30);
         }
-        addFavor(4);
+        const isSelfTreat = surv.id === 'lead';
+        if (!isSelfTreat) addFavor(4);
         addMorale(3);
         surv.actionLog.treatDay = currentDay;
-        summary = `消耗 ${spent.resName}×1 为 ${surv.name} 清创包扎，治愈「${curedLabel}」（好感+4、士气+3）`;
+        const treatEffectText = isSelfTreat ? '士气+3' : '好感+4、士气+3';
+        summary = `消耗 ${spent.resName}×1 为 ${surv.name} 清创包扎，治愈「${curedLabel}」（${treatEffectText}）`;
         appendChronicleEntry(state, {
             id: `chr_act_treat_${surv.id}_d${currentDay}_${ctx.ordinal || 0}`,
             kind: 'interaction',
             day: currentDay,
-            title: `第${currentDay}天·照料${surv.name}伤势`,
-            overview: `营长亲自取药为${surv.name}清创换药，稳住了伤情。`,
+            title: isSelfTreat ? `第${currentDay}天·${surv.name}自行包扎伤势` : `第${currentDay}天·照料${surv.name}伤势`,
+            overview: isSelfTreat
+                ? `${surv.name}自行取药清创换药，稳住了伤情。`
+                : `营长亲自取药为${surv.name}清创换药，稳住了伤情。`,
             details: `消耗 1 份${spent.resName}妥善处理了「${curedLabel}」，${surv.name}状态明显好转。`,
-            impact: `${spent.resName}-1、治愈${curedLabel}、${surv.name}好感+4、士气+3`,
+            impact: isSelfTreat
+                ? `${spent.resName}-1、治愈${curedLabel}、士气+3`
+                : `${spent.resName}-1、治愈${curedLabel}、${surv.name}好感+4、士气+3`,
             participants: [surv.name],
             location: camp?.name || '据点',
             outcome: 'treated',

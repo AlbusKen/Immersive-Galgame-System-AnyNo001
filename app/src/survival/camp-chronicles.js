@@ -230,12 +230,17 @@ export function formatLedExpeditionChronicle({
     slotName = '白天',
 } = {}) {
     const names = uniqueStrings(squadNames);
-    const who = names.length ? names.join('、') : '主角';
-    const countLabel = names.length <= 1 ? '单人亲征' : `主角带队共${names.length}人`;
+    const isDelegated = expedition?.mode === 'delegated'
+        || (Array.isArray(expedition?.squad) && expedition.squad.length > 0 && !expedition.squad.includes('lead'));
+    const who = names.length ? names.join('、') : (isDelegated ? '外派小队' : '主角');
+    const countLabel = isDelegated
+        ? (names.length <= 1 ? '单人外派代行' : `外派小队共${names.length}人`)
+        : (names.length <= 1 ? '单人亲征' : `主角带队共${names.length}人`);
+    const chronicleKindLabel = isDelegated ? '外派纪要' : '亲征纪要';
     const resolvedOutcome = outcome === 'retreated' || outcome === 'failed' || outcome === 'returned'
         ? outcome
         : (expedition?.outcome === 'retreated' || expedition?.outcome === 'failed' ? expedition.outcome : 'returned');
-    const title = `第${day}天·${destName}亲征纪要`;
+    const title = `第${day}天·${destName}${chronicleKindLabel}`;
 
     let overview = '';
     if (resolvedOutcome === 'retreated') {
@@ -279,7 +284,7 @@ export function formatLedExpeditionChronicle({
     } else {
         impact = lootText ? `带回物资：${lootText}｜状态：安全返营` : '状态：探查完毕安全返营';
     }
-    const summary = `【第${day}天 ${slotName}｜亲征纪要】${overview}${lootText || resolvedOutcome !== 'returned' ? `（${impact}）` : ''}`;
+    const summary = `【第${day}天 ${slotName}｜${chronicleKindLabel}】${overview}${lootText || resolvedOutcome !== 'returned' ? `（${impact}）` : ''}`;
 
     return {
         id: `chr_exp_${expedition?.expId || `${day}_${destName}`}`,

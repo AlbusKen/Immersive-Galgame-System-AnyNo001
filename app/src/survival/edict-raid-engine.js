@@ -289,7 +289,18 @@ export function buildRaidCombatEncounter(state, raid, config) {
                 tier: effectiveStrength >= 36 ? 'boss' : 'normal',
             },
         ]
-        : null;
+        : (enemyTier === 'raider_siege'
+            ? [
+                { name: '铁锈帮围城头目', threat: Math.max(26, effectiveStrength), tier: 'boss' },
+                { name: '铁锈帮重装突击手', threat: Math.max(18, Math.round(effectiveStrength * 0.72)), tier: 'elite' },
+                { name: '改装焊枪手', threat: Math.max(15, Math.round(effectiveStrength * 0.62)), tier: 'normal' },
+            ]
+            : (enemyTier === 'raider_squad'
+                ? [
+                    { name: '铁锈帮突击手', threat: Math.max(20, effectiveStrength), tier: 'elite' },
+                    { name: '废土摩托骑手', threat: Math.max(14, Math.round(effectiveStrength * 0.75)), tier: 'normal' },
+                ]
+                : null));
     return {
         combatId: raid.combatId,
         raidId: raid.id,
@@ -300,7 +311,8 @@ export function buildRaidCombatEncounter(state, raid, config) {
         campDefense,
         defenseBonusRatio: round2(Math.min(0.45, campDefense / Math.max(1, effectiveStrength * 2))),
         allies,
-        ...(enemies ? { enemies, nemesisId: nemesis.id, nemesisName: nemesis.name } : {}),
+        ...(enemies ? { enemies } : {}),
+        ...(nemesis ? { nemesisId: nemesis.id, nemesisName: nemesis.name } : {}),
         brief: `亲自迎战「${raid.title}」（威胁 ${effectiveStrength}${weaken > 0 ? `，已因情报削弱 -${weaken}` : ''}${nemesis ? `，宿敌「${nemesis.name}」领衔复仇` : ''}，营地防线 ${campDefense}，可参战助战成员 ${allies.length} 名）。`,
     };
 }

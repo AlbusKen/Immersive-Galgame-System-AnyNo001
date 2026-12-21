@@ -641,7 +641,13 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     const picked = candidates[hashFnv1a(`pick-visitor|${seed}`) % candidates.length];
     const kitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
     const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
-    const rolled = rollRecipe(kit, { seed: `${seed}|${picked.id}`, gender: picked.gender });
+    const rolled = rollRecipe(kit, {
+        seed: `${seed}|${picked.id}`,
+        appearanceText: picked.appearance || '',
+        overrides: picked.picks || {},
+        paletteOverrides: picked.palette || {},
+        bodyOverrides: picked.body || null,
+    });
     const recipe = rolled?.recipe || {
         kitId,
         kitVersion: kitId === 'wasteland-v1' ? '4.0.0' : '2.0.0',
@@ -660,6 +666,7 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     }, { turnId: 'visitor-spawn', ordinal: 0 });
     if (!res.ok || !res.survivor) return null;
     const surv = res.survivor;
+    surv.gender = picked.gender;
     surv.roleTitle = picked.roleTitle;
     surv.bio = picked.bio;
     surv.appearance = picked.appearance;
@@ -919,7 +926,12 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         }
     }
 
-    const seed = `${ctx.turnId || 't0'}|${op.expId}`;
+    // 稳定种子：优先使用 op.seed 或 sessionId|expId，严禁依赖在草稿预览（pending-draft）与落盘（UUID）之间会变化的 ctx.turnId，
+    // 彻底消除长线批量提交后远征节点/combatId/掉落/访客重摇引发的状态回档！
+    const seedPrefix = op.seed
+        ? String(op.seed)
+        : (ctx.sessionId ? `${ctx.sessionId}|${op.expId}` : `${ctx.turnId || 't0'}|${op.expId}`);
+    const seed = seedPrefix;
     const plan = planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id || 'wasteland-v2', { state });
     const isDelegated = op.leader !== 'lead';
     const nowSlot = getSlotTotal(state.clock);

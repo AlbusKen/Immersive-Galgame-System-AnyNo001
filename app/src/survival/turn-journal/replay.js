@@ -1320,7 +1320,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return { ok: true };
         }
         if (op.op === 'expedition-depart') {
-            const res = applyExpeditionDepart(state, config, op, ctx);
+            const res = applyExpeditionDepart(state, config, op, { ...ctx, sessionId });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
