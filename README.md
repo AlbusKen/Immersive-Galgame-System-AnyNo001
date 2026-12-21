@@ -22,7 +22,7 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ## 当前状态
 
-当前版本：`0.41.91`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
+当前版本：`0.41.92`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
 
 ### 未发布 / 版本不详
 
@@ -67,6 +67,11 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 0.41.x
 
+- `0.41.92`（`zl/ext-release` 生存版第十一次发布：第五轮体验优化 + 30 天从零实测全量止血与打磨）：
+  - 零层同步防回档与草稿瘦身（`turn-composer.js` / `turn-journal-tables.js` / `attribute-store.js` / `zero-layer-host-adapter.js`）：修复 `collectPendingDraftsForSnapshot` 按 IndexedDB UUID 字典序收集跨回合草稿导致顺序倒错与同步回档的致命缺陷，改为严格按血统回合顺序升序收集；升级 `compactPendingDraftOps` 无损瘦身已结案/过期 `event-spawn`、已结算 `combat-panel` 战利品冗余数据及取消施工对（30 天实测单轮草稿压缩 `-55%`~`-63%`）；修复 `人物状态` `stats-attribute-save-pending` 死锁。
+  - 战斗、外交行市与营地状态修复（`combat-panel-style.js` / `combat-panel.js` / `faction-diplomacy-engine.js` / `day-settle.js` / `edict-raid-engine.js` / `grid-thermal-engine.js` / `bootstrap-survival.js`）：修复战利品卡背遮挡「发送战报」按钮、`破片手雷` 等无目标/AOE 与技能卡二次点击打出、聚落外交行市 `medkit ↔ medicine` / `food_raw ↔ food` 键名错配并展示真实库存 `余 X`、盈余电网仍扣减 `电力` 库存、Day 21 荒原行商驻留与纪要补齐、Day 14 脚本袭击升级多人小队、酸雨/沙暴维修税温和下调、自动休养返岗门槛调优，以及夜间自动结算事件后的主角孤儿锁定；修复亲征带收益 `settle::` 误判紧急撤回与 `<hidden>`/FastIO 泄漏至纪要/选项/剧情目录。
+  - UI 减负、层级与立绘/性别治理（`camp-panel.js` / `camp-panel-style.js` / `survival-igs-hud.js` / `record-panel.js` / `reader-host.js` / `protagonist-creator.js` / `recipe.js` / `wasteland-v2-manifest.js` / `expedition-planner.js` / `world-clock-sync.js`）：`人际关系` 默认深色主题并过滤酒馆默认人设占位；通过现有 `MutationObserver` 在打开 `人际关系`/`人物状态`/`目录` 时实时隐藏 `跳至末页做决断 →` 与序章 `随身口粮`；纪元 I 隐藏未解锁的 `工单`/`蓝图`、去除顶栏重复 `休整 +6h`、修复 `剧情` 目录顶栏裁剪与默认跳转至最新幕、修复 `23:59` 剩余小时换算与晨报 `biogas_digester` 原始 ID 泄漏；显式服装词权重高于泛职业词、过滤肢体绷带误配额头绷带并绑定随机访客姓名—性别—立绘一致；统一 `旧砖窑` 用词并优先同源 HTTP `Date` 同步时间消除跨域报错。
+  - 验证：新增 `app/tests/survival-r5-regressions.test.js`，9 套核心生存与战斗测试 `141/141` 全绿；完成本地酒馆 30 天从零实测与优化后实机冒烟验证，以及 `npm run build`、`pack-survival-release.js`、CDN 可达性与 `verify-build-card-survival.js` 校验。
 - `0.41.91`（`zl/ext-release` 生存版第十次发布）：
   - 立绘缩放保护（S10）：修复生存版「立绘」设置页误用 0..1 音量滑块导致 `spriteDisplayScale` 写入 `0.05` 使立绘亚像素隐形的问题，改为百分数输入框（`min="10"`），并在 `normalizeSpriteDisplayScale` / `normalizeSpriteHeight` 加入 `< 10` 自动自愈回 `100` 保护。
   - 对话框与选项牌半透明化（S11）：将生存版默认对话框（`wasteland-rust`）与选项牌参考原版改为联动 `--igs-glass-fill-alpha`（默认 `0.62`）与 `--igs-dialog-blur` 的半透明废土暗钢质感。

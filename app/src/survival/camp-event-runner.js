@@ -6,8 +6,14 @@ import { getThreatHudView } from './threat-intel-engine.js';
 import { evaluateThreatReadiness } from './tactical-check-engine.js';
 
 function cleanText(raw, maxLen = 160) {
-    return String(raw == null ? '' : raw)
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    let s = String(raw == null ? '' : raw)
+        .replace(/<(?:think|thinking|hidden|sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden|sumUp|pose|choices)\s*>/gi, '');
+    const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(s);
+    if (contentMatch) {
+        s = contentMatch[1];
+    }
+    return s
+        .replace(/<\/?(?:content|think|thinking|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
         .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
         .replace(/\s+/g, ' ')
         .trim()

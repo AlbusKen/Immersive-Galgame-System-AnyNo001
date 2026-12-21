@@ -65,14 +65,129 @@ export function mergeTurnPrompts(primaryList = [], secondaryList = []) {
     return merged;
 }
 
-// 压缩合并冗余待同步草稿（防止 40+ 条零碎点击撑爆单轮 <surv-turn> JSON，同时严格保留因果顺序）
+// 压缩合并冗余待同步草稿（防止 40+ 条零碎点击撑爆单轮 <surv-turn> JSON，同时严格保留因果顺序与重放等价性）
 export function compactPendingDraftOps(rawOps = []) {
     const ops = Array.isArray(rawOps) ? rawOps.filter((o) => o && typeof o === 'object') : [];
-    if (ops.length <= 6) return ops.slice();
+    if (ops.length === 0) return [];
+
+    // 预扫描：记录本批内已结案/忽略/过期的事件与已结束战斗，便于无损瘦身冗余大文本与未选候选卡
+    const resolvedEvents = new Map(); // eventId -> { kind: 'resolve'|'ignore', choiceId }
+    const pickedCombatIds = new Set();
+    let maxEventDay = 0;
+    for (const op of ops) {
+        if (op.op === 'event-spawn' && Number(op.day) > maxEventDay) {
+            maxEventDay = Number(op.day);
+        } else if (op.op === 'event-resolve' && op.eventId) {
+            resolvedEvents.set(String(op.eventId), { kind: 'resolve', choiceId: String(op.choiceId || '') });
+        } else if (op.op === 'event-ignore' && op.eventId) {
+            resolvedEvents.set(String(op.eventId), { kind: 'ignore', choiceId: '' });
+        } else if (op.op === 'combat-report' && op.combatId) {
+            pickedCombatIds.add(String(op.combatId));
+        } else if (op.op === 'combat-panel' && op.table === 'ledger' && Array.isArray(op.entries)) {
+            for (const entry of op.entries) {
+                if (entry?.type === 'loot' && entry?.payload?.combatId) {
+                    pickedCombatIds.add(String(entry.payload.combatId));
+                }
+            }
+        }
+    }
+
+    // 识别同一地块内未跨时钟即被取消的 build-start + build-cancel 空转对
+    const skipIndices = new Set();
+    for (let i = 0; i < ops.length; i += 1) {
+        const op = ops[i];
+        if (op.op !== 'build-start' || !op.lotId) continue;
+        const lotId = String(op.lotId);
+        const deadAssigns = [];
+        for (let j = i + 1; j < ops.length; j += 1) {
+            const next = ops[j];
+            if (next.op === 'clock' || (next.op === 'clock-speed' && next.advanceToMilestone)) break;
+            if (next.op === 'build-start' && String(next.lotId || '') === lotId) break;
+            if (next.op === 'assign' && next.post === `build:${lotId}`) {
+                deadAssigns.push(j);
+                continue;
+            }
+            if (next.op === 'build-cancel' && String(next.lotId || '') === lotId) {
+                skipIndices.add(i);
+                skipIndices.add(j);
+                for (const ai of deadAssigns) skipIndices.add(ai);
+                break;
+            }
+        }
+    }
+
+    const slimSettledEventSpawn = (op) => {
+        const resInfo = op.eventId ? resolvedEvents.get(String(op.eventId)) : null;
+        const isExpiredInBatch = !resInfo && maxEventDay > 0 && Number(op.day) > 0 && Number(op.day) <= maxEventDay - 3;
+        if (!resInfo && !isExpiredInBatch) return op;
+        const next = { ...op };
+        delete next.storyLead;
+        delete next.memoryHook;
+        if (resInfo?.kind === 'resolve') {
+            delete next.onIgnore;
+            if (Array.isArray(next.choices)) {
+                const kept = next.choices.filter((c) => c && String(c.id || '') === resInfo.choiceId);
+                const list = kept.length ? kept : next.choices.slice(0, 1);
+                next.choices = list.map((c) => ({
+                    ...c,
+                    desc: '',
+                    ...(c.outcomeText ? { outcomeText: String(c.outcomeText).slice(0, 80) } : {}),
+                }));
+            }
+        } else {
+            next.choices = [];
+        }
+        return next;
+    };
+
+    const slimCombatPanelOp = (op) => {
+        if (op.op !== 'combat-panel' || op.table !== 'ledger' || !Array.isArray(op.entries)) return op;
+        let changed = false;
+        const nextEntries = op.entries.map((entry) => {
+            if (!entry || typeof entry !== 'object') return entry;
+            if (entry.type === 'offer' && entry.payload?.combatId && pickedCombatIds.has(String(entry.payload.combatId))) {
+                changed = true;
+                const p = entry.payload;
+                return {
+                    ...entry,
+                    payload: {
+                        combatId: p.combatId,
+                        randomKey: p.randomKey,
+                        tier: p.tier,
+                        exp: p.exp,
+                        reveal: p.reveal,
+                        slots: Array.isArray(p.slots)
+                            ? p.slots.map((s) => ({ index: s?.index, kind: s?.kind, rarity: s?.rarity, name: s?.name }))
+                            : [],
+                        reserve: [],
+                    },
+                };
+            }
+            if (entry.type === 'loot' && entry.payload?.slot && Array.isArray(entry.payload.slot.choices)) {
+                changed = true;
+                const nextSlot = { ...entry.payload.slot };
+                delete nextSlot.choices;
+                return {
+                    ...entry,
+                    payload: {
+                        ...entry.payload,
+                        slot: nextSlot,
+                    },
+                };
+            }
+            return entry;
+        });
+        return changed ? { ...op, entries: nextEntries } : op;
+    };
+
     const out = [];
     const seenChronicleIds = new Set();
     for (let i = 0; i < ops.length; i += 1) {
-        const op = ops[i];
+        if (skipIndices.has(i)) continue;
+        let op = ops[i];
+        if (op.op === 'event-spawn') op = slimSettledEventSpawn(op);
+        else if (op.op === 'combat-panel') op = slimCombatPanelOp(op);
+
         // 1. 同一成员连续无间隙重复 assign：只保留最后一条
         if (op.op === 'assign' && out.length > 0 && out[out.length - 1].op === 'assign'
             && out[out.length - 1].survivorId === op.survivorId) {
@@ -88,12 +203,23 @@ export function compactPendingDraftOps(rawOps = []) {
                 continue;
             }
         }
-        // 3. 连续切换 edict 只保留最终法令
+        // 3. 连续非里程碑 clock-speed 只保留最后一条
+        if (op.op === 'clock-speed' && !op.advanceToMilestone
+            && out.length > 0 && out[out.length - 1].op === 'clock-speed' && !out[out.length - 1].advanceToMilestone) {
+            out[out.length - 1] = op;
+            continue;
+        }
+        // 4. 连续切换 edict 或同 billId 的 bill-set 只保留最终状态
         if (op.op === 'edict' && out.length > 0 && out[out.length - 1].op === 'edict') {
             out[out.length - 1] = op;
             continue;
         }
-        // 4. 同 chronicleId 去重
+        if (op.op === 'bill-set' && out.length > 0 && out[out.length - 1].op === 'bill-set'
+            && out[out.length - 1].billId === op.billId) {
+            out[out.length - 1] = op;
+            continue;
+        }
+        // 5. 同 chronicleId 去重
         if (op.op === 'chronicle-add' && op.chronicleId) {
             if (seenChronicleIds.has(op.chronicleId)) continue;
             seenChronicleIds.add(op.chronicleId);
@@ -166,23 +292,35 @@ export async function collectPendingDraftsForSnapshot(draftsStore, snapshot) {
         return { ok: false, reason: 'snapshot-unavailable', scopes: [], items: [], batchId: null };
     }
     const { sessionId, branchId, headTurnId, turns = [] } = snapshot;
-    const ancestorIds = new Set(['root']);
-    for (const t of turns) {
-        if (t && t.turnId) ancestorIds.add(String(t.turnId));
+    const ancestorOrder = new Map([['root', 0]]);
+    for (let i = 0; i < turns.length; i += 1) {
+        const t = turns[i];
+        if (t && t.turnId) ancestorOrder.set(String(t.turnId), i + 1);
     }
 
     const prefix = `${sessionId}|${branchId}|`;
     const allKeys = await draftsStore.listScopes();
+    // IndexedDB getAllKeys() 按 UUID 字典序返回，必须严格按血统回合先后顺序（root -> turn[0] -> ... -> head）排序，
+    // 否则较晚回合的草稿会排到较早回合之前，造成跨日重放资源不足、事件/威胁/访客 ID 错位与大规模同步回档！
+    const orderedKeys = allKeys
+        .filter((key) => {
+            if (!key.startsWith(prefix)) return false;
+            const rawHead = key.slice(prefix.length);
+            return ancestorOrder.has(rawHead);
+        })
+        .sort((a, b) => {
+            const rankA = ancestorOrder.get(a.slice(prefix.length)) ?? Number.MAX_SAFE_INTEGER;
+            const rankB = ancestorOrder.get(b.slice(prefix.length)) ?? Number.MAX_SAFE_INTEGER;
+            return rankA - rankB;
+        });
+
         const matchedScopes = [];
         const items = [];
         const itemsByScopeKey = new Map();
         let reusableBatchId = null;
 
-        for (const key of allKeys) {
-            if (!key.startsWith(prefix)) continue;
+        for (const key of orderedKeys) {
             const rawHead = key.slice(prefix.length);
-            // 只收当前 head 或同分支祖先链上的未发布草稿，绝不跨分支迁移
-            if (!ancestorIds.has(rawHead)) continue;
             const scope = { sessionId, branchId, headTurnId: rawHead === 'root' ? null : rawHead };
             const loaded = await draftsStore.load(scope);
             if (!loaded.ok || !loaded.draft) continue;
@@ -318,7 +456,7 @@ export function createTurnComposer({
         };
     }
 
-    async function waitForBatchPublish({ scope, batchId, hasBlock, timeoutMs }) {
+    async function waitForBatchPublish({ scope, batchId, hasBlock, timeoutMs, playerText = '' }) {
         const deadline = Date.now() + Math.max(100, Number(timeoutMs) || defaultTimeoutMs);
         let sawBusy = false;
         let sawNonPublished = false;
@@ -376,10 +514,13 @@ export function createTurnComposer({
                             return;
                         }
                         const parsed = parseTurnBlock(headTurn?.input ?? '');
-                        if ((parsed.ok && parsed.hasBlock && parsed.batchId === batchId) || hasBatchInTurns(latest.turns, batchId)) {
+                        const headInputText = String(headTurn?.input ?? '');
+                        const playerPrefix = String(playerText || '').trim().slice(0, 24);
+                        const matchedByText = Boolean(playerPrefix && headInputText.includes(playerPrefix));
+                        if ((parsed.ok && parsed.hasBlock && parsed.batchId === batchId) || hasBatchInTurns(latest.turns, batchId) || matchedByText) {
                             finish({
                                 ok: true,
-                                batchId,
+                                batchId: (parsed.ok && parsed.hasBlock && parsed.batchId === batchId) ? batchId : null,
                                 headTurnId: latest.headTurnId,
                                 revision: latest.revision,
                                 snapshot: latest,
@@ -628,6 +769,7 @@ export function createTurnComposer({
                     batchId: composed.batchId,
                     hasBlock: composed.hasBlock,
                     timeoutMs,
+                    playerText,
                 });
             }
             if (!waited.ok) {

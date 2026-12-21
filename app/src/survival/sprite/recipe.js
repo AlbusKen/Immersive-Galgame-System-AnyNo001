@@ -86,23 +86,32 @@ function weightedPick(parts, rand, weightBiasFn = null) {
     return parts[parts.length - 1] || null;
 }
 
-function matchKeywordCandidates(parts, appearanceText) {
-    const text = String(appearanceText || '').toLowerCase();
+const EXPLICIT_GARMENT_KW_RE = /(?:冲锋衣|防风衣|派克|大衣|夹克|皮衣|风衣|卫衣|毛衣|背心|工装|连体服|长袍|战甲|战术|防弹|白大褂|斗篷|外套)/;
+const LIMB_BANDAGE_RE = /(?:左手|右手|手臂|手腕|脚踝|小腿|大腿|肩膀|掌心|指节|胳膊|手背)[^，,。；;]{0,6}绷带/g;
+
+function matchKeywordCandidates(parts, appearanceText, layerId = '') {
+    let text = String(appearanceText || '').toLowerCase();
     if (!text) return [];
+    if (layerId === 'gear') {
+        text = text.replace(LIMB_BANDAGE_RE, '');
+    }
     const scored = [];
     for (const part of parts) {
+        let score = 0;
         let hits = 0;
         let maxLen = 0;
         for (const kw of part.keywords || []) {
             const k = String(kw || '').trim().toLowerCase();
             if (k && text.includes(k)) {
                 hits += 1;
+                const garmentBoost = (layerId === 'outfit' && EXPLICIT_GARMENT_KW_RE.test(k)) ? 3 : 1;
+                score += garmentBoost;
                 if (k.length > maxLen) maxLen = k.length;
             }
         }
-        if (hits > 0) scored.push({ part, hits, maxLen });
+        if (hits > 0) scored.push({ part, score, hits, maxLen });
     }
-    scored.sort((a, b) => b.hits - a.hits || b.maxLen - a.maxLen);
+    scored.sort((a, b) => b.score - a.score || b.hits - a.hits || b.maxLen - a.maxLen);
     return scored.map((s) => s.part);
 }
 
@@ -309,8 +318,18 @@ export function rollRecipe(kit, {
                 });
                 if (genderPool.length > 0) eligibleParts = genderPool;
             }
+        } else if (layer.id === 'hair' && picks.base) {
+            const basePartObj = layerMap.get('base')?.parts?.find((p) => p.id === picks.base) || null;
+            const baseGender = basePartObj?.meta?.gender || BASE_TEMPLATE_META[picks.base]?.gender || '';
+            if (baseGender === 'fem') {
+                const femHairPool = parts.filter((p) => !(p.tags || []).includes('masc-hair') && !String(p.id || '').startsWith('masc_'));
+                if (femHairPool.length > 0) eligibleParts = femHairPool;
+            } else if (baseGender === 'masc') {
+                const mascHairPool = parts.filter((p) => !(p.tags || []).includes('fem-hair') && !String(p.id || '').startsWith('fem_'));
+                if (mascHairPool.length > 0) eligibleParts = mascHairPool;
+            }
         }
-        const keywordPool = matchKeywordCandidates(eligibleParts, appearanceText);
+        const keywordPool = matchKeywordCandidates(eligibleParts, appearanceText, layer.id);
         let chosen = null;
         for (const kwPart of keywordPool) {
             if (checkPartConstraints(layer.id, kwPart, picks, layerMap).ok) {
@@ -320,6 +339,10 @@ export function rollRecipe(kit, {
         }
 
         // 3. 种子加权重抽（带性别/脸型智能推荐配套偏置 + maxRetries 上限；兼容外部套件 part.meta.recommended）
+        // 配饰层（gear）在角色有明确外貌描述且未提及任何配饰关键词时，不强行随机塞眼镜/护目镜导致与简介冲突。
+        if (!chosen && layer.id === 'gear' && !layer.required && String(appearanceText || '').trim() && keywordPool.length === 0) {
+            continue;
+        }
         if (!chosen) {
             const basePartObj = layerMap.get('base')?.parts?.find((p) => p.id === picks.base) || null;
             const baseMeta = basePartObj?.meta || BASE_TEMPLATE_META[picks.base] || null;

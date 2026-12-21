@@ -15,7 +15,18 @@ import {
 export { inferChronicleSalience, pruneChroniclesBySalience, recallCampMemories };
 
 function cleanText(text, maxLen = 320) {
-    return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+    let s = String(text ?? '')
+        .replace(/<(?:think|thinking|hidden|sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden|sumUp|pose|choices)\s*>/gi, '');
+    const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(s);
+    if (contentMatch) {
+        s = contentMatch[1];
+    }
+    return s
+        .replace(/<\/?(?:content|think|thinking|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
+        .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
 }
 
 function uniqueStrings(list) {

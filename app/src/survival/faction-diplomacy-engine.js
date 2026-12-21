@@ -190,6 +190,41 @@ function ensureCampResources(state) {
     return state.camp.resources;
 }
 
+// 兼容营地标准键名（food/medicine）与聚落外交行市键名（food_raw/medkit），避免库存错位导致「medkit 不足」或买入未入库
+function resolveCampStorageKey(resources, resId) {
+    const key = String(resId || '').trim();
+    if (!resources || typeof resources !== 'object') return key;
+    if (key === 'medkit') {
+        if (Object.prototype.hasOwnProperty.call(resources, 'medicine') || !Object.prototype.hasOwnProperty.call(resources, 'medkit')) {
+            return 'medicine';
+        }
+    }
+    if (key === 'food_raw') {
+        if (Object.prototype.hasOwnProperty.call(resources, 'food') || !Object.prototype.hasOwnProperty.call(resources, 'food_raw')) {
+            return 'food';
+        }
+    }
+    return key;
+}
+
+function readCampResourceQty(resources, resId) {
+    const storageKey = resolveCampStorageKey(resources, resId);
+    const primary = Number(resources?.[storageKey]) || 0;
+    if (storageKey !== resId && Object.prototype.hasOwnProperty.call(resources || {}, resId)) {
+        return round2(primary + (Number(resources[resId]) || 0));
+    }
+    return primary;
+}
+
+function writeCampResourceQty(resources, resId, nextVal) {
+    const storageKey = resolveCampStorageKey(resources, resId);
+    resources[storageKey] = round2(Math.max(0, Number(nextVal) || 0));
+    if (storageKey !== resId && Object.prototype.hasOwnProperty.call(resources || {}, resId)) {
+        resources[resId] = 0;
+    }
+    return storageKey;
+}
+
 // =========================================================================
 // 随 4 季极端气候与聚落余缺动态波动的供需市场定价
 // =========================================================================
@@ -298,7 +333,7 @@ export function applySettlementTradeOp(state, op = {}) {
             };
         }
         resources.scrip = round2(haveScrip - totalCost);
-        resources[resId] = round2((Number(resources[resId]) || 0) + quantity);
+        writeCampResourceQty(resources, resId, readCampResourceQty(resources, resId) + quantity);
         record.reputation = clamp(record.reputation + Math.min(4, Math.max(1, Math.floor(totalCost / 20))), -100, 100);
         record.tier = getRelationshipTier(record.reputation);
         record.lastTradeDay = day;
@@ -307,7 +342,7 @@ export function applySettlementTradeOp(state, op = {}) {
     }
 
     if (action === 'sell') {
-        const haveQty = Number(resources[resId]) || 0;
+        const haveQty = readCampResourceQty(resources, resId);
         if (haveQty + 1e-6 < quantity) {
             return {
                 ok: false,
@@ -318,7 +353,7 @@ export function applySettlementTradeOp(state, op = {}) {
             };
         }
         const totalGain = round2(quote.sellPrice * quantity);
-        resources[resId] = round2(haveQty - quantity);
+        writeCampResourceQty(resources, resId, haveQty - quantity);
         resources.scrip = round2((Number(resources.scrip) || 0) + totalGain);
         record.reputation = clamp(record.reputation + Math.min(4, Math.max(1, Math.floor(totalGain / 20))), -100, 100);
         record.tier = getRelationshipTier(record.reputation);
@@ -335,12 +370,12 @@ export function applySettlementTradeOp(state, op = {}) {
         const payQuote = market.prices[payRes];
         const needValue = quote.buyPrice * quantity;
         const payQty = Math.max(1, Math.ceil(needValue / Math.max(0.5, payQuote.sellPrice)));
-        const havePay = Number(resources[payRes]) || 0;
+        const havePay = readCampResourceQty(resources, payRes);
         if (havePay + 1e-6 < payQty) {
             return { ok: false, reason: 'insufficient_pay_resource', need: payQty, have: havePay };
         }
-        resources[payRes] = round2(havePay - payQty);
-        resources[resId] = round2((Number(resources[resId]) || 0) + quantity);
+        writeCampResourceQty(resources, payRes, havePay - payQty);
+        writeCampResourceQty(resources, resId, readCampResourceQty(resources, resId) + quantity);
         record.reputation = clamp(record.reputation + 2, -100, 100);
         record.tier = getRelationshipTier(record.reputation);
         record.lastTradeDay = day;
@@ -416,7 +451,7 @@ export function applySettlementContractFulfillOp(state, op = {}) {
         return { ok: false, reason: 'contract_expired', contractId, deadlineDay: contract.deadlineDay };
     }
 
-    const have = Number(resources[contract.resource]) || 0;
+    const have = readCampResourceQty(resources, contract.resource);
     if (have + 1e-6 < contract.quantity) {
         return {
             ok: false,
@@ -428,14 +463,14 @@ export function applySettlementContractFulfillOp(state, op = {}) {
     }
 
     // 扣除委托物资并结算报酬与声望
-    resources[contract.resource] = round2(have - contract.quantity);
+    writeCampResourceQty(resources, contract.resource, have - contract.quantity);
     if (contract.rewardScrip > 0) {
         resources.scrip = round2((Number(resources.scrip) || 0) + contract.rewardScrip);
     }
     for (const [rId, amt] of Object.entries(contract.rewardResources || {})) {
         const gain = Number(amt) || 0;
         if (gain > 0) {
-            resources[rId] = round2((Number(resources[rId]) || 0) + gain);
+            writeCampResourceQty(resources, rId, readCampResourceQty(resources, rId) + gain);
         }
     }
 

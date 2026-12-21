@@ -84,7 +84,27 @@ export function createAttributeStore({ tables, chatId, journal, isCurrent, onCon
             let view = await ensureMissingTable(inspect(proof));
             if (!alive()) return stale();
             const before = compare(view, intent);
-            if (!before.ok) return before;
+            if (!before.ok) {
+                // 零层生存模式下，若首回合 start op 已在血统中确定性派生并初始化了同角色的基准属性，
+                // 旧本地 pending 意图已过时；自动清理以免永久死锁「人物状态」。
+                if (zeroLayer && recovery && before.reason === 'stats-attribute-conflict' && view.ok && Array.isArray(view.rows)) {
+                    const initializedChars = new Set(
+                        view.rows
+                            .filter(row => row && (row.type === 'init' || row.type === 'hero-base'))
+                            .map(row => row.character)
+                            .filter(Boolean),
+                    );
+                    const allSuperseded = intent.records.every(row =>
+                        (row?.type === 'init' || row?.type === 'hero-base') && initializedChars.has(row.character));
+                    if (allSuperseded) {
+                        const cleared = journal.replace(intent, null);
+                        if (!cleared.ok) return cleared;
+                        if (alive()) onConfirmed?.();
+                        return { ok: true, written: [], rejected: [], pending: [], present: [], superseded: true };
+                    }
+                }
+                return before;
+            }
             let result = { ok: true, written: [], rejected: [], pending: [] };
             if (before.missing.length) result = await tables.append('attribute', before.missing, {
                 shouldStart: alive, signal: options?.signal, retainOnFailure: false, recoverSegments: recovery,

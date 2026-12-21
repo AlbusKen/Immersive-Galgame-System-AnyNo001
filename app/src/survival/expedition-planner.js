@@ -538,7 +538,18 @@ function rollLootBundle(dest, rand, mult = 1) {
     return out;
 }
 
-const SURVIVOR_NAME_POOL = Object.freeze(['林晚', '周野', '沈青', '老陈', '阿九', '江宁', '韩澈', '白露', '唐骁', '许禾']);
+const SURVIVOR_NAME_POOL = Object.freeze([
+    { name: '林晚', gender: 'fem' },
+    { name: '周野', gender: 'masc' },
+    { name: '沈青', gender: 'fem' },
+    { name: '老陈', gender: 'masc' },
+    { name: '阿九', gender: 'masc' },
+    { name: '江宁', gender: 'fem' },
+    { name: '韩澈', gender: 'masc' },
+    { name: '白露', gender: 'fem' },
+    { name: '唐骁', gender: 'masc' },
+    { name: '许禾', gender: 'fem' },
+]);
 
 // Phase 4：确定性废土可招募访客档案库（外派小队带回 / 营地叩门事件均可稳定触发，保证 15 天内稳定扩编至 3~5 人）
 export const WASTELAND_VISITOR_POOL = Object.freeze([
@@ -730,15 +741,21 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
     const buildSurvivorNode = (index, tagSuffix = '') => {
         const sHash = hashFnv1a(`${seedStr}|surv|${index}${tagSuffix}`).toString(36).slice(0, 6);
         const survivorId = `s_${sHash}`;
-        const name = SURVIVOR_NAME_POOL[Math.floor(rand() * SURVIVOR_NAME_POOL.length) % SURVIVOR_NAME_POOL.length];
+        const picked = SURVIVOR_NAME_POOL[Math.floor(rand() * SURVIVOR_NAME_POOL.length) % SURVIVOR_NAME_POOL.length];
+        const name = typeof picked === 'string' ? picked : picked.name;
+        const gender = typeof picked === 'object' && picked?.gender ? picked.gender : 'masc';
         const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
-        const recipe = rollRecipe(kit, { seed: `${seedStr}|${survivorId}` }).recipe;
+        const recipe = rollRecipe(kit, {
+            seed: `${seedStr}|${survivorId}`,
+            appearanceText: gender === 'masc' ? '废土男性幸存者' : '废土女性幸存者',
+        }).recipe;
         return {
             index,
             kind: 'survivor',
             title: `偶遇幸存者：${name}`,
             survivorId,
             survivorName: name,
+            gender: gender === 'masc' ? 'male' : 'female',
             recipe,
             resolved: false,
             brief: `在${dest.name}节点#${index + 1}发现幸存者「${name}」（${survivorId}），可选择接触或绕行。`,

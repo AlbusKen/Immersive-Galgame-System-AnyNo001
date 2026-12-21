@@ -83,7 +83,7 @@ export function createTurnJournalTables(source, drafts, options = {}) {
 
     function snapshotScopeKey(snap) {
         if (!snap || snap.ok !== true) return '';
-        return `${snap.sessionId}|${snap.branchId}|${snap.headTurnId ?? 'root'}|${snap.revision}`;
+        return `${snap.sessionId}|${snap.branchId}`;
     }
 
     function applyPendingItems(snap, items) {
@@ -358,7 +358,7 @@ export function createTurnJournalTables(source, drafts, options = {}) {
                 return { ok: false, status: 'failed', reason: enqueued?.reason || 'draft-enqueue-failed' };
             }
 
-            await refreshDrafts(snap);
+            await refreshDrafts();
             return {
                 ok: true,
                 status: 'ready',

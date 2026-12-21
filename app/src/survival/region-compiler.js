@@ -520,7 +520,7 @@ const VARIANT_SECTOR_SUFFIXES = Object.freeze([
 export const CAMP_TERRAIN_CATALOG = Object.freeze({
     brick_kiln: Object.freeze({
         terrainId: 'brick_kiln',
-        name: '旧砖窖高地',
+        name: '旧砖窑高地',
         oilArtKey: 'isoTerrain',
         deskArtKey: 'deskMapBg',
         traits: Object.freeze(['均衡防寒', '夜间士气 +2']),
@@ -528,7 +528,7 @@ export const CAMP_TERRAIN_CATALOG = Object.freeze({
             coldResist: 0.15,
             nightMoraleDelta: 2,
         }),
-        summary: '背风向阳的旧砖窖高地，格局均衡且防寒保温，夜间营地士气额外 +2。',
+        summary: '背风向阳的旧砖窑高地，格局均衡且防寒保温，夜间营地士气额外 +2。',
         keywords: Object.freeze(['旧砖窖', '砖窖', '砖窑', '瓦窑', '窑洞', '红砖', '高地', '荒坡', '坡地', '丘陵', 'brick_kiln', 'kiln', 'brick', 'hill']),
     }),
     riverbank: Object.freeze({

@@ -145,7 +145,22 @@ export function createWorldClockSync({
         if (syncPromise) return syncPromise;
 
         syncPromise = (async () => {
-            // Tier 1: 国际标准时间源 timeapi.io（原生 CORS + RTT 半程补偿）
+            // Tier 1: 优先使用 SillyTavern 同源服务器 HTTP Date 头（无跨域 CORS 报错，离线/本地宿主即时生效）
+            if (fetchImpl && hostFallbackUrl) {
+                try {
+                    const t0 = perfNow();
+                    const res = await fetchWithTimeout(fetchImpl, hostFallbackUrl, { method: 'HEAD' }, Math.min(2500, timeoutMs));
+                    const t1 = perfNow();
+                    const dateHdr = res?.headers?.get?.('date') || res?.headers?.get?.('Date');
+                    const parsed = dateHdr ? Date.parse(dateHdr) : NaN;
+                    if (Number.isFinite(parsed) && parsed > 1_600_000_000_000) {
+                        const rttHalf = Math.max(0, Math.min(2000, Math.round((t1 - t0) / 2)));
+                        return applyRemoteSample(parsed + rttHalf, 'host-http-date');
+                    }
+                } catch { /* fall through to Tier 2 */ }
+            }
+
+            // Tier 2: 国际标准时间源 timeapi.io（仅在同源 Date 头不可用时回退尝试）
             if (fetchImpl && primaryUrl) {
                 try {
                     const t0 = perfNow();
@@ -160,21 +175,6 @@ export function createWorldClockSync({
                             const rttHalf = Math.max(0, Math.min(2000, Math.round((t1 - t0) / 2)));
                             return applyRemoteSample(rawMs + rttHalf, 'utc-timeapi');
                         }
-                    }
-                } catch { /* fall through to Tier 2 */ }
-            }
-
-            // Tier 2: SillyTavern 同源服务器 HTTP Date 头（离线/无外网时仍可防本机前端改表）
-            if (fetchImpl && hostFallbackUrl) {
-                try {
-                    const t0 = perfNow();
-                    const res = await fetchWithTimeout(fetchImpl, hostFallbackUrl, { method: 'HEAD' }, Math.min(2500, timeoutMs));
-                    const t1 = perfNow();
-                    const dateHdr = res?.headers?.get?.('date') || res?.headers?.get?.('Date');
-                    const parsed = dateHdr ? Date.parse(dateHdr) : NaN;
-                    if (Number.isFinite(parsed) && parsed > 1_600_000_000_000) {
-                        const rttHalf = Math.max(0, Math.min(2000, Math.round((t1 - t0) / 2)));
-                        return applyRemoteSample(parsed + rttHalf, 'host-http-date');
                     }
                 } catch { /* fall through to Tier 3 */ }
             }

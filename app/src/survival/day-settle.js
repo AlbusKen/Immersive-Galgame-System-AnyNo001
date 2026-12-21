@@ -244,7 +244,7 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport 
     return { produced };
 }
 
-function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
+function defaultSettleConsume(state, config, resDefs, bDefs, diff, { gridReport = null } = {}) {
     const consumed = {};
     const shortages = [];
     const consumeMult = Number(diff?.consumeMult) || 1;
@@ -293,7 +293,8 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff) {
             if (res.deficit > 0) shortages.push({ resource: resId, deficit: res.deficit });
         }
     }
-    if (poweredFacilityCount > 0 && resDefs.has('power') && (Number(state.camp.resources?.power) || 0) >= 1) {
+    const gridSelfSufficient = Boolean(gridReport && Number(gridReport.capacityKw) > 0 && Number(gridReport.netKw) >= 0 && !gridReport.overloaded);
+    if (!gridSelfSufficient && poweredFacilityCount > 0 && resDefs.has('power') && (Number(state.camp.resources?.power) || 0) >= 1) {
         const pRes = applyResourceDelta(state.camp.resources, resDefs, 'power', -1);
         consumed.power = Math.round(((consumed.power || 0) + Math.abs(pRes.delta)) * 100) / 100;
     }
@@ -377,8 +378,8 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay, {
             && member.status === 'member'
             && member.autoRestUntilDay != null
             && settledDay >= Number(member.autoRestUntilDay)
-            && member.stamina >= 35
-            && member.energy >= 35
+            && member.stamina >= 28
+            && member.energy >= 28
             && (Number(member.injury) || 0) < 70
             && !activeExpMembers.has(member.id)
         ) {
@@ -877,6 +878,48 @@ function settleTimelineNodes(state, config, nextDay, resDefs) {
             if (Number.isInteger(node.effects?.morale) && node.effects.morale !== 0) {
                 state.camp.morale = clamp(readMorale(state.camp.morale) + node.effects.morale, 0, 100);
             }
+            const isCaravanNode = node.id === 'tl_caravan'
+                || (node.kind === 'opportunity' && /(?:行商|商队)/.test(String(node.title || '')));
+            if (isCaravanNode) {
+                if (state.camp?.resources && Object.prototype.hasOwnProperty.call(state.camp.resources, 'scrip')) {
+                    applyResourceDelta(state.camp.resources, resDefs, 'scrip', 8);
+                }
+                if (!state.diplomacy || typeof state.diplomacy !== 'object') {
+                    state.diplomacy = { activeCaravans: [] };
+                }
+                if (!Array.isArray(state.diplomacy.activeCaravans)) {
+                    state.diplomacy.activeCaravans = [];
+                }
+                if (!state.diplomacy.activeCaravans.some((c) => c && c.id === `caravan_tl_d${nextDay}`)) {
+                    state.diplomacy.activeCaravans.push({
+                        id: `caravan_tl_d${nextDay}`,
+                        settlementId: 'rust_caravan',
+                        settlementName: '铁锈驿站（荒原行商）',
+                        arrivedDay: nextDay,
+                        leavesDay: nextDay + 2,
+                    });
+                }
+            }
+            if (node.kind !== 'raid') {
+                appendChronicleEntry(state, {
+                    id: `chr_tl_${node.id}_d${nextDay}`,
+                    kind: 'event',
+                    day: nextDay,
+                    slotName: '清晨',
+                    slotIndex: 0,
+                    title: `第${nextDay}天·${node.title}`,
+                    overview: node.brief || `第 ${nextDay} 天节点「${node.title}」已触发。`,
+                    details: isCaravanNode
+                        ? `${node.brief || ''} 武装行商车队已停靠营地外围（驻留 2 天），可在「战略 → 聚落外交」即时交易补给，并获赠 8 张废土信用券。`.trim()
+                        : (node.brief || ''),
+                    impact: isCaravanNode ? '行商车队驻留 2 天 · 信用券 +8' : (node.kind === 'weather' ? '极端气候冲击' : '里程碑节点'),
+                    summary: `【第${nextDay}天｜节点】${node.title}：${node.brief || ''}`,
+                    location: state.camp?.name || '据点',
+                    outcome: 'milestone',
+                    tags: ['时间线节点', isCaravanNode ? '荒原行商' : (node.kind === 'weather' ? '极端气候' : '事件')],
+                    source: 'timeline',
+                });
+            }
             dueNodes.push({
                 id: node.id,
                 day: node.day,
@@ -1057,8 +1100,8 @@ export function settleDay(inputState, config, {
     // 3. 消耗
     stagesExecuted.push('consume');
     const consume = typeof callbacks.consume === 'function'
-        ? callbacks.consume(state, config, { seed: `${daySeed}|consume`, settledDay, nextDay, diff })
-        : defaultSettleConsume(state, config, resDefs, bDefs, diff);
+        ? callbacks.consume(state, config, { seed: `${daySeed}|consume`, settledDay, nextDay, diff, gridReport })
+        : defaultSettleConsume(state, config, resDefs, bDefs, diff, { gridReport });
     if ((consume?.shortages?.length || 0) > 0) {
         const names = consume.shortages.map((s) => resDefs.get(s.resource)?.name || s.resource).join('、');
         briefLines.push(`第 ${nextDay} 天：营地出现${names}短缺。`);

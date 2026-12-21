@@ -1957,7 +1957,12 @@ export function createCombatPanelController(doc, options = {}) {
             return pick;
         }
         if (selected === inst) {
-            if (pick.ok && nothingToClick(selectionView(inst))) return act(pick.action);
+            if (pick.ok) return act(pick.action);
+            const picked = selectionView(inst);
+            if (picked && !picked.targets.length) {
+                const anyPlay = (session().state().legal || []).find((a) => a.type === 'play' && a.inst === inst);
+                if (anyPlay) return act(anyPlay);
+            }
             selected = null; render();
             return { ok: true, reason: 'combat-selection-cleared' };
         }
@@ -1997,7 +2002,7 @@ export function createCombatPanelController(doc, options = {}) {
             return pick;
         }
         if (selected === sel) {
-            if (pick.ok && nothingToClick(selectionView(sel))) return act(pick.action);
+            if (pick.ok) return act(pick.action);
             selected = null; render();
             return { ok: true, reason: 'combat-selection-cleared' };
         }

@@ -23,7 +23,7 @@ export const SURVIVAL_BG_CATALOG = Object.freeze([
     }),
     Object.freeze({
         id: 'brick_kiln_camp',
-        sceneName: '旧砖窖避难所',
+        sceneName: '旧砖窑避难所',
         url: SURVIVAL_BG_ASSETS.brick_kiln_camp,
         keywords: ['砖窑', '砖窖', '避难所', '据点', '营地', '营火', '篝火', '火塘', '内环', '外环', '工棚', '棚屋', '围墙', '居所', '木屋', '窑口', '窑膛', '扎营'],
     }),

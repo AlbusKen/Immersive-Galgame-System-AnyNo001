@@ -463,8 +463,31 @@ export function parseEventChoicesTag(bodyOrTag) {
     return last.parsed ? structuredClone(last.parsed) : parseEventChoicesParts(last.parts);
 }
 
+export function extractVisibleStoryExcerpt(body, maxLen = 260) {
+    let text = String(body ?? '')
+        .replace(/<(?:think|thinking|hidden|sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden|sumUp|pose|choices)\s*>/gi, '');
+    const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(text);
+    if (contentMatch) {
+        text = contentMatch[1];
+    }
+    return text
+        .replace(/<\/?(?:content|think|thinking|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
+        .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+}
+
 export function parseBodySurvivalTags(body) {
-    const text = String(body ?? '');
+    let text = String(body ?? '');
+    // 先剥离 <think>/<thinking>/<hidden> 思考/隐藏块；若正文包在 <content> 内则只扫描正文段，
+    // 防止 AI 在思考块里写 [surv:event-choices] 等占位示例污染标签解析。
+    text = text
+        .replace(/<(?:think|thinking|hidden)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden)\s*>/gi, '');
+    const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(text);
+    if (contentMatch) {
+        text = contentMatch[1];
+    }
     const tags = [];
     let match;
     SURV_TAG_RE.lastIndex = 0;
@@ -1908,12 +1931,8 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     : rawInput.includes('[营地特殊事件')
                         || rawInput.includes('[营地沉浸事件·结局结算');
                 if (isInteractTurn || isEventTurn) {
-                    const cleanBody = String(entry.body || '')
-                        .replace(/<think>[\s\S]*?<\/think>/gi, '')
-                        .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
-                        .replace(/\s+/g, ' ')
-                        .trim();
-                    const excerpt = cleanBody.slice(0, 260);
+                    const cleanBody = extractVisibleStoryExcerpt(entry.body, 260);
+                    const excerpt = cleanBody;
                     const impactBits = [
                         ...turnFavorTags.map((t) => `${t.parts?.[0] || ''}好感${t.parts?.[1] || ''}`),
                         ...turnResTags.map((t) => `${t.parts?.[0] || ''}${t.parts?.[1] || ''}`),
@@ -1964,12 +1983,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 }
             }
             // 更新仍在进行中的主角带队探险回合进度，并摘录本轮探险关键经过供返营纪要汇总
-            const cleanStoryBeat = String(entry.body || '')
-                .replace(/<think>[\s\S]*?<\/think>/gi, '')
-                .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
-                .replace(/\s+/g, ' ')
-                .trim()
-                .slice(0, 120);
+            const cleanStoryBeat = extractVisibleStoryExcerpt(entry.body, 120);
             const isLedExpeditionStoryTurn = isLedExpeditionStoryEntry(entry);
             const activeLedList = Object.values(state.expeditions?.byId || {}).filter(
                 (exp) => exp && exp.status === 'active' && exp.mode === 'led',

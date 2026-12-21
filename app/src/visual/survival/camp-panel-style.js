@@ -2721,7 +2721,7 @@ export const CAMP_PANEL_CSS = `
   white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-story-archive-backdrop {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 260;
   background: rgba(5, 9, 13, 0.78);
@@ -2729,11 +2729,13 @@ export const CAMP_PANEL_CSS = `
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 24px 16px;
+  overflow-y: auto;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-story-archive-modal {
   width: min(680px, 100%);
-  max-height: min(82dvh, 660px);
+  max-height: min(80dvh, calc(100% - 24px), 640px);
+  margin: auto;
   display: flex;
   flex-direction: column;
   

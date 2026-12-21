@@ -705,15 +705,19 @@ export function createProtagonistCreatorPanel({
         return resolveBaseMetaForPart(part);
     }
 
+    let previewRequestSeq = 0;
+
     async function refreshPreview() {
         const kit = getKit();
         if (!spriteProvider || !kit) return;
+        const reqToken = ++previewRequestSeq;
         const res = await spriteProvider.resolveAsync(form.name || '主角', '平和', {
             kitId: kit.kitId,
             recipe: form.recipe,
             wounds: previewWounds ? ['minor'] : [],
             ignoreManual: true,
         });
+        if (reqToken !== previewRequestSeq) return;
         previewUrl = res?.url || kit.silhouetteUrl || '';
         previewSource = res?.source || '';
         const img = root?.querySelector('[data-pc-preview-img]');
@@ -725,9 +729,12 @@ export function createProtagonistCreatorPanel({
         const baseMeta = getCurrentBaseMeta();
         const hLabel = HEIGHT_OPTIONS.find((h) => h.id === form.recipe.body?.height)?.label?.split('（')[0] || '中等';
         const bLabel = BUILD_OPTIONS.find((b) => b.id === form.recipe.body?.build)?.label || '匀称';
-        const bustLabel = baseMeta.gender === 'fem'
-            ? (BUST_OPTIONS.find((b) => b.id === (form.recipe.body?.bust || baseMeta.defaultBust))?.label || '')
+        const bustId = form.recipe.body?.bust || baseMeta.defaultBust;
+        const rawBustLabel = baseMeta.gender === 'fem'
+            ? (BUST_OPTIONS.find((b) => b.id === bustId)?.label || '')
             : '';
+        // 避免「匀称精干，匀称适中」重复措辞：中等胸型与匀称体型同时出现时省略默认胸型词
+        const bustLabel = (bustId === 'medium' && bLabel.includes('匀称')) ? '' : rawBustLabel;
         const outfitPart = kit?.layers?.find((l) => l.id === 'outfit')?.parts?.find((p) => p.id === form.recipe.picks.outfit);
         const hairPart = kit?.layers?.find((l) => l.id === 'hair')?.parts?.find((p) => p.id === form.recipe.picks.hair);
         const gearPart = kit?.layers?.find((l) => l.id === 'gear')?.parts?.find((p) => p.id === form.recipe.picks.gear);
@@ -765,7 +772,7 @@ export function createProtagonistCreatorPanel({
             mode: k.mode,
         }));
 
-        const scenNames = { open_wasteland: '开放式废土序章', shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
+        const scenNames = { open_wasteland: '开放式废土序章', shelter: '旧砖窑营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
         const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
         const baseMeta = getCurrentBaseMeta();
         const isFem = baseMeta.gender === 'fem';

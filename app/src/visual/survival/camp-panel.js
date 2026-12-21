@@ -4725,6 +4725,7 @@ export function createCampPanel({
         if (action === 'open-story-archive') {
             storyArchiveOpen = true;
             renderCurrentView();
+            void refresh({ force: true });
             return;
         }
         if (action === 'close-story-archive') {
@@ -4946,9 +4947,11 @@ export function createCampPanel({
                 st.lastReadTurnId = lastView?.snapshot?.headTurnId || st.lastReadTurnId;
                 ledExpUi.set(expId, st);
             }
-            close();
             if (typeof onOpenReader === 'function') {
-                await onOpenReader({ expeditionId: expId || undefined, jumpToEnd: true });
+                const res = await onOpenReader({ expeditionId: expId || undefined, jumpToEnd: true });
+                if (res && res.ok !== false && isOpen) close();
+            } else {
+                close();
             }
             return;
         }
@@ -8481,7 +8484,9 @@ export function createCampPanel({
 
     function renderStoryArchiveModalHtml(view) {
         if (!storyArchiveOpen) return '';
-        const turns = Array.isArray(view?.snapshot?.turns) ? view.snapshot.turns : [];
+        const viewTurns = Array.isArray(view?.snapshot?.turns) ? view.snapshot.turns : [];
+        const cachedTurns = Array.isArray(logicalSource?.getCached?.()?.turns) ? logicalSource.getCached().turns : [];
+        const turns = cachedTurns.length > viewTurns.length ? cachedTurns : viewTurns;
         const items = turns.slice().reverse().map((t, revIdx) => {
             const ordinal = Number.isInteger(t?.ordinal) ? t.ordinal : (turns.length - revIdx);
             const rawBody = String(t?.body || '');
@@ -9094,7 +9099,9 @@ export function createCampPanel({
             .filter((l) => l?.building && Number.isFinite(Number(l.durability)) && Number(l.durability) < 80)
             .map((l) => {
                 const dur = Math.round(Number(l.durability));
-                const bn = bNameMap.get(l.building.buildingId) || l.building.buildingId;
+                const bn = getEffectiveBuildingDef(l.building.buildingId, view?.config, view?.preview?.customRegistry)?.name
+                    || bNameMap.get(l.building.buildingId)
+                    || l.building.buildingId;
                 return dur <= 0 ? `${bn}损毁停工(0%)` : `${bn}受损(${dur}%)`;
             });
         if (damagedFacilityNames.length > 0) {
@@ -9947,11 +9954,14 @@ export function createCampPanel({
                       const p = market.prices?.[rid];
                       if (!p) return '';
                       const label = resDefs.get(rid)?.name || OUTCOME_RES_LABEL[rid] || (rid === 'food_raw' ? '口粮' : (rid === 'medkit' ? '药品' : rid));
+                      const storageKey = rid === 'food_raw' ? 'food' : (rid === 'medkit' ? 'medicine' : rid);
+                      const haveStock = Number(camp.resources?.[storageKey] ?? camp.resources?.[rid]) || 0;
                       return `
                         <div class="igs-tech-node-card" data-market-res="${escapeHtml(rid)}">
                           <div class="igs-tech-node-main">
                             <div class="igs-camp-craft-head">
                               <strong>${escapeHtml(label)}</strong>
+                              <span class="igs-camp-tag" data-tone="muted">余 ${formatStockInteger(haveStock)}</span>
                               <span class="igs-camp-tag">买 ${formatNumber(p.buyPrice)} / 卖 ${formatNumber(p.sellPrice)} 券</span>
                             </div>
                           </div>
@@ -10608,14 +10618,18 @@ export function createCampPanel({
                   <span>指令</span>
                   <span class="igs-camp-dock-badge" ${ordersReadyCount > 0 ? 'data-tone="accent"' : ''}>${ordersReadyCount}</span>
                 </button>
+                ${(eraReport.currentEra >= 2 || billsCount > 0 || powerGridReport.overloaded || activeDrawer === 'industry') ? `
                 <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="industry" data-active="${activeDrawer === 'industry' ? '1' : '0'}" title="自动化生产工单、电网、热网与噪音">
                   <span>工单</span>
                   <span class="igs-camp-dock-badge" ${powerGridReport.overloaded ? 'data-tone="bad"' : (billsCount > 0 ? 'data-tone="accent"' : '')}>${powerGridReport.overloaded ? '⚡!' : billsCount}</span>
                 </button>
+                ` : ''}
+                ${(eraReport.currentEra >= 2 || registeredBpCount > 0 || activeDrawer === 'blueprints') ? `
                 <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="blueprints" data-active="${activeDrawer === 'blueprints' ? '1' : '0'}" title="AI 可拼装创意蓝图工作室与个人图鉴库">
                   <span>蓝图</span>
                   <span class="igs-camp-dock-badge" ${registeredBpCount > 0 ? 'data-tone="accent"' : ''}>${registeredBpCount}</span>
                 </button>
+                ` : ''}
                 <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="tech" data-active="${activeDrawer === 'tech' ? '1' : '0'}" title="混合科技树、AI 衍生分支与营地思潮">
                   <span>科技</span>
                   <span class="igs-camp-dock-badge" ${preview?.tech?.activeTechId ? 'data-tone="accent"' : ''}>${techUnlockedCount}</span>
@@ -10661,7 +10675,8 @@ export function createCampPanel({
               `
             : '';
         const thermalCovPct = Math.round((Number(thermalReport.overallCoverage) || 0) * 100);
-        const dayRemainHours = remainingSlotsToday * 6;
+        const hoursSinceDawn = ((Number(clock24.hour) || 0) + (Number(clock24.minute) || 0) / 60 + 18) % 24;
+        const dayRemainHours = Math.max(1, Math.min(24, Math.round(24 - hoursSinceDawn) || remainingSlotsToday * 6));
         const headerInitialTerrain = camp?.initialTerrain && typeof camp.initialTerrain === 'object' ? camp.initialTerrain : null;
         const headerTerrainTraits = Array.isArray(headerInitialTerrain?.traits) ? headerInitialTerrain.traits.filter(Boolean) : [];
         const headerTerrainTooltip = [
@@ -10741,7 +10756,7 @@ export function createCampPanel({
                         ? warnTitle
                         : (hasPendingRaid ? `⚠ 当前有 ${activeRaidsList.filter((r) => r && r.status === 'pending').length} 起未处置袭击，跨日将按防线自动结算，需二次点击确认` : '');
                     return `
-                      <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="clock-advance" data-steps="1" data-reason="营地休整"${warnAttr} title="${escapeHtml(warnTitle || deepRestInfo.detailHint)}">${restArmed ? '确认休整 +6h' : (arrivedWarn ? '⚠ 休整 +6h' : '休整 +6h')}</button>
+                      ${activeTab !== 'build' ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="clock-advance" data-steps="1" data-reason="营地休整"${warnAttr} title="${escapeHtml(warnTitle || deepRestInfo.detailHint)}">${restArmed ? '确认休整 +6h' : (arrivedWarn ? '⚠ 休整 +6h' : '休整 +6h')}</button>` : ''}
                       <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日"${endWarnAttr}${endRaidAttr}${endWarnTitle ? ` title="${escapeHtml(endWarnTitle)}"` : ''}>${endArmed ? `确认结束今日 (+${dayRemainHours}h)` : ((arrivedWarn || hasPendingRaid) ? `⚠ 结束今日 (+${dayRemainHours}h)` : `结束今日 (+${dayRemainHours}h)`)}</button>
                     `;
                 })()}

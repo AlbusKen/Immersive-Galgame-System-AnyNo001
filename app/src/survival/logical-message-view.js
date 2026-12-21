@@ -25,10 +25,19 @@ function stripDisplayTags(source) {
         .trim();
 }
 
-// 开场白和营地展示仍清理整段，不截掉首个 IGS 指令之前的旁白。
+const HIDDEN_BLOCK_RE = /<hidden\b[^>]*>[\s\S]*?<\/hidden\s*>/gi;
+const TAIL_META_BLOCK_RE = /<(?:sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:sumUp|pose|choices)\s*>/gi;
+
+// 开场白和营地展示仍清理整段，提取 <content> 正文并剥离 <think>/<hidden>/<sumUp>/<pose>/<choices> 控制块，避免前言/解密前缀泄漏到剧情目录。
 export function stripThinkBlocksForReader(raw) {
     const source = String(raw ?? '');
-    return stripDisplayTags(normalizeLegacyFourColIgsTags(source).replace(THINK_BLOCK_RE, '')) || source;
+    const stripped = normalizeLegacyFourColIgsTags(source)
+        .replace(THINK_BLOCK_RE, '')
+        .replace(HIDDEN_BLOCK_RE, '')
+        .replace(TAIL_META_BLOCK_RE, '');
+    const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(stripped);
+    const body = contentMatch ? contentMatch[1] : stripped;
+    return stripDisplayTags(body) || stripDisplayTags(stripped) || source;
 }
 
 function inferUntaggedText(text, inferSpeakers) {

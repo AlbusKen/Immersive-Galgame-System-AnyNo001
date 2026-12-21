@@ -245,7 +245,7 @@ const FALLBACK_THREAT_SEEDS = Object.freeze([
     {
         archetype: 'zombie_horde',
         title: '游荡尸群与酸液感染者压境',
-        omen: '旧国道方向传来断续拖沓的拖拽声与金属刮擦声，营地里的狗毛全炸了起来……',
+        omen: '旧国道方向传来断续拖沓的脚步与金属刮擦声，营地里的狗毛全炸了起来……',
         targetLabel: '锈铁围墙正面与外环阵地',
         severity: 26,
         weaknessText: '静默控噪可甩开近半尸群；墙外火油桶铁蒺藜能烧残先头腐尸；防毒面具防酸液喷吐。',

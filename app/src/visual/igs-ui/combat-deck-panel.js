@@ -277,7 +277,15 @@ export function createCombatDeckPanelController(doc, options = {}) {
         const my = token;
         if (!state && !builds.length) { status = 'loading'; render(); }
         let st = null;
-        if (l) { try { st = await l.effectiveState({ includePendingRewards: true }); } catch (error) { st = { ok: false, reason: 'combat-ledger-read-failed' }; } }
+        if (l) {
+            try { st = await l.effectiveState({ includePendingRewards: true }); } catch (error) { st = { ok: false, reason: 'combat-ledger-read-failed' }; }
+            if (st?.ok === false && st.reason === 'stats-attribute-save-pending' && typeof l.recoverAttributes === 'function') {
+                try {
+                    const rec = await l.recoverAttributes();
+                    if (rec?.ok) st = await l.effectiveState({ includePendingRewards: true });
+                } catch (error) { /* keep original st */ }
+            }
+        }
         let b = null;
         if (wantBuilds) { try { b = await options.getBuildCandidates(); } catch (error) { b = { ok: false, reason: 'combat-ledger-read-failed' }; } }
         if (my !== token) return { ok: false, reason: 'request-stale' };

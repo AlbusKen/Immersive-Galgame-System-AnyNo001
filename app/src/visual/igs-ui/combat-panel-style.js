@@ -739,7 +739,7 @@ ${C} button.igs-combat-loot-card{cursor:pointer;}
 ${C} button.igs-combat-loot-card[aria-disabled="true"]{cursor:default;}
 ${C} button.igs-combat-loot-card:not([aria-disabled="true"]):hover{transform:translateY(-4px);}
 ${C} button.igs-combat-loot-card:focus-visible{outline:none;box-shadow:0 0 14px rgba(226,236,248,.82);}
-${C} .igs-combat-loot-back,${C} .igs-combat-loot-face{position:absolute;inset:0;border-radius:inherit;}
+${C} .igs-combat-loot-back,${C} .igs-combat-loot-face{position:absolute;inset:0;border-radius:inherit;pointer-events:none;}
 ${C} .igs-combat-loot-back{background:repeating-linear-gradient(45deg,rgba(210,224,242,.06) 0 6px,transparent 6px 12px),radial-gradient(circle at 50% 50%,rgba(204,220,240,.18),transparent 56%),linear-gradient(160deg,rgb(32,38,48),rgb(14,18,24));box-shadow:0 14px 28px -14px rgba(0,0,0,.78);}
 ${C} .igs-combat-loot-back::after{content:"";position:absolute;left:50%;top:50%;width:26%;aspect-ratio:1;translate:-50% -50%;rotate:45deg;background:rgba(210,224,242,.18);}
 ${C} .igs-combat-loot-face{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;padding:12px 8px;overflow:hidden;background:radial-gradient(90% 60% at 50% 100%,color-mix(in srgb,var(--rar) 34%,transparent),transparent 72%),linear-gradient(160deg,rgb(30,36,46),rgb(14,18,24));box-shadow:0 14px 28px -14px rgba(0,0,0,.78),0 0 14px color-mix(in srgb,var(--rar) 22%,transparent);}
@@ -761,7 +761,8 @@ ${C} .igs-combat-loot-card:is([data-rarity="epic"],[data-rarity="mythic"]) .igs-
 ${C} .igs-combat-loot-card.is-chosen{transform:translateY(-6px);}
 ${C} .igs-combat-loot-card.is-chosen .igs-combat-loot-face{box-shadow:0 0 24px color-mix(in srgb,var(--rar) 68%,transparent),0 14px 28px -14px rgba(0,0,0,.78);}
 ${C} .igs-combat-loot-card.is-dim{opacity:.6;}
-${C} .igs-combat-loot-tools{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;}
+${C} .igs-combat-loot-tools{position:relative;z-index:6;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;}
+${C} .igs-combat-result>.igs-combat-actions{position:relative;z-index:8;}
 ${C} .igs-combat-purge-sheet{position:absolute;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;}
 ${C} .igs-combat-purge-veil{position:absolute;inset:0;background:rgba(0,0,0,.6);cursor:pointer;}
 ${C} .igs-combat-purge-box{position:relative;display:flex;flex-direction:column;gap:12px;width:min(520px,100%);max-height:100%;padding:16px;box-sizing:border-box;overflow:auto;border-radius:var(--igs-cb-r-m);background:rgba(${N},.96);}
@@ -785,7 +786,7 @@ ${C} .igs-combat-loot-sparks{left:50%;top:50%;width:0;height:0;z-index:2;}
 ${C} .igs-combat-loot-sparks i{position:absolute;left:-3px;top:-3px;width:6px;height:6px;border-radius:50%;background:color-mix(in srgb,var(--rar) 60%,#fff);box-shadow:0 0 8px 2px color-mix(in srgb,var(--rar) 70%,transparent);opacity:0;rotate:calc(var(--i) * 36deg);animation:igs-combat-loot-spark .8s ease-out var(--fx-at) both;}
 ${C} .igs-combat-loot-ring{left:50%;top:50%;width:100%;aspect-ratio:1;translate:-50% -50%;z-index:-1;border-radius:50%;background:radial-gradient(closest-side,transparent 60%,color-mix(in srgb,var(--rar) 80%,#fff) 70%,transparent 82%);opacity:0;animation:igs-combat-loot-ring .9s ease-out var(--fx-at) both;}
 ${C} .igs-combat-loot-pillar{left:50%;bottom:-10%;width:64%;height:260%;translate:-50% 0;z-index:-1;transform-origin:50% 100%;background:linear-gradient(to top,color-mix(in srgb,var(--rar) 70%,#fff),color-mix(in srgb,var(--rar) 40%,transparent) 50%,transparent);-webkit-mask-image:linear-gradient(90deg,transparent,#000 30%,#000 70%,transparent);mask-image:linear-gradient(90deg,transparent,#000 30%,#000 70%,transparent);opacity:0;animation:igs-combat-loot-pillar 1.2s ease-out var(--fx-at) both;}
-@keyframes igs-combat-loot-back-out{from{transform:perspective(600px) rotateY(0);}to{opacity:0;transform:perspective(600px) rotateY(90deg);}}
+@keyframes igs-combat-loot-back-out{from{transform:perspective(600px) rotateY(0);}to{opacity:0;visibility:hidden;transform:perspective(600px) rotateY(90deg);}}
 @keyframes igs-combat-loot-face-in{from{transform:perspective(600px) rotateY(-90deg);}to{transform:none;}}
 @keyframes igs-combat-loot-burst{0%{opacity:0;transform:scale(.4);}25%{opacity:1;}100%{opacity:0;transform:scale(1.15);}}
 @keyframes igs-combat-loot-spark{0%{opacity:0;transform:translateY(0) scale(.6);}20%{opacity:1;}100%{opacity:0;transform:translateY(-96px) scale(1);}}

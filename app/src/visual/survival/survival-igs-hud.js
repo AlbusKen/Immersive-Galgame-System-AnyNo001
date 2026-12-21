@@ -483,49 +483,47 @@ const HUD_CSS = `
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-modal input:focus { outline: none; box-shadow: 0 0 12px rgba(206, 224, 248, 0.72);  }
 #${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger {
-  pointer-events: auto;
+  pointer-events: none;
   position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(460px, calc(100vw - 260px));
-  min-width: 240px;
-  padding: 8px 12px;
-  border-radius: 6px;
-  border: 1px solid rgba(225, 232, 241, 0.16);
-  border-left: 3px solid #7ea8d6;
-  background: rgba(10, 15, 22, 0.86);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62);
+  top: 176px;
+  left: 14px;
+  width: min(304px, calc(100vw - 28px));
+  min-width: 220px;
+  padding: 7px 11px;
+  border-radius: 3px;
+  border-left: 3px solid #c86336;
+  background: rgba(20, 17, 15, 0.84);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.56);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="warn"] {
-  border-left-color: #e2a44b;
-  background: rgba(28, 21, 11, 0.9);
+  border-left-color: #d68a42;
+  background: rgba(28, 21, 14, 0.88);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] {
-  border-left-color: #e05a4f;
-  background: rgba(42, 14, 13, 0.93);
-  box-shadow: 0 12px 36px rgba(155, 32, 24, 0.45);
+  border-left-color: #d85a4f;
+  background: rgba(40, 15, 14, 0.92);
+  box-shadow: 0 12px 32px rgba(145, 32, 24, 0.42);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-ph-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: #e6edf7;
+  color: #ede6da;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-ph-badge {
-  padding: 1px 7px;
-  border-radius: 3px;
-  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: 10px;
   font-weight: 600;
-  background: rgba(126, 168, 214, 0.22);
-  color: #cfe3f8;
+  background: rgba(200, 99, 54, 0.22);
+  color: #e6c2aa;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="warn"] .igs-sh-ph-badge {
   background: rgba(226, 164, 75, 0.24);
@@ -1026,6 +1024,7 @@ export function createSurvivalIgsHud({
     spriteProvider = null,
     regionDirector = null,
     survivalBgCache = null,
+    resolveActiveEventStageOverlay = null,
     onOpenCampMain = null,
     onEnterFullscreen = null,
     onCloseReader = null,
@@ -1328,12 +1327,31 @@ export function createSurvivalIgsHud({
 
             const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
             const pendingStoryCombat = extractPendingStoryCombat(lastView, activeLedExp);
+            // 若玩家经内嵌阅读器切全屏或刷新后重进且当前无活跃浮层，自动从 segmentRunner 恢复活跃事件/亲征选项停靠栏，杜绝输入框禁用但无选项的软锁
+            if (ov && !isEmbeddedOverlay(ov) && typeof resolveActiveEventStageOverlay === 'function') {
+                const liveOverlay = resolveActiveEventStageOverlay();
+                if (liveOverlay && !eventStageOverlay) {
+                    eventStageOverlay = liveOverlay;
+                } else if (!liveOverlay && eventStageOverlay && eventStageOverlay.mode !== 'conclusion' && eventStageOverlay.mode !== 'failed') {
+                    eventStageOverlay = null;
+                }
+            }
+            const readerSubModalOpen = Boolean(
+                doc()?.getElementById?.('igs-record-panel')
+                || doc()?.getElementById?.('igs-combat-deck-panel')
+                || doc()?.getElementById?.('igs-toc-panel'),
+            );
+            const subModalOpen = Boolean(
+                readerSubModalOpen
+                || doc()?.querySelector?.('[data-igs-camp-panel="1"][data-open="1"]'),
+            );
             const eventOrdinalOk = eventStageOverlay?.targetOrdinal == null
                 || currentReaderMessageId == null
-                || Number(currentReaderMessageId) === Number(eventStageOverlay.targetOrdinal);
-            const showEventDock = Boolean(!(eventStageOverlay?.kind === 'expedition' && pendingStoryCombat) && eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
+                || Number(currentReaderMessageId) >= Number(eventStageOverlay.targetOrdinal);
+            const showEventDock = Boolean(!readerSubModalOpen && !(eventStageOverlay?.kind === 'expedition' && pendingStoryCombat) && eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
             const showCombatPrompt = Boolean(
-                pendingStoryCombat
+                !readerSubModalOpen
+                && pendingStoryCombat
                 && typeof onStartCombat === 'function'
                 && ov
                 && !isEmbeddedOverlay(ov)
@@ -1343,10 +1361,26 @@ export function createSurvivalIgsHud({
             );
             // 将事件选项浮层与遭遇战提示直接挂入 #igs-overlay 内部（与据点工具栏按钮同层），自动继承 --igs-dialog-h 并杜绝跨层隐藏！
             let dockHtml = '';
+            const showEventSkipCue = Boolean(
+                !readerSubModalOpen
+                && !(eventStageOverlay?.kind === 'expedition' && pendingStoryCombat)
+                && eventStageOverlay
+                && ov
+                && !isEmbeddedOverlay(ov)
+                && !readerIsLastPage
+                && eventOrdinalOk
+            );
             if (showEventDock && eventStageOverlay) {
                 dockHtml = renderEventStageDockHtml(eventStageOverlay, {
                     campResources: auth?.camp?.resources && typeof auth.camp.resources === 'object' ? auth.camp.resources : null,
                 });
+            } else if (showEventSkipCue && eventStageOverlay) {
+                dockHtml = `
+            <div class="igs-sh-event-dock" data-sh-event-skip-cue="1" style="padding:8px 12px;flex-direction:row;align-items:center;justify-content:space-between;gap:10px;">
+              <span class="igs-sh-event-hint" style="color:#d6dde8;font-size:12px;">「${escapeHtml(eventStageOverlay.title || '现场决断')}」含本段决断选项，阅读至末页即可展开</span>
+              <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="jump-event-choices" style="height:28px;padding:0 12px;font-size:11.5px;">跳至末页做决断 →</button>
+            </div>
+                `;
             } else if (showCombatPrompt && pendingStoryCombat) {
                 dockHtml = `
             <div class="igs-sh-event-dock" data-sh-combat-prompt="1" style="border-left-color:#d86657;">
@@ -1373,6 +1407,8 @@ export function createSurvivalIgsHud({
             const hungerStatus = auth ? getPrologueHungerStatus(auth) : null;
             const showPrologueHunger = Boolean(
                 ov
+                && !isEmbeddedOverlay(ov)
+                && !subModalOpen
                 && auth
                 && !unlock.unlocked
                 && (auth.started || auth.camp?.established === false)
@@ -1394,7 +1430,7 @@ export function createSurvivalIgsHud({
             let nextHtml = '';
             if (prologuePending) {
                 const p = prologuePending.protagonist || {};
-                const scenNames = { open_wasteland: '开放式废土序章', shelter: '旧砖窖营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
+                const scenNames = { open_wasteland: '开放式废土序章', shelter: '旧砖窑营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
                 const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
                 const isErr = prologuePending.status === 'error';
                 const waitBgUrl = HUD_HERO_BG || matchSurvivalBackground({ scene: '旧国道废墟', time: '清晨', weather: '灰烬阴天' }, { campEstablished: false })?.url || '';
@@ -1466,7 +1502,7 @@ export function createSurvivalIgsHud({
           ${showPrologueHunger ? `
             <div class="igs-sh-prologue-hunger" data-prologue-hunger-bar="1" data-tone="${escapeHtml(hungerBadge.tone)}" data-rations="${hungerStatus.rations}" data-hunger="${hungerStatus.hunger}">
               <div class="igs-sh-ph-top">
-                <span class="igs-sh-ph-rations">🍞 随身口粮 ${hungerStatus.rations}/${hungerStatus.maxRations}</span>
+                <span class="igs-sh-ph-rations">随身口粮 ${hungerStatus.rations}/${hungerStatus.maxRations}</span>
                 <span class="igs-sh-ph-badge" data-hunger-badge="${escapeHtml(hungerBadge.tone)}">${escapeHtml(hungerBadge.label)}</span>
               </div>
               <div class="igs-sh-ph-meter">
@@ -1835,8 +1871,21 @@ export function createSurvivalIgsHud({
             if (typeof onRetryPrologue === 'function') void Promise.resolve(onRetryPrologue()).catch(() => {});
             return;
         }
+        if (action === 'jump-event-choices') {
+            const ov = getActiveOverlay();
+            const skipBtn = ov?.querySelector?.('#igs-btn-skip-end');
+            if (skipBtn && typeof skipBtn.click === 'function') {
+                skipBtn.click();
+            } else {
+                readerIsLastPage = true;
+                render();
+            }
+            return;
+        }
         if (action === 'dismiss-turn-pending') {
+            const onDismiss = turnPending && typeof turnPending.onDismiss === 'function' ? turnPending.onDismiss : null;
             turnPending = null;
+            if (onDismiss) { try { onDismiss(); } catch { /* ignore */ } }
             render();
             return;
         }
@@ -1908,6 +1957,7 @@ export function createSurvivalIgsHud({
         return false;
     }
 
+    let subModalTracked = false;
     function startObserving() {
         const d = doc();
         if (!d || typeof MutationObserver !== 'function') return;
@@ -1919,11 +1969,20 @@ export function createSurvivalIgsHud({
             const activeOv = getActiveOverlay();
             const nowOv = Boolean(activeOv);
             const nowEmbedded = isEmbeddedOverlay(activeOv);
+            const nowSubModal = Boolean(
+                d.getElementById('igs-record-panel')
+                || d.getElementById('igs-combat-deck-panel')
+                || d.getElementById('igs-toc-panel'),
+            );
             if (nowOv !== overlayTracked || nowEmbedded !== overlayEmbeddedTracked) {
                 overlayTracked = nowOv;
                 overlayEmbeddedTracked = nowEmbedded;
+                subModalTracked = nowSubModal;
                 if (nowOv) void refresh();
                 else render();
+            } else if (nowSubModal !== subModalTracked) {
+                subModalTracked = nowSubModal;
+                render();
             } else if (
                 nowOv
                 && (

@@ -168,14 +168,27 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
 
         async getMessageById(messageId) {
             if (messageId == null) return null;
-            const { ok, views } = await readProjectedViews();
-            if (!ok || !views.length) return null;
-            if (typeof messageId === 'string' && !/^\d+$/.test(messageId.trim())) {
-                return findLogicalTurnById(views, messageId);
-            }
-            const num = Number(messageId);
-            if (!Number.isInteger(num) || num < 0) return null;
-            return findLogicalTurnByOrdinal(views, num);
+            const lookup = (views) => {
+                if (!views.length) return null;
+                if (typeof messageId === 'string' && !/^\d+$/.test(messageId.trim())) {
+                    return findLogicalTurnById(views, messageId);
+                }
+                const num = Number(messageId);
+                if (!Number.isInteger(num) || num < 0) return null;
+                return findLogicalTurnByOrdinal(views, num);
+            };
+            const first = await readProjectedViews();
+            const hit = first.ok ? lookup(first.views) : null;
+            if (hit) return hit;
+            // 若缓存未含最新回合，强制重读一次再查，避免剧情目录「阅览 →」找不到新回合或落到旧缓存
+            const snap = await readSnapshot({ force: true });
+            const inferSpeakers = speakerFallback(snap);
+            const projected = toLogicalTurnMessages(snap, inferSpeakers);
+            if (!projected.ok) return null;
+            const views = projected.messages.length > 0
+                ? projected.messages
+                : (toOpeningSeedView(snap, inferSpeakers) ? [toOpeningSeedView(snap, inferSpeakers)] : []);
+            return lookup(views);
         },
 
         async listMessages() {

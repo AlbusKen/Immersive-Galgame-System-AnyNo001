@@ -272,7 +272,7 @@ export function buildRaidCombatEncounter(state, raid, config) {
     const campDefense = Number(state?.camp?.defense) || 0;
     const weaken = Math.max(0, Math.floor(Number(state?.camp?.nextRaidWeaken) || 0));
     const effectiveStrength = Math.max(10, (Number(raid?.effectiveStrength) || 20) - weaken);
-    const enemyTier = effectiveStrength >= 36 ? 'raider_siege' : (effectiveStrength >= 24 ? 'raider_squad' : 'raider_probe');
+    const enemyTier = effectiveStrength >= 36 ? 'raider_siege' : (effectiveStrength >= 20 ? 'raider_squad' : 'raider_probe');
     // Phase 6：若营地存在结仇敌对宿敌（status === 'hostile'），带头加入来袭精英阵列！
     const nemesis = Object.values(state?.survivors?.byId || {}).find((s) => s && s.status === 'hostile' && s.id !== 'lead') || null;
     const enemies = nemesis

@@ -1203,7 +1203,11 @@ export const WASTELAND_V2_MANIFEST = {
             "派克",
             "厚棉",
             "风雪",
-            "守卫"
+            "守卫",
+            "冲锋衣",
+            "防风衣",
+            "防水",
+            "水利"
           ],
           "tags": [
             "parka",
@@ -1771,7 +1775,7 @@ export const WASTELAND_V2_MANIFEST = {
         {
           "id": "masc_slick",
           "label": "成熟偏分大背头",
-          "src": "./hair_front/masc_slick.png",
+          "src": "./hair_front/older_short.png",
           "weight": 9,
           "keywords": [
             "背头",
@@ -2274,7 +2278,6 @@ export const WASTELAND_V2_MANIFEST = {
             "伤员",
             "受伤",
             "包扎",
-            "医护",
             "病号",
             "缠头"
           ],

@@ -202,10 +202,20 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
             ? `<img class="igs-record-avatar-img" src="${escapeHtml(url)}" alt="" loading="lazy">`
             : personInitial(name);
     };
+    const readSurvivalPeople = () => {
+        if (typeof options.getSurvivalPeople !== 'function') return [];
+        try {
+            const list = options.getSurvivalPeople();
+            return Array.isArray(list) ? list.filter(p => p && String(p.name || '').trim()) : [];
+        } catch (_) { return []; }
+    };
     const isHeroPerson = name => {
+        const clean = String(name || '').trim();
+        const survivalLead = readSurvivalPeople().find(p => p.isLead);
+        if (survivalLead && clean === String(survivalLead.name || '').trim()) return true;
         const userName = getSillyTavernContext(global || globalThis)?.name1;
         const userCharacter = String(((settings?._sceneAssets || settings?.sceneAssets) || {}).userCharacter || '').trim();
-        return (Boolean(userCharacter) && String(name || '').trim() === userCharacter) || isUserName(name, userName);
+        return (Boolean(userCharacter) && clean === userCharacter) || isUserName(clean, userName);
     };
     const readHeroBio = name => {
         if (typeof options.readHeroBio === 'function') {
@@ -479,23 +489,73 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                 if (!heroLookup) return null;
                 return heroLookup(name) || (String(name || '').trim() !== '主角' ? heroLookup('主角') : null);
             };
-            // 重要角色表为空、缺表或未收录主角/数值系统已登记角色时，将主角与数值系统已登记角色并入人际关系页，确保六维、擅长与生活条可直接查看。
+            // 重要角色表为空、缺表或未收录主角/数值系统已登记角色/生存营地成员时，将其并入人际关系页。
+            const survivalPeople = readSurvivalPeople();
+            const survivalLead = survivalPeople.find(p => p.isLead) || null;
             const stUserName = String(getSillyTavernContext(global || globalThis)?.name1 || '').trim();
-            const heroDisplayName = userCharacter || stUserName || '主角';
+            const heroDisplayName = (survivalLead && String(survivalLead.name || '').trim()) || userCharacter || stUserName || '主角';
             const heroData = resolveHeroMetrics(heroDisplayName);
             const hasHeroData = Boolean(heroData && ((heroData.metrics && heroData.metrics.length) || (heroData.attributes && heroData.attributes.length) || (heroData.sheet && !heroData.sheet.missing) || heroData.bio));
             const livePeople = Array.isArray(live?.people) ? live.people : [];
-            if (hasHeroData || livePeople.length) {
+            if (hasHeroData || livePeople.length || survivalPeople.length) {
                 const tables = Array.isArray(next.tables) ? next.tables.slice() : [];
-                const people = Array.isArray(next.people) ? next.people.slice() : [];
+                let people = Array.isArray(next.people) ? next.people.slice() : [];
+                // 生存模式主角名与酒馆默认人设名不同时，滤除仅含占位简介的默认人设幽灵条目，避免与主角重复出现。
+                if (survivalLead && stUserName && stUserName !== heroDisplayName) {
+                    people = people.filter(person => {
+                        const pName = String(person?.name || '').trim();
+                        if (pName !== stUserName) return true;
+                        return !person.synthetic && !/这里是用户人设/.test(String(person.description || ''));
+                    });
+                }
                 if (!tables.length) {
-                    tables.push({ uid: 'igs-stats', name: '数值档案', columns: [], rows: [], diagnostics: [] });
-                    activeUid = 'igs-stats';
+                    tables.push({ uid: 'igs-stats', name: survivalPeople.length ? '营地名册' : '数值档案', columns: [], rows: [], diagnostics: [] });
+                    activeUid = tables[0].uid;
                 } else if (!tables.some(item => item.uid === activeUid)) {
                     activeUid = tables[0].uid;
                 }
                 for (const sourceTable of tables) {
                     const uid = sourceTable.uid;
+                    for (const sp of survivalPeople) {
+                        const spName = String(sp.name || '').trim();
+                        if (!spName) continue;
+                        const existing = people.find(person => person.uid === uid && String(person.name || '').trim() === spName);
+                        const spProfile = [];
+                        if (sp.appearance) spProfile.push({ key: 'appearance', label: '外貌', value: sp.appearance });
+                        const spCells = [];
+                        if (sp.role) spCells.push({ label: '身份', value: sp.role });
+                        if (sp.status) spCells.push({ label: '状态', value: sp.status });
+                        if (!sp.isLead && sp.favor != null) spCells.push({ label: '好感', value: String(sp.favor) });
+                        if (!sp.isLead && sp.trust != null) spCells.push({ label: '信任', value: String(sp.trust) });
+                        if (existing) {
+                            if (!existing.role && sp.role) existing.role = sp.role;
+                            if (!existing.description && sp.appearance) existing.description = sp.appearance;
+                            if ((!existing.profile || !existing.profile.length) && spProfile.length) {
+                                existing.profile = spProfile;
+                                existing.hasProfile = true;
+                            }
+                            if ((!existing.cells || !existing.cells.length) && spCells.length) {
+                                existing.cells = spCells;
+                            }
+                            continue;
+                        }
+                        people.push({
+                            id: `${uid}:survival:${sp.id || spName}`,
+                            uid,
+                            source: '',
+                            rowIndex: -1,
+                            name: spName,
+                            role: sp.role || (sp.isLead ? '主角' : '幸存者'),
+                            description: sp.appearance || '',
+                            relatedText: '',
+                            hasProfile: spProfile.length > 0,
+                            profile: spProfile,
+                            cells: spCells,
+                            detailCells: [],
+                            synthetic: true,
+                            statsOnly: false,
+                        });
+                    }
                     if (hasHeroData && !people.some(person => person.uid === uid && isHeroPerson(person.name))) {
                         people.push({
                             id: `${uid}:stats-hero:${heroDisplayName}`,
@@ -517,6 +577,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                     for (const npc of livePeople) {
                         const npcName = String(npc?.name || '').trim();
                         if (!npcName || isHeroPerson(npcName)) continue;
+                        if (survivalLead && stUserName && stUserName !== heroDisplayName && npcName === stUserName) continue;
                         if (people.some(person => person.uid === uid && String(person.name || '').trim() === npcName)) continue;
                         people.push({
                             id: `${uid}:stats-npc:${npcName}`,
@@ -578,7 +639,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         saveJson(DIARY_READ_KEY, [...readKeys].slice(-DIARY_READ_LIMIT));
     }
 
-    function readTheme() { try { return options.getTheme?.() || ''; } catch (_) { return ''; } }
+    function readTheme() { try { return options.getTheme?.() || options.defaultTheme || ''; } catch (_) { return options.defaultTheme || ''; } }
     // 与设置器共用同一个配色：这里切换即写回设置；保存失败只影响持久化，不影响当前页面。
     function applyTheme(value) {
         theme = normalizeSettingsTheme(value);
