@@ -286,6 +286,26 @@ export function composeTurnInput({ playerText = '', ops = [], brief = '', batchI
     };
 }
 
+// 发模前用户输入投影：供零层 registerZeroLayerPromptInputTransform 调用，
+// 剥离给程序重放用的 ops 机器指令数组，仅向 LLM 保留玩家正文与中文 brief 摘要（不篡改持久化原文）。
+export function projectSurvivalPromptInput(rawInput = '') {
+    const text = String(rawInput ?? '');
+    if (!text || !/<surv-turn\b/i.test(text)) return text;
+    const cleanPlayer = stripSurvTurnTags(text);
+    const parsed = parseTurnBlock(text);
+    const brief = parsed?.ok && typeof parsed.brief === 'string' ? parsed.brief.trim() : '';
+    if (cleanPlayer && brief) {
+        return `${cleanPlayer}\n\n【营地程序摘要】\n${brief}`;
+    }
+    if (brief) {
+        return `【营地程序摘要】\n${brief}`;
+    }
+    if (cleanPlayer) {
+        return cleanPlayer;
+    }
+    return parsed?.ok ? '【营地程序摘要】\n（已完成营地程序同步）' : text;
+}
+
 // 收集同会话同分支下尚未发布到血统中的所有草稿（兼容宿主 Enter 顺延，严格隔离其他分支）
 export async function collectPendingDraftsForSnapshot(draftsStore, snapshot) {
     if (!draftsStore || !snapshot || snapshot.ok !== true) {

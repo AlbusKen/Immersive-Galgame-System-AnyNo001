@@ -38,6 +38,7 @@ function createFakeAcuZeroLayerApi({
     let status = 'published';
     const listeners = new Set();
     const transforms = new Set();
+    const promptTransforms = new Set();
     const recoverCalls = [];
     let seq = turns.length;
 
@@ -67,9 +68,27 @@ function createFakeAcuZeroLayerApi({
     return {
         recoverCalls,
         transforms,
+        promptTransforms,
         registerZeroLayerInputTransform(fn) {
             transforms.add(fn);
             return () => { transforms.delete(fn); };
+        },
+        registerZeroLayerPromptInputTransform(fn) {
+            promptTransforms.add(fn);
+            return () => { promptTransforms.delete(fn); };
+        },
+        runPromptInputTransform(raw, phase = 'current') {
+            let text = String(raw ?? '');
+            for (const fn of [...promptTransforms]) {
+                const res = fn({
+                    raw: text,
+                    phase,
+                    sessionId,
+                    branchId,
+                });
+                if (typeof res === 'string') text = res;
+            }
+            return text;
         },
         async runNativeInputTransform(raw) {
             let text = String(raw ?? '');
@@ -197,6 +216,7 @@ test('T02-IGS: bootstrap registers ACU zero-layer input transform, packs pending
 
     try {
         assert.equal(api.transforms.size, 1, 'bootstrap must register zero-layer input transform');
+        assert.equal(api.promptTransforms.size, 1, 'bootstrap must register zero-layer prompt input transform');
 
         // 1. 无待同步草稿时原样返回
         const untouched = await api.runNativeInputTransform('巡查营地四周');
@@ -213,6 +233,14 @@ test('T02-IGS: bootstrap registers ACU zero-layer input transform, packs pending
         assert.equal(parsed.ok, true);
         assert.equal(parsed.hasBlock, true);
         assert.ok(parsed.ops.some((o) => o.op === 'edict' && o.edictId === 'rest_ration'));
+
+        // 2b. 发模投影只剥离 <surv-turn> 原始 ops JSON，保留玩家文本与中文摘要，不修改 packed 原文
+        const projected = api.runPromptInputTransform(packed, 'current');
+        assert.ok(!/<surv-turn\b/i.test(projected), 'prompt projection must strip <surv-turn> block');
+        assert.ok(!projected.includes('rest_ration'), 'prompt projection must not leak raw ops JSON');
+        assert.match(projected, /宣布配给法令/);
+        assert.match(projected, /【营地程序摘要】/);
+        assert.match(packed, /<surv-turn\b/, 'persisted packed input must remain untouched');
 
         // 3. 已含 <surv-turn 时原样返回，不重复打包
         const repacked = await api.runNativeInputTransform(packed);
@@ -242,6 +270,7 @@ test('T02-IGS: bootstrap registers ACU zero-layer input transform, packs pending
     } finally {
         await igs.shutdown();
         assert.equal(api.transforms.size, 0, 'destroy must unregister zero-layer input transform');
+        assert.equal(api.promptTransforms.size, 0, 'destroy must unregister zero-layer prompt input transform');
     }
 });
 

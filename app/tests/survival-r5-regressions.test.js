@@ -7,7 +7,7 @@ import { stripThinkBlocksForReader } from '../src/survival/logical-message-view.
 import { extractVisibleStoryExcerpt, parseBodySurvivalTags, parseEventChoicesTag } from '../src/survival/turn-journal/replay.js';
 import { formatLedExpeditionChronicle } from '../src/survival/camp-chronicles.js';
 import { parsePresetEffectsSpec } from '../src/survival/camp-event-runner.js';
-import { collectPendingDraftsForSnapshot, compactPendingDraftOps } from '../src/survival/turn-composer.js';
+import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
 import { applySettlementTradeOp } from '../src/survival/faction-diplomacy-engine.js';
 import { settleDay } from '../src/survival/day-settle.js';
 import { buildRaidCombatEncounter } from '../src/survival/edict-raid-engine.js';
@@ -284,4 +284,51 @@ test('R6-P2-16: medic in windbreaker with hand bandage picks parka outfit and no
     assert.equal(rolled.ok, true);
     assert.equal(rolled.recipe.picks.outfit, 'parka');
     assert.equal(rolled.recipe.picks.gear, undefined);
+});
+
+test('R6-Layering: projectSurvivalPromptInput strips <surv-turn> raw ops JSON and keeps player text + brief', () => {
+    const composed = composeTurnInput({
+        playerText: '我检查营地围墙和雨水收集器。',
+        ops: [
+            { v: 1, op: 'edict', edictId: 'rest_ration' },
+            { v: 1, op: 'clock', advance: 1 },
+        ],
+        brief: '切换休整配给法令，推进一个时段。',
+        batchId: 'batch-layer-01',
+    });
+    assert.equal(composed.ok, true);
+    assert.match(composed.input, /<surv-turn\b/);
+    assert.match(composed.input, /rest_ration/);
+
+    const projected = projectSurvivalPromptInput(composed.input);
+    assert.ok(!/<surv-turn\b/i.test(projected), 'projected prompt must not contain <surv-turn> tag');
+    assert.ok(!projected.includes('rest_ration'), 'projected prompt must not leak raw ops JSON');
+    assert.ok(projected.includes('我检查营地围墙和雨水收集器。'), 'projected prompt must preserve player text');
+    assert.ok(projected.includes('【营地程序摘要】\n切换休整配给法令，推进一个时段。'), 'projected prompt must preserve Chinese brief');
+
+    // Pure ops without playerText still yields brief without leaking JSON
+    const briefOnly = composeTurnInput({
+        playerText: '',
+        ops: [{ v: 1, op: 'edict', edictId: 'rest_ration' }],
+        brief: '切换法令：休整配给',
+        batchId: 'batch-layer-02',
+    });
+    assert.equal(briefOnly.ok, true);
+    const projectedBriefOnly = projectSurvivalPromptInput(briefOnly.input);
+    assert.equal(projectedBriefOnly, '【营地程序摘要】\n切换法令：休整配给');
+
+    // Pure ops with empty brief still strips raw JSON safely
+    const opsOnly = composeTurnInput({
+        playerText: '',
+        ops: [{ v: 1, op: 'edict', edictId: 'rest_ration' }],
+        brief: '',
+        batchId: 'batch-layer-03',
+    });
+    assert.equal(opsOnly.ok, true);
+    const projectedOpsOnly = projectSurvivalPromptInput(opsOnly.input);
+    assert.ok(!/<surv-turn\b/i.test(projectedOpsOnly));
+    assert.ok(!projectedOpsOnly.includes('rest_ration'));
+
+    // Non-survival plain text stays untouched
+    assert.equal(projectSurvivalPromptInput('普通的玩家对话文本'), '普通的玩家对话文本');
 });

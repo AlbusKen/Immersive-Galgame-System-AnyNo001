@@ -26,7 +26,7 @@ import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
 import { generateBatchId, stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
-import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, createTurnComposer, mergeTurnPrompts } from '../survival/turn-composer.js';
+import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, createTurnComposer, mergeTurnPrompts, projectSurvivalPromptInput } from '../survival/turn-composer.js';
 import { SURVIVAL_FORMAT_INPUT_PROMPT } from '../survival/format-input-prompt.js';
 import { createNoTagSpeakerFallback } from '../survival/no-tag-speaker-fallback.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
@@ -146,7 +146,7 @@ import {
 import { createAlphaMatte, createIndexedDbGeneratedAssetStore } from '../stubs/media-disabled.js';
 import { createItemAndCgServices } from '../stubs/cg-gallery.js';
 
-const IGS_SURVIVAL_VERSION = '0.41.92-survival';
+const IGS_SURVIVAL_VERSION = '0.41.93-survival';
 const SCENE_ASSETS_INJECTION_INITIAL_DELAY_MS = 3000;
 const SCENE_ASSETS_INJECTION_RETRY_MS = 1500;
 const DEFAULT_STARTUP_DELAY_MS = 3000;
@@ -775,6 +775,8 @@ export function bootstrapIGS(options = {}) {
     const pendingNativePackedBatches = new Map(); // batchId -> { batchId, scope, scopes, submittedIdMap, packedAt }
     let registeredInputTransformApi = null;
     let offZeroLayerInputTransform = null;
+    let registeredPromptInputTransformApi = null;
+    let offZeroLayerPromptInputTransform = null;
 
     async function zeroLayerInputTransform(ctx = {}) {
         const rawText = String(ctx?.raw ?? '');
@@ -875,6 +877,12 @@ export function bootstrapIGS(options = {}) {
         return clearedBatches;
     }
 
+    function zeroLayerPromptInputTransform(ctx = {}) {
+        const rawText = String(ctx?.raw ?? '');
+        if (state.destroyed) return rawText;
+        return projectSurvivalPromptInput(rawText);
+    }
+
     function detachZeroLayerInputTransform() {
         const off = offZeroLayerInputTransform;
         offZeroLayerInputTransform = null;
@@ -882,27 +890,59 @@ export function bootstrapIGS(options = {}) {
         if (typeof off === 'function') {
             try { off(); } catch { /* ignore */ }
         }
+        const offPrompt = offZeroLayerPromptInputTransform;
+        offZeroLayerPromptInputTransform = null;
+        registeredPromptInputTransformApi = null;
+        if (typeof offPrompt === 'function') {
+            try { offPrompt(); } catch { /* ignore */ }
+        }
     }
 
     function ensureZeroLayerInputTransformRegistered() {
         if (state.destroyed) return false;
         const api = globalObject && globalObject.AutoCardUpdaterAPI;
-        if (!api || typeof api.registerZeroLayerInputTransform !== 'function') {
+        if (!api) {
             return false;
         }
-        if (registeredInputTransformApi === api && typeof offZeroLayerInputTransform === 'function') {
-            return true;
+        let inputOk = false;
+        if (typeof api.registerZeroLayerInputTransform === 'function') {
+            if (registeredInputTransformApi === api && typeof offZeroLayerInputTransform === 'function') {
+                inputOk = true;
+            } else {
+                const prevOff = offZeroLayerInputTransform;
+                offZeroLayerInputTransform = null;
+                registeredInputTransformApi = null;
+                if (typeof prevOff === 'function') {
+                    try { prevOff(); } catch { /* ignore */ }
+                }
+                try {
+                    const unreg = api.registerZeroLayerInputTransform(zeroLayerInputTransform);
+                    registeredInputTransformApi = api;
+                    offZeroLayerInputTransform = typeof unreg === 'function' ? unreg : (() => {});
+                    inputOk = true;
+                } catch (err) {
+                    console.warn('[IGS Survival] registerZeroLayerInputTransform failed:', err);
+                }
+            }
         }
-        detachZeroLayerInputTransform();
-        try {
-            const unreg = api.registerZeroLayerInputTransform(zeroLayerInputTransform);
-            registeredInputTransformApi = api;
-            offZeroLayerInputTransform = typeof unreg === 'function' ? unreg : (() => {});
-            return true;
-        } catch (err) {
-            console.warn('[IGS Survival] registerZeroLayerInputTransform failed:', err);
-            return false;
+        if (typeof api.registerZeroLayerPromptInputTransform === 'function') {
+            if (registeredPromptInputTransformApi !== api || typeof offZeroLayerPromptInputTransform !== 'function') {
+                const prevPromptOff = offZeroLayerPromptInputTransform;
+                offZeroLayerPromptInputTransform = null;
+                registeredPromptInputTransformApi = null;
+                if (typeof prevPromptOff === 'function') {
+                    try { prevPromptOff(); } catch { /* ignore */ }
+                }
+                try {
+                    const unregPrompt = api.registerZeroLayerPromptInputTransform(zeroLayerPromptInputTransform);
+                    registeredPromptInputTransformApi = api;
+                    offZeroLayerPromptInputTransform = typeof unregPrompt === 'function' ? unregPrompt : (() => {});
+                } catch (err) {
+                    console.warn('[IGS Survival] registerZeroLayerPromptInputTransform failed:', err);
+                }
+            }
         }
+        return inputOk;
     }
     let lastMemoryRecallSnapshot = null;
 

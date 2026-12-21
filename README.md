@@ -22,7 +22,7 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ## 当前状态
 
-当前版本：`0.41.92`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
+当前版本：`0.41.93`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
 
 ### 未发布 / 版本不详
 
@@ -67,6 +67,9 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 0.41.x
 
+- `0.41.93`（`zl/ext-release` 生存版第十二次发布：零层持久化原文与发模提示词投影分层解耦）：
+  - 零层发模投影注册（`turn-composer.js` / `bootstrap-survival.js`）：新增并导出 `projectSurvivalPromptInput(rawInput)`，并在 `ensureZeroLayerInputTransformRegistered` 中向数据库通用钩子 `AutoCardUpdaterAPI.registerZeroLayerPromptInputTransform` 注册生存版发模投影器（`destroy()` 时同步注销）。数据库侧继续保持业务无关、完整持久化原始 `turn.input`（含 `<surv-turn>` 完整 `ops` 供程序重放与读档），发往大模型的历史与当前楼层输入以及世界书扫描仅投射「玩家正文 + `【营地程序摘要】` 中文 `brief`」，彻底消除大体积 `<surv-turn>` 机器指令 JSON 对大模型上下文的 token 占用与污染。
+  - 验证：新增 `R6-Layering` 单测与 `T02-IGS` 注册/投影/注销端到端断言，生存版核心回归测试全绿；配套数据库 `shujuku` 同步发布 `2.1.7`（`registerZeroLayerPromptInputTransform` 通用发模投影钩子），完成 `npm run build`、`pack-survival-release.js`、CDN 可达性与 `verify-build-card-survival.js` 校验。
 - `0.41.92`（`zl/ext-release` 生存版第十一次发布：第五轮体验优化 + 30 天从零实测全量止血与打磨）：
   - 零层同步防回档与草稿瘦身（`turn-composer.js` / `turn-journal-tables.js` / `attribute-store.js` / `zero-layer-host-adapter.js`）：修复 `collectPendingDraftsForSnapshot` 按 IndexedDB UUID 字典序收集跨回合草稿导致顺序倒错与同步回档的致命缺陷，改为严格按血统回合顺序升序收集；升级 `compactPendingDraftOps` 无损瘦身已结案/过期 `event-spawn`、已结算 `combat-panel` 战利品冗余数据及取消施工对（30 天实测单轮草稿压缩 `-55%`~`-63%`）；修复 `人物状态` `stats-attribute-save-pending` 死锁。
   - 战斗、外交行市与营地状态修复（`combat-panel-style.js` / `combat-panel.js` / `faction-diplomacy-engine.js` / `day-settle.js` / `edict-raid-engine.js` / `grid-thermal-engine.js` / `bootstrap-survival.js`）：修复战利品卡背遮挡「发送战报」按钮、`破片手雷` 等无目标/AOE 与技能卡二次点击打出、聚落外交行市 `medkit ↔ medicine` / `food_raw ↔ food` 键名错配并展示真实库存 `余 X`、盈余电网仍扣减 `电力` 库存、Day 21 荒原行商驻留与纪要补齐、Day 14 脚本袭击升级多人小队、酸雨/沙暴维修税温和下调、自动休养返岗门槛调优，以及夜间自动结算事件后的主角孤儿锁定；修复亲征带收益 `settle::` 误判紧急撤回与 `<hidden>`/FastIO 泄漏至纪要/选项/剧情目录。
