@@ -25,6 +25,18 @@ const API_PRESET_CONFIRMED_KEY = 'igs.survival.welcome.dbApiConfirmed.v1';
 
 const METAL_TEX = getUiMetalTexUrl();
 
+const WELCOME_SLIDE_INTERVAL_MS = 6800;
+const WELCOME_SLIDES = Object.freeze([
+    { id: 'cold_night_shelter', label: '寒夜避难所', url: SURVIVAL_BG_ASSETS.cold_night_shelter || getWelcomeHeroUrl(), pos: '62% center' },
+    { id: 'brick_kiln_camp', label: '旧砖窑避难所', url: SURVIVAL_BG_ASSETS.brick_kiln_camp || getWelcomeHeroUrl(), pos: '56% center' },
+    { id: 'ash_highway', label: '旧国道废墟', url: SURVIVAL_BG_ASSETS.ash_highway || getWelcomeHeroUrl(), pos: '58% center' },
+    { id: 'rusted_outpost', label: '红砖五金厂', url: SURVIVAL_BG_ASSETS.rusted_outpost || getWelcomeHeroUrl(), pos: '54% center' },
+    { id: 'forest_ruins', label: '枯林水井谷', url: SURVIVAL_BG_ASSETS.forest_ruins || getWelcomeHeroUrl(), pos: '60% center' },
+    { id: 'abandoned_clinic', label: '废墟社区诊所', url: SURVIVAL_BG_ASSETS.abandoned_clinic || getWelcomeHeroUrl(), pos: '52% center' },
+    { id: 'raider_ambush', label: '铁锈帮封锁线', url: SURVIVAL_BG_ASSETS.raider_ambush || getWelcomeHeroUrl(), pos: '56% center' },
+    { id: 'ruined_supermarket', label: '废弃超市', url: SURVIVAL_BG_ASSETS.ruined_supermarket || getWelcomeHeroUrl(), pos: '58% center' },
+]);
+
 const DIFFICULTY_META = Object.freeze([
     {
         id: 'relaxed',
@@ -67,7 +79,7 @@ export const WELCOME_CSS = `
 #${WELCOME_ROOT_ID}[data-acu-configuring="1"] { z-index: 8000; }
 #${WELCOME_ROOT_ID} * { box-sizing: border-box; }
 
-/* ====== 全幅无边框动态视差背景舞台（冷峻寒灰影调） ====== */
+/* ====== 全幅无边框多背景胶片渐变轮播舞台（冷峻寒灰影调 + 双缓冲无缝溶图） ====== */
 #${WELCOME_ROOT_ID} .igs-wlc-stage {
   position: absolute;
   inset: 0;
@@ -79,31 +91,111 @@ export const WELCOME_CSS = `
   position: absolute;
   inset: -6%;
   background-size: cover;
-  background-position: 62% center;
+  background-position: 60% center;
+  opacity: 0;
+  filter: contrast(1.09) saturate(0.72) brightness(0.86) hue-rotate(-5deg);
+  transform: translate3d(calc(var(--px) * -0.5), calc(var(--py) * -0.38), 0) scale(1.06);
+  transition: opacity 2.2s cubic-bezier(0.37, 0, 0.63, 1);
   will-change: transform, opacity;
 }
-#${WELCOME_ROOT_ID} .igs-wlc-bg-primary {
-  filter: contrast(1.09) saturate(0.68) brightness(0.84) hue-rotate(-6deg);
-  transform: translate3d(calc(var(--px) * -0.55), calc(var(--py) * -0.4), 0) scale(1.06);
-  animation: igs-wlc-kenburns 30s ease-in-out infinite alternate;
+#${WELCOME_ROOT_ID} .igs-wlc-bg-layer[data-active="1"] {
+  opacity: 1;
+  z-index: 1;
 }
-#${WELCOME_ROOT_ID} .igs-wlc-bg-alt {
-  opacity: 0;
-  filter: contrast(1.12) saturate(0.58) brightness(0.8) hue-rotate(-8deg);
-  transform: translate3d(calc(var(--px) * -0.35), calc(var(--py) * -0.3), 0) scale(1.1);
-  animation: igs-wlc-crossfade 28s ease-in-out infinite, igs-wlc-kenburns-alt 34s ease-in-out infinite alternate;
+#${WELCOME_ROOT_ID} .igs-wlc-bg-layer[data-kb="a"] {
+  animation: igs-wlc-kenburns 14s ease-out forwards;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-bg-layer[data-kb="b"] {
+  animation: igs-wlc-kenburns-alt 14s ease-out forwards;
 }
 @keyframes igs-wlc-kenburns {
-  0% { transform: translate3d(calc(var(--px) * -0.55 - 1.2%), calc(var(--py) * -0.4 - 0.5%), 0) scale(1.05); }
-  100% { transform: translate3d(calc(var(--px) * -0.55 + 1.4%), calc(var(--py) * -0.4 + 0.7%), 0) scale(1.13); }
+  0% { transform: translate3d(calc(var(--px) * -0.5 - 1.4%), calc(var(--py) * -0.38 - 0.6%), 0) scale(1.05); }
+  100% { transform: translate3d(calc(var(--px) * -0.5 + 1.4%), calc(var(--py) * -0.38 + 0.6%), 0) scale(1.13); }
 }
 @keyframes igs-wlc-kenburns-alt {
-  0% { transform: translate3d(calc(var(--px) * -0.35 + 1.0%), calc(var(--py) * -0.3 + 0.4%), 0) scale(1.12); }
-  100% { transform: translate3d(calc(var(--px) * -0.35 - 1.0%), calc(var(--py) * -0.3 - 0.7%), 0) scale(1.05); }
+  0% { transform: translate3d(calc(var(--px) * -0.5 + 1.2%), calc(var(--py) * -0.38 + 0.5%), 0) scale(1.13); }
+  100% { transform: translate3d(calc(var(--px) * -0.5 - 1.2%), calc(var(--py) * -0.38 - 0.5%), 0) scale(1.05); }
 }
-@keyframes igs-wlc-crossfade {
-  0%, 44%, 100% { opacity: 0; }
-  60%, 84% { opacity: 0.36; }
+
+/* 右下角极克制胶片场景进度条与地名签（点击可手动切图） */
+#${WELCOME_ROOT_ID} .igs-wlc-reel {
+  position: absolute;
+  right: clamp(28px, 5vw, 72px);
+  bottom: clamp(28px, 5.4vh, 62px);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: auto;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  color: rgba(232, 238, 246, 0.74);
+  font-size: 11.5px;
+  letter-spacing: 0.14em;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.78);
+  transition: opacity 0.45s ease;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-num {
+  font-variant-numeric: tabular-nums;
+  color: rgba(214, 224, 236, 0.48);
+  font-size: 10.5px;
+  letter-spacing: 0.18em;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-name {
+  font-family: ${IGS_UI_FONT_SERIF};
+  font-size: 13px;
+  color: rgba(238, 243, 249, 0.86);
+  letter-spacing: 0.16em;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-bars {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-btn {
+  width: 22px;
+  height: 12px;
+  padding: 5px 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-track {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 2px;
+  background: rgba(226, 234, 244, 0.2);
+  overflow: hidden;
+  border-radius: 1px;
+  transition: background 0.2s ease, transform 0.2s ease;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-btn:hover .igs-wlc-reel-track {
+  background: rgba(226, 234, 244, 0.44);
+  transform: scaleY(1.4);
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: linear-gradient(90deg, rgba(235, 241, 248, 0.72), #ffffff);
+  box-shadow: 0 0 8px rgba(232, 240, 250, 0.45);
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-btn[data-active="1"] .igs-wlc-reel-fill {
+  animation: igs-wlc-reel-progress ${WELCOME_SLIDE_INTERVAL_MS}ms linear forwards;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-reel-btn[data-passed="1"] .igs-wlc-reel-fill {
+  width: 100%;
+  background: rgba(226, 234, 244, 0.48);
+  box-shadow: none;
+}
+@keyframes igs-wlc-reel-progress {
+  0% { width: 0%; }
+  100% { width: 100%; }
 }
 
 /* 体积冷雾流动 + 极克制远景风雪光晕（无浑浊黄光） */
@@ -652,6 +744,9 @@ export const WELCOME_CSS = `
 }
 #${WELCOME_ROOT_ID}[data-acu-configuring="1"] .igs-wlc-acu-banner { display: flex; }
 
+@media (max-width: 760px) {
+  #${WELCOME_ROOT_ID} .igs-wlc-reel { display: none; }
+}
 @media (max-width: 640px) {
   #${WELCOME_ROOT_ID} .igs-wlc-shell { padding: 28px 22px; }
   #${WELCOME_ROOT_ID} .igs-wlc-brand { gap: 12px; }
@@ -660,8 +755,7 @@ export const WELCOME_CSS = `
   #${WELCOME_ROOT_ID} .igs-wlc-dialog-actions { flex-direction: column; }
 }
 @media (prefers-reduced-motion: reduce) {
-  #${WELCOME_ROOT_ID} .igs-wlc-bg-primary,
-  #${WELCOME_ROOT_ID} .igs-wlc-bg-alt,
+  #${WELCOME_ROOT_ID} .igs-wlc-bg-layer,
   #${WELCOME_ROOT_ID} .igs-wlc-fog-a,
   #${WELCOME_ROOT_ID} .igs-wlc-fog-b {
     animation: none !important;
@@ -827,6 +921,10 @@ export function createSurvivalWelcomePanel({
     let difficulty = 'standard';
     let particles = null;
     let acuObserver = null;
+    let slideIndex = 0;
+    let activeSlot = 0;
+    let slideTimer = null;
+    let preloadTimer = null;
     let dbCheckStarted = false;
     let apiGuideAutoPrompted = false;
     let apiGuideDismissed = false;
@@ -1123,7 +1221,106 @@ export function createSurvivalWelcomePanel({
         void protagonistCreator?.open?.({ scenario: 'open_wasteland', difficulty });
     }
 
+    function applySlideToElement(el, slide) {
+        if (!el || !slide?.url) return;
+        el.style.backgroundPosition = slide.pos || '60% center';
+        if (survivalBgCache && typeof survivalBgCache.applyBackground === 'function') {
+            void survivalBgCache.applyBackground(el, slide.url);
+        } else {
+            el.style.backgroundImage = `url("${slide.url}")`;
+        }
+    }
+
+    function updateSlideReelDom() {
+        if (!root) return;
+        const slide = WELCOME_SLIDES[slideIndex] || WELCOME_SLIDES[0];
+        const numEl = root.querySelector('[data-wlc-reel-num]');
+        const nameEl = root.querySelector('[data-wlc-reel-name]');
+        if (numEl) {
+            numEl.textContent = `${String(slideIndex + 1).padStart(2, '0')} / ${String(WELCOME_SLIDES.length).padStart(2, '0')}`;
+        }
+        if (nameEl) {
+            nameEl.textContent = slide?.label || '';
+        }
+        root.querySelectorAll('[data-wlc-slide-idx]').forEach((btn) => {
+            const idx = Number(btn.dataset.wlcSlideIdx);
+            const isAct = idx === slideIndex;
+            btn.dataset.active = isAct ? '1' : '0';
+            btn.dataset.passed = idx < slideIndex ? '1' : '0';
+            btn.setAttribute('aria-current', isAct ? 'true' : 'false');
+            // 重新触发当前条的平滑填充进度动画
+            if (isAct) {
+                const fill = btn.querySelector('.igs-wlc-reel-fill');
+                if (fill) {
+                    fill.style.animation = 'none';
+                    void fill.offsetWidth;
+                    fill.style.animation = '';
+                }
+            }
+        });
+    }
+
+    function stopSlideshow() {
+        if (slideTimer) {
+            clearTimeout(slideTimer);
+            slideTimer = null;
+        }
+        if (preloadTimer) {
+            clearTimeout(preloadTimer);
+            preloadTimer = null;
+        }
+    }
+
+    function scheduleNextSlide() {
+        stopSlideshow();
+        if (destroyed || !root || root.dataset.open !== '1' || WELCOME_SLIDES.length <= 1) return;
+        const nextIdx = (slideIndex + 1) % WELCOME_SLIDES.length;
+        const standbySlot = activeSlot === 0 ? 1 : 0;
+        preloadTimer = setTimeout(() => {
+            preloadTimer = null;
+            if (destroyed || !root || root.dataset.open !== '1') return;
+            const standbyEl = root.querySelector(`[data-wlc-bg-slot="${standbySlot}"]`);
+            applySlideToElement(standbyEl, WELCOME_SLIDES[nextIdx]);
+        }, Math.max(1200, WELCOME_SLIDE_INTERVAL_MS - 1800));
+
+        slideTimer = setTimeout(() => {
+            slideTimer = null;
+            if (destroyed || !root || root.dataset.open !== '1') return;
+            if (doc?.hidden) {
+                scheduleNextSlide();
+                return;
+            }
+            goToSlide(nextIdx);
+        }, WELCOME_SLIDE_INTERVAL_MS);
+    }
+
+    function goToSlide(targetIdx) {
+        if (!root || !WELCOME_SLIDES.length) return;
+        const nextIdx = ((Number(targetIdx) || 0) % WELCOME_SLIDES.length + WELCOME_SLIDES.length) % WELCOME_SLIDES.length;
+        const nextSlot = activeSlot === 0 ? 1 : 0;
+        const curEl = root.querySelector(`[data-wlc-bg-slot="${activeSlot}"]`);
+        const nextEl = root.querySelector(`[data-wlc-bg-slot="${nextSlot}"]`);
+        const nextSlide = WELCOME_SLIDES[nextIdx];
+
+        if (nextEl) {
+            applySlideToElement(nextEl, nextSlide);
+            // 复位 Ken Burns 慢推镜方向并交替运动轨迹
+            nextEl.removeAttribute('data-kb');
+            void nextEl.offsetWidth;
+            nextEl.setAttribute('data-kb', nextIdx % 2 === 0 ? 'a' : 'b');
+            nextEl.setAttribute('data-active', '1');
+        }
+        if (curEl) {
+            curEl.setAttribute('data-active', '0');
+        }
+        activeSlot = nextSlot;
+        slideIndex = nextIdx;
+        updateSlideReelDom();
+        scheduleNextSlide();
+    }
+
     function close() {
+        stopSlideshow();
         particles?.stop?.();
         setAcuConfiguring(false);
         if (root) {
@@ -1147,6 +1344,14 @@ export function createSurvivalWelcomePanel({
 
     async function handleClick(event) {
         const target = event.target;
+        const slideBtn = target.closest('[data-wlc-slide-idx]');
+        if (slideBtn) {
+            const idx = Number(slideBtn.dataset.wlcSlideIdx);
+            if (Number.isInteger(idx) && idx !== slideIndex) {
+                goToSlide(idx);
+            }
+            return;
+        }
         if (target.closest('[data-welcome-close]')) {
             close();
             return;
@@ -1277,8 +1482,8 @@ export function createSurvivalWelcomePanel({
         root.setAttribute('aria-labelledby', 'igs-welcome-title');
         root.innerHTML = `
           <div class="igs-wlc-stage" aria-hidden="true">
-            <div class="igs-wlc-bg-layer igs-wlc-bg-primary igs-welcome-bg" data-wlc-bg="primary"></div>
-            <div class="igs-wlc-bg-layer igs-wlc-bg-alt" data-wlc-bg="alt"></div>
+            <div class="igs-wlc-bg-layer igs-wlc-bg-primary igs-welcome-bg" data-wlc-bg="primary" data-wlc-bg-slot="0" data-active="1" data-kb="a"></div>
+            <div class="igs-wlc-bg-layer igs-wlc-bg-alt" data-wlc-bg="alt" data-wlc-bg-slot="1" data-active="0"></div>
             <div class="igs-wlc-fog igs-wlc-fog-a"></div>
             <div class="igs-wlc-fog igs-wlc-fog-b"></div>
             <canvas class="igs-wlc-particles" data-wlc-particles></canvas>
@@ -1315,6 +1520,19 @@ export function createSurvivalWelcomePanel({
                 <span>返回酒馆</span>
               </button>
             </nav>
+            <div class="igs-wlc-reel" aria-label="背景场景切换">
+              <div class="igs-wlc-reel-meta">
+                <span class="igs-wlc-reel-num" data-wlc-reel-num>01 / ${String(WELCOME_SLIDES.length).padStart(2, '0')}</span>
+                <span class="igs-wlc-reel-name" data-wlc-reel-name>${escapeHtml(WELCOME_SLIDES[0]?.label || '')}</span>
+              </div>
+              <div class="igs-wlc-reel-bars" role="group" aria-label="选择背景场景">
+                ${WELCOME_SLIDES.map((s, idx) => `
+                  <button type="button" class="igs-wlc-reel-btn" data-wlc-slide-idx="${idx}" data-active="${idx === 0 ? '1' : '0'}" data-passed="0" aria-label="${escapeHtml(s.label)}" title="${escapeHtml(s.label)}">
+                    <span class="igs-wlc-reel-track"><span class="igs-wlc-reel-fill"></span></span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
           </div>
           <div class="igs-wlc-mask" data-wlc-db-mask data-visible="0"></div>
           <div class="igs-wlc-mask" data-wlc-api-mask data-visible="0"></div>
@@ -1328,17 +1546,12 @@ export function createSurvivalWelcomePanel({
         doc.addEventListener('keydown', handleKeydown);
         (doc.documentElement || doc.body).appendChild(root);
 
-        const primaryBg = root.querySelector('[data-wlc-bg="primary"]');
-        const altBg = root.querySelector('[data-wlc-bg="alt"]');
-        const heroUrl = SURVIVAL_BG_ASSETS.cold_night_shelter || getWelcomeHeroUrl();
-        const altUrl = SURVIVAL_BG_ASSETS.brick_kiln_camp || getWelcomeHeroUrl();
-        if (survivalBgCache && typeof survivalBgCache.applyBackground === 'function') {
-            void survivalBgCache.applyBackground(primaryBg, heroUrl);
-            void survivalBgCache.applyBackground(altBg, altUrl);
-        } else {
-            if (primaryBg && heroUrl) primaryBg.style.backgroundImage = `url("${heroUrl}")`;
-            if (altBg && altUrl) altBg.style.backgroundImage = `url("${altUrl}")`;
-        }
+        slideIndex = 0;
+        activeSlot = 0;
+        const primaryBg = root.querySelector('[data-wlc-bg-slot="0"]');
+        const altBg = root.querySelector('[data-wlc-bg-slot="1"]');
+        applySlideToElement(primaryBg, WELCOME_SLIDES[0]);
+        if (WELCOME_SLIDES[1]) applySlideToElement(altBg, WELCOME_SLIDES[1]);
         particles = createAtmosphereParticleEngine(root.querySelector('[data-wlc-particles]'), global);
         return root;
     }
@@ -1354,6 +1567,8 @@ export function createSurvivalWelcomePanel({
         const willRunDbGuard = !skipAutoDbCheck && typeof global?.fetch === 'function';
         refreshApiPresetStatus({ autoPrompt: !willRunDbGuard });
         syncDynamicDom();
+        updateSlideReelDom();
+        scheduleNextSlide();
         particles?.start?.();
         root.querySelector(`[data-difficulty="${difficulty}"]`)?.focus?.();
         if (willRunDbGuard) {
@@ -1374,6 +1589,7 @@ export function createSurvivalWelcomePanel({
     }
 
     function unmount() {
+        stopSlideshow();
         particles?.stop?.();
         particles = null;
         stopAcuObserver();

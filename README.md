@@ -22,7 +22,7 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ## 当前状态
 
-当前版本：`0.41.96`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
+当前版本：`0.41.97`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
 
 ### 未发布 / 版本不详
 
@@ -67,6 +67,8 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 0.41.x
 
+- `0.41.97`（`zl/ext-release` 封面欢迎舞台升级：8 张废土场景双缓冲胶片渐变轮播）：
+  - 欢迎舞台轮播与质感打磨（`welcome-panel.js`）：将封面背景升级为 8 张废土场景（寒夜避难所 / 旧砖窑避难所 / 旧国道废墟 / 红砖五金厂 / 枯林水井谷 / 废墟社区诊所 / 铁锈帮封锁线 / 废弃超市）的 A/B 双缓冲 2.2s 平滑溶图轮播（6.8s/张、提前 1.8s 静默预载下一张防闪黑、交替 Ken Burns 慢推镜 + 鼠标视差），右下角新增极克制胶片场景签与可点击进度细条，关闭/切页自动停表。
 - `0.41.96`（`zl/ext-release` 生存版与主线 IGS 加载器全量大陆镜像升级）：
   - 数据库自动拉取守卫与共享镜像池（`db-plugin-guard.js` / `cdn-mirrors.js`）：替换为大陆直连实测 HTTP 200 的 Git 克隆镜像优先序列（`ghproxy.vip` / `gh.dpik.top` / `gh.qninq.cn` / `gh.nxnow.top` / `gh.catmak.name` / `gh-proxy.com` / `edgeone.gh-proxy.com` / `github.com` 兜底），自动按序重试切换。
   - 全量 IGS 加载器与 Live2D 运行库（`loader/igs-loader.js` / `igs-loader.json` / `igs-loader-debug.js` / `igs-survival-loader.js` / `live2d-config.js` / `live2d-frame.js`）：统一接入 7 个大陆优选 jsDelivr 镜像（`cdn.jsdmirror.com` / `jsd.onmicrosoft.cn` / `fastly` / `gcore` / `testingcf` / `quantil` / `cdn.jsdelivr.net`）+ 7 个大陆 GitHub Raw 代理兜底；生存版 loader 在切换到备用镜像时同步重写 CSS 内字体镜像域名，确保样式与字体同步切换。
