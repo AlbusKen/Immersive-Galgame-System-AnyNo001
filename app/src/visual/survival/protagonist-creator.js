@@ -898,32 +898,9 @@ export function createProtagonistCreatorPanel({
                   <div class="igs-pc-sec-title">
                     <span>素体与身材</span>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      ${availableKits.length > 0 ? `
-                        <select class="igs-pc-input" style="height:26px;font-size:11.5px;padding:0 8px;" data-pc-select="kitId" title="立绘画风">
-                          ${availableKits.map((k) => {
-                              const prettyKitName = ({
-                                  'wasteland-v2': '废土写实厚涂',
-                                  'wasteland-v1': '废土硬朗手绘',
-                                  'wasteland-v3': '废土精致插画',
-                                  'piclib1-single': '经典立绘绘卷',
-                              })[k.kitId] || String(k.name || '自定义绘卷').replace(/\s*(v\d+|缝合套件|单层过渡套件|图片库\d*|\([^)]*\))/gi, '').trim() || '自定义绘卷';
-                              return `<option value="${escapeHtml(k.kitId)}" ${k.kitId === form.kitId ? 'selected' : ''}>${escapeHtml(prettyKitName)}</option>`;
-                          }).join('')}
-                        </select>
-                      ` : ''}
-                      ${spriteKits ? `<button type="button" class="igs-pc-chip" style="height:26px;font-size:11px;" data-pc-action="toggle-import-kit">${importPanelOpen ? '收起' : '+ 外部套件'}</button>` : ''}
                       <button type="button" class="igs-pc-chip" style="height:26px;font-size:11px;" data-pc-action="apply-face-pairing">推荐搭配</button>
                     </div>
                   </div>
-                  ${importPanelOpen ? `
-                    <div class="igs-pc-group-box">
-                      <div style="display:flex;gap:6px;">
-                        <input type="text" class="igs-pc-input" style="flex:1;height:30px;font-size:12px;" data-pc-input="importUrl" value="${escapeHtml(importUrlDraft)}" placeholder="sprite-kit.json URL" />
-                        <button type="button" class="igs-pc-btn" style="height:30px;font-size:12px;padding:0 12px;" data-primary="1" data-pc-action="import-kit-url">载入</button>
-                      </div>
-                      ${importStatus ? `<div style="font-size:11.5px;color:#fde68a;">${escapeHtml(importStatus)}</div>` : ''}
-                    </div>
-                  ` : ''}
                   ${femBases.length ? `
                     <div class="igs-pc-group-box">
                       <div class="igs-pc-sub-label">女性素体</div>

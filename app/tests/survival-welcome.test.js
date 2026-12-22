@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
@@ -11,6 +12,7 @@ import {
     ACU_SETTINGS_KEY,
     ACU_SETTINGS_NAMESPACE,
     BOUND_DB_PLUGIN_REPO_URL,
+    BOUND_DB_SCRIPT_ID,
     compareSemver,
     ensureLatestDatabasePlugin,
     inspectDatabaseApiPresetStatus,
@@ -341,6 +343,97 @@ test('数据库已有当前可用 API 预设时不弹配置窗口；未配置时
     panelB.open();
     const rootB = domUnconfigured.window.document.getElementById(WELCOME_ROOT_ID);
     assert.equal(rootB.querySelector('[data-wlc-api-mask]').dataset.visible, '1', '未配置当前预设时自动弹出配置引导窗口');
+
+    // 场景 C：真实 shujuku v2.2.2 隔离槽存储键（shujuku_v120_globalMeta_v1 + shujuku_v120_profile_v1____default____settings）
+    const domProfileStore = new JSDOM('<!doctype html><html><head></head><body></body></html>', { url: 'http://localhost/' });
+    domProfileStore.window.SillyTavern = {
+        getContext: () => ({
+            chatId: 'chat-3',
+            extensionSettings: {
+                __userscripts: {
+                    [ACU_SETTINGS_NAMESPACE]: {
+                        shujuku_v120_globalMeta_v1: JSON.stringify({ version: 1, activeIsolationCode: '' }),
+                        shujuku_v120_profile_v1____default____settings: JSON.stringify({
+                            apiMode: 'custom',
+                            defaultApiPresetName: '小锅饭',
+                            apiConfig: { useMainApi: false, url: 'https://api.example.com/v1', model: 'gemini-flash' },
+                            apiPresets: [
+                                {
+                                    name: '小锅饭',
+                                    apiMode: 'custom',
+                                    apiConfig: { useMainApi: false, url: 'https://api.example.com/v1', model: 'gemini-flash' },
+                                },
+                            ],
+                        }),
+                    },
+                },
+            },
+        }),
+    };
+    const statusC = inspectDatabaseApiPresetStatus(domProfileStore.window);
+    assert.equal(statusC.known, true);
+    assert.equal(statusC.configured, true);
+    assert.equal(statusC.presetName, '小锅饭');
+    domProfileStore.window.close();
+});
+
+test('db-plugin-guard: 存在角色卡绑定数据库脚本时，版本不足自动启用绑定脚本并关闭旧扩展与旧全局脚本', async () => {
+    const disabledExtensions = [];
+    let savedCount = 0;
+    const treesByType = {
+        character: [
+            { type: 'script', id: 'igs-survival-loader-v1', name: 'IGS 生存版运行时（末日求生）', enabled: true },
+            { type: 'script', id: BOUND_DB_SCRIPT_ID, name: '龙血玄黄·数据库（绑定最新仓库版）', enabled: false },
+        ],
+        global: [
+            { type: 'script', id: 'old-acu-global', name: '龙血玄黄·数据库', enabled: true },
+            { type: 'script', id: 'unrelated-script', name: '其他辅助脚本', enabled: true },
+        ],
+        preset: [],
+    };
+    const mockGlobal = {
+        __ACU_MANIFEST_VERSION__: '2.1.0',
+        AutoCardUpdaterAPI: { submitZeroLayerInput() {} },
+        TavernHelper: {
+            getScriptTrees: ({ type }) => structuredClone(treesByType[type] || []),
+            updateScriptTreesWith: (updater, { type }) => {
+                const next = updater(structuredClone(treesByType[type] || []));
+                treesByType[type] = next;
+                return structuredClone(next);
+            },
+        },
+        SillyTavern: {
+            getContext: () => ({
+                extensionSettings: { disabledExtensions },
+                saveSettingsDebounced: () => { savedCount += 1; },
+            }),
+        },
+        fetch: async (url) => {
+            if (url === '/api/extensions/discover') {
+                return {
+                    ok: true,
+                    json: async () => [{ name: 'third-party/shujuku', type: 'local' }],
+                };
+            }
+            if (url === '/scripts/extensions/third-party/shujuku/manifest.json') {
+                return {
+                    ok: true,
+                    json: async () => ({ display_name: '龙血玄黄·数据库 2.1.0', version: '2.1.0' }),
+                };
+            }
+            return { ok: false, status: 404 };
+        },
+    };
+
+    const res = await ensureLatestDatabasePlugin(mockGlobal);
+    assert.equal(res.ok, true);
+    assert.equal(res.needsReload, true);
+    assert.equal(res.mode, 'bound-script');
+    assert.equal(treesByType.character.find((s) => s.id === BOUND_DB_SCRIPT_ID).enabled, true, '必须自动启用卡内绑定数据库脚本');
+    assert.equal(treesByType.global.find((s) => s.id === 'old-acu-global').enabled, false, '必须停用旧版全局数据库脚本');
+    assert.equal(treesByType.global.find((s) => s.id === 'unrelated-script').enabled, true, '不得误关无关脚本');
+    assert.deepEqual(disabledExtensions, ['third-party/shujuku'], '必须停用版本不足的旧版酒馆扩展');
+    assert.equal(savedCount, 1);
 });
 
 test('db-plugin-guard: 首选大陆镜像失败时自动切换备用镜像重试成功', async () => {
@@ -413,8 +506,69 @@ test('开局核心素材预载期间锁定「开始求生」并推进进度条�
     await flush();
 
     assert.equal(box.dataset.state, 'ready');
+    assert.equal(box.style.display, 'none', '素材就绪后应隐藏预载进度条');
+    assert.equal(root.querySelector('.igs-wlc-reel'), null, '欢迎页右下角不得显示场景轮播条');
     assert.equal(startBtn.disabled, false, '核心素材就绪后应自动解锁开始求生');
     assert.equal(root.querySelector('[data-wlc-preload-fill]').style.width, '100%');
     startBtn.click();
     assert.equal(startedCalls.length, 1);
+});
+
+test('opening-regex.html: 统一使用单层宿主风格化加载条，无后台继续按钮与未连接报错，挂载后自动移除解锁', async (t) => {
+    const htmlPath = 'E:/xiangmu/奶龙王一键制卡/output/末日求生卡/frontend/opening-regex.html';
+    const html = fs.readFileSync(htmlPath, 'utf8');
+    const igsLoader = fs.readFileSync(new URL('../../loader/igs-survival-loader.js', import.meta.url), 'utf8');
+    const dbLoader = fs.readFileSync(new URL('../../loader/shujuku-latest-loader.js', import.meta.url), 'utf8');
+    assert.equal(html.includes('id="bootLoadingOverlay"'), false, '不再在 #0 内重复渲染第二层加载遮罩');
+    for (const [name, src] of [['opening-regex.html', html], ['igs-survival-loader.js', igsLoader], ['shujuku-latest-loader.js', dbLoader]]) {
+        assert.equal(src.includes('后台继续'), false, `${name} 不得显示「后台继续」按钮`);
+        assert.equal(src.includes('data-boot-dismiss'), false, `${name} 不得包含关闭/跳过加载条按钮`);
+    }
+    assert.ok(igsLoader.includes('enterFullscreenIgsDirect'), 'igs-survival-loader 应在进度条完成后直接进入网页全屏 IGS');
+
+    const dom = new JSDOM(html, {
+        url: 'http://localhost/',
+        runScripts: 'dangerously',
+        beforeParse(win) {
+            win.__ACU_BOUND_SHUJUKU_LOADER__ = {
+                loading: true,
+                progress: 64,
+                stage: '正在同步数据库核心（6.1 MB）…',
+            };
+        },
+    });
+    t.after(() => dom.window.close());
+
+    const doc = dom.window.document;
+    const overlay = doc.getElementById('igs-survival-boot-overlay');
+    const fill = overlay?.querySelector('[data-boot-fill]');
+    const pct = overlay?.querySelector('[data-boot-pct]');
+    const stage = overlay?.querySelector('[data-boot-stage]');
+    const guide = doc.getElementById('zlGuide');
+    const startBtn = doc.getElementById('startBtn');
+    const statusMsg = doc.getElementById('statusMsg');
+
+    assert.ok(overlay, '应统一挂载唯一一层宿主加载遮罩 #igs-survival-boot-overlay');
+    assert.equal(doc.querySelectorAll('#igs-survival-boot-overlay').length, 1, '全页面只允许存在一层加载条');
+    assert.equal(overlay.querySelector('[data-boot-dismiss]'), null, '加载条内不得出现「后台继续」按钮');
+    assert.equal(guide.classList.contains('show'), false, '未就绪时不得显示 #0 红框报错条');
+    assert.equal(startBtn.disabled, true, '数据库加载前必须锁定开始求生按钮防止过早点击报错');
+    assert.equal(fill.style.width, '64%');
+    assert.equal(pct.textContent, '64%');
+    assert.equal(stage.textContent, '正在同步数据库核心（6.1 MB）…');
+
+    startBtn.click();
+    await flush();
+    assert.equal(statusMsg.textContent, '', '加载期间误触不得产生任何启动报错');
+
+    // 模拟数据库加载完毕并挂载 AutoCardUpdaterAPI
+    dom.window.__ACU_BOUND_SHUJUKU_LOADER__ = { loading: false, progress: 100, loaded: true };
+    dom.window.AutoCardUpdaterAPI = {
+        zeroLayer: { getSnapshot: async () => ({ ok: true, value: { status: 'published', turns: [] } }) },
+    };
+
+    // 等待快速 250ms 轮询 + 180ms 停顿 + 360ms 淡出卸载完成
+    await new Promise((r) => setTimeout(r, 950));
+    assert.equal(startBtn.disabled, false, '数据库就绪后必须自动解锁开始求生按钮');
+    assert.equal(doc.getElementById('igs-survival-boot-overlay'), null, '数据库就绪后唯一加载遮罩应淡出并卸载');
 });

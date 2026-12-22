@@ -77,8 +77,17 @@ export const WELCOME_CSS = `
   --py: 0px;
 }
 #${WELCOME_ROOT_ID}[data-open="1"] { display: flex; }
-/* 打开数据库插件 V2 面板（z-index: 9000）时自动让位层级，保持背景舞台可见 */
-#${WELCOME_ROOT_ID}[data-acu-configuring="1"] { z-index: 8000; }
+/* 打开数据库插件 V2 面板（位于 body 内，z-index: 9000）时完全隐藏欢迎舞台与弹窗并透传点击，仅保留顶部返回条 */
+#${WELCOME_ROOT_ID}[data-acu-configuring="1"] {
+  z-index: 9500;
+  background: transparent;
+  pointer-events: none;
+}
+#${WELCOME_ROOT_ID}[data-acu-configuring="1"] .igs-wlc-stage,
+#${WELCOME_ROOT_ID}[data-acu-configuring="1"] .igs-wlc-shell,
+#${WELCOME_ROOT_ID}[data-acu-configuring="1"] .igs-wlc-mask {
+  display: none !important;
+}
 #${WELCOME_ROOT_ID} * { box-sizing: border-box; }
 
 /* ====== 全幅无边框多背景胶片渐变轮播舞台（冷峻寒灰影调 + 双缓冲无缝溶图） ====== */
@@ -870,7 +879,10 @@ export const WELCOME_CSS = `
   letter-spacing: 0.06em;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.78);
 }
-#${WELCOME_ROOT_ID}[data-acu-configuring="1"] .igs-wlc-acu-banner { display: flex; }
+#${WELCOME_ROOT_ID}[data-acu-configuring="1"] .igs-wlc-acu-banner {
+  display: flex;
+  pointer-events: auto;
+}
 
 @media (max-width: 760px) {
   #${WELCOME_ROOT_ID} .igs-wlc-reel { display: none; }
@@ -1153,7 +1165,7 @@ export function createSurvivalWelcomePanel({
             const el = doc.getElementById('acu-app-v2');
             if (!el) return false;
             if (el.style.display === 'none') return false;
-            return Boolean(el.querySelector?.('.acu-v2-shell, .acu-v2-backdrop, [data-acu-shell-open="1"]') || el.offsetParent !== null);
+            return Boolean(el.querySelector?.('.acu-v2-app__shell, .acu-v2-shell, .acu-v2-backdrop, [data-acu-shell-open="1"]') || el.offsetParent !== null);
         };
         let sawOpen = isAcuVisible();
         acuObserver = new MutationObserver(() => {
@@ -1187,7 +1199,7 @@ export function createSurvivalWelcomePanel({
 
         const preloadBox = root.querySelector('[data-wlc-preload-box]');
         if (preloadBox) {
-            const showPreload = uiState.preloadState !== 'idle';
+            const showPreload = uiState.preloadState === 'loading' || uiState.preloadState === 'partial';
             preloadBox.style.display = showPreload ? '' : 'none';
             preloadBox.dataset.state = uiState.preloadState;
             const labelEl = preloadBox.querySelector('[data-wlc-preload-label]');
@@ -1786,19 +1798,6 @@ export function createSurvivalWelcomePanel({
                 <span>返回酒馆</span>
               </button>
             </nav>
-            <div class="igs-wlc-reel" aria-label="背景场景切换">
-              <div class="igs-wlc-reel-meta">
-                <span class="igs-wlc-reel-num" data-wlc-reel-num>01 / ${String(WELCOME_SLIDES.length).padStart(2, '0')}</span>
-                <span class="igs-wlc-reel-name" data-wlc-reel-name>${escapeHtml(WELCOME_SLIDES[0]?.label || '')}</span>
-              </div>
-              <div class="igs-wlc-reel-bars" role="group" aria-label="选择背景场景">
-                ${WELCOME_SLIDES.map((s, idx) => `
-                  <button type="button" class="igs-wlc-reel-btn" data-wlc-slide-idx="${idx}" data-active="${idx === 0 ? '1' : '0'}" data-passed="0" aria-label="${escapeHtml(s.label)}" title="${escapeHtml(s.label)}">
-                    <span class="igs-wlc-reel-track"><span class="igs-wlc-reel-fill"></span></span>
-                  </button>
-                `).join('')}
-              </div>
-            </div>
           </div>
           <div class="igs-wlc-mask" data-wlc-db-mask data-visible="0"></div>
           <div class="igs-wlc-mask" data-wlc-api-mask data-visible="0"></div>

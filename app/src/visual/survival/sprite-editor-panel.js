@@ -303,31 +303,6 @@ export function createSpriteEditorPanel({
         if (!el || !currentKit || !draftRecipe) return;
         const baseMeta = resolveBaseMetaForId(draftRecipe.picks?.base);
         const isFem = baseMeta?.gender === 'fem';
-        const availableKits = spriteKits?.list?.() || (spriteProvider?.listKits?.() || []).map((k) => ({
-            kitId: k.kitId,
-            name: k.name,
-            artStyle: k.style?.artStyle || '',
-        }));
-
-        const kitRow = `
-          <div class="igs-se-layer-row">
-            <div class="igs-se-layer-top">
-              <span>画风套件</span>
-              ${spriteKits ? `<button type="button" class="igs-se-btn" data-se-action="toggle-import">${importOpen ? '收起' : '+ 导入'}</button>` : ''}
-            </div>
-            <select class="igs-se-select" data-se-kit-select="1">
-              ${availableKits.map((k) => `<option value="${escapeHtml(k.kitId)}" ${k.kitId === currentKit.kitId ? 'selected' : ''}>${escapeHtml(k.name)}${k.artStyle ? ` (${escapeHtml(k.artStyle)})` : ''}</option>`).join('')}
-            </select>
-            ${importOpen ? `
-              <div style="display:flex;gap:6px;margin-top:4px;">
-                <input type="text" class="igs-se-select" style="flex:1;" data-se-import-input="1" value="${escapeHtml(importUrl)}" placeholder="sprite-kit.json URL" />
-                <button type="button" class="igs-se-btn" data-primary="1" data-se-action="import-kit">加载</button>
-              </div>
-              ${importStatus ? `<div style="font-size:11px;color:#f3d286;">${escapeHtml(importStatus)}</div>` : ''}
-            ` : ''}
-          </div>
-        `;
-
         const layerRows = currentKit.layers.filter((layer) => !layer.hiddenInUi).map((layer) => {
             const curPart = draftRecipe.picks?.[layer.id] || '';
             const emptyLabel = layer.id === 'outfit' ? '贴身背心' : '无';
@@ -411,7 +386,7 @@ export function createSpriteEditorPanel({
                 ${baseMeta ? `<div style="font-size:12px;font-weight:600;color:#cbd5e1;text-align:center;">${escapeHtml(baseMeta.shortLabel)}</div>` : ''}
                 <button type="button" class="igs-se-btn" style="width:100%;" data-se-action="reroll-all">随机外观</button>
               </div>
-              <div class="igs-se-controls">${kitRow}${bodyRow}${layerRows}</div>
+              <div class="igs-se-controls">${bodyRow}${layerRows}</div>
             </div>
             <div class="igs-se-foot">
               <button type="button" class="igs-se-btn" data-se-action="close">取消</button>

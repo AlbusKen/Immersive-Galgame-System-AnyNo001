@@ -8,6 +8,8 @@ export const BOUND_DB_PLUGIN_REPO_URL = 'https://ghproxy.vip/https://github.com/
 export const BOUND_DB_PLUGIN_MIRROR_URLS = Object.freeze(buildGithubRepoMirrorUrls(BOUND_DB_PLUGIN_UPSTREAM_URL));
 export const BOUND_DB_PLUGIN_FOLDER = 'shujuku';
 export const BOUND_DB_PLUGIN_DISPLAY_NAME = '龙血玄黄·数据库';
+export const BOUND_DB_SCRIPT_ID = 'shujuku-bound-latest-v1';
+export const BOUND_DB_SCRIPT_NAME = '龙血玄黄·数据库（绑定最新仓库版）';
 export const ACU_SETTINGS_NAMESPACE = 'shujuku_v120__userscript_settings_v1';
 export const ACU_SETTINGS_KEY = 'shujuku_v120_allSettings_v2';
 
@@ -52,6 +54,117 @@ function getStContext(globalObj) {
         }
     } catch { /* ignore */ }
     return null;
+}
+
+function getTavernHelper(globalObj) {
+    try {
+        if (globalObj?.TavernHelper && typeof globalObj.TavernHelper.getScriptTrees === 'function') {
+            return globalObj.TavernHelper;
+        }
+    } catch { /* ignore */ }
+    return null;
+}
+
+function isDatabaseHelperScript(node) {
+    if (!node || node.type !== 'script') return false;
+    const id = String(node.id || '').trim();
+    if (id === BOUND_DB_SCRIPT_ID) return true;
+    const name = String(node.name || '').trim();
+    return DB_DISPLAY_MATCH_RE.test(name) || /shujuku/i.test(name);
+}
+
+function walkScriptTrees(trees, visitor) {
+    if (!Array.isArray(trees)) return;
+    for (const node of trees) {
+        if (!node || typeof node !== 'object') continue;
+        if (node.type === 'script') {
+            visitor(node);
+        } else if (node.type === 'folder' && Array.isArray(node.scripts)) {
+            for (const child of node.scripts) {
+                if (child && child.type === 'script') visitor(child);
+            }
+        }
+    }
+}
+
+function inspectBoundCharacterDbScript(globalObj) {
+    const th = getTavernHelper(globalObj);
+    if (!th) return { supported: false, found: false, enabled: false, id: '' };
+    try {
+        const trees = th.getScriptTrees({ type: 'character' }) || [];
+        let matched = null;
+        walkScriptTrees(trees, (script) => {
+            if (!matched && script.id === BOUND_DB_SCRIPT_ID) matched = script;
+        });
+        if (!matched) {
+            walkScriptTrees(trees, (script) => {
+                if (!matched && isDatabaseHelperScript(script)) matched = script;
+            });
+        }
+        return {
+            supported: true,
+            found: Boolean(matched),
+            enabled: Boolean(matched?.enabled),
+            id: String(matched?.id || ''),
+            name: String(matched?.name || ''),
+        };
+    } catch {
+        return { supported: false, found: false, enabled: false, id: '' };
+    }
+}
+
+async function enableBoundCharacterDbScript(globalObj) {
+    const th = getTavernHelper(globalObj);
+    if (!th || typeof th.updateScriptTreesWith !== 'function') {
+        return { ok: false, reason: 'tavern-helper-unavailable' };
+    }
+    let enabledName = '';
+    let found = false;
+    try {
+        await Promise.resolve(th.updateScriptTreesWith((trees) => {
+            walkScriptTrees(trees, (script) => {
+                if (script.id === BOUND_DB_SCRIPT_ID || (!found && isDatabaseHelperScript(script))) {
+                    found = true;
+                    script.enabled = true;
+                    enabledName = String(script.name || BOUND_DB_SCRIPT_NAME);
+                } else if (isDatabaseHelperScript(script) && script.enabled) {
+                    script.enabled = false;
+                }
+            });
+            return trees;
+        }, { type: 'character' }));
+        return found ? { ok: true, name: enabledName } : { ok: false, reason: 'bound-script-missing' };
+    } catch (err) {
+        return { ok: false, reason: 'enable-script-failed', message: String(err?.message || err) };
+    }
+}
+
+async function disableOldTavernHelperDbScripts(globalObj, keepScriptId = BOUND_DB_SCRIPT_ID) {
+    const th = getTavernHelper(globalObj);
+    if (!th || typeof th.updateScriptTreesWith !== 'function') return [];
+    const disabledNames = [];
+    for (const scopeType of ['global', 'preset']) {
+        try {
+            const existing = th.getScriptTrees({ type: scopeType }) || [];
+            let hasTarget = false;
+            walkScriptTrees(existing, (script) => {
+                if (script.enabled && isDatabaseHelperScript(script) && script.id !== keepScriptId) {
+                    hasTarget = true;
+                }
+            });
+            if (!hasTarget) continue;
+            await Promise.resolve(th.updateScriptTreesWith((trees) => {
+                walkScriptTrees(trees, (script) => {
+                    if (script.enabled && isDatabaseHelperScript(script) && script.id !== keepScriptId) {
+                        script.enabled = false;
+                        disabledNames.push(String(script.name || script.id));
+                    }
+                });
+                return trees;
+            }, { type: scopeType }));
+        } catch { /* ignore */ }
+    }
+    return disabledNames;
 }
 
 function getDisabledExtensionsList(globalObj, stCtx) {
@@ -176,6 +289,7 @@ export async function inspectDatabasePlugin(globalObj, {
         return !ext.version || compareSemver(ext.version, requiredVersion) < 0 || Boolean(boundExt);
     });
 
+    const boundScript = inspectBoundCharacterDbScript(globalObj);
     let status = 'ok';
     if (!hasApi && !bestEnabledExt) {
         status = boundExt ? (boundExt.disabled ? 'disabled' : 'missing') : 'missing';
@@ -194,6 +308,7 @@ export async function inspectDatabasePlugin(globalObj, {
         hasCapabilities,
         discoverySupported,
         boundExt,
+        boundScript,
         discovered,
         oldEnabledExtensions,
     };
@@ -219,6 +334,55 @@ export async function ensureLatestDatabasePlugin(globalObj, {
         return { ok: true, needsReload: false, info, actions: [] };
     }
 
+    const actions = [];
+    const disabledOldNames = [];
+    const disabledListRef = stCtx?.extensionSettings?.disabledExtensions
+        ?? globalObj?.extension_settings?.disabledExtensions
+        ?? null;
+
+    // 路径 A（首选）：启用角色卡绑定的最新仓库版数据库脚本，并停用全部旧版酒馆扩展与旧版酒馆助手脚本
+    if (info.boundScript?.found) {
+        emit('disabling-old', '正在停用旧版数据库插件');
+        const oldExts = info.discovered.filter((ext) => {
+            if (ext.disabled) return false;
+            return !ext.version || compareSemver(ext.version, requiredVersion) < 0 || !ext.isBound;
+        });
+        if (Array.isArray(disabledListRef) && oldExts.length > 0) {
+            for (const oldExt of oldExts) {
+                if (!disabledListRef.includes(oldExt.name)) {
+                    disabledListRef.push(oldExt.name);
+                }
+                disabledOldNames.push(oldExt.displayName || oldExt.name);
+                actions.push({ type: 'disabled-old-extension', name: oldExt.name, version: oldExt.version });
+            }
+        }
+        const disabledHelperScripts = await disableOldTavernHelperDbScripts(globalObj, info.boundScript.id || BOUND_DB_SCRIPT_ID);
+        for (const sName of disabledHelperScripts) {
+            disabledOldNames.push(sName);
+            actions.push({ type: 'disabled-old-script', name: sName });
+        }
+        emit('enabling-bound', '正在启用角色卡绑定的最新仓库版数据库');
+        const enableRes = await enableBoundCharacterDbScript(globalObj);
+        if (enableRes.ok) {
+            actions.push({ type: 'enabled-bound-script', id: info.boundScript.id || BOUND_DB_SCRIPT_ID, name: enableRes.name });
+            if (oldExts.length > 0) {
+                emit('saving', '正在保存扩展配置');
+                await persistExtensionSettings(globalObj, stCtx);
+            }
+            emit('needs-reload', `最新仓库版（>= v${requiredVersion}）`);
+            return {
+                ok: true,
+                needsReload: true,
+                mode: 'bound-script',
+                installedVersion: `${requiredVersion}+`,
+                disabledOldNames,
+                info,
+                actions,
+            };
+        }
+    }
+
+    // 路径 B（兜底）：若未检测到卡内绑定脚本，则通过酒馆扩展 API 拉取/更新仓库最新版并停用旧版扩展
     if (!fetchFn || !info.discoverySupported) {
         return {
             ok: false,
@@ -232,10 +396,6 @@ export async function ensureLatestDatabasePlugin(globalObj, {
     }
 
     const headers = resolveRequestHeaders(globalObj, stCtx);
-    const actions = [];
-    const disabledListRef = stCtx?.extensionSettings?.disabledExtensions
-        ?? globalObj?.extension_settings?.disabledExtensions
-        ?? null;
 
     // 1. 停用所有旧版/冲突数据库扩展，避免刷新后多版本争抢全局 API
     const toDisable = info.discovered.filter((ext) => !ext.isBound && !ext.disabled);
@@ -390,20 +550,56 @@ export async function ensureLatestDatabasePlugin(globalObj, {
 
 export async function openDatabaseApiPresetSettings(globalObj) {
     const api = globalObj?.AutoCardUpdaterAPI;
+    const v2Api = globalObj?.AutoCardUpdaterV2API;
     const doc = globalObj?.document || null;
-    if (!api || typeof api.openSettings !== 'function') {
-        return { ok: false, reason: 'db-api-unavailable' };
+
+    let opened = false;
+    if (api && typeof api.openSettings === 'function') {
+        try {
+            const r = await api.openSettings('api');
+            opened = r !== false;
+        } catch {
+            opened = false;
+        }
     }
-    try {
-        await api.openSettings('api');
-    } catch {
-        return { ok: false, reason: 'open-settings-failed' };
+    if (!opened && v2Api && typeof v2Api.open === 'function') {
+        try {
+            const r = await v2Api.open();
+            opened = r !== false;
+        } catch {
+            opened = false;
+        }
     }
-    // 兼容未透传 pageId 的旧签名：挂载后主动定位至「API」侧栏页签
+    if (!opened && doc) {
+        const menuItem = doc.getElementById('acu-v2-menu-item');
+        if (menuItem && typeof menuItem.click === 'function') {
+            try {
+                menuItem.click();
+                opened = true;
+            } catch {
+                opened = false;
+            }
+        }
+    }
+    if (!opened) {
+        return { ok: false, reason: api ? 'open-settings-failed' : 'db-api-unavailable' };
+    }
+
+    // 兼容未透传 pageId 的旧签名：挂载后确保面板可见并主动切换至「API」侧栏页签
     if (doc) {
         const trySwitchToApiTab = () => {
             const root = doc.getElementById('acu-app-v2');
             if (!root) return false;
+            if (root.style.display === 'none') {
+                root.style.display = '';
+            }
+            const exact = root.querySelector('[data-page-id="api"], [data-page="api"]');
+            if (exact) {
+                if (exact.getAttribute?.('aria-current') !== 'page') {
+                    exact.click?.();
+                }
+                return true;
+            }
             const navBtns = root.querySelectorAll('button, [role="tab"], [data-page-id], .acu-v2-nav-item');
             for (const btn of navBtns) {
                 const pid = btn.getAttribute?.('data-page-id') || btn.getAttribute?.('data-page') || '';
@@ -416,8 +612,9 @@ export async function openDatabaseApiPresetSettings(globalObj) {
             return false;
         };
         if (!trySwitchToApiTab()) {
-            setTimeout(trySwitchToApiTab, 90);
-            setTimeout(trySwitchToApiTab, 240);
+            setTimeout(trySwitchToApiTab, 80);
+            setTimeout(trySwitchToApiTab, 220);
+            setTimeout(trySwitchToApiTab, 500);
         }
     }
     return { ok: true };
@@ -472,18 +669,53 @@ function parseMaybeJsonObject(raw) {
     return null;
 }
 
+function resolveActiveProfileSettingsKeys(ns, globalObj) {
+    const prefix = 'shujuku_v120';
+    const metaKey = `${prefix}_globalMeta_v1`;
+    let meta = null;
+    if (ns && typeof ns === 'object') {
+        meta = parseMaybeJsonObject(ns[metaKey]);
+    }
+    if (!meta) {
+        try {
+            meta = parseMaybeJsonObject(globalObj?.localStorage?.getItem?.(metaKey));
+        } catch { /* ignore */ }
+    }
+    const rawCode = typeof meta?.activeIsolationCode === 'string' ? meta.activeIsolationCode.trim() : '';
+    const activeSlot = rawCode ? encodeURIComponent(rawCode) : '__default__';
+    const keys = [`${prefix}_profile_v1__${activeSlot}__settings`];
+    if (activeSlot !== '__default__') {
+        keys.push(`${prefix}_profile_v1____default____settings`);
+    }
+    keys.push(ACU_SETTINGS_KEY);
+    return keys;
+}
+
 function readAcuAllSettingsRaw(globalObj) {
     const stCtx = getStContext(globalObj);
     const extSettings = stCtx?.extensionSettings || globalObj?.extension_settings || null;
     const ns = extSettings?.__userscripts?.[ACU_SETTINGS_NAMESPACE];
+    const candidateKeys = resolveActiveProfileSettingsKeys(ns, globalObj);
+
     if (ns && typeof ns === 'object') {
-        const obj = parseMaybeJsonObject(ns[ACU_SETTINGS_KEY]);
-        if (obj) return obj;
+        for (const key of candidateKeys) {
+            const obj = parseMaybeJsonObject(ns[key]);
+            if (obj) return obj;
+        }
+        // 兜底：若存在其他隔离槽设置键，优先匹配任意 *_profile_v1__*__settings
+        for (const [k, v] of Object.entries(ns)) {
+            if (k.startsWith('shujuku_v120_profile_v1__') && k.endsWith('__settings')) {
+                const obj = parseMaybeJsonObject(v);
+                if (obj) return obj;
+            }
+        }
     }
     try {
-        const lsVal = globalObj?.localStorage?.getItem?.(ACU_SETTINGS_KEY);
-        const obj = parseMaybeJsonObject(lsVal);
-        if (obj) return obj;
+        for (const key of candidateKeys) {
+            const lsVal = globalObj?.localStorage?.getItem?.(key);
+            const obj = parseMaybeJsonObject(lsVal);
+            if (obj) return obj;
+        }
     } catch { /* ignore */ }
     return null;
 }
