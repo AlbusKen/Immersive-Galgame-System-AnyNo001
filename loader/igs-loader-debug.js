@@ -5,7 +5,24 @@
     const PINNED_REF = '';
     const DEFAULT_REF = 'main';
     const MAIN_BRANCH_URL = `https://api.github.com/repos/${REPOSITORY}/branches/main`;
+    const MAINLAND_CDN_HOSTS = [
+        'cdn.jsdmirror.com',
+        'jsd.onmicrosoft.cn',
+        'fastly.jsdelivr.net',
+        'gcore.jsdelivr.net',
+        'testingcf.jsdelivr.net',
+        'quantil.jsdelivr.net',
+        'cdn.jsdelivr.net',
+    ];
+    const MAINLAND_RAW_PROXIES = [
+        'https://ghproxy.vip/',
+        'https://gh.dpik.top/',
+        'https://gh.qninq.cn/',
+        'https://gh-proxy.com/',
+        'https://edgeone.gh-proxy.com/',
+    ];
     const LATEST_REF_CACHE_KEY = 'igs:loader:latest-ref';
+    const MIRROR_HOST_CACHE_KEY = 'igs:loader:last-good-mirror';
     const LATEST_REF_TTL_MS = 60 * 60 * 1000;
     const INSTANCE_KEY = '__IGS_AUTO_UPDATE_LOADER_DEBUG__';
     const QR_BINDING_KEY = '__IGS_QR_ENTRY_BINDING__';
@@ -101,7 +118,8 @@
         let lastError = null;
 
         for (const attempt of attempts) {
-            const cssBase = attempt.fetched ? `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${attempt.ref}` : attempt.base;
+            const cssHost = attempt.host || readCachedMirrorHost() || MAINLAND_CDN_HOSTS[0];
+            const cssBase = attempt.fetched ? `https://${cssHost}/gh/${REPOSITORY}@${attempt.ref}` : attempt.base;
             const cssUrl = withCacheBust(`${cssBase}/app/dist/igs.bundle.css`, attempt);
             for (const bundleFile of bundleFiles) {
                 const scriptUrl = withCacheBust(`${attempt.base}/app/dist/${bundleFile}`, attempt);
@@ -109,7 +127,7 @@
                     const probe = await probeBundleUrl(scriptUrl);
                     if (!probe.ok) {
                         lastError = probe.error || new Error(`remote bundle not available: ${scriptUrl}`);
-                        console.warn('[IGS Loader] 当前地址不可用，尝试同版本备用地址。', attempt.ref, scriptUrl, lastError);
+                        console.warn('[IGS Loader] 当前镜像不可用，自动切换备用镜像。', attempt.ref, scriptUrl, lastError);
                         continue;
                     }
                 }
@@ -117,6 +135,7 @@
                     injectCss(cssUrl);
                     if (attempt.fetched) await injectFetchedScript(scriptUrl, config.version);
                     else await injectScript(scriptUrl, config.version);
+                    if (attempt.host) rememberMirrorHost(attempt.host);
                     if (attempt.ref === config.latestRef && !config.latestFromCache) rememberLatestRef(attempt.ref);
                     root[INSTANCE_KEY] = {
                         repository: REPOSITORY, loadedAt: Date.now(), status: 'ready', reused: false,
@@ -195,30 +214,62 @@
         const ref = explicitRef || latestRef || DEFAULT_REF;
         const version = /^(?:test-v|v)?(\d+\.\d+\.\d+)(?:-test)?$/.exec(ref)?.[1] || '';
         const locked = Boolean(PINNED_REF || version);
-        const defaultBase = `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${ref}`;
+        const preferredHost = readCachedMirrorHost() || MAINLAND_CDN_HOSTS[0];
+        const defaultBase = `https://${preferredHost}/gh/${REPOSITORY}@${ref}`;
         const hasCustomBase = !PINNED_REF && Boolean(userConfig.base || root.IGS_LOADER_BASE);
         const base = String(PINNED_REF ? defaultBase : userConfig.base || root.IGS_LOADER_BASE || defaultBase).replace(/\/+$/, '');
         const cacheBust = userConfig.cacheBust === undefined ? ref === 'main' || Boolean(explicitRef && !version) : userConfig.cacheBust !== false;
         return { ref, base, version, locked, cacheBust, hasCustomBase, latestRef, latestFromCache: latest.fromCache };
     }
 
+    function readCachedMirrorHost() {
+        try {
+            const h = String(root.localStorage.getItem(MIRROR_HOST_CACHE_KEY) || '').trim().toLowerCase();
+            return MAINLAND_CDN_HOSTS.includes(h) ? h : '';
+        } catch (error) {
+            return '';
+        }
+    }
+
+    function rememberMirrorHost(host) {
+        const clean = String(host || '').trim().toLowerCase();
+        if (!clean || !MAINLAND_CDN_HOSTS.includes(clean)) return;
+        try { root.localStorage.setItem(MIRROR_HOST_CACHE_KEY, clean); } catch (error) { /* ignore */ }
+    }
+
     function buildLoadAttempts(config) {
-        const attempts = [
-            {
-                ref: config.ref,
-                base: config.base,
-                cacheBust: config.cacheBust,
-            },
-        ];
-        if (!config.hasCustomBase) {
+        if (config.hasCustomBase) {
+            return [{ ref: config.ref, base: config.base, cacheBust: config.cacheBust }];
+        }
+        const orderedHosts = [];
+        const cached = readCachedMirrorHost();
+        if (cached) orderedHosts.push(cached);
+        for (const host of MAINLAND_CDN_HOSTS) {
+            if (!orderedHosts.includes(host)) orderedHosts.push(host);
+        }
+        const attempts = orderedHosts.map((host) => ({
+            ref: config.ref,
+            host,
+            base: `https://${host}/gh/${REPOSITORY}@${config.ref}`,
+            cacheBust: config.cacheBust,
+        }));
+        const rawBase = `https://raw.githubusercontent.com/${REPOSITORY}/${config.ref}`;
+        for (const prefix of MAINLAND_RAW_PROXIES) {
             attempts.push({
                 ref: config.ref,
-                base: `https://raw.githubusercontent.com/${REPOSITORY}/${config.ref}`,
+                base: `${prefix}${rawBase}`,
                 cacheBust: config.cacheBust,
                 fetched: true,
                 fallbackOf: config.ref,
             });
         }
+        attempts.push({
+            ref: config.ref,
+            base: rawBase,
+            cacheBust: config.cacheBust,
+            fetched: true,
+            fallbackOf: config.ref,
+        });
         return dedupeAttempts(attempts);
     }
 

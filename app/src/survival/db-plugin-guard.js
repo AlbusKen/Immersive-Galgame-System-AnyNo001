@@ -4,7 +4,7 @@ import { buildGithubRepoMirrorUrls } from './cdn-mirrors.js';
 
 export const REQUIRED_DB_PLUGIN_VERSION = '2.2.2';
 export const BOUND_DB_PLUGIN_UPSTREAM_URL = 'https://github.com/AlbusKen/shujuku';
-export const BOUND_DB_PLUGIN_REPO_URL = 'https://gh-proxy.com/https://github.com/AlbusKen/shujuku';
+export const BOUND_DB_PLUGIN_REPO_URL = 'https://ghproxy.vip/https://github.com/AlbusKen/shujuku';
 export const BOUND_DB_PLUGIN_MIRROR_URLS = Object.freeze(buildGithubRepoMirrorUrls(BOUND_DB_PLUGIN_UPSTREAM_URL));
 export const BOUND_DB_PLUGIN_FOLDER = 'shujuku';
 export const BOUND_DB_PLUGIN_DISPLAY_NAME = '龙血玄黄·数据库';

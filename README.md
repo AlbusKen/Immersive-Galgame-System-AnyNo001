@@ -22,7 +22,7 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ## 当前状态
 
-当前版本：`0.41.95`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
+当前版本：`0.41.96`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
 
 ### 未发布 / 版本不详
 
@@ -67,6 +67,10 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 0.41.x
 
+- `0.41.96`（`zl/ext-release` 生存版与主线 IGS 加载器全量大陆镜像升级）：
+  - 数据库自动拉取守卫与共享镜像池（`db-plugin-guard.js` / `cdn-mirrors.js`）：替换为大陆直连实测 HTTP 200 的 Git 克隆镜像优先序列（`ghproxy.vip` / `gh.dpik.top` / `gh.qninq.cn` / `gh.nxnow.top` / `gh.catmak.name` / `gh-proxy.com` / `edgeone.gh-proxy.com` / `github.com` 兜底），自动按序重试切换。
+  - 全量 IGS 加载器与 Live2D 运行库（`loader/igs-loader.js` / `igs-loader.json` / `igs-loader-debug.js` / `igs-survival-loader.js` / `live2d-config.js` / `live2d-frame.js`）：统一接入 7 个大陆优选 jsDelivr 镜像（`cdn.jsdmirror.com` / `jsd.onmicrosoft.cn` / `fastly` / `gcore` / `testingcf` / `quantil` / `cdn.jsdelivr.net`）+ 7 个大陆 GitHub Raw 代理兜底；生存版 loader 在切换到备用镜像时同步重写 CSS 内字体镜像域名，确保样式与字体同步切换。
+  - 验证：`loader-version.test.js`、`survival-welcome.test.js`、`survival-r5-regressions.test.js`、`survival-combat-*.test.js`、`survival-bg-cache.test.js` 全绿；完成 `build`、`build:loader --release v0.41.96`、`pack-survival-release.js`、CDN 推送校验及《末日求生卡》重新打包部署。
 - `0.41.95`（`zl/ext-release` 生存版第十四次发布：第七/八轮从零实测全量收尾 + 独立游戏质感开局页与数据库自动守卫）：
   - 独立游戏风开局页、多大陆镜像自动重试切换与数据库组件自动守卫（`welcome-panel.js` / `db-plugin-guard.js` / `cdn-mirrors.js` / `igs-survival-loader.js` / `survival-bg-cache.js` / `combat-enemy-atlas.js` / `scene-audio.js` / `stats-template-link.js`）：重构全幅动态视差+飘雪余烬粒子开局主菜单，启动自动检测并按需拉取最新数据库插件（停用旧版并引导刷新），内置数据库 API 预设引导（含 12 秒连通测试超时中断保护，杜绝挂起卡死）与难度三档动态可见倍率说明行；全链路切换至大陆优选多镜像池（`cdn.jsdmirror.com` / `jsd.onmicrosoft.cn` / `fastly` / `gcore` / `testingcf` / `quantil` / `cdn.jsdelivr.net` + `gh-proxy` / `edgeone.gh-proxy` 兜底），支持记忆最近可用节点、超时自动重试切换、数据库拉取多镜像自动切换及图片/样式错误自动切镜像兜底。
   - 沉浸探索、时钟与跨存档隔离修复（`realtime-clock-engine.js` / `bootstrap-survival.js` / `camp-panel.js` / `exploration-status-pill.js`）：修复主角带队沉浸探索出发瞬间时钟倒退与在建进度清零（停表期间保留冻结态在建任务并标注「亲征暂停」）；修复首日建营误弹离线补跑横幅；修正沉浸探索正面撤离被误判为「紧急撤回（士气-3）」并统一返营切回弹窗流；切至新建空白聊天或零层未启用时自动清零 `pendingCount`，杜绝跨存档串显待同步计数。

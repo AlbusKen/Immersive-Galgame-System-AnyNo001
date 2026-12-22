@@ -1,6 +1,6 @@
 {
   "name": "igs-app",
-  "version": "0.41.95",
+  "version": "0.41.96",
   "private": true,
   "type": "module",
   "scripts": {

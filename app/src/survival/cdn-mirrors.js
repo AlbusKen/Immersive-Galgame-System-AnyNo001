@@ -11,11 +11,13 @@ export const MAINLAND_JSD_MIRROR_HOSTS = Object.freeze([
 ]);
 
 export const MAINLAND_GH_PROXY_PREFIXES = Object.freeze([
+    'https://ghproxy.vip/',
+    'https://gh.dpik.top/',
+    'https://gh.qninq.cn/',
+    'https://gh.nxnow.top/',
+    'https://gh.catmak.name/',
     'https://gh-proxy.com/',
     'https://edgeone.gh-proxy.com/',
-    'https://gh-proxy.org/',
-    'https://hk.gh-proxy.com/',
-    'https://ghproxy.net/',
 ]);
 
 export const MIRROR_CACHE_KEY = 'igs:survival:last-good-mirror';

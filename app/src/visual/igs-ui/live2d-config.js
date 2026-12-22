@@ -3,7 +3,7 @@ import { resolveCharacterKey } from '../../scene/scene-directives.js';
 // 独立按角色卡隔离；不修改上游图包/桥接设置 schema。
 export const LIVE2D_STORAGE_KEY = 'igs:live2d:v1:';
 export const LIVE2D_RUNTIME = Object.freeze({
-    core2: 'https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js',
+    core2: 'https://cdn.jsdmirror.com/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js',
     core4: 'https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js',
 });
 export function live2dUrl(value) {

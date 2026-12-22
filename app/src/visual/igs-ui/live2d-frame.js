@@ -7,10 +7,26 @@ function live2dFrameMain(channel) {
     const objectUrls = [];
     const releaseUrls = () => { for (const url of objectUrls) URL.revokeObjectURL(url); objectUrls.length = 0; };
     const report = (type, extra = {}) => parent.postMessage({ channel, type, ...extra }, '*');
-    const script = (src) => new Promise((resolve, reject) => {
+    const MIRROR_HOSTS = ['cdn.jsdmirror.com', 'jsd.onmicrosoft.cn', 'fastly.jsdelivr.net', 'gcore.jsdelivr.net', 'testingcf.jsdelivr.net', 'quantil.jsdelivr.net', 'cdn.jsdelivr.net'];
+    const loadOneScript = (src) => new Promise((resolve, reject) => {
         const el = document.createElement('script'); el.src = src;
-        el.onload = resolve; el.onerror = () => reject(new Error('运行库加载失败：' + src)); document.head.append(el);
+        el.onload = resolve; el.onerror = () => { el.remove(); reject(new Error('运行库加载失败：' + src)); }; document.head.append(el);
     });
+    const script = async (src) => {
+        let candidates = [src];
+        try {
+            const u = new URL(src);
+            if (MIRROR_HOSTS.includes(u.hostname.toLowerCase())) {
+                candidates = MIRROR_HOSTS.map((h) => { const n = new URL(u.href); n.hostname = h; return n.href; });
+                if (!candidates.includes(src)) candidates.unshift(src);
+            }
+        } catch {}
+        let lastErr = null;
+        for (const url of candidates) {
+            try { await loadOneScript(url); return; } catch (e) { lastErr = e; }
+        }
+        throw lastErr || new Error('运行库加载失败：' + src);
+    };
     function layout() {
         if (!model || !state) return;
         const box = state.layout || {};
@@ -109,11 +125,11 @@ function live2dFrameMain(channel) {
         const cubism4 = Boolean(definition.FileReferences?.Moc);
         if (!cubism4 && !definition.model) throw new Error('不是 model.json / model3.json / buildData.asset 模型清单');
         if (destroyed) return;
-        await script('https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js');
+        await script('https://cdn.jsdmirror.com/npm/pixi.js@6.5.10/dist/browser/pixi.min.js');
         if (destroyed) return;
         await script(cubism4 ? input.runtime.core4 : input.runtime.core2);
         if (destroyed) return;
-        await script('https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/' + (cubism4 ? 'cubism4' : 'cubism2') + '.min.js');
+        await script('https://cdn.jsdmirror.com/npm/pixi-live2d-display@0.4.0/dist/' + (cubism4 ? 'cubism4' : 'cubism2') + '.min.js');
         if (destroyed) return;
         app = new PIXI.Application({ resizeTo: window, backgroundAlpha: 0, antialias: true, resolution: Math.min(devicePixelRatio || 1, 2), autoDensity: true, autoStart: false });
         document.body.append(app.view);

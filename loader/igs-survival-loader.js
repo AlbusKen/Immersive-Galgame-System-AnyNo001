@@ -3,7 +3,7 @@
     'use strict';
 
     const RUNTIME_REPO = 'AlbusKen/igs-survival-runtime';
-    const RUNTIME_REF = 'c98566d42d8dcc91b693bbbf7f82fb3895d5a241';
+    const RUNTIME_REF = '4bfae78361ed586161057f3b9cf4cbc7eba650b0';
     const JSD_MIRROR_HOSTS = [
         'cdn.jsdmirror.com',
         'jsd.onmicrosoft.cn',
@@ -14,10 +14,13 @@
         'cdn.jsdelivr.net',
     ];
     const RAW_PROXY_PREFIXES = [
+        'https://ghproxy.vip/',
+        'https://gh.dpik.top/',
+        'https://gh.qninq.cn/',
+        'https://gh.nxnow.top/',
+        'https://gh.catmak.name/',
         'https://gh-proxy.com/',
         'https://edgeone.gh-proxy.com/',
-        'https://gh-proxy.org/',
-        'https://hk.gh-proxy.com/',
     ];
     const INSTANCE_KEY = '__IGS_SURVIVAL_LOADER__';
     const MIRROR_CACHE_KEY = 'igs:survival:last-good-mirror';
@@ -225,7 +228,25 @@
                 if (candidate.host) {
                     rememberMirrorHost(candidate.host);
                     const cssFromWinner = `${candidate.base}/igs-survival.bundle.css`;
-                    injectCssWithFallback([cssFromWinner, ...cssCandidates.filter((u) => u !== cssFromWinner)]);
+                    if (candidate.host !== 'cdn.jsdmirror.com') {
+                        try {
+                            const cssText = await fetchTextWithTimeout(cssFromWinner, ATTEMPT_TIMEOUT_MS);
+                            const rewritten = cssText.replace(/https:\/\/cdn\.jsdmirror\.com\/gh\//g, `https://${candidate.host}/gh/`);
+                            let styleEl = doc.getElementById(`${CSS_ID}-inline`);
+                            if (!styleEl) {
+                                styleEl = doc.createElement('style');
+                                styleEl.id = `${CSS_ID}-inline`;
+                                doc.head.appendChild(styleEl);
+                            }
+                            styleEl.textContent = rewritten;
+                            const oldLink = doc.getElementById(CSS_ID);
+                            if (oldLink) oldLink.remove();
+                        } catch {
+                            injectCssWithFallback([cssFromWinner, ...cssCandidates.filter((u) => u !== cssFromWinner)]);
+                        }
+                    } else {
+                        injectCssWithFallback([cssFromWinner, ...cssCandidates.filter((u) => u !== cssFromWinner)]);
+                    }
                 }
                 if (!root.IGS && mod && typeof mod.bootstrapSurvivalIGS === 'function') {
                     mod.bootstrapSurvivalIGS({ global: root });

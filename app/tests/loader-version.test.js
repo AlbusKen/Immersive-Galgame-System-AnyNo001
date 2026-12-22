@@ -13,7 +13,7 @@ const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.met
 const ref = `v${version}`;
 const fixedContent = source.replace("const PINNED_REF = '';", `const PINNED_REF = ${JSON.stringify(ref)};`);
 const autoContent = JSON.parse(fs.readFileSync(new URL('../../loader/igs-loader.json', import.meta.url), 'utf8')).content;
-const base = `https://cdn.jsdelivr.net/gh/Anyno001/Immersive-Galgame-System-AnyNo001@${ref}`;
+const base = `https://cdn.jsdmirror.com/gh/Anyno001/Immersive-Galgame-System-AnyNo001@${ref}`;
 const instanceKey = '__IGS_AUTO_UPDATE_LOADER__';
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
 

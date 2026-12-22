@@ -373,6 +373,6 @@ test('db-plugin-guard: 首选大陆镜像失败时自动切换备用镜像重试
     assert.equal(res.needsReload, true);
     assert.equal(triedUrls.length, 2, '首选镜像 502 后应自动切换第二个镜像重试');
     assert.notEqual(triedUrls[0], triedUrls[1]);
-    assert.ok(triedUrls[0].startsWith('https://gh-proxy.com/'));
-    assert.ok(triedUrls[1].startsWith('https://edgeone.gh-proxy.com/'));
+    assert.ok(triedUrls[0].startsWith('https://ghproxy.vip/'));
+    assert.ok(triedUrls[1].startsWith('https://gh.dpik.top/'));
 });
