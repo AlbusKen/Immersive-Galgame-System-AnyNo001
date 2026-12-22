@@ -421,7 +421,7 @@ export function createCombatPanelController(doc, options = {}) {
         if (view.battle) view.battle.items = view.battle.items.map((i) => { const imageUrl = itemArtFor(i.name); return imageUrl ? { ...i, imageUrl } : i; });
         if (view.battle && (swaps.size || entering.size)) swapView(view.battle, cur.battle);
         if (view.battle && held.size) shownHeld(view.battle);
-        if (cur.status === 'ended' && cur.battle) view.end = endView(cur.battle, cur.events, { challenge: mechanic || challenge, summary: cur.challengeSummary });
+        if (cur.status === 'ended' && cur.battle) view.end = endView(cur.battle, cur.events, { challenge: mechanic || challenge, summary: cur.challengeSummary, survival: Boolean(cur.survivalMode) });
         if (settling) view.settling = true;
         // 演出速度只在二倍速时写进视图：原速时视图形状不变。
         if (fxSpeed > 1) view.fxSpeed = fxSpeed;
@@ -601,6 +601,16 @@ export function createCombatPanelController(doc, options = {}) {
             if (!CLICKABLE_DISABLED_ACTS.has(actName)) {
                 el.disabled = true;
                 el.setAttribute?.('tabindex', '-1');
+            }
+        }
+        const endTurnBtn = body.querySelector?.('[data-combat-act="end-turn"]');
+        if (endTurnBtn) {
+            endTurnBtn.classList?.add('is-end-turn-btn');
+            if (!endTurnBtn.querySelector?.('.igs-combat-btn-txt') && typeof doc.createElement === 'function') {
+                const labelEl = doc.createElement('span');
+                labelEl.className = 'igs-combat-btn-txt';
+                labelEl.textContent = '结束回合';
+                endTurnBtn.appendChild(labelEl);
             }
         }
         const escBtn = body.querySelector?.('[data-combat-act="escape"]');

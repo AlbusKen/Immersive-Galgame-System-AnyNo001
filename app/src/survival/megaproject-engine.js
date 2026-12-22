@@ -711,6 +711,14 @@ export function settleMegaprojectDaily(state, config = null, ctx = {}) {
             cleared: false,
         };
         mp.triggeredCrises.push(triggeredCrisis);
+        const MEGA_CRISIS_KIND_LABEL = {
+            raid: '敌袭冲击',
+            siege: '围城总攻',
+            weather: '极端天灾',
+            sabotage: '内部破坏',
+            power: '电网过载',
+            collapse: '结构险情',
+        };
         appendChronicleEntry(state, {
             id: `chr_mega_crisis_${stageDef.crisis.id}_d${day}`,
             kind: 'raid',
@@ -722,7 +730,7 @@ export function settleMegaprojectDaily(state, config = null, ctx = {}) {
             participants: [],
             location: state.camp?.name || '据点',
             outcome: 'crisis_triggered',
-            tags: ['奇迹工程', '终局危机', stageDef.crisis.kind],
+            tags: ['奇迹工程', '终局危机', MEGA_CRISIS_KIND_LABEL[stageDef.crisis.kind] || stageDef.crisis.kind],
         });
     }
 

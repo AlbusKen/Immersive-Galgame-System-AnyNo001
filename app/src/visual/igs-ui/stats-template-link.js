@@ -9,12 +9,23 @@ export function statsTemplateUrl(base = import.meta.url) {
     return new URL(`./templates/${encodeURIComponent(STATS_TEMPLATE_FILE)}`, base).href;
 }
 
-// 与战斗敌人图集同一套取法：先取随 bundle 发布的副本，再退回 jsDelivr、GitHub raw（跟随 main，提示词修订即时生效）。
+// 与战斗敌人图集同一套取法：先取随 bundle 发布的副本，再依次尝试多大陆 jsDelivr 镜像、代理 raw 与官方 raw。
 export function statsTemplateSources(ref = TEMPLATE_REF) {
     const file = `app/dist/templates/${encodeURIComponent(STATS_TEMPLATE_FILE)}`;
     let bundled = '';
     try { bundled = statsTemplateUrl(); } catch { bundled = ''; }
-    const list = [bundled, `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${ref}/${file}`, `https://raw.githubusercontent.com/${REPOSITORY}/${ref}/${file}`];
+    const list = [
+        bundled,
+        `https://cdn.jsdmirror.com/gh/${REPOSITORY}@${ref}/${file}`,
+        `https://jsd.onmicrosoft.cn/gh/${REPOSITORY}@${ref}/${file}`,
+        `https://fastly.jsdelivr.net/gh/${REPOSITORY}@${ref}/${file}`,
+        `https://gcore.jsdelivr.net/gh/${REPOSITORY}@${ref}/${file}`,
+        `https://testingcf.jsdelivr.net/gh/${REPOSITORY}@${ref}/${file}`,
+        `https://quantil.jsdelivr.net/gh/${REPOSITORY}@${ref}/${file}`,
+        `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${ref}/${file}`,
+        `https://gh-proxy.com/https://raw.githubusercontent.com/${REPOSITORY}/${ref}/${file}`,
+        `https://raw.githubusercontent.com/${REPOSITORY}/${ref}/${file}`,
+    ];
     return [...new Set(list.filter(Boolean))];
 }
 

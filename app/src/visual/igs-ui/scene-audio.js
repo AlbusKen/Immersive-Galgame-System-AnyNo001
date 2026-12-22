@@ -109,7 +109,7 @@ const BGM_TONE_SHAPES = Object.freeze({
 });
 // 接进总线的前提是能跨域读取，否则整首无声：同源、data / blob，以及带 CORS 头的 jsDelivr（默认曲包从这里加载）。
 // 认错了也不怕：加载报错时这首退回独立 HTMLAudio（corsBlocked 记住，之后直接走老路）。
-const BGM_CORS_HOSTS = Object.freeze(['cdn.jsdelivr.net', 'fastly.jsdelivr.net', 'gcore.jsdelivr.net', 'testingcf.jsdelivr.net']);
+const BGM_CORS_HOSTS = Object.freeze(['cdn.jsdmirror.com', 'jsd.onmicrosoft.cn', 'fastly.jsdelivr.net', 'gcore.jsdelivr.net', 'testingcf.jsdelivr.net', 'quantil.jsdelivr.net', 'cdn.jsdelivr.net']);
 const corsBlocked = new Set();
 
 // 默认曲目包目前 80 首；留足自行添加曲目和后续扩充的余量。

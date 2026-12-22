@@ -1307,6 +1307,22 @@ export function createSurvivalIgsHud({
         if (toolbarSlot.innerHTML !== html) toolbarSlot.innerHTML = html;
     }
 
+    function syncCustomCampLocationLabel(ov, auth, unlocked) {
+        if (!ov) return;
+        const labelEl = ov.querySelector?.('#igs-status-hud .igs-hud-location-label');
+        if (!labelEl) return;
+        const curText = String(labelEl.textContent || '');
+        if (!curText) return;
+        let nextText = curText.replace(/旧砖窖/g, '旧砖窑');
+        const customCampName = unlocked ? String(auth?.camp?.name || '').trim() : '';
+        if (customCampName) {
+            nextText = nextText.replace(/旧砖窑(?:避难所|营地|高地)?|灰烬避难所/g, customCampName);
+        }
+        if (nextText !== curText) {
+            labelEl.textContent = nextText;
+        }
+    }
+
     function render() {
         if (destroyed || isRendering) return;
         isRendering = true;
@@ -1320,6 +1336,7 @@ export function createSurvivalIgsHud({
             if (ov) {
                 applyFallbackStageBackground(auth, unlock.unlocked, slotName);
                 syncNativeToolbarSlot(ov);
+                syncCustomCampLocationLabel(ov, auth, unlock.unlocked);
             } else {
                 wantToolbarSlot = false;
                 removeToolbarSlot();
@@ -1339,7 +1356,10 @@ export function createSurvivalIgsHud({
             const readerSubModalOpen = Boolean(
                 doc()?.getElementById?.('igs-record-panel')
                 || doc()?.getElementById?.('igs-combat-deck-panel')
-                || doc()?.getElementById?.('igs-toc-panel'),
+                || doc()?.getElementById?.('igs-toc-panel')
+                || ov?.classList?.contains?.('igs-turn-index-open')
+                || ov?.classList?.contains?.('igs-record-screen-open')
+                || doc()?.querySelector?.('.igs-turn-index-open, .igs-record-screen-open'),
             );
             const subModalOpen = Boolean(
                 readerSubModalOpen
@@ -1552,8 +1572,16 @@ export function createSurvivalIgsHud({
                   <input type="text" data-sh-est="terrain" value="${escapeHtml(defaultTerrainNote)}" maxlength="120" placeholder="如：河岸浅滩 / 荒废农田 / 旧变电站 / 废弃厂区 / 旧国道关口 / 残垣堡垒" />
                 </label>
                 <div class="igs-sh-tp-hints">
-                  ${['河岸浅滩与防洪堤', '荒废农田谷地', '旧变电站配电房', '废弃厂区与钢架堆场', '旧国道关口高架桥', '残垣旧哨站堡垒', '废弃砖窑与浅井'].map((hint) => `
-                    <button type="button" class="igs-sh-tp-hint-chip" data-sh-action="pick-terrain-hint" data-terrain-hint="${escapeHtml(hint)}">${escapeHtml(hint.slice(0, 6))}</button>
+                  ${[
+                      { label: '河岸浅滩', hint: '河岸浅滩与防洪堤' },
+                      { label: '荒废农田', hint: '荒废农田谷地' },
+                      { label: '旧变电站', hint: '旧变电站配电房' },
+                      { label: '废弃厂区', hint: '废弃厂区与钢架堆场' },
+                      { label: '旧国道关口', hint: '旧国道关口高架桥' },
+                      { label: '残垣哨站', hint: '残垣旧哨站堡垒' },
+                      { label: '废弃砖窑', hint: '废弃砖窑与浅井' },
+                  ].map(({ label, hint }) => `
+                    <button type="button" class="igs-sh-tp-hint-chip" data-sh-action="pick-terrain-hint" data-terrain-hint="${escapeHtml(hint)}" title="${escapeHtml(hint)}">${escapeHtml(label)}</button>
                   `).join('')}
                 </div>
                 <div class="igs-sh-terrain-preview" data-sh-est-preview="1" data-terrain-id="${escapeHtml(previewTerrain.terrainId)}">
@@ -1972,7 +2000,20 @@ export function createSurvivalIgsHud({
             const nowSubModal = Boolean(
                 d.getElementById('igs-record-panel')
                 || d.getElementById('igs-combat-deck-panel')
-                || d.getElementById('igs-toc-panel'),
+                || d.getElementById('igs-toc-panel')
+                || activeOv?.classList?.contains?.('igs-turn-index-open')
+                || activeOv?.classList?.contains?.('igs-record-screen-open')
+                || d.querySelector?.('.igs-turn-index-open, .igs-record-screen-open'),
+            );
+            const locLabelText = activeOv?.querySelector?.('#igs-status-hud .igs-hud-location-label')?.textContent || '';
+            const authForLoc = lastView?.preview || lastView?.authoritative || null;
+            const unlockedForLoc = Boolean(authForLoc && getCampUnlockStatus(authForLoc).unlocked);
+            const customCampForLoc = unlockedForLoc ? String(authForLoc?.camp?.name || '').trim() : '';
+            const needsLocRewrite = Boolean(
+                locLabelText && (
+                    /旧砖窖/.test(locLabelText)
+                    || (customCampForLoc && /(?:旧砖窑(?:避难所|营地|高地)?|灰烬避难所)/.test(locLabelText))
+                ),
             );
             if (nowOv !== overlayTracked || nowEmbedded !== overlayEmbeddedTracked) {
                 overlayTracked = nowOv;
@@ -1980,7 +2021,7 @@ export function createSurvivalIgsHud({
                 subModalTracked = nowSubModal;
                 if (nowOv) void refresh();
                 else render();
-            } else if (nowSubModal !== subModalTracked) {
+            } else if (nowSubModal !== subModalTracked || needsLocRewrite) {
                 subModalTracked = nowSubModal;
                 render();
             } else if (

@@ -1084,6 +1084,7 @@ export function createSurvivalCombatSession(config = {}) {
     let current = {
         status: 'lobby',
         kind: 'combat',
+        survivalMode: true,
         theme: 'urban',
         combatId: built.combatId,
         reportId: built.reportId,
@@ -1206,7 +1207,7 @@ export function createSurvivalCombatSession(config = {}) {
             const unit = battleState?.units?.[unitId];
             if (!unit) continue;
             const lostRatio = unit.maxHp > 0 ? (unit.maxHp - Math.max(0, unit.hp)) / unit.maxHp : 0;
-            if (!unit.alive || lostRatio >= 0.45) {
+            if (!unit.alive || lostRatio >= 0.25) {
                 wounds.push({
                     survivorId: survId,
                     label: !unit.alive ? '重伤倒地' : (lostRatio >= 0.65 ? '重度战伤' : '轻度负伤'),
@@ -1381,7 +1382,13 @@ export function createSurvivalCombatSession(config = {}) {
                 turn: current.battle.turn,
                 allies: Object.values(current.battle.units)
                     .filter((u) => u.side === 'ally')
-                    .map((u) => ({ name: u.name, hp: u.hp, maxHp: u.maxHp, injury: injuryLevel(u) })),
+                    .map((u) => {
+                        const lostRatio = u.maxHp > 0 ? (u.maxHp - Math.max(0, u.hp)) / u.maxHp : 0;
+                        const alignedInjury = !u.alive
+                            ? '倒下'
+                            : (lostRatio >= 0.65 ? '重创' : (lostRatio >= 0.25 ? '轻伤' : (lostRatio > 0 ? '微创' : '无伤')));
+                        return { name: u.name, hp: u.hp, maxHp: u.maxHp, injury: alignedInjury };
+                    }),
                 loot: resolvedLoot,
                 purgedCard: resolvedPurgeCard,
                 upgradedCard: resolvedUpgradeCard,

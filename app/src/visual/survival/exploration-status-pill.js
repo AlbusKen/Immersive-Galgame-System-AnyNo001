@@ -146,14 +146,17 @@ export function createExplorationStatusPill({
         if (!snap || snap.ok !== true) {
             const isDisabled = Boolean(snap && snap.modeDisabled);
             const isWaiting = !snap || snap.state === 'waiting';
+            // 切至新空白聊天或零层未启用时清空上局残留的待同步计数，杜绝跨存档串显
+            pendingCount = 0;
+            lastScopeKey = '';
             state = {
                 phase: isWaiting ? 'idle' : 'attention',
                 label: isDisabled ? '零层未启用' : (isWaiting ? '连接零层…' : '零层读取异常'),
-                subLabel: pendingCount > 0 ? `${pendingCount} 项待同步` : '',
+                subLabel: '',
                 turnCount: 0,
                 headTurnId: null,
                 status: snap?.status || snap?.state || 'waiting',
-                pendingCount,
+                pendingCount: 0,
                 unread: false,
             };
             renderDom();
@@ -255,6 +258,8 @@ export function createExplorationStatusPill({
                     pendingCount = Number(summary.count) || 0;
                 }
             } catch { /* ignore */ }
+        } else {
+            pendingCount = 0;
         }
         if (!destroyed) recompute(snap);
     }

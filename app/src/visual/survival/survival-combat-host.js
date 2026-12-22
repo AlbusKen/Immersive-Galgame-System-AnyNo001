@@ -116,18 +116,19 @@ const HOST_WRAPPER_CSS = `
 #${SURVIVAL_COMBAT_HOST_ID} .igs-combat-side.is-enemy {
   margin-top: 8px;
 }
-#${SURVIVAL_COMBAT_HOST_ID} .igs-combat-hand {
+#${SURVIVAL_COMBAT_HOST_ID} #igs-combat-panel .igs-combat-hand {
   position: relative;
+  padding-bottom: 26px;
 }
-#${SURVIVAL_COMBAT_HOST_ID} .igs-combat-hand::after {
+#${SURVIVAL_COMBAT_HOST_ID} #igs-combat-panel .igs-combat-hand::after {
   content: '点击或拖曳卡牌施放 · 选定目标即生效';
   position: absolute;
   left: 50%;
-  bottom: 2px;
+  bottom: 3px;
   transform: translateX(-50%);
   font-size: 11px;
   letter-spacing: 0.08em;
-  color: rgba(214, 224, 238, 0.56);
+  color: rgba(214, 224, 238, 0.62);
   pointer-events: none;
   white-space: nowrap;
 }

@@ -318,6 +318,13 @@ export function rollRecipe(kit, {
                 });
                 if (genderPool.length > 0) eligibleParts = genderPool;
             }
+            const appAgeText = String(appearanceText || '');
+            const isExplicitYoungOrThirties = /(?:十[六七八九]|二十[一二三四五六七八九]?|三十[一二三四五六七八九]?|[123]\d)\s*岁|青年|小伙|姑娘|少女|年轻/.test(appAgeText);
+            const isExplicitElder = /(?:五十|六十|七十|[567]\d)\s*岁|老人|老伯|老妪|老年|年长|花甲|苍老|银发|白发/.test(appAgeText);
+            if (isExplicitYoungOrThirties && !isExplicitElder) {
+                const nonElderPool = eligibleParts.filter((p) => p.id !== 'masc_older' && p.id !== 'fem_elder' && !(p.tags || []).includes('older') && !(p.tags || []).includes('elder'));
+                if (nonElderPool.length > 0) eligibleParts = nonElderPool;
+            }
         } else if (layer.id === 'hair' && picks.base) {
             const basePartObj = layerMap.get('base')?.parts?.find((p) => p.id === picks.base) || null;
             const baseGender = basePartObj?.meta?.gender || BASE_TEMPLATE_META[picks.base]?.gender || '';
@@ -391,11 +398,18 @@ export function rollRecipe(kit, {
         if (layer.hiddenInUi) continue;
         const colors = kit.palettes?.[pKey] || [];
         if (colors.length > 0) {
-            if (layer.id === 'hair' && (picks.base === 'masc_older' || /(银发|白发|花白|老人|老陶)/.test(String(appearanceText || '')))) {
+            const appStr = String(appearanceText || '');
+            const wantsSilverHair = /(银发|白发|花白|灰发|霜发|老人|老陶)/.test(appStr);
+            const isElderBase = picks.base === 'masc_older' || picks.base === 'fem_elder';
+            if (layer.id === 'hair' && (isElderBase || wantsSilverHair)) {
                 palette[layer.id] = '#7f8389';
             } else {
-                const idx = Math.floor(rand() * colors.length) % colors.length;
-                palette[layer.id] = colors[idx];
+                const pool = layer.id === 'hair'
+                    ? colors.filter((c) => String(c || '').toLowerCase() !== '#7f8389')
+                    : colors;
+                const finalPool = pool.length > 0 ? pool : colors;
+                const idx = Math.floor(rand() * finalPool.length) % finalPool.length;
+                palette[layer.id] = finalPool[idx];
             }
         }
     }

@@ -687,6 +687,15 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     const advLabel = readiness.advantageMode === 'advantage'
         ? '布防克制周全'
         : (readiness.advantageMode === 'disadvantage' ? '仓促迎击' : '正面抗衡');
+    const ARCHETYPE_TAG_LABEL = {
+        raider_ambush: '掠夺突袭',
+        zombie_horde: '尸潮压境',
+        mutant_beasts: '畸变兽群',
+        acid_rain: '酸雨侵蚀',
+        deep_freeze: '极寒霜冻',
+        camp_hazard: '营地险情',
+    };
+    const archetypeTag = ARCHETYPE_TAG_LABEL[active.archetype] || active.archetype;
     appendChronicleEntry(state, {
         id: `chr_threat_${active.id}_d${day}`,
         kind: 'event',
@@ -699,7 +708,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         participants: wounds.map((w) => w.name),
         location: camp.name || '据点',
         outcome: checkResult.tier,
-        tags: ['危机结算', active.archetype],
+        tags: ['危机结算', archetypeTag],
     });
 
     return { ok: true, record };

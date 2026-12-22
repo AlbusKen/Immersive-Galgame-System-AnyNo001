@@ -69,6 +69,7 @@ import { createCampPanel } from '../visual/survival/camp-panel.js';
 import { DIALOG_SKIN_WASTELAND_RUST } from '../visual/igs-ui/dialog-theme-wasteland.js';
 import { SURVIVAL_SCENE_NAMES } from '../survival/survival-bg-catalog.js';
 import { createSurvivalBgCache } from '../survival/survival-bg-cache.js';
+import { installRuntimeAssetMirrorFallback } from '../survival/cdn-mirrors.js';
 import { sceneAssetsForContext } from '../scene/asset-scope.js';
 import { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } from '../scene/creature-profile.js';
 import { localImageCacheFor } from '../media/tavern-image-cache.js';
@@ -625,6 +626,7 @@ export function bootstrapIGS(options = {}) {
     const events = options.events || createEventBus();
     const offRecoveryWake = events.on('igs:legacy-settings-updated', () => wakeRecoveringOperations(globalObject));
     const mediaCache = localImageCacheFor(globalObject);
+    const uninstallAssetMirrorFallback = installRuntimeAssetMirrorFallback(globalObject?.document, globalObject);
     const survivalBgCache = options.survivalBgCache || createSurvivalBgCache(globalObject, {
         ...(options.indexedDB !== undefined ? { indexedDB: options.indexedDB } : {}),
     });
@@ -2087,8 +2089,12 @@ export function bootstrapIGS(options = {}) {
                 if (Number(v) > 0) bonusLoot[k] = Number(v);
             }
             const choiceSignal = `${matchedChoice?.label || ''} ${matchedChoice?.desc || ''}`;
+            const hasPositiveMorale = Number(parsedExpEffects?.effects?.morale) > 0;
+            const looksPositiveReturn = /(?:满载|见好就收|安全撤离|安全返|顺利返|平安返|带回)/.test(choiceSignal);
             const isEmergencyRetreat = Object.keys(bonusLoot).length === 0
-                && /(?:撤离|撤回|撤退|放弃|逃离|折返|仓皇|强行突围|狼狈撤)/.test(choiceSignal);
+                && !hasPositiveMorale
+                && !looksPositiveReturn
+                && /(?:撤退|放弃|逃离|仓皇|强行突围|狼狈撤|紧急撤)/.test(choiceSignal);
             const settleOutcome = isEmergencyRetreat ? 'retreated' : 'returned';
             const settlement = await persistImmersiveEventResolution(rec, {
                 summary: matchedChoice?.presetOutcome || (isEmergencyRetreat ? '小队紧急撤回营地。' : '小队完成外围搜寻并安全返营。'),
@@ -2357,8 +2363,16 @@ export function bootstrapIGS(options = {}) {
             storyOutcomeOrdinal: rec.segments.at(-1)?.ordinal,
         };
         survivalIgsHud.setEventStageOverlay(null);
-        app.igsUi.closeReader();
-        presentEventOutcomeModal(outcomeModal);
+        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+        void Promise.resolve(campPanel?.open?.({ primaryMode: true, outcomeModal })).then((openRes) => {
+            if (openRes && openRes.ok !== false && campPanel?.getState?.()?.open) {
+                campPanel.showEventOutcomeModal?.(outcomeModal);
+            } else {
+                presentEventOutcomeModal(outcomeModal);
+            }
+        }).catch(() => {
+            presentEventOutcomeModal(outcomeModal);
+        });
         void campPanel.refresh();
         void expeditionPanel.refresh();
         void survivalIgsHud.refresh();
@@ -5294,6 +5308,7 @@ export function bootstrapIGS(options = {}) {
         close(() => logicalSource.destroy?.());
         close(() => unregisterZeroLayerRuntime(globalObject, zeroLayerRuntime));
         close(() => readerImageService.destroy?.());
+        close(() => uninstallAssetMirrorFallback());
         close(() => survivalBgCache.destroy?.());
         close(() => app.igsUi?.destroy?.());
         close(() => app.magicWandEntry?.destroy?.());

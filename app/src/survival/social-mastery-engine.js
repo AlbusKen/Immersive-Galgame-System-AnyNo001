@@ -1334,6 +1334,11 @@ export function applyCouncilVoteOp(state, op) {
         council.activeIssue = null;
     }
 
+    const COUNCIL_ARCHETYPE_LABEL = {
+        compromise: '折中调和',
+        appease: '安抚让步',
+        decree: '强硬裁定',
+    };
     appendChronicleEntry(state, {
         id: `chr_council_${record.issueId}_d${day}_${council.resolvedHistory.length}`,
         kind: 'event',
@@ -1345,7 +1350,7 @@ export function applyCouncilVoteOp(state, op) {
         participants: [],
         location: camp.name || '据点',
         outcome: choice.archetype,
-        tags: ['营火议事', choice.archetype],
+        tags: ['营火议事', COUNCIL_ARCHETYPE_LABEL[choice.archetype] || choice.archetype],
     });
 
     return {

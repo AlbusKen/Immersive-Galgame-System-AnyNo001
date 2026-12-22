@@ -22,7 +22,7 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ## 当前状态
 
-当前版本：`0.41.94`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
+当前版本：`0.41.95`。下面每条写明是哪个版本引入的，按版本从新到旧排列；完整说明和验证记录见下方「更新日志」。
 
 ### 未发布 / 版本不详
 
@@ -67,6 +67,12 @@ JS-Slash-Runner（酒馆助手）Immersive Galgame System 项目。
 
 ### 0.41.x
 
+- `0.41.95`（`zl/ext-release` 生存版第十四次发布：第七/八轮从零实测全量收尾 + 独立游戏质感开局页与数据库自动守卫）：
+  - 独立游戏风开局页、多大陆镜像自动重试切换与数据库组件自动守卫（`welcome-panel.js` / `db-plugin-guard.js` / `cdn-mirrors.js` / `igs-survival-loader.js` / `survival-bg-cache.js` / `combat-enemy-atlas.js` / `scene-audio.js` / `stats-template-link.js`）：重构全幅动态视差+飘雪余烬粒子开局主菜单，启动自动检测并按需拉取最新数据库插件（停用旧版并引导刷新），内置数据库 API 预设引导（含 12 秒连通测试超时中断保护，杜绝挂起卡死）与难度三档动态可见倍率说明行；全链路切换至大陆优选多镜像池（`cdn.jsdmirror.com` / `jsd.onmicrosoft.cn` / `fastly` / `gcore` / `testingcf` / `quantil` / `cdn.jsdelivr.net` + `gh-proxy` / `edgeone.gh-proxy` 兜底），支持记忆最近可用节点、超时自动重试切换、数据库拉取多镜像自动切换及图片/样式错误自动切镜像兜底。
+  - 沉浸探索、时钟与跨存档隔离修复（`realtime-clock-engine.js` / `bootstrap-survival.js` / `camp-panel.js` / `exploration-status-pill.js`）：修复主角带队沉浸探索出发瞬间时钟倒退与在建进度清零（停表期间保留冻结态在建任务并标注「亲征暂停」）；修复首日建营误弹离线补跑横幅；修正沉浸探索正面撤离被误判为「紧急撤回（士气-3）」并统一返营切回弹窗流；切至新建空白聊天或零层未启用时自动清零 `pendingCount`，杜绝跨存档串显待同步计数。
+  - 战斗口径、视觉对比度与营地交互打磨（`survival-combat-session.js` / `combat-panel.js` / `combat-panel-model.js` / `combat-panel-style.js` / `survival-combat-host.js` / `camp-panel-style.js` / `survival-igs-hud.js` / `protagonist-creator.js`）：统一战斗胜利页与营地成员页伤势阈值（1%–24% 标 `微创`、≥25% 标 `轻伤` 并同步可包扎、≥65% 标 `重创`）；修复 VS 过渡页己方选中名牌浅底对比度、回合结束按钮补充可见文字 `结束回合`、提升手牌底栏提示槽位权重防压字；修复 `1280×900` 底栏右侧操作坞裁切及展开工业物资挤出屏幕、以及 `1015–1082px` 顶栏 4 行挤压；补充 Day 1 `指令` 抽屉空状态引导；VN 顶栏自动覆写自定义据点名并纠错 `窖→窑`、`过往剧情目录` 剥离 `<think>` 消除占位词、序章开目录隐藏 `随身口粮`、移除建营 7 地貌芯片 6 字截断、捏人 4 出身独立简述联动与 `预览战伤` 明确标注。
+  - 立绘年龄/发色与纪要/访客一致性（`kits.js` / `wasteland-v2-manifest.js` / `recipe.js` / `expedition-planner.js` / `camp-events.js` / `camp-chronicles.js` / `tactical-check-engine.js` / `social-mastery-engine.js` / `megaproject-engine.js`）：年轻/三十岁角色禁选老年体与随机银灰发（移动 `敦实` 关键词至 `masc_broad` 并增加 20–39 岁年龄护栏）；`spawnWastelandVisitor` 支持 `roleHint`，流浪技师事件优先匹配技师/电工访客；全量汉化威胁/议会/奇迹危机英文 key 并修正负伤突围纪要文案。
+  - 验证：新增 R8/R9 回归测试，35/35 生存版回归套件全绿；完成第七/八轮从零实机试玩复验与 `npm run build`、`pack-survival-release.js`、推送 `igs-survival-runtime` 与重新打包部署《末日求生卡》。
 - `0.41.94`（`zl/ext-release` 生存版第十三次发布：第六轮从零实测止血——根治跨日崩溃、零层远征回档与沉浸/编队/抽屉体验缺陷）：
   - 零层远征防回档与跨日崩溃止血（`expedition-planner.js` / `replay.js` / `camp-panel.js`）：将 `applyExpeditionDepart` 种子由随提交变化的 `ctx.turnId|expId` 改为稳定 `sessionId|expId`，消除草稿预览与落盘重放间的节点/`combatId`/掉落/访客重摇回档（第六轮真实 108-op 存档复验 5/5 维度比特级一致）；修复黎明简报引用未定义 `getEffectiveBuildingDef` 导致的跨日假死崩溃，改用 `getBuildingDefsMap`；修复 `GAME OVER` 覆层遮挡「翻阅过往剧情」目录。
   - 沉浸探索、外派战斗编队与访客/寒流/袭击修正（`bootstrap-survival.js` / `immersive-segment-runner.js` / `edict-raid-engine.js` / `grid-thermal-engine.js` / `day-settle.js` / `survivor-engine.js` / `camp-chronicles.js`）：补全 `onOpenReader` 在沉浸探险生成中/失败/未建档时的明确提示与启动/重试分支，并在 `advanceWithAction` 对 `segment-ready` 自动补齐 `openSegment` 避免误报 `invalid-phase-for-action`；外派小队代行遇敌时由外派领队主控出战，不再误拉留守主角参战；修复 `spawnWastelandVisitor` 丢弃预设 `picks/gender` 导致 `阿九` 等访客立绘错配；第 7 天寒流同步至天气状态，第 14/28 天脚本袭击补足 2–3 人多敌编队；修复自疗误加好感、原始 ID `lead/w_ajiu` 泄漏与 `小队代行` 误写 `亲征纪要`。

@@ -440,7 +440,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                         label: '魁梧硬汉（34岁 · 方颌宽肩 · 壮硕）',
                         src: SPRITE_ART_ASSETS.baseMascBroad,
                         weight: 9,
-                        keywords: ['魁梧', '宽肩', '肌肉', '方脸', '方颌', '硬汉', '退伍老兵', '壮硕男'],
+                        keywords: ['魁梧', '宽肩', '肌肉', '方脸', '方颌', '硬汉', '退伍老兵', '壮硕男', '敦实', '三十', '三十多岁', '三十二', '三十五'],
                         tags: ['masc', 'mature', 'stocky', 'square-jaw'],
                     },
                     {
@@ -448,7 +448,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                         label: '年长硬汉（52岁 · 沧桑方脸 · 敦实）',
                         src: SPRITE_ART_ASSETS.baseMascOlder,
                         weight: 9,
-                        keywords: ['老陶', '老周', '大叔', '老人', '五十', '年长', '胡茬', '敦实', '壮汉', '中年男', '配电房老人'],
+                        keywords: ['老陶', '老周', '大叔', '老人', '五十', '六十', '年长', '胡茬', '壮汉', '配电房老人'],
                         tags: ['masc', 'older', 'stocky'],
                     },
                 ],

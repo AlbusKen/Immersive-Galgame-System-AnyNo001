@@ -599,6 +599,8 @@ ${C} .igs-combat-turn-btns{display:flex;align-items:center;gap:24px;}
 ${C} .igs-combat-btn.is-icon{width:52px;min-height:34px;height:34px;padding:0;}
 ${C} .igs-combat-btn.is-icon svg{width:20px;height:20px;stroke-width:1.6;}
 ${C} .igs-combat-btn.is-icon.is-primary{width:72px;padding:0;}
+${C} .igs-combat-btn.is-end-turn-btn{width:auto!important;min-width:92px;padding:0 12px!important;gap:5px;}
+${C} .igs-combat-btn.is-end-turn-btn .igs-combat-btn-txt{font-size:12px;font-weight:800;letter-spacing:.05em;white-space:nowrap;}
 ${C} .igs-combat-btn.is-escape-btn{width:auto!important;min-width:66px;padding:0 10px!important;gap:5px;background:rgba(136,34,50,.32);color:#f5c0c6;box-shadow:inset 0 0 0 1px rgba(234,138,138,.48);}
 ${C} .igs-combat-btn.is-escape-btn:hover{background:rgba(164,40,58,.52);color:#fff;}
 ${C} .igs-combat-btn.is-escape-btn.is-escape-armed{background:rgba(184,42,60,.86);color:#fff;box-shadow:inset 0 0 0 1.5px rgba(255,204,210,.88),0 0 14px rgba(224,90,108,.48);}
@@ -876,8 +878,11 @@ ${C} .igs-combat-lobby[data-tier="boss"] .igs-combat-lobby-tier{background:rgba(
 [data-combat-theme="wasteland"] ${C} .igs-combat-unit[data-igs-combat-react="guard"] :is(.igs-combat-portrait,.art,.face,.mface){filter:brightness(1.22) contrast(1.08) drop-shadow(0 0 12px rgba(217,117,56,.76));}
 ${C} .igs-combat-plate::before{background:linear-gradient(90deg,rgba(78,96,122,.60),rgba(36,48,66,.64)),url('${OIL_CARD_URL}') center/cover no-repeat;}
 ${C} .igs-combat-lobby-figure[data-side="enemy"] .igs-combat-plate::before{background:linear-gradient(90deg,rgba(132,26,46,.72),rgba(58,14,26,.72)),url('${OIL_CARD_URL}') center/cover no-repeat;}
-${C} button.igs-combat-plate[aria-pressed="true"]::before,${C} .igs-combat-lobby [data-combat-act="start"]::before{background:linear-gradient(90deg,rgba(240,245,252,.36),rgba(190,204,224,.48)),url('${OIL_LIGHT_URL}') center/cover no-repeat;box-shadow:0 12px 28px rgba(0,0,0,.62);}
-${C} button.igs-combat-plate[aria-pressed="true"] span{color:rgba(13,19,29,.78);}
+${C} .igs-combat-lobby-figure[data-side="ally"] button.igs-combat-plate[aria-pressed="true"]::before,${C} button.igs-combat-plate[aria-pressed="true"]::before,${C} .igs-combat-lobby [data-combat-act="start"]::before{background:linear-gradient(90deg,rgba(238,244,252,.94),rgba(204,216,232,.92));box-shadow:0 12px 28px rgba(0,0,0,.62);}
+${C} .igs-combat-lobby-figure[data-side="ally"] button.igs-combat-plate[aria-pressed="true"],${C} button.igs-combat-plate[aria-pressed="true"]{color:#0b111a;text-shadow:none;}
+${C} .igs-combat-lobby-figure[data-side="ally"] button.igs-combat-plate[aria-pressed="true"] b,${C} button.igs-combat-plate[aria-pressed="true"] b{color:#0b111a;}
+${C} .igs-combat-lobby-figure[data-side="ally"] button.igs-combat-plate[aria-pressed="true"] span,${C} button.igs-combat-plate[aria-pressed="true"] span{color:#0d1420;}
+${C} .igs-combat-lobby-figure[data-side="ally"] button.igs-combat-plate[aria-pressed="true"] small,${C} button.igs-combat-plate[aria-pressed="true"] small{color:#1b2838;font-weight:700;}
 ${C} .igs-combat-unit-name::before{background:linear-gradient(90deg,rgba(82,102,130,.54),rgba(36,48,66,.60)),url('${OIL_CARD_URL}') center/cover no-repeat;}
 ${C} .igs-combat-unit[data-side="enemy"] .igs-combat-unit-name::before{background:linear-gradient(90deg,rgba(132,26,46,.70),rgba(56,14,26,.66)),url('${OIL_CARD_URL}') center/cover no-repeat;}
 ${C} .igs-combat-card{border-radius:4px;background:radial-gradient(90% 60% at 50% 18%,color-mix(in srgb,var(--igs-card-tint) 24%,transparent),transparent 74%),linear-gradient(168deg,rgba(18,25,36,.48),rgba(8,12,19,.66)),url('${OIL_CARD_URL}') center/cover no-repeat;box-shadow:0 16px 34px -10px rgba(0,0,0,.86);text-shadow:0 1px 2px rgba(4,7,12,.86);}

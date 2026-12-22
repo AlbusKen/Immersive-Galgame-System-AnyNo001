@@ -644,7 +644,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 desc: '废铁 -3 → 电力 +2，结识 1 名可招募新访客',
                 outcomeText: '技师接过零件三两下就理顺了接线盒，蓄电效率立涨，也欣然答应在营地外围暂住几日。',
                 cost: { scrap: 3 },
-                effects: { resources: { power: 2 }, morale: 2, spawnVisitor: { initialFavor: 16, sourceNote: '营火结识技师' } },
+                effects: { resources: { power: 2 }, morale: 2, spawnVisitor: { initialFavor: 16, sourceNote: '营火结识技师', roleHint: '技师|电工' } },
             },
             {
                 id: 'trade_smoke',
@@ -1264,6 +1264,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
             seed: `ev-vis|${ev.id}|${choice.id}`,
             initialFavor: Number(eff.spawnVisitor.initialFavor) || 15,
             sourceNote: eff.spawnVisitor.sourceNote || ev.title,
+            roleHint: eff.spawnVisitor.roleHint || '',
         });
         if (spawnedVisitor) {
             impactBits.push(`新访客「${spawnedVisitor.name}」抵达营地外围`);

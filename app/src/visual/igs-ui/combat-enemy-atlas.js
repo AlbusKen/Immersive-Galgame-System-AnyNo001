@@ -32,11 +32,23 @@ const BUNDLED_ATLAS = Object.freeze({
 });
 
 export function enemyAtlasUrl(theme, tag = ENEMY_ATLAS_TAG) {
-    return `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${tag}/app/assets/combat-enemy-atlas/${theme}.webp`;
+    return `https://cdn.jsdmirror.com/gh/${REPOSITORY}@${tag}/app/assets/combat-enemy-atlas/${theme}.webp`;
 }
-// 依次尝试：随 bundle 发布的副本、jsDelivr 固定 tag、GitHub raw 固定 tag。
+// 依次尝试：随 bundle 发布的副本、多大陆 jsDelivr 镜像、GitHub 代理 raw 与官方 raw。
 export function enemyAtlasSources(theme, tag = ENEMY_ATLAS_TAG) {
-    const list = [BUNDLED_ATLAS[theme], enemyAtlasUrl(theme, tag), `https://raw.githubusercontent.com/${REPOSITORY}/${tag}/app/assets/combat-enemy-atlas/${theme}.webp`];
+    const rel = `app/assets/combat-enemy-atlas/${theme}.webp`;
+    const list = [
+        BUNDLED_ATLAS[theme],
+        `https://cdn.jsdmirror.com/gh/${REPOSITORY}@${tag}/${rel}`,
+        `https://jsd.onmicrosoft.cn/gh/${REPOSITORY}@${tag}/${rel}`,
+        `https://fastly.jsdelivr.net/gh/${REPOSITORY}@${tag}/${rel}`,
+        `https://gcore.jsdelivr.net/gh/${REPOSITORY}@${tag}/${rel}`,
+        `https://testingcf.jsdelivr.net/gh/${REPOSITORY}@${tag}/${rel}`,
+        `https://quantil.jsdelivr.net/gh/${REPOSITORY}@${tag}/${rel}`,
+        `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${tag}/${rel}`,
+        `https://gh-proxy.com/https://raw.githubusercontent.com/${REPOSITORY}/${tag}/${rel}`,
+        `https://raw.githubusercontent.com/${REPOSITORY}/${tag}/${rel}`,
+    ];
     return [...new Set(list.filter(Boolean))];
 }
 

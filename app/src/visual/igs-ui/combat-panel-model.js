@@ -635,10 +635,22 @@ export function lobbyView(session) {
     return { encounter: session.start?.encounter || '', tier: encounterTier, tierLabel, heroId: lobby.heroId, allies, enemies, absent: [...lobby.absent], downed: [...(lobby.downed || [])], skipped: [...(session.skipped || [])], ...reward };
 }
 
+function survivalInjuryLevel(unit) {
+    if (!unit || !unit.alive || unit.hp <= 0) return '倒下';
+    const lostRatio = unit.maxHp > 0 ? (unit.maxHp - Math.max(0, unit.hp)) / unit.maxHp : 0;
+    if (lostRatio >= 0.65) return '重创';
+    if (lostRatio >= 0.25) return '轻伤';
+    if (lostRatio > 0) return '微创';
+    return '无伤';
+}
+
 // events 为本场引擎事件：只用来推导成就，取到成就时才追加 feats（每项带标题与台词）。
-export function endView(state, events = [], { challenge = false, summary = null } = {}) {
+export function endView(state, events = [], { challenge = false, summary = null, survival = false } = {}) {
     if (!state?.outcome) return null;
-    const allies = state.order.filter((id) => state.units[id].side === 'ally').map((id) => ({ name: state.units[id].name, injury: challenge ? willWords(state.units[id]) : injuryLevel(state.units[id]) }));
+    const allies = state.order.filter((id) => state.units[id].side === 'ally').map((id) => ({
+        name: state.units[id].name,
+        injury: challenge ? willWords(state.units[id]) : (survival ? survivalInjuryLevel(state.units[id]) : injuryLevel(state.units[id])),
+    }));
     const intimate = intimateLabelsOf(challenge);
     if (intimate) return { outcome: state.outcome, label: summary?.ending || { victory: intimate.victory, defeat: intimate.defeat, escape: intimate.escape }[state.outcome] || state.outcome, turn: state.turn, allies, ...(summary ? { challengeOutcome: summary.outcome } : {}) };
     if (challenge) return { outcome: state.outcome, label: CHALLENGE_OUTCOME_LABELS[state.outcome] || state.outcome, turn: state.turn, allies, ...(summary ? { challengeOutcome: summary.outcome, harvest: harvestView(summary) } : {}) };

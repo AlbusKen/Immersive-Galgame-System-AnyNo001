@@ -6,6 +6,7 @@
 import { createIdbConnection } from '../media/idb-connection.js';
 import { createImageLoadQueue } from '../media/image-load-queue.js';
 import { SURVIVAL_BG_MANIFEST } from './survival-bg-manifest.js';
+import { buildJsDelivrMirrorUrls, getPreferredMirrorHost, rememberWorkingMirrorHost } from './cdn-mirrors.js';
 
 export const SURVIVAL_BG_CACHE_DB_NAME = 'igs-survival-bg-cache';
 export const SURVIVAL_BG_CACHE_STORE = 'entries';
@@ -496,45 +497,53 @@ export function createSurvivalBgCache(globalObject = globalThis, options = {}) {
             priority,
             ...(signal ? { signal } : {}),
         };
-        let response;
-        try {
-            response = await fetchImpl(fetchUrl, init);
-        } catch (error) {
-            if (!isRecoverableFetchError(error)) throw error;
-            if (!destroyed && error?.name !== 'AbortError') {
-                debugLog('fetch-cors-or-network-fallback', fetchUrl, error);
+        const candidates = buildJsDelivrMirrorUrls(fetchUrl, { preferredHost: getPreferredMirrorHost(globalObject) });
+        for (const candidateUrl of candidates) {
+            if (destroyed || signal?.aborted) return null;
+            let response;
+            try {
+                response = await fetchImpl(candidateUrl, init);
+            } catch (error) {
+                if (!isRecoverableFetchError(error)) throw error;
+                if (error?.name === 'AbortError') return null;
+                if (!destroyed) {
+                    debugLog('fetch-cors-or-network-fallback', candidateUrl, error);
+                }
+                continue;
             }
-            return null;
-        }
-        if (destroyed || signal?.aborted) return null;
-        if (!response) {
-            debugLog('fetch-empty-response-fallback', fetchUrl);
-            return null;
-        }
-        if (response.type === 'opaque') {
-            debugLog('fetch-opaque-response-fallback', fetchUrl);
-            return null;
-        }
-        if (!response.ok) {
-            debugLog('fetch-http-error-fallback', `${fetchUrl} status=${response.status}`);
-            return null;
-        }
-        let blob;
-        try {
-            blob = typeof response.blob === 'function' ? await response.blob() : null;
-        } catch (error) {
-            if (!isRecoverableFetchError(error)) throw error;
-            if (!destroyed && error?.name !== 'AbortError') {
-                debugLog('fetch-blob-read-fallback', fetchUrl, error);
+            if (destroyed || signal?.aborted) return null;
+            if (!response) {
+                debugLog('fetch-empty-response-fallback', candidateUrl);
+                continue;
             }
-            return null;
+            if (response.type === 'opaque') {
+                debugLog('fetch-opaque-response-fallback', candidateUrl);
+                continue;
+            }
+            if (!response.ok) {
+                debugLog('fetch-http-error-fallback', `${candidateUrl} status=${response.status}`);
+                continue;
+            }
+            let blob;
+            try {
+                blob = typeof response.blob === 'function' ? await response.blob() : null;
+            } catch (error) {
+                if (!isRecoverableFetchError(error)) throw error;
+                if (error?.name === 'AbortError') return null;
+                if (!destroyed) {
+                    debugLog('fetch-blob-read-fallback', candidateUrl, error);
+                }
+                continue;
+            }
+            if (destroyed || signal?.aborted) return null;
+            if (!blob || (Number.isFinite(Number(blob.size)) && Number(blob.size) <= 0)) {
+                debugLog('fetch-empty-blob-fallback', candidateUrl);
+                continue;
+            }
+            rememberWorkingMirrorHost(candidateUrl, globalObject);
+            return blob;
         }
-        if (destroyed || signal?.aborted) return null;
-        if (!blob || (Number.isFinite(Number(blob.size)) && Number(blob.size) <= 0)) {
-            debugLog('fetch-empty-blob-fallback', fetchUrl);
-            return null;
-        }
-        return blob;
+        return null;
     }
 
     function peek(url) {

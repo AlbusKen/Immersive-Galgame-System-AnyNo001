@@ -337,28 +337,29 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-hud {
   flex: 0 0 auto;
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 6px;
+  gap: 4px 8px;
   min-height: 40px;
-  padding: 4px 8px;
+  padding: 5px 10px;
   background:
     linear-gradient(180deg, rgba(11, 15, 22, 0.56) 0%, rgba(6, 9, 15, 0.70) 100%),
     url("${OIL_DARK}") center / cover no-repeat;
   position: relative;
   z-index: 38;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
+  overflow: visible;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-metrics,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-resources {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
+  gap: 3px 4px;
+  min-width: 0;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-resources {
+  flex: 1 1 auto;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
   display: inline-flex;
@@ -1533,10 +1534,11 @@ export const CAMP_PANEL_CSS = `
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  flex-shrink: 1;
+  flex: 0 0 auto;
   justify-content: flex-end;
   gap: 4px;
   margin-left: auto;
+  max-width: 100%;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
   position: relative;
@@ -4625,7 +4627,7 @@ export const CAMP_PANEL_CSS = `
 }
 
 /* ====== 响应式 ====== */
-@media (max-width: 1220px) {
+@media (max-width: 1480px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-hud { flex-wrap: wrap; align-items: center; gap: 5px 10px; padding: 6px 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-resources { flex: 1 1 auto; flex-wrap: wrap; gap: 3px 6px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-dock { margin-left: auto; }
@@ -4633,9 +4635,12 @@ export const CAMP_PANEL_CSS = `
 @media (max-width: 1160px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-op-hall { grid-template-columns: minmax(290px, 0.86fr) minmax(0, 1.14fr); }
 }
-@media (max-width: 1080px) {
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-header { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 6px 14px; }
+@media (max-width: 1340px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 6px 14px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-title-row { flex: 1 1 100%; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-tabs { height: 38px; }
+}
+@media (max-width: 1080px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-warroom { grid-template-columns: 1fr; }
 }
 @media (max-width: 860px) {

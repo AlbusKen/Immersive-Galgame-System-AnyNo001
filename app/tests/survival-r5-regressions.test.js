@@ -5,7 +5,11 @@ import { createAttributeStore } from '../src/scene/stats/attribute-store.js';
 import { createAttributeIntent } from '../src/storage/attribute-intent.js';
 import { stripThinkBlocksForReader } from '../src/survival/logical-message-view.js';
 import { extractVisibleStoryExcerpt, parseBodySurvivalTags, parseEventChoicesTag, replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
-import { formatLedExpeditionChronicle } from '../src/survival/camp-chronicles.js';
+import { formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } from '../src/survival/camp-chronicles.js';
+import { computeSyncedRealtimeAdvance } from '../src/survival/realtime-clock-engine.js';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import { parsePresetEffectsSpec } from '../src/survival/camp-event-runner.js';
 import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
 import { applySettlementTradeOp } from '../src/survival/faction-diplomacy-engine.js';
@@ -20,6 +24,9 @@ import { getWeatherForDay } from '../src/survival/grid-thermal-engine.js';
 import { formatStockInteger } from '../src/visual/survival/camp-panel.js';
 import { CAMP_PANEL_CSS } from '../src/visual/survival/camp-panel-style.js';
 import { createImmersiveSegmentRunner } from '../src/survival/immersive-segment-runner.js';
+import { probeDatabaseApiConnectivity } from '../src/survival/db-plugin-guard.js';
+import { endView } from '../src/visual/igs-ui/combat-panel-model.js';
+import { buildWastelandV2Kit } from '../src/survival/sprite/kits.js';
 
 function makeMemStorage() {
     const m = new Map();
@@ -529,4 +536,146 @@ test('R7-P1-7: segment-ready auto-transitions to viewing on advanceWithAction an
     // Drawer tabs wrap cleanly and split-pane only engages >= 1100px
     assert.ok(CAMP_PANEL_CSS.includes('@media (min-width: 1100px)'), 'drawer split pane should only shift map at >= 1100px');
     assert.ok(!CAMP_PANEL_CSS.includes('flex-wrap: nowrap;\n  overflow-x: auto;'), 'drawer tabs must wrap instead of clipping');
+});
+
+test('R8-P0-1: pausedByLeadExpedition preserves sub-slot clock ratio without rewinding build progress', () => {
+    const dayMs = 4 * 60 * 1000;
+    const slotMs = dayMs / 4;
+    const carried = Math.round(slotMs * 0.59);
+    const adv = computeSyncedRealtimeAdvance({
+        state: {
+            expeditions: { byId: { exp1: { status: 'active', mode: 'led' } } },
+            camp: { lots: {}, workQueue: [] },
+        },
+        anchorUtcMs: 1000,
+        nowUtcMs: 5000,
+        dayMs,
+        carriedSubSlotMs: carried,
+    });
+    assert.equal(adv.active, false);
+    assert.equal(adv.pausedByLeadExpedition, true);
+    assert.equal(adv.nextSubSlotMs, carried);
+    assert.ok(adv.subSlotRatio >= 0.58 && adv.subSlotRatio <= 0.60, `expected preserved subSlotRatio ~0.59, got ${adv.subSlotRatio}`);
+});
+
+test('R8-P1-1: young companions without silver-hair keywords never roll #7f8389 silver hair', () => {
+    for (let i = 0; i < 30; i += 1) {
+        const res = rollRecipe(WASTELAND_V2_MANIFEST, {
+            seed: `young-suhe-${i}`,
+            appearanceText: '二十四岁干练青年女性，齐肩扎发，穿深蓝水务检修工装',
+        });
+        assert.equal(res.ok, true);
+        assert.notEqual(String(res.recipe?.palette?.hair || '').toLowerCase(), '#7f8389', 'young female must not roll silver-grey hair');
+    }
+    const elderRes = rollRecipe(WASTELAND_V2_MANIFEST, {
+        seed: 'elder-laotao',
+        appearanceText: '六十岁花白头发老木匠',
+    });
+    assert.equal(String(elderRes.recipe?.palette?.hair || '').toLowerCase(), '#7f8389');
+});
+
+test('R8-P1-2: delegated chronicle avoids 平安返抵据点 when wounded and threat/council tags stay Chinese', () => {
+    const woundedChr = formatDelegatedExpeditionChronicle({
+        expedition: { expId: 'exp_r8', destName: '沉沙渠旧机电工坊', squad: ['comp_suhe'], nodes: [{ kind: 'encounter', enemyName: '废土掠夺打手' }] },
+        squadNames: ['苏禾'],
+        destName: '沉沙渠旧机电工坊',
+        succeeded: false,
+        lootText: '废铁+2',
+        casualtiesText: '苏禾(负伤)',
+        day: 4,
+        slotName: '正午',
+    });
+    assert.ok(!woundedChr.details.includes('平安返抵据点'), 'wounded delegated chronicle must not claim safe return');
+    assert.ok(woundedChr.details.includes('带着伤员'), 'wounded delegated chronicle should mention wounded return');
+
+    // Verify camp header 2-row flex kicks in at <= 1340px with full-width title row
+    assert.ok(CAMP_PANEL_CSS.includes('@media (max-width: 1340px)'), 'header responsive breakpoint should handle 1015-1082px');
+    assert.ok(CAMP_PANEL_CSS.includes('.igs-camp-title-row { flex: 1 1 100%; }'), 'title row must take full width on 2-row header');
+
+    // Verify source guards for R8 UI/HUD fixes
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const hudSrc = readFileSync(path.join(dir, '../src/visual/survival/survival-igs-hud.js'), 'utf8');
+    assert.ok(hudSrc.includes('igs-turn-index-open'), 'HUD must hide prologue hunger when directory is open');
+    assert.ok(hudSrc.includes('syncCustomCampLocationLabel'), 'HUD must sync custom camp name on VN location label');
+    assert.ok(!hudSrc.includes('hint.slice(0, 6)'), 'terrain chips must not slice labels to 6 chars');
+
+    const creatorSrc = readFileSync(path.join(dir, '../src/visual/survival/protagonist-creator.js'), 'utf8');
+    assert.ok(creatorSrc.includes('bioManuallyEdited'), 'protagonist creator must refresh default bio on origin switch');
+    assert.ok(creatorSrc.includes('预览战伤'), 'wound button must clearly indicate preview-only');
+});
+
+test('R9-P0: pausedByLeadExpedition retains frozen active build tasks and probeDatabaseApiConnectivity times out cleanly', async () => {
+    const dayMs = 4 * 60 * 1000;
+    const slotMs = dayMs / 4;
+    const carried = Math.round(slotMs * 0.5);
+    const adv = computeSyncedRealtimeAdvance({
+        state: {
+            clock: { day: 1, slot: 1, totalSlots: 1 },
+            expeditions: { byId: { exp1: { status: 'active', mode: 'led' } } },
+            camp: {
+                lots: {
+                    'lot-1a': {
+                        id: 'lot-1a',
+                        label: '内环东',
+                        project: { kind: 'build', buildingId: 'salvage_shed', buildDays: 1, progress: 0, buildPower: 1, workers: ['comp_suhe'] },
+                    },
+                },
+                workQueue: [],
+            },
+        },
+        anchorUtcMs: 1000,
+        nowUtcMs: 5000,
+        dayMs,
+        carriedSubSlotMs: carried,
+    });
+    assert.equal(adv.pausedByLeadExpedition, true);
+    assert.equal(adv.tasks.length, 1, 'frozen active build task must stay visible instead of dropping to 0%');
+    assert.equal(adv.tasks[0].id, 'build:lot-1a');
+    assert.ok(adv.tasks[0].liveProgressPct > 0, `expected frozen build pct > 0, got ${adv.tasks[0].liveProgressPct}`);
+
+    const hangingRes = await probeDatabaseApiConnectivity({
+        AutoCardUpdaterAPI: { callAI: () => new Promise(() => {}) },
+    }, { timeoutMs: 1000 });
+    assert.equal(hangingRes.ok, false);
+    assert.equal(hangingRes.reason, 'timeout');
+    assert.ok(hangingRes.message.includes('超时'));
+});
+
+test('R9-P1: survival endView aligns injury tiers, 32yo male avoids masc_older, and drifter_tech prefers tech visitors', () => {
+    const battleState = {
+        outcome: 'victory',
+        turn: 3,
+        order: ['hero', 'ally2'],
+        units: {
+            hero: { id: 'hero', side: 'ally', name: '陆川', alive: true, hp: 58, maxHp: 70 },
+            ally2: { id: 'ally2', side: 'ally', name: '苏禾', alive: true, hp: 50, maxHp: 75 },
+        },
+    };
+    const survEnd = endView(battleState, [], { survival: true });
+    assert.equal(survEnd.allies[0].injury, '微创', '17.1% HP loss must display 微创 rather than 轻伤');
+    assert.equal(survEnd.allies[1].injury, '轻伤', '33.3% HP loss must display 轻伤 matching camp bandage threshold');
+
+    const kitV2 = buildWastelandV2Kit();
+    const rolled = rollRecipe(kitV2, {
+        seed: 'zhouyan-32',
+        appearanceText: '三十二岁敦实男性，工装夹克，背着焊枪',
+    });
+    assert.equal(rolled.ok, true);
+    assert.notEqual(rolled.recipe.picks.base, 'masc_older', '32yo stocky male must not pick 52yo masc_older');
+    assert.equal(rolled.recipe.picks.base, 'masc_broad');
+
+    const mockState = {
+        clock: { day: 1, slot: 1 },
+        camp: { name: '石桥砖窑避难所', established: true },
+        survivors: { order: ['lead'], ops: [], byId: { lead: { id: 'lead', name: '陆川', status: 'member' } } },
+        chronicles: [],
+    };
+    const techVisitor = spawnWastelandVisitor(mockState, { spriteKit: { id: 'wasteland-v2' } }, {
+        seed: 'ev-vis|ev_1|invite_tech',
+        initialFavor: 16,
+        sourceNote: '营火结识技师',
+        roleHint: '技师|电工',
+    });
+    assert.ok(techVisitor);
+    assert.match(techVisitor.roleTitle, /技师|电工/, `expected technician visitor, got ${techVisitor.name} (${techVisitor.roleTitle})`);
 });

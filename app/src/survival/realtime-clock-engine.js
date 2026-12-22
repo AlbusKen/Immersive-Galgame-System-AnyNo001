@@ -183,16 +183,31 @@ export function computeSyncedRealtimeAdvance({
         (e) => e && e.status === 'active' && e.mode === 'led',
     );
     if (hasActiveLedExpedition) {
+        const preservedMs = Math.max(0, Math.round(Number(carriedSubSlotMs) || 0));
+        // 主角带队外出探险期间停表锁定，但仍保留各在建/作业项目当前冻结进度，避免界面瞬间清零回 0%
+        const frozenTasks = listActiveRealtimeProjects(state, cleanDayMs).map((t) => {
+            const frozenElapsed = Math.min(t.remainingMs, preservedMs);
+            const remAfter = Math.max(0, t.remainingMs - frozenElapsed);
+            const pct = t.totalMs > 0 ? clamp(1 - remAfter / t.totalMs, 0, 1) : 1;
+            return {
+                ...t,
+                liveRemainingMs: remAfter,
+                liveRemainingText: formatDurationMmSs(remAfter),
+                liveProgressPct: Math.round(pct * 100),
+                doneNow: false,
+                pausedByLeadExpedition: true,
+            };
+        });
         return {
             active: false,
             pausedByLeadExpedition: true,
-            runningCount: 0,
-            tasks: [],
+            runningCount: frozenTasks.length,
+            tasks: frozenTasks,
             rawElapsedMs: 0,
             effectiveElapsedMs: 0,
             advanceSlots: 0,
-            nextSubSlotMs: 0,
-            subSlotRatio: 0,
+            nextSubSlotMs: preservedMs,
+            subSlotRatio: clamp(preservedMs / slotMs, 0, 0.999),
             completedQueueJobs: [],
             stoppedBy: 'lead-expedition',
             slotMs,

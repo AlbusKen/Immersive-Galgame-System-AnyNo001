@@ -193,7 +193,14 @@ export function formatDelegatedExpeditionChronicle({
     if (survivorNode) {
         beats.push(`返程前还留意到陌生幸存者「${survivorNode.survivorName || '过路人'}」留下的活动痕迹，已记下坐标供日后留意。`);
     }
-    beats.push(`最终小队于第${day}天${slotName}平安返抵据点完成入库清点。`);
+    const hasCasualties = !casualtiesText.includes('无伤');
+    beats.push(
+        hasCasualties
+            ? `最终小队带着伤员于第${day}天${slotName}撤回据点并完成清点。`
+            : (succeeded
+                ? `最终小队于第${day}天${slotName}平安返抵据点完成入库清点。`
+                : `最终小队于第${day}天${slotName}突围撤回据点完成清点。`),
+    );
 
     const details = cleanText(beats.join(''), 380);
     const impact = `收获：${lootText}｜人员：${casualtiesText}`;

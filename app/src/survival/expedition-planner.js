@@ -627,7 +627,7 @@ export const WASTELAND_VISITOR_POOL = Object.freeze([
     },
 ]);
 
-export function spawnWastelandVisitor(state, config, { seed = 'visitor', initialFavor = 12, sourceNote = '外围探索' } = {}) {
+export function spawnWastelandVisitor(state, config, { seed = 'visitor', initialFavor = 12, sourceNote = '外围探索', roleHint = '' } = {}) {
     if (!state?.survivors?.byId) return null;
     const allLiving = Object.values(state.survivors.byId).filter(
         (s) => s && s.status !== 'dead' && s.status !== 'hostile',
@@ -638,7 +638,17 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     const candidates = WASTELAND_VISITOR_POOL.filter((v) => !existingIds.has(v.id) && !existingNames.has(v.name));
     if (!candidates.length) return null;
 
-    const picked = candidates[hashFnv1a(`pick-visitor|${seed}`) % candidates.length];
+    let pool = candidates;
+    const hintTerms = String(roleHint || '').split(/[|,/、\s]+/).map((s) => s.trim()).filter(Boolean);
+    if (hintTerms.length > 0) {
+        const matched = candidates.filter((v) => {
+            const hay = `${v.roleTitle || ''} ${v.bio || ''}`;
+            return hintTerms.some((term) => hay.includes(term));
+        });
+        if (matched.length > 0) pool = matched;
+    }
+
+    const picked = pool[hashFnv1a(`pick-visitor|${seed}`) % pool.length];
     const kitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
     const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
     const rolled = rollRecipe(kit, {

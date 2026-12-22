@@ -24,6 +24,7 @@ const OCCUPATIONS = Object.freeze([
         label: '退役工兵',
         perk: '力量/体质 +3 · 起手废铁 +4',
         desc: '擅长筑墙抢修与机械拆解，面对突袭沉稳可靠。',
+        defaultBio: '灰烬历前在工程抢修队服役，习惯先看水源与承重墙。',
         preset: { outfit: 'engineer', gear: 'goggles', hair: 'short' },
         femPreset: { outfit: 'tactical_vest', gear: 'goggles', hair: 'ponytail' },
     },
@@ -32,6 +33,7 @@ const OCCUPATIONS = Object.freeze([
         label: '战地医护',
         perk: '智力/感知 +3 · 起手药品 +2',
         desc: '熟悉创伤清创与药剂调配，能稳住伤员与营地士气。',
+        defaultBio: '曾在灾区流动急救站值守，随身绷带与消毒酒精从不离手。',
         preset: { outfit: 'medic', gear: 'glasses', hair: 'ponytail' },
         femPreset: { outfit: 'medic', gear: 'glasses', hair: 'bob' },
     },
@@ -40,6 +42,7 @@ const OCCUPATIONS = Object.freeze([
         label: '荒原斥候',
         perk: '敏捷 +3 · 起手口粮 +4',
         desc: '惯走旧国道与废墟暗巷，擅长寻址侦察与避险搜刮。',
+        defaultBio: '常年独行于旧国道与废弃站台之间，靠听风辨路活了下来。',
         preset: { outfit: 'scout', gear: 'headset', hair: 'messy' },
         femPreset: { outfit: 'fitted_jacket', gear: 'headset', hair: 'ponytail' },
     },
@@ -48,6 +51,7 @@ const OCCUPATIONS = Object.freeze([
         label: '拾荒木工',
         perk: '力量/感知 +2 · 起手木材 +6',
         desc: '眼里全是能拆的门框与梁木，起家建营效率最高。',
+        defaultBio: '灾前是老城区的修缮木匠，一把撬棍就能把废墟拆出像样屋顶。',
         preset: { outfit: 'parka', gear: 'scarf', hair: 'short' },
         femPreset: { outfit: 'knit_sweater', gear: 'scarf', hair: 'long_wavy' },
     },
@@ -310,7 +314,8 @@ const CREATOR_CSS = `
   letter-spacing: 0.1em;
   color: #8e887d;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-field-row { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 10px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-field-row { display: grid; grid-template-columns: 156px minmax(0, 1fr); gap: 10px; align-items: start; }
+#${PROTAGONIST_CREATOR_ROOT_ID} textarea.igs-pc-input { min-height: 52px; height: auto; padding: 7px 10px; line-height: 1.45; resize: vertical; font-family: inherit; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; font-weight: 600; color: #8e887d; letter-spacing: 0.06em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input {
   height: 34px;
@@ -588,6 +593,7 @@ export function createProtagonistCreatorPanel({
         },
     };
     let statusMessage = '';
+    let bioManuallyEdited = false;
 
     function doc() {
         try { return global && global.document ? global.document : null; }
@@ -810,7 +816,7 @@ export function createProtagonistCreatorPanel({
                 </div>
                 <div class="igs-pc-preview-actions">
                   <button type="button" class="igs-pc-btn" style="flex:1;" data-pc-action="reroll">随机外观</button>
-                  <button type="button" class="igs-pc-btn" data-pc-action="toggle-wound">${previewWounds ? '关闭战伤' : '战伤'}</button>
+                  <button type="button" class="igs-pc-btn" data-pc-action="toggle-wound" title="仅预览受伤时的立绘绷带效果，开局默认无伤">${previewWounds ? '隐藏战伤预览' : '预览战伤'}</button>
                 </div>
               </div>
 
@@ -824,7 +830,7 @@ export function createProtagonistCreatorPanel({
                     </label>
                     <label class="igs-pc-label">
                       简述
-                      <input type="text" class="igs-pc-input" data-pc-input="bio" maxlength="120" value="${escapeHtml(form.bio)}" placeholder="背景或性格" />
+                      <textarea class="igs-pc-input" data-pc-input="bio" rows="2" maxlength="120" placeholder="背景或性格">${escapeHtml(form.bio)}</textarea>
                     </label>
                   </div>
                   <div class="igs-pc-occ-grid">
@@ -1056,7 +1062,11 @@ export function createProtagonistCreatorPanel({
             const nameEl = root?.querySelector?.('[data-pc-preview-name]');
             if (nameEl) nameEl.textContent = form.name || '未命名';
         }
-        if (field === 'bio') form.bio = String(input.value || '').slice(0, 120);
+        if (field === 'bio') {
+            form.bio = String(input.value || '').slice(0, 120);
+            const trimmed = form.bio.trim();
+            bioManuallyEdited = Boolean(trimmed) && !OCCUPATIONS.some((o) => o.defaultBio === trimmed || o.desc === trimmed);
+        }
         if (field === 'importUrl') importUrlDraft = String(input.value || '').trim();
     }
 
@@ -1155,6 +1165,9 @@ export function createProtagonistCreatorPanel({
             const occ = OCCUPATIONS.find((o) => o.id === occId);
             if (occ) {
                 form.occupation = occ.id;
+                if (!bioManuallyEdited) {
+                    form.bio = occ.defaultBio || occ.desc || form.bio;
+                }
                 const isFem = getCurrentBaseMeta().gender === 'fem';
                 form.recipe.picks = sanitizeCreatorPicks(kit, { ...form.recipe.picks, ...(isFem && occ.femPreset ? occ.femPreset : occ.preset) });
                 render();
@@ -1314,6 +1327,7 @@ export function createProtagonistCreatorPanel({
         }
         submitting = false;
         statusMessage = '';
+        bioManuallyEdited = false;
         const el = ensureMounted();
         if (!el) return { ok: false, reason: 'dom-unavailable' };
         isOpen = true;

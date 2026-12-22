@@ -5036,7 +5036,23 @@ export function createCampPanel({
                 },
             });
 
-            // 3. 写入 expedition-depart 账本草稿
+            // 3. 写入 expedition-depart 账本草稿（主角带队前先冻结当前段内真实时间与施工进度，杜绝停表瞬间时钟倒跳与工程归零）
+            if (mode === 'led' && lastView?.ok && lastView.preview) {
+                const sk = resolveRtScopeKey(lastView);
+                const curTotalSlots = Number(lastView.preview?.clock?.totalSlots) || 0;
+                const slotMsNow = clockSync.getDayMs() / 4;
+                const prevSaved = loadRealtimeAnchor(sk, getSafeLocalStorage());
+                const carriedMs = Math.max(
+                    (prevSaved && prevSaved.lastTotalSlots === curTotalSlots) ? (Number(prevSaved.carriedSubSlotMs) || 0) : 0,
+                    Math.round((Number(latestRtAdvance?.subSlotRatio) || 0) * slotMsNow),
+                );
+                saveRealtimeAnchor(sk, {
+                    anchorUtcMs: clockSync.nowUtcMs(),
+                    carriedSubSlotMs: Math.min(Math.max(0, Math.round(slotMsNow - 1000)), carriedMs),
+                    lastTotalSlots: curTotalSlots,
+                    wasActive: false,
+                }, getSafeLocalStorage());
+            }
             let res;
             try {
                 res = await enqueueCampOp(op, `${mode === 'led' ? '主角带队' : '外派小队'}正在集结前往「${destName}」…`);
@@ -5974,7 +5990,9 @@ export function createCampPanel({
                 ? liveBuildTask.liveProgressPct
                 : (proj.buildDays > 0 ? Math.min(100, Math.round((proj.progress / proj.buildDays) * 100)) : 0);
             const buildRemText = liveBuildTask
-                ? `${buildPct}% · 现实剩余 ${liveBuildTask.liveRemainingText}`
+                ? (liveBuildTask.pausedByLeadExpedition
+                    ? `${buildPct}% · 亲征暂停（剩 ${liveBuildTask.liveRemainingText}）`
+                    : `${buildPct}% · 现实剩余 ${liveBuildTask.liveRemainingText}`)
                 : (activeWorkers.length > 0
                     ? `${buildPct}% · 施工中`
                     : '待派工');
@@ -6502,7 +6520,23 @@ export function createCampPanel({
         const sessionId = view?.scope?.sessionId || preview.startConfig?.seed || 'default';
         const activeOrders = listActiveOrders(preview, sessionId);
         const ownedCornerstones = getCornerstoneDefs(preview);
-        if (!activeOrders.length && !ownedCornerstones.length) return '';
+        if (!activeOrders.length && !ownedCornerstones.length) {
+            return `
+              <div class="igs-camp-section" data-camp-orders-section="1" data-camp-orders-empty="1">
+                <div class="igs-camp-section-head">
+                  <div class="igs-camp-section-title">
+                    ${shelterCrestImg(18, 'igs-camp-head-art')}
+                    <span>阶段指令 · 废土基石</span>
+                  </div>
+                  <span class="igs-camp-tag">待解锁</span>
+                </div>
+                <div class="igs-camp-muted-note" style="line-height:1.65;">
+                  当前营地刚立稳脚跟，暂未下达阶段指令。<br>
+                  推进至第 2 天并完成基础建设后，将自动解锁首轮「阶段指令」，完成后可三选一永久「废土基石」增益。
+                </div>
+              </div>
+            `;
+        }
 
         const orderRows = activeOrders.map((ord) => {
             const pct = Math.min(100, Math.round((Number(ord.current) / Math.max(1, Number(ord.target))) * 100));
@@ -6976,8 +7010,25 @@ export function createCampPanel({
                     c.location ? c.location : '',
                     c.participants?.length ? `参与：${c.participants.join('、')}` : '',
                 ].filter(Boolean);
+                const CHRONICLE_TAG_ZH = {
+                    raider_ambush: '掠夺突袭',
+                    zombie_horde: '尸潮压境',
+                    mutant_beasts: '畸变兽群',
+                    acid_rain: '酸雨侵蚀',
+                    deep_freeze: '极寒霜冻',
+                    camp_hazard: '营地险情',
+                    compromise: '折中调和',
+                    appease: '安抚让步',
+                    decree: '强硬裁定',
+                    raid: '敌袭冲击',
+                    siege: '围城总攻',
+                    weather: '极端天灾',
+                    sabotage: '内部破坏',
+                    power: '电网过载',
+                    collapse: '结构险情',
+                };
                 const tagsHtml = (Array.isArray(c.tags) ? c.tags : []).slice(0, 4)
-                    .map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`)
+                    .map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(CHRONICLE_TAG_ZH[t] || t)}</span>`)
                     .join('');
                 return `
                   <div class="igs-camp-report-card igs-camp-chr-card" data-chronicle-id="${escapeHtml(c.id)}" data-chronicle-kind="${escapeHtml(c.kind || 'note')}">
@@ -7905,10 +7956,10 @@ export function createCampPanel({
         const dayMs = clockSync.getDayMs();
         const saved = loadRealtimeAnchor(scopeKey, getSafeLocalStorage());
         const curTotalSlots = Number(preview.clock?.totalSlots) || 0;
-        // 若用户刚在游戏内手动点了「休整 +6h」或「结束今日」，立即刷新锚点避免重复计算
-        const manualJumped = Boolean(saved && saved.lastTotalSlots !== curTotalSlots && curTotalSlots > saved.lastTotalSlots);
-        const anchorUtcMs = (!saved || manualJumped) ? nowUtc : saved.anchorUtcMs;
-        const carriedSubSlotMs = (!saved || manualJumped) ? 0 : saved.carriedSubSlotMs;
+        // 若用户刚手动跳时段，或切换/重置到了不同时段的新存档，立即刷新锚点避免跨存档误算离线补跑
+        const anchorDesynced = Boolean(saved && saved.lastTotalSlots !== curTotalSlots);
+        const anchorUtcMs = (!saved || anchorDesynced) ? nowUtc : saved.anchorUtcMs;
+        const carriedSubSlotMs = (!saved || anchorDesynced) ? 0 : saved.carriedSubSlotMs;
 
         const adv = computeSyncedRealtimeAdvance({
             state: preview,
@@ -7917,11 +7968,16 @@ export function createCampPanel({
             dayMs,
             carriedSubSlotMs,
         });
+        const prevRtAdvance = latestRtAdvance;
         latestRtAdvance = adv;
 
         if (!adv.active) {
             const preservedSubMs = (saved && saved.lastTotalSlots === curTotalSlots)
-                ? Math.max(Number(saved.carriedSubSlotMs) || 0, Math.round((latestRtAdvance?.subSlotRatio || 0) * (dayMs / 4)))
+                ? Math.max(
+                    Number(saved.carriedSubSlotMs) || 0,
+                    Number(adv.nextSubSlotMs) || 0,
+                    Math.round((Number(prevRtAdvance?.subSlotRatio) || 0) * (dayMs / 4)),
+                )
                 : 0;
             saveRealtimeAnchor(scopeKey, {
                 anchorUtcMs: nowUtc,
@@ -8502,10 +8558,20 @@ export function createCampPanel({
             const ordinal = Number.isInteger(t?.ordinal) ? t.ordinal : (turns.length - revIdx);
             const rawBody = String(t?.body || '');
             const rawInput = String(t?.input || '');
-            const sceneM = /\[igs-scene:([^|\]]+)(?:\|([^|\]]+))?(?:\|([^\]]+))?\]/i.exec(rawBody);
-            const sceneTitle = sceneM ? String(sceneM[1] || '').trim() : '';
-            const timeLabel = sceneM ? String(sceneM[2] || '').trim() : '';
-            const dayM = /第\s*(\d+)\s*天/.exec(`${rawInput} ${rawBody}`);
+            const visibleBody = stripThinkBlocksForReader(rawBody);
+            const sceneMatches = [...visibleBody.matchAll(/\[igs-scene:([^|\]]+)(?:\|([^|\]]+))?(?:\|([^\]]+))?\]/gi)];
+            const validSceneM = sceneMatches.find((m) => {
+                const candidate = String(m[1] || '').trim();
+                return candidate && !/^(?:场景名|地点|地点名|scene)$/i.test(candidate);
+            }) || null;
+            const customCampName = String(view?.preview?.camp?.name || '').trim();
+            const rawSceneTitle = validSceneM ? String(validSceneM[1] || '').trim() : '';
+            const sceneTitle = (customCampName && /^(?:旧砖[窑窖](?:避难所|营地|高地)?|灰烬避难所)$/.test(rawSceneTitle))
+                ? customCampName
+                : rawSceneTitle.replace(/旧砖窖/g, '旧砖窑');
+            const rawTimeLabel = validSceneM ? String(validSceneM[2] || '').trim() : '';
+            const timeLabel = /^(?:时间|时段|time)$/i.test(rawTimeLabel) ? '' : rawTimeLabel;
+            const dayM = /第\s*(\d+)\s*天/.exec(`${rawInput} ${visibleBody}`);
             const dayTag = dayM ? `第 ${dayM[1]} 天` : '';
             const parsedBlock = (!t?.brief && rawInput.includes('<surv-turn')) ? parseTurnBlock(rawInput) : null;
             const entryForClassify = {
@@ -8516,9 +8582,9 @@ export function createCampPanel({
             let kindTag = '主线剧情';
             if (ordinal === 1) kindTag = '序幕启程';
             else if (isLedExpeditionStoryEntry(entryForClassify)) kindTag = '带队探险';
-            else if (/\[surv:(?:event-resolve|event-choices)\|/i.test(rawBody) || /营地事件|特殊事件|沉浸式/.test(rawInput)) kindTag = '营地事件';
+            else if (/\[surv:(?:event-resolve|event-choices)\|/i.test(visibleBody) || /营地事件|特殊事件|沉浸式/.test(rawInput)) kindTag = '营地事件';
             else if (/羁绊|畅聊|谈谈|互动/.test(rawInput)) kindTag = '同伴互动';
-            const cleanBody = stripThinkBlocksForReader(rawBody)
+            const cleanBody = visibleBody
                 .replace(/\[igs-scene:[^\]]*\]/gi, '')
                 .replace(/\[igs-fx:[^\]]*\]/gi, '')
                 .replace(/\[igs-char:([^|\]]+)\|[^|\]]*\|([^\]]+)\]/gi, '$1：「$2」')
@@ -10974,6 +11040,8 @@ export function createCampPanel({
         const prevScopeKey = lastView?.preview ? resolveRtScopeKey(lastView) : '';
         const nextScopeKey = view?.preview ? resolveRtScopeKey(view) : '';
         if (prevScopeKey && nextScopeKey && prevScopeKey !== nextScopeKey) {
+            latestRtAdvance = null;
+            offlineCatchupBanner = '';
             resolvedEventOutcome = null;
             pendingOutcomeModals = [];
             activeEventModalId = null;
