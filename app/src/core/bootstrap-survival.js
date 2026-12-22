@@ -3094,6 +3094,7 @@ export function bootstrapIGS(options = {}) {
         global: globalObject,
         protagonistCreator,
         survivalBgCache,
+        spriteProvider,
     });
     const survivalIgsHud = options.survivalIgsHud || createSurvivalIgsHud({
         global: globalObject,

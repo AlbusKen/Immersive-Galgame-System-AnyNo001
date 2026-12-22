@@ -376,3 +376,45 @@ test('db-plugin-guard: 首选大陆镜像失败时自动切换备用镜像重试
     assert.ok(triedUrls[0].startsWith('https://ghproxy.vip/'));
     assert.ok(triedUrls[1].startsWith('https://gh.dpik.top/'));
 });
+
+test('开局核心素材预载期间锁定「开始求生」并推进进度条，就绪后自动解锁', async (t) => {
+    const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>', { url: 'http://localhost/' });
+    const startedCalls = [];
+    let progressCb = null;
+    let finishPreload = null;
+    const panel = createSurvivalWelcomePanel({
+        global: dom.window,
+        protagonistCreator: { open: (opts) => startedCalls.push(opts) },
+        survivalBgCache: { applyBackground: () => Promise.resolve({ ok: true }) },
+        skipAutoDbCheck: true,
+        preloadAssets: ({ onProgress }) => new Promise((resolve) => {
+            progressCb = onProgress;
+            finishPreload = resolve;
+        }),
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+
+    panel.open();
+    const root = dom.window.document.getElementById(WELCOME_ROOT_ID);
+    const startBtn = root.querySelector('[data-welcome-start]');
+    const box = root.querySelector('[data-wlc-preload-box]');
+
+    assert.equal(box.dataset.state, 'loading');
+    assert.equal(startBtn.disabled, true, '素材未就绪前应禁用开始求生');
+    assert.equal(startBtn.dataset.preloadLocked, '1');
+    startBtn.click();
+    assert.equal(startedCalls.length, 0, '预载期间点击开始求生不得进入捏人');
+
+    progressCb({ state: 'loading', label: '正在预载角色立绘部件', done: 15, total: 30, pct: 50 });
+    assert.equal(root.querySelector('[data-wlc-preload-stat]').textContent, '15/30 · 50%');
+    assert.equal(root.querySelector('[data-wlc-preload-fill]').style.width, '50%');
+
+    finishPreload({ ok: true, state: 'ready', total: 30, loaded: 30, failed: 0 });
+    await flush();
+
+    assert.equal(box.dataset.state, 'ready');
+    assert.equal(startBtn.disabled, false, '核心素材就绪后应自动解锁开始求生');
+    assert.equal(root.querySelector('[data-wlc-preload-fill]').style.width, '100%');
+    startBtn.click();
+    assert.equal(startedCalls.length, 1);
+});

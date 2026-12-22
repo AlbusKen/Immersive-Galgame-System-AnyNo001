@@ -13,10 +13,12 @@ import {
     probeDatabaseApiConnectivity,
 } from '../../survival/db-plugin-guard.js';
 import {
+    getCorePreloadCampAssetUrls,
     getUiMetalTexUrl,
     getWelcomeHeroUrl,
     shelterCrestImg,
 } from './camp-panel-icons.js';
+import { preloadSurvivalCoreAssets } from '../../survival/asset-preloader.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 
 export const WELCOME_ROOT_ID = 'igs-survival-welcome';
@@ -327,6 +329,132 @@ export const WELCOME_CSS = `
 #${WELCOME_ROOT_ID} button:disabled {
   opacity: 0.48;
   cursor: not-allowed;
+}
+
+/* 开局基础地图与角色素材优先预载进度条（未就绪前锁定「开始求生」，避免进捏人缺素材） */
+#${WELCOME_ROOT_ID} .igs-wlc-preload {
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 10px 13px 11px;
+  border-radius: 2px;
+  background: rgba(11, 15, 22, 0.72);
+  backdrop-filter: blur(12px);
+  box-shadow: inset 3px 0 0 #c83e36, 0 12px 28px rgba(0, 0, 0, 0.48);
+  transition: box-shadow 0.35s ease, opacity 0.35s ease;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="ready"] {
+  box-shadow: inset 3px 0 0 #62c598, 0 10px 24px rgba(0, 0, 0, 0.42);
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="partial"] {
+  box-shadow: inset 3px 0 0 #d8a354, 0 10px 24px rgba(0, 0, 0, 0.42);
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: rgba(232, 238, 246, 0.88);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e05a47;
+  box-shadow: 0 0 8px rgba(224, 90, 71, 0.85);
+  animation: igs-wlc-pulse 1.3s ease-in-out infinite;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="ready"] .igs-wlc-preload-dot {
+  background: #62c598;
+  box-shadow: 0 0 8px rgba(98, 197, 152, 0.72);
+  animation: none;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="partial"] .igs-wlc-preload-dot {
+  background: #d8a354;
+  box-shadow: 0 0 8px rgba(216, 163, 84, 0.72);
+  animation: none;
+}
+@keyframes igs-wlc-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload-stat {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  color: rgba(214, 224, 238, 0.74);
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload-retry {
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: #f3d7a3;
+  background: rgba(216, 163, 84, 0.16);
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload-retry:hover {
+  background: rgba(216, 163, 84, 0.3);
+  color: #fff;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 1px;
+  background: rgba(225, 233, 244, 0.12);
+  overflow: hidden;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload-fill {
+  position: relative;
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #b83730 0%, #e06346 58%, #f3d5bd 100%);
+  box-shadow: 0 0 12px rgba(224, 99, 70, 0.55);
+  transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.35s ease;
+  overflow: hidden;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="loading"] .igs-wlc-preload-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 20%, rgba(255, 255, 255, 0.52) 50%, transparent 80%);
+  animation: igs-wlc-bar-sheen 1.4s linear infinite;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="ready"] .igs-wlc-preload-fill {
+  background: linear-gradient(90deg, #3c9c74 0%, #62c598 65%, #b8f0d6 100%);
+  box-shadow: 0 0 10px rgba(98, 197, 152, 0.45);
+}
+#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="partial"] .igs-wlc-preload-fill {
+  background: linear-gradient(90deg, #a87b34 0%, #d8a354 65%, #f5deb0 100%);
+  box-shadow: 0 0 10px rgba(216, 163, 84, 0.45);
+}
+@keyframes igs-wlc-bar-sheen {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+#${WELCOME_ROOT_ID} .igs-wlc-start-btn[data-preload-locked="1"] {
+  background: linear-gradient(135deg, rgba(164, 174, 188, 0.32) 0%, rgba(114, 126, 144, 0.28) 100%);
+  color: rgba(232, 238, 246, 0.72);
+  font-size: 16px;
+  letter-spacing: 0.14em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 26px rgba(0, 0, 0, 0.48);
+  opacity: 0.92;
 }
 
 /* 主入口：开始求生（无描边高质感实色冰白/深绯微光板 + 扫光） */
@@ -907,12 +1035,15 @@ export function createSurvivalWelcomePanel({
     global,
     protagonistCreator,
     survivalBgCache,
+    spriteProvider = null,
     checkDatabasePlugin = ensureLatestDatabasePlugin,
     inspectApiPreset = inspectDatabaseApiPresetStatus,
     openApiSettings = openDatabaseApiPresetSettings,
     probeApiConnectivity = probeDatabaseApiConnectivity,
+    preloadAssets = null,
     requiredDbVersion = REQUIRED_DB_PLUGIN_VERSION,
     skipAutoDbCheck = false,
+    skipAssetPreload = false,
 } = {}) {
     const doc = global.document;
     let root = null;
@@ -926,6 +1057,8 @@ export function createSurvivalWelcomePanel({
     let slideTimer = null;
     let preloadTimer = null;
     let dbCheckStarted = false;
+    let assetPreloadStarted = false;
+    let assetPreloadRunId = 0;
     let apiGuideAutoPrompted = false;
     let apiGuideDismissed = false;
 
@@ -943,6 +1076,13 @@ export function createSurvivalWelcomePanel({
         apiProbeState: 'idle', // 'idle' | 'testing' | 'ok' | 'bad'
         apiProbeMessage: '',
         acuConfiguring: false,
+        // 'idle' | 'loading' | 'ready' | 'partial'
+        preloadState: 'idle',
+        preloadLabel: '准备预载基础地图与角色素材',
+        preloadDone: 0,
+        preloadTotal: 0,
+        preloadFailed: 0,
+        preloadPct: 0,
     };
 
     function readApiConfirmedFlag() {
@@ -1043,6 +1183,42 @@ export function createSurvivalWelcomePanel({
         if (diffDescEl) {
             const meta = DIFFICULTY_META.find((d) => d.id === difficulty) || DIFFICULTY_META[1];
             diffDescEl.textContent = meta?.tip || '';
+        }
+
+        const preloadBox = root.querySelector('[data-wlc-preload-box]');
+        if (preloadBox) {
+            const showPreload = uiState.preloadState !== 'idle';
+            preloadBox.style.display = showPreload ? '' : 'none';
+            preloadBox.dataset.state = uiState.preloadState;
+            const labelEl = preloadBox.querySelector('[data-wlc-preload-label]');
+            const statEl = preloadBox.querySelector('[data-wlc-preload-stat]');
+            const fillEl = preloadBox.querySelector('[data-wlc-preload-fill]');
+            const retryBtn = preloadBox.querySelector('[data-wlc-preload-retry]');
+            if (labelEl) labelEl.textContent = uiState.preloadLabel || '';
+            if (statEl) {
+                statEl.textContent = uiState.preloadTotal > 0
+                    ? `${uiState.preloadDone}/${uiState.preloadTotal} · ${uiState.preloadPct}%`
+                    : `${uiState.preloadPct}%`;
+            }
+            if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, Number(uiState.preloadPct) || 0))}%`;
+            if (retryBtn) retryBtn.style.display = uiState.preloadState === 'partial' ? '' : 'none';
+        }
+
+        const startBtn = root.querySelector('[data-welcome-start]');
+        if (startBtn) {
+            const lockedByPreload = uiState.preloadState === 'loading';
+            startBtn.disabled = lockedByPreload;
+            startBtn.dataset.preloadLocked = lockedByPreload ? '1' : '0';
+            const textEl = startBtn.querySelector('[data-welcome-start-text]');
+            const arrowEl = startBtn.querySelector('.igs-wlc-start-arrow');
+            if (textEl) {
+                textEl.textContent = lockedByPreload
+                    ? `正在准备基础素材… ${uiState.preloadPct}%`
+                    : '开始求生';
+            }
+            if (arrowEl) {
+                arrowEl.textContent = lockedByPreload ? '···' : '→';
+            }
         }
 
         const dot = root.querySelector('[data-wlc-api-dot]');
@@ -1214,6 +1390,76 @@ export function createSurvivalWelcomePanel({
         }
     }
 
+    async function runCoreAssetPreload({ force = false } = {}) {
+        const canRun = !skipAssetPreload && (typeof preloadAssets === 'function' || typeof global?.fetch === 'function');
+        if (destroyed || !canRun) {
+            uiState.preloadState = 'ready';
+            uiState.preloadLabel = '基础地图与角色素材已就绪';
+            uiState.preloadPct = 100;
+            syncDynamicDom();
+            return { ok: true, skipped: true };
+        }
+        if (assetPreloadStarted && !force && (uiState.preloadState === 'loading' || uiState.preloadState === 'ready')) {
+            return { ok: true, reused: true };
+        }
+        assetPreloadStarted = true;
+        assetPreloadRunId += 1;
+        const myRunId = assetPreloadRunId;
+        uiState.preloadState = 'loading';
+        uiState.preloadLabel = '正在拉取基础地图与角色素材';
+        uiState.preloadDone = 0;
+        uiState.preloadFailed = 0;
+        uiState.preloadPct = 0;
+        syncDynamicDom();
+
+        const runner = typeof preloadAssets === 'function'
+            ? preloadAssets
+            : (opts) => preloadSurvivalCoreAssets({
+                globalObj: global,
+                spriteProvider,
+                survivalBgCache,
+                extraMapItems: getCorePreloadCampAssetUrls(),
+                ...opts,
+            });
+
+        try {
+            const res = await runner({
+                onProgress: (info) => {
+                    if (destroyed || myRunId !== assetPreloadRunId || !info) return;
+                    if (info.state) uiState.preloadState = info.state;
+                    if (typeof info.label === 'string') uiState.preloadLabel = info.label;
+                    if (Number.isFinite(Number(info.done))) uiState.preloadDone = Number(info.done);
+                    if (Number.isFinite(Number(info.total))) uiState.preloadTotal = Number(info.total);
+                    if (Number.isFinite(Number(info.failed))) uiState.preloadFailed = Number(info.failed);
+                    if (Number.isFinite(Number(info.pct))) uiState.preloadPct = Number(info.pct);
+                    syncDynamicDom();
+                },
+                isCancelled: () => destroyed || myRunId !== assetPreloadRunId,
+            });
+            if (destroyed || myRunId !== assetPreloadRunId) return { ok: false, cancelled: true };
+            const finalState = res?.state === 'partial' || (Number(res?.failed) || 0) > 0 ? 'partial' : 'ready';
+            uiState.preloadState = finalState;
+            uiState.preloadPct = 100;
+            if (Number.isFinite(Number(res?.total))) {
+                uiState.preloadTotal = Number(res.total);
+                uiState.preloadDone = Number(res.total);
+            }
+            uiState.preloadFailed = Number(res?.failed) || 0;
+            uiState.preloadLabel = finalState === 'ready'
+                ? '基础地图与角色素材已就绪'
+                : `核心素材已就绪（${uiState.preloadFailed} 项将在后台补载）`;
+            syncDynamicDom();
+            return res || { ok: true, state: finalState };
+        } catch {
+            if (destroyed || myRunId !== assetPreloadRunId) return { ok: false, cancelled: true };
+            uiState.preloadState = 'partial';
+            uiState.preloadPct = 100;
+            uiState.preloadLabel = '基础素材将在后台按需补载，现可启程';
+            syncDynamicDom();
+            return { ok: true, state: 'partial' };
+        }
+    }
+
     function launchCreator() {
         uiState.apiGuideOpen = false;
         uiState.apiGuideFromStart = false;
@@ -1344,6 +1590,10 @@ export function createSurvivalWelcomePanel({
 
     async function handleClick(event) {
         const target = event.target;
+        if (target.closest('[data-wlc-preload-retry]')) {
+            void runCoreAssetPreload({ force: true });
+            return;
+        }
         const slideBtn = target.closest('[data-wlc-slide-idx]');
         if (slideBtn) {
             const idx = Number(slideBtn.dataset.wlcSlideIdx);
@@ -1438,6 +1688,7 @@ export function createSurvivalWelcomePanel({
         }
         if (target.closest('[data-welcome-start]')) {
             if (uiState.dbMaskMode === 'loading' || uiState.dbMaskMode === 'needs-reload') return;
+            if (uiState.preloadState === 'loading') return;
             const status = refreshApiPresetStatus({ autoPrompt: false });
             if (status.known && !status.configured && !uiState.apiConfirmed && !apiGuideDismissed) {
                 uiState.apiGuideOpen = true;
@@ -1496,8 +1747,23 @@ export function createSurvivalWelcomePanel({
               <h1 id="igs-welcome-title">灰烬避难所</h1>
             </header>
             <nav class="igs-wlc-menu" aria-label="主菜单">
+              <div class="igs-wlc-preload" data-wlc-preload-box data-state="idle" style="display:none;" role="status" aria-live="polite">
+                <div class="igs-wlc-preload-head">
+                  <span class="igs-wlc-preload-label">
+                    <span class="igs-wlc-preload-dot" aria-hidden="true"></span>
+                    <span data-wlc-preload-label>准备预载基础地图与角色素材</span>
+                  </span>
+                  <span class="igs-wlc-preload-stat">
+                    <span data-wlc-preload-stat>0%</span>
+                    <button type="button" class="igs-wlc-preload-retry" data-wlc-preload-retry style="display:none;">重试补载</button>
+                  </span>
+                </div>
+                <div class="igs-wlc-preload-track" aria-hidden="true">
+                  <div class="igs-wlc-preload-fill" data-wlc-preload-fill></div>
+                </div>
+              </div>
               <button type="button" class="igs-wlc-start-btn" data-welcome-start>
-                <span>开始求生</span>
+                <span data-welcome-start-text>开始求生</span>
                 <span class="igs-wlc-start-arrow" aria-hidden="true">→</span>
               </button>
               <div class="igs-wlc-difficulties" role="group" aria-label="求生难度">
@@ -1574,6 +1840,7 @@ export function createSurvivalWelcomePanel({
         if (willRunDbGuard) {
             void runDatabaseGuard({ force: false });
         }
+        void runCoreAssetPreload({ force: false });
         return { ok: true };
     }
 
@@ -1603,6 +1870,8 @@ export function createSurvivalWelcomePanel({
         doc?.getElementById(WELCOME_STYLE_ID)?.remove();
         autoOpened = false;
         dbCheckStarted = false;
+        assetPreloadStarted = false;
+        assetPreloadRunId += 1;
         apiGuideAutoPrompted = false;
         apiGuideDismissed = false;
         difficulty = 'standard';

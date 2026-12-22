@@ -7,6 +7,7 @@
 //   女性胸型平滑曲线变形与可选整图画风色调统一（`style.toneGrade`）。
 
 import { BASE_TEMPLATE_META, OUTFIT_TEMPLATE_META } from './kits.js';
+import { fetchAssetBlobWithMirrors, getPreloadedAssetBlob } from '../asset-preloader.js';
 
 function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
@@ -27,11 +28,21 @@ function defaultCreateCanvas(width, height) {
 
 async function defaultLoadImage(url) {
     if (!url) return null;
-    if (typeof fetch === 'function' && typeof createImageBitmap === 'function') {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
-        return createImageBitmap(blob);
+    if (typeof createImageBitmap === 'function') {
+        const cachedBlob = getPreloadedAssetBlob(url);
+        if (cachedBlob) {
+            return createImageBitmap(cachedBlob);
+        }
+        if (typeof fetch === 'function') {
+            const mirrorBlob = await fetchAssetBlobWithMirrors(url);
+            if (mirrorBlob) {
+                return createImageBitmap(mirrorBlob);
+            }
+            const res = await fetch(url);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const blob = await res.blob();
+            return createImageBitmap(blob);
+        }
     }
     if (typeof Image === 'function') {
         return new Promise((resolve, reject) => {

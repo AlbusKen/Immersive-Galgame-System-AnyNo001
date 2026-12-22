@@ -531,3 +531,20 @@ export function getEmotionArtUrl(kind = 'death-farewell') {
 export function uiArtImg(name, size = 18, cls = '') {
     return renderArtImg(getUiArtUrl(name), size, cls);
 }
+
+// 开局欢迎页优先预载的基础地图、捏人影棚与核心建筑底材（约 1.4MB）
+export function getCorePreloadCampAssetUrls() {
+    return [
+        { label: '营地主地图', category: 'map', url: CAMP_ART_FILES.isoTerrain },
+        { label: '营地夜景图', category: 'map', url: CAMP_ART_FILES.isoTerrainNight },
+        { label: '布防图纸', category: 'map', url: CAMP_ART_FILES.deskMapBg },
+        { label: '立绘影棚背板', category: 'ui', url: CAMP_ART_FILES.uiPortraitBackdrop },
+        { label: '界面暗岩画布', category: 'ui', url: CAMP_ART_FILES.uiOilCanvasDark },
+        { label: '卡片厚涂底材', category: 'ui', url: CAMP_ART_FILES.uiOilSurfaceCard },
+        { label: '浅色笔触底材', category: 'ui', url: CAMP_ART_FILES.uiOilBrushLight },
+        { label: '火塘模型', category: 'map', url: CAMP_ART_FILES.isoHearthLv1 },
+        { label: '帐篷模型', category: 'map', url: CAMP_ART_FILES.isoTentLv1 },
+        { label: '工棚模型', category: 'map', url: CAMP_ART_FILES.isoSalvageLv1 },
+        { label: '施工脚手架', category: 'map', url: CAMP_ART_FILES.isoConstruction },
+    ].filter((item) => Boolean(item.url));
+}
