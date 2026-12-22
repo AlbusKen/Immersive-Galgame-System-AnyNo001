@@ -2218,8 +2218,8 @@ export function bootstrapIGS(options = {}) {
                 chips: chips.length ? chips : [{ label: '事态已落定', tone: 'good' }],
             };
 
-            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
             const openCampRes = await campPanel?.open?.({ primaryMode: true, outcomeModal }).catch(() => ({ ok: false }));
+            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
             if (openCampRes && openCampRes.ok !== false && campPanel?.getState?.()?.open) {
                 campPanel.showEventOutcomeModal?.(outcomeModal);
             } else {
@@ -2233,8 +2233,8 @@ export function bootstrapIGS(options = {}) {
         // 分支 B：advance:: 推进类 / 自定义行动 → 退回据点，运行器进入 processing 后台生成下一段
         // ============================================================
         survivalIgsHud?.setEventStageOverlay?.(null);
-        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
         try { await campPanel?.open?.({ primaryMode: true }); } catch { /* ignore */ }
+        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
 
         const nextSegIdx = rec.segmentIndex + 1;
         const nextIsFinal = nextSegIdx >= rec.maxSegments;
@@ -2363,8 +2363,8 @@ export function bootstrapIGS(options = {}) {
             storyOutcomeOrdinal: rec.segments.at(-1)?.ordinal,
         };
         survivalIgsHud.setEventStageOverlay(null);
-        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
         void Promise.resolve(campPanel?.open?.({ primaryMode: true, outcomeModal })).then((openRes) => {
+            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
             if (openRes && openRes.ok !== false && campPanel?.getState?.()?.open) {
                 campPanel.showEventOutcomeModal?.(outcomeModal);
             } else {
@@ -2438,8 +2438,8 @@ export function bootstrapIGS(options = {}) {
         };
 
         survivalIgsHud?.setEventStageOverlay?.(null);
-        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
         const openCampRes = await campPanel?.open?.({ primaryMode: true, outcomeModal }).catch(() => ({ ok: false }));
+        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
         if (openCampRes && openCampRes.ok !== false && campPanel?.getState?.()?.open) {
             campPanel.showEventOutcomeModal?.(outcomeModal);
         } else {
@@ -2518,8 +2518,8 @@ export function bootstrapIGS(options = {}) {
         };
 
         survivalIgsHud?.setEventStageOverlay?.(null);
-        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
         const openCampRes = await campPanel?.open?.({ primaryMode: true, outcomeModal }).catch(() => ({ ok: false }));
+        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
         if (openCampRes && openCampRes.ok !== false && campPanel?.getState?.()?.open) {
             campPanel.showEventOutcomeModal?.(outcomeModal);
         } else {
@@ -2578,31 +2578,78 @@ export function bootstrapIGS(options = {}) {
                 };
             }
 
-            // 3. 清理运行器记录并解锁主角
+            // 3. 清理运行器记录并解锁主角；先打开营地再关闭阅读器，避免闪回酒馆楼层；并弹出未处理事件结果弹窗
             const clearRes = recBefore
                 ? segmentRunner.clearRecord(targetId)
                 : { ok: true, id: targetId, alreadyCleared: true };
             if (!clearRes.ok) return reportImmersiveResolutionFailure(recBefore, clearRes);
             survivalIgsHud?.setEventStageOverlay?.(null);
-            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
-            try { await campPanel?.open?.({ primaryMode: true }); } catch { /* ignore */ }
-            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
-            if (settleRes.enqueued && settleRes.status === 'ignored') {
-                const evKind = settleRes.eventBefore?.kind || settleRes.event?.kind || recBefore?.meta?.kind || '';
-                const tip = evKind === 'npc_visit'
-                    ? '已放弃当前事件（等同于「改日再聊」，主角行动已解锁）'
-                    : '已放弃当前事件（等同于「不管了」，无人接手致营地局势生变，主角行动已解锁）';
-                try { campPanel?.showToast?.(tip, 'info'); } catch { /* ignore */ }
-            } else if (settleRes.enqueued && settleRes.status === 'auto-resolved') {
+            let abandonOutcomeModal = null;
+            if (settleRes.enqueued && (settleRes.status === 'ignored' || settleRes.status === 'auto-resolved')) {
                 const evAfter = settleRes.event || settleRes.eventBefore || null;
-                const ar = evAfter?.autoResolution || null;
-                const tip = ar
-                    ? `${ar.actorName}（${(ar.actorTraits || []).join('·')}）自主处置「${evAfter.badgeLabel || evAfter.title}」：${ar.outcomeLabel}`
-                    : '已放弃当前事件（已由同伴接手处置，主角行动已解锁）';
-                try { campPanel?.showToast?.(tip, ar?.tier === 'mishap' ? 'bad' : 'info'); } catch { /* ignore */ }
-            } else if (!recBefore && settleRes.alreadySettled) {
+                const evTitle = evAfter?.title || evAfter?.badgeLabel || recBefore?.title || '营地事件';
+                const evKind = evAfter?.kind || settleRes.eventBefore?.kind || recBefore?.meta?.kind || 'event';
+                if (settleRes.status === 'auto-resolved' && evAfter?.autoResolution) {
+                    const ar = evAfter.autoResolution;
+                    const rawEffects = Array.isArray(ar.effects) ? ar.effects : [];
+                    const chips = rawEffects.map((label) => ({
+                        label: String(label || ''),
+                        tone: /-[0-9]|伤|损|降|失|耗/.test(String(label || '')) ? 'bad' : (/\+[0-9]|稳|增|获|回升/.test(String(label || '')) ? 'good' : 'accent'),
+                    })).filter((c) => c.label);
+                    if (!chips.length) chips.push({ label: ar.outcomeLabel || '同伴自主处置', tone: ar.tier === 'mishap' ? 'bad' : 'good' });
+                    const traitStr = Array.isArray(ar.actorTraits) && ar.actorTraits.length ? `（${ar.actorTraits.join('·')}）` : '';
+                    const outcomeText = String(ar.narrative || ar.summary || '').trim()
+                        || `${ar.actorName || '同伴'}${traitStr}主动接手处理了「${evTitle}」：${ar.outcomeLabel || '已收尾'}。`;
+                    const art = getOutcomeIllustrationSpec({ kind: evKind === 'urgent' ? 'event' : 'visit', title: `${evTitle} ${outcomeText}` });
+                    abandonOutcomeModal = {
+                        kind: evKind,
+                        eventId: linkedEventId,
+                        title: evTitle,
+                        badgeLabel: `同伴自主处置 · ${ar.outcomeLabel || '已接手'}`,
+                        badgeTone: ar.tier === 'mishap' ? 'bad' : 'good',
+                        subtitle: `${ar.actorName || '同伴'}${traitStr}主动出手处理`,
+                        imageUrl: evAfter?.imageUrl || art.url,
+                        imagePosition: evAfter?.imagePosition || art.focalPos,
+                        outcomeText,
+                        detailLines: [],
+                        chips,
+                    };
+                } else {
+                    const pen = evAfter?.onIgnore || settleRes.eventBefore?.onIgnore || {};
+                    const chips = formatPresetEffectsChips({
+                        resources: pen.resources || null,
+                        morale: pen.morale || 0,
+                        favorDelta: pen.favorDelta || 0,
+                    });
+                    const isVisit = evKind === 'npc_visit';
+                    const hasNeg = chips.some((c) => c.tone === 'bad');
+                    if (!chips.length) chips.push({ label: isVisit ? '无损耗 · 改日再叙' : '事态自行演化', tone: hasNeg ? 'bad' : 'accent' });
+                    const outcomeText = String(pen.note || '').trim()
+                        || (isVisit ? `${evAfter?.npcName || '同伴'}见你事务缠身，改日再聊。` : `因未继续处理「${evTitle}」，据点局势随之生变。`);
+                    const art = getOutcomeIllustrationSpec({ kind: evKind === 'urgent' ? 'event' : 'visit', title: `${evTitle} ${outcomeText}` });
+                    abandonOutcomeModal = {
+                        kind: evKind,
+                        eventId: linkedEventId,
+                        title: evTitle,
+                        badgeLabel: isVisit ? '改日再聊' : (hasNeg ? '无人处置 · 局势恶化' : '暂缓搁置'),
+                        badgeTone: hasNeg ? 'bad' : 'accent',
+                        subtitle: isVisit ? '暂未应约 · 主角已解锁' : '未派人处理 · 后果结算',
+                        imageUrl: evAfter?.imageUrl || art.url,
+                        imagePosition: evAfter?.imagePosition || art.focalPos,
+                        outcomeText,
+                        detailLines: [],
+                        chips,
+                    };
+                }
+            }
+            try { await campPanel?.open?.({ primaryMode: true, ...(abandonOutcomeModal ? { outcomeModal: abandonOutcomeModal } : {}) }); } catch { /* ignore */ }
+            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+            if (abandonOutcomeModal && !campPanel?.getState?.()?.open) {
+                presentEventOutcomeModal(abandonOutcomeModal);
+            } else if (!abandonOutcomeModal && !recBefore && settleRes.alreadySettled) {
                 // 重复放弃且已结算：幂等静默
-            } else if (settleRes.status !== 'auto-resolved') {
+            } else if (!abandonOutcomeModal && settleRes.status !== 'auto-resolved') {
                 try { campPanel?.showToast?.('已放弃当前事件进度，主角行动已解锁', 'info'); } catch { /* ignore */ }
             }
             try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
@@ -2901,10 +2948,10 @@ export function bootstrapIGS(options = {}) {
                             }
                         }
                     } catch { /* ignore */ }
-                    campPanel.close();
                     if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
                         await publicApi.openLatestAvailable('web', { skipTitle: true }).catch(() => {});
                     }
+                    campPanel.close();
                     void survivalIgsHud?.refresh?.().catch(() => {});
                     void campPanel?.refresh?.().catch(() => {});
                     return res;
@@ -3346,7 +3393,13 @@ export function bootstrapIGS(options = {}) {
     function resolveSurvivalInputPlaceholder() {
         const segLock = segmentRunner?.getProtagonistLockInfo?.() || null;
         if (segLock) {
-            return `「${segLock.badgeLabel || segLock.title || '营地事件'}」进行中：请使用末页事件停靠栏或返回据点继续观看`;
+            if (segLock.phase === 'viewing') {
+                return `输入你的回应或做法，按 Enter 发送（也可直接点选上方选项）`;
+            }
+            if (segLock.phase === 'processing' || segLock.phase === 'generating') {
+                return `「${segLock.badgeLabel || segLock.title || '营地事件'}」正在推进中，请稍候…`;
+            }
+            return `「${segLock.badgeLabel || segLock.title || '营地事件'}」待继续，请返回据点点击「继续观看」`;
         }
         const preview = readCachedSurvivalPreview();
         const activeLedExp = Object.values(preview?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
@@ -3364,8 +3417,12 @@ export function bootstrapIGS(options = {}) {
             const result = await handleImmersiveSegmentAction(segLock.id, { kind: 'custom', text });
             return { ...result, routed: 'expedition-command' };
         }
+        if (segLock && segLock.phase === 'viewing') {
+            const result = await handleImmersiveSegmentAction(segLock.id, { kind: 'custom', text });
+            return { ...result, routed: 'event-custom' };
+        }
         if (segLock) {
-            const msg = `当前营地事件「${segLock.badgeLabel || segLock.title || '营地事件'}」进行中，请使用末页事件停靠栏或返回据点继续观看`;
+            const msg = `当前营地事件「${segLock.badgeLabel || segLock.title || '营地事件'}」进行中，请先继续观看或处理完毕`;
             try { globalObject?.toastr?.info?.(msg, '主角忙碌中'); } catch { /* ignore */ }
             return { ok: false, reason: 'protagonist-locked-by-event', lock: segLock, message: msg };
         }
@@ -3415,8 +3472,8 @@ export function bootstrapIGS(options = {}) {
                 recalledChroniclesPrompt: expRecalled.promptBlock,
             });
             const scopedBrief = formatExpeditionScopedBrief(auth, { ...activeLedExp, squad: squadIds }, expConfig);
-            try { app?.igsUi?.closeReader?.({ reason: 'expedition-command' }); } catch { /* ignore */ }
             await campPanel.open({ primaryMode: true, tab: 'build' });
+            try { app?.igsUi?.closeReader?.({ reason: 'expedition-command' }); } catch { /* ignore */ }
             void submitBackgroundExpeditionTurn({
                 expId: activeLedExp.expId,
                 playerText: cmdPayload.playerText,
@@ -3768,7 +3825,7 @@ export function bootstrapIGS(options = {}) {
         typeAndSend: submitReaderNativeInput,
         onInterceptReaderInput: async (text) => {
             const ov = survivalIgsHud?.getEventStageOverlay?.();
-            if (ov && ov.mode === 'opening' && typeof ov.onSubmitAction === 'function') {
+            if (ov && (ov.mode === 'opening' || ov.mode === 'segment') && typeof ov.onSubmitAction === 'function') {
                 await ov.onSubmitAction({
                     kind: 'custom',
                     choiceId: 'custom',

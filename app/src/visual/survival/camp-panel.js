@@ -1578,6 +1578,7 @@ export function createCampPanel({
     let interactState = null; // { targetId, nearbyEntries, recalled, locationLabel, seed, customTopic }
     let activeEventModalId = null;
     let activeEventAutoPopped = false;
+    let pendingOpenEventModalId = null;
     const autoShownEventKeys = new Set(); // Wave 2：按 scope|eventId|dN 记录当日已自动弹出的事件
     const dismissedThreatModalKeys = new Set(); // Wave 2：按 scope|threatId|dN 记录当日已手动关闭的迎战大弹窗
     let manualThreatModalOpen = false;
@@ -1606,6 +1607,7 @@ export function createCampPanel({
     }
     let activeLeadBuildingUseTaskId = null;
     let activeLeadEventLockTaskId = null;
+    const activeEventPinTaskIds = new Set();
     let eventPregenTimer = null;
     const pregenBackoff = new Map(); // eventId -> { attempts, retryAfter }
     const inFlightPregenIds = new Set();
@@ -1625,6 +1627,8 @@ export function createCampPanel({
     const delegatedTimers = new Map(); // expId -> { startedAt, durationMs, pct, tickTimer, doneTimer, settling }
     let prevActiveExpIds = new Set();
     let seenAutoResolvedEvents = null;
+    let seenExpiredEvents = null;
+    const shownUnhandledOutcomeEventIds = new Set();
     let activeDrawer = null;
     let mapPanRatio = 0.5; // null | 'lot' | 'orders' | 'arsenal' | 'threat' | 'zones' | 'quests' | 'homestead'
     let storyArchiveOpen = false;
@@ -2178,7 +2182,7 @@ export function createCampPanel({
         }
         prevActiveExpIds = nowActiveIds;
 
-        // 检测新增的「同伴自主处置突发事件」：在 2.5D 地图上播放该 NPC 走往现场处置冒泡动画并弹出轻提示
+        // 检测新增的「同伴自主处置突发事件」：播放动画并强制弹出结果弹窗（绝不静默消失）
         const autoEvents = Object.values(preview.events?.byId || {}).filter((ev) => ev && ev.status === 'auto-resolved' && ev.autoResolution);
         if (seenAutoResolvedEvents === null) {
             seenAutoResolvedEvents = new Set(autoEvents.map((ev) => ev.id));
@@ -2197,12 +2201,113 @@ export function createCampPanel({
                     bubble: spec?.bubbleCallout || `我来处理${ev.badgeLabel || ''}！`,
                     outcomeBubble: `${ar.outcomeLabel}！`,
                 });
-                showToast(
-                    `${ar.actorName}（${(ar.actorTraits || []).join('·')}）自主处置「${ev.badgeLabel || ev.title}」：${ar.outcomeLabel}`,
-                    ar.tier === 'mishap' ? 'bad' : 'info',
-                );
+                enqueueUnhandledEventOutcomeModalOnce(ev, { reason: 'auto-resolved' });
             }
         }
+
+        // 检测新增的「逾期未处理突发事件」：无论 NPC 自行接手还是恶化，一律弹出结果弹窗，绝不静默消失
+        const expiredEvents = Object.values(preview.events?.byId || {}).filter((ev) => ev && ev.status === 'expired');
+        if (seenExpiredEvents === null) {
+            seenExpiredEvents = new Set(expiredEvents.map((ev) => ev.id));
+        } else {
+            for (const ev of expiredEvents) {
+                if (seenExpiredEvents.has(ev.id)) continue;
+                seenExpiredEvents.add(ev.id);
+                enqueueUnhandledEventOutcomeModalOnce(ev, { reason: 'expired' });
+            }
+        }
+    }
+
+    function buildUnhandledEventOutcomeModal(ev, { reason = 'ignored', evBefore = null } = {}) {
+        const ref = ev || evBefore || {};
+        const title = ref.title || ref.badgeLabel || '营地事件';
+        if (ev?.status === 'auto-resolved' && ev.autoResolution) {
+            const ar = ev.autoResolution;
+            const rawEffects = Array.isArray(ar.effects) ? ar.effects : [];
+            const chips = rawEffects
+                .map((txt) => String(txt || '').trim())
+                .filter(Boolean)
+                .map((label) => ({
+                    label,
+                    tone: /-[0-9]|伤|损|降|失|耗/.test(label)
+                        ? 'bad'
+                        : (/\+[0-9]|稳|增|获|回升/.test(label) ? 'good' : 'accent'),
+                }));
+            if (!chips.length) {
+                chips.push({ label: ar.outcomeLabel || '同伴自主处置', tone: ar.tier === 'mishap' ? 'bad' : 'good' });
+            }
+            const actorName = ar.actorName || '营地同伴';
+            const traitStr = Array.isArray(ar.actorTraits) && ar.actorTraits.length ? `（${ar.actorTraits.join('·')}）` : '';
+            const outcomeText = String(ar.narrative || ar.summary || '').trim()
+                || `${actorName}${traitStr}主动接手处理了「${title}」，最终结果：${ar.outcomeLabel || '已收尾'}。`;
+            const art = getOutcomeIllustrationSpec({
+                kind: ref.kind === 'urgent' ? 'event' : 'visit',
+                title: `${title} ${outcomeText}`,
+            });
+            return {
+                kind: ref.kind || 'event',
+                eventId: ref.id || '',
+                title,
+                badgeLabel: `同伴自主处置 · ${ar.outcomeLabel || '已接手'}`,
+                badgeTone: ar.tier === 'mishap' ? 'bad' : 'good',
+                subtitle: `${actorName}${traitStr}主动出手处理`,
+                imageUrl: ref.imageUrl || art.url,
+                imagePosition: ref.imagePosition || art.focalPos,
+                outcomeText,
+                detailLines: [],
+                chips,
+            };
+        }
+        const pen = ev?.onIgnore || evBefore?.onIgnore || {};
+        const chips = buildResourceAndMoraleChips({
+            resourceDeltas: pen.resources || null,
+            moraleDelta: pen.morale || 0,
+        });
+        if (Number.isFinite(Number(pen.favorDelta)) && Number(pen.favorDelta) !== 0) {
+            const fv = Math.round(Number(pen.favorDelta));
+            chips.push({
+                label: `${ref.npcName || '同伴'}好感 ${fv > 0 ? `+${fv}` : fv}`,
+                tone: fv > 0 ? 'good' : 'bad',
+            });
+        }
+        const isVisit = ref.kind === 'npc_visit';
+        const hasNegative = chips.some((c) => c.tone === 'bad');
+        const outcomeText = String(pen.note || '').trim()
+            || (isVisit
+                ? `${ref.npcName || '同伴'}见你事务缠身，点点头先回岗位，改日再聊。`
+                : `因无人及时处置「${title}」，据点局势随之生变。`);
+        if (!chips.length) {
+            chips.push({ label: isVisit ? '无损耗 · 改日再叙' : '事态自行演化', tone: hasNegative ? 'bad' : 'accent' });
+        }
+        const art = getOutcomeIllustrationSpec({
+            kind: ref.kind === 'urgent' ? 'event' : 'visit',
+            title: `${title} ${outcomeText}`,
+        });
+        const badgeLabel = isVisit
+            ? '改日再聊'
+            : (reason === 'expired'
+                ? (hasNegative ? '逾期未处 · 局势恶化' : '逾期散去')
+                : (hasNegative ? '无人处置 · 局势恶化' : '暂缓搁置'));
+        return {
+            kind: ref.kind || 'event',
+            eventId: ref.id || '',
+            title,
+            badgeLabel,
+            badgeTone: hasNegative ? 'bad' : 'accent',
+            subtitle: reason === 'expired' ? '超过处置时限 · 自动结算' : (isVisit ? '暂未应约 · 改日再叙' : '未派人处理 · 后果结算'),
+            imageUrl: ref.imageUrl || art.url,
+            imagePosition: ref.imagePosition || art.focalPos,
+            outcomeText,
+            detailLines: [],
+            chips,
+        };
+    }
+
+    function enqueueUnhandledEventOutcomeModalOnce(ev, { reason = 'ignored', evBefore = null } = {}) {
+        const id = String(ev?.id || evBefore?.id || '').trim();
+        if (id && shownUnhandledOutcomeEventIds.has(id)) return false;
+        if (id) shownUnhandledOutcomeEventIds.add(id);
+        return enqueueOutcomeModal(buildUnhandledEventOutcomeModal(ev, { reason, evBefore }));
     }
 
     function markExpeditionCommandSubmitted(expId) {
@@ -2454,6 +2559,91 @@ export function createCampPanel({
         );
     }
 
+    function isEventVisibleOnMap(ev) {
+        if (!ev || !ev.id || ev.status !== 'active') return false;
+        if (typeof onPregenerateImmersiveEvent !== 'function') return true;
+        if (isEventOpeningReady(ev.id)) return true;
+        const seg = getEventSegState(ev.id);
+        if (!seg) return false;
+        return Boolean(
+            seg.engaged
+            || seg.phase === 'failed'
+            || seg.phase === 'error'
+            || seg.phase === 'force-resolve-pending',
+        );
+    }
+
+    function listVisibleSpecialEvents(preview) {
+        return listActiveSpecialEvents(preview).filter((ev) => isEventVisibleOnMap(ev));
+    }
+
+    function isEventOpeningPreparing(eventId) {
+        const id = String(eventId || '').trim();
+        if (!id) return false;
+        if (isEventOpeningReady(id)) return false;
+        const seg = getEventSegState(id);
+        if (seg?.engaged) return false;
+        const phase = seg?.phase || '';
+        if (phase === 'failed' || phase === 'error' || phase === 'force-resolve-pending') return false;
+        return Boolean(inFlightPregenIds.has(id) || phase === 'generating' || phase === 'processing');
+    }
+
+    function flushPendingOpenEventModal() {
+        if (!pendingOpenEventModalId || !isOpen || destroyed) return false;
+        const targetId = pendingOpenEventModalId;
+        const ev = lastView?.preview?.events?.byId?.[targetId];
+        if (!ev || ev.status !== 'active') {
+            pendingOpenEventModalId = null;
+            return false;
+        }
+        const seg = getEventSegState(targetId);
+        const phase = seg?.phase || '';
+        const isTerminalReady = isEventOpeningReady(targetId)
+            || phase === 'failed'
+            || phase === 'error'
+            || phase === 'force-resolve-pending'
+            || Boolean(seg?.engaged);
+        if (!isTerminalReady && isEventOpeningPreparing(targetId)) return false;
+        pendingOpenEventModalId = null;
+        resolvedEventOutcome = null;
+        activeEventModalId = targetId;
+        activeEventAutoPopped = false;
+        return true;
+    }
+
+    function collectEventParticipantIds(ev, survivorsById = {}, awayIds = null) {
+        if (!ev || typeof ev !== 'object') return [];
+        const raw = [];
+        if (ev.npcId) raw.push(ev.npcId);
+        if (ev.secondaryNpcId) raw.push(ev.secondaryNpcId);
+        if (ev.targetNpcId) raw.push(ev.targetNpcId);
+        if (ev.partnerId) raw.push(ev.partnerId);
+        if (Array.isArray(ev.npcIds)) raw.push(...ev.npcIds);
+        if (Array.isArray(ev.participantIds)) raw.push(...ev.participantIds);
+        if (Array.isArray(ev.actors)) raw.push(...ev.actors);
+        const hasRoster = Boolean(survivorsById && Object.keys(survivorsById).length > 0);
+        const ids = [];
+        for (const item of raw) {
+            const id = typeof item === 'string' ? item.trim() : String(item?.id || '').trim();
+            if (!id || id === 'lead' || ids.includes(id)) continue;
+            if (awayIds && awayIds.has(id)) continue;
+            if (hasRoster && (!survivorsById[id] || survivorsById[id].status === 'dead')) continue;
+            ids.push(id);
+        }
+        if (hasRoster) {
+            const hay = `${ev.title || ''} ${ev.badgeLabel || ''} ${ev.summary || ''} ${ev.storyLead || ''}`;
+            for (const surv of Object.values(survivorsById)) {
+                if (!surv || !surv.id || surv.id === 'lead' || surv.status === 'dead' || ids.includes(surv.id)) continue;
+                if (awayIds && awayIds.has(surv.id)) continue;
+                const nm = String(surv.name || '').trim();
+                if (nm.length >= 2 && hay.includes(nm)) {
+                    ids.push(surv.id);
+                }
+            }
+        }
+        return ids;
+    }
+
     function getEngagedCampEventRecord() {
         if (segmentRunner && typeof segmentRunner.listActive === 'function') {
             const list = segmentRunner.listActive();
@@ -2480,7 +2670,7 @@ export function createCampPanel({
             const summary = segLock.pendingActionSummary || lbl;
             let message = `${leadName}正在进行「${summary}」，待告一段落后方可离开`;
             if (segLock.phase === 'segment-ready' || segLock.phase === 'viewing') {
-                message = `「${lbl}」已有待观看段落，请先点击「继续观看」完成当前事件`;
+                message = '主角正在忙，无法进行探索';
             } else if (segLock.phase === 'failed') {
                 message = `「${lbl}」生成中断，请先重试、强制结案或放弃后再行动`;
             } else if (segLock.phase === 'force-resolve-pending') {
@@ -2544,22 +2734,41 @@ export function createCampPanel({
     function syncProtagonistBuildingUseLock(view, activeZone = null) {
         const preview = view?.preview;
         const lock = getProtagonistBusyLock(preview);
+        const survivorsById = preview?.survivors?.byId || {};
+        const awayIds = collectActiveExpeditionMemberIds(preview?.expeditions);
+        const snapNow = roaming.getSnapshot();
+        const actorMap = new Map(snapNow.map((a) => [a.id, a]));
 
-        // 1. 同步「事件处理中」现场锚定锁（沉浸事件结算中 / 特殊事件处理中）
+        // 1. 同步「事件处理中」现场锚定锁（同时锁定主角与该事件的全部关联 NPC，双人事件双方在地图上都静止不动）
+        let lockedEventId = null;
         if (lock && (lock.kind === 'immersive-event' || lock.kind === 'special-event')) {
             if (!activeZone || activeZone.id === 'kiln_yard' || lock.kind === 'special-event') {
-                const leadActor = roaming.getSnapshot().find((a) => a.id === 'lead');
-                if (activeLeadEventLockTaskId !== lock.taskId || !leadActor || leadActor.phase !== 'event-handle') {
+                lockedEventId = lock.eventId || activeHandlingEvent?.id || null;
+                const linkedEv = (lockedEventId && preview?.events?.byId?.[lockedEventId]) || activeHandlingEvent || null;
+                const npcIds = collectEventParticipantIds(linkedEv, survivorsById, awayIds);
+                const actorIds = ['lead', ...npcIds];
+                const allSynced = activeLeadEventLockTaskId === lock.taskId
+                    && actorIds.every((aid) => {
+                        const a = actorMap.get(aid);
+                        return a && a.phase === 'event-handle' && a.taskId === lock.taskId;
+                    });
+                if (!allSynced) {
+                    if (lockedEventId && activeEventPinTaskIds.has(`ev_pin_${lockedEventId}`)) {
+                        roaming.releaseTask(`ev_pin_${lockedEventId}`);
+                        activeEventPinTaskIds.delete(`ev_pin_${lockedEventId}`);
+                    }
                     activeLeadEventLockTaskId = lock.taskId;
+                    const arriveBubbles = { lead: `▶ 处理「${lock.label}」…` };
+                    for (const nid of npcIds) arriveBubbles[nid] = '';
                     roaming.dispatchToTask({
                         taskId: lock.taskId,
-                        actorIds: ['lead'],
-                        survivorsById: preview?.survivors?.byId || {},
+                        actorIds,
+                        survivorsById,
                         targetX: lock.x,
                         targetY: Math.min(82, lock.y + 4),
                         phase: 'event-handle',
                         walkBubbles: { lead: '过去处理…' },
-                        arriveBubbles: { lead: `▶ 处理「${lock.label}」…` },
+                        arriveBubbles,
                         faceX: lock.x,
                     });
                 }
@@ -2568,6 +2777,56 @@ export function createCampPanel({
             const prevEvTask = activeLeadEventLockTaskId;
             activeLeadEventLockTaskId = null;
             roaming.releaseTask(prevEvTask);
+        }
+
+        // 1b. 同步「地图上待处理事件」的关联 NPC 驻足锁定（仅对已就绪可见的事件锁定，防止事件涉及角色在地图上四处乱逛）
+        const desiredPinTasks = new Set();
+        if (!activeZone || activeZone.id === 'kiln_yard') {
+            for (const ev of listVisibleSpecialEvents(preview)) {
+                if (!ev || ev.status !== 'active') continue;
+                if (lockedEventId && ev.id === lockedEventId) continue;
+                const pIds = collectEventParticipantIds(ev, survivorsById, awayIds);
+                if (!pIds.length) continue;
+                const pinTaskId = `ev_pin_${ev.id}`;
+                desiredPinTasks.add(pinTaskId);
+                const alreadyPinned = pIds.every((pid) => {
+                    const a = actorMap.get(pid);
+                    return a && a.phase === 'event-handle' && a.taskId === pinTaskId;
+                });
+                if (!alreadyPinned) {
+                    const tx = Number.isFinite(Number(ev.xPct)) ? Number(ev.xPct) : 50;
+                    const ty = Math.min(82, (Number.isFinite(Number(ev.yPct)) ? Number(ev.yPct) : 48) + 3);
+                    if (pIds.length === 1) {
+                        roaming.anchorActorInPlace({
+                            taskId: pinTaskId,
+                            actorId: pIds[0],
+                            survivorsById,
+                            faceX: tx,
+                            bubble: '',
+                            phase: 'event-handle',
+                        });
+                    } else {
+                        roaming.dispatchToTask({
+                            taskId: pinTaskId,
+                            actorIds: pIds,
+                            survivorsById,
+                            targetX: tx,
+                            targetY: ty,
+                            phase: 'event-handle',
+                            walkBubbles: {},
+                            arriveBubbles: {},
+                            faceX: tx,
+                        });
+                    }
+                }
+                activeEventPinTaskIds.add(pinTaskId);
+            }
+        }
+        for (const tid of Array.from(activeEventPinTaskIds)) {
+            if (!desiredPinTasks.has(tid)) {
+                roaming.releaseTask(tid);
+                activeEventPinTaskIds.delete(tid);
+            }
         }
 
         // 2. 同步「设施使用中」现场锚定锁
@@ -2711,6 +2970,7 @@ export function createCampPanel({
                     inFlightPregenIds.delete(targetEv.id);
                     if (res?.ok) {
                         pregenBackoff.delete(targetEv.id);
+                        flushPendingOpenEventModal();
                         if (isOpen && !destroyed) {
                             renderCurrentView();
                             if (lastView?.ok) scheduleSpecialEventPregen(lastView);
@@ -2722,6 +2982,10 @@ export function createCampPanel({
                             retryAfter: Date.now() + 12000,
                         });
                         console.warn('[IGS Survival] event pregen retry scheduled:', targetEv.id, res?.reason || res);
+                        if (pendingOpenEventModalId === targetEv.id) {
+                            flushPendingOpenEventModal();
+                            if (isOpen && !destroyed) renderCurrentView();
+                        }
                     }
                 }).catch((err) => {
                     inFlightPregenIds.delete(targetEv.id);
@@ -2731,6 +2995,10 @@ export function createCampPanel({
                         retryAfter: Date.now() + 12000,
                     });
                     console.warn('[IGS Survival] event pregen exception:', targetEv.id, err);
+                    if (pendingOpenEventModalId === targetEv.id) {
+                        flushPendingOpenEventModal();
+                        if (isOpen && !destroyed) renderCurrentView();
+                    }
                 });
             }
         }, delayMs);
@@ -3592,7 +3860,9 @@ export function createCampPanel({
         if (action === 'walk-portal') {
             const busyLock = getProtagonistBusyLock(lastView?.preview);
             if (busyLock && busyLock.kind !== 'expedition') {
-                showToast(busyLock.message, 'info');
+                const toZoneHint = target.getAttribute('data-to-zone') || '';
+                const isExtHint = target.getAttribute('data-is-external') === '1' || toZoneHint === EXTERNAL_EXPEDITION_ZONE_ID;
+                showToast(isExtHint ? '主角正在忙，无法进行探索' : busyLock.message, 'info');
                 return;
             }
             const toZone = target.getAttribute('data-to-zone') || '';
@@ -4216,20 +4486,12 @@ export function createCampPanel({
                     showToast(cleared.error?.message || cleared.message || cleared.reason, 'bad');
                     return cleared;
                 }
-                if (settleRes?.enqueued && !settleRes?.duplicate && settleRes?.status === 'ignored') {
-                    showToast(
-                        evBefore?.kind === 'npc_visit'
-                            ? '已放弃当前事件（等同于「改日再聊」，主角行动已解锁）'
-                            : '已放弃当前事件（等同于「不管了」，无人接手致营地局势生变，主角行动已解锁）',
-                        'info',
-                    );
-                } else if (settleRes?.enqueued && !settleRes?.duplicate && settleRes?.status === 'auto-resolved') {
-                    const evAfter = settleRes.event || settleRes.eventBefore || evBefore || null;
-                    const ar = evAfter?.autoResolution || null;
-                    const tip = ar
-                        ? `${ar.actorName}（${(ar.actorTraits || []).join('·')}）自主处置「${evAfter.badgeLabel || evAfter.title}」：${ar.outcomeLabel}`
-                        : '已放弃当前事件（已由同伴接手处置，主角行动已解锁）';
-                    showToast(tip, ar?.tier === 'mishap' ? 'bad' : 'info');
+                const evAfterAbandon = settleRes?.event || lastView?.preview?.events?.byId?.[eventId] || evBefore || null;
+                if (settleRes?.enqueued && !settleRes?.duplicate && (settleRes?.status === 'ignored' || settleRes?.status === 'auto-resolved')) {
+                    enqueueUnhandledEventOutcomeModalOnce(evAfterAbandon, {
+                        reason: settleRes.status === 'auto-resolved' ? 'auto-resolved' : 'ignored',
+                        evBefore,
+                    });
                 } else if (settleRes?.status !== 'auto-resolved') {
                     showToast('已放弃当前事件进度，主角行动已解锁', 'info');
                 }
@@ -4298,35 +4560,51 @@ export function createCampPanel({
                 showToast(busyLock.message, busyLock.kind === 'expedition' ? 'bad' : 'info');
                 return;
             }
+            // 若事件剧情仍在预生成中且尚未就绪，绝不弹出带「准备中」的未就绪弹窗；改在就绪后自动弹出
+            const curEvSt = getEventSegState(eventId);
+            const isFailedOrCap = curEvSt && (curEvSt.phase === 'failed' || curEvSt.phase === 'error' || curEvSt.phase === 'force-resolve-pending');
+            const isEngagedNow = Boolean(curEvSt?.engaged);
+            if (!isEventOpeningReady(eventId) && !isFailedOrCap && !isEngagedNow) {
+                const alreadyInFlight = inFlightPregenIds.has(eventId)
+                    || curEvSt?.phase === 'generating'
+                    || curEvSt?.phase === 'processing';
+                if (alreadyInFlight) {
+                    pendingOpenEventModalId = eventId;
+                    showToast(`「${ev.title || ev.badgeLabel || '营地事件'}」正在展开中，就绪后自动弹出`, 'info');
+                    return;
+                }
+                if (typeof onPregenerateImmersiveEvent === 'function') {
+                    const canStartPregen = !curEvSt || curEvSt.phase === 'idle' || curEvSt.phase === 'resolved' || curEvSt.phase === 'completed';
+                    if (canStartPregen) {
+                        const acuApi = global && global.AutoCardUpdaterAPI;
+                        const canStage = Boolean(
+                            acuApi
+                            && typeof acuApi.submitZeroLayerConcurrent === 'function'
+                            && typeof acuApi.commitZeroLayerPreparedTurn === 'function',
+                        );
+                        pregenBackoff.delete(eventId);
+                        inFlightPregenIds.add(eventId);
+                        pendingOpenEventModalId = eventId;
+                        showToast(`「${ev.title || ev.badgeLabel || '营地事件'}」正在展开中，就绪后自动弹出`, 'info');
+                        void Promise.resolve(onPregenerateImmersiveEvent({
+                            linkedEvent: ev,
+                            priority: 'foreground',
+                            stageOnly: canStage,
+                        })).finally(() => {
+                            inFlightPregenIds.delete(eventId);
+                            if (pendingOpenEventModalId === eventId) {
+                                flushPendingOpenEventModal();
+                            }
+                            if (isOpen && !destroyed) renderCurrentView();
+                        }).catch(() => {});
+                        return;
+                    }
+                }
+            }
+            pendingOpenEventModalId = null;
             resolvedEventOutcome = null;
             activeEventModalId = eventId;
             activeEventAutoPopped = false;
-            // 若玩家点开事件卡时该事件尚未开始预生成（且不处于失败/已就绪/进行中态），立即触发后台预生成（失败绝不自动重发）
-            if (
-                typeof onPregenerateImmersiveEvent === 'function'
-                && !isEventOpeningReady(eventId)
-                && !inFlightPregenIds.has(eventId)
-            ) {
-                const curEvSt = getEventSegState(eventId);
-                if (!curEvSt || curEvSt.phase === 'idle' || curEvSt.phase === 'resolved' || curEvSt.phase === 'completed') {
-                    const acuApi = global && global.AutoCardUpdaterAPI;
-                    const canStage = Boolean(
-                        acuApi
-                        && typeof acuApi.submitZeroLayerConcurrent === 'function'
-                        && typeof acuApi.commitZeroLayerPreparedTurn === 'function',
-                    );
-                    pregenBackoff.delete(eventId);
-                    inFlightPregenIds.add(eventId);
-                    void Promise.resolve(onPregenerateImmersiveEvent({
-                        linkedEvent: ev,
-                        priority: 'foreground',
-                        stageOnly: canStage,
-                    })).finally(() => {
-                        inFlightPregenIds.delete(eventId);
-                        if (isOpen && !destroyed) renderCurrentView();
-                    }).catch(() => {});
-                }
-            }
             renderCurrentView();
             return;
         }
@@ -4340,6 +4618,7 @@ export function createCampPanel({
                 return cleared;
             }
             activeEventModalId = null;
+            if (pendingOpenEventModalId === eventId) pendingOpenEventModalId = null;
             eventRunner?.clearLinkedEvent?.(eventId);
             const res = await settleCampEventIgnore({
                 eventId,
@@ -4357,8 +4636,13 @@ export function createCampPanel({
                 showToast(res.message || res.reason || '操作入队失败', 'bad');
                 return;
             }
-            if (res.enqueued && !res.duplicate && res.status === 'ignored') {
-                showToast(evBefore?.kind === 'npc_visit' ? '已改日再聊' : '无人接手，营地局势生变', 'info');
+            if (res.enqueued && !res.duplicate) {
+                const evAfter = res.event || lastView?.preview?.events?.byId?.[eventId] || evBefore || null;
+                enqueueUnhandledEventOutcomeModalOnce(evAfter, {
+                    reason: res.status === 'auto-resolved' ? 'auto-resolved' : 'ignored',
+                    evBefore,
+                });
+                if (isOpen && !destroyed) renderCurrentView();
             }
             return;
         }
@@ -4638,10 +4922,10 @@ export function createCampPanel({
                             ? await turnComposer.submitTurn({ playerText: promptText })
                             : { ok: true });
                     if (res && res.ok !== false) {
-                        close();
                         if (typeof onOpenReader === 'function') {
                             await Promise.resolve(onOpenReader());
                         }
+                        if (isOpen) close();
                     } else {
                         showToast(`未能进入对话：${res?.guidance || res?.message || res?.reason || '请重试'}`, 'bad');
                     }
@@ -4827,8 +5111,8 @@ export function createCampPanel({
                         ? await turnComposer.submitTurnQueued({ playerText: text, priority: 'foreground', concurrent: true, idleWaitMs: 180000 })
                         : await turnComposer.submitTurn({ playerText: text });
                     if (res && res.ok !== false) {
-                        close();
                         if (typeof onOpenReader === 'function') await onOpenReader();
+                        if (isOpen) close();
                     } else {
                         showToast(`巡视未能继续：${res?.guidance || res?.message || res?.reason || '请重试'}`, 'bad');
                     }
@@ -4989,9 +5273,9 @@ export function createCampPanel({
                 return;
             }
             if (hasLead) {
-                const busyMsg = getLeadBusyBuildingUseMessage(preview);
-                if (busyMsg) {
-                    showToast(busyMsg, 'info');
+                const busyLock = getProtagonistBusyLock(preview);
+                if (busyLock) {
+                    showToast('主角正在忙，无法进行探索', 'info');
                     return;
                 }
             }
@@ -5136,8 +5420,8 @@ export function createCampPanel({
             // 铁律：探险战斗一律在 IGS 剧情页阅读后弹窗确认触发，绝不在据点直接开战！
             const expId = target.getAttribute('data-exp-id');
             if (typeof onOpenReader === 'function') {
-                close();
                 await onOpenReader({ expeditionId: expId || undefined });
+                if (isOpen) close();
             } else {
                 showToast('请先进入探险剧情现场，再由剧情触发战斗', 'info');
             }
@@ -6629,6 +6913,24 @@ export function createCampPanel({
             `;
         }).join('');
 
+        const ARMORY_SLOT_LABELS = {
+            weapon: '武器',
+            armor: '护甲',
+            ammo: '弹药',
+            gadget: '器具',
+            optic: '瞄具',
+            support: '支援',
+        };
+        const ARMORY_STAT_LABELS = {
+            atk: '攻击',
+            attack: '攻击',
+            def: '防御',
+            defense: '防御',
+            shield: '护盾',
+            maxHp: '生命',
+            hp: '生命',
+            crit: '暴击',
+        };
         const forgedGear = Array.isArray(camp.forgedGear) ? camp.forgedGear : [];
         const forgedIds = new Set(forgedGear.map((g) => g?.gearId || g?.id).filter(Boolean));
         const armoryRows = ARMORY_FORGE_RECIPES.map((recipe) => {
@@ -6636,14 +6938,15 @@ export function createCampPanel({
             const check = canForgeArmoryGear(camp, config, recipe.id);
             const cost = resolveRecipeCost(recipe, camp, config);
             const missingLabel = (!check.ok && !forged) ? formatMissingCraftMaterials(cost, camp.resources, resDefs) : '';
+            const slotLabel = ARMORY_SLOT_LABELS[recipe.slot] || recipe.slot || '军械';
             const statParts = Object.entries(recipe.statBonus || {})
-                .map(([k, v]) => `${k === 'attack' ? '攻击' : (k === 'defense' ? '防御' : (k === 'maxHp' ? '生命' : (k === 'crit' ? '暴击' : k)))}+${v}`);
+                .map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`);
             return `
               <div class="igs-camp-craft-row" data-armory-gear-id="${escapeHtml(recipe.id)}" data-forged="${forged ? '1' : '0'}">
                 <div class="igs-camp-craft-info">
                   <div class="igs-camp-craft-head">
                     <strong>${escapeHtml(recipe.name)}</strong>
-                    <span class="igs-camp-tag" data-tone="${forged ? 'good' : 'accent'}">${forged ? '已装备 · 永久' : escapeHtml(recipe.slot || '军械')}</span>
+                    <span class="igs-camp-tag" data-tone="${forged ? 'good' : 'accent'}">${forged ? '已装备 · 永久' : escapeHtml(slotLabel)}</span>
                     ${statParts.length ? `<span class="igs-camp-tag">${escapeHtml(statParts.join(' · '))}</span>` : ''}
                     ${missingLabel ? `<span class="igs-camp-tag" data-tone="bad">${escapeHtml(missingLabel)}</span>` : ''}
                   </div>
@@ -6705,7 +7008,7 @@ export function createCampPanel({
             </div>
             <div class="igs-camp-kv-row" style="flex-wrap:wrap;gap:5px;">
               ${bridgeStatEntries.length
-                  ? bridgeStatEntries.map(([k, v]) => `<span class="igs-camp-tag" data-tone="good">${escapeHtml(k === 'attack' ? '攻击' : (k === 'defense' ? '防御' : (k === 'maxHp' ? '生命' : (k === 'crit' ? '暴击' : k))))} +${v}</span>`).join('')
+                  ? bridgeStatEntries.map(([k, v]) => `<span class="igs-camp-tag" data-tone="good">${escapeHtml(ARMORY_STAT_LABELS[k] || k)} +${v}</span>`).join('')
                   : '<span class="igs-camp-tag">暂无军械属性加成</span>'}
               ${turretSalvos.length ? `<span class="igs-camp-tag" data-tone="accent">守城炮台齐射 ${turretSalvos.length} 座（+${bridgePayload.totalTurretDamagePerTurn || 0} 伤/回合）</span>` : ''}
             </div>
@@ -7736,7 +8039,11 @@ export function createCampPanel({
             `;
         }
 
-        const isPregenGenerating = segPhase === 'generating' && !isEngaged;
+        const isPregenGenerating = (segPhase === 'generating' && !isEngaged)
+            || (!pregenReady && !isFailed && !isForceResolvePending && !isEngaged && inFlightPregenIds.has(ev.id));
+        if (isPregenGenerating) {
+            return '';
+        }
         const canGoNow = !blockedByOther && !isFailed && !isForceResolvePending && !isProcessing && !isPregenGenerating;
         const handleBtnLabel = blockedByOther
             ? (leadBusyLock?.kind === 'expedition' ? '主角外出中' : '主角忙碌中')
@@ -8579,10 +8886,11 @@ export function createCampPanel({
                 playerText: String(t?.playerText || parsedBlock?.playerText || ''),
                 input: rawInput,
             };
+            const bodyNoThink = rawBody.replace(/<(?:think|thinking)\b[^>]*>[\s\S]*?<\/(?:think|thinking)\s*>/gi, '');
             let kindTag = '主线剧情';
             if (ordinal === 1) kindTag = '序幕启程';
             else if (isLedExpeditionStoryEntry(entryForClassify)) kindTag = '带队探险';
-            else if (/\[surv:(?:event-resolve|event-choices)\|/i.test(visibleBody) || /营地事件|特殊事件|沉浸式/.test(rawInput)) kindTag = '营地事件';
+            else if (/\[surv:(?:event-resolve|event-choices)\|/i.test(bodyNoThink) || /营地事件|特殊事件|沉浸式/.test(rawInput)) kindTag = '营地事件';
             else if (/羁绊|畅聊|谈谈|互动/.test(rawInput)) kindTag = '同伴互动';
             const cleanBody = visibleBody
                 .replace(/\[igs-scene:[^\]]*\]/gi, '')
@@ -10330,7 +10638,7 @@ export function createCampPanel({
             : activeExpeditions;
         const ledExpeditionUiObj = {};
         for (const [k, v] of ledExpUi.entries()) ledExpeditionUiObj[k] = { ...v };
-        const allPendingSpecialEvents = listActiveSpecialEvents(preview);
+        const allPendingSpecialEvents = listVisibleSpecialEvents(preview);
         const activeSpecialEvents = activeZone.id === 'kiln_yard' ? allPendingSpecialEvents : [];
         const curDayNum = Math.max(1, Number(clock?.day) || 1);
         const soonestEventWindow = allPendingSpecialEvents.length > 0
@@ -10628,7 +10936,11 @@ export function createCampPanel({
             && !getProtagonistBusyLock(preview)
             && allPendingSpecialEvents.length > 0
         ) {
-            const firstUrgentEv = allPendingSpecialEvents.find((ev) => shouldAutoPopupSpecialEvent(ev)) || null;
+            const firstUrgentEv = allPendingSpecialEvents.find((ev) => (
+                shouldAutoPopupSpecialEvent(ev)
+                && !isEventOpeningPreparing(ev.id)
+                && (typeof onPregenerateImmersiveEvent !== 'function' || isEventOpeningReady(ev.id))
+            )) || null;
             if (firstUrgentEv?.id) {
                 const autoKey = `${currentScopeKey}|${firstUrgentEv.id}|d${curDayNum}`;
                 if (!autoShownEventKeys.has(autoKey)) {
@@ -11046,6 +11358,14 @@ export function createCampPanel({
             pendingOutcomeModals = [];
             activeEventModalId = null;
             activeEventAutoPopped = false;
+            pendingOpenEventModalId = null;
+            seenAutoResolvedEvents = null;
+            seenExpiredEvents = null;
+            shownUnhandledOutcomeEventIds.clear();
+            for (const tid of Array.from(activeEventPinTaskIds)) {
+                roaming.releaseTask(tid);
+            }
+            activeEventPinTaskIds.clear();
             autoShownEventKeys.clear();
             dismissedThreatModalKeys.clear();
             manualThreatModalOpen = false;
@@ -11123,6 +11443,10 @@ export function createCampPanel({
         if (openOptions.primaryMode !== undefined) primaryMode = Boolean(openOptions.primaryMode);
         if (openOptions.outcomeModal && typeof openOptions.outcomeModal === 'object') {
             activeEventModalId = null;
+            pendingOpenEventModalId = null;
+            if (openOptions.outcomeModal.eventId) {
+                shownUnhandledOutcomeEventIds.add(String(openOptions.outcomeModal.eventId));
+            }
             resolvedEventOutcome = { ...openOptions.outcomeModal };
         }
         if (openOptions && typeof openOptions === 'object') {
@@ -11238,12 +11562,18 @@ export function createCampPanel({
     }
     if (segmentRunner && typeof segmentRunner.subscribe === 'function') {
         offSegmentRunner = segmentRunner.subscribe(() => {
-            if (!destroyed && isOpen) renderCurrentView();
+            if (!destroyed && isOpen) {
+                flushPendingOpenEventModal();
+                renderCurrentView();
+            }
         });
     }
     if (eventRunner && typeof eventRunner.subscribe === 'function') {
         offEventRunner = eventRunner.subscribe(() => {
-            if (!destroyed && isOpen) renderCurrentView();
+            if (!destroyed && isOpen) {
+                flushPendingOpenEventModal();
+                renderCurrentView();
+            }
         });
     }
 
@@ -11259,6 +11589,9 @@ export function createCampPanel({
         interactState = null;
         activeEventModalId = null;
         activeEventAutoPopped = false;
+        pendingOpenEventModalId = null;
+        activeEventPinTaskIds.clear();
+        shownUnhandledOutcomeEventIds.clear();
         autoShownEventKeys.clear();
         dismissedThreatModalKeys.clear();
         manualThreatModalOpen = false;

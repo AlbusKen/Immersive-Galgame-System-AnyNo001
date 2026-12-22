@@ -31,7 +31,7 @@ const WARN = '#9aaef0';
 const BAD = '#e06666';
 
 const FONT_SERIF = IGS_UI_FONT_SERIF;
-const FONT_NUM = `"IGS Oswald", ${IGS_UI_FONT_SANS}`;
+const FONT_NUM = IGS_UI_FONT_SANS;
 const FONT_SANS = IGS_UI_FONT_SANS;
 
 const METAL_TEX = getUiMetalTexUrl();
@@ -114,9 +114,15 @@ export const CAMP_PANEL_CSS = `
   color: ${BONE};
   text-shadow: none;
   -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
 }
 #${CAMP_PANEL_ROOT_ID}[data-open="1"] { display: flex; }
 #${CAMP_PANEL_ROOT_ID} * { box-sizing: border-box; }
+#${CAMP_PANEL_ROOT_ID} :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  user-select: text;
+  -webkit-user-select: text;
+}
 #${CAMP_PANEL_ROOT_ID} :is(button, input, select, textarea), #${CAMP_LAUNCHER_ID} { border: 0; outline: none; }
 #${CAMP_PANEL_ROOT_ID} :is(button, input, select, textarea, [tabindex]):focus-visible, #${CAMP_LAUNCHER_ID}:focus-visible { outline: none; box-shadow: 0 0 12px rgba(206, 224, 248, 0.72); }
 #${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar { width: 5px; height: 5px; }
@@ -364,34 +370,34 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 5px 2px 4px;
+  gap: 4px;
+  padding: 2px 6px 2px 5px;
   background: transparent;
-  font-size: 10.5px;
-  line-height: 1.2;
+  font-size: 11.5px;
+  line-height: 1.25;
   color: ${BONE};
   white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip:last-child {  }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-label {
-  color: ${MUTED};
-  font-size: 10.5px;
-  font-weight: 600;
+  color: #c6d2e2;
+  font-size: 11.5px;
+  font-weight: 500;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-val {
   font-family: ${FONT_NUM};
-  font-weight: 700;
-  font-size: 13.5px;
-  letter-spacing: 0.02em;
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
-  color: ${BONE};
+  color: #f2f6fc;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta {
   font-family: ${FONT_NUM};
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: ${MUTED};
+  color: #9fb0c6;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta[data-sign="pos"] { color: ${GOOD}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chip .igs-chip-delta[data-sign="neg"] { color: ${BAD}; }
@@ -2299,8 +2305,11 @@ export const CAMP_PANEL_CSS = `
   flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-craft-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-start; gap: 5px 7px;
   font-size: 12.5px; color: ${BONE};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-craft-head strong {
+  white-space: nowrap; flex-shrink: 0; font-size: 13px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-craft-tag {
   font-size: 11px; color: ${COPPER_LIGHT};

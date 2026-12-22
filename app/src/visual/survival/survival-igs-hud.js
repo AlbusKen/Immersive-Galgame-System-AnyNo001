@@ -61,6 +61,27 @@ const HUD_CSS = `
   font-family: ${IGS_UI_FONT_SANS};
   color: #e1e8f1;
   text-shadow: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"] {
+  left: 0;
+  right: 0;
+  top: 44px;
+  bottom: calc(var(--igs-dialog-h, 168px) + 12px);
+  transform: none;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  pointer-events: none;
+  padding: 0;
+}
+#${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"] input,
+#${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"] textarea {
+  user-select: text;
+  -webkit-user-select: text;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-btn, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn {
   height: 32px;
@@ -164,14 +185,138 @@ const HUD_CSS = `
   position: relative;
   width: 100%;
   padding: 14px 16px;
-  
-  
-  background: rgba(9, 14, 19, 0.94);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.86);
+  background: rgba(9, 14, 19, 0.88);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+/* Galgame 风格全宽半透明居中选项条（无弹窗框体、覆盖整屏宽度） */
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-dock[data-sh-galgame="1"],
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-establish-stage {
+  pointer-events: none;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  backdrop-filter: none;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-choices {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar {
+  pointer-events: auto;
+  position: relative;
+  width: 100%;
+  min-height: 54px;
+  padding: 13px 32px;
+  border: none;
+  outline: none;
+  background: linear-gradient(90deg, rgba(6, 10, 16, 0.14) 0%, rgba(10, 16, 25, 0.76) 18%, rgba(10, 16, 25, 0.78) 82%, rgba(6, 10, 16, 0.14) 100%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #eef3fa;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
+  transition: background 0.18s ease, transform 0.16s ease, box-shadow 0.18s ease, color 0.16s ease;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar:hover:not(:disabled) {
+  background: linear-gradient(90deg, rgba(200, 62, 54, 0.1) 0%, rgba(28, 39, 55, 0.88) 18%, rgba(28, 39, 55, 0.9) 82%, rgba(200, 62, 54, 0.1) 100%);
+  box-shadow: inset 0 1px 0 rgba(238, 243, 250, 0.28), inset 0 -1px 0 rgba(238, 243, 250, 0.28);
+  color: #ffffff;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"] {
+  background: linear-gradient(90deg, rgba(200, 62, 54, 0.14) 0%, rgba(232, 238, 246, 0.88) 20%, rgba(232, 238, 246, 0.9) 80%, rgba(200, 62, 54, 0.14) 100%);
+  color: #0b1017;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), inset 0 -1px 0 rgba(255, 255, 255, 0.45);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"]:hover:not(:disabled) {
+  background: linear-gradient(90deg, rgba(200, 62, 54, 0.22) 0%, rgba(255, 255, 255, 0.96) 20%, rgba(255, 255, 255, 0.96) 80%, rgba(200, 62, 54, 0.22) 100%);
+  color: #06090e;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"] .igs-sh-choice-label {
+  color: #0b1017;
+  font-weight: 700;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"] .igs-sh-choice-desc {
+  color: rgba(15, 22, 32, 0.72);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar .igs-sh-choice-label {
+  font-family: ${IGS_UI_FONT_SERIF};
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: #eef3fa;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar .igs-sh-choice-desc {
+  max-width: min(680px, 86vw);
+  font-size: 12px;
+  line-height: 1.48;
+  color: rgba(212, 223, 238, 0.76);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-est-meta-strip {
+  pointer-events: auto;
+  width: 100%;
+  padding: 12px 24px 10px;
+  background: linear-gradient(90deg, rgba(6, 10, 16, 0.08) 0%, rgba(9, 14, 22, 0.72) 22%, rgba(9, 14, 22, 0.72) 78%, rgba(6, 10, 16, 0.08) 100%);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-est-terrain-line {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: rgba(220, 230, 244, 0.86);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-est-name-input {
+  width: min(360px, 82vw);
+  height: 36px;
+  padding: 0 14px;
+  background: rgba(6, 10, 16, 0.78);
+  color: #eef3fa;
+  font-size: 13px;
+  text-align: center;
+  letter-spacing: 0.06em;
+  border: none;
+  outline: none;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-est-name-input::placeholder {
+  color: rgba(190, 204, 222, 0.52);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-est-name-input:focus {
+  background: rgba(12, 18, 28, 0.92);
+  box-shadow: inset 0 -2px 0 rgba(200, 62, 54, 0.85);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-event-head, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-head {
   display: flex;
@@ -806,17 +951,13 @@ export function getSurvivalHudCss() {
 export function renderEventStageDockHtml(eventStageOverlay, { campResources = null } = {}) {
     if (!eventStageOverlay || typeof eventStageOverlay !== 'object') return '';
     const mode = String(eventStageOverlay.mode || '');
-    const segIdx = Number.isInteger(eventStageOverlay.segmentIndex) ? eventStageOverlay.segmentIndex : null;
     const maxSeg = Number.isInteger(eventStageOverlay.maxSegments) ? eventStageOverlay.maxSegments : null;
-    const segBadgeHtml = segIdx && maxSeg
-        ? `<span class="igs-sh-event-seg-badge">第 ${segIdx}/${maxSeg} 段</span>`
-        : '';
 
     const hasCampRes = Boolean(campResources && typeof campResources === 'object');
     const campRes = hasCampRes ? campResources : {};
     const RES_LABELS = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
 
-    const renderChoicesHtml = (choices = []) => (Array.isArray(choices) ? choices : []).map((c, idx) => {
+    const renderChoicesHtml = (choices = [], { galgame = false } = {}) => (Array.isArray(choices) ? choices : []).map((c, idx) => {
         const choiceType = c?.type === 'advance' ? 'advance' : 'settle';
         let canAfford = true;
         const costBits = [];
@@ -830,33 +971,22 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
         const costTagHtml = costBits.length
             ? `<span class="igs-sh-choice-cost-tag" data-lack="${canAfford ? '0' : '1'}">耗 ${escapeHtml(costBits.join('·'))}</span>`
             : '';
-        const typeTagHtml = `<span class="igs-sh-choice-type-tag" data-choice-type="${choiceType}">${choiceType === 'advance' ? '推进' : '结案'}</span>`;
+        const btnClass = galgame ? 'igs-sh-galgame-bar igs-sh-choice-btn' : 'igs-sh-choice-btn';
         return `
-                  <button type="button" class="igs-sh-choice-btn" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-choice-type="${choiceType}" data-adv="${c.intelAdvantage ? '1' : '0'}" ${canAfford ? '' : 'disabled'}>
-                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : ' · 物资不足'}${typeTagHtml}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
+                  <button type="button" class="${btnClass}" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-choice-type="${choiceType}" data-adv="${c.intelAdvantage ? '1' : '0'}" ${canAfford ? '' : 'disabled'}>
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : ' · 物资不足'}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
                     ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
                   </button>
                 `;
     }).join('');
 
     if (mode === 'opening' || mode === 'segment') {
-        const choicesHtml = renderChoicesHtml(eventStageOverlay.choices);
-        const allowCustom = eventStageOverlay.disableCustomInput !== true;
+        const choicesHtml = renderChoicesHtml(eventStageOverlay.choices, { galgame: true });
         return `
-            <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}">
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">◆ ${escapeHtml(eventStageOverlay.title || '营长决断')}</div>
-                ${segBadgeHtml}
-              </div>
-              <div class="igs-sh-choices">
+            <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}" data-sh-galgame="1">
+              <div class="igs-sh-galgame-choices">
                 ${choicesHtml}
               </div>
-              ${allowCustom ? `
-              <div class="igs-sh-custom-row">
-                <input type="text" class="igs-sh-custom-input" data-sh-event-custom="1" placeholder="或者写下你的决断…" maxlength="260">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="submit-event-custom">亲自处理 →</button>
-              </div>
-              ` : ''}
             </div>
         `;
     }
@@ -866,7 +996,6 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
             <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}">
               <div class="igs-sh-event-head">
                 <div class="igs-sh-event-title">★ ${escapeHtml(eventStageOverlay.title || '事态落定')}</div>
-                ${segBadgeHtml}
               </div>
               <div class="igs-sh-settle-list">
                 ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
@@ -883,12 +1012,11 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
     if (mode === 'force-resolve-pending') {
         const settleChoices = (Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).filter((c) => c && c.type !== 'advance');
         const diagMsg = eventStageOverlay.diagnostic?.message
-            || `本事件已达段数上限（${maxSeg || 6}段）仍未检出结案标记，请强制结案，或放弃（后果等同于「不管了」）以解除主角锁定。`;
+            || `本事件已达上限（${maxSeg || 6}段）仍未检出结案标记，请强制结案，或放弃（后果等同于「不管了」）以解除主角锁定。`;
         return `
             <div class="igs-sh-event-dock" data-sh-event-dock="force-resolve-pending">
               <div class="igs-sh-event-head">
                 <div class="igs-sh-event-title">⚠ ${escapeHtml(eventStageOverlay.title || '营地事件')} · 待结案</div>
-                ${segBadgeHtml}
               </div>
               <div class="igs-sh-event-diag" data-tone="warn">${escapeHtml(diagMsg)}</div>
               ${settleChoices.length ? `<div class="igs-sh-choices">${renderChoicesHtml(settleChoices)}</div>` : ''}
@@ -906,7 +1034,6 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
             <div class="igs-sh-event-dock" data-sh-event-dock="failed">
               <div class="igs-sh-event-head">
                 <div class="igs-sh-event-title">! ${escapeHtml(eventStageOverlay.title || '营地事件')} · 生成中断</div>
-                ${segBadgeHtml}
               </div>
               <div class="igs-sh-event-diag" data-tone="bad">${escapeHtml(errMsg)}</div>
               <div class="igs-sh-custom-row" style="justify-content:flex-end;">
@@ -1056,6 +1183,7 @@ export function createSurvivalIgsHud({
     let outcomeModal = null;
     let readerIsLastPage = true;
     let currentReaderMessageId = null;
+    let dismissedEstablishTurnKey = '';
     const dismissedCombatIds = new Set();
     let autoJumpTimer = null;
     let observer = null;
@@ -1141,15 +1269,25 @@ export function createSurvivalIgsHud({
     }
 
     function updateEstablishTerrainPreview() {
-        const previewEl = root?.querySelector?.('[data-sh-est-preview="1"]');
+        const previewEl = eventDockSlot?.querySelector?.('[data-sh-est-preview="1"]')
+            || root?.querySelector?.('[data-sh-est-preview="1"]');
         if (!previewEl) return;
         const compiled = compileInitialCampTerrain({
             campName: establishDraft.campName,
-            terrainDesc: establishDraft.terrainNote,
+            terrainDesc: resolveCurrentTerrainHint(),
             storyExcerpt: String(lastView?.snapshot?.currentBody || '').slice(0, 240),
         });
         previewEl.setAttribute('data-terrain-id', compiled.terrainId);
         previewEl.innerHTML = renderTerrainPreviewInnerHtml(compiled);
+    }
+
+    function resolveCurrentTerrainHint() {
+        const auth = lastView?.preview || lastView?.authoritative || null;
+        const fromCamp = String(establishDraft.terrainNote || auth?.camp?.terrainNote || '').trim();
+        if (fromCamp) return fromCamp;
+        const ov = getActiveOverlay();
+        const locLabel = String(ov?.querySelector?.('#igs-status-hud .igs-hud-location-label')?.textContent || '').trim();
+        return locLabel;
     }
 
     function handleRootInput(ev) {
@@ -1211,6 +1349,7 @@ export function createSurvivalIgsHud({
     function removeEventDockSlot() {
         if (eventDockSlot) {
             eventDockSlot.removeEventListener('click', handleActionClick);
+            eventDockSlot.removeEventListener('input', handleRootInput);
             eventDockSlot.removeEventListener('pointerdown', stopDockPropagation);
             eventDockSlot.removeEventListener('keydown', handleDockKeydown);
             eventDockSlot.remove();
@@ -1218,7 +1357,7 @@ export function createSurvivalIgsHud({
         }
     }
 
-    function syncNativeEventDockSlot(ov, dockHtml) {
+    function syncNativeEventDockSlot(ov, dockHtml, { layout = 'dock' } = {}) {
         const html = String(dockHtml || '').trim();
         wantEventDockSlot = Boolean(ov && html);
         if (destroyed || !ov || !html) {
@@ -1232,9 +1371,11 @@ export function createSurvivalIgsHud({
             eventDockSlot.id = IGS_EVENT_DOCK_SLOT_ID;
             eventDockSlot.setAttribute('data-survival-event-dock-slot', '1');
             eventDockSlot.addEventListener('click', handleActionClick);
+            eventDockSlot.addEventListener('input', handleRootInput);
             eventDockSlot.addEventListener('pointerdown', stopDockPropagation);
             eventDockSlot.addEventListener('keydown', handleDockKeydown);
         }
+        eventDockSlot.setAttribute('data-layout', layout);
         if (eventDockSlot.parentNode !== ov) {
             ov.appendChild(eventDockSlot);
         }
@@ -1379,8 +1520,30 @@ export function createSurvivalIgsHud({
                 && !showEventDock
                 && !dismissedCombatIds.has(String(pendingStoryCombat.combatId || '')),
             );
-            // 将事件选项浮层与遭遇战提示直接挂入 #igs-overlay 内部（与据点工具栏按钮同层），自动继承 --igs-dialog-h 并杜绝跨层隐藏！
+            // 将事件选项浮层、建营居中抉择与遭遇战提示直接挂入 #igs-overlay 内部（自动继承 --igs-dialog-h）
             let dockHtml = '';
+            let dockLayout = 'dock';
+            const turnCountNow = lastView?.snapshot?.turns?.length || 0;
+            const curTurnKey = String(lastView?.snapshot?.headTurnId || currentReaderMessageId || turnCountNow || '');
+            const autoShowEstablish = Boolean(
+                !unlock.unlocked
+                && turnCountNow >= 1
+                && unlock.hasCompanion
+                && dismissedEstablishTurnKey !== curTurnKey,
+            );
+            const showEstablishStage = Boolean(
+                !readerSubModalOpen
+                && !prologuePending
+                && !turnPending
+                && ov
+                && !isEmbeddedOverlay(ov)
+                && readerIsLastPage
+                && !showEventDock
+                && !showCombatPrompt
+                && !unlock.unlocked
+                && unlock.hasCompanion
+                && (establishModalOpen || autoShowEstablish),
+            );
             const showEventSkipCue = Boolean(
                 !readerSubModalOpen
                 && !(eventStageOverlay?.kind === 'expedition' && pendingStoryCombat)
@@ -1394,9 +1557,44 @@ export function createSurvivalIgsHud({
                 dockHtml = renderEventStageDockHtml(eventStageOverlay, {
                     campResources: auth?.camp?.resources && typeof auth.camp.resources === 'object' ? auth.camp.resources : null,
                 });
+                if (eventStageOverlay.mode === 'opening' || eventStageOverlay.mode === 'segment') {
+                    dockLayout = 'galgame';
+                }
+            } else if (showEstablishStage) {
+                const inputCampName = String(establishDraft.campName || '');
+                const previewCampName = inputCampName.trim() || '灰烬避难所';
+                const currentTerrainHint = resolveCurrentTerrainHint();
+                const compiledPreview = compileInitialCampTerrain({
+                    campName: previewCampName,
+                    terrainDesc: currentTerrainHint,
+                    storyExcerpt: String(lastView?.snapshot?.currentBody || '').slice(0, 240),
+                });
+                const traits = Array.isArray(compiledPreview.traits) ? compiledPreview.traits : [];
+                dockLayout = 'galgame';
+                dockHtml = `
+            <div class="igs-sh-establish-stage" data-sh-establish-stage="1">
+              <div class="igs-sh-est-meta-strip" data-sh-est-preview="1" data-terrain-id="${escapeHtml(compiledPreview.terrainId)}">
+                <div class="igs-sh-est-terrain-line">
+                  <span>当前地形 · ${escapeHtml(compiledPreview.name || '旧砖窑营地')}</span>
+                  ${traits.map((tr) => `<span class="igs-sh-tp-trait">${escapeHtml(tr)}</span>`).join('')}
+                </div>
+                <input type="text" class="igs-sh-est-name-input" data-sh-est="name" value="${escapeHtml(inputCampName)}" maxlength="40" placeholder="据点名称，如：青禾渡口（留空默认灰烬避难所）" />
+              </div>
+              <div class="igs-sh-galgame-choices">
+                <button type="button" class="igs-sh-galgame-bar" data-primary="1" data-sh-action="confirm-establish" ${establishing ? 'disabled' : ''}>
+                  <div class="igs-sh-choice-label">${establishing ? '正在建立据点…' : '在此建立据点'}</div>
+                  <div class="igs-sh-choice-desc">依当前「${escapeHtml(compiledPreview.name || '旧砖窑营地')}」地貌直接扎营${compiledPreview.summary ? ` · ${escapeHtml(compiledPreview.summary)}` : ''}</div>
+                </button>
+                <button type="button" class="igs-sh-galgame-bar" data-sh-action="close-establish" ${establishing ? 'disabled' : ''}>
+                  <div class="igs-sh-choice-label">再找其他地方</div>
+                  <div class="igs-sh-choice-desc">暂不扎营，返回对话继续探索废土</div>
+                </button>
+              </div>
+            </div>
+                `;
             } else if (showEventSkipCue && eventStageOverlay) {
                 dockHtml = `
-            <div class="igs-sh-event-dock" data-sh-event-skip-cue="1" style="padding:8px 12px;flex-direction:row;align-items:center;justify-content:space-between;gap:10px;">
+            <div class="igs-sh-event-dock" data-sh-event-skip-cue="1" style="padding:8px 14px;flex-direction:row;align-items:center;justify-content:space-between;gap:10px;">
               <span class="igs-sh-event-hint" style="color:#d6dde8;font-size:12px;">「${escapeHtml(eventStageOverlay.title || '现场决断')}」含本段决断选项，阅读至末页即可展开</span>
               <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="jump-event-choices" style="height:28px;padding:0 12px;font-size:11.5px;">跳至末页做决断 →</button>
             </div>
@@ -1422,7 +1620,7 @@ export function createSurvivalIgsHud({
             </div>
                 `;
             }
-            syncNativeEventDockSlot(ov, dockHtml);
+            syncNativeEventDockSlot(ov, dockHtml, { layout: dockLayout });
 
             const hungerStatus = auth ? getPrologueHungerStatus(auth) : null;
             const showPrologueHunger = Boolean(
@@ -1435,7 +1633,7 @@ export function createSurvivalIgsHud({
                 && hungerStatus?.active
                 && !prologuePending,
             );
-            const hasTransientOverlay = Boolean(showPrologueHunger || prologuePending || turnPending || establishBanner || establishModalOpen || outcomeModal);
+            const hasTransientOverlay = Boolean(showPrologueHunger || prologuePending || turnPending || establishBanner || outcomeModal);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -1559,42 +1757,6 @@ export function createSurvivalIgsHud({
             </div>
           ` : ''}
 
-          ${establishModalOpen ? `
-            <div class="igs-sh-modal-backdrop">
-              <div class="igs-sh-modal">
-                <h3>建立据点 · 选址勘测</h3>
-                <label>
-                  据点名称
-                  <input type="text" data-sh-est="name" value="${escapeHtml(inputCampName)}" maxlength="40" placeholder="如：青禾渡口（留空默认灰烬避难所）" />
-                </label>
-                <label>
-                  地貌特征
-                  <input type="text" data-sh-est="terrain" value="${escapeHtml(defaultTerrainNote)}" maxlength="120" placeholder="如：河岸浅滩 / 荒废农田 / 旧变电站 / 废弃厂区 / 旧国道关口 / 残垣堡垒" />
-                </label>
-                <div class="igs-sh-tp-hints">
-                  ${[
-                      { label: '河岸浅滩', hint: '河岸浅滩与防洪堤' },
-                      { label: '荒废农田', hint: '荒废农田谷地' },
-                      { label: '旧变电站', hint: '旧变电站配电房' },
-                      { label: '废弃厂区', hint: '废弃厂区与钢架堆场' },
-                      { label: '旧国道关口', hint: '旧国道关口高架桥' },
-                      { label: '残垣哨站', hint: '残垣旧哨站堡垒' },
-                      { label: '废弃砖窑', hint: '废弃砖窑与浅井' },
-                  ].map(({ label, hint }) => `
-                    <button type="button" class="igs-sh-tp-hint-chip" data-sh-action="pick-terrain-hint" data-terrain-hint="${escapeHtml(hint)}" title="${escapeHtml(hint)}">${escapeHtml(label)}</button>
-                  `).join('')}
-                </div>
-                <div class="igs-sh-terrain-preview" data-sh-est-preview="1" data-terrain-id="${escapeHtml(previewTerrain.terrainId)}">
-                  ${renderTerrainPreviewInnerHtml(previewTerrain)}
-                </div>
-                <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-                  <button type="button" class="igs-sh-btn" data-sh-action="close-establish" ${establishing ? 'disabled' : ''}>取消</button>
-                  <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-establish" ${establishing ? 'disabled' : ''}>${establishing ? '勘测立桩中…' : '确认建营'}</button>
-                </div>
-              </div>
-            </div>
-          ` : ''}
-
           ${outcomeModal ? (() => {
               const out = outcomeModal;
               const tone = out.badgeTone || 'good';
@@ -1700,11 +1862,11 @@ export function createSurvivalIgsHud({
             if (autoJumpTimer != null) { clearTimeout(autoJumpTimer); autoJumpTimer = null; }
             establishBanner = null;
             eventStageOverlay = null;
+            if (typeof onOpenCampMain === 'function') await onOpenCampMain({ primaryMode: true });
             const ov = getActiveOverlay();
             if (ov && !isEmbeddedOverlay(ov) && typeof onCloseReader === 'function') {
                 await onCloseReader();
             }
-            if (typeof onOpenCampMain === 'function') await onOpenCampMain({ primaryMode: true });
             render();
             return;
         }
@@ -1724,22 +1886,18 @@ export function createSurvivalIgsHud({
                 campName: '',
                 terrainNote: String(auth?.camp?.terrainNote || '').trim(),
             };
+            dismissedEstablishTurnKey = '';
             establishing = false;
             establishModalOpen = true;
+            readerIsLastPage = true;
             render();
-            return;
-        }
-        if (action === 'pick-terrain-hint') {
-            const hint = String(btn.getAttribute('data-terrain-hint') || '').trim();
-            establishDraft.terrainNote = hint;
-            const terrainEl = root?.querySelector?.('[data-sh-est="terrain"]');
-            if (terrainEl) terrainEl.value = hint;
-            updateEstablishTerrainPreview();
             return;
         }
         if (action === 'close-establish') {
             if (establishing) return;
             establishModalOpen = false;
+            const turnCountNow = lastView?.snapshot?.turns?.length || 0;
+            dismissedEstablishTurnKey = String(lastView?.snapshot?.headTurnId || currentReaderMessageId || turnCountNow || '');
             render();
             return;
         }
@@ -1753,10 +1911,9 @@ export function createSurvivalIgsHud({
                 render();
                 return;
             }
-            const nameEl = root?.querySelector('[data-sh-est="name"]');
-            const terrainEl = root?.querySelector('[data-sh-est="terrain"]');
+            const nameEl = eventDockSlot?.querySelector?.('[data-sh-est="name"]') || root?.querySelector?.('[data-sh-est="name"]');
             const campName = String(nameEl?.value || establishDraft.campName || '灰烬避难所').trim() || '灰烬避难所';
-            const terrainNote = String(terrainEl?.value ?? establishDraft.terrainNote ?? '').trim();
+            const terrainNote = resolveCurrentTerrainHint();
             const storyExcerpt = String(lastView?.snapshot?.currentBody || '').slice(0, 320);
             establishing = true;
             render();
@@ -1790,8 +1947,8 @@ export function createSurvivalIgsHud({
                     terrain: compiledTerrain,
                 });
             }
-            if (typeof onCloseReader === 'function') await onCloseReader();
             if (typeof onOpenCampMain === 'function') await onOpenCampMain({ primaryMode: true });
+            if (typeof onCloseReader === 'function') await onCloseReader();
             render();
             return;
         }

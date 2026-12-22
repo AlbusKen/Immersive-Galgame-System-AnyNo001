@@ -133,7 +133,7 @@ export function createExpeditionPanel({
         if (typeof getProtagonistBusyLock === 'function') {
             const busyLock = getProtagonistBusyLock(lastView?.preview);
             if (busyLock) {
-                actionNotice = busyLock.message || '主角当前正忙于营地事务，暂无法亲征出发。';
+                actionNotice = '主角正在忙，无法进行探索';
                 render();
                 return { ok: false, reason: 'protagonist-locked', lock: busyLock, message: actionNotice };
             }

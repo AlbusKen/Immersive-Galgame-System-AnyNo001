@@ -1482,9 +1482,9 @@ test('Established prologue camp never re-locks if sole companion dies, and IGS e
     // 切换全屏 web 模式并通知单页末页（即使 readerIsLastPage 已为 true，也必须重绘）
     dom.window.document.getElementById('igs-overlay').classList.remove('igs-mode-embedded');
     hud.setReaderLastPage(true, { messageId: 7 });
-    const btns = dom.window.document.querySelectorAll('#igs-overlay #igs-survival-event-dock-slot .igs-sh-choice-btn');
-    assert.equal(btns.length, 2, 'event choice dock must render all choice buttons inside #igs-overlay after embedded->web transition');
-    assert.ok(dom.window.document.querySelector('#igs-overlay #igs-survival-event-dock-slot .igs-sh-custom-input'), 'event choice dock renders custom input inside #igs-overlay');
+    const btns = dom.window.document.querySelectorAll('#igs-overlay #igs-survival-event-dock-slot .igs-sh-galgame-bar.igs-sh-choice-btn');
+    assert.equal(btns.length, 2, 'event choice dock must render full-width Galgame choice buttons inside #igs-overlay after embedded->web transition');
+    assert.equal(dom.window.document.querySelector('#igs-overlay #igs-survival-event-dock-slot .igs-sh-custom-input'), null, 'event choice dock removes duplicate custom input (uses native bottom input)');
     hud.destroy();
 
     // 验证同锚点双事件气泡自动错开坐标，绝不叠死遮挡

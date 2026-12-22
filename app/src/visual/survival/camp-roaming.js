@@ -789,7 +789,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
             const st = stationAnchors.get(id);
             const startX = prev?.x ?? st?.x ?? (46 + idx * 5);
             const startY = prev?.y ?? st?.y ?? 52;
-            const offsetX = ids.length > 1 ? (idx === 0 ? -3.5 : 3.5) : 0;
+            const offsetX = ids.length > 1 ? (idx - (ids.length - 1) / 2) * 6.5 : 0;
             const destX = Math.max(12, Math.min(88, safeTargetX + offsetX));
             const destY = safeTargetY;
             const alreadyNear = Math.hypot(destX - startX, destY - startY) <= 4.1;

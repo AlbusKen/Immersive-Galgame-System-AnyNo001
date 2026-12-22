@@ -265,18 +265,19 @@ test('P6-1 & P6-2: map event modal shows only 准备中/前往 (no choices/custo
         await new Promise((r) => setTimeout(r, 20));
         const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
 
-        // 点击地图事件标记 -> 弹出弹窗，首段未就绪显示「准备中」不可点，无选项列表也无自定义输入框
-        const pin = campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6_gate"]');
-        assert.ok(pin, 'map event pin exists');
-        pin.click();
+        // 剧情尚未就绪前：地图上绝不提前出现事件气泡与顶栏待处理事件角标
+        assert.equal(campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6_gate"]'), null, 'unready event must NOT show bubble on camp map');
+        assert.equal(campEl.querySelector('[data-camp-pending-event-alert="1"]'), null, 'unready event must NOT show top pending-event pill');
+
+        // 后台触发预生成：生成期间气泡依然不显示，且不锁定主角
+        const pregenP = igs.pregenerateImmersiveCampEvent({
+            linkedEvent: { id: 'ev_p6_gate', title: '东门铁网异响', badgeLabel: '铁网异响' },
+            stageOnly: true,
+        });
         await new Promise((r) => setTimeout(r, 30));
 
-        assert.equal(campEl.querySelector('[data-camp-event-choices="1"]'), null, 'event modal must NOT render choices');
-        assert.equal(campEl.querySelector('[data-camp-event-custom-input="1"]'), null, 'event modal must NOT render custom input');
-        const btnPending = campEl.querySelector('[data-camp-action="trigger-special-event"]');
-        assert.ok(btnPending, 'trigger button exists');
-        assert.equal(btnPending.disabled, true, 'trigger button is disabled while segment 1 is preparing');
-        assert.equal(btnPending.textContent.trim(), '准备中');
+        assert.equal(campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6_gate"]'), null, 'generating event must NOT show bubble on camp map');
+        assert.equal(campEl.querySelector('[data-camp-event-modal="1"]'), null, 'event modal must NOT pop up while segment 1 is still preparing');
 
         // 核对后台预生成调用参数：previewOnly: true + dbAssist:{plot:false,hybridRecall:false} + turnPrompts
         assert.equal(api.concurrentCalls.length, 1, 'pregeneration submitted via submitZeroLayerConcurrent');
@@ -286,19 +287,28 @@ test('P6-1 & P6-2: map event modal shows only 准备中/前往 (no choices/custo
         // 后台预生成阶段未锁定主角
         assert.equal(igs.segmentRunner.isProtagonistLocked(), false);
 
-        // 预生成完成 -> 弹窗按钮自动切为「前往」且可点击
+        // 预生成完成 -> 地图气泡立刻出现，点击即弹出就绪的事件卡（无选项/无自定义框，直接可点「前往」）
         api.concurrentCalls[0].resolve([
             '[igs-scene:东门铁丝网|夜晚|微风]',
             '[igs-char:林野|警惕|有人在铁网外敲铁管。]',
             '[surv:event-choices|东门铁网异响|铁网异响|advance::摸近盘问::靠近铁网查探对方来历::我端起手电靠近铁网低声喝问|settle::隔网安抚并收尾::稳住对方情绪并清点外围::你隔着铁网喊话稳住来者，查清只是迷路拾荒者。::士气+3]',
         ].join('\n'));
+        await pregenP;
         await new Promise((r) => setTimeout(r, 40));
 
+        const pin = campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6_gate"]');
+        assert.ok(pin, 'map event pin appears once opening story is ready');
+        pin.click();
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(campEl.querySelector('[data-camp-event-choices="1"]'), null, 'event modal must NOT render choices');
+        assert.equal(campEl.querySelector('[data-camp-event-custom-input="1"]'), null, 'event modal must NOT render custom input');
+
         const btnReady = campEl.querySelector('[data-camp-action="trigger-special-event"]');
-        assert.equal(btnReady.disabled, false, 'button becomes enabled once segment 1 is ready');
+        assert.ok(btnReady, 'event modal opens immediately when ready');
+        assert.equal(btnReady.disabled, false, 'button is enabled once segment 1 is ready');
         assert.equal(btnReady.textContent.trim(), '前往');
 
-        // 点击「前往」 -> commitZeroLayerPreparedTurn 接入并打开阅读器 + 挂载末页停靠栏
+        // 点击「前往」 -> commitZeroLayerPreparedTurn 接入并打开阅读器 + 挂载 Galgame 全宽选项栏（不显示独立自定义框与 1/6 段）
         btnReady.click();
         await new Promise((r) => setTimeout(r, 60));
 
@@ -309,12 +319,13 @@ test('P6-1 & P6-2: map event modal shows only 准备中/前往 (no choices/custo
 
         const dockSlot = win.document.getElementById(IGS_EVENT_DOCK_SLOT_ID);
         assert.ok(dockSlot, 'event dock mounted inside #igs-overlay');
+        assert.equal(dockSlot.getAttribute('data-layout'), 'galgame', 'event choices render in full-width Galgame layout');
         const advBtn = dockSlot.querySelector('[data-sh-action="pick-event-choice"][data-choice-type="advance"]');
         const settleBtn = dockSlot.querySelector('[data-sh-action="pick-event-choice"][data-choice-type="settle"]');
-        const customInput = dockSlot.querySelector('[data-sh-event-custom="1"]');
         assert.ok(advBtn, 'advance choice rendered in dock');
         assert.ok(settleBtn, 'settle choice rendered in dock');
-        assert.ok(customInput, 'custom input rendered in dock');
+        assert.equal(dockSlot.querySelector('[data-sh-event-custom="1"]'), null, 'no duplicate custom input inside Galgame dock (uses bottom native input)');
+        assert.doesNotMatch(dockSlot.textContent || '', /第\s*\d+\/\d+\s*段/, 'must not show 第 X/Y 段 annotation');
 
         // 点击 settle 选项 -> 0 AI 调用本地结算 → 解锁主角 → 回据点弹结果弹窗
         settleBtn.click();
@@ -401,16 +412,14 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         const mapBubble = campEl.querySelector('.igs-iso-event-bubble[data-event-id="ev_p6_gate"]');
         assert.match(mapBubble?.textContent || '', /继续观看/);
 
-        // 3. 点「继续观看」 -> commit 第 2 段并打开阅读器 -> 提交自定义行动
+        // 3. 点「继续观看」 -> commit 第 2 段并打开阅读器 -> 直接通过底部原生输入框提交自定义行动
         continueBtn.click();
         await new Promise((r) => setTimeout(r, 60));
         assert.equal(api.commitCalls.length, 2, '继续观看 commits segment 2');
         assert.equal(fakeIgsUi.openedReaders[fakeIgsUi.openedReaders.length - 1].messageId, 3);
 
-        const dockSlot2 = win.document.getElementById(IGS_EVENT_DOCK_SLOT_ID);
-        const customInput = dockSlot2.querySelector('[data-sh-event-custom="1"]');
-        customInput.value = '我收下徽章并让他站在灯下说出接头暗号';
-        dockSlot2.querySelector('[data-sh-action="submit-event-custom"]').click();
+        const customRes = await igs.submitReaderInput('我收下徽章并让他站在灯下说出接头暗号');
+        assert.equal(customRes.routed, 'event-custom', 'bottom native input routes directly into custom event action during viewing');
         await new Promise((r) => setTimeout(r, 40));
 
         assert.equal(api.concurrentCalls.length, 3, 'custom action triggers background segment 3 generation');
@@ -969,6 +978,11 @@ test('P6a-1: abandon produces identical replay state diff to 不管了 (includin
             await igs.openCampMain({ tab: 'build' });
             await new Promise((r) => setTimeout(r, 20));
             const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+            const pregenP = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' }, stageOnly: true });
+            await new Promise((r) => setTimeout(r, 20));
+            api.concurrentCalls[0].resolve(extraSegmentTurn.body);
+            await pregenP;
+            await new Promise((r) => setTimeout(r, 30));
             campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
             await new Promise((r) => setTimeout(r, 20));
             campEl.querySelector('[data-camp-action="ignore-special-event"][data-event-id="ev_p6a_gate"]').click();
@@ -1099,6 +1113,11 @@ test('P6a-1: abandon produces identical replay state diff to 不管了 (includin
             await igs.openCampMain({ tab: 'build' });
             if (mode === 'ignore') {
                 const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+                const pregenP = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' }, stageOnly: true });
+                await new Promise((r) => setTimeout(r, 20));
+                api.concurrentCalls[0].resolve(autoSegTurn.body);
+                await pregenP;
+                await new Promise((r) => setTimeout(r, 30));
                 campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
                 await new Promise((r) => setTimeout(r, 20));
                 campEl.querySelector('[data-camp-action="ignore-special-event"][data-event-id="ev_p6a_gate"]').click();
@@ -1425,14 +1444,17 @@ test('P6a-4: unengaged event (engaged:false) keeps original 不管了 modal/acti
         await new Promise((r) => setTimeout(r, 20));
         const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
 
-        // 打开事件卡触发预生成（engaged: false），然后模拟预生成失败
-        campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
+        // 后台预生成触发（engaged: false），然后模拟预生成失败 -> 失败态进入恢复气泡并可点开选择「不管了」
+        const pregenFailP = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' }, stageOnly: true });
         await new Promise((r) => setTimeout(r, 30));
         assert.equal(igs.segmentRunner.getState('ev_p6a_gate')?.engaged, false);
         assert.equal(igs.segmentRunner.isProtagonistLocked(), false);
 
         api.concurrentCalls[0].fail('pregen-err', '预生成失败');
+        await pregenFailP;
         await new Promise((r) => setTimeout(r, 40));
+        campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
+        await new Promise((r) => setTimeout(r, 20));
 
         // engaged: false 时：失败恢复框不显示「放弃」「强制结案」，底部保留「稍后」与「不管了」
         assert.equal(campEl.querySelector('[data-camp-action="abandon-immersive-event"]'), null, 'engaged:false must NOT show 放弃');
@@ -1495,6 +1517,11 @@ test('P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when c
             if (mode === 'ignore') {
                 await igs.openCampMain({ tab: 'build' });
                 const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
+                const pregenP = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_p6a_gate', title: '净水箱渗漏告警' }, stageOnly: true });
+                await new Promise((r) => setTimeout(r, 20));
+                api.concurrentCalls[0].resolve(autoSegTurn.body);
+                await pregenP;
+                await new Promise((r) => setTimeout(r, 30));
                 campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6a_gate"]').click();
                 await new Promise((r) => setTimeout(r, 20));
                 campEl.querySelector('[data-camp-action="ignore-special-event"][data-event-id="ev_p6a_gate"]').click();
@@ -1515,12 +1542,10 @@ test('P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when c
                 assert.equal(res.status, 'auto-resolved');
             }
             const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
-            const toastEl = campEl?.querySelector('[data-camp-toast]');
+            const outcomeEl = campEl?.querySelector('[data-camp-event-outcome-modal]');
             return {
-                toastShow: toastEl?.getAttribute('data-show') || '',
-                toastTone: toastEl?.getAttribute('data-tone') || '',
-                toastText: toastEl?.textContent || '',
-                hasOutcomeModal: Boolean(campEl?.querySelector('[data-camp-event-outcome-modal]')),
+                hasOutcomeModal: Boolean(outcomeEl),
+                outcomeText: outcomeEl?.textContent || '',
             };
         } finally {
             await igs.shutdown();
@@ -1530,10 +1555,10 @@ test('P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when c
 
     const ignoreFeedback = await runCase('ignore');
     const abandonFeedback = await runCase('abandon');
-    assert.equal(ignoreFeedback.toastShow, '1');
-    assert.match(ignoreFeedback.toastText, /自主处置/);
-    assert.equal(ignoreFeedback.hasOutcomeModal, false);
-    assert.deepEqual(abandonFeedback, ignoreFeedback, '放弃触发 auto-resolved 时的 toast 反馈与无结果弹窗表现必须与「不管了」完全一致');
+    assert.equal(ignoreFeedback.hasOutcomeModal, true, '「不管了」触发同伴自主处置必须弹出结果弹窗');
+    assert.match(ignoreFeedback.outcomeText, /同伴自主处置/);
+    assert.equal(abandonFeedback.hasOutcomeModal, true, '「放弃」触发同伴自主处置必须弹出结果弹窗');
+    assert.match(abandonFeedback.outcomeText, /同伴自主处置/);
 });
 
 test('P6a-6: failed settleCampEventIgnore leaves processing/failed event recoverable via retryable abandon button (camp UI & HUD) without deadlock', async () => {

@@ -342,7 +342,7 @@ export function renderImmersiveEventStatusBarHtml(rec) {
             <span class="igs-camp-evbar-dot" data-pulse="1" aria-hidden="true"></span>
             <span class="igs-camp-evbar-copy">
               <strong>主角正在进行：${escapeHtml(summary)}</strong>
-              <em>「${escapeHtml(title)}」· 第 ${segIdx}/${maxSeg} 段</em>
+              <em>「${escapeHtml(title)}」</em>
             </span>
             <div class="igs-camp-evbar-actions">
               <button type="button" class="igs-camp-btn" data-variant="danger" data-size="sm" data-camp-action="abandon-immersive-event" data-event-id="${escapeHtml(id)}" title="${escapeHtml(abandonTitle)}">放弃</button>
@@ -353,8 +353,8 @@ export function renderImmersiveEventStatusBarHtml(rec) {
 
     if (phase === 'segment-ready' || phase === 'viewing') {
         const subText = rec.isConclusionSegment
-            ? `「${title}」结案段落已就绪 · 第 ${segIdx}/${maxSeg} 段`
-            : `「${title}」第 ${segIdx}/${maxSeg} 段已就绪 · 主角等待继续`;
+            ? `「${title}」结局已就绪`
+            : `「${title}」已就绪 · 等待继续`;
         return `
           <div class="igs-camp-event-status-bar" data-camp-event-status-bar="segment-ready" data-event-id="${escapeHtml(id)}">
             <span class="igs-camp-evbar-dot" data-ready="1" aria-hidden="true"></span>

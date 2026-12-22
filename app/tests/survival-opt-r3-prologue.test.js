@@ -182,26 +182,35 @@ test('R3-Prologue-2: survival-igs-hud renders prologue rations/hunger urgency ba
     assert.ok(bar.textContent.includes('断粮危急'), `expected 断粮危急 badge, got: ${bar.textContent}`);
     assert.equal(bar.getAttribute('data-tone'), 'critical');
 
-    // 4) 打开手动建营弹窗，输入地貌特征并验证实时 7 地形预览 + 确认建营提交 terrainId & terrain
+    // 4) 末页中心弹出 Galgame 式建立据点提示（按当前地形自动生成，不允许用户自选地形，含「再找其他地方」可收起）
+    state.camp.terrainNote = '旧变电站与配电母线机房';
     const openEstBtn = dom.window.document.querySelector('[data-sh-action="open-establish"]');
     assert.ok(openEstBtn, 'open-establish button should render when companion found');
     openEstBtn.click();
 
     const nameInput = dom.window.document.querySelector('[data-sh-est="name"]');
     const terrainInput = dom.window.document.querySelector('[data-sh-est="terrain"]');
-    assert.ok(nameInput && terrainInput, 'establish modal inputs should exist');
+    assert.ok(nameInput, 'establish stage name input should exist');
+    assert.equal(terrainInput, null, 'terrain manual input must be removed (auto-compiled from current terrain)');
 
-    nameInput.value = '高压变电避难所';
-    nameInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    terrainInput.value = '旧变电站与配电母线机房';
-    terrainInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    // 先验证「再找其他地方」可收起建营提示并恢复常规会话末页
+    const dismissEstBtn = dom.window.document.querySelector('[data-sh-action="close-establish"]');
+    assert.ok(dismissEstBtn, 'close-establish (再找其他地方) button should exist');
+    dismissEstBtn.click();
+    assert.equal(dom.window.document.querySelector('[data-sh-establish-stage="1"]'), null, 'clicking 再找其他地方 hides establish stage');
+
+    // 重新点「建立据点」并确认自动识别当前地形 substation + 提交
+    dom.window.document.querySelector('[data-sh-action="open-establish"]').click();
+    const nameInput2 = dom.window.document.querySelector('[data-sh-est="name"]');
+    nameInput2.value = '高压变电避难所';
+    nameInput2.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
 
     const previewEl = dom.window.document.querySelector('[data-sh-est-preview="1"]');
-    assert.ok(previewEl, 'live terrain preview should render');
-    assert.equal(previewEl.getAttribute('data-terrain-id'), 'substation', 'live preview should match substation terrain');
+    assert.ok(previewEl, 'auto-compiled terrain preview should render');
+    assert.equal(previewEl.getAttribute('data-terrain-id'), 'substation', 'auto preview should match substation terrain');
     assert.ok(previewEl.textContent.includes('变电站'));
     assert.ok(!previewEl.textContent.includes('substation'), 'terrain preview must not expose raw English terrainId');
-    assert.ok(!dom.window.document.body.textContent.includes('将自动匹配 7 大 2.5D 初始地形与加成'), 'establish modal must remove parenthetical system note');
+    assert.ok(!dom.window.document.body.textContent.includes('将自动匹配 7 大 2.5D 初始地形与加成'), 'establish stage must remove parenthetical system note');
 
     const confirmEstBtn = dom.window.document.querySelector('[data-sh-action="confirm-establish"]');
     assert.ok(confirmEstBtn);
