@@ -1121,7 +1121,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return { ok: true };
         }
         if (op.op === 'megaproject-select') {
-            const res = applyMegaprojectSelectOp(state, op);
+            const res = applyMegaprojectSelectOp(state, op, config);
             if (!res.ok) return res;
             return { ok: true };
         }

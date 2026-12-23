@@ -1364,7 +1364,7 @@ export function settleDay(inputState, config, {
             thermalReport: { coverageRatio: thermalReport.overallCoverage },
             unlockedZones: unlockedZonesCount,
         });
-        eraReport = megaprojectReport?.eraReport || evaluateEraProgression(state, { day: nextDay, gridReport, unlockedZones: unlockedZonesCount });
+        eraReport = megaprojectReport?.eraReport || evaluateEraProgression(state, { config, day: nextDay, gridReport, unlockedZones: unlockedZonesCount });
         if (megaprojectReport?.stageCompleted) {
             briefLines.push(`第 ${nextDay} 天：【奇迹工程】阶段竣工「${megaprojectReport.stageCompleted.name}」。`);
         }
