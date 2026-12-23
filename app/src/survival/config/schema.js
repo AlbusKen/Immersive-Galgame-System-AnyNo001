@@ -760,6 +760,40 @@ export function validateSurvivalConfig(raw) {
                 seenIds.add(id);
             }
             const name = checkText(item.name, `${p}.name`, errors, { max: 64 });
+            const nonNegative = { optional: true, min: 0 };
+            if (fieldName === 'eras') {
+                checkNumber(item.era, `${p}.era`, errors, { optional: true, min: 1, integer: true });
+                checkNumber(item.minPowerKw, `${p}.minPowerKw`, errors, nonNegative);
+                checkNumber(item.minUnlockedZones, `${p}.minUnlockedZones`, errors, nonNegative);
+                if (item.daySpan !== undefined) {
+                    if (!Array.isArray(item.daySpan) || item.daySpan.length !== 2) {
+                        addErr(errors, `${p}.daySpan`, 'expected-array', 'daySpan 必须为起止天数数组');
+                    } else {
+                        item.daySpan.forEach((day, j) => checkNumber(day, `${p}.daySpan[${j}]`, errors, { min: 1, integer: true }));
+                    }
+                }
+            } else if (Array.isArray(item.stages)) {
+                item.stages.forEach((stage, j) => {
+                    const s = `${p}.stages[${j}]`;
+                    if (!isPlainObject(stage)) return addErr(errors, s, 'expected-object', '工程阶段必须为对象');
+                    for (const key of ['buildDays', 'minPowerKw', 'minUnlockedZones']) {
+                        checkNumber(stage[key], `${s}.${key}`, errors, nonNegative);
+                    }
+                    checkNumber(stage.minHeatCoverage, `${s}.minHeatCoverage`, errors, { ...nonNegative, max: 1 });
+                    if (stage.cost !== undefined && !isPlainObject(stage.cost)) {
+                        addErr(errors, `${s}.cost`, 'expected-object', '工程造价必须为资源映射');
+                    } else {
+                        for (const [key, amount] of Object.entries(stage.cost || {})) {
+                            checkNumber(amount, `${s}.cost.${key}`, errors, { min: 0 });
+                        }
+                    }
+                    checkNumber(stage.crisis?.wave, `${s}.crisis.wave`, errors, nonNegative);
+                    checkNumber(stage.crisis?.threatPower, `${s}.crisis.threatPower`, errors, nonNegative);
+                    checkNumber(stage.crisis?.ambientDrop, `${s}.crisis.ambientDrop`, errors, { optional: true });
+                });
+            } else if (item.stages !== undefined && !(Number.isInteger(item.stages) && item.stages > 0)) {
+                addErr(errors, `${p}.stages`, 'expected-array', 'stages 必须为阶段数组或旧卡的正整数阶段数');
+            }
             out.push({
                 ...structuredClone(item),
                 id,

@@ -59,8 +59,16 @@ export const ERA_DEFINITIONS = Object.freeze([
 
 export const ERA_BY_NUMBER = Object.freeze(Object.fromEntries(ERA_DEFINITIONS.map((e) => [e.era, e])));
 
+export function resolveEraDefs(config) {
+    if (!config?.eras?.length) return ERA_DEFINITIONS;
+    return ERA_DEFINITIONS.map((base) => {
+        const era = config.eras.find((e) => e.era === base.era || e.id === base.id);
+        return era ? { ...base, ...era, era: base.era } : base;
+    });
+}
+
 function countUnlockedZones(state, overrideCount = null) {
-    if (Number.isFinite(Number(overrideCount))) {
+    if (overrideCount !== null && overrideCount !== undefined && Number.isFinite(Number(overrideCount))) {
         return Math.max(1, Math.floor(Number(overrideCount)));
     }
     const camp = state?.camp;
@@ -108,42 +116,48 @@ export function evaluateEraProgression(state, options = {}) {
     const midgameCleared = hasClearedMidgameCrisis(state);
     const megaprojectSelected = Boolean(state?.megaproject?.selectedId);
 
-    const era2Met = (capacityKw >= 10 && unlockedZones >= 2) || day >= 12;
-    const era3Met = era2Met && ((day >= 32 && (zeitgeistReady || hasWorkshopOrRadio)) || day >= 38);
-    const era4Met = era3Met && ((midgameCleared && megaprojectSelected) || day >= 65);
+    const eras = resolveEraDefs(options.config);
+    const { minPowerKw = 10, minUnlockedZones = 2 } = eras[1];
+    const industryDay = eras[1].daySpan[0];
+    const defenseDay = eras[2].daySpan[0];
+    const miracleDay = eras[3].daySpan[0];
+    // 联防窗口开始 6 天后自然晋升（默认第 32 → 38 天）。
+    const era2Met = (capacityKw >= minPowerKw && unlockedZones >= minUnlockedZones) || day >= industryDay;
+    const era3Met = era2Met && ((day >= defenseDay && (zeitgeistReady || hasWorkshopOrRadio)) || day >= defenseDay + 6);
+    const era4Met = era3Met && ((midgameCleared && megaprojectSelected) || day >= miracleDay);
 
     const computedEra = era4Met ? 4 : (era3Met ? 3 : (era2Met ? 2 : 1));
     const priorEra = clamp(Math.floor(Number(state?.era) || 1), 1, 4);
     const currentEra = Math.max(priorEra, computedEra);
-    const eraDef = ERA_BY_NUMBER[currentEra] || ERA_DEFINITIONS[0];
-    const nextEraDef = currentEra < 4 ? ERA_BY_NUMBER[currentEra + 1] : null;
+    const eraDef = eras[currentEra - 1];
+    const nextEraDef = eras[currentEra] || null;
 
     let progressPct = 100;
     const unmetRequirements = [];
 
     if (currentEra === 1) {
-        const kwRatio = clamp(capacityKw / 10, 0, 1);
-        const zoneRatio = clamp(unlockedZones / 2, 0, 1);
-        const dayRatio = clamp(day / 12, 0, 1);
+        const kwRatio = minPowerKw ? clamp(capacityKw / minPowerKw, 0, 1) : 1;
+        const zoneRatio = minUnlockedZones ? clamp(unlockedZones / minUnlockedZones, 0, 1) : 1;
+        const dayRatio = clamp(day / industryDay, 0, 1);
         progressPct = Math.round(Math.max((kwRatio + zoneRatio) * 50, dayRatio * 100));
-        if (capacityKw < 10) unmetRequirements.push(`电网出力达到 10 kW（当前 ${capacityKw} kW）`);
-        if (unlockedZones < 2) unmetRequirements.push(`解锁至少 2 个营地分区（当前 ${unlockedZones} 个）`);
-        if (day < 12) unmetRequirements.push(`或生存至第 12 天（当前第 ${day} 天）`);
+        if (capacityKw < minPowerKw) unmetRequirements.push(`电网出力达到 ${minPowerKw} kW（当前 ${capacityKw} kW）`);
+        if (unlockedZones < minUnlockedZones) unmetRequirements.push(`解锁至少 ${minUnlockedZones} 个营地分区（当前 ${unlockedZones} 个）`);
+        if (day < industryDay) unmetRequirements.push(`或生存至第 ${industryDay} 天（当前第 ${day} 天）`);
     } else if (currentEra === 2) {
-        const dayRatio = clamp((day - 12) / 20, 0, 1);
+        const dayRatio = clamp((day - industryDay) / Math.max(1, defenseDay - industryDay), 0, 1);
         const structScore = (zeitgeistReady || hasWorkshopOrRadio) ? 1 : 0;
         progressPct = Math.round(clamp(dayRatio * 65 + structScore * 35, 0, 99));
-        if (day < 32) unmetRequirements.push(`生存至第 32 天（当前第 ${day} 天）`);
+        if (day < defenseDay) unmetRequirements.push(`生存至第 ${defenseDay} 天（当前第 ${day} 天）`);
         if (!zeitgeistReady && !hasWorkshopOrRadio) {
             unmetRequirements.push('确立营地思潮或建成工坊/电台设施');
         }
     } else if (currentEra === 3) {
-        const dayRatio = clamp((day - 32) / 33, 0, 1);
+        const dayRatio = clamp((day - defenseDay) / Math.max(1, miracleDay - defenseDay), 0, 1);
         const gateScore = (midgameCleared ? 0.5 : 0) + (megaprojectSelected ? 0.5 : 0);
         progressPct = Math.round(clamp(Math.max(dayRatio * 100, gateScore * 90), 0, 99));
         if (!midgameCleared) unmetRequirements.push('抵御中期联军/袭营大考');
         if (!megaprojectSelected) unmetRequirements.push('选定一项终局奇迹工程蓝图');
-        if (day < 65) unmetRequirements.push(`或生存至第 65 天（当前第 ${day} 天）`);
+        if (day < miracleDay) unmetRequirements.push(`或生存至第 ${miracleDay} 天（当前第 ${day} 天）`);
     } else {
         // Era 4 进度反映奇迹工程 4 阶段总体完工度
         const mp = state?.megaproject;
@@ -388,9 +402,27 @@ export const MEGAPROJECT_CATALOG = Object.freeze([
 export const MEGAPROJECT_IDS = Object.freeze(MEGAPROJECT_CATALOG.map((m) => m.id));
 export const MEGAPROJECT_BY_ID = Object.freeze(Object.fromEntries(MEGAPROJECT_CATALOG.map((m) => [m.id, m])));
 
-export function getMegaprojectDef(megaprojectId) {
+export function resolveMegaprojectCatalog(config) {
+    if (!config?.megaprojects?.length) return MEGAPROJECT_CATALOG;
+    return MEGAPROJECT_CATALOG.map((base) => {
+        const project = config.megaprojects.find((m) => m.id === base.id);
+        if (!project) return base;
+        if (!Array.isArray(project.stages)) return { ...base, ...project, stages: base.stages };
+        const stages = base.stages.map((stage, index) => {
+            const override = project.stages.find((s, i) => s.id ? s.id === stage.id : i === index);
+            if (!override) return stage;
+            const merged = { ...stage, ...override };
+            // 卡内危机通常省略 description；显式 null 则取消该阶段危机。
+            if (override.crisis) merged.crisis = { ...stage.crisis, ...override.crisis };
+            return merged;
+        });
+        return { ...base, ...project, stages };
+    });
+}
+
+export function getMegaprojectDef(megaprojectId, config = null) {
     const key = String(megaprojectId || '').trim();
-    return Object.prototype.hasOwnProperty.call(MEGAPROJECT_BY_ID, key) ? MEGAPROJECT_BY_ID[key] : null;
+    return resolveMegaprojectCatalog(config).find((m) => m.id === key) || null;
 }
 
 // ============================================================================
@@ -427,17 +459,17 @@ function resolveCampResKey(camp, key) {
     return key;
 }
 
-export function applyMegaprojectSelectOp(state, op = {}) {
+export function applyMegaprojectSelectOp(state, op = {}, config = null) {
     if (!state || typeof state !== 'object') {
         return { ok: false, reason: 'invalid-state' };
     }
     const mp = ensureMegaprojectState(state);
     const megaprojectId = String(op.megaprojectId || op.id || '').trim();
-    const def = getMegaprojectDef(megaprojectId);
+    const def = getMegaprojectDef(megaprojectId, config);
     if (!def) {
         return { ok: false, reason: 'megaproject-unknown', megaprojectId };
     }
-    if (mp.status === 'in_progress' && mp.selectedId && mp.selectedId !== megaprojectId && !op.allowSwitch) {
+    if (mp.status === 'in_progress' && mp.selectedId && (mp.selectedId === megaprojectId || !op.allowSwitch)) {
         return { ok: false, reason: 'megaproject-already-selected', selectedId: mp.selectedId };
     }
     if (mp.status === 'completed' && !mp.endlessMode) {
@@ -456,7 +488,7 @@ export function applyMegaprojectSelectOp(state, op = {}) {
         name: st.name,
         requiredCost: { ...st.cost },
         contributed: Object.fromEntries(Object.keys(st.cost).map((k) => [k, 0])),
-        costSatisfied: false,
+        costSatisfied: Object.values(st.cost).every((amount) => amount === 0),
         buildDays: st.buildDays,
         buildProgressDays: 0,
         completed: false,
@@ -514,7 +546,10 @@ export function applyMegaprojectContributeOp(state, config = null, op = {}) {
     const contributedNow = {};
     let totalAdded = 0;
 
-    for (const [reqKey, reqTotal] of Object.entries(stage.requiredCost)) {
+    const requiredCost = config?.megaprojects?.length
+        ? getMegaprojectDef(megaprojectId, config)?.stages[stageIndex]?.cost ?? stage.requiredCost
+        : stage.requiredCost;
+    for (const [reqKey, reqTotal] of Object.entries(requiredCost)) {
         const already = Number(stage.contributed[reqKey]) || 0;
         const remainingNeed = Math.max(0, round2(reqTotal - already));
         if (remainingNeed <= 0) continue;
@@ -540,7 +575,7 @@ export function applyMegaprojectContributeOp(state, config = null, op = {}) {
 
     const remainingCost = {};
     let allMet = true;
-    for (const [reqKey, reqTotal] of Object.entries(stage.requiredCost)) {
+    for (const [reqKey, reqTotal] of Object.entries(requiredCost)) {
         const rem = Math.max(0, round2(reqTotal - (Number(stage.contributed[reqKey]) || 0)));
         if (rem > 1e-6) {
             remainingCost[reqKey] = rem;
@@ -599,7 +634,7 @@ export function settleMegaprojectDaily(state, config = null, ctx = {}) {
     const thermalReport = ctx.thermalReport || state.camp?.thermal || {};
     const unlockedZones = countUnlockedZones(state, ctx.unlockedZones);
 
-    const eraReport = evaluateEraProgression(state, { day, gridReport, unlockedZones });
+    const eraReport = evaluateEraProgression(state, { config, day, gridReport, unlockedZones });
     state.era = eraReport.currentEra;
 
     if (mp.status !== 'in_progress' || !mp.selectedId) {
@@ -616,7 +651,7 @@ export function settleMegaprojectDaily(state, config = null, ctx = {}) {
         };
     }
 
-    const def = getMegaprojectDef(mp.selectedId);
+    const def = getMegaprojectDef(mp.selectedId, config);
     const stage = mp.stages[mp.currentStageIndex];
     const stageDef = def?.stages?.[mp.currentStageIndex];
     if (!def || !stage || !stageDef) {
@@ -816,7 +851,7 @@ export function settleMegaprojectDaily(state, config = null, ctx = {}) {
         }
     }
 
-    const updatedEraReport = evaluateEraProgression(state, { day, gridReport, unlockedZones });
+    const updatedEraReport = evaluateEraProgression(state, { config, day, gridReport, unlockedZones });
     state.era = updatedEraReport.currentEra;
 
     return {

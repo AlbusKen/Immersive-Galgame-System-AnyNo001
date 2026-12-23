@@ -525,6 +525,36 @@ test('100 天确定性自动仿真分别跑通全部 3 条奇迹工程结局并�
     }
 });
 
+test('同一进行中工程即使允许切换也不能重选清空阶段、投入与危机', () => {
+    const state = { camp: { resources: { alloy: 5 } } };
+    const op = { megaprojectId: 'trans_province_radio' };
+    applyMegaprojectSelectOp(state, op);
+    state.megaproject.currentStageIndex = 1;
+    state.megaproject.triggeredCrises.push({ id: 'radio_siege_wave_1' });
+    applyMegaprojectContributeOp(state);
+    const before = structuredClone(state);
+    const repeat = applyMegaprojectSelectOp(state, { ...op, allowSwitch: true });
+    assert.equal(repeat.ok, false);
+    assert.deepEqual(state, before);
+});
+
+test('未传分区数时按营地已解锁分区判定拾荒工业', () => {
+    const report = evaluateEraProgression({ camp: { unlockedZones: ['yard', 'farm'], grid: { capacityKw: 10 } } });
+    assert.equal(report.milestones.unlockedZones, 2);
+    assert.equal(report.currentEra, 2);
+});
+
+test('卡内单阶段造价和电力门槛只影响使用该配置的新局', () => {
+    const id = 'trans_province_radio';
+    const custom = { megaprojects: [{ id, name: '电台塔', stages: [{ cost: { alloy: 2 }, minPowerKw: 8 }] }] };
+    for (const [config, alloy, progressed] of [[custom, 2, true], [null, 14, false]]) {
+        const state = { camp: { resources: { alloy: 14, component: 6, scrap: 20 }, grid: { capacityKw: 8 } } };
+        applyMegaprojectSelectOp(state, { megaprojectId: id }, config);
+        assert.equal(applyMegaprojectContributeOp(state, config).contributedNow.alloy, alloy);
+        assert.equal(settleMegaprojectDaily(state, config).progressed, progressed);
+    }
+});
+
 test('奇迹工程未通关前禁止直接切入无尽模式，且电网/热网门槛不足时正确停工提示', () => {
     const state = {
         era: 3,
