@@ -58,7 +58,7 @@ import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } fro
 import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
 import { createExpeditionPanel } from '../visual/survival/expedition-panel.js';
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
-import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
+import { createSurvivalWelcomePanel, WELCOME_ROOT_ID } from '../visual/survival/welcome-panel.js';
 import { createSurvivalIgsHud, deriveActiveSystemQuest } from '../visual/survival/survival-igs-hud.js';
 import { createSurvivalCombatHost } from '../visual/survival/survival-combat-host.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
@@ -147,7 +147,7 @@ import {
 import { createAlphaMatte, createIndexedDbGeneratedAssetStore } from '../stubs/media-disabled.js';
 import { createItemAndCgServices } from '../stubs/cg-gallery.js';
 
-const IGS_SURVIVAL_VERSION = '0.41.94-survival';
+const IGS_SURVIVAL_VERSION = typeof __IGS_SURVIVAL_VERSION__ === 'string' ? __IGS_SURVIVAL_VERSION__ : '0.42.1-survival';
 const SCENE_ASSETS_INJECTION_INITIAL_DELAY_MS = 3000;
 const SCENE_ASSETS_INJECTION_RETRY_MS = 1500;
 const DEFAULT_STARTUP_DELAY_MS = 3000;
@@ -4000,7 +4000,16 @@ export function bootstrapIGS(options = {}) {
     publicApi.submitReaderInput = submitReaderNativeInput;
     publicApi.protagonistCreator = protagonistCreator;
     publicApi.openProtagonistCreator = (opts = {}) => protagonistCreator.open(opts);
-    publicApi.openWelcome = () => welcomePanel.open();
+    publicApi.openWelcome = (options = {}) => {
+        const result = welcomePanel.open();
+        if (result.ok && options?.difficulty) {
+            const choices = globalObject.document.querySelectorAll(`#${WELCOME_ROOT_ID} [data-difficulty]`);
+            const choice = Array.from(choices).find((btn) => btn.dataset.difficulty === options.difficulty);
+            choice?.click();
+            choice?.focus();
+        }
+        return result;
+    };
     publicApi.survivalIgsHud = survivalIgsHud;
     publicApi.survivalCombatHost = survivalCombatHost;
     publicApi.localCombatModal = survivalCombatHost;

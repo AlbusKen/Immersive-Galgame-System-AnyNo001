@@ -131,8 +131,9 @@ export function deductResources(camp, cost) {
 export function createInitialCampState(config, { scenarioId = null, difficultyId = null } = {}) {
     const diffKey = difficultyId || Object.keys(config?.difficulty || {})[0] || null;
     const diff = diffKey ? config?.difficulty?.[diffKey] : null;
-    const scenKey = scenarioId || Object.keys(config?.scenarios || {})[0] || null;
-    const scenario = scenKey ? config?.scenarios?.[scenKey] : null;
+    const scenarios = config?.scenarios || {};
+    const scenKey = scenarioId && Object.hasOwn(scenarios, scenarioId) ? scenarioId : Object.keys(scenarios)[0] || null;
+    const scenario = scenKey ? scenarios[scenKey] : null;
 
     const resources = {};
     for (const def of config?.resources || []) {

@@ -476,7 +476,7 @@ export function createTurnComposer({
         };
     }
 
-    async function waitForBatchPublish({ scope, batchId, hasBlock, timeoutMs, playerText = '' }) {
+    async function waitForBatchPublish({ scope, batchId, hasBlock, timeoutMs }) {
         const deadline = Date.now() + Math.max(100, Number(timeoutMs) || defaultTimeoutMs);
         let sawBusy = false;
         let sawNonPublished = false;
@@ -534,10 +534,7 @@ export function createTurnComposer({
                             return;
                         }
                         const parsed = parseTurnBlock(headTurn?.input ?? '');
-                        const headInputText = String(headTurn?.input ?? '');
-                        const playerPrefix = String(playerText || '').trim().slice(0, 24);
-                        const matchedByText = Boolean(playerPrefix && headInputText.includes(playerPrefix));
-                        if ((parsed.ok && parsed.hasBlock && parsed.batchId === batchId) || hasBatchInTurns(latest.turns, batchId) || matchedByText) {
+                        if ((parsed.ok && parsed.hasBlock && parsed.batchId === batchId) || hasBatchInTurns(latest.turns, batchId)) {
                             finish({
                                 ok: true,
                                 batchId: (parsed.ok && parsed.hasBlock && parsed.batchId === batchId) ? batchId : null,
@@ -789,7 +786,6 @@ export function createTurnComposer({
                     batchId: composed.batchId,
                     hasBlock: composed.hasBlock,
                     timeoutMs,
-                    playerText,
                 });
             }
             if (!waited.ok) {
