@@ -18,7 +18,7 @@
     "generator": "NovelAI V5 (nai-diffusion-5-full)",
     "tintMode": "ink-preserving",
     "inkLumThreshold": 0.14,
-    "hairSourceMidtone": 0.4635,
+    "hairSourceMidtone": 0.4386,
     "shadowOpacity": 0.24,
     "shadowBlur": 2.6,
     "referenceAnchors": {
