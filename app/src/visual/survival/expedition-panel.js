@@ -149,6 +149,15 @@ export function createExpeditionPanel({
         return result;
     }
 
+    async function finishAction() {
+        try {
+            await refresh();
+        } finally {
+            actionBusy = false;
+            if (isOpen) render();
+        }
+    }
+
     async function handleClick(event) {
         const btn = event.target?.closest?.('[data-exp-action]');
         if (!btn) {
@@ -186,8 +195,7 @@ export function createExpeditionPanel({
                     ? '现场推进已恢复并完成。'
                     : (res?.message || res?.guidance || `重试失败（${res?.reason || 'unknown'}）`);
             } finally {
-                actionBusy = false;
-                await refresh();
+                await finishAction();
             }
             return;
         }
@@ -219,8 +227,7 @@ export function createExpeditionPanel({
                     ? '已按本地探索结算返营，物资与回岗已登记。'
                     : (res?.message || `结算返营失败（${res?.reason || 'unknown'}）`);
             } finally {
-                actionBusy = false;
-                await refresh();
+                await finishAction();
             }
             return;
         }
@@ -260,8 +267,7 @@ export function createExpeditionPanel({
                 }
                 pendingRetreatExpId = null;
             } finally {
-                actionBusy = false;
-                await refresh();
+                await finishAction();
             }
             return;
         }
@@ -404,7 +410,7 @@ export function createExpeditionPanel({
         if (typeof replayCampWithDrafts === 'function') {
             lastView = await replayCampWithDrafts(opts);
         }
-        if (isOpen) render();
+        if (isOpen && !actionBusy) render();
         return lastView;
     }
 

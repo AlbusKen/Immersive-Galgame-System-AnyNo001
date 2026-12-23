@@ -17,6 +17,7 @@ import {
     draftScopeKey,
 } from '../src/survival/turn-journal/drafts-store.js';
 import { composeTurnInput, createTurnComposer } from '../src/survival/turn-composer.js';
+import { createInitialCampState } from '../src/survival/camp-engine.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import { withFloorNote } from '../src/survival/floor-note-survival.js';
 import { createTurnInputBar } from '../src/visual/survival/turn-input-bar.js';
@@ -475,6 +476,35 @@ test('turn-composer & drafts-store: status gates, 4 draft lifecycles (publish/ca
     zl.switchBranch('branch-main');
     await logicalSource.read({ force: true });
     assert.equal((await composer.getPendingSummary()).count, 1);
+});
+
+test('turn-composer: a published head with the same 24-character prefix but another batch must preserve drafts', async () => {
+    const zl = createInteractiveZeroLayer();
+    const logicalSource = createLogicalChatSource(zl.api);
+    const draftsStore = createDraftsStore({ indexedDB: null });
+    const op = { v: 1, op: 'clock', advance: 1 };
+    await draftsStore.enqueueOp(await logicalSource.read(), op);
+    const prefix = '巡'.repeat(24);
+    const composer = createTurnComposer({
+        logicalSource, draftsStore,
+        submitZeroLayerInput: async () => {
+            const other = composeTurnInput({ playerText: prefix + '东', ops: [op], batchId: 'other_batch' });
+            zl.publishTurn(other.input);
+            return { ok: true };
+        },
+    });
+    const res = await composer.submitTurn({ playerText: prefix + '西' });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'turn-not-published');
+    assert.equal((await composer.getPendingSummary()).count, 1);
+});
+
+test('camp-engine: unknown opening scenario uses the first configured starting resources', () => {
+    const camp = createInitialCampState({
+        resources: [{ id: 'water', initial: 0 }],
+        scenarios: { shelter: { startingResources: { water: 12 } } },
+    }, { scenarioId: 'open_wasteland' });
+    assert.equal(camp.resources.water, 12);
 });
 
 test('turn-input-bar renders pending op count, disables on recovery-required, and clears after publish', async () => {
