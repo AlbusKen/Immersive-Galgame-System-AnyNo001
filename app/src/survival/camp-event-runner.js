@@ -2,18 +2,19 @@
 // 多段状态机与持久化已统一迁至 immersive-segment-runner.js。
 
 import { parseBodySurvivalTags } from './turn-journal/replay.js';
+import { stripCotBlocks } from './logical-message-view.js';
 import { getThreatHudView } from './threat-intel-engine.js';
 import { evaluateThreatReadiness } from './tactical-check-engine.js';
 
 function cleanText(raw, maxLen = 160) {
-    let s = String(raw == null ? '' : raw)
-        .replace(/<(?:think|thinking|hidden|sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden|sumUp|pose|choices)\s*>/gi, '');
+    let s = stripCotBlocks(raw == null ? '' : raw)
+        .replace(/<(?:sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:sumUp|pose|choices)\s*>/gi, '');
     const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(s);
     if (contentMatch) {
         s = contentMatch[1];
     }
     return s
-        .replace(/<\/?(?:content|think|thinking|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
+        .replace(/<\/?(?:content|think(?:ing)?(?:[_-][\w-]+)?|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
         .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
         .replace(/\s+/g, ' ')
         .trim()
@@ -244,9 +245,7 @@ export function resolvePresetChoicePayload({ event = null, action = null, linked
 
 // 从主AI生成的完整 IGS 结局正文中抽取干净可读的弹窗叙事摘要（剥离思考与舞台标签，保留对白与关键动作）
 export function extractOutcomeNarrativeExcerpt(bodyText, maxLen = 340) {
-    const raw = String(bodyText || '')
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
-        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+    const raw = stripCotBlocks(bodyText)
         .replace(/<surv-turn\b[^>]*>[\s\S]*?<\/surv-turn\s*>/gi, '')
         .replace(/\[igs-scene:[^\]]*\]/gi, '')
         .replace(/\[igs-fx:[^\]]*\]/gi, '')

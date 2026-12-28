@@ -157,7 +157,7 @@ test('logical-message-view strips <think>/<thinking> for reader while preserving
     });
     assert.equal(view.body, raw, 'raw body must remain untouched');
     assert.equal(view.text.includes('<think>'), false, 'reader text must strip think block');
-    assert.equal(view.visibleText, '风沙卷过锈铁围墙。\n[igs-char:凛|警惕|东北方有动静。]');
+    assert.equal(view.visibleText, '[igs-char:凛|警惕|东北方有动静。]');
 
     const current = toCurrentReaderMessage({
         ok: true,
@@ -210,18 +210,161 @@ test('生存版阅读投影从首条 IGS 指令开始，保留两个场景之间
     assert.deepEqual(payload.textSegments, ['我在断裂的路肩旁重新清点随身物品。', '我沿旧国道继续前行。', '我抵达加油站外围。']);
 });
 
-test('首个 IGS 标签前的叙事保留；控制块、思考、注释和闭标签后的指令不进入阅读投影', () => {
+test('首个有效 IGS 标签前的杂项/思维链裁切；控制块、思考、注释和闭标签后的指令不进入阅读投影', () => {
     const body = `<think>[igs-char:白墨||不要显示]</think><wave_plan>开场</wave_plan>
 <content><surv-turn v="1" batch="test">{"ops":[]}</surv-turn><!--说明-->
 林野推开门。[igs-scene:旧砖窖|清晨|阴]\n你看见陶青山站在门口。</content>[igs-char:白墨||后记]`;
     const view = toLogicalMessageView({ turnId: 't-1', ordinal: 1, body });
     const payload = buildIgsTextPayload(view, { sceneAssets: { enabled: true } });
     assert.equal(view.body, body);
-    assert.equal(view.visibleText, '林野推开门。[igs-scene:旧砖窖|清晨|阴]\n你看见陶青山站在门口。');
-    assert.deepEqual(payload.textSegments, ['林野推开门。', '你看见陶青山站在门口。']);
+    assert.equal(view.visibleText, '[igs-scene:旧砖窖|清晨|阴]\n你看见陶青山站在门口。');
+    assert.deepEqual(payload.textSegments, ['你看见陶青山站在门口。']);
     assert.equal(payload.sceneDirectives.length, 1);
     const unwrapped = '林野推开门。</content>[igs-char:白墨||后记]';
     assert.equal(toLogicalMessageView({ turnId: 't-2', ordinal: 2, body: unwrapped }).text, '林野推开门。');
+});
+
+test('T9: 彻底剥离 <think_nya> 及各类预设思维链并从首个有效 IGS 标签起渲染（无标签纯正文不误清空）', () => {
+    // 1. <think_nya> 内含假 [igs-bg:...] 示例：必须先整体剥离再定位真正的 [igs-bg:废土公路]
+    const nyaRaw = '<think_nya> ⚠️\n思维过程含 [igs-bg:假示例]\n计划输出废土场景\n</think_nya>\n[igs-bg:废土公路]\n[igs-char:角色|平和|正文]';
+    const nyaView = toLogicalMessageView({ turnId: 't-nya-1', ordinal: 1, body: nyaRaw });
+    assert.equal(nyaView.body, nyaRaw, 'raw body must stay intact');
+    assert.equal(nyaView.visibleText, '[igs-bg:废土公路]\n[igs-char:角色|平和|正文]');
+    assert.equal(nyaView.visibleText.includes('<think_nya>'), false);
+    assert.equal(nyaView.visibleText.includes('假示例'), false);
+    const nyaPayload = buildIgsTextPayload(nyaView, { sceneAssets: { enabled: true } });
+    assert.equal(nyaPayload.sourceKind, 'tagged-content');
+    assert.equal(nyaPayload.textSegments.join('\n').includes('think_nya'), false);
+    assert.equal(nyaPayload.textSegments.join('\n').includes('假示例'), false);
+    assert.ok(nyaPayload.textSegments.some((seg) => seg.includes('正文')));
+
+    // 2. 未知自定义预设思维链（<nya_plan>）与未闭合 <think_nya> 前接 [igs-bg:...]：直接从首个有效 IGS 标签渲染
+    const customPlan = '<nya_plan>\n多行自定义规划\n不要出现在对话框\n</nya_plan>\n前言废话\n[igs-bg:废土公路]\n[igs-char:角色|平和|抵达公路。]';
+    const customView = toLogicalMessageView({ turnId: 't-nya-2', ordinal: 2, body: customPlan });
+    assert.equal(customView.visibleText, '[igs-bg:废土公路]\n[igs-char:角色|平和|抵达公路。]');
+    assert.equal(customView.visibleText.includes('nya_plan'), false);
+
+    const unclosedNya = '<think_nya> ⚠️\n推理内容未闭合...\n仍未结束\n[igs-bg:废土公路]\n[igs-char:角色|平和|风沙渐歇。]';
+    const unclosedView = toLogicalMessageView({ turnId: 't-nya-3', ordinal: 3, body: unclosedNya });
+    assert.equal(unclosedView.visibleText, '[igs-bg:废土公路]\n[igs-char:角色|平和|风沙渐歇。]');
+    assert.equal(unclosedView.visibleText.includes('<think_nya>'), false);
+    const unclosedPayload = buildIgsTextPayload(unclosedView, { sceneAssets: { enabled: true } });
+    assert.equal(unclosedPayload.textSegments.join('\n').includes('think_nya'), false);
+    assert.ok(unclosedPayload.textSegments.some((seg) => seg.includes('风沙渐歇')));
+
+    // 3. 预设 prefill 仅带孤立闭标签 </think_nya> 及常见 <thought>/<reasoning>/<cot>/<scratchpad>/<Subtext_think>
+    const multiCot = [
+        '前置预填推理含 [igs-bg:假前情]\n</think_nya>',
+        '<reasoning>\n多行推理\n</reasoning>',
+        '<cot>链式思考</cot>',
+        '<scratchpad>草稿</scratchpad>',
+        '<Subtext_think>潜台词</Subtext_think>',
+        '<thought>念头</thought>',
+        '【igs-scene：旧国道｜黄昏｜阴】',
+        '[igs-char:林岚|冷静|往前看。]',
+    ].join('\n');
+    const multiCotView = toLogicalMessageView({ turnId: 't-nya-4', ordinal: 4, body: multiCot });
+    assert.equal(multiCotView.visibleText, '【igs-scene：旧国道｜黄昏｜阴】\n[igs-char:林岚|冷静|往前看。]');
+
+    // 4. <content>...</content> 包装且内部前有思维链/杂项时正常裁切，并丢弃 </content> 后记
+    const wrapped = '<think_nya>外部思维含<content>假内容</content></think_nya>\n<content>\n<nya_plan>内部杂项</nya_plan>\n前言说明\n[igs-scene:红砖诊所|清晨|薄雾]\n门轴发出轻响。\n</content>后记摘要';
+    const wrappedView = toLogicalMessageView({ turnId: 't-nya-5', ordinal: 5, body: wrapped });
+    assert.equal(wrappedView.visibleText, '[igs-scene:红砖诊所|清晨|薄雾]\n门轴发出轻响。');
+
+    // 5. 无任何 IGS 标签的纯正文：剥离 <think_nya> 后保留纯正文，绝不误清空
+    const untagged = '<think_nya>\n内部状态检查\n</think_nya>\n远方沙尘卷过断裂的高架桥，营地里一片寂静。';
+    const untaggedView = toLogicalMessageView({ turnId: 't-nya-6', ordinal: 6, body: untagged });
+    assert.equal(untaggedView.visibleText, '远方沙尘卷过断裂的高架桥，营地里一片寂静。');
+    assert.equal(stripThinkBlocksForReader(untagged), '远方沙尘卷过断裂的高架桥，营地里一片寂静。');
+
+    // 6. 开场白（#0）同样剥离 <think_nya> 及未闭合 <think_nya>
+    const seedWithUnclosed = '<think_nya> ⚠️\n开场推理\n[igs-scene:废土营地|黄昏|晴]\n炉火微微跳动。';
+    assert.equal(stripThinkBlocksForReader(seedWithUnclosed), '[igs-scene:废土营地|黄昏|晴]\n炉火微微跳动。');
+
+    // 7. 生存版接通原版自定义标签排除（bridge.sourceFilter.textExcludeTags）
+    const customFilter = { enabled: true, textExcludeTags: 'my_cot\nstatus_panel\nthink_nya' };
+    const withCustomCot = '<my_cot>自定义思考含 [igs-bg:假示例]</my_cot>\n[igs-bg:废土公路]\n<status_panel>HP:80</status_panel>\n[igs-char:角色|平和|状态栏已隐藏。]';
+    const customFilteredView = toLogicalMessageView({ turnId: 't-nya-7', ordinal: 7, body: withCustomCot }, null, null, customFilter);
+    assert.equal(customFilteredView.visibleText, '[igs-bg:废土公路]\n\n[igs-char:角色|平和|状态栏已隐藏。]');
+    assert.equal(customFilteredView.visibleText.includes('my_cot'), false);
+    assert.equal(customFilteredView.visibleText.includes('假示例'), false);
+    assert.equal(customFilteredView.visibleText.includes('HP:80'), false);
+    const customPayload = buildIgsTextPayload(customFilteredView, { sourceFilter: customFilter, sceneAssets: { enabled: true } });
+    assert.equal(customPayload.textSegments.join('\n').includes('HP:80'), false);
+    assert.ok(customPayload.textSegments.some((seg) => seg.includes('状态栏已隐藏')));
+
+    // 关闭 sourceFilter.enabled 时不应用自定义排除列表
+    const disabledFilter = { enabled: false, textExcludeTags: 'status_panel' };
+    const disabledView = toLogicalMessageView({ turnId: 't-nya-8', ordinal: 8, body: '<status_panel>保留内容</status_panel>\n纯正文。' }, null, null, disabledFilter);
+    assert.ok(disabledView.visibleText.includes('保留内容'));
+});
+
+test('T9-UI: 生存版设置页暴露「标签过滤 / 正文排除标签」入口，保存后零层阅读器即时排除自定义标签', async (t) => {
+    const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    const win = dom.window;
+    const body = '<my_cot>私有思考含 [igs-bg:假示例]</my_cot>\n[igs-scene:废土公路|黄昏|阴]\n<custom_status>HP:50/100</custom_status>\n[igs-char:林岚|冷静|前面有废弃加油站。]';
+    win.AutoCardUpdaterAPI = createFakeZeroLayerApi([
+        { turnId: 't-1', ordinal: 1, input: '探路', body },
+    ]);
+    win.SillyTavern = { getContext: () => ({ chatId: 'chat-custom-exclude', chat: [], name1: '林野' }) };
+    const prevAuto = globalThis.IGS_AUTO_BOOTSTRAP;
+    globalThis.IGS_AUTO_BOOTSTRAP = false;
+    const bundle = await import(survivalBundleUrl);
+    const igs = bundle.bootstrapIGS({
+        global: win,
+        indexedDB: null,
+        autoEnterSurvivalUi: false,
+        autoAttachMagicWand: false,
+        survivalConfig: buildSampleSurvivalConfig(),
+        spriteCache: { get: async () => ({ url: 'https://example.org/sprite.png', source: 'composed-cache' }) },
+    });
+    t.after(async () => {
+        if (prevAuto === undefined) delete globalThis.IGS_AUTO_BOOTSTRAP;
+        else globalThis.IGS_AUTO_BOOTSTRAP = prevAuto;
+        await igs.shutdown();
+        win.close();
+    });
+
+    await igs.logicalSource.read();
+    // 1. 打开设置面板 -> 对话皮肤 / 打字机 -> 标签过滤（parse 子页），确认原版 bridge.sourceFilter.textExcludeTags 控件可见
+    const openedSettings = await igs.igsUi.openSettings({ page: 'parse' });
+    assert.equal(openedSettings.ok, true);
+    const excludeTextarea = win.document.querySelector('textarea[data-path="bridge.sourceFilter.textExcludeTags"]');
+    const filterCheckbox = win.document.querySelector('input[data-path="bridge.sourceFilter.enabled"]');
+    assert.ok(excludeTextarea, 'survival settings parse page must render bridge.sourceFilter.textExcludeTags textarea');
+    assert.ok(filterCheckbox, 'survival settings parse page must render bridge.sourceFilter.enabled checkbox');
+    igs.igsUi.closeSettings();
+
+    // 2. 先打开阅读器（此时未配置 my_cot / custom_status）
+    const opened = await igs.openViewerFromMessage(1, 'pc', { skipTitle: true });
+    assert.equal(opened.ok, true);
+    assert.equal(win.document.getElementById('igs-overlay')?.textContent?.includes('HP:50/100'), true);
+
+    // 3. 配置自定义排除标签（my_cot + custom_status）并保存后，重新打开/读取阅读器彻底排除自定义标签且不漏出假示例
+    const cur = igs.getUnifiedSettings({});
+    const saved = igs.saveUnifiedSettings({
+        bridge: {
+            ...cur.bridge,
+            sourceFilter: {
+                ...(cur.bridge.sourceFilter || {}),
+                enabled: true,
+                textExcludeTags: `${cur.bridge.sourceFilter?.textExcludeTags || ''}\nmy_cot\ncustom_status`,
+            },
+        },
+    });
+    assert.equal(saved.ok, true);
+    const msgAfter = await igs.hostAdapter.getCurrentMessage();
+    assert.equal(msgAfter.visibleText.includes('my_cot'), false);
+    assert.equal(msgAfter.visibleText.includes('假示例'), false);
+    assert.equal(msgAfter.visibleText.includes('HP:50/100'), false);
+    assert.ok(msgAfter.visibleText.startsWith('[igs-scene:废土公路|黄昏|阴]'));
+
+    const reopened = await igs.openViewerFromMessage(1, 'pc', { skipTitle: true });
+    assert.equal(reopened.ok, true);
+    const overlayText = win.document.getElementById('igs-overlay')?.textContent || '';
+    assert.equal(overlayText.includes('HP:50/100'), false, 'custom excluded tag must not render in reader');
+    assert.equal(overlayText.includes('假示例'), false, 'fake tag inside excluded custom block must not leak');
+    assert.ok(overlayText.includes('前面有废弃加油站'), `expected clean dialogue in reader, got: ${overlayText}`);
 });
 
 const inferSpeakers = createNoTagSpeakerFallback({

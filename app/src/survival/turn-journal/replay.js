@@ -4,6 +4,7 @@
 // 并支持 replayWithPendingDrafts 叠加本地待提交草稿供建设页纯程序即时演算部署（2026-11-25 助手裁决）。
 
 import { extractJournalLineage } from './lineage.js';
+import { stripCotBlocks } from '../logical-message-view.js';
 import { advanceToNextMilestone, applyBodyTimeTags, applyClockOp, createInitialClock, setClockSpeed } from '../clock.js';
 import {
     advancePrologueHungerTurn,
@@ -374,8 +375,7 @@ function hydrateStarterSurvivors(state, config, op) {
 }
 
 function cleanChoiceTagField(raw, maxLen = 160) {
-    return String(raw == null ? '' : raw)
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    return stripCotBlocks(raw == null ? '' : raw)
         .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
         .replace(/\s+/g, ' ')
         .trim()
@@ -464,14 +464,14 @@ export function parseEventChoicesTag(bodyOrTag) {
 }
 
 export function extractVisibleStoryExcerpt(body, maxLen = 260) {
-    let text = String(body ?? '')
-        .replace(/<(?:think|thinking|hidden|sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden|sumUp|pose|choices)\s*>/gi, '');
+    let text = stripCotBlocks(body)
+        .replace(/<(?:sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:sumUp|pose|choices)\s*>/gi, '');
     const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(text);
     if (contentMatch) {
         text = contentMatch[1];
     }
     return text
-        .replace(/<\/?(?:content|think|thinking|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
+        .replace(/<\/?(?:content|think(?:ing)?(?:[_-][\w-]+)?|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
         .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
         .replace(/\s+/g, ' ')
         .trim()
@@ -479,11 +479,9 @@ export function extractVisibleStoryExcerpt(body, maxLen = 260) {
 }
 
 export function parseBodySurvivalTags(body) {
-    let text = String(body ?? '');
-    // 先剥离 <think>/<thinking>/<hidden> 思考/隐藏块；若正文包在 <content> 内则只扫描正文段，
+    // 先剥离已知思维链/隐藏块（含 <think_nya> 等自定义思考标签）；若正文包在 <content> 内则只扫描正文段，
     // 防止 AI 在思考块里写 [surv:event-choices] 等占位示例污染标签解析。
-    text = text
-        .replace(/<(?:think|thinking|hidden)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden)\s*>/gi, '');
+    let text = stripCotBlocks(body);
     const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(text);
     if (contentMatch) {
         text = contentMatch[1];

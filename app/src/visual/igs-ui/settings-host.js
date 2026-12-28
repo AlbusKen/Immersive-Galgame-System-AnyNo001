@@ -803,6 +803,14 @@ export function createSettingsHost(deps) {
             if (filterChanged || formatChanged || pagingChanged) {
                 current.sourceFilter = cloneData(snapshot.bridge.sourceFilter);
                 current.virtualRegex = cloneData(snapshot.bridge.virtualRegex);
+                if (filterChanged && typeof options.reprojectMessage === 'function' && current.message) {
+                    const nextMsg = options.reprojectMessage(current.message, current.sourceFilter);
+                    if (nextMsg) {
+                        current.message = nextMsg;
+                        current.raw = nextMsg.rawHtml || nextMsg.html || nextMsg.text || current.raw;
+                        current.visibleText = nextMsg.visibleText || '';
+                    }
+                }
                 // These values were produced with the old rules; the reader must reparse its message.
                 current.textSegments = null;
                 current.segmentImageSlots = null;

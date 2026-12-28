@@ -84,6 +84,7 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
     const getDiagnostics = () => deps.diagnostics || getRuntime()?.diagnostics || null;
     const getSubmitHandler = () => submitTurnHandler || getRuntime()?.submitTurnHandler || null;
     const speakerFallback = snap => (deps.createSpeakerFallback || getRuntime()?.createSpeakerFallback)?.(snap);
+    const currentSourceFilter = () => (typeof deps.getSourceFilter === 'function' ? deps.getSourceFilter() : getRuntime()?.getSourceFilter?.()) || null;
 
     async function readSnapshot({ force = false } = {}) {
         const source = getLogicalSource();
@@ -121,12 +122,13 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
     async function readProjectedViews() {
         const snap = await readSnapshot();
         const inferSpeakers = speakerFallback(snap);
-        const projected = toLogicalTurnMessages(snap, inferSpeakers);
+        const sourceFilter = currentSourceFilter();
+        const projected = toLogicalTurnMessages(snap, inferSpeakers, sourceFilter);
         if (!projected.ok) return { ok: false, snapshot: snap, projected, views: [] };
         if (projected.messages.length > 0) {
             return { ok: true, snapshot: snap, projected, views: projected.messages };
         }
-        const seed = toOpeningSeedView(snap, inferSpeakers);
+        const seed = toOpeningSeedView(snap, inferSpeakers, sourceFilter);
         return { ok: true, snapshot: snap, projected, views: seed ? [seed] : [] };
     }
 
@@ -149,19 +151,20 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
 
         async getCurrentMessage() {
             const snap = await readSnapshot();
-            const current = toCurrentReaderMessage(snap, speakerFallback(snap));
+            const sourceFilter = currentSourceFilter();
+            const current = toCurrentReaderMessage(snap, speakerFallback(snap), sourceFilter);
             if (current.ok && current.message) return current.message;
             // 若当前读取失败或开场白暂未同步，强制重读一次并按投影列表回退最新逻辑楼层，避免误报 no-message
             const refreshed = await readSnapshot({ force: true });
             const inferSpeakers = speakerFallback(refreshed);
-            const retryCurrent = toCurrentReaderMessage(refreshed, inferSpeakers);
+            const retryCurrent = toCurrentReaderMessage(refreshed, inferSpeakers, sourceFilter);
             if (retryCurrent.ok && retryCurrent.message) return retryCurrent.message;
-            const projected = toLogicalTurnMessages(refreshed, inferSpeakers);
+            const projected = toLogicalTurnMessages(refreshed, inferSpeakers, sourceFilter);
             if (projected.ok) {
                 if (projected.messages.length > 0) {
                     return projected.messages[projected.messages.length - 1];
                 }
-                return toOpeningSeedView(refreshed, inferSpeakers);
+                return toOpeningSeedView(refreshed, inferSpeakers, sourceFilter);
             }
             return null;
         },
@@ -183,11 +186,12 @@ export function createZeroLayerHostAdapter(globalObject = globalThis.window || g
             // 若缓存未含最新回合，强制重读一次再查，避免剧情目录「阅览 →」找不到新回合或落到旧缓存
             const snap = await readSnapshot({ force: true });
             const inferSpeakers = speakerFallback(snap);
-            const projected = toLogicalTurnMessages(snap, inferSpeakers);
+            const sourceFilter = currentSourceFilter();
+            const projected = toLogicalTurnMessages(snap, inferSpeakers, sourceFilter);
             if (!projected.ok) return null;
             const views = projected.messages.length > 0
                 ? projected.messages
-                : (toOpeningSeedView(snap, inferSpeakers) ? [toOpeningSeedView(snap, inferSpeakers)] : []);
+                : (toOpeningSeedView(snap, inferSpeakers, sourceFilter) ? [toOpeningSeedView(snap, inferSpeakers, sourceFilter)] : []);
             return lookup(views);
         },
 

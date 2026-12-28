@@ -200,6 +200,7 @@ test('T5-P1 & T5-P4: survival isolates legacy normal-IGS spriteDefaultScale, dia
     });
 
     // 1. Legacy normal-IGS values in localStorage are isolated to survival defaults
+    assert.equal(SURVIVAL_DEFAULT_SPRITE_SCALE, 88);
     const snap0 = app.getUnifiedSettings({});
     assert.equal(snap0.readerSettings.spriteDefaultScale, SURVIVAL_DEFAULT_SPRITE_SCALE);
     assert.equal(snap0.readerSettings.spriteGenderScale.enabled, false);
@@ -221,10 +222,10 @@ test('T5-P1 & T5-P4: survival isolates legacy normal-IGS spriteDefaultScale, dia
 
     // 3. Explicit user adjustment in survival mode is respected and persisted
     app.saveUnifiedSettings({
-        readerSettings: { ...snap1.readerSettings, spriteDefaultScale: 88, dialogSkin: 'gradient-veil' },
+        readerSettings: { ...snap1.readerSettings, spriteDefaultScale: 92, dialogSkin: 'gradient-veil' },
     });
     const snap2 = app.getUnifiedSettings({});
-    assert.equal(snap2.readerSettings.spriteDefaultScale, 88);
+    assert.equal(snap2.readerSettings.spriteDefaultScale, 92);
     assert.equal(snap2.readerSettings.dialogSkin, 'gradient-veil');
 
     await app.shutdown();

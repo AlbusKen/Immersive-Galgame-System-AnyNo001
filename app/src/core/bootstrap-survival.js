@@ -7,7 +7,7 @@ import { createPublicApi, attachPublicApi, detachPublicApi } from '../api/public
 import { getSillyTavernContext } from '../survival/tavern-helper-adapter-survival.js';
 import { readMorale } from '../survival/morale.js';
 import { createLogicalChatSource } from '../survival/logical-chat-source.js';
-import { toLogicalChatList } from '../survival/logical-message-view.js';
+import { stripCotBlocks, toLogicalChatList, toLogicalMessageView, toOpeningSeedView } from '../survival/logical-message-view.js';
 import { normalizeCombatExpansionSettings } from '../visual/igs-ui/combat-settings.js';
 import {
     createZeroLayerDiagnostics,
@@ -161,8 +161,8 @@ export const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze([
 ]);
 const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money', 'points']));
 const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^(?:压力|积分)$/;
-// 生存版 768×960 半身立绘默认缩放（对齐原版 IGS 视觉占比，头顶留白约 26%）
-export const SURVIVAL_DEFAULT_SPRITE_SCALE = 76;
+// 生存版 768×960 半身立绘默认缩放（中位黄金比例 88%，高马尾顶部留白约 13%，普通发型头顶留白约 18%）
+export const SURVIVAL_DEFAULT_SPRITE_SCALE = 88;
 
 export function filterSurvivalStatusHudMetrics(metrics) {
     if (!Array.isArray(metrics)) return [];
@@ -218,7 +218,7 @@ const REGION_DANGER_LABELS = Object.freeze({
  * 产出严格合法的 region-progress op（默认增加探索度 +35 与线索文本）。
  */
 export function parseRegionClueBodyTags(bodyText, { state = null, config = null, fallbackDestId = '' } = {}) {
-    const cleaned = String(bodyText ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+    const cleaned = stripCotBlocks(bodyText);
     if (!cleaned || !/\[surv:region-clue\|/i.test(cleaned)) return [];
 
     const avail = getAvailableDestinations(state || {}, config || {});
@@ -3255,8 +3255,10 @@ export function bootstrapIGS(options = {}) {
         };
     }
 
+    const getSourceFilter = () => peekBridge().sourceFilter;
     const zeroLayerRuntime = {
         createSpeakerFallback,
+        getSourceFilter,
         logicalSource,
         secondaryLlm,
         diagnostics: zeroLayerDiagnostics,
@@ -3272,6 +3274,7 @@ export function bootstrapIGS(options = {}) {
         logicalSource,
         secondaryLlm,
         diagnostics: zeroLayerDiagnostics,
+        getSourceFilter,
         submitTurnHandler: options.submitTurnHandler || null,
     });
     const inputChannel = createInputChannel(hostAdapter);
@@ -3279,6 +3282,7 @@ export function bootstrapIGS(options = {}) {
         readWorldInfoExclude,
         logicalSource,
         diagnostics: zeroLayerDiagnostics,
+        getSourceFilter,
     });
 
     // 禁用模块全部走 fail-closed 桩：不探测宿主、不启动轮询或写入禁用 IDB。
@@ -3680,6 +3684,15 @@ export function bootstrapIGS(options = {}) {
         global: globalObject,
         survivalBgCache,
         getSurvivalCast,
+        reprojectMessage: (msg, nextSourceFilter) => {
+            if (!msg || msg.isLogical !== true || typeof msg.body !== 'string') return msg;
+            const snap = logicalSource.getCached();
+            const infer = createSpeakerFallback(snap);
+            if (msg.isOpeningSeed) {
+                return toOpeningSeedView({ ...(snap || {}), ok: true, currentBody: msg.body }, infer, nextSourceFilter) || msg;
+            }
+            return toLogicalMessageView(msg, msg.ordinal, infer, nextSourceFilter) || msg;
+        },
         survivalSpriteResolve: survivalSpriteResolverFn,
         statsLookup: () => (app.statsRuntime && typeof app.statsRuntime.metricsLookup === 'function' ? app.statsRuntime.metricsLookup() : null),
         statsCocSkill: (skill) => (app.statsRuntime && typeof app.statsRuntime.cocSkillOf === 'function' ? app.statsRuntime.cocSkillOf(skill) : null),
@@ -4934,7 +4947,7 @@ export function bootstrapIGS(options = {}) {
             dialogSkin: (survivalDialogSkinExplicit && typeof baseReaderSettings.dialogSkin === 'string' && baseReaderSettings.dialogSkin.trim())
                 ? baseReaderSettings.dialogSkin
                 : DIALOG_SKIN_WASTELAND_RUST,
-            // 生存版 768×960 半身拼装立绘默认缩放为 76%（贴合原版 IGS 构图占比），
+            // 生存版 768×960 半身拼装立绘默认缩放为 88%（介于 76% 与 100% 之间的中位黄金比例），
             // 隔离同源普通版 IGS 在 localStorage 遗留的 100% 及性别默认缩放覆写；仅生存版显式调整后尊重用户值。
             spriteDefaultScale: survivalSpriteScaleExplicit
                 ? baseReaderSettings.spriteDefaultScale

@@ -94,11 +94,16 @@ export function hasIgsDirectiveTags(text) {
     return IGS_DIRECTIVE_START_RE.test(String(text || ''));
 }
 
-// 任意可见 IGS 格式标签（含场景、角色、心理、插图、演出、战斗、挑战、CG、聊天、数值、检定、恐怖、论坛、表情包）。
-const ANY_IGS_FORMAT_TAG_RE = /(?:[\[［【]\s*igs\s*-?\s*(?:(?:scene|char|thought|img|fx|combat|challenge|cg|chat(?:-time)?|msg|stat|check|dread|forum|reply|anke|sticker)\s*[:：]|chat-end\s*[\]］】])|<\s*igs-combat\s*>)/i;
+// 任意可见 IGS 格式标签（含场景、背景、角色、心理、插图、演出、战斗、挑战、CG、聊天、数值、检定、恐怖、论坛、表情包）。
+const ANY_IGS_FORMAT_TAG_RE = /(?:[\[［【]\s*igs\s*-?\s*(?:(?:scene|bg|char|thought|img|fx|combat|challenge|cg|chat(?:-time)?|msg|stat|check|dread|forum|reply|anke|sticker)\s*[:：]|chat-end\s*[\]］】])|<\s*igs-combat\s*>)/i;
+
+export function findFirstIgsFormatTagIndex(text) {
+    const match = ANY_IGS_FORMAT_TAG_RE.exec(String(text || ''));
+    return match ? match.index : -1;
+}
 
 export function hasAnyIgsFormatTag(text) {
-    return ANY_IGS_FORMAT_TAG_RE.test(String(text || ''));
+    return findFirstIgsFormatTagIndex(text) >= 0;
 }
 
 // AI 偶尔把指令写走样：全角括号 / 冒号 / 竖线（【igs-char：名｜表情｜台词】）、括号和字段两边带空格、大写 IGS-CHAR、
