@@ -464,6 +464,7 @@ export const TOOLBAR_ACTIONS = Object.freeze([
     ['sprite-edit', '调整立绘'],
     ['live2d-settings', 'Live2D 角色绑定'],
     ['combat-status', '人物状态'],
+    ['inventory', '背包'],
     ['mini-games', '小游戏'],
     ['rescan', '重新加载'],
     ['settings', '设置'],

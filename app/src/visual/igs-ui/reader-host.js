@@ -934,6 +934,8 @@ export function createIgsReaderHost(options = {}) {
             snapshot,
             // 人物状态入口（P8c）：只开数值系统、本聊天为手动建档时也显示，面板只有建档页。
             buildEntry: () => { try { return typeof options.statsBuildEntry === 'function' && options.statsBuildEntry() === true; } catch (error) { return false; } },
+            // 工具栏原生「背包」入口：仅在零层/生存模式下显示，原版非生存 IGS 不改变原版工具栏清单。
+            toolbarInventoryVisible: zeroLayerMode === true || runtimeMode === 'survival',
             combatResumable: () => Boolean(unfinishedCombatState(typeof options.getCombatSession === 'function' ? options.getCombatSession() : null)),
             controller,
             dom: domState,
@@ -2777,6 +2779,16 @@ export function createIgsReaderHost(options = {}) {
             const host = overlay?.querySelector?.('#igs-status-hud');
             const arrow = host?.querySelector?.('.igs-hud-entry-arrow');
             const menu = host?.querySelector?.('#igs-hud-record-menu');
+            // 零层/生存模式下原生工具栏独立提供「背包」入口，点击直接打开主角背包，不受左上角 HUD 或工具栏折叠态限制。
+            if (normalizedAction === 'inventory' && current.toolbarInventoryVisible) {
+                if (anyPanelOpen(current.dom)) return { ok: false, reason: 'panel-open' };
+                if (menu && !menu.hasAttribute('hidden')) {
+                    menu.setAttribute('hidden', '');
+                    arrow?.setAttribute('aria-expanded', 'false');
+                }
+                if (!overlay || !current.dom?.recordController) return { ok: false, reason: 'reader-not-open' };
+                return current.dom.recordController.open(overlay, settings, 'inventory');
+            }
             if (!hud?.enabled || (!hud.character && !hud.location && !hud.hero && !hud.alwaysShow) || settings?.statusHud?.collapsed || !current.toolbarCollapsed
                 || overlay?.classList?.contains('igs-options-visible') || !host || !menu || host.classList?.contains('igs-hud-collapsed'))
                 return { ok: false, reason: 'record-entry-not-visible' };
@@ -5704,6 +5716,7 @@ ${row.key}`;
 
         return {
             mode,
+            zeroLayerMode,
             [preparedFloorKey]: prepared,
             messageId: firstDefined(payload.messageId, payload.message && payload.message.id, scene.messageId, null),
             selectors: Array.from(ORIGINAL_READER_REQUIRED_SELECTORS),
@@ -6139,6 +6152,7 @@ ${row.key}`;
             setTheme: (settingsTheme) => saveBridgePatch({ settingsTheme, survivalThemeExplicit: true }),
             defaultTheme: options.defaultRecordTheme || '',
             getSurvivalPeople: typeof options.getSurvivalPeople === 'function' ? () => options.getSurvivalPeople() : null,
+            isSurvivalGhostPerson: typeof options.isSurvivalGhostPerson === 'function' ? (person) => options.isSurvivalGhostPerson(person) : null,
             resolveSurvivalFallbackProfile: typeof options.resolveSurvivalFallbackProfile === 'function' ? (person) => options.resolveSurvivalFallbackProfile(person) : null,
             readHeroBio: typeof options.readHeroBio === 'function' ? (name) => options.readHeroBio(name) : null,
             // 数值系统接管已登记角色的人物数值；未接管时返回 null，人际关系页照旧读表格。
