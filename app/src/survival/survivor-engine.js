@@ -70,6 +70,43 @@ export function getSurvivorSpriteAppearance(surv) {
 export const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
 const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
 
+const PROMPT_EXAMPLE_PLACEHOLDER_NAMES = Object.freeze(new Set(['姓名', '角色名', '角色全名', '同伴姓名', '同伴名']));
+const PROMPT_EXAMPLE_CHENMO_ROLE_RE = /^流浪机械师$/;
+const PROMPT_EXAMPLE_CHENMO_APPEARANCE_RE = /眉骨带旧疤|深色工装夹克/;
+
+// 单点权威判定：拦截被 AI 照抄的世界书旧示例脏同伴（陈默|流浪机械师|眉骨带旧疤/深色工装夹克）及纯占位名，
+// 避免污染 survivors.byId、回合日志重放与人际关系面板（主角 lead 本人由调用方单独保护，不在此误伤）。
+export function isPromptExampleGhostSurvivor(survivorOrFields) {
+    if (!survivorOrFields || typeof survivorOrFields !== 'object') return false;
+    const name = String(survivorOrFields.name || '').trim();
+    if (!name) return false;
+    if (PROMPT_EXAMPLE_PLACEHOLDER_NAMES.has(name)) return true;
+    if (name !== '陈默') return false;
+    const role = String(
+        survivorOrFields.roleTitle
+        ?? survivorOrFields.role
+        ?? survivorOrFields.occupation
+        ?? '',
+    ).trim();
+    const appearance = String(
+        survivorOrFields.narrativeAppearance
+        ?? survivorOrFields.rawAppearance
+        ?? survivorOrFields.appearance
+        ?? survivorOrFields.description
+        ?? '',
+    ).trim();
+    const profileText = Array.isArray(survivorOrFields.profile)
+        ? survivorOrFields.profile.map((f) => String(f?.value || '')).join(' ')
+        : '';
+    const cellsText = Array.isArray(survivorOrFields.cells)
+        ? survivorOrFields.cells.map((c) => String(c?.value || '')).join(' ')
+        : '';
+    const combinedAppearance = `${appearance} ${profileText} ${cellsText}`.trim();
+    if (PROMPT_EXAMPLE_CHENMO_ROLE_RE.test(role)) return true;
+    if (PROMPT_EXAMPLE_CHENMO_APPEARANCE_RE.test(combinedAppearance)) return true;
+    return false;
+}
+
 const FAVOR_WORD_DELTAS = Object.freeze({
     大涨: 8,
     大幅上升: 8,
@@ -425,6 +462,9 @@ export function ensureSurvivorRecord(state, survivorId, defaults = {}) {
 export function applySurvivorMeet(state, config, op, ctx = {}) {
     const id = String(op?.survivorId || '').trim();
     if (!id) return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
+    if (id !== 'lead' && isPromptExampleGhostSurvivor(op)) {
+        return { ok: false, reason: 'prompt-example-ghost', message: `忽略世界书示例脏同伴：${String(op?.name || id)}` };
+    }
     const existing = state.survivors?.byId?.[id];
     if (existing && existing.status === 'dead') {
         return { ok: false, reason: 'survivor-dead', message: `幸存者 ${existing.name} 已死亡，无法再次遇见` };
@@ -459,6 +499,9 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
     const id = String(op?.survivorId || '').trim();
     if (!id) {
         return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
+    }
+    if (id !== 'lead' && isPromptExampleGhostSurvivor(op)) {
+        return { ok: false, reason: 'prompt-example-ghost', message: `忽略世界书示例脏同伴：${String(op?.name || id)}` };
     }
     let surv = state.survivors?.byId?.[id] || null;
     if (!surv && op?.name) {
@@ -1785,6 +1828,14 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         const roleTitle = String(parts[1] || '荒原同伴').trim().slice(0, 40) || '荒原同伴';
         const appearance = String(parts[2] || '').trim().slice(0, 200);
         const bio = String(parts[3] || '').trim().slice(0, 240);
+        if (isPromptExampleGhostSurvivor({ name, roleTitle: String(parts[1] || '').trim(), appearance, bio })) {
+            diagnostics.push({
+                code: 'companion-tag-prompt-example-ghost',
+                tag: tag?.raw || '',
+                message: `拦截世界书示例脏同伴标签：${name}`,
+            });
+            continue;
+        }
 
         let surv = byId[name]
             || Object.values(byId).find((s) => s && s.id !== 'lead' && (s.name === name || s.id === name))
