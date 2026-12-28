@@ -46,7 +46,7 @@ import { createTurnJournalTables } from '../src/survival/turn-journal-tables.js'
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
-import { loadSurvivalConfig } from '../src/survival/config/load.js';
+import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { renderCombatPanelHtml } from '../src/visual/igs-ui/combat-panel-render.js';
 import { renderCombatDeckPanelHtml } from '../src/visual/igs-ui/combat-deck-panel-render.js';
 import { CAMP_RESOURCE_LABELS } from '../src/visual/survival/camp-panel.js';
@@ -221,7 +221,9 @@ test('1A: single-layer card slot has exactly 1 card, dismantle credits points wi
         spoils: spoils.resources,
     };
     assert.equal(validateOp(reportOp).ok, true);
-    const config = loadSurvivalConfig().config;
+    const cfgRes = validateSurvivalConfig(buildSampleSurvivalConfig());
+    assert.equal(cfgRes.ok, true);
+    const config = cfgRes.value;
     const baseState = replayJournal([makeStartTurn()], config);
     const afterState = replayJournal([makeStartTurn([reportOp])], config);
     assert.equal(
@@ -325,12 +327,12 @@ test('2A: original points.js defaults untouched, survival points boosted & disco
     assert.equal(withKs.heroView.collection.length, 1);
     const lootId = withKs.heroView.collection[0].lootId;
 
-    // 通道 B：卖给聚落行商换废土信用券（ledger 核销但不加 points）
+    // 通道 B：卖给聚落行商换废土信用券（ledger 核销但不加 points；使用真实 SELL_TAG_HASH = 'sell'）
     const sellForScripEntry = {
         id: 'sell_scrip_1',
         type: 'sell',
         character: heroView.id,
-        anchor: { turnId: 'turn-1', tagHash: 'combat-sell', occurrence: 51 },
+        anchor: { turnId: 'turn-1', tagHash: 'sell', occurrence: 51 },
         payload: { lootId, payout: 'scrip' },
         createdAt: 1700000200100,
     };
@@ -350,7 +352,7 @@ test('2A: original points.js defaults untouched, survival points boosted & disco
         id: 'sell_pts_dupe',
         type: 'sell',
         character: heroView.id,
-        anchor: { turnId: 'turn-1', tagHash: 'combat-sell', occurrence: 52 },
+        anchor: { turnId: 'turn-1', tagHash: 'sell', occurrence: 52 },
         payload: { lootId },
         createdAt: 1700000200200,
     };
