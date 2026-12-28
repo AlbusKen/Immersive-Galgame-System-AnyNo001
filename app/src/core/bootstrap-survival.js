@@ -53,7 +53,7 @@ import { getVehicleExpeditionBonuses } from '../survival/outpost-vehicle-engine.
 import { computeKeepsakeScripPrice } from '../survival/faction-diplomacy-engine.js';
 import { buildSurvivalHeroInventoryView } from '../survival/survival-combat-rewards.js';
 import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
-import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
+import { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
@@ -3798,11 +3798,23 @@ export function bootstrapIGS(options = {}) {
         }
         return resolveTavernContext()?.chat || [];
     };
-    const resolveSurvivalCombatUserName = () => {
+    const resolveSurvivalHeroName = () => {
+        const leadName = String(readSurvivors()?.lead?.name || '').trim();
+        if (leadName) return leadName;
         const hostName = String(illustrationMessageHost.getUserName?.() || '').trim();
         if (hostName) return hostName;
-        return String(readCachedSurvivalPreview()?.survivors?.byId?.lead?.name || '主角').trim() || '主角';
+        return '主角';
     };
+    const isGhostTavernUserName = (name) => {
+        const clean = String(name || '').trim();
+        if (!clean) return false;
+        const byId = readSurvivors();
+        const leadName = String(byId?.lead?.name || '').trim();
+        const stName = String(resolveTavernContext()?.name1 || '').trim();
+        if (!leadName || !stName || stName === leadName || clean !== stName) return false;
+        return !Object.values(byId).some((s) => s && s.id !== 'lead' && String(s.name || '').trim() === stName);
+    };
+    const resolveSurvivalCombatUserName = resolveSurvivalHeroName;
 
     const chatStore = createSurvivalChatStore({
         logicalSource,
@@ -3915,7 +3927,12 @@ export function bootstrapIGS(options = {}) {
         statsIsCoc: () => !!(app.statsRuntime && typeof app.statsRuntime.investigatorSnapshot === 'function' && app.statsRuntime.investigatorSnapshot()),
         statsAbilities: (name) => (app.statsRuntime && typeof app.statsRuntime.abilitiesOf === 'function' ? app.statsRuntime.abilitiesOf(name) : null),
         traitNamesOf: (name) => (app.statsRuntime && typeof app.statsRuntime.traitNamesOf === 'function' ? app.statsRuntime.traitNamesOf(name) : null),
-        statsFavorOverview: () => (app.statsRuntime && typeof app.statsRuntime.favorOverview === 'function' ? app.statsRuntime.favorOverview() : null),
+        statsFavorOverview: () => {
+            const overview = app.statsRuntime && typeof app.statsRuntime.favorOverview === 'function' ? app.statsRuntime.favorOverview() : null;
+            if (!overview || !Array.isArray(overview.people)) return overview;
+            const filtered = overview.people.filter((p) => !isGhostTavernUserName(p?.name));
+            return filtered.length === overview.people.length ? overview : { ...overview, people: filtered };
+        },
         statsProtagonistLookup: () => (app.statsRuntime && typeof app.statsRuntime.protagonistLookup === 'function' ? app.statsRuntime.protagonistLookup() : null),
         statsProtagonistBlock: () => (app.statsRuntime && typeof app.statsRuntime.protagonistBlock === 'function' ? app.statsRuntime.protagonistBlock() : null),
         onStatsUpdated: (handler) => events.on('igs:stats-updated', handler),
@@ -3957,7 +3974,7 @@ export function bootstrapIGS(options = {}) {
                 const owner = chatStore.get();
                 if (payload?.chatId !== owner.chatId || payload?.ownerGeneration !== owner.generation || typeof payload?.expectedRevision !== 'string')
                     return { ok: false, reason: 'request-stale' };
-                const heroName = (typeof illustrationMessageHost.getUserName === 'function' && String(illustrationMessageHost.getUserName() || '').trim()) || '主角';
+                const heroName = resolveSurvivalHeroName();
                 if (!payload?.role) {
                     return Promise.resolve(owner.attributeAccess.editHero(heroName, payload?.scores, {
                         expectedRevision: payload.expectedRevision,
@@ -4161,30 +4178,34 @@ export function bootstrapIGS(options = {}) {
         getCurrentMessage: () => hostAdapter.getCurrentMessage(),
         resolveEmbeddedMessageElement: (doc) => resolveZeroLayerCarrierFloor(doc),
         defaultRecordTheme: 'dark',
+        readHeroBio: () => {
+            const lead = readSurvivors()?.lead;
+            if (!lead) return '';
+            return String(lead.profileSummary || lead.bio || lead.appearance || '').trim();
+        },
+        resolveSurvivalFallbackProfile: (person) => {
+            if (!person || !String(person.name || '').trim()) return null;
+            const preview = readCachedSurvivalPreview();
+            const seed = preview?.startConfig?.seed || 'default';
+            return buildSurvivorRelationshipProfile({
+                id: String(person.id || person.name).trim(),
+                name: String(person.name).trim(),
+                roleTitle: String(person.role || '').trim(),
+                appearance: String(person.description || '').trim(),
+                status: 'wild',
+            }, { seed });
+        },
         getSurvivalPeople: () => {
             const preview = readCachedSurvivalPreview();
-            const byId = preview?.survivors?.byId;
+            const byId = readSurvivors();
             if (!byId || typeof byId !== 'object') return [];
-            const statusLabels = {
-                member: '营地成员',
-                visitor: '在野访客',
-                guest: '暂居访客',
-                hostile: '敌对',
-                dead: '已故',
-                left: '已离队',
-            };
-            return Object.values(byId)
+            const seed = preview?.startConfig?.seed || 'default';
+            const list = Object.values(byId)
                 .filter((s) => s && (s.name || s.id))
-                .map((s) => {
-                    const isLead = s.id === 'lead';
-                    const name = String(s.name || s.id || '').trim();
-                    const role = String(s.role || s.occupationLabel || (isLead ? '营长核心' : '幸存者')).trim();
-                    const appearance = String(s.appearance || s.bio || '').trim();
-                    const statusLabel = isLead ? '营长核心' : (statusLabels[s.status] || String(s.status || '同行'));
-                    const favor = Number.isFinite(Number(s.favor)) ? Math.round(Number(s.favor)) : null;
-                    const trust = Number.isFinite(Number(s.trust)) ? Math.round(Number(s.trust)) : null;
-                    return { id: s.id, isLead, name, role, appearance, status: statusLabel, favor, trust };
-                });
+                .map((s) => buildSurvivorRelationshipProfile(s, { seed }))
+                .filter(Boolean);
+            list.sort((a, b) => Number(b.isLead) - Number(a.isLead));
+            return list;
         },
         onReaderClosed: ({ mode }) => {
             if (state.destroyed || pendingProtagonist) return;
@@ -4779,13 +4800,16 @@ export function bootstrapIGS(options = {}) {
         const c = resolveTavernContext();
         const cards = (c && Array.isArray(c.characters)) ? c.characters : [];
         const out = [];
+        const { lead: activeLead } = readSurvivors();
         for (const name of names) {
-            if (name === '主角') {
-                const { lead } = readSurvivors();
+            if (name === '主角' || (activeLead?.name && name === activeLead.name)) {
+                const lead = activeLead;
                 if (lead) {
-                    const specialties = lead.specialties.map(sp => `${sp.name}（${sp.bonusLabel}）`).join('、');
-                    const own = [`姓名：${lead.name}`, `身份：${lead.roleTitle}`, `外貌：${lead.appearance}`,
-                        lead.bio && `背景：${lead.bio}`, `职业擅长：${specialties}`].filter(Boolean).join('\n');
+                    const specialties = Array.isArray(lead.specialties)
+                        ? lead.specialties.map(sp => `${sp.name}${sp.bonusLabel ? `（${sp.bonusLabel}）` : ''}`).join('、')
+                        : '';
+                    const own = [`姓名：${lead.name}`, `身份：${lead.roleTitle || lead.occupation || ''}`, `外貌：${lead.appearance || ''}`,
+                        lead.bio && `背景：${lead.bio}`, specialties && `职业擅长：${specialties}`].filter(Boolean).join('\n');
                     out.push({ name, summary: own, own, world: '' });
                     continue;
                 }
@@ -4865,9 +4889,24 @@ export function bootstrapIGS(options = {}) {
 
     const statsRuntime = createStatsRuntime({
         getContext: resolveTavernContext,
+        getUserName: resolveSurvivalHeroName,
         originStats: () => null,
-        userCharacter: () => String((peekBridge().sceneAssets || {}).userCharacter || ''),
-        characterAliases: () => (peekBridge().sceneAssets || {}).characterAliases || {},
+        userCharacter: () => {
+            const leadName = String(readSurvivors()?.lead?.name || '').trim();
+            return leadName || String((peekBridge().sceneAssets || {}).userCharacter || '');
+        },
+        characterAliases: () => {
+            const raw = (peekBridge().sceneAssets || {}).characterAliases || {};
+            const leadName = String(readSurvivors()?.lead?.name || '').trim();
+            if (!leadName) return raw;
+            const out = {};
+            for (const [k, list] of Object.entries(raw)) {
+                if (isGhostTavernUserName(k)) continue;
+                const cleanList = Array.isArray(list) ? list.filter((n) => !isGhostTavernUserName(n)) : [];
+                out[k] = cleanList;
+            }
+            return out;
+        },
         isNsfw: () => false,
         moodGroups: () => (peekBridge().sceneAssets || {}).moodGroups || null,
         sourceFilter: () => peekBridge().sourceFilter,
@@ -4894,7 +4933,8 @@ export function bootstrapIGS(options = {}) {
             const read = createShujukuClient(globalObject.AutoCardUpdaterAPI).readTables();
             if (!read || read.ok === false) return [];
             const hudTables = resolveStatusHudPicks(((getUnifiedSettingsSnapshot() || {}).readerSettings || {}).statusHud, read);
-            return [...new Set([...buildRelationshipModel(read).people, ...buildFavorOverviewModel(read, hudTables).people].map((p) => p.name))];
+            return [...new Set([...buildRelationshipModel(read).people, ...buildFavorOverviewModel(read, hudTables).people].map((p) => p.name))]
+                .filter((name) => !isGhostTavernUserName(name));
         },
         attributeAccess: () => chatStore.get().attributeAccess,
         combatSource: () => (typeof combatServices.lifeSource === 'function' ? combatServices.lifeSource() : null),

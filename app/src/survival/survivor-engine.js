@@ -7,6 +7,7 @@ import {
     favorTierLimits,
     stageOf,
 } from '../scene/stats/stat-favor.js';
+import { getOccupationProfileTemplate } from './protagonist-profile.js';
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { describeSpriteRecipe, rollRecipe } from './sprite/recipe.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
@@ -1425,6 +1426,205 @@ export function buildSurvivorSkillCharacter(survivor, { bondBoost = false } = {}
     };
 
     return { ok: true, profile };
+}
+
+const SURVIVOR_ABILITY_DISPLAY_ORDER = Object.freeze([
+    ['str', '力量'],
+    ['dex', '敏捷'],
+    ['con', '体质'],
+    ['int', '智力'],
+    ['wis', '感知'],
+    ['cha', '魅力'],
+]);
+
+const SURVIVOR_ABILITY_FALLBACK_SKILLS = Object.freeze({
+    str: '近战突围',
+    dex: '潜行避险',
+    con: '荒原耐力',
+    int: '器物检修',
+    wis: '荒原侦察',
+    cha: '废土交涉',
+});
+
+const SURVIVOR_STATUS_LABELS = Object.freeze({
+    member: '营地成员',
+    wild: '在野访客',
+    visitor: '在野访客',
+    guest: '暂居访客',
+    hostile: '敌对',
+    dead: '已故',
+    left: '已离队',
+    unmet: '未照面',
+});
+
+function resolveOccupationTemplateForRole(roleText = '') {
+    const text = String(roleText || '').trim();
+    if (!text) return null;
+    if (/医|药|诊|护|草药|卫生/.test(text)) return getOccupationProfileTemplate('战地医护');
+    if (/工兵|机械|机修|修理|电工|焊工|工程|铁匠|兵工|军|警|护卫/.test(text)) return getOccupationProfileTemplate('退役工兵');
+    if (/斥候|侦察|猎|狙|哨|向导|拾荒客|流浪猎手/.test(text)) return getOccupationProfileTemplate('荒原斥候');
+    if (/木工|泥瓦|木匠|工匠|建筑|农|厨|后勤/.test(text)) return getOccupationProfileTemplate('拾荒木工');
+    const direct = getOccupationProfileTemplate(text);
+    return direct && direct.occupation !== '废土幸存者' ? direct : null;
+}
+
+function tierWordForScore(score, rankIndex = 0) {
+    const val = Number(score) || 10;
+    if (val >= 14 || (rankIndex === 0 && val >= 13)) return '精通';
+    if (val >= 11 || rankIndex <= 1) return '熟练';
+    return '入门';
+}
+
+// 9b. 生存版人际关系面板单源投影：复用 survivor-engine 与 protagonist-profile 的权威六维与职业擅长，
+// 确保正牌主角与所有幸存者（成员/访客）均能稳定展示六维雷达图、擅长项、状态与外貌，无需另造重复体系。
+export function buildSurvivorRelationshipProfile(survivor, { seed = 'default' } = {}) {
+    if (!survivor || typeof survivor !== 'object') return null;
+    const isLead = survivor.id === 'lead';
+    const id = String(survivor.id || survivor.name || '').trim();
+    const name = String(survivor.name || survivor.id || '').trim();
+    if (!name) return null;
+
+    const fallbackAb = deriveDefaultAbilities(id || name, seed);
+    const rawAb = (survivor.abilities && typeof survivor.abilities === 'object') ? survivor.abilities : {};
+    const abilities = {};
+    let abSum = 0;
+    for (const [key] of SURVIVOR_ABILITY_DISPLAY_ORDER) {
+        const parsed = Number(rawAb[key]);
+        const score = Number.isFinite(parsed) && parsed >= 1 && parsed <= 30
+            ? Math.round(parsed)
+            : fallbackAb[key];
+        abilities[key] = score;
+        abSum += score;
+    }
+    const avg = abSum / SURVIVOR_ABILITY_DISPLAY_ORDER.length;
+
+    const attributes = SURVIVOR_ABILITY_DISPLAY_ORDER.map(([key, label]) => {
+        const score = abilities[key];
+        const mod = Math.floor((score - 10) / 2);
+        return {
+            name: label,
+            value: clamp(score * 5, 5, 100),
+            display: `${score}（${mod >= 0 ? '+' : ''}${mod}）`,
+        };
+    });
+
+    const role = String(
+        survivor.roleTitle
+        || survivor.occupation
+        || survivor.role
+        || survivor.occupationLabel
+        || (isLead ? '营长' : '废土幸存者'),
+    ).trim();
+    const statusLabel = isLead
+        ? '主角'
+        : (SURVIVOR_STATUS_LABELS[survivor.status] || String(survivor.status || '同行'));
+
+    const rankedAbilities = [...SURVIVOR_ABILITY_DISPLAY_ORDER]
+        .map(([key]) => ({ key, score: abilities[key] }))
+        .sort((a, b) => b.score - a.score);
+
+    const skillNames = [];
+    const seenSkills = new Set();
+    const pushSkill = (rawName) => {
+        const clean = String(rawName || '').trim();
+        if (!clean || seenSkills.has(clean)) return;
+        seenSkills.add(clean);
+        skillNames.push(clean);
+    };
+    if (Array.isArray(survivor.specialties)) {
+        for (const sp of survivor.specialties) {
+            pushSkill(typeof sp === 'string' ? sp : sp?.name);
+        }
+    }
+    if (Array.isArray(survivor.skills)) {
+        for (const sk of survivor.skills) {
+            pushSkill(typeof sk === 'string' ? sk : sk?.name);
+        }
+    }
+    if (skillNames.length < 2) {
+        const tpl = resolveOccupationTemplateForRole(`${role} ${survivor.bio || ''}`);
+        if (tpl && Array.isArray(tpl.specialties)) {
+            for (const sp of tpl.specialties) pushSkill(sp?.name);
+        }
+    }
+    if (skillNames.length < 2) {
+        for (const item of rankedAbilities) {
+            pushSkill(SURVIVOR_ABILITY_FALLBACK_SKILLS[item.key]);
+            if (skillNames.length >= 3) break;
+        }
+    }
+
+    const strong = skillNames.slice(0, 4).map((skillName, index) => {
+        const refScore = rankedAbilities[Math.min(index, rankedAbilities.length - 1)]?.score ?? Math.round(avg);
+        return `${skillName} ${tierWordForScore(refScore, index)}`;
+    });
+
+    const rank = avg >= 13.5 ? '精英' : (avg >= 11.5 ? '老手' : '幸存者');
+    const sheet = isLead
+        ? { name, hero: true, strong, missing: strong.length === 0 }
+        : { name, rank, strong, provisional: false };
+
+    const rawFavor = survivor.dims?.好感 ?? survivor.favor;
+    const rawTrust = survivor.dims?.信任 ?? survivor.trust;
+    const favor = rawFavor !== undefined && rawFavor !== null && Number.isFinite(Number(rawFavor))
+        ? Math.round(Number(rawFavor))
+        : null;
+    const trust = rawTrust !== undefined && rawTrust !== null && Number.isFinite(Number(rawTrust))
+        ? Math.round(Number(rawTrust))
+        : null;
+
+    const stamina = Number.isFinite(Number(survivor.stamina)) ? clamp(Math.round(Number(survivor.stamina)), 0, 100) : null;
+    const metrics = [];
+    const stages = [];
+    if (isLead) {
+        if (stamina !== null) {
+            metrics.push({ label: '体力', percent: stamina, display: String(stamina), colorKey: 'slot-2', sourceUid: 'igs-survival' });
+        }
+    } else {
+        if (favor !== null) {
+            const negative = favor < 0;
+            metrics.push({
+                label: '好感',
+                percent: clamp(Math.abs(favor), 0, 100),
+                display: String(favor),
+                colorKey: negative ? 'cold' : 'like',
+                sourceUid: 'igs-survival',
+            });
+            stages.push({ label: '关系阶段', value: stageOf(favor).name });
+        }
+        if (trust !== null) {
+            metrics.push({
+                label: '信任',
+                percent: clamp(Math.max(0, trust), 0, 100),
+                display: String(trust),
+                colorKey: 'trust',
+                sourceUid: 'igs-survival',
+            });
+        }
+        if (stamina !== null) {
+            metrics.push({ label: '体力', percent: stamina, display: String(stamina), colorKey: 'slot-2', sourceUid: 'igs-survival' });
+        }
+    }
+
+    const appearance = getSurvivorDisplayAppearance(survivor);
+    const bio = String(survivor.bio || survivor.profileSummary || '').trim();
+
+    return {
+        id,
+        isLead,
+        name,
+        role,
+        status: statusLabel,
+        appearance,
+        bio,
+        favor,
+        trust,
+        abilities,
+        attributes,
+        sheet,
+        metrics,
+        stages,
+    };
 }
 
 // 10. 只读关联数据库叙事表（按 survivorId + 姓名匹配），严格区分 read-error 与 no-data
