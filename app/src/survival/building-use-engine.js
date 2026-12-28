@@ -188,7 +188,7 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 1,
-            check: { stat: 'dex', dc: 11 },
+            check: { stat: 'dex', dc: 11, tags: ['repair'] },
             desc: '翻拣角落堆着的残木与锈铁件，手稳便能剔出整块好料。',
         },
         {
@@ -209,7 +209,7 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 1,
-            check: { stat: 'int', dc: 11 },
+            check: { stat: 'int', dc: 11, tags: ['repair'] },
             desc: '把工坊台面散落的螺母铁片重新归类入库。',
         },
         {
@@ -231,7 +231,7 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 2,
             requiresWounded: true,
-            check: { stat: 'int', dc: 12 },
+            check: { stat: 'int', dc: 12, tags: ['medical'] },
             desc: '用干净敷料替负伤同伴重新清创上药，手法稳妥可彻底愈合。',
         },
         {
@@ -252,7 +252,7 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.333, // 2 小时（现实 40 秒）
             dailyLimit: 1,
-            check: { stat: 'wis', dc: 11 },
+            check: { stat: 'wis', dc: 11, tags: ['recon'] },
             desc: '顺着墙垛走一圈，竖耳细听围墙外的荒原动静。',
         },
         {
@@ -273,7 +273,7 @@ export const BUILDING_USE_CATALOG = Object.freeze({
             cost: {},
             durationSlots: 0.333, // 2 小时（现实 40 秒）
             dailyLimit: 1,
-            check: { stat: 'wis', dc: 11 },
+            check: { stat: 'wis', dc: 11, tags: ['recon'] },
             desc: '爬上瞭望台举起望远镜，扫视远方旧国道与雾线。',
         },
         {
@@ -342,6 +342,8 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
         const timing = formatSlotsAndRealTime(Number(a.durationSlots) || 0.167, dayMs);
         const checkPreview = a.check
             ? previewCampSkillCheck({
+                state,
+                tags: a.check.tags,
                 stat: a.check.stat,
                 dc: a.check.dc,
                 score: resolveProtagonistStatScore(state, a.check.stat, getAbilityScore),
@@ -480,6 +482,8 @@ export function applyBuildingUseOp(
     const vitalBonus = resolveProtagonistVitalCheckMod(state);
     const checkResult = act.check
         ? runCampSkillCheck({
+            state,
+            tags: act.check.tags,
             stat: act.check.stat,
             dc: act.check.dc,
             score: resolveProtagonistStatScore(state, act.check.stat, getAbilityScore),

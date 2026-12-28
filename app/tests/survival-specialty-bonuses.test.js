@@ -10,6 +10,8 @@ import {
 } from '../src/survival/specialty-bonuses.js';
 import { createInitialCampState, recomputeCampDerived, settleCampDay } from '../src/survival/camp-engine.js';
 import { previewCampSkillCheck, runCampSkillCheck } from '../src/survival/camp-skill-check.js';
+import { applyBuildingUseOp, getBuildingUseView } from '../src/survival/building-use-engine.js';
+import { applyEventResolveOp, createInitialEventsState } from '../src/survival/camp-events.js';
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
@@ -115,6 +117,39 @@ test('检定预览与落骰一致，队伍选最高不叠加，保留普通加�
     assert.equal(getSkillCheckSpecialtyBonus(mechanic, { tags: ['repair'] }).bonus, 2);
     assert.equal(getSkillCheckSpecialtyBonus({ specialties: ['药剂调配'] }, { stat: 'wis' }).bonus, 2);
     assert.deepEqual(runCampSkillCheck({ ...opts, survivor: mechanic }), basic);
+});
+
+test('设施拆拣和谈心事件：同骰差两点时，情境标签使主角专精改变实际结算', () => {
+    // 这两个固定种子下，敏捷和感知均为 10 时，基础结果分别为 9/11、10/12。
+    const run = (specialties) => {
+        const lead = { ...member('lead'), abilities: { dex: 10, wis: 10 }, specialties };
+        const camp = createInitialCampState(config);
+        const state = { camp, clock: { day: 1 }, survivors: { byId: { lead } }, events: createInitialEventsState() };
+        const lotId = 'lot-1a';
+        camp.lots[lotId].building = { buildingId: 'salvage_shed', level: 1 };
+        const actionId = 'salvage_sort';
+        const preview = getBuildingUseView(state, config, lotId).actions.find((a) => a.id === actionId).checkPreview;
+        const scrap = camp.resources.scrap;
+        const use = applyBuildingUseOp(state, config, { lotId, actionId }, { sessionId: 'camp-14' });
+        assert.ok(use.ok);
+        state.events.byId.ev_confide = { id: 'ev_confide', code: 'npc_confide', title: '谈心', status: 'active' };
+        const morale = camp.morale;
+        const event = applyEventResolveOp(state, config, {
+            eventId: 'ev_confide', choiceId: 'listen_warm',
+        }, { sessionId: 'camp-6' });
+        assert.ok(event.ok);
+        return { preview, use: use.check.passed, event: event.checkOutcome.passed,
+            scrap: camp.resources.scrap - scrap, morale: camp.morale - morale };
+    };
+    const base = run([]);
+    const skilled = run(['拆解回收', '废土交涉']);
+    assert.equal(skilled.preview.specialtyBonus, 2);
+    assert.match(skilled.preview.badgeText, /专精加持\(拆解回收\)/);
+    assert.equal(skilled.preview.chancePct, base.preview.chancePct + 10);
+    assert.deepEqual([base.use, base.event], [false, false]);
+    assert.deepEqual([skilled.use, skilled.event], [true, true]);
+    assert.deepEqual([base.scrap, skilled.scrap], [0, 2]);
+    assert.deepEqual([base.morale, skilled.morale], [1, 3]);
 });
 
 function outing(nodes, members = [member('lead'), mechanic, medic, scout]) {
