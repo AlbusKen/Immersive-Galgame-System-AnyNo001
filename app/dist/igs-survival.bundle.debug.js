@@ -198,9 +198,10 @@ const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze([
     'origin',
     'stress',
     'money',
+    'points',
 ]);
-const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money']));
-const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^压力$/;
+const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money', 'points']));
+const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^(?:压力|积分)$/;
 // 生存版 768×960 半身立绘默认缩放（中位黄金比例 88%，高马尾顶部留白约 13%，普通发型头顶留白约 18%）
 const SURVIVAL_DEFAULT_SPRITE_SCALE = 88;
 function filterSurvivalStatusHudMetrics(metrics) {
@@ -1622,7 +1623,6 @@ function bootstrapIGS(options = {}) {
             try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
         },
     });
-    let cachedHeroPoints = null;
 
     async function resolveSurvivalHeroLedger() {
         const ledgerImpl = combatServices?.getLedger?.();
@@ -1652,9 +1652,6 @@ function bootstrapIGS(options = {}) {
             } catch { /* ignore */ }
         }
         const inv = buildSurvivalHeroInventoryView(ctx.hero, preview);
-        if (inv && Number.isFinite(Number(inv.points))) {
-            cachedHeroPoints = inv.points;
-        }
         return inv;
     }
 
@@ -3398,8 +3395,6 @@ function bootstrapIGS(options = {}) {
         survivalBgCache,
         resolveActiveEventStageOverlay: resolveActiveEventStageOverlayFromRunner,
         onOpenCampMain: (opts = {}) => campPanel.open({ primaryMode: true, ...opts }),
-        onOpenHeroBag: () => openSurvivalHeroPanel('inventory'),
-        getHeroPoints: () => cachedHeroPoints,
         onEnterFullscreen: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable('web', { skipTitle: true })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
@@ -132121,16 +132116,7 @@ function buildSurvivalCombatLedgerEntries({
     return entries;
 }
 
-const PROLOGUE_SUPPLY_LABELS = Object.freeze({
-    food: '随身口粮',
-    water: '随身净水',
-    medicine: '随身急救药',
-    scrap: '随身废料',
-    wood: '随身木柴',
-    fuel: '随身燃料',
-});
-
-// 3A 主角随身背包投影（融合零层战斗账本装备/杂物/积分 + 统一战备袋 + 兵工厂永久锻造件 + 序章随身基础补给）
+// 3A 主角随身背包投影（严格只含个人装备/遗物与兵工厂锻造装、统一战术战备袋、战利品杂物；绝不混入 camp.resources 基地大宗物资）
 function buildSurvivalHeroInventoryView(heroView, preview = null) {
     if (!heroView || heroView.kind !== 'deck-character') return null;
     const camp = preview?.camp || null;
@@ -132189,24 +132175,6 @@ function buildSurvivalHeroInventoryView(heroView, preview = null) {
             count: Number.isSafeInteger(k.count) ? k.count : 1,
         }));
 
-    // 序章未建营时兼管随身基础补给
-    const others = [];
-    if (camp && camp.established === false && camp.resources && typeof camp.resources === 'object') {
-        for (const [resId, label] of Object.entries(PROLOGUE_SUPPLY_LABELS)) {
-            const qty = Math.floor(Number(camp.resources[resId]) || 0);
-            if (qty > 0) {
-                others.push({
-                    itemId: `prologue_${resId}`,
-                    name: label,
-                    count: qty,
-                    status: '随身补给',
-                    description: '序章阶段随身携带的基础废土生存补给，建营后自动并入营地仓库。',
-                    unsellable: true,
-                });
-            }
-        }
-    }
-
     return {
         ok: true,
         zeroLayer: true,
@@ -132214,7 +132182,7 @@ function buildSurvivalHeroInventoryView(heroView, preview = null) {
         gear: { slots: clonedSlots, bag: bagGear },
         items: unifiedItems,
         collection,
-        others,
+        others: [],
         points: Number(heroView.points) || 0,
     };
 }
@@ -149305,8 +149273,6 @@ function createSurvivalIgsHud({
     survivalBgCache = null,
     resolveActiveEventStageOverlay = null,
     onOpenCampMain = null,
-    onOpenHeroBag = null,
-    getHeroPoints = null,
     onEnterFullscreen = null,
     onCloseReader = null,
     onRecoverZeroLayer = null,
@@ -149579,15 +149545,6 @@ function createSurvivalIgsHud({
         }
         if (unlocked) {
             buttons.push(`<button type="button" class="igs-st-btn" data-primary="1" data-sh-action="go-camp" title="返回据点主界面">据点</button>`);
-        }
-        if (typeof onOpenHeroBag === 'function') {
-            let ptsNum = null;
-            try {
-                const rawPts = typeof getHeroPoints === 'function' ? getHeroPoints() : null;
-                if (Number.isFinite(Number(rawPts))) ptsNum = Math.max(0, Math.floor(Number(rawPts)));
-            } catch { ptsNum = null; }
-            const ptsSuffix = ptsNum !== null ? ` · ${ptsNum}分` : '';
-            buttons.push(`<button type="button" class="igs-st-btn" data-sh-action="open-hero-bag" title="查看主角随身背包、统一战备袋与战斗积分">🎒 背包${ptsSuffix}</button>`);
         }
         if (embedded) {
             buttons.push(`<button type="button" class="igs-st-btn" data-sh-action="enter-fullscreen" title="切换至全屏 IGS">全屏</button>`);
@@ -150001,10 +149958,6 @@ function createSurvivalIgsHud({
 
         if (action === 'enter-fullscreen') {
             if (typeof onEnterFullscreen === 'function') await onEnterFullscreen();
-            return;
-        }
-        if (action === 'open-hero-bag') {
-            if (typeof onOpenHeroBag === 'function') await onOpenHeroBag();
             return;
         }
         if (action === 'dismiss-combat-prompt') {
@@ -186426,7 +186379,7 @@ function createCampPanel({
                       <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日"${endWarnAttr}${endRaidAttr}${endWarnTitle ? ` title="${escapeHtml(endWarnTitle)}"` : ''}>${endArmed ? `确认结束今日 (+${dayRemainHours}h)` : ((arrivedWarn || hasPendingRaid) ? `⚠ 结束今日 (+${dayRemainHours}h)` : `结束今日 (+${dayRemainHours}h)`)}</button>
                     `;
                 })()}
-                ${typeof onOpenHeroBag === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-bag" title="打开主角随身背包与统一战备袋">🎒 背包</button>' : ''}
+                ${typeof onOpenHeroBag === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-bag" title="打开主角随身背包与统一战备袋">背包</button>' : ''}
                 ${typeof onOpenHeroDeck === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-deck" title="打开主角人物状态与卡组构筑">构筑</button>' : ''}
                 ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-story-archive" title="浏览过往剧情目录">剧情</button>' : ''}
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close">${primaryMode ? '返回酒馆' : '× 关闭'}</button>
@@ -207586,6 +207539,8 @@ ${row.key}`;
             // 背包「使用」（P7c）：有装配定义的回复道具走场外使用；返回 draft 时照旧填草稿。
             useInventoryItem: typeof options.useCombatInventoryItem === 'function' ? (name) => options.useCombatInventoryItem(name) : null,
             // 背包分组、已装备标记与装备映射（P7e）：战斗开启时读主角背包投影；装上 / 卸下走现有换装服务。
+            // 零层生存模式下背包严格以零层主角背包投影为准，不混入数据库中的基地物资/仓库表。
+            zeroLayerInventory: zeroLayerMode,
             getHeroInventory: typeof options.getCombatHeroInventory === 'function' ? () => options.getCombatHeroInventory() : null,
             setHeroGear: typeof options.setCombatHeroGear === 'function' ? (gearId, equip, slotIndex) => options.setCombatHeroGear(gearId, equip, slotIndex) : null,
             // 背包卖出（v0.39.2）：人物状态面板的背包页已取消，主角装备与杂物统一在这里卖出。
@@ -264542,6 +264497,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
     let message = '';
     let heroInv = null;
     let heroMeta = new Map();
+    let heroInvRequestId = 0;
     // 回收请求绑定本次物品；关闭、重读或切换物品时取消确认。
     let recyclePending = null;
     const recycleModal = createIgsModal({ getHost: () => root, getTheme: () => theme, global: { document: doc } });
@@ -264713,10 +264669,16 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
     const currentBook = () => { const books = diaryBooks(); return books.find(item => item.key === diaryBook) || books[0] || null; };
     const diaryList = () => diaryView === 'timeline' ? newestFirst(model?.entries || []) : (currentBook()?.entries || []);
 
+    const isZeroLayerInventory = () => category === 'inventory' && (options.zeroLayerInventory === true || options.zeroLayerMode === true);
     const heroOf = item => heroMeta.get(String(item?.title ?? '').trim());
     const itemGroup = item => heroInv ? HERO_KIND_LABELS[heroOf(item)?.kind || 'other'] : (item.category || inventoryGroupLabel(item.title));
     const inventoryGroups = () => {
-        if (heroInv) return [...HERO_GROUP_ORDER];
+        if (heroInv) {
+            if (heroInv.zeroLayer === true && !(heroInv.others?.length)) {
+                return HERO_GROUP_ORDER.filter(label => label !== HERO_KIND_LABELS.other);
+            }
+            return [...HERO_GROUP_ORDER];
+        }
         const present = new Set((model?.entries || []).map(itemGroup));
         const ordered = INVENTORY_GROUP_ORDER.filter(label => present.has(label));
         return [...ordered, ...[...present].filter(label => !ordered.includes(label))];
@@ -264740,7 +264702,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
     const wornTag = item => heroInv && heroOf(item)?.equipped ? '<span class="igs-record-tag">已装备</span>' : '';
     function syncHeroInventoryIntoModel() {
         if (category !== 'inventory' || !heroInv || heroInv.ok !== true) return;
-        const needSynthetic = heroInv.zeroLayer === true || !(model?.entries?.length);
+        const needSynthetic = isZeroLayerInventory() || heroInv.zeroLayer === true || !(model?.entries?.length);
         if (!needSynthetic) return;
         const synth = buildHeroInventoryEntries(heroInv);
         const tables = Array.isArray(model?.tables) && model.tables.length
@@ -264761,16 +264723,44 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         syncHeroInventoryIntoModel();
     }
     // 战斗开启时由宿主注入主角背包投影；未注入或读取失败时退回按名称分组，不显示装备映射。
+    // 零层生存模式下严格以 heroInv 为唯一权威来源，加载期不渲染数据库物资/库存表，杜绝基地物资闪现混入。
     function refreshHeroInventory() {
-        if (typeof options.getHeroInventory !== 'function') { setHeroInventory(null); return; }
+        const zeroLayerInv = isZeroLayerInventory();
+        const reqId = ++heroInvRequestId;
+        if (typeof options.getHeroInventory !== 'function') {
+            setHeroInventory(null);
+            if (zeroLayerInv) model = { status: 'empty', tables: [], entries: [] };
+            return;
+        }
         const target = root;
         let value;
         try { value = options.getHeroInventory(); } catch (_) { value = null; }
         if (value && typeof value.then === 'function') {
-            value.then(next => { if (root !== target) return; setHeroInventory(next); if (model) render(); }, () => {});
+            if (zeroLayerInv) {
+                setHeroInventory(null);
+                model = { status: 'loading', tables: [], entries: [] };
+            }
+            value.then(next => {
+                if (root !== target || reqId !== heroInvRequestId || category !== 'inventory') return;
+                setHeroInventory(next);
+                if (zeroLayerInv && (!heroInv || heroInv.ok !== true)) {
+                    model = { status: 'empty', tables: [], entries: [] };
+                }
+                if (model) render();
+            }, () => {
+                if (root !== target || reqId !== heroInvRequestId || category !== 'inventory') return;
+                setHeroInventory(null);
+                if (zeroLayerInv) {
+                    model = { status: 'empty', tables: [], entries: [] };
+                    render();
+                }
+            });
             return;
         }
         setHeroInventory(value);
+        if (zeroLayerInv && (!heroInv || heroInv.ok !== true)) {
+            model = { status: 'empty', tables: [], entries: [] };
+        }
     }
 
     function open(overlay, readerSettings, type) {
@@ -264832,6 +264822,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
 
     function close() {
         tableReadController?.abort(); tableReadController = null;
+        heroInvRequestId += 1;
         cancelRecycle();
         if (!root) return { ok: true, reason: 'not-open' };
         closeItemImageViewer(doc);
@@ -264864,7 +264855,13 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
     function reload() {
         tableReadController?.abort();
         cancelRecycle();
-        if (category === 'inventory') refreshHeroInventory();
+        if (category === 'inventory') {
+            refreshHeroInventory();
+            if (isZeroLayerInventory()) {
+                render();
+                return;
+            }
+        }
         // 数值系统开启：好感总览直接取 IGS 数值，不读表格。
         favorLive = category === 'favor' ? readFavorLive() : null;
         if (favorLive) {
@@ -265762,16 +265759,17 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         const items = entries();
         const tabs = category === 'relationships' && model.tables.length > 1 ? `<nav class="igs-record-tabs" aria-label="选择资料来源">${model.tables.map(item =>
             `<button type="button" class="igs-rp-chip" data-record-act="table" data-record-id="${escapeHtml(item.uid)}" aria-pressed="${item.uid === activeUid ? 'true' : 'false'}" ${item.uid === activeUid ? 'aria-current="true"' : ''}>${escapeHtml(item.name)}</button>`).join('')}</nav>` : '';
-        const error = model.status === 'read-error' ? `${labels[category]}读取失败：${model.reason}`
+        const error = model.status === 'loading' ? '正在读取主角随身背包…'
+            : model.status === 'read-error' ? `${labels[category]}读取失败：${model.reason}`
             : model.status === 'no-selection' && !favorLive ? '状态栏还没有选择读取表格，请在「界面 › 状态栏」里选择含好感度的表'
             : model.status === 'no-tables' ? `未找到匹配的${labels[category]}表`
-                : model.status === 'empty' ? (favorLive ? '数值系统还没有登记的角色' : '匹配表没有可阅读的记录') : '';
+                : model.status === 'empty' ? (favorLive ? '数值系统还没有登记的角色' : (isZeroLayerInventory() ? '随身背包暂无物品' : '匹配表没有可阅读的记录')) : '';
         const diagnostics = category === 'relationships'
             ? (current?.diagnostics || [])
             : (model.tables || []).flatMap(item => item.diagnostics || []);
         let content = '';
         if (category === 'diary') content = renderDiary();
-        else if (category === 'inventory') content = renderInventory();
+        else if (category === 'inventory') content = model.status === 'loading' ? '' : renderInventory();
         else if (category === 'relationships') content = renderRelationships();
         else if (category === 'favor') content = renderFavor();
         else if (current && items.length) {
