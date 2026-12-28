@@ -71,40 +71,10 @@ export const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'host
 const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
 
 const PROMPT_EXAMPLE_PLACEHOLDER_NAMES = Object.freeze(new Set(['姓名', '角色名', '角色全名', '同伴姓名', '同伴名']));
-const PROMPT_EXAMPLE_CHENMO_ROLE_RE = /^流浪机械师$/;
-const PROMPT_EXAMPLE_CHENMO_APPEARANCE_RE = /眉骨带旧疤|深色工装夹克/;
 
-// 单点权威判定：拦截被 AI 照抄的世界书旧示例脏同伴（陈默|流浪机械师|眉骨带旧疤/深色工装夹克）及纯占位名，
-// 避免污染 survivors.byId、回合日志重放与人际关系面板（主角 lead 本人由调用方单独保护，不在此误伤）。
+// 仅过滤标签模板的占位名，具体姓名、职业和外貌不能作为误生成的证据。
 export function isPromptExampleGhostSurvivor(survivorOrFields) {
-    if (!survivorOrFields || typeof survivorOrFields !== 'object') return false;
-    const name = String(survivorOrFields.name || '').trim();
-    if (!name) return false;
-    if (PROMPT_EXAMPLE_PLACEHOLDER_NAMES.has(name)) return true;
-    if (name !== '陈默') return false;
-    const role = String(
-        survivorOrFields.roleTitle
-        ?? survivorOrFields.role
-        ?? survivorOrFields.occupation
-        ?? '',
-    ).trim();
-    const appearance = String(
-        survivorOrFields.narrativeAppearance
-        ?? survivorOrFields.rawAppearance
-        ?? survivorOrFields.appearance
-        ?? survivorOrFields.description
-        ?? '',
-    ).trim();
-    const profileText = Array.isArray(survivorOrFields.profile)
-        ? survivorOrFields.profile.map((f) => String(f?.value || '')).join(' ')
-        : '';
-    const cellsText = Array.isArray(survivorOrFields.cells)
-        ? survivorOrFields.cells.map((c) => String(c?.value || '')).join(' ')
-        : '';
-    const combinedAppearance = `${appearance} ${profileText} ${cellsText}`.trim();
-    if (PROMPT_EXAMPLE_CHENMO_ROLE_RE.test(role)) return true;
-    if (PROMPT_EXAMPLE_CHENMO_APPEARANCE_RE.test(combinedAppearance)) return true;
-    return false;
+    return PROMPT_EXAMPLE_PLACEHOLDER_NAMES.has(String(survivorOrFields?.name || '').trim());
 }
 
 const FAVOR_WORD_DELTAS = Object.freeze({
@@ -1656,6 +1626,8 @@ export function buildSurvivorRelationshipProfile(survivor, { seed = 'default' } 
         id,
         isLead,
         name,
+        recipe: survivor.recipe,
+        wounds: survivor.wounds,
         role,
         status: statusLabel,
         appearance,
@@ -1828,7 +1800,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         const roleTitle = String(parts[1] || '荒原同伴').trim().slice(0, 40) || '荒原同伴';
         const appearance = String(parts[2] || '').trim().slice(0, 200);
         const bio = String(parts[3] || '').trim().slice(0, 240);
-        if (isPromptExampleGhostSurvivor({ name, roleTitle: String(parts[1] || '').trim(), appearance, bio })) {
+        if (isPromptExampleGhostSurvivor({ name })) {
             diagnostics.push({
                 code: 'companion-tag-prompt-example-ghost',
                 tag: tag?.raw || '',
