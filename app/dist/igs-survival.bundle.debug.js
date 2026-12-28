@@ -97,6 +97,12 @@ const { createImmersiveSegmentRunner, SEGMENT_PHASES } = require("src/survival/i
 const { settleCampEventIgnore } = require("src/survival/camp-events.js");
 const { getOutcomeIllustrationSpec } = require("src/visual/survival/camp-panel-icons.js");
 const { buildCombatTacticalPackage } = require("src/survival/tactical-check-engine.js");
+const { buildCombatBridgePayload, normalizeTacticalItemId } = require("src/survival/camp-arsenal.js");
+const { evaluatePowerGrid } = require("src/survival/grid-thermal-engine.js");
+const { getVehicleExpeditionBonuses } = require("src/survival/outpost-vehicle-engine.js");
+const { computeKeepsakeScripPrice } = require("src/survival/faction-diplomacy-engine.js");
+const { buildSurvivalHeroInventoryView } = require("src/survival/survival-combat-rewards.js");
+const { SURVIVAL_POINTS_ECONOMY } = require("src/combat/points.js");
 const { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
 const { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } = require("src/survival/expedition-planner.js");
@@ -190,13 +196,11 @@ const DEFAULT_STARTUP_DELAY_MS = 3000;
 const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze([
     'map',
     'origin',
-    'inventory',
     'stress',
     'money',
-    'points',
 ]);
-const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money', 'points']));
-const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^(?:压力|积分)$/;
+const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money']));
+const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^压力$/;
 // 生存版 768×960 半身立绘默认缩放（中位黄金比例 88%，高马尾顶部留白约 13%，普通发型头顶留白约 18%）
 const SURVIVAL_DEFAULT_SPRITE_SCALE = 88;
 function filterSurvivalStatusHudMetrics(metrics) {
@@ -1612,11 +1616,185 @@ function bootstrapIGS(options = {}) {
                 const text = '承接刚结束的战斗，以本轮程序块中的战报为准续写探险，不要重复结算战斗。';
                 return handleImmersiveSegmentAction(expedition.id, { kind: 'custom', text });
             }
+            try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
             try { await expeditionPanel?.refresh?.(); } catch { /* ignore */ }
             try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
         },
     });
+    let cachedHeroPoints = null;
+
+    async function resolveSurvivalHeroLedger() {
+        const ledgerImpl = combatServices?.getLedger?.();
+        if (!ledgerImpl || typeof ledgerImpl.effectiveState !== 'function') return null;
+        try {
+            const st = await ledgerImpl.effectiveState({ includePendingRewards: true });
+            if (!st?.ok || !(st.characters instanceof Map)) return null;
+            const heroId = st.attributes?.heroId;
+            const byIdHero = heroId ? st.characters.get(heroId) : null;
+            const hero = (byIdHero && byIdHero.kind === 'deck-character')
+                ? byIdHero
+                : ([...st.characters.values()].find((c) => c && c.kind === 'deck-character') || null);
+            return hero ? { ledgerImpl, state: st, hero } : null;
+        } catch {
+            return null;
+        }
+    }
+
+    async function readSurvivalHeroInventory() {
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx) return null;
+        let preview = readCachedSurvivalPreview();
+        if (!preview && publicApi && typeof publicApi.replayCampWithDrafts === 'function') {
+            try {
+                const view = await publicApi.replayCampWithDrafts();
+                if (view?.ok) preview = view.preview;
+            } catch { /* ignore */ }
+        }
+        const inv = buildSurvivalHeroInventoryView(ctx.hero, preview);
+        if (inv && Number.isFinite(Number(inv.points))) {
+            cachedHeroPoints = inv.points;
+        }
+        return inv;
+    }
+
+    async function setSurvivalHeroGear(gearId, equip, slotIndex = undefined) {
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx || typeof ctx.ledgerImpl.setGear !== 'function') {
+            return { ok: false, reason: 'combat-generate-unavailable' };
+        }
+        const res = await ctx.ledgerImpl.setGear(ctx.hero.id, gearId, equip === true, slotIndex);
+        if (res?.ok === true) {
+            try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+        }
+        return res;
+    }
+
+    async function sellSurvivalHeroItem(kind, id, count = 1) {
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx) return { ok: false, reason: 'combat-sell-unavailable' };
+        const fn = kind === 'gear'
+            ? ctx.ledgerImpl.sellGear
+            : (kind === 'keepsake' ? ctx.ledgerImpl.sellKeepsake : null);
+        if (typeof fn !== 'function') return { ok: false, reason: 'combat-sell-unavailable' };
+        const res = await fn(String(id || ''), count);
+        if (res?.ok === true) {
+            try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
+            try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+        }
+        return res;
+    }
+
+    async function useSurvivalInventoryItem(itemRef) {
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx || typeof ctx.ledgerImpl.useItem !== 'function') {
+            return { ok: false, reason: 'combat-use-unavailable' };
+        }
+        const refText = String(itemRef || '').trim();
+        const normRef = normalizeTacticalItemId(refText);
+        const ledgerItem = (ctx.hero.items || []).find((it) => {
+            if (!it) return false;
+            return it.itemId === refText
+                || it.name === refText
+                || (normRef && normalizeTacticalItemId(it.itemId) === normRef);
+        });
+        if (ledgerItem) {
+            const hasHeal = (ledgerItem.effects || []).some((ef) => ef?.op === 'heal' && Number(ef.amount) > 0);
+            if (!hasHeal) return { ok: false, reason: 'combat-use-battle-only' };
+            const res = await ctx.ledgerImpl.useItem(ledgerItem.itemId);
+            if (res?.ok === true) {
+                try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
+                try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            }
+            return res;
+        }
+        const inv = await readSurvivalHeroInventory();
+        const unifiedItem = (inv?.items || []).find((it) => it && (it.itemId === refText || it.name === refText || (normRef && it.itemId === normRef)));
+        if (unifiedItem) {
+            const hasHeal = (unifiedItem.effects || []).some((ef) => ef?.op === 'heal' && Number(ef.amount) > 0);
+            return { ok: false, reason: hasHeal ? 'combat-use-full-hp' : 'combat-use-battle-only' };
+        }
+        return { ok: false, reason: 'combat-item-insufficient' };
+    }
+
+    async function sellKeepsakeToSettlement({ settlementId, keepsake } = {}) {
+        const sid = String(settlementId || '').trim();
+        const lootId = String(keepsake?.lootId || keepsake?.itemId || '').trim();
+        if (!sid || !lootId) return { ok: false, reason: 'invalid_keepsake_id', message: '缺少聚落或杂物信息' };
+        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? await publicApi.replayCampWithDrafts()
+            : null;
+        const preview = view?.ok ? view.preview : readCachedSurvivalPreview();
+        const dip = preview?.diplomacy || null;
+        const stRec = dip?.settlements?.[sid] || null;
+        if (stRec && (stRec.hostile || Number(stRec.reputation) <= -60)) {
+            return { ok: false, reason: 'settlement_hostile', message: '该聚落当前与营地敌对，拒绝收购杂物' };
+        }
+        if (Array.isArray(dip?.soldKeepsakeIds) && dip.soldKeepsakeIds.includes(lootId)) {
+            return { ok: false, reason: 'keepsake_already_sold', message: '该战利品杂物已售出，无法重复变现' };
+        }
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx || typeof ctx.ledgerImpl.sellKeepsake !== 'function') {
+            return { ok: false, reason: 'combat-sell-unavailable', message: '无法核销主角背包杂物' };
+        }
+        const scope = await resolveCurrentDraftScope();
+        if (!scope || !draftsStore || typeof draftsStore.enqueueOp !== 'function') {
+            return { ok: false, reason: 'drafts-unavailable', message: '草稿账本暂不可用' };
+        }
+        // 先核销主角战斗账本中的对应杂物（payout: 'scrip'，不发放战斗积分），杜绝同一件杂物重复分解刷钱
+        const revokeRes = await ctx.ledgerImpl.sellKeepsake(lootId, 1, { payout: 'scrip' });
+        if (!revokeRes || revokeRes.ok !== true) {
+            return { ok: false, reason: revokeRes?.reason || 'combat-keepsake-missing', message: '背包中已无此战利品杂物' };
+        }
+        const day = Math.max(1, Number(preview?.clock?.day) || 1);
+        const totalScrip = computeKeepsakeScripPrice(
+            { rarity: keepsake?.rarity || 'common', junk: keepsake?.junk === true },
+            { settlementId: sid, reputation: Number(stRec?.reputation) || 0, day },
+        );
+        const enq = await draftsStore.enqueueOp(scope, {
+            v: 1,
+            op: 'settlement-trade',
+            settlementId: sid,
+            action: 'sell_keepsake',
+            keepsakeId: lootId,
+            keepsakeName: String(keepsake?.name || '战利品杂物').slice(0, 32),
+            rarity: String(keepsake?.rarity || 'common'),
+            ...(keepsake?.junk === true ? { junk: true } : {}),
+            day,
+        }, { source: 'camp-panel-keepsake-trade' });
+        if (!enq || enq.ok === false) {
+            return { ok: false, reason: enq?.reason || 'settlement-trade-failed', message: enq?.message || '写入行市交易失败' };
+        }
+        try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
+        try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+        return { ok: true, keepsakeId: lootId, totalScrip };
+    }
+
+    async function openSurvivalHeroPanel(kind = 'inventory') {
+        try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
+        const tryOpen = () => {
+            if (kind === 'combat-deck' && typeof app?.igsUi?.openCombatDeck === 'function') {
+                return app.igsUi.openCombatDeck();
+            }
+            if (typeof app?.igsUi?.openRecord === 'function') {
+                return app.igsUi.openRecord('inventory');
+            }
+            return { ok: false, reason: 'reader-not-open' };
+        };
+        const direct = tryOpen();
+        if (direct && direct.ok !== false) return direct;
+        if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+            const opened = await publicApi.openLatestAvailable('web', { skipTitle: true }).catch(() => ({ ok: false }));
+            if (opened && opened.ok !== false) {
+                try { campPanel?.close?.(); } catch { /* ignore */ }
+                return tryOpen();
+            }
+        }
+        return direct;
+    }
+
     async function openLocalCombatForEncounter(encounter, kind = 'expedition') {
         const effectiveKind = encounter?.kind || kind || 'expedition';
         const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
@@ -1697,6 +1875,31 @@ function bootstrapIGS(options = {}) {
                 })
                 : null);
 
+        // 4. 完整接通兵工厂 buildCombatBridgePayload（statBonuses / forgedGear / allInjectedCards / turretSalvos）
+        let combatBridge = null;
+        if (preview?.camp) {
+            try {
+                const vehBonuses = getVehicleExpeditionBonuses(preview);
+                const gridReport = evaluatePowerGrid(preview.camp, view?.config || null, preview?.customRegistry || null);
+                // 若战术情报包已生成反制卡，避免与 deployedPreps 重复注入同名 0 费反制卡
+                const bridgeDeployedPreps = tacticalPackage?.mode === 'advantage' ? [] : (preview.camp.deployedPreps || []);
+                combatBridge = buildCombatBridgePayload(preview.camp, {
+                    customRegistry: preview?.customRegistry || null,
+                    vehicleBonuses: { ...vehBonuses, cards: vehBonuses.supportCards || [] },
+                    isBaseDefense: effectiveKind === 'raid' || effectiveKind === 'incident',
+                    deployedPreps: bridgeDeployedPreps,
+                    gridReport,
+                });
+            } catch (err) {
+                console.warn('[IGS Survival] buildCombatBridgePayload failed:', err);
+                combatBridge = null;
+            }
+        }
+        const highDanger = effectiveKind === 'raid'
+            || encounter?.danger === 'high'
+            || encounter?.danger === 'extreme'
+            || Number(encounter?.threat || encounter?.effectiveStrength || 0) >= 28;
+
         return survivalCombatHost.open({
             kind: effectiveKind,
             combatId: encounter?.combatId || `cbt_${Date.now()}`,
@@ -1709,6 +1912,8 @@ function bootstrapIGS(options = {}) {
             battleBuff: preview?.camp?.battleBuff || null,
             tacticalBag: preview?.camp?.tacticalBag || null,
             tacticalPackage,
+            combatBridge,
+            highDanger,
             threatId: encounter?.threatId || null,
             incidentId: encounter?.incidentId || null,
             cornerstones: preview?.orders?.cornerstones || preview?.camp?.cornerstones || [],
@@ -2944,6 +3149,10 @@ function bootstrapIGS(options = {}) {
             try { campPanel?.showToast?.(errMsg, 'bad'); } catch { /* ignore */ }
             return res;
         },
+        onOpenHeroBag: () => openSurvivalHeroPanel('inventory'),
+        onOpenHeroDeck: () => openSurvivalHeroPanel('combat-deck'),
+        getHeroInventory: () => readSurvivalHeroInventory(),
+        onSellKeepsakeToSettlement: (args) => sellKeepsakeToSettlement(args),
         onSubmitBackgroundExpeditionTurn: submitBackgroundExpeditionTurn,
         onSubmitStoryTurn: async ({ playerText, title = '营地事务', activityText = '', actorName = '', kind = 'story' } = {}) => {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
@@ -3028,6 +3237,10 @@ function bootstrapIGS(options = {}) {
         explorationStatus,
         getExpeditionRuntime,
         segmentRunner,
+        onOpenHeroBag: () => openSurvivalHeroPanel('inventory'),
+        onOpenHeroDeck: () => openSurvivalHeroPanel('combat-deck'),
+        getHeroInventory: () => readSurvivalHeroInventory(),
+        onSellKeepsakeToSettlement: (args) => sellKeepsakeToSettlement(args),
         onSubmitBackgroundExpeditionTurn: submitBackgroundExpeditionTurn,
         getProtagonistBusyLock: (preview) => campPanel.getProtagonistBusyLock(preview),
         onRetryBackgroundExpeditionTurn: retryBackgroundExpeditionTurn,
@@ -3185,6 +3398,8 @@ function bootstrapIGS(options = {}) {
         survivalBgCache,
         resolveActiveEventStageOverlay: resolveActiveEventStageOverlayFromRunner,
         onOpenCampMain: (opts = {}) => campPanel.open({ primaryMode: true, ...opts }),
+        onOpenHeroBag: () => openSurvivalHeroPanel('inventory'),
+        getHeroPoints: () => cachedHeroPoints,
         onEnterFullscreen: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable('web', { skipTitle: true })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
@@ -3643,6 +3858,7 @@ function bootstrapIGS(options = {}) {
         storage: storageLike,
         chatRecord: combatChatRecord,
         pointsFloorRecord,
+        pricing: SURVIVAL_POINTS_ECONOMY.pricing,
         getChat: readLogicalChatList,
         send: (text, sendOptions) => typeAndSend(text, sendOptions),
         request: (prompt, llm) => secondaryLlm.request(prompt, {
@@ -3914,11 +4130,18 @@ function bootstrapIGS(options = {}) {
         upgradeCombatCard: (opts) => combatServices.upgradeCard(opts),
         flipCombatCard: (opts) => combatServices.flipCard(opts),
         pickCombatCard: (opts) => combatServices.pickCard(opts),
-        setCombatGear: typeof combatServices.setGear === 'function' ? (name, gearId, equip, slotIndex) => combatServices.setGear(name, gearId, equip, null, slotIndex) : undefined,
-        useCombatInventoryItem: undefined,
-        getCombatHeroInventory: undefined,
-        setCombatHeroGear: undefined,
-        sellCombatHeroItem: undefined,
+        setCombatGear: (characterId, gearId, equip, slotIndex) => {
+            const ledgerImpl = combatServices?.getLedger?.();
+            if (!ledgerImpl || typeof ledgerImpl.setGear !== 'function') {
+                return Promise.resolve({ ok: false, reason: 'combat-generate-unavailable' });
+            }
+            return ledgerImpl.setGear(characterId, gearId, equip === true, slotIndex);
+        },
+        useCombatInventoryItem: (itemRef) => useSurvivalInventoryItem(itemRef),
+        getCombatHeroInventory: () => readSurvivalHeroInventory(),
+        setCombatHeroGear: (gearId, equip, slotIndex) => setSurvivalHeroGear(gearId, equip, slotIndex),
+        sellCombatHeroItem: (kind, id, count) => sellSurvivalHeroItem(kind, id, count),
+        combatPricing: SURVIVAL_POINTS_ECONOMY.pricing,
         setCombatAllyTier: (name, tier) => combatServices.setAllyTier(name, tier),
         getCombatGrowth: () => combatServices.getGrowth(),
         getCombatCheckReplay: (messageId, body) => {
@@ -42864,7 +43087,12 @@ function validateRewardSlot(slot, path, state) {
     const at = (key) => joinPath(path, key);
     const kind = enumField(slot.kind, at('kind'), state, REWARD_KINDS);
     if (kind === undefined) return;
-    checkKnownFields(slot, ['index', 'kind', 'rarity', 'name', 'origin', ...REWARD_PAYLOAD_FIELDS[kind]], path, state);
+    const allowedFields = [
+        'index', 'kind', 'rarity', 'name', 'origin',
+        ...REWARD_PAYLOAD_FIELDS[kind],
+        ...(state.zeroLayer === true && kind === 'card' ? ['dismantlePoints'] : []),
+    ];
+    checkKnownFields(slot, allowedFields, path, state);
     const result = {
         index: intField(slot.index, at('index'), state, 0, REWARD_SLOT_MAX - 1),
         kind,
@@ -42886,6 +43114,9 @@ function validateRewardSlot(slot, path, state) {
         if (slot.upgradeNoDamage !== undefined) {
             if (slot.upgradeNoDamage !== true) addIssue(state, at('upgradeNoDamage'), 'expected-true');
             else result.upgradeNoDamage = true;
+        }
+        if (state.zeroLayer === true && slot.dismantlePoints !== undefined) {
+            result.dismantlePoints = intField(slot.dismantlePoints, at('dismantlePoints'), state, 0, 1000);
         }
         if (slot.marks !== undefined) result.marks = arrayField(slot.marks, at('marks'), state, cards.length, cards.length, (mark, markPath, st) => {
             if (!objectField(mark, markPath, st)) return;
@@ -43134,17 +43365,24 @@ function validateLedgerPayload(type, payload, path, state) {
                 ...addedFlag(payload, path, state, payload.slot?.kind === 'card' && payload.pick !== 'skip'),
             };
         case 'sell': {
-            checkKnownFields(payload, ['lootId', 'gearId', 'itemId', 'rarity', 'junk', 'count'], path, state);
+            const sellFields = state.zeroLayer === true
+                ? ['lootId', 'gearId', 'itemId', 'rarity', 'junk', 'count', 'payout']
+                : ['lootId', 'gearId', 'itemId', 'rarity', 'junk', 'count'];
+            checkKnownFields(payload, sellFields, path, state);
             // lootId / gearId / itemId 必须恰好有一个。
             if (['lootId', 'gearId', 'itemId'].filter((key) => key in payload).length !== 1) return addIssue(state, path, 'sell-target-invalid');
             const rarity = payload.rarity === undefined ? {} : { rarity: enumField(payload.rarity, at('rarity'), state, LOOT_RARITIES) };
             const count = payload.count === undefined ? {} : { count: intField(payload.count, at('count'), state, 1, 'lootId' in payload ? 1 : Number.MAX_SAFE_INTEGER) };
+            const payout = state.zeroLayer === true && payload.payout !== undefined
+                ? { payout: enumField(payload.payout, at('payout'), state, ['points', 'scrip']) }
+                : {};
             if (payload.junk !== undefined && !('itemId' in payload)) addIssue(state, at('junk'), 'sell-junk-target-invalid');
+            if (state.zeroLayer === true && payload.payout !== undefined && !('lootId' in payload)) addIssue(state, at('payout'), 'sell-payout-target-invalid');
             if ('gearId' in payload) return { gearId: idField(payload.gearId, at('gearId'), state), ...rarity, ...count };
             // 规则 v6 G3d：主角背包里劣等杂物的卖出带 junk（卖价按 1/4）；只在为真时写。
             if (payload.junk !== undefined && payload.junk !== true) addIssue(state, at('junk'), 'expected-true');
             if ('itemId' in payload) return { itemId: idField(payload.itemId, at('itemId'), state), ...rarity, ...count, ...(payload.junk === true ? { junk: true } : {}) };
-            return { lootId: idField(payload.lootId, at('lootId'), state, LEDGER_ID_PATTERN), ...rarity, ...count };
+            return { lootId: idField(payload.lootId, at('lootId'), state, LEDGER_ID_PATTERN), ...rarity, ...count, ...payout };
         }
         case 'trait': {
             checkKnownFields(payload, ['traitId', 'name', 'origin', 'rarity', 'kind', 'passive', 'skill', 'link', 'relic', 'pickup', 'added', 'cost'], path, state);
@@ -43324,10 +43562,12 @@ function validateLedgerPayload(type, payload, path, state) {
             if (payload.weak !== undefined && payload.weak !== true) addIssue(state, at('weak'), 'expected-true');
             const weak = payload.weak === true;
             const range = BATTLE_POINTS_RANGE[tier] || [BATTLE_POINTS_RANGE.normal[0], BATTLE_POINTS_RANGE.boss[1]];
-            const amount = intField(payload.amount, at('amount'), state, weak ? 0 : range[0], range[1]);
+            const amount = state.zeroLayer === true
+                ? intField(payload.amount, at('amount'), state, 0, 1000)
+                : intField(payload.amount, at('amount'), state, weak ? 0 : range[0], range[1]);
             const combatId = textField(payload.combatId, at('combatId'), state, 120);
-            // 金额必须等于按档位与战斗 ID 重算的定额，账本重放可独立复核。
-            if (BATTLE_POINTS_RANGE[tier] && typeof combatId === 'string' && amount !== (weak ? weakBattlePoints : battlePoints)(tier, combatId)) addIssue(state, at('amount'), 'battle-points-mismatch');
+            // 金额必须等于按档位与战斗 ID 重算的定额，账本重放可独立复核（生存零层模式使用独立提档与分解加分口径）。
+            if (state.zeroLayer !== true && BATTLE_POINTS_RANGE[tier] && typeof combatId === 'string' && amount !== (weak ? weakBattlePoints : battlePoints)(tier, combatId)) addIssue(state, at('amount'), 'battle-points-mismatch');
             const value = { amount, tier, combatId, reportId: textField(payload.reportId, at('reportId'), state, 40), ...(weak ? { weak: true } : {}) };
             if (payload.bonus === undefined) return value;
             if (weak) addIssue(state, at('bonus'), 'battle-points-weak-bonus');
@@ -43684,9 +43924,75 @@ function sellPrice(rarity, seed, { junk = false } = {}) {
     return junk === true ? Math.max(1, weakShare(price)) : price;
 }
 
+// 默认费用表（原版非生存 IGS 基准，只读引用，绝不改动上述基准常量）。
+const DEFAULT_POINTS_PRICING = Object.freeze({
+    reroll: REROLL_COST,
+    rebuild: REBUILD_COST,
+    respec: RESPEC_COST,
+    ascend: ASCEND_TIERS,
+    traitDraw: TRAIT_DRAW_COST,
+    cardDraw: CARD_DRAW_COST,
+    purgeBase: PURGE_BASE_COST,
+    purgeStep: PURGE_STEP_COST,
+    purgeMax: PURGE_MAX_COST,
+});
+
+// 生存版独立战斗积分经济权威表（2A）：产出提档 + 构筑合理降价 + 单卡分解积分，不改动原版 IGS 基准。
+const SURVIVAL_POINTS_ECONOMY = Object.freeze({
+    battlePointsRange: Object.freeze({
+        normal: Object.freeze([28, 38]),
+        elite: Object.freeze([48, 65]),
+        boss: Object.freeze([80, 105]),
+    }),
+    cardDismantlePoints: Object.freeze({
+        common: 15,
+        uncommon: 28,
+        rare: 45,
+        epic: 75,
+        mythic: 120,
+    }),
+    pricing: Object.freeze({
+        reroll: 15,
+        rebuild: 100,
+        respec: 80,
+        ascend: Object.freeze({
+            2: Object.freeze({ cost: 150, level: 5, rarity: 'rare' }),
+            3: Object.freeze({ cost: 300, level: 10, rarity: 'epic' }),
+        }),
+        traitDraw: 60,
+        cardDraw: 80,
+        purgeBase: 40,
+        purgeStep: 30,
+        purgeMax: 220,
+    }),
+});
+function resolvePointsPricing(pricing = null) {
+    if (!pricing || typeof pricing !== 'object') return DEFAULT_POINTS_PRICING;
+    const ascend = pricing.ascend && typeof pricing.ascend === 'object' ? pricing.ascend : ASCEND_TIERS;
+    return {
+        reroll: Number.isFinite(Number(pricing.reroll)) && Number(pricing.reroll) >= 0 ? Number(pricing.reroll) : REROLL_COST,
+        rebuild: Number.isFinite(Number(pricing.rebuild)) && Number(pricing.rebuild) >= 0 ? Number(pricing.rebuild) : REBUILD_COST,
+        respec: Number.isFinite(Number(pricing.respec)) && Number(pricing.respec) >= 0 ? Number(pricing.respec) : RESPEC_COST,
+        ascend,
+        traitDraw: Number.isFinite(Number(pricing.traitDraw)) && Number(pricing.traitDraw) >= 0 ? Number(pricing.traitDraw) : TRAIT_DRAW_COST,
+        cardDraw: Number.isFinite(Number(pricing.cardDraw)) && Number(pricing.cardDraw) >= 0 ? Number(pricing.cardDraw) : CARD_DRAW_COST,
+        purgeBase: Number.isFinite(Number(pricing.purgeBase)) && Number(pricing.purgeBase) >= 0 ? Number(pricing.purgeBase) : PURGE_BASE_COST,
+        purgeStep: Number.isFinite(Number(pricing.purgeStep)) && Number(pricing.purgeStep) >= 0 ? Number(pricing.purgeStep) : PURGE_STEP_COST,
+        purgeMax: Number.isFinite(Number(pricing.purgeMax)) && Number(pricing.purgeMax) >= 0 ? Number(pricing.purgeMax) : PURGE_MAX_COST,
+    };
+}
+function purgeCostFor(used, version = PURGE_COST_VERSION, pricing = null) {
+    if (!pricing) return purgeCost(used, version);
+    const p = resolvePointsPricing(pricing);
+    const cost = p.purgeBase + p.purgeStep * Math.max(0, Number(used) || 0);
+    return version === 0 ? cost : Math.min(p.purgeMax, cost);
+}
+
 __igsDefine(exports, "purgeCost", () => purgeCost);
 __igsDefine(exports, "battlePoints", () => battlePoints);
 __igsDefine(exports, "sellPrice", () => sellPrice);
+__igsDefine(exports, "resolvePointsPricing", () => resolvePointsPricing);
+__igsDefine(exports, "purgeCostFor", () => purgeCostFor);
 __igsDefine(exports, "KEEPSAKE_PRICES", () => KEEPSAKE_PRICES);
 __igsDefine(exports, "REROLL_COST", () => REROLL_COST);
 __igsDefine(exports, "REBUILD_COST", () => REBUILD_COST);
@@ -43709,6 +44015,8 @@ __igsDefine(exports, "WEAK_SHARE", () => WEAK_SHARE);
 __igsDefine(exports, "weakShare", () => weakShare);
 __igsDefine(exports, "weakBattlePoints", () => weakBattlePoints);
 __igsDefine(exports, "battleTierOf", () => battleTierOf);
+__igsDefine(exports, "DEFAULT_POINTS_PRICING", () => DEFAULT_POINTS_PRICING);
+__igsDefine(exports, "SURVIVAL_POINTS_ECONOMY", () => SURVIVAL_POINTS_ECONOMY);
 });
 __igsRegister("src/combat/enemy-art.js", function(module, exports, require) {
 // 敌人立绘键：由 AI 指定的 art 键或敌人名称关键词，推断出一张预置立绘。
@@ -86511,7 +86819,7 @@ const OP_SPECS = Object.freeze({
         },
     },
     'combat-report': {
-        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth'],
+        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth', 'spoils'],
         validate(raw) {
             if (!isNonEmptyString(raw.combatId, 128)) return 'combatId';
             if (!isNonEmptyString(raw.reportId, 128)) return 'reportId';
@@ -86519,6 +86827,7 @@ const OP_SPECS = Object.freeze({
             if (raw.used !== undefined && !Array.isArray(raw.used)) return 'used';
             if (raw.wounds !== undefined && !Array.isArray(raw.wounds) && !isPlainObject(raw.wounds)) return 'wounds';
             if (raw.growth !== undefined && !Array.isArray(raw.growth) && !isPlainObject(raw.growth)) return 'growth';
+            if (raw.spoils !== undefined && !isResourceMap(raw.spoils)) return 'spoils';
             return null;
         },
     },
@@ -86887,12 +87196,19 @@ const OP_SPECS = Object.freeze({
         },
     },
     'settlement-trade': {
-        allowed: ['v', 'op', 'settlementId', 'action', 'resource', 'quantity', 'payResource', 'weather', 'day'],
+        allowed: ['v', 'op', 'settlementId', 'action', 'resource', 'quantity', 'payResource', 'weather', 'day', 'keepsakeId', 'keepsakeName', 'rarity', 'junk'],
         validate(raw) {
             if (!isNonEmptyString(raw.settlementId, 64)) return 'settlementId';
-            if (!['buy', 'sell', 'barter'].includes(raw.action)) return 'action';
-            if (!isNonEmptyString(raw.resource, 48)) return 'resource';
-            if (!isPosInt(raw.quantity, 1, 999)) return 'quantity';
+            if (!['buy', 'sell', 'barter', 'sell_keepsake'].includes(raw.action)) return 'action';
+            if (raw.action === 'sell_keepsake') {
+                if (!isNonEmptyString(raw.keepsakeId, 120)) return 'keepsakeId';
+                if (raw.keepsakeName !== undefined && !isNonEmptyString(raw.keepsakeName, 48)) return 'keepsakeName';
+                if (raw.rarity !== undefined && !isNonEmptyString(raw.rarity, 24)) return 'rarity';
+                if (raw.junk !== undefined && typeof raw.junk !== 'boolean') return 'junk';
+            } else {
+                if (!isNonEmptyString(raw.resource, 48)) return 'resource';
+                if (!isPosInt(raw.quantity, 1, 999)) return 'quantity';
+            }
             if (raw.payResource !== undefined && !isNonEmptyString(raw.payResource, 48)) return 'payResource';
             if (raw.weather !== undefined && !isNonEmptyString(raw.weather, 32)) return 'weather';
             if (raw.day !== undefined && !isPosInt(raw.day, 1, 9999)) return 'day';
@@ -89537,6 +89853,17 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                     if (medKey && Object.prototype.hasOwnProperty.call(state.camp?.resources || {}, medKey)) {
                         applyResourceChange(state.camp, config, medKey, -Math.floor(Number(item.amount)));
                     }
+                }
+            }
+            // 1A 战斗胜利必得废土基础物资缴获（已建营入 camp.resources，序章未建营同管随身补给）
+            if (op.outcome === 'victory' && op.spoils && typeof op.spoils === 'object') {
+                for (const [rawKey, rawAmt] of Object.entries(op.spoils)) {
+                    const amt = Math.floor(Number(rawAmt) || 0);
+                    if (amt <= 0) continue;
+                    const resKey = rawKey === 'medicine' || rawKey === 'meds'
+                        ? resolveCampResourceId(state.camp, config, ['medicine', 'meds'], '药品')
+                        : rawKey;
+                    if (resKey) applyResourceChange(state.camp, config, resKey, amt);
                 }
             }
             // 废土基石「以战养营」：每次战斗胜利自动缴获废铁 +4、口粮 +3
@@ -102711,6 +103038,30 @@ const BASE_RESOURCE_VALUES = Object.freeze({
     core_cell: 36,
     scrip: 1,
 });
+
+// 2A 战利品杂物在外部聚落行市的废土信用券（scrip）基础收购价（与背包分解换战斗积分 points 分轨）
+const KEEPSAKE_SCRIP_BASE = Object.freeze({
+    common: 12,
+    uncommon: 24,
+    rare: 48,
+    epic: 90,
+    mythic: 160,
+});
+function computeKeepsakeScripPrice(
+    keepsake,
+    { settlementId = 'rust_caravan', reputation = 0, day = 1 } = {},
+) {
+    const rarity = String(keepsake?.rarity || 'common').trim().toLowerCase();
+    const baseRaw = KEEPSAKE_SCRIP_BASE[rarity] ?? KEEPSAKE_SCRIP_BASE.common;
+    const base = keepsake?.junk === true ? Math.max(2, Math.floor(baseRaw * 0.25)) : baseRaw;
+    const def = WASTELAND_SETTLEMENTS[String(settlementId || '').trim()] || null;
+    const rep = clamp(Number(reputation) || 0, -100, 100);
+    const repMult = 1 + clamp(rep / 100, -0.35, 0.5) * 0.4;
+    // 商帮枢纽与黑市帮派对旧世杂物收购溢价略高
+    const collectorMult = def && (def.id === 'rust_caravan' || def.id === 'scrap_raiders') ? 1.12 : 1.0;
+    const dayPhase = 1 + Math.sin((Math.max(1, Number(day) || 1) + hashFnv1a(def?.id || 'ks') % 7) * 0.65) * 0.04;
+    return Math.max(2, Math.round(base * repMult * collectorMult * dayPhase));
+}
 const WASTELAND_SETTLEMENTS = Object.freeze({
     rust_caravan: Object.freeze({
         id: 'rust_caravan',
@@ -102852,6 +103203,7 @@ function createInitialDiplomacyState() {
         alliedAidActive: [],
         tradeHistory: [],
         hostileEvents: [],
+        soldKeepsakeIds: [],
     };
 }
 
@@ -102864,6 +103216,7 @@ function ensureDiplomacyState(target) {
         if (!Array.isArray(target.alliedAidActive)) target.alliedAidActive = [];
         if (!Array.isArray(target.tradeHistory)) target.tradeHistory = [];
         if (!Array.isArray(target.hostileEvents)) target.hostileEvents = [];
+        if (!Array.isArray(target.soldKeepsakeIds)) target.soldKeepsakeIds = [];
         return target;
     }
     if (!target.diplomacy || typeof target.diplomacy !== 'object') {
@@ -102993,13 +103346,49 @@ function applySettlementTradeOp(state, op = {}) {
     }
 
     const action = String(op.action || 'buy').trim().toLowerCase();
+    const day = Math.max(1, Math.round(Number(op.day) || 1));
+
+    // 2A 杂物回收通道 B：将主角战利品杂物卖给聚落行商换取废土信用券（scrip），以 keepsakeId 防重复变现
+    if (action === 'sell_keepsake') {
+        const keepsakeId = cleanText(op.keepsakeId || op.lootId || '', 120);
+        if (!keepsakeId) return { ok: false, reason: 'invalid_keepsake_id', message: '缺少待售杂物 ID' };
+        if (dip.soldKeepsakeIds.includes(keepsakeId)) {
+            return { ok: false, reason: 'keepsake_already_sold', message: '该战利品杂物已售出，无法重复变现' };
+        }
+        const totalGain = computeKeepsakeScripPrice(
+            { rarity: op.rarity || 'common', junk: op.junk === true },
+            { settlementId, reputation: record.reputation, day },
+        );
+        resources.scrip = round2((Number(resources.scrip) || 0) + totalGain);
+        dip.soldKeepsakeIds.push(keepsakeId);
+        record.reputation = clamp(record.reputation + Math.min(3, Math.max(1, Math.floor(totalGain / 18))), -100, 100);
+        record.tier = getRelationshipTier(record.reputation);
+        record.lastTradeDay = day;
+        dip.tradeHistory.push({
+            day,
+            settlementId,
+            action: 'sell_keepsake',
+            keepsakeId,
+            keepsakeName: cleanText(op.keepsakeName || '战利品杂物', 32),
+            rarity: String(op.rarity || 'common'),
+            totalScrip: totalGain,
+        });
+        return {
+            ok: true,
+            action: 'sell_keepsake',
+            keepsakeId,
+            keepsakeName: cleanText(op.keepsakeName || '战利品杂物', 32),
+            totalScrip: totalGain,
+            reputation: record.reputation,
+        };
+    }
+
     const resId = String(op.resource || '').trim();
     const quantity = Math.max(1, Math.round(Number(op.quantity) || 1));
     if (!Object.prototype.hasOwnProperty.call(BASE_RESOURCE_VALUES, resId) || resId === 'scrip') {
         return { ok: false, reason: 'invalid_resource', message: `不可交易资源 ${resId}` };
     }
 
-    const day = Math.max(1, Math.round(Number(op.day) || 1));
     const market = computeSettlementMarketPrices(settlementId, {
         weather: op.weather || 'normal',
         reputation: record.reputation,
@@ -103428,6 +103817,7 @@ function settleDiplomacyDaily(state, { day = 1, weather = 'normal', rng = null }
     };
 }
 
+__igsDefine(exports, "computeKeepsakeScripPrice", () => computeKeepsakeScripPrice);
 __igsDefine(exports, "getRelationshipTier", () => getRelationshipTier);
 __igsDefine(exports, "createInitialDiplomacyState", () => createInitialDiplomacyState);
 __igsDefine(exports, "computeSettlementMarketPrices", () => computeSettlementMarketPrices);
@@ -103437,6 +103827,7 @@ __igsDefine(exports, "applySettlementContractFulfillOp", () => applySettlementCo
 __igsDefine(exports, "applySettlementDiplomacyActionOp", () => applySettlementDiplomacyActionOp);
 __igsDefine(exports, "settleDiplomacyDaily", () => settleDiplomacyDaily);
 __igsDefine(exports, "BASE_RESOURCE_VALUES", () => BASE_RESOURCE_VALUES);
+__igsDefine(exports, "KEEPSAKE_SCRIP_BASE", () => KEEPSAKE_SCRIP_BASE);
 __igsDefine(exports, "WASTELAND_SETTLEMENTS", () => WASTELAND_SETTLEMENTS);
 __igsDefine(exports, "SETTLEMENT_IDS", () => SETTLEMENT_IDS);
 __igsDefine(exports, "SETTLEMENT_MAP", () => SETTLEMENT_MAP);
@@ -113957,6 +114348,127 @@ const CAMP_CRAFT_RECIPES = Object.freeze([
     },
 ]);
 const SUPPORTED_CRAFT_IDS = Object.freeze(CAMP_CRAFT_RECIPES.map((r) => r.id));
+
+// 3A 统一随身战备袋道具别名映射：收敛战利品道具（surv_it_*）与营地制作道具（craft_* / recipeId）到单一标准 ID，兼容老存档。
+const TACTICAL_ITEM_ALIASES = Object.freeze({
+    surv_it_grenade: 'craft_frag_grenade',
+    frag_grenade: 'craft_frag_grenade',
+    craft_frag_grenade: 'craft_frag_grenade',
+    surv_it_smoke: 'craft_smoke_bomb',
+    smoke_bomb: 'craft_smoke_bomb',
+    craft_smoke_bomb: 'craft_smoke_bomb',
+    surv_it_adren: 'craft_stim_shot',
+    stim_shot: 'craft_stim_shot',
+    craft_stim_shot: 'craft_stim_shot',
+    caltrops: 'craft_caltrops',
+    craft_caltrops: 'craft_caltrops',
+    surv_it_medshot: 'surv_it_medshot',
+});
+const UNIFIED_TACTICAL_ITEM_DEFS = Object.freeze({
+    craft_frag_grenade: Object.freeze({
+        itemId: 'craft_frag_grenade',
+        recipeId: 'frag_grenade',
+        name: '废土破片雷',
+        effects: Object.freeze([
+            Object.freeze({ op: 'damage', amount: 14, target: 'all-enemies' }),
+            Object.freeze({ op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' }),
+        ]),
+        description: '对全体敌人造成 14 点伤害并施加 2 层易伤。',
+    }),
+    craft_caltrops: Object.freeze({
+        itemId: 'craft_caltrops',
+        recipeId: 'caltrops',
+        name: '铁蒺藜阵',
+        effects: Object.freeze([
+            Object.freeze({ op: 'block', amount: 12, target: 'self' }),
+            Object.freeze({ op: 'status', status: 'thorns', stacks: 3, target: 'self' }),
+        ]),
+        description: '主角获得 12 点格挡与 3 层荆棘反伤。',
+    }),
+    craft_stim_shot: Object.freeze({
+        itemId: 'craft_stim_shot',
+        recipeId: 'stim_shot',
+        name: '肾上腺素针',
+        effects: Object.freeze([
+            Object.freeze({ op: 'energy', amount: 2 }),
+            Object.freeze({ op: 'draw', amount: 2 }),
+            Object.freeze({ op: 'status', status: 'strength', stacks: 2, target: 'self' }),
+        ]),
+        description: '立刻获得 2 点能量、抽 2 张牌并赋予 2 层力量。',
+    }),
+    craft_smoke_bomb: Object.freeze({
+        itemId: 'craft_smoke_bomb',
+        recipeId: 'smoke_bomb',
+        name: '烟雾遮蔽弹',
+        effects: Object.freeze([
+            Object.freeze({ op: 'block', amount: 10, target: 'self' }),
+            Object.freeze({ op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' }),
+        ]),
+        description: '获得 10 点格挡并令全体敌人陷入 2 层虚弱。',
+    }),
+    surv_it_medshot: Object.freeze({
+        itemId: 'surv_it_medshot',
+        recipeId: null,
+        name: '速效急救针',
+        effects: Object.freeze([
+            Object.freeze({ op: 'heal', amount: 18, target: 'ally' }),
+        ]),
+        description: '战地高浓度止血强心剂，立刻恢复 18 点生命。',
+    }),
+});
+function normalizeTacticalItemId(rawId) {
+    const key = String(rawId || '').trim().replace(/^craft:/, '');
+    if (!key) return '';
+    return TACTICAL_ITEM_ALIASES[key] || key;
+}
+
+// 统一合并主角战利品账本道具（ledgerItems）与营地战术制作包（campTacticalBag）：
+// 按规范 itemId 合并总数量，并保留来源拆分（ledgerCount / campCount / ledgerRawItems），供战前装填与战后精确扣减。
+function mergeUnifiedTacticalBag(campTacticalBag = null, ledgerItems = []) {
+    const byId = new Map();
+    const ensure = (canonicalId, fallback = null) => {
+        if (!byId.has(canonicalId)) {
+            const def = UNIFIED_TACTICAL_ITEM_DEFS[canonicalId] || null;
+            byId.set(canonicalId, {
+                itemId: canonicalId,
+                recipeId: def?.recipeId || fallback?.recipeId || null,
+                name: def?.name || fallback?.name || canonicalId,
+                effects: JSON.parse(JSON.stringify(def?.effects || fallback?.effects || [])),
+                description: def?.description || fallback?.description || '',
+                count: 0,
+                ledgerCount: 0,
+                campCount: 0,
+                ledgerRawItems: [],
+            });
+        }
+        return byId.get(canonicalId);
+    };
+
+    for (const raw of Array.isArray(ledgerItems) ? ledgerItems : []) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rawId = String(raw.itemId || raw.id || '').trim();
+        const cnt = Math.max(0, Math.floor(Number(raw.count) || 0));
+        if (!rawId || cnt <= 0) continue;
+        const canonicalId = normalizeTacticalItemId(rawId);
+        const entry = ensure(canonicalId, raw);
+        entry.ledgerCount += cnt;
+        entry.count += cnt;
+        const existingRaw = entry.ledgerRawItems.find((x) => x.itemId === rawId);
+        if (existingRaw) existingRaw.count += cnt;
+        else entry.ledgerRawItems.push({ itemId: rawId, count: cnt });
+    }
+
+    for (const campItem of buildTacticalCombatItems(campTacticalBag)) {
+        const canonicalId = normalizeTacticalItemId(campItem.itemId || campItem.recipeId);
+        const cnt = Math.max(0, Math.floor(Number(campItem.count) || 0));
+        if (!canonicalId || cnt <= 0) continue;
+        const entry = ensure(canonicalId, campItem);
+        entry.campCount += cnt;
+        entry.count += cnt;
+    }
+
+    return [...byId.values()].filter((it) => it.count > 0 && Array.isArray(it.effects) && it.effects.length > 0);
+}
 function getCraftRecipe(recipeId) {
     return CAMP_CRAFT_RECIPES.find((r) => r.id === recipeId) || null;
 }
@@ -114049,10 +114561,11 @@ function consumeCampCombatPrep(camp, usedList = []) {
     }
     if (!camp.tacticalBag || typeof camp.tacticalBag !== 'object') return;
     for (const item of Array.isArray(usedList) ? usedList : []) {
-        const key = String(item?.resource || item?.itemId || '').trim();
+        const rawKey = String(item?.resource || item?.itemId || '').trim();
+        const key = normalizeTacticalItemId(rawKey);
         const amt = Math.max(0, Math.floor(Number(item?.amount) || 0));
-        if (!key || amt <= 0) continue;
-        const matched = CAMP_CRAFT_RECIPES.find((r) => r.kind === 'item' && (r.id === key || r.itemId === key || `craft:${r.id}` === key));
+        if (!rawKey || amt <= 0) continue;
+        const matched = CAMP_CRAFT_RECIPES.find((r) => r.kind === 'item' && (r.id === rawKey || r.itemId === rawKey || r.itemId === key || `craft:${r.id}` === rawKey));
         if (matched && camp.tacticalBag[matched.id] > 0) {
             camp.tacticalBag[matched.id] = Math.max(0, camp.tacticalBag[matched.id] - amt);
             if (camp.tacticalBag[matched.id] <= 0) delete camp.tacticalBag[matched.id];
@@ -114586,6 +115099,8 @@ function buildCombatBridgePayload(
     };
 }
 
+__igsDefine(exports, "normalizeTacticalItemId", () => normalizeTacticalItemId);
+__igsDefine(exports, "mergeUnifiedTacticalBag", () => mergeUnifiedTacticalBag);
 __igsDefine(exports, "getCraftRecipe", () => getCraftRecipe);
 __igsDefine(exports, "resolveRecipeCost", () => resolveRecipeCost);
 __igsDefine(exports, "canCraftRecipe", () => canCraftRecipe);
@@ -114598,6 +115113,8 @@ __igsDefine(exports, "applyArmoryForgeOp", () => applyArmoryForgeOp);
 __igsDefine(exports, "buildCombatBridgePayload", () => buildCombatBridgePayload);
 __igsDefine(exports, "CAMP_CRAFT_RECIPES", () => CAMP_CRAFT_RECIPES);
 __igsDefine(exports, "SUPPORTED_CRAFT_IDS", () => SUPPORTED_CRAFT_IDS);
+__igsDefine(exports, "TACTICAL_ITEM_ALIASES", () => TACTICAL_ITEM_ALIASES);
+__igsDefine(exports, "UNIFIED_TACTICAL_ITEM_DEFS", () => UNIFIED_TACTICAL_ITEM_DEFS);
 __igsDefine(exports, "ARMORY_FORGE_RECIPES", () => ARMORY_FORGE_RECIPES);
 __igsDefine(exports, "SUPPORTED_FORGE_IDS", () => SUPPORTED_FORGE_IDS);
 });
@@ -130791,6 +131308,7162 @@ __igsDefine(exports, "getEmotionArtUrl", () => getEmotionArtUrl);
 __igsDefine(exports, "uiArtImg", () => uiArtImg);
 __igsDefine(exports, "getCorePreloadCampAssetUrls", () => getCorePreloadCampAssetUrls);
 });
+__igsRegister("src/survival/survival-combat-rewards.js", function(module, exports, require) {
+// 生存版零层战后单层明牌翻牌奖励、分解积分、废土基础物资缴获与每 5 胜删卡/升级规划器（纯函数，零物理写楼、零 LLM 等待）：
+// 复用 IGS 原生 rewards.js / flip.js / ledger.js / fixed-cards / relics，采用 1A 单层明牌翻牌（每卡牌槽直出 1 张明牌，
+// 支持「收进卡组」或「分解 +X 积分」）、2A 生存积分提档与战术表现加分、胜利必得废土基础物资，以及每满 5 胜删卡/免费升级。
+const { planRewardSlots } = require("src/combat/rewards.js");
+const { planRewardMarks, settleRewardOffer } = require("src/combat/reward-cards.js");
+const { fixedCard, FIXED_GENERAL_CARDS, fixedClassPool } = require("src/combat/fixed-cards/index.js");
+const { resolveRelic, relicText } = require("src/combat/relics/draw.js");
+const { upgradedCardFace } = require("src/combat/card-upgrade.js");
+const { purgeChance, SURVIVAL_COMBAT_TAG_HASH, upgradableRows, upgradeChance } = require("src/combat/ledger.js");
+const { INSCRIPTION_LABELS } = require("src/combat/mechanics/inscription.js");
+const { PURGE_COST_VERSION, SURVIVAL_POINTS_ECONOMY } = require("src/combat/points.js");
+const { hash32 } = require("src/combat/random.js");
+const { reportIdFor } = require("src/combat/report.js");
+const { ARMORY_FORGE_RECIPES, mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } = require("src/survival/camp-arsenal.js");
+const PURGE_KEYWORD_KEYS = Object.freeze(['unplayable', 'innate', 'retain', 'ethereal', 'sly', 'replay', 'radiance', 'temp', 'onDiscard']);
+
+const WASTELAND_GEAR_CATALOG = Object.freeze({
+    weapon: [
+        { id: 'surv_w_pipe', name: '铆钉撬棍', bonus: { ability: 'str', amount: 1 }, passive: { id: 'p_pipe', name: '破甲重击', trigger: 'battle-start', effects: [{ op: 'status', status: 'strength', stacks: 1, target: 'self' }] }, description: '加固铁管焊成的重手近战武器，开战即添一分狠劲。' },
+        { id: 'surv_w_carbine', name: '改装土猎枪', bonus: { ability: 'dex', amount: 2 }, passive: { id: 'p_carbine', name: '先手瞄准', trigger: 'battle-start', effects: [{ op: 'draw', amount: 1 }] }, description: '旧公路巡逻队遗留的短管步枪，开战额外多抓一张手牌。' },
+        { id: 'surv_w_sawblade', name: '锯齿战刃', bonus: { ability: 'str', amount: 2 }, passive: { id: 'p_saw', name: '锯刃威慑', trigger: 'battle-start', effects: [{ op: 'status', status: 'vulnerable', stacks: 1, target: 'all-enemies' }] }, description: '废铁厂切割片磨出的宽刃，一出手便令敌军露出破绽。' },
+    ],
+    armor: [
+        { id: 'surv_a_plate', name: '拼接防刺背心', bonus: { ability: 'con', amount: 1 }, passive: { id: 'p_plate', name: '铁片护胸', trigger: 'battle-start', effects: [{ op: 'block', amount: 7, target: 'self' }] }, description: '铆接路牌与帆布制成的护甲，开局稳稳挡下一轮流弹。' },
+        { id: 'surv_a_coat', name: '防风硬皮大衣', bonus: { ability: 'con', amount: 2 }, passive: { id: 'p_coat', name: '厚皮减震', trigger: 'turn-end', effects: [{ op: 'block', amount: 3, target: 'self' }] }, description: '内衬海绵与旧轮胎皮的废土长衣，回合末自动补一层掩护。' },
+        { id: 'surv_a_riot', name: '旧警用防暴甲', bonus: { ability: 'con', amount: 2 }, passive: { id: 'p_riot', name: '铁壁反刺', trigger: 'battle-start', effects: [{ op: 'block', amount: 9, target: 'self' }, { op: 'status', status: 'thorns', stacks: 2, target: 'self' }] }, description: '难得保存完好的防暴护具，开战构筑反击护盾。' },
+    ],
+    accessory: [
+        { id: 'surv_ac_compass', name: '黄铜行军罗盘', bonus: { ability: 'wis', amount: 1 }, passive: { id: 'p_comp', name: '战局预判', trigger: 'battle-start', effects: [{ op: 'draw', amount: 1 }] }, description: '指针依然精准的旧世罗盘，让你在混战中先人一步看清局势。' },
+        { id: 'surv_ac_kit', name: '野战急救腰包', bonus: { ability: 'int', amount: 2 }, passive: { id: 'p_kit', name: '便携包扎', trigger: 'turn-end', effects: [{ op: 'heal', amount: 2, target: 'self' }] }, description: '装满止血棉与消毒安瓿的腰包，每回合末稳步回复生命。' },
+        { id: 'surv_ac_radio', name: '高频战术耳机', bonus: { ability: 'dex', amount: 2 }, passive: { id: 'p_radio', name: '战术协同', trigger: 'battle-start', effects: [{ op: 'status', status: 'dexterity', stacks: 1, target: 'self' }] }, description: '能在风沙噪声中捕捉敌方脚步声的旧军用耳机。' },
+    ],
+});
+
+const WASTELAND_ITEM_CATALOG = Object.freeze([
+    { id: 'surv_it_medshot', name: UNIFIED_TACTICAL_ITEM_DEFS.surv_it_medshot.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.surv_it_medshot.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.surv_it_medshot.description },
+    { id: 'craft_frag_grenade', name: UNIFIED_TACTICAL_ITEM_DEFS.craft_frag_grenade.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_frag_grenade.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.craft_frag_grenade.description },
+    { id: 'craft_smoke_bomb', name: UNIFIED_TACTICAL_ITEM_DEFS.craft_smoke_bomb.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_smoke_bomb.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.craft_smoke_bomb.description },
+    { id: 'craft_stim_shot', name: UNIFIED_TACTICAL_ITEM_DEFS.craft_stim_shot.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_stim_shot.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.craft_stim_shot.description },
+    { id: 'craft_caltrops', name: UNIFIED_TACTICAL_ITEM_DEFS.craft_caltrops.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_caltrops.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.craft_caltrops.description },
+]);
+
+const SPOIL_RESOURCE_LABELS = Object.freeze({
+    scrap: '废铁',
+    food: '口粮',
+    water: '净水',
+    medicine: '药品',
+    component: '精密零件',
+    alloy: '精炼钢材',
+    fuel: '燃料',
+});
+function cardDismantlePointsFor(rarity) {
+    return SURVIVAL_POINTS_ECONOMY.cardDismantlePoints[String(rarity || 'common')] ?? SURVIVAL_POINTS_ECONOMY.cardDismantlePoints.common;
+}
+
+// 2A 生存版战后战斗积分提档与战术表现加分明细（无伤 +25% / 速胜 +15% / 强敌或高危 +20%）。
+function computeSurvivalBattlePoints({
+    tier = 'normal',
+    combatId = '',
+    hpLost = 0,
+    turns = null,
+    highDanger = false,
+} = {}) {
+    const cleanTier = SURVIVAL_POINTS_ECONOMY.battlePointsRange[tier] ? tier : 'normal';
+    const [min, max] = SURVIVAL_POINTS_ECONOMY.battlePointsRange[cleanTier];
+    const base = min + (hash32(`igs-surv-win:${combatId ?? ''}`) % (max - min + 1));
+    const bonuses = [];
+    if (Number(hpLost) === 0) {
+        bonuses.push({ id: 'flawless', label: '无伤完胜', pct: 25, amount: Math.round(base * 0.25) });
+    }
+    if (Number.isFinite(Number(turns)) && Number(turns) > 0 && Number(turns) <= 3) {
+        bonuses.push({ id: 'fast', label: '速胜突击', pct: 15, amount: Math.round(base * 0.15) });
+    }
+    if (cleanTier === 'elite' || cleanTier === 'boss' || highDanger === true) {
+        bonuses.push({
+            id: 'tough',
+            label: cleanTier === 'boss' ? '首领强敌' : (cleanTier === 'elite' ? '精英强敌' : '高危区作战'),
+            pct: 20,
+            amount: Math.round(base * 0.2),
+        });
+    }
+    const total = base + bonuses.reduce((sum, item) => sum + item.amount, 0);
+    return { tier: cleanTier, base, bonuses, total };
+}
+
+// 1A 战斗胜利必得废土基础物资缴获（按敌人档位与战斗 ID 确定性生成）。
+function computeSurvivalVictorySpoils({ tier = 'normal', combatId = '' } = {}) {
+    const cleanTier = SURVIVAL_POINTS_ECONOMY.battlePointsRange[tier] ? tier : 'normal';
+    const h = hash32(`igs-surv-spoils:${cleanTier}:${combatId ?? ''}`);
+    const resources = {};
+    if (cleanTier === 'boss') {
+        resources.scrap = 5 + (h % 3);
+        resources.food = 3 + ((h >>> 3) % 2);
+        resources.water = 3 + ((h >>> 5) % 2);
+        resources.medicine = 2;
+        resources.component = 2;
+        resources.alloy = 2 + ((h >>> 7) % 2);
+        resources.fuel = 2;
+    } else if (cleanTier === 'elite') {
+        resources.scrap = 3 + (h % 3);
+        resources.food = 2 + ((h >>> 3) % 2);
+        resources.water = 2 + ((h >>> 5) % 2);
+        resources.medicine = 1 + ((h >>> 7) % 2);
+        resources.component = 1 + ((h >>> 9) % 2);
+    } else {
+        resources.scrap = 2 + (h % 3);
+        resources.food = 2 + ((h >>> 3) % 2);
+        resources.water = 2 + ((h >>> 5) % 2);
+    }
+    const items = Object.entries(resources)
+        .filter(([, amt]) => Number(amt) > 0)
+        .map(([resource, amount]) => ({
+            resource,
+            label: SPOIL_RESOURCE_LABELS[resource] || resource,
+            amount,
+        }));
+    return { tier: cleanTier, resources, items };
+}
+
+const WASTELAND_KEEPSAKES = Object.freeze([
+    { name: '锈蚀铜怀表', origin: '从敌军首领衣袋里翻出的停摆怀表，或许能卖给行商换些积分。' },
+    { name: '旧世军用徽章', origin: '磨损严重的金属肩章，见证着荒原上曾经的秩序。' },
+    { name: '密封燃油打火机', origin: '刻着模糊公路编号的黄铜打火机，擦拭后依然能点出火苗。' },
+    { name: '老式胶片相机', origin: '镜头微裂但机身完好，里面还留着半卷未冲洗的胶片。' },
+]);
+
+function pickFrom(list, seed) {
+    if (!Array.isArray(list) || !list.length) return null;
+    return list[hash32(seed) % list.length];
+}
+
+function cloneCardForSlot(card) {
+    if (!card) return null;
+    return JSON.parse(JSON.stringify(card));
+}
+
+// 1A 单层明牌卡牌槽：每槽仅直出 1 张确定明牌（彻底取消二层 3 选 1 展开），附带可分解积分 dismantlePoints。
+function materializeCardSlot(slot, seed, heroView) {
+    const archetype = slot.archetype || heroView?.classProfile?.archetype || 'warrior';
+    const classPool = fixedClassPool(archetype);
+    const generalPool = FIXED_GENERAL_CARDS;
+    const allPool = [...classPool, ...generalPool];
+    const lootRarities = new Set(['common', 'uncommon', 'rare']);
+
+    let primary = null;
+    for (const id of Array.isArray(slot.fixedIds) ? slot.fixedIds : []) {
+        const c = fixedCard(id);
+        if (c && lootRarities.has(c.rarity)) {
+            primary = cloneCardForSlot(c);
+            break;
+        }
+    }
+
+    if (!primary) {
+        const rarityFirst = allPool.filter((c) => c.rarity === slot.rarity && lootRarities.has(c.rarity));
+        const fallbackPool = allPool.filter((c) => lootRarities.has(c.rarity));
+        const pool = rarityFirst.length ? rarityFirst : fallbackPool;
+        if (pool.length) {
+            primary = cloneCardForSlot(pool[hash32(`${seed}|card-single|${slot.index}`) % pool.length]);
+        }
+    }
+
+    if (!primary) return null;
+    const choices = [primary];
+    const resolvedRarity = lootRarities.has(primary.rarity) ? primary.rarity : 'common';
+    const marks = slot.inscribeCount > 0 ? planRewardMarks(choices, `${seed}|${slot.index}`, slot.inscribeCount) : undefined;
+    const dismantlePoints = cardDismantlePointsFor(resolvedRarity);
+    return {
+        index: slot.index,
+        kind: 'card',
+        rarity: resolvedRarity,
+        name: String(primary.name || '战术卡牌').slice(0, 20),
+        origin: '战后实战感悟与战术手册'.slice(0, 30),
+        card: primary,
+        choices,
+        dismantlePoints,
+        ...(marks ? { marks } : {}),
+        ...(slot.upgradeNoDamage === true ? { upgradeNoDamage: true } : {}),
+    };
+}
+
+function materializeGearSlot(slot, seed, encounterTitle = '') {
+    const gSlot = slot.gearSlot || 'weapon';
+    if (gSlot === 'treasure' && slot.relic?.relicId) {
+        const resolved = resolveRelic(slot.relic.relicId, slot.relic.model);
+        const desc = String(relicText(slot.relic) || resolved?.description || '荒原深处发掘的奇异遗物。').slice(0, 80);
+        const gearName = String(resolved?.name || '荒原遗物').slice(0, 20);
+        return {
+            index: slot.index,
+            kind: 'gear',
+            rarity: slot.rarity || 'rare',
+            name: gearName,
+            origin: (encounterTitle ? `于「${encounterTitle}」缴获` : '战后废墟缴获').slice(0, 30),
+            gear: {
+                gearId: `rel_${slot.relic.relicId}_${slot.relic.model}_${hash32(`${seed}|${slot.index}`) % 9999}`,
+                name: gearName,
+                slot: 'treasure',
+                description: desc,
+                rarity: slot.rarity || 'rare',
+                relic: { relicId: slot.relic.relicId, model: slot.relic.model },
+            },
+        };
+    }
+
+    const pool = WASTELAND_GEAR_CATALOG[gSlot] || WASTELAND_GEAR_CATALOG.weapon;
+    const tpl = pickFrom(pool, `${seed}|gear|${slot.index}`) || pool[0];
+    const suffix = hash32(`${seed}|gid|${slot.index}`).toString(36).slice(0, 5);
+    return {
+        index: slot.index,
+        kind: 'gear',
+        rarity: slot.rarity || 'common',
+        name: tpl.name.slice(0, 20),
+        origin: (encounterTitle ? `于「${encounterTitle}」缴获` : '战后废墟缴获').slice(0, 30),
+        gear: {
+            gearId: `${tpl.id}_${suffix}`,
+            name: tpl.name.slice(0, 20),
+            slot: gSlot === 'treasure' ? 'accessory' : gSlot,
+            passive: JSON.parse(JSON.stringify(tpl.passive)),
+            description: tpl.description.slice(0, 80),
+            rarity: slot.rarity || 'common',
+            bonus: { ...tpl.bonus },
+        },
+    };
+}
+
+function materializeItemSlot(slot, seed, encounterTitle = '') {
+    const tpl = pickFrom(WASTELAND_ITEM_CATALOG, `${seed}|item|${slot.index}`) || WASTELAND_ITEM_CATALOG[0];
+    return {
+        index: slot.index,
+        kind: 'item',
+        rarity: slot.rarity || 'common',
+        name: tpl.name.slice(0, 20),
+        origin: (encounterTitle ? `于「${encounterTitle}」回收` : '战后回收补给').slice(0, 30),
+        item: {
+            itemId: tpl.id,
+            name: tpl.name.slice(0, 20),
+            count: tpl.count || 1,
+            effects: JSON.parse(JSON.stringify(tpl.effects)),
+            description: tpl.description.slice(0, 80),
+        },
+    };
+}
+
+function materializeKeepsakeSlot(slot, seed, encounterTitle = '') {
+    const tpl = pickFrom(WASTELAND_KEEPSAKES, `${seed}|ks|${slot.index}`) || WASTELAND_KEEPSAKES[0];
+    return {
+        index: slot.index,
+        kind: 'keepsake',
+        rarity: slot.rarity || 'common',
+        name: tpl.name.slice(0, 20),
+        origin: tpl.origin.slice(0, 30),
+        ...(slot.junk === true ? { junk: true } : {}),
+    };
+}
+
+function materializeSlot(slot, seed, heroView, encounterTitle = '') {
+    if (slot.kind === 'card') {
+        const cardSlot = materializeCardSlot(slot, seed, heroView);
+        if (cardSlot) return cardSlot;
+        return materializeItemSlot({ ...slot, kind: 'item' }, seed, encounterTitle);
+    }
+    if (slot.kind === 'inscribe' && slot.cardId && slot.copyId && slot.inscription) {
+        return {
+            index: slot.index,
+            kind: 'inscribe',
+            rarity: slot.rarity || 'uncommon',
+            name: INSCRIPTION_LABELS[slot.inscription].slice(0, 20),
+            origin: `为「${slot.cardName || slot.cardId}」铭刻强化`.slice(0, 30),
+            inscription: slot.inscription,
+            cardId: slot.cardId,
+            copyId: slot.copyId,
+            cardName: String(slot.cardName || slot.cardId).slice(0, 20),
+        };
+    }
+    if (slot.kind === 'gear') return materializeGearSlot(slot, seed, encounterTitle);
+    if (slot.kind === 'item') return materializeItemSlot(slot, seed, encounterTitle);
+    return materializeKeepsakeSlot(slot, seed, encounterTitle);
+}
+
+function materializeSlotGroup(plannedSlots, seed, heroView, encounterTitle = '') {
+    const list = (Array.isArray(plannedSlots) ? plannedSlots : []).map((slot) => materializeSlot(slot, seed, heroView, encounterTitle));
+    // 生存版保底机制：每组翻牌至少含 1 个单卡明牌槽位，让玩家每场战斗都有稳定肉鸽构筑（收卡或分解换积分）正反馈
+    if (list.length > 0 && !list.some((s) => s.kind === 'card')) {
+        const replaceIdx = list.findIndex((s) => s.kind === 'keepsake');
+        const idx = replaceIdx >= 0 ? replaceIdx : 0;
+        const cardSlot = materializeCardSlot({
+            index: idx,
+            kind: 'card',
+            rarity: list[idx]?.rarity || 'common',
+            archetype: heroView?.classProfile?.archetype || 'warrior',
+        }, `${seed}|guaranteed-card`, heroView);
+        if (cardSlot) list[idx] = cardSlot;
+    }
+    return list.map((slot, idx) => ({ ...slot, index: idx }));
+}
+function buildPurgeCardRows(deckEntries, catalog) {
+    return (deckEntries || []).filter((row) => row.copyId).map((row) => {
+        const definition = catalog?.get?.(row.cardId) || {};
+        const card = row.upgraded ? upgradedCardFace(definition) : definition;
+        const keywords = Object.fromEntries(PURGE_KEYWORD_KEYS.filter((k) => card[k] !== undefined && card[k] !== false).map((k) => [k, card[k]]));
+        return {
+            copyId: row.copyId,
+            cardId: row.cardId,
+            name: card.name || row.cardId,
+            type: card.type || '',
+            cost: card.cost ?? '',
+            rarity: card.rarity || '',
+            effects: card.effects || [],
+            ...(row.upgraded ? { upgraded: true } : {}),
+            ...(row.bonus ? { bonus: row.bonus } : {}),
+            ...(row.inscription ? { inscription: row.inscription } : {}),
+            ...(Object.keys(keywords).length ? { keywords } : {}),
+        };
+    });
+}
+function buildUpgradeCardRows(rows, catalog) {
+    return (rows || []).map((row) => {
+        const card = catalog?.get?.(row.cardId) || {};
+        const after = upgradedCardFace(card);
+        const keywords = Object.fromEntries(PURGE_KEYWORD_KEYS.filter((k) => card[k] !== undefined && card[k] !== false).map((k) => [k, card[k]]));
+        const upKeywords = Object.fromEntries(PURGE_KEYWORD_KEYS.filter((k) => after[k] !== undefined && after[k] !== false).map((k) => [k, after[k]]));
+        return {
+            copyId: row.copyId,
+            cardId: row.cardId,
+            name: card.name || row.cardId,
+            type: card.type || '',
+            rarity: card.rarity || '',
+            cost: card.cost ?? '',
+            effects: card.effects || [],
+            upCost: after.cost ?? '',
+            upEffects: after.effects || [],
+            upKeywords,
+            ...(row.bonus ? { bonus: row.bonus } : {}),
+            ...(row.inscription ? { inscription: row.inscription } : {}),
+            ...(Object.keys(keywords).length ? { keywords } : {}),
+        };
+    });
+}
+
+// 规划一场生存胜利的完整翻牌奖励上下文（含 1A 单层明牌/废土物资缴获、2A 积分提档加分明细与每 5 胜删卡/升级）
+function buildSurvivalFlipContext({
+    combatId,
+    reportId = reportIdFor(String(combatId || '')),
+    tier = 'normal',
+    enemyTiers = ['normal'],
+    encounterTitle = '',
+    heroView = null,
+    heroName = '主角',
+    hpLost = 0,
+    turns = null,
+    highDanger = false,
+    seedKey = '',
+} = {}) {
+    if (!heroView || heroView.kind !== 'deck-character') return null;
+    const effectiveSeed = seedKey || String(combatId || 'surv-combat');
+    const planned = planRewardSlots({
+        combatId: String(combatId),
+        randomKey: effectiveSeed,
+        tier,
+        enemyTiers: Array.isArray(enemyTiers) && enemyTiers.length ? enemyTiers : [tier],
+        character: heroView,
+        inscribe: true,
+        candidates: true,
+    });
+    const offerRaw = {
+        combatId: String(combatId),
+        randomKey: effectiveSeed,
+        tier: planned.tier,
+        exp: planned.exp,
+        reveal: planned.links?.reveal || 0,
+        slots: materializeSlotGroup(planned.slots, `${effectiveSeed}|main`, heroView, encounterTitle),
+        reserve: materializeSlotGroup(planned.reserve, `${effectiveSeed}|reserve`, heroView, encounterTitle),
+        ...(planned.flipRelics?.length ? { flipRelics: planned.flipRelics } : {}),
+        ...(planned.traitBias ? { traitBias: planned.traitBias } : {}),
+        ...(planned.traitFlip ? { traitFlip: planned.traitFlip } : {}),
+        ...(planned.traitHeld?.length ? { traitHeld: planned.traitHeld } : {}),
+    };
+    const offer = settleRewardOffer(offerRaw, hpLost);
+    const resolvedTier = offer.tier || 'normal';
+    const pointsBreakdown = computeSurvivalBattlePoints({
+        tier: resolvedTier,
+        combatId: String(combatId),
+        hpLost,
+        turns,
+        highDanger,
+    });
+    const winPoints = pointsBreakdown.total;
+    const spoils = computeSurvivalVictorySpoils({ tier: resolvedTier, combatId: String(combatId) });
+    const currentPoints = (Number(heroView.points) || 0) + winPoints;
+    const survivalPricing = SURVIVAL_POINTS_ECONOMY.pricing;
+
+    // 每满 5 场普通胜利触发一次删卡（purge）与免费升级（upgrade）
+    const pChance = purgeChance(heroView, reportId, survivalPricing);
+    let purge = null;
+    if (pChance.reason !== 'combat-purge-not-due' && pChance.reason !== 'combat-purge-kind-mismatch') {
+        const short = pChance.available && currentPoints < pChance.cost;
+        const base = {
+            battle: pChance.battle,
+            cost: pChance.cost,
+            available: pChance.available && !short,
+            ...(short ? { reason: 'combat-points-insufficient' } : (pChance.reason ? { reason: pChance.reason } : {})),
+        };
+        purge = base.available ? { ...base, cards: buildPurgeCardRows(heroView.deckEntries, heroView.catalog) } : base;
+    }
+
+    const uChance = upgradeChance(heroView, reportId);
+    let upgrade = null;
+    if (uChance.reason !== 'combat-card-upgrade-not-due' && uChance.reason !== 'combat-card-upgrade-kind-mismatch') {
+        const base = {
+            battle: uChance.battle,
+            available: uChance.available,
+            ...(uChance.reason ? { reason: uChance.reason } : {}),
+        };
+        upgrade = base.available ? { ...base, cards: buildUpgradeCardRows(upgradableRows(heroView), heroView.catalog) } : base;
+    }
+
+    const victorySummary = {
+        exp: Math.max(10, Number(offer.exp) || 25),
+        pointsBreakdown,
+        spoils,
+    };
+
+    return {
+        combatId: String(combatId),
+        reportId,
+        offer,
+        winPoints,
+        pointsBreakdown,
+        spoils,
+        victorySummary,
+        rerollCost: survivalPricing.reroll,
+        points: currentPoints,
+        payer: true,
+        characterId: heroView.id,
+        character: heroView.name || heroName,
+        heroName: heroView.name || heroName,
+        hpLost,
+        purge,
+        upgrade,
+        freeReroll: false,
+    };
+}
+
+// 将本场生存胜利的经验/胜场、积分（含单卡分解换积分）、翻牌战利品、满 5 胜删卡与升级编码为标准零层 IGS ledger 条目
+function buildSurvivalCombatLedgerEntries({
+    flipContext,
+    loot = null,
+    purgeCard = null,
+    upgradeCard = null,
+    turnId = 'root',
+    now = Date.now(),
+} = {}) {
+    if (!flipContext || !flipContext.characterId) return [];
+    const { combatId, reportId, offer, characterId, winPoints, purge, upgrade } = flipContext;
+    const baseOcc = (hash32(`surv-occ|${combatId}|${reportId}`) % 9000) + 10;
+    const mkAnchor = (offset) => ({
+        turnId: String(turnId || 'root'),
+        tagHash: SURVIVAL_COMBAT_TAG_HASH,
+        occurrence: baseOcc + offset,
+    });
+    const safePrefix = String(reportId || combatId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32);
+    const entries = [];
+
+    // 1. 奖励单 offer
+    entries.push({
+        id: `soffer_${safePrefix}`,
+        type: 'offer',
+        character: characterId,
+        anchor: mkAnchor(1),
+        payload: offer,
+        createdAt: now,
+    });
+
+    // 2. 战斗胜利经验与胜场计数（累计满 5 场触发删卡与升级）
+    entries.push({
+        id: `sexp_${safePrefix}`,
+        type: 'exp',
+        character: characterId,
+        anchor: mkAnchor(2),
+        payload: {
+            amount: Math.max(10, Number(offer.exp) || 25),
+            reason: `战斗:${reportId}`,
+        },
+        createdAt: now + 1,
+    });
+
+    // 3. 战斗胜利积分（含 1A 单卡分解换取的积分，避免拆分成多条冲突或漏记）
+    const isCardDismantled = Boolean(loot?.slot?.kind === 'card' && loot?.pick === 'skip');
+    const dismantleGain = isCardDismantled
+        ? Math.max(0, Math.floor(Number(loot.slot.dismantlePoints) || cardDismantlePointsFor(loot.slot.rarity)))
+        : 0;
+    const totalPointsGain = Math.max(0, (Number(winPoints) || 0) + dismantleGain);
+    if (totalPointsGain > 0) {
+        entries.push({
+            id: `spts_${safePrefix}`,
+            type: 'battle-points',
+            character: characterId,
+            anchor: mkAnchor(3),
+            payload: {
+                amount: totalPointsGain,
+                tier: offer.tier || 'normal',
+                combatId: String(combatId),
+                reportId,
+            },
+            createdAt: now + 2,
+        });
+    }
+
+    // 4. 翻牌选中战利品（单卡收进卡组或分解 / 装备 / 遗物 / 刻印 / 统一道具 / 杂物）
+    if (loot && loot.slot) {
+        const reserved = loot.set === 'reserve';
+        const rerollUnitCost = Number.isFinite(Number(flipContext.rerollCost))
+            ? Number(flipContext.rerollCost)
+            : SURVIVAL_POINTS_ECONOMY.pricing.reroll;
+        const cost = reserved ? (flipContext.freeReroll ? 0 : rerollUnitCost) : 0;
+        entries.push({
+            id: `sloot_${safePrefix}`,
+            type: 'loot',
+            character: characterId,
+            anchor: mkAnchor(4),
+            payload: {
+                combatId,
+                reportId,
+                set: loot.set,
+                slot: loot.slot,
+                cost,
+                ...(loot.pick !== undefined ? { pick: loot.pick } : {}),
+                ...(loot.slot.kind === 'card' && loot.pick !== 'skip' ? { added: true } : {}),
+            },
+            createdAt: now + 3,
+        });
+    }
+
+    // 5. 每 5 胜免费/积分删卡（purge）
+    if (purgeCard && purge?.available) {
+        entries.push({
+            id: `spurge_${safePrefix}`,
+            type: 'purge',
+            character: characterId,
+            anchor: mkAnchor(5),
+            payload: {
+                copyId: purgeCard.copyId,
+                cost: Number(purge.cost) || 0,
+                battle: purge.battle,
+                reportId,
+                costVersion: PURGE_COST_VERSION,
+            },
+            createdAt: now + 4,
+        });
+    }
+
+    // 6. 每 5 胜免费升级（card-upgrade）
+    if (upgradeCard && upgrade?.available) {
+        entries.push({
+            id: `supg_${safePrefix}`,
+            type: 'card-upgrade',
+            character: characterId,
+            anchor: mkAnchor(6),
+            payload: {
+                copyId: upgradeCard.copyId,
+                cardId: upgradeCard.cardId,
+                battle: upgrade.battle,
+                reportId,
+            },
+            createdAt: now + 5,
+        });
+    }
+
+    return entries;
+}
+
+const PROLOGUE_SUPPLY_LABELS = Object.freeze({
+    food: '随身口粮',
+    water: '随身净水',
+    medicine: '随身急救药',
+    scrap: '随身废料',
+    wood: '随身木柴',
+    fuel: '随身燃料',
+});
+
+// 3A 主角随身背包投影（融合零层战斗账本装备/杂物/积分 + 统一战备袋 + 兵工厂永久锻造件 + 序章随身基础补给）
+function buildSurvivalHeroInventoryView(heroView, preview = null) {
+    if (!heroView || heroView.kind !== 'deck-character') return null;
+    const camp = preview?.camp || null;
+    const slots = heroView.gear?.slots || {};
+    const clonedSlots = {
+        weapon: slots.weapon ? { ...slots.weapon } : null,
+        armor: slots.armor ? { ...slots.armor } : null,
+        accessory: slots.accessory ? { ...slots.accessory } : null,
+        treasure: Array.isArray(slots.treasure) ? slots.treasure.map((g) => (g ? { ...g } : g)) : [],
+    };
+    const bagGear = (heroView.gear?.bag || []).map((g) => ({
+        ...g,
+        count: Number.isSafeInteger(g.count) ? g.count : 1,
+    }));
+
+    // 兵工厂永久锻造军械：只读常驻展示于主角装备背包，不可卸下/不可分解出售
+    const forgedRaw = Array.isArray(camp?.forgedGear) ? camp.forgedGear : [];
+    for (const fg of forgedRaw) {
+        const gid = typeof fg === 'string' ? fg : (fg?.gearId || fg?.id);
+        if (!gid) continue;
+        const recipe = ARMORY_FORGE_RECIPES.find((r) => r.id === gid) || null;
+        const name = (typeof fg === 'object' && fg?.name) || recipe?.name || gid;
+        const desc = recipe?.description || recipe?.shortTag || '兵工厂永久锻造精良军械，开战自动注入专属战技与属性加成。';
+        bagGear.push({
+            gearId: `forged_${gid}`,
+            name,
+            slot: (typeof fg === 'object' && fg?.slot) || recipe?.slot || 'weapon',
+            rarity: 'epic',
+            description: desc,
+            count: 1,
+            forged: true,
+            unsellable: true,
+        });
+    }
+
+    const unifiedItems = mergeUnifiedTacticalBag(camp?.tacticalBag || null, heroView.items || []).map((it) => ({
+        itemId: it.itemId,
+        name: it.name,
+        count: it.count,
+        ledgerCount: it.ledgerCount,
+        campCount: it.campCount,
+        effects: it.effects,
+        description: it.description,
+        sourceLabel: it.campCount > 0 && it.ledgerCount > 0
+            ? `战备袋（营地${it.campCount}+随身${it.ledgerCount}）`
+            : (it.campCount > 0 ? '营地战备袋' : '随身战备袋'),
+    }));
+
+    const soldIds = new Set(Array.isArray(preview?.diplomacy?.soldKeepsakeIds) ? preview.diplomacy.soldKeepsakeIds : []);
+    const collection = (heroView.collection || [])
+        .filter((k) => k && !soldIds.has(k.lootId || k.itemId))
+        .map((k) => ({
+            ...k,
+            itemId: k.itemId || k.lootId || '',
+            lootId: k.lootId || k.itemId || '',
+            count: Number.isSafeInteger(k.count) ? k.count : 1,
+        }));
+
+    // 序章未建营时兼管随身基础补给
+    const others = [];
+    if (camp && camp.established === false && camp.resources && typeof camp.resources === 'object') {
+        for (const [resId, label] of Object.entries(PROLOGUE_SUPPLY_LABELS)) {
+            const qty = Math.floor(Number(camp.resources[resId]) || 0);
+            if (qty > 0) {
+                others.push({
+                    itemId: `prologue_${resId}`,
+                    name: label,
+                    count: qty,
+                    status: '随身补给',
+                    description: '序章阶段随身携带的基础废土生存补给，建营后自动并入营地仓库。',
+                    unsellable: true,
+                });
+            }
+        }
+    }
+
+    return {
+        ok: true,
+        zeroLayer: true,
+        pointsLabel: '战斗积分',
+        gear: { slots: clonedSlots, bag: bagGear },
+        items: unifiedItems,
+        collection,
+        others,
+        points: Number(heroView.points) || 0,
+    };
+}
+
+__igsDefine(exports, "cardDismantlePointsFor", () => cardDismantlePointsFor);
+__igsDefine(exports, "computeSurvivalBattlePoints", () => computeSurvivalBattlePoints);
+__igsDefine(exports, "computeSurvivalVictorySpoils", () => computeSurvivalVictorySpoils);
+__igsDefine(exports, "buildPurgeCardRows", () => buildPurgeCardRows);
+__igsDefine(exports, "buildUpgradeCardRows", () => buildUpgradeCardRows);
+__igsDefine(exports, "buildSurvivalFlipContext", () => buildSurvivalFlipContext);
+__igsDefine(exports, "buildSurvivalCombatLedgerEntries", () => buildSurvivalCombatLedgerEntries);
+__igsDefine(exports, "buildSurvivalHeroInventoryView", () => buildSurvivalHeroInventoryView);
+});
+__igsRegister("src/combat/ledger.js", function(module, exports, require) {
+// 战斗成长账本（v0.39 战斗存储层，改写版）。
+// 账本是 append-only 的记录流：每条记录挂在某一楼某个 swipe 的某个标签上，
+// 有效状态 = 把仍然有效的记录按楼层顺序重放一遍（computeEffectiveState）。
+// 记录格式、记录 ID 规则、表结构与 v0.39 完全一致，已存数据可直接读回。
+//
+// 与 v0.39 的差别只有读取性能：
+//   - createCombatLedger 的快照读取与有效状态重放按「表版本号 + 导出数据引用 + 楼层集合签名 + 用户名 +
+//     来源过滤 + 背包版本 + 难度」记忆化，同一版本同一楼层集合只算一次，并发调用复用同一个 Promise；
+//   - 读表只解码账本用到的三种（档案、日志、属性），不解码数值日志。
+// 记忆化返回的对象在所有调用方之间共享，一律视为只读：调用方不得原地修改 read()/effectiveState() 的返回值。
+// 写入（append/useItem/setGear 等）会使表版本号变化，缓存自动作废。
+const { BASIC_CARDS, COMBAT_RULES, cardCopyLimit, difficultyRule, expProgress, signatureCardAt, signatureUnlockLevel, validateDeck } = require("src/combat/rules.js");
+const { hash32, hashString, randomInt } = require("src/combat/random.js");
+const { normalizeChallengeDomain } = require("src/combat/challenge-cards.js");
+const { ABILITY_KEYS, ABILITY_LABELS, ASI_POINTS, DEFAULT_REL_TIER, REL_TIERS, isAsiLevel, parseCombatInit, relOffset } = require("src/combat/abilities.js");
+const { computeAttributes, foldAttributes, INIT_EDIT_CHANGE } = require("src/scene/stats/attribute-profile.js");
+const { readAttributeRows } = require("src/scene/stats/attribute-store.js");
+const { BATTLE_GROWTH_MAX, GEAR_SLOTS, INIT_GEAR_TAG_HASH, buildCardCatalog, effectsDamage, gearIdFor, itemIdFor, ledgerEntryId, normalizeAttributeRecord, normalizeLedgerEntry, normalizeProfile, validateStarterDeck } = require("src/combat/schema.js");
+const { combatBodyText, extractGainDirectives, extractGrowthDirectives, extractLossDirectives, scanCombatTags, scanGainTags, scanLossTags } = require("src/scene/combat-directives.js");
+const { combatReportResult } = require("src/scene/combat-prompt.js");
+const { reportHpLostOf, reportIdFor, reportIdOf, reportWeakOf } = require("src/combat/report.js");
+const { parseChallengeReport } = require("src/combat/challenge-report.js");
+const { ASCEND_TIERS, CARD_DRAW_COST, DAILY_PURGE_EVERY, DAILY_UPGRADE_EVERY, PURGE_COST_VERSION, PURGE_EVERY, REBUILD_COST, RESPEC_COST, REROLL_COST, TRAIT_DRAW_COST, UPGRADE_EVERY, purgeCost, purgeCostFor, resolvePointsPricing, sellPrice } = require("src/combat/points.js");
+const { passiveAtTier } = require("src/combat/card-templates.js");
+const { CLASS_PASSIVE_VERSION, fixedClassPassive } = require("src/combat/class-passives.js");
+const { TRAIT_BASE_SLOTS, TRAIT_SLOT_COSTS, nextTraitSlot, traitFits, traitSwap } = require("src/combat/traits.js");
+const { HERO_BASE_ARCHETYPE, characterCombatStats, heroBaseStats, vitalsOf } = require("src/combat/vitals.js");
+const { scanStatLifeTags } = require("src/scene/stats/stat-directives.js");
+const { HURT_PCT } = require("src/scene/stats/stat-vocab.js");
+const { heroInventoryView } = require("src/combat/inventory-view.js");
+const { equippedGear, placeGear, removeGear, slotGearList } = require("src/combat/gear-slots.js");
+const { STOCK_TYPES, stockPlan } = require("src/combat/inventory-writes.js");
+const { INSCRIPTION_LABELS, inscribable } = require("src/combat/mechanics/inscription.js");
+const { IMPLANT_CARDS } = require("src/combat/mechanics/foe-heist.js");
+const { compatibleFixedClassPool, fixedCard, isFixedCardId } = require("src/combat/fixed-cards/index.js");
+const { isRelicPassive } = require("src/combat/relics/draw.js");
+const { heldOffCombat, offCombatModel, refsHeld, relicRefKey } = require("src/combat/relics/off-combat.js");
+const { allCleanOf, freeRerollOf, traitWinKey } = require("src/combat/trait-reward-bias.js");
+const { rewardCardMarks } = require("src/combat/reward-cards.js");
+const { isOriginRecord, mergeOriginRecords, originPointsOf } = require("src/stubs/origin.js");
+const { foldPointsRecords, isPointsRecord } = require("src/scene/points/points-log.js");
+const { POINTS_FLOOR_KEY } = require("src/scene/points/points-policy.js");
+// 正文里「我 / {{user}} / 主角」都指用户本人。
+const PROTAGONIST_ALIASES = Object.freeze(['我', '{{user}}', '主角']);
+
+// 各类记录挂的标签哈希（不对应正文里的标签，是账本自己写的记录）。
+const DECK_TAG_HASH = 'deck';
+const REWARD_TAG_HASH = 'reward';
+const CONSUME_TAG_HASH = 'consume';
+const WOUND_TAG_HASH = 'wound';
+// 规则 v5 G24 / G25：本场永久成长与击杀奖励，锚定战报用户楼，与 wound 一样不来自标签。
+const BATTLE_GROWTH_TAG_HASH = 'battle-growth';
+// 规则 v6 G5g：战斗胜利积分，锚定胜利战报楼，不来自标签。
+const BATTLE_POINTS_TAG_HASH = 'battle-points';
+// 敌人模板 M7 偷牌：被敌人带走的长期副本，锚定战报楼（胜、败、撤退都记），不来自标签。
+const CARD_LOST_TAG_HASH = 'card-lost';
+// 敌人模板 M7 永久寄生：被敌人植入的牌，锚定战报楼（胜、败、撤退都记），不来自标签。
+const CARD_IMPLANT_TAG_HASH = 'card-implant';
+const GEAR_TAG_HASH = 'gear';
+const SELL_TAG_HASH = 'sell';
+const REBUILD_TAG_HASH = 'rebuild';
+const RESPEC_TAG_HASH = 'respec';
+const ASCEND_TAG_HASH = 'ascend';
+const TRAIT_TAG_HASH = 'trait';
+const PANEL_TAG_HASH = 'panel';
+const USE_TAG_HASH = 'use';
+// 数值系统的自然回血（按楼/按天/跳过天数）：锚定楼层与 swipe，不需要正文标签。
+const NATURAL_HEAL_TAG_HASH = 'nat';
+const ALLOC_TAG_HASH = 'alloc';
+// 日常挑战圆满后的经验牌（旧记录兼容）：挂在战报楼上，战报是圆满才有效，不对应正文里的标签。
+const CHALLENGE_REWARD_TAG_HASH = 'challenge-reward';
+// 日常挑战领域固定牌库、领域独立胜场、三选一卡牌战利品、免费删卡与免费升级：锚定非亲密挑战战报楼。
+const DAILY_DECK_TAG_HASH = 'daily-deck';
+const DAILY_WIN_TAG_HASH = 'daily-win';
+const DAILY_LOOT_TAG_HASH = 'daily-loot';
+const DAILY_PURGE_TAG_HASH = 'daily-purge';
+const DAILY_UPGRADE_TAG_HASH = 'daily-upgrade';
+// 生存版零层本地战斗结算锚点（仅在 zeroLayer: true 生效，严格校验 turnId 在血统链中，分支回退自动失效）。
+const SURVIVAL_COMBAT_TAG_HASH = 'surv-combat';
+const DAILY_ENTRY_TYPES = new Set(['daily-deck', 'daily-win', 'daily-loot', 'daily-purge', 'daily-upgrade']);
+
+// 不依赖正文标签的记录类型：只要楼层和 swipe 对得上就有效。
+const FLOOR_ONLY_TYPES = new Set(['deck', 'reward', 'consume', 'offer', 'sell', 'rebuild', 'respec', 'ascend', 'trait', 'trait-pick', 'trait-slot', 'relic-inscribe', 'card-draw', 'card-flip', 'card-pick', 'wound', 'battle-growth', 'battle-points', 'card-lost', 'card-implant', ...DAILY_ENTRY_TYPES]);
+// 不参与重放的记录类型（档案另走索引，撤销只用来标记其他记录）。
+const NON_REPLAY_TYPES = new Set(['profile', 'revoke']);
+// 有独立卡组的角色档案与只有技能的角色档案。
+const ROSTER_KINDS = new Set(['deck-character', 'skill-character']);
+
+const messageText = (floor) => String(floor?.mes ?? floor?.text ?? '');
+const swipeOf = (floor) => (Number.isInteger(floor?.swipe_id) ? floor.swipe_id : 0);
+const isObject = (value) => !!value && typeof value === 'object';
+
+// 同一楼内各类记录的重放顺序（数字小的先）。
+const TYPE_ORDER = Object.freeze({
+    exp: 0, class: 1, learn: 2, upgrade: 3, loot: 4, reward: 5, deck: 6, equip: 7, unequip: 8, item: 9, consume: 10, lose: 10.5,
+    offer: 11, sell: 12, rebuild: 13, respec: 14, ascend: 15, trait: 16, 'trait-pick': 17, 'trait-slot': 18, 'relic-inscribe': 18.05,
+    'card-draw': 18.1, 'card-flip': 18.15, 'card-pick': 18.2, 'battle-growth': 18.5, 'battle-points': 18.55, inscribe: 18.6, 'card-upgrade': 18.65, 'card-lost': 18.68, 'card-implant': 18.69, purge: 18.7, forget: 18.72, wound: 19, hurt: 19,
+    'daily-deck': 19.1, 'daily-win': 19.2, 'daily-loot': 19.3, 'daily-purge': 19.4, 'daily-upgrade': 19.5, heal: 19.6,
+});
+// 面板操作（卖出、改建、转职等）挂的标签，同一楼内排在所有正文记录之后。
+const PANEL_TAG_HASHES = new Set([GEAR_TAG_HASH, SELL_TAG_HASH, REBUILD_TAG_HASH, RESPEC_TAG_HASH, ASCEND_TAG_HASH, TRAIT_TAG_HASH, PANEL_TAG_HASH, USE_TAG_HASH]);
+// 生存版单场战后写入同一 turnId + surv-combat 锚点的成组记录：整体排在普通记录之后、面板操作（20）之前，
+// 组内固定按 offer -> exp -> battle-points -> loot -> purge -> card-upgrade 顺序重放，避免 loot 早于 offer 导致 combat-loot-offer-missing。
+const SURVIVAL_COMBAT_RANK = 19.8;
+const SURVIVAL_SUB_RANK = Object.freeze({
+    offer: 0, exp: 1, 'battle-points': 2, loot: 3, purge: 4, 'card-upgrade': 5,
+});
+const isSurvivalCombatEntry = (entry) => entry?.anchor?.tagHash === SURVIVAL_COMBAT_TAG_HASH;
+const survivalBattleKey = (entry) => {
+    if (!isSurvivalCombatEntry(entry)) return '';
+    const p = entry.payload || {};
+    if (typeof p.reportId === 'string' && p.reportId) return p.reportId;
+    if (entry.type === 'offer' && p.combatId) return reportIdFor(p.combatId);
+    if (entry.type === 'exp' && typeof p.reason === 'string' && p.reason.startsWith('战斗:')) return p.reason.slice(3);
+    return '';
+};
+const survivalSubRank = (entry) => (SURVIVAL_SUB_RANK[entry.type] ?? (TYPE_ORDER[entry.type] ?? 99));
+const typeRank = (entry) => (
+    PANEL_TAG_HASHES.has(entry.anchor?.tagHash)
+        ? 20
+        : (isSurvivalCombatEntry(entry) ? SURVIVAL_COMBAT_RANK : TYPE_ORDER[entry.type])
+);
+const replayRank = (entry) => entry.type === 'offer' && entry.payload.afterPanel !== undefined ? 20 : typeRank(entry);
+const replayOrder = (entry) => entry.type === 'offer' && entry.payload.afterPanel !== undefined ? entry.payload.afterPanel - 0.5 : entry.anchor.occurrence;
+
+const anchorMatchesFloor = (anchor, messageId, swipeId, turnId = null) => (
+    typeof turnId === 'string' && turnId
+        ? anchor?.turnId === turnId
+        : (anchor?.messageId === messageId && anchor?.swipeId === swipeId)
+);
+
+// 同一楼同一 swipe（或零层同一 turnId）上，某角色已有多少条面板记录（新面板记录的 occurrence 取这个数）。
+const countPanelEntries = (snapshot, character, messageId, swipeId, turnId = null) => snapshot.entries
+    .filter((entry) => PANEL_TAG_HASHES.has(entry.anchor?.tagHash) && entry.character === character
+        && anchorMatchesFloor(entry.anchor, messageId, swipeId, turnId)).length;
+
+// 会改变职业/卡池的面板操作。同一楼发生过时，后续的卡组整理改挂 panel 标签以保持顺序。
+const TIER_CHANGE_TYPES = new Set(['rebuild', 'respec', 'ascend']);
+const hasTierChange = (snapshot, character, messageId, swipeId, turnId = null) => snapshot.entries
+    .some((entry) => TIER_CHANGE_TYPES.has(entry.type) && entry.character === character
+        && anchorMatchesFloor(entry.anchor, messageId, swipeId, turnId));
+
+// 重放顺序：楼层 -> 类型 -> 同标签出现序号 -> 记录 ID。
+const compareEntries = (a, b) => a.anchor.messageId - b.anchor.messageId
+    || replayRank(a) - replayRank(b)
+    || replayOrder(a) - replayOrder(b)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+// 角色名 -> 稳定的角色键（档案里没有该角色时用它当 ID）。
+const nameKey = (name) => `nm-${hashString(String(name || '').trim().toLowerCase())}`;
+
+const pushDiagnostic = (diagnostics, code, entry, extra = {}) => diagnostics.push({ code, id: entry.id, character: entry.character, ...extra });
+
+// 零层战斗奖励草稿可见性白名单：只允许当前作用域已确认的战斗奖励/删卡/升级/刻印草稿合并到视图，权威账本默认不含 pending。
+const ZERO_LAYER_PENDING_REWARD_TYPES = new Set([
+    'offer', 'exp', 'battle-points', 'loot', 'purge', 'card-upgrade', 'upgrade', 'inscribe', 'relic-inscribe',
+]);
+
+// ---------------------------------------------------------------------------
+// 快照整理：把表读取结果（档案/日志/属性的已解码记录）校验、去重成账本快照。
+// ---------------------------------------------------------------------------
+function normalizeSnapshot(read, options = {}) {
+    if (!read || read.ok !== true) {
+        return { ok: false, reason: read?.reason || 'combat-ledger-read-failed', ...(read?.detail ? { detail: read.detail } : {}) };
+    }
+    if (Array.isArray(read.missing) && read.missing.length) return { ok: false, reason: 'combat-table-missing', missing: read.missing };
+    const zeroLayer = options?.zeroLayer === true || read.zeroLayer === true;
+    const includePendingRewards = zeroLayer && options?.includePendingRewards === true;
+    const diagnostics = [...(read.diagnostics || [])];
+    // 档案：同一 ID 取版本号最大的一条；零层模式下标记为 pending 的本地草稿结算时不计入。
+    const profiles = new Map();
+    for (const row of read.profile || []) {
+        if (zeroLayer && row?.pending === true) continue;
+        const parsed = normalizeProfile(row?.definition, { stored: true });
+        if (!parsed.ok || parsed.value.id !== row.id) {
+            diagnostics.push({ code: 'combat-profile-invalid', id: row?.id ?? null, errors: (parsed.errors || []).slice(0, 5) });
+            continue;
+        }
+        const version = Number.isInteger(row.version) ? row.version : 0;
+        const current = profiles.get(row.id);
+        if (!current || version > current.version) profiles.set(row.id, { version, createdAt: Number(row.createdAt) || 0, profile: parsed.value });
+    }
+    // 日志：校验格式，同一 ID 只留第一条；零层模式下默认跳过 pending 草稿并启用 turnId 锚点校验；
+    // 仅当调用方显式请求 includePendingRewards: true 时，才将当前作用域 pending 战斗奖励/删卡/升级/刻印合并进视图，已发布 ID 优先去重。
+    const entries = [];
+    const ids = new Set();
+    const pendingEntryIds = includePendingRewards ? new Set() : null;
+    const pendingCandidateRows = [];
+    for (const row of read.ledger || []) {
+        if (zeroLayer && row?.pending === true) {
+            if (includePendingRewards && ZERO_LAYER_PENDING_REWARD_TYPES.has(row.type)) {
+                pendingCandidateRows.push(row);
+            }
+            continue;
+        }
+        if (isOriginRecord(row) || isPointsRecord(row)) continue;
+        const cleanRow = zeroLayer && row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'pending')
+            ? (({ pending: _p, ...rest }) => rest)(row)
+            : row;
+        const parsed = normalizeLedgerEntry(cleanRow, zeroLayer ? { stored: true, zeroLayer: true } : { stored: true });
+        if (!parsed.ok) {
+            diagnostics.push({ code: 'combat-entry-invalid', id: row?.id ?? null, errors: parsed.errors.slice(0, 5) });
+            continue;
+        }
+        if (!ids.has(parsed.value.id)) { ids.add(parsed.value.id); entries.push(parsed.value); }
+    }
+    if (includePendingRewards && pendingCandidateRows.length > 0) {
+        for (const row of pendingCandidateRows) {
+            if (isOriginRecord(row) || isPointsRecord(row)) continue;
+            const cleanRow = row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'pending')
+                ? (({ pending: _p, ...rest }) => rest)(row)
+                : row;
+            const parsed = normalizeLedgerEntry(cleanRow, { stored: true, zeroLayer: true });
+            if (!parsed.ok) continue;
+            if (!ids.has(parsed.value.id)) {
+                ids.add(parsed.value.id);
+                entries.push(parsed.value);
+                pendingEntryIds.add(parsed.value.id);
+            }
+        }
+    }
+    // 属性：表缺失（optional）时标 missing，不影响其余部分
+    const attributeTable = Array.isArray(read.attribute) ? 'ok' : 'missing';
+    const checked = attributeTable === 'ok'
+        ? readAttributeRows(read, undefined, [], zeroLayer ? { zeroLayer: true } : undefined)
+        : { ok: true, rows: [] };
+    if (!checked.ok) return checked;
+    const attributes = checked.rows;
+    const attributeIds = new Set(attributes.map(row => row.id));
+    // 日志里的 profile 记录只在档案表没有该角色时兜底
+    for (const entry of entries) {
+        if (entry.type === 'profile' && !profiles.has(entry.character)) {
+            profiles.set(entry.character, { version: -1, createdAt: entry.createdAt, profile: entry.payload });
+        }
+    }
+    const origin = diagnostics.some((item) => item.kind === 'ledger' && String(item.key || '').startsWith('or|'))
+        ? { ok: false, reason: 'origin-database-invalid' }
+        : mergeOriginRecords(read.ledger || []);
+    const points = diagnostics.some(item => item.kind === 'ledger' && String(item.key || '').startsWith('pt|'))
+        ? { ok: false, reason: 'points-log-incomplete' }
+        : { ok: true, rows: (read.ledger || []).filter(isPointsRecord) };
+    return {
+        ok: true, profiles, entries, ids, attributes, attributeIds, attributeTable, diagnostics, origin, points,
+        sheetBases: read.sheetBases, baseDrops: read.baseDrops,
+        ...(zeroLayer ? { zeroLayer: true } : {}),
+        ...(pendingEntryIds && pendingEntryIds.size > 0 ? { pendingEntryIds } : {}),
+    };
+}
+
+// ---------------------------------------------------------------------------
+// 档案索引：职业、角色、敌人、名字解析。
+// ---------------------------------------------------------------------------
+function indexProfiles(profiles, diagnostics = []) {
+    const classes = new Map();       // 职业 ID -> 职业档案
+    const classByName = new Map();   // 职业名 -> 职业档案（重名只留先创建的）
+    const classAlias = new Map();    // 被合并的职业 ID -> 保留下来的职业 ID
+    const characters = new Map();    // 角色 ID -> 角色档案
+    const enemies = new Map();
+    const byName = new Map();        // 名字/别名 -> 角色 ID
+    const byNameKey = new Map();     // nameKey(名字/别名) -> 角色 ID
+    const superseded = new Map();    // 被取代的技能角色 ID -> 取代它的卡组角色 ID
+    const rosterCandidates = [];
+    const ordered = [...profiles.values()].sort((a, b) => a.createdAt - b.createdAt || (a.profile.id < b.profile.id ? -1 : 1));
+    for (const { profile } of ordered) {
+        if (profile.kind === 'class') {
+            const kept = classByName.get(profile.className);
+            if (kept) {
+                classAlias.set(profile.id, kept.id);
+                diagnostics.push({ code: 'combat-class-duplicate', id: profile.id, className: profile.className, kept: kept.id });
+                continue;
+            }
+            classByName.set(profile.className, profile);
+            classes.set(profile.id, profile);
+        } else if (ROSTER_KINDS.has(profile.kind)) {
+            rosterCandidates.push(profile);
+        } else if (profile.kind === 'enemy') {
+            enemies.set(profile.id, profile);
+        }
+    }
+    // 卡组角色先登记，技能角色后登记：同名技能角色被卡组角色取代
+    const roster = [...rosterCandidates.filter((profile) => profile.kind === 'deck-character'), ...rosterCandidates.filter((profile) => profile.kind !== 'deck-character')];
+    for (const profile of roster) {
+        const names = [profile.name, ...(profile.aliases || [])];
+        const sameNameId = profile.kind === 'skill-character' ? byName.get(profile.name) : undefined;
+        if (sameNameId !== undefined && characters.get(sameNameId)?.kind === 'deck-character') {
+            superseded.set(profile.id, sameNameId);
+            diagnostics.push({ code: 'combat-profile-superseded', id: profile.id, name: profile.name, kept: sameNameId });
+            for (const name of names) {
+                if (!byNameKey.has(nameKey(name))) byNameKey.set(nameKey(name), sameNameId);
+                if (!byName.has(name)) byName.set(name, sameNameId);
+            }
+            continue;
+        }
+        characters.set(profile.id, profile);
+        for (const name of names) {
+            if (!byNameKey.has(nameKey(name))) byNameKey.set(nameKey(name), profile.id);
+            const holder = byName.get(name);
+            if (holder === undefined) byName.set(name, profile.id);
+            else if (holder !== profile.id) diagnostics.push({ code: 'combat-name-duplicate', name, id: profile.id, kept: holder });
+        }
+    }
+    return { classes, classByName, classAlias, characters, enemies, byName, byNameKey, superseded };
+}
+function resolveClass(index, classRef) {
+    return index.classes.get(classRef) || index.classes.get(index.classAlias.get(classRef)) || null;
+}
+
+// 「我 / {{user}} / 主角」换成用户名，其余原样去空白。
+function canonicalName(name, userName) {
+    const text = String(name || '').trim();
+    return userName && PROTAGONIST_ALIASES.includes(text) ? userName : text;
+}
+function resolveCharacterId(index, name, userName = '') {
+    return index.byName.get(canonicalName(name, userName)) ?? null;
+}
+
+// 角色键：档案里有就用档案 ID，没有就用名字哈希。
+function characterKeyFor(index, name, userName = '') {
+    return resolveCharacterId(index, name, userName) ?? nameKey(canonicalName(name, userName));
+}
+
+// 某条正文标签可能对应的全部记录 ID（含被取代的旧技能角色 ID、名字哈希与主角切换人设名后的历史键），用于判断是否已写过。
+function candidateEntryIds(index, kind, name, userName, anchor) {
+    const primary = characterKeyFor(index, name, userName);
+    const keys = new Set([primary, nameKey(canonicalName(name, userName))]);
+    for (const [oldId, keptId] of index.superseded || []) if (keptId === primary) keys.add(oldId);
+    if (index.heroKeys?.size && ((index.heroId && primary === index.heroId) || index.heroKeys.has(primary))) {
+        for (const heroKey of index.heroKeys) keys.add(heroKey);
+    }
+    return [...keys].map((key) => ledgerEntryId(kind, key, anchor));
+}
+
+// 聊天历史中出现过的所有用户楼人设名（去重、排除泛指别名）。
+function historicalUserNames(chat) {
+    const names = [];
+    const seen = new Set();
+    for (const floor of Array.isArray(chat) ? chat : []) {
+        if (!isObject(floor) || floor.is_user !== true) continue;
+        const name = String(floor.name || '').trim();
+        if (!name || seen.has(name) || PROTAGONIST_ALIASES.includes(name)) continue;
+        seen.add(name);
+        names.push(name);
+    }
+    return names;
+}
+
+// 属性表里已有 hero-base 记录的角色键（按创建时间升序去重）。hero-base 只属于主角，NPC 用 npc-base。
+function heroBaseKeys(attributes) {
+    const keys = [];
+    const seen = new Set();
+    const bases = (Array.isArray(attributes) ? attributes : [])
+        .filter((row) => row?.type === 'hero-base' && typeof row.character === 'string' && row.character)
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const row of bases) {
+        if (seen.has(row.character)) continue;
+        seen.add(row.character);
+        keys.push(row.character);
+    }
+    return keys;
+}
+
+// 兼容中途切换人设名（ctx.name1 变更）：
+// 当当前用户名在档案里找不到直接匹配时，按已有 hero-base 或聊天历史用户楼人设名识别原主角卡组档案，
+// 并把当前用户名、历史人设名与 hero-base 键统一绑定到同一主角身份，避免分裂出第二个主角或重复待整理项。
+function bindProtagonistAliases(index, userName, { chat, attributes } = {}) {
+    const current = String(userName || '').trim();
+    const pastNames = historicalUserNames(chat);
+    const baseKeys = heroBaseKeys(attributes);
+    let heroId = current ? resolveCharacterId(index, current, current) : null;
+    if (!heroId) {
+        for (const key of baseKeys) {
+            const id = canonicalCharacterId(index, key);
+            if (id && index.characters.get(id)?.kind === 'deck-character') {
+                heroId = id;
+                break;
+            }
+        }
+    }
+    if (!heroId) {
+        for (let at = pastNames.length - 1; at >= 0; at -= 1) {
+            const id = index.byName.get(pastNames[at]);
+            if (id && index.characters.get(id)?.kind === 'deck-character') {
+                heroId = id;
+                break;
+            }
+        }
+    }
+    const heroKeys = new Set();
+    const heroAttrAliases = new Set();
+    const bindAliasName = (name) => {
+        if (!name) return;
+        const holder = index.byName.get(name);
+        if (holder && holder !== heroId) return;
+        const key = nameKey(name);
+        const keyHolder = index.byNameKey.get(key);
+        if (keyHolder && keyHolder !== heroId) return;
+        heroKeys.add(key);
+        if (heroId) {
+            if (!index.byName.has(name)) index.byName.set(name, heroId);
+            if (!index.byNameKey.has(key)) index.byNameKey.set(key, heroId);
+        } else {
+            heroAttrAliases.add(key);
+        }
+    };
+    if (heroId) {
+        heroKeys.add(heroId);
+        const heroProfile = index.characters.get(heroId);
+        if (heroProfile) {
+            for (const name of [heroProfile.name, ...(heroProfile.aliases || [])]) heroKeys.add(nameKey(name));
+        }
+    }
+    bindAliasName(current);
+    for (const pastName of pastNames) bindAliasName(pastName);
+    for (const baseKey of baseKeys) {
+        const holder = canonicalCharacterId(index, baseKey);
+        if (holder && holder !== heroId) continue;
+        heroKeys.add(baseKey);
+        if (heroId) {
+            if (!index.byNameKey.has(baseKey)) index.byNameKey.set(baseKey, heroId);
+        } else {
+            heroAttrAliases.add(baseKey);
+        }
+    }
+    index.heroId = heroId;
+    index.heroKeys = heroKeys;
+    index.heroAttrKey = heroId || (current ? nameKey(current) : (baseKeys[0] || null));
+    index.heroAttrAliases = heroAttrAliases;
+    return heroId;
+}
+
+// ---------------------------------------------------------------------------
+// 楼层扫描与记录有效性。
+// ---------------------------------------------------------------------------
+
+// 返回 (楼号) -> 该楼扫描结果 的函数，结果按楼号缓存；楼不存在返回 null。
+function createFloorScanner(chat, sourceFilter) {
+    const cache = new Map();
+    return (messageId) => {
+        if (cache.has(messageId)) return cache.get(messageId);
+        const floor = chat[messageId];
+        let scan = null;
+        if (isObject(floor)) {
+            const text = messageText(floor);
+            const isUser = floor.is_user === true;
+            const parsedReport = isUser ? combatReportResult(text) : null;
+            // 规则 v6 G3d：战报块带 weak="1" 为弱敌战，不计胜场、不给删卡。
+            const hpLost = reportHpLostOf(text);
+            const report = parsedReport ? { ...parsedReport, reportId: reportIdOf(text), ...(reportWeakOf(text) ? { weak: true } : {}), ...(hpLost === null ? {} : { hpLost }), ...(allCleanOf(text) ? { allClean: true } : {}) } : null;
+            const challenge = isUser && !report ? parseChallengeReport(text) : null;
+            const body = isUser ? text : combatBodyText(text, { sourceFilter });
+            // 用户楼只有战报才有标签；AI 楼的标签 + 受伤等生活标签
+            const tags = isUser && !report ? [] : [...scanCombatTags(body), ...(isUser ? [] : [...scanGainTags(body), ...scanLossTags(body)])];
+            const lifeTags = isUser ? [] : scanStatLifeTags(text);
+            scan = {
+                swipeId: swipeOf(floor),
+                keys: new Set([...tags, ...lifeTags].map((tag) => `${tag.tagHash}#${tag.occurrence}`)),
+                report,
+                challenge,
+            };
+        }
+        cache.set(messageId, scan);
+        return scan;
+    };
+}
+
+// 零层模式专用血统回合扫描器：只在显式 zeroLayer: true 门控下启用。
+// 按血统上每个逻辑回合的 turnId 索引该回合的 body 标签与 input 战报（含 <surv-turn> 里的 combat-report op）。
+function parseLogicalCombatReportOp(inputText) {
+    const raw = String(inputText || '');
+    const m = /<surv-turn\b[^>]*>([\s\S]*?)<\/surv-turn\s*>/i.exec(raw);
+    if (!m) return null;
+    try {
+        const parsed = JSON.parse(m[1]);
+        const op = Array.isArray(parsed?.ops) ? parsed.ops.find((item) => item && item.op === 'combat-report') : null;
+        if (!op) return null;
+        const result = op.outcome === 'victory' ? 'win' : op.outcome === 'defeat' ? 'lose' : 'escape';
+        return { result, reportId: String(op.reportId || ''), combatId: String(op.combatId || '') };
+    } catch {
+        return null;
+    }
+}
+
+function createLogicalTurnScanner(chat, sourceFilter) {
+    const byTurnId = new Map();
+    const list = Array.isArray(chat) ? chat : [];
+    let fallbackOrdinal = 0;
+
+    for (const item of list) {
+        if (!isObject(item) || typeof item.turnId !== 'string' || !item.turnId.trim()) continue;
+        const turnId = item.turnId;
+        let bucket = byTurnId.get(turnId);
+        if (!bucket) {
+            fallbackOrdinal += 1;
+            const ordinal = Number.isInteger(item.ordinal) && item.ordinal >= 1 ? item.ordinal : fallbackOrdinal;
+            bucket = { turnId, ordinal, input: '', body: '' };
+            byTurnId.set(turnId, bucket);
+        }
+        if (typeof item.input === 'string' && item.input) bucket.input = item.input;
+        if (typeof item.body === 'string' && item.body) bucket.body = item.body;
+        if (item.is_user === true && !bucket.input) bucket.input = messageText(item);
+        if (item.is_user !== true && !bucket.body) bucket.body = messageText(item);
+    }
+
+    const cache = new Map();
+    return (turnId) => {
+        if (typeof turnId !== 'string' || !turnId) return null;
+        if (cache.has(turnId)) return cache.get(turnId);
+        const bucket = byTurnId.get(turnId);
+        if (!bucket) { cache.set(turnId, null); return null; }
+        const bodyRaw = bucket.body || '';
+        const inputRaw = bucket.input || '';
+        const parsedReport = combatReportResult(inputRaw);
+        const hpLost = reportHpLostOf(inputRaw);
+        const report = parsedReport
+            ? { ...parsedReport, reportId: reportIdOf(inputRaw), ...(reportWeakOf(inputRaw) ? { weak: true } : {}), ...(hpLost === null ? {} : { hpLost }), ...(allCleanOf(inputRaw) ? { allClean: true } : {}) }
+            : parseLogicalCombatReportOp(inputRaw);
+        const challenge = !report ? parseChallengeReport(inputRaw) : null;
+        const bodyText = combatBodyText(bodyRaw, { sourceFilter });
+        const tags = [
+            ...scanCombatTags(bodyText),
+            ...scanGainTags(bodyText),
+            ...scanLossTags(bodyText),
+            ...(report ? scanCombatTags(inputRaw) : []),
+        ];
+        const lifeTags = scanStatLifeTags(bodyRaw);
+        const scan = {
+            turnId: bucket.turnId,
+            ordinal: bucket.ordinal,
+            swipeId: 0,
+            keys: new Set([...tags, ...lifeTags].map((tag) => `${tag.tagHash}#${tag.occurrence}`)),
+            report,
+            challenge,
+        };
+        cache.set(turnId, scan);
+        return scan;
+    };
+}
+
+// 记录失效的原因；有效返回 null。
+function inactiveReason(entry, scanFloor, { zeroLayer = false } = {}) {
+    const { anchor } = entry;
+    const isZeroAnchor = zeroLayer && anchor && typeof anchor.turnId === 'string' && anchor.turnId.length > 0;
+    const floor = isZeroAnchor ? scanFloor(anchor.turnId) : scanFloor(anchor.messageId);
+    if (!floor) return isZeroAnchor ? 'turn-not-in-lineage' : 'message-missing';
+    if (!isZeroAnchor && floor.swipeId !== anchor.swipeId) return 'swipe-changed';
+    if (isZeroAnchor && anchor.tagHash === SURVIVAL_COMBAT_TAG_HASH) return null;
+    const challengeReward = entry.type === 'learn' && anchor.tagHash === CHALLENGE_REWARD_TAG_HASH;
+    const levelUpgrade = entry.type === 'card-upgrade' && entry.payload.level !== undefined;
+    const panelForget = entry.type === 'forget' && entry.payload.source === 'panel' && anchor.tagHash === PANEL_TAG_HASH;
+    const needsTag = !(FLOOR_ONLY_TYPES.has(entry.type) || challengeReward || levelUpgrade || panelForget
+        || ((entry.type === 'equip' || entry.type === 'unequip') && anchor.tagHash === GEAR_TAG_HASH)
+        || (entry.type === 'equip' && anchor.tagHash === INIT_GEAR_TAG_HASH)
+        || (entry.type === 'heal' && (anchor.tagHash === USE_TAG_HASH || anchor.tagHash === NATURAL_HEAL_TAG_HASH)));
+    if (needsTag && !floor.keys.has(`${anchor.tagHash}#${anchor.occurrence}`)) return 'tag-missing';
+    if (challengeReward && floor.challenge?.outcome !== '圆满') return 'challenge-reward-invalid';
+    if (entry.type === 'exp' && floor.report?.result === 'lose') return 'defeat-no-exp';
+    if (entry.type === 'loot' && (floor.report?.result !== 'win' || floor.report.reportId !== entry.payload.reportId)) return 'loot-report-invalid';
+    // 规则 v6 删卡：只认胜利战报楼里本场战报的删卡标签。
+    if (entry.type === 'purge' && (floor.report?.result !== 'win' || floor.report.reportId !== entry.payload.reportId)) return 'purge-report-invalid';
+    if (entry.type === 'purge' && floor.report.weak === true) return 'purge-weak-report';
+    // 规则 v6 G3c 升级机会：同删卡，只认胜利战报楼里本场普通战斗战报的升级标签。
+    if (entry.type === 'card-upgrade' && !levelUpgrade && (floor.report?.result !== 'win' || floor.report.reportId !== entry.payload.reportId)) return 'card-upgrade-report-invalid';
+    if (entry.type === 'card-upgrade' && !levelUpgrade && floor.report.weak === true) return 'card-upgrade-weak-report';
+    if (entry.type === 'wound' && floor.report?.reportId !== entry.payload.reportId) return 'wound-report-invalid';
+    if (entry.type === 'battle-growth' && floor.report?.reportId !== entry.payload.reportId) return 'battle-growth-report-invalid';
+    // 敌人模板 M7 偷牌：只认本场战报楼。
+    if (entry.type === 'card-lost' && floor.report?.reportId !== entry.payload.reportId) return 'card-lost-report-invalid';
+    // 敌人模板 M7 永久寄生：只认本场战报楼。
+    if (entry.type === 'card-implant' && floor.report?.reportId !== entry.payload.reportId) return 'card-implant-report-invalid';
+    // 规则 v6 G5g：胜利积分只认胜利战报楼里本场战报。
+    if (entry.type === 'battle-points' && (floor.report?.result !== 'win' || floor.report.reportId !== entry.payload.reportId)) return 'battle-points-report-invalid';
+    // 规则 v6 G3d：积分记录的弱敌战标记须与战报一致（防止弱敌战按全额领分）。
+    if (entry.type === 'battle-points' && (entry.payload.weak === true) !== (floor.report.weak === true)) return 'battle-points-weak-mismatch';
+    // 日常挑战领域固定牌库 / 胜场 / 三选一卡牌战利品 / 删卡 / 免费升级：只认非亲密挑战战报楼。
+    if (DAILY_ENTRY_TYPES.has(entry.type)) {
+        if (!floor.challenge || floor.challenge.ending || floor.challenge.reportId !== entry.payload.reportId) return 'daily-report-invalid';
+        if (entry.type !== 'daily-deck' && floor.challenge.result !== 'win') return 'daily-not-victory';
+    }
+    return null;
+}
+
+// 档案 ID / 名字哈希 / 被取代的旧 ID 统一成当前有效的角色 ID，找不到返回 null。
+function canonicalCharacterId(index, id) {
+    if (index.characters.has(id)) return id;
+    if (index.superseded?.has(id)) return index.superseded.get(id);
+    return index.byNameKey.get(id) ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// 撤销与库存记录 ID。
+// ---------------------------------------------------------------------------
+const RETRY_SUFFIX = /\|r\d+$/;
+const revokedTargets = (snapshot) => new Set(snapshot.entries.filter((entry) => entry.type === 'revoke').map((entry) => entry.payload.targetEntryId));
+
+// 未被撤销的记录的「基础 ID」（去掉重试后缀），用来判断某条正文标签是否已写过。
+function activeBaseIds(snapshot) {
+    const revoked = revokedTargets(snapshot);
+    return new Set(snapshot.entries.filter((entry) => !revoked.has(entry.id)).map((entry) => entry.id.replace(RETRY_SUFFIX, '')));
+}
+
+// 库存类记录写失败被撤销后可以重写：ID 加 |r1、|r2…后缀，最多重试 50 次。
+// 返回 { id }（可写）、{ present }（已有一条有效的）或 { error }。
+function stockEntryId(snapshot, baseId) {
+    const revoked = revokedTargets(snapshot);
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+        const id = attempt ? `${baseId}|r${attempt}` : baseId;
+        if (!snapshot.ids.has(id)) return { id };
+        if (!revoked.has(id)) return { present: id };
+    }
+    return { error: 'combat-stock-retry-exhausted' };
+}
+
+// ---------------------------------------------------------------------------
+// 角色状态与记录重放。
+// ---------------------------------------------------------------------------
+
+// 单张副本（规则 v5 P5a）：每张持有的牌一个副本，copies 为副本 ID → { cardId, upgraded, growth: { damage, block }, inscription }（刻印见 P5b，未刻为 null），
+// deckCopies 与 deck 平行，记卡组放的是哪几张。旧记录按 cardId 记的升级张数留在 legacyUpgraded（视图按卡组顺序分给未显式升级的同名副本），
+// 按 cardId 记的永久成长留在 battleGrowth.cards（同名副本共享）。owned / upgraded 由 syncOwned 从副本推导，既有校验与视图沿用。
+const newCopy = (cardId) => ({ cardId, upgraded: false, growth: { damage: 0, block: 0 }, inscription: null });
+const hasMark = (copy) => copy.upgraded || copy.growth.damage > 0 || copy.growth.block > 0 || Boolean(copy.inscription);
+function mintCopy(state, cardId, source) {
+    const base = String(source).slice(0, 180);
+    let n = 0;
+    while (state.copies.has(`${base}:${n}`)) n += 1;
+    const copyId = `${base}:${n}`;
+    state.copies.set(copyId, newCopy(cardId));
+    return copyId;
+}
+function syncOwned(state) {
+    const owned = new Map();
+    const explicit = new Map();
+    for (const copy of state.copies.values()) {
+        owned.set(copy.cardId, (owned.get(copy.cardId) || 0) + 1);
+        if (copy.upgraded) explicit.set(copy.cardId, (explicit.get(copy.cardId) || 0) + 1);
+    }
+    const upgraded = new Map();
+    for (const [cardId, count] of owned) {
+        const n = Math.min(count, (explicit.get(cardId) || 0) + (state.legacyUpgraded.get(cardId) || 0));
+        if (n > 0) upgraded.set(cardId, n);
+    }
+    state.owned = owned;
+    state.upgraded = upgraded;
+}
+// 显式升级一张副本（等级奖励与 G3c 升级机会共用）：副本须存在、属于 cardId 且尚未显式升级；成功返回 true，调用方负责 syncOwned。
+function liftCopy(state, copyId, cardId) {
+    const copy = state.copies.get(copyId);
+    if (!copy || copy.cardId !== cardId || copy.upgraded) return false;
+    copy.upgraded = true;
+    return true;
+}
+// 规则 v6 G3c：能被升级机会选中的牌——有升级版、不是专属卡。
+const upgradableCard = (card) => !!card?.upgraded && card.rarity !== 'signature';
+// 给某张牌挑一张未占用的副本：先挑 preferInDeck 里的（现卡组），再挑带升级 / 成长的，同档按获得顺序。
+function pickCopy(state, cardId, taken, preferInDeck) {
+    let best = null;
+    let bestRank = Infinity;
+    for (const [copyId, copy] of state.copies) {
+        if (copy.cardId !== cardId || taken.has(copyId)) continue;
+        const rank = (preferInDeck?.has(copyId) ? 0 : 2) + (hasMark(copy) ? 0 : 1);
+        if (rank < bestRank) { best = copyId; bestRank = rank; }
+    }
+    return best;
+}
+// 移出一张副本时先移不带升级与成长的（取最后获得的），都带时移最早的；带刻印的副本不移出（规则 v5 P5b，重建保留刻印）。
+function dropCopy(state, cardId) {
+    let pick = null;
+    for (const [copyId, copy] of state.copies) {
+        if (copy.cardId !== cardId || copy.inscription) continue;
+        if (!hasMark(copy)) pick = copyId;
+        else if (pick === null) pick = copyId;
+    }
+    return pick;
+}
+// 同模型并卡（规则 v5 P5a）：卡牌的机制字段（不含名称、ID、风味与技能出处）按键排序序列化；
+// 带 merge 标记的新记录在角色已持有同模型的牌时并为那张牌的一张副本，不新建目录条目。旧记录不带标记，重放不变。
+// 规则 v6 的 model 只在 fixed 时写入，随机牌键值不变；固定卡与效果相同的随机牌不并卡。
+// 显式来源与组件规则参与身份；缺省不写键，历史未标记卡的并卡键保持不变。
+const CARD_MODEL_KEYS = Object.freeze(['type', 'cost', 'rarity', 'effects', 'upgraded', 'retain', 'innate', 'ethereal', 'unplayable', 'sly', 'onDiscard', 'replay', 'radiance', 'model', 'archetype', 'sourceModel', 'upgradeModel', 'upgradeReason']);
+const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).join(',')}]`
+    : value && typeof value === 'object' ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`
+    : JSON.stringify(value ?? null));
+const cardModelKey = (card) => canonical(Object.fromEntries(CARD_MODEL_KEYS.filter((key) => card?.[key] !== undefined).map((key) => [key, card[key]])));
+function sameModelCard(state, card) {
+    const key = cardModelKey(card);
+    for (const [cardId, count] of state.owned) if (count > 0 && cardModelKey(state.catalog.get(cardId)) === key) return cardId;
+    return null;
+}
+
+// 卡组角色的初始卡牌状态：目录、副本、初始卡组。
+function freeLevelReason(state, level, used) {
+    if (!Number.isInteger(level) || level < 2 || level > COMBAT_RULES.maxLevel || isAsiLevel(level, true)) return 'level-invalid';
+    if (expProgress(state.exp).level < level) return 'level-unreached';
+    if (state.claimed.has(level) || used.has(level)) return 'used';
+    return null;
+}
+
+function initialDeckState(profile, classProfile) {
+    const state = {
+        catalog: buildCardCatalog(profile, classProfile), copies: new Map(), legacyUpgraded: new Map(), deck: [...profile.starterDeck], deckCopies: [], claimed: new Set(),
+        freeDrawnAt: new Set(), freeUpgradedAt: new Set(),
+        cardOrigins: new Map((classProfile?.classPool || []).map((card) => [card.id, card.archetype ?? classProfile.archetype])),
+    };
+    state.deckCopies = profile.starterDeck.map((cardId) => mintCopy(state, cardId, 'start'));
+    syncOwned(state);
+    return state;
+}
+
+function createCharacterState(index, profile, diagnostics) {
+    const base = {
+        id: profile.id, kind: profile.kind, name: profile.name, profile, exp: 0,
+        gear: { owned: new Map(), slots: {} }, items: new Map(), keepsakes: new Map(),
+        points: 0, traits: [], pendingTrait: null, traitDraws: 0, innateDropped: [], slotUnlocks: 0, wound: null,
+        cardDraws: 0, pendingDraw: null,
+        battleGrowth: { cards: new Map(), hpMax: 0 },
+        relicHpMax: 0,
+        // 规则 v6 G5f-4d：按遗物 ID 记已结算的获得时效果，以及御印待刻项。
+        pickedUp: new Set(), relicInscribe: [], cardAddedCounts: new Map(), flipWins: new Map(),
+    };
+    if (profile.kind === 'skill-character') return { ...base, className: profile.className, skills: [...profile.skills], passives: profile.passives };
+    const classProfile = resolveClass(index, profile.classRef);
+    if (!classProfile) diagnostics.push({ code: 'combat-class-missing', id: profile.id, classRef: profile.classRef });
+    return {
+        ...base, classRef: classProfile?.id ?? profile.classRef, classProfile, classTier: 1, tierName: '', tierCards: [],
+        // 规则 v6 删卡：battleWins 为已计入的普通战斗胜利（战报 ID），purges 为已删次数，purgedAt 为已用掉机会时的胜场数。
+        // 规则 v6 G3c：upgradedAt 为已用掉升级机会时的胜场数，与 purgedAt 各记各的，两种机会互不占用。
+        battleWins: new Set(), purges: 0, purgedAt: new Set(), upgradedAt: new Set(),
+        ...initialDeckState(profile, classProfile),
+    };
+}
+
+// 获得一张牌：新建一张副本（source 为获得记录的 ID，作副本 ID 前缀）并直接放进卡组（规则 v6：卡组即持有，不设张数上限）。
+function addCard(state, cardId, source, added = false, marks = {}) {
+    const copyId = mintCopy(state, cardId, source);
+    const copy = state.copies.get(copyId);
+    Object.assign(copy, marks);
+    state.deck.push(cardId);
+    state.deckCopies.push(copyId);
+    if (added) {
+        const card = state.catalog.get(cardId);
+        for (const ref of heldOffCombat(state.traits, 'card-added')) {
+            const model = offCombatModel(ref);
+            if (model.upgrade === card?.type && upgradableCard(card)) copy.upgraded = true;
+            state.points += model.points || 0;
+            if (model.every > 0) {
+                const count = (state.cardAddedCounts.get(ref.relicId) || 0) + 1;
+                state.cardAddedCounts.set(ref.relicId, count);
+                if (count % model.every === 0 && state.wound && model.heal > 0) {
+                    const wound = state.wound;
+                    const hp = Math.min(wound.maxHp, wound.hp + model.heal);
+                    state.wound = hp >= wound.maxHp ? null : { hp, maxHp: wound.maxHp, down: false };
+                }
+            }
+        }
+    }
+    syncOwned(state);
+    return copyId;
+}
+
+// 规则 v6 G5f-4d 获得时遗物效果：特性真正装上（直接装上、待选换入、解锁槽位放出待选）时由重放结算，随机结果以装上记录的 ID 作种子；
+// 同一件遗物每个角色只结算一次（换下后再获得不重复），装上记录随楼层回退作废时效果一并撤销。待选中的特性不结算（D-19）。
+const typeFits = (card, cardType) => !cardType || (Array.isArray(cardType) ? cardType.includes(card?.type) : card?.type === cardType);
+// 按种子从 list 里不重复地取 count 个（不足时全取），顺序由种子决定。
+function seededPick(list, count, seed) {
+    const pool = [...list];
+    const out = [];
+    let rng = hash32(seed);
+    while (pool.length && out.length < count) {
+        const roll = randomInt(rng, pool.length);
+        rng = roll.state;
+        out.push(pool.splice(roll.value, 1)[0]);
+    }
+    return out;
+}
+// 卡组里能被遗物刻印选中的副本（按卡组顺序）：未刻印、牌型相符、适用该刻印（专属卡、不能打出的牌由 inscribable 排除）。
+function relicInscribeTargets(state, key, cardType) {
+    return state.deckCopies.filter((copyId) => {
+        const copy = state.copies.get(copyId);
+        const card = copy && state.catalog.get(copy.cardId);
+        return !!card && !copy.inscription && typeFits(card, cardType) && inscribable(card, key);
+    });
+}
+function settlePickup(state, trait, source) {
+    const model = offCombatModel(trait?.relic);
+    if (trait?.pickup !== true || model?.kind !== 'pickup' || state.kind !== 'deck-character') return;
+    const relicId = trait.relic.relicId;
+    if (state.pickedUp.has(relicId)) return;
+    state.pickedUp.add(relicId);
+    const seed = (part) => `${source || 'trait'}|${relicId}|${part}`;
+    // 最大生命记在遗物来源（不占战斗成长上限）；伤势按掉血量结转，上限提高时当前生命同步提高。回满清掉伤势（含倒下）。
+    if (model.hpMax > 0) state.relicHpMax = (state.relicHpMax || 0) + model.hpMax;
+    if (model.healFull) state.wound = null;
+    // 随机升级：卡组里有升级版、非专属、尚未升级（含旧记录按张数分到的升级）且牌型相符的副本，不足时有几张升几张。
+    if (model.upgrade) {
+        const rows = copyRows(state);
+        const open = state.deckCopies.filter((copyId) => {
+            const row = rows.get(copyId);
+            const card = row && state.catalog.get(row.cardId);
+            return !!card && !row.upgraded && upgradableCard(card) && typeFits(card, model.upgrade.cardType);
+        });
+        for (const copyId of seededPick(open, model.upgrade.count, seed('upgrade'))) liftCopy(state, copyId, state.copies.get(copyId).cardId);
+        syncOwned(state);
+    }
+    // 刻印：选定类（御印）在卡组里有可刻的牌时挂起一次待选，由 relic-inscribe 记录选定；没有可刻的牌这次作废。其余随机刻，不足时有几张刻几张。
+    const inscribe = model.inscribe;
+    if (inscribe?.choose) {
+        if (relicInscribeTargets(state, inscribe.key, inscribe.cardType).length) {
+            state.relicInscribe = [...state.relicInscribe, {
+                relic: { relicId, model: trait.relic.model }, inscription: inscribe.key, ...(inscribe.cardType ? { cardType: inscribe.cardType } : {}),
+            }];
+        }
+    } else if (inscribe) {
+        for (const copyId of seededPick(relicInscribeTargets(state, inscribe.key, inscribe.cardType), inscribe.count, seed('inscribe'))) state.copies.get(copyId).inscription = inscribe.key;
+    }
+    // 复制：随机复制卡组里 1 张非专属、未达同名上限的牌；新副本带原副本的升级与刻印，不带战斗成长，直接进卡组。
+    if (model.copy > 0) {
+        const rows = copyRows(state);
+        const open = state.deckCopies.filter((copyId) => {
+            const card = state.catalog.get(state.copies.get(copyId)?.cardId);
+            return !!card && card.rarity !== 'signature' && (state.owned.get(card.id) || 0) < cardCopyLimit(card.rarity);
+        });
+        for (const copyId of seededPick(open, model.copy, seed('copy'))) {
+            const row = rows.get(copyId);
+            addCard(state, row.cardId, `${source || 'trait'}.mirror`, trait.added === true, {
+                upgraded: row.upgraded === true, inscription: row.inscription || null, localGrowth: true,
+            });
+        }
+        syncOwned(state);
+    }
+}
+
+// 专属卡按等级解锁（v0.39.2）：EXP 记录让卡组角色跨过某槽位的解锁等级时，档案里登记的那张计入拥有（剧情 learn 已提前解锁的不重复计）；
+// 档案还没有该槽位的卡时记下跨级的锚点（signatureDue），由成长补扫交副 LLM 生成。EXP 记录失效、等级退回时不再跨级，卡随之锁上。
+function unlockSignatures(state, levelBefore, anchor, added = false) {
+    if (state.kind !== 'deck-character') return;
+    const level = expProgress(state.exp).level;
+    COMBAT_RULES.signatureUnlockLevels.forEach((need, index) => {
+        const slot = index + 1;
+        if (levelBefore >= need || level < need) return;
+        const card = signatureCardAt(state.profile, slot);
+        if (!card) {
+            if (!state.signatureDue) state.signatureDue = new Map();
+            if (!state.signatureDue.has(slot)) state.signatureDue.set(slot, { ...anchor });
+            return;
+        }
+        // 旧档案预生成的卡（ID 不带「-g<槽位>」）沿用旧规则：只由剧情 learn 解锁，升级不自动给
+        if (!/-g\d+$/.test(String(card.id || ''))) return;
+        if ((state.owned.get(card.id) || 0) > 0) return;
+        if (!state.catalog.has(card.id)) state.catalog.set(card.id, card);
+        addCard(state, card.id, `sig.${anchor.messageId}.${anchor.swipeId}.${slot}`, added);
+    });
+}
+
+// 技能/被动的伤害是否超过盟友技能上限。
+const exceedsDamageCap = (skill) => effectsDamage(skill?.effects) > COMBAT_RULES.allySkillDamageCap;
+const resetClassTier = (state) => {
+    state.classTier = 1;
+    state.tierName = '';
+    state.tierCards = [];
+};
+// 主角库存由背包表管理时（heroStock），装备/物品类记录不再写进账本内的库存。
+const isHeroStock = (state, context) => context?.heroStock === true && !!context.heroId && state.id === context.heroId;
+// 装备 / 特性被动超出队友伤害上限。遗物还原出的原样被动（规则 v6 G5f，数值由遗物表定）不受此限。
+const overCap = (holder) => !isRelicPassive(holder) && effectsDamage(holder?.passive?.effects) > COMBAT_RULES.allySkillDamageCap;
+
+// 战利品入账。reserveOnly 为 true 表示只验证、不重复入库（库存由背包表管理）。
+function applyLootSlot(state, slot, entry, heroStockOwner = false, hpLost = null) {
+    // 规则 v6 三选一卡牌槽：按 pick 取候选（skip 不入账）；固定卡按 ID 进目录并直接加一张副本，随机卡照旧走 learn 并卡。
+    if (slot.kind === 'card' && Array.isArray(slot.choices)) {
+        const pick = entry?.payload?.pick;
+        if (pick === undefined) return 'combat-loot-pick-missing';
+        if (pick === 'skip') return null;
+        const card = slot.choices[pick];
+        if (!card) return 'combat-loot-pick-invalid';
+        const marks = rewardCardMarks(slot, pick, hpLost);
+        if (!isFixedCardId(card.id)) return handlers.learn(state, { card, merge: true, added: entry.payload.added }, { entry, marks });
+        // 奖励单出单后才达到同名上限（如剧情另得一张）时不再给。
+        if ((state.owned.get(card.id) || 0) >= cardCopyLimit(card.rarity)) return 'combat-loot-copy-limit';
+        if (!state.catalog.has(card.id)) state.catalog.set(card.id, fixedCard(card.id));
+        addCard(state, card.id, entry.id, entry.payload.added === true, marks);
+        return null;
+    }
+    if (slot.kind === 'card') {
+        // 不带 choices 的卡牌槽：标签写了 skip 即放弃，写了序号只能是 0；旧标签不带 pick 照旧入账。
+        const pick = entry?.payload?.pick;
+        if (pick === 'skip') return null;
+        if (pick !== undefined && pick !== 0) return 'combat-loot-pick-invalid';
+        return handlers.learn(state, { card: slot.card, ...(entry?.payload?.merge === true ? { merge: true } : {}), added: entry?.payload?.added }, { entry, marks: rewardCardMarks(slot, 0, hpLost) });
+    }
+    // 规则 v5 P5b 刻印槽：刻在奖励单定下的那张副本上（副本已不在或已刻时记诊断）。
+    if (slot.kind === 'inscribe') return handlers.inscribe(state, { cardId: slot.cardId, copyId: slot.copyId, inscription: slot.inscription });
+    if (heroStockOwner) {
+        return slot.kind === 'gear' && overCap(slot.gear) ? 'combat-gear-damage-cap' : null;
+    }
+    if (slot.kind === 'item') return handlers.item(state, slot.item);
+    if (slot.kind === 'gear') {
+        if (state.gear.owned.has(slot.gear.gearId)) return 'combat-loot-gear-owned';
+        if (overCap(slot.gear)) return 'combat-gear-damage-cap';
+        state.gear.owned.set(slot.gear.gearId, { ...slot.gear, rarity: slot.rarity });
+        return null;
+    }
+    state.keepsakes.set(entry.id, { lootId: entry.id, name: slot.name, origin: slot.origin, rarity: slot.rarity, ...(slot.junk === true ? { junk: true } : {}) });
+    return null;
+}
+
+// 各类记录的重放处理函数：(角色状态, 载荷, 上下文) -> 失败原因或 null。
+// 上下文含 index（档案索引）、entry（当前记录）、diagnostics、offers、loots、heroId、heroStock。
+const handlers = Object.freeze({
+    exp(state, payload, context = {}) {
+        state.exp += payload.amount;
+        // 普通战斗胜利只按战报楼里本场战报的经验计一次（同一战报多条、剧情经验、日常挑战与亲密对决都不计）。
+        const report = context.floorReport;
+        const isSurvCombatWin = context.zeroLayer === true
+            && context.entry?.anchor?.tagHash === SURVIVAL_COMBAT_TAG_HASH
+            && typeof payload.reason === 'string'
+            && payload.reason.startsWith('战斗:')
+            && payload.reason.length > 3;
+        const winReportId = report?.result === 'win' && report.weak !== true && report.reportId && payload.reason === `战斗:${report.reportId}`
+            ? report.reportId
+            : (isSurvCombatWin ? payload.reason.slice(3) : '');
+        // 规则 v6 G3d：弱敌战胜利不计胜场。
+        if (state.battleWins && winReportId && !state.battleWins.has(winReportId)) {
+            state.battleWins.add(winReportId);
+            if (Number.isSafeInteger(report?.hpLost) || isSurvCombatWin) {
+                for (const ref of heldOffCombat(state.traits, 'flip')) {
+                    if (!(offCombatModel(ref).every > 0)) continue;
+                    const key = relicRefKey(ref);
+                    state.flipWins.set(key, (state.flipWins.get(key) || 0) + 1);
+                }
+                // 特质翻牌便利（C 类）的胜场：按本场奖励单里记下的特质累计（键 trait:<特质名>）；旧账本没有 traitHeld，不动。
+                const offer = context.offers && [...context.offers.values()].find((item) => reportIdFor(item.combatId) === winReportId && item.character === state.id);
+                for (const name of offer?.traitHeld || []) {
+                    const key = traitWinKey(name);
+                    state.flipWins.set(key, (state.flipWins.get(key) || 0) + 1);
+                }
+            }
+        }
+        return null;
+    },
+    class(state, payload, { index }) {
+        const classProfile = resolveClass(index, payload.classRef);
+        if (!classProfile) return 'combat-class-missing';
+        if (state.kind === 'skill-character') { state.className = classProfile.className; return null; }
+        if (state.classRef !== classProfile.id) resetClassTier(state);
+        state.classRef = classProfile.id;
+        state.classProfile = classProfile;
+        for (const card of classProfile.classPool) if (!state.catalog.has(card.id)) {
+            state.catalog.set(card.id, card);
+            state.cardOrigins.set(card.id, card.archetype ?? classProfile.archetype);
+        }
+        return null;
+    },
+    learn(state, payload, context = {}) {
+        if (state.kind === 'skill-character') {
+            if (!payload.skill) return 'combat-learn-kind-mismatch';
+            if (state.skills.some((skill) => skill.id === payload.skill.id)) return 'combat-skill-id-collision';
+            if (exceedsDamageCap(payload.skill)) return 'combat-skill-damage-cap';
+            state.skills.push(payload.skill);
+            return null;
+        }
+        if (!payload.card) return 'combat-learn-kind-mismatch';
+        if (payload.card.rarity === 'signature' && !(state.profile.signatureCards || []).some((card) => card.id === payload.card.id)) return 'combat-signature-unknown';
+        if (payload.merge === true && payload.card.rarity !== 'signature') {
+            const same = sameModelCard(state, payload.card);
+            if (same) {
+                addCard(state, same, context.entry?.id || 'learn', payload.added === true, context.marks);
+                return null;
+            }
+        }
+        if (state.catalog.has(payload.card.id)) return 'combat-card-id-collision';
+        state.catalog.set(payload.card.id, payload.card);
+        addCard(state, payload.card.id, context.entry?.id || 'learn', payload.added === true, context.marks);
+        return null;
+    },
+    upgrade(state, payload) {
+        if (state.kind === 'skill-character') {
+            if (!payload.skill) return 'combat-upgrade-kind-mismatch';
+            const at = state.skills.findIndex((skill) => skill.id === payload.targetId);
+            if (at < 0) return 'combat-upgrade-target-missing';
+            if (exceedsDamageCap(payload.skill)) return 'combat-skill-damage-cap';
+            state.skills[at] = { ...payload.skill, id: payload.targetId };
+            return null;
+        }
+        if (!payload.card) return 'combat-upgrade-kind-mismatch';
+        if (!state.owned.get(payload.targetId)) return 'combat-upgrade-target-missing';
+        const target = state.catalog.get(payload.targetId);
+        if (target?.rarity === 'signature' || payload.card.rarity === 'signature') {
+            if (target?.rarity !== 'signature' || payload.card.rarity !== 'signature') return 'combat-signature-upgrade-mismatch';
+            const ownedCount = state.owned.get(payload.targetId) || 0;
+            if (!target.upgraded || (state.upgraded.get(payload.targetId) || 0) >= ownedCount) return 'combat-upgrade-invalid';
+            state.legacyUpgraded.set(payload.targetId, ownedCount);
+            syncOwned(state);
+            return null;
+        }
+        const upgraded = { ...payload.card, id: payload.targetId };
+        if (target.archetype === undefined) delete upgraded.archetype;
+        else upgraded.archetype = target.archetype;
+        state.catalog.set(payload.targetId, upgraded);
+        return null;
+    },
+    equip(state, payload, context = {}) {
+        const { entry } = context;
+        if (overCap(payload)) return 'combat-gear-damage-cap';
+        if (isHeroStock(state, context)) return null;
+        // 面板「装备背包里的装备」只改槽位，不新增装备；宝物部位最多 4 件（规则 v6，见 gear-slots.js），slotIndex 指定替换哪一格。
+        if (entry?.anchor?.tagHash === GEAR_TAG_HASH) {
+            const owned = state.gear.owned.get(payload.gearId);
+            if (!owned) return 'combat-gear-missing';
+            placeGear(state.gear.slots, owned.slot, payload.gearId, payload.slotIndex);
+            return null;
+        }
+        const previous = state.lostGear?.get(payload.gearId);
+        if (previous) state.lostGear.delete(payload.gearId);
+        const gear = previous || {
+            gearId: payload.gearId, name: payload.name, slot: payload.slot,
+            ...(payload.passive ? { passive: payload.passive } : {}), description: payload.description,
+            ...(payload.rarity ? { rarity: payload.rarity } : {}), ...(payload.bonus ? { bonus: payload.bonus } : {}),
+            ...(payload.link ? { link: payload.link } : {}), ...(payload.relic ? { relic: { ...payload.relic } } : {}),
+        };
+        state.gear.owned.set(payload.gearId, gear);
+        placeGear(state.gear.slots, gear.slot, payload.gearId, payload.slotIndex);
+        return null;
+    },
+    unequip(state, payload, context) {
+        if (isHeroStock(state, context)) return null;
+        if (!state.gear.owned.has(payload.gearId)) return 'combat-gear-missing';
+        removeGear(state.gear.slots, payload.gearId);
+        return null;
+    },
+    item(state, payload, context) {
+        if (isHeroStock(state, context)) return null;
+        const existing = state.items.get(payload.itemId);
+        const definition = existing?.lost ? existing : payload;
+        state.items.set(payload.itemId, {
+            itemId: payload.itemId, name: payload.name, effects: definition.effects, description: definition.description,
+            count: (existing?.count || 0) + payload.count,
+        });
+        return null;
+    },
+    keepsake(state, payload, context) {
+        if (!isHeroStock(state, context)) {
+            const previous = state.lostKeepsakes?.get(itemIdFor(payload.name));
+            if (previous) state.lostKeepsakes.delete(itemIdFor(payload.name));
+            state.keepsakes.set(context.entry.id, { lootId: context.entry.id, name: payload.name, origin: previous ? previous.origin : payload.origin, rarity: previous ? previous.rarity : (payload.rarity || 'common') });
+        }
+        return null;
+    },
+    lose(state, payload, context) {
+        if (isHeroStock(state, context)) return null;
+        const gearId = gearIdFor(payload.name);
+        const gear = state.gear.owned.get(gearId);
+        if (gear) {
+            state.gear.owned.delete(gearId);
+            removeGear(state.gear.slots, gearId);
+            (state.lostGear ??= new Map()).set(gearId, gear);
+            return null;
+        }
+        const itemId = itemIdFor(payload.name);
+        const item = state.items.get(itemId);
+        if (item && item.count > 0) {
+            const count = payload.all ? 0 : Math.max(0, item.count - payload.count);
+            state.items.set(itemId, count > 0 ? { ...item, count } : { ...item, count: 0, lost: true });
+            return null;
+        }
+        const kept = [...state.keepsakes].filter(([, value]) => itemIdFor(value.name) === itemId).map(([id]) => id);
+        if (!kept.length) return 'combat-item-missing';
+        for (const id of payload.all ? kept : kept.slice(0, payload.count)) {
+            (state.lostKeepsakes ??= new Map()).set(itemId, state.keepsakes.get(id));
+            state.keepsakes.delete(id);
+        }
+        return null;
+    },
+    consume(state, payload, context) {
+        if (isHeroStock(state, context)) return null;
+        const existing = state.items.get(payload.itemId);
+        if (!existing || existing.count < payload.count) return 'combat-item-insufficient';
+        existing.count -= payload.count;
+        return null;
+    },
+    wound(state, payload) {
+        state.wound = payload.hp >= payload.maxHp && !payload.down ? null : { hp: payload.down ? 0 : payload.hp, maxHp: payload.maxHp, down: payload.down };
+        return null;
+    },
+    // 规则 v5 G24 / G25：按卡牌 ID 累计伤害与格挡成长（同名副本共享），击杀奖励的最大生命按角色累计；各自封顶 BATTLE_GROWTH_MAX。
+    'battle-growth'(state, payload) {
+        if (state.kind !== 'deck-character') return 'combat-battle-growth-kind-mismatch';
+        const growth = state.battleGrowth;
+        for (const { cardId, copyId, damage, block } of payload.cards) {
+            // 规则 v5 P5a：带 copyId 的成长只记在那一张副本上；副本已不在（重建移出等）时作废，不回落到同名共享。
+            if (copyId) {
+                const copy = state.copies.get(copyId);
+                if (copy?.cardId === cardId) copy.growth = { damage: Math.min(BATTLE_GROWTH_MAX, copy.growth.damage + damage), block: Math.min(BATTLE_GROWTH_MAX, copy.growth.block + block) };
+                continue;
+            }
+            const prev = growth.cards.get(cardId) || { damage: 0, block: 0 };
+            growth.cards.set(cardId, { damage: Math.min(BATTLE_GROWTH_MAX, prev.damage + damage), block: Math.min(BATTLE_GROWTH_MAX, prev.block + block) });
+        }
+        growth.hpMax = Math.min(BATTLE_GROWTH_MAX, growth.hpMax + payload.hpMax);
+        return null;
+    },
+    // 规则 v6 G5g：战斗胜利积分写进主角 points（积分即金钱，与数值侧金钱合并显示，不改写 bars.money）。
+    // G5f-4c：带 bonus 时，快照里的遗物须在此刻仍为持有特性（按楼层顺序重放，即写入当时的持有），否则整条拒收；
+    // 加成积分并入 points，每胜最大生命另记 relicHpMax，不占战斗成长上限。
+    'battle-points'(state, payload, { heroId } = {}) {
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const bonus = payload.bonus;
+        if (bonus && !refsHeld(bonus.relics, state.traits)) return 'combat-points-bonus-not-held';
+        state.points += payload.amount + (bonus?.points || 0);
+        if (bonus?.hpMax) state.relicHpMax = (state.relicHpMax || 0) + bonus.hpMax;
+        return null;
+    },
+    // 规则 v5 P5b 刻印：每张副本最多一个、不可移除。带 copyId 时刻那一张；不带时按卡组顺序取第一张未刻印的同名副本。
+    inscribe(state, payload) {
+        if (state.kind !== 'deck-character') return 'combat-inscribe-kind-mismatch';
+        const card = state.catalog.get(payload.cardId);
+        if (!card) return 'combat-inscribe-card-unknown';
+        if (!inscribable(card, payload.inscription)) return 'combat-inscribe-invalid';
+        let copyId = payload.copyId;
+        if (copyId) {
+            const copy = state.copies.get(copyId);
+            if (copy?.cardId !== payload.cardId || copy.inscription) return 'combat-inscribe-copy-invalid';
+        } else {
+            // 正文标签不指定副本：只在卡组里按顺序取第一张未刻印的同名副本，卡组里没有即诊断。
+            copyId = state.deckCopies.find((id) => state.copies.get(id)?.cardId === payload.cardId && !state.copies.get(id).inscription);
+            if (!copyId) return 'combat-inscribe-no-copy';
+        }
+        state.copies.get(copyId).inscription = payload.inscription;
+        return null;
+    },
+    heal(state, payload) {
+        const wound = state.wound;
+        if (!wound) return null;
+        const base = payload.mode === 'percent' ? Math.ceil(wound.maxHp * payload.amount / 100) : payload.amount;
+        const hp = Math.min(wound.maxHp, wound.hp + Math.max(1, Math.round(base * payload.scale / 100)));
+        state.wound = hp >= wound.maxHp ? null : { hp, maxHp: wound.maxHp, down: false };
+        return null;
+    },
+    hurt(state, payload) {
+        const wound = state.wound || { hp: payload.maxHp, maxHp: payload.maxHp, down: false };
+        const hp = Math.max(0, wound.hp - Math.max(1, Math.round(wound.maxHp * payload.pct / 100)));
+        state.wound = { hp, maxHp: wound.maxHp, down: hp <= 0 };
+        return null;
+    },
+    reward(state, payload, context = {}) {
+        if (state.kind !== 'deck-character') return 'combat-reward-kind-mismatch';
+        if (expProgress(state.exp).level < payload.level) return 'combat-reward-level-unreached';
+        if (state.claimed.has(payload.level)) return 'combat-reward-duplicate';
+        const { choice } = payload;
+        if (choice.kind === 'card') {
+            if (!state.catalog.has(choice.cardId)) return 'combat-reward-card-unknown';
+            if (state.catalog.get(choice.cardId).rarity === 'signature') return 'combat-reward-signature';
+            addCard(state, choice.cardId, context.entry?.id || 'reward', payload.added === true);
+        } else if (choice.kind === 'upgrade') {
+            if (state.catalog.get(choice.targetId)?.rarity === 'signature') return 'combat-reward-signature';
+            const ownedCount = state.owned.get(choice.targetId) || 0;
+            const upgradedCount = state.upgraded.get(choice.targetId) || 0;
+            if (!ownedCount || upgradedCount >= ownedCount || !state.catalog.get(choice.targetId)?.upgraded) return 'combat-reward-upgrade-invalid';
+            // 规则 v5 P5a：指定副本时升级那一张；旧记录不带 copyId，按 cardId 记升级张数。
+            if (choice.copyId) {
+                if (!liftCopy(state, choice.copyId, choice.targetId)) return 'combat-reward-upgrade-invalid';
+            } else {
+                state.legacyUpgraded.set(choice.targetId, (state.legacyUpgraded.get(choice.targetId) || 0) + 1);
+            }
+            syncOwned(state);
+        }
+        state.claimed.add(payload.level);
+        return null;
+    },
+    deck(state, payload, { entry, diagnostics }) {
+        if (state.kind !== 'deck-character') return 'combat-deck-kind-mismatch';
+        const counts = new Map();
+        const kept = [];
+        const keptCopies = [];
+        const taken = new Set();
+        const current = new Set(state.deckCopies);
+        // 规则 v5 P5a：记录带 copies 时按指定副本放；不带（旧记录与面板整理）时先沿用现卡组里的副本，再挑带升级 / 成长的。
+        // 规则 v6：卡组即持有，不再按同名上限截断，只受拥有副本数约束。
+        payload.cards.forEach((cardId, i) => {
+            const used = counts.get(cardId) || 0;
+            if (used >= (state.owned.get(cardId) || 0) || !cardCopyLimit(state.catalog.get(cardId)?.rarity)) return;
+            const asked = payload.copies?.[i];
+            const copyId = asked && !taken.has(asked) && state.copies.get(asked)?.cardId === cardId ? asked : pickCopy(state, cardId, taken, current);
+            if (!copyId) return;
+            counts.set(cardId, used + 1);
+            taken.add(copyId);
+            kept.push(cardId);
+            keptCopies.push(copyId);
+        });
+        const removed = payload.cards.length - kept.length;
+        if (removed) pushDiagnostic(diagnostics, 'combat-deck-adjusted', entry, { removed });
+        state.deck = kept;
+        state.deckCopies = keptCopies;
+        state.deckNeedsAdjust = removed > 0 || kept.length < COMBAT_RULES.deckMin;
+        state.deckRevision = payload.revision;
+        return null;
+    },
+    offer(state, payload, { entry, offers }) {
+        if (offers.has(payload.combatId)) return 'combat-offer-duplicate';
+        if (payload.flipRelics && !refsHeld(payload.flipRelics, state.traits)) return 'combat-offer-relic-not-held';
+        offers.set(payload.combatId, { entryId: entry.id, character: state.id, anchor: { ...entry.anchor }, ...payload });
+        return null;
+    },
+    loot(state, payload, { entry, offers, loots, heroId, heroStock, floorReport }) {
+        if (loots.has(payload.combatId)) return 'combat-loot-duplicate';
+        const offer = offers.get(payload.combatId);
+        if (!offer) return 'combat-loot-offer-missing';
+        if (offer.character !== state.id) return 'combat-loot-owner-mismatch';
+        if (reportIdFor(payload.combatId) !== payload.reportId) return 'combat-loot-report-mismatch';
+        const slot = (payload.set === 'reserve' ? offer.reserve : offer.slots)?.[payload.slot.index];
+        if (!slot || slot.kind !== payload.slot.kind || slot.name !== payload.slot.name || slot.rarity !== payload.slot.rarity) return 'combat-loot-slot-mismatch';
+        if ((slot.junk === true) !== (payload.slot.junk === true)) return 'combat-loot-slot-mismatch';
+        // 备选组要付重抽费；特质免费重抽（offer 记了来源，完美主义者另需战报全员无伤）时为 0。
+        const reserved = payload.set === 'reserve';
+        if (reserved ? !(payload.cost > 0 || freeRerollOf(offer, floorReport?.allClean === true)) : payload.cost !== 0) return 'combat-loot-cost-invalid';
+        if (payload.cost > 0 && heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const failure = applyLootSlot(state, slot, entry, heroStock === true && state.id === heroId, floorReport?.hpLost ?? null);
+        if (failure) return failure;
+        state.points -= payload.cost;
+        loots.set(payload.combatId, { entryId: entry.id, character: state.id, set: payload.set, index: payload.slot.index });
+        return null;
+    },
+    sell(state, payload, context = {}) {
+        const { heroId } = context;
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const count = payload.count === undefined ? 1 : payload.count;
+        if (!Number.isSafeInteger(count) || count < 1) return 'combat-sell-count-invalid';
+        if (isHeroStock(state, context)) {
+            if (!payload.rarity) return 'combat-sell-legacy';
+            const price = sellPrice(payload.rarity, payload.itemId || payload.gearId || payload.lootId, { junk: payload.junk === true }) * count;
+            if (!Number.isSafeInteger(price)) return 'combat-sell-count-invalid';
+            state.points += price;
+            return null;
+        }
+        if (count !== 1) return 'combat-sell-count-invalid';
+        if (payload.itemId) return 'combat-sell-target-invalid';
+        if (payload.gearId) {
+            const gear = state.gear.owned.get(payload.gearId);
+            if (!gear) return 'combat-gear-missing';
+            if (equippedGear(state.gear.slots).includes(payload.gearId)) return 'combat-gear-equipped';
+            state.gear.owned.delete(payload.gearId);
+            state.points += sellPrice(gear.rarity, payload.gearId);
+            return null;
+        }
+        const keepsake = state.keepsakes.get(payload.lootId);
+        if (!keepsake) return 'combat-keepsake-missing';
+        state.keepsakes.delete(payload.lootId);
+        // 生存零层模式卖给聚落行商换信用券（payout: 'scrip'）时，仅从账本核销杂物，不重复发放战斗积分。
+        if (!(context.zeroLayer === true && payload.payout === 'scrip')) {
+            state.points += sellPrice(keepsake.rarity, payload.lootId, { junk: keepsake.junk === true });
+        }
+        return null;
+    },
+    rebuild(state, payload, { heroId, entry, pricing }) {
+        if (state.kind !== 'deck-character') return 'combat-rebuild-kind-mismatch';
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const rebuildPrice = resolvePointsPricing(pricing).rebuild;
+        if (payload.cost !== rebuildPrice && payload.cost !== REBUILD_COST) return 'combat-rebuild-cost-invalid';
+        const rebuilt = { ...state.profile, personalPool: payload.personalPool, starterDeck: payload.starterDeck };
+        if (!state.classProfile || !validateStarterDeck({ ...rebuilt, classRef: state.classProfile.id }, state.classProfile).ok) return 'combat-rebuild-invalid';
+        const oldPoolIds = new Set((state.profile.personalPool || []).map((card) => card.id));
+        if (payload.personalPool.some((card) => state.catalog.has(card.id) && !oldPoolIds.has(card.id))) return 'combat-card-id-collision';
+        // 留下的刻印牌沿用原目录条目，新个人池不能拿同一 ID 覆盖它。
+        const inscribedIds = new Set([...state.copies.values()].filter((copy) => copy.inscription && oldPoolIds.has(copy.cardId)).map((copy) => copy.cardId));
+        if (payload.personalPool.some((card) => inscribedIds.has(card.id))) return 'combat-card-id-collision';
+        // 旧个人池的牌连同副本与升级张数移出；其余牌按新旧起始卡组的张数差增减副本，减少时先移出不带升级与成长的（规则 v5 P5a）。
+        // 规则 v5 P5b：旧个人池里带刻印的副本连同目录条目留下（不进新起始卡组，可在卡组整理里放回），其余副本照旧移出。
+        for (const cardId of oldPoolIds) {
+            state.legacyUpgraded.delete(cardId);
+            let kept = false;
+            for (const [copyId, copy] of [...state.copies]) {
+                if (copy.cardId !== cardId) continue;
+                if (copy.inscription) kept = true;
+                else state.copies.delete(copyId);
+            }
+            if (!kept) state.catalog.delete(cardId);
+        }
+        for (const card of payload.personalPool) state.catalog.set(card.id, card);
+        // 规则 v6：新起始卡组里的固定卡从固定卡表补进目录（只补尚未出现的 ID），与 buildCardCatalog 同口径。
+        for (const id of payload.starterDeck) if (!state.catalog.has(id) && isFixedCardId(id)) state.catalog.set(id, fixedCard(id));
+        const tally = (ids, skip) => {
+            const out = new Map();
+            for (const id of ids) if (!skip?.has(id)) out.set(id, (out.get(id) || 0) + 1);
+            return out;
+        };
+        const before = tally(state.profile.starterDeck || [], oldPoolIds);
+        const after = tally(payload.starterDeck);
+        const source = `rebuild.${entry?.id ?? 'x'}`;
+        for (const cardId of new Set([...before.keys(), ...after.keys()])) {
+            let delta = (after.get(cardId) || 0) - (before.get(cardId) || 0);
+            for (; delta > 0; delta -= 1) mintCopy(state, cardId, source);
+            for (; delta < 0; delta += 1) {
+                const drop = dropCopy(state, cardId);
+                if (!drop) break;
+                state.copies.delete(drop);
+            }
+        }
+        syncOwned(state);
+        for (const [cardId, n] of [...state.legacyUpgraded]) {
+            const count = state.owned.get(cardId) || 0;
+            if (!count) state.legacyUpgraded.delete(cardId);
+            else if (n > count) state.legacyUpgraded.set(cardId, count);
+        }
+        syncOwned(state);
+        state.profile = rebuilt;
+        state.deck = [...payload.starterDeck];
+        const taken = new Set();
+        state.deckCopies = state.deck.map((cardId) => {
+            const copyId = pickCopy(state, cardId, taken, null);
+            taken.add(copyId);
+            return copyId;
+        });
+        state.deckNeedsAdjust = false;
+        state.points -= payload.cost;
+        return null;
+    },
+    respec(state, payload, context) {
+        if (state.kind !== 'deck-character') return 'combat-respec-kind-mismatch';
+        if (context.heroId && state.id !== context.heroId) return 'combat-points-not-protagonist';
+        const respecPrice = resolvePointsPricing(context.pricing).respec;
+        if (payload.cost !== respecPrice && payload.cost !== RESPEC_COST) return 'combat-respec-cost-invalid';
+        const classProfile = resolveClass(context.index, payload.classRef);
+        if (!classProfile) return 'combat-class-missing';
+        if (classProfile.id === state.classRef) return 'combat-respec-same-class';
+        handlers.class(state, { classRef: classProfile.id }, context);
+        state.points -= payload.cost;
+        return null;
+    },
+    ascend(state, payload, { index, heroId, pricing }) {
+        if (state.kind !== 'deck-character') return 'combat-ascend-kind-mismatch';
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const tier = resolvePointsPricing(pricing).ascend[payload.tier];
+        const defaultTier = ASCEND_TIERS[payload.tier];
+        if (!tier || payload.tier !== state.classTier + 1) return 'combat-ascend-tier-invalid';
+        const classProfile = resolveClass(index, payload.classRef);
+        if (!classProfile || !state.classProfile || classProfile.id !== state.classProfile.id) return 'combat-ascend-class-mismatch';
+        if (payload.cost !== tier.cost && (!defaultTier || payload.cost !== defaultTier.cost)) return 'combat-ascend-cost-invalid';
+        if (expProgress(state.exp).level < tier.level) return 'combat-ascend-level-unreached';
+        if (payload.cards.some((card) => card.rarity !== tier.rarity)) return 'combat-ascend-rarity-invalid';
+        if (payload.cards.some((card) => state.catalog.has(card.id))) return 'combat-card-id-collision';
+        for (const card of payload.cards) {
+            state.catalog.set(card.id, card);
+            state.cardOrigins.set(card.id, card.archetype ?? classProfile.archetype);
+        }
+        state.classTier = payload.tier;
+        state.tierName = payload.tierName;
+        state.tierCards = [...state.tierCards, ...payload.cards];
+        state.points -= payload.cost;
+        return null;
+    },
+    trait(state, payload, { heroId, entry, pricing }) {
+        if (state.kind !== 'deck-character') return 'combat-trait-kind-mismatch';
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const traitPrice = resolvePointsPricing(pricing).traitDraw;
+        if (payload.cost !== traitPrice && payload.cost !== TRAIT_DRAW_COST) return 'combat-trait-cost-invalid';
+        if (state.pendingTrait) return 'combat-trait-pending';
+        if (state.traits.some((trait) => trait.traitId === payload.traitId)) return 'combat-trait-duplicate';
+        if (overCap(payload)) return 'combat-trait-damage-cap';
+        const { cost, ...trait } = payload;
+        state.traitDraws += 1;
+        state.points -= cost;
+        // 有空槽直接装上，没有则进入待选
+        if (payload.kind ? traitFits(state, payload.kind) : state.traits.length < TRAIT_BASE_SLOTS) {
+            state.traits = [...state.traits, trait];
+            settlePickup(state, trait, entry?.id);
+        } else state.pendingTrait = trait;
+        return null;
+    },
+    'trait-pick'(state, payload, { heroId, entry }) {
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const pending = state.pendingTrait;
+        if (!pending || pending.traitId !== payload.traitId) return 'combat-trait-pick-invalid';
+        if (payload.drop !== pending.traitId) {
+            const swapped = traitSwap(state, pending, payload.drop);
+            if (!swapped) return 'combat-trait-pick-invalid';
+            if (swapped.blocked) return 'combat-trait-pick-blocked';
+            state.traits = swapped.traits;
+            state.innateDropped = swapped.innateDropped;
+            settlePickup(state, pending, entry?.id);
+        }
+        state.pendingTrait = null;
+        return null;
+    },
+    'trait-slot'(state, payload, { heroId, entry }) {
+        return traitSlotHandler(state, payload, heroId, entry?.id);
+    },
+    // 规则 v6 G5f-4d 御印：选定一张卡组副本完成挂起的遗物刻印（只主角卡组角色）；副本须在卡组、未刻印、牌型相符且适用该刻印。
+    'relic-inscribe'(state, payload, { heroId }) {
+        if (state.kind !== 'deck-character') return 'combat-relic-inscribe-kind-mismatch';
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const at = state.relicInscribe.findIndex((item) => item.relic.relicId === payload.relicId && item.relic.model === payload.model);
+        if (at < 0) return 'combat-relic-inscribe-unavailable';
+        const due = state.relicInscribe[at];
+        if (payload.inscription !== due.inscription) return 'combat-relic-inscribe-invalid';
+        const copy = state.deckCopies.includes(payload.copyId) ? state.copies.get(payload.copyId) : null;
+        if (!copy || copy.cardId !== payload.cardId) return 'combat-relic-inscribe-copy-missing';
+        if (!relicInscribeTargets(state, due.inscription, due.cardType).includes(payload.copyId)) return 'combat-relic-inscribe-invalid';
+        copy.inscription = due.inscription;
+        state.relicInscribe = state.relicInscribe.filter((_, i) => i !== at);
+        return null;
+    },
+    // 规则 v6 删卡：只主角卡组角色；当前胜场须正好是 PURGE_EVERY 的倍数且这次机会未用过（过期作废），费用按已删次数，删后不少于 deckMin 张。
+    purge(state, payload, { heroId, pricing }) {
+        if (state.kind !== 'deck-character') return 'combat-purge-kind-mismatch';
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const opportunity = purgeOpportunity(state, pricing);
+        if (!opportunity.available || payload.battle !== opportunity.battle) return 'combat-purge-unavailable';
+        const activeCost = purgeCostFor(state.purges || 0, payload.costVersion ?? 0, pricing);
+        const legacyCost = purgeCost(state.purges || 0, payload.costVersion ?? 0);
+        if (payload.cost !== activeCost && payload.cost !== legacyCost) return 'combat-purge-cost-invalid';
+        const at = state.deckCopies.indexOf(payload.copyId);
+        if (at < 0 || !state.copies.has(payload.copyId)) return 'combat-purge-copy-missing';
+        state.copies.delete(payload.copyId);
+        state.deck.splice(at, 1);
+        state.deckCopies.splice(at, 1);
+        syncOwned(state);
+        state.points -= payload.cost;
+        state.purges += 1;
+        state.purgedAt.add(payload.battle);
+        return null;
+    },
+    // 剧情遗忘/删卡（[igs-combat:forget|角色|牌名|原因]）或面板放弃剧情习得牌（source: 'panel'）：
+    // 卡组角色从长期卡组移除对应副本（不可少于 deckMin、不可删专属牌；面板免费放弃仅限剧情习得副本 source 为 learn|*）；
+    // 技能角色移除对应技能（至少保留 1 个技能）。
+    forget(state, payload, { heroId } = {}) {
+        if (state.kind === 'skill-character') {
+            if (!payload.skillId) return 'combat-forget-kind-mismatch';
+            const at = state.skills.findIndex((skill) => skill.id === payload.skillId);
+            if (at < 0) return 'combat-forget-skill-missing';
+            if (state.skills.length <= 1) return 'combat-forget-skill-min';
+            state.skills.splice(at, 1);
+            return null;
+        }
+        if (state.kind !== 'deck-character') return 'combat-forget-kind-mismatch';
+        if (!payload.copyId || !payload.cardId) return 'combat-forget-kind-mismatch';
+        if (payload.source === 'panel' && heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const at = state.deckCopies.indexOf(payload.copyId);
+        const copy = state.copies.get(payload.copyId);
+        if (at < 0 || !copy || copy.cardId !== payload.cardId) return 'combat-forget-copy-missing';
+        if (state.catalog.get(copy.cardId)?.rarity === 'signature') return 'combat-forget-signature';
+        if (payload.source === 'panel' && !(typeof payload.copyId === 'string' && payload.copyId.startsWith('learn|') && !payload.copyId.includes(`|${CHALLENGE_REWARD_TAG_HASH}|`))) return 'combat-forget-not-learned';
+        if (state.deck.length <= COMBAT_RULES.deckMin) return 'combat-forget-deck-min';
+        state.copies.delete(payload.copyId);
+        state.deck.splice(at, 1);
+        state.deckCopies.splice(at, 1);
+        syncOwned(state);
+        return null;
+    },
+    // 敌人模板 M7 偷牌：按副本 ID 从长期卡组移除被带走的那一张（连同成长、升级、刻印）；
+    // 副本已不在卡组、牌名不符或移除后会少于 deckMin 张时拒收（战斗侧已按 deckMin 限制偷取）。
+    'card-lost'(state, payload) {
+        if (state.kind !== 'deck-character') return 'combat-card-lost-kind-mismatch';
+        const at = state.deckCopies.indexOf(payload.copyId);
+        if (at < 0 || state.copies.get(payload.copyId)?.cardId !== payload.cardId) return 'combat-card-lost-copy-missing';
+        if (state.deck.length <= COMBAT_RULES.deckMin) return 'combat-card-lost-deck-min';
+        state.copies.delete(payload.copyId);
+        state.deck.splice(at, 1);
+        state.deckCopies.splice(at, 1);
+        syncOwned(state);
+        return null;
+    },
+    // 敌人模板 M7 永久寄生：只接受固定可植入牌表里的牌；目录缺时按表补入（同 ID 已有不同定义则拒收），新增一张副本放进卡组。
+    'card-implant'(state, payload, context = {}) {
+        if (state.kind !== 'deck-character') return 'combat-card-implant-kind-mismatch';
+        const def = IMPLANT_CARDS[payload.cardId];
+        if (!def) return 'combat-card-implant-unknown';
+        const known = state.catalog.get(def.id);
+        if (known && known.name !== def.name) return 'combat-card-id-collision';
+        if (!known) state.catalog.set(def.id, { ...def, effects: [] });
+        addCard(state, def.id, context.entry?.id || 'card-implant');
+        syncOwned(state);
+        return null;
+    },
+    // 规则 v6 G3c 升级机会：只主角卡组角色；当前胜场须正好是 UPGRADE_EVERY 的倍数且这次升级机会未用过（与删卡各记各的，过期作废）。
+    // 只升卡组里这一张副本：须为非专属、有升级版、尚未升级（含旧记录按张数分到的升级）的牌；免费。
+    'card-upgrade'(state, payload, { heroId }) {
+        if (state.kind !== 'deck-character') return 'combat-card-upgrade-kind-mismatch';
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const free = payload.level !== undefined;
+        if (free) {
+            const reason = freeLevelReason(state, payload.level, state.freeUpgradedAt);
+            if (reason) return `combat-card-upgrade-free-${reason}`;
+        } else {
+            const opportunity = upgradeOpportunity(state);
+            if (!opportunity.available || payload.battle !== opportunity.battle) return 'combat-card-upgrade-unavailable';
+        }
+        const row = state.deckCopies.includes(payload.copyId) ? copyRows(state).get(payload.copyId) : null;
+        if (!row || row.cardId !== payload.cardId) return 'combat-card-upgrade-copy-missing';
+        if (!upgradableCard(state.catalog.get(row.cardId)) || row.upgraded) return 'combat-card-upgrade-invalid';
+        if (!liftCopy(state, payload.copyId, payload.cardId)) return 'combat-card-upgrade-invalid';
+        syncOwned(state);
+        if (free) state.freeUpgradedAt.add(payload.level);
+        else state.upgradedAt.add(payload.battle);
+        return null;
+    },
+    // 规则 v6 积分抽卡：只主角卡组角色；付 CARD_DRAW_COST 抽出 3 张本职业候选成为待选（有待选时不能再抽）。
+    // 候选须为本职业固定池 2 张 + 非固定随机卡 1 张（不含无色固定卡）。
+    'card-draw'(state, payload, { heroId, pricing }) {
+        if (state.kind !== 'deck-character') return 'combat-card-draw-kind-mismatch';
+        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+        const cardDrawPrice = resolvePointsPricing(pricing).cardDraw;
+        const validPaid = !payload.free && (payload.cost === cardDrawPrice || payload.cost === CARD_DRAW_COST);
+        const validFree = Boolean(payload.free) && payload.cost === 0;
+        if (!validPaid && !validFree) return 'combat-card-draw-cost-invalid';
+        if (payload.free) {
+            const reason = freeLevelReason(state, payload.free.level, state.freeDrawnAt);
+            if (reason) return `combat-card-draw-free-${reason}`;
+        }
+        if (state.pendingDraw) return 'combat-card-draw-pending';
+        const own = new Set(compatibleFixedClassPool(state.classProfile?.archetype).map((card) => card.id));
+        const fixed = payload.choices.filter((card) => isFixedCardId(card.id));
+        if (fixed.length !== payload.choices.length - 1 || fixed.some((card) => !own.has(card.id))) return 'combat-card-draw-choices-invalid';
+        state.cardDraws += 1;
+        state.points -= payload.cost;
+        if (payload.free) state.freeDrawnAt.add(payload.free.level);
+        state.pendingDraw = { drawId: payload.drawId, choices: payload.choices.map((card) => (isFixedCardId(card.id) ? fixedCard(card.id) : card)) };
+        return null;
+    },
+    // 翻牌：3 张背面朝上，每抽只能翻开一张（记 flipped，关面板重开不能重翻）。
+    'card-flip'(state, payload, context = {}) {
+        if (context.heroId && state.id !== context.heroId) return 'combat-points-not-protagonist';
+        const pending = state.pendingDraw;
+        if (!pending || pending.drawId !== payload.drawId || !pending.choices[payload.position]) return 'combat-card-flip-invalid';
+        if (pending.flipped !== undefined) return 'combat-card-flip-done';
+        state.pendingDraw = { ...pending, flipped: payload.position };
+        return null;
+    },
+    // 翻开的那张加入卡组（pick 须为翻开的位置；固定卡按 ID 进目录加副本，随机卡走 learn 并卡），skip 放弃（翻前翻后都可）；都不退款。
+    // 先校验后改状态，失败时待选保留。
+    'card-pick'(state, payload, context = {}) {
+        if (context.heroId && state.id !== context.heroId) return 'combat-points-not-protagonist';
+        const pending = state.pendingDraw;
+        if (!pending || pending.drawId !== payload.drawId) return 'combat-card-pick-invalid';
+        if (payload.pick !== 'skip') {
+            if (pending.flipped !== payload.pick) return 'combat-card-pick-unflipped';
+            const card = pending.choices[payload.pick];
+            if (!card) return 'combat-card-pick-invalid';
+            if (isFixedCardId(card.id)) {
+                if ((state.owned.get(card.id) || 0) >= cardCopyLimit(card.rarity)) return 'combat-card-pick-copy-limit';
+                if (!state.catalog.has(card.id)) state.catalog.set(card.id, fixedCard(card.id));
+                addCard(state, card.id, context.entry?.id || 'card-pick', payload.added === true);
+            } else {
+                const failure = handlers.learn(state, { card, merge: true, added: payload.added }, context);
+                if (failure) return failure;
+            }
+        }
+        state.pendingDraw = null;
+        return null;
+    },
+});
+
+function traitSlotHandler(state, payload, heroId, source) {
+    if (state.kind !== 'deck-character') return 'combat-trait-slot-kind-mismatch';
+    if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+    const next = nextTraitSlot(state);
+    if (!next || payload.slot !== next.slot) return 'combat-trait-slot-invalid';
+    if (payload.cost !== next.cost) return 'combat-trait-slot-cost-invalid';
+    state.points -= payload.cost;
+    state.slotUnlocks += 1;
+    if (state.pendingTrait && traitFits(state, state.pendingTrait.kind)) {
+        const trait = state.pendingTrait;
+        state.traits = [...state.traits, trait];
+        state.pendingTrait = null;
+        settlePickup(state, trait, source);
+    }
+    return null;
+}
+
+// 规则 v6 删卡机会：普通战斗胜场 battle 正好是 PURGE_EVERY 的倍数、这一档还没用过、卡组多于 deckMin 张时可删；
+// 再赢一场即过期作废（D-07）。cost 为下一次删卡的费用。
+function purgeOpportunity(state, pricing = null) {
+    const battle = state?.battleWins?.size || 0;
+    const cost = purgeCostFor(state?.purges || 0, PURGE_COST_VERSION, pricing);
+    const size = Array.isArray(state?.deck) ? state.deck.length : 0;
+    const reason = state?.kind !== 'deck-character' ? 'combat-purge-kind-mismatch'
+        : battle === 0 || battle % PURGE_EVERY !== 0 ? 'combat-purge-not-due'
+            : state.purgedAt?.has(battle) ? 'combat-purge-used'
+                : size <= COMBAT_RULES.deckMin ? 'combat-purge-deck-min'
+                    : null;
+    const next = battle + (PURGE_EVERY - (battle % PURGE_EVERY || PURGE_EVERY)) || PURGE_EVERY;
+    return {
+        battle, cost, available: reason === null, next: reason === 'combat-purge-not-due' ? next : battle, ...(reason ? { reason } : {}),
+        wins: [...(state?.battleWins || [])],
+    };
+}
+
+// 规则 v6 删卡：按角色视图算某场普通胜利（战报 ID）结算时的删卡机会。这场还没计入胜场时（战报尚未发出）按下一场算，
+// 已计入时按它当时的场次算；不是最近一场即已过期。结算页与战报楼删卡标签共用这一口径。
+function purgeChance(view, reportId, pricing = null) {
+    if (view?.kind !== 'deck-character') return { available: false, reason: 'combat-purge-kind-mismatch' };
+    const p = view.purge;
+    const wins = Array.isArray(p?.wins) ? p.wins : [];
+    const at = reportId ? wins.indexOf(reportId) : -1;
+    const battle = at < 0 ? wins.length + 1 : at + 1;
+    const resolvedCost = pricing
+        ? purgeCostFor(Number.isInteger(view.purges) ? view.purges : 0, PURGE_COST_VERSION, pricing)
+        : (p?.cost ?? purgeCost(0));
+    const size = Array.isArray(view.deck) ? view.deck.length : 0;
+    const reason = battle % PURGE_EVERY !== 0 ? 'combat-purge-not-due'
+        : at >= 0 && battle !== wins.length ? 'combat-purge-expired'
+            : at >= 0 && p?.reason === 'combat-purge-used' ? 'combat-purge-used'
+                : size <= COMBAT_RULES.deckMin ? 'combat-purge-deck-min'
+                    : null;
+    return { battle, cost: resolvedCost, available: reason === null, ...(reason ? { reason } : {}) };
+}
+
+// 规则 v6 G3c 升级机会：与删卡共用普通胜场 battle，正好是 UPGRADE_EVERY 的倍数、这一档升级机会还没用过、卡组里还有可升级的副本时可升；
+// 再赢一场即过期作废，免费；与删卡机会（purgedAt）互不占用。
+function upgradeOpportunity(state) {
+    const battle = state?.battleWins?.size || 0;
+    const rows = state?.kind === 'deck-character' && state.copies ? copyRows(state) : new Map();
+    const open = (state?.deckCopies || []).some((copyId) => {
+        const row = rows.get(copyId);
+        return row && !row.upgraded && upgradableCard(state.catalog.get(row.cardId));
+    });
+    const reason = state?.kind !== 'deck-character' ? 'combat-card-upgrade-kind-mismatch'
+        : battle === 0 || battle % UPGRADE_EVERY !== 0 ? 'combat-card-upgrade-not-due'
+            : state.upgradedAt?.has(battle) ? 'combat-card-upgrade-used'
+                : !open ? 'combat-card-upgrade-none'
+                    : null;
+    const next = battle + (UPGRADE_EVERY - (battle % UPGRADE_EVERY || UPGRADE_EVERY)) || UPGRADE_EVERY;
+    return {
+        battle, available: reason === null, next: reason === 'combat-card-upgrade-not-due' ? next : battle, ...(reason ? { reason } : {}),
+        wins: [...(state?.battleWins || [])],
+    };
+}
+
+// 规则 v6 G3c：可被升级机会选中的卡组副本（视图行），按卡组顺序。
+const upgradableRows = (view) => (view?.deckEntries || []).filter((row) => row.copyId && !row.upgraded && upgradableCard(view.catalog?.get?.(row.cardId)));
+
+// 规则 v6 G3c：按角色视图算某场普通胜利（战报 ID）结算时的升级机会，口径同 purgeChance（未计入按下一场、已计入按当时场次、不是最近一场即过期）。
+function upgradeChance(view, reportId) {
+    if (view?.kind !== 'deck-character') return { available: false, reason: 'combat-card-upgrade-kind-mismatch' };
+    const u = view.upgrade;
+    const wins = Array.isArray(u?.wins) ? u.wins : [];
+    const at = reportId ? wins.indexOf(reportId) : -1;
+    const battle = at < 0 ? wins.length + 1 : at + 1;
+    const reason = battle % UPGRADE_EVERY !== 0 ? 'combat-card-upgrade-not-due'
+        : at >= 0 && battle !== wins.length ? 'combat-card-upgrade-expired'
+            : at >= 0 && u?.reason === 'combat-card-upgrade-used' ? 'combat-card-upgrade-used'
+                : !upgradableRows(view).length ? 'combat-card-upgrade-none'
+                    : null;
+    return { battle, available: reason === null, ...(reason ? { reason } : {}) };
+}
+
+// ---------------------------------------------------------------------------
+// 日常挑战按领域独立固定牌库与胜场计数（不依赖战斗角色档案，纯 daily 模式与 both 模式通用）。
+// ---------------------------------------------------------------------------
+function dailyMintCopy(state, cardId, source) {
+    const seq = state.copySeq;
+    state.copySeq += 1;
+    const copyId = `dd.${hashString(state.domain)}.${hashString(String(source || 'init'))}.${seq}`;
+    state.copies.set(copyId, { cardId, upgraded: false });
+    return copyId;
+}
+
+const dailyHandlers = Object.freeze({
+    'daily-deck'(dailyDecks, payload, { entry }) {
+        const domain = normalizeChallengeDomain(payload.domain);
+        if (dailyDecks.has(domain)) return 'daily-deck-already-fixed';
+        const catalog = new Map(Object.entries(BASIC_CARDS).map(([id, card]) => [id, JSON.parse(JSON.stringify(card))]));
+        for (const card of payload.cards || []) catalog.set(card.id, JSON.parse(JSON.stringify(card)));
+        if ((payload.deck || []).some((id) => !catalog.has(id))) return 'daily-deck-card-missing';
+        const state = { domain, catalog, copies: new Map(), deckCopies: [], wins: new Set(), purges: 0, purgedAt: new Set(), upgradedAt: new Set(), copySeq: 0 };
+        const source = entry?.id || 'init';
+        for (const cardId of payload.deck) state.deckCopies.push(dailyMintCopy(state, cardId, source));
+        dailyDecks.set(domain, state);
+        return null;
+    },
+    'daily-win'(dailyDecks, payload) {
+        const domain = normalizeChallengeDomain(payload.domain);
+        const state = dailyDecks.get(domain);
+        if (!state) return 'daily-deck-missing';
+        if (state.wins.has(payload.reportId)) return 'daily-win-duplicate';
+        state.wins.add(payload.reportId);
+        return null;
+    },
+    'daily-loot'(dailyDecks, payload, { entry }) {
+        const domain = normalizeChallengeDomain(payload.domain);
+        const state = dailyDecks.get(domain);
+        if (!state) return 'daily-deck-missing';
+        if (state.deckCopies.length >= COMBAT_RULES.deckSanityMax) return 'daily-deck-full';
+        const card = payload.card;
+        if (!card?.id) return 'daily-loot-card-invalid';
+        const targetId = card.id;
+        if (!state.catalog.has(targetId)) state.catalog.set(targetId, JSON.parse(JSON.stringify(card)));
+        state.deckCopies.push(dailyMintCopy(state, targetId, entry?.id || 'loot'));
+        return null;
+    },
+    'daily-purge'(dailyDecks, payload) {
+        const domain = normalizeChallengeDomain(payload.domain);
+        const state = dailyDecks.get(domain);
+        if (!state) return 'daily-deck-missing';
+        const battle = state.wins.size;
+        if (!state.wins.has(payload.reportId) || battle !== payload.battle || battle % DAILY_PURGE_EVERY !== 0) return 'combat-purge-not-due';
+        if (state.purgedAt.has(battle)) return 'combat-purge-used';
+        if (state.deckCopies.length <= COMBAT_RULES.deckMin) return 'combat-purge-deck-min';
+        const at = state.deckCopies.indexOf(payload.copyId);
+        if (at < 0) return 'combat-purge-copy-missing';
+        state.deckCopies.splice(at, 1);
+        state.copies.delete(payload.copyId);
+        state.purges += 1;
+        state.purgedAt.add(battle);
+        return null;
+    },
+    'daily-upgrade'(dailyDecks, payload) {
+        const domain = normalizeChallengeDomain(payload.domain);
+        const state = dailyDecks.get(domain);
+        if (!state) return 'daily-deck-missing';
+        const battle = state.wins.size;
+        if (!state.wins.has(payload.reportId) || battle !== payload.battle || battle % DAILY_UPGRADE_EVERY !== 0) return 'combat-card-upgrade-not-due';
+        if (state.upgradedAt.has(battle)) return 'combat-card-upgrade-used';
+        if (!state.deckCopies.includes(payload.copyId)) return 'combat-card-upgrade-copy-missing';
+        const copy = state.copies.get(payload.copyId);
+        const card = copy && state.catalog.get(copy.cardId);
+        if (!copy || !card || copy.upgraded || !upgradableCard(card)) return 'combat-card-upgrade-ineligible';
+        copy.upgraded = true;
+        state.upgradedAt.add(battle);
+        return null;
+    },
+});
+function dailyUpgradableRows(view) {
+    if (!view || view.kind !== 'daily-deck') return [];
+    const catalog = view.catalog instanceof Map ? view.catalog : new Map(Object.entries(view.catalog || {}));
+    return (view.deckEntries || []).filter((row) => row?.copyId && !row.upgraded && upgradableCard(catalog.get(row.cardId)));
+}
+
+function presentDailyDomain(state) {
+    const deckEntries = state.deckCopies.map((copyId) => {
+        const copy = state.copies.get(copyId);
+        return { copyId, cardId: copy.cardId, upgraded: copy.upgraded === true };
+    });
+    const deck = deckEntries.map((row) => row.cardId);
+    const wins = [...state.wins];
+    const battle = wins.length;
+    const purgeReason = battle === 0 || battle % DAILY_PURGE_EVERY !== 0 ? 'combat-purge-not-due'
+        : state.purgedAt.has(battle) ? 'combat-purge-used'
+            : deck.length <= COMBAT_RULES.deckMin ? 'combat-purge-deck-min' : null;
+    const openUpgrade = deckEntries.some((row) => !row.upgraded && upgradableCard(state.catalog.get(row.cardId)));
+    const upgradeReason = battle === 0 || battle % DAILY_UPGRADE_EVERY !== 0 ? 'combat-card-upgrade-not-due'
+        : state.upgradedAt.has(battle) ? 'combat-card-upgrade-used'
+            : !openUpgrade ? 'combat-card-upgrade-none' : null;
+    const nextOf = (every) => battle + (every - (battle % every || every)) || every;
+    return {
+        kind: 'daily-deck',
+        domain: state.domain,
+        catalog: new Map([...state.catalog].map(([id, card]) => [id, JSON.parse(JSON.stringify(card))])),
+        deck,
+        deckEntries,
+        wins: battle,
+        winReportIds: wins,
+        purges: state.purges,
+        purge: { battle, cost: 0, available: purgeReason === null, next: purgeReason === 'combat-purge-not-due' ? nextOf(DAILY_PURGE_EVERY) : battle, ...(purgeReason ? { reason: purgeReason } : {}), wins },
+        upgrade: { battle, available: upgradeReason === null, next: upgradeReason === 'combat-card-upgrade-not-due' ? nextOf(DAILY_UPGRADE_EVERY) : battle, ...(upgradeReason ? { reason: upgradeReason } : {}), wins },
+    };
+}
+function dailyPurgeChance(view, reportId) {
+    if (view?.kind !== 'daily-deck') return { available: false, reason: 'combat-purge-kind-mismatch' };
+    const p = view.purge;
+    const wins = Array.isArray(p?.wins) ? p.wins : [];
+    const at = reportId ? wins.indexOf(reportId) : -1;
+    const battle = at < 0 ? wins.length + 1 : at + 1;
+    const size = Array.isArray(view.deck) ? view.deck.length : 0;
+    const reason = battle % DAILY_PURGE_EVERY !== 0 ? 'combat-purge-not-due'
+        : at >= 0 && battle !== wins.length ? 'combat-purge-expired'
+            : at >= 0 && p?.reason === 'combat-purge-used' ? 'combat-purge-used'
+                : size <= COMBAT_RULES.deckMin ? 'combat-purge-deck-min' : null;
+    return { battle, cost: 0, available: reason === null, ...(reason ? { reason } : {}) };
+}
+function dailyUpgradeChance(view, reportId) {
+    if (view?.kind !== 'daily-deck') return { available: false, reason: 'combat-card-upgrade-kind-mismatch' };
+    const u = view.upgrade;
+    const wins = Array.isArray(u?.wins) ? u.wins : [];
+    const at = reportId ? wins.indexOf(reportId) : -1;
+    const battle = at < 0 ? wins.length + 1 : at + 1;
+    const reason = battle % DAILY_UPGRADE_EVERY !== 0 ? 'combat-card-upgrade-not-due'
+        : at >= 0 && battle !== wins.length ? 'combat-card-upgrade-expired'
+            : at >= 0 && u?.reason === 'combat-card-upgrade-used' ? 'combat-card-upgrade-used'
+                : !dailyUpgradableRows(view).length ? 'combat-card-upgrade-none' : null;
+    return { battle, available: reason === null, ...(reason ? { reason } : {}) };
+}
+
+// 重放去重键：同一角色同一类型同一标签位置只认一条；零层锚点以 turnId 区分回合。
+const entryDedupKey = (characterId, entry) => (
+    entry.anchor && typeof entry.anchor.turnId === 'string' && entry.anchor.turnId
+        ? [characterId, entry.type, entry.anchor.turnId, entry.anchor.tagHash, entry.anchor.occurrence].join('|')
+        : [characterId, entry.type, entry.anchor.messageId, entry.anchor.swipeId, entry.anchor.tagHash, entry.anchor.occurrence].join('|')
+);
+
+// 晋升后的职业档案：被动按阶数换算，卡池追加晋升卡。
+function effectiveClassProfile(state) {
+    const classProfile = state.classProfile;
+    if (!classProfile || !(state.classTier > 1)) return classProfile;
+    const classPassive = classProfile.classPassiveVersion === CLASS_PASSIVE_VERSION
+        ? fixedClassPassive(classProfile.archetype, state.classTier, classProfile.classPassive.id)
+        : passiveAtTier(classProfile.classPassive, state.classTier);
+    return { ...classProfile, classPassive, classPool: [...classProfile.classPool, ...state.tierCards] };
+}
+
+// 规则 v5 P5a 副本视图：卡组里的副本在前、其余按获得顺序；旧记录按 cardId 记的升级张数依次分给未显式升级的同名副本。
+// bonus 为本张的永久成长，与同名共享的旧成长合计不超过 BATTLE_GROWTH_MAX；没有时不写字段。
+function copyRows(state) {
+    const inDeck = new Set(state.deckCopies);
+    const order = [...state.deckCopies, ...[...state.copies.keys()].filter((id) => !inDeck.has(id))];
+    const left = new Map(state.legacyUpgraded);
+    const rows = new Map();
+    for (const copyId of order) {
+        const copy = state.copies.get(copyId);
+        if (!copy || rows.has(copyId)) continue;
+        let upgraded = copy.upgraded;
+        if (!upgraded && (left.get(copy.cardId) || 0) > 0) {
+            upgraded = true;
+            left.set(copy.cardId, left.get(copy.cardId) - 1);
+        }
+        const shared = (!copy.localGrowth && state.battleGrowth.cards.get(copy.cardId)) || { damage: 0, block: 0 };
+        const damage = Math.max(0, Math.min(copy.growth.damage, BATTLE_GROWTH_MAX - shared.damage));
+        const block = Math.max(0, Math.min(copy.growth.block, BATTLE_GROWTH_MAX - shared.block));
+        rows.set(copyId, { cardId: copy.cardId, copyId, upgraded, ...(damage || block ? { bonus: { damage, block } } : {}), ...(copy.inscription ? { inscription: copy.inscription } : {}),
+            ...(copy.localGrowth ? { localGrowth: true } : {}),
+            ...(copyId.startsWith('learn|') && !copyId.includes(`|${CHALLENGE_REWARD_TAG_HASH}|`) ? { storyLearned: true } : {}) });
+    }
+    return rows;
+}
+
+// 把角色的重放状态整理成对外视图。options: heroId、heroInventory（背包表视图）、attributeContext。
+function presentCharacter(state, options = {}) {
+    const progress = expProgress(state.exp);
+    const stock = options.heroInventory && state.id === options.heroId ? options.heroInventory : null;
+    const equippedIds = new Set(equippedGear(state.gear.slots));
+    // 宝物部位视图为装备对象数组（规则 v6），其余部位为单个装备对象。
+    const copySlot = (slot, value, resolve) => [slot, slot === 'treasure' ? slotGearList(value).map(resolve).filter(Boolean) : resolve(value)];
+    const gear = stock
+        ? { slots: Object.fromEntries(Object.entries(stock.gear.slots).map(([slot, item]) => copySlot(slot, item, (one) => ({ ...one })))), bag: stock.gear.bag.map((item) => ({ ...item })) }
+        : {
+            slots: Object.fromEntries(Object.entries(state.gear.slots).map(([slot, gearId]) => copySlot(slot, gearId, (id) => state.gear.owned.get(id)))),
+            bag: [...state.gear.owned.values()].filter((item) => !equippedIds.has(item.gearId)),
+        };
+    const items = (stock ? stock.items : [...state.items.values()]).filter((item) => item.count > 0).map((item) => ({ ...item }));
+    const gearBonuses = equippedGear(gear.slots).map((item) => item?.bonus).filter(Boolean);
+    const attributes = computeAttributes({
+        key: state.id, name: state.name, protagonist: state.id === options.heroId, exp: state.exp,
+        archetype: state.classProfile?.archetype, className: state.classProfile?.className ?? state.className ?? '', gearBonuses,
+    }, options.attributeContext || EMPTY_ATTRIBUTE_CONTEXT);
+    const collection = (stock ? stock.collection : [...state.keepsakes.values()]).map((item) => ({ ...item }));
+    const traits = state.traits.map((trait) => ({ ...trait }));
+    const view = {
+        id: state.id, kind: state.kind, name: state.name, profile: state.profile, exp: state.exp,
+        level: progress.level, into: progress.into, next: progress.next, gear, items, attributes, collection,
+        points: state.points, traits, pendingTrait: state.pendingTrait ? { ...state.pendingTrait } : null,
+        traitDraws: state.traitDraws, innateDropped: [...state.innateDropped], slotUnlocks: state.slotUnlocks,
+        cardDraws: state.cardDraws,
+        pendingDraw: state.pendingDraw ? {
+            drawId: state.pendingDraw.drawId, choices: state.pendingDraw.choices.map((card) => ({ ...card })),
+            ...(state.pendingDraw.flipped !== undefined ? { flipped: state.pendingDraw.flipped } : {}),
+        } : null,
+        wound: state.wound ? { ...state.wound } : null,
+    };
+    if (stock) {
+        Object.assign(view, {
+            others: stock.others.map((item) => ({ ...item })),
+            ...(stock.lost?.length ? { lost: stock.lost.map((item) => ({ ...item })) } : {}),
+            inventory: stock.ok ? { ok: true } : { ok: false, reason: stock.reason },
+        });
+    }
+    if (state.kind === 'skill-character') return { ...view, className: state.className, skills: state.skills, passives: state.passives };
+    // 卡组视图按副本列出（见 copyRows）。
+    const rows = copyRows(state);
+    const deckEntries = state.deckCopies.map((copyId, i) => rows.get(copyId) || { cardId: state.deck[i], upgraded: false });
+    const deckCheck = validateDeck(state.deck, state.owned, state.catalog);
+    const freeDraws = [];
+    const freeUpgrades = [];
+    const eligible = !options.heroId || state.id === options.heroId;
+    for (let level = 2; eligible && level <= progress.level; level += 1) {
+        if (!freeLevelReason(state, level, state.freeDrawnAt)) freeDraws.push(level);
+        if (!freeLevelReason(state, level, state.freeUpgradedAt)) freeUpgrades.push(level);
+    }
+    // 规则 v5 G24 / G25：永久成长视图；没有成长时不写字段，旧视图形状不变。
+    const growth = state.battleGrowth;
+    const hasGrowth = growth && (growth.cards.size > 0 || growth.hpMax > 0);
+    return {
+        ...view, classRef: state.classRef, className: state.classProfile?.className ?? '', classProfile: effectiveClassProfile(state),
+        classTier: state.classTier, tierName: state.tierName,
+        hpMax: state.profile.base.hp + (progress.level - 1) * state.profile.growth.hpPerLevel + (growth?.hpMax || 0) + (state.relicHpMax || 0),
+        catalog: state.catalog, owned: state.owned, upgraded: state.upgraded, deck: state.deck, deckEntries, copies: [...rows.values()],
+        cardOrigins: Object.fromEntries(state.cardOrigins),
+        deckRevision: state.deckRevision ?? null, deckErrors: deckCheck.errors,
+        deckNeedsAdjust: state.deckNeedsAdjust === true || !deckCheck.ok,
+        claimedLevels: [...state.claimed].sort((a, b) => a - b), freeDraws, freeUpgrades,
+        // 规则 v6 删卡：有普通战斗胜场或删过牌时给出删卡机会视图；没有时不写字段，旧视图形状不变。
+        ...(state.battleWins?.size || state.purges ? { purge: purgeOpportunity(state, options.pricing || null) } : {}),
+        ...(state.purges ? { purges: state.purges } : {}),
+        // 规则 v6 G3c：有普通战斗胜场或用过升级机会时给出升级机会视图；没有时不写字段，旧视图形状不变。
+        ...(state.battleWins?.size || state.upgradedAt?.size ? { upgrade: upgradeOpportunity(state) } : {}),
+        ...(state.flipWins.size ? { flipWins: Object.fromEntries(state.flipWins) } : {}),
+        ...(hasGrowth ? { battleGrowth: { cards: Object.fromEntries([...growth.cards].map(([cardId, value]) => [cardId, { ...value }])), hpMax: growth.hpMax } } : {}),
+        // 规则 v6 G5f-4c：遗物来源的最大生命（不占战斗成长上限）；没有时不写字段，旧视图形状不变。
+        ...(state.relicHpMax > 0 ? { relicHpMax: state.relicHpMax } : {}),
+        // 规则 v6 G5f-4d：待选定的遗物刻印（御印），每项列出可选的卡组副本；没有时不写字段，旧视图形状不变。
+        ...(state.relicInscribe?.length ? {
+            relicInscribe: state.relicInscribe.map((item) => ({
+                relic: { ...item.relic }, inscription: item.inscription, ...(item.cardType ? { cardType: item.cardType } : {}),
+                copies: relicInscribeTargets(state, item.inscription, item.cardType),
+            })),
+        } : {}),
+        // 已到解锁等级、档案还没有对应专属卡的槽位（待生成）；没有时不写字段，旧视图形状不变。
+        ...(state.signatureDue?.size ? { signatureDue: [...state.signatureDue].map(([slot, anchor]) => ({ slot, level: signatureUnlockLevel(slot), anchor: { ...anchor } })) } : {}),
+    };
+}
+
+// 专属卡待生成项（v0.39.2）：已到解锁等级、档案还没有对应专属卡的卡组角色每人一项（同时到期的槽位并入同一项、写同一版档案），
+// 锚定最早跨级的 EXP 记录；服务层把它并入成长待生成项，交副 LLM 按剧情生成名称与效果。
+function signaturePending(effective) {
+    const result = [];
+    if (!effective?.ok || !(effective.characters instanceof Map)) return result;
+    for (const character of effective.characters.values()) {
+        if (!Array.isArray(character?.signatureDue) || !character.signatureDue.length) continue;
+        const due = [...character.signatureDue].sort((a, b) => a.slot - b.slot);
+        result.push({ kind: 'signature', character: character.name, characterId: character.id, slots: due.map((item) => item.slot), skill: '专属卡', anchor: { ...due[0].anchor } });
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// 属性系统：初始化(init)、关系档位(rel)、剧情加点(story)、奖励加点(reward)、主角手动分配(alloc)。
+// ---------------------------------------------------------------------------
+const clampInt = (value, min, max) => Math.min(max, Math.max(min, Math.floor(Number(value) || 0)));
+const isProtagonistName = (name, userName) => {
+    const text = String(name || '').trim();
+    return PROTAGONIST_ALIASES.includes(text) || (!!userName && text === userName);
+};
+
+const EMPTY_ATTRIBUTE_CONTEXT = Object.freeze({ fold: new Map(), heroLevel: 1, table: 'missing' });
+
+// 按名字取属性视图（给没有档案的角色用）。
+function attributeViewFor(state, name, { archetype, protagonist = false, prefs = null } = {}) {
+    if (!state || state.ok !== true || !state.attributes) return null;
+    const trimmedName = String(name || '').trim();
+    const exp = protagonist && state.unassignedExp?.get(nameKey(trimmedName)) || 0;
+    return computeAttributes({
+        key: nameKey(trimmedName), name: trimmedName, protagonist, exp, archetype, fallbackPrefs: protagonist ? prefs : null,
+    }, state.attributes);
+}
+
+// 把文本里的 <user> 换成用户名。
+const fillUserName = (text, userName) => String(text || '').replace(/<user>|\{\{user\}\}/gi, (token) => userName || token).trim();
+function abilitiesForName(state, name, userName = '', { heroPrefs = null } = {}) {
+    if (!state || state.ok !== true) return null;
+    const resolved = canonicalName(fillUserName(name, userName), userName);
+    if (!resolved) return null;
+    for (const character of state.characters.values()) {
+        if (character.name === resolved || (character.profile?.aliases || []).includes(resolved)) return character.attributes || null;
+    }
+    if (state.attributes?.heroId && isProtagonistName(resolved, userName)) {
+        const hero = state.characters.get(state.attributes.heroId);
+        if (hero) return hero.attributes || null;
+    }
+    return attributeViewFor(state, resolved, userName && resolved === userName ? { protagonist: true, prefs: heroPrefs, archetype: HERO_BASE_ARCHETYPE } : {});
+}
+function vitalsForName(state, name, userName = '', { heroPrefs = null } = {}) {
+    if (!state || state.ok !== true) return null;
+    const resolved = canonicalName(fillUserName(name, userName), userName);
+    if (!resolved) return null;
+    for (const character of state.characters.values()) {
+        if (character.name === resolved || (character.profile?.aliases || []).includes(resolved)) return vitalsOf(characterCombatStats(character).hp, character.wound);
+    }
+    if (state.attributes?.heroId && isProtagonistName(resolved, userName)) {
+        const hero = state.characters.get(state.attributes.heroId);
+        if (hero) return vitalsOf(characterCombatStats(hero).hp, hero.wound);
+    }
+    if (!userName || resolved !== userName) return null;
+    const view = attributeViewFor(state, resolved, { protagonist: true, prefs: heroPrefs, archetype: HERO_BASE_ARCHETYPE });
+    return vitalsOf(heroBaseStats(view).hp, state.looseVitals?.get(nameKey(resolved))?.wound ?? null);
+}
+
+// ---------------------------------------------------------------------------
+// 有效状态：把快照里仍然有效的记录按顺序重放。纯函数，同一输入同一输出。
+// options: sourceFilter（正文来源过滤）、userName、heroInventory（背包表视图，主角库存以它为准）。
+// 返回对象里的 Map/数组/角色视图都是本次新建的；记忆化后会被多个调用方共享，调用方只读。
+// ---------------------------------------------------------------------------
+// 会影响成长播报的记录类型。
+const GROWTH_TYPES = new Set(['exp', 'learn', 'upgrade', 'class']);
+
+// 一条成长记录对应的播报：谁、什么变化、升了几级、送了几点属性。
+function growthRecord(entry, state, levelBefore, index, heroId = null) {
+    const payload = entry.payload;
+    // 同模型并卡的学牌记录播报已有那张牌的名字。
+    const merged = entry.type === 'learn' && payload.merge === true && payload.card && !state.catalog.has(payload.card.id) ? state.catalog.get(sameModelCard(state, payload.card)) : null;
+    const name = entry.type === 'class' ? resolveClass(index, payload.classRef)?.className || '' : (merged || payload.card || payload.skill)?.name || '';
+    const levelAfter = expProgress(state.exp).level;
+    const asiLevels = state.id === heroId
+        ? Array.from({ length: Math.max(0, levelAfter - levelBefore) }, (_, at) => levelBefore + 1 + at).filter((level) => isAsiLevel(level, true))
+        : [];
+    return {
+        id: entry.id, type: entry.type, character: state.id, characterName: state.name, anchor: { ...entry.anchor },
+        amount: entry.type === 'exp' ? payload.amount : 0, name, levelBefore, levelAfter,
+        ...(asiLevels.length ? { asiPoints: asiLevels.length * ASI_POINTS } : {}),
+    };
+}
+function replayCharacterState(snapshot, chat, options = {}) {
+    if (!snapshot || snapshot.ok !== true) return snapshot?.ok === false ? snapshot : { ok: false, reason: 'combat-ledger-read-failed' };
+    const zeroLayer = options.zeroLayer === true || snapshot.zeroLayer === true;
+    const diagnostics = [...snapshot.diagnostics];
+    const index = indexProfiles(snapshot.profiles, diagnostics);
+    const chatList = Array.isArray(chat) ? chat : [];
+    const scanFloor = zeroLayer
+        ? createLogicalTurnScanner(chatList, options.sourceFilter)
+        : createFloorScanner(chatList, options.sourceFilter);
+    const revoked = new Set(snapshot.entries.filter((entry) => entry.type === 'revoke').map((entry) => entry.payload.targetEntryId));
+    const states = new Map();
+    for (const profile of index.characters.values()) states.set(profile.id, createCharacterState(index, profile, diagnostics));
+    const unassignedExp = new Map();   // 档案里没有的角色累计的经验（主角未建档时用）
+    const applied = [];
+    const inactive = [];
+    const growth = [];
+    const seenTags = new Set();
+    const offers = new Map();
+    const loots = new Map();
+    const dailyDecks = new Map();      // 日常挑战按领域独立固定的牌库与胜场计数
+    const looseVitals = new Map();     // 没有档案的角色的受伤状态
+    let lastParty = null;
+    const userName = options.userName || '';
+    const attributeRows = snapshot.attributes || [];
+    const heroId = bindProtagonistAliases(index, userName, { chat, attributes: attributeRows });
+    const heroStock = !!(heroId && options.heroInventory);
+    const looseHeroKey = (character) => (!heroId && index.heroAttrKey && index.heroAttrAliases?.has(character) ? index.heroAttrKey : character);
+    const entryOrder = (entry) => (
+        zeroLayer && typeof entry.anchor?.turnId === 'string'
+            ? (scanFloor(entry.anchor.turnId)?.ordinal ?? Number.MAX_SAFE_INTEGER)
+            : entry.anchor.messageId
+    );
+    const survBattleOrder = new Map();
+    if (zeroLayer) {
+        for (const entry of snapshot.entries) {
+            if (NON_REPLAY_TYPES.has(entry.type) || !isSurvivalCombatEntry(entry)) continue;
+            const bk = survivalBattleKey(entry);
+            if (!bk) continue;
+            const key = `${entryOrder(entry)}|${bk}`;
+            const cur = survBattleOrder.get(key) || { minCreatedAt: Number.MAX_SAFE_INTEGER, minOcc: Number.MAX_SAFE_INTEGER };
+            if (Number.isFinite(entry.createdAt) && entry.createdAt < cur.minCreatedAt) cur.minCreatedAt = entry.createdAt;
+            if (Number.isFinite(entry.anchor?.occurrence) && entry.anchor.occurrence < cur.minOcc) cur.minOcc = entry.anchor.occurrence;
+            survBattleOrder.set(key, cur);
+        }
+    }
+    const compareSurvivalSameTurn = (a, b) => {
+        if (!isSurvivalCombatEntry(a) || !isSurvivalCombatEntry(b)) return 0;
+        const ka = survivalBattleKey(a);
+        const kb = survivalBattleKey(b);
+        const oa = ka ? survBattleOrder.get(`${entryOrder(a)}|${ka}`) : null;
+        const ob = kb ? survBattleOrder.get(`${entryOrder(b)}|${kb}`) : null;
+        const ta = oa ? oa.minCreatedAt : Number.MAX_SAFE_INTEGER;
+        const tb = ob ? ob.minCreatedAt : Number.MAX_SAFE_INTEGER;
+        if (ta !== tb) return ta - tb;
+        const ma = oa ? oa.minOcc : Number.MAX_SAFE_INTEGER;
+        const mb = ob ? ob.minOcc : Number.MAX_SAFE_INTEGER;
+        if (ma !== mb) return ma - mb;
+        if (ka !== kb) return ka < kb ? -1 : 1;
+        return survivalSubRank(a) - survivalSubRank(b);
+    };
+    const ordered = snapshot.entries.filter((entry) => !NON_REPLAY_TYPES.has(entry.type)).sort((a, b) => (
+        zeroLayer
+            ? (entryOrder(a) - entryOrder(b)
+                || replayRank(a) - replayRank(b)
+                || compareSurvivalSameTurn(a, b)
+                || replayOrder(a) - replayOrder(b)
+                || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            : compareEntries(a, b)
+    ));
+    for (const entry of ordered) {
+        const reason = revoked.has(entry.id) ? 'revoked' : inactiveReason(entry, scanFloor, { zeroLayer });
+        if (reason) { inactive.push({ id: entry.id, reason }); continue; }
+        if (DAILY_ENTRY_TYPES.has(entry.type)) {
+            const failure = dailyHandlers[entry.type](dailyDecks, entry.payload, { entry, diagnostics });
+            if (failure) { pushDiagnostic(diagnostics, failure, entry); continue; }
+            applied.push(entry.id);
+            continue;
+        }
+        const characterId = canonicalCharacterId(index, entry.character);
+        if (!FLOOR_ONLY_TYPES.has(entry.type)) {
+            const dedupKey = entryDedupKey(characterId ?? looseHeroKey(entry.character), entry);
+            if (seenTags.has(dedupKey)) { pushDiagnostic(diagnostics, 'combat-entry-duplicate-tag', entry); continue; }
+            seenTags.add(dedupKey);
+        }
+        if (!characterId) {
+            const key = looseHeroKey(entry.character);
+            if (entry.type === 'exp') {
+                unassignedExp.set(key, (unassignedExp.get(key) || 0) + entry.payload.amount);
+                applied.push(entry.id);
+            } else if (entry.type === 'hurt' || entry.type === 'heal') {
+                const loose = looseVitals.get(key) || { wound: null };
+                handlers[entry.type](loose, entry.payload);
+                looseVitals.set(key, loose);
+                applied.push(entry.id);
+            } else {
+                pushDiagnostic(diagnostics, 'combat-character-missing', entry);
+            }
+            continue;
+        }
+        if (index.superseded.has(entry.character) && entry.type !== 'exp') {
+            pushDiagnostic(diagnostics, 'combat-superseded-entry-skipped', entry, { kept: characterId });
+            continue;
+        }
+        const state = states.get(characterId);
+        const levelBefore = expProgress(state.exp).level;
+        // floorReport：记录所在楼/回合的战报，exp 据此计普通战斗胜场。
+        const floorKey = zeroLayer && typeof entry.anchor?.turnId === 'string' ? entry.anchor.turnId : entry.anchor.messageId;
+        const floorReport = entry.type === 'exp' || entry.type === 'loot' ? scanFloor(floorKey)?.report ?? null : null;
+        const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport, zeroLayer, pricing: options.pricing || null });
+        if (failure) { pushDiagnostic(diagnostics, failure, entry); continue; }
+        applied.push(entry.id);
+        if (snapshot.pendingEntryIds instanceof Set && snapshot.pendingEntryIds.has(entry.id)) {
+            if (!state._pendingSync) {
+                state._pendingSync = {
+                    entryIds: [],
+                    cardIds: new Set(),
+                    copyIds: new Set(),
+                    upgradedCardIds: new Set(),
+                    inscribedCardIds: new Set(),
+                    inscriptions: [],
+                    relicIds: new Set(),
+                    purgedCopyIds: new Set(),
+                };
+            }
+            const ps = state._pendingSync;
+            ps.entryIds.push(entry.id);
+            if (entry.type === 'loot' && entry.payload?.slot) {
+                const slot = entry.payload.slot;
+                if (slot.kind === 'card' && entry.payload.pick !== 'skip') {
+                    const pickedCard = Array.isArray(slot.choices)
+                        ? slot.choices[Number.isInteger(entry.payload.pick) ? entry.payload.pick : 0]
+                        : slot.card;
+                    if (pickedCard?.id) ps.cardIds.add(pickedCard.id);
+                } else if (slot.kind === 'relic' && slot.relic?.relicId) {
+                    ps.relicIds.add(slot.relic.relicId);
+                }
+            } else if (entry.type === 'inscribe' || entry.type === 'relic-inscribe') {
+                if (entry.payload?.cardId) {
+                    ps.cardIds.add(entry.payload.cardId);
+                    ps.inscribedCardIds.add(entry.payload.cardId);
+                }
+                if (entry.payload?.copyId) ps.copyIds.add(entry.payload.copyId);
+                if (entry.payload?.inscription) {
+                    ps.inscriptions.push({
+                        cardId: entry.payload.cardId || null,
+                        copyId: entry.payload.copyId || null,
+                        inscription: entry.payload.inscription,
+                    });
+                }
+            } else if (entry.type === 'card-upgrade' || entry.type === 'upgrade') {
+                if (entry.payload?.cardId) ps.upgradedCardIds.add(entry.payload.cardId);
+                if (entry.payload?.copyId) ps.copyIds.add(entry.payload.copyId);
+            } else if (entry.type === 'purge' && entry.payload?.copyId) {
+                ps.purgedCopyIds.add(entry.payload.copyId);
+            }
+        }
+        if (entry.type === 'exp') unlockSignatures(state, levelBefore, entry.anchor, entry.payload.added === true);
+        if (GROWTH_TYPES.has(entry.type)) growth.push(growthRecord(entry, state, levelBefore, index, heroId));
+        if (entry.type === 'wound') {
+            // 同一楼/回合的受伤记录归到同一份「上一场队伍」
+            if (lastParty?.messageId !== floorKey) lastParty = { messageId: floorKey, reportId: entry.payload.reportId, ids: [] };
+            if (!lastParty.ids.includes(characterId)) lastParty.ids.push(characterId);
+        }
+    }
+    const folded = foldAttributes(attributeRows, (id) => canonicalCharacterId(index, id) ?? looseHeroKey(id), scanFloor, diagnostics, zeroLayer ? { zeroLayer: true } : undefined);
+    const heroState = heroId ? states.get(heroId) : null;
+    const attributeContext = { fold: folded.fold, heroLevel: heroState ? expProgress(heroState.exp).level : 1, table: snapshot.attributeTable || 'missing',
+        sheetBases: snapshot.sheetBases, baseDrops: snapshot.baseDrops };
+    const characters = new Map([...states].map(([id, state]) => {
+        const presented = presentCharacter(state, {
+            heroId, attributeContext, ...(heroStock ? { heroInventory: options.heroInventory } : {}),
+            ...(options.pricing ? { pricing: options.pricing } : {}),
+        });
+        if (state._pendingSync && state._pendingSync.entryIds.length > 0) {
+            const ps = state._pendingSync;
+            return [id, {
+                ...presented,
+                pendingSync: {
+                    count: ps.entryIds.length,
+                    entryIds: [...ps.entryIds],
+                    cardIds: [...ps.cardIds],
+                    copyIds: [...ps.copyIds],
+                    upgradedCardIds: [...ps.upgradedCardIds],
+                    inscribedCardIds: [...ps.inscribedCardIds],
+                    inscriptions: ps.inscriptions.map((item) => ({ ...item })),
+                    relicIds: [...ps.relicIds],
+                    purgedCopyIds: [...ps.purgedCopyIds],
+                },
+            }];
+        }
+        return [id, presented];
+    }));
+    const attributes = {
+        ...attributeContext, heroId, inactive: folded.inactive,
+        revision: `${attributeRows.length}:${attributeRows[attributeRows.length - 1]?.id || ''}`,
+    };
+    const dailyViews = new Map([...dailyDecks].map(([domain, state]) => [domain, presentDailyDomain(state)]));
+    return { ok: true, characters, classes: index.classes, enemies: index.enemies, dailyDecks: dailyViews,
+        profileMeta: new Map([...snapshot.profiles].map(([id, meta]) => [id, { version: meta.version, createdAt: meta.createdAt }])),
+        unassignedExp, applied, inactive, diagnostics, growth, attributes, offers, loots, lastParty, looseVitals };
+}
+function computeEffectiveState(snapshot, chat, options = {}) {
+    const state = replayCharacterState(snapshot, chat, options);
+    if (!state.ok) return state;
+    const origin = originPointsOf(snapshot.origin || { ok: true, raw: null }, chat);
+    if (!origin.ok) return origin;
+    if (snapshot.points?.ok === false) return snapshot.points;
+    const points = foldPointsRecords(snapshot.points?.rows || [], chat, options.chatId || '');
+    if (!points.ok) return points;
+    return { ...state, originPoints: origin.balance, gamePoints: points.balance };
+}
+
+// ---------------------------------------------------------------------------
+// 正文标签扫描：把新出现的成长/属性标签变成待写入的记录。
+// ---------------------------------------------------------------------------
+// 需要 AI 生成内容（卡/技能/职业/装备/物品）的标签种类，扫描时进 pendingGeneration。
+const GENERATION_KINDS = new Set(['learn', 'upgrade', 'class', 'equip', 'item']);
+
+const logicalTurnIdOf = (floor, zeroLayer = false) => (
+    zeroLayer === true && floor?.isLogical === true && typeof floor.turnId === 'string' && floor.turnId
+        ? floor.turnId
+        : null
+);
+const makeFloorAnchor = (floor, messageId, tagHash, occurrence, zeroLayer = false) => {
+    const turnId = logicalTurnIdOf(floor, zeroLayer);
+    return turnId
+        ? { turnId, tagHash, occurrence }
+        : { messageId, swipeId: swipeOf(floor), tagHash, occurrence };
+};
+const anchorOf = (floor, messageId, directive, zeroLayer = false) => makeFloorAnchor(floor, messageId, directive.tagHash, directive.occurrence, zeroLayer);
+const buildTurnIndexMap = (floors) => {
+    const map = new Map();
+    for (let i = 0; i < floors.length; i += 1) {
+        const floor = floors[i];
+        if (floor?.isLogical === true && typeof floor.turnId === 'string' && floor.turnId) {
+            map.set(floor.turnId, i);
+        }
+    }
+    return map;
+};
+const anchorOrderOf = (anchor, turnIndexMap) => (
+    typeof anchor?.turnId === 'string' && anchor.turnId && turnIndexMap?.has(anchor.turnId)
+        ? turnIndexMap.get(anchor.turnId)
+        : anchor?.messageId
+);
+
+// 扫描时用到的主角信息：主角 ID、已生效的主角经验记录、各角色的关系档位时间线。
+function buildScanContext(snapshot, effective, index, options, turnIndexMap = null) {
+    const userName = options.userName || '';
+    const heroId = effective?.ok && effective.attributes?.heroId
+        ? effective.attributes.heroId
+        : (index.heroId ?? (userName ? resolveCharacterId(index, userName, userName) : null));
+    const appliedIds = new Set(effective.ok ? effective.applied : []);
+    const heroExp = heroId && effective.ok
+        ? snapshot.entries.filter((entry) => entry.type === 'exp' && appliedIds.has(entry.id) && canonicalCharacterId(index, entry.character) === heroId)
+        : [];
+    const rels = new Map();
+    for (const [characterId, bucket] of effective.ok ? effective.attributes.fold : []) {
+        rels.set(characterId, bucket.rel.map((record) => ({ messageId: anchorOrderOf(record.anchor, turnIndexMap), tier: record.payload.tier })));
+    }
+    return { heroId, heroExp, rels, turnIndexMap };
+}
+
+// 角色在某楼之前（含该楼）的关系档位。
+function relTierAt(context, characterId, messageId) {
+    const timeline = (context.rels.get(characterId) || []).filter((item) => item.messageId <= messageId);
+    return timeline.length ? timeline[timeline.length - 1].tier : DEFAULT_REL_TIER;
+}
+
+// 主角在某楼时的等级：已生效的经验 + 本次扫描已排队的经验。
+function heroLevelAt(context, index, pendingEntries, messageId) {
+    if (!context.heroId) return 1;
+    const pending = pendingEntries.filter((entry) => entry.type === 'exp' && canonicalCharacterId(index, entry.character) === context.heroId);
+    const total = [...context.heroExp, ...pending]
+        .filter((entry) => anchorOrderOf(entry.anchor, context.turnIndexMap) <= messageId)
+        .reduce((sum, entry) => sum + entry.payload.amount, 0);
+    return clampInt(expProgress(total).level, 1, COMBAT_RULES.maxLevel);
+}
+
+// 处理 rel（关系档位）与 stat（剧情加点）标签，生成属性记录。已写过、无变化或不适用的直接跳过。
+function collectAttributeDirective(directive, anchor, messageId, scan) {
+    const { index, userName, now, ctx } = scan;
+    const isHero = isProtagonistName(directive.character, userName)
+        || (!!ctx.heroId && resolveCharacterId(index, directive.character, userName) === ctx.heroId)
+        || (!ctx.heroId && index.heroAttrAliases?.has(nameKey(canonicalName(directive.character, userName))) === true);
+    const key = characterKeyFor(index, directive.character, userName);
+    if (directive.kind === 'stat') {
+        if (!isHero) {
+            scan.diagnostics.push({ code: 'combat-stat-not-protagonist', messageId, character: directive.character });
+            return;
+        }
+        if (scan.knownAttr('story', directive.character, anchor)) return;
+        const label = directive.ability === 'free' ? '自由' : ABILITY_LABELS[directive.ability];
+        scan.attributes.push({
+            id: ledgerEntryId('story', key, anchor), type: 'story', character: key, anchor,
+            payload: { ability: directive.ability, amount: directive.amount, reason: directive.reason || '' },
+            createdAt: messageId, change: `${label}+${directive.amount}`,
+        });
+        return;
+    }
+    if (isHero) {
+        scan.diagnostics.push({ code: 'combat-rel-protagonist', messageId, character: directive.character });
+        return;
+    }
+    if (scan.knownAttr('rel', directive.character, anchor)) return;
+    const canonicalId = canonicalCharacterId(index, key) ?? key;
+    if (relTierAt(ctx, canonicalId, messageId) === directive.tier) return; // 档位没变不写
+    const displayName = index.characters.get(canonicalId)?.name ?? canonicalName(directive.character, userName);
+    const anchorLevel = heroLevelAt(ctx, index, scan.entries, messageId);
+    const offset = relOffset(displayName, directive.tier);
+    scan.attributes.push({
+        id: ledgerEntryId('rel', key, anchor), type: 'rel', character: key, anchor,
+        payload: { tier: directive.tier, anchorLevel, offset }, createdAt: messageId, change: `档位：${REL_TIERS[directive.tier]?.label ?? directive.tier}`,
+    });
+    if (!ctx.rels.has(canonicalId)) ctx.rels.set(canonicalId, []);
+    ctx.rels.get(canonicalId).push({ messageId, tier: directive.tier });
+}
+
+// 战利品标签 -> 战利品记录。必须是胜利战报、报告号对得上、能找到之前的奖励单和对应槽位。
+function buildLootEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer = false, turnIndexMap = null) {
+    if (report?.result !== 'win') return { ok: false, reason: 'combat-loot-not-victory' };
+    if (reportIdOf(text) !== directive.reportId) return { ok: false, reason: 'combat-loot-report-mismatch' };
+    const anchorPos = anchorOrderOf(anchor, turnIndexMap);
+    const offer = [...effective.offers.values()].find((item) => reportIdFor(item.combatId) === directive.reportId && anchorOrderOf(item.anchor, turnIndexMap) < anchorPos);
+    if (!offer) return { ok: false, reason: 'combat-loot-offer-missing' };
+    const key = characterKeyFor(index, directive.character, userName);
+    if ((canonicalCharacterId(index, key) ?? key) !== offer.character) return { ok: false, reason: 'combat-loot-owner-mismatch' };
+    const slot = (directive.set === 'reserve' ? offer.reserve : offer.slots)?.[directive.slot];
+    if (!slot) return { ok: false, reason: 'combat-loot-slot-missing' };
+    // 规则 v6 卡牌槽：带 choices 时标签必须写候选序号或 skip；不带 choices 的卡牌槽写了 pick（0 或 skip）也照录，旧标签不带。
+    const choices = slot.kind === 'card' && Array.isArray(slot.choices);
+    if (choices && directive.pick === undefined) return { ok: false, reason: 'combat-loot-pick-missing' };
+    const picked = slot.kind === 'card' && directive.pick !== undefined;
+    const payload = {
+        combatId: offer.combatId, reportId: directive.reportId, set: directive.set, slot: { ...slot },
+        cost: directive.set === 'reserve' && !freeRerollOf(offer, allCleanOf(text)) ? REROLL_COST : 0,
+        ...(slot.kind === 'card' ? { merge: true } : {}),
+        ...(picked ? { pick: directive.pick } : {}),
+        ...(COMBAT_RULES.version >= 6 && slot.kind === 'card' && directive.pick !== 'skip' ? { added: true } : {}),
+    };
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('loot', key, anchor), type: 'loot', character: key, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
+    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
+}
+
+// 规则 v6 删卡标签 [igs-combat:purge|角色|战报ID|副本ID] -> 删卡记录：只认胜利战报楼里本场战报、主角卡组角色，
+// 本场正好满 PURGE_EVERY 场普通胜利（purgeChance）且副本在卡组里；场次与费用按扫描时的账本推定，重放时再核一次。
+function buildPurgeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer = false) {
+    if (report?.result !== 'win') return { ok: false, reason: 'combat-purge-not-victory' };
+    if (reportIdOf(text) !== directive.reportId) return { ok: false, reason: 'combat-purge-report-mismatch' };
+    if (reportWeakOf(text)) return { ok: false, reason: 'combat-purge-weak-report' };
+    const key = characterKeyFor(index, directive.character, userName);
+    const id = canonicalCharacterId(index, key) ?? key;
+    const heroId = effective?.ok ? effective.attributes?.heroId : null;
+    if (heroId && id !== heroId) return { ok: false, reason: 'combat-points-not-protagonist' };
+    const character = effective?.ok ? effective.characters.get(id) : null;
+    const chance = purgeChance(character, directive.reportId);
+    if (!chance.available) return { ok: false, reason: chance.reason };
+    if (!(character.deckEntries || []).some((row) => row.copyId === directive.copyId)) return { ok: false, reason: 'combat-purge-copy-missing' };
+    const normalized = normalizeLedgerEntry({
+        id: ledgerEntryId('purge', key, anchor), type: 'purge', character: key, anchor,
+        payload: { copyId: directive.copyId, cost: chance.cost, costVersion: PURGE_COST_VERSION, battle: chance.battle, reportId: directive.reportId }, createdAt: now,
+    }, zeroLayer ? { zeroLayer: true } : undefined);
+    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
+}
+
+// 规则 v6 G3c 升级标签 [igs-combat:card-upgrade|角色|战报ID|副本ID] -> 升级记录：只认胜利战报楼里本场普通战报、主角卡组角色，
+// 本场正好满 UPGRADE_EVERY 场普通胜利（upgradeChance）且副本在卡组里、可升级；场次按扫描时的账本推定，重放时再核一次。
+function buildCardUpgradeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer = false) {
+    if (report?.result !== 'win') return { ok: false, reason: 'combat-card-upgrade-not-victory' };
+    if (reportIdOf(text) !== directive.reportId) return { ok: false, reason: 'combat-card-upgrade-report-mismatch' };
+    if (reportWeakOf(text)) return { ok: false, reason: 'combat-card-upgrade-weak-report' };
+    const key = characterKeyFor(index, directive.character, userName);
+    const id = canonicalCharacterId(index, key) ?? key;
+    const heroId = effective?.ok ? effective.attributes?.heroId : null;
+    if (heroId && id !== heroId) return { ok: false, reason: 'combat-points-not-protagonist' };
+    const character = effective?.ok ? effective.characters.get(id) : null;
+    const chance = upgradeChance(character, directive.reportId);
+    if (!chance.available) return { ok: false, reason: chance.reason };
+    const row = upgradableRows(character).find((r) => r.copyId === directive.copyId);
+    if (!row) return { ok: false, reason: 'combat-card-upgrade-copy-missing' };
+    const normalized = normalizeLedgerEntry({
+        id: ledgerEntryId('card-upgrade', key, anchor), type: 'card-upgrade', character: key, anchor,
+        payload: { copyId: row.copyId, cardId: row.cardId, battle: chance.battle, reportId: directive.reportId }, createdAt: now,
+    }, zeroLayer ? { zeroLayer: true } : undefined);
+    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
+}
+
+// 规则 v5 P5b 刻印标签 [igs-combat:inscribe|角色|牌名|刻印名|原因] -> 刻印记录：只在角色卡组里按牌名找第一张未刻、适用该刻印的副本，记录写明 copyId。
+// taken 为本次扫描已分出去的副本（同一轮多个标签不落到同一张）。
+const INSCRIPTION_BY_NAME = new Map(Object.entries(INSCRIPTION_LABELS).flatMap(([key, label]) => [[label, key], [key, key]]));
+const cardNameKey = (value) => String(value || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+function buildInscribeEntry(effective, index, directive, anchor, userName, now, taken, zeroLayer = false) {
+    const inscription = INSCRIPTION_BY_NAME.get(cardNameKey(directive.inscription));
+    if (!inscription) return { ok: false, reason: 'combat-inscribe-unknown' };
+    const key = characterKeyFor(index, directive.character, userName);
+    const character = effective?.ok ? effective.characters.get(canonicalCharacterId(index, key) ?? key) : null;
+    if (character?.kind !== 'deck-character') return { ok: false, reason: 'combat-inscribe-kind-mismatch' };
+    const wanted = cardNameKey(directive.card);
+    const named = (character.deckEntries || []).filter((e) => e.copyId && cardNameKey(character.catalog.get(e.cardId)?.name) === wanted);
+    if (!named.length) return { ok: false, reason: 'combat-inscribe-card-unknown' };
+    const fits = named.filter((e) => inscribable(character.catalog.get(e.cardId), inscription));
+    if (!fits.length) return { ok: false, reason: 'combat-inscribe-invalid' };
+    const pick = fits.find((e) => !e.inscription && !taken.has(e.copyId));
+    if (!pick) return { ok: false, reason: 'combat-inscribe-no-copy' };
+    taken.add(pick.copyId);
+    const normalized = normalizeLedgerEntry({
+        id: ledgerEntryId('inscribe', key, anchor), type: 'inscribe', character: key, anchor,
+        payload: { cardId: pick.cardId, copyId: pick.copyId, inscription, reason: directive.reason || '' }, createdAt: now,
+    }, zeroLayer ? { zeroLayer: true } : undefined);
+    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
+}
+
+// 剧情删卡/遗忘标签 [igs-combat:forget|角色|牌名|原因] -> forget 记录：
+// 卡组角色按牌名找可移除副本（排除专属牌与本轮已选副本；优先删未刻印、未升级、无成长的副本；删后不得少于 deckMin）；
+// 技能角色按技能名找技能（至少保留 1 个技能）。
+function buildForgetEntry(effective, index, directive, anchor, userName, now, taken) {
+    const key = characterKeyFor(index, directive.character, userName);
+    const character = effective?.ok ? effective.characters.get(canonicalCharacterId(index, key) ?? key) : null;
+    if (!character) return { ok: false, reason: 'combat-character-missing' };
+    const wanted = cardNameKey(directive.card);
+    if (character.kind === 'skill-character') {
+        const skills = (character.skills || []).filter((skill) => !taken.has(`skill:${character.id}:${skill.id}`));
+        if (skills.length <= 1) return { ok: false, reason: 'combat-forget-skill-min' };
+        const pick = skills.find((skill) => cardNameKey(skill.name) === wanted);
+        if (!pick) return { ok: false, reason: 'combat-forget-skill-missing' };
+        taken.add(`skill:${character.id}:${pick.id}`);
+        const normalized = normalizeLedgerEntry({
+            id: ledgerEntryId('forget', key, anchor), type: 'forget', character: key, anchor,
+            payload: { skillId: pick.id, ...(directive.reason ? { reason: directive.reason } : {}), source: 'story' }, createdAt: now,
+        });
+        return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
+    }
+    if (character.kind !== 'deck-character') return { ok: false, reason: 'combat-forget-kind-mismatch' };
+    const activeEntries = (character.deckEntries || []).filter((e) => e.copyId && !taken.has(`copy:${character.id}:${e.copyId}`));
+    if (activeEntries.length <= COMBAT_RULES.deckMin) return { ok: false, reason: 'combat-forget-deck-min' };
+    const named = activeEntries.filter((e) => cardNameKey(character.catalog.get(e.cardId)?.name) === wanted);
+    if (!named.length) return { ok: false, reason: 'combat-forget-card-unknown' };
+    const eligible = named.filter((e) => character.catalog.get(e.cardId)?.rarity !== 'signature');
+    if (!eligible.length) return { ok: false, reason: 'combat-forget-signature' };
+    const weight = (e) => (e.inscription ? 4 : 0) + (e.upgraded ? 2 : 0) + (e.bonus ? 1 : 0);
+    const pick = [...eligible].sort((a, b) => weight(a) - weight(b))[0];
+    taken.add(`copy:${character.id}:${pick.copyId}`);
+    const normalized = normalizeLedgerEntry({
+        id: ledgerEntryId('forget', key, anchor), type: 'forget', character: key, anchor,
+        payload: { cardId: pick.cardId, copyId: pick.copyId, ...(directive.reason ? { reason: directive.reason } : {}), source: 'story' }, createdAt: now,
+    });
+    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
+}
+
+// 治疗量缩放：难度的 healScale 取整到 1–100。
+const healScalePercent = (healScale) => Math.min(100, Math.max(1, Math.round(100 * (Number(healScale) || 1))));
+// 传入空/非法的快照时统一的失败结果。
+const invalidSnapshotResult = (snapshot) => (snapshot?.ok === false ? snapshot : { ok: false, reason: 'combat-ledger-read-failed' });
+
+// 扫描聊天里的成长标签（exp/learn/upgrade/class/loot/unequip/heal/keepsake、rel/stat）。
+// 返回 { entries（可直接写入的记录）, pendingGeneration（还要 AI 生成内容的标签）, diagnostics, attributes }。
+// options.effectiveState：调用方已有同一输入的有效状态时可传入，省去重放（内部用，结果不变）。
+function scanGrowthTags(snapshot, chat, options = {}) {
+    if (!snapshot || snapshot.ok !== true) return invalidSnapshotResult(snapshot);
+    const floors = Array.isArray(chat) ? chat : [];
+    const zeroLayer = options.zeroLayer === true;
+    const turnIndexMap = zeroLayer ? buildTurnIndexMap(floors) : null;
+    const userName = options.userName || '';
+    const index = indexProfiles(snapshot.profiles, []);
+    bindProtagonistAliases(index, userName, { chat: floors, attributes: snapshot.attributes });
+    const messageIds = Array.isArray(options.messageIds) ? options.messageIds : floors.map((_, at) => at);
+    const now = Number.isInteger(options.now) ? options.now : 0;
+    const healScale = healScalePercent(options.healScale);
+    const entries = [];
+    const pendingGeneration = [];
+    const diagnostics = [];
+    const activeIds = activeBaseIds(snapshot);
+    // 该标签位置是否已有一条未被撤销的同类记录
+    const alreadyWritten = (kinds, character, anchor) => kinds.some((kind) => candidateEntryIds(index, kind, character, userName, anchor).some((id) => activeIds.has(id)));
+    const attributes = [];
+    // 本次扫描已被刻印 / 遗忘标签分走的副本（同楼多个标签不落到同一张）。
+    const inscribeTaken = new Set();
+    const forgetTaken = new Set();
+    const knownAttr = (kind, character, anchor) => candidateEntryIds(index, kind, character, userName, anchor).some((id) => snapshot.attributeIds?.has(id) === true);
+    const effective = options.effectiveState ?? computeEffectiveState(snapshot, floors, { sourceFilter: options.sourceFilter, userName, ...(zeroLayer ? { zeroLayer: true } : {}) });
+    const scan = { index, userName, now, ctx: buildScanContext(snapshot, effective, index, options, turnIndexMap), knownAttr, attributes, entries, diagnostics };
+    const queueGeneration = (directive, anchor) => {
+        const { index: _index, tagHash: _tagHash, occurrence: _occurrence, ...rest } = directive;
+        pendingGeneration.push({ ...rest, characterId: resolveCharacterId(index, directive.character, userName), anchor });
+    };
+    for (const messageId of messageIds) {
+        const floor = floors[messageId];
+        if (!isObject(floor)) continue;
+        const text = messageText(floor);
+        const report = floor.is_user === true ? combatReportResult(text) : null;
+        if (floor.is_user === true && !report) continue; // 用户楼只认战报
+        const parsed = report ? extractGrowthDirectives(text, { raw: true, expCap: false }) : extractGrowthDirectives(text, { sourceFilter: options.sourceFilter });
+        diagnostics.push(...parsed.diagnostics.map((item) => ({ ...item, messageId })));
+        for (const directive of parsed.directives) {
+            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
+            if (directive.kind === 'rel' || directive.kind === 'stat') {
+                if (report) diagnostics.push({ code: 'combat-attribute-tag-in-report', messageId, kind: directive.kind, character: directive.character });
+                else collectAttributeDirective(directive, anchor, messageId, scan);
+                continue;
+            }
+            if (options.attributesOnly) continue;
+            if (directive.kind === 'loot') {
+                if (alreadyWritten(['loot'], directive.character, anchor)) continue;
+                const built = buildLootEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer, turnIndexMap);
+                if (built.ok) entries.push(built.entry);
+                else diagnostics.push({ code: built.reason, messageId, character: directive.character, reportId: directive.reportId });
+                continue;
+            }
+            if (directive.kind === 'purge') {
+                if (!report) { diagnostics.push({ code: 'combat-purge-tag-outside-report', messageId, character: directive.character }); continue; }
+                if (alreadyWritten(['purge'], directive.character, anchor)) continue;
+                const built = buildPurgeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer);
+                if (built.ok) entries.push(built.entry);
+                else diagnostics.push({ code: built.reason, messageId, character: directive.character, reportId: directive.reportId });
+                continue;
+            }
+            if (directive.kind === 'card-upgrade') {
+                if (!report) { diagnostics.push({ code: 'combat-card-upgrade-tag-outside-report', messageId, character: directive.character }); continue; }
+                // 同一战报里同一张副本既删又升：升级记录先重放会被随后的删卡吞掉，直接拒收升级。
+                if (parsed.directives.some((d) => d.kind === 'purge' && d.copyId === directive.copyId)) {
+                    diagnostics.push({ code: 'combat-card-upgrade-purge-conflict', messageId, character: directive.character, reportId: directive.reportId });
+                    continue;
+                }
+                if (alreadyWritten(['card-upgrade'], directive.character, anchor)) continue;
+                const built = buildCardUpgradeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer);
+                if (built.ok) entries.push(built.entry);
+                else diagnostics.push({ code: built.reason, messageId, character: directive.character, reportId: directive.reportId });
+                continue;
+            }
+            if (directive.kind === 'exp') {
+                if (report?.result === 'lose') { diagnostics.push({ code: 'combat-defeat-no-exp', messageId, character: directive.character }); continue; }
+                if (alreadyWritten(['exp'], directive.character, anchor)) continue;
+                const key = characterKeyFor(index, directive.character, userName);
+                entries.push({ id: ledgerEntryId('exp', key, anchor), type: 'exp', character: key, anchor, payload: { amount: directive.amount, reason: directive.reason, ...(COMBAT_RULES.version >= 6 ? { added: true } : {}) }, createdAt: now });
+            } else if (directive.kind === 'unequip') {
+                if (alreadyWritten(['unequip'], directive.character, anchor)) continue;
+                const key = characterKeyFor(index, directive.character, userName);
+                entries.push({ id: ledgerEntryId('unequip', key, anchor), type: 'unequip', character: key, anchor, payload: { gearId: gearIdFor(directive.name) }, createdAt: now });
+            } else if (directive.kind === 'heal') {
+                if (report) { diagnostics.push({ code: 'combat-heal-tag-in-report', messageId, character: directive.character }); continue; }
+                if (alreadyWritten(['heal'], directive.character, anchor)) continue;
+                const key = characterKeyFor(index, directive.character, userName);
+                entries.push({
+                    id: ledgerEntryId('heal', key, anchor), type: 'heal', character: key, anchor,
+                    payload: { amount: directive.amount, mode: directive.mode, scale: healScale, reason: directive.reason }, createdAt: now,
+                });
+            } else if (directive.kind === 'inscribe') {
+                if (report) { diagnostics.push({ code: 'combat-inscribe-tag-in-report', messageId, character: directive.character }); continue; }
+                if (alreadyWritten(['inscribe'], directive.character, anchor)) continue;
+                const built = buildInscribeEntry(effective, index, directive, anchor, userName, now, inscribeTaken, zeroLayer);
+                if (built.ok) entries.push(built.entry);
+                else diagnostics.push({ code: built.reason, messageId, character: directive.character, card: directive.card });
+            } else if (directive.kind === 'forget') {
+                if (report) { diagnostics.push({ code: 'combat-forget-tag-in-report', messageId, character: directive.character }); continue; }
+                if (alreadyWritten(['forget'], directive.character, anchor)) continue;
+                const built = buildForgetEntry(effective, index, directive, anchor, userName, now, forgetTaken);
+                if (built.ok) entries.push(built.entry);
+                else diagnostics.push({ code: built.reason, messageId, character: directive.character, card: directive.card });
+            } else if (GENERATION_KINDS.has(directive.kind)) {
+                if (alreadyWritten(directive.kind === 'upgrade' ? ['upgrade', 'learn'] : [directive.kind], directive.character, anchor)) continue;
+                queueGeneration(directive, anchor);
+            }
+        }
+        if (report || options.attributesOnly) continue;
+        // 获得类标签（纪念品等）只在 AI 楼里认
+        const gains = extractGainDirectives(text, { sourceFilter: options.sourceFilter });
+        diagnostics.push(...gains.diagnostics.map((item) => ({ ...item, messageId })));
+        for (const directive of gains.directives) {
+            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
+            if (alreadyWritten([directive.kind], directive.character, anchor)) continue;
+            if (directive.kind === 'keepsake') {
+                const key = characterKeyFor(index, directive.character, userName);
+                entries.push({
+                    id: ledgerEntryId('keepsake', key, anchor), type: 'keepsake', character: key, anchor,
+                    payload: { itemId: itemIdFor(directive.name), name: directive.name, origin: directive.origin, ...(directive.rarity ? { rarity: directive.rarity } : {}) },
+                    createdAt: now,
+                });
+                continue;
+            }
+            queueGeneration(directive, anchor);
+        }
+        const losses = extractLossDirectives(text, { sourceFilter: options.sourceFilter });
+        diagnostics.push(...losses.diagnostics.map((item) => ({ ...item, messageId })));
+        for (const directive of losses.directives) {
+            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
+            if (alreadyWritten(['lose'], directive.character, anchor)) continue;
+            const key = characterKeyFor(index, directive.character, userName);
+            entries.push({
+                id: ledgerEntryId('lose', key, anchor), type: 'lose', character: key, anchor,
+                payload: { name: directive.name, ...(directive.all ? { all: true } : { count: directive.count }), reason: directive.reason },
+                createdAt: now,
+            });
+        }
+    }
+    return { ok: true, entries, pendingGeneration, diagnostics, attributes };
+}
+
+// 扫描聊天里的「生活」标签：战斗/受伤标签 -> hurt 记录，治疗标签 -> heal 记录。需要用户名与主角生命上限。
+// options.effectiveState 同 scanGrowthTags。
+function scanLifeTags(snapshot, chat, options = {}) {
+    if (!snapshot || snapshot.ok !== true) return invalidSnapshotResult(snapshot);
+    const floors = Array.isArray(chat) ? chat : [];
+    const zeroLayer = options.zeroLayer === true;
+    const userName = options.userName || '';
+    if (!userName) return { ok: false, reason: 'combat-user-missing' };
+    const index = indexProfiles(snapshot.profiles, []);
+    bindProtagonistAliases(index, userName, { chat: floors, attributes: snapshot.attributes });
+    const messageIds = Array.isArray(options.messageIds) ? options.messageIds : floors.map((_, at) => at);
+    const now = Number.isInteger(options.now) ? options.now : 0;
+    const healScale = healScalePercent(options.healScale);
+    const battleHurts = options.battleHurts instanceof Map ? options.battleHurts : new Map();
+    const effective = options.effectiveState ?? computeEffectiveState(snapshot, floors, { sourceFilter: options.sourceFilter, userName, ...(zeroLayer ? { zeroLayer: true } : {}) });
+    if (!effective.ok) return effective;
+    const maxHp = vitalsForName(effective, userName, userName, { heroPrefs: options.heroPrefs })?.maxHp;
+    if (!(maxHp > 0)) return { ok: false, reason: 'combat-vitals-unavailable' };
+    const heroKey = characterKeyFor(index, userName, userName);
+    const entries = [];
+    const alreadyWritten = (kind, character, anchor) => candidateEntryIds(index, kind, character, userName, anchor)
+        .some((id) => snapshot.ids.has(id) || entries.some((entry) => entry.id === id));
+    // 自然回血（数值系统结算给出的 { messageId, name, amount }，amount 为最大生命的百分比 1–100）：每个角色每楼每 swipe 只写一条，
+    // 重新生成换了 swipe 后旧记录自动失效，不会重复计；回血量不乘难度倍率（scale 固定 100）。
+    for (const heal of Array.isArray(options.naturalHeals) ? options.naturalHeals : []) {
+        const floor = floors[heal && heal.messageId];
+        if (!isObject(floor) || floor.is_user === true || !heal.name) continue;
+        const anchor = makeFloorAnchor(floor, heal.messageId, NATURAL_HEAL_TAG_HASH, 0, zeroLayer);
+        if (alreadyWritten('heal', heal.name, anchor)) continue;
+        const key = characterKeyFor(index, heal.name, userName);
+        entries.push({
+            id: ledgerEntryId('heal', key, anchor), type: 'heal', character: key, anchor,
+            payload: { amount: Math.min(100, Math.max(1, Math.round(Number(heal.amount) || 1))), mode: 'percent', scale: 100, reason: String(heal.reason || '自然回血').slice(0, 80) }, createdAt: now,
+        });
+    }
+    for (const messageId of messageIds) {
+        const floor = floors[messageId];
+        if (!isObject(floor) || floor.is_user === true) continue;
+        const text = messageText(floor);
+        let battleSeen = false; // 同一楼只认第一个战斗标签
+        for (const tag of scanStatLifeTags(text)) {
+            if (tag.kind === 'battle' && battleSeen) continue;
+            if (tag.kind === 'battle') battleSeen = true;
+            const tier = tag.kind === 'hurt' ? tag.tier : battleHurts.get(messageId);
+            if (!Object.hasOwn(HURT_PCT, tier || '')) continue;
+            const anchor = anchorOf(floor, messageId, tag, zeroLayer);
+            if (alreadyWritten('hurt', userName, anchor)) continue;
+            entries.push({
+                id: ledgerEntryId('hurt', heroKey, anchor), type: 'hurt', character: heroKey, anchor,
+                payload: { tier, pct: HURT_PCT[tier], maxHp }, createdAt: now,
+            });
+        }
+        for (const directive of extractGrowthDirectives(text, { sourceFilter: options.sourceFilter }).directives) {
+            if (directive.kind !== 'heal') continue;
+            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
+            if (alreadyWritten('heal', directive.character, anchor)) continue;
+            const key = characterKeyFor(index, directive.character, userName);
+            entries.push({
+                id: ledgerEntryId('heal', key, anchor), type: 'heal', character: key, anchor,
+                payload: { amount: directive.amount, mode: directive.mode, scale: healScale, reason: directive.reason }, createdAt: now,
+            });
+        }
+    }
+    return { ok: true, entries };
+}
+
+// ---------------------------------------------------------------------------
+// 面板操作生成的记录：卡组、升级奖励、属性分配、装备、出售、主角面板（改建/转职/晋升/特质）。
+// 都挂在最后一楼的当前 swipe 上；返回 { ok, entry } 或 { ok:false, reason }。
+// ---------------------------------------------------------------------------
+const snapshotFailure = (snapshot) => ({ ok: false, reason: snapshot?.reason || 'combat-ledger-read-failed' });
+const invalidEntry = (normalized) => ({ ok: false, reason: 'combat-entry-invalid', errors: normalized.errors });
+
+// 卡组整理。同一楼发生过改建/转职/晋升后改挂 panel 标签，保证重放顺序。
+function buildDeckEntry(snapshot, chat, character, cards, now = 0, zeroLayer = false) {
+    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
+    const floors = Array.isArray(chat) ? chat : [];
+    const last = floors.length - 1;
+    if (last < 0) return { ok: false, reason: 'combat-deck-no-floor' };
+    const swipeId = swipeOf(floors[last]);
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
+    const decks = snapshot.entries.filter((entry) => entry.type === 'deck' && entry.character === character);
+    const revision = decks.reduce((max, entry) => Math.max(max, entry.payload.revision), 0) + 1;
+    const anchor = hasTierChange(snapshot, character, last, swipeId, turnId)
+        ? makeFloorAnchor(floors[last], last, PANEL_TAG_HASH, countPanelEntries(snapshot, character, last, swipeId, turnId), zeroLayer)
+        : makeFloorAnchor(floors[last], last, DECK_TAG_HASH, decks.filter((entry) => anchorMatchesFloor(entry.anchor, last, swipeId, turnId)).length, zeroLayer);
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('deck', character, anchor), type: 'deck', character, anchor, payload: { cards: [...cards], revision }, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
+    return normalized.ok ? { ok: true, entry: normalized.value } : invalidEntry(normalized);
+}
+
+
+// 主角手动分配属性点。校验：已建属性表、是主角、点数够、不超过上限。同一楼多次分配用 occurrence 区分。
+function buildAllocEntries(snapshot, chat, effective, characterId, picks, now = 0, zeroLayer = false) {
+    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
+    if (snapshot.attributeTable !== 'ok') return { ok: false, reason: 'combat-attribute-table-missing' };
+    const character = effective?.ok ? effective.characters.get(characterId) : null;
+    if (!character) return { ok: false, reason: 'combat-character-missing' };
+    const view = character.attributes;
+    if (!view?.protagonist) return { ok: false, reason: 'combat-alloc-not-protagonist' };
+    const floors = Array.isArray(chat) ? chat : [];
+    const last = floors.length - 1;
+    if (last < 0) return { ok: false, reason: 'combat-alloc-no-floor' };
+    const requested = Array.isArray(picks) ? picks : [];
+    if (!requested.length) return { ok: false, reason: 'combat-alloc-empty' };
+    const totals = new Map();
+    for (const pick of requested) {
+        if (!ABILITY_KEYS.includes(pick?.ability) || !Number.isInteger(pick?.amount) || pick.amount < 1 || pick.amount > ASI_POINTS) return { ok: false, reason: 'combat-alloc-invalid' };
+        totals.set(pick.ability, (totals.get(pick.ability) || 0) + pick.amount);
+    }
+    const total = [...totals.values()].reduce((sum, amount) => sum + amount, 0);
+    if (total > view.balance) return { ok: false, reason: 'combat-alloc-over-balance', detail: { balance: view.balance, requested: total } };
+    for (const [ability, amount] of totals) {
+        if (view.scores[ability] + amount > view.cap) return { ok: false, reason: 'combat-alloc-over-cap', detail: { ability, cap: view.cap } };
+    }
+    const swipeId = swipeOf(floors[last]);
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
+    const sameFloor = (snapshot.attributes || []).filter((record) => record.type === 'alloc' && record.character === characterId && anchorMatchesFloor(record.anchor, last, swipeId, turnId));
+    const occurrence = Math.max(-1, ...sameFloor.map((record) => record.anchor.occurrence)) + 1;
+    const anchor = makeFloorAnchor(floors[last], last, ALLOC_TAG_HASH, occurrence, zeroLayer);
+    const merged = [...totals].map(([ability, amount]) => ({ ability, amount }));
+    const normalized = normalizeAttributeRecord({
+        id: ledgerEntryId('alloc', characterId, anchor), type: 'alloc', character: characterId, anchor, payload: { picks: merged },
+        createdAt: now, change: merged.map((pick) => `${ABILITY_LABELS[pick.ability]}+${pick.amount}`).join('、'),
+    }, zeroLayer ? { zeroLayer: true } : undefined);
+    return normalized.ok ? { ok: true, entries: [normalized.value] } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors };
+}
+
+// 装备/卸下背包里的装备（面板操作）。equip 为 true 表示从背包装上，false 表示从槽位卸下。
+// slotIndex（规则 v6，可选）：装宝物时指定替换第几格；缺省时没满追加、满了替换最早的一件。
+function buildGearEntry(snapshot, chat, character, gearId, equip, now = 0, slotIndex = undefined, zeroLayer = false) {
+    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
+    const floors = Array.isArray(chat) ? chat : [];
+    const last = floors.length - 1;
+    if (last < 0) return { ok: false, reason: 'combat-deck-no-floor' };
+    if (!character) return { ok: false, reason: 'combat-character-missing' };
+    const slotted = equippedGear(character.gear?.slots).find((item) => item?.gearId === gearId);
+    const bagged = (character.gear?.bag || []).find((item) => item.gearId === gearId);
+    if (equip ? !bagged : !slotted) return { ok: false, reason: 'combat-gear-missing' };
+    const swipeId = swipeOf(floors[last]);
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
+    const anchor = makeFloorAnchor(floors[last], last, GEAR_TAG_HASH, countPanelEntries(snapshot, character.id, last, swipeId, turnId), zeroLayer);
+    const type = equip ? 'equip' : 'unequip';
+    const payload = equip
+        ? {
+            gearId, name: bagged.name, slot: bagged.slot, ...(bagged.passive ? { passive: bagged.passive } : {}),
+            description: bagged.description || '', ...(bagged.rarity ? { rarity: bagged.rarity } : {}),
+            ...(bagged.bonus ? { bonus: bagged.bonus } : {}), ...(bagged.relic ? { relic: { ...bagged.relic } } : {}),
+            ...(Number.isInteger(slotIndex) && bagged.slot === 'treasure' ? { slotIndex } : {}),
+        }
+        : { gearId };
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId(type, character.id, anchor), type, character: character.id, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
+    return normalized.ok ? { ok: true, entry: normalized.value } : invalidEntry(normalized);
+}
+
+// 按剧情给的初始装备（profile-gear）：每件一条 equip，锚点 tagHash = INIT_GEAR_TAG_HASH、occurrence 为部位序号，ID 确定、重复写幂等。
+// anchor 缺省时取当前最新楼层（同构筑面板换装）；开战准备传开战楼锚点。归并时只核对楼层与 swipe。
+function buildInitialGearEntries(chat, characterId, items, now = 0, anchor = null, zeroLayer = false) {
+    const floors = Array.isArray(chat) ? chat : [];
+    const lastFloor = floors.length ? floors[floors.length - 1] : null;
+    const defaultTurnId = logicalTurnIdOf(lastFloor, zeroLayer);
+    const base = anchor || (lastFloor
+        ? (defaultTurnId ? { turnId: defaultTurnId } : { messageId: floors.length - 1, swipeId: swipeOf(lastFloor) })
+        : null);
+    if (!base) return { ok: false, reason: 'combat-deck-no-floor' };
+    if (!characterId) return { ok: false, reason: 'combat-character-missing' };
+    const useZero = zeroLayer === true && typeof base.turnId === 'string' && base.turnId.length > 0;
+    const entries = [];
+    for (const gear of Array.isArray(items) ? items : []) {
+        const at = useZero
+            ? { turnId: base.turnId, tagHash: INIT_GEAR_TAG_HASH, occurrence: GEAR_SLOTS.indexOf(gear?.slot) }
+            : { messageId: base.messageId, swipeId: base.swipeId, tagHash: INIT_GEAR_TAG_HASH, occurrence: GEAR_SLOTS.indexOf(gear?.slot) };
+        const normalized = normalizeLedgerEntry({ id: ledgerEntryId('equip', characterId, at), type: 'equip', character: characterId, anchor: at, payload: gear, createdAt: now }, useZero ? { zeroLayer: true } : undefined);
+        if (!normalized.ok) return invalidEntry(normalized);
+        entries.push(normalized.value);
+    }
+    return { ok: true, entries };
+}
+
+// profile-gear 生成结果落账：按名字解析角色 ID 后经 ledger.grantInitialGear 写入；返回是否尝试过写入（调用方据此重读状态）。
+// 找不到角色或写失败只记诊断，不阻断。
+async function grantGeneratedGear(ledgerImpl, generation, ownerOf, { anchor = null, diagnostics = [], ...writeOptions } = {}) {
+    let wrote = false;
+    for (const item of generation?.accepted || []) {
+        if (!writeActive(writeOptions)) break;
+        if (item.kind !== 'profile-gear' || !item.gear?.items?.length) continue;
+        const owner = typeof ownerOf === 'function' ? ownerOf(item.gear.name) : null;
+        if (!owner) {
+            diagnostics.push({ code: 'combat-character-missing', name: item.gear.name });
+            continue;
+        }
+        let result;
+        try {
+            result = typeof ledgerImpl?.grantInitialGear === 'function'
+                ? await ledgerImpl.grantInitialGear(owner, item.gear.items, { anchor, ...writeOptions })
+                : { ok: false, reason: 'combat-gear-unavailable' };
+        } catch {
+            result = null;
+        }
+        if (result?.ok !== true) diagnostics.push({ code: result?.reason || 'combat-gear-write-failed', name: item.gear.name });
+        wrote = true;
+    }
+    return wrote;
+}
+
+function writeActive({ signal, shouldStart } = {}) {
+    try { return !signal?.aborted && (!shouldStart || shouldStart() === true); }
+    catch { return false; }
+}
+const staleWrite = () => ({ ok: false, reason: 'request-stale', written: [], present: [], rejected: [], pending: [] });
+
+
+// 出售装备或纪念品换点数，只有主角能卖。target 为字符串时当作 lootId。
+// 主角库存由背包表管理时，记录里写 itemId + rarity；否则写 lootId。
+function buildSellEntry(snapshot, chat, effective, target, now = 0, zeroLayer = false) {
+    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
+    const floors = Array.isArray(chat) ? chat : [];
+    const last = floors.length - 1;
+    if (last < 0) return { ok: false, reason: 'combat-sell-no-floor' };
+    const heroId = effective?.ok ? effective.attributes.heroId : null;
+    const hero = heroId ? effective.characters.get(heroId) : null;
+    if (!hero) return { ok: false, reason: 'combat-points-not-protagonist' };
+    const request = typeof target === 'string' ? { lootId: target } : target || {};
+    const count = request.count === undefined ? 1 : request.count;
+    if (!Number.isSafeInteger(count) || count < 1) return { ok: false, reason: 'combat-sell-count-invalid' };
+    let payload;
+    let price;
+    const stocked = !!hero.inventory;
+    if (!stocked && count !== 1) return { ok: false, reason: 'combat-sell-count-invalid' };
+    if (stocked && hero.inventory.ok !== true) return { ok: false, reason: hero.inventory.reason || 'inventory-table-read-failed' };
+    if (request.gearId) {
+        const gear = (hero.gear?.bag || []).find((item) => item.gearId === request.gearId);
+        if (!gear && equippedGear(hero.gear?.slots).some((item) => item?.gearId === request.gearId)) return { ok: false, reason: 'combat-gear-equipped' };
+        if (!gear) return { ok: false, reason: 'combat-gear-missing' };
+        if (stocked && count > gear.count) return { ok: false, reason: 'combat-sell-count-insufficient' };
+        payload = { gearId: request.gearId, ...(stocked ? { rarity: gear.rarity || 'common' } : {}) };
+        price = sellPrice(gear.rarity, request.gearId);
+    } else {
+        const targetId = request.itemId || request.lootId;
+        const keepsake = hero.collection.find((item) => (stocked ? item.itemId : item.lootId) === targetId);
+        if (!keepsake) return { ok: false, reason: 'combat-keepsake-missing' };
+        if (stocked && count > keepsake.count) return { ok: false, reason: 'combat-sell-count-insufficient' };
+        const junk = keepsake.junk === true;
+        const forScrip = zeroLayer === true && !stocked && request.payout === 'scrip';
+        payload = stocked
+            ? { itemId: targetId, rarity: keepsake.rarity || 'common', ...(junk ? { junk: true } : {}) }
+            : { lootId: targetId, ...(forScrip ? { payout: 'scrip' } : {}) };
+        price = forScrip ? 0 : sellPrice(keepsake.rarity, targetId, { junk });
+    }
+    if (stocked) payload.count = count;
+    price *= count;
+    if (!Number.isSafeInteger(price)) return { ok: false, reason: 'combat-sell-count-invalid' };
+    const swipeId = swipeOf(floors[last]);
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
+    const anchor = makeFloorAnchor(floors[last], last, SELL_TAG_HASH, countPanelEntries(snapshot, heroId, last, swipeId, turnId), zeroLayer);
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('sell', heroId, anchor), type: 'sell', character: heroId, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
+    return normalized.ok ? { ok: true, entry: normalized.value, price } : invalidEntry(normalized);
+}
+
+// 主角面板操作类型 -> 挂的标签。
+const PANEL_ACTION_TAGS = Object.freeze({
+    rebuild: REBUILD_TAG_HASH, respec: RESPEC_TAG_HASH, ascend: ASCEND_TAG_HASH, trait: TRAIT_TAG_HASH, 'trait-pick': TRAIT_TAG_HASH, 'trait-slot': TRAIT_TAG_HASH,
+    'relic-inscribe': TRAIT_TAG_HASH,
+    'card-draw': PANEL_TAG_HASH, 'card-flip': PANEL_TAG_HASH, 'card-pick': PANEL_TAG_HASH, 'card-upgrade': PANEL_TAG_HASH, forget: PANEL_TAG_HASH,
+});
+
+// 主角面板操作（改建卡组、转职、晋升、抽特质、选特质、解锁特质槽）。只有主角的卡组角色能做，点数要够。
+// wallet：数值侧金钱余额，与战斗积分合并成一个钱包（战斗净流水可为负，余额判断只在这里做）。
+function buildHeroPanelEntry(snapshot, chat, effective, characterId, action, payload, now = 0, wallet = 0, zeroLayer = false) {
+    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
+    if (!Object.hasOwn(PANEL_ACTION_TAGS, action)) return { ok: false, reason: 'combat-entry-invalid' };
+    const floors = Array.isArray(chat) ? chat : [];
+    const last = floors.length - 1;
+    if (last < 0) return { ok: false, reason: `combat-${action}-no-floor` };
+    const heroId = effective?.ok ? effective.attributes.heroId : null;
+    const hero = heroId && heroId === characterId ? effective.characters.get(heroId) : null;
+    if (!hero) return { ok: false, reason: 'combat-points-not-protagonist' };
+    if (hero.kind !== 'deck-character') return { ok: false, reason: `combat-${action}-kind-mismatch` };
+    if (payload?.cost > 0 && (hero.points || 0) + (Number(wallet) || 0) < payload.cost) return { ok: false, reason: 'combat-points-insufficient' };
+    const swipeId = swipeOf(floors[last]);
+    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
+    const anchor = makeFloorAnchor(floors[last], last, PANEL_ACTION_TAGS[action], countPanelEntries(snapshot, heroId, last, swipeId, turnId), zeroLayer);
+    const normalized = normalizeLedgerEntry({ id: ledgerEntryId(action, heroId, anchor), type: action, character: heroId, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
+    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors };
+}
+
+// ---------------------------------------------------------------------------
+// 记忆化辅助：楼层集合签名与表戳。
+// ---------------------------------------------------------------------------
+
+// 楼层集合签名：会影响重放结果的只有楼层数、每层的正文、swipe_id、是否用户楼。
+// 正文直接存字符串引用比较（引用相同时 === 是 O(1)，不同时多数在首个字符就分出结果）。
+function floorSignature(floors) {
+    const texts = new Array(floors.length);
+    const pointsIds = new Array(floors.length);
+    const swipes = new Array(floors.length);
+    const kinds = new Array(floors.length); // 0 非对象楼，1 AI 楼，2 用户楼
+    const userNames = new Array(floors.length);
+    for (let at = 0; at < floors.length; at += 1) {
+        const floor = floors[at];
+        if (!isObject(floor)) { texts[at] = ''; swipes[at] = 0; kinds[at] = 0; userNames[at] = ''; continue; }
+        texts[at] = messageText(floor);
+        pointsIds[at] = floor.extra?.[POINTS_FLOOR_KEY] || (floor.isLogical && floor.turnId) || '';
+        swipes[at] = swipeOf(floor);
+        kinds[at] = floor.is_system === true ? 3 : floor.is_user === true ? 2 : 1;
+        userNames[at] = floor.is_user === true ? String(floor.name || '') : '';
+    }
+    return { texts, swipes, kinds, pointsIds, userNames };
+}
+function sameSignature(a, b) {
+    if (a.texts.length !== b.texts.length) return false;
+    for (let at = 0; at < a.texts.length; at += 1) {
+        if (a.kinds[at] !== b.kinds[at] || a.swipes[at] !== b.swipes[at] || a.texts[at] !== b.texts[at]) return false;
+        if (a.pointsIds[at] !== b.pointsIds[at]) return false;
+        if ((a.userNames?.[at] || '') !== (b.userNames?.[at] || '')) return false;
+    }
+    return true;
+}
+
+// 表戳 = (表版本号, 导出数据对象引用)。版本号在每次写入和插件的表更新事件后 +1；
+// 导出数据引用额外兜住「缓存过期后重新导出」这种不经过版本号的变化。
+// client 没有这两个接口时返回 null，表示这一路不能缓存。
+function tableStamp(client) {
+    try {
+        const version = client?.version?.();
+        if (!Number.isInteger(version) || typeof client.readTables !== 'function') return null;
+        const read = client.readTables();
+        if (!read?.ok || !read.data || typeof read.data !== 'object') return null;
+        return { version, data: read.data };
+    } catch {
+        return null;
+    }
+}
+
+const sameStamp = (a, b) => !!a && !!b && a.version === b.version && a.data === b.data;
+// 账本只用档案、日志、属性三种表，读表时不解码数值日志。
+const LEDGER_KINDS = Object.freeze(['profile', 'ledger', 'attribute']);
+
+// 账本入口。
+//   tables       combat-tables 的 createCombatTables 返回值（read/append）；
+//   chat         聊天楼层数组，或返回它的函数；userName / sourceFilter / difficulty 同样可以是函数；
+//   inventory    createInventoryTables 的返回值（可选）。主角库存以背包表为准。
+// 记忆化（只在 tables.client 提供 version() 时启用，否则每次照旧读表重放）：
+//   - 快照读取：同一表戳只读一次，并发调用共用同一个 Promise；
+//   - 有效状态：同一快照 + 楼层集合签名 + 用户名 + 来源过滤 + 背包表戳 + 难度只重放一次。
+// read()/effectiveState() 返回的对象在调用方之间共享，必须视为只读，不要原地修改。
+function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat, chatId = '', userName = '', sourceFilter, difficulty, now = () => Date.now(), inventory = null, wallet = 0, spendingGate, zeroLayer = false, pricing = null } = {}) {
+    const isZeroLayer = zeroLayer === true || tables?.zeroLayer === true;
+    const activePricing = resolvePointsPricing(pricing);
+    const getChat = () => (typeof chat === 'function' ? chat() : chat) || [];
+    const getChatId = () => String((typeof chatId === 'function' ? chatId() : chatId) || '');
+    const getUserName = () => (typeof userName === 'function' ? userName() : userName);
+    const getSourceFilter = () => (typeof sourceFilter === 'function' ? sourceFilter() : sourceFilter);
+    // 数值侧金钱（同步取值，取不到按 0）；只用于 effectiveState() 的主角余额与主角面板写口的预检。
+    const getWallet = () => { try { return Number(typeof wallet === 'function' ? wallet() : wallet) || 0; } catch { return 0; } };
+    const getHealScale = () => difficultyRule(typeof difficulty === 'function' ? difficulty() : difficulty).healScale;
+    const stats = { tableReads: 0, snapshotHits: 0, stateComputes: 0, stateHits: 0 };
+
+    // 背包表视图；读取抛错按读取失败处理。
+    function readInventoryView() {
+        let result;
+        try {
+            result = inventory.read();
+        } catch {
+            result = { ok: false, reason: 'inventory-table-read-failed' };
+        }
+        return heroInventoryView(result);
+    }
+    // 重放选项。withInventory 为 false 时不带背包（扫描、初始化沿用 v0.39 的不带背包算法）。
+    function replayOptions(withInventory = true) {
+        const base = {
+            sourceFilter: getSourceFilter(), userName: getUserName(), chatId: getChatId(),
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
+            ...(pricing ? { pricing } : {}),
+        };
+        if (!withInventory || !inventory || typeof inventory.read !== 'function') return base;
+        return { ...base, heroInventory: readInventoryView() };
+    }
+
+    // ---- 快照读取（带记忆） ----
+    async function readSnapshotUncached(includePendingRewards = false) {
+        try {
+            const opts = isZeroLayer
+                ? (includePendingRewards ? { zeroLayer: true, includePendingRewards: true } : { zeroLayer: true })
+                : undefined;
+            return normalizeSnapshot(await tables.read({ kinds: LEDGER_KINDS }), opts);
+        } catch (error) {
+            return { ok: false, reason: 'combat-ledger-read-failed', detail: String(error?.message || error) };
+        }
+    }
+
+    const snapshotMemos = { auth: null, pending: null }; // { stamp, promise }
+    function readSnapshot(includePendingRewards = false) {
+        const status = attributeStore?.status();
+        if (status && !status.ok) return Promise.resolve(status);
+        const slot = isZeroLayer && includePendingRewards === true ? 'pending' : 'auth';
+        const stamp = tableStamp(tables?.client);
+        const currentMemo = snapshotMemos[slot];
+        if (stamp && currentMemo && sameStamp(currentMemo.stamp, stamp)) {
+            stats.snapshotHits += 1;
+            return currentMemo.promise;
+        }
+        stats.tableReads += 1;
+        const promise = readSnapshotUncached(slot === 'pending');
+        if (stamp) {
+            const memo = { stamp, promise };
+            snapshotMemos[slot] = memo;
+            // 读失败的结果不留缓存，下次重试
+            promise.then((snapshot) => { if (!snapshot.ok && snapshotMemos[slot] === memo) snapshotMemos[slot] = null; });
+        }
+        return promise;
+    }
+
+    // ---- 有效状态（带记忆，同步） ----
+    const stateMemos = { with: null, without: null, pendingWith: null, pendingWithout: null }; // 带背包 / 不带背包与含 pending 视图各自独立记忆
+    // 返回 { state, options }。options 是这次重放用的选项（带背包时含 heroInventory），供调用方复用。
+    function resolveState(snapshot, floors, withInventory = true, includePendingRewards = false) {
+        const name = getUserName();
+        const filter = getSourceFilter();
+        const healScale = getHealScale();
+        const hasInventory = withInventory && !!inventory && typeof inventory.read === 'function';
+        const inventoryStamp = hasInventory ? tableStamp(inventory.client) : null;
+        // 带背包但拿不到背包表戳时无法判断背包是否变化，不缓存
+        const cacheable = !hasInventory || !!inventoryStamp;
+        const signature = floorSignature(floors);
+        const usePending = isZeroLayer && includePendingRewards === true;
+        const memoKey = usePending
+            ? (hasInventory ? 'pendingWith' : 'pendingWithout')
+            : (hasInventory ? 'with' : 'without');
+        const memo = stateMemos[memoKey];
+        if (cacheable && memo && memo.snapshot === snapshot && memo.userName === name && memo.sourceFilter === filter
+            && memo.chatId === getChatId() && memo.healScale === healScale && sameSignature(memo.signature, signature)
+            && (!hasInventory || sameStamp(memo.inventoryStamp, inventoryStamp))) {
+            stats.stateHits += 1;
+            return { state: memo.state, options: memo.options };
+        }
+        const options = {
+            sourceFilter: filter, userName: name, chatId: getChatId(),
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
+            ...(hasInventory ? { heroInventory: readInventoryView() } : {}),
+        };
+        stats.stateComputes += 1;
+        const state = computeEffectiveState(snapshot, floors, options);
+        if (cacheable && state.ok) {
+            stateMemos[memoKey] = { snapshot, signature, chatId: getChatId(), userName: name, sourceFilter: filter, healScale, inventoryStamp, options, state };
+        }
+        return { state, options };
+    }
+
+    async function read() {
+        return readSnapshot();
+    }
+
+    async function readOfferCommit(offer, writeOptions) {
+        if (!writeActive(writeOptions)) return staleWrite();
+        const normalized = normalizeLedgerEntry(offer, isZeroLayer ? { zeroLayer: true } : undefined);
+        const record = normalized.value;
+        if (!normalized.ok || record.type !== 'offer' || record.id !== ledgerEntryId('offer', record.character, record.anchor)) {
+            return { ok: false, reason: 'combat-offer-intent-invalid' };
+        }
+        const conflict = { ok: false, reason: 'combat-offer-save-conflict' };
+        try {
+            tables.client?.invalidate?.();
+            const state = await tables.read({ kinds: ['ledger'], recoveryRecords: [{ kind: 'ledger', record }] });
+            if (!writeActive(writeOptions)) return staleWrite();
+            if (!state?.ok || !Array.isArray(state.ledger)) return { ok: false, reason: state?.reason || 'combat-ledger-read-failed' };
+            for (const issue of state.diagnostics || []) {
+                if (issue.kind !== 'ledger' || (issue.key && issue.key !== record.id)) continue;
+                if (issue.key !== record.id || issue.code !== 'combat-row-segment-incomplete'
+                    || tables.matchesIncomplete?.('ledger', record) !== true) return conflict;
+            }
+            const rows = state.ledger.filter(row => row.id === record.id
+                || (row.type === 'offer' && row.payload?.combatId === record.payload.combatId));
+            if (!rows.length) return { ok: true, present: false };
+            if (rows.length !== 1) return conflict;
+            const { id, type, character, anchor, payload, createdAt } = rows[0];
+            const actual = normalizeLedgerEntry({ id, type, character, anchor, payload, createdAt }, isZeroLayer ? { stored: true, zeroLayer: true } : { stored: true });
+            return actual.ok && JSON.stringify(actual.value) === JSON.stringify(record) ? { ok: true, present: true } : conflict;
+        } catch {
+            return writeActive(writeOptions) ? { ok: false, reason: 'combat-ledger-read-failed' } : staleWrite();
+        }
+    }
+
+    // 只供 Origin 在校验自身写入意图后读取其他份额，不是可消费的共享余额。
+    async function externalPoints() {
+        const snapshot = await readSnapshot();
+        if (!snapshot.ok) return snapshot;
+        const state = computeEffectiveState({ ...snapshot, origin: { ok: true, raw: null } }, getChat(), replayOptions(false));
+        if (!state.ok) return state;
+        const balance = (Number(state.characters.get(state.attributes?.heroId)?.points) || 0) + state.gamePoints;
+        return Number.isSafeInteger(balance) ? { ok: true, balance } : { ok: false, reason: 'origin-points-invalid' };
+    }
+
+    // 主角的 points：v2 直接取共享积分表确认余额，不再叠旧数值钱包或旧战斗/Origin 分量；legacy 照旧合成。
+    const walletViews = new WeakMap();
+    function withWallet(state) {
+        if (!state || state.ok !== true) return state;
+        const heroId = state.attributes && state.attributes.heroId;
+        const hero = heroId ? state.characters.get(heroId) : null;
+        if (!hero) return state;
+        if (sharedPoints?.isV2?.()) {
+            const shared = sharedPoints.readBalanceSync?.();
+            if (!shared?.ok) return state;
+            const target = shared.balance;
+            if ((hero.points || 0) === target) return state;
+            const cached = walletViews.get(state);
+            if (cached && cached.mode === 'shared' && cached.balance === target) return cached.view;
+            const view = { ...state, characters: new Map(state.characters).set(heroId, { ...hero, points: target }) };
+            walletViews.set(state, { mode: 'shared', balance: target, view });
+            return view;
+        }
+        const extra = getWallet() + (state?.originPoints || 0) + (state?.gamePoints || 0);
+        if (!extra) return state;
+        const cached = walletViews.get(state);
+        if (cached && cached.mode === 'legacy' && cached.extra === extra) return cached.view;
+        const view = { ...state, characters: new Map(state.characters).set(heroId, { ...hero, points: (hero.points || 0) + extra }) };
+        walletViews.set(state, { mode: 'legacy', extra, view });
+        return view;
+    }
+
+    // raw：只要战斗侧自己的流水（缓存用，避免把会变的数值侧金钱缓存进去）。
+    // includePendingRewards：仅零层视图（卡组页 / 战前装载）显式传入，合并当前作用域 pending 战斗奖励草稿，不污染权威账本。
+    async function effectiveState({ raw = false, throughMessageId, includePanelBoundary = false, includePendingRewards = false } = {}) {
+        const floors = getChat();
+        if (throughMessageId !== undefined && (!Number.isInteger(throughMessageId) || throughMessageId < 0 || throughMessageId >= floors.length)) return { ok: false, reason: 'combat-floor-invalid' };
+        const usePending = isZeroLayer && includePendingRewards === true;
+        const snapshot = await readSnapshot(usePending);
+        if (!snapshot.ok) return computeEffectiveState(snapshot, []);
+        const state = resolveState(snapshot, throughMessageId === undefined ? floors : floors.slice(0, throughMessageId + 1), true, usePending).state;
+        const view = raw ? state : withWallet(state);
+        if (!includePanelBoundary || !state.ok) return view;
+        const messageId = throughMessageId ?? floors.length - 1;
+        const swipeId = swipeOf(floors[messageId]);
+        const turnId = logicalTurnIdOf(floors[messageId], isZeroLayer);
+        return { ...view, panelBoundary: {
+            messageId, swipeId, ...(turnId ? { turnId } : {}),
+            counts: Object.fromEntries([...state.characters.keys()].map(id => [id, countPanelEntries(snapshot, id, messageId, swipeId, turnId)])),
+        } };
+    }
+
+    // 只读统计（测试用）：读表次数、快照缓存命中、重放次数、重放缓存命中。
+    const readStats = () => ({ ...stats });
+
+    // ---- 写入 ----
+    async function append(input, writeOptions = {}) {
+        if (!writeActive(writeOptions)) return staleWrite();
+        const accepted = [];
+        const rejected = [];
+        for (const raw of Array.isArray(input) ? input : [input]) {
+            const normalized = normalizeLedgerEntry(raw, isZeroLayer ? { zeroLayer: true } : undefined);
+            if (raw?.type === 'reward') rejected.push({ id: raw.id ?? null, reason: 'combat-reward-retired' });
+            else if (normalized.ok) accepted.push(normalized.value);
+            else rejected.push({ id: raw?.id ?? null, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) });
+        }
+        if (!accepted.length) return { ok: rejected.length === 0, written: [], present: [], rejected, pending: [] };
+        // 库存类记录（装备/物品/战利品/出售…）要同步改背包表，单独走库存串行队列
+        const stockEntries = inventory ? accepted.filter((entry) => STOCK_TYPES.includes(entry.type)) : [];
+        const plainEntries = accepted.filter((entry) => !stockEntries.includes(entry));
+        let result = plainEntries.length ? await tables.append('ledger', plainEntries, writeOptions) : { ok: true, written: [], present: [], rejected: [], pending: [] };
+        if (stockEntries.length) result = mergeResults(result, await appendStockEntries(stockEntries, writeOptions));
+        return rejected.length ? { ...result, ok: false, rejected: [...(result.rejected || []), ...rejected] } : result;
+    }
+
+    // 合并两段写入结果。
+    function mergeResults(first, second) {
+        const failure = first.ok === false ? first : second.ok === false ? second : null;
+        return {
+            ...first, ...(failure?.reason ? { reason: failure.reason } : {}),
+            ok: first.ok !== false && second.ok !== false,
+            written: [...(first.written || []), ...(second.written || [])],
+            present: [...(first.present || []), ...(second.present || [])],
+            rejected: [...(first.rejected || []), ...(second.rejected || [])],
+            pending: second.pending || first.pending || [],
+            stock: [...(first.stock || []), ...(second.stock || [])],
+        };
+    }
+
+    let stockTail = Promise.resolve();
+    function appendStockEntries(entries, writeOptions = {}) {
+        const run = stockTail.then(async () => {
+            let merged = { ok: true, written: [], present: [], rejected: [], pending: [], stock: [] };
+            for (const entry of entries) {
+                if (!writeActive(writeOptions)) return mergeResults(merged, staleWrite());
+                merged = mergeResults(merged, await appendStockEntry(entry, writeOptions));
+                if (!writeActive(writeOptions)) return mergeResults(merged, staleWrite());
+            }
+            return merged;
+        });
+        stockTail = run.catch(() => {});
+        return run;
+    }
+
+    const skippedStock = (entry, reason) => ({ ok: true, written: [], present: [], rejected: [], pending: [], stock: [{ id: entry.id, ok: false, skipped: true, reason }] });
+    const failedStock = (entry, reason, extra = {}) => ({
+        ok: false, reason, written: [], present: [], rejected: [{ id: entry.id, reason }], pending: [], stock: [{ id: entry.id, ok: false, reason, ...extra }],
+    });
+
+    // 一条库存类记录：先写账本，再改背包表；背包表写失败就撤销账本记录。
+    // 不是主角的记录、或不需要改背包的记录，直接按普通记录写入。
+    async function appendStockEntry(entry, writeOptions = {}) {
+        const alive = () => writeActive(writeOptions);
+        if (!alive()) return staleWrite();
+        const snapshot = await readSnapshot();
+        if (!alive()) return staleWrite();
+        if (!snapshot.ok) return failedStock(entry, snapshot.reason || 'combat-ledger-read-failed');
+        const index = indexProfiles(snapshot.profiles, []);
+        const name = getUserName();
+        const heroId = name ? resolveCharacterId(index, name, name) : null;
+        if (!heroId || canonicalCharacterId(index, entry.character) !== heroId) return tables.append('ledger', [entry], writeOptions);
+        const ensureFailure = await ensureInventory({ shouldStart: alive });
+        if (!alive()) return staleWrite();
+        if (ensureFailure) return failedStock(entry, ensureFailure);
+        const floors = getChat();
+        const { state, options } = resolveState(snapshot, floors, true);
+        if (!state.ok) return failedStock(entry, state.reason || 'combat-ledger-read-failed');
+        const hero = state.characters.get(heroId);
+        if (hero?.inventory?.ok !== true) return failedStock(entry, hero?.inventory?.reason || 'inventory-table-read-failed');
+        const slot = stockEntryId(snapshot, entry.id);
+        if (slot.present) return { ok: true, written: [], present: [slot.present], rejected: [], pending: [], stock: [] };
+        if (slot.error) return failedStock(entry, slot.error);
+        const stockEntry = slot.id === entry.id ? entry : { ...entry, id: slot.id };
+        const plan = stockPlan(stockEntry, hero, { panelTag: GEAR_TAG_HASH });
+        if (plan === null) return tables.append('ledger', [stockEntry], writeOptions);
+        const refuse = (reason) => stockEntry.type === 'sell' ? failedStock(stockEntry, reason) : skippedStock(stockEntry, reason);
+        if (!plan.ok) return refuse(plan.reason);
+        // 试算：把这条记录加进去重放，看它会不会被判为失效或产生诊断
+        const trial = computeEffectiveState({ ...snapshot, entries: [...snapshot.entries, stockEntry] }, floors, options);
+        const trialFailure = trial.ok
+            ? trial.inactive.find((item) => item.id === stockEntry.id)?.reason || trial.diagnostics.find((item) => item.id === stockEntry.id)?.code
+            : trial.reason || 'combat-ledger-read-failed';
+        if (trialFailure) return refuse(trialFailure);
+        let saleBefore = null;
+        if (stockEntry.type === 'sell') {
+            try { saleBefore = inventory.read(); }
+            catch { return failedStock(stockEntry, 'inventory-table-read-failed'); }
+            if (saleBefore?.ok !== true) return failedStock(stockEntry, saleBefore?.reason || 'inventory-table-read-failed');
+        }
+        const leased = Boolean(writeOptions.signal || writeOptions.shouldStart);
+        const write = leased ? { ...writeOptions, retainOnFailure: false } : writeOptions;
+        let written;
+        try {
+            written = await tables.append('ledger', [stockEntry], write);
+        } catch {
+            written = { ok: false, reason: 'combat-ledger-insert-failed' };
+        }
+        if (!alive()) return { ...written, ok: false, reason: 'request-stale' };
+        if ((written.present || []).includes(stockEntry.id)) return { ...written, stock: [] };
+        if (!(written.written || []).includes(stockEntry.id)) {
+            const reason = written.reason || 'combat-ledger-insert-failed';
+            if (leased) return { ...written, ok: false, reason, stock: [{ id: stockEntry.id, ok: false, reason }] };
+            const revoked = await revokeEntry(stockEntry, reason, write);
+            return { ...written, ok: false, reason, stock: [{ id: stockEntry.id, ok: false, reason, revoked }] };
+        }
+        let stockFailure;
+        try {
+            stockFailure = await applyStockPlan(plan, { requireCleanup: stockEntry.type === 'sell', shouldStart: alive });
+        } catch {
+            stockFailure = 'inventory-write-failed';
+        }
+        if (!alive()) return { ...written, ok: false, reason: 'request-stale' };
+        if (stockFailure) {
+            const restored = saleBefore ? await restoreSellStock(plan, saleBefore, write) : undefined;
+            const revoked = await revokeEntry(stockEntry, stockFailure, write);
+            if (!alive()) return { ...written, ok: false, reason: 'request-stale' };
+            const reason = !revoked ? 'combat-stock-revoke-failed' : restored === false ? 'combat-sell-rollback-failed' : stockFailure;
+            return failedStock(stockEntry, reason, { detail: stockFailure, revoked, ...(saleBefore ? { restored } : {}) });
+        }
+        return { ...written, stock: [{ id: stockEntry.id, ok: true }] };
+    }
+
+    // 确保背包表与装备表存在（缺表缺列时补建）。成功返回 null，失败返回原因。
+    async function ensureInventory(writeOptions) {
+        if (typeof inventory?.ensure !== 'function') return 'inventory-ensure-unavailable';
+        let result;
+        try {
+            result = await inventory.ensure(writeOptions);
+        } catch {
+            result = { ok: false, reason: 'inventory-ensure-failed' };
+        }
+        return result?.ok === true ? null : result?.reason || 'inventory-ensure-failed';
+    }
+
+    // 背包写入步骤是否可接受：成功，或只是写后刷新世界书失败。
+    const stockStepOk = (result) => result?.ok === true || result?.reason === 'inventory-refresh-failed';
+
+    // 执行库存计划：先写装备定义行，再改数量，最后清理。成功返回 null，失败返回原因。
+    async function applyStockPlan(plan, { requireCleanup = false, shouldStart = () => true } = {}) {
+        for (const row of plan.rows) {
+            if (!writeActive({ shouldStart })) return 'request-stale';
+            const result = await inventory.setGearRow(row.name, row.record, { shouldStart });
+            if (!stockStepOk(result)) return result?.reason || 'gear-write-failed';
+        }
+        if (plan.changes.length) {
+            if (!writeActive({ shouldStart })) return 'request-stale';
+            const result = await inventory.changeQuantities(plan.changes, { shouldStart });
+            if (!stockStepOk(result) && (result?.applied?.length || 0) < plan.changes.length) return result?.reason || 'inventory-write-failed';
+        }
+        for (const row of plan.after) {
+            if (!writeActive({ shouldStart })) return 'request-stale';
+            try {
+                const result = await inventory.setGearRow(row.name, row.record, { shouldStart });
+                if (requireCleanup && !stockStepOk(result)) return result?.reason || 'gear-write-failed';
+            } catch {
+                if (requireCleanup) return 'gear-write-failed';
+            }
+        }
+        return null;
+    }
+
+    // 回收不是跨表事务：失败时只恢复本次目标，遇到非预期数量则停止补偿并交回诊断。
+    async function restoreSellStock(plan, before, writeOptions) {
+        try {
+            for (const change of plan.changes) {
+                if (!writeActive(writeOptions)) return false;
+                const original = before.inventory.items.find((item) => item.name === change.name);
+                const current = inventory.read();
+                if (!original || original.lost || current?.ok !== true) return false;
+                const held = current.inventory.items.find((item) => item.name === change.name);
+                const quantity = held?.quantity ?? 0;
+                if (held?.lost || ![original.quantity, original.quantity + change.delta].includes(quantity)) return false;
+                const definition = before.gear?.rows.find((row) => row.name === change.name);
+                const sameDefinition = (row) => !!row && row.equipped === definition?.equipped
+                    && JSON.stringify(row.definition) === JSON.stringify(definition?.definition);
+                if (definition && !sameDefinition(current.gear?.rows.find((row) => row.name === change.name))) {
+                    const table = before.tables.find((item) => item.name === before.gear.name);
+                    const cells = table?.rows[definition.rowIndex - 1];
+                    if (!cells) return false;
+                    const cell = (name) => String(cells[table.columns.indexOf(name)] ?? '');
+                    const result = await inventory.setGearRow(change.name, {
+                        category: cell('类别'), rarity: cell('稀有度'), slot: cell('部位'),
+                        bonusText: cell('六维加成'), passiveText: cell('被动'), effectText: cell('效果'),
+                        equipped: definition.equipped, definition: definition.definition,
+                    }, { shouldStart: () => writeActive(writeOptions) });
+                    if (!writeActive(writeOptions) || !stockStepOk(result)) return false;
+                }
+                if (quantity !== original.quantity) {
+                    const result = await inventory.changeQuantities({
+                        name: original.name, delta: original.quantity - quantity,
+                        description: original.description, category: original.category,
+                    }, { shouldStart: () => writeActive(writeOptions) });
+                    if (!writeActive(writeOptions) || !stockStepOk(result)) return false;
+                }
+                const verified = inventory.read();
+                const restored = verified?.ok === true && verified.inventory.items.find((item) => item.name === change.name);
+                if (!restored || restored.lost || restored.quantity !== original.quantity) return false;
+                if (definition && !sameDefinition(verified.gear?.rows.find((row) => row.name === change.name))) return false;
+            }
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    // 撤销一条已写入的账本记录（写一条 revoke 记录指向它）。成功返回 true。
+    async function revokeEntry(entry, reason, writeOptions) {
+        if (!writeActive(writeOptions)) return false;
+        const normalized = normalizeLedgerEntry({
+            id: `revoke|${entry.id}`, type: 'revoke', character: entry.character, anchor: null,
+            payload: { targetEntryId: entry.id, reason: String(reason || '').slice(0, 80) }, createdAt: now(),
+        });
+        if (!normalized.ok) return false;
+        try {
+            const result = await tables.append('ledger', [normalized.value], writeOptions);
+            return writeActive(writeOptions) && ((result.written || []).includes(normalized.value.id) || (result.present || []).includes(normalized.value.id));
+        } catch {
+            return false;
+        }
+    }
+
+    // ---- 扫描 ----
+    // 属性记录写入属性表。属性表缺失时由调用方决定是否跳过。
+    async function appendAttributes(input, options) {
+        if (attributeStore) return attributeStore.append(input, options);
+        const accepted = [];
+        const rejected = [];
+        for (const raw of Array.isArray(input) ? input : [input]) {
+            const normalized = normalizeAttributeRecord(raw, isZeroLayer ? { zeroLayer: true } : undefined);
+            if (normalized.ok) accepted.push(normalized.value);
+            else rejected.push({ id: raw?.id ?? null, reason: 'combat-attribute-invalid', errors: normalized.errors.slice(0, 5) });
+        }
+        if (!accepted.length) return { ok: rejected.length === 0, written: [], present: [], rejected, pending: [] };
+        const result = await tables.append('attribute', accepted, options);
+        return rejected.length ? { ...result, ok: false, rejected: [...(result.rejected || []), ...rejected] } : result;
+    }
+
+    const attributeWriteOk = (write) => write === null || write.ok === true;
+    const writeAttributesIfAny = (snapshot, attributes) => {
+        if (!attributes.length) return null;
+        return snapshot.attributeTable === 'ok'
+            ? appendAttributes(attributes)
+            : { ok: false, reason: 'combat-attribute-table-missing', skipped: attributes.length };
+    };
+
+    async function scan({ messageIds } = {}) {
+        const snapshot = await readSnapshot();
+        if (!snapshot.ok) return snapshot;
+        const floors = getChat();
+        const effectiveState = resolveState(snapshot, floors, false).state;
+        const scanned = scanGrowthTags(snapshot, floors, {
+            userName: getUserName(), sourceFilter: getSourceFilter(), messageIds, now: now(), healScale: getHealScale(), effectiveState,
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
+        });
+        const write = scanned.entries.length ? await append(scanned.entries) : null;
+        const attributeWrite = await writeAttributesIfAny(snapshot, scanned.attributes);
+        const ok = (write === null || write.ok === true) && attributeWriteOk(attributeWrite);
+        return { ...scanned, ok, write, attributeWrite };
+    }
+
+    async function scanLife({ messageIds, battleHurts, heroPrefs, naturalHeals } = {}) {
+        const snapshot = await readSnapshot();
+        if (!snapshot.ok) return snapshot;
+        const floors = getChat();
+        const effectiveState = resolveState(snapshot, floors, false).state;
+        const life = scanLifeTags(snapshot, floors, {
+            userName: getUserName(), sourceFilter: getSourceFilter(), messageIds, now: now(), healScale: getHealScale(), battleHurts, heroPrefs, naturalHeals, effectiveState,
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
+        });
+        if (!life.ok) return life;
+        const write = life.entries.length ? await append(life.entries) : null;
+        // 属性标签（关系档位、剧情加点）也一并补扫，但不再写成长记录
+        const attributeScan = scanGrowthTags(snapshot, floors, {
+            userName: getUserName(), sourceFilter: getSourceFilter(), messageIds, now: now(), attributesOnly: true, effectiveState,
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
+        });
+        const attributeWrite = attributeScan.ok ? await writeAttributesIfAny(snapshot, attributeScan.attributes) : attributeScan;
+        const ok = (write === null || write.ok === true) && attributeWriteOk(attributeWrite);
+        return { ...life, ok, write, attributeWrite };
+    }
+
+    // ---- 面板操作 ----
+    // 写入前读最新快照、写入后返回新记录；成功路径统一为 { ...写入结果, entry }。
+    const withEntry = async (built, extra = {}, writeOptions) => ({ ...await append([built.entry], writeOptions), entry: built.entry, ...extra });
+
+    async function saveDeck(characterId, cards) {
+        const snapshot = await readSnapshot();
+        if (!snapshot.ok) return snapshot;
+        const floors = getChat();
+        // 规则 v6 卡组即持有：不再自由组卡，只有旧档案卡组需要调整时才写 deck 记录；已有 deck 记录照旧重放。
+        const character = resolveState(snapshot, floors, true).state.characters?.get(characterId);
+        if (!character || character.kind !== 'deck-character') return { ok: false, reason: 'combat-deck-invalid' };
+        if (character.deckNeedsAdjust !== true) return { ok: false, reason: 'combat-deck-locked' };
+        const built = buildDeckEntry(snapshot, floors, characterId, cards, now(), isZeroLayer);
+        return built.ok ? withEntry(built) : built;
+    }
+
+
+    // 属性分配：串行排队，开始前和读表后各检查一次聊天是否还是当初那一楼。
+    let allocateTail = Promise.resolve();
+    function allocate(characterId, picks, { shouldStart, expectedRevision } = {}) {
+        const floors = getChat();
+        const lastFloor = floors.at(-1);
+        const swipeAtStart = swipeOf(lastFloor);
+        const stillCurrent = () => getChat() === floors && floors.at(-1) === lastFloor && swipeOf(lastFloor) === swipeAtStart && (!shouldStart || shouldStart() === true);
+        const copiedPicks = Array.isArray(picks) ? picks.map((pick) => ({ ...pick })) : [];
+        const run = allocateTail.then(async () => {
+            if (!stillCurrent()) return { ok: false, reason: 'request-stale' };
+            const snapshot = await readSnapshot();
+            if (!stillCurrent()) return { ok: false, reason: 'request-stale' };
+            if (!snapshot.ok) return snapshot;
+            const effective = resolveState(snapshot, floors, true).state;
+            if (!effective.ok) return effective;
+            if (expectedRevision !== undefined && expectedRevision !== effective.characters.get(characterId)?.attributes?.revision)
+                return { ok: false, reason: 'stats-attribute-conflict' };
+            const built = buildAllocEntries(snapshot, floors, effective, characterId, copiedPicks, now(), isZeroLayer);
+            return built.ok ? { ...await appendAttributes(built.entries, { shouldStart: stillCurrent, expectedRows: snapshot.attributes }), entries: built.entries } : built;
+        });
+        allocateTail = run.catch(() => {});
+        return run;
+    }
+
+    // 属性初始化（manual 为 true 表示用户手填，必须带 scores）。已初始化的角色原样返回 unchanged。
+    let initTail = Promise.resolve();
+    function writeInit(name, init, options = {}) {
+        const run = initTail.then(() => writeInitNow(name, init, options));
+        initTail = run.catch(() => {});
+        return run;
+    }
+    // replace 为真（须同时 manual）：已初始化的角色也写一条「手改」记录覆盖原初始化，剧情与升级加点照常叠加。
+    async function writeInitNow(name, init, { signal, shouldStart, manual = false, replace = false, expectedRevision } = {}) {
+        const alive = () => !signal?.aborted && (!shouldStart || shouldStart() === true);
+        const stale = () => ({ ok: false, reason: 'request-stale' });
+        if (!alive()) return stale();
+        if (manual && init?.scores === undefined) return { ok: false, reason: 'combat-init-invalid', field: 'scores', problem: 'required' };
+        const parsed = parseCombatInit(init, { allowScores: manual });
+        if (!parsed.ok) return { ok: false, reason: 'combat-init-invalid', field: parsed.field, problem: parsed.problem };
+        const characterName = String(name || '').trim();
+        if (!characterName) return { ok: false, reason: 'combat-init-invalid', field: 'name', problem: 'required' };
+        const snapshot = await readSnapshot();
+        if (!alive()) return stale();
+        if (!snapshot.ok) return snapshot;
+        if (snapshot.attributeTable !== 'ok') return { ok: false, reason: 'combat-attribute-table-missing' };
+        const user = getUserName();
+        const state = resolveState(snapshot, getChat(), false).state;
+        if (!state.ok) return state;
+        const view = abilitiesForName(state, characterName, user);
+        if (expectedRevision !== undefined && view?.revision !== expectedRevision) return { ok: false, reason: 'stats-attribute-conflict' };
+        const edit = manual && replace === true && Boolean(view?.initialized);
+        if (!edit && view?.initialized) return { ok: true, unchanged: true };
+        const index = indexProfiles(snapshot.profiles, []);
+        bindProtagonistAliases(index, user, { chat: getChat(), attributes: snapshot.attributes });
+        const key = characterKeyFor(index, characterName, user);
+        const at = Math.max(now(), (state.attributes.fold.get(key)?.initTime ?? -1) + 1);
+        const record = edit
+            ? { id: `${ledgerEntryId('init', key)}|edit|${at}`, type: 'init', character: key, anchor: null, payload: parsed.value, createdAt: at, change: INIT_EDIT_CHANGE }
+            : { id: ledgerEntryId('init', key), type: 'init', character: key, anchor: null, payload: parsed.value, createdAt: at, change: '初始化' };
+        if (!alive()) return stale();
+        let written;
+        try {
+            written = await appendAttributes([record], { signal, shouldStart: alive, expectedRows: snapshot.attributes });
+        } catch {
+            return { ok: false, reason: 'combat-init-write-failed' };
+        }
+        return alive() ? { ...written, record } : stale();
+    }
+
+    // 装备/卸下、出售、使用物品、主角面板操作共用一条串行队列。
+    let actionTail = Promise.resolve();
+    function queueAction(task) {
+        const run = actionTail.then(task);
+        actionTail = run.catch(() => {});
+        return run;
+    }
+
+    // slotIndex（规则 v6，可选）：装宝物时替换第几格，见 buildGearEntry。
+    function setGear(characterId, gearId, equip, slotIndex) {
+        return queueAction(async () => {
+            const snapshot = await readSnapshot();
+            if (!snapshot.ok) return snapshot;
+            const floors = getChat();
+            const character = resolveState(snapshot, floors, true).state.characters?.get(characterId);
+            const built = buildGearEntry(snapshot, floors, character, gearId, equip === true, now(), slotIndex, isZeroLayer);
+            return built.ok ? withEntry(built) : built;
+        });
+    }
+
+    // 初始装备落账（profile-gear）：items 为组装好的 equip 载荷；anchor 缺省取最新楼层。没有装备时不写。
+    function grantInitialGear(characterId, items, { anchor = null, ...writeOptions } = {}) {
+        return queueAction(async () => {
+            if (!writeActive(writeOptions)) return staleWrite();
+            const built = buildInitialGearEntries(getChat(), characterId, items, now(), anchor, isZeroLayer);
+            if (!built.ok) return built;
+            if (!built.entries.length) return { ok: true, written: [], present: [], rejected: [], pending: [], entries: [] };
+            const written = await append(built.entries, writeOptions);
+            return { ...written, entries: built.entries };
+        });
+    }
+
+    function sell(target) {
+        return queueAction(async () => {
+            const snapshot = await readSnapshot();
+            if (!snapshot.ok) return snapshot;
+            const floors = getChat();
+            const effective = resolveState(snapshot, floors, true).state;
+            const built = buildSellEntry(snapshot, floors, effective, target, now(), isZeroLayer);
+            if (!built.ok) return built;
+            const written = await withEntry(built, { price: built.price });
+            if (!written.ok || !sharedPoints?.isV2?.() || !(built.price > 0)) return written;
+            const credited = await sharedPoints.credit({
+                sourceId: `combat-sell:${built.entry.id}`, domain: 'combat', amount: built.price,
+                meta: { entryId: built.entry.id },
+            });
+            return credited?.ok ? written : { ...written, ok: false, reason: credited?.reason || 'points-write-failed', stage: 'points' };
+        });
+    }
+    const sellKeepsake = (lootId, count = 1, sellOptions = {}) => sell({ lootId, count, ...(sellOptions && typeof sellOptions === 'object' ? sellOptions : {}) });
+    const sellGear = (gearId, count = 1) => sell({ gearId, count });
+
+    // 使用背包里的治疗物品：写一条 heal 记录，再写一条 consume 记录扣物品；扣失败就撤销 heal。
+    function useItem(itemId, { messageId } = {}) {
+        return queueAction(async () => {
+            if (!inventory && !isZeroLayer) return { ok: false, reason: 'combat-use-unavailable' };
+            const snapshot = await readSnapshot();
+            if (!snapshot.ok) return snapshot;
+            const floors = getChat();
+            const state = resolveState(snapshot, floors, true).state;
+            if (!state.ok) return state;
+            const heroId = state.attributes.heroId;
+            const hero = heroId ? state.characters.get(heroId) : null;
+            if (!hero) return { ok: false, reason: 'combat-points-not-protagonist' };
+            if (inventory && hero.inventory?.ok !== true) return { ok: false, reason: hero.inventory?.reason || 'inventory-table-read-failed' };
+            const item = hero.items.find((candidate) => candidate.itemId === itemId || candidate.name === itemId);
+            if (!item) return { ok: false, reason: 'combat-item-insufficient' };
+            const healAmount = (item.effects || []).filter((effect) => effect.op === 'heal').reduce((sum, effect) => sum + (Number(effect.amount) || 0), 0);
+            if (!(healAmount > 0)) return { ok: false, reason: 'combat-use-battle-only' };
+            if (!hero.wound) return { ok: false, reason: 'combat-use-full-hp' };
+            const floorId = Number.isInteger(messageId) ? messageId : floors.length - 1;
+            if (!floors[floorId]) return { ok: false, reason: 'combat-use-no-floor' };
+            const swipeId = swipeOf(floors[floorId]);
+            const turnId = logicalTurnIdOf(floors[floorId], isZeroLayer);
+            const firstOccurrence = countPanelEntries(snapshot, heroId, floorId, swipeId, turnId);
+            const anchorAt = (occurrence) => makeFloorAnchor(floors[floorId], floorId, USE_TAG_HASH, occurrence, isZeroLayer);
+            const normOpts = isZeroLayer ? { zeroLayer: true } : undefined;
+            const heal = normalizeLedgerEntry({
+                id: ledgerEntryId('heal', heroId, anchorAt(firstOccurrence)), type: 'heal', character: heroId, anchor: anchorAt(firstOccurrence),
+                payload: { amount: Math.min(9999, healAmount), mode: 'flat', scale: healScalePercent(getHealScale()), reason: `使用${item.name}`.slice(0, 80) }, createdAt: now(),
+            }, normOpts);
+            const consume = normalizeLedgerEntry({
+                id: ledgerEntryId('consume', heroId, anchorAt(firstOccurrence + 1)), type: 'consume', character: heroId, anchor: anchorAt(firstOccurrence + 1),
+                payload: { itemId: item.itemId, count: 1, reportId: '' }, createdAt: now(),
+            }, normOpts);
+            if (!heal.ok || !consume.ok) return { ok: false, reason: 'combat-entry-invalid' };
+            if (isZeroLayer && !inventory) {
+                let bothWrite;
+                try {
+                    bothWrite = await tables.append('ledger', [heal.value, consume.value]);
+                } catch {
+                    bothWrite = { ok: false, reason: 'combat-ledger-insert-failed' };
+                }
+                if (bothWrite?.ok === false || !(bothWrite?.written || []).includes(consume.value.id)) {
+                    return { ok: false, reason: bothWrite?.reason || 'combat-ledger-insert-failed' };
+                }
+                return { ok: true, item: item.name, amount: healAmount, entries: [heal.value, consume.value] };
+            }
+            let healWrite;
+            try {
+                healWrite = await tables.append('ledger', [heal.value]);
+            } catch {
+                healWrite = { ok: false, reason: 'combat-ledger-insert-failed' };
+            }
+            if (!(healWrite.written || []).includes(heal.value.id)) {
+                const reason = healWrite.reason || 'combat-ledger-insert-failed';
+                return { ok: false, reason, revoked: await revokeEntry(heal.value, reason) };
+            }
+            const consumeWrite = await appendStockEntries([consume.value]);
+            if (!(consumeWrite.stock || []).some((step) => step.ok === true)) {
+                const reason = consumeWrite.stock?.[0]?.reason || consumeWrite.reason || 'combat-use-failed';
+                return { ok: false, reason, revoked: await revokeEntry(heal.value, reason) };
+            }
+            return { ok: true, item: item.name, amount: healAmount, entries: [heal.value, consume.value] };
+        });
+    }
+
+    // 主角面板操作：先算出记录，再把它加进去试重放，没有被判失效或产生诊断才写入。
+    function heroPanelAction(characterId, action, payload, { expectedDraws, ...writeOptions } = {}) {
+        return queueAction(async () => {
+            if (!writeActive(writeOptions)) return staleWrite();
+            if (payload?.cost > 0 && typeof spendingGate === 'function') {
+                const allowed = await spendingGate();
+                if (!writeActive(writeOptions)) return staleWrite();
+                if (!allowed?.ok) return allowed || { ok: false, reason: 'points-settlement-pending' };
+            }
+            const snapshot = await readSnapshot();
+            if (!writeActive(writeOptions)) return staleWrite();
+            if (!snapshot.ok) return snapshot;
+            const floors = getChat();
+            const { state, options } = resolveState(snapshot, floors, true);
+            if (action === 'trait' && expectedDraws !== undefined && state.characters.get(characterId)?.traitDraws !== expectedDraws) return { ok: false, reason: 'combat-trait-stale' };
+            const isV2 = sharedPoints?.isV2?.() === true;
+            let extraPoints = getWallet() + (state.originPoints || 0) + (state.gamePoints || 0);
+            if (isV2) {
+                const shared = await sharedPoints.balance();
+                if (!writeActive(writeOptions)) return staleWrite();
+                if (!shared?.ok) return shared || { ok: false, reason: 'points-read-failed' };
+                extraPoints = shared.balance - (state.characters.get(characterId)?.points || 0);
+            }
+            const built = buildHeroPanelEntry(snapshot, floors, state, characterId, action, payload, now(), extraPoints, isZeroLayer);
+            if (!built.ok) return built;
+            const trial = computeEffectiveState({ ...snapshot, entries: [...snapshot.entries, built.entry] }, floors, options);
+            const trialDiagnostic = trial.ok ? trial.diagnostics.find((item) => item.id === built.entry.id) : null;
+            if (!trial.ok || trialDiagnostic) return { ok: false, reason: trialDiagnostic?.code || trial.reason || `combat-${action}-invalid` };
+            const cost = built.entry.payload.cost || 0;
+            if (isV2 && cost > 0) {
+                const spent = await sharedPoints.spend({
+                    sourceId: `combat:${built.entry.id}`, domain: 'combat', cost, action,
+                    meta: { entryId: built.entry.id, characterId },
+                    apply: () => withEntry(built, { cost }, writeOptions),
+                    shouldStart: () => writeActive(writeOptions),
+                });
+                return spent.ok ? (spent.applied || { ok: true, entry: built.entry, cost }) : spent;
+            }
+            return withEntry(built, built.entry.payload.cost === undefined ? {} : { cost: built.entry.payload.cost }, writeOptions);
+        });
+    }
+
+    const rebuildDeck = (characterId, plan, writeOptions) => heroPanelAction(characterId, 'rebuild', { personalPool: plan?.personalPool, starterDeck: plan?.starterDeck, cost: activePricing.rebuild }, writeOptions);
+    const respecClass = (characterId, classRef, writeOptions) => heroPanelAction(characterId, 'respec', { classRef, cost: activePricing.respec }, writeOptions);
+    function ascendClass(characterId, { classRef, tier, tierName, cards } = {}, writeOptions) {
+        const rule = activePricing.ascend[tier];
+        return rule
+            ? heroPanelAction(characterId, 'ascend', { classRef, tier, tierName, cards, cost: rule.cost }, writeOptions)
+            : Promise.resolve({ ok: false, reason: 'combat-ascend-tier-invalid' });
+    }
+    function drawTrait(characterId, trait = {}, options = {}) {
+        const { traitId, name, origin = '', rarity, kind, passive, skill, link, relic } = trait;
+        return heroPanelAction(characterId, 'trait', {
+            traitId, name, origin, rarity, ...(kind ? { kind } : {}), passive, ...(skill ? { skill } : {}), ...(link ? { link } : {}),
+            ...(COMBAT_RULES.version >= 6 && offCombatModel(relic)?.kind === 'pickup' ? { pickup: true } : {}),
+            ...(relic ? { relic: { relicId: relic.relicId, model: relic.model } } : {}), cost: activePricing.traitDraw,
+            ...(COMBAT_RULES.version >= 6 && offCombatModel(relic)?.copy > 0 ? { added: true } : {}),
+        }, options);
+    }
+    const pickTrait = (characterId, traitId, drop) => heroPanelAction(characterId, 'trait-pick', { traitId, drop });
+    // 规则 v6 G5f-4d 御印：为挂起的遗物刻印选定一张卡组副本。
+    const inscribeRelic = (characterId, { relicId, model, copyId, cardId, inscription } = {}) => heroPanelAction(characterId, 'relic-inscribe', { relicId, model, copyId, cardId, inscription });
+    function unlockTraitSlot(characterId, slot) {
+        const cost = TRAIT_SLOT_COSTS[slot];
+        return cost ? heroPanelAction(characterId, 'trait-slot', { slot, cost }) : Promise.resolve({ ok: false, reason: 'combat-trait-slot-invalid' });
+    }
+    const drawCard = (characterId, { drawId, choices, free } = {}, writeOptions) => heroPanelAction(characterId, 'card-draw', {
+        drawId, choices, cost: free === undefined ? activePricing.cardDraw : 0, ...(free === undefined ? {} : { free }),
+    }, writeOptions);
+    const upgradeCard = (characterId, { level, copyId, cardId } = {}) => heroPanelAction(characterId, 'card-upgrade', { level, copyId, cardId });
+    const forgetLearnedCard = (characterId, { copyId, cardId, reason } = {}, writeOptions) => heroPanelAction(characterId, 'forget', {
+        copyId, cardId, source: 'panel', ...(reason ? { reason } : {}),
+    }, writeOptions);
+    const flipCard = (characterId, drawId, position) => heroPanelAction(characterId, 'card-flip', { drawId, position });
+    const pickCard = (characterId, drawId, pick) => heroPanelAction(characterId, 'card-pick', { drawId, pick, ...(COMBAT_RULES.version >= 6 && pick !== 'skip' ? { added: true } : {}) });
+
+    return {
+        read, readOfferCommit, effectiveState, externalPoints, append, appendAttributes, scan, scanLife, saveDeck, setGear, grantInitialGear, allocate, writeInit,
+        recoverAttributes: options => attributeStore?.recover(options) ?? { ok: false, reason: 'stats-attribute-recovery-unavailable' },
+        sellKeepsake, sellGear, useItem, rebuildDeck, respecClass, ascendClass, drawTrait, pickTrait, unlockTraitSlot, inscribeRelic, drawCard, flipCard, pickCard, upgradeCard, forgetLearnedCard,
+        stats: readStats, withPointsLock: queueAction,
+    };
+}
+
+__igsDefine(exports, "normalizeSnapshot", () => normalizeSnapshot);
+__igsDefine(exports, "indexProfiles", () => indexProfiles);
+__igsDefine(exports, "resolveClass", () => resolveClass);
+__igsDefine(exports, "resolveCharacterId", () => resolveCharacterId);
+__igsDefine(exports, "characterKeyFor", () => characterKeyFor);
+__igsDefine(exports, "stockEntryId", () => stockEntryId);
+__igsDefine(exports, "purgeOpportunity", () => purgeOpportunity);
+__igsDefine(exports, "purgeChance", () => purgeChance);
+__igsDefine(exports, "upgradeOpportunity", () => upgradeOpportunity);
+__igsDefine(exports, "upgradeChance", () => upgradeChance);
+__igsDefine(exports, "dailyUpgradableRows", () => dailyUpgradableRows);
+__igsDefine(exports, "dailyPurgeChance", () => dailyPurgeChance);
+__igsDefine(exports, "dailyUpgradeChance", () => dailyUpgradeChance);
+__igsDefine(exports, "signaturePending", () => signaturePending);
+__igsDefine(exports, "attributeViewFor", () => attributeViewFor);
+__igsDefine(exports, "abilitiesForName", () => abilitiesForName);
+__igsDefine(exports, "vitalsForName", () => vitalsForName);
+__igsDefine(exports, "replayCharacterState", () => replayCharacterState);
+__igsDefine(exports, "computeEffectiveState", () => computeEffectiveState);
+__igsDefine(exports, "scanGrowthTags", () => scanGrowthTags);
+__igsDefine(exports, "scanLifeTags", () => scanLifeTags);
+__igsDefine(exports, "buildDeckEntry", () => buildDeckEntry);
+__igsDefine(exports, "buildAllocEntries", () => buildAllocEntries);
+__igsDefine(exports, "buildGearEntry", () => buildGearEntry);
+__igsDefine(exports, "buildInitialGearEntries", () => buildInitialGearEntries);
+__igsDefine(exports, "grantGeneratedGear", () => grantGeneratedGear);
+__igsDefine(exports, "buildSellEntry", () => buildSellEntry);
+__igsDefine(exports, "buildHeroPanelEntry", () => buildHeroPanelEntry);
+__igsDefine(exports, "floorSignature", () => floorSignature);
+__igsDefine(exports, "sameSignature", () => sameSignature);
+__igsDefine(exports, "createCombatLedger", () => createCombatLedger);
+__igsDefine(exports, "PROTAGONIST_ALIASES", () => PROTAGONIST_ALIASES);
+__igsDefine(exports, "DECK_TAG_HASH", () => DECK_TAG_HASH);
+__igsDefine(exports, "REWARD_TAG_HASH", () => REWARD_TAG_HASH);
+__igsDefine(exports, "CONSUME_TAG_HASH", () => CONSUME_TAG_HASH);
+__igsDefine(exports, "WOUND_TAG_HASH", () => WOUND_TAG_HASH);
+__igsDefine(exports, "BATTLE_GROWTH_TAG_HASH", () => BATTLE_GROWTH_TAG_HASH);
+__igsDefine(exports, "BATTLE_POINTS_TAG_HASH", () => BATTLE_POINTS_TAG_HASH);
+__igsDefine(exports, "CARD_LOST_TAG_HASH", () => CARD_LOST_TAG_HASH);
+__igsDefine(exports, "CARD_IMPLANT_TAG_HASH", () => CARD_IMPLANT_TAG_HASH);
+__igsDefine(exports, "GEAR_TAG_HASH", () => GEAR_TAG_HASH);
+__igsDefine(exports, "SELL_TAG_HASH", () => SELL_TAG_HASH);
+__igsDefine(exports, "REBUILD_TAG_HASH", () => REBUILD_TAG_HASH);
+__igsDefine(exports, "RESPEC_TAG_HASH", () => RESPEC_TAG_HASH);
+__igsDefine(exports, "ASCEND_TAG_HASH", () => ASCEND_TAG_HASH);
+__igsDefine(exports, "TRAIT_TAG_HASH", () => TRAIT_TAG_HASH);
+__igsDefine(exports, "PANEL_TAG_HASH", () => PANEL_TAG_HASH);
+__igsDefine(exports, "USE_TAG_HASH", () => USE_TAG_HASH);
+__igsDefine(exports, "NATURAL_HEAL_TAG_HASH", () => NATURAL_HEAL_TAG_HASH);
+__igsDefine(exports, "ALLOC_TAG_HASH", () => ALLOC_TAG_HASH);
+__igsDefine(exports, "CHALLENGE_REWARD_TAG_HASH", () => CHALLENGE_REWARD_TAG_HASH);
+__igsDefine(exports, "DAILY_DECK_TAG_HASH", () => DAILY_DECK_TAG_HASH);
+__igsDefine(exports, "DAILY_WIN_TAG_HASH", () => DAILY_WIN_TAG_HASH);
+__igsDefine(exports, "DAILY_LOOT_TAG_HASH", () => DAILY_LOOT_TAG_HASH);
+__igsDefine(exports, "DAILY_PURGE_TAG_HASH", () => DAILY_PURGE_TAG_HASH);
+__igsDefine(exports, "DAILY_UPGRADE_TAG_HASH", () => DAILY_UPGRADE_TAG_HASH);
+__igsDefine(exports, "SURVIVAL_COMBAT_TAG_HASH", () => SURVIVAL_COMBAT_TAG_HASH);
+__igsDefine(exports, "nameKey", () => nameKey);
+__igsDefine(exports, "upgradableCard", () => upgradableCard);
+__igsDefine(exports, "cardModelKey", () => cardModelKey);
+__igsDefine(exports, "upgradableRows", () => upgradableRows);
+});
+__igsRegister("src/combat/challenge-cards.js", function(module, exports, require) {
+// 日常挑战卡组：领域与技能值 → 20 张牌与卡牌目录；各领域拥有专属模板池与程序缝合副效果，支持专精技能加减值与准备期世界观命名。
+const { BASIC_CARDS, BASIC_DEFEND_ID, BASIC_STRIKE_ID, COMBAT_RULES } = require("src/combat/rules.js");
+const { CARD_TEMPLATES, solveCardTemplate } = require("src/combat/card-templates.js");
+const { normalizeCard } = require("src/combat/schema.js");
+const { hash32, nextRandom } = require("src/combat/random.js");
+const CHALLENGE_RARITIES = Object.freeze(['common', 'uncommon', 'rare', 'epic']);
+const CHALLENGE_GENERAL_DOMAIN = '通用';
+
+// 专精技能值 → 实时卡牌倍率（以 50 分为 1.00× 基准：0 分 0.70×，100 分 1.50×）。
+const DOMAIN_SCALING_BASE = 50;
+const DOMAIN_SCALING_MIN = 0.7;
+const DOMAIN_SCALING_MAX = 1.5;
+function domainSkillMultiplier(skillValue) {
+    const raw = Number(skillValue);
+    const v = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : DOMAIN_SCALING_BASE;
+    const mult = v >= DOMAIN_SCALING_BASE
+        ? 1 + (v - DOMAIN_SCALING_BASE) * 0.01
+        : 1 - (DOMAIN_SCALING_BASE - v) * 0.006;
+    return Math.round(Math.min(DOMAIN_SCALING_MAX, Math.max(DOMAIN_SCALING_MIN, mult)) * 100) / 100;
+}
+function createDomainScaling(domain, skillValue) {
+    const key = normalizeChallengeDomain(domain);
+    const raw = Number(skillValue);
+    const clamped = Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : DOMAIN_SCALING_BASE;
+    return { domain: key, skillValue: clamped, multiplier: domainSkillMultiplier(clamped) };
+}
+function validDomainScaling(value) {
+    return Boolean(
+        value && typeof value === 'object' && !Array.isArray(value)
+        && typeof value.domain === 'string' && value.domain.trim().length > 0 && [...value.domain.trim()].length <= 20
+        && Number.isInteger(value.skillValue) && value.skillValue >= 0 && value.skillValue <= 100
+        && typeof value.multiplier === 'number' && Number.isFinite(value.multiplier)
+        && value.multiplier >= DOMAIN_SCALING_MIN && value.multiplier <= DOMAIN_SCALING_MAX,
+    );
+}
+
+// 技能值 → 稀有度档位序号：0–29 / 30–59 / 60–79 / 80 以上。
+function challengeTierIndex(skillValue) {
+    const value = Number(skillValue);
+    if (!(value >= 30)) return 0;
+    if (value < 60) return 1;
+    return value < 80 ? 2 : 3;
+}
+
+// 五个领域牌位：张数、费用、各档模板键（初始牌组压低泛滥回血，留出战利品与升级的成长空间）。
+const SLOTS = Object.freeze({
+    push: Object.freeze({ copies: 3, cost: 1, ladder: Object.freeze(['strike', 'quick', 'bash']) }),
+    hold: Object.freeze({ copies: 3, cost: 1, ladder: Object.freeze(['guard', 'brace', 'brace']) }),
+    combo: Object.freeze({ copies: 2, cost: 2, ladder: Object.freeze(['twin', 'cripple', 'venom']) }),
+    tempo: Object.freeze({ copies: 1, cost: 1, ladder: Object.freeze(['prepare', 'brace', 'surge']) }),
+    ace: Object.freeze({ copies: 1, cost: 2, ladder: Object.freeze(['bash', 'rend', 'shatter']) }),
+});
+
+const names = (push, hold, combo, tempo, ace, ladders = {}) => Object.freeze({ push, hold, combo, tempo, ace, ladders: Object.freeze(ladders) });
+const DOMAIN_CARDS = Object.freeze({
+    烹饪: names('拿手菜', '掌控火候', '精心装盘', '备料', '招牌秘方', { push: ['strike', 'bash', 'bash'], combo: ['bash', 'bash', 'cripple'] }),
+    话术: names('据理力争', '以退为进', '层层递进', '理清脉络', '一语中的', { hold: ['guard', 'brace', 'brace'], ace: ['rend', 'rend', 'shatter'] }),
+    学习: names('融会贯通', '稳扎稳打', '一气呵成', '灵感闪现', '举一反三', { combo: ['twin', 'twin', 'flurry'], tempo: ['prepare', 'quick', 'quick'] }),
+    应变: names('随机应变', '见招拆招', '连环对策', '急中生智', '绝处逢生'),
+    魅力: names('真诚相待', '温柔以对', '软硬兼施', '恰到好处', '打动人心'),
+    照顾: names('悉心安排', '耐心守候', '体贴入微', '细致周到', '无微不至', { hold: ['guard', 'brace', 'mend'] }),
+    艺术: names('灵感挥洒', '沉心打磨', '笔走龙蛇', '即兴发挥', '神来之笔'),
+    运动: names('全力以赴', '保持节奏', '一鼓作气', '调匀气息', '突破极限'),
+    家务: names('手脚麻利', '有条不紊', '干净利落', '随手收拾', '焕然一新'),
+    [CHALLENGE_GENERAL_DOMAIN]: names('全力应对', '沉着应对', '连番应对', '抓紧时机', '孤注一掷'),
+});
+
+// 各领域专属卡牌模板池：对应领域卡组与战利品只会从本领域池子里抽取与缝合，不跨领域串牌。
+const DOMAIN_CARD_POOLS = Object.freeze({
+    烹饪: Object.freeze(['strike', 'bash', 'mend', 'brace', 'rend', 'cripple', 'might', 'regrow', 'prepare', 'surge', 'plating', 'rampage']),
+    话术: Object.freeze(['quick', 'cripple', 'rend', 'shatter', 'expose', 'trip', 'brace', 'prepare', 'execute', 'counter', 'echo', 'wail']),
+    学习: Object.freeze(['quick', 'twin', 'flurry', 'prepare', 'brace', 'quicken', 'sift', 'cull', 'finisher', 'echo', 'opener', 'surge']),
+    应变: Object.freeze(['quick', 'bash', 'brace', 'opener', 'counter', 'sift', 'purge', 'quicken', 'encore', 'frenzy', 'desperate', 'surge']),
+    魅力: Object.freeze(['cripple', 'trip', 'expose', 'mend', 'brace', 'rally', 'might', 'agility', 'rhythm', 'prepare', 'surge', 'echo']),
+    照顾: Object.freeze(['guard', 'mend', 'brace', 'rally', 'regrow', 'plating', 'bulwark', 'counter', 'agility', 'prepare', 'spikes', 'bash']),
+    艺术: Object.freeze(['twin', 'flurry', 'bash', 'shatter', 'rampage', 'momentum', 'finisher', 'encore', 'rhythm', 'might', 'prepare', 'surge']),
+    运动: Object.freeze(['strike', 'twin', 'flurry', 'bash', 'quick', 'momentum', 'finisher', 'frenzy', 'agility', 'opener', 'desperate', 'mend']),
+    家务: Object.freeze(['guard', 'brace', 'bash', 'prepare', 'sift', 'purge', 'cull', 'plating', 'agility', 'mend', 'quicken', 'surge']),
+    [CHALLENGE_GENERAL_DOMAIN]: Object.freeze(['strike', 'guard', 'bash', 'quick', 'brace', 'mend', 'twin', 'cripple', 'rend', 'prepare', 'surge', 'shatter']),
+});
+
+// 各领域专属缝合副效果：稀有/史诗档由程序按预算缝合到主模板上，经 normalizeCard 校验兜底。
+const DOMAIN_STITCH_RIDERS = Object.freeze({
+    烹饪: Object.freeze([
+        Object.freeze({ op: 'heal', amount: 2, target: 'self' }),
+        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
+        Object.freeze({ op: 'status', status: 'strength', stacks: 1, target: 'self' }),
+    ]),
+    话术: Object.freeze([
+        Object.freeze({ op: 'status', status: 'weak', stacks: 1, target: 'enemy' }),
+        Object.freeze({ op: 'status', status: 'vulnerable', stacks: 1, target: 'enemy' }),
+        Object.freeze({ op: 'draw', amount: 1 }),
+    ]),
+    学习: Object.freeze([
+        Object.freeze({ op: 'draw', amount: 1 }),
+        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
+        Object.freeze({ op: 'energy', amount: 1 }),
+    ]),
+    应变: Object.freeze([
+        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
+        Object.freeze({ op: 'draw', amount: 1 }),
+        Object.freeze({ op: 'status', status: 'weak', stacks: 1, target: 'enemy' }),
+    ]),
+    魅力: Object.freeze([
+        Object.freeze({ op: 'status', status: 'weak', stacks: 1, target: 'enemy' }),
+        Object.freeze({ op: 'heal', amount: 2, target: 'self' }),
+        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
+    ]),
+    照顾: Object.freeze([
+        Object.freeze({ op: 'heal', amount: 3, target: 'self' }),
+        Object.freeze({ op: 'block', amount: 4, target: 'self' }),
+        Object.freeze({ op: 'status', status: 'regen', stacks: 1, target: 'self' }),
+    ]),
+    艺术: Object.freeze([
+        Object.freeze({ op: 'draw', amount: 1 }),
+        Object.freeze({ op: 'damage', amount: 2, hits: 1, target: 'enemy' }),
+        Object.freeze({ op: 'status', status: 'strength', stacks: 1, target: 'self' }),
+    ]),
+    运动: Object.freeze([
+        Object.freeze({ op: 'damage', amount: 3, hits: 1, target: 'enemy' }),
+        Object.freeze({ op: 'draw', amount: 1 }),
+        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
+    ]),
+    家务: Object.freeze([
+        Object.freeze({ op: 'block', amount: 4, target: 'self' }),
+        Object.freeze({ op: 'draw', amount: 1 }),
+        Object.freeze({ op: 'heal', amount: 2, target: 'self' }),
+    ]),
+    [CHALLENGE_GENERAL_DOMAIN]: Object.freeze([
+        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
+        Object.freeze({ op: 'draw', amount: 1 }),
+        Object.freeze({ op: 'damage', amount: 2, hits: 1, target: 'enemy' }),
+    ]),
+});
+const DOMAIN_CARD_KEYS = Object.freeze(Object.fromEntries(Object.entries(DOMAIN_CARD_POOLS).map(([domain, pool]) => [
+    domain,
+    Object.freeze([...new Set([
+        ...pool,
+        ...Object.keys(SLOTS).flatMap((slot) => DOMAIN_CARDS[domain]?.ladders?.[slot] || SLOTS[slot].ladder),
+    ])]),
+])));
+
+// 与领域无关的生活牌，所有人都有（避免初始自带过多无代价回血，保留防守/过牌节奏）。
+const LIFE_CARDS = Object.freeze([
+    Object.freeze({ id: 'ch-life-1', name: '深呼吸', key: 'guard', cost: 1 }),
+    Object.freeze({ id: 'ch-life-2', name: '暂作休息', key: 'brace', cost: 1 }),
+    Object.freeze({ id: 'ch-life-3', name: '温习要点', key: 'prepare', cost: 1 }),
+    Object.freeze({ id: 'ch-life-4', name: '整理思路', key: 'quick', cost: 1 }),
+]);
+const CHALLENGE_DOMAIN_KEYS = Object.freeze(Object.keys(DOMAIN_CARDS));
+const normalizeChallengeDomain = (domain) => (Object.hasOwn(DOMAIN_CARDS, domain) && domain !== CHALLENGE_GENERAL_DOMAIN ? domain : CHALLENGE_GENERAL_DOMAIN);
+const domainKeyOf = normalizeChallengeDomain;
+
+const cloneJson = (value) => JSON.parse(JSON.stringify(value));
+
+function rngOf(seed) {
+    let state = hash32(seed);
+    return () => {
+        const next = nextRandom(state);
+        state = next.state;
+        return next.value;
+    };
+}
+
+const EFFECT_STATUS_CN = Object.freeze({
+    weak: '虚弱', vulnerable: '易伤', poison: '中毒', frail: '脆弱',
+    strength: '攻击力', dexterity: '防御力', thorns: '荆棘', regen: '再生',
+});
+const RARITY_CN = Object.freeze({ basic: '基础', common: '普通', uncommon: '罕见', rare: '稀有', epic: '史诗' });
+const TYPE_CN = Object.freeze({ attack: '攻击', skill: '技能', power: '能力' });
+
+function describeSimpleEffect(effect) {
+    if (!effect || typeof effect !== 'object') return '';
+    switch (effect.op) {
+        case 'damage': return effect.hits > 1 ? `造成${effect.amount}×${effect.hits}点伤害` : `造成${effect.amount}点伤害`;
+        case 'block': return `获得${effect.amount}点格挡`;
+        case 'heal': return `回复${effect.amount}点意志`;
+        case 'draw': return `抽${effect.amount}张牌`;
+        case 'energy': return `获得${effect.amount}点精力`;
+        case 'status':
+        case 'apply-status': {
+            const label = EFFECT_STATUS_CN[effect.status] || effect.status;
+            return effect.target === 'self' ? `自身获得${effect.stacks}层${label}` : `施加${effect.stacks}层${label}`;
+        }
+        case 'exhaust-self': return '消耗';
+        case 'grow': return `每次打出伤害+${effect.amount}`;
+        case 'repeat-last': return '重复上一张牌效果';
+        case 'replay-next': return '下一张攻击牌多结算1次';
+        case 'cost-mod': return '降低手牌费用';
+        case 'discard': return `弃${effect.amount}张牌`;
+        case 'discard-hand': return '重抽全部手牌';
+        case 'each-turn': return `每回合${(effect.then || []).map(describeSimpleEffect).filter(Boolean).join('、')}`;
+        case 'buff': return `数回合内触发${(effect.then || []).map(describeSimpleEffect).filter(Boolean).join('、')}`;
+        case 'conditional': return `满足条件追加${(effect.then || []).map(describeSimpleEffect).filter(Boolean).join('、')}`;
+        default: return '';
+    }
+}
+
+// 供准备期 LLM 根据实际拼合好的模板起名与写来历的精简说明。
+function describeDailyCardSummary(card) {
+    if (!card || typeof card !== 'object') return '';
+    const head = `${card.cost}费·${RARITY_CN[card.rarity] || card.rarity}·${TYPE_CN[card.type] || card.type}`;
+    const body = (card.effects || []).map(describeSimpleEffect).filter(Boolean).join('，');
+    const flags = [card.innate ? '固有' : '', card.ethereal ? '虚无' : ''].filter(Boolean).join('/');
+    return `${head}${flags ? `(${flags})` : ''}：${body || '应对技巧'}`;
+}
+
+function sameRiderEffect(existing, rider) {
+    if (!existing || !rider) return false;
+    if (existing.op !== rider.op) return false;
+    if (rider.op === 'status' || rider.op === 'apply-status') return existing.status === rider.status;
+    return true;
+}
+
+// 在预算合法的前提下，把本领域的一个轻副效果缝合到主模板上（同时同步升级版），并经 normalizeCard 严格检验。
+function tryStitchRider(card, domainKey, random) {
+    if (!card || !Array.isArray(card.effects) || card.effects.length >= 3 || card.effects.some((e) => e.op === 'exhaust-self')) return card;
+    const riders = DOMAIN_STITCH_RIDERS[domainKey] || DOMAIN_STITCH_RIDERS[CHALLENGE_GENERAL_DOMAIN];
+    if (!riders?.length) return card;
+    const primaryIndex = card.effects.findIndex((e) => (e.op === 'damage' || e.op === 'block') && Number.isFinite(e.amount) && e.amount >= 4);
+    if (primaryIndex < 0) return card;
+    const start = Math.floor((typeof random === 'function' ? random() : 0) * riders.length);
+    for (let step = 0; step < riders.length; step += 1) {
+        const rider = riders[(start + step) % riders.length];
+        if (card.effects.some((e) => sameRiderEffect(e, rider))) continue;
+        for (const trim of [0.85, 0.75, 0.65]) {
+            const candidate = cloneJson(card);
+            const main = candidate.effects[primaryIndex];
+            main.amount = Math.max(1, Math.round(main.amount * trim));
+            candidate.effects.push(cloneJson(rider));
+            if (candidate.upgraded?.effects) {
+                const upMain = candidate.upgraded.effects[primaryIndex];
+                if (upMain && Number.isFinite(upMain.amount)) upMain.amount = Math.max(main.amount, Math.round(upMain.amount * trim));
+                if (!candidate.upgraded.effects.some((e) => sameRiderEffect(e, rider))) {
+                    const upRider = cloneJson(rider);
+                    if (Number.isFinite(upRider.amount) && upRider.op !== 'draw' && upRider.op !== 'energy') upRider.amount += 1;
+                    candidate.upgraded.effects.push(upRider);
+                }
+            }
+            // 移除模板升级来源字段，避免与自定义缝合结构冲突
+            delete candidate.upgradeModel;
+            delete candidate.upgradeReason;
+            delete candidate.sourceModel;
+            const check = normalizeCard({ id: 'ch-stitch-check', name: '缝合牌', ...candidate });
+            if (check.ok) return candidate;
+        }
+    }
+    return card;
+}
+
+// 从指定领域专属池中按费用、稀有度解算并按需程序缝合一张卡牌。
+function stitchChallengeCard({ domain, key, cost = 1, rarity = 'common', random = null, allowStitch = true } = {}) {
+    const domainKey = domainKeyOf(domain);
+    const pool = DOMAIN_CARD_POOLS[domainKey] || DOMAIN_CARD_POOLS[CHALLENGE_GENERAL_DOMAIN];
+    const resolvedKey = key && Object.hasOwn(CARD_TEMPLATES, key) ? key : pool[0];
+    const solved = solveCardTemplate(resolvedKey, cost, rarity);
+    if (!solved) return null;
+    const base = { cost, rarity, ...solved };
+    if (!allowStitch || (rarity !== 'rare' && rarity !== 'epic')) return base;
+    return tryStitchRider(base, domainKey, random);
+}
+
+function buildCard(id, name, key, cost, rarity, { domain, random, allowStitch = false, flavor = '' } = {}) {
+    const solved = allowStitch
+        ? stitchChallengeCard({ domain, key, cost, rarity, random, allowStitch: true })
+        : solveCardTemplate(key, cost, rarity);
+    if (!solved) return null;
+    return { id, name, cost: solved.cost ?? cost, rarity: solved.rarity ?? rarity, ...solved, ...(flavor ? { flavor } : {}) };
+}
+
+// 按领域与随机种子从本领域专属池为 5 个初始牌位挑选不重复模板（保持推/守/连/节/王牌结构）。
+function pickDomainSlotKeys(domainKey, def, ladderAt, seed) {
+    if (!seed) {
+        return Object.fromEntries(Object.keys(SLOTS).map((slot) => [slot, (def.ladders[slot] || SLOTS[slot].ladder)[ladderAt]]));
+    }
+    const pool = DOMAIN_CARD_POOLS[domainKey] || DOMAIN_CARD_POOLS[CHALLENGE_GENERAL_DOMAIN];
+    const random = rngOf(`daily-deck-slots|${domainKey}|${seed}`);
+    const shuffled = [...pool];
+    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    const used = new Set();
+    const take = (predicate, cost, rarity, fallback) => {
+        const hit = shuffled.find((k) => !used.has(k) && predicate(CARD_TEMPLATES[k]) && solveCardTemplate(k, cost, rarity));
+        if (hit) { used.add(hit); return hit; }
+        used.add(fallback);
+        return fallback;
+    };
+    const r = CHALLENGE_RARITIES[ladderAt];
+    const push = take((t) => t?.type === 'attack', 1, r, (def.ladders.push || SLOTS.push.ladder)[ladderAt]);
+    const hold = take((t) => t?.type === 'skill' || t?.type === 'power', 1, r, (def.ladders.hold || SLOTS.hold.ladder)[ladderAt]);
+    const combo = take((t) => t?.type === 'attack', 2, r, (def.ladders.combo || SLOTS.combo.ladder)[ladderAt]);
+    const tempo = take((t) => t?.type === 'skill' || t?.type === 'power', 1, r, (def.ladders.tempo || SLOTS.tempo.ladder)[ladderAt]);
+    const ace = take((t) => Boolean(t), 2, r, (def.ladders.ace || SLOTS.ace.ladder)[ladderAt]);
+    return { push, hold, combo, tempo, ace };
+}
+
+// 领域之外的相关技能：技能值不低于 RELATED_MIN 时，最多两项各顶替一张领域牌。
+const RELATED_SKILLS = Object.freeze({
+    烹饪: Object.freeze(['应变', '家务', '照顾']),
+    话术: Object.freeze(['魅力', '应变', '学习']),
+    学习: Object.freeze(['话术', '艺术', '应变']),
+    应变: Object.freeze(['运动', '话术', '魅力']),
+    魅力: Object.freeze(['话术', '艺术', '照顾']),
+    照顾: Object.freeze(['家务', '魅力', '应变']),
+    艺术: Object.freeze(['学习', '魅力', '应变']),
+    运动: Object.freeze(['应变', '照顾', '家务']),
+    家务: Object.freeze(['烹饪', '照顾', '应变']),
+    [CHALLENGE_GENERAL_DOMAIN]: Object.freeze([]),
+});
+const RELATED_MIN = 50;
+const RELATED_MAX = 2;
+// 顶替的是领域的第几类牌位：第一项换掉一张进攻牌，第二项换掉一张防守牌，张数不变。
+const RELATED_REPLACES = Object.freeze(['push', 'hold']);
+
+function relatedPicks(key, otherSkills) {
+    const picks = [];
+    for (const name of RELATED_SKILLS[key] || []) {
+        const value = Number(otherSkills?.[name]?.value ?? otherSkills?.[name]);
+        if (Object.hasOwn(DOMAIN_CARDS, name) && value >= RELATED_MIN) picks.push({ name, value });
+    }
+    return picks.sort((a, b) => b.value - a.value).slice(0, RELATED_MAX);
+}
+
+// 给已建好的牌组目录套用 LLM 按世界观起的名称与来历（缺项或非法项保持原名）。
+function applyDailyDeckNaming(built, namedCards) {
+    if (!built?.catalog || !namedCards) return built;
+    const entries = namedCards instanceof Map ? namedCards : new Map(Object.entries(namedCards));
+    if (!entries.size) return built;
+    const catalog = cloneJson(built.catalog);
+    for (const [id, info] of entries) {
+        if (!catalog[id] || Object.hasOwn(BASIC_CARDS, id)) continue;
+        const name = typeof info?.name === 'string' ? info.name.trim() : '';
+        const flavor = typeof (info?.origin ?? info?.flavor) === 'string' ? String(info.origin ?? info.flavor).trim() : '';
+        if (name && [...name].length <= 12) catalog[id].name = name;
+        if (flavor && [...flavor].length <= 60) catalog[id].flavor = flavor;
+    }
+    return { ...built, catalog };
+}
+
+// 领域不在映射表里时走通用牌组；技能值决定稀有度档位，并在提供 seed 时从本领域专属池抽取与缝合模板。
+// otherSkills 为 { 技能名: 值 } 或 { 技能名: { value } }，相关技能高时用其应急牌顶替领域牌，总数仍是 20 张。
+function buildChallengeDeck({ domain, skillValue, otherSkills, seed = '', cardNames = null } = {}) {
+    const key = domainKeyOf(domain);
+    const def = DOMAIN_CARDS[key];
+    const tier = challengeTierIndex(skillValue);
+    const ladderAt = Math.min(tier, 2);
+    const random = seed ? rngOf(`daily-deck-stitch|${key}|${seed}`) : null;
+    const slotKeys = pickDomainSlotKeys(key, def, ladderAt, seed);
+    const catalog = Object.fromEntries(Object.entries(BASIC_CARDS).map(([id, card]) => [id, cloneJson(card)]));
+    const deck = [...Array(COMBAT_RULES.starterDeckShape.basicAttack).fill(BASIC_STRIKE_ID), ...Array(COMBAT_RULES.starterDeckShape.basicDefend).fill(BASIC_DEFEND_ID)];
+    const swaps = relatedPicks(key, otherSkills).map((pick, index) => ({ ...pick, slot: RELATED_REPLACES[index] }));
+    // 初始 20 张卡保持克制的起手稀有度（与专精倍率 domainScaling 避免双重膨胀；高稀有卡由战利品三选一与升级获取）。
+    const starterRarityFor = (slot) => {
+        if (slot === 'ace') return tier >= 3 ? 'rare' : tier >= 1 ? 'uncommon' : 'common';
+        if (slot === 'combo') return tier >= 2 ? 'uncommon' : 'common';
+        return tier >= 3 ? 'uncommon' : 'common';
+    };
+    const domainCardIds = [];
+    for (const [slot, spec] of Object.entries(SLOTS)) {
+        const rarity = starterRarityFor(slot);
+        const card = buildCard(`ch-${slot}`, def[slot], slotKeys[slot], spec.cost, rarity, {
+            domain: key, random, allowStitch: Boolean(seed) && slot === 'ace' && tier >= 2,
+        });
+        const swap = swaps.find((item) => item.slot === slot);
+        catalog[card.id] = card;
+        domainCardIds.push(card.id);
+        deck.push(...Array(spec.copies - (swap ? 1 : 0)).fill(card.id));
+        if (!swap) continue;
+        const other = DOMAIN_CARDS[swap.name];
+        const swapAt = Math.min(challengeTierIndex(swap.value), 2);
+        const swapCard = buildCard(`ch-rel-${slot}`, other.tempo, (other.ladders.tempo || SLOTS.tempo.ladder)[swapAt], SLOTS.tempo.cost, CHALLENGE_RARITIES[swapAt]);
+        catalog[swapCard.id] = swapCard;
+        domainCardIds.push(swapCard.id);
+        deck.push(swapCard.id);
+    }
+    for (const life of LIFE_CARDS) {
+        catalog[life.id] = buildCard(life.id, life.name, life.key, life.cost, 'common');
+        deck.push(life.id);
+    }
+    const built = { domain: key, rarity: CHALLENGE_RARITIES[tier], deck, catalog, related: swaps.map((swap) => swap.name), domainCardIds };
+    return cardNames ? applyDailyDeckNaming(built, cardNames) : built;
+}
+
+// 从账本已固定的领域日常牌组还原开战牌库与目录（保留副本 ID 与升级状态）。
+function buildFixedChallengeDeck(fixedDeck) {
+    const domain = domainKeyOf(fixedDeck?.domain);
+    const catalog = Object.fromEntries(Object.entries(BASIC_CARDS).map(([id, card]) => [id, cloneJson(card)]));
+    const sourceCatalog = fixedDeck?.catalog instanceof Map ? fixedDeck.catalog : new Map(Object.entries(fixedDeck?.catalog || {}));
+    const deck = [];
+    for (const entry of Array.isArray(fixedDeck?.deckEntries) ? fixedDeck.deckEntries : []) {
+        const cardId = typeof entry === 'string' ? entry : entry?.cardId;
+        if (!cardId) continue;
+        if (!catalog[cardId] && sourceCatalog.has(cardId)) catalog[cardId] = cloneJson(sourceCatalog.get(cardId));
+        if (!catalog[cardId]) continue;
+        if (typeof entry === 'string') deck.push(cardId);
+        else deck.push({ cardId, ...(entry.upgraded === true ? { upgraded: true } : {}), ...(entry.copyId ? { copyId: entry.copyId } : {}) });
+    }
+    return { domain, deck, catalog };
+}
+
+// 提取首次完成该领域挑战时要落账固定的 20 张初始牌组快照（不含临时协助者牌与内置基础牌定义）。
+function initialDailyDeckSnapshot(built) {
+    if (!built || !Array.isArray(built.deck) || !built.deck.length) return null;
+    const deck = built.deck.map((item) => (typeof item === 'string' ? item : item?.cardId)).filter(Boolean);
+    const seen = new Set();
+    const cards = [];
+    for (const id of deck) {
+        if (seen.has(id) || Object.hasOwn(BASIC_CARDS, id)) continue;
+        const def = built.catalog?.[id];
+        if (!def) continue;
+        seen.add(id);
+        cards.push(cloneJson(def));
+    }
+    return { domain: domainKeyOf(built.domain), deck, cards };
+}
+
+__igsDefine(exports, "domainSkillMultiplier", () => domainSkillMultiplier);
+__igsDefine(exports, "createDomainScaling", () => createDomainScaling);
+__igsDefine(exports, "validDomainScaling", () => validDomainScaling);
+__igsDefine(exports, "challengeTierIndex", () => challengeTierIndex);
+__igsDefine(exports, "describeDailyCardSummary", () => describeDailyCardSummary);
+__igsDefine(exports, "stitchChallengeCard", () => stitchChallengeCard);
+__igsDefine(exports, "applyDailyDeckNaming", () => applyDailyDeckNaming);
+__igsDefine(exports, "buildChallengeDeck", () => buildChallengeDeck);
+__igsDefine(exports, "buildFixedChallengeDeck", () => buildFixedChallengeDeck);
+__igsDefine(exports, "initialDailyDeckSnapshot", () => initialDailyDeckSnapshot);
+__igsDefine(exports, "CHALLENGE_RARITIES", () => CHALLENGE_RARITIES);
+__igsDefine(exports, "CHALLENGE_GENERAL_DOMAIN", () => CHALLENGE_GENERAL_DOMAIN);
+__igsDefine(exports, "DOMAIN_SCALING_BASE", () => DOMAIN_SCALING_BASE);
+__igsDefine(exports, "DOMAIN_SCALING_MIN", () => DOMAIN_SCALING_MIN);
+__igsDefine(exports, "DOMAIN_SCALING_MAX", () => DOMAIN_SCALING_MAX);
+__igsDefine(exports, "DOMAIN_CARDS", () => DOMAIN_CARDS);
+__igsDefine(exports, "DOMAIN_CARD_POOLS", () => DOMAIN_CARD_POOLS);
+__igsDefine(exports, "DOMAIN_STITCH_RIDERS", () => DOMAIN_STITCH_RIDERS);
+__igsDefine(exports, "DOMAIN_CARD_KEYS", () => DOMAIN_CARD_KEYS);
+__igsDefine(exports, "LIFE_CARDS", () => LIFE_CARDS);
+__igsDefine(exports, "CHALLENGE_DOMAIN_KEYS", () => CHALLENGE_DOMAIN_KEYS);
+__igsDefine(exports, "normalizeChallengeDomain", () => normalizeChallengeDomain);
+__igsDefine(exports, "RELATED_SKILLS", () => RELATED_SKILLS);
+__igsDefine(exports, "RELATED_MIN", () => RELATED_MIN);
+__igsDefine(exports, "RELATED_MAX", () => RELATED_MAX);
+});
+__igsRegister("src/scene/stats/attribute-profile.js", function(module, exports, require) {
+const { ASI_POINTS, DEFAULT_REL_TIER, asiCountAt, defaultPrefs, deriveAbilities, levelCap, normalizePrefs, prefsFromScores, relLevel } = require("src/combat/abilities.js");
+const { COMBAT_RULES, expProgress } = require("src/combat/rules.js");
+const { hash32 } = require("src/combat/random.js");
+const INIT_EDIT_CHANGE = '手改';
+const order = { rel: 0, story: 1, reward: 2, alloc: 3 };
+const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+const isBase = row => row.type === 'init' || row.type === 'hero-base' || row.type === 'npc-base';
+const empty = () => ({ init: null, initId: null, heroBase: null, heroBaseId: null, heroUncapped: false, initTime: -1, rel: [], story: [], reward: [], alloc: [] });
+function foldAttributes(records, actorKey, scanFloor, diagnostics, options = {}) {
+    const zeroLayer = options?.zeroLayer === true;
+    const fold = new Map(), inactive = [];
+    const bucketFor = character => {
+        const key = actorKey(character) ?? character;
+        if (!fold.has(key)) fold.set(key, empty());
+        return fold.get(key);
+    };
+    for (const row of records.filter(isBase).sort((a, b) => a.createdAt - b.createdAt || byId(a, b))) {
+        const bucket = bucketFor(row.character);
+        if (row.type === 'npc-base') {
+            bucket.npcBase = row.payload.scores;
+            bucket.npcBaseId = row.id;
+            bucket.initTime = row.createdAt;
+        } else if (row.type === 'hero-base') {
+            if ((bucket.init || bucket.heroBase || bucket.npcBase) && row.change !== INIT_EDIT_CHANGE) {
+                diagnostics.push({ code: 'combat-attribute-init-duplicate', id: row.id, character: row.character });
+            } else {
+                bucket.heroBase = row.payload.scores;
+                bucket.heroUncapped = row.payload.uncapped === true;
+                bucket.heroBaseId = row.id;
+                bucket.initTime = row.createdAt;
+            }
+        } else if ((bucket.init || bucket.heroBase || bucket.npcBase) && row.change !== INIT_EDIT_CHANGE) {
+            diagnostics.push({ code: 'combat-attribute-init-duplicate', id: row.id, character: row.character });
+        } else {
+            bucket.init = row.payload;
+            bucket.heroBase = null;
+            bucket.heroUncapped = false;
+            bucket.heroBaseId = null;
+            delete bucket.npcBase;
+            delete bucket.npcBaseId;
+            bucket.initId = row.id;
+            bucket.initTime = row.createdAt;
+        }
+    }
+    const anchorOrder = (row) => {
+        if (zeroLayer && typeof row.anchor?.turnId === 'string') {
+            const turn = scanFloor(row.anchor.turnId);
+            return Number.isInteger(turn?.ordinal) ? turn.ordinal : Number.MAX_SAFE_INTEGER;
+        }
+        return row.anchor.messageId;
+    };
+    const events = records.filter(r => !isBase(r)).sort((a, b) => anchorOrder(a) - anchorOrder(b)
+        || order[a.type] - order[b.type] || a.anchor.occurrence - b.anchor.occurrence || byId(a, b));
+    for (const row of events) {
+        if (zeroLayer && typeof row.anchor?.turnId === 'string') {
+            const { turnId, tagHash, occurrence } = row.anchor;
+            const turn = scanFloor(turnId);
+            const reason = !turn ? 'turn-not-in-lineage'
+                : row.type !== 'alloc' && !turn.keys.has(`${tagHash}#${occurrence}`) ? 'tag-missing' : null;
+            if (reason) inactive.push({ id: row.id, reason });
+            else bucketFor(row.character)[row.type].push(row);
+            continue;
+        }
+        const { messageId, swipeId, tagHash, occurrence } = row.anchor;
+        const floor = scanFloor(messageId);
+        const reason = !floor ? 'message-missing' : floor.swipeId !== swipeId ? 'swipe-changed'
+            : row.type !== 'alloc' && !floor.keys.has(`${tagHash}#${occurrence}`) ? 'tag-missing' : null;
+        if (reason) inactive.push({ id: row.id, reason });
+        else bucketFor(row.character)[row.type].push(row);
+    }
+    return { fold, inactive };
+}
+
+const roles = Object.keys(COMBAT_RULES.archetypes);
+const roleFor = (name, archetype) => roles.includes(archetype) ? archetype : roles[hash32(`role:${name}`) % roles.length];
+function computeAttributes({ key, name, protagonist, exp = 0, archetype, className = '', gearBonuses = [], fallbackPrefs = null }, context) {
+    const bucket = context.fold.get(key) || empty();
+    const init = bucket.init;
+    const heroBase = protagonist && bucket.heroBase ? bucket.heroBase : null;
+    const heroUncapped = Boolean(protagonist && bucket.heroUncapped);
+    const role = init?.role ?? roleFor(name, archetype);
+    const prefs = heroBase ? prefsFromScores(heroBase) : init ? { major: init.major, minor: init.minor, weak: init.weak } : normalizePrefs(fallbackPrefs) || defaultPrefs(role);
+    const relation = protagonist ? null : bucket.rel.at(-1)?.payload;
+    const tier = protagonist ? null : relation?.tier ?? DEFAULT_REL_TIER;
+    const level = protagonist ? expProgress(exp).level : relation
+        ? Math.max(1, Math.min(levelCap(false), relation.anchorLevel + relation.offset))
+        : relLevel({ name, tier, anchorLevel: context.heroLevel });
+    const picks = bucket.alloc.flatMap(row => row.payload.picks || [row.payload]);
+    const grants = [...bucket.story, ...bucket.reward].map(row => row.payload);
+    const adjustments = [...grants.filter(item => item.ability !== 'free'), ...picks];
+    // 角色卡删除或重生成只撤掉它点名取代的那条手改；之后确认的手改 ID 不同，仍然生效。
+    const ownBase = !protagonist && bucket.npcBase && !context.baseDrops?.has(bucket.npcBaseId) ? bucket.npcBase : null;
+    const legacyBase = !protagonist && !init && !ownBase ? context.sheetBases?.get(name) : null;
+    const npcBase = !protagonist && (ownBase || legacyBase);
+    const input = { prefs, name, level, protagonist, tier: tier ?? DEFAULT_REL_TIER, base: init?.scores, heroBase, heroUncapped, npcBase, adjustments };
+    const permanent = deriveAbilities(input);
+    const effective = gearBonuses.length ? deriveAbilities({ ...input, adjustments: [...adjustments, ...gearBonuses] }) : permanent;
+    const free = grants.reduce((n, item) => n + (item.ability === 'free' ? item.amount : 0), 0);
+    const spent = picks.reduce((n, item) => n + item.amount, 0);
+    const balance = protagonist ? Math.max(0, asiCountAt(level, true) * ASI_POINTS + free - spent) : 0;
+    const baseId = heroBase ? bucket.heroBaseId : ownBase ? bucket.npcBaseId : null;
+    const revision = JSON.stringify([key, bucket.initId, level, ...(heroBase ? [bucket.heroBaseId] : []), ...(npcBase ? [baseId || legacyBase] : []), ...[...bucket.rel, ...bucket.story, ...bucket.reward, ...bucket.alloc].map(row => row.id)]);
+    const initialized = !!(init || heroBase || npcBase);
+    const source = initialized ? 'formal' : (protagonist ? 'default' : 'relative');
+    return { key, className: className || init?.className || '', role, prefs, initialized, uncapped: heroUncapped, source, protagonist: !!protagonist,
+        tier, relTagged: !!relation, level, ...effective, permanentScores: permanent.scores, balance, table: context.table, revision, baseId };
+}
+
+__igsDefine(exports, "foldAttributes", () => foldAttributes);
+__igsDefine(exports, "computeAttributes", () => computeAttributes);
+__igsDefine(exports, "INIT_EDIT_CHANGE", () => INIT_EDIT_CHANGE);
+});
+__igsRegister("src/scene/stats/attribute-store.js", function(module, exports, require) {
+const { normalizeAttributeRecord } = require("src/combat/schema.js");
+const fail = reason => ({ ok: false, reason });
+const conflict = () => fail('stats-attribute-conflict');
+const stamp = row => JSON.stringify(row);
+const baseOf = (rows, targets) => rows.filter(row => !targets.has(row.id)).map(stamp).sort();
+
+// 只读校验也用于战斗冷回放；仅显式恢复可为残段提供证据。
+function readAttributeRows(snapshot, tables, records = [], options = {}) {
+    if (!snapshot?.ok) return snapshot || fail('stats-attribute-read-failed');
+    if (!Array.isArray(snapshot.attribute)) return fail('combat-attribute-table-missing');
+    const zeroLayer = options?.zeroLayer === true || snapshot.zeroLayer === true;
+    const includePending = options?.includePending === true;
+    const proof = records.map(record => ({ kind: 'attribute', record }));
+    for (const issue of snapshot.diagnostics || []) {
+        if (issue.kind !== 'attribute') continue;
+        const record = records.find(row => row.id === issue.key);
+        if (!record || issue.code !== 'combat-row-segment-incomplete' || !tables.matchesIncomplete('attribute', record, proof))
+            return { ...fail('stats-attribute-record-invalid'), diagnostics: [issue] };
+    }
+    const rows = [], ids = new Set();
+    for (const raw of snapshot.attribute) {
+        if (zeroLayer && !includePending && raw?.pending === true) continue;
+        const cleanRaw = zeroLayer && raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'pending')
+            ? (({ pending: _p, ...rest }) => rest)(raw)
+            : raw;
+        const parsed = normalizeAttributeRecord(cleanRaw, zeroLayer ? { zeroLayer: true } : undefined);
+        if (!parsed.ok || ids.has(parsed.value.id)) return fail('stats-attribute-record-invalid');
+        ids.add(parsed.value.id);
+        rows.push(parsed.value);
+    }
+    return { ok: true, rows, layout: snapshot.layout };
+}
+function createAttributeStore({ tables, chatId, journal, isCurrent, onConfirmed, onPending, zeroLayer = false }) {
+    let tail = Promise.resolve();
+    const serial = task => {
+        const run = tail.then(task, task);
+        tail = run.catch(() => {});
+        return run;
+    };
+    const current = options => isCurrent() && !options?.signal?.aborted && (!options?.shouldStart || options.shouldStart() === true);
+    const stale = () => fail('request-stale');
+    function status() {
+        if (!isCurrent()) return stale();
+        const pending = journal.read();
+        return pending.ok && pending.intent ? { ...fail('stats-attribute-save-pending'), operation: JSON.stringify(pending.intent.records.map(row => row.id)) } : pending;
+    }
+    function inspect(records = []) {
+        tables.client.invalidate();
+        const snapshot = tables.read({ recoveryRecords: records.map(record => ({ kind: 'attribute', record })) });
+        if (snapshot.layoutPending) return fail('igs-layout-unconfirmed');
+        return readAttributeRows(snapshot, tables, records, zeroLayer ? { zeroLayer: true, includePending: true } : undefined);
+    }
+    function compare(view, intent) {
+        if (!view.ok) return view;
+        const targets = new Map(intent.records.map(row => [row.id, row]));
+        if (intent.layout !== view.layout || stamp(baseOf(view.rows, targets)) !== stamp(intent.base)) return conflict();
+        const present = [];
+        for (const row of view.rows) {
+            if (!targets.has(row.id)) continue;
+            if (stamp(row) !== stamp(targets.get(row.id))) return conflict();
+            present.push(row.id);
+            targets.delete(row.id);
+        }
+        return { ok: true, present, missing: [...targets.values()] };
+    }
+    async function finish(intent, options, recovery) {
+        const alive = () => current(options);
+        const proof = recovery ? intent.records : [];
+        const ensureMissingTable = async (view) => {
+            if (view.ok || (view.reason !== 'igs-layout-unconfirmed' && view.reason !== 'combat-attribute-table-missing')
+                || typeof tables.ensure !== 'function') return view;
+            const made = await tables.ensure({
+                shouldStart: alive,
+                signal: options?.signal,
+                recoveryRecords: proof.map(record => ({ kind: 'attribute', record })),
+            });
+            if (!alive()) return stale();
+            return made?.ok ? inspect(proof) : made || view;
+        };
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            if (!alive()) return stale();
+            let view = await ensureMissingTable(inspect(proof));
+            if (!alive()) return stale();
+            const before = compare(view, intent);
+            if (!before.ok) {
+                // 零层生存模式下，若首回合 start op 已在血统中确定性派生并初始化了同角色的基准属性，
+                // 旧本地 pending 意图已过时；自动清理以免永久死锁「人物状态」。
+                if (zeroLayer && recovery && before.reason === 'stats-attribute-conflict' && view.ok && Array.isArray(view.rows)) {
+                    const initializedChars = new Set(
+                        view.rows
+                            .filter(row => row && (row.type === 'init' || row.type === 'hero-base'))
+                            .map(row => row.character)
+                            .filter(Boolean),
+                    );
+                    const allSuperseded = intent.records.every(row =>
+                        (row?.type === 'init' || row?.type === 'hero-base') && initializedChars.has(row.character));
+                    if (allSuperseded) {
+                        const cleared = journal.replace(intent, null);
+                        if (!cleared.ok) return cleared;
+                        if (alive()) onConfirmed?.();
+                        return { ok: true, written: [], rejected: [], pending: [], present: [], superseded: true };
+                    }
+                }
+                return before;
+            }
+            let result = { ok: true, written: [], rejected: [], pending: [] };
+            if (before.missing.length) result = await tables.append('attribute', before.missing, {
+                shouldStart: alive, signal: options?.signal, retainOnFailure: false, recoverSegments: recovery,
+                recoveryRecords: proof.map(record => ({ kind: 'attribute', record })),
+            });
+            if (!alive()) return stale();
+            const afterView = inspect();
+            if (attempt === 0 && !afterView.ok
+                && (afterView.reason === 'igs-layout-unconfirmed' || afterView.reason === 'combat-attribute-table-missing')
+                && typeof tables.ensure === 'function') {
+                continue;
+            }
+            const after = compare(afterView, intent);
+            if (!after.ok || after.missing.length) return !result.ok ? result : !after.ok ? after : fail('stats-attribute-write-unverified');
+            if (!alive()) return stale();
+            const cleared = journal.replace(intent, null);
+            if (!cleared.ok) return cleared;
+            if (alive()) onConfirmed?.();
+            return { ...result, ok: true, present: before.present };
+        }
+        return fail('stats-attribute-write-unverified');
+    }
+    function recover(options) {
+        return serial(async () => {
+            if (!current(options)) return stale();
+            const saved = journal.read();
+            if (!saved.ok) return saved;
+            if (options?.operation !== undefined && (!saved.intent || JSON.stringify(saved.intent.records.map(row => row.id)) !== options.operation)) return stale();
+            return saved.intent ? finish(saved.intent, options, true) : inspect();
+        });
+    }
+    function append(input, options = {}) {
+        return serial(async () => {
+            if (!current(options)) return stale();
+            const ready = status();
+            if (!ready.ok) return ready;
+            const view = inspect();
+            if (!view.ok) return view;
+            const existing = new Map(view.rows.map(row => [row.id, row]));
+            const records = [], present = [];
+            for (const value of Array.isArray(input) ? input : [input]) {
+                const parsed = normalizeAttributeRecord(value, zeroLayer ? { zeroLayer: true } : undefined);
+                if (!parsed.ok) return fail('combat-attribute-invalid');
+                const row = parsed.value, previous = existing.get(row.id);
+                if (previous) {
+                    if (stamp(previous) !== stamp(row)) return conflict();
+                    present.push(row.id);
+                } else { records.push(row); existing.set(row.id, row); }
+            }
+            if (!records.length) return { ok: true, written: [], present, pending: [], rejected: [] };
+            const base = baseOf(view.rows, new Set());
+            if (options.expectedRows && stamp(baseOf(options.expectedRows, new Set())) !== stamp(base)) return conflict();
+            if (!current(options)) return stale();
+            const intent = { version: 1, chatId, layout: view.layout, records, base };
+            const saved = journal.replace(null, intent);
+            if (!saved.ok) return saved;
+            try { return await finish(intent, options, false); }
+            finally { if (isCurrent() && status().reason === 'stats-attribute-save-pending') onPending?.(); }
+        });
+    }
+    return { status, read() { const s = status(); return s.ok ? inspect() : s; }, append, recover };
+}
+
+__igsDefine(exports, "readAttributeRows", () => readAttributeRows);
+__igsDefine(exports, "createAttributeStore", () => createAttributeStore);
+});
+__igsRegister("src/combat/report.js", function(module, exports, require) {
+// 战斗战报：把战斗事件流压成按回合的文字摘要，写进 <igs-combat-report> 块，并给战利品/经验打标记。
+// 纯函数。文案与阈值原样来自 v0.39.0。
+const { COMBAT_RULES, TOKEN_CARDS, combatExpReward } = require("src/combat/rules.js");
+const { hashString } = require("src/combat/random.js");
+const { weakShare } = require("src/combat/points.js");
+const { COMBAT_AWAKEN_TYPES } = require("src/scene/combat-directives.js");
+const { mechanicReporters, statusDef, statusLabel } = require("src/combat/mechanics/registry.js");
+const { INSCRIPTION_LABELS } = require("src/combat/mechanics/inscription.js");
+const { IMPLANT_CARDS, cardsAddedOf, cardsLostOf, goldLostOf } = require("src/combat/mechanics/foe-heist.js");
+const { CURSE_LABELS } = require("src/combat/mechanics/foe-curse.js");
+const { powerName } = require("src/combat/power-state.js");
+const REPORT_RESULT = Object.freeze({ victory: 'win', defeat: 'lose', escape: 'escape' });
+// detail 档位 -> 每回合最多写几条出手。
+const REPORT_DETAIL = Object.freeze({ brief: 2, normal: 4 });
+// 回合数超过此值时，只保留首尾各 3 回合，中间合并成一句。
+const FOLD_TURN_LIMIT = 8;
+
+const STATUS_NAMES = Object.freeze({
+    vulnerable: '易伤', weak: '虚弱', strength: '攻击力', dexterity: '防御力', poison: '中毒', regen: '再生', thorns: '荆棘',
+    intangible: '无形', 'no-draw': '禁抽', endure: '不屈', artifact: '人工制品', frail: '脆弱',
+});
+// 对自己是增益、对别人写成「赋予」的状态。
+const BUFF_STATUSES = new Set(['strength', 'dexterity', 'regen', 'thorns', 'artifact']);
+// 内置状态按原表；规则 v5 登记的状态取其 label。
+const statusName = (status) => STATUS_NAMES[status] || statusLabel(status) || status;
+
+const ENDING_TEXT = Object.freeze({ win: '终局：我方获胜。', lose: '终局：我方力竭落败。', escape: '终局：我方撤离战场，敌人仍在。' });
+const WIPE_TEXT = '终局：我方全员倒下，全队覆灭。';
+// 规则 v5 E17：有敌人限时撤离的胜利（D11 记为胜利但不给战利品）。
+const FLED_WIN_TEXT = '终局：我方获胜，但有敌人趁乱撤离。';
+// 规则 v5 离场单位（left）的伤势词。
+const LEFT_TEXT = Object.freeze({ split: '分裂', fled: '撤离', explode: '自爆' });
+
+// 觉醒类型 -> 名称（COMBAT_AWAKEN_TYPES 的反表）。
+const AWAKEN_TYPE_NAMES = Object.freeze(Object.fromEntries(Object.entries(COMBAT_AWAKEN_TYPES).map(([name, type]) => [type, name])));
+const reportIdFor = (combatId) => `r${hashString(combatId)}`;
+
+// 去掉会破坏标记结构的字符。
+const sanitize = (value) => String(value ?? '').replace(/["<>\[\]|\n]/g, '').trim();
+
+const LOOT_VERB = Object.freeze({ card: '领悟了', gear: '得到了', item: '拾得', keepsake: '顺手捡到' });
+const LOOT_MARK = /\[igs-combat:loot\|/;
+const hasLoot = (text) => LOOT_MARK.test(String(text || ''));
+
+// 在战报块末尾追加一行战利品描述，并在块后追加战利品标记。已有标记或没有战报块时原样返回。
+// 规则 v6 卡牌槽：loot.pick 为候选序号或 'skip'，写进标记第 5 字段；描述用选中的那张牌名。
+// 不带 choices 的卡牌槽（槽位上只有 card）带 pick 时按单张候选处理；旧调用不带 pick 时照旧写成得到这张牌。
+function attachLoot(text, loot) {
+    const body = String(text || '');
+    if (!loot?.slot || hasLoot(body) || !body.includes('</igs-combat-report>')) return body;
+    const character = sanitize(loot.character);
+    const slot = loot.slot;
+    const listed = slot.kind === 'card' && Array.isArray(slot.choices) && slot.choices.length ? slot.choices : null;
+    const choices = listed || (slot.kind === 'card' && slot.card && loot.pick !== undefined ? [slot.card] : null);
+    if (choices && loot.pick !== 'skip' && !choices[loot.pick]) return body;
+    const countText = slot.kind === 'item' && slot.item?.count > 1 ? `×${slot.item.count}` : '';
+    // 规则 v5 P5b 刻印槽：写成在哪张牌（招式）上刻下哪种刻印。
+    const line = choices && loot.pick === 'skip'
+        ? `战利品：${character}放下了这次领悟的机会。`
+        : choices
+            ? `战利品：${character}${LOOT_VERB.card}「${sanitize(choices[loot.pick].name)}」。`
+            : slot.kind === 'inscribe'
+                ? `战利品：${character}在「${sanitize(slot.cardName)}」上刻下了「${sanitize(INSCRIPTION_LABELS[slot.inscription] || slot.name)}」。`
+                : `战利品：${character}${LOOT_VERB[slot.kind] || '得到了'}「${sanitize(slot.name)}」${countText}。`;
+    const mark = `[igs-combat:loot|${character}|${loot.reportId}|${loot.index}|${loot.set === 'reserve' ? 'reserve' : 'main'}${choices ? `|${loot.pick}` : ''}]`;
+    return `${body.replace('</igs-combat-report>', `${line}\n</igs-combat-report>`)}\n${mark}`;
+}
+
+const PURGE_MARK = /\[igs-combat:purge\|/;
+const hasPurge = (text) => PURGE_MARK.test(String(text || ''));
+
+// 规则 v6 删卡：在战报块末尾追加一行删牌描述，并在块后（战利品标记之后）追加删卡标记 [igs-combat:purge|角色|战报ID|副本ID]。
+// 已有删卡标记、副本 ID 非法或没有战报块时原样返回。
+function attachPurge(text, purge) {
+    const body = String(text || '');
+    const copyId = String(purge?.copyId || '');
+    if(!/^[A-Za-z0-9_:.-]{1,200}$/.test(copyId) || hasPurge(body) || !body.includes('</igs-combat-report>')) return body;
+    const character = sanitize(purge.character);
+    const line = `删牌：${character}从卡组里删去了「${sanitize(purge.name)}」。`;
+    return `${body.replace('</igs-combat-report>', `${line}\n</igs-combat-report>`)}\n[igs-combat:purge|${character}|${purge.reportId}|${copyId}]`;
+}
+
+const CARD_UPGRADE_MARK = /\[igs-combat:card-upgrade\|/;
+const hasCardUpgrade = (text) => CARD_UPGRADE_MARK.test(String(text || ''));
+
+// 规则 v6 G3c 升级机会：在战报块末尾追加一行升级描述，并在块后追加升级标记 [igs-combat:card-upgrade|角色|战报ID|副本ID]。
+// 已有升级标记、副本 ID 非法或没有战报块时原样返回。
+function attachCardUpgrade(text, upgrade) {
+    const body = String(text || '');
+    const copyId = String(upgrade?.copyId || '');
+    if (!/^[A-Za-z0-9_:.-]{1,200}$/.test(copyId) || hasCardUpgrade(body) || !body.includes('</igs-combat-report>')) return body;
+    const character = sanitize(upgrade.character);
+    const line = `升级：${character}把卡组里的「${sanitize(upgrade.name)}」升级了。`;
+    return `${body.replace('</igs-combat-report>', `${line}\n</igs-combat-report>`)}\n[igs-combat:card-upgrade|${character}|${upgrade.reportId}|${copyId}]`;
+}
+
+// 伤势描述：按剩余血量比例分档。
+function injuryLevel(unit) {
+    if (unit?.left) return LEFT_TEXT[unit.left] || '退场';
+    if (!unit || !unit.alive || unit.hp <= 0) return '倒下';
+    const ratio = unit.hp / unit.maxHp;
+    return ratio >= 1 ? '无伤' : ratio > 0.6 ? '轻伤' : ratio > 0.3 ? '重创' : '濒死';
+}
+
+// 一次出手的一句话描述。
+function describeAction(action, units) {
+    const nameOf = (id) => sanitize(units[id]?.name || id);
+    const parts = [];
+    for (const [targetId, effect] of action.targets) {
+        const isSelf = targetId === action.actorId;
+        const who = isSelf ? '自身' : nameOf(targetId);
+        const maxHp = units[targetId]?.maxHp || 1;
+        if (effect.defeated) parts.push(`击倒${who}`);
+        else if (effect.hpLoss >= maxHp * 0.25) parts.push(`重创${who}`);
+        else if (effect.hpLoss > 0) parts.push(`击中${who}`);
+        else if (effect.blocked > 0) parts.push(`被${who}挡下`);
+        if (effect.heal) parts.push(isSelf ? '恢复了体力' : `为${who}疗伤`);
+        if (effect.block && isSelf) parts.push('摆出守势');
+        else if (effect.block) parts.push(`护住${who}`);
+        for (const status of effect.statuses) {
+            // 规则 v5 登记的状态按其 debuff 声明选措辞。
+            const label = statusName(status);
+            const buff = BUFF_STATUSES.has(status) || (statusDef(status) ? !statusDef(status).debuff : false);
+            if (buff) parts.push(isSelf ? `获得${label}` : `赋予${who}${label}`);
+            else parts.push(`使${who}陷入${label}`);
+        }
+        for (const status of effect.warded || []) parts.push(`${who}的人工制品抵消了${statusName(status)}`);
+        for (const card of effect.junk || []) parts.push(`往${who}的牌堆塞入「${sanitize(card)}」`);
+        // 规则 v5 机制写入的短句（如「X 回复了吸取的生命」），{who} 换成目标称呼。
+        for (const note of effect.notes || []) parts.push(sanitize(String(note).replace(/\{who\}/g, who)));
+    }
+    const reacted = (action.reactions || []).map(nameOf);
+    if (reacted.length) parts.push(`${reacted.join('、')}随即应变`);
+    const tail = parts.length ? `，${[...new Set(parts)].join('、')}` : '';
+    return action.power
+        ? `${nameOf(action.actorId)} 的「${sanitize(action.skill)}」触发${tail}`
+        : `${nameOf(action.actorId)} 以「${sanitize(action.skill)}」出手${tail}`;
+}
+
+const emptyEffect = () => ({ hpLoss: 0, blocked: 0, heal: 0, block: 0, statuses: [], warded: [], junk: [], notes: [], defeated: false });
+const ACTION_EVENT_TYPES = new Set(['card', 'skill', 'hero-skill', 'item']);
+
+// 把事件流整理成回合列表：每回合含出手列表、倒下名单、撤离者、觉醒。
+function collectTurns(events, units = {}, catalog = {}) {
+    const turns = [];
+    const hpNow = Object.fromEntries(Object.entries(units).map(([id, unit]) => [id, unit.maxHp]));
+    const lastHitBy = new Map(); // 单位 -> 最后打到它的出手
+    let turn = null;
+    let action = null;
+    const triggered = new Map();
+    const scopes = [];
+    const sourceKey = (kind, unitId, id) => `${kind}|${unitId}|${id}`;
+    const currentTurn = () => {
+        if (!turn) {
+            turn = { index: turns.length + 1, actions: [], escape: null };
+            turns.push(turn);
+        }
+        return turn;
+    };
+    const effectOn = (id, owner = action) => {
+        if (!owner.targets.has(id)) owner.targets.set(id, emptyEffect());
+        return owner.targets.get(id);
+    };
+    const ownerOf = (event) => {
+        const source = event.source;
+        if (source?.kind === 'power' || source?.kind === 'buff') return triggered.get(sourceKey(source.kind, source.unitId, source.id)) || null;
+        if (source) return action && ACTION_EVENT_TYPES.has(source.kind) && source.unitId === action.actorId ? action : null;
+        return scopes.at(-1)?.owner || null;
+    };
+    const fromCurrentAction = (event) => Boolean(ownerOf(event));
+    for (const event of Array.isArray(events) ? events : []) {
+        if (event.type === 'turn-start' && event.side === 'ally') {
+            turn = null;
+            action = null;
+            triggered.clear();
+            scopes.length = 0;
+            currentTurn();
+            continue;
+        }
+        if (event.type === 'power-trigger' || event.type === 'buff-trigger') {
+            const kind = event.type === 'power-trigger' ? 'power' : 'buff';
+            const id = event.cardId || event.buffId;
+            const owner = { actorId: event.unitId, skill: event.name || powerName({ units, catalog }, event.unitId, id),
+                power: true, targets: new Map(), reactions: [], desperate: false };
+            const key = sourceKey(kind, event.unitId, id);
+            triggered.set(key, owner);
+            const current = currentTurn();
+            (current.powers ||= []).push(owner);
+            if (event.scoped) scopes.push({ key, owner });
+            continue;
+        }
+        if (event.type === 'power-resolved' || event.type === 'buff-resolved') {
+            const key = sourceKey(event.type === 'power-resolved' ? 'power' : 'buff', event.unitId, event.cardId || event.buffId);
+            if (scopes.at(-1)?.key === key) scopes.pop();
+            continue;
+        }
+        if (ACTION_EVENT_TYPES.has(event.type)) {
+            const unit = units[event.unitId];
+            const hpRatio = unit ? (hpNow[event.unitId] ?? unit.maxHp) / unit.maxHp : 1;
+            action = { actorId: event.unitId, skill: (event.type === 'card' && event.skillRef) || event.name, targets: new Map(), reactions: [], desperate: hpRatio < 0.3 };
+            currentTurn().actions.push(action);
+            continue;
+        }
+        const owner = ownerOf(event);
+        if (event.type === 'damage') {
+            if (event.target in hpNow) hpNow[event.target] = Math.max(0, hpNow[event.target] - (event.hpLoss || 0));
+            if (!fromCurrentAction(event)) continue;
+            if (event.overkill) {
+                owner.whipped = true;
+                continue;
+            }
+            const effect = effectOn(event.target, owner);
+            effect.hpLoss += event.hpLoss || 0;
+            effect.blocked += event.blocked || 0;
+            lastHitBy.set(event.target, owner);
+        } else if (event.type === 'heal') {
+            if (event.target in hpNow) hpNow[event.target] += event.amount || 0;
+            if (owner) effectOn(event.target, owner).heal += event.amount || 0;
+        } else if (event.type === 'block') {
+            if (owner) effectOn(event.target, owner).block += event.amount || 0;
+        } else if (event.type === 'status') {
+            if (fromCurrentAction(event)) {
+                const effect = effectOn(event.target, owner);
+                if (!effect.statuses.includes(event.status)) effect.statuses.push(event.status);
+            }
+        } else if (event.type === 'artifact') {
+            if (fromCurrentAction(event)) {
+                const effect = effectOn(event.target, owner);
+                if (!effect.warded.includes(event.status)) effect.warded.push(event.status);
+            }
+        } else if (event.type === 'draw' || event.type === 'energy') {
+            if (owner?.power && event.count > 0) effectOn(event.unitId, owner).notes.push(`抽了 ${event.count} 张牌`);
+            if (owner?.power && event.amount > 0) effectOn(event.unitId, owner).notes.push(`获得 ${event.amount} 点能量`);
+        } else if (event.type === 'card-created') {
+            if (owner?.power) {
+                const name = catalog[event.unitId]?.[event.cardId]?.name || TOKEN_CARDS[event.cardId]?.name || event.cardId;
+                effectOn(event.unitId, owner).notes.push(`生成「${name}」`);
+                continue;
+            }
+            // 技能单位往对面牌堆塞状态牌：事件只带承受方，按当前出手者与对立阵营归因。
+            const card = TOKEN_CARDS[event.cardId];
+            const victim = units[event.unitId];
+            if (action && (card?.unplayable || String(event.cardId).startsWith('status-')) && victim && units[action.actorId] && victim.side !== units[action.actorId].side) effectOn(event.unitId).junk.push(card.name);
+        } else if (event.type === 'passive') {
+            // 对方出牌触发的被动：记为本次出手引起的应变。
+            if (event.trigger === 'foe-card-played' && action && units[event.unitId] && units[event.unitId].side !== units[action.actorId]?.side && !action.reactions.includes(event.unitId)) action.reactions.push(event.unitId);
+        } else if (event.type === 'defeated') {
+            const killer = lastHitBy.get(event.unitId);
+            if (killer) {
+                if (!killer.targets.has(event.unitId)) killer.targets.set(event.unitId, emptyEffect());
+                killer.targets.get(event.unitId).defeated = true;
+            } else {
+                currentTurn().fallen = [...(turn.fallen || []), event.unitId];
+            }
+        } else if (event.type === 'escape') {
+            currentTurn().escape = event.unitId;
+        } else if (event.type === 'awaken') {
+            currentTurn().awaken = { unitId: event.unitId, type: event.awakenType, line: event.line || '' };
+        } else if (event.type === 'curse-chosen') {
+            // M7 二选一诅咒：玩家回合开始时的抉择不属于任何出手，记在回合上。
+            currentTurn().curses = [...(turn.curses || []), { unitId: event.unitId, status: event.status }];
+        } else if (event.type === 'cost-randomized') {
+            (currentTurn().randomizedCosts ||= []).push({ unitId: event.unitId, inst: event.inst, cost: event.cost });
+        } else if (event.type === 'effect-ignored') {
+            (currentTurn().ignoredEffects ||= []).push({
+                unitId: event.source?.unitId || event.unitId,
+                name: powerName({ units, catalog }, event.source?.unitId || event.unitId, event.source?.id) || '未知来源',
+                op: event.op, reason: event.reason,
+            });
+        } else {
+            // 规则 v5 机制事件：交给登记了 report 的机制，只能给当前出手追加短句；未知事件仍忽略。
+            const reporters = mechanicReporters();
+            const reporting = owner || action;
+            if (!reporters.length || !reporting) continue;
+            const kit = {
+                units, actorId: reporting.actorId, fromCurrentAction: fromCurrentAction(event),
+                note: (targetId, text) => {
+                    if (targetId != null && text) effectOn(targetId, reporting).notes.push(String(text));
+                },
+            };
+            for (const report of reporters) report(event, kit);
+        }
+    }
+    // 只有鞭尸（溢出伤害）而没有其他效果的出手不计入。
+    for (const t of turns) t.actions = t.actions.filter((a) => !(a.whipped && !a.targets.size));
+    return turns;
+}
+
+// 出手的重要度：击倒 4、造成伤害 1；全战第一击 5、终结一击 3、绝境反击至少 3。
+function actionScore(action, firstAction, finalAction) {
+    let score = 0;
+    for (const effect of action.targets.values()) {
+        if (effect.defeated) score = Math.max(score, 4);
+        else if (effect.hpLoss > 0) score = Math.max(score, 1);
+    }
+    if (action === finalAction) score = Math.max(score, 5);
+    if (action === firstAction) score = Math.max(score, 3);
+    if (action.desperate && score >= 1) score = Math.max(score, 3);
+    return score;
+}
+
+function describeIgnoredEffects(turns, units) {
+    return turns.flatMap(turn => (turn.ignoredEffects || []).map(effect => {
+        const reason = effect.reason === 'unit-kind' ? '不适用于该单位类型' : '未知算子';
+        return `${sanitize(units[effect.unitId]?.name || effect.unitId)}的「${sanitize(effect.name)}」效果未结算（${sanitize(effect.op)}：${reason}）`;
+    }));
+}
+
+function describeRandomizedCosts(turns, units) {
+    const counts = new Map();
+    for (const turn of turns) for (const event of turn.randomizedCosts || []) {
+        counts.set(event.unitId, (counts.get(event.unitId) || 0) + 1);
+    }
+    return [...counts].map(([id, count]) => `${sanitize(units[id]?.name || id)}因混乱随机了${count}张抽牌的费用`);
+}
+
+// 一回合的文字：觉醒、挑出重要度最高的若干出手（保持原顺序）、倒下者、撤离。
+function describeTurn(turn, units, maxActions, firstAction, finalAction) {
+    const picked = turn.actions
+        .map((action, index) => ({ action, index, score: actionScore(action, firstAction, finalAction) }))
+        .sort((a, b) => b.score - a.score || a.index - b.index)
+        .slice(0, maxActions)
+        .sort((a, b) => a.index - b.index);
+    const lines = [];
+    if (turn.awaken) {
+        const { unitId, type } = turn.awaken;
+        const line = sanitize(turn.awaken.line);
+        lines.push(`${sanitize(units[unitId]?.name || unitId)} 觉醒：${AWAKEN_TYPE_NAMES[type] || sanitize(type)}${line ? `『${line}』` : ''}`);
+    }
+    for (const c of turn.curses || []) lines.push(`${sanitize(units[c.unitId]?.name || c.unitId)} 承受了「${CURSE_LABELS[c.status] || sanitize(c.status)}」`);
+    lines.push(...describeRandomizedCosts([turn], units));
+    lines.push(...picked.map(({ action }) => `${describeAction(action, units)}${action.desperate ? '（绝境反击）' : ''}`));
+    lines.push(...(turn.powers || []).map(power => describeAction(power, units)));
+    lines.push(...describeIgnoredEffects([turn], units));
+    for (const id of turn.fallen || []) lines.push(`${sanitize(units[id]?.name || id)} 力竭倒下`);
+    if (turn.escape) lines.push(`${sanitize(units[turn.escape]?.name || turn.escape)} 带领众人撤离`);
+    return lines.length ? `第${turn.index}回合：${lines.join('；')}。` : '';
+}
+
+// 折叠中间回合时，汇总先后倒下的单位。
+function defeatedIds(turns) {
+    const ids = [];
+    for (const turn of turns) {
+        for (const action of [...turn.actions, ...(turn.powers || [])]) for (const [id, effect] of action.targets) if (effect.defeated) ids.push(id);
+        ids.push(...(turn.fallen || []));
+    }
+    return ids;
+}
+
+function describeFolded(turns, units) {
+    const names = [...new Set(defeatedIds(turns))].map((id) => sanitize(units[id]?.name || id));
+    const fallen = names.length ? `，${names.join('、')} 先后倒下` : '';
+    const powers = [...new Set(turns.flatMap(turn => (turn.powers || []).map(power => `${sanitize(units[power.actorId]?.name || power.actorId)}的「${sanitize(power.skill)}」`)))];
+    const ongoing = powers.length ? `，${powers.join('、')}持续触发` : '';
+    const ignored = [...new Set(describeIgnoredEffects(turns, units))];
+    const randomized = describeRandomizedCosts(turns, units);
+    return `第${turns[0].index}–${turns.at(-1).index}回合：双方反复交锋${ongoing}${fallen}${[...randomized, ...ignored].length ? `；${[...randomized, ...ignored].join('；')}` : ''}。`;
+}
+
+// 终局双方伤势一行。
+function sideStatus(units, side) {
+    return Object.values(units).filter((unit) => unit.side === side).map((unit) => `${sanitize(unit.name)} ${injuryLevel(unit)}`).join('，');
+}
+
+// 生成战报。战斗未结束返回 { ok: false }；胜利时按敌人阶级发经验，并追加经验标记行。
+// weak 为真（规则 v6 G3d 弱敌战）时经验按 1/4 向下取整，战报块带 weak="1"，账本据此不计胜场。
+function buildCombatReport({ combatId, encounter = '', state, events, enemyTiers = [], expTargets = [], detail = 'normal', weak = false } = {}) {
+    const result = REPORT_RESULT[state?.outcome];
+    if (!result) return { ok: false, reason: 'combat-not-finished' };
+    const units = state.units;
+    const maxActions = REPORT_DETAIL[detail] || REPORT_DETAIL.normal;
+    const turns = collectTurns(events, units, state.catalog).filter((turn) => turn.actions.length || turn.powers?.length || turn.ignoredEffects?.length || turn.randomizedCosts?.length || turn.fallen || turn.escape || turn.awaken || turn.curses);
+    const allActions = turns.flatMap((turn) => turn.actions);
+    const firstAction = allActions[0];
+    const finalAction = result === 'win'
+        ? [...allActions].reverse().find((action) => [...action.targets.values()].some((effect) => effect.defeated))
+        : allActions.at(-1);
+    const lines = [];
+    if (turns.length > FOLD_TURN_LIMIT) {
+        lines.push(...turns.slice(0, 3).map((turn) => describeTurn(turn, units, maxActions, firstAction, finalAction)));
+        lines.push(describeFolded(turns.slice(3, -3), units));
+        lines.push(...turns.slice(-3).map((turn) => describeTurn(turn, units, maxActions, firstAction, finalAction)));
+    } else {
+        lines.push(...turns.map((turn) => describeTurn(turn, units, maxActions, firstAction, finalAction)));
+    }
+    const allyAlive = Object.values(units).some((unit) => unit.side === 'ally' && unit.alive);
+    const ending = result === 'lose' && state.wipe === true && !allyAlive ? WIPE_TEXT : result === 'win' && state.noLoot === true ? FLED_WIN_TEXT : ENDING_TEXT[result];
+    lines.push(`${ending}我方：${sideStatus(units, 'ally')}。敌方：${sideStatus(units, 'enemy')}。`);
+    const reportId = reportIdFor(combatId);
+    const fullExp = result === 'win' ? Math.min(combatExpReward(enemyTiers), 1e3) : 0;
+    const expEach = weak === true ? weakShare(fullExp) : fullExp;
+    const exp = expEach > 0 ? [...new Set(expTargets.map(sanitize).filter(Boolean))].map((name) => ({ name, amount: expEach })) : [];
+    const expMarks = exp.map((item) => `[igs-combat:exp|${item.name}|${item.amount}|战斗:${reportId}]`);
+    const hpLost = state.hpLost ? (state.hpLost[state.rewardOwner || state.controlledId] || 0) : null;
+    // 敌人模板 M7 盗金：本场带 purse 时，撤离或仍在场的盗贼手里的金币记为损失，写进战报块 gold-lost，由数值侧按增减扣剧情货币。
+    const goldLost = state.purse !== undefined ? goldLostOf(state) : 0;
+    // 敌人模板 M7 偷牌：撤离或仍在场的窃贼手里的长期副本，战后由会话按副本 ID 写账本 card-lost。
+    const cardsLost = cardsLostOf(state);
+    const lostNames = cardsLost.map((item) => sanitize(state.catalog?.[item.owner]?.[item.cardId]?.name || item.cardId));
+    // 敌人模板 M7 永久寄生：本场植入的牌胜、败、撤退都带出战斗，战后由会话写账本 card-implant。
+    const cardsAdded = cardsAddedOf(state);
+    const addedNames = cardsAdded.map((item) => sanitize(IMPLANT_CARDS[item.cardId]?.name || item.cardId));
+    const text = [
+        '（战斗结束）',
+        `<igs-combat-report id="${reportId}" result="${result}" encounter="${sanitize(encounter)}"${weak === true ? ' weak="1"' : ''}${hpLost === null ? '' : ` hp-lost="${hpLost}"`}${goldLost > 0 ? ` gold-lost="${goldLost}"` : ''}>`,
+        ...lines.filter(Boolean),
+        ...(goldLost > 0 ? [`损失：被盗走 ${goldLost} 金币。`] : []),
+        ...(lostNames.length ? [`损失：卡组里的「${lostNames.join('」「')}」被偷走。`] : []),
+        ...(addedNames.length ? [`寄生：卡组里被植入了「${addedNames.join('」「')}」。`] : []),
+        '</igs-combat-report>',
+        ...expMarks,
+    ].join('\n');
+    // 规则 v5 E17 / D11：有敌人限时撤离的胜利不给战利品，标记随战报条目保存。
+    return { ok: true, text, result, reportId, exp, ...(hpLost === null ? {} : { hpLost }), ...(goldLost > 0 ? { goldLost } : {}), ...(cardsLost.length ? { cardsLost } : {}), ...(cardsAdded.length ? { cardsAdded } : {}), ...(result === 'win' && state.noLoot === true ? { noLoot: true } : {}) };
+}
+
+const REPORT_ID_PATTERN = /<igs-combat-report\b[^>]*\bid\s*=\s*"([^"]+)"/i;
+const reportIdOf = (text) => String(text || '').match(REPORT_ID_PATTERN)?.[1] ?? null;
+// 规则 v6 G3d：战报块带 weak="1" 即为弱敌战。
+const reportWeakOf = (text) => /<igs-combat-report\b[^>]*\bweak\s*=\s*"1"/i.test(String(text || ''));
+function reportHpLostOf(text) {
+    const value = String(text || '').match(/<igs-combat-report\b[^>]*\shp-lost\s*=\s*"(\d+)"/i)?.[1];
+    const amount = value === undefined ? null : Number(value);
+    return Number.isSafeInteger(amount) && amount >= 0 ? amount : null;
+}
+const COMBAT_SKIP_TEXT = '（本场战斗不使用卡牌结算，请直接用文字描写这场战斗的经过与结果。）';
+const COMBAT_RULES_VERSION = COMBAT_RULES.version;
+
+__igsDefine(exports, "attachLoot", () => attachLoot);
+__igsDefine(exports, "attachPurge", () => attachPurge);
+__igsDefine(exports, "attachCardUpgrade", () => attachCardUpgrade);
+__igsDefine(exports, "injuryLevel", () => injuryLevel);
+__igsDefine(exports, "collectTurns", () => collectTurns);
+__igsDefine(exports, "buildCombatReport", () => buildCombatReport);
+__igsDefine(exports, "reportHpLostOf", () => reportHpLostOf);
+__igsDefine(exports, "REPORT_RESULT", () => REPORT_RESULT);
+__igsDefine(exports, "REPORT_DETAIL", () => REPORT_DETAIL);
+__igsDefine(exports, "AWAKEN_TYPE_NAMES", () => AWAKEN_TYPE_NAMES);
+__igsDefine(exports, "reportIdFor", () => reportIdFor);
+__igsDefine(exports, "hasLoot", () => hasLoot);
+__igsDefine(exports, "hasPurge", () => hasPurge);
+__igsDefine(exports, "hasCardUpgrade", () => hasCardUpgrade);
+__igsDefine(exports, "reportIdOf", () => reportIdOf);
+__igsDefine(exports, "reportWeakOf", () => reportWeakOf);
+__igsDefine(exports, "COMBAT_SKIP_TEXT", () => COMBAT_SKIP_TEXT);
+__igsDefine(exports, "COMBAT_RULES_VERSION", () => COMBAT_RULES_VERSION);
+});
+__igsRegister("src/combat/power-state.js", function(module, exports, require) {
+// 持续能力的展示来源；不参与强度与触发判定。
+function powerName(state, unitId, id) {
+    const unit = state.units?.[unitId];
+    return state.catalog?.[unitId]?.[id]?.name
+        || unit?.skills?.find(item => item.id === id)?.name
+        || unit?.passives?.find(item => item.id === id)?.name || id;
+}
+function powerCardSource(state, source) {
+    if (!source || !['card', 'power', 'buff'].includes(source.kind)) return null;
+    return state.catalog?.[source.unitId]?.[source.id]?.type === 'power'
+        ? { ownerId: source.unitId, cardId: source.id } : null;
+}
+function updatePowerStatuses(unit, status, previous, stacks, source) {
+    const stored = unit.res?.powerStatuses?.[status];
+    if (!stored && !(source && stacks > previous)) return;
+    const groups = stored ? stored.map(group => ({ ...group })) : previous > 0 ? [{ stacks: previous }] : [];
+    let delta = stacks - previous;
+    if (delta > 0 && source === undefined && groups.length) {
+        const originals = groups.slice();
+        for (let index = 0; delta > 0; index += 1) {
+            const group = originals[index % originals.length];
+            const amount = Math.min(delta, group.stacks);
+            groups.push({ ...group, stacks: amount });
+            delta -= amount;
+        }
+    } else if (delta > 0) groups.push({ stacks: delta, ...(source || {}) });
+    while (delta < 0 && groups.length) {
+        const group = groups.at(-1);
+        const removed = Math.min(group.stacks, -delta);
+        group.stacks -= removed;
+        delta += removed;
+        if (!group.stacks) groups.pop();
+    }
+    unit.res ||= {};
+    unit.res.powerStatuses ||= {};
+    if (groups.some(group => group.cardId)) unit.res.powerStatuses[status] = groups;
+    else delete unit.res.powerStatuses[status];
+    if (!Object.keys(unit.res.powerStatuses).length) delete unit.res.powerStatuses;
+    if (!Object.keys(unit.res).length) delete unit.res;
+}
+
+__igsDefine(exports, "powerName", () => powerName);
+__igsDefine(exports, "powerCardSource", () => powerCardSource);
+__igsDefine(exports, "updatePowerStatuses", () => updatePowerStatuses);
+});
+__igsRegister("src/combat/challenge-report.js", function(module, exports, require) {
+// 日常挑战战报：只写结局词与相对描述，不含数值；过程句由结局与剩余意志挑模板拼，不由 AI 写。
+const { reportIdFor } = require("src/combat/report.js");
+const { challengeOutcomeOf } = require("src/combat/challenge-setup.js");
+const { challengeHarvest } = require("src/combat/challenge-foes.js");
+const { INTIMATE_ALL_ENDINGS, INTIMATE_ENDING_TEXT } = require("src/scene/intimate-duel.js");
+const CHALLENGE_OUTCOMES = Object.freeze(['圆满', '勉强', '失败', '放弃']);
+const CHALLENGE_REPORT_DETAIL = Object.freeze({ brief: 'brief', normal: 'normal' });
+const CHALLENGE_SKIP_TEXT = '（本次挑战不使用卡牌结算，请直接用文字描写这次挑战的经过与结果。）';
+
+const RESULT_OF = Object.freeze({ 圆满: 'win', 勉强: 'win', 失败: 'lose', 放弃: 'escape' });
+const OUTCOME_WORDS = Object.freeze({ 圆满: '圆满完成', 勉强: '勉强通过', 失败: '没有成功', 放弃: '中途放弃' });
+const STAKE_COST_TEXT = Object.freeze({
+    失败: Object.freeze({ 压力: '压力明显上升', 体力: '体力消耗很大', 金钱: '钱财损失不小', 关系: '两人之间多了一道裂痕' }),
+    放弃: Object.freeze({ 压力: '压力略有上升', 体力: '体力略有消耗', 金钱: '钱财略有损失', 关系: '两人之间略有隔阂' }),
+});
+const WIN_RELIEF_TEXT = '压力有所缓解';
+const PRIZE_TEXT = '还拿到了一笔奖金';
+const NAME_LIST_SEPARATOR = '、';
+const REPORT_OPEN = /<igs-challenge-report\s+([^>]*)>/;
+const REPORT_ID_PATTERN = /^r[0-9a-z]{1,13}$/;
+
+// 去掉会破坏标记结构的字符。
+const sanitize = (value) => String(value ?? '').replace(/["<>\[\]|\n]/g, '').trim();
+
+function processSentences(outcome, willRatio, byLimit) {
+    if (outcome === '放弃') return ['中途选择了退出', '这件事就此搁下'];
+    const first = willRatio >= 0.6 ? '全程应对从容' : willRatio >= 0.3 ? '中途几次被逼得应接不暇' : '多次被逼到极限';
+    if (byLimit) return [first, outcome === '勉强' ? '时限将至，总算勉强过关' : '时限已到，事情没有着落'];
+    return [first, { 圆满: '最终顺利完成', 勉强: '最后靠平时的积累渡过了难关', 失败: '终究没能坚持到底' }[outcome]];
+}
+
+function costSentence(outcome, stake, prize) {
+    if (outcome === '圆满' || outcome === '勉强') return prize ? `${WIN_RELIEF_TEXT}，${PRIZE_TEXT}` : WIN_RELIEF_TEXT;
+    return STAKE_COST_TEXT[outcome]?.[stake] || STAKE_COST_TEXT[outcome]?.压力 || '';
+}
+
+// outcome 为 CHALLENGE_OUTCOMES 之一，也可以只给引擎 result 与 willRatio 由此处换算；willRatio 为剩余意志比例，byLimit 表示回合上限到时按进展判定。
+function buildChallengeReport({ combatId, event = '', result, outcome, willRatio = 0, byLimit = false, tier = '普通', costTier = tier, stake = '压力', domain = '', detail = 'normal', foe = '', counterpart = '', allies = [], ending = '', mechanic = '' } = {}) {
+    if (ending) return buildIntimateReport({ combatId, event, outcome, tier, costTier, domain, counterpart, ending, mechanic });
+    const word = outcome || (result ? challengeOutcomeOf(result, willRatio, { byLimit }) : null);
+    if (!combatId || !Object.hasOwn(RESULT_OF, word)) return { ok: false, reason: 'challenge-report-invalid' };
+    const reportId = reportIdFor(combatId);
+    const helpers = (Array.isArray(allies) ? allies : []).map(sanitize).filter(Boolean);
+    const parts = [`挑战：${sanitize(event) || '这次挑战'}`, `结果：${OUTCOME_WORDS[word]}`];
+    if (detail !== CHALLENGE_REPORT_DETAIL.brief) {
+        if (helpers.length) parts.push(`${helpers.join(NAME_LIST_SEPARATOR)}在一旁相助`);
+        parts.push(...processSentences(word, Number(willRatio) || 0, byLimit === true), costSentence(word, stake, challengeHarvest(foe, word, costTier).prize));
+    }
+    const head = `<igs-challenge-report id="${reportId}" result="${RESULT_OF[word]}" outcome="${word}" tier="${sanitize(tier)}" cost="${sanitize(costTier)}" stake="${sanitize(stake)}" domain="${sanitize(domain)}" foe="${sanitize(foe)}" counterpart="${sanitize(counterpart)}" allies="${helpers.join(NAME_LIST_SEPARATOR)}">`;
+    return { ok: true, text: `${head}\n（${parts.filter(Boolean).join('。')}。）\n</igs-challenge-report>`, result: RESULT_OF[word], reportId };
+}
+
+function buildIntimateReport({ combatId, event, outcome, tier, costTier, domain, counterpart, ending, mechanic }) {
+    if (!combatId || !INTIMATE_ALL_ENDINGS.includes(ending) || !Object.hasOwn(RESULT_OF, outcome)) return { ok: false, reason: 'challenge-report-invalid' };
+    const reportId = reportIdFor(combatId);
+    const parts = [`亲密：${sanitize(event) || '这一幕'}`, `结局：${ending}`, INTIMATE_ENDING_TEXT[ending]];
+    const head = `<igs-challenge-report id="${reportId}" result="${RESULT_OF[outcome]}" outcome="${outcome}" tier="${sanitize(tier)}" cost="${sanitize(costTier)}" stake="压力" domain="${sanitize(domain)}" foe="" counterpart="${sanitize(counterpart)}" allies="" ending="${ending}" mechanic="${sanitize(mechanic)}">`;
+    return { ok: true, text: `${head}\n（${parts.filter(Boolean).join('。')}。）\n</igs-challenge-report>`, result: RESULT_OF[outcome], reportId };
+}
+function parseChallengeReport(text) {
+    const match = REPORT_OPEN.exec(String(text || ''));
+    if (!match) return null;
+    const attrs = Object.fromEntries([...match[1].matchAll(/([a-z]+)="([^"]*)"/g)].map((pair) => [pair[1], pair[2]]));
+    if (!REPORT_ID_PATTERN.test(attrs.id || '') || !CHALLENGE_OUTCOMES.includes(attrs.outcome)) return null;
+    return { reportId: attrs.id, result: RESULT_OF[attrs.outcome], outcome: attrs.outcome, tier: attrs.tier || '普通', costTier: attrs.cost || attrs.tier || '普通', stake: attrs.stake || '压力', domain: attrs.domain || '', foe: attrs.foe || '', counterpart: attrs.counterpart || '', allies: (attrs.allies || '').split(NAME_LIST_SEPARATOR).filter(Boolean), ending: INTIMATE_ALL_ENDINGS.includes(attrs.ending) ? attrs.ending : '', mechanic: attrs.mechanic || '' };
+}
+
+// 数值侧读到战报楼后合成的 challenge 指令；floor 为战报所在楼层号。
+function challengeDirectiveOf(report, floor = null) {
+    return report ? {
+        kind: 'challenge', reportId: report.reportId, outcome: report.outcome, tier: report.costTier, stake: report.stake, domain: report.domain, floor,
+        counterpart: report.counterpart || '', ending: report.ending || '', mechanic: report.mechanic || '', prize: challengeHarvest(report.foe, report.outcome, report.costTier).prize,
+    } : null;
+}
+
+__igsDefine(exports, "buildChallengeReport", () => buildChallengeReport);
+__igsDefine(exports, "parseChallengeReport", () => parseChallengeReport);
+__igsDefine(exports, "challengeDirectiveOf", () => challengeDirectiveOf);
+__igsDefine(exports, "CHALLENGE_OUTCOMES", () => CHALLENGE_OUTCOMES);
+__igsDefine(exports, "CHALLENGE_REPORT_DETAIL", () => CHALLENGE_REPORT_DETAIL);
+__igsDefine(exports, "CHALLENGE_SKIP_TEXT", () => CHALLENGE_SKIP_TEXT);
+});
+__igsRegister("src/combat/challenge-setup.js", function(module, exports, require) {
+// 日常挑战适配层：数值侧快照 → 引擎 setup，引擎结局 → 挑战结局。纯函数，不读写存储。
+// 支持：
+// 1. 领域固定牌库 + 首次挑战时按本领域专属池拼合并套用 LLM 世界观起名；
+// 2. 专精属性（领域技能值）实时加减值（domainScaling：50 分基准 1.00×，范围 0.70×~1.50×）；
+// 3. 敌人按与战斗模式一致的 enemyPool（原版 + 程序缝合项）物化并校准到日常挑战血量/伤害档位。
+const { COMBAT_RULES, combatSpeedFor, enemySpeedFor, scaleEnemyStats } = require("src/combat/rules.js");
+const { skillFromTemplate } = require("src/combat/card-templates.js");
+const { enemyArtKeyFor } = require("src/combat/enemy-art.js");
+const { KIN_FIELDS } = require("src/combat/kin.js");
+const { enemyPool, fallbackChoice, materializeChoice } = require("src/combat/enemies/pool.js");
+const { DOMAIN_CARDS, buildChallengeDeck, buildFixedChallengeDeck, createDomainScaling, initialDailyDeckSnapshot, normalizeChallengeDomain } = require("src/combat/challenge-cards.js");
+const { CHALLENGE_FOES, pickFoe } = require("src/combat/challenge-foes.js");
+const { buildChallengeAllies, validateChallengeAllies } = require("src/combat/challenge-allies.js");
+const CHALLENGE_HERO_ID = 'hero';
+const CHALLENGE_FOE_ID = 'foe';
+
+// 难度档 → 引擎档位、难关校准倍率与回合数（4–6）；采用方案 B 偏硬核挑战曲线，略高于普通战斗但保持可攻略。
+// 新建的日常挑战与亲密对决都不写回合数、不设回合上限，只按胜负结算（D16）；回合数只留给带 rounds 的旧记录判定。
+const CHALLENGE_TIER_RULES = Object.freeze({
+    轻松: Object.freeze({ engineTier: 'normal', rounds: 4, hp: 1.25, damage: 0.95, minHp: 50 }),
+    普通: Object.freeze({ engineTier: 'elite', rounds: 5, hp: 1.15, damage: 1.05, minHp: 85 }),
+    艰难: Object.freeze({ engineTier: 'boss', rounds: 6, hp: 0.72, damage: 1.1, minHp: 130 }),
+});
+
+// 意志：基础值按体力、压力各降一档；阈值与 stat-bars.js 的 STAMINA_LOW / STRESS_HIGH 一致。
+const CHALLENGE_WILL = Object.freeze({ base: 60, step: 12, staminaLow: 30, stressHigh: 70 });
+// 带回合上限的旧记录（旧挑战、旧亲密对决）到时，进攻进度达到此比例判成功。
+const CHALLENGE_PROGRESS_WIN = 0.5;
+// 成功时剩余意志不低于此比例为圆满。
+const CHALLENGE_WILL_FULL = 0.6;
+const challengeCombatIdFor = (anchor) => (typeof anchor?.turnId === 'string' && anchor.turnId
+    ? ['ch', anchor.turnId, anchor.tagHash, anchor.occurrence].join('|')
+    : ['ch', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|'));
+function willFor(bars) {
+    const { base, step, staminaLow, stressHigh } = CHALLENGE_WILL;
+    const lowStamina = Number(bars?.stamina) < staminaLow;
+    const highStress = Number(bars?.stress) > stressHigh;
+    return base - step * ((lowStamina ? 1 : 0) + (highStress ? 1 : 0));
+}
+function foeThickness(tier) {
+    const rule = CHALLENGE_TIER_RULES[tier] || CHALLENGE_TIER_RULES.普通;
+    const scaled = scaleEnemyStats({ tier: rule.engineTier, base: { hp: COMBAT_RULES.tiers[rule.engineTier].hp } }, 1, 'normal');
+    return {
+        hp: Math.max(rule.minHp || 1, Math.round(scaled.hp * rule.hp)), damageScale: Math.round(scaled.damageScale * rule.damage * 100) / 100,
+        engineTier: rule.engineTier, rounds: rule.rounds, damageCap: COMBAT_RULES.tiers[rule.engineTier].damageCap,
+    };
+}
+
+// 领域留空或没有牌组时，取主角技能里最高的有牌组领域（同值按登记顺序）。
+function resolveChallengeDomain(domain, skills) {
+    if (domain) return domain;
+    let best = null;
+    for (const name of Object.keys(DOMAIN_CARDS)) {
+        const value = Number(skills?.[name]?.value);
+        if (Number.isFinite(value) && (!best || value > best.value)) best = { name, value };
+    }
+    return best ? best.name : '';
+}
+
+function buildChallengeEnemyUnit({ enemyProfile, tier, foeKey, foe, foeName, counterpart, seed = '' }) {
+    const rule = CHALLENGE_TIER_RULES[tier] || CHALLENGE_TIER_RULES.普通;
+    const thick = foeThickness(tier);
+    const displayName = counterpart || foeName || foe.name;
+    let profile = enemyProfile || null;
+    if (!profile && seed) {
+        const pool = enemyPool({ tier: rule.engineTier, seed });
+        const picked = fallbackChoice(pool, seed);
+        if (picked) profile = materializeChoice(picked, { id: `ch-${foeKey}-${rule.engineTier}`, name: displayName });
+    }
+    if (profile && Array.isArray(profile.skills) && profile.skills.length) {
+        const scaled = scaleEnemyStats(profile, 1, 'normal');
+        const maxHp = Math.max(rule.minHp || 1, Math.min(9999, Math.round(scaled.hp * rule.hp)));
+        const damageScale = Math.min(5, Math.max(0.05, Math.round(scaled.damageScale * rule.damage * 100) / 100));
+        const speed = enemySpeedFor(profile.base?.speed ?? combatSpeedFor({ tier: thick.engineTier, id: foeKey }));
+        const kinFields = Object.fromEntries(KIN_FIELDS.filter((key) => profile[key] !== undefined).map((key) => [key, profile[key]]));
+        if (kinFields.kin) {
+            kinFields.kinScale = Math.max(0.1, Math.min(5, Math.round((profile.kinScale ?? 1) * rule.hp * 100) / 100));
+        }
+        return {
+            id: CHALLENGE_FOE_ID,
+            name: displayName,
+            side: 'enemy',
+            kind: 'skill',
+            maxHp,
+            damageScale,
+            speed,
+            skills: profile.skills,
+            passives: profile.passives || [],
+            phases: profile.phases || [],
+            ...(profile.template ? { template: profile.template } : {}),
+            ...(profile.script ? { script: profile.script } : {}),
+            ...kinFields,
+            art: enemyArtKeyFor({ art: profile.art, name: displayName, tier: rule.engineTier }),
+            ...(rule.engineTier === 'elite' || rule.engineTier === 'boss' ? { tier: rule.engineTier } : {}),
+        };
+    }
+    return {
+        id: CHALLENGE_FOE_ID,
+        name: displayName,
+        side: 'enemy',
+        kind: 'skill',
+        maxHp: thick.hp,
+        damageScale: thick.damageScale,
+        speed: enemySpeedFor(combatSpeedFor({ tier: thick.engineTier, id: foeKey })),
+        skills: foe.skills.map(([name, template], index) => ({ id: `${foeKey}-s${index + 1}`, name, ...skillFromTemplate(template, thick.damageCap) })),
+    };
+}
+
+// state 为数值侧传入的主角快照 { bars: { stamina, stress }, skills: { 技能名: { value } }, present?: 在场人物名, favors?: { 人物名: 好感 } }，user 为 { name }。
+// start.foe / start.foeName 来自副模型选难关（键不在登记表时忽略）；allies 为请求的协助者名，按在场与好感校验后最多取两名。
+// fixedDeck 为该领域在首次挑战完成后固定的持久化牌组视图；传入时沿用固定牌组，未传入时按当前技能值与专属池生成并附 initialDeck 供首次完成后固定。
+// enemyProfile 为从 enemyPool 挑选并物化好的敌人档案（原版或程序缝合项）；cardNames 为准备期 LLM 按模板起好的初始牌名称与来历。
+function buildChallengeSetup({
+    start, state, user, allies = start?.allies, fixedDeck = null,
+    enemyProfile = null, deckSeed = '', enemySeed = '', cardNames = null,
+} = {}) {
+    if (!start?.event) return { ok: false, reason: 'challenge-start-missing' };
+    const domain = resolveChallengeDomain(start.domain, state?.skills);
+    const domainKey = normalizeChallengeDomain(domain);
+    const rawSkill = state?.skills?.[domain]?.value ?? state?.skills?.[domainKey]?.value;
+    const skillValue = Number.isFinite(Number(rawSkill)) ? Number(rawSkill) : 50;
+    const domainScaling = createDomainScaling(domainKey, skillValue);
+    const tier = Object.hasOwn(CHALLENGE_TIER_RULES, start.tier) ? start.tier : '普通';
+    const foeKey = Object.hasOwn(CHALLENGE_FOES, start.foe) ? start.foe : pickFoe(start.event, domain);
+    const foe = CHALLENGE_FOES[foeKey];
+    const hasFixed = Boolean(fixedDeck && Array.isArray(fixedDeck.deckEntries) && fixedDeck.deckEntries.length);
+    const builtDeck = hasFixed
+        ? buildFixedChallengeDeck({ ...fixedDeck, domain: domainKey })
+        : buildChallengeDeck({ domain, skillValue, otherSkills: state?.skills, seed: deckSeed, cardNames });
+    const initialDeck = hasFixed ? null : initialDailyDeckSnapshot(builtDeck);
+    const deck = [...builtDeck.deck];
+    const catalog = { ...builtDeck.catalog };
+    const helpers = validateChallengeAllies(allies, { present: state?.present, favors: state?.favors, exclude: start.counterpart ? [start.counterpart] : [] });
+    const extra = buildChallengeAllies(helpers.accepted);
+    for (const card of extra.cards) {
+        catalog[card.id] = card;
+        deck.push(card.id);
+    }
+    const will = willFor(state?.bars);
+    const foeUnit = buildChallengeEnemyUnit({
+        enemyProfile, tier, foeKey, foe,
+        foeName: start.foeName, counterpart: start.counterpart, seed: enemySeed,
+    });
+    const setup = {
+        controlledId: CHALLENGE_HERO_ID,
+        canEscape: start.allowEscape !== false,
+        units: [
+            {
+                id: CHALLENGE_HERO_ID, name: user?.name || '我', side: 'ally', kind: 'deck',
+                maxHp: will, speed: COMBAT_RULES.defaultSpeed, deck, catalog, domainScaling,
+            },
+            ...extra.units,
+            foeUnit,
+        ],
+        challenge: {
+            event: start.event, domain, tier, stake: start.stake || '压力', foe: foeKey,
+            counterpart: start.counterpart || '', allies: helpers.accepted.map((ally) => ally.name),
+            skillValue: domainScaling.skillValue, domainMultiplier: domainScaling.multiplier,
+            ...(foeUnit.template ? { enemyTemplate: foeUnit.template } : {}),
+        },
+    };
+    return { ok: true, setup, allies: helpers, initialDeck };
+}
+function challengeProgress(state) {
+    const foe = state?.units?.[CHALLENGE_FOE_ID];
+    const hero = state?.units?.[CHALLENGE_HERO_ID];
+    if (!foe || !hero) return null;
+    return { progress: 1 - foe.hp / foe.maxHp, willRatio: hero.hp / hero.maxHp };
+}
+
+// 引擎结局到挑战结局；没有分出胜负时，rounds 为正整数（旧挑战、旧亲密对决记录）且达到回合上限按进展比例判定（byLimit），否则返回 null 继续打。
+// 新建的日常挑战与亲密对决不写 rounds，只按引擎胜负结算。
+function challengeResultOf(state, rounds) {
+    const progress = challengeProgress(state);
+    if (!progress) return null;
+    const mapped = { victory: 'win', defeat: 'lose', escape: 'escape' }[state.outcome];
+    if (mapped) return { result: mapped, byLimit: false, ...progress };
+    if (Number.isInteger(rounds) && rounds > 0 && state.turn > rounds) return { result: progress.progress >= CHALLENGE_PROGRESS_WIN ? 'win' : 'lose', byLimit: true, ...progress };
+    return null;
+}
+
+// 圆满 / 勉强 / 失败 / 放弃；达到回合上限的成功最多算勉强。
+function challengeOutcomeOf(result, willRatio, { byLimit = false } = {}) {
+    if (result === 'escape') return '放弃';
+    if (result !== 'win') return '失败';
+    return !byLimit && Number(willRatio) >= CHALLENGE_WILL_FULL ? '圆满' : '勉强';
+}
+
+__igsDefine(exports, "willFor", () => willFor);
+__igsDefine(exports, "foeThickness", () => foeThickness);
+__igsDefine(exports, "resolveChallengeDomain", () => resolveChallengeDomain);
+__igsDefine(exports, "buildChallengeSetup", () => buildChallengeSetup);
+__igsDefine(exports, "challengeProgress", () => challengeProgress);
+__igsDefine(exports, "challengeResultOf", () => challengeResultOf);
+__igsDefine(exports, "challengeOutcomeOf", () => challengeOutcomeOf);
+__igsDefine(exports, "CHALLENGE_HERO_ID", () => CHALLENGE_HERO_ID);
+__igsDefine(exports, "CHALLENGE_FOE_ID", () => CHALLENGE_FOE_ID);
+__igsDefine(exports, "CHALLENGE_TIER_RULES", () => CHALLENGE_TIER_RULES);
+__igsDefine(exports, "CHALLENGE_WILL", () => CHALLENGE_WILL);
+__igsDefine(exports, "CHALLENGE_PROGRESS_WIN", () => CHALLENGE_PROGRESS_WIN);
+__igsDefine(exports, "CHALLENGE_WILL_FULL", () => CHALLENGE_WILL_FULL);
+__igsDefine(exports, "challengeCombatIdFor", () => challengeCombatIdFor);
+});
+__igsRegister("src/combat/challenge-allies.js", function(module, exports, require) {
+// 日常挑战的 NPC 协助：在场且好感达标的人物最多两名，以友军加入，每人给主角卡组一张专属牌。纯函数，人物数据由数值侧传入。
+const { BASIC_CARDS, BASIC_DEFEND_ID, BASIC_STRIKE_ID, COMBAT_RULES } = require("src/combat/rules.js");
+const { solveCardTemplate } = require("src/combat/card-templates.js");
+const { hash32 } = require("src/combat/random.js");
+const CHALLENGE_ALLY_MAX = 2;
+// 好感阶段「明确喜欢」的下限，即第一道关口（25）之上；数值侧阶段表变动时由测试提醒同步。
+const CHALLENGE_ALLY_MIN_FAVOR = 26;
+const CHALLENGE_ALLY_HP = 30;
+const CHALLENGE_ALLY_RARITY = 'uncommon';
+
+// 专属牌从既有模板里按人名稳定挑选，不发明新效果；每项为 [模板键, 费用]。
+const ALLY_CARD_POOL = Object.freeze([
+    Object.freeze(['bash', 2]), Object.freeze(['guard', 1]), Object.freeze(['mend', 1]), Object.freeze(['twin', 1]),
+    Object.freeze(['cripple', 2]), Object.freeze(['brace', 1]), Object.freeze(['prepare', 1]), Object.freeze(['quick', 1]),
+]);
+
+const NAME_MAX = 16;
+
+// present：在场人物名数组；favors：{ 人物名: 好感值 }。
+function eligibleChallengeAllies({ present, favors, exclude = [] } = {}) {
+    const seen = new Set();
+    const out = [];
+    for (const name of Array.isArray(present) ? present : []) {
+        if (typeof name !== 'string' || !name || seen.has(name) || exclude.includes(name)) continue;
+        seen.add(name);
+        const favor = Number(favors?.[name]);
+        if (Number.isFinite(favor) && favor >= CHALLENGE_ALLY_MIN_FAVOR) out.push({ name, favor });
+    }
+    return out.sort((a, b) => b.favor - a.favor);
+}
+
+// 只拒收不修正：不在场、好感不足、重复、与难关对象相同、超出名额都记原因。
+function validateChallengeAllies(requested, { present, favors, exclude = [] } = {}) {
+    const accepted = [];
+    const rejected = [];
+    const here = Array.isArray(present) ? present : [];
+    for (const raw of Array.isArray(requested) ? requested : []) {
+        const name = typeof raw === 'string' ? raw : raw?.name;
+        const reject = (reason) => rejected.push({ name: String(name ?? '').slice(0, 20), reason });
+        if (typeof name !== 'string' || !name) reject('invalid');
+        else if (accepted.some((item) => item.name === name)) reject('duplicate');
+        else if (exclude.includes(name)) reject('counterpart');
+        else if (!here.includes(name)) reject('not-present');
+        else if (!(Number(favors?.[name]) >= CHALLENGE_ALLY_MIN_FAVOR)) reject('favor-low');
+        else if (accepted.length >= CHALLENGE_ALLY_MAX) reject('over-limit');
+        else accepted.push({ name, favor: Number(favors[name]) });
+    }
+    return { accepted, rejected };
+}
+
+// 同一个人固定得到同一张专属牌；index 只用来区分卡牌编号。
+function allyExclusiveCard(name, index) {
+    const [key, cost] = ALLY_CARD_POOL[hash32(`ally|${name}`) % ALLY_CARD_POOL.length];
+    const solved = solveCardTemplate(key, cost, CHALLENGE_ALLY_RARITY);
+    if (!solved) return null;
+    return { id: `ch-ally-${index + 1}`, name: `${String(name).slice(0, NAME_MAX)}相助`, cost, rarity: CHALLENGE_ALLY_RARITY, ...solved };
+}
+
+// 友军单位：基础牌加两张自己的专属牌，由引擎按托管策略（chooseAllyPlay）自动出牌。
+function allyUnit(name, index, card) {
+    const catalog = Object.fromEntries(Object.entries(BASIC_CARDS).map(([id, basic]) => [id, JSON.parse(JSON.stringify(basic))]));
+    catalog[card.id] = card;
+    const shape = COMBAT_RULES.starterDeckShape;
+    const deck = [...Array(shape.basicAttack).fill(BASIC_STRIKE_ID), ...Array(shape.basicDefend).fill(BASIC_DEFEND_ID), card.id, card.id];
+    return { id: `ally${index + 1}`, name, side: 'ally', kind: 'deck', maxHp: CHALLENGE_ALLY_HP, speed: COMBAT_RULES.defaultSpeed, deck, catalog };
+}
+
+// 返回 { cards, units }：cards 并入主角卡组与目录，units 加入 setup.units。
+function buildChallengeAllies(accepted) {
+    const cards = [];
+    const units = [];
+    accepted.forEach((ally, index) => {
+        const card = allyExclusiveCard(ally.name, index);
+        if (!card) return;
+        cards.push(card);
+        units.push(allyUnit(ally.name, index, card));
+    });
+    return { cards, units };
+}
+
+__igsDefine(exports, "eligibleChallengeAllies", () => eligibleChallengeAllies);
+__igsDefine(exports, "validateChallengeAllies", () => validateChallengeAllies);
+__igsDefine(exports, "allyExclusiveCard", () => allyExclusiveCard);
+__igsDefine(exports, "allyUnit", () => allyUnit);
+__igsDefine(exports, "buildChallengeAllies", () => buildChallengeAllies);
+__igsDefine(exports, "CHALLENGE_ALLY_MAX", () => CHALLENGE_ALLY_MAX);
+__igsDefine(exports, "CHALLENGE_ALLY_MIN_FAVOR", () => CHALLENGE_ALLY_MIN_FAVOR);
+__igsDefine(exports, "CHALLENGE_ALLY_HP", () => CHALLENGE_ALLY_HP);
+__igsDefine(exports, "CHALLENGE_ALLY_RARITY", () => CHALLENGE_ALLY_RARITY);
+__igsDefine(exports, "ALLY_CARD_POOL", () => ALLY_CARD_POOL);
+});
+__igsRegister("src/combat/vitals.js", function(module, exports, require) {
+// 战斗生命与速度：同伴档位、能力修正后的生命/速度、主角基础值、跨战斗的生命快照。纯函数。
+const { COMBAT_RULES, combatSpeedFor } = require("src/combat/rules.js");
+const { REL_TIERS } = require("src/combat/abilities.js");
+const clampRound = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
+const HERO_BASE_ARCHETYPE = 'warrior';
+// 主角基础生命：战士生命区间的中点。
+const HERO_BASE_HP = (() => {
+    const [low, high] = COMBAT_RULES.archetypes[HERO_BASE_ARCHETYPE].hp;
+    return Math.round((low + high) / 2);
+})();
+
+// 角色档案里的同伴档位；档位名非法时回落默认档。
+function allyTierOf(profile) {
+    const key = Object.hasOwn(COMBAT_RULES.allyTiers, profile?.tier) ? profile.tier : COMBAT_RULES.defaultAllyTier;
+    return { key, ...COMBAT_RULES.allyTiers[key] };
+}
+
+// 技能档位：带关系标记的属性优先按关系档取同伴档，否则按角色档案。
+function skillTierFor(character) {
+    const relAlly = character.attributes?.relTagged ? REL_TIERS[character.attributes.tier]?.ally : null;
+    return relAlly && COMBAT_RULES.allyTiers[relAlly]
+        ? { key: relAlly, ...COMBAT_RULES.allyTiers[relAlly] }
+        : allyTierOf(character.profile);
+}
+
+// 能力修正：体质按等级加生命（至少剩一半），敏捷加速度。没有 mods 原样返回。
+function applyAbilities(hp, speed, attributes) {
+    if (!attributes?.mods) return { hp, speed };
+    const level = Math.max(1, Number(attributes.level) || 1);
+    return {
+        hp: clampRound(Math.max(Math.ceil(hp / 2), hp + attributes.mods.con * level), 1, 9999),
+        speed: clampRound(speed + attributes.mods.dex * 2, 40, 200),
+    };
+}
+
+// 角色的战斗生命与速度。牌组角色用 hpMax；其余按同伴档位的生命倍率缩放。
+function characterCombatStats(character) {
+    const isDeckCharacter = character.kind === 'deck-character';
+    const tier = isDeckCharacter ? null : skillTierFor(character);
+    const hp = isDeckCharacter ? character.hpMax : tier.hp === 1 ? character.profile.base.hp : clampRound(character.profile.base.hp * tier.hp, 1, 999);
+    const speed = character.profile.base.speed ?? combatSpeedFor({ ...(isDeckCharacter && { archetype: character.classProfile?.archetype }), id: character.id });
+    return applyAbilities(hp, speed, character.attributes);
+}
+
+// 主角基础生命与速度（战士模板 + 能力修正）。
+function heroBaseStats(attributes, id = 'hero') {
+    return applyAbilities(HERO_BASE_HP, combatSpeedFor({ archetype: HERO_BASE_ARCHETYPE, id }), attributes);
+}
+
+// 带入新战斗的生命快照：无快照满血；倒下则 0 血；否则保留已损失的生命（至少剩 1）。
+function vitalsOf(maxHp, saved) {
+    if (!saved) return { hp: maxHp, maxHp, down: false };
+    if (saved.down) return { hp: 0, maxHp, down: true };
+    return { hp: Math.min(maxHp, Math.max(1, maxHp - Math.max(0, saved.maxHp - saved.hp))), maxHp, down: false };
+}
+
+__igsDefine(exports, "allyTierOf", () => allyTierOf);
+__igsDefine(exports, "skillTierFor", () => skillTierFor);
+__igsDefine(exports, "applyAbilities", () => applyAbilities);
+__igsDefine(exports, "characterCombatStats", () => characterCombatStats);
+__igsDefine(exports, "heroBaseStats", () => heroBaseStats);
+__igsDefine(exports, "vitalsOf", () => vitalsOf);
+__igsDefine(exports, "HERO_BASE_ARCHETYPE", () => HERO_BASE_ARCHETYPE);
+__igsDefine(exports, "HERO_BASE_HP", () => HERO_BASE_HP);
+});
+__igsRegister("src/scene/stats/stat-directives.js", function(module, exports, require) {
+// [igs-stat:…] 数值标签解析与剔除。只认离散档位；战斗数量与时间跳跃天数是结构参数，单独限幅。
+// 容错（易错点 C1）：[] 或 【】 包裹、半角或全角冒号与竖线、字段两侧多空格与换行。
+const { FAVOR_STRENGTHS, INTIMATE_LEVELS, DIM_DIRECTIONS, DIM_KINDS, ENEMY_TIERS, FAVOR_DIRECTIONS_LEGACY, HERO_STATES, HURT_TIERS, KEY_EVENTS, KEY_EVENTS_LEGACY, TRAIT_EVENTS, MONEY_FLOWS, MONEY_TIERS, ROLL_DIFFICULTIES, STAMINA_EVENTS, START_FIX_DIMS, START_FIX_LEVELS, STRESS_STRENGTHS, normalizeTier, parseStartRelation, resolveFavorWord } = require("src/scene/stats/stat-vocab.js");
+const { SKIP_DAYS_MAX, SKIP_DAYS_MAX_LEGACY, parseSkipDays } = require("src/scene/stats/stat-duration.js");
+const { STATUS_TAG_OFF, STATUS_TAG_ON, getStatusDef } = require("src/scene/stats/stat-status-defs.js");
+const { STRAIN_NAMES, normalizeStressSource } = require("src/scene/stats/stat-strain.js");
+const tagPattern = () => /[\[【]\s*igs-stat\s*[:：]([^\]】]*)[\]】]/gi;
+const BATTLE_COUNT_MAX = 9;
+const MY_DIMS = Object.freeze(['好感', '信任', '了解', '芥蒂', '欲望']);
+const FREE_TEXT_MAX = 20;
+
+function freeText(raw) {
+    const text = String(raw ?? '').trim();
+    return text && text.length <= FREE_TEXT_MAX && !/[0-9０-９]/.test(text) ? text : null;
+}
+
+// 声望标签字段：找到方向词所在位置，之前的一段为条名、两段为条名与搭档，之后一段为可选强度（小/中/大，写了归一不了整条丢弃）。
+const FAME_STRENGTH_WORDS = Object.freeze(['小', '中', '大']);
+function parseFame(fields) {
+    const list = fields.map((f) => String(f ?? '').trim());
+    const at = list.slice(0, 4).findIndex((f) => normalizeTier('dim', DIM_DIRECTIONS, f));
+    if (at < 0) return null;
+    const value = normalizeTier('dim', DIM_DIRECTIONS, list[at]);
+    const given = list[at + 1] || '';
+    const strength = given ? normalizeTier('strength', FAME_STRENGTH_WORDS, given) : null;
+    if (given && !strength) return null;
+    const segs = list.slice(0, at).map(freeText);
+    if (segs.some((seg) => !seg)) return null;
+    return { kind: 'fame', value, segs, ...(strength ? { strength } : {}) };
+}
+
+// 金额：纯数字（可带千分位逗号与小数），取整后为正；上限只防溢出，不设单楼限额。
+function moneyAmount(raw) {
+    const text = String(raw ?? '').trim().replace(/,/g, '');
+    if (!/^\d+(\.\d+)?$/.test(text)) return null;
+    const n = Math.round(Number(text));
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+// 称呼文本：去掉引号与尖括号（注入句用「」包称呼，中间不能再有引号），去首尾空白，截断到 12 字。
+function addressText(raw) {
+    return String(raw ?? '').replace(/["“”「」『』<>]/g, '').replace(/^[\s'‘’]+|[\s'‘’]+$/g, '').slice(0, 12);
+}
+
+function battleCount(raw) {
+    const text = String(raw ?? '').trim();
+    if (!text) return 1;
+    const count = Number.parseInt(text, 10);
+    return Number.isInteger(count) && count >= 1 ? Math.min(BATTLE_COUNT_MAX, count) : null;
+}
+
+// ctx：{ rev, moodGroups, diagnostics }。rev ≥ 1（新楼）才认新方向词、情绪组兜底、芥蒂与压力强度；rev ≥ 3 金钱标签可写具体数目；rev ≥ 2 另认交心、clear、insight、hero、romance、起始关系标记、更多近义词与十年跳跃上限；缺省按旧规则，旧楼重算结果不变。
+function parseFields([kindRaw, a, b, c, d, e], ctx = {}) {
+    const rev = Number(ctx.rev) >= 1;
+    const rev2 = Number(ctx.rev) >= 2;
+    const kind = String(kindRaw || '').trim().toLowerCase();
+    const target = freeText(a);
+    if (kind === 'favor' || kind === '好感') {
+        let value;
+        if (rev) {
+            const hit = resolveFavorWord(b, ctx.moodGroups, Number(ctx.rev) || 0);
+            if (!hit) { if (ctx.diagnostics && target) ctx.diagnostics.push({ code: 'stat-favor-unknown', name: target, word: String(b ?? '').slice(0, 20) }); return null; }
+            if (hit.valued === false && ctx.diagnostics) ctx.diagnostics.push({ code: 'stat-favor-group-unvalued', name: target, group: hit.group });
+            value = hit.value;
+        } else value = normalizeTier('favor', FAVOR_DIRECTIONS_LEGACY, b);
+        // 第四段为可选强度；写了但归一不了（含数字）整条丢弃，省略则由结算按方向推定。
+        const given = String(c ?? '').trim();
+        const strength = given ? normalizeTier('strength', FAVOR_STRENGTHS, given) : null;
+        if (given && !strength) return null;
+        return target && value ? { kind: 'favor', target, dim: '好感', value, ...(strength ? { strength } : {}) } : null;
+    }
+    if (kind === 'my') {
+        if (!ctx.heroSide) return null;
+        const dim = MY_DIMS.includes(String(b ?? '').trim()) ? String(b).trim() : null;
+        const value = normalizeTier('dim', DIM_DIRECTIONS, c);
+        const given = String(d ?? '').trim();
+        const strength = given ? normalizeTier('strength', FAVOR_STRENGTHS, given) : null;
+        if (given && !strength) return null;
+        return target && dim && value ? { kind: 'my', target, dim, value, ...(strength ? { strength } : {}) } : null;
+    }
+    if (kind === 'start' || kind === '起始关系') {
+        const parsed = parseStartRelation(b, c, { marks: rev2 });
+        return target && parsed ? { kind: 'start', target, value: parsed.tier, ...(parsed.mods.length ? { mods: parsed.mods } : {}), ...(parsed.marks ? { marks: parsed.marks } : {}), ...(parsed.kin ? { kin: true } : {}) } : null;
+    }
+    // 开局修正：[igs-stat:startfix|角色|信任/芥蒂|轻/中/重]，每个角色每项只生效一次。
+    if (kind === 'startfix' || kind === '开局修正') {
+        const dim = normalizeTier('fixDim', START_FIX_DIMS, b);
+        const level = normalizeTier('fixLevel', START_FIX_LEVELS, c);
+        return target && dim && level ? { kind: 'startfix', target, dim, value: level } : null;
+    }
+    if (DIM_KINDS[kind]) {
+        const value = normalizeTier('dim', DIM_DIRECTIONS, b);
+        // 信任可带强度（第四段）；新楼的芥蒂同样可带。写了但归一不了（含数字）整条丢弃，省略按「小」。其他维度不读第四段。
+        const given = DIM_KINDS[kind] === '信任' || (rev && DIM_KINDS[kind] === '芥蒂') ? String(c ?? '').trim() : '';
+        const strength = given ? normalizeTier('strength', FAVOR_STRENGTHS, given) : null;
+        if (given && !strength) return null;
+        return target && value ? { kind: 'dim', target, dim: DIM_KINDS[kind], value, ...(strength ? { strength } : {}) } : null;
+    }
+    switch (kind) {
+    // 生活条标签可选带角色名：stamina|档位 或 stamina|角色|档位；money|收入/花费|档位 或 money|角色|收入/花费|档位。不带角色名算主角。
+    case 'stamina': {
+        const own = normalizeTier('stamina', STAMINA_EVENTS, a);
+        const value = own || normalizeTier('stamina', STAMINA_EVENTS, b);
+        const who = own ? null : freeText(a);
+        return value && (own || who) ? { kind, value, ...(who ? { target: who } : {}) } : null;
+    }
+    case 'stress': {
+        const own = normalizeTier('dim', DIM_DIRECTIONS, a);
+        const value = own || normalizeTier('dim', DIM_DIRECTIONS, b);
+        const who = own ? null : freeText(a);
+        // 新楼可带强度：方向在第一段时第二段为强度，第一段是角色名时第三段为强度；省略按「中」，写了但归一不了整条丢弃。
+        const given = rev ? String((own ? b : c) ?? '').trim() : '';
+        const tier = given ? normalizeTier('stressStrength', STRESS_STRENGTHS, given) : null;
+        if (given && !tier) return null;
+        // 极大只在 rev ≥ 2 且为上升时有效，其余按「大」。
+        const strength = tier === '极大' && !(rev2 && value === '上升') ? '大' : tier;
+        // rev ≥ 2：强度之后可带来源（被迫、恐惧等），认不出的来源忽略，不影响整条。
+        const source = rev2 ? normalizeStressSource(own ? c : d) : null;
+        return value && (own || who) ? { kind, value, ...(who ? { target: who } : {}), ...(strength ? { strength } : {}), ...(source ? { source } : {}) } : null;
+    }
+    // 压力满后转换（rev ≥ 2）：break|状态名（主角）或 break|角色名|状态名。
+    case 'break': {
+        if (!rev2) return null;
+        const own = STRAIN_NAMES.includes(String(a ?? '').trim()) ? String(a).trim() : null;
+        const name = own || (STRAIN_NAMES.includes(String(b ?? '').trim()) ? String(b).trim() : null);
+        const who = own ? null : freeText(a);
+        return name && (own || who) ? { kind, value: name, ...(who ? { target: who } : {}) } : null;
+    }
+    case 'money': {
+        const own = normalizeTier('flow', MONEY_FLOWS, a);
+        const flow = own || normalizeTier('flow', MONEY_FLOWS, b);
+        const raw = own ? b : c;
+        // rev ≥ 3：金额段是正数时按具体数目入账（amount），否则照旧查档位词；旧楼带数字的写法仍丢弃。
+        const amount = Number(ctx.rev) >= 3 ? moneyAmount(raw) : null;
+        const value = amount ? String(amount) : normalizeTier('moneyTier', MONEY_TIERS, raw);
+        const who = own ? null : freeText(a);
+        return flow && value && (own || who) ? { kind, flow, value, ...(amount ? { amount } : {}), ...(who ? { target: who } : {}) } : null;
+    }
+    // 称呼（rev ≥ 3）：address|角色名|新称呼，第四段写「人前」记人前的叫法；去首尾空白与引号，空的丢弃。
+    case 'address': case '称呼': {
+        if (Number(ctx.rev) < 3) return null;
+        const name = addressText(b);
+        const scope = String(c ?? '').trim() === '人前' ? 'public' : 'private';
+        return target && name ? { kind: 'address', target, value: name, scope } : null;
+    }
+    case 'intimate': case '亲密': {
+        const level = normalizeTier('intimate', INTIMATE_LEVELS, b);
+        return target && level ? { kind: 'intimate', target, value: level } : null;
+    }
+    case 'sleep': return { kind };
+    case 'hurt': { const value = normalizeTier('hurt', HURT_TIERS, a); return value ? { kind, value } : null; }
+    case 'event': {
+        const value = normalizeTier('event', rev2 ? KEY_EVENTS : KEY_EVENTS_LEGACY, b);
+        if (value) return target ? { kind, target, value } : null;
+        const mark = rev2 ? normalizeTier('event', TRAIT_EVENTS, b) : null;
+        return target && mark ? { kind: 'traitEvent', target, value: mark } : null;
+    }
+    case 'gift': { const value = freeText(b); return target && value ? { kind, target, value } : null; }
+    case 'grow': { const skill = freeText(b); return target && skill ? { kind, target, skill } : null; }
+    case 'work': return { kind, value: freeText(a) || '打工' };
+    case 'battle': {
+        const tier = normalizeTier('enemy', ENEMY_TIERS, a);
+        const count = battleCount(b);
+        const ally = freeText(c);
+        return tier && count ? { kind, tier, count, ...(ally ? { ally } : {}) } : null;
+    }
+    // 误会解除、顿悟、主角离体复归、恋爱结束：rev≥2 才认。
+    case 'clear': return rev2 && target ? { kind, target } : null;
+    case 'insight': { const skill = freeText(b); return rev2 && target && skill ? { kind, target, skill } : null; }
+    case 'hero': { const value = rev2 ? normalizeTier('hero', HERO_STATES, a) : null; return value ? { kind, value } : null; }
+    case 'romance': { const end = rev2 && String(b ?? '').trim() === '结束'; return end && target ? { kind, target, value: '结束' } : null; }
+    // 声望（rev≥2）：fame|条名|方向|强度 或 fame|方向|强度（只开一条时）；组合热度 fame|条名|搭档|方向|强度；归属非主角的条在条名前加归属段。
+    case 'fame': case '声望': return rev2 ? parseFame([a, b, c, d, e]) : null;
+    // 状态（rev ≥ 2）：status|角色名|状态名|开始/结束，关系状态第五段为对象名；状态名须在定义表里，开始/结束词认不出整条丢弃。
+    case 'status': case '状态': {
+        const def = rev2 ? getStatusDef(String(b ?? '').trim()) : null;
+        const word = String(c ?? '').trim();
+        const on = STATUS_TAG_ON.includes(word) ? true : STATUS_TAG_OFF.includes(word) ? false : null;
+        const toward = def && def.relation ? freeText(d) : null;
+        return target && def && on !== null && (!def.relation || toward) ? { kind: 'status', target, status: def.name, on, ...(toward ? { toward } : {}) } : null;
+    }
+    case 'skip': { const skip = parseSkipDays(a, rev2 ? SKIP_DAYS_MAX : SKIP_DAYS_MAX_LEGACY); return skip ? { kind, ...skip } : null; }
+    default: return null;
+    }
+}
+
+// 预掷 / 手动掷骰标签（v2 §5.2）：[igs-stat:roll|技能|难度|属性或「对抗:角色」|对方技能]。第 3 栏起顺序不限。
+const ROLL_OPPOSE = /^(?:对抗|对|vs)\s*[:：]\s*(.+)$/i;
+
+function parseRoll(fields) {
+    const skill = freeText(fields[1]);
+    if (!skill) return null;
+    const out = { kind: 'roll', skill, difficulty: '普通' };
+    let sawOppose = false;
+    for (const raw of fields.slice(2)) {
+        const text = String(raw || '').trim();
+        if (!text) continue;
+        const diff = normalizeTier('difficulty', ROLL_DIFFICULTIES, text);
+        const oppose = text.match(ROLL_OPPOSE);
+        if (diff) out.difficulty = diff;
+        else if (oppose && freeText(oppose[1])) { out.against = freeText(oppose[1]); sawOppose = true; }
+        else if (sawOppose && !out.opposedSkill && freeText(text)) out.opposedSkill = freeText(text);
+        else if (!out.attribute && freeText(text)) out.attribute = freeText(text);
+    }
+    return out;
+}
+
+// 返回 { directives, diagnostics }；被拒的标签记诊断，不抛错。
+// opts：{ rev（≥1 为新规则）, moodGroups（当前情绪分组，用于好感方向词兜底） }。
+function parseStatDirectives(text, opts = {}) {
+    const directives = [];
+    const diagnostics = [];
+    for (const match of String(text ?? '').matchAll(tagPattern())) {
+        const fields = match[1].split(/[|｜]/).map((field) => field.replace(/\s+/g, ' ').trim());
+        const directive = String(fields[0] || '').trim().toLowerCase() === 'roll' || fields[0] === '检定' ? parseRoll(fields) : parseFields(fields, { rev: opts.rev, moodGroups: opts.moodGroups, heroSide: opts.heroSide === true, diagnostics });
+        if (directive) directives.push(directive);
+        else diagnostics.push({ code: 'stat-tag-rejected', raw: match[0].slice(0, 80) });
+    }
+    return { directives, diagnostics };
+}
+
+// 短哈希（FNV-1a）：给生命类标签算 tagHash，战斗账本按它去重与对账。
+function shortHash(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i += 1) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return `sh${(h >>> 0).toString(36)}`;
+}
+
+// 只扫生命类标签（battle、hurt，以及体力「受伤」折成轻伤），给每个标签算 tagHash 与同哈希出现序号，交给战斗账本记伤势。
+function scanStatLifeTags(text) {
+    const out = [];
+    const seen = new Map();
+    const push = (tag, key) => {
+        const tagHash = shortHash(key);
+        const occurrence = seen.get(tagHash) || 0;
+        seen.set(tagHash, occurrence + 1);
+        out.push({ ...tag, tagHash, occurrence });
+    };
+    for (const match of String(text ?? '').matchAll(tagPattern())) {
+        const directive = parseFields(match[1].split(/[|｜]/).map((field) => field.replace(/\s+/g, ' ').trim()));
+        if (directive && directive.kind === 'battle') {
+            push({ kind: 'battle' }, `battle|${directive.tier}|${directive.count}|${directive.ally || ''}`);
+            continue;
+        }
+        const tier = directive && directive.kind === 'hurt' ? directive.value
+            : directive && directive.kind === 'stamina' && !directive.target && directive.value === '受伤' ? '轻伤' : null;
+        if (tier) push({ kind: 'hurt', tier }, `hurt|${tier}`);
+    }
+    return out;
+}
+
+// 阅读器、语音、漫画泡、弹幕统一用剔除后的文本（易错点 C4；出口接入在 P1.5 之后）。
+function stripStatDirectives(text) {
+    const source = String(text ?? '');
+    if (!tagPattern().test(source)) return source;
+    return source.replace(tagPattern(), '').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n');
+}
+
+__igsDefine(exports, "addressText", () => addressText);
+__igsDefine(exports, "parseStatDirectives", () => parseStatDirectives);
+__igsDefine(exports, "scanStatLifeTags", () => scanStatLifeTags);
+__igsDefine(exports, "stripStatDirectives", () => stripStatDirectives);
+});
+__igsRegister("src/combat/inventory-view.js", function(module, exports, require) {
+// 主角背包视图：把酒馆表格读出的物品表与装备定义表，合成为战斗系统使用的背包结构。
+// 装备/消耗品的定义经账本规范化（normalizeLedgerEntry）校验后才采用，
+// 校验不过或定义缺失的物品落入 others，并记诊断，不丢数据。
+const { gearIdFor, itemIdFor, normalizeLedgerEntry } = require("src/combat/schema.js");
+const { slotCapacity, slotGearList } = require("src/combat/gear-slots.js");
+// 装备定义表里允许的 kind
+const INVENTORY_DEF_KINDS = Object.freeze(['gear', 'item', 'keepsake']);
+
+const emptyView = () => ({ gear: { slots: {}, bag: [] }, items: [], collection: [], others: [], lost: [] });
+
+// 规范化探针用的占位锚点
+const PROBE_ANCHOR = Object.freeze({ messageId: 0, swipeId: 0, tagHash: 'inventory', occurrence: 0 });
+
+// 借用账本规范化来校验一份定义；通过则返回规范化后的 payload，否则 null。
+function normalizePayload(type, payload) {
+    const entry = normalizeLedgerEntry({
+        id: 'inventory-probe',
+        type,
+        character: 'inventory',
+        anchor: PROBE_ANCHOR,
+        payload,
+        createdAt: 0,
+    });
+    return entry.ok ? entry.value.payload : null;
+}
+
+// 装备定义 -> 规范化的 equip payload
+function gearPayload(item, definition) {
+    const gearId = gearIdFor(item.name);
+    return normalizePayload('equip', {
+        gearId,
+        name: item.name,
+        slot: definition.slot,
+        ...(definition.passive ? { passive: definition.passive } : {}),
+        description: definition.description || '',
+        ...(definition.rarity ? { rarity: definition.rarity } : {}),
+        ...(definition.bonus ? { bonus: definition.bonus } : {}),
+        ...(definition.link ? { link: definition.link } : {}),
+        ...(definition.relic ? { relic: { ...definition.relic } } : {}),
+    });
+}
+
+// 消耗品定义 -> 规范化的 item payload（数量固定 1，真实数量由调用方覆盖）
+function itemPayload(item, definition) {
+    return normalizePayload('item', {
+        itemId: itemIdFor(item.name),
+        name: item.name,
+        count: 1,
+        effects: definition.effects,
+        description: definition.description || '',
+    });
+}
+
+// 生成主角背包视图。table 是表格读取结果，读取失败时返回空视图与原因。
+function heroInventoryView(table) {
+    if (!table || table.ok !== true) {
+        return { ok: false, reason: table?.reason || 'inventory-table-read-failed', ...emptyView(), diagnostics: [] };
+    }
+    const view = emptyView();
+    const diagnostics = [...(table.diagnostics || [])];
+    // 装备定义行按 key 索引
+    const definitionRows = new Map((table.gear?.rows || []).map((row) => [row.key, row]));
+
+    for (const item of table.inventory.items) {
+        const row = definitionRows.get(item.key);
+        const definition = row?.definition && typeof row.definition === 'object' ? row.definition : null;
+        const plain = { name: item.name, count: item.quantity, description: item.description, category: item.category };
+        if (item.lost) {
+            view.lost.push({ name: item.name, itemId: itemIdFor(item.name), kind: definition?.kind || 'other', definition });
+            continue;
+        }
+        // 没有定义行：当作普通杂项
+        if (!row) {
+            view.others.push(plain);
+            continue;
+        }
+        if (!definition || !INVENTORY_DEF_KINDS.includes(definition.kind)) {
+            diagnostics.push({ code: 'gear-definition-kind-invalid', name: item.name });
+            view.others.push(plain);
+            continue;
+        }
+        // 纪念品：不经规范化，直接进收藏
+        if (definition.kind === 'keepsake') {
+            view.collection.push({
+                itemId: itemIdFor(item.name),
+                name: item.name,
+                origin: String(definition.origin || ''),
+                rarity: definition.rarity || 'common',
+                count: item.quantity,
+                ...(definition.junk === true ? { junk: true } : {}),
+            });
+            continue;
+        }
+        const payload = definition.kind === 'gear' ? gearPayload(item, definition) : itemPayload(item, definition);
+        if (!payload) {
+            diagnostics.push({ code: 'gear-definition-invalid', name: item.name, kind: definition.kind });
+            view.others.push(plain);
+            continue;
+        }
+        if (definition.kind === 'item') {
+            view.items.push({ ...payload, count: item.quantity });
+            continue;
+        }
+        // 装备：已装备且部位没满则占一格（一件；宝物部位最多 4 件、视图为数组，规则 v6），其余进背包；部位已满记诊断
+        const capacity = slotCapacity(payload.slot);
+        const worn = slotGearList(view.gear.slots[payload.slot]);
+        const takesSlot = row.equipped && worn.length < capacity;
+        if (row.equipped && !takesSlot) diagnostics.push({ code: 'gear-slot-conflict', name: item.name, slot: payload.slot });
+        if (takesSlot) {
+            const one = { ...payload, count: 1 };
+            view.gear.slots[payload.slot] = capacity > 1 ? [...worn, one] : one;
+        }
+        const bagCount = item.quantity - (takesSlot ? 1 : 0);
+        if (bagCount > 0) view.gear.bag.push({ ...payload, count: bagCount });
+    }
+
+    // 有定义行却没有对应物品的孤儿行
+    const inventoryKeys = new Set(table.inventory.items.map((item) => item.key));
+    for (const row of definitionRows.values()) {
+        if (!inventoryKeys.has(row.key)) diagnostics.push({ code: 'gear-row-orphan', name: row.name });
+    }
+    return { ok: true, ...view, diagnostics };
+}
+
+__igsDefine(exports, "heroInventoryView", () => heroInventoryView);
+__igsDefine(exports, "INVENTORY_DEF_KINDS", () => INVENTORY_DEF_KINDS);
+});
+__igsRegister("src/combat/inventory-writes.js", function(module, exports, require) {
+// 库存写入计划：把一条账本条目（装备/卸下/获得/消耗/战利品/出售/纪念品）
+// 翻译成对「物品表 + 装备定义表」的改动计划，不直接写表。
+//   rows    需要新建或更新的定义行 { name, record }（record 为 null 表示删除该行）
+//   changes 物品数量变化 { name, delta, ... }
+//   after   changes 执行后才能确定的清理（数量归零时删除定义行）
+const { itemIdFor } = require("src/combat/schema.js");
+const { ABILITY_LABELS } = require("src/combat/abilities.js");
+const { equippedGear, slotCapacity, slotGearList } = require("src/combat/gear-slots.js");
+const STOCK_TYPES = Object.freeze(['equip', 'unequip', 'item', 'consume', 'loot', 'sell', 'keepsake', 'lose']);
+const STOCK_RARITY_LABELS = Object.freeze({ common: '普通', uncommon: '罕见', rare: '稀有', epic: '史诗', mythic: '神话' });
+const STOCK_SLOT_LABELS = Object.freeze({ weapon: '武器', armor: '防具', accessory: '饰品', treasure: '宝物' });
+const CATEGORY_LABELS = Object.freeze({ gear: '装备', item: '消耗品', keepsake: '杂物' });
+
+// 两个名字是否指向同一物品（按物品 id 归一）
+const sameName = (a, b) => itemIdFor(a) === itemIdFor(b);
+// 背包里的全部装备：槽位上的（宝物部位为数组，规则 v6）+ 背包里的
+const allGear = (inventory) => [...equippedGear(inventory.gear.slots), ...inventory.gear.bag];
+
+// 判断名字在背包视图里属于哪一类：gear / item / keepsake / other，不存在返回 null
+function stockKindOf(inventory, name) {
+    if (allGear(inventory).some((entry) => sameName(entry.name, name))) return 'gear';
+    if (inventory.items.some((entry) => sameName(entry.name, name))) return 'item';
+    if (inventory.collection.some((entry) => sameName(entry.name, name))) return 'keepsake';
+    if (inventory.others.some((entry) => sameName(entry.name, name))) return 'other';
+    return null;
+}
+
+// 装备实例 -> 装备定义
+const gearDefinition = (gear) => ({
+    kind: 'gear',
+    slot: gear.slot,
+    ...(gear.passive ? { passive: gear.passive } : {}),
+    description: gear.description || '',
+    ...(gear.rarity ? { rarity: gear.rarity } : {}),
+    ...(gear.bonus ? { bonus: gear.bonus } : {}),
+    ...(gear.link ? { link: gear.link } : {}),
+    ...(gear.relic ? { relic: { ...gear.relic } } : {}),
+});
+
+// 以下三个函数把定义转成表行记录（展示用文本字段 + 原始定义）
+const gearRecord = (definition, equipped) => ({
+    category: CATEGORY_LABELS.gear,
+    rarity: STOCK_RARITY_LABELS[definition.rarity] || '',
+    slot: STOCK_SLOT_LABELS[definition.slot] || definition.slot,
+    bonusText: definition.bonus ? `${ABILITY_LABELS[definition.bonus.ability] || definition.bonus.ability}+${definition.bonus.amount}` : '',
+    passiveText: definition.passive?.description || definition.passive?.name || '',
+    effectText: definition.description || '',
+    equipped,
+    definition,
+});
+const itemRecord = (definition) => ({
+    category: CATEGORY_LABELS.item,
+    rarity: STOCK_RARITY_LABELS[definition.rarity] || '',
+    slot: '',
+    bonusText: '',
+    passiveText: '',
+    effectText: definition.description || '',
+    equipped: false,
+    definition,
+});
+const keepsakeRecord = (definition) => ({
+    category: CATEGORY_LABELS.keepsake,
+    rarity: STOCK_RARITY_LABELS[definition.rarity] || '',
+    slot: '',
+    bonusText: '',
+    passiveText: '',
+    effectText: definition.origin || '',
+    equipped: false,
+    definition,
+});
+
+// 穿上装备：自身行置为已装备；部位已满（宝物 4 件、其余 1 件）时卸下被替换的那件（displaced）：
+// 指定 slotIndex 时替换该格，否则替换最早的一件；同名装备不算占用。
+function equipRows(inventory, gear, definition, slotIndex) {
+    const worn = slotGearList(inventory.gear.slots[definition.slot]);
+    if (worn.some((item) => sameName(item.name, gear.name))) return { own: [{ name: gear.name, record: gearRecord(definition, true) }], displaced: [] };
+    const chosen = Number.isInteger(slotIndex) ? worn[slotIndex] : null;
+    const occupant = chosen || (worn.length >= slotCapacity(definition.slot) ? worn[0] : null);
+    const displaced = occupant ? [{ name: occupant.name, record: gearRecord(gearDefinition(occupant), false) }] : [];
+    return { own: [{ name: gear.name, record: gearRecord(definition, true) }], displaced };
+}
+
+// 同名物品已属于别的类别时拒绝（other 类不算冲突）
+const kindConflict = (inventory, name, expected) => {
+    const kind = stockKindOf(inventory, name);
+    return kind && kind !== expected && kind !== 'other' ? { ok: false, reason: 'inventory-kind-conflict', name } : null;
+};
+
+const plan = (rows, changes, after = []) => ({ ok: true, rows, changes, after });
+// 数量减到 0 以下时，清理对应的定义行
+const cleanupIfEmpty = (name, current, delta) => (current + delta <= 0 ? [{ name, record: null }] : []);
+// 再获得已丢失物品时保留原定义，不重置加成、被动与效果。
+const revive = (inventory, name, kind, definition) => (inventory.lost || []).find((entry) => entry.definition?.kind === kind && sameName(entry.name, name))?.definition || definition;
+
+// 物品表按名字叠数量；普通与劣等杂物不能共用一份定义，包括已丢失的物品。
+function keepsakeStockName(inventory, item) {
+    const known = (name) => inventory.collection.find((entry) => sameName(entry.name, name))
+        || (inventory.lost || []).find((entry) => entry.definition?.kind === 'keepsake' && sameName(entry.name, name));
+    const differs = (entry) => entry && (entry.junk === true || entry.definition?.junk === true) !== (item.junk === true);
+    if (!differs(known(item.name))) return item.name;
+    const quality = item.junk === true ? '劣等' : '普通';
+    for (let n = 1; ; n += 1) {
+        const name = `${item.name}（${quality}${n === 1 ? '' : n}）`;
+        const kind = stockKindOf(inventory, name);
+        if ((!kind || kind === 'keepsake') && !differs(known(name))) return name;
+    }
+}
+
+function keepsakePlan(inventory, item, restore = false) {
+    const name = keepsakeStockName(inventory, item);
+    const conflict = kindConflict(inventory, name, 'keepsake');
+    if (conflict) return conflict;
+    const definition = { kind: 'keepsake', origin: item.origin || '', ...(item.rarity ? { rarity: item.rarity } : {}), ...(item.junk === true ? { junk: true } : {}) };
+    const value = restore ? revive(inventory, name, 'keepsake', definition) : definition;
+    const rows = stockKindOf(inventory, name) === 'keepsake' ? [] : [{ name, record: keepsakeRecord(value) }];
+    return plan(rows, [{ name, delta: 1, description: value.origin, category: CATEGORY_LABELS.keepsake }]);
+}
+
+// 为一条账本条目生成库存计划。不认识的类型返回 null。
+// panelTag：来自战斗面板的装备操作（背包里已有，直接穿上）。
+function stockPlan(entry, inventory, { panelTag } = {}) {
+    const payload = entry.payload;
+    switch (entry.type) {
+        case 'item': {
+            const conflict = kindConflict(inventory, payload.name, 'item');
+            if (conflict) return conflict;
+            const rows = stockKindOf(inventory, payload.name) === 'item' ? [] : [{ name: payload.name, record: itemRecord(revive(inventory, payload.name, 'item', { kind: 'item', effects: payload.effects, description: payload.description || '' })) }];
+            return plan(rows, [{ name: payload.name, delta: payload.count, description: payload.description || '', category: CATEGORY_LABELS.item }]);
+        }
+        case 'equip': {
+            // 面板装备：必须是背包里已有的装备
+            if (entry.anchor?.tagHash === panelTag) {
+                const owned = inventory.gear.bag.find((gear) => gear.gearId === payload.gearId);
+                if (!owned) return { ok: false, reason: 'combat-gear-missing' };
+                const equipped = equipRows(inventory, owned, gearDefinition(owned), payload.slotIndex);
+                return plan(equipped.own, [], equipped.displaced);
+            }
+            const conflict = kindConflict(inventory, payload.name, 'gear');
+            if (conflict) return conflict;
+            const known = stockKindOf(inventory, payload.name) === 'gear';
+            const definition = known ? gearDefinition(payload) : revive(inventory, payload.name, 'gear', gearDefinition(payload));
+            const worn = slotGearList(inventory.gear.slots[definition.slot]);
+            // 部位没满或本就装着同名装备时才标记为已装备
+            const fits = worn.length < slotCapacity(definition.slot) || worn.some((item) => sameName(item.name, payload.name));
+            const rows = [{ name: payload.name, record: gearRecord(definition, fits) }];
+            return plan(rows, known ? [] : [{ name: payload.name, delta: 1, description: payload.description || '', category: CATEGORY_LABELS.gear }]);
+        }
+        case 'unequip': {
+            const equipped = equippedGear(inventory.gear.slots).find((gear) => gear.gearId === payload.gearId);
+            return equipped ? plan([{ name: equipped.name, record: gearRecord(gearDefinition(equipped), false) }], []) : { ok: false, reason: 'combat-gear-missing' };
+        }
+        case 'consume': {
+            const item = inventory.items.find((candidate) => candidate.itemId === payload.itemId);
+            if (!item || item.count < payload.count) return { ok: false, reason: 'combat-item-insufficient' };
+            return plan([], [{ name: item.name, delta: -payload.count }], cleanupIfEmpty(item.name, item.count, -payload.count));
+        }
+        case 'lose': {
+            const kind = stockKindOf(inventory, payload.name);
+            if (!kind) return { ok: false, reason: 'combat-item-missing' };
+            const pool = kind === 'gear' ? allGear(inventory) : kind === 'item' ? inventory.items : kind === 'keepsake' ? inventory.collection : inventory.others;
+            const hits = pool.filter((item) => sameName(item.name, payload.name));
+            const have = hits.reduce((count, item) => count + (Number.isInteger(item.count) ? item.count : 1), 0);
+            const count = payload.all ? have : Math.min(payload.count, have);
+            if (!hits.length || count <= 0) return { ok: false, reason: 'combat-item-missing' };
+            const worn = kind === 'gear' && count >= have ? equippedGear(inventory.gear.slots).find((gear) => sameName(gear.name, payload.name)) : null;
+            return plan(worn ? [{ name: worn.name, record: gearRecord(gearDefinition(worn), false) }] : [], [{ name: hits[0].name, delta: -count, lost: true }]);
+        }
+        case 'keepsake':
+            return keepsakePlan(inventory, payload, true);
+        case 'loot': {
+            const slot = payload.slot;
+            if (slot.kind === 'gear') {
+                const conflict = kindConflict(inventory, slot.gear.name, 'gear');
+                if (conflict) return conflict;
+                const known = stockKindOf(inventory, slot.gear.name) === 'gear';
+                const definition = gearDefinition({ ...slot.gear, rarity: slot.rarity });
+                return plan(known ? [] : [{ name: slot.gear.name, record: gearRecord(definition, false) }], [{ name: slot.gear.name, delta: 1, description: definition.description, category: CATEGORY_LABELS.gear }]);
+            }
+            if (slot.kind === 'item') {
+                const conflict = kindConflict(inventory, slot.item.name, 'item');
+                if (conflict) return conflict;
+                const definition = { kind: 'item', effects: slot.item.effects, description: slot.item.description || '', rarity: slot.rarity };
+                const rows = stockKindOf(inventory, slot.item.name) === 'item' ? [] : [{ name: slot.item.name, record: itemRecord(definition) }];
+                return plan(rows, [{ name: slot.item.name, delta: slot.item.count, description: definition.description, category: CATEGORY_LABELS.item }]);
+            }
+            if (slot.kind === 'keepsake') {
+                return keepsakePlan(inventory, slot);
+            }
+            return null;
+        }
+        case 'sell': {
+            const count = payload.count === undefined ? 1 : payload.count;
+            if (!Number.isSafeInteger(count) || count < 1) return { ok: false, reason: 'combat-sell-count-invalid' };
+            if (payload.gearId) {
+                const inSlot = equippedGear(inventory.gear.slots).some((gear) => gear.gearId === payload.gearId);
+                // 只剩已装备的一件时不能卖
+                if (inSlot && !inventory.gear.bag.some((gear) => gear.gearId === payload.gearId)) return { ok: false, reason: 'combat-gear-equipped' };
+                const bagGear = inventory.gear.bag.find((gear) => gear.gearId === payload.gearId);
+                if (!bagGear) return { ok: false, reason: 'combat-gear-missing' };
+                if (count > bagGear.count) return { ok: false, reason: 'combat-sell-count-insufficient' };
+                const equippedCount = inSlot ? 1 : 0;
+                return plan([], [{ name: bagGear.name, delta: -count }], cleanupIfEmpty(bagGear.name, bagGear.count + equippedCount, -count));
+            }
+            const keepsakeId = payload.itemId || payload.lootId;
+            const keepsake = inventory.collection.find((candidate) => candidate.itemId === keepsakeId);
+            if (!keepsake) return { ok: false, reason: 'combat-keepsake-missing' };
+            if (count > keepsake.count) return { ok: false, reason: 'combat-sell-count-insufficient' };
+            return plan([], [{ name: keepsake.name, delta: -count }], cleanupIfEmpty(keepsake.name, keepsake.count, -count));
+        }
+        default:
+            return null;
+    }
+}
+
+__igsDefine(exports, "stockKindOf", () => stockKindOf);
+__igsDefine(exports, "stockPlan", () => stockPlan);
+__igsDefine(exports, "STOCK_TYPES", () => STOCK_TYPES);
+__igsDefine(exports, "STOCK_RARITY_LABELS", () => STOCK_RARITY_LABELS);
+__igsDefine(exports, "STOCK_SLOT_LABELS", () => STOCK_SLOT_LABELS);
+});
+__igsRegister("src/scene/points/points-log.js", function(module, exports, require) {
+const { activePointsAnchor, GAME_IDS, gameReward, mahjongHandAmount, POINTS_POLICY_VERSION, pointsHash } = require("src/scene/points/points-policy.js");
+const { applyPointsExchange } = require("src/scene/points/points-exchange-log.js");
+const isPointsRecord = row => row?.type === 'points' || String(row?.id || '').startsWith('pt|');
+const object = v => v && typeof v === 'object' && !Array.isArray(v);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function pointsRecord(payload, now = Date.now()) {
+    const value = JSON.parse(JSON.stringify({ version: POINTS_POLICY_VERSION, ...payload }));
+    return { id: `pt|${pointsHash(value)}`, type: 'points', character: 'Points', anchor: null, createdAt: now, payload: value };
+}
+
+const SHARED_DOMAINS = new Set(['combat', 'origin']);
+function foldPointsRecords(rows, chat, chatId = '') {
+    const rounds = new Map(), exchanges = new Map(), credits = new Map(), operations = new Map(), seen = new Map();
+    let balance = 0;
+    const grants = [];
+    const invalid = () => ({ ok: false, reason: 'points-log-invalid' });
+    if (!Array.isArray(rows)) return invalid();
+    for (const row of (rows || []).filter(r => isPointsRecord(r) && r?.pending !== true)) {
+        const p = row.payload;
+        if (row.type !== 'points' || row.character !== 'Points' || row.anchor !== null || !object(p) || p.version !== POINTS_POLICY_VERSION || row.id !== `pt|${pointsHash(p)}`
+            || typeof p.sourceId !== 'string' || !p.sourceId || typeof p.chatId !== 'string' || !p.chatId
+            || !object(p.anchor) || typeof p.anchor.floorId !== 'string' || !p.anchor.floorId
+            || !Number.isSafeInteger(p.anchor.swipeId) || p.anchor.swipeId < 0) return invalid();
+        if (seen.has(row.id)) { if (!same(seen.get(row.id), p)) return invalid(); else continue; }
+        seen.set(row.id, p);
+        if (p.kind === 'exchange' || p.kind === 'exchange-done') {
+            if (!applyPointsExchange(exchanges, rounds, row)) return invalid();
+            continue;
+        }
+        if (p.kind === 'credit') {
+            if (credits.has(p.sourceId) || rounds.has(p.sourceId) || exchanges.has(p.sourceId) || operations.has(p.sourceId)
+                || p.parent !== null || !SHARED_DOMAINS.has(p.domain)
+                || !Number.isSafeInteger(p.amount) || p.amount < 0) return invalid();
+            credits.set(p.sourceId, {
+                id: p.sourceId, record: row, domain: p.domain, chatId: p.chatId,
+                anchor: p.anchor, amount: p.amount, meta: p.meta ?? null,
+            });
+            continue;
+        }
+        if (p.kind === 'debit') {
+            if (operations.has(p.sourceId) || rounds.has(p.sourceId) || exchanges.has(p.sourceId) || credits.has(p.sourceId)
+                || p.parent !== null || !SHARED_DOMAINS.has(p.domain)
+                || !Number.isSafeInteger(p.amount) || p.amount >= 0
+                || !Number.isSafeInteger(p.balanceBefore) || p.balanceBefore < -p.amount
+                || typeof p.action !== 'string' || !p.action) return invalid();
+            operations.set(p.sourceId, {
+                id: p.sourceId, record: row, domain: p.domain, chatId: p.chatId,
+                anchor: p.anchor, cost: -p.amount, amount: p.amount,
+                balanceBefore: p.balanceBefore, action: p.action, meta: p.meta ?? null, done: false,
+            });
+            continue;
+        }
+        if (p.kind === 'debit-done') {
+            const op = operations.get(p.sourceId);
+            if (!op || op.done || p.parent !== op.record.id || p.chatId !== op.chatId
+                || !same(p.anchor, op.anchor) || p.amount !== 0) return invalid();
+            op.done = true;
+            continue;
+        }
+        let r = rounds.get(p.sourceId);
+        if (p.kind === 'start') {
+            if (r || exchanges.has(p.sourceId) || credits.has(p.sourceId) || operations.has(p.sourceId) || p.parent !== null || !GAME_IDS.includes(p.game)) return invalid();
+            if (p.game === 'mahjong' && !['chengdu', 'riichi'].includes(p.rules)) return invalid();
+            r = { id: p.sourceId, game: p.game, rules: p.rules, anchor: p.anchor, chatId: p.chatId,
+                hands: [], total: 0, settled: false, award: null, revision: row.id, start: row.id };
+            rounds.set(p.sourceId, r);
+        } else {
+            if (!r || p.parent !== r.revision || r.settled || !same(r.anchor, p.anchor) || r.chatId !== p.chatId) return invalid();
+            if (p.kind === 'award') {
+                const wanted = gameReward(r.game, p.result);
+                if (r.game === 'mahjong' || !object(p.result) || p.approved !== wanted
+                    || !Number.isSafeInteger(p.amount) || p.amount < 0 || p.amount > wanted
+                    || typeof p.limitReason !== 'string') return invalid();
+                r.award = { anchor: r.anchor, amount: p.amount, sourceId: r.id, game: r.game };
+                r.result = p.result; r.limitReason = p.limitReason; r.approved = p.approved;
+                r.total = p.amount; r.settled = true;
+            } else if (p.kind === 'hand') {
+                if (r.game !== 'mahjong' || p.index !== r.hands.length || p.rules !== r.rules
+                    || typeof p.handId !== 'string' || !p.handId || r.hands.some(h => h.handId === p.handId)
+                    || !object(p.raw)) return invalid();
+                try { if (mahjongHandAmount(p) !== p.amount) return invalid(); } catch { return invalid(); }
+                if (r.closing || (r.hands.length && !r.checked)) return invalid();
+                r.hands.push(p); r.total += p.amount;
+                r.checked = false;
+            } else if (p.kind === 'check') {
+                if (r.game !== 'mahjong' || r.closing || r.checked || !r.hands.length
+                    || p.handId !== r.hands.at(-1).handId || !Number.isSafeInteger(p.balance)
+                    || (r.total < 0 && -r.total > p.balance)) return invalid();
+                r.checked = true;
+            } else if (p.kind === 'close') {
+                if (r.game !== 'mahjong' || r.closing || !r.hands.length || p.amount !== r.total
+                    || !['manual', 'insufficient'].includes(p.reason)) return invalid();
+                if (p.reason === 'insufficient' && (!Number.isSafeInteger(p.balance)
+                    || r.total >= 0 || -r.total <= p.balance)) return invalid();
+                r.closing = true;
+                r.closeReason = p.reason;
+            } else if (p.kind === 'settle') {
+                if (r.game !== 'mahjong' || !r.closing || p.amount !== r.total || !r.hands.length) return invalid();
+                r.settled = true;
+            } else return invalid();
+            r.revision = row.id;
+        }
+        if (!Number.isSafeInteger(r.total)) return invalid();
+    }
+    for (const r of rounds.values()) {
+        r.active = (!chatId || r.chatId === chatId) && activePointsAnchor(r.anchor, chat);
+        if (!r.active || !r.settled) continue;
+        balance += r.total;
+        if (r.award?.amount > 0) grants.push(r.award);
+    }
+    for (const credit of credits.values()) {
+        credit.active = (!chatId || credit.chatId === chatId) && activePointsAnchor(credit.anchor, chat);
+        if (!credit.active) continue;
+        balance += credit.amount;
+    }
+    for (const op of operations.values()) {
+        if (!chatId || op.chatId === chatId) balance += op.amount;
+    }
+    for (const exchange of exchanges.values()) {
+        if (!chatId || exchange.chatId === chatId) balance -= exchange.points;
+    }
+    return Number.isSafeInteger(balance) ? { ok: true, balance, rounds, grants, exchanges, credits, operations } : invalid();
+}
+
+__igsDefine(exports, "pointsRecord", () => pointsRecord);
+__igsDefine(exports, "foldPointsRecords", () => foldPointsRecords);
+__igsDefine(exports, "isPointsRecord", () => isPointsRecord);
+});
+__igsRegister("src/scene/points/points-policy.js", function(module, exports, require) {
+const { hash53, isAiMsg } = require("src/stubs/origin.js");
+const POINTS_POLICY_VERSION = 1;
+const POINTS_FLOOR_KEY = 'igs_points_uid';
+const POINTS_WINDOW = 10;
+const GAME_IDS = Object.freeze(['rps', 'whosaid', 'mood', 'memory', 'tiles', 'snake', 'ludo', 'mahjong']);
+const newPointsId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const pointsSwipe = m => Number.isSafeInteger(m?.swipe_id) && m.swipe_id >= 0 ? m.swipe_id : 0;
+function pointsFloorId(message) {
+    if (message?.isLogical === true && typeof message.turnId === 'string' && message.turnId) {
+        return message.turnId;
+    }
+    const ids = [message?.extra?.[POINTS_FLOOR_KEY], ...(Array.isArray(message?.swipe_info)
+        ? message.swipe_info.map(s => s?.extra?.[POINTS_FLOOR_KEY]) : [])].filter(v => v !== undefined && v !== null && v !== '');
+    return ids.length && ids.every(v => typeof v === 'string' && v && v === ids[0]) ? ids[0] : '';
+}
+const pointFloors = chat => (Array.isArray(chat) ? chat : []).flatMap((m, messageId) =>
+    m && isAiMsg(m) && !m.is_system ? [{ messageId, floorId: pointsFloorId(m), swipeId: pointsSwipe(m) }] : []);
+const activePointsAnchor = (anchor, chat) => {
+    const matches = pointFloors(chat).filter(f => f.floorId && f.floorId === anchor?.floorId);
+    return matches.length === 1 && matches[0].swipeId === anchor.swipeId;
+};
+const anchorKey = a => JSON.stringify([a?.floorId || '', a?.swipeId ?? 0]);
+function gameAllowance(chat, grants, anchor, game) {
+    const sameFloor = grants.filter(g => anchorKey(g.anchor) === anchorKey(anchor) && g.amount > 0);
+    if (sameFloor.length >= 2 || sameFloor.some(g => g.game === game)) return 0;
+    return windowAllowance(pointFloors(chat), grants, anchor, 60);
+}
+
+// 检查包含迟到来源的所有连续窗口，而不只检查其之前的十楼。
+function windowAllowance(floors, grants, anchor, cap) {
+    const at = floors.findIndex(f => f.floorId === anchor.floorId && f.swipeId === anchor.swipeId);
+    if (at < 0) return 0;
+    let left = cap;
+    for (let start = Math.max(0, at - POINTS_WINDOW + 1); start <= at; start += 1) {
+        const keys = new Set(floors.slice(start, start + POINTS_WINDOW).map(anchorKey));
+        left = Math.min(left, cap - grants.filter(g => keys.has(anchorKey(g.anchor))).reduce((n, g) => n + g.amount, 0));
+    }
+    return Math.max(0, left);
+}
+function gameReward(game, result = {}) {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return 0;
+    if (game === 'snake') return result.terminal === true && Number.isSafeInteger(result.score) && result.score >= 0
+        ? result.won === true ? 20 : result.score >= 20 ? 15 : result.score >= 10 ? 10 : 0 : 0;
+    if (result.win !== true) return 0;
+    return ({ rps: 2, whosaid: result.first === true ? 3 : 0, mood: result.first === true ? 3 : 0, memory: result.levels === 5 ? 15 : 0,
+        tiles: result.levels === 2 ? 15 : 0, ludo: result.humans === 1 ? 20 : 0 })[game] || 0;
+}
+function mahjongAmount(legs) {
+    if (!Array.isArray(legs) || legs.length !== 3 || legs.some(n => !Number.isSafeInteger(n))) throw new Error('points-mahjong-invalid');
+    return legs.reduce((sum, n) => sum + 10 * Math.max(-20, Math.min(20, n)), 0);
+}
+function mahjongHandAmount({ rules, legs, fan } = {}) {
+    if (rules === 'chengdu') return mahjongAmount(legs);
+    if (rules !== 'riichi' || !Number.isSafeInteger(fan)) throw new Error('points-mahjong-invalid');
+    return 10 * Math.max(-20, Math.min(20, fan));
+}
+const pointsHash = value => hash53(JSON.stringify(value));
+
+__igsDefine(exports, "pointsFloorId", () => pointsFloorId);
+__igsDefine(exports, "gameAllowance", () => gameAllowance);
+__igsDefine(exports, "windowAllowance", () => windowAllowance);
+__igsDefine(exports, "gameReward", () => gameReward);
+__igsDefine(exports, "mahjongAmount", () => mahjongAmount);
+__igsDefine(exports, "mahjongHandAmount", () => mahjongHandAmount);
+__igsDefine(exports, "POINTS_POLICY_VERSION", () => POINTS_POLICY_VERSION);
+__igsDefine(exports, "POINTS_FLOOR_KEY", () => POINTS_FLOOR_KEY);
+__igsDefine(exports, "POINTS_WINDOW", () => POINTS_WINDOW);
+__igsDefine(exports, "GAME_IDS", () => GAME_IDS);
+__igsDefine(exports, "newPointsId", () => newPointsId);
+__igsDefine(exports, "pointsSwipe", () => pointsSwipe);
+__igsDefine(exports, "pointFloors", () => pointFloors);
+__igsDefine(exports, "activePointsAnchor", () => activePointsAnchor);
+__igsDefine(exports, "anchorKey", () => anchorKey);
+__igsDefine(exports, "pointsHash", () => pointsHash);
+});
+__igsRegister("src/scene/points/points-exchange-log.js", function(module, exports, require) {
+const { currencyForPoints, normalizeCurrencyConfig, normalizeCurrencyWrite } = require("src/scene/stats/stat-currency.js");
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function applyPointsExchange(exchanges, rounds, row) {
+    const p = row.payload;
+    if (p.kind === 'exchange') {
+        const config = normalizeCurrencyConfig(p.currency), write = normalizeCurrencyWrite(p.write);
+        const points = -p.amount, amount = currencyForPoints(config, points);
+        if (exchanges.has(p.sourceId) || rounds.has(p.sourceId) || p.parent !== null
+            || !Number.isSafeInteger(points) || points <= 0 || !Number.isSafeInteger(amount) || amount <= 0
+            || !config || !same(config, p.currency) || !write || !same(write, p.write)
+            || write.after - write.before !== amount || !Number.isSafeInteger(p.balanceBefore) || p.balanceBefore < points) return false;
+        exchanges.set(p.sourceId, { id: p.sourceId, record: row, chatId: p.chatId, anchor: p.anchor,
+            points, amount, currency: config, write, done: false });
+        return true;
+    }
+    const exchange = exchanges.get(p.sourceId);
+    if (p.kind !== 'exchange-done' || !exchange || exchange.done || p.parent !== exchange.record.id
+        || p.chatId !== exchange.chatId || !same(p.anchor, exchange.anchor) || p.amount !== 0) return false;
+    exchange.done = true;
+    return true;
+}
+
+__igsDefine(exports, "applyPointsExchange", () => applyPointsExchange);
+});
+__igsRegister("src/scene/stats/stat-currency.js", function(module, exports, require) {
+// 剧情货币：物品表里固定一行（数量即余额）；配置保存在 chat:currency，修改走可恢复意图。
+// 纯函数：只做校验、请求构造与回复解析，不读写宿主。
+const { MONEY_TIERS } = require("src/scene/stats/stat-vocab.js");
+const CURRENCY_NAME_MAX = 6;
+const CURRENCY_INITIAL_FACTOR = 10;
+const CURRENCY_RATE_MIN = 0.01;
+const CURRENCY_RATE_MAX = 100;
+const CURRENCY_CATEGORY = '货币';
+const CURRENCY_DESCRIPTION = '剧情货币';
+const currencyNameKey = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+const NAME_RE = /^[^\s|｜\[\]【】<>]+$/u;
+
+const positiveInt = (value) => (Number.isSafeInteger(value) && value > 0 ? value : null);
+
+// 四档价格：整数、逐档严格递增。
+function normalizeCurrencyTable(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const table = {};
+    let previous = 0;
+    for (const tier of MONEY_TIERS) {
+        const value = positiveInt(Number(raw[tier]));
+        if (!value || value <= previous) return null;
+        table[tier] = value;
+        previous = value;
+    }
+    return Object.freeze(table);
+}
+
+// 聊天级货币配置 { name, table, rate }；不合规返回 null。
+function normalizeCurrencyConfig(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || typeof raw.name !== 'string') return null;
+    const name = String(raw.name ?? '').trim();
+    const key = currencyNameKey(name);
+    if (!key || key === '积分' || [...name].length > CURRENCY_NAME_MAX || !NAME_RE.test(name) || !NAME_RE.test(key)) return null;
+    const table = normalizeCurrencyTable(raw.table);
+    const rate = Number(raw.rate);
+    if (!table || !Number.isFinite(rate) || rate < CURRENCY_RATE_MIN || rate > CURRENCY_RATE_MAX) return null;
+    return Object.freeze({ name, table, rate: Math.round(rate * 100) / 100 });
+}
+
+// 写入意图记录写前与目标数量；重试只接受这两个状态，不覆盖外部改动。
+function normalizeCurrencyWrite(raw) {
+    if (!raw || !Number.isSafeInteger(raw.before) || raw.before < 0 || !Number.isSafeInteger(raw.after) || raw.after < 0) return null;
+    return { before: raw.before, after: raw.after };
+}
+function normalizeCurrencySettlement(raw) {
+    if (!raw || !Number.isSafeInteger(raw.delta) || !Number.isSafeInteger(raw.balance) || raw.balance < 0) return null;
+    const write = raw.write === undefined ? null : normalizeCurrencyWrite(raw.write);
+    if (raw.write !== undefined && !write) return null;
+    return { delta: raw.delta, balance: raw.balance, ...(write && { write }), applied: raw.applied === true };
+}
+
+// seeded 与物品行分开保存：已初始化的缺行代表余额 0。
+function normalizeCurrencyRecord(raw) {
+    const config = normalizeCurrencyConfig(raw);
+    if (!config) return null;
+    const initial = Number(raw.initial);
+    if (!Number.isSafeInteger(initial) || initial < 0) return null;
+    const seed = raw.seed === undefined ? null : normalizeCurrencyWrite(raw.seed);
+    if (raw.seed !== undefined && (!seed || seed.after - seed.before !== initial)) return null;
+    return Object.freeze({ ...config, initial, seeded: raw.seeded === true, ...(seed && { seed }) });
+}
+const currencyRecordValue = (record) => ({
+    name: record.name, table: { ...record.table }, rate: record.rate, initial: record.initial, seeded: record.seeded,
+    ...(record.seed && { seed: { ...record.seed } }),
+});
+function currencyBalanceOf(snapshot, name) {
+    if (snapshot?.ok !== true || !Array.isArray(snapshot.inventory?.items)) return { ok: false, reason: snapshot?.reason || 'inventory-table-read-failed' };
+    const key = currencyNameKey(name);
+    const issue = (snapshot.diagnostics || []).find((entry) => currencyNameKey(entry.name) === key);
+    if (issue) return { ok: false, reason: issue.code || 'stats-currency-balance-invalid' };
+    const item = snapshot.inventory.items.find((row) => currencyNameKey(row.name) === key && !row.lost);
+    const balance = item ? item.quantity : 0;
+    return Number.isSafeInteger(balance) && balance >= 0 ? { ok: true, balance, exists: Boolean(item) } : { ok: false, reason: 'stats-currency-balance-invalid' };
+}
+
+// 积分兑换：points 积分换多少货币（向下取整，至少要换得 1 单位）。
+function currencyForPoints(config, points) {
+    const n = Number(points);
+    if (!config || !Number.isSafeInteger(n) || n <= 0) return 0;
+    return Math.floor(n * config.rate + 1e-9);
+}
+
+// 开局判定请求：剧情资料 + 世界观 → 货币名、初始金额、四档价格、兑换比例。
+function buildCurrencyRequest({ protagonist = '主角', worldview = '', story = '', people = [] } = {}, { prompt = '' } = {}) {
+    const lines = [`主角：${protagonist}`];
+    if (worldview) lines.push(`世界观：${worldview}`);
+    if (story) lines.push(`剧情：${String(story)}`);
+    const intro = (Array.isArray(people) ? people : []).filter((p) => p && p.name).slice(0, 6).map((p) => `- ${p.name}：${String(p.summary || '')}`);
+    if (intro.length) lines.push(`角色资料：\n${intro.join('\n')}`);
+    return { system: prompt || DEFAULT_CURRENCY_PROMPT, user: lines.join('\n') };
+}
+const DEFAULT_CURRENCY_PROMPT = [
+    '你为一段角色扮演判定剧情里使用的货币。只输出一个 JSON 对象，不要解释。',
+    '字段：name（货币名，1–6 字，如 铜钱、金币、信用点，不可使用「积分」）；initial（主角开局持有的数量，整数）；',
+    'prices（对象，键为 少量、普通、昂贵、巨额，值为该档花费在这种货币下的整数价格，逐档递增）；',
+    'rate（游戏积分兑换这种货币的比例：1 积分可换多少单位货币，0.01–100，按世界观物价判断）。',
+    '依据主角身份与世界观给出合理的开局家底：开局数量不超过「巨额」价格的 10 倍。',
+].join('\n');
+
+// 解析判定回复；返回 { ok, config, initial } 或 { ok:false, reason }。
+function parseCurrencyReply(text) {
+    const raw = String(text || '');
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start < 0 || end <= start) return { ok: false, reason: raw.trim() ? 'stats-currency-not-json' : 'stats-currency-reply-empty' };
+    let data;
+    try { data = JSON.parse(raw.slice(start, end + 1)); } catch { return { ok: false, reason: 'stats-currency-not-json' }; }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, reason: 'stats-currency-config-invalid' };
+    const config = normalizeCurrencyConfig({ name: data.name, table: data.prices, rate: data.rate });
+    if (!config) return { ok: false, reason: 'stats-currency-config-invalid' };
+    const initial = Number(data.initial);
+    if (!Number.isSafeInteger(initial) || initial < 0 || initial > config.table.巨额 * CURRENCY_INITIAL_FACTOR) return { ok: false, reason: 'stats-currency-initial-invalid' };
+    return { ok: true, config, initial };
+}
+const REQUEST_REASONS = new Set(['request-stale', 'request-timeout', 'stats-no-model', 'invalid-llm-messages',
+    'ordered-messages-unsupported', 'secondary-llm-http-failed', 'secondary-llm-transport-failed', 'secondary-llm-backend-unreachable']);
+function currencyRequestFailure(error) {
+    const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : null;
+    return { ok: false, stage: 'request', reason: REQUEST_REASONS.has(error?.reason) ? error.reason : 'stats-currency-request-failed',
+        ...(status && { status }) };
+}
+
+const CURRENCY_STAGES = Object.freeze({ request: '请求', parse: '解析', seed: '初始化', recover: '恢复', read: '余额读取', edit: '修改' });
+const CURRENCY_FAILURES = Object.freeze({
+    'stats-no-model': '辅助模型不可用',
+    'stats-currency-request-failed': '请求失败，发送状态未知',
+    'stats-hero-init-request-failed': '请求失败，发送状态未知',
+    'secondary-llm-http-failed': '接口拒绝或服务端错误',
+    'secondary-llm-transport-failed': '传输失败，发送状态未知',
+    'secondary-llm-backend-unreachable': '酒馆后端未能连接上游',
+    'request-timeout': '请求已结束但未收到成功回执，上游可能仍在执行',
+    'invalid-llm-messages': '请求消息格式无效',
+    'ordered-messages-unsupported': '当前宿主不支持请求消息顺序',
+    'stats-currency-reply-empty': '回复为空',
+    'stats-hero-init-reply-empty': '回复为空',
+    'stats-currency-not-json': '回复不是有效 JSON',
+    'stats-hero-init-not-json': '回复不是有效 JSON',
+    'stats-hero-init-attributes-invalid': '主角六维不完整或超出合法范围',
+    'stats-hero-init-intent-invalid': '本地主角初始化待恢复记录不合法',
+    'stats-hero-init-intent-read-failed': '本地主角初始化待恢复记录读取失败',
+    'stats-hero-init-intent-save-failed': '本地主角初始化待恢复记录保存未确认',
+    'stats-currency-config-invalid': '货币名称、四档金额或兑换比例不合法',
+    'stats-currency-initial-invalid': '初始金额不合法',
+    'points-wallet-unavailable': '共享积分钱包暂不可读',
+    'inventory-table-read-failed': '物品表读取失败',
+    'inventory-table-ambiguous': '物品表不唯一',
+    'inventory-quantity-invalid': '物品数量不合法',
+    'inventory-quantity-conflict': '余额已变化，未覆盖外部修改',
+    'inventory-write-unverified': '物品写入尚未确认',
+    'stats-currency-edit-pending': '原货币修改尚未完成，请恢复原操作',
+    'stats-currency-edit-stale': '聊天或货币配置已变化，请重新打开表单',
+    'stats-currency-edit-conflict': '货币配置与原意图不一致，未覆盖现有数据',
+    'stats-currency-edit-log-conflict': '货币修改记录残缺或不一致，已停止后续写入',
+    'stats-currency-edit-invalid': '货币修改意图不合法',
+    'stats-currency-edit-intent-invalid': '本地待提交意图不合法',
+    'stats-currency-edit-intent-read-failed': '本地待提交意图读取失败',
+    'stats-currency-edit-intent-save-failed': '本地待提交意图保存未确认',
+    'inventory-rename-target-occupied': '目标名称已被物品占用',
+    'inventory-rename-conflict': '原物品行已变化，未覆盖外部修改',
+});
+function describeCurrencyFailure({ stage = 'recover', reason = '', status, done = false } = {}) {
+    const code = /^[a-z][a-z0-9-]{0,79}$/.test(reason) ? reason : 'stats-currency-failed';
+    const detail = CURRENCY_FAILURES[code] || code;
+    const http = Number.isInteger(status) && status >= 400 && status <= 599 ? `（HTTP ${status}）` : '';
+    if (done) return `兑换已完成，余额暂不可确认：${detail}${http}。可重试读取，请勿再次提交兑换`;
+    return `剧情货币${CURRENCY_STAGES[stage] || '处理'}失败：${detail}${http}。可手动重试`;
+}
+__igsDefine(exports, "normalizeCurrencyTable", () => normalizeCurrencyTable);
+__igsDefine(exports, "normalizeCurrencyConfig", () => normalizeCurrencyConfig);
+__igsDefine(exports, "normalizeCurrencyWrite", () => normalizeCurrencyWrite);
+__igsDefine(exports, "normalizeCurrencySettlement", () => normalizeCurrencySettlement);
+__igsDefine(exports, "normalizeCurrencyRecord", () => normalizeCurrencyRecord);
+__igsDefine(exports, "currencyBalanceOf", () => currencyBalanceOf);
+__igsDefine(exports, "currencyForPoints", () => currencyForPoints);
+__igsDefine(exports, "buildCurrencyRequest", () => buildCurrencyRequest);
+__igsDefine(exports, "parseCurrencyReply", () => parseCurrencyReply);
+__igsDefine(exports, "currencyRequestFailure", () => currencyRequestFailure);
+__igsDefine(exports, "describeCurrencyFailure", () => describeCurrencyFailure);
+__igsDefine(exports, "CURRENCY_NAME_MAX", () => CURRENCY_NAME_MAX);
+__igsDefine(exports, "CURRENCY_INITIAL_FACTOR", () => CURRENCY_INITIAL_FACTOR);
+__igsDefine(exports, "CURRENCY_RATE_MIN", () => CURRENCY_RATE_MIN);
+__igsDefine(exports, "CURRENCY_RATE_MAX", () => CURRENCY_RATE_MAX);
+__igsDefine(exports, "CURRENCY_CATEGORY", () => CURRENCY_CATEGORY);
+__igsDefine(exports, "CURRENCY_DESCRIPTION", () => CURRENCY_DESCRIPTION);
+__igsDefine(exports, "currencyNameKey", () => currencyNameKey);
+__igsDefine(exports, "currencyRecordValue", () => currencyRecordValue);
+__igsDefine(exports, "DEFAULT_CURRENCY_PROMPT", () => DEFAULT_CURRENCY_PROMPT);
+});
 __igsRegister("src/survival/sprite/cache.js", function(module, exports, require) {
 // 拼装立绘合成缓存（计划第 14 节）：
 // IndexedDB 库名 surv-sprite-cache；缓存键严格包含 kitVersion，套件升级版本后旧缓存自动失效。
@@ -136667,451 +144340,6 @@ function cardArchetypeOf(card, origins = {}) {
 
 __igsDefine(exports, "cardArchetypeOf", () => cardArchetypeOf);
 });
-__igsRegister("src/combat/challenge-cards.js", function(module, exports, require) {
-// 日常挑战卡组：领域与技能值 → 20 张牌与卡牌目录；各领域拥有专属模板池与程序缝合副效果，支持专精技能加减值与准备期世界观命名。
-const { BASIC_CARDS, BASIC_DEFEND_ID, BASIC_STRIKE_ID, COMBAT_RULES } = require("src/combat/rules.js");
-const { CARD_TEMPLATES, solveCardTemplate } = require("src/combat/card-templates.js");
-const { normalizeCard } = require("src/combat/schema.js");
-const { hash32, nextRandom } = require("src/combat/random.js");
-const CHALLENGE_RARITIES = Object.freeze(['common', 'uncommon', 'rare', 'epic']);
-const CHALLENGE_GENERAL_DOMAIN = '通用';
-
-// 专精技能值 → 实时卡牌倍率（以 50 分为 1.00× 基准：0 分 0.70×，100 分 1.50×）。
-const DOMAIN_SCALING_BASE = 50;
-const DOMAIN_SCALING_MIN = 0.7;
-const DOMAIN_SCALING_MAX = 1.5;
-function domainSkillMultiplier(skillValue) {
-    const raw = Number(skillValue);
-    const v = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : DOMAIN_SCALING_BASE;
-    const mult = v >= DOMAIN_SCALING_BASE
-        ? 1 + (v - DOMAIN_SCALING_BASE) * 0.01
-        : 1 - (DOMAIN_SCALING_BASE - v) * 0.006;
-    return Math.round(Math.min(DOMAIN_SCALING_MAX, Math.max(DOMAIN_SCALING_MIN, mult)) * 100) / 100;
-}
-function createDomainScaling(domain, skillValue) {
-    const key = normalizeChallengeDomain(domain);
-    const raw = Number(skillValue);
-    const clamped = Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : DOMAIN_SCALING_BASE;
-    return { domain: key, skillValue: clamped, multiplier: domainSkillMultiplier(clamped) };
-}
-function validDomainScaling(value) {
-    return Boolean(
-        value && typeof value === 'object' && !Array.isArray(value)
-        && typeof value.domain === 'string' && value.domain.trim().length > 0 && [...value.domain.trim()].length <= 20
-        && Number.isInteger(value.skillValue) && value.skillValue >= 0 && value.skillValue <= 100
-        && typeof value.multiplier === 'number' && Number.isFinite(value.multiplier)
-        && value.multiplier >= DOMAIN_SCALING_MIN && value.multiplier <= DOMAIN_SCALING_MAX,
-    );
-}
-
-// 技能值 → 稀有度档位序号：0–29 / 30–59 / 60–79 / 80 以上。
-function challengeTierIndex(skillValue) {
-    const value = Number(skillValue);
-    if (!(value >= 30)) return 0;
-    if (value < 60) return 1;
-    return value < 80 ? 2 : 3;
-}
-
-// 五个领域牌位：张数、费用、各档模板键（初始牌组压低泛滥回血，留出战利品与升级的成长空间）。
-const SLOTS = Object.freeze({
-    push: Object.freeze({ copies: 3, cost: 1, ladder: Object.freeze(['strike', 'quick', 'bash']) }),
-    hold: Object.freeze({ copies: 3, cost: 1, ladder: Object.freeze(['guard', 'brace', 'brace']) }),
-    combo: Object.freeze({ copies: 2, cost: 2, ladder: Object.freeze(['twin', 'cripple', 'venom']) }),
-    tempo: Object.freeze({ copies: 1, cost: 1, ladder: Object.freeze(['prepare', 'brace', 'surge']) }),
-    ace: Object.freeze({ copies: 1, cost: 2, ladder: Object.freeze(['bash', 'rend', 'shatter']) }),
-});
-
-const names = (push, hold, combo, tempo, ace, ladders = {}) => Object.freeze({ push, hold, combo, tempo, ace, ladders: Object.freeze(ladders) });
-const DOMAIN_CARDS = Object.freeze({
-    烹饪: names('拿手菜', '掌控火候', '精心装盘', '备料', '招牌秘方', { push: ['strike', 'bash', 'bash'], combo: ['bash', 'bash', 'cripple'] }),
-    话术: names('据理力争', '以退为进', '层层递进', '理清脉络', '一语中的', { hold: ['guard', 'brace', 'brace'], ace: ['rend', 'rend', 'shatter'] }),
-    学习: names('融会贯通', '稳扎稳打', '一气呵成', '灵感闪现', '举一反三', { combo: ['twin', 'twin', 'flurry'], tempo: ['prepare', 'quick', 'quick'] }),
-    应变: names('随机应变', '见招拆招', '连环对策', '急中生智', '绝处逢生'),
-    魅力: names('真诚相待', '温柔以对', '软硬兼施', '恰到好处', '打动人心'),
-    照顾: names('悉心安排', '耐心守候', '体贴入微', '细致周到', '无微不至', { hold: ['guard', 'brace', 'mend'] }),
-    艺术: names('灵感挥洒', '沉心打磨', '笔走龙蛇', '即兴发挥', '神来之笔'),
-    运动: names('全力以赴', '保持节奏', '一鼓作气', '调匀气息', '突破极限'),
-    家务: names('手脚麻利', '有条不紊', '干净利落', '随手收拾', '焕然一新'),
-    [CHALLENGE_GENERAL_DOMAIN]: names('全力应对', '沉着应对', '连番应对', '抓紧时机', '孤注一掷'),
-});
-
-// 各领域专属卡牌模板池：对应领域卡组与战利品只会从本领域池子里抽取与缝合，不跨领域串牌。
-const DOMAIN_CARD_POOLS = Object.freeze({
-    烹饪: Object.freeze(['strike', 'bash', 'mend', 'brace', 'rend', 'cripple', 'might', 'regrow', 'prepare', 'surge', 'plating', 'rampage']),
-    话术: Object.freeze(['quick', 'cripple', 'rend', 'shatter', 'expose', 'trip', 'brace', 'prepare', 'execute', 'counter', 'echo', 'wail']),
-    学习: Object.freeze(['quick', 'twin', 'flurry', 'prepare', 'brace', 'quicken', 'sift', 'cull', 'finisher', 'echo', 'opener', 'surge']),
-    应变: Object.freeze(['quick', 'bash', 'brace', 'opener', 'counter', 'sift', 'purge', 'quicken', 'encore', 'frenzy', 'desperate', 'surge']),
-    魅力: Object.freeze(['cripple', 'trip', 'expose', 'mend', 'brace', 'rally', 'might', 'agility', 'rhythm', 'prepare', 'surge', 'echo']),
-    照顾: Object.freeze(['guard', 'mend', 'brace', 'rally', 'regrow', 'plating', 'bulwark', 'counter', 'agility', 'prepare', 'spikes', 'bash']),
-    艺术: Object.freeze(['twin', 'flurry', 'bash', 'shatter', 'rampage', 'momentum', 'finisher', 'encore', 'rhythm', 'might', 'prepare', 'surge']),
-    运动: Object.freeze(['strike', 'twin', 'flurry', 'bash', 'quick', 'momentum', 'finisher', 'frenzy', 'agility', 'opener', 'desperate', 'mend']),
-    家务: Object.freeze(['guard', 'brace', 'bash', 'prepare', 'sift', 'purge', 'cull', 'plating', 'agility', 'mend', 'quicken', 'surge']),
-    [CHALLENGE_GENERAL_DOMAIN]: Object.freeze(['strike', 'guard', 'bash', 'quick', 'brace', 'mend', 'twin', 'cripple', 'rend', 'prepare', 'surge', 'shatter']),
-});
-
-// 各领域专属缝合副效果：稀有/史诗档由程序按预算缝合到主模板上，经 normalizeCard 校验兜底。
-const DOMAIN_STITCH_RIDERS = Object.freeze({
-    烹饪: Object.freeze([
-        Object.freeze({ op: 'heal', amount: 2, target: 'self' }),
-        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
-        Object.freeze({ op: 'status', status: 'strength', stacks: 1, target: 'self' }),
-    ]),
-    话术: Object.freeze([
-        Object.freeze({ op: 'status', status: 'weak', stacks: 1, target: 'enemy' }),
-        Object.freeze({ op: 'status', status: 'vulnerable', stacks: 1, target: 'enemy' }),
-        Object.freeze({ op: 'draw', amount: 1 }),
-    ]),
-    学习: Object.freeze([
-        Object.freeze({ op: 'draw', amount: 1 }),
-        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
-        Object.freeze({ op: 'energy', amount: 1 }),
-    ]),
-    应变: Object.freeze([
-        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
-        Object.freeze({ op: 'draw', amount: 1 }),
-        Object.freeze({ op: 'status', status: 'weak', stacks: 1, target: 'enemy' }),
-    ]),
-    魅力: Object.freeze([
-        Object.freeze({ op: 'status', status: 'weak', stacks: 1, target: 'enemy' }),
-        Object.freeze({ op: 'heal', amount: 2, target: 'self' }),
-        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
-    ]),
-    照顾: Object.freeze([
-        Object.freeze({ op: 'heal', amount: 3, target: 'self' }),
-        Object.freeze({ op: 'block', amount: 4, target: 'self' }),
-        Object.freeze({ op: 'status', status: 'regen', stacks: 1, target: 'self' }),
-    ]),
-    艺术: Object.freeze([
-        Object.freeze({ op: 'draw', amount: 1 }),
-        Object.freeze({ op: 'damage', amount: 2, hits: 1, target: 'enemy' }),
-        Object.freeze({ op: 'status', status: 'strength', stacks: 1, target: 'self' }),
-    ]),
-    运动: Object.freeze([
-        Object.freeze({ op: 'damage', amount: 3, hits: 1, target: 'enemy' }),
-        Object.freeze({ op: 'draw', amount: 1 }),
-        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
-    ]),
-    家务: Object.freeze([
-        Object.freeze({ op: 'block', amount: 4, target: 'self' }),
-        Object.freeze({ op: 'draw', amount: 1 }),
-        Object.freeze({ op: 'heal', amount: 2, target: 'self' }),
-    ]),
-    [CHALLENGE_GENERAL_DOMAIN]: Object.freeze([
-        Object.freeze({ op: 'block', amount: 3, target: 'self' }),
-        Object.freeze({ op: 'draw', amount: 1 }),
-        Object.freeze({ op: 'damage', amount: 2, hits: 1, target: 'enemy' }),
-    ]),
-});
-const DOMAIN_CARD_KEYS = Object.freeze(Object.fromEntries(Object.entries(DOMAIN_CARD_POOLS).map(([domain, pool]) => [
-    domain,
-    Object.freeze([...new Set([
-        ...pool,
-        ...Object.keys(SLOTS).flatMap((slot) => DOMAIN_CARDS[domain]?.ladders?.[slot] || SLOTS[slot].ladder),
-    ])]),
-])));
-
-// 与领域无关的生活牌，所有人都有（避免初始自带过多无代价回血，保留防守/过牌节奏）。
-const LIFE_CARDS = Object.freeze([
-    Object.freeze({ id: 'ch-life-1', name: '深呼吸', key: 'guard', cost: 1 }),
-    Object.freeze({ id: 'ch-life-2', name: '暂作休息', key: 'brace', cost: 1 }),
-    Object.freeze({ id: 'ch-life-3', name: '温习要点', key: 'prepare', cost: 1 }),
-    Object.freeze({ id: 'ch-life-4', name: '整理思路', key: 'quick', cost: 1 }),
-]);
-const CHALLENGE_DOMAIN_KEYS = Object.freeze(Object.keys(DOMAIN_CARDS));
-const normalizeChallengeDomain = (domain) => (Object.hasOwn(DOMAIN_CARDS, domain) && domain !== CHALLENGE_GENERAL_DOMAIN ? domain : CHALLENGE_GENERAL_DOMAIN);
-const domainKeyOf = normalizeChallengeDomain;
-
-const cloneJson = (value) => JSON.parse(JSON.stringify(value));
-
-function rngOf(seed) {
-    let state = hash32(seed);
-    return () => {
-        const next = nextRandom(state);
-        state = next.state;
-        return next.value;
-    };
-}
-
-const EFFECT_STATUS_CN = Object.freeze({
-    weak: '虚弱', vulnerable: '易伤', poison: '中毒', frail: '脆弱',
-    strength: '攻击力', dexterity: '防御力', thorns: '荆棘', regen: '再生',
-});
-const RARITY_CN = Object.freeze({ basic: '基础', common: '普通', uncommon: '罕见', rare: '稀有', epic: '史诗' });
-const TYPE_CN = Object.freeze({ attack: '攻击', skill: '技能', power: '能力' });
-
-function describeSimpleEffect(effect) {
-    if (!effect || typeof effect !== 'object') return '';
-    switch (effect.op) {
-        case 'damage': return effect.hits > 1 ? `造成${effect.amount}×${effect.hits}点伤害` : `造成${effect.amount}点伤害`;
-        case 'block': return `获得${effect.amount}点格挡`;
-        case 'heal': return `回复${effect.amount}点意志`;
-        case 'draw': return `抽${effect.amount}张牌`;
-        case 'energy': return `获得${effect.amount}点精力`;
-        case 'status':
-        case 'apply-status': {
-            const label = EFFECT_STATUS_CN[effect.status] || effect.status;
-            return effect.target === 'self' ? `自身获得${effect.stacks}层${label}` : `施加${effect.stacks}层${label}`;
-        }
-        case 'exhaust-self': return '消耗';
-        case 'grow': return `每次打出伤害+${effect.amount}`;
-        case 'repeat-last': return '重复上一张牌效果';
-        case 'replay-next': return '下一张攻击牌多结算1次';
-        case 'cost-mod': return '降低手牌费用';
-        case 'discard': return `弃${effect.amount}张牌`;
-        case 'discard-hand': return '重抽全部手牌';
-        case 'each-turn': return `每回合${(effect.then || []).map(describeSimpleEffect).filter(Boolean).join('、')}`;
-        case 'buff': return `数回合内触发${(effect.then || []).map(describeSimpleEffect).filter(Boolean).join('、')}`;
-        case 'conditional': return `满足条件追加${(effect.then || []).map(describeSimpleEffect).filter(Boolean).join('、')}`;
-        default: return '';
-    }
-}
-
-// 供准备期 LLM 根据实际拼合好的模板起名与写来历的精简说明。
-function describeDailyCardSummary(card) {
-    if (!card || typeof card !== 'object') return '';
-    const head = `${card.cost}费·${RARITY_CN[card.rarity] || card.rarity}·${TYPE_CN[card.type] || card.type}`;
-    const body = (card.effects || []).map(describeSimpleEffect).filter(Boolean).join('，');
-    const flags = [card.innate ? '固有' : '', card.ethereal ? '虚无' : ''].filter(Boolean).join('/');
-    return `${head}${flags ? `(${flags})` : ''}：${body || '应对技巧'}`;
-}
-
-function sameRiderEffect(existing, rider) {
-    if (!existing || !rider) return false;
-    if (existing.op !== rider.op) return false;
-    if (rider.op === 'status' || rider.op === 'apply-status') return existing.status === rider.status;
-    return true;
-}
-
-// 在预算合法的前提下，把本领域的一个轻副效果缝合到主模板上（同时同步升级版），并经 normalizeCard 严格检验。
-function tryStitchRider(card, domainKey, random) {
-    if (!card || !Array.isArray(card.effects) || card.effects.length >= 3 || card.effects.some((e) => e.op === 'exhaust-self')) return card;
-    const riders = DOMAIN_STITCH_RIDERS[domainKey] || DOMAIN_STITCH_RIDERS[CHALLENGE_GENERAL_DOMAIN];
-    if (!riders?.length) return card;
-    const primaryIndex = card.effects.findIndex((e) => (e.op === 'damage' || e.op === 'block') && Number.isFinite(e.amount) && e.amount >= 4);
-    if (primaryIndex < 0) return card;
-    const start = Math.floor((typeof random === 'function' ? random() : 0) * riders.length);
-    for (let step = 0; step < riders.length; step += 1) {
-        const rider = riders[(start + step) % riders.length];
-        if (card.effects.some((e) => sameRiderEffect(e, rider))) continue;
-        for (const trim of [0.85, 0.75, 0.65]) {
-            const candidate = cloneJson(card);
-            const main = candidate.effects[primaryIndex];
-            main.amount = Math.max(1, Math.round(main.amount * trim));
-            candidate.effects.push(cloneJson(rider));
-            if (candidate.upgraded?.effects) {
-                const upMain = candidate.upgraded.effects[primaryIndex];
-                if (upMain && Number.isFinite(upMain.amount)) upMain.amount = Math.max(main.amount, Math.round(upMain.amount * trim));
-                if (!candidate.upgraded.effects.some((e) => sameRiderEffect(e, rider))) {
-                    const upRider = cloneJson(rider);
-                    if (Number.isFinite(upRider.amount) && upRider.op !== 'draw' && upRider.op !== 'energy') upRider.amount += 1;
-                    candidate.upgraded.effects.push(upRider);
-                }
-            }
-            // 移除模板升级来源字段，避免与自定义缝合结构冲突
-            delete candidate.upgradeModel;
-            delete candidate.upgradeReason;
-            delete candidate.sourceModel;
-            const check = normalizeCard({ id: 'ch-stitch-check', name: '缝合牌', ...candidate });
-            if (check.ok) return candidate;
-        }
-    }
-    return card;
-}
-
-// 从指定领域专属池中按费用、稀有度解算并按需程序缝合一张卡牌。
-function stitchChallengeCard({ domain, key, cost = 1, rarity = 'common', random = null, allowStitch = true } = {}) {
-    const domainKey = domainKeyOf(domain);
-    const pool = DOMAIN_CARD_POOLS[domainKey] || DOMAIN_CARD_POOLS[CHALLENGE_GENERAL_DOMAIN];
-    const resolvedKey = key && Object.hasOwn(CARD_TEMPLATES, key) ? key : pool[0];
-    const solved = solveCardTemplate(resolvedKey, cost, rarity);
-    if (!solved) return null;
-    const base = { cost, rarity, ...solved };
-    if (!allowStitch || (rarity !== 'rare' && rarity !== 'epic')) return base;
-    return tryStitchRider(base, domainKey, random);
-}
-
-function buildCard(id, name, key, cost, rarity, { domain, random, allowStitch = false, flavor = '' } = {}) {
-    const solved = allowStitch
-        ? stitchChallengeCard({ domain, key, cost, rarity, random, allowStitch: true })
-        : solveCardTemplate(key, cost, rarity);
-    if (!solved) return null;
-    return { id, name, cost: solved.cost ?? cost, rarity: solved.rarity ?? rarity, ...solved, ...(flavor ? { flavor } : {}) };
-}
-
-// 按领域与随机种子从本领域专属池为 5 个初始牌位挑选不重复模板（保持推/守/连/节/王牌结构）。
-function pickDomainSlotKeys(domainKey, def, ladderAt, seed) {
-    if (!seed) {
-        return Object.fromEntries(Object.keys(SLOTS).map((slot) => [slot, (def.ladders[slot] || SLOTS[slot].ladder)[ladderAt]]));
-    }
-    const pool = DOMAIN_CARD_POOLS[domainKey] || DOMAIN_CARD_POOLS[CHALLENGE_GENERAL_DOMAIN];
-    const random = rngOf(`daily-deck-slots|${domainKey}|${seed}`);
-    const shuffled = [...pool];
-    for (let i = shuffled.length - 1; i > 0; i -= 1) {
-        const j = Math.floor(random() * (i + 1));
-        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-    const used = new Set();
-    const take = (predicate, cost, rarity, fallback) => {
-        const hit = shuffled.find((k) => !used.has(k) && predicate(CARD_TEMPLATES[k]) && solveCardTemplate(k, cost, rarity));
-        if (hit) { used.add(hit); return hit; }
-        used.add(fallback);
-        return fallback;
-    };
-    const r = CHALLENGE_RARITIES[ladderAt];
-    const push = take((t) => t?.type === 'attack', 1, r, (def.ladders.push || SLOTS.push.ladder)[ladderAt]);
-    const hold = take((t) => t?.type === 'skill' || t?.type === 'power', 1, r, (def.ladders.hold || SLOTS.hold.ladder)[ladderAt]);
-    const combo = take((t) => t?.type === 'attack', 2, r, (def.ladders.combo || SLOTS.combo.ladder)[ladderAt]);
-    const tempo = take((t) => t?.type === 'skill' || t?.type === 'power', 1, r, (def.ladders.tempo || SLOTS.tempo.ladder)[ladderAt]);
-    const ace = take((t) => Boolean(t), 2, r, (def.ladders.ace || SLOTS.ace.ladder)[ladderAt]);
-    return { push, hold, combo, tempo, ace };
-}
-
-// 领域之外的相关技能：技能值不低于 RELATED_MIN 时，最多两项各顶替一张领域牌。
-const RELATED_SKILLS = Object.freeze({
-    烹饪: Object.freeze(['应变', '家务', '照顾']),
-    话术: Object.freeze(['魅力', '应变', '学习']),
-    学习: Object.freeze(['话术', '艺术', '应变']),
-    应变: Object.freeze(['运动', '话术', '魅力']),
-    魅力: Object.freeze(['话术', '艺术', '照顾']),
-    照顾: Object.freeze(['家务', '魅力', '应变']),
-    艺术: Object.freeze(['学习', '魅力', '应变']),
-    运动: Object.freeze(['应变', '照顾', '家务']),
-    家务: Object.freeze(['烹饪', '照顾', '应变']),
-    [CHALLENGE_GENERAL_DOMAIN]: Object.freeze([]),
-});
-const RELATED_MIN = 50;
-const RELATED_MAX = 2;
-// 顶替的是领域的第几类牌位：第一项换掉一张进攻牌，第二项换掉一张防守牌，张数不变。
-const RELATED_REPLACES = Object.freeze(['push', 'hold']);
-
-function relatedPicks(key, otherSkills) {
-    const picks = [];
-    for (const name of RELATED_SKILLS[key] || []) {
-        const value = Number(otherSkills?.[name]?.value ?? otherSkills?.[name]);
-        if (Object.hasOwn(DOMAIN_CARDS, name) && value >= RELATED_MIN) picks.push({ name, value });
-    }
-    return picks.sort((a, b) => b.value - a.value).slice(0, RELATED_MAX);
-}
-
-// 给已建好的牌组目录套用 LLM 按世界观起的名称与来历（缺项或非法项保持原名）。
-function applyDailyDeckNaming(built, namedCards) {
-    if (!built?.catalog || !namedCards) return built;
-    const entries = namedCards instanceof Map ? namedCards : new Map(Object.entries(namedCards));
-    if (!entries.size) return built;
-    const catalog = cloneJson(built.catalog);
-    for (const [id, info] of entries) {
-        if (!catalog[id] || Object.hasOwn(BASIC_CARDS, id)) continue;
-        const name = typeof info?.name === 'string' ? info.name.trim() : '';
-        const flavor = typeof (info?.origin ?? info?.flavor) === 'string' ? String(info.origin ?? info.flavor).trim() : '';
-        if (name && [...name].length <= 12) catalog[id].name = name;
-        if (flavor && [...flavor].length <= 60) catalog[id].flavor = flavor;
-    }
-    return { ...built, catalog };
-}
-
-// 领域不在映射表里时走通用牌组；技能值决定稀有度档位，并在提供 seed 时从本领域专属池抽取与缝合模板。
-// otherSkills 为 { 技能名: 值 } 或 { 技能名: { value } }，相关技能高时用其应急牌顶替领域牌，总数仍是 20 张。
-function buildChallengeDeck({ domain, skillValue, otherSkills, seed = '', cardNames = null } = {}) {
-    const key = domainKeyOf(domain);
-    const def = DOMAIN_CARDS[key];
-    const tier = challengeTierIndex(skillValue);
-    const ladderAt = Math.min(tier, 2);
-    const random = seed ? rngOf(`daily-deck-stitch|${key}|${seed}`) : null;
-    const slotKeys = pickDomainSlotKeys(key, def, ladderAt, seed);
-    const catalog = Object.fromEntries(Object.entries(BASIC_CARDS).map(([id, card]) => [id, cloneJson(card)]));
-    const deck = [...Array(COMBAT_RULES.starterDeckShape.basicAttack).fill(BASIC_STRIKE_ID), ...Array(COMBAT_RULES.starterDeckShape.basicDefend).fill(BASIC_DEFEND_ID)];
-    const swaps = relatedPicks(key, otherSkills).map((pick, index) => ({ ...pick, slot: RELATED_REPLACES[index] }));
-    // 初始 20 张卡保持克制的起手稀有度（与专精倍率 domainScaling 避免双重膨胀；高稀有卡由战利品三选一与升级获取）。
-    const starterRarityFor = (slot) => {
-        if (slot === 'ace') return tier >= 3 ? 'rare' : tier >= 1 ? 'uncommon' : 'common';
-        if (slot === 'combo') return tier >= 2 ? 'uncommon' : 'common';
-        return tier >= 3 ? 'uncommon' : 'common';
-    };
-    const domainCardIds = [];
-    for (const [slot, spec] of Object.entries(SLOTS)) {
-        const rarity = starterRarityFor(slot);
-        const card = buildCard(`ch-${slot}`, def[slot], slotKeys[slot], spec.cost, rarity, {
-            domain: key, random, allowStitch: Boolean(seed) && slot === 'ace' && tier >= 2,
-        });
-        const swap = swaps.find((item) => item.slot === slot);
-        catalog[card.id] = card;
-        domainCardIds.push(card.id);
-        deck.push(...Array(spec.copies - (swap ? 1 : 0)).fill(card.id));
-        if (!swap) continue;
-        const other = DOMAIN_CARDS[swap.name];
-        const swapAt = Math.min(challengeTierIndex(swap.value), 2);
-        const swapCard = buildCard(`ch-rel-${slot}`, other.tempo, (other.ladders.tempo || SLOTS.tempo.ladder)[swapAt], SLOTS.tempo.cost, CHALLENGE_RARITIES[swapAt]);
-        catalog[swapCard.id] = swapCard;
-        domainCardIds.push(swapCard.id);
-        deck.push(swapCard.id);
-    }
-    for (const life of LIFE_CARDS) {
-        catalog[life.id] = buildCard(life.id, life.name, life.key, life.cost, 'common');
-        deck.push(life.id);
-    }
-    const built = { domain: key, rarity: CHALLENGE_RARITIES[tier], deck, catalog, related: swaps.map((swap) => swap.name), domainCardIds };
-    return cardNames ? applyDailyDeckNaming(built, cardNames) : built;
-}
-
-// 从账本已固定的领域日常牌组还原开战牌库与目录（保留副本 ID 与升级状态）。
-function buildFixedChallengeDeck(fixedDeck) {
-    const domain = domainKeyOf(fixedDeck?.domain);
-    const catalog = Object.fromEntries(Object.entries(BASIC_CARDS).map(([id, card]) => [id, cloneJson(card)]));
-    const sourceCatalog = fixedDeck?.catalog instanceof Map ? fixedDeck.catalog : new Map(Object.entries(fixedDeck?.catalog || {}));
-    const deck = [];
-    for (const entry of Array.isArray(fixedDeck?.deckEntries) ? fixedDeck.deckEntries : []) {
-        const cardId = typeof entry === 'string' ? entry : entry?.cardId;
-        if (!cardId) continue;
-        if (!catalog[cardId] && sourceCatalog.has(cardId)) catalog[cardId] = cloneJson(sourceCatalog.get(cardId));
-        if (!catalog[cardId]) continue;
-        if (typeof entry === 'string') deck.push(cardId);
-        else deck.push({ cardId, ...(entry.upgraded === true ? { upgraded: true } : {}), ...(entry.copyId ? { copyId: entry.copyId } : {}) });
-    }
-    return { domain, deck, catalog };
-}
-
-// 提取首次完成该领域挑战时要落账固定的 20 张初始牌组快照（不含临时协助者牌与内置基础牌定义）。
-function initialDailyDeckSnapshot(built) {
-    if (!built || !Array.isArray(built.deck) || !built.deck.length) return null;
-    const deck = built.deck.map((item) => (typeof item === 'string' ? item : item?.cardId)).filter(Boolean);
-    const seen = new Set();
-    const cards = [];
-    for (const id of deck) {
-        if (seen.has(id) || Object.hasOwn(BASIC_CARDS, id)) continue;
-        const def = built.catalog?.[id];
-        if (!def) continue;
-        seen.add(id);
-        cards.push(cloneJson(def));
-    }
-    return { domain: domainKeyOf(built.domain), deck, cards };
-}
-
-__igsDefine(exports, "domainSkillMultiplier", () => domainSkillMultiplier);
-__igsDefine(exports, "createDomainScaling", () => createDomainScaling);
-__igsDefine(exports, "validDomainScaling", () => validDomainScaling);
-__igsDefine(exports, "challengeTierIndex", () => challengeTierIndex);
-__igsDefine(exports, "describeDailyCardSummary", () => describeDailyCardSummary);
-__igsDefine(exports, "stitchChallengeCard", () => stitchChallengeCard);
-__igsDefine(exports, "applyDailyDeckNaming", () => applyDailyDeckNaming);
-__igsDefine(exports, "buildChallengeDeck", () => buildChallengeDeck);
-__igsDefine(exports, "buildFixedChallengeDeck", () => buildFixedChallengeDeck);
-__igsDefine(exports, "initialDailyDeckSnapshot", () => initialDailyDeckSnapshot);
-__igsDefine(exports, "CHALLENGE_RARITIES", () => CHALLENGE_RARITIES);
-__igsDefine(exports, "CHALLENGE_GENERAL_DOMAIN", () => CHALLENGE_GENERAL_DOMAIN);
-__igsDefine(exports, "DOMAIN_SCALING_BASE", () => DOMAIN_SCALING_BASE);
-__igsDefine(exports, "DOMAIN_SCALING_MIN", () => DOMAIN_SCALING_MIN);
-__igsDefine(exports, "DOMAIN_SCALING_MAX", () => DOMAIN_SCALING_MAX);
-__igsDefine(exports, "DOMAIN_CARDS", () => DOMAIN_CARDS);
-__igsDefine(exports, "DOMAIN_CARD_POOLS", () => DOMAIN_CARD_POOLS);
-__igsDefine(exports, "DOMAIN_STITCH_RIDERS", () => DOMAIN_STITCH_RIDERS);
-__igsDefine(exports, "DOMAIN_CARD_KEYS", () => DOMAIN_CARD_KEYS);
-__igsDefine(exports, "LIFE_CARDS", () => LIFE_CARDS);
-__igsDefine(exports, "CHALLENGE_DOMAIN_KEYS", () => CHALLENGE_DOMAIN_KEYS);
-__igsDefine(exports, "normalizeChallengeDomain", () => normalizeChallengeDomain);
-__igsDefine(exports, "RELATED_SKILLS", () => RELATED_SKILLS);
-__igsDefine(exports, "RELATED_MIN", () => RELATED_MIN);
-__igsDefine(exports, "RELATED_MAX", () => RELATED_MAX);
-});
 __igsRegister("src/combat/intent-kinds.js", function(module, exports, require) {
 // 意图类别只读当前技能与状态，不参与选招、结算或随机数。
 const { statusDef } = require("src/combat/mechanics/registry.js");
@@ -141836,6 +149064,8 @@ function createSurvivalIgsHud({
     survivalBgCache = null,
     resolveActiveEventStageOverlay = null,
     onOpenCampMain = null,
+    onOpenHeroBag = null,
+    getHeroPoints = null,
     onEnterFullscreen = null,
     onCloseReader = null,
     onRecoverZeroLayer = null,
@@ -142108,6 +149338,15 @@ function createSurvivalIgsHud({
         }
         if (unlocked) {
             buttons.push(`<button type="button" class="igs-st-btn" data-primary="1" data-sh-action="go-camp" title="返回据点主界面">据点</button>`);
+        }
+        if (typeof onOpenHeroBag === 'function') {
+            let ptsNum = null;
+            try {
+                const rawPts = typeof getHeroPoints === 'function' ? getHeroPoints() : null;
+                if (Number.isFinite(Number(rawPts))) ptsNum = Math.max(0, Math.floor(Number(rawPts)));
+            } catch { ptsNum = null; }
+            const ptsSuffix = ptsNum !== null ? ` · ${ptsNum}分` : '';
+            buttons.push(`<button type="button" class="igs-st-btn" data-sh-action="open-hero-bag" title="查看主角随身背包、统一战备袋与战斗积分">🎒 背包${ptsSuffix}</button>`);
         }
         if (embedded) {
             buttons.push(`<button type="button" class="igs-st-btn" data-sh-action="enter-fullscreen" title="切换至全屏 IGS">全屏</button>`);
@@ -142521,6 +149760,10 @@ function createSurvivalIgsHud({
 
         if (action === 'enter-fullscreen') {
             if (typeof onEnterFullscreen === 'function') await onEnterFullscreen();
+            return;
+        }
+        if (action === 'open-hero-bag') {
+            if (typeof onOpenHeroBag === 'function') await onOpenHeroBag();
             return;
         }
         if (action === 'dismiss-combat-prompt') {
@@ -143458,6 +150701,8 @@ function createSurvivalCombatHost({
         battleBuff = null,
         tacticalBag = null,
         tacticalPackage = null,
+        combatBridge = null,
+        highDanger = false,
         threatId = null,
         incidentId = null,
         cornerstones = [],
@@ -143514,6 +150759,8 @@ function createSurvivalCombatHost({
             battleBuff,
             tacticalBag,
             tacticalPackage,
+            combatBridge,
+            highDanger,
             cornerstones,
             protagonist,
             heroLedgerView,
@@ -158320,52 +165567,6 @@ __igsDefine(exports, "skillHasUses", () => skillHasUses);
 __igsDefine(exports, "scriptNodeSkills", () => scriptNodeSkills);
 __igsDefine(exports, "isScriptOpener", () => isScriptOpener);
 });
-__igsRegister("src/combat/power-state.js", function(module, exports, require) {
-// 持续能力的展示来源；不参与强度与触发判定。
-function powerName(state, unitId, id) {
-    const unit = state.units?.[unitId];
-    return state.catalog?.[unitId]?.[id]?.name
-        || unit?.skills?.find(item => item.id === id)?.name
-        || unit?.passives?.find(item => item.id === id)?.name || id;
-}
-function powerCardSource(state, source) {
-    if (!source || !['card', 'power', 'buff'].includes(source.kind)) return null;
-    return state.catalog?.[source.unitId]?.[source.id]?.type === 'power'
-        ? { ownerId: source.unitId, cardId: source.id } : null;
-}
-function updatePowerStatuses(unit, status, previous, stacks, source) {
-    const stored = unit.res?.powerStatuses?.[status];
-    if (!stored && !(source && stacks > previous)) return;
-    const groups = stored ? stored.map(group => ({ ...group })) : previous > 0 ? [{ stacks: previous }] : [];
-    let delta = stacks - previous;
-    if (delta > 0 && source === undefined && groups.length) {
-        const originals = groups.slice();
-        for (let index = 0; delta > 0; index += 1) {
-            const group = originals[index % originals.length];
-            const amount = Math.min(delta, group.stacks);
-            groups.push({ ...group, stacks: amount });
-            delta -= amount;
-        }
-    } else if (delta > 0) groups.push({ stacks: delta, ...(source || {}) });
-    while (delta < 0 && groups.length) {
-        const group = groups.at(-1);
-        const removed = Math.min(group.stacks, -delta);
-        group.stacks -= removed;
-        delta += removed;
-        if (!group.stacks) groups.pop();
-    }
-    unit.res ||= {};
-    unit.res.powerStatuses ||= {};
-    if (groups.some(group => group.cardId)) unit.res.powerStatuses[status] = groups;
-    else delete unit.res.powerStatuses[status];
-    if (!Object.keys(unit.res.powerStatuses).length) delete unit.res.powerStatuses;
-    if (!Object.keys(unit.res).length) delete unit.res;
-}
-
-__igsDefine(exports, "powerName", () => powerName);
-__igsDefine(exports, "powerCardSource", () => powerCardSource);
-__igsDefine(exports, "updatePowerStatuses", () => updatePowerStatuses);
-});
 __igsRegister("src/combat/feats.js", function(module, exports, require) {
 // 战斗成就：根据事件日志判定「荣誉击杀」与「过量击杀」。纯函数。
 
@@ -158412,454 +165613,6 @@ function combatFeats(events, summary) {
 
 __igsDefine(exports, "combatFeats", () => combatFeats);
 __igsDefine(exports, "COMBAT_OVERKILL_HITS", () => COMBAT_OVERKILL_HITS);
-});
-__igsRegister("src/combat/report.js", function(module, exports, require) {
-// 战斗战报：把战斗事件流压成按回合的文字摘要，写进 <igs-combat-report> 块，并给战利品/经验打标记。
-// 纯函数。文案与阈值原样来自 v0.39.0。
-const { COMBAT_RULES, TOKEN_CARDS, combatExpReward } = require("src/combat/rules.js");
-const { hashString } = require("src/combat/random.js");
-const { weakShare } = require("src/combat/points.js");
-const { COMBAT_AWAKEN_TYPES } = require("src/scene/combat-directives.js");
-const { mechanicReporters, statusDef, statusLabel } = require("src/combat/mechanics/registry.js");
-const { INSCRIPTION_LABELS } = require("src/combat/mechanics/inscription.js");
-const { IMPLANT_CARDS, cardsAddedOf, cardsLostOf, goldLostOf } = require("src/combat/mechanics/foe-heist.js");
-const { CURSE_LABELS } = require("src/combat/mechanics/foe-curse.js");
-const { powerName } = require("src/combat/power-state.js");
-const REPORT_RESULT = Object.freeze({ victory: 'win', defeat: 'lose', escape: 'escape' });
-// detail 档位 -> 每回合最多写几条出手。
-const REPORT_DETAIL = Object.freeze({ brief: 2, normal: 4 });
-// 回合数超过此值时，只保留首尾各 3 回合，中间合并成一句。
-const FOLD_TURN_LIMIT = 8;
-
-const STATUS_NAMES = Object.freeze({
-    vulnerable: '易伤', weak: '虚弱', strength: '攻击力', dexterity: '防御力', poison: '中毒', regen: '再生', thorns: '荆棘',
-    intangible: '无形', 'no-draw': '禁抽', endure: '不屈', artifact: '人工制品', frail: '脆弱',
-});
-// 对自己是增益、对别人写成「赋予」的状态。
-const BUFF_STATUSES = new Set(['strength', 'dexterity', 'regen', 'thorns', 'artifact']);
-// 内置状态按原表；规则 v5 登记的状态取其 label。
-const statusName = (status) => STATUS_NAMES[status] || statusLabel(status) || status;
-
-const ENDING_TEXT = Object.freeze({ win: '终局：我方获胜。', lose: '终局：我方力竭落败。', escape: '终局：我方撤离战场，敌人仍在。' });
-const WIPE_TEXT = '终局：我方全员倒下，全队覆灭。';
-// 规则 v5 E17：有敌人限时撤离的胜利（D11 记为胜利但不给战利品）。
-const FLED_WIN_TEXT = '终局：我方获胜，但有敌人趁乱撤离。';
-// 规则 v5 离场单位（left）的伤势词。
-const LEFT_TEXT = Object.freeze({ split: '分裂', fled: '撤离', explode: '自爆' });
-
-// 觉醒类型 -> 名称（COMBAT_AWAKEN_TYPES 的反表）。
-const AWAKEN_TYPE_NAMES = Object.freeze(Object.fromEntries(Object.entries(COMBAT_AWAKEN_TYPES).map(([name, type]) => [type, name])));
-const reportIdFor = (combatId) => `r${hashString(combatId)}`;
-
-// 去掉会破坏标记结构的字符。
-const sanitize = (value) => String(value ?? '').replace(/["<>\[\]|\n]/g, '').trim();
-
-const LOOT_VERB = Object.freeze({ card: '领悟了', gear: '得到了', item: '拾得', keepsake: '顺手捡到' });
-const LOOT_MARK = /\[igs-combat:loot\|/;
-const hasLoot = (text) => LOOT_MARK.test(String(text || ''));
-
-// 在战报块末尾追加一行战利品描述，并在块后追加战利品标记。已有标记或没有战报块时原样返回。
-// 规则 v6 卡牌槽：loot.pick 为候选序号或 'skip'，写进标记第 5 字段；描述用选中的那张牌名。
-// 不带 choices 的卡牌槽（槽位上只有 card）带 pick 时按单张候选处理；旧调用不带 pick 时照旧写成得到这张牌。
-function attachLoot(text, loot) {
-    const body = String(text || '');
-    if (!loot?.slot || hasLoot(body) || !body.includes('</igs-combat-report>')) return body;
-    const character = sanitize(loot.character);
-    const slot = loot.slot;
-    const listed = slot.kind === 'card' && Array.isArray(slot.choices) && slot.choices.length ? slot.choices : null;
-    const choices = listed || (slot.kind === 'card' && slot.card && loot.pick !== undefined ? [slot.card] : null);
-    if (choices && loot.pick !== 'skip' && !choices[loot.pick]) return body;
-    const countText = slot.kind === 'item' && slot.item?.count > 1 ? `×${slot.item.count}` : '';
-    // 规则 v5 P5b 刻印槽：写成在哪张牌（招式）上刻下哪种刻印。
-    const line = choices && loot.pick === 'skip'
-        ? `战利品：${character}放下了这次领悟的机会。`
-        : choices
-            ? `战利品：${character}${LOOT_VERB.card}「${sanitize(choices[loot.pick].name)}」。`
-            : slot.kind === 'inscribe'
-                ? `战利品：${character}在「${sanitize(slot.cardName)}」上刻下了「${sanitize(INSCRIPTION_LABELS[slot.inscription] || slot.name)}」。`
-                : `战利品：${character}${LOOT_VERB[slot.kind] || '得到了'}「${sanitize(slot.name)}」${countText}。`;
-    const mark = `[igs-combat:loot|${character}|${loot.reportId}|${loot.index}|${loot.set === 'reserve' ? 'reserve' : 'main'}${choices ? `|${loot.pick}` : ''}]`;
-    return `${body.replace('</igs-combat-report>', `${line}\n</igs-combat-report>`)}\n${mark}`;
-}
-
-const PURGE_MARK = /\[igs-combat:purge\|/;
-const hasPurge = (text) => PURGE_MARK.test(String(text || ''));
-
-// 规则 v6 删卡：在战报块末尾追加一行删牌描述，并在块后（战利品标记之后）追加删卡标记 [igs-combat:purge|角色|战报ID|副本ID]。
-// 已有删卡标记、副本 ID 非法或没有战报块时原样返回。
-function attachPurge(text, purge) {
-    const body = String(text || '');
-    const copyId = String(purge?.copyId || '');
-    if(!/^[A-Za-z0-9_:.-]{1,200}$/.test(copyId) || hasPurge(body) || !body.includes('</igs-combat-report>')) return body;
-    const character = sanitize(purge.character);
-    const line = `删牌：${character}从卡组里删去了「${sanitize(purge.name)}」。`;
-    return `${body.replace('</igs-combat-report>', `${line}\n</igs-combat-report>`)}\n[igs-combat:purge|${character}|${purge.reportId}|${copyId}]`;
-}
-
-const CARD_UPGRADE_MARK = /\[igs-combat:card-upgrade\|/;
-const hasCardUpgrade = (text) => CARD_UPGRADE_MARK.test(String(text || ''));
-
-// 规则 v6 G3c 升级机会：在战报块末尾追加一行升级描述，并在块后追加升级标记 [igs-combat:card-upgrade|角色|战报ID|副本ID]。
-// 已有升级标记、副本 ID 非法或没有战报块时原样返回。
-function attachCardUpgrade(text, upgrade) {
-    const body = String(text || '');
-    const copyId = String(upgrade?.copyId || '');
-    if (!/^[A-Za-z0-9_:.-]{1,200}$/.test(copyId) || hasCardUpgrade(body) || !body.includes('</igs-combat-report>')) return body;
-    const character = sanitize(upgrade.character);
-    const line = `升级：${character}把卡组里的「${sanitize(upgrade.name)}」升级了。`;
-    return `${body.replace('</igs-combat-report>', `${line}\n</igs-combat-report>`)}\n[igs-combat:card-upgrade|${character}|${upgrade.reportId}|${copyId}]`;
-}
-
-// 伤势描述：按剩余血量比例分档。
-function injuryLevel(unit) {
-    if (unit?.left) return LEFT_TEXT[unit.left] || '退场';
-    if (!unit || !unit.alive || unit.hp <= 0) return '倒下';
-    const ratio = unit.hp / unit.maxHp;
-    return ratio >= 1 ? '无伤' : ratio > 0.6 ? '轻伤' : ratio > 0.3 ? '重创' : '濒死';
-}
-
-// 一次出手的一句话描述。
-function describeAction(action, units) {
-    const nameOf = (id) => sanitize(units[id]?.name || id);
-    const parts = [];
-    for (const [targetId, effect] of action.targets) {
-        const isSelf = targetId === action.actorId;
-        const who = isSelf ? '自身' : nameOf(targetId);
-        const maxHp = units[targetId]?.maxHp || 1;
-        if (effect.defeated) parts.push(`击倒${who}`);
-        else if (effect.hpLoss >= maxHp * 0.25) parts.push(`重创${who}`);
-        else if (effect.hpLoss > 0) parts.push(`击中${who}`);
-        else if (effect.blocked > 0) parts.push(`被${who}挡下`);
-        if (effect.heal) parts.push(isSelf ? '恢复了体力' : `为${who}疗伤`);
-        if (effect.block && isSelf) parts.push('摆出守势');
-        else if (effect.block) parts.push(`护住${who}`);
-        for (const status of effect.statuses) {
-            // 规则 v5 登记的状态按其 debuff 声明选措辞。
-            const label = statusName(status);
-            const buff = BUFF_STATUSES.has(status) || (statusDef(status) ? !statusDef(status).debuff : false);
-            if (buff) parts.push(isSelf ? `获得${label}` : `赋予${who}${label}`);
-            else parts.push(`使${who}陷入${label}`);
-        }
-        for (const status of effect.warded || []) parts.push(`${who}的人工制品抵消了${statusName(status)}`);
-        for (const card of effect.junk || []) parts.push(`往${who}的牌堆塞入「${sanitize(card)}」`);
-        // 规则 v5 机制写入的短句（如「X 回复了吸取的生命」），{who} 换成目标称呼。
-        for (const note of effect.notes || []) parts.push(sanitize(String(note).replace(/\{who\}/g, who)));
-    }
-    const reacted = (action.reactions || []).map(nameOf);
-    if (reacted.length) parts.push(`${reacted.join('、')}随即应变`);
-    const tail = parts.length ? `，${[...new Set(parts)].join('、')}` : '';
-    return action.power
-        ? `${nameOf(action.actorId)} 的「${sanitize(action.skill)}」触发${tail}`
-        : `${nameOf(action.actorId)} 以「${sanitize(action.skill)}」出手${tail}`;
-}
-
-const emptyEffect = () => ({ hpLoss: 0, blocked: 0, heal: 0, block: 0, statuses: [], warded: [], junk: [], notes: [], defeated: false });
-const ACTION_EVENT_TYPES = new Set(['card', 'skill', 'hero-skill', 'item']);
-
-// 把事件流整理成回合列表：每回合含出手列表、倒下名单、撤离者、觉醒。
-function collectTurns(events, units = {}, catalog = {}) {
-    const turns = [];
-    const hpNow = Object.fromEntries(Object.entries(units).map(([id, unit]) => [id, unit.maxHp]));
-    const lastHitBy = new Map(); // 单位 -> 最后打到它的出手
-    let turn = null;
-    let action = null;
-    const triggered = new Map();
-    const scopes = [];
-    const sourceKey = (kind, unitId, id) => `${kind}|${unitId}|${id}`;
-    const currentTurn = () => {
-        if (!turn) {
-            turn = { index: turns.length + 1, actions: [], escape: null };
-            turns.push(turn);
-        }
-        return turn;
-    };
-    const effectOn = (id, owner = action) => {
-        if (!owner.targets.has(id)) owner.targets.set(id, emptyEffect());
-        return owner.targets.get(id);
-    };
-    const ownerOf = (event) => {
-        const source = event.source;
-        if (source?.kind === 'power' || source?.kind === 'buff') return triggered.get(sourceKey(source.kind, source.unitId, source.id)) || null;
-        if (source) return action && ACTION_EVENT_TYPES.has(source.kind) && source.unitId === action.actorId ? action : null;
-        return scopes.at(-1)?.owner || null;
-    };
-    const fromCurrentAction = (event) => Boolean(ownerOf(event));
-    for (const event of Array.isArray(events) ? events : []) {
-        if (event.type === 'turn-start' && event.side === 'ally') {
-            turn = null;
-            action = null;
-            triggered.clear();
-            scopes.length = 0;
-            currentTurn();
-            continue;
-        }
-        if (event.type === 'power-trigger' || event.type === 'buff-trigger') {
-            const kind = event.type === 'power-trigger' ? 'power' : 'buff';
-            const id = event.cardId || event.buffId;
-            const owner = { actorId: event.unitId, skill: event.name || powerName({ units, catalog }, event.unitId, id),
-                power: true, targets: new Map(), reactions: [], desperate: false };
-            const key = sourceKey(kind, event.unitId, id);
-            triggered.set(key, owner);
-            const current = currentTurn();
-            (current.powers ||= []).push(owner);
-            if (event.scoped) scopes.push({ key, owner });
-            continue;
-        }
-        if (event.type === 'power-resolved' || event.type === 'buff-resolved') {
-            const key = sourceKey(event.type === 'power-resolved' ? 'power' : 'buff', event.unitId, event.cardId || event.buffId);
-            if (scopes.at(-1)?.key === key) scopes.pop();
-            continue;
-        }
-        if (ACTION_EVENT_TYPES.has(event.type)) {
-            const unit = units[event.unitId];
-            const hpRatio = unit ? (hpNow[event.unitId] ?? unit.maxHp) / unit.maxHp : 1;
-            action = { actorId: event.unitId, skill: (event.type === 'card' && event.skillRef) || event.name, targets: new Map(), reactions: [], desperate: hpRatio < 0.3 };
-            currentTurn().actions.push(action);
-            continue;
-        }
-        const owner = ownerOf(event);
-        if (event.type === 'damage') {
-            if (event.target in hpNow) hpNow[event.target] = Math.max(0, hpNow[event.target] - (event.hpLoss || 0));
-            if (!fromCurrentAction(event)) continue;
-            if (event.overkill) {
-                owner.whipped = true;
-                continue;
-            }
-            const effect = effectOn(event.target, owner);
-            effect.hpLoss += event.hpLoss || 0;
-            effect.blocked += event.blocked || 0;
-            lastHitBy.set(event.target, owner);
-        } else if (event.type === 'heal') {
-            if (event.target in hpNow) hpNow[event.target] += event.amount || 0;
-            if (owner) effectOn(event.target, owner).heal += event.amount || 0;
-        } else if (event.type === 'block') {
-            if (owner) effectOn(event.target, owner).block += event.amount || 0;
-        } else if (event.type === 'status') {
-            if (fromCurrentAction(event)) {
-                const effect = effectOn(event.target, owner);
-                if (!effect.statuses.includes(event.status)) effect.statuses.push(event.status);
-            }
-        } else if (event.type === 'artifact') {
-            if (fromCurrentAction(event)) {
-                const effect = effectOn(event.target, owner);
-                if (!effect.warded.includes(event.status)) effect.warded.push(event.status);
-            }
-        } else if (event.type === 'draw' || event.type === 'energy') {
-            if (owner?.power && event.count > 0) effectOn(event.unitId, owner).notes.push(`抽了 ${event.count} 张牌`);
-            if (owner?.power && event.amount > 0) effectOn(event.unitId, owner).notes.push(`获得 ${event.amount} 点能量`);
-        } else if (event.type === 'card-created') {
-            if (owner?.power) {
-                const name = catalog[event.unitId]?.[event.cardId]?.name || TOKEN_CARDS[event.cardId]?.name || event.cardId;
-                effectOn(event.unitId, owner).notes.push(`生成「${name}」`);
-                continue;
-            }
-            // 技能单位往对面牌堆塞状态牌：事件只带承受方，按当前出手者与对立阵营归因。
-            const card = TOKEN_CARDS[event.cardId];
-            const victim = units[event.unitId];
-            if (action && (card?.unplayable || String(event.cardId).startsWith('status-')) && victim && units[action.actorId] && victim.side !== units[action.actorId].side) effectOn(event.unitId).junk.push(card.name);
-        } else if (event.type === 'passive') {
-            // 对方出牌触发的被动：记为本次出手引起的应变。
-            if (event.trigger === 'foe-card-played' && action && units[event.unitId] && units[event.unitId].side !== units[action.actorId]?.side && !action.reactions.includes(event.unitId)) action.reactions.push(event.unitId);
-        } else if (event.type === 'defeated') {
-            const killer = lastHitBy.get(event.unitId);
-            if (killer) {
-                if (!killer.targets.has(event.unitId)) killer.targets.set(event.unitId, emptyEffect());
-                killer.targets.get(event.unitId).defeated = true;
-            } else {
-                currentTurn().fallen = [...(turn.fallen || []), event.unitId];
-            }
-        } else if (event.type === 'escape') {
-            currentTurn().escape = event.unitId;
-        } else if (event.type === 'awaken') {
-            currentTurn().awaken = { unitId: event.unitId, type: event.awakenType, line: event.line || '' };
-        } else if (event.type === 'curse-chosen') {
-            // M7 二选一诅咒：玩家回合开始时的抉择不属于任何出手，记在回合上。
-            currentTurn().curses = [...(turn.curses || []), { unitId: event.unitId, status: event.status }];
-        } else if (event.type === 'cost-randomized') {
-            (currentTurn().randomizedCosts ||= []).push({ unitId: event.unitId, inst: event.inst, cost: event.cost });
-        } else if (event.type === 'effect-ignored') {
-            (currentTurn().ignoredEffects ||= []).push({
-                unitId: event.source?.unitId || event.unitId,
-                name: powerName({ units, catalog }, event.source?.unitId || event.unitId, event.source?.id) || '未知来源',
-                op: event.op, reason: event.reason,
-            });
-        } else {
-            // 规则 v5 机制事件：交给登记了 report 的机制，只能给当前出手追加短句；未知事件仍忽略。
-            const reporters = mechanicReporters();
-            const reporting = owner || action;
-            if (!reporters.length || !reporting) continue;
-            const kit = {
-                units, actorId: reporting.actorId, fromCurrentAction: fromCurrentAction(event),
-                note: (targetId, text) => {
-                    if (targetId != null && text) effectOn(targetId, reporting).notes.push(String(text));
-                },
-            };
-            for (const report of reporters) report(event, kit);
-        }
-    }
-    // 只有鞭尸（溢出伤害）而没有其他效果的出手不计入。
-    for (const t of turns) t.actions = t.actions.filter((a) => !(a.whipped && !a.targets.size));
-    return turns;
-}
-
-// 出手的重要度：击倒 4、造成伤害 1；全战第一击 5、终结一击 3、绝境反击至少 3。
-function actionScore(action, firstAction, finalAction) {
-    let score = 0;
-    for (const effect of action.targets.values()) {
-        if (effect.defeated) score = Math.max(score, 4);
-        else if (effect.hpLoss > 0) score = Math.max(score, 1);
-    }
-    if (action === finalAction) score = Math.max(score, 5);
-    if (action === firstAction) score = Math.max(score, 3);
-    if (action.desperate && score >= 1) score = Math.max(score, 3);
-    return score;
-}
-
-function describeIgnoredEffects(turns, units) {
-    return turns.flatMap(turn => (turn.ignoredEffects || []).map(effect => {
-        const reason = effect.reason === 'unit-kind' ? '不适用于该单位类型' : '未知算子';
-        return `${sanitize(units[effect.unitId]?.name || effect.unitId)}的「${sanitize(effect.name)}」效果未结算（${sanitize(effect.op)}：${reason}）`;
-    }));
-}
-
-function describeRandomizedCosts(turns, units) {
-    const counts = new Map();
-    for (const turn of turns) for (const event of turn.randomizedCosts || []) {
-        counts.set(event.unitId, (counts.get(event.unitId) || 0) + 1);
-    }
-    return [...counts].map(([id, count]) => `${sanitize(units[id]?.name || id)}因混乱随机了${count}张抽牌的费用`);
-}
-
-// 一回合的文字：觉醒、挑出重要度最高的若干出手（保持原顺序）、倒下者、撤离。
-function describeTurn(turn, units, maxActions, firstAction, finalAction) {
-    const picked = turn.actions
-        .map((action, index) => ({ action, index, score: actionScore(action, firstAction, finalAction) }))
-        .sort((a, b) => b.score - a.score || a.index - b.index)
-        .slice(0, maxActions)
-        .sort((a, b) => a.index - b.index);
-    const lines = [];
-    if (turn.awaken) {
-        const { unitId, type } = turn.awaken;
-        const line = sanitize(turn.awaken.line);
-        lines.push(`${sanitize(units[unitId]?.name || unitId)} 觉醒：${AWAKEN_TYPE_NAMES[type] || sanitize(type)}${line ? `『${line}』` : ''}`);
-    }
-    for (const c of turn.curses || []) lines.push(`${sanitize(units[c.unitId]?.name || c.unitId)} 承受了「${CURSE_LABELS[c.status] || sanitize(c.status)}」`);
-    lines.push(...describeRandomizedCosts([turn], units));
-    lines.push(...picked.map(({ action }) => `${describeAction(action, units)}${action.desperate ? '（绝境反击）' : ''}`));
-    lines.push(...(turn.powers || []).map(power => describeAction(power, units)));
-    lines.push(...describeIgnoredEffects([turn], units));
-    for (const id of turn.fallen || []) lines.push(`${sanitize(units[id]?.name || id)} 力竭倒下`);
-    if (turn.escape) lines.push(`${sanitize(units[turn.escape]?.name || turn.escape)} 带领众人撤离`);
-    return lines.length ? `第${turn.index}回合：${lines.join('；')}。` : '';
-}
-
-// 折叠中间回合时，汇总先后倒下的单位。
-function defeatedIds(turns) {
-    const ids = [];
-    for (const turn of turns) {
-        for (const action of [...turn.actions, ...(turn.powers || [])]) for (const [id, effect] of action.targets) if (effect.defeated) ids.push(id);
-        ids.push(...(turn.fallen || []));
-    }
-    return ids;
-}
-
-function describeFolded(turns, units) {
-    const names = [...new Set(defeatedIds(turns))].map((id) => sanitize(units[id]?.name || id));
-    const fallen = names.length ? `，${names.join('、')} 先后倒下` : '';
-    const powers = [...new Set(turns.flatMap(turn => (turn.powers || []).map(power => `${sanitize(units[power.actorId]?.name || power.actorId)}的「${sanitize(power.skill)}」`)))];
-    const ongoing = powers.length ? `，${powers.join('、')}持续触发` : '';
-    const ignored = [...new Set(describeIgnoredEffects(turns, units))];
-    const randomized = describeRandomizedCosts(turns, units);
-    return `第${turns[0].index}–${turns.at(-1).index}回合：双方反复交锋${ongoing}${fallen}${[...randomized, ...ignored].length ? `；${[...randomized, ...ignored].join('；')}` : ''}。`;
-}
-
-// 终局双方伤势一行。
-function sideStatus(units, side) {
-    return Object.values(units).filter((unit) => unit.side === side).map((unit) => `${sanitize(unit.name)} ${injuryLevel(unit)}`).join('，');
-}
-
-// 生成战报。战斗未结束返回 { ok: false }；胜利时按敌人阶级发经验，并追加经验标记行。
-// weak 为真（规则 v6 G3d 弱敌战）时经验按 1/4 向下取整，战报块带 weak="1"，账本据此不计胜场。
-function buildCombatReport({ combatId, encounter = '', state, events, enemyTiers = [], expTargets = [], detail = 'normal', weak = false } = {}) {
-    const result = REPORT_RESULT[state?.outcome];
-    if (!result) return { ok: false, reason: 'combat-not-finished' };
-    const units = state.units;
-    const maxActions = REPORT_DETAIL[detail] || REPORT_DETAIL.normal;
-    const turns = collectTurns(events, units, state.catalog).filter((turn) => turn.actions.length || turn.powers?.length || turn.ignoredEffects?.length || turn.randomizedCosts?.length || turn.fallen || turn.escape || turn.awaken || turn.curses);
-    const allActions = turns.flatMap((turn) => turn.actions);
-    const firstAction = allActions[0];
-    const finalAction = result === 'win'
-        ? [...allActions].reverse().find((action) => [...action.targets.values()].some((effect) => effect.defeated))
-        : allActions.at(-1);
-    const lines = [];
-    if (turns.length > FOLD_TURN_LIMIT) {
-        lines.push(...turns.slice(0, 3).map((turn) => describeTurn(turn, units, maxActions, firstAction, finalAction)));
-        lines.push(describeFolded(turns.slice(3, -3), units));
-        lines.push(...turns.slice(-3).map((turn) => describeTurn(turn, units, maxActions, firstAction, finalAction)));
-    } else {
-        lines.push(...turns.map((turn) => describeTurn(turn, units, maxActions, firstAction, finalAction)));
-    }
-    const allyAlive = Object.values(units).some((unit) => unit.side === 'ally' && unit.alive);
-    const ending = result === 'lose' && state.wipe === true && !allyAlive ? WIPE_TEXT : result === 'win' && state.noLoot === true ? FLED_WIN_TEXT : ENDING_TEXT[result];
-    lines.push(`${ending}我方：${sideStatus(units, 'ally')}。敌方：${sideStatus(units, 'enemy')}。`);
-    const reportId = reportIdFor(combatId);
-    const fullExp = result === 'win' ? Math.min(combatExpReward(enemyTiers), 1e3) : 0;
-    const expEach = weak === true ? weakShare(fullExp) : fullExp;
-    const exp = expEach > 0 ? [...new Set(expTargets.map(sanitize).filter(Boolean))].map((name) => ({ name, amount: expEach })) : [];
-    const expMarks = exp.map((item) => `[igs-combat:exp|${item.name}|${item.amount}|战斗:${reportId}]`);
-    const hpLost = state.hpLost ? (state.hpLost[state.rewardOwner || state.controlledId] || 0) : null;
-    // 敌人模板 M7 盗金：本场带 purse 时，撤离或仍在场的盗贼手里的金币记为损失，写进战报块 gold-lost，由数值侧按增减扣剧情货币。
-    const goldLost = state.purse !== undefined ? goldLostOf(state) : 0;
-    // 敌人模板 M7 偷牌：撤离或仍在场的窃贼手里的长期副本，战后由会话按副本 ID 写账本 card-lost。
-    const cardsLost = cardsLostOf(state);
-    const lostNames = cardsLost.map((item) => sanitize(state.catalog?.[item.owner]?.[item.cardId]?.name || item.cardId));
-    // 敌人模板 M7 永久寄生：本场植入的牌胜、败、撤退都带出战斗，战后由会话写账本 card-implant。
-    const cardsAdded = cardsAddedOf(state);
-    const addedNames = cardsAdded.map((item) => sanitize(IMPLANT_CARDS[item.cardId]?.name || item.cardId));
-    const text = [
-        '（战斗结束）',
-        `<igs-combat-report id="${reportId}" result="${result}" encounter="${sanitize(encounter)}"${weak === true ? ' weak="1"' : ''}${hpLost === null ? '' : ` hp-lost="${hpLost}"`}${goldLost > 0 ? ` gold-lost="${goldLost}"` : ''}>`,
-        ...lines.filter(Boolean),
-        ...(goldLost > 0 ? [`损失：被盗走 ${goldLost} 金币。`] : []),
-        ...(lostNames.length ? [`损失：卡组里的「${lostNames.join('」「')}」被偷走。`] : []),
-        ...(addedNames.length ? [`寄生：卡组里被植入了「${addedNames.join('」「')}」。`] : []),
-        '</igs-combat-report>',
-        ...expMarks,
-    ].join('\n');
-    // 规则 v5 E17 / D11：有敌人限时撤离的胜利不给战利品，标记随战报条目保存。
-    return { ok: true, text, result, reportId, exp, ...(hpLost === null ? {} : { hpLost }), ...(goldLost > 0 ? { goldLost } : {}), ...(cardsLost.length ? { cardsLost } : {}), ...(cardsAdded.length ? { cardsAdded } : {}), ...(result === 'win' && state.noLoot === true ? { noLoot: true } : {}) };
-}
-
-const REPORT_ID_PATTERN = /<igs-combat-report\b[^>]*\bid\s*=\s*"([^"]+)"/i;
-const reportIdOf = (text) => String(text || '').match(REPORT_ID_PATTERN)?.[1] ?? null;
-// 规则 v6 G3d：战报块带 weak="1" 即为弱敌战。
-const reportWeakOf = (text) => /<igs-combat-report\b[^>]*\bweak\s*=\s*"1"/i.test(String(text || ''));
-function reportHpLostOf(text) {
-    const value = String(text || '').match(/<igs-combat-report\b[^>]*\shp-lost\s*=\s*"(\d+)"/i)?.[1];
-    const amount = value === undefined ? null : Number(value);
-    return Number.isSafeInteger(amount) && amount >= 0 ? amount : null;
-}
-const COMBAT_SKIP_TEXT = '（本场战斗不使用卡牌结算，请直接用文字描写这场战斗的经过与结果。）';
-const COMBAT_RULES_VERSION = COMBAT_RULES.version;
-
-__igsDefine(exports, "attachLoot", () => attachLoot);
-__igsDefine(exports, "attachPurge", () => attachPurge);
-__igsDefine(exports, "attachCardUpgrade", () => attachCardUpgrade);
-__igsDefine(exports, "injuryLevel", () => injuryLevel);
-__igsDefine(exports, "collectTurns", () => collectTurns);
-__igsDefine(exports, "buildCombatReport", () => buildCombatReport);
-__igsDefine(exports, "reportHpLostOf", () => reportHpLostOf);
-__igsDefine(exports, "REPORT_RESULT", () => REPORT_RESULT);
-__igsDefine(exports, "REPORT_DETAIL", () => REPORT_DETAIL);
-__igsDefine(exports, "AWAKEN_TYPE_NAMES", () => AWAKEN_TYPE_NAMES);
-__igsDefine(exports, "reportIdFor", () => reportIdFor);
-__igsDefine(exports, "hasLoot", () => hasLoot);
-__igsDefine(exports, "hasPurge", () => hasPurge);
-__igsDefine(exports, "hasCardUpgrade", () => hasCardUpgrade);
-__igsDefine(exports, "reportIdOf", () => reportIdOf);
-__igsDefine(exports, "reportWeakOf", () => reportWeakOf);
-__igsDefine(exports, "COMBAT_SKIP_TEXT", () => COMBAT_SKIP_TEXT);
-__igsDefine(exports, "COMBAT_RULES_VERSION", () => COMBAT_RULES_VERSION);
 });
 __igsRegister("src/combat/card-scaling.js", function(module, exports, require) {
 // 技能随能力缩放：按角色六维相对技能门槛，给技能数值乘一个 0.7~1.3 的倍率；另给旧 setup 牌面的涨跌标记。纯函数。
@@ -159694,6 +166447,28 @@ function traitSourceHtml(f) {
     }).filter(Boolean);
     return lines.length ? `<p class="igs-combat-state">${lines.join('　')}</p>` : '';
 }
+function survivalVictorySummaryHtml(f) {
+    const s = f?.survivalSummary;
+    if (!s || typeof s !== 'object') return '';
+    const chips = [];
+    if (Number(s.exp) > 0) chips.push(`<span class="igs-combat-chip">经验 +${esc(s.exp)}</span>`);
+    const pb = s.pointsBreakdown;
+    if (pb && Number(pb.total) > 0) {
+        const parts = [`基础 ${pb.base}`];
+        for (const b of Array.isArray(pb.bonuses) ? pb.bonuses : []) {
+            if (Number(b.amount) > 0) parts.push(`${b.label} +${b.amount}`);
+        }
+        const detail = parts.length > 1 ? `（${parts.join(' · ')}）` : '';
+        chips.push(`<span class="igs-combat-chip" data-survival-points="1">战斗积分 +${esc(pb.total)}${esc(detail)}</span>`);
+    }
+    const spoilItems = Array.isArray(s.spoils?.items) ? s.spoils.items : [];
+    if (spoilItems.length) {
+        const text = spoilItems.map((it) => `${it.label} +${it.amount}`).join(' · ');
+        chips.push(`<span class="igs-combat-chip" data-survival-spoils="1">废土缴获：${esc(text)}</span>`);
+    }
+    if (!chips.length) return '';
+    return `<div class="igs-combat-row igs-combat-survival-summary" data-survival-victory-summary="1"><span class="igs-combat-label">本场收益</span>${chips.join('')}</div>`;
+}
 // 结算的战利品区：读取中 / 读取失败只出状态行；读到后出牌，选定后才出重新抽取（积分不足置灰，不能重抽时不出按钮）。没有 offer（status none）时不出。
 function lootHtml(v) {
     const f = v.flip;
@@ -159708,18 +166483,23 @@ function lootHtml(v) {
     const r = f.reroll;
     const reroll = f.done && r && (r.available || r.reason === 'combat-points-insufficient')
         ? btn('reroll', r.cost > 0 ? `重抽·${r.cost}积分` : '重抽·免费', { disabled: pending || !r.available, full: r.cost > 0 ? `重新抽取（消耗${r.cost}积分）` : '重新抽取（免费）' }) : '';
-    const count = f.done ? rewardCardChoices(f.cards.find((c) => c.chosen)?.slot).length : 0;
+    const chosenSlot = f.done ? f.cards.find((c) => c.chosen)?.slot : null;
+    const count = chosenSlot ? rewardCardChoices(chosenSlot).length : 0;
     const single = count === 1;
     const singlePending = single && f.card === undefined;
-    const accept = singlePending ? btn('pick-card', '接受', { id: '0', primary: f.needCard === true, disabled: pending }) : '';
-    const skipLabel = single ? '放弃' : (f.card === 'skip' ? '已跳过' : '跳过');
+    const dismantlePoints = single && Number(chosenSlot?.dismantlePoints) > 0 ? Math.floor(Number(chosenSlot.dismantlePoints)) : 0;
+    const acceptLabel = dismantlePoints > 0 ? '收进卡组' : '接受';
+    const accept = singlePending ? btn('pick-card', acceptLabel, { id: '0', primary: f.needCard === true, disabled: pending }) : '';
+    const skipLabel = single
+        ? (dismantlePoints > 0 ? `分解 +${dismantlePoints} 积分` : '放弃')
+        : (f.card === 'skip' ? '已跳过' : '跳过');
     const skip = count && (!single || singlePending) ? btn('pick-card', skipLabel, { id: 'skip', disabled: pending }) : '';
     const tools = `${accept}${skip}${reroll}${purgeButton(f, pending)}${upgradeButton(f, pending)}`;
     const choices = lootChoicesHtml(f, pending, singlePending ? tools : '');
     const flipRuleHint = !f.done
         ? `<span class="igs-combat-loot-rule">${f.flips > 1 ? `（翻开 ${f.flips} 张后选 1 张获得）` : '（翻开即获得）'}</span>`
         : '';
-    return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}><div class="igs-combat-loot-cap">战利品${flipRuleHint}</div>`
+    return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}>${survivalVictorySummaryHtml(f)}<div class="igs-combat-loot-cap">战利品${flipRuleHint}</div>`
         + `<div class="igs-combat-loot-row" style="--n:${f.cards.length}">${f.cards.map((c) => lootCardHtml(c, f, fresh, struck, pending)).join('')}</div>`
         + `${traitSourceHtml(f)}${choices}${!singlePending && tools ? `<div class="igs-combat-loot-tools">${tools}</div>` : ''}</section>`;
 }
@@ -160042,385 +166822,6 @@ function achievementsOf(entries) {
 __igsDefine(exports, "deriveChallengeHistory", () => deriveChallengeHistory);
 __igsDefine(exports, "CHALLENGE_ACHIEVEMENTS", () => CHALLENGE_ACHIEVEMENTS);
 });
-__igsRegister("src/combat/challenge-report.js", function(module, exports, require) {
-// 日常挑战战报：只写结局词与相对描述，不含数值；过程句由结局与剩余意志挑模板拼，不由 AI 写。
-const { reportIdFor } = require("src/combat/report.js");
-const { challengeOutcomeOf } = require("src/combat/challenge-setup.js");
-const { challengeHarvest } = require("src/combat/challenge-foes.js");
-const { INTIMATE_ALL_ENDINGS, INTIMATE_ENDING_TEXT } = require("src/scene/intimate-duel.js");
-const CHALLENGE_OUTCOMES = Object.freeze(['圆满', '勉强', '失败', '放弃']);
-const CHALLENGE_REPORT_DETAIL = Object.freeze({ brief: 'brief', normal: 'normal' });
-const CHALLENGE_SKIP_TEXT = '（本次挑战不使用卡牌结算，请直接用文字描写这次挑战的经过与结果。）';
-
-const RESULT_OF = Object.freeze({ 圆满: 'win', 勉强: 'win', 失败: 'lose', 放弃: 'escape' });
-const OUTCOME_WORDS = Object.freeze({ 圆满: '圆满完成', 勉强: '勉强通过', 失败: '没有成功', 放弃: '中途放弃' });
-const STAKE_COST_TEXT = Object.freeze({
-    失败: Object.freeze({ 压力: '压力明显上升', 体力: '体力消耗很大', 金钱: '钱财损失不小', 关系: '两人之间多了一道裂痕' }),
-    放弃: Object.freeze({ 压力: '压力略有上升', 体力: '体力略有消耗', 金钱: '钱财略有损失', 关系: '两人之间略有隔阂' }),
-});
-const WIN_RELIEF_TEXT = '压力有所缓解';
-const PRIZE_TEXT = '还拿到了一笔奖金';
-const NAME_LIST_SEPARATOR = '、';
-const REPORT_OPEN = /<igs-challenge-report\s+([^>]*)>/;
-const REPORT_ID_PATTERN = /^r[0-9a-z]{1,13}$/;
-
-// 去掉会破坏标记结构的字符。
-const sanitize = (value) => String(value ?? '').replace(/["<>\[\]|\n]/g, '').trim();
-
-function processSentences(outcome, willRatio, byLimit) {
-    if (outcome === '放弃') return ['中途选择了退出', '这件事就此搁下'];
-    const first = willRatio >= 0.6 ? '全程应对从容' : willRatio >= 0.3 ? '中途几次被逼得应接不暇' : '多次被逼到极限';
-    if (byLimit) return [first, outcome === '勉强' ? '时限将至，总算勉强过关' : '时限已到，事情没有着落'];
-    return [first, { 圆满: '最终顺利完成', 勉强: '最后靠平时的积累渡过了难关', 失败: '终究没能坚持到底' }[outcome]];
-}
-
-function costSentence(outcome, stake, prize) {
-    if (outcome === '圆满' || outcome === '勉强') return prize ? `${WIN_RELIEF_TEXT}，${PRIZE_TEXT}` : WIN_RELIEF_TEXT;
-    return STAKE_COST_TEXT[outcome]?.[stake] || STAKE_COST_TEXT[outcome]?.压力 || '';
-}
-
-// outcome 为 CHALLENGE_OUTCOMES 之一，也可以只给引擎 result 与 willRatio 由此处换算；willRatio 为剩余意志比例，byLimit 表示回合上限到时按进展判定。
-function buildChallengeReport({ combatId, event = '', result, outcome, willRatio = 0, byLimit = false, tier = '普通', costTier = tier, stake = '压力', domain = '', detail = 'normal', foe = '', counterpart = '', allies = [], ending = '', mechanic = '' } = {}) {
-    if (ending) return buildIntimateReport({ combatId, event, outcome, tier, costTier, domain, counterpart, ending, mechanic });
-    const word = outcome || (result ? challengeOutcomeOf(result, willRatio, { byLimit }) : null);
-    if (!combatId || !Object.hasOwn(RESULT_OF, word)) return { ok: false, reason: 'challenge-report-invalid' };
-    const reportId = reportIdFor(combatId);
-    const helpers = (Array.isArray(allies) ? allies : []).map(sanitize).filter(Boolean);
-    const parts = [`挑战：${sanitize(event) || '这次挑战'}`, `结果：${OUTCOME_WORDS[word]}`];
-    if (detail !== CHALLENGE_REPORT_DETAIL.brief) {
-        if (helpers.length) parts.push(`${helpers.join(NAME_LIST_SEPARATOR)}在一旁相助`);
-        parts.push(...processSentences(word, Number(willRatio) || 0, byLimit === true), costSentence(word, stake, challengeHarvest(foe, word, costTier).prize));
-    }
-    const head = `<igs-challenge-report id="${reportId}" result="${RESULT_OF[word]}" outcome="${word}" tier="${sanitize(tier)}" cost="${sanitize(costTier)}" stake="${sanitize(stake)}" domain="${sanitize(domain)}" foe="${sanitize(foe)}" counterpart="${sanitize(counterpart)}" allies="${helpers.join(NAME_LIST_SEPARATOR)}">`;
-    return { ok: true, text: `${head}\n（${parts.filter(Boolean).join('。')}。）\n</igs-challenge-report>`, result: RESULT_OF[word], reportId };
-}
-
-function buildIntimateReport({ combatId, event, outcome, tier, costTier, domain, counterpart, ending, mechanic }) {
-    if (!combatId || !INTIMATE_ALL_ENDINGS.includes(ending) || !Object.hasOwn(RESULT_OF, outcome)) return { ok: false, reason: 'challenge-report-invalid' };
-    const reportId = reportIdFor(combatId);
-    const parts = [`亲密：${sanitize(event) || '这一幕'}`, `结局：${ending}`, INTIMATE_ENDING_TEXT[ending]];
-    const head = `<igs-challenge-report id="${reportId}" result="${RESULT_OF[outcome]}" outcome="${outcome}" tier="${sanitize(tier)}" cost="${sanitize(costTier)}" stake="压力" domain="${sanitize(domain)}" foe="" counterpart="${sanitize(counterpart)}" allies="" ending="${ending}" mechanic="${sanitize(mechanic)}">`;
-    return { ok: true, text: `${head}\n（${parts.filter(Boolean).join('。')}。）\n</igs-challenge-report>`, result: RESULT_OF[outcome], reportId };
-}
-function parseChallengeReport(text) {
-    const match = REPORT_OPEN.exec(String(text || ''));
-    if (!match) return null;
-    const attrs = Object.fromEntries([...match[1].matchAll(/([a-z]+)="([^"]*)"/g)].map((pair) => [pair[1], pair[2]]));
-    if (!REPORT_ID_PATTERN.test(attrs.id || '') || !CHALLENGE_OUTCOMES.includes(attrs.outcome)) return null;
-    return { reportId: attrs.id, result: RESULT_OF[attrs.outcome], outcome: attrs.outcome, tier: attrs.tier || '普通', costTier: attrs.cost || attrs.tier || '普通', stake: attrs.stake || '压力', domain: attrs.domain || '', foe: attrs.foe || '', counterpart: attrs.counterpart || '', allies: (attrs.allies || '').split(NAME_LIST_SEPARATOR).filter(Boolean), ending: INTIMATE_ALL_ENDINGS.includes(attrs.ending) ? attrs.ending : '', mechanic: attrs.mechanic || '' };
-}
-
-// 数值侧读到战报楼后合成的 challenge 指令；floor 为战报所在楼层号。
-function challengeDirectiveOf(report, floor = null) {
-    return report ? {
-        kind: 'challenge', reportId: report.reportId, outcome: report.outcome, tier: report.costTier, stake: report.stake, domain: report.domain, floor,
-        counterpart: report.counterpart || '', ending: report.ending || '', mechanic: report.mechanic || '', prize: challengeHarvest(report.foe, report.outcome, report.costTier).prize,
-    } : null;
-}
-
-__igsDefine(exports, "buildChallengeReport", () => buildChallengeReport);
-__igsDefine(exports, "parseChallengeReport", () => parseChallengeReport);
-__igsDefine(exports, "challengeDirectiveOf", () => challengeDirectiveOf);
-__igsDefine(exports, "CHALLENGE_OUTCOMES", () => CHALLENGE_OUTCOMES);
-__igsDefine(exports, "CHALLENGE_REPORT_DETAIL", () => CHALLENGE_REPORT_DETAIL);
-__igsDefine(exports, "CHALLENGE_SKIP_TEXT", () => CHALLENGE_SKIP_TEXT);
-});
-__igsRegister("src/combat/challenge-setup.js", function(module, exports, require) {
-// 日常挑战适配层：数值侧快照 → 引擎 setup，引擎结局 → 挑战结局。纯函数，不读写存储。
-// 支持：
-// 1. 领域固定牌库 + 首次挑战时按本领域专属池拼合并套用 LLM 世界观起名；
-// 2. 专精属性（领域技能值）实时加减值（domainScaling：50 分基准 1.00×，范围 0.70×~1.50×）；
-// 3. 敌人按与战斗模式一致的 enemyPool（原版 + 程序缝合项）物化并校准到日常挑战血量/伤害档位。
-const { COMBAT_RULES, combatSpeedFor, enemySpeedFor, scaleEnemyStats } = require("src/combat/rules.js");
-const { skillFromTemplate } = require("src/combat/card-templates.js");
-const { enemyArtKeyFor } = require("src/combat/enemy-art.js");
-const { KIN_FIELDS } = require("src/combat/kin.js");
-const { enemyPool, fallbackChoice, materializeChoice } = require("src/combat/enemies/pool.js");
-const { DOMAIN_CARDS, buildChallengeDeck, buildFixedChallengeDeck, createDomainScaling, initialDailyDeckSnapshot, normalizeChallengeDomain } = require("src/combat/challenge-cards.js");
-const { CHALLENGE_FOES, pickFoe } = require("src/combat/challenge-foes.js");
-const { buildChallengeAllies, validateChallengeAllies } = require("src/combat/challenge-allies.js");
-const CHALLENGE_HERO_ID = 'hero';
-const CHALLENGE_FOE_ID = 'foe';
-
-// 难度档 → 引擎档位、难关校准倍率与回合数（4–6）；采用方案 B 偏硬核挑战曲线，略高于普通战斗但保持可攻略。
-// 新建的日常挑战与亲密对决都不写回合数、不设回合上限，只按胜负结算（D16）；回合数只留给带 rounds 的旧记录判定。
-const CHALLENGE_TIER_RULES = Object.freeze({
-    轻松: Object.freeze({ engineTier: 'normal', rounds: 4, hp: 1.25, damage: 0.95, minHp: 50 }),
-    普通: Object.freeze({ engineTier: 'elite', rounds: 5, hp: 1.15, damage: 1.05, minHp: 85 }),
-    艰难: Object.freeze({ engineTier: 'boss', rounds: 6, hp: 0.72, damage: 1.1, minHp: 130 }),
-});
-
-// 意志：基础值按体力、压力各降一档；阈值与 stat-bars.js 的 STAMINA_LOW / STRESS_HIGH 一致。
-const CHALLENGE_WILL = Object.freeze({ base: 60, step: 12, staminaLow: 30, stressHigh: 70 });
-// 带回合上限的旧记录（旧挑战、旧亲密对决）到时，进攻进度达到此比例判成功。
-const CHALLENGE_PROGRESS_WIN = 0.5;
-// 成功时剩余意志不低于此比例为圆满。
-const CHALLENGE_WILL_FULL = 0.6;
-const challengeCombatIdFor = (anchor) => (typeof anchor?.turnId === 'string' && anchor.turnId
-    ? ['ch', anchor.turnId, anchor.tagHash, anchor.occurrence].join('|')
-    : ['ch', anchor.messageId, anchor.swipeId, anchor.tagHash, anchor.occurrence].join('|'));
-function willFor(bars) {
-    const { base, step, staminaLow, stressHigh } = CHALLENGE_WILL;
-    const lowStamina = Number(bars?.stamina) < staminaLow;
-    const highStress = Number(bars?.stress) > stressHigh;
-    return base - step * ((lowStamina ? 1 : 0) + (highStress ? 1 : 0));
-}
-function foeThickness(tier) {
-    const rule = CHALLENGE_TIER_RULES[tier] || CHALLENGE_TIER_RULES.普通;
-    const scaled = scaleEnemyStats({ tier: rule.engineTier, base: { hp: COMBAT_RULES.tiers[rule.engineTier].hp } }, 1, 'normal');
-    return {
-        hp: Math.max(rule.minHp || 1, Math.round(scaled.hp * rule.hp)), damageScale: Math.round(scaled.damageScale * rule.damage * 100) / 100,
-        engineTier: rule.engineTier, rounds: rule.rounds, damageCap: COMBAT_RULES.tiers[rule.engineTier].damageCap,
-    };
-}
-
-// 领域留空或没有牌组时，取主角技能里最高的有牌组领域（同值按登记顺序）。
-function resolveChallengeDomain(domain, skills) {
-    if (domain) return domain;
-    let best = null;
-    for (const name of Object.keys(DOMAIN_CARDS)) {
-        const value = Number(skills?.[name]?.value);
-        if (Number.isFinite(value) && (!best || value > best.value)) best = { name, value };
-    }
-    return best ? best.name : '';
-}
-
-function buildChallengeEnemyUnit({ enemyProfile, tier, foeKey, foe, foeName, counterpart, seed = '' }) {
-    const rule = CHALLENGE_TIER_RULES[tier] || CHALLENGE_TIER_RULES.普通;
-    const thick = foeThickness(tier);
-    const displayName = counterpart || foeName || foe.name;
-    let profile = enemyProfile || null;
-    if (!profile && seed) {
-        const pool = enemyPool({ tier: rule.engineTier, seed });
-        const picked = fallbackChoice(pool, seed);
-        if (picked) profile = materializeChoice(picked, { id: `ch-${foeKey}-${rule.engineTier}`, name: displayName });
-    }
-    if (profile && Array.isArray(profile.skills) && profile.skills.length) {
-        const scaled = scaleEnemyStats(profile, 1, 'normal');
-        const maxHp = Math.max(rule.minHp || 1, Math.min(9999, Math.round(scaled.hp * rule.hp)));
-        const damageScale = Math.min(5, Math.max(0.05, Math.round(scaled.damageScale * rule.damage * 100) / 100));
-        const speed = enemySpeedFor(profile.base?.speed ?? combatSpeedFor({ tier: thick.engineTier, id: foeKey }));
-        const kinFields = Object.fromEntries(KIN_FIELDS.filter((key) => profile[key] !== undefined).map((key) => [key, profile[key]]));
-        if (kinFields.kin) {
-            kinFields.kinScale = Math.max(0.1, Math.min(5, Math.round((profile.kinScale ?? 1) * rule.hp * 100) / 100));
-        }
-        return {
-            id: CHALLENGE_FOE_ID,
-            name: displayName,
-            side: 'enemy',
-            kind: 'skill',
-            maxHp,
-            damageScale,
-            speed,
-            skills: profile.skills,
-            passives: profile.passives || [],
-            phases: profile.phases || [],
-            ...(profile.template ? { template: profile.template } : {}),
-            ...(profile.script ? { script: profile.script } : {}),
-            ...kinFields,
-            art: enemyArtKeyFor({ art: profile.art, name: displayName, tier: rule.engineTier }),
-            ...(rule.engineTier === 'elite' || rule.engineTier === 'boss' ? { tier: rule.engineTier } : {}),
-        };
-    }
-    return {
-        id: CHALLENGE_FOE_ID,
-        name: displayName,
-        side: 'enemy',
-        kind: 'skill',
-        maxHp: thick.hp,
-        damageScale: thick.damageScale,
-        speed: enemySpeedFor(combatSpeedFor({ tier: thick.engineTier, id: foeKey })),
-        skills: foe.skills.map(([name, template], index) => ({ id: `${foeKey}-s${index + 1}`, name, ...skillFromTemplate(template, thick.damageCap) })),
-    };
-}
-
-// state 为数值侧传入的主角快照 { bars: { stamina, stress }, skills: { 技能名: { value } }, present?: 在场人物名, favors?: { 人物名: 好感 } }，user 为 { name }。
-// start.foe / start.foeName 来自副模型选难关（键不在登记表时忽略）；allies 为请求的协助者名，按在场与好感校验后最多取两名。
-// fixedDeck 为该领域在首次挑战完成后固定的持久化牌组视图；传入时沿用固定牌组，未传入时按当前技能值与专属池生成并附 initialDeck 供首次完成后固定。
-// enemyProfile 为从 enemyPool 挑选并物化好的敌人档案（原版或程序缝合项）；cardNames 为准备期 LLM 按模板起好的初始牌名称与来历。
-function buildChallengeSetup({
-    start, state, user, allies = start?.allies, fixedDeck = null,
-    enemyProfile = null, deckSeed = '', enemySeed = '', cardNames = null,
-} = {}) {
-    if (!start?.event) return { ok: false, reason: 'challenge-start-missing' };
-    const domain = resolveChallengeDomain(start.domain, state?.skills);
-    const domainKey = normalizeChallengeDomain(domain);
-    const rawSkill = state?.skills?.[domain]?.value ?? state?.skills?.[domainKey]?.value;
-    const skillValue = Number.isFinite(Number(rawSkill)) ? Number(rawSkill) : 50;
-    const domainScaling = createDomainScaling(domainKey, skillValue);
-    const tier = Object.hasOwn(CHALLENGE_TIER_RULES, start.tier) ? start.tier : '普通';
-    const foeKey = Object.hasOwn(CHALLENGE_FOES, start.foe) ? start.foe : pickFoe(start.event, domain);
-    const foe = CHALLENGE_FOES[foeKey];
-    const hasFixed = Boolean(fixedDeck && Array.isArray(fixedDeck.deckEntries) && fixedDeck.deckEntries.length);
-    const builtDeck = hasFixed
-        ? buildFixedChallengeDeck({ ...fixedDeck, domain: domainKey })
-        : buildChallengeDeck({ domain, skillValue, otherSkills: state?.skills, seed: deckSeed, cardNames });
-    const initialDeck = hasFixed ? null : initialDailyDeckSnapshot(builtDeck);
-    const deck = [...builtDeck.deck];
-    const catalog = { ...builtDeck.catalog };
-    const helpers = validateChallengeAllies(allies, { present: state?.present, favors: state?.favors, exclude: start.counterpart ? [start.counterpart] : [] });
-    const extra = buildChallengeAllies(helpers.accepted);
-    for (const card of extra.cards) {
-        catalog[card.id] = card;
-        deck.push(card.id);
-    }
-    const will = willFor(state?.bars);
-    const foeUnit = buildChallengeEnemyUnit({
-        enemyProfile, tier, foeKey, foe,
-        foeName: start.foeName, counterpart: start.counterpart, seed: enemySeed,
-    });
-    const setup = {
-        controlledId: CHALLENGE_HERO_ID,
-        canEscape: start.allowEscape !== false,
-        units: [
-            {
-                id: CHALLENGE_HERO_ID, name: user?.name || '我', side: 'ally', kind: 'deck',
-                maxHp: will, speed: COMBAT_RULES.defaultSpeed, deck, catalog, domainScaling,
-            },
-            ...extra.units,
-            foeUnit,
-        ],
-        challenge: {
-            event: start.event, domain, tier, stake: start.stake || '压力', foe: foeKey,
-            counterpart: start.counterpart || '', allies: helpers.accepted.map((ally) => ally.name),
-            skillValue: domainScaling.skillValue, domainMultiplier: domainScaling.multiplier,
-            ...(foeUnit.template ? { enemyTemplate: foeUnit.template } : {}),
-        },
-    };
-    return { ok: true, setup, allies: helpers, initialDeck };
-}
-function challengeProgress(state) {
-    const foe = state?.units?.[CHALLENGE_FOE_ID];
-    const hero = state?.units?.[CHALLENGE_HERO_ID];
-    if (!foe || !hero) return null;
-    return { progress: 1 - foe.hp / foe.maxHp, willRatio: hero.hp / hero.maxHp };
-}
-
-// 引擎结局到挑战结局；没有分出胜负时，rounds 为正整数（旧挑战、旧亲密对决记录）且达到回合上限按进展比例判定（byLimit），否则返回 null 继续打。
-// 新建的日常挑战与亲密对决不写 rounds，只按引擎胜负结算。
-function challengeResultOf(state, rounds) {
-    const progress = challengeProgress(state);
-    if (!progress) return null;
-    const mapped = { victory: 'win', defeat: 'lose', escape: 'escape' }[state.outcome];
-    if (mapped) return { result: mapped, byLimit: false, ...progress };
-    if (Number.isInteger(rounds) && rounds > 0 && state.turn > rounds) return { result: progress.progress >= CHALLENGE_PROGRESS_WIN ? 'win' : 'lose', byLimit: true, ...progress };
-    return null;
-}
-
-// 圆满 / 勉强 / 失败 / 放弃；达到回合上限的成功最多算勉强。
-function challengeOutcomeOf(result, willRatio, { byLimit = false } = {}) {
-    if (result === 'escape') return '放弃';
-    if (result !== 'win') return '失败';
-    return !byLimit && Number(willRatio) >= CHALLENGE_WILL_FULL ? '圆满' : '勉强';
-}
-
-__igsDefine(exports, "willFor", () => willFor);
-__igsDefine(exports, "foeThickness", () => foeThickness);
-__igsDefine(exports, "resolveChallengeDomain", () => resolveChallengeDomain);
-__igsDefine(exports, "buildChallengeSetup", () => buildChallengeSetup);
-__igsDefine(exports, "challengeProgress", () => challengeProgress);
-__igsDefine(exports, "challengeResultOf", () => challengeResultOf);
-__igsDefine(exports, "challengeOutcomeOf", () => challengeOutcomeOf);
-__igsDefine(exports, "CHALLENGE_HERO_ID", () => CHALLENGE_HERO_ID);
-__igsDefine(exports, "CHALLENGE_FOE_ID", () => CHALLENGE_FOE_ID);
-__igsDefine(exports, "CHALLENGE_TIER_RULES", () => CHALLENGE_TIER_RULES);
-__igsDefine(exports, "CHALLENGE_WILL", () => CHALLENGE_WILL);
-__igsDefine(exports, "CHALLENGE_PROGRESS_WIN", () => CHALLENGE_PROGRESS_WIN);
-__igsDefine(exports, "CHALLENGE_WILL_FULL", () => CHALLENGE_WILL_FULL);
-__igsDefine(exports, "challengeCombatIdFor", () => challengeCombatIdFor);
-});
-__igsRegister("src/combat/challenge-allies.js", function(module, exports, require) {
-// 日常挑战的 NPC 协助：在场且好感达标的人物最多两名，以友军加入，每人给主角卡组一张专属牌。纯函数，人物数据由数值侧传入。
-const { BASIC_CARDS, BASIC_DEFEND_ID, BASIC_STRIKE_ID, COMBAT_RULES } = require("src/combat/rules.js");
-const { solveCardTemplate } = require("src/combat/card-templates.js");
-const { hash32 } = require("src/combat/random.js");
-const CHALLENGE_ALLY_MAX = 2;
-// 好感阶段「明确喜欢」的下限，即第一道关口（25）之上；数值侧阶段表变动时由测试提醒同步。
-const CHALLENGE_ALLY_MIN_FAVOR = 26;
-const CHALLENGE_ALLY_HP = 30;
-const CHALLENGE_ALLY_RARITY = 'uncommon';
-
-// 专属牌从既有模板里按人名稳定挑选，不发明新效果；每项为 [模板键, 费用]。
-const ALLY_CARD_POOL = Object.freeze([
-    Object.freeze(['bash', 2]), Object.freeze(['guard', 1]), Object.freeze(['mend', 1]), Object.freeze(['twin', 1]),
-    Object.freeze(['cripple', 2]), Object.freeze(['brace', 1]), Object.freeze(['prepare', 1]), Object.freeze(['quick', 1]),
-]);
-
-const NAME_MAX = 16;
-
-// present：在场人物名数组；favors：{ 人物名: 好感值 }。
-function eligibleChallengeAllies({ present, favors, exclude = [] } = {}) {
-    const seen = new Set();
-    const out = [];
-    for (const name of Array.isArray(present) ? present : []) {
-        if (typeof name !== 'string' || !name || seen.has(name) || exclude.includes(name)) continue;
-        seen.add(name);
-        const favor = Number(favors?.[name]);
-        if (Number.isFinite(favor) && favor >= CHALLENGE_ALLY_MIN_FAVOR) out.push({ name, favor });
-    }
-    return out.sort((a, b) => b.favor - a.favor);
-}
-
-// 只拒收不修正：不在场、好感不足、重复、与难关对象相同、超出名额都记原因。
-function validateChallengeAllies(requested, { present, favors, exclude = [] } = {}) {
-    const accepted = [];
-    const rejected = [];
-    const here = Array.isArray(present) ? present : [];
-    for (const raw of Array.isArray(requested) ? requested : []) {
-        const name = typeof raw === 'string' ? raw : raw?.name;
-        const reject = (reason) => rejected.push({ name: String(name ?? '').slice(0, 20), reason });
-        if (typeof name !== 'string' || !name) reject('invalid');
-        else if (accepted.some((item) => item.name === name)) reject('duplicate');
-        else if (exclude.includes(name)) reject('counterpart');
-        else if (!here.includes(name)) reject('not-present');
-        else if (!(Number(favors?.[name]) >= CHALLENGE_ALLY_MIN_FAVOR)) reject('favor-low');
-        else if (accepted.length >= CHALLENGE_ALLY_MAX) reject('over-limit');
-        else accepted.push({ name, favor: Number(favors[name]) });
-    }
-    return { accepted, rejected };
-}
-
-// 同一个人固定得到同一张专属牌；index 只用来区分卡牌编号。
-function allyExclusiveCard(name, index) {
-    const [key, cost] = ALLY_CARD_POOL[hash32(`ally|${name}`) % ALLY_CARD_POOL.length];
-    const solved = solveCardTemplate(key, cost, CHALLENGE_ALLY_RARITY);
-    if (!solved) return null;
-    return { id: `ch-ally-${index + 1}`, name: `${String(name).slice(0, NAME_MAX)}相助`, cost, rarity: CHALLENGE_ALLY_RARITY, ...solved };
-}
-
-// 友军单位：基础牌加两张自己的专属牌，由引擎按托管策略（chooseAllyPlay）自动出牌。
-function allyUnit(name, index, card) {
-    const catalog = Object.fromEntries(Object.entries(BASIC_CARDS).map(([id, basic]) => [id, JSON.parse(JSON.stringify(basic))]));
-    catalog[card.id] = card;
-    const shape = COMBAT_RULES.starterDeckShape;
-    const deck = [...Array(shape.basicAttack).fill(BASIC_STRIKE_ID), ...Array(shape.basicDefend).fill(BASIC_DEFEND_ID), card.id, card.id];
-    return { id: `ally${index + 1}`, name, side: 'ally', kind: 'deck', maxHp: CHALLENGE_ALLY_HP, speed: COMBAT_RULES.defaultSpeed, deck, catalog };
-}
-
-// 返回 { cards, units }：cards 并入主角卡组与目录，units 加入 setup.units。
-function buildChallengeAllies(accepted) {
-    const cards = [];
-    const units = [];
-    accepted.forEach((ally, index) => {
-        const card = allyExclusiveCard(ally.name, index);
-        if (!card) return;
-        cards.push(card);
-        units.push(allyUnit(ally.name, index, card));
-    });
-    return { cards, units };
-}
-
-__igsDefine(exports, "eligibleChallengeAllies", () => eligibleChallengeAllies);
-__igsDefine(exports, "validateChallengeAllies", () => validateChallengeAllies);
-__igsDefine(exports, "allyExclusiveCard", () => allyExclusiveCard);
-__igsDefine(exports, "allyUnit", () => allyUnit);
-__igsDefine(exports, "buildChallengeAllies", () => buildChallengeAllies);
-__igsDefine(exports, "CHALLENGE_ALLY_MAX", () => CHALLENGE_ALLY_MAX);
-__igsDefine(exports, "CHALLENGE_ALLY_MIN_FAVOR", () => CHALLENGE_ALLY_MIN_FAVOR);
-__igsDefine(exports, "CHALLENGE_ALLY_HP", () => CHALLENGE_ALLY_HP);
-__igsDefine(exports, "CHALLENGE_ALLY_RARITY", () => CHALLENGE_ALLY_RARITY);
-__igsDefine(exports, "ALLY_CARD_POOL", () => ALLY_CARD_POOL);
-});
 __igsRegister("src/visual/igs-ui/combat-resource-bar.js", function(module, exports, require) {
 // 规则 v5 主战者资源条（法珠与专注、心境与乐势、圣辉、锻造、随从）：初始方案使用这份标记。
 // 每项是图形加数值，名称与机制说明在 data-scale-tip（悬停或点按弹出）与 aria-label；外壳类由调用方传入，底色、字号与颜色随面板样式。
@@ -160606,8 +167007,10 @@ function pickUpgradeChoice(upgrade, pick, value) {
 
 // 重抽状态：费用、当前点数、是否可用及不可用原因。locked 指已锁定（不可再改）。
 // free 为真（特质免费重抽，见 trait-reward-bias.js）时本次重抽免 REROLL_COST。
-function rerollState(reward, pick, { points = 0, payer = false, locked = false, free = false } = {}) {
-    const cost = free === true ? 0 : REROLL_COST;
+// rerollCost（可选）：生存版等覆写重抽单价，缺省沿用原版 REROLL_COST。
+function rerollState(reward, pick, { points = 0, payer = false, locked = false, free = false, rerollCost = REROLL_COST } = {}) {
+    const baseCost = Number.isFinite(Number(rerollCost)) && Number(rerollCost) >= 0 ? Number(rerollCost) : REROLL_COST;
+    const cost = free === true ? 0 : baseCost;
     const reason = locked ? 'combat-flip-locked'
         : pick.set === 'reserve' ? 'combat-reroll-used'
             : !hasReserve(reward) || !payer ? 'combat-reroll-unavailable'
@@ -162822,11 +169225,93 @@ const { characterCombatStats, deckCardLoadout } = require("src/combat/session.js
 const { keptInnateKinds } = require("src/combat/traits.js");
 const { equippedGear } = require("src/combat/gear-slots.js");
 const { chooseCard, emptyPick, flipCard, flipView, hasCardChoices, lootOf, pickCardChoice, pickPurgeChoice, pickUpgradeChoice, rerollPick } = require("src/combat/flip.js");
-const { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext } = require("src/survival/survival-combat-rewards.js");
-const { buildTacticalCombatItems } = require("src/survival/camp-arsenal.js");
+const { SURVIVAL_COMBAT_TAG_HASH } = require("src/combat/ledger.js");
+const { SURVIVAL_POINTS_ECONOMY } = require("src/combat/points.js");
+const { hash32 } = require("src/combat/random.js");
+const { STATUSES } = require("src/combat/schema.js");
+const { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext, computeSurvivalVictorySpoils } = require("src/survival/survival-combat-rewards.js");
+const { mergeUnifiedTacticalBag } = require("src/survival/camp-arsenal.js");
 const { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } = require("src/survival/survivor-engine.js");
 const AUTO_STEP_LIMIT = 400;
 const SKIP_AUTO_STEP_LIMIT = 800;
+
+const VALID_ENGINE_STATUSES = new Set(STATUSES);
+const BRIDGE_STATUS_ALIAS = Object.freeze({
+    bleed: 'poison',
+    burn: 'poison',
+    shock: 'vulnerable',
+    stun: 'weak',
+});
+const VALID_BRIDGE_CARD_TYPES = new Set(['attack', 'skill', 'power']);
+const VALID_OFFENSE_TARGETS = new Set(['enemy', 'all-enemies', 'random-enemy']);
+const VALID_SUPPORT_TARGETS = new Set(['self', 'ally', 'all-allies']);
+
+function normalizeBridgeEffect(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const op = String(raw.op || '').trim();
+    if (op === 'damage') {
+        const amount = Math.max(1, Math.min(99, Math.round(Number(raw.amount) || 0)));
+        if (!(amount > 0)) return null;
+        const target = VALID_OFFENSE_TARGETS.has(raw.target) ? raw.target : 'enemy';
+        const hits = Number.isInteger(Number(raw.hits)) && Number(raw.hits) > 1 ? Math.min(5, Number(raw.hits)) : undefined;
+        return { op: 'damage', amount, target, ...(hits ? { hits } : {}) };
+    }
+    if (op === 'block' || op === 'heal') {
+        const cap = op === 'heal' ? 60 : 99;
+        const amount = Math.max(1, Math.min(cap, Math.round(Number(raw.amount) || 0)));
+        if (!(amount > 0)) return null;
+        const target = VALID_SUPPORT_TARGETS.has(raw.target) ? raw.target : 'self';
+        return { op, amount, target };
+    }
+    if (op === 'draw') {
+        const amount = Math.max(1, Math.min(5, Math.round(Number(raw.amount) || 0)));
+        return amount > 0 ? { op: 'draw', amount } : null;
+    }
+    if (op === 'energy') {
+        const amount = Math.max(1, Math.min(3, Math.round(Number(raw.amount) || 0)));
+        return amount > 0 ? { op: 'energy', amount } : null;
+    }
+    if (op === 'status') {
+        const rawStatus = String(raw.status || '').trim().toLowerCase();
+        const status = VALID_ENGINE_STATUSES.has(rawStatus) ? rawStatus : BRIDGE_STATUS_ALIAS[rawStatus];
+        if (!status) return null;
+        const stacks = Math.max(1, Math.min(10, Math.round(Number(raw.stacks) || 1)));
+        const target = (VALID_OFFENSE_TARGETS.has(raw.target) || VALID_SUPPORT_TARGETS.has(raw.target))
+            ? raw.target
+            : (['strength', 'dexterity', 'regen', 'thorns', 'intangible', 'artifact', 'endure'].includes(status) ? 'self' : 'enemy');
+        return { op: 'status', status, stacks, target };
+    }
+    return null;
+}
+
+function normalizeBridgeCard(raw, idx) {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawId = String(raw.id || raw.cardId || '').trim();
+    if (!rawId) return null;
+    const id = rawId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+    if (!id) return null;
+    const name = String(raw.name || raw.cardName || id).trim().slice(0, 20) || `战术牌${idx + 1}`;
+    const type = VALID_BRIDGE_CARD_TYPES.has(raw.type) ? raw.type : 'skill';
+    const costNum = Number(raw.cost);
+    const cost = Number.isInteger(costNum) && costNum >= 0 && costNum <= 3 ? costNum : 1;
+    const rarity = ['basic', 'common', 'uncommon', 'rare', 'epic', 'mythic'].includes(raw.rarity) ? raw.rarity : 'uncommon';
+    const rawEffects = Array.isArray(raw.effects) ? raw.effects : [];
+    const normalizedEffects = rawEffects.map(normalizeBridgeEffect).filter(Boolean);
+    // 空效果占位卡：若无合法效果则跳过，避免无意义死牌进入战斗引擎
+    if (!normalizedEffects.length) return null;
+    const copies = Math.max(1, Math.min(3, Math.floor(Number(raw.copies) || 1)));
+    return {
+        card: {
+            id,
+            name,
+            type,
+            cost,
+            rarity,
+            effects: normalizedEffects,
+        },
+        copies,
+    };
+}
 
 function resolveAutoPendingChoice(battle) {
     const pending = battle?.pending;
@@ -163509,6 +169994,8 @@ function buildSurvivalCombatSetup({
     battleBuff = null,
     tacticalBag = null,
     tacticalPackage = null,
+    combatBridge = null,
+    highDanger = false,
     cornerstones = [],
     protagonist = null,
     heroLedgerView = null,
@@ -163529,12 +170016,19 @@ function buildSurvivalCombatSetup({
         && heroLedgerView.deckEntries.length > 0,
     );
 
+    // 4. 兵工厂战经载荷单点汇总属性加成（buildCombatBridgePayload.statBonuses 已含 battleBuff 与 forgedGear，严禁双倍叠加）
+    const bridgeStats = combatBridge && typeof combatBridge === 'object' && combatBridge.statBonuses && typeof combatBridge.statBonuses === 'object'
+        ? combatBridge.statBonuses
+        : null;
     const buffHpBonus = Math.max(0, Math.round(Number(battleBuff?.maxHpBonus) || 0));
+    const totalHeroHpBonus = bridgeStats
+        ? Math.max(0, Math.round(Number(bridgeStats.maxHp) || 0))
+        : buffHpBonus;
     const ledgerStats = useLedgerHero ? characterCombatStats(heroLedgerView) : null;
     const baseHeroMaxHp = useLedgerHero
         ? clamp(Math.round(Number(ledgerStats?.hp) || 80), 40, 240)
         : clamp(Math.round(62 + con * 2.4), 60, 120);
-    const maxHp = clamp(baseHeroMaxHp + buffHpBonus, 40, 280);
+    const maxHp = clamp(baseHeroMaxHp + totalHeroHpBonus, 40, 280);
     const woundPenalty = Math.min(Math.round(maxHp * 0.35), (protagonist?.wounds?.length || 0) * 8);
     const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
     const speed = useLedgerHero
@@ -163591,14 +170085,52 @@ function buildSurvivalCombatSetup({
         });
     }
 
-    // Phase 2：战前热餐首回合能量增益
-    const startEnergyBonus = Math.max(0, Math.round(Number(battleBuff?.startEnergy) || 0));
+    // Phase 2 & 4：战前热餐 / 兵工厂首回合能量增益（bridgeStats.startEnergy 已汇总热餐与锻造，不重复叠加）
+    const startEnergyBonus = bridgeStats
+        ? Math.max(0, Math.round(Number(bridgeStats.startEnergy) || 0))
+        : Math.max(0, Math.round(Number(battleBuff?.startEnergy) || 0));
     if (startEnergyBonus > 0) {
         heroPassives.push({
             id: 'camp_hot_meal_energy',
-            name: battleBuff?.name || '战前热餐',
+            name: battleBuff?.name || '战备能量补给',
             trigger: 'battle-start',
-            effects: [{ op: 'energy', amount: startEnergyBonus }],
+            effects: [{ op: 'energy', amount: Math.min(3, startEnergyBonus) }],
+        });
+    }
+
+    // 4. 兵工厂 statBonuses（开场护盾 / 力量 / 敏捷）转 battle-start 被动
+    if (bridgeStats) {
+        const bridgeStartEffects = [];
+        const shieldAmt = Math.max(0, Math.round(Number(bridgeStats.shield) || 0));
+        const atkAmt = Math.max(0, Math.round(Number(bridgeStats.atk) || 0));
+        const defAmt = Math.max(0, Math.round(Number(bridgeStats.def) || 0));
+        if (shieldAmt > 0) bridgeStartEffects.push({ op: 'block', amount: Math.min(99, shieldAmt), target: 'self' });
+        if (atkAmt > 0) bridgeStartEffects.push({ op: 'status', status: 'strength', stacks: Math.min(10, atkAmt), target: 'self' });
+        if (defAmt > 0) bridgeStartEffects.push({ op: 'status', status: 'dexterity', stacks: Math.min(10, defAmt), target: 'self' });
+        if (bridgeStartEffects.length) {
+            heroPassives.push({
+                id: 'armory_combat_bridge_stats',
+                name: '兵工厂军械强化',
+                trigger: 'battle-start',
+                effects: bridgeStartEffects,
+            });
+        }
+    }
+
+    // 4. 基地防卫自动炮台 / 高压铁幕 / 探照灯齐射（仅 isBaseDefense !== false 时生效，回合末触发）
+    if (combatBridge && combatBridge.isBaseDefense !== false && Array.isArray(combatBridge.turretSalvos)) {
+        combatBridge.turretSalvos.forEach((salvo, idx) => {
+            if (!salvo || typeof salvo !== 'object') return;
+            const effects = (Array.isArray(salvo.effects) ? salvo.effects : [])
+                .map(normalizeBridgeEffect)
+                .filter(Boolean);
+            if (!effects.length) return;
+            heroPassives.push({
+                id: safeUnitId(`turret_salvo_${idx}_${salvo.lotId || salvo.source || 'def'}`, `turret_salvo_${idx}`),
+                name: String(salvo.name || '防线炮台齐射').slice(0, 20),
+                trigger: 'turn-end',
+                effects,
+            });
         });
     }
 
@@ -163667,6 +170199,20 @@ function buildSurvivalCombatSetup({
         ...(heroSkill ? { heroSkill } : {}),
         passives: [...heroPassives],
     };
+
+    // 4. 兵工厂 / 载具 / 自创战术牌 / 0费反制牌统一归一化（cardId -> id）并注入主角卡组
+    if (combatBridge && Array.isArray(combatBridge.allInjectedCards)) {
+        combatBridge.allInjectedCards.forEach((rawCard, idx) => {
+            const norm = normalizeBridgeCard(rawCard, idx);
+            if (!norm) return;
+            if (!heroUnit.catalog[norm.card.id]) {
+                heroUnit.catalog[norm.card.id] = norm.card;
+            }
+            for (let c = 0; c < norm.copies; c += 1) {
+                heroUnit.deck.push(norm.card.id);
+            }
+        });
+    }
 
     const foeUnits = buildEnemySquad({
         enemyName,
@@ -163767,8 +170313,22 @@ function buildSurvivalCombatSetup({
     }
 
     const usableMeds = Math.min(3, Math.max(0, Math.floor(Number(medsAvailable) || 0)));
-    const tacticalItems = buildTacticalCombatItems(tacticalBag);
-    const initialTacticalCounts = Object.fromEntries(tacticalItems.map((it) => [it.itemId, it.count]));
+    // 3A 统一随身战备袋：合并 camp.tacticalBag 与 heroLedgerView.items（含老存档 surv_it_* 别名归一）
+    const unifiedTactical = mergeUnifiedTacticalBag(tacticalBag, heroLedgerView?.items || []);
+    const initialTacticalCounts = Object.fromEntries(unifiedTactical.map((it) => [it.itemId, it.count]));
+    const initialTacticalSplit = Object.fromEntries(unifiedTactical.map((it) => [it.itemId, {
+        total: it.count,
+        ledgerCount: it.ledgerCount,
+        campCount: it.campCount,
+        ledgerRawItems: it.ledgerRawItems.map((raw) => ({ ...raw })),
+    }]));
+    const tacticalItems = unifiedTactical.map((it) => ({
+        itemId: it.itemId,
+        name: it.name,
+        count: it.count,
+        effects: JSON.parse(JSON.stringify(it.effects)),
+        description: it.description,
+    }));
     const items = [
         ...(usableMeds > 0
             ? [{
@@ -163865,8 +170425,10 @@ function buildSurvivalCombatSetup({
         enemyTiers: foeUnits.map((u) => u.tier || 'normal'),
         heroName,
         primaryAbility: kit.primaryAbility,
+        highDanger: highDanger === true,
         initialMedkits: usableMeds,
         initialTacticalCounts,
+        initialTacticalSplit,
         survivorIdByUnitId,
         setup,
         lobby,
@@ -163915,13 +170477,17 @@ function createSurvivalCombatSession(config = {}) {
 
     function viewOfFlip(ctx) {
         if (!ctx) return { status: 'none' };
-        return flipView(
+        const rerollCost = Number.isFinite(Number(ctx.rerollCost))
+            ? Number(ctx.rerollCost)
+            : SURVIVAL_POINTS_ECONOMY.pricing.reroll;
+        const view = flipView(
             ctx.offer,
             ctx.pick,
-            { points: ctx.points, payer: ctx.payer, locked: committed, free: ctx.freeReroll === true },
+            { points: ctx.points, payer: ctx.payer, locked: committed, free: ctx.freeReroll === true, rerollCost },
             ctx.purge,
             ctx.upgrade,
         );
+        return ctx.victorySummary ? { ...view, survivalSummary: ctx.victorySummary } : view;
     }
 
     function ensureVictoryFlipContext(battleState) {
@@ -163939,6 +170505,8 @@ function createSurvivalCombatSession(config = {}) {
             heroView: heroLedgerView,
             heroName: built.heroName,
             hpLost,
+            turns: Number(battleState.turn) || null,
+            highDanger: built.highDanger === true,
             seedKey: config.seedKey || built.combatId,
         });
         if (!ctx) return null;
@@ -163977,7 +170545,12 @@ function createSurvivalCombatSession(config = {}) {
     const flip = (index) => updateFlip((ctx) => flipCard(ctx.offer, ctx.pick, index));
     const choose = (index) => updateFlip((ctx) => chooseCard(ctx.offer, ctx.pick, index));
     const pickCard = (value) => updateFlip((ctx) => pickCardChoice(ctx.offer, ctx.pick, value));
-    const reroll = () => updateFlip((ctx) => rerollPick(ctx.offer, ctx.pick, { points: ctx.points, payer: ctx.payer, free: ctx.freeReroll === true }));
+    const reroll = () => updateFlip((ctx) => rerollPick(ctx.offer, ctx.pick, {
+        points: ctx.points,
+        payer: ctx.payer,
+        free: ctx.freeReroll === true,
+        rerollCost: Number.isFinite(Number(ctx.rerollCost)) ? Number(ctx.rerollCost) : SURVIVAL_POINTS_ECONOMY.pricing.reroll,
+    }));
     const pickPurge = (value) => updateFlip((ctx) => pickPurgeChoice(ctx.purge, ctx.pick, value));
     const pickUpgrade = (value) => updateFlip((ctx) => pickUpgradeChoice(ctx.upgrade, ctx.pick, value));
 
@@ -163994,6 +170567,31 @@ function createSurvivalCombatSession(config = {}) {
         return () => { listeners.delete(fn); };
     }
 
+    // 拆分统一战备袋的战后消耗：优先扣减主角账本道具（写入 ledger consume），超出部分再交由 combat-report.used 扣减 camp.tacticalBag
+    function splitTacticalConsumption(battleState) {
+        const itemList = battleState?.items?.list || [];
+        const campUsed = [];
+        const ledgerUsed = [];
+        for (const [itemId, split] of Object.entries(built.initialTacticalSplit || {})) {
+            const rem = itemList.find((it) => it.itemId === itemId)?.count ?? 0;
+            const consumed = Math.max(0, Number(split.total) - Number(rem));
+            if (consumed <= 0) continue;
+            let remain = consumed;
+            for (const raw of split.ledgerRawItems || []) {
+                if (remain <= 0) break;
+                const take = Math.min(raw.count, remain);
+                if (take > 0) {
+                    ledgerUsed.push({ itemId: raw.itemId, count: take });
+                    remain -= take;
+                }
+            }
+            if (remain > 0 && split.campCount > 0) {
+                campUsed.push({ resource: itemId, amount: Math.min(split.campCount, remain) });
+            }
+        }
+        return { campUsed, ledgerUsed };
+    }
+
     function buildCombatReportOp(battleState) {
         const rawOutcome = battleState?.outcome || 'escape';
         const outcome = rawOutcome === 'victory' ? 'victory' : (rawOutcome === 'defeat' ? 'defeat' : 'flee');
@@ -164002,11 +170600,8 @@ function createSurvivalCombatSession(config = {}) {
         const remainingMeds = itemList.find((it) => it.itemId === 'camp_medkit')?.count ?? built.initialMedkits;
         const medkitsUsed = Math.max(0, built.initialMedkits - remainingMeds);
         const used = medkitsUsed > 0 ? [{ resource: 'medicine', amount: medkitsUsed }] : [];
-        for (const [itemId, initCount] of Object.entries(built.initialTacticalCounts || {})) {
-            const rem = itemList.find((it) => it.itemId === itemId)?.count ?? 0;
-            const consumed = Math.max(0, Number(initCount) - Number(rem));
-            if (consumed > 0) used.push({ resource: itemId, amount: consumed });
-        }
+        const { campUsed } = splitTacticalConsumption(battleState);
+        for (const item of campUsed) used.push(item);
 
         const wounds = [];
         for (const [unitId, survId] of Object.entries(built.survivorIdByUnitId)) {
@@ -164026,6 +170621,9 @@ function createSurvivalCombatSession(config = {}) {
         const growth = outcome === 'victory'
             ? [{ ability: built.primaryAbility || 'str', delta: 1 }]
             : [];
+        const spoils = outcome === 'victory'
+            ? (flipContext?.spoils?.resources || computeSurvivalVictorySpoils({ tier: built.tier || 'normal', combatId: built.combatId }).resources)
+            : undefined;
 
         return {
             v: 1,
@@ -164036,6 +170634,7 @@ function createSurvivalCombatSession(config = {}) {
             used,
             wounds,
             growth,
+            ...(spoils && Object.keys(spoils).length ? { spoils } : {}),
         };
     }
 
@@ -164199,18 +170798,46 @@ function createSurvivalCombatSession(config = {}) {
                 purgedCard: resolvedPurgeCard,
                 upgradedCard: resolvedUpgradeCard,
             };
-            // 先把本场胜利经验、积分、翻牌新卡/装备/遗物/刻印以及满 5 胜删卡/升级写入零层战斗账本（零物理写楼）
+            // 先把本场胜利经验、积分、翻牌新卡/装备/遗物/刻印、满 5 胜删卡/升级以及战中消耗的主角账本道具写入零层战斗账本（零物理写楼）
             let ledgerFailure = '';
-            if (current.battle.outcome === 'victory' && flipContext && combatLedger && typeof combatLedger.append === 'function') {
+            const { ledgerUsed } = splitTacticalConsumption(current.battle);
+            const needLedgerWrite = (current.battle.outcome === 'victory' && Boolean(flipContext))
+                || (ledgerUsed.length > 0 && Boolean(heroLedgerView?.id));
+            if (needLedgerWrite && combatLedger && typeof combatLedger.append === 'function') {
                 try {
                     const turnId = getAnchorTurnId ? (await getAnchorTurnId()) : 'root';
-                    const ledgerEntries = buildSurvivalCombatLedgerEntries({
-                        flipContext,
-                        loot: resolvedLoot,
-                        purgeCard: resolvedPurgeCard,
-                        upgradeCard: resolvedUpgradeCard,
-                        turnId: turnId || 'root',
-                    });
+                    const ledgerEntries = current.battle.outcome === 'victory' && flipContext
+                        ? buildSurvivalCombatLedgerEntries({
+                            flipContext,
+                            loot: resolvedLoot,
+                            purgeCard: resolvedPurgeCard,
+                            upgradeCard: resolvedUpgradeCard,
+                            turnId: turnId || 'root',
+                        })
+                        : [];
+                    if (ledgerUsed.length > 0 && heroLedgerView?.id) {
+                        const baseOcc = (hash32(`surv-occ|${built.combatId}|${built.reportId}`) % 9000) + 20;
+                        const safePrefix = String(built.reportId || built.combatId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32);
+                        const nowTs = Date.now();
+                        ledgerUsed.forEach((u, idx) => {
+                            ledgerEntries.push({
+                                id: `scons_${safePrefix}_${idx}`,
+                                type: 'consume',
+                                character: heroLedgerView.id,
+                                anchor: {
+                                    turnId: String(turnId || 'root'),
+                                    tagHash: SURVIVAL_COMBAT_TAG_HASH,
+                                    occurrence: baseOcc + idx,
+                                },
+                                payload: {
+                                    itemId: u.itemId,
+                                    count: u.count,
+                                    reportId: built.reportId,
+                                },
+                                createdAt: nowTs + 10 + idx,
+                            });
+                        });
+                    }
                     if (ledgerEntries.length > 0) {
                         const appendRes = await combatLedger.append(ledgerEntries);
                         const rejected = Array.isArray(appendRes?.rejected) ? appendRes.rejected : [];
@@ -166806,5127 +173433,6 @@ __igsDefine(exports, "isRetryableGeneration", () => isRetryableGeneration);
 __igsDefine(exports, "generateWithRetry", () => generateWithRetry);
 __igsDefine(exports, "COMBAT_GENERATION_RETRY_DELAYS", () => COMBAT_GENERATION_RETRY_DELAYS);
 });
-__igsRegister("src/combat/ledger.js", function(module, exports, require) {
-// 战斗成长账本（v0.39 战斗存储层，改写版）。
-// 账本是 append-only 的记录流：每条记录挂在某一楼某个 swipe 的某个标签上，
-// 有效状态 = 把仍然有效的记录按楼层顺序重放一遍（computeEffectiveState）。
-// 记录格式、记录 ID 规则、表结构与 v0.39 完全一致，已存数据可直接读回。
-//
-// 与 v0.39 的差别只有读取性能：
-//   - createCombatLedger 的快照读取与有效状态重放按「表版本号 + 导出数据引用 + 楼层集合签名 + 用户名 +
-//     来源过滤 + 背包版本 + 难度」记忆化，同一版本同一楼层集合只算一次，并发调用复用同一个 Promise；
-//   - 读表只解码账本用到的三种（档案、日志、属性），不解码数值日志。
-// 记忆化返回的对象在所有调用方之间共享，一律视为只读：调用方不得原地修改 read()/effectiveState() 的返回值。
-// 写入（append/useItem/setGear 等）会使表版本号变化，缓存自动作废。
-const { BASIC_CARDS, COMBAT_RULES, cardCopyLimit, difficultyRule, expProgress, signatureCardAt, signatureUnlockLevel, validateDeck } = require("src/combat/rules.js");
-const { hash32, hashString, randomInt } = require("src/combat/random.js");
-const { normalizeChallengeDomain } = require("src/combat/challenge-cards.js");
-const { ABILITY_KEYS, ABILITY_LABELS, ASI_POINTS, DEFAULT_REL_TIER, REL_TIERS, isAsiLevel, parseCombatInit, relOffset } = require("src/combat/abilities.js");
-const { computeAttributes, foldAttributes, INIT_EDIT_CHANGE } = require("src/scene/stats/attribute-profile.js");
-const { readAttributeRows } = require("src/scene/stats/attribute-store.js");
-const { BATTLE_GROWTH_MAX, GEAR_SLOTS, INIT_GEAR_TAG_HASH, buildCardCatalog, effectsDamage, gearIdFor, itemIdFor, ledgerEntryId, normalizeAttributeRecord, normalizeLedgerEntry, normalizeProfile, validateStarterDeck } = require("src/combat/schema.js");
-const { combatBodyText, extractGainDirectives, extractGrowthDirectives, extractLossDirectives, scanCombatTags, scanGainTags, scanLossTags } = require("src/scene/combat-directives.js");
-const { combatReportResult } = require("src/scene/combat-prompt.js");
-const { reportHpLostOf, reportIdFor, reportIdOf, reportWeakOf } = require("src/combat/report.js");
-const { parseChallengeReport } = require("src/combat/challenge-report.js");
-const { ASCEND_TIERS, CARD_DRAW_COST, DAILY_PURGE_EVERY, DAILY_UPGRADE_EVERY, PURGE_COST_VERSION, PURGE_EVERY, REBUILD_COST, RESPEC_COST, REROLL_COST, TRAIT_DRAW_COST, UPGRADE_EVERY, purgeCost, sellPrice } = require("src/combat/points.js");
-const { passiveAtTier } = require("src/combat/card-templates.js");
-const { CLASS_PASSIVE_VERSION, fixedClassPassive } = require("src/combat/class-passives.js");
-const { TRAIT_BASE_SLOTS, TRAIT_SLOT_COSTS, nextTraitSlot, traitFits, traitSwap } = require("src/combat/traits.js");
-const { HERO_BASE_ARCHETYPE, characterCombatStats, heroBaseStats, vitalsOf } = require("src/combat/vitals.js");
-const { scanStatLifeTags } = require("src/scene/stats/stat-directives.js");
-const { HURT_PCT } = require("src/scene/stats/stat-vocab.js");
-const { heroInventoryView } = require("src/combat/inventory-view.js");
-const { equippedGear, placeGear, removeGear, slotGearList } = require("src/combat/gear-slots.js");
-const { STOCK_TYPES, stockPlan } = require("src/combat/inventory-writes.js");
-const { INSCRIPTION_LABELS, inscribable } = require("src/combat/mechanics/inscription.js");
-const { IMPLANT_CARDS } = require("src/combat/mechanics/foe-heist.js");
-const { compatibleFixedClassPool, fixedCard, isFixedCardId } = require("src/combat/fixed-cards/index.js");
-const { isRelicPassive } = require("src/combat/relics/draw.js");
-const { heldOffCombat, offCombatModel, refsHeld, relicRefKey } = require("src/combat/relics/off-combat.js");
-const { allCleanOf, freeRerollOf, traitWinKey } = require("src/combat/trait-reward-bias.js");
-const { rewardCardMarks } = require("src/combat/reward-cards.js");
-const { isOriginRecord, mergeOriginRecords, originPointsOf } = require("src/stubs/origin.js");
-const { foldPointsRecords, isPointsRecord } = require("src/scene/points/points-log.js");
-const { POINTS_FLOOR_KEY } = require("src/scene/points/points-policy.js");
-// 正文里「我 / {{user}} / 主角」都指用户本人。
-const PROTAGONIST_ALIASES = Object.freeze(['我', '{{user}}', '主角']);
-
-// 各类记录挂的标签哈希（不对应正文里的标签，是账本自己写的记录）。
-const DECK_TAG_HASH = 'deck';
-const REWARD_TAG_HASH = 'reward';
-const CONSUME_TAG_HASH = 'consume';
-const WOUND_TAG_HASH = 'wound';
-// 规则 v5 G24 / G25：本场永久成长与击杀奖励，锚定战报用户楼，与 wound 一样不来自标签。
-const BATTLE_GROWTH_TAG_HASH = 'battle-growth';
-// 规则 v6 G5g：战斗胜利积分，锚定胜利战报楼，不来自标签。
-const BATTLE_POINTS_TAG_HASH = 'battle-points';
-// 敌人模板 M7 偷牌：被敌人带走的长期副本，锚定战报楼（胜、败、撤退都记），不来自标签。
-const CARD_LOST_TAG_HASH = 'card-lost';
-// 敌人模板 M7 永久寄生：被敌人植入的牌，锚定战报楼（胜、败、撤退都记），不来自标签。
-const CARD_IMPLANT_TAG_HASH = 'card-implant';
-const GEAR_TAG_HASH = 'gear';
-const SELL_TAG_HASH = 'sell';
-const REBUILD_TAG_HASH = 'rebuild';
-const RESPEC_TAG_HASH = 'respec';
-const ASCEND_TAG_HASH = 'ascend';
-const TRAIT_TAG_HASH = 'trait';
-const PANEL_TAG_HASH = 'panel';
-const USE_TAG_HASH = 'use';
-// 数值系统的自然回血（按楼/按天/跳过天数）：锚定楼层与 swipe，不需要正文标签。
-const NATURAL_HEAL_TAG_HASH = 'nat';
-const ALLOC_TAG_HASH = 'alloc';
-// 日常挑战圆满后的经验牌（旧记录兼容）：挂在战报楼上，战报是圆满才有效，不对应正文里的标签。
-const CHALLENGE_REWARD_TAG_HASH = 'challenge-reward';
-// 日常挑战领域固定牌库、领域独立胜场、三选一卡牌战利品、免费删卡与免费升级：锚定非亲密挑战战报楼。
-const DAILY_DECK_TAG_HASH = 'daily-deck';
-const DAILY_WIN_TAG_HASH = 'daily-win';
-const DAILY_LOOT_TAG_HASH = 'daily-loot';
-const DAILY_PURGE_TAG_HASH = 'daily-purge';
-const DAILY_UPGRADE_TAG_HASH = 'daily-upgrade';
-// 生存版零层本地战斗结算锚点（仅在 zeroLayer: true 生效，严格校验 turnId 在血统链中，分支回退自动失效）。
-const SURVIVAL_COMBAT_TAG_HASH = 'surv-combat';
-const DAILY_ENTRY_TYPES = new Set(['daily-deck', 'daily-win', 'daily-loot', 'daily-purge', 'daily-upgrade']);
-
-// 不依赖正文标签的记录类型：只要楼层和 swipe 对得上就有效。
-const FLOOR_ONLY_TYPES = new Set(['deck', 'reward', 'consume', 'offer', 'sell', 'rebuild', 'respec', 'ascend', 'trait', 'trait-pick', 'trait-slot', 'relic-inscribe', 'card-draw', 'card-flip', 'card-pick', 'wound', 'battle-growth', 'battle-points', 'card-lost', 'card-implant', ...DAILY_ENTRY_TYPES]);
-// 不参与重放的记录类型（档案另走索引，撤销只用来标记其他记录）。
-const NON_REPLAY_TYPES = new Set(['profile', 'revoke']);
-// 有独立卡组的角色档案与只有技能的角色档案。
-const ROSTER_KINDS = new Set(['deck-character', 'skill-character']);
-
-const messageText = (floor) => String(floor?.mes ?? floor?.text ?? '');
-const swipeOf = (floor) => (Number.isInteger(floor?.swipe_id) ? floor.swipe_id : 0);
-const isObject = (value) => !!value && typeof value === 'object';
-
-// 同一楼内各类记录的重放顺序（数字小的先）。
-const TYPE_ORDER = Object.freeze({
-    exp: 0, class: 1, learn: 2, upgrade: 3, loot: 4, reward: 5, deck: 6, equip: 7, unequip: 8, item: 9, consume: 10, lose: 10.5,
-    offer: 11, sell: 12, rebuild: 13, respec: 14, ascend: 15, trait: 16, 'trait-pick': 17, 'trait-slot': 18, 'relic-inscribe': 18.05,
-    'card-draw': 18.1, 'card-flip': 18.15, 'card-pick': 18.2, 'battle-growth': 18.5, 'battle-points': 18.55, inscribe: 18.6, 'card-upgrade': 18.65, 'card-lost': 18.68, 'card-implant': 18.69, purge: 18.7, forget: 18.72, wound: 19, hurt: 19,
-    'daily-deck': 19.1, 'daily-win': 19.2, 'daily-loot': 19.3, 'daily-purge': 19.4, 'daily-upgrade': 19.5, heal: 19.6,
-});
-// 面板操作（卖出、改建、转职等）挂的标签，同一楼内排在所有正文记录之后。
-const PANEL_TAG_HASHES = new Set([GEAR_TAG_HASH, SELL_TAG_HASH, REBUILD_TAG_HASH, RESPEC_TAG_HASH, ASCEND_TAG_HASH, TRAIT_TAG_HASH, PANEL_TAG_HASH, USE_TAG_HASH]);
-// 生存版单场战后写入同一 turnId + surv-combat 锚点的成组记录：整体排在普通记录之后、面板操作（20）之前，
-// 组内固定按 offer -> exp -> battle-points -> loot -> purge -> card-upgrade 顺序重放，避免 loot 早于 offer 导致 combat-loot-offer-missing。
-const SURVIVAL_COMBAT_RANK = 19.8;
-const SURVIVAL_SUB_RANK = Object.freeze({
-    offer: 0, exp: 1, 'battle-points': 2, loot: 3, purge: 4, 'card-upgrade': 5,
-});
-const isSurvivalCombatEntry = (entry) => entry?.anchor?.tagHash === SURVIVAL_COMBAT_TAG_HASH;
-const survivalBattleKey = (entry) => {
-    if (!isSurvivalCombatEntry(entry)) return '';
-    const p = entry.payload || {};
-    if (typeof p.reportId === 'string' && p.reportId) return p.reportId;
-    if (entry.type === 'offer' && p.combatId) return reportIdFor(p.combatId);
-    if (entry.type === 'exp' && typeof p.reason === 'string' && p.reason.startsWith('战斗:')) return p.reason.slice(3);
-    return '';
-};
-const survivalSubRank = (entry) => (SURVIVAL_SUB_RANK[entry.type] ?? (TYPE_ORDER[entry.type] ?? 99));
-const typeRank = (entry) => (
-    PANEL_TAG_HASHES.has(entry.anchor?.tagHash)
-        ? 20
-        : (isSurvivalCombatEntry(entry) ? SURVIVAL_COMBAT_RANK : TYPE_ORDER[entry.type])
-);
-const replayRank = (entry) => entry.type === 'offer' && entry.payload.afterPanel !== undefined ? 20 : typeRank(entry);
-const replayOrder = (entry) => entry.type === 'offer' && entry.payload.afterPanel !== undefined ? entry.payload.afterPanel - 0.5 : entry.anchor.occurrence;
-
-const anchorMatchesFloor = (anchor, messageId, swipeId, turnId = null) => (
-    typeof turnId === 'string' && turnId
-        ? anchor?.turnId === turnId
-        : (anchor?.messageId === messageId && anchor?.swipeId === swipeId)
-);
-
-// 同一楼同一 swipe（或零层同一 turnId）上，某角色已有多少条面板记录（新面板记录的 occurrence 取这个数）。
-const countPanelEntries = (snapshot, character, messageId, swipeId, turnId = null) => snapshot.entries
-    .filter((entry) => PANEL_TAG_HASHES.has(entry.anchor?.tagHash) && entry.character === character
-        && anchorMatchesFloor(entry.anchor, messageId, swipeId, turnId)).length;
-
-// 会改变职业/卡池的面板操作。同一楼发生过时，后续的卡组整理改挂 panel 标签以保持顺序。
-const TIER_CHANGE_TYPES = new Set(['rebuild', 'respec', 'ascend']);
-const hasTierChange = (snapshot, character, messageId, swipeId, turnId = null) => snapshot.entries
-    .some((entry) => TIER_CHANGE_TYPES.has(entry.type) && entry.character === character
-        && anchorMatchesFloor(entry.anchor, messageId, swipeId, turnId));
-
-// 重放顺序：楼层 -> 类型 -> 同标签出现序号 -> 记录 ID。
-const compareEntries = (a, b) => a.anchor.messageId - b.anchor.messageId
-    || replayRank(a) - replayRank(b)
-    || replayOrder(a) - replayOrder(b)
-    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-
-// 角色名 -> 稳定的角色键（档案里没有该角色时用它当 ID）。
-const nameKey = (name) => `nm-${hashString(String(name || '').trim().toLowerCase())}`;
-
-const pushDiagnostic = (diagnostics, code, entry, extra = {}) => diagnostics.push({ code, id: entry.id, character: entry.character, ...extra });
-
-// 零层战斗奖励草稿可见性白名单：只允许当前作用域已确认的战斗奖励/删卡/升级/刻印草稿合并到视图，权威账本默认不含 pending。
-const ZERO_LAYER_PENDING_REWARD_TYPES = new Set([
-    'offer', 'exp', 'battle-points', 'loot', 'purge', 'card-upgrade', 'upgrade', 'inscribe', 'relic-inscribe',
-]);
-
-// ---------------------------------------------------------------------------
-// 快照整理：把表读取结果（档案/日志/属性的已解码记录）校验、去重成账本快照。
-// ---------------------------------------------------------------------------
-function normalizeSnapshot(read, options = {}) {
-    if (!read || read.ok !== true) {
-        return { ok: false, reason: read?.reason || 'combat-ledger-read-failed', ...(read?.detail ? { detail: read.detail } : {}) };
-    }
-    if (Array.isArray(read.missing) && read.missing.length) return { ok: false, reason: 'combat-table-missing', missing: read.missing };
-    const zeroLayer = options?.zeroLayer === true || read.zeroLayer === true;
-    const includePendingRewards = zeroLayer && options?.includePendingRewards === true;
-    const diagnostics = [...(read.diagnostics || [])];
-    // 档案：同一 ID 取版本号最大的一条；零层模式下标记为 pending 的本地草稿结算时不计入。
-    const profiles = new Map();
-    for (const row of read.profile || []) {
-        if (zeroLayer && row?.pending === true) continue;
-        const parsed = normalizeProfile(row?.definition, { stored: true });
-        if (!parsed.ok || parsed.value.id !== row.id) {
-            diagnostics.push({ code: 'combat-profile-invalid', id: row?.id ?? null, errors: (parsed.errors || []).slice(0, 5) });
-            continue;
-        }
-        const version = Number.isInteger(row.version) ? row.version : 0;
-        const current = profiles.get(row.id);
-        if (!current || version > current.version) profiles.set(row.id, { version, createdAt: Number(row.createdAt) || 0, profile: parsed.value });
-    }
-    // 日志：校验格式，同一 ID 只留第一条；零层模式下默认跳过 pending 草稿并启用 turnId 锚点校验；
-    // 仅当调用方显式请求 includePendingRewards: true 时，才将当前作用域 pending 战斗奖励/删卡/升级/刻印合并进视图，已发布 ID 优先去重。
-    const entries = [];
-    const ids = new Set();
-    const pendingEntryIds = includePendingRewards ? new Set() : null;
-    const pendingCandidateRows = [];
-    for (const row of read.ledger || []) {
-        if (zeroLayer && row?.pending === true) {
-            if (includePendingRewards && ZERO_LAYER_PENDING_REWARD_TYPES.has(row.type)) {
-                pendingCandidateRows.push(row);
-            }
-            continue;
-        }
-        if (isOriginRecord(row) || isPointsRecord(row)) continue;
-        const cleanRow = zeroLayer && row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'pending')
-            ? (({ pending: _p, ...rest }) => rest)(row)
-            : row;
-        const parsed = normalizeLedgerEntry(cleanRow, zeroLayer ? { stored: true, zeroLayer: true } : { stored: true });
-        if (!parsed.ok) {
-            diagnostics.push({ code: 'combat-entry-invalid', id: row?.id ?? null, errors: parsed.errors.slice(0, 5) });
-            continue;
-        }
-        if (!ids.has(parsed.value.id)) { ids.add(parsed.value.id); entries.push(parsed.value); }
-    }
-    if (includePendingRewards && pendingCandidateRows.length > 0) {
-        for (const row of pendingCandidateRows) {
-            if (isOriginRecord(row) || isPointsRecord(row)) continue;
-            const cleanRow = row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'pending')
-                ? (({ pending: _p, ...rest }) => rest)(row)
-                : row;
-            const parsed = normalizeLedgerEntry(cleanRow, { stored: true, zeroLayer: true });
-            if (!parsed.ok) continue;
-            if (!ids.has(parsed.value.id)) {
-                ids.add(parsed.value.id);
-                entries.push(parsed.value);
-                pendingEntryIds.add(parsed.value.id);
-            }
-        }
-    }
-    // 属性：表缺失（optional）时标 missing，不影响其余部分
-    const attributeTable = Array.isArray(read.attribute) ? 'ok' : 'missing';
-    const checked = attributeTable === 'ok'
-        ? readAttributeRows(read, undefined, [], zeroLayer ? { zeroLayer: true } : undefined)
-        : { ok: true, rows: [] };
-    if (!checked.ok) return checked;
-    const attributes = checked.rows;
-    const attributeIds = new Set(attributes.map(row => row.id));
-    // 日志里的 profile 记录只在档案表没有该角色时兜底
-    for (const entry of entries) {
-        if (entry.type === 'profile' && !profiles.has(entry.character)) {
-            profiles.set(entry.character, { version: -1, createdAt: entry.createdAt, profile: entry.payload });
-        }
-    }
-    const origin = diagnostics.some((item) => item.kind === 'ledger' && String(item.key || '').startsWith('or|'))
-        ? { ok: false, reason: 'origin-database-invalid' }
-        : mergeOriginRecords(read.ledger || []);
-    const points = diagnostics.some(item => item.kind === 'ledger' && String(item.key || '').startsWith('pt|'))
-        ? { ok: false, reason: 'points-log-incomplete' }
-        : { ok: true, rows: (read.ledger || []).filter(isPointsRecord) };
-    return {
-        ok: true, profiles, entries, ids, attributes, attributeIds, attributeTable, diagnostics, origin, points,
-        sheetBases: read.sheetBases, baseDrops: read.baseDrops,
-        ...(zeroLayer ? { zeroLayer: true } : {}),
-        ...(pendingEntryIds && pendingEntryIds.size > 0 ? { pendingEntryIds } : {}),
-    };
-}
-
-// ---------------------------------------------------------------------------
-// 档案索引：职业、角色、敌人、名字解析。
-// ---------------------------------------------------------------------------
-function indexProfiles(profiles, diagnostics = []) {
-    const classes = new Map();       // 职业 ID -> 职业档案
-    const classByName = new Map();   // 职业名 -> 职业档案（重名只留先创建的）
-    const classAlias = new Map();    // 被合并的职业 ID -> 保留下来的职业 ID
-    const characters = new Map();    // 角色 ID -> 角色档案
-    const enemies = new Map();
-    const byName = new Map();        // 名字/别名 -> 角色 ID
-    const byNameKey = new Map();     // nameKey(名字/别名) -> 角色 ID
-    const superseded = new Map();    // 被取代的技能角色 ID -> 取代它的卡组角色 ID
-    const rosterCandidates = [];
-    const ordered = [...profiles.values()].sort((a, b) => a.createdAt - b.createdAt || (a.profile.id < b.profile.id ? -1 : 1));
-    for (const { profile } of ordered) {
-        if (profile.kind === 'class') {
-            const kept = classByName.get(profile.className);
-            if (kept) {
-                classAlias.set(profile.id, kept.id);
-                diagnostics.push({ code: 'combat-class-duplicate', id: profile.id, className: profile.className, kept: kept.id });
-                continue;
-            }
-            classByName.set(profile.className, profile);
-            classes.set(profile.id, profile);
-        } else if (ROSTER_KINDS.has(profile.kind)) {
-            rosterCandidates.push(profile);
-        } else if (profile.kind === 'enemy') {
-            enemies.set(profile.id, profile);
-        }
-    }
-    // 卡组角色先登记，技能角色后登记：同名技能角色被卡组角色取代
-    const roster = [...rosterCandidates.filter((profile) => profile.kind === 'deck-character'), ...rosterCandidates.filter((profile) => profile.kind !== 'deck-character')];
-    for (const profile of roster) {
-        const names = [profile.name, ...(profile.aliases || [])];
-        const sameNameId = profile.kind === 'skill-character' ? byName.get(profile.name) : undefined;
-        if (sameNameId !== undefined && characters.get(sameNameId)?.kind === 'deck-character') {
-            superseded.set(profile.id, sameNameId);
-            diagnostics.push({ code: 'combat-profile-superseded', id: profile.id, name: profile.name, kept: sameNameId });
-            for (const name of names) {
-                if (!byNameKey.has(nameKey(name))) byNameKey.set(nameKey(name), sameNameId);
-                if (!byName.has(name)) byName.set(name, sameNameId);
-            }
-            continue;
-        }
-        characters.set(profile.id, profile);
-        for (const name of names) {
-            if (!byNameKey.has(nameKey(name))) byNameKey.set(nameKey(name), profile.id);
-            const holder = byName.get(name);
-            if (holder === undefined) byName.set(name, profile.id);
-            else if (holder !== profile.id) diagnostics.push({ code: 'combat-name-duplicate', name, id: profile.id, kept: holder });
-        }
-    }
-    return { classes, classByName, classAlias, characters, enemies, byName, byNameKey, superseded };
-}
-function resolveClass(index, classRef) {
-    return index.classes.get(classRef) || index.classes.get(index.classAlias.get(classRef)) || null;
-}
-
-// 「我 / {{user}} / 主角」换成用户名，其余原样去空白。
-function canonicalName(name, userName) {
-    const text = String(name || '').trim();
-    return userName && PROTAGONIST_ALIASES.includes(text) ? userName : text;
-}
-function resolveCharacterId(index, name, userName = '') {
-    return index.byName.get(canonicalName(name, userName)) ?? null;
-}
-
-// 角色键：档案里有就用档案 ID，没有就用名字哈希。
-function characterKeyFor(index, name, userName = '') {
-    return resolveCharacterId(index, name, userName) ?? nameKey(canonicalName(name, userName));
-}
-
-// 某条正文标签可能对应的全部记录 ID（含被取代的旧技能角色 ID、名字哈希与主角切换人设名后的历史键），用于判断是否已写过。
-function candidateEntryIds(index, kind, name, userName, anchor) {
-    const primary = characterKeyFor(index, name, userName);
-    const keys = new Set([primary, nameKey(canonicalName(name, userName))]);
-    for (const [oldId, keptId] of index.superseded || []) if (keptId === primary) keys.add(oldId);
-    if (index.heroKeys?.size && ((index.heroId && primary === index.heroId) || index.heroKeys.has(primary))) {
-        for (const heroKey of index.heroKeys) keys.add(heroKey);
-    }
-    return [...keys].map((key) => ledgerEntryId(kind, key, anchor));
-}
-
-// 聊天历史中出现过的所有用户楼人设名（去重、排除泛指别名）。
-function historicalUserNames(chat) {
-    const names = [];
-    const seen = new Set();
-    for (const floor of Array.isArray(chat) ? chat : []) {
-        if (!isObject(floor) || floor.is_user !== true) continue;
-        const name = String(floor.name || '').trim();
-        if (!name || seen.has(name) || PROTAGONIST_ALIASES.includes(name)) continue;
-        seen.add(name);
-        names.push(name);
-    }
-    return names;
-}
-
-// 属性表里已有 hero-base 记录的角色键（按创建时间升序去重）。hero-base 只属于主角，NPC 用 npc-base。
-function heroBaseKeys(attributes) {
-    const keys = [];
-    const seen = new Set();
-    const bases = (Array.isArray(attributes) ? attributes : [])
-        .filter((row) => row?.type === 'hero-base' && typeof row.character === 'string' && row.character)
-        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    for (const row of bases) {
-        if (seen.has(row.character)) continue;
-        seen.add(row.character);
-        keys.push(row.character);
-    }
-    return keys;
-}
-
-// 兼容中途切换人设名（ctx.name1 变更）：
-// 当当前用户名在档案里找不到直接匹配时，按已有 hero-base 或聊天历史用户楼人设名识别原主角卡组档案，
-// 并把当前用户名、历史人设名与 hero-base 键统一绑定到同一主角身份，避免分裂出第二个主角或重复待整理项。
-function bindProtagonistAliases(index, userName, { chat, attributes } = {}) {
-    const current = String(userName || '').trim();
-    const pastNames = historicalUserNames(chat);
-    const baseKeys = heroBaseKeys(attributes);
-    let heroId = current ? resolveCharacterId(index, current, current) : null;
-    if (!heroId) {
-        for (const key of baseKeys) {
-            const id = canonicalCharacterId(index, key);
-            if (id && index.characters.get(id)?.kind === 'deck-character') {
-                heroId = id;
-                break;
-            }
-        }
-    }
-    if (!heroId) {
-        for (let at = pastNames.length - 1; at >= 0; at -= 1) {
-            const id = index.byName.get(pastNames[at]);
-            if (id && index.characters.get(id)?.kind === 'deck-character') {
-                heroId = id;
-                break;
-            }
-        }
-    }
-    const heroKeys = new Set();
-    const heroAttrAliases = new Set();
-    const bindAliasName = (name) => {
-        if (!name) return;
-        const holder = index.byName.get(name);
-        if (holder && holder !== heroId) return;
-        const key = nameKey(name);
-        const keyHolder = index.byNameKey.get(key);
-        if (keyHolder && keyHolder !== heroId) return;
-        heroKeys.add(key);
-        if (heroId) {
-            if (!index.byName.has(name)) index.byName.set(name, heroId);
-            if (!index.byNameKey.has(key)) index.byNameKey.set(key, heroId);
-        } else {
-            heroAttrAliases.add(key);
-        }
-    };
-    if (heroId) {
-        heroKeys.add(heroId);
-        const heroProfile = index.characters.get(heroId);
-        if (heroProfile) {
-            for (const name of [heroProfile.name, ...(heroProfile.aliases || [])]) heroKeys.add(nameKey(name));
-        }
-    }
-    bindAliasName(current);
-    for (const pastName of pastNames) bindAliasName(pastName);
-    for (const baseKey of baseKeys) {
-        const holder = canonicalCharacterId(index, baseKey);
-        if (holder && holder !== heroId) continue;
-        heroKeys.add(baseKey);
-        if (heroId) {
-            if (!index.byNameKey.has(baseKey)) index.byNameKey.set(baseKey, heroId);
-        } else {
-            heroAttrAliases.add(baseKey);
-        }
-    }
-    index.heroId = heroId;
-    index.heroKeys = heroKeys;
-    index.heroAttrKey = heroId || (current ? nameKey(current) : (baseKeys[0] || null));
-    index.heroAttrAliases = heroAttrAliases;
-    return heroId;
-}
-
-// ---------------------------------------------------------------------------
-// 楼层扫描与记录有效性。
-// ---------------------------------------------------------------------------
-
-// 返回 (楼号) -> 该楼扫描结果 的函数，结果按楼号缓存；楼不存在返回 null。
-function createFloorScanner(chat, sourceFilter) {
-    const cache = new Map();
-    return (messageId) => {
-        if (cache.has(messageId)) return cache.get(messageId);
-        const floor = chat[messageId];
-        let scan = null;
-        if (isObject(floor)) {
-            const text = messageText(floor);
-            const isUser = floor.is_user === true;
-            const parsedReport = isUser ? combatReportResult(text) : null;
-            // 规则 v6 G3d：战报块带 weak="1" 为弱敌战，不计胜场、不给删卡。
-            const hpLost = reportHpLostOf(text);
-            const report = parsedReport ? { ...parsedReport, reportId: reportIdOf(text), ...(reportWeakOf(text) ? { weak: true } : {}), ...(hpLost === null ? {} : { hpLost }), ...(allCleanOf(text) ? { allClean: true } : {}) } : null;
-            const challenge = isUser && !report ? parseChallengeReport(text) : null;
-            const body = isUser ? text : combatBodyText(text, { sourceFilter });
-            // 用户楼只有战报才有标签；AI 楼的标签 + 受伤等生活标签
-            const tags = isUser && !report ? [] : [...scanCombatTags(body), ...(isUser ? [] : [...scanGainTags(body), ...scanLossTags(body)])];
-            const lifeTags = isUser ? [] : scanStatLifeTags(text);
-            scan = {
-                swipeId: swipeOf(floor),
-                keys: new Set([...tags, ...lifeTags].map((tag) => `${tag.tagHash}#${tag.occurrence}`)),
-                report,
-                challenge,
-            };
-        }
-        cache.set(messageId, scan);
-        return scan;
-    };
-}
-
-// 零层模式专用血统回合扫描器：只在显式 zeroLayer: true 门控下启用。
-// 按血统上每个逻辑回合的 turnId 索引该回合的 body 标签与 input 战报（含 <surv-turn> 里的 combat-report op）。
-function parseLogicalCombatReportOp(inputText) {
-    const raw = String(inputText || '');
-    const m = /<surv-turn\b[^>]*>([\s\S]*?)<\/surv-turn\s*>/i.exec(raw);
-    if (!m) return null;
-    try {
-        const parsed = JSON.parse(m[1]);
-        const op = Array.isArray(parsed?.ops) ? parsed.ops.find((item) => item && item.op === 'combat-report') : null;
-        if (!op) return null;
-        const result = op.outcome === 'victory' ? 'win' : op.outcome === 'defeat' ? 'lose' : 'escape';
-        return { result, reportId: String(op.reportId || ''), combatId: String(op.combatId || '') };
-    } catch {
-        return null;
-    }
-}
-
-function createLogicalTurnScanner(chat, sourceFilter) {
-    const byTurnId = new Map();
-    const list = Array.isArray(chat) ? chat : [];
-    let fallbackOrdinal = 0;
-
-    for (const item of list) {
-        if (!isObject(item) || typeof item.turnId !== 'string' || !item.turnId.trim()) continue;
-        const turnId = item.turnId;
-        let bucket = byTurnId.get(turnId);
-        if (!bucket) {
-            fallbackOrdinal += 1;
-            const ordinal = Number.isInteger(item.ordinal) && item.ordinal >= 1 ? item.ordinal : fallbackOrdinal;
-            bucket = { turnId, ordinal, input: '', body: '' };
-            byTurnId.set(turnId, bucket);
-        }
-        if (typeof item.input === 'string' && item.input) bucket.input = item.input;
-        if (typeof item.body === 'string' && item.body) bucket.body = item.body;
-        if (item.is_user === true && !bucket.input) bucket.input = messageText(item);
-        if (item.is_user !== true && !bucket.body) bucket.body = messageText(item);
-    }
-
-    const cache = new Map();
-    return (turnId) => {
-        if (typeof turnId !== 'string' || !turnId) return null;
-        if (cache.has(turnId)) return cache.get(turnId);
-        const bucket = byTurnId.get(turnId);
-        if (!bucket) { cache.set(turnId, null); return null; }
-        const bodyRaw = bucket.body || '';
-        const inputRaw = bucket.input || '';
-        const parsedReport = combatReportResult(inputRaw);
-        const hpLost = reportHpLostOf(inputRaw);
-        const report = parsedReport
-            ? { ...parsedReport, reportId: reportIdOf(inputRaw), ...(reportWeakOf(inputRaw) ? { weak: true } : {}), ...(hpLost === null ? {} : { hpLost }), ...(allCleanOf(inputRaw) ? { allClean: true } : {}) }
-            : parseLogicalCombatReportOp(inputRaw);
-        const challenge = !report ? parseChallengeReport(inputRaw) : null;
-        const bodyText = combatBodyText(bodyRaw, { sourceFilter });
-        const tags = [
-            ...scanCombatTags(bodyText),
-            ...scanGainTags(bodyText),
-            ...scanLossTags(bodyText),
-            ...(report ? scanCombatTags(inputRaw) : []),
-        ];
-        const lifeTags = scanStatLifeTags(bodyRaw);
-        const scan = {
-            turnId: bucket.turnId,
-            ordinal: bucket.ordinal,
-            swipeId: 0,
-            keys: new Set([...tags, ...lifeTags].map((tag) => `${tag.tagHash}#${tag.occurrence}`)),
-            report,
-            challenge,
-        };
-        cache.set(turnId, scan);
-        return scan;
-    };
-}
-
-// 记录失效的原因；有效返回 null。
-function inactiveReason(entry, scanFloor, { zeroLayer = false } = {}) {
-    const { anchor } = entry;
-    const isZeroAnchor = zeroLayer && anchor && typeof anchor.turnId === 'string' && anchor.turnId.length > 0;
-    const floor = isZeroAnchor ? scanFloor(anchor.turnId) : scanFloor(anchor.messageId);
-    if (!floor) return isZeroAnchor ? 'turn-not-in-lineage' : 'message-missing';
-    if (!isZeroAnchor && floor.swipeId !== anchor.swipeId) return 'swipe-changed';
-    if (isZeroAnchor && anchor.tagHash === SURVIVAL_COMBAT_TAG_HASH) return null;
-    const challengeReward = entry.type === 'learn' && anchor.tagHash === CHALLENGE_REWARD_TAG_HASH;
-    const levelUpgrade = entry.type === 'card-upgrade' && entry.payload.level !== undefined;
-    const panelForget = entry.type === 'forget' && entry.payload.source === 'panel' && anchor.tagHash === PANEL_TAG_HASH;
-    const needsTag = !(FLOOR_ONLY_TYPES.has(entry.type) || challengeReward || levelUpgrade || panelForget
-        || ((entry.type === 'equip' || entry.type === 'unequip') && anchor.tagHash === GEAR_TAG_HASH)
-        || (entry.type === 'equip' && anchor.tagHash === INIT_GEAR_TAG_HASH)
-        || (entry.type === 'heal' && (anchor.tagHash === USE_TAG_HASH || anchor.tagHash === NATURAL_HEAL_TAG_HASH)));
-    if (needsTag && !floor.keys.has(`${anchor.tagHash}#${anchor.occurrence}`)) return 'tag-missing';
-    if (challengeReward && floor.challenge?.outcome !== '圆满') return 'challenge-reward-invalid';
-    if (entry.type === 'exp' && floor.report?.result === 'lose') return 'defeat-no-exp';
-    if (entry.type === 'loot' && (floor.report?.result !== 'win' || floor.report.reportId !== entry.payload.reportId)) return 'loot-report-invalid';
-    // 规则 v6 删卡：只认胜利战报楼里本场战报的删卡标签。
-    if (entry.type === 'purge' && (floor.report?.result !== 'win' || floor.report.reportId !== entry.payload.reportId)) return 'purge-report-invalid';
-    if (entry.type === 'purge' && floor.report.weak === true) return 'purge-weak-report';
-    // 规则 v6 G3c 升级机会：同删卡，只认胜利战报楼里本场普通战斗战报的升级标签。
-    if (entry.type === 'card-upgrade' && !levelUpgrade && (floor.report?.result !== 'win' || floor.report.reportId !== entry.payload.reportId)) return 'card-upgrade-report-invalid';
-    if (entry.type === 'card-upgrade' && !levelUpgrade && floor.report.weak === true) return 'card-upgrade-weak-report';
-    if (entry.type === 'wound' && floor.report?.reportId !== entry.payload.reportId) return 'wound-report-invalid';
-    if (entry.type === 'battle-growth' && floor.report?.reportId !== entry.payload.reportId) return 'battle-growth-report-invalid';
-    // 敌人模板 M7 偷牌：只认本场战报楼。
-    if (entry.type === 'card-lost' && floor.report?.reportId !== entry.payload.reportId) return 'card-lost-report-invalid';
-    // 敌人模板 M7 永久寄生：只认本场战报楼。
-    if (entry.type === 'card-implant' && floor.report?.reportId !== entry.payload.reportId) return 'card-implant-report-invalid';
-    // 规则 v6 G5g：胜利积分只认胜利战报楼里本场战报。
-    if (entry.type === 'battle-points' && (floor.report?.result !== 'win' || floor.report.reportId !== entry.payload.reportId)) return 'battle-points-report-invalid';
-    // 规则 v6 G3d：积分记录的弱敌战标记须与战报一致（防止弱敌战按全额领分）。
-    if (entry.type === 'battle-points' && (entry.payload.weak === true) !== (floor.report.weak === true)) return 'battle-points-weak-mismatch';
-    // 日常挑战领域固定牌库 / 胜场 / 三选一卡牌战利品 / 删卡 / 免费升级：只认非亲密挑战战报楼。
-    if (DAILY_ENTRY_TYPES.has(entry.type)) {
-        if (!floor.challenge || floor.challenge.ending || floor.challenge.reportId !== entry.payload.reportId) return 'daily-report-invalid';
-        if (entry.type !== 'daily-deck' && floor.challenge.result !== 'win') return 'daily-not-victory';
-    }
-    return null;
-}
-
-// 档案 ID / 名字哈希 / 被取代的旧 ID 统一成当前有效的角色 ID，找不到返回 null。
-function canonicalCharacterId(index, id) {
-    if (index.characters.has(id)) return id;
-    if (index.superseded?.has(id)) return index.superseded.get(id);
-    return index.byNameKey.get(id) ?? null;
-}
-
-// ---------------------------------------------------------------------------
-// 撤销与库存记录 ID。
-// ---------------------------------------------------------------------------
-const RETRY_SUFFIX = /\|r\d+$/;
-const revokedTargets = (snapshot) => new Set(snapshot.entries.filter((entry) => entry.type === 'revoke').map((entry) => entry.payload.targetEntryId));
-
-// 未被撤销的记录的「基础 ID」（去掉重试后缀），用来判断某条正文标签是否已写过。
-function activeBaseIds(snapshot) {
-    const revoked = revokedTargets(snapshot);
-    return new Set(snapshot.entries.filter((entry) => !revoked.has(entry.id)).map((entry) => entry.id.replace(RETRY_SUFFIX, '')));
-}
-
-// 库存类记录写失败被撤销后可以重写：ID 加 |r1、|r2…后缀，最多重试 50 次。
-// 返回 { id }（可写）、{ present }（已有一条有效的）或 { error }。
-function stockEntryId(snapshot, baseId) {
-    const revoked = revokedTargets(snapshot);
-    for (let attempt = 0; attempt < 50; attempt += 1) {
-        const id = attempt ? `${baseId}|r${attempt}` : baseId;
-        if (!snapshot.ids.has(id)) return { id };
-        if (!revoked.has(id)) return { present: id };
-    }
-    return { error: 'combat-stock-retry-exhausted' };
-}
-
-// ---------------------------------------------------------------------------
-// 角色状态与记录重放。
-// ---------------------------------------------------------------------------
-
-// 单张副本（规则 v5 P5a）：每张持有的牌一个副本，copies 为副本 ID → { cardId, upgraded, growth: { damage, block }, inscription }（刻印见 P5b，未刻为 null），
-// deckCopies 与 deck 平行，记卡组放的是哪几张。旧记录按 cardId 记的升级张数留在 legacyUpgraded（视图按卡组顺序分给未显式升级的同名副本），
-// 按 cardId 记的永久成长留在 battleGrowth.cards（同名副本共享）。owned / upgraded 由 syncOwned 从副本推导，既有校验与视图沿用。
-const newCopy = (cardId) => ({ cardId, upgraded: false, growth: { damage: 0, block: 0 }, inscription: null });
-const hasMark = (copy) => copy.upgraded || copy.growth.damage > 0 || copy.growth.block > 0 || Boolean(copy.inscription);
-function mintCopy(state, cardId, source) {
-    const base = String(source).slice(0, 180);
-    let n = 0;
-    while (state.copies.has(`${base}:${n}`)) n += 1;
-    const copyId = `${base}:${n}`;
-    state.copies.set(copyId, newCopy(cardId));
-    return copyId;
-}
-function syncOwned(state) {
-    const owned = new Map();
-    const explicit = new Map();
-    for (const copy of state.copies.values()) {
-        owned.set(copy.cardId, (owned.get(copy.cardId) || 0) + 1);
-        if (copy.upgraded) explicit.set(copy.cardId, (explicit.get(copy.cardId) || 0) + 1);
-    }
-    const upgraded = new Map();
-    for (const [cardId, count] of owned) {
-        const n = Math.min(count, (explicit.get(cardId) || 0) + (state.legacyUpgraded.get(cardId) || 0));
-        if (n > 0) upgraded.set(cardId, n);
-    }
-    state.owned = owned;
-    state.upgraded = upgraded;
-}
-// 显式升级一张副本（等级奖励与 G3c 升级机会共用）：副本须存在、属于 cardId 且尚未显式升级；成功返回 true，调用方负责 syncOwned。
-function liftCopy(state, copyId, cardId) {
-    const copy = state.copies.get(copyId);
-    if (!copy || copy.cardId !== cardId || copy.upgraded) return false;
-    copy.upgraded = true;
-    return true;
-}
-// 规则 v6 G3c：能被升级机会选中的牌——有升级版、不是专属卡。
-const upgradableCard = (card) => !!card?.upgraded && card.rarity !== 'signature';
-// 给某张牌挑一张未占用的副本：先挑 preferInDeck 里的（现卡组），再挑带升级 / 成长的，同档按获得顺序。
-function pickCopy(state, cardId, taken, preferInDeck) {
-    let best = null;
-    let bestRank = Infinity;
-    for (const [copyId, copy] of state.copies) {
-        if (copy.cardId !== cardId || taken.has(copyId)) continue;
-        const rank = (preferInDeck?.has(copyId) ? 0 : 2) + (hasMark(copy) ? 0 : 1);
-        if (rank < bestRank) { best = copyId; bestRank = rank; }
-    }
-    return best;
-}
-// 移出一张副本时先移不带升级与成长的（取最后获得的），都带时移最早的；带刻印的副本不移出（规则 v5 P5b，重建保留刻印）。
-function dropCopy(state, cardId) {
-    let pick = null;
-    for (const [copyId, copy] of state.copies) {
-        if (copy.cardId !== cardId || copy.inscription) continue;
-        if (!hasMark(copy)) pick = copyId;
-        else if (pick === null) pick = copyId;
-    }
-    return pick;
-}
-// 同模型并卡（规则 v5 P5a）：卡牌的机制字段（不含名称、ID、风味与技能出处）按键排序序列化；
-// 带 merge 标记的新记录在角色已持有同模型的牌时并为那张牌的一张副本，不新建目录条目。旧记录不带标记，重放不变。
-// 规则 v6 的 model 只在 fixed 时写入，随机牌键值不变；固定卡与效果相同的随机牌不并卡。
-// 显式来源与组件规则参与身份；缺省不写键，历史未标记卡的并卡键保持不变。
-const CARD_MODEL_KEYS = Object.freeze(['type', 'cost', 'rarity', 'effects', 'upgraded', 'retain', 'innate', 'ethereal', 'unplayable', 'sly', 'onDiscard', 'replay', 'radiance', 'model', 'archetype', 'sourceModel', 'upgradeModel', 'upgradeReason']);
-const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).join(',')}]`
-    : value && typeof value === 'object' ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`
-    : JSON.stringify(value ?? null));
-const cardModelKey = (card) => canonical(Object.fromEntries(CARD_MODEL_KEYS.filter((key) => card?.[key] !== undefined).map((key) => [key, card[key]])));
-function sameModelCard(state, card) {
-    const key = cardModelKey(card);
-    for (const [cardId, count] of state.owned) if (count > 0 && cardModelKey(state.catalog.get(cardId)) === key) return cardId;
-    return null;
-}
-
-// 卡组角色的初始卡牌状态：目录、副本、初始卡组。
-function freeLevelReason(state, level, used) {
-    if (!Number.isInteger(level) || level < 2 || level > COMBAT_RULES.maxLevel || isAsiLevel(level, true)) return 'level-invalid';
-    if (expProgress(state.exp).level < level) return 'level-unreached';
-    if (state.claimed.has(level) || used.has(level)) return 'used';
-    return null;
-}
-
-function initialDeckState(profile, classProfile) {
-    const state = {
-        catalog: buildCardCatalog(profile, classProfile), copies: new Map(), legacyUpgraded: new Map(), deck: [...profile.starterDeck], deckCopies: [], claimed: new Set(),
-        freeDrawnAt: new Set(), freeUpgradedAt: new Set(),
-        cardOrigins: new Map((classProfile?.classPool || []).map((card) => [card.id, card.archetype ?? classProfile.archetype])),
-    };
-    state.deckCopies = profile.starterDeck.map((cardId) => mintCopy(state, cardId, 'start'));
-    syncOwned(state);
-    return state;
-}
-
-function createCharacterState(index, profile, diagnostics) {
-    const base = {
-        id: profile.id, kind: profile.kind, name: profile.name, profile, exp: 0,
-        gear: { owned: new Map(), slots: {} }, items: new Map(), keepsakes: new Map(),
-        points: 0, traits: [], pendingTrait: null, traitDraws: 0, innateDropped: [], slotUnlocks: 0, wound: null,
-        cardDraws: 0, pendingDraw: null,
-        battleGrowth: { cards: new Map(), hpMax: 0 },
-        relicHpMax: 0,
-        // 规则 v6 G5f-4d：按遗物 ID 记已结算的获得时效果，以及御印待刻项。
-        pickedUp: new Set(), relicInscribe: [], cardAddedCounts: new Map(), flipWins: new Map(),
-    };
-    if (profile.kind === 'skill-character') return { ...base, className: profile.className, skills: [...profile.skills], passives: profile.passives };
-    const classProfile = resolveClass(index, profile.classRef);
-    if (!classProfile) diagnostics.push({ code: 'combat-class-missing', id: profile.id, classRef: profile.classRef });
-    return {
-        ...base, classRef: classProfile?.id ?? profile.classRef, classProfile, classTier: 1, tierName: '', tierCards: [],
-        // 规则 v6 删卡：battleWins 为已计入的普通战斗胜利（战报 ID），purges 为已删次数，purgedAt 为已用掉机会时的胜场数。
-        // 规则 v6 G3c：upgradedAt 为已用掉升级机会时的胜场数，与 purgedAt 各记各的，两种机会互不占用。
-        battleWins: new Set(), purges: 0, purgedAt: new Set(), upgradedAt: new Set(),
-        ...initialDeckState(profile, classProfile),
-    };
-}
-
-// 获得一张牌：新建一张副本（source 为获得记录的 ID，作副本 ID 前缀）并直接放进卡组（规则 v6：卡组即持有，不设张数上限）。
-function addCard(state, cardId, source, added = false, marks = {}) {
-    const copyId = mintCopy(state, cardId, source);
-    const copy = state.copies.get(copyId);
-    Object.assign(copy, marks);
-    state.deck.push(cardId);
-    state.deckCopies.push(copyId);
-    if (added) {
-        const card = state.catalog.get(cardId);
-        for (const ref of heldOffCombat(state.traits, 'card-added')) {
-            const model = offCombatModel(ref);
-            if (model.upgrade === card?.type && upgradableCard(card)) copy.upgraded = true;
-            state.points += model.points || 0;
-            if (model.every > 0) {
-                const count = (state.cardAddedCounts.get(ref.relicId) || 0) + 1;
-                state.cardAddedCounts.set(ref.relicId, count);
-                if (count % model.every === 0 && state.wound && model.heal > 0) {
-                    const wound = state.wound;
-                    const hp = Math.min(wound.maxHp, wound.hp + model.heal);
-                    state.wound = hp >= wound.maxHp ? null : { hp, maxHp: wound.maxHp, down: false };
-                }
-            }
-        }
-    }
-    syncOwned(state);
-    return copyId;
-}
-
-// 规则 v6 G5f-4d 获得时遗物效果：特性真正装上（直接装上、待选换入、解锁槽位放出待选）时由重放结算，随机结果以装上记录的 ID 作种子；
-// 同一件遗物每个角色只结算一次（换下后再获得不重复），装上记录随楼层回退作废时效果一并撤销。待选中的特性不结算（D-19）。
-const typeFits = (card, cardType) => !cardType || (Array.isArray(cardType) ? cardType.includes(card?.type) : card?.type === cardType);
-// 按种子从 list 里不重复地取 count 个（不足时全取），顺序由种子决定。
-function seededPick(list, count, seed) {
-    const pool = [...list];
-    const out = [];
-    let rng = hash32(seed);
-    while (pool.length && out.length < count) {
-        const roll = randomInt(rng, pool.length);
-        rng = roll.state;
-        out.push(pool.splice(roll.value, 1)[0]);
-    }
-    return out;
-}
-// 卡组里能被遗物刻印选中的副本（按卡组顺序）：未刻印、牌型相符、适用该刻印（专属卡、不能打出的牌由 inscribable 排除）。
-function relicInscribeTargets(state, key, cardType) {
-    return state.deckCopies.filter((copyId) => {
-        const copy = state.copies.get(copyId);
-        const card = copy && state.catalog.get(copy.cardId);
-        return !!card && !copy.inscription && typeFits(card, cardType) && inscribable(card, key);
-    });
-}
-function settlePickup(state, trait, source) {
-    const model = offCombatModel(trait?.relic);
-    if (trait?.pickup !== true || model?.kind !== 'pickup' || state.kind !== 'deck-character') return;
-    const relicId = trait.relic.relicId;
-    if (state.pickedUp.has(relicId)) return;
-    state.pickedUp.add(relicId);
-    const seed = (part) => `${source || 'trait'}|${relicId}|${part}`;
-    // 最大生命记在遗物来源（不占战斗成长上限）；伤势按掉血量结转，上限提高时当前生命同步提高。回满清掉伤势（含倒下）。
-    if (model.hpMax > 0) state.relicHpMax = (state.relicHpMax || 0) + model.hpMax;
-    if (model.healFull) state.wound = null;
-    // 随机升级：卡组里有升级版、非专属、尚未升级（含旧记录按张数分到的升级）且牌型相符的副本，不足时有几张升几张。
-    if (model.upgrade) {
-        const rows = copyRows(state);
-        const open = state.deckCopies.filter((copyId) => {
-            const row = rows.get(copyId);
-            const card = row && state.catalog.get(row.cardId);
-            return !!card && !row.upgraded && upgradableCard(card) && typeFits(card, model.upgrade.cardType);
-        });
-        for (const copyId of seededPick(open, model.upgrade.count, seed('upgrade'))) liftCopy(state, copyId, state.copies.get(copyId).cardId);
-        syncOwned(state);
-    }
-    // 刻印：选定类（御印）在卡组里有可刻的牌时挂起一次待选，由 relic-inscribe 记录选定；没有可刻的牌这次作废。其余随机刻，不足时有几张刻几张。
-    const inscribe = model.inscribe;
-    if (inscribe?.choose) {
-        if (relicInscribeTargets(state, inscribe.key, inscribe.cardType).length) {
-            state.relicInscribe = [...state.relicInscribe, {
-                relic: { relicId, model: trait.relic.model }, inscription: inscribe.key, ...(inscribe.cardType ? { cardType: inscribe.cardType } : {}),
-            }];
-        }
-    } else if (inscribe) {
-        for (const copyId of seededPick(relicInscribeTargets(state, inscribe.key, inscribe.cardType), inscribe.count, seed('inscribe'))) state.copies.get(copyId).inscription = inscribe.key;
-    }
-    // 复制：随机复制卡组里 1 张非专属、未达同名上限的牌；新副本带原副本的升级与刻印，不带战斗成长，直接进卡组。
-    if (model.copy > 0) {
-        const rows = copyRows(state);
-        const open = state.deckCopies.filter((copyId) => {
-            const card = state.catalog.get(state.copies.get(copyId)?.cardId);
-            return !!card && card.rarity !== 'signature' && (state.owned.get(card.id) || 0) < cardCopyLimit(card.rarity);
-        });
-        for (const copyId of seededPick(open, model.copy, seed('copy'))) {
-            const row = rows.get(copyId);
-            addCard(state, row.cardId, `${source || 'trait'}.mirror`, trait.added === true, {
-                upgraded: row.upgraded === true, inscription: row.inscription || null, localGrowth: true,
-            });
-        }
-        syncOwned(state);
-    }
-}
-
-// 专属卡按等级解锁（v0.39.2）：EXP 记录让卡组角色跨过某槽位的解锁等级时，档案里登记的那张计入拥有（剧情 learn 已提前解锁的不重复计）；
-// 档案还没有该槽位的卡时记下跨级的锚点（signatureDue），由成长补扫交副 LLM 生成。EXP 记录失效、等级退回时不再跨级，卡随之锁上。
-function unlockSignatures(state, levelBefore, anchor, added = false) {
-    if (state.kind !== 'deck-character') return;
-    const level = expProgress(state.exp).level;
-    COMBAT_RULES.signatureUnlockLevels.forEach((need, index) => {
-        const slot = index + 1;
-        if (levelBefore >= need || level < need) return;
-        const card = signatureCardAt(state.profile, slot);
-        if (!card) {
-            if (!state.signatureDue) state.signatureDue = new Map();
-            if (!state.signatureDue.has(slot)) state.signatureDue.set(slot, { ...anchor });
-            return;
-        }
-        // 旧档案预生成的卡（ID 不带「-g<槽位>」）沿用旧规则：只由剧情 learn 解锁，升级不自动给
-        if (!/-g\d+$/.test(String(card.id || ''))) return;
-        if ((state.owned.get(card.id) || 0) > 0) return;
-        if (!state.catalog.has(card.id)) state.catalog.set(card.id, card);
-        addCard(state, card.id, `sig.${anchor.messageId}.${anchor.swipeId}.${slot}`, added);
-    });
-}
-
-// 技能/被动的伤害是否超过盟友技能上限。
-const exceedsDamageCap = (skill) => effectsDamage(skill?.effects) > COMBAT_RULES.allySkillDamageCap;
-const resetClassTier = (state) => {
-    state.classTier = 1;
-    state.tierName = '';
-    state.tierCards = [];
-};
-// 主角库存由背包表管理时（heroStock），装备/物品类记录不再写进账本内的库存。
-const isHeroStock = (state, context) => context?.heroStock === true && !!context.heroId && state.id === context.heroId;
-// 装备 / 特性被动超出队友伤害上限。遗物还原出的原样被动（规则 v6 G5f，数值由遗物表定）不受此限。
-const overCap = (holder) => !isRelicPassive(holder) && effectsDamage(holder?.passive?.effects) > COMBAT_RULES.allySkillDamageCap;
-
-// 战利品入账。reserveOnly 为 true 表示只验证、不重复入库（库存由背包表管理）。
-function applyLootSlot(state, slot, entry, heroStockOwner = false, hpLost = null) {
-    // 规则 v6 三选一卡牌槽：按 pick 取候选（skip 不入账）；固定卡按 ID 进目录并直接加一张副本，随机卡照旧走 learn 并卡。
-    if (slot.kind === 'card' && Array.isArray(slot.choices)) {
-        const pick = entry?.payload?.pick;
-        if (pick === undefined) return 'combat-loot-pick-missing';
-        if (pick === 'skip') return null;
-        const card = slot.choices[pick];
-        if (!card) return 'combat-loot-pick-invalid';
-        const marks = rewardCardMarks(slot, pick, hpLost);
-        if (!isFixedCardId(card.id)) return handlers.learn(state, { card, merge: true, added: entry.payload.added }, { entry, marks });
-        // 奖励单出单后才达到同名上限（如剧情另得一张）时不再给。
-        if ((state.owned.get(card.id) || 0) >= cardCopyLimit(card.rarity)) return 'combat-loot-copy-limit';
-        if (!state.catalog.has(card.id)) state.catalog.set(card.id, fixedCard(card.id));
-        addCard(state, card.id, entry.id, entry.payload.added === true, marks);
-        return null;
-    }
-    if (slot.kind === 'card') {
-        // 不带 choices 的卡牌槽：标签写了 skip 即放弃，写了序号只能是 0；旧标签不带 pick 照旧入账。
-        const pick = entry?.payload?.pick;
-        if (pick === 'skip') return null;
-        if (pick !== undefined && pick !== 0) return 'combat-loot-pick-invalid';
-        return handlers.learn(state, { card: slot.card, ...(entry?.payload?.merge === true ? { merge: true } : {}), added: entry?.payload?.added }, { entry, marks: rewardCardMarks(slot, 0, hpLost) });
-    }
-    // 规则 v5 P5b 刻印槽：刻在奖励单定下的那张副本上（副本已不在或已刻时记诊断）。
-    if (slot.kind === 'inscribe') return handlers.inscribe(state, { cardId: slot.cardId, copyId: slot.copyId, inscription: slot.inscription });
-    if (heroStockOwner) {
-        return slot.kind === 'gear' && overCap(slot.gear) ? 'combat-gear-damage-cap' : null;
-    }
-    if (slot.kind === 'item') return handlers.item(state, slot.item);
-    if (slot.kind === 'gear') {
-        if (state.gear.owned.has(slot.gear.gearId)) return 'combat-loot-gear-owned';
-        if (overCap(slot.gear)) return 'combat-gear-damage-cap';
-        state.gear.owned.set(slot.gear.gearId, { ...slot.gear, rarity: slot.rarity });
-        return null;
-    }
-    state.keepsakes.set(entry.id, { lootId: entry.id, name: slot.name, origin: slot.origin, rarity: slot.rarity, ...(slot.junk === true ? { junk: true } : {}) });
-    return null;
-}
-
-// 各类记录的重放处理函数：(角色状态, 载荷, 上下文) -> 失败原因或 null。
-// 上下文含 index（档案索引）、entry（当前记录）、diagnostics、offers、loots、heroId、heroStock。
-const handlers = Object.freeze({
-    exp(state, payload, context = {}) {
-        state.exp += payload.amount;
-        // 普通战斗胜利只按战报楼里本场战报的经验计一次（同一战报多条、剧情经验、日常挑战与亲密对决都不计）。
-        const report = context.floorReport;
-        const isSurvCombatWin = context.zeroLayer === true
-            && context.entry?.anchor?.tagHash === SURVIVAL_COMBAT_TAG_HASH
-            && typeof payload.reason === 'string'
-            && payload.reason.startsWith('战斗:')
-            && payload.reason.length > 3;
-        const winReportId = report?.result === 'win' && report.weak !== true && report.reportId && payload.reason === `战斗:${report.reportId}`
-            ? report.reportId
-            : (isSurvCombatWin ? payload.reason.slice(3) : '');
-        // 规则 v6 G3d：弱敌战胜利不计胜场。
-        if (state.battleWins && winReportId && !state.battleWins.has(winReportId)) {
-            state.battleWins.add(winReportId);
-            if (Number.isSafeInteger(report?.hpLost) || isSurvCombatWin) {
-                for (const ref of heldOffCombat(state.traits, 'flip')) {
-                    if (!(offCombatModel(ref).every > 0)) continue;
-                    const key = relicRefKey(ref);
-                    state.flipWins.set(key, (state.flipWins.get(key) || 0) + 1);
-                }
-                // 特质翻牌便利（C 类）的胜场：按本场奖励单里记下的特质累计（键 trait:<特质名>）；旧账本没有 traitHeld，不动。
-                const offer = context.offers && [...context.offers.values()].find((item) => reportIdFor(item.combatId) === winReportId && item.character === state.id);
-                for (const name of offer?.traitHeld || []) {
-                    const key = traitWinKey(name);
-                    state.flipWins.set(key, (state.flipWins.get(key) || 0) + 1);
-                }
-            }
-        }
-        return null;
-    },
-    class(state, payload, { index }) {
-        const classProfile = resolveClass(index, payload.classRef);
-        if (!classProfile) return 'combat-class-missing';
-        if (state.kind === 'skill-character') { state.className = classProfile.className; return null; }
-        if (state.classRef !== classProfile.id) resetClassTier(state);
-        state.classRef = classProfile.id;
-        state.classProfile = classProfile;
-        for (const card of classProfile.classPool) if (!state.catalog.has(card.id)) {
-            state.catalog.set(card.id, card);
-            state.cardOrigins.set(card.id, card.archetype ?? classProfile.archetype);
-        }
-        return null;
-    },
-    learn(state, payload, context = {}) {
-        if (state.kind === 'skill-character') {
-            if (!payload.skill) return 'combat-learn-kind-mismatch';
-            if (state.skills.some((skill) => skill.id === payload.skill.id)) return 'combat-skill-id-collision';
-            if (exceedsDamageCap(payload.skill)) return 'combat-skill-damage-cap';
-            state.skills.push(payload.skill);
-            return null;
-        }
-        if (!payload.card) return 'combat-learn-kind-mismatch';
-        if (payload.card.rarity === 'signature' && !(state.profile.signatureCards || []).some((card) => card.id === payload.card.id)) return 'combat-signature-unknown';
-        if (payload.merge === true && payload.card.rarity !== 'signature') {
-            const same = sameModelCard(state, payload.card);
-            if (same) {
-                addCard(state, same, context.entry?.id || 'learn', payload.added === true, context.marks);
-                return null;
-            }
-        }
-        if (state.catalog.has(payload.card.id)) return 'combat-card-id-collision';
-        state.catalog.set(payload.card.id, payload.card);
-        addCard(state, payload.card.id, context.entry?.id || 'learn', payload.added === true, context.marks);
-        return null;
-    },
-    upgrade(state, payload) {
-        if (state.kind === 'skill-character') {
-            if (!payload.skill) return 'combat-upgrade-kind-mismatch';
-            const at = state.skills.findIndex((skill) => skill.id === payload.targetId);
-            if (at < 0) return 'combat-upgrade-target-missing';
-            if (exceedsDamageCap(payload.skill)) return 'combat-skill-damage-cap';
-            state.skills[at] = { ...payload.skill, id: payload.targetId };
-            return null;
-        }
-        if (!payload.card) return 'combat-upgrade-kind-mismatch';
-        if (!state.owned.get(payload.targetId)) return 'combat-upgrade-target-missing';
-        const target = state.catalog.get(payload.targetId);
-        if (target?.rarity === 'signature' || payload.card.rarity === 'signature') {
-            if (target?.rarity !== 'signature' || payload.card.rarity !== 'signature') return 'combat-signature-upgrade-mismatch';
-            const ownedCount = state.owned.get(payload.targetId) || 0;
-            if (!target.upgraded || (state.upgraded.get(payload.targetId) || 0) >= ownedCount) return 'combat-upgrade-invalid';
-            state.legacyUpgraded.set(payload.targetId, ownedCount);
-            syncOwned(state);
-            return null;
-        }
-        const upgraded = { ...payload.card, id: payload.targetId };
-        if (target.archetype === undefined) delete upgraded.archetype;
-        else upgraded.archetype = target.archetype;
-        state.catalog.set(payload.targetId, upgraded);
-        return null;
-    },
-    equip(state, payload, context = {}) {
-        const { entry } = context;
-        if (overCap(payload)) return 'combat-gear-damage-cap';
-        if (isHeroStock(state, context)) return null;
-        // 面板「装备背包里的装备」只改槽位，不新增装备；宝物部位最多 4 件（规则 v6，见 gear-slots.js），slotIndex 指定替换哪一格。
-        if (entry?.anchor?.tagHash === GEAR_TAG_HASH) {
-            const owned = state.gear.owned.get(payload.gearId);
-            if (!owned) return 'combat-gear-missing';
-            placeGear(state.gear.slots, owned.slot, payload.gearId, payload.slotIndex);
-            return null;
-        }
-        const previous = state.lostGear?.get(payload.gearId);
-        if (previous) state.lostGear.delete(payload.gearId);
-        const gear = previous || {
-            gearId: payload.gearId, name: payload.name, slot: payload.slot,
-            ...(payload.passive ? { passive: payload.passive } : {}), description: payload.description,
-            ...(payload.rarity ? { rarity: payload.rarity } : {}), ...(payload.bonus ? { bonus: payload.bonus } : {}),
-            ...(payload.link ? { link: payload.link } : {}), ...(payload.relic ? { relic: { ...payload.relic } } : {}),
-        };
-        state.gear.owned.set(payload.gearId, gear);
-        placeGear(state.gear.slots, gear.slot, payload.gearId, payload.slotIndex);
-        return null;
-    },
-    unequip(state, payload, context) {
-        if (isHeroStock(state, context)) return null;
-        if (!state.gear.owned.has(payload.gearId)) return 'combat-gear-missing';
-        removeGear(state.gear.slots, payload.gearId);
-        return null;
-    },
-    item(state, payload, context) {
-        if (isHeroStock(state, context)) return null;
-        const existing = state.items.get(payload.itemId);
-        const definition = existing?.lost ? existing : payload;
-        state.items.set(payload.itemId, {
-            itemId: payload.itemId, name: payload.name, effects: definition.effects, description: definition.description,
-            count: (existing?.count || 0) + payload.count,
-        });
-        return null;
-    },
-    keepsake(state, payload, context) {
-        if (!isHeroStock(state, context)) {
-            const previous = state.lostKeepsakes?.get(itemIdFor(payload.name));
-            if (previous) state.lostKeepsakes.delete(itemIdFor(payload.name));
-            state.keepsakes.set(context.entry.id, { lootId: context.entry.id, name: payload.name, origin: previous ? previous.origin : payload.origin, rarity: previous ? previous.rarity : (payload.rarity || 'common') });
-        }
-        return null;
-    },
-    lose(state, payload, context) {
-        if (isHeroStock(state, context)) return null;
-        const gearId = gearIdFor(payload.name);
-        const gear = state.gear.owned.get(gearId);
-        if (gear) {
-            state.gear.owned.delete(gearId);
-            removeGear(state.gear.slots, gearId);
-            (state.lostGear ??= new Map()).set(gearId, gear);
-            return null;
-        }
-        const itemId = itemIdFor(payload.name);
-        const item = state.items.get(itemId);
-        if (item && item.count > 0) {
-            const count = payload.all ? 0 : Math.max(0, item.count - payload.count);
-            state.items.set(itemId, count > 0 ? { ...item, count } : { ...item, count: 0, lost: true });
-            return null;
-        }
-        const kept = [...state.keepsakes].filter(([, value]) => itemIdFor(value.name) === itemId).map(([id]) => id);
-        if (!kept.length) return 'combat-item-missing';
-        for (const id of payload.all ? kept : kept.slice(0, payload.count)) {
-            (state.lostKeepsakes ??= new Map()).set(itemId, state.keepsakes.get(id));
-            state.keepsakes.delete(id);
-        }
-        return null;
-    },
-    consume(state, payload, context) {
-        if (isHeroStock(state, context)) return null;
-        const existing = state.items.get(payload.itemId);
-        if (!existing || existing.count < payload.count) return 'combat-item-insufficient';
-        existing.count -= payload.count;
-        return null;
-    },
-    wound(state, payload) {
-        state.wound = payload.hp >= payload.maxHp && !payload.down ? null : { hp: payload.down ? 0 : payload.hp, maxHp: payload.maxHp, down: payload.down };
-        return null;
-    },
-    // 规则 v5 G24 / G25：按卡牌 ID 累计伤害与格挡成长（同名副本共享），击杀奖励的最大生命按角色累计；各自封顶 BATTLE_GROWTH_MAX。
-    'battle-growth'(state, payload) {
-        if (state.kind !== 'deck-character') return 'combat-battle-growth-kind-mismatch';
-        const growth = state.battleGrowth;
-        for (const { cardId, copyId, damage, block } of payload.cards) {
-            // 规则 v5 P5a：带 copyId 的成长只记在那一张副本上；副本已不在（重建移出等）时作废，不回落到同名共享。
-            if (copyId) {
-                const copy = state.copies.get(copyId);
-                if (copy?.cardId === cardId) copy.growth = { damage: Math.min(BATTLE_GROWTH_MAX, copy.growth.damage + damage), block: Math.min(BATTLE_GROWTH_MAX, copy.growth.block + block) };
-                continue;
-            }
-            const prev = growth.cards.get(cardId) || { damage: 0, block: 0 };
-            growth.cards.set(cardId, { damage: Math.min(BATTLE_GROWTH_MAX, prev.damage + damage), block: Math.min(BATTLE_GROWTH_MAX, prev.block + block) });
-        }
-        growth.hpMax = Math.min(BATTLE_GROWTH_MAX, growth.hpMax + payload.hpMax);
-        return null;
-    },
-    // 规则 v6 G5g：战斗胜利积分写进主角 points（积分即金钱，与数值侧金钱合并显示，不改写 bars.money）。
-    // G5f-4c：带 bonus 时，快照里的遗物须在此刻仍为持有特性（按楼层顺序重放，即写入当时的持有），否则整条拒收；
-    // 加成积分并入 points，每胜最大生命另记 relicHpMax，不占战斗成长上限。
-    'battle-points'(state, payload, { heroId } = {}) {
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const bonus = payload.bonus;
-        if (bonus && !refsHeld(bonus.relics, state.traits)) return 'combat-points-bonus-not-held';
-        state.points += payload.amount + (bonus?.points || 0);
-        if (bonus?.hpMax) state.relicHpMax = (state.relicHpMax || 0) + bonus.hpMax;
-        return null;
-    },
-    // 规则 v5 P5b 刻印：每张副本最多一个、不可移除。带 copyId 时刻那一张；不带时按卡组顺序取第一张未刻印的同名副本。
-    inscribe(state, payload) {
-        if (state.kind !== 'deck-character') return 'combat-inscribe-kind-mismatch';
-        const card = state.catalog.get(payload.cardId);
-        if (!card) return 'combat-inscribe-card-unknown';
-        if (!inscribable(card, payload.inscription)) return 'combat-inscribe-invalid';
-        let copyId = payload.copyId;
-        if (copyId) {
-            const copy = state.copies.get(copyId);
-            if (copy?.cardId !== payload.cardId || copy.inscription) return 'combat-inscribe-copy-invalid';
-        } else {
-            // 正文标签不指定副本：只在卡组里按顺序取第一张未刻印的同名副本，卡组里没有即诊断。
-            copyId = state.deckCopies.find((id) => state.copies.get(id)?.cardId === payload.cardId && !state.copies.get(id).inscription);
-            if (!copyId) return 'combat-inscribe-no-copy';
-        }
-        state.copies.get(copyId).inscription = payload.inscription;
-        return null;
-    },
-    heal(state, payload) {
-        const wound = state.wound;
-        if (!wound) return null;
-        const base = payload.mode === 'percent' ? Math.ceil(wound.maxHp * payload.amount / 100) : payload.amount;
-        const hp = Math.min(wound.maxHp, wound.hp + Math.max(1, Math.round(base * payload.scale / 100)));
-        state.wound = hp >= wound.maxHp ? null : { hp, maxHp: wound.maxHp, down: false };
-        return null;
-    },
-    hurt(state, payload) {
-        const wound = state.wound || { hp: payload.maxHp, maxHp: payload.maxHp, down: false };
-        const hp = Math.max(0, wound.hp - Math.max(1, Math.round(wound.maxHp * payload.pct / 100)));
-        state.wound = { hp, maxHp: wound.maxHp, down: hp <= 0 };
-        return null;
-    },
-    reward(state, payload, context = {}) {
-        if (state.kind !== 'deck-character') return 'combat-reward-kind-mismatch';
-        if (expProgress(state.exp).level < payload.level) return 'combat-reward-level-unreached';
-        if (state.claimed.has(payload.level)) return 'combat-reward-duplicate';
-        const { choice } = payload;
-        if (choice.kind === 'card') {
-            if (!state.catalog.has(choice.cardId)) return 'combat-reward-card-unknown';
-            if (state.catalog.get(choice.cardId).rarity === 'signature') return 'combat-reward-signature';
-            addCard(state, choice.cardId, context.entry?.id || 'reward', payload.added === true);
-        } else if (choice.kind === 'upgrade') {
-            if (state.catalog.get(choice.targetId)?.rarity === 'signature') return 'combat-reward-signature';
-            const ownedCount = state.owned.get(choice.targetId) || 0;
-            const upgradedCount = state.upgraded.get(choice.targetId) || 0;
-            if (!ownedCount || upgradedCount >= ownedCount || !state.catalog.get(choice.targetId)?.upgraded) return 'combat-reward-upgrade-invalid';
-            // 规则 v5 P5a：指定副本时升级那一张；旧记录不带 copyId，按 cardId 记升级张数。
-            if (choice.copyId) {
-                if (!liftCopy(state, choice.copyId, choice.targetId)) return 'combat-reward-upgrade-invalid';
-            } else {
-                state.legacyUpgraded.set(choice.targetId, (state.legacyUpgraded.get(choice.targetId) || 0) + 1);
-            }
-            syncOwned(state);
-        }
-        state.claimed.add(payload.level);
-        return null;
-    },
-    deck(state, payload, { entry, diagnostics }) {
-        if (state.kind !== 'deck-character') return 'combat-deck-kind-mismatch';
-        const counts = new Map();
-        const kept = [];
-        const keptCopies = [];
-        const taken = new Set();
-        const current = new Set(state.deckCopies);
-        // 规则 v5 P5a：记录带 copies 时按指定副本放；不带（旧记录与面板整理）时先沿用现卡组里的副本，再挑带升级 / 成长的。
-        // 规则 v6：卡组即持有，不再按同名上限截断，只受拥有副本数约束。
-        payload.cards.forEach((cardId, i) => {
-            const used = counts.get(cardId) || 0;
-            if (used >= (state.owned.get(cardId) || 0) || !cardCopyLimit(state.catalog.get(cardId)?.rarity)) return;
-            const asked = payload.copies?.[i];
-            const copyId = asked && !taken.has(asked) && state.copies.get(asked)?.cardId === cardId ? asked : pickCopy(state, cardId, taken, current);
-            if (!copyId) return;
-            counts.set(cardId, used + 1);
-            taken.add(copyId);
-            kept.push(cardId);
-            keptCopies.push(copyId);
-        });
-        const removed = payload.cards.length - kept.length;
-        if (removed) pushDiagnostic(diagnostics, 'combat-deck-adjusted', entry, { removed });
-        state.deck = kept;
-        state.deckCopies = keptCopies;
-        state.deckNeedsAdjust = removed > 0 || kept.length < COMBAT_RULES.deckMin;
-        state.deckRevision = payload.revision;
-        return null;
-    },
-    offer(state, payload, { entry, offers }) {
-        if (offers.has(payload.combatId)) return 'combat-offer-duplicate';
-        if (payload.flipRelics && !refsHeld(payload.flipRelics, state.traits)) return 'combat-offer-relic-not-held';
-        offers.set(payload.combatId, { entryId: entry.id, character: state.id, anchor: { ...entry.anchor }, ...payload });
-        return null;
-    },
-    loot(state, payload, { entry, offers, loots, heroId, heroStock, floorReport }) {
-        if (loots.has(payload.combatId)) return 'combat-loot-duplicate';
-        const offer = offers.get(payload.combatId);
-        if (!offer) return 'combat-loot-offer-missing';
-        if (offer.character !== state.id) return 'combat-loot-owner-mismatch';
-        if (reportIdFor(payload.combatId) !== payload.reportId) return 'combat-loot-report-mismatch';
-        const slot = (payload.set === 'reserve' ? offer.reserve : offer.slots)?.[payload.slot.index];
-        if (!slot || slot.kind !== payload.slot.kind || slot.name !== payload.slot.name || slot.rarity !== payload.slot.rarity) return 'combat-loot-slot-mismatch';
-        if ((slot.junk === true) !== (payload.slot.junk === true)) return 'combat-loot-slot-mismatch';
-        // 备选组要付重抽费；特质免费重抽（offer 记了来源，完美主义者另需战报全员无伤）时为 0。
-        const reserved = payload.set === 'reserve';
-        if (reserved ? !(payload.cost > 0 || freeRerollOf(offer, floorReport?.allClean === true)) : payload.cost !== 0) return 'combat-loot-cost-invalid';
-        if (payload.cost > 0 && heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const failure = applyLootSlot(state, slot, entry, heroStock === true && state.id === heroId, floorReport?.hpLost ?? null);
-        if (failure) return failure;
-        state.points -= payload.cost;
-        loots.set(payload.combatId, { entryId: entry.id, character: state.id, set: payload.set, index: payload.slot.index });
-        return null;
-    },
-    sell(state, payload, context = {}) {
-        const { heroId } = context;
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const count = payload.count === undefined ? 1 : payload.count;
-        if (!Number.isSafeInteger(count) || count < 1) return 'combat-sell-count-invalid';
-        if (isHeroStock(state, context)) {
-            if (!payload.rarity) return 'combat-sell-legacy';
-            const price = sellPrice(payload.rarity, payload.itemId || payload.gearId || payload.lootId, { junk: payload.junk === true }) * count;
-            if (!Number.isSafeInteger(price)) return 'combat-sell-count-invalid';
-            state.points += price;
-            return null;
-        }
-        if (count !== 1) return 'combat-sell-count-invalid';
-        if (payload.itemId) return 'combat-sell-target-invalid';
-        if (payload.gearId) {
-            const gear = state.gear.owned.get(payload.gearId);
-            if (!gear) return 'combat-gear-missing';
-            if (equippedGear(state.gear.slots).includes(payload.gearId)) return 'combat-gear-equipped';
-            state.gear.owned.delete(payload.gearId);
-            state.points += sellPrice(gear.rarity, payload.gearId);
-            return null;
-        }
-        const keepsake = state.keepsakes.get(payload.lootId);
-        if (!keepsake) return 'combat-keepsake-missing';
-        state.keepsakes.delete(payload.lootId);
-        state.points += sellPrice(keepsake.rarity, payload.lootId, { junk: keepsake.junk === true });
-        return null;
-    },
-    rebuild(state, payload, { heroId, entry }) {
-        if (state.kind !== 'deck-character') return 'combat-rebuild-kind-mismatch';
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        if (payload.cost !== REBUILD_COST) return 'combat-rebuild-cost-invalid';
-        const rebuilt = { ...state.profile, personalPool: payload.personalPool, starterDeck: payload.starterDeck };
-        if (!state.classProfile || !validateStarterDeck({ ...rebuilt, classRef: state.classProfile.id }, state.classProfile).ok) return 'combat-rebuild-invalid';
-        const oldPoolIds = new Set((state.profile.personalPool || []).map((card) => card.id));
-        if (payload.personalPool.some((card) => state.catalog.has(card.id) && !oldPoolIds.has(card.id))) return 'combat-card-id-collision';
-        // 留下的刻印牌沿用原目录条目，新个人池不能拿同一 ID 覆盖它。
-        const inscribedIds = new Set([...state.copies.values()].filter((copy) => copy.inscription && oldPoolIds.has(copy.cardId)).map((copy) => copy.cardId));
-        if (payload.personalPool.some((card) => inscribedIds.has(card.id))) return 'combat-card-id-collision';
-        // 旧个人池的牌连同副本与升级张数移出；其余牌按新旧起始卡组的张数差增减副本，减少时先移出不带升级与成长的（规则 v5 P5a）。
-        // 规则 v5 P5b：旧个人池里带刻印的副本连同目录条目留下（不进新起始卡组，可在卡组整理里放回），其余副本照旧移出。
-        for (const cardId of oldPoolIds) {
-            state.legacyUpgraded.delete(cardId);
-            let kept = false;
-            for (const [copyId, copy] of [...state.copies]) {
-                if (copy.cardId !== cardId) continue;
-                if (copy.inscription) kept = true;
-                else state.copies.delete(copyId);
-            }
-            if (!kept) state.catalog.delete(cardId);
-        }
-        for (const card of payload.personalPool) state.catalog.set(card.id, card);
-        // 规则 v6：新起始卡组里的固定卡从固定卡表补进目录（只补尚未出现的 ID），与 buildCardCatalog 同口径。
-        for (const id of payload.starterDeck) if (!state.catalog.has(id) && isFixedCardId(id)) state.catalog.set(id, fixedCard(id));
-        const tally = (ids, skip) => {
-            const out = new Map();
-            for (const id of ids) if (!skip?.has(id)) out.set(id, (out.get(id) || 0) + 1);
-            return out;
-        };
-        const before = tally(state.profile.starterDeck || [], oldPoolIds);
-        const after = tally(payload.starterDeck);
-        const source = `rebuild.${entry?.id ?? 'x'}`;
-        for (const cardId of new Set([...before.keys(), ...after.keys()])) {
-            let delta = (after.get(cardId) || 0) - (before.get(cardId) || 0);
-            for (; delta > 0; delta -= 1) mintCopy(state, cardId, source);
-            for (; delta < 0; delta += 1) {
-                const drop = dropCopy(state, cardId);
-                if (!drop) break;
-                state.copies.delete(drop);
-            }
-        }
-        syncOwned(state);
-        for (const [cardId, n] of [...state.legacyUpgraded]) {
-            const count = state.owned.get(cardId) || 0;
-            if (!count) state.legacyUpgraded.delete(cardId);
-            else if (n > count) state.legacyUpgraded.set(cardId, count);
-        }
-        syncOwned(state);
-        state.profile = rebuilt;
-        state.deck = [...payload.starterDeck];
-        const taken = new Set();
-        state.deckCopies = state.deck.map((cardId) => {
-            const copyId = pickCopy(state, cardId, taken, null);
-            taken.add(copyId);
-            return copyId;
-        });
-        state.deckNeedsAdjust = false;
-        state.points -= payload.cost;
-        return null;
-    },
-    respec(state, payload, context) {
-        if (state.kind !== 'deck-character') return 'combat-respec-kind-mismatch';
-        if (context.heroId && state.id !== context.heroId) return 'combat-points-not-protagonist';
-        if (payload.cost !== RESPEC_COST) return 'combat-respec-cost-invalid';
-        const classProfile = resolveClass(context.index, payload.classRef);
-        if (!classProfile) return 'combat-class-missing';
-        if (classProfile.id === state.classRef) return 'combat-respec-same-class';
-        handlers.class(state, { classRef: classProfile.id }, context);
-        state.points -= payload.cost;
-        return null;
-    },
-    ascend(state, payload, { index, heroId }) {
-        if (state.kind !== 'deck-character') return 'combat-ascend-kind-mismatch';
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const tier = ASCEND_TIERS[payload.tier];
-        if (!tier || payload.tier !== state.classTier + 1) return 'combat-ascend-tier-invalid';
-        const classProfile = resolveClass(index, payload.classRef);
-        if (!classProfile || !state.classProfile || classProfile.id !== state.classProfile.id) return 'combat-ascend-class-mismatch';
-        if (payload.cost !== tier.cost) return 'combat-ascend-cost-invalid';
-        if (expProgress(state.exp).level < tier.level) return 'combat-ascend-level-unreached';
-        if (payload.cards.some((card) => card.rarity !== tier.rarity)) return 'combat-ascend-rarity-invalid';
-        if (payload.cards.some((card) => state.catalog.has(card.id))) return 'combat-card-id-collision';
-        for (const card of payload.cards) {
-            state.catalog.set(card.id, card);
-            state.cardOrigins.set(card.id, card.archetype ?? classProfile.archetype);
-        }
-        state.classTier = payload.tier;
-        state.tierName = payload.tierName;
-        state.tierCards = [...state.tierCards, ...payload.cards];
-        state.points -= payload.cost;
-        return null;
-    },
-    trait(state, payload, { heroId, entry }) {
-        if (state.kind !== 'deck-character') return 'combat-trait-kind-mismatch';
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        if (payload.cost !== TRAIT_DRAW_COST) return 'combat-trait-cost-invalid';
-        if (state.pendingTrait) return 'combat-trait-pending';
-        if (state.traits.some((trait) => trait.traitId === payload.traitId)) return 'combat-trait-duplicate';
-        if (overCap(payload)) return 'combat-trait-damage-cap';
-        const { cost, ...trait } = payload;
-        state.traitDraws += 1;
-        state.points -= cost;
-        // 有空槽直接装上，没有则进入待选
-        if (payload.kind ? traitFits(state, payload.kind) : state.traits.length < TRAIT_BASE_SLOTS) {
-            state.traits = [...state.traits, trait];
-            settlePickup(state, trait, entry?.id);
-        } else state.pendingTrait = trait;
-        return null;
-    },
-    'trait-pick'(state, payload, { heroId, entry }) {
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const pending = state.pendingTrait;
-        if (!pending || pending.traitId !== payload.traitId) return 'combat-trait-pick-invalid';
-        if (payload.drop !== pending.traitId) {
-            const swapped = traitSwap(state, pending, payload.drop);
-            if (!swapped) return 'combat-trait-pick-invalid';
-            if (swapped.blocked) return 'combat-trait-pick-blocked';
-            state.traits = swapped.traits;
-            state.innateDropped = swapped.innateDropped;
-            settlePickup(state, pending, entry?.id);
-        }
-        state.pendingTrait = null;
-        return null;
-    },
-    'trait-slot'(state, payload, { heroId, entry }) {
-        return traitSlotHandler(state, payload, heroId, entry?.id);
-    },
-    // 规则 v6 G5f-4d 御印：选定一张卡组副本完成挂起的遗物刻印（只主角卡组角色）；副本须在卡组、未刻印、牌型相符且适用该刻印。
-    'relic-inscribe'(state, payload, { heroId }) {
-        if (state.kind !== 'deck-character') return 'combat-relic-inscribe-kind-mismatch';
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const at = state.relicInscribe.findIndex((item) => item.relic.relicId === payload.relicId && item.relic.model === payload.model);
-        if (at < 0) return 'combat-relic-inscribe-unavailable';
-        const due = state.relicInscribe[at];
-        if (payload.inscription !== due.inscription) return 'combat-relic-inscribe-invalid';
-        const copy = state.deckCopies.includes(payload.copyId) ? state.copies.get(payload.copyId) : null;
-        if (!copy || copy.cardId !== payload.cardId) return 'combat-relic-inscribe-copy-missing';
-        if (!relicInscribeTargets(state, due.inscription, due.cardType).includes(payload.copyId)) return 'combat-relic-inscribe-invalid';
-        copy.inscription = due.inscription;
-        state.relicInscribe = state.relicInscribe.filter((_, i) => i !== at);
-        return null;
-    },
-    // 规则 v6 删卡：只主角卡组角色；当前胜场须正好是 PURGE_EVERY 的倍数且这次机会未用过（过期作废），费用按已删次数，删后不少于 deckMin 张。
-    purge(state, payload, { heroId }) {
-        if (state.kind !== 'deck-character') return 'combat-purge-kind-mismatch';
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const opportunity = purgeOpportunity(state);
-        if (!opportunity.available || payload.battle !== opportunity.battle) return 'combat-purge-unavailable';
-        if (payload.cost !== purgeCost(state.purges || 0, payload.costVersion ?? 0)) return 'combat-purge-cost-invalid';
-        const at = state.deckCopies.indexOf(payload.copyId);
-        if (at < 0 || !state.copies.has(payload.copyId)) return 'combat-purge-copy-missing';
-        state.copies.delete(payload.copyId);
-        state.deck.splice(at, 1);
-        state.deckCopies.splice(at, 1);
-        syncOwned(state);
-        state.points -= payload.cost;
-        state.purges += 1;
-        state.purgedAt.add(payload.battle);
-        return null;
-    },
-    // 剧情遗忘/删卡（[igs-combat:forget|角色|牌名|原因]）或面板放弃剧情习得牌（source: 'panel'）：
-    // 卡组角色从长期卡组移除对应副本（不可少于 deckMin、不可删专属牌；面板免费放弃仅限剧情习得副本 source 为 learn|*）；
-    // 技能角色移除对应技能（至少保留 1 个技能）。
-    forget(state, payload, { heroId } = {}) {
-        if (state.kind === 'skill-character') {
-            if (!payload.skillId) return 'combat-forget-kind-mismatch';
-            const at = state.skills.findIndex((skill) => skill.id === payload.skillId);
-            if (at < 0) return 'combat-forget-skill-missing';
-            if (state.skills.length <= 1) return 'combat-forget-skill-min';
-            state.skills.splice(at, 1);
-            return null;
-        }
-        if (state.kind !== 'deck-character') return 'combat-forget-kind-mismatch';
-        if (!payload.copyId || !payload.cardId) return 'combat-forget-kind-mismatch';
-        if (payload.source === 'panel' && heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const at = state.deckCopies.indexOf(payload.copyId);
-        const copy = state.copies.get(payload.copyId);
-        if (at < 0 || !copy || copy.cardId !== payload.cardId) return 'combat-forget-copy-missing';
-        if (state.catalog.get(copy.cardId)?.rarity === 'signature') return 'combat-forget-signature';
-        if (payload.source === 'panel' && !(typeof payload.copyId === 'string' && payload.copyId.startsWith('learn|') && !payload.copyId.includes(`|${CHALLENGE_REWARD_TAG_HASH}|`))) return 'combat-forget-not-learned';
-        if (state.deck.length <= COMBAT_RULES.deckMin) return 'combat-forget-deck-min';
-        state.copies.delete(payload.copyId);
-        state.deck.splice(at, 1);
-        state.deckCopies.splice(at, 1);
-        syncOwned(state);
-        return null;
-    },
-    // 敌人模板 M7 偷牌：按副本 ID 从长期卡组移除被带走的那一张（连同成长、升级、刻印）；
-    // 副本已不在卡组、牌名不符或移除后会少于 deckMin 张时拒收（战斗侧已按 deckMin 限制偷取）。
-    'card-lost'(state, payload) {
-        if (state.kind !== 'deck-character') return 'combat-card-lost-kind-mismatch';
-        const at = state.deckCopies.indexOf(payload.copyId);
-        if (at < 0 || state.copies.get(payload.copyId)?.cardId !== payload.cardId) return 'combat-card-lost-copy-missing';
-        if (state.deck.length <= COMBAT_RULES.deckMin) return 'combat-card-lost-deck-min';
-        state.copies.delete(payload.copyId);
-        state.deck.splice(at, 1);
-        state.deckCopies.splice(at, 1);
-        syncOwned(state);
-        return null;
-    },
-    // 敌人模板 M7 永久寄生：只接受固定可植入牌表里的牌；目录缺时按表补入（同 ID 已有不同定义则拒收），新增一张副本放进卡组。
-    'card-implant'(state, payload, context = {}) {
-        if (state.kind !== 'deck-character') return 'combat-card-implant-kind-mismatch';
-        const def = IMPLANT_CARDS[payload.cardId];
-        if (!def) return 'combat-card-implant-unknown';
-        const known = state.catalog.get(def.id);
-        if (known && known.name !== def.name) return 'combat-card-id-collision';
-        if (!known) state.catalog.set(def.id, { ...def, effects: [] });
-        addCard(state, def.id, context.entry?.id || 'card-implant');
-        syncOwned(state);
-        return null;
-    },
-    // 规则 v6 G3c 升级机会：只主角卡组角色；当前胜场须正好是 UPGRADE_EVERY 的倍数且这次升级机会未用过（与删卡各记各的，过期作废）。
-    // 只升卡组里这一张副本：须为非专属、有升级版、尚未升级（含旧记录按张数分到的升级）的牌；免费。
-    'card-upgrade'(state, payload, { heroId }) {
-        if (state.kind !== 'deck-character') return 'combat-card-upgrade-kind-mismatch';
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const free = payload.level !== undefined;
-        if (free) {
-            const reason = freeLevelReason(state, payload.level, state.freeUpgradedAt);
-            if (reason) return `combat-card-upgrade-free-${reason}`;
-        } else {
-            const opportunity = upgradeOpportunity(state);
-            if (!opportunity.available || payload.battle !== opportunity.battle) return 'combat-card-upgrade-unavailable';
-        }
-        const row = state.deckCopies.includes(payload.copyId) ? copyRows(state).get(payload.copyId) : null;
-        if (!row || row.cardId !== payload.cardId) return 'combat-card-upgrade-copy-missing';
-        if (!upgradableCard(state.catalog.get(row.cardId)) || row.upgraded) return 'combat-card-upgrade-invalid';
-        if (!liftCopy(state, payload.copyId, payload.cardId)) return 'combat-card-upgrade-invalid';
-        syncOwned(state);
-        if (free) state.freeUpgradedAt.add(payload.level);
-        else state.upgradedAt.add(payload.battle);
-        return null;
-    },
-    // 规则 v6 积分抽卡：只主角卡组角色；付 CARD_DRAW_COST 抽出 3 张本职业候选成为待选（有待选时不能再抽）。
-    // 候选须为本职业固定池 2 张 + 非固定随机卡 1 张（不含无色固定卡）。
-    'card-draw'(state, payload, { heroId }) {
-        if (state.kind !== 'deck-character') return 'combat-card-draw-kind-mismatch';
-        if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        if (payload.cost !== (payload.free ? 0 : CARD_DRAW_COST)) return 'combat-card-draw-cost-invalid';
-        if (payload.free) {
-            const reason = freeLevelReason(state, payload.free.level, state.freeDrawnAt);
-            if (reason) return `combat-card-draw-free-${reason}`;
-        }
-        if (state.pendingDraw) return 'combat-card-draw-pending';
-        const own = new Set(compatibleFixedClassPool(state.classProfile?.archetype).map((card) => card.id));
-        const fixed = payload.choices.filter((card) => isFixedCardId(card.id));
-        if (fixed.length !== payload.choices.length - 1 || fixed.some((card) => !own.has(card.id))) return 'combat-card-draw-choices-invalid';
-        state.cardDraws += 1;
-        state.points -= payload.cost;
-        if (payload.free) state.freeDrawnAt.add(payload.free.level);
-        state.pendingDraw = { drawId: payload.drawId, choices: payload.choices.map((card) => (isFixedCardId(card.id) ? fixedCard(card.id) : card)) };
-        return null;
-    },
-    // 翻牌：3 张背面朝上，每抽只能翻开一张（记 flipped，关面板重开不能重翻）。
-    'card-flip'(state, payload, context = {}) {
-        if (context.heroId && state.id !== context.heroId) return 'combat-points-not-protagonist';
-        const pending = state.pendingDraw;
-        if (!pending || pending.drawId !== payload.drawId || !pending.choices[payload.position]) return 'combat-card-flip-invalid';
-        if (pending.flipped !== undefined) return 'combat-card-flip-done';
-        state.pendingDraw = { ...pending, flipped: payload.position };
-        return null;
-    },
-    // 翻开的那张加入卡组（pick 须为翻开的位置；固定卡按 ID 进目录加副本，随机卡走 learn 并卡），skip 放弃（翻前翻后都可）；都不退款。
-    // 先校验后改状态，失败时待选保留。
-    'card-pick'(state, payload, context = {}) {
-        if (context.heroId && state.id !== context.heroId) return 'combat-points-not-protagonist';
-        const pending = state.pendingDraw;
-        if (!pending || pending.drawId !== payload.drawId) return 'combat-card-pick-invalid';
-        if (payload.pick !== 'skip') {
-            if (pending.flipped !== payload.pick) return 'combat-card-pick-unflipped';
-            const card = pending.choices[payload.pick];
-            if (!card) return 'combat-card-pick-invalid';
-            if (isFixedCardId(card.id)) {
-                if ((state.owned.get(card.id) || 0) >= cardCopyLimit(card.rarity)) return 'combat-card-pick-copy-limit';
-                if (!state.catalog.has(card.id)) state.catalog.set(card.id, fixedCard(card.id));
-                addCard(state, card.id, context.entry?.id || 'card-pick', payload.added === true);
-            } else {
-                const failure = handlers.learn(state, { card, merge: true, added: payload.added }, context);
-                if (failure) return failure;
-            }
-        }
-        state.pendingDraw = null;
-        return null;
-    },
-});
-
-function traitSlotHandler(state, payload, heroId, source) {
-    if (state.kind !== 'deck-character') return 'combat-trait-slot-kind-mismatch';
-    if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-    const next = nextTraitSlot(state);
-    if (!next || payload.slot !== next.slot) return 'combat-trait-slot-invalid';
-    if (payload.cost !== next.cost) return 'combat-trait-slot-cost-invalid';
-    state.points -= payload.cost;
-    state.slotUnlocks += 1;
-    if (state.pendingTrait && traitFits(state, state.pendingTrait.kind)) {
-        const trait = state.pendingTrait;
-        state.traits = [...state.traits, trait];
-        state.pendingTrait = null;
-        settlePickup(state, trait, source);
-    }
-    return null;
-}
-
-// 规则 v6 删卡机会：普通战斗胜场 battle 正好是 PURGE_EVERY 的倍数、这一档还没用过、卡组多于 deckMin 张时可删；
-// 再赢一场即过期作废（D-07）。cost 为下一次删卡的费用。
-function purgeOpportunity(state) {
-    const battle = state?.battleWins?.size || 0;
-    const cost = purgeCost(state?.purges || 0);
-    const size = Array.isArray(state?.deck) ? state.deck.length : 0;
-    const reason = state?.kind !== 'deck-character' ? 'combat-purge-kind-mismatch'
-        : battle === 0 || battle % PURGE_EVERY !== 0 ? 'combat-purge-not-due'
-            : state.purgedAt?.has(battle) ? 'combat-purge-used'
-                : size <= COMBAT_RULES.deckMin ? 'combat-purge-deck-min'
-                    : null;
-    const next = battle + (PURGE_EVERY - (battle % PURGE_EVERY || PURGE_EVERY)) || PURGE_EVERY;
-    return {
-        battle, cost, available: reason === null, next: reason === 'combat-purge-not-due' ? next : battle, ...(reason ? { reason } : {}),
-        wins: [...(state?.battleWins || [])],
-    };
-}
-
-// 规则 v6 删卡：按角色视图算某场普通胜利（战报 ID）结算时的删卡机会。这场还没计入胜场时（战报尚未发出）按下一场算，
-// 已计入时按它当时的场次算；不是最近一场即已过期。结算页与战报楼删卡标签共用这一口径。
-function purgeChance(view, reportId) {
-    if (view?.kind !== 'deck-character') return { available: false, reason: 'combat-purge-kind-mismatch' };
-    const p = view.purge;
-    const wins = Array.isArray(p?.wins) ? p.wins : [];
-    const at = reportId ? wins.indexOf(reportId) : -1;
-    const battle = at < 0 ? wins.length + 1 : at + 1;
-    const cost = p?.cost ?? purgeCost(0);
-    const size = Array.isArray(view.deck) ? view.deck.length : 0;
-    const reason = battle % PURGE_EVERY !== 0 ? 'combat-purge-not-due'
-        : at >= 0 && battle !== wins.length ? 'combat-purge-expired'
-            : at >= 0 && p?.reason === 'combat-purge-used' ? 'combat-purge-used'
-                : size <= COMBAT_RULES.deckMin ? 'combat-purge-deck-min'
-                    : null;
-    return { battle, cost, available: reason === null, ...(reason ? { reason } : {}) };
-}
-
-// 规则 v6 G3c 升级机会：与删卡共用普通胜场 battle，正好是 UPGRADE_EVERY 的倍数、这一档升级机会还没用过、卡组里还有可升级的副本时可升；
-// 再赢一场即过期作废，免费；与删卡机会（purgedAt）互不占用。
-function upgradeOpportunity(state) {
-    const battle = state?.battleWins?.size || 0;
-    const rows = state?.kind === 'deck-character' && state.copies ? copyRows(state) : new Map();
-    const open = (state?.deckCopies || []).some((copyId) => {
-        const row = rows.get(copyId);
-        return row && !row.upgraded && upgradableCard(state.catalog.get(row.cardId));
-    });
-    const reason = state?.kind !== 'deck-character' ? 'combat-card-upgrade-kind-mismatch'
-        : battle === 0 || battle % UPGRADE_EVERY !== 0 ? 'combat-card-upgrade-not-due'
-            : state.upgradedAt?.has(battle) ? 'combat-card-upgrade-used'
-                : !open ? 'combat-card-upgrade-none'
-                    : null;
-    const next = battle + (UPGRADE_EVERY - (battle % UPGRADE_EVERY || UPGRADE_EVERY)) || UPGRADE_EVERY;
-    return {
-        battle, available: reason === null, next: reason === 'combat-card-upgrade-not-due' ? next : battle, ...(reason ? { reason } : {}),
-        wins: [...(state?.battleWins || [])],
-    };
-}
-
-// 规则 v6 G3c：可被升级机会选中的卡组副本（视图行），按卡组顺序。
-const upgradableRows = (view) => (view?.deckEntries || []).filter((row) => row.copyId && !row.upgraded && upgradableCard(view.catalog?.get?.(row.cardId)));
-
-// 规则 v6 G3c：按角色视图算某场普通胜利（战报 ID）结算时的升级机会，口径同 purgeChance（未计入按下一场、已计入按当时场次、不是最近一场即过期）。
-function upgradeChance(view, reportId) {
-    if (view?.kind !== 'deck-character') return { available: false, reason: 'combat-card-upgrade-kind-mismatch' };
-    const u = view.upgrade;
-    const wins = Array.isArray(u?.wins) ? u.wins : [];
-    const at = reportId ? wins.indexOf(reportId) : -1;
-    const battle = at < 0 ? wins.length + 1 : at + 1;
-    const reason = battle % UPGRADE_EVERY !== 0 ? 'combat-card-upgrade-not-due'
-        : at >= 0 && battle !== wins.length ? 'combat-card-upgrade-expired'
-            : at >= 0 && u?.reason === 'combat-card-upgrade-used' ? 'combat-card-upgrade-used'
-                : !upgradableRows(view).length ? 'combat-card-upgrade-none'
-                    : null;
-    return { battle, available: reason === null, ...(reason ? { reason } : {}) };
-}
-
-// ---------------------------------------------------------------------------
-// 日常挑战按领域独立固定牌库与胜场计数（不依赖战斗角色档案，纯 daily 模式与 both 模式通用）。
-// ---------------------------------------------------------------------------
-function dailyMintCopy(state, cardId, source) {
-    const seq = state.copySeq;
-    state.copySeq += 1;
-    const copyId = `dd.${hashString(state.domain)}.${hashString(String(source || 'init'))}.${seq}`;
-    state.copies.set(copyId, { cardId, upgraded: false });
-    return copyId;
-}
-
-const dailyHandlers = Object.freeze({
-    'daily-deck'(dailyDecks, payload, { entry }) {
-        const domain = normalizeChallengeDomain(payload.domain);
-        if (dailyDecks.has(domain)) return 'daily-deck-already-fixed';
-        const catalog = new Map(Object.entries(BASIC_CARDS).map(([id, card]) => [id, JSON.parse(JSON.stringify(card))]));
-        for (const card of payload.cards || []) catalog.set(card.id, JSON.parse(JSON.stringify(card)));
-        if ((payload.deck || []).some((id) => !catalog.has(id))) return 'daily-deck-card-missing';
-        const state = { domain, catalog, copies: new Map(), deckCopies: [], wins: new Set(), purges: 0, purgedAt: new Set(), upgradedAt: new Set(), copySeq: 0 };
-        const source = entry?.id || 'init';
-        for (const cardId of payload.deck) state.deckCopies.push(dailyMintCopy(state, cardId, source));
-        dailyDecks.set(domain, state);
-        return null;
-    },
-    'daily-win'(dailyDecks, payload) {
-        const domain = normalizeChallengeDomain(payload.domain);
-        const state = dailyDecks.get(domain);
-        if (!state) return 'daily-deck-missing';
-        if (state.wins.has(payload.reportId)) return 'daily-win-duplicate';
-        state.wins.add(payload.reportId);
-        return null;
-    },
-    'daily-loot'(dailyDecks, payload, { entry }) {
-        const domain = normalizeChallengeDomain(payload.domain);
-        const state = dailyDecks.get(domain);
-        if (!state) return 'daily-deck-missing';
-        if (state.deckCopies.length >= COMBAT_RULES.deckSanityMax) return 'daily-deck-full';
-        const card = payload.card;
-        if (!card?.id) return 'daily-loot-card-invalid';
-        const targetId = card.id;
-        if (!state.catalog.has(targetId)) state.catalog.set(targetId, JSON.parse(JSON.stringify(card)));
-        state.deckCopies.push(dailyMintCopy(state, targetId, entry?.id || 'loot'));
-        return null;
-    },
-    'daily-purge'(dailyDecks, payload) {
-        const domain = normalizeChallengeDomain(payload.domain);
-        const state = dailyDecks.get(domain);
-        if (!state) return 'daily-deck-missing';
-        const battle = state.wins.size;
-        if (!state.wins.has(payload.reportId) || battle !== payload.battle || battle % DAILY_PURGE_EVERY !== 0) return 'combat-purge-not-due';
-        if (state.purgedAt.has(battle)) return 'combat-purge-used';
-        if (state.deckCopies.length <= COMBAT_RULES.deckMin) return 'combat-purge-deck-min';
-        const at = state.deckCopies.indexOf(payload.copyId);
-        if (at < 0) return 'combat-purge-copy-missing';
-        state.deckCopies.splice(at, 1);
-        state.copies.delete(payload.copyId);
-        state.purges += 1;
-        state.purgedAt.add(battle);
-        return null;
-    },
-    'daily-upgrade'(dailyDecks, payload) {
-        const domain = normalizeChallengeDomain(payload.domain);
-        const state = dailyDecks.get(domain);
-        if (!state) return 'daily-deck-missing';
-        const battle = state.wins.size;
-        if (!state.wins.has(payload.reportId) || battle !== payload.battle || battle % DAILY_UPGRADE_EVERY !== 0) return 'combat-card-upgrade-not-due';
-        if (state.upgradedAt.has(battle)) return 'combat-card-upgrade-used';
-        if (!state.deckCopies.includes(payload.copyId)) return 'combat-card-upgrade-copy-missing';
-        const copy = state.copies.get(payload.copyId);
-        const card = copy && state.catalog.get(copy.cardId);
-        if (!copy || !card || copy.upgraded || !upgradableCard(card)) return 'combat-card-upgrade-ineligible';
-        copy.upgraded = true;
-        state.upgradedAt.add(battle);
-        return null;
-    },
-});
-function dailyUpgradableRows(view) {
-    if (!view || view.kind !== 'daily-deck') return [];
-    const catalog = view.catalog instanceof Map ? view.catalog : new Map(Object.entries(view.catalog || {}));
-    return (view.deckEntries || []).filter((row) => row?.copyId && !row.upgraded && upgradableCard(catalog.get(row.cardId)));
-}
-
-function presentDailyDomain(state) {
-    const deckEntries = state.deckCopies.map((copyId) => {
-        const copy = state.copies.get(copyId);
-        return { copyId, cardId: copy.cardId, upgraded: copy.upgraded === true };
-    });
-    const deck = deckEntries.map((row) => row.cardId);
-    const wins = [...state.wins];
-    const battle = wins.length;
-    const purgeReason = battle === 0 || battle % DAILY_PURGE_EVERY !== 0 ? 'combat-purge-not-due'
-        : state.purgedAt.has(battle) ? 'combat-purge-used'
-            : deck.length <= COMBAT_RULES.deckMin ? 'combat-purge-deck-min' : null;
-    const openUpgrade = deckEntries.some((row) => !row.upgraded && upgradableCard(state.catalog.get(row.cardId)));
-    const upgradeReason = battle === 0 || battle % DAILY_UPGRADE_EVERY !== 0 ? 'combat-card-upgrade-not-due'
-        : state.upgradedAt.has(battle) ? 'combat-card-upgrade-used'
-            : !openUpgrade ? 'combat-card-upgrade-none' : null;
-    const nextOf = (every) => battle + (every - (battle % every || every)) || every;
-    return {
-        kind: 'daily-deck',
-        domain: state.domain,
-        catalog: new Map([...state.catalog].map(([id, card]) => [id, JSON.parse(JSON.stringify(card))])),
-        deck,
-        deckEntries,
-        wins: battle,
-        winReportIds: wins,
-        purges: state.purges,
-        purge: { battle, cost: 0, available: purgeReason === null, next: purgeReason === 'combat-purge-not-due' ? nextOf(DAILY_PURGE_EVERY) : battle, ...(purgeReason ? { reason: purgeReason } : {}), wins },
-        upgrade: { battle, available: upgradeReason === null, next: upgradeReason === 'combat-card-upgrade-not-due' ? nextOf(DAILY_UPGRADE_EVERY) : battle, ...(upgradeReason ? { reason: upgradeReason } : {}), wins },
-    };
-}
-function dailyPurgeChance(view, reportId) {
-    if (view?.kind !== 'daily-deck') return { available: false, reason: 'combat-purge-kind-mismatch' };
-    const p = view.purge;
-    const wins = Array.isArray(p?.wins) ? p.wins : [];
-    const at = reportId ? wins.indexOf(reportId) : -1;
-    const battle = at < 0 ? wins.length + 1 : at + 1;
-    const size = Array.isArray(view.deck) ? view.deck.length : 0;
-    const reason = battle % DAILY_PURGE_EVERY !== 0 ? 'combat-purge-not-due'
-        : at >= 0 && battle !== wins.length ? 'combat-purge-expired'
-            : at >= 0 && p?.reason === 'combat-purge-used' ? 'combat-purge-used'
-                : size <= COMBAT_RULES.deckMin ? 'combat-purge-deck-min' : null;
-    return { battle, cost: 0, available: reason === null, ...(reason ? { reason } : {}) };
-}
-function dailyUpgradeChance(view, reportId) {
-    if (view?.kind !== 'daily-deck') return { available: false, reason: 'combat-card-upgrade-kind-mismatch' };
-    const u = view.upgrade;
-    const wins = Array.isArray(u?.wins) ? u.wins : [];
-    const at = reportId ? wins.indexOf(reportId) : -1;
-    const battle = at < 0 ? wins.length + 1 : at + 1;
-    const reason = battle % DAILY_UPGRADE_EVERY !== 0 ? 'combat-card-upgrade-not-due'
-        : at >= 0 && battle !== wins.length ? 'combat-card-upgrade-expired'
-            : at >= 0 && u?.reason === 'combat-card-upgrade-used' ? 'combat-card-upgrade-used'
-                : !dailyUpgradableRows(view).length ? 'combat-card-upgrade-none' : null;
-    return { battle, available: reason === null, ...(reason ? { reason } : {}) };
-}
-
-// 重放去重键：同一角色同一类型同一标签位置只认一条；零层锚点以 turnId 区分回合。
-const entryDedupKey = (characterId, entry) => (
-    entry.anchor && typeof entry.anchor.turnId === 'string' && entry.anchor.turnId
-        ? [characterId, entry.type, entry.anchor.turnId, entry.anchor.tagHash, entry.anchor.occurrence].join('|')
-        : [characterId, entry.type, entry.anchor.messageId, entry.anchor.swipeId, entry.anchor.tagHash, entry.anchor.occurrence].join('|')
-);
-
-// 晋升后的职业档案：被动按阶数换算，卡池追加晋升卡。
-function effectiveClassProfile(state) {
-    const classProfile = state.classProfile;
-    if (!classProfile || !(state.classTier > 1)) return classProfile;
-    const classPassive = classProfile.classPassiveVersion === CLASS_PASSIVE_VERSION
-        ? fixedClassPassive(classProfile.archetype, state.classTier, classProfile.classPassive.id)
-        : passiveAtTier(classProfile.classPassive, state.classTier);
-    return { ...classProfile, classPassive, classPool: [...classProfile.classPool, ...state.tierCards] };
-}
-
-// 规则 v5 P5a 副本视图：卡组里的副本在前、其余按获得顺序；旧记录按 cardId 记的升级张数依次分给未显式升级的同名副本。
-// bonus 为本张的永久成长，与同名共享的旧成长合计不超过 BATTLE_GROWTH_MAX；没有时不写字段。
-function copyRows(state) {
-    const inDeck = new Set(state.deckCopies);
-    const order = [...state.deckCopies, ...[...state.copies.keys()].filter((id) => !inDeck.has(id))];
-    const left = new Map(state.legacyUpgraded);
-    const rows = new Map();
-    for (const copyId of order) {
-        const copy = state.copies.get(copyId);
-        if (!copy || rows.has(copyId)) continue;
-        let upgraded = copy.upgraded;
-        if (!upgraded && (left.get(copy.cardId) || 0) > 0) {
-            upgraded = true;
-            left.set(copy.cardId, left.get(copy.cardId) - 1);
-        }
-        const shared = (!copy.localGrowth && state.battleGrowth.cards.get(copy.cardId)) || { damage: 0, block: 0 };
-        const damage = Math.max(0, Math.min(copy.growth.damage, BATTLE_GROWTH_MAX - shared.damage));
-        const block = Math.max(0, Math.min(copy.growth.block, BATTLE_GROWTH_MAX - shared.block));
-        rows.set(copyId, { cardId: copy.cardId, copyId, upgraded, ...(damage || block ? { bonus: { damage, block } } : {}), ...(copy.inscription ? { inscription: copy.inscription } : {}),
-            ...(copy.localGrowth ? { localGrowth: true } : {}),
-            ...(copyId.startsWith('learn|') && !copyId.includes(`|${CHALLENGE_REWARD_TAG_HASH}|`) ? { storyLearned: true } : {}) });
-    }
-    return rows;
-}
-
-// 把角色的重放状态整理成对外视图。options: heroId、heroInventory（背包表视图）、attributeContext。
-function presentCharacter(state, options = {}) {
-    const progress = expProgress(state.exp);
-    const stock = options.heroInventory && state.id === options.heroId ? options.heroInventory : null;
-    const equippedIds = new Set(equippedGear(state.gear.slots));
-    // 宝物部位视图为装备对象数组（规则 v6），其余部位为单个装备对象。
-    const copySlot = (slot, value, resolve) => [slot, slot === 'treasure' ? slotGearList(value).map(resolve).filter(Boolean) : resolve(value)];
-    const gear = stock
-        ? { slots: Object.fromEntries(Object.entries(stock.gear.slots).map(([slot, item]) => copySlot(slot, item, (one) => ({ ...one })))), bag: stock.gear.bag.map((item) => ({ ...item })) }
-        : {
-            slots: Object.fromEntries(Object.entries(state.gear.slots).map(([slot, gearId]) => copySlot(slot, gearId, (id) => state.gear.owned.get(id)))),
-            bag: [...state.gear.owned.values()].filter((item) => !equippedIds.has(item.gearId)),
-        };
-    const items = (stock ? stock.items : [...state.items.values()]).filter((item) => item.count > 0).map((item) => ({ ...item }));
-    const gearBonuses = equippedGear(gear.slots).map((item) => item?.bonus).filter(Boolean);
-    const attributes = computeAttributes({
-        key: state.id, name: state.name, protagonist: state.id === options.heroId, exp: state.exp,
-        archetype: state.classProfile?.archetype, className: state.classProfile?.className ?? state.className ?? '', gearBonuses,
-    }, options.attributeContext || EMPTY_ATTRIBUTE_CONTEXT);
-    const collection = (stock ? stock.collection : [...state.keepsakes.values()]).map((item) => ({ ...item }));
-    const traits = state.traits.map((trait) => ({ ...trait }));
-    const view = {
-        id: state.id, kind: state.kind, name: state.name, profile: state.profile, exp: state.exp,
-        level: progress.level, into: progress.into, next: progress.next, gear, items, attributes, collection,
-        points: state.points, traits, pendingTrait: state.pendingTrait ? { ...state.pendingTrait } : null,
-        traitDraws: state.traitDraws, innateDropped: [...state.innateDropped], slotUnlocks: state.slotUnlocks,
-        cardDraws: state.cardDraws,
-        pendingDraw: state.pendingDraw ? {
-            drawId: state.pendingDraw.drawId, choices: state.pendingDraw.choices.map((card) => ({ ...card })),
-            ...(state.pendingDraw.flipped !== undefined ? { flipped: state.pendingDraw.flipped } : {}),
-        } : null,
-        wound: state.wound ? { ...state.wound } : null,
-    };
-    if (stock) {
-        Object.assign(view, {
-            others: stock.others.map((item) => ({ ...item })),
-            ...(stock.lost?.length ? { lost: stock.lost.map((item) => ({ ...item })) } : {}),
-            inventory: stock.ok ? { ok: true } : { ok: false, reason: stock.reason },
-        });
-    }
-    if (state.kind === 'skill-character') return { ...view, className: state.className, skills: state.skills, passives: state.passives };
-    // 卡组视图按副本列出（见 copyRows）。
-    const rows = copyRows(state);
-    const deckEntries = state.deckCopies.map((copyId, i) => rows.get(copyId) || { cardId: state.deck[i], upgraded: false });
-    const deckCheck = validateDeck(state.deck, state.owned, state.catalog);
-    const freeDraws = [];
-    const freeUpgrades = [];
-    const eligible = !options.heroId || state.id === options.heroId;
-    for (let level = 2; eligible && level <= progress.level; level += 1) {
-        if (!freeLevelReason(state, level, state.freeDrawnAt)) freeDraws.push(level);
-        if (!freeLevelReason(state, level, state.freeUpgradedAt)) freeUpgrades.push(level);
-    }
-    // 规则 v5 G24 / G25：永久成长视图；没有成长时不写字段，旧视图形状不变。
-    const growth = state.battleGrowth;
-    const hasGrowth = growth && (growth.cards.size > 0 || growth.hpMax > 0);
-    return {
-        ...view, classRef: state.classRef, className: state.classProfile?.className ?? '', classProfile: effectiveClassProfile(state),
-        classTier: state.classTier, tierName: state.tierName,
-        hpMax: state.profile.base.hp + (progress.level - 1) * state.profile.growth.hpPerLevel + (growth?.hpMax || 0) + (state.relicHpMax || 0),
-        catalog: state.catalog, owned: state.owned, upgraded: state.upgraded, deck: state.deck, deckEntries, copies: [...rows.values()],
-        cardOrigins: Object.fromEntries(state.cardOrigins),
-        deckRevision: state.deckRevision ?? null, deckErrors: deckCheck.errors,
-        deckNeedsAdjust: state.deckNeedsAdjust === true || !deckCheck.ok,
-        claimedLevels: [...state.claimed].sort((a, b) => a - b), freeDraws, freeUpgrades,
-        // 规则 v6 删卡：有普通战斗胜场或删过牌时给出删卡机会视图；没有时不写字段，旧视图形状不变。
-        ...(state.battleWins?.size || state.purges ? { purge: purgeOpportunity(state) } : {}),
-        // 规则 v6 G3c：有普通战斗胜场或用过升级机会时给出升级机会视图；没有时不写字段，旧视图形状不变。
-        ...(state.battleWins?.size || state.upgradedAt?.size ? { upgrade: upgradeOpportunity(state) } : {}),
-        ...(state.flipWins.size ? { flipWins: Object.fromEntries(state.flipWins) } : {}),
-        ...(hasGrowth ? { battleGrowth: { cards: Object.fromEntries([...growth.cards].map(([cardId, value]) => [cardId, { ...value }])), hpMax: growth.hpMax } } : {}),
-        // 规则 v6 G5f-4c：遗物来源的最大生命（不占战斗成长上限）；没有时不写字段，旧视图形状不变。
-        ...(state.relicHpMax > 0 ? { relicHpMax: state.relicHpMax } : {}),
-        // 规则 v6 G5f-4d：待选定的遗物刻印（御印），每项列出可选的卡组副本；没有时不写字段，旧视图形状不变。
-        ...(state.relicInscribe?.length ? {
-            relicInscribe: state.relicInscribe.map((item) => ({
-                relic: { ...item.relic }, inscription: item.inscription, ...(item.cardType ? { cardType: item.cardType } : {}),
-                copies: relicInscribeTargets(state, item.inscription, item.cardType),
-            })),
-        } : {}),
-        // 已到解锁等级、档案还没有对应专属卡的槽位（待生成）；没有时不写字段，旧视图形状不变。
-        ...(state.signatureDue?.size ? { signatureDue: [...state.signatureDue].map(([slot, anchor]) => ({ slot, level: signatureUnlockLevel(slot), anchor: { ...anchor } })) } : {}),
-    };
-}
-
-// 专属卡待生成项（v0.39.2）：已到解锁等级、档案还没有对应专属卡的卡组角色每人一项（同时到期的槽位并入同一项、写同一版档案），
-// 锚定最早跨级的 EXP 记录；服务层把它并入成长待生成项，交副 LLM 按剧情生成名称与效果。
-function signaturePending(effective) {
-    const result = [];
-    if (!effective?.ok || !(effective.characters instanceof Map)) return result;
-    for (const character of effective.characters.values()) {
-        if (!Array.isArray(character?.signatureDue) || !character.signatureDue.length) continue;
-        const due = [...character.signatureDue].sort((a, b) => a.slot - b.slot);
-        result.push({ kind: 'signature', character: character.name, characterId: character.id, slots: due.map((item) => item.slot), skill: '专属卡', anchor: { ...due[0].anchor } });
-    }
-    return result;
-}
-
-// ---------------------------------------------------------------------------
-// 属性系统：初始化(init)、关系档位(rel)、剧情加点(story)、奖励加点(reward)、主角手动分配(alloc)。
-// ---------------------------------------------------------------------------
-const clampInt = (value, min, max) => Math.min(max, Math.max(min, Math.floor(Number(value) || 0)));
-const isProtagonistName = (name, userName) => {
-    const text = String(name || '').trim();
-    return PROTAGONIST_ALIASES.includes(text) || (!!userName && text === userName);
-};
-
-const EMPTY_ATTRIBUTE_CONTEXT = Object.freeze({ fold: new Map(), heroLevel: 1, table: 'missing' });
-
-// 按名字取属性视图（给没有档案的角色用）。
-function attributeViewFor(state, name, { archetype, protagonist = false, prefs = null } = {}) {
-    if (!state || state.ok !== true || !state.attributes) return null;
-    const trimmedName = String(name || '').trim();
-    const exp = protagonist && state.unassignedExp?.get(nameKey(trimmedName)) || 0;
-    return computeAttributes({
-        key: nameKey(trimmedName), name: trimmedName, protagonist, exp, archetype, fallbackPrefs: protagonist ? prefs : null,
-    }, state.attributes);
-}
-
-// 把文本里的 <user> 换成用户名。
-const fillUserName = (text, userName) => String(text || '').replace(/<user>|\{\{user\}\}/gi, (token) => userName || token).trim();
-function abilitiesForName(state, name, userName = '', { heroPrefs = null } = {}) {
-    if (!state || state.ok !== true) return null;
-    const resolved = canonicalName(fillUserName(name, userName), userName);
-    if (!resolved) return null;
-    for (const character of state.characters.values()) {
-        if (character.name === resolved || (character.profile?.aliases || []).includes(resolved)) return character.attributes || null;
-    }
-    if (state.attributes?.heroId && isProtagonistName(resolved, userName)) {
-        const hero = state.characters.get(state.attributes.heroId);
-        if (hero) return hero.attributes || null;
-    }
-    return attributeViewFor(state, resolved, userName && resolved === userName ? { protagonist: true, prefs: heroPrefs, archetype: HERO_BASE_ARCHETYPE } : {});
-}
-function vitalsForName(state, name, userName = '', { heroPrefs = null } = {}) {
-    if (!state || state.ok !== true) return null;
-    const resolved = canonicalName(fillUserName(name, userName), userName);
-    if (!resolved) return null;
-    for (const character of state.characters.values()) {
-        if (character.name === resolved || (character.profile?.aliases || []).includes(resolved)) return vitalsOf(characterCombatStats(character).hp, character.wound);
-    }
-    if (state.attributes?.heroId && isProtagonistName(resolved, userName)) {
-        const hero = state.characters.get(state.attributes.heroId);
-        if (hero) return vitalsOf(characterCombatStats(hero).hp, hero.wound);
-    }
-    if (!userName || resolved !== userName) return null;
-    const view = attributeViewFor(state, resolved, { protagonist: true, prefs: heroPrefs, archetype: HERO_BASE_ARCHETYPE });
-    return vitalsOf(heroBaseStats(view).hp, state.looseVitals?.get(nameKey(resolved))?.wound ?? null);
-}
-
-// ---------------------------------------------------------------------------
-// 有效状态：把快照里仍然有效的记录按顺序重放。纯函数，同一输入同一输出。
-// options: sourceFilter（正文来源过滤）、userName、heroInventory（背包表视图，主角库存以它为准）。
-// 返回对象里的 Map/数组/角色视图都是本次新建的；记忆化后会被多个调用方共享，调用方只读。
-// ---------------------------------------------------------------------------
-// 会影响成长播报的记录类型。
-const GROWTH_TYPES = new Set(['exp', 'learn', 'upgrade', 'class']);
-
-// 一条成长记录对应的播报：谁、什么变化、升了几级、送了几点属性。
-function growthRecord(entry, state, levelBefore, index, heroId = null) {
-    const payload = entry.payload;
-    // 同模型并卡的学牌记录播报已有那张牌的名字。
-    const merged = entry.type === 'learn' && payload.merge === true && payload.card && !state.catalog.has(payload.card.id) ? state.catalog.get(sameModelCard(state, payload.card)) : null;
-    const name = entry.type === 'class' ? resolveClass(index, payload.classRef)?.className || '' : (merged || payload.card || payload.skill)?.name || '';
-    const levelAfter = expProgress(state.exp).level;
-    const asiLevels = state.id === heroId
-        ? Array.from({ length: Math.max(0, levelAfter - levelBefore) }, (_, at) => levelBefore + 1 + at).filter((level) => isAsiLevel(level, true))
-        : [];
-    return {
-        id: entry.id, type: entry.type, character: state.id, characterName: state.name, anchor: { ...entry.anchor },
-        amount: entry.type === 'exp' ? payload.amount : 0, name, levelBefore, levelAfter,
-        ...(asiLevels.length ? { asiPoints: asiLevels.length * ASI_POINTS } : {}),
-    };
-}
-function replayCharacterState(snapshot, chat, options = {}) {
-    if (!snapshot || snapshot.ok !== true) return snapshot?.ok === false ? snapshot : { ok: false, reason: 'combat-ledger-read-failed' };
-    const zeroLayer = options.zeroLayer === true || snapshot.zeroLayer === true;
-    const diagnostics = [...snapshot.diagnostics];
-    const index = indexProfiles(snapshot.profiles, diagnostics);
-    const chatList = Array.isArray(chat) ? chat : [];
-    const scanFloor = zeroLayer
-        ? createLogicalTurnScanner(chatList, options.sourceFilter)
-        : createFloorScanner(chatList, options.sourceFilter);
-    const revoked = new Set(snapshot.entries.filter((entry) => entry.type === 'revoke').map((entry) => entry.payload.targetEntryId));
-    const states = new Map();
-    for (const profile of index.characters.values()) states.set(profile.id, createCharacterState(index, profile, diagnostics));
-    const unassignedExp = new Map();   // 档案里没有的角色累计的经验（主角未建档时用）
-    const applied = [];
-    const inactive = [];
-    const growth = [];
-    const seenTags = new Set();
-    const offers = new Map();
-    const loots = new Map();
-    const dailyDecks = new Map();      // 日常挑战按领域独立固定的牌库与胜场计数
-    const looseVitals = new Map();     // 没有档案的角色的受伤状态
-    let lastParty = null;
-    const userName = options.userName || '';
-    const attributeRows = snapshot.attributes || [];
-    const heroId = bindProtagonistAliases(index, userName, { chat, attributes: attributeRows });
-    const heroStock = !!(heroId && options.heroInventory);
-    const looseHeroKey = (character) => (!heroId && index.heroAttrKey && index.heroAttrAliases?.has(character) ? index.heroAttrKey : character);
-    const entryOrder = (entry) => (
-        zeroLayer && typeof entry.anchor?.turnId === 'string'
-            ? (scanFloor(entry.anchor.turnId)?.ordinal ?? Number.MAX_SAFE_INTEGER)
-            : entry.anchor.messageId
-    );
-    const survBattleOrder = new Map();
-    if (zeroLayer) {
-        for (const entry of snapshot.entries) {
-            if (NON_REPLAY_TYPES.has(entry.type) || !isSurvivalCombatEntry(entry)) continue;
-            const bk = survivalBattleKey(entry);
-            if (!bk) continue;
-            const key = `${entryOrder(entry)}|${bk}`;
-            const cur = survBattleOrder.get(key) || { minCreatedAt: Number.MAX_SAFE_INTEGER, minOcc: Number.MAX_SAFE_INTEGER };
-            if (Number.isFinite(entry.createdAt) && entry.createdAt < cur.minCreatedAt) cur.minCreatedAt = entry.createdAt;
-            if (Number.isFinite(entry.anchor?.occurrence) && entry.anchor.occurrence < cur.minOcc) cur.minOcc = entry.anchor.occurrence;
-            survBattleOrder.set(key, cur);
-        }
-    }
-    const compareSurvivalSameTurn = (a, b) => {
-        if (!isSurvivalCombatEntry(a) || !isSurvivalCombatEntry(b)) return 0;
-        const ka = survivalBattleKey(a);
-        const kb = survivalBattleKey(b);
-        const oa = ka ? survBattleOrder.get(`${entryOrder(a)}|${ka}`) : null;
-        const ob = kb ? survBattleOrder.get(`${entryOrder(b)}|${kb}`) : null;
-        const ta = oa ? oa.minCreatedAt : Number.MAX_SAFE_INTEGER;
-        const tb = ob ? ob.minCreatedAt : Number.MAX_SAFE_INTEGER;
-        if (ta !== tb) return ta - tb;
-        const ma = oa ? oa.minOcc : Number.MAX_SAFE_INTEGER;
-        const mb = ob ? ob.minOcc : Number.MAX_SAFE_INTEGER;
-        if (ma !== mb) return ma - mb;
-        if (ka !== kb) return ka < kb ? -1 : 1;
-        return survivalSubRank(a) - survivalSubRank(b);
-    };
-    const ordered = snapshot.entries.filter((entry) => !NON_REPLAY_TYPES.has(entry.type)).sort((a, b) => (
-        zeroLayer
-            ? (entryOrder(a) - entryOrder(b)
-                || replayRank(a) - replayRank(b)
-                || compareSurvivalSameTurn(a, b)
-                || replayOrder(a) - replayOrder(b)
-                || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-            : compareEntries(a, b)
-    ));
-    for (const entry of ordered) {
-        const reason = revoked.has(entry.id) ? 'revoked' : inactiveReason(entry, scanFloor, { zeroLayer });
-        if (reason) { inactive.push({ id: entry.id, reason }); continue; }
-        if (DAILY_ENTRY_TYPES.has(entry.type)) {
-            const failure = dailyHandlers[entry.type](dailyDecks, entry.payload, { entry, diagnostics });
-            if (failure) { pushDiagnostic(diagnostics, failure, entry); continue; }
-            applied.push(entry.id);
-            continue;
-        }
-        const characterId = canonicalCharacterId(index, entry.character);
-        if (!FLOOR_ONLY_TYPES.has(entry.type)) {
-            const dedupKey = entryDedupKey(characterId ?? looseHeroKey(entry.character), entry);
-            if (seenTags.has(dedupKey)) { pushDiagnostic(diagnostics, 'combat-entry-duplicate-tag', entry); continue; }
-            seenTags.add(dedupKey);
-        }
-        if (!characterId) {
-            const key = looseHeroKey(entry.character);
-            if (entry.type === 'exp') {
-                unassignedExp.set(key, (unassignedExp.get(key) || 0) + entry.payload.amount);
-                applied.push(entry.id);
-            } else if (entry.type === 'hurt' || entry.type === 'heal') {
-                const loose = looseVitals.get(key) || { wound: null };
-                handlers[entry.type](loose, entry.payload);
-                looseVitals.set(key, loose);
-                applied.push(entry.id);
-            } else {
-                pushDiagnostic(diagnostics, 'combat-character-missing', entry);
-            }
-            continue;
-        }
-        if (index.superseded.has(entry.character) && entry.type !== 'exp') {
-            pushDiagnostic(diagnostics, 'combat-superseded-entry-skipped', entry, { kept: characterId });
-            continue;
-        }
-        const state = states.get(characterId);
-        const levelBefore = expProgress(state.exp).level;
-        // floorReport：记录所在楼/回合的战报，exp 据此计普通战斗胜场。
-        const floorKey = zeroLayer && typeof entry.anchor?.turnId === 'string' ? entry.anchor.turnId : entry.anchor.messageId;
-        const floorReport = entry.type === 'exp' || entry.type === 'loot' ? scanFloor(floorKey)?.report ?? null : null;
-        const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport, zeroLayer });
-        if (failure) { pushDiagnostic(diagnostics, failure, entry); continue; }
-        applied.push(entry.id);
-        if (snapshot.pendingEntryIds instanceof Set && snapshot.pendingEntryIds.has(entry.id)) {
-            if (!state._pendingSync) {
-                state._pendingSync = {
-                    entryIds: [],
-                    cardIds: new Set(),
-                    copyIds: new Set(),
-                    upgradedCardIds: new Set(),
-                    inscribedCardIds: new Set(),
-                    inscriptions: [],
-                    relicIds: new Set(),
-                    purgedCopyIds: new Set(),
-                };
-            }
-            const ps = state._pendingSync;
-            ps.entryIds.push(entry.id);
-            if (entry.type === 'loot' && entry.payload?.slot) {
-                const slot = entry.payload.slot;
-                if (slot.kind === 'card' && entry.payload.pick !== 'skip') {
-                    const pickedCard = Array.isArray(slot.choices)
-                        ? slot.choices[Number.isInteger(entry.payload.pick) ? entry.payload.pick : 0]
-                        : slot.card;
-                    if (pickedCard?.id) ps.cardIds.add(pickedCard.id);
-                } else if (slot.kind === 'relic' && slot.relic?.relicId) {
-                    ps.relicIds.add(slot.relic.relicId);
-                }
-            } else if (entry.type === 'inscribe' || entry.type === 'relic-inscribe') {
-                if (entry.payload?.cardId) {
-                    ps.cardIds.add(entry.payload.cardId);
-                    ps.inscribedCardIds.add(entry.payload.cardId);
-                }
-                if (entry.payload?.copyId) ps.copyIds.add(entry.payload.copyId);
-                if (entry.payload?.inscription) {
-                    ps.inscriptions.push({
-                        cardId: entry.payload.cardId || null,
-                        copyId: entry.payload.copyId || null,
-                        inscription: entry.payload.inscription,
-                    });
-                }
-            } else if (entry.type === 'card-upgrade' || entry.type === 'upgrade') {
-                if (entry.payload?.cardId) ps.upgradedCardIds.add(entry.payload.cardId);
-                if (entry.payload?.copyId) ps.copyIds.add(entry.payload.copyId);
-            } else if (entry.type === 'purge' && entry.payload?.copyId) {
-                ps.purgedCopyIds.add(entry.payload.copyId);
-            }
-        }
-        if (entry.type === 'exp') unlockSignatures(state, levelBefore, entry.anchor, entry.payload.added === true);
-        if (GROWTH_TYPES.has(entry.type)) growth.push(growthRecord(entry, state, levelBefore, index, heroId));
-        if (entry.type === 'wound') {
-            // 同一楼/回合的受伤记录归到同一份「上一场队伍」
-            if (lastParty?.messageId !== floorKey) lastParty = { messageId: floorKey, reportId: entry.payload.reportId, ids: [] };
-            if (!lastParty.ids.includes(characterId)) lastParty.ids.push(characterId);
-        }
-    }
-    const folded = foldAttributes(attributeRows, (id) => canonicalCharacterId(index, id) ?? looseHeroKey(id), scanFloor, diagnostics, zeroLayer ? { zeroLayer: true } : undefined);
-    const heroState = heroId ? states.get(heroId) : null;
-    const attributeContext = { fold: folded.fold, heroLevel: heroState ? expProgress(heroState.exp).level : 1, table: snapshot.attributeTable || 'missing',
-        sheetBases: snapshot.sheetBases, baseDrops: snapshot.baseDrops };
-    const characters = new Map([...states].map(([id, state]) => {
-        const presented = presentCharacter(state, {
-            heroId, attributeContext, ...(heroStock ? { heroInventory: options.heroInventory } : {}),
-        });
-        if (state._pendingSync && state._pendingSync.entryIds.length > 0) {
-            const ps = state._pendingSync;
-            return [id, {
-                ...presented,
-                pendingSync: {
-                    count: ps.entryIds.length,
-                    entryIds: [...ps.entryIds],
-                    cardIds: [...ps.cardIds],
-                    copyIds: [...ps.copyIds],
-                    upgradedCardIds: [...ps.upgradedCardIds],
-                    inscribedCardIds: [...ps.inscribedCardIds],
-                    inscriptions: ps.inscriptions.map((item) => ({ ...item })),
-                    relicIds: [...ps.relicIds],
-                    purgedCopyIds: [...ps.purgedCopyIds],
-                },
-            }];
-        }
-        return [id, presented];
-    }));
-    const attributes = {
-        ...attributeContext, heroId, inactive: folded.inactive,
-        revision: `${attributeRows.length}:${attributeRows[attributeRows.length - 1]?.id || ''}`,
-    };
-    const dailyViews = new Map([...dailyDecks].map(([domain, state]) => [domain, presentDailyDomain(state)]));
-    return { ok: true, characters, classes: index.classes, enemies: index.enemies, dailyDecks: dailyViews,
-        profileMeta: new Map([...snapshot.profiles].map(([id, meta]) => [id, { version: meta.version, createdAt: meta.createdAt }])),
-        unassignedExp, applied, inactive, diagnostics, growth, attributes, offers, loots, lastParty, looseVitals };
-}
-function computeEffectiveState(snapshot, chat, options = {}) {
-    const state = replayCharacterState(snapshot, chat, options);
-    if (!state.ok) return state;
-    const origin = originPointsOf(snapshot.origin || { ok: true, raw: null }, chat);
-    if (!origin.ok) return origin;
-    if (snapshot.points?.ok === false) return snapshot.points;
-    const points = foldPointsRecords(snapshot.points?.rows || [], chat, options.chatId || '');
-    if (!points.ok) return points;
-    return { ...state, originPoints: origin.balance, gamePoints: points.balance };
-}
-
-// ---------------------------------------------------------------------------
-// 正文标签扫描：把新出现的成长/属性标签变成待写入的记录。
-// ---------------------------------------------------------------------------
-// 需要 AI 生成内容（卡/技能/职业/装备/物品）的标签种类，扫描时进 pendingGeneration。
-const GENERATION_KINDS = new Set(['learn', 'upgrade', 'class', 'equip', 'item']);
-
-const logicalTurnIdOf = (floor, zeroLayer = false) => (
-    zeroLayer === true && floor?.isLogical === true && typeof floor.turnId === 'string' && floor.turnId
-        ? floor.turnId
-        : null
-);
-const makeFloorAnchor = (floor, messageId, tagHash, occurrence, zeroLayer = false) => {
-    const turnId = logicalTurnIdOf(floor, zeroLayer);
-    return turnId
-        ? { turnId, tagHash, occurrence }
-        : { messageId, swipeId: swipeOf(floor), tagHash, occurrence };
-};
-const anchorOf = (floor, messageId, directive, zeroLayer = false) => makeFloorAnchor(floor, messageId, directive.tagHash, directive.occurrence, zeroLayer);
-const buildTurnIndexMap = (floors) => {
-    const map = new Map();
-    for (let i = 0; i < floors.length; i += 1) {
-        const floor = floors[i];
-        if (floor?.isLogical === true && typeof floor.turnId === 'string' && floor.turnId) {
-            map.set(floor.turnId, i);
-        }
-    }
-    return map;
-};
-const anchorOrderOf = (anchor, turnIndexMap) => (
-    typeof anchor?.turnId === 'string' && anchor.turnId && turnIndexMap?.has(anchor.turnId)
-        ? turnIndexMap.get(anchor.turnId)
-        : anchor?.messageId
-);
-
-// 扫描时用到的主角信息：主角 ID、已生效的主角经验记录、各角色的关系档位时间线。
-function buildScanContext(snapshot, effective, index, options, turnIndexMap = null) {
-    const userName = options.userName || '';
-    const heroId = effective?.ok && effective.attributes?.heroId
-        ? effective.attributes.heroId
-        : (index.heroId ?? (userName ? resolveCharacterId(index, userName, userName) : null));
-    const appliedIds = new Set(effective.ok ? effective.applied : []);
-    const heroExp = heroId && effective.ok
-        ? snapshot.entries.filter((entry) => entry.type === 'exp' && appliedIds.has(entry.id) && canonicalCharacterId(index, entry.character) === heroId)
-        : [];
-    const rels = new Map();
-    for (const [characterId, bucket] of effective.ok ? effective.attributes.fold : []) {
-        rels.set(characterId, bucket.rel.map((record) => ({ messageId: anchorOrderOf(record.anchor, turnIndexMap), tier: record.payload.tier })));
-    }
-    return { heroId, heroExp, rels, turnIndexMap };
-}
-
-// 角色在某楼之前（含该楼）的关系档位。
-function relTierAt(context, characterId, messageId) {
-    const timeline = (context.rels.get(characterId) || []).filter((item) => item.messageId <= messageId);
-    return timeline.length ? timeline[timeline.length - 1].tier : DEFAULT_REL_TIER;
-}
-
-// 主角在某楼时的等级：已生效的经验 + 本次扫描已排队的经验。
-function heroLevelAt(context, index, pendingEntries, messageId) {
-    if (!context.heroId) return 1;
-    const pending = pendingEntries.filter((entry) => entry.type === 'exp' && canonicalCharacterId(index, entry.character) === context.heroId);
-    const total = [...context.heroExp, ...pending]
-        .filter((entry) => anchorOrderOf(entry.anchor, context.turnIndexMap) <= messageId)
-        .reduce((sum, entry) => sum + entry.payload.amount, 0);
-    return clampInt(expProgress(total).level, 1, COMBAT_RULES.maxLevel);
-}
-
-// 处理 rel（关系档位）与 stat（剧情加点）标签，生成属性记录。已写过、无变化或不适用的直接跳过。
-function collectAttributeDirective(directive, anchor, messageId, scan) {
-    const { index, userName, now, ctx } = scan;
-    const isHero = isProtagonistName(directive.character, userName)
-        || (!!ctx.heroId && resolveCharacterId(index, directive.character, userName) === ctx.heroId)
-        || (!ctx.heroId && index.heroAttrAliases?.has(nameKey(canonicalName(directive.character, userName))) === true);
-    const key = characterKeyFor(index, directive.character, userName);
-    if (directive.kind === 'stat') {
-        if (!isHero) {
-            scan.diagnostics.push({ code: 'combat-stat-not-protagonist', messageId, character: directive.character });
-            return;
-        }
-        if (scan.knownAttr('story', directive.character, anchor)) return;
-        const label = directive.ability === 'free' ? '自由' : ABILITY_LABELS[directive.ability];
-        scan.attributes.push({
-            id: ledgerEntryId('story', key, anchor), type: 'story', character: key, anchor,
-            payload: { ability: directive.ability, amount: directive.amount, reason: directive.reason || '' },
-            createdAt: messageId, change: `${label}+${directive.amount}`,
-        });
-        return;
-    }
-    if (isHero) {
-        scan.diagnostics.push({ code: 'combat-rel-protagonist', messageId, character: directive.character });
-        return;
-    }
-    if (scan.knownAttr('rel', directive.character, anchor)) return;
-    const canonicalId = canonicalCharacterId(index, key) ?? key;
-    if (relTierAt(ctx, canonicalId, messageId) === directive.tier) return; // 档位没变不写
-    const displayName = index.characters.get(canonicalId)?.name ?? canonicalName(directive.character, userName);
-    const anchorLevel = heroLevelAt(ctx, index, scan.entries, messageId);
-    const offset = relOffset(displayName, directive.tier);
-    scan.attributes.push({
-        id: ledgerEntryId('rel', key, anchor), type: 'rel', character: key, anchor,
-        payload: { tier: directive.tier, anchorLevel, offset }, createdAt: messageId, change: `档位：${REL_TIERS[directive.tier]?.label ?? directive.tier}`,
-    });
-    if (!ctx.rels.has(canonicalId)) ctx.rels.set(canonicalId, []);
-    ctx.rels.get(canonicalId).push({ messageId, tier: directive.tier });
-}
-
-// 战利品标签 -> 战利品记录。必须是胜利战报、报告号对得上、能找到之前的奖励单和对应槽位。
-function buildLootEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer = false, turnIndexMap = null) {
-    if (report?.result !== 'win') return { ok: false, reason: 'combat-loot-not-victory' };
-    if (reportIdOf(text) !== directive.reportId) return { ok: false, reason: 'combat-loot-report-mismatch' };
-    const anchorPos = anchorOrderOf(anchor, turnIndexMap);
-    const offer = [...effective.offers.values()].find((item) => reportIdFor(item.combatId) === directive.reportId && anchorOrderOf(item.anchor, turnIndexMap) < anchorPos);
-    if (!offer) return { ok: false, reason: 'combat-loot-offer-missing' };
-    const key = characterKeyFor(index, directive.character, userName);
-    if ((canonicalCharacterId(index, key) ?? key) !== offer.character) return { ok: false, reason: 'combat-loot-owner-mismatch' };
-    const slot = (directive.set === 'reserve' ? offer.reserve : offer.slots)?.[directive.slot];
-    if (!slot) return { ok: false, reason: 'combat-loot-slot-missing' };
-    // 规则 v6 卡牌槽：带 choices 时标签必须写候选序号或 skip；不带 choices 的卡牌槽写了 pick（0 或 skip）也照录，旧标签不带。
-    const choices = slot.kind === 'card' && Array.isArray(slot.choices);
-    if (choices && directive.pick === undefined) return { ok: false, reason: 'combat-loot-pick-missing' };
-    const picked = slot.kind === 'card' && directive.pick !== undefined;
-    const payload = {
-        combatId: offer.combatId, reportId: directive.reportId, set: directive.set, slot: { ...slot },
-        cost: directive.set === 'reserve' && !freeRerollOf(offer, allCleanOf(text)) ? REROLL_COST : 0,
-        ...(slot.kind === 'card' ? { merge: true } : {}),
-        ...(picked ? { pick: directive.pick } : {}),
-        ...(COMBAT_RULES.version >= 6 && slot.kind === 'card' && directive.pick !== 'skip' ? { added: true } : {}),
-    };
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('loot', key, anchor), type: 'loot', character: key, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
-    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
-}
-
-// 规则 v6 删卡标签 [igs-combat:purge|角色|战报ID|副本ID] -> 删卡记录：只认胜利战报楼里本场战报、主角卡组角色，
-// 本场正好满 PURGE_EVERY 场普通胜利（purgeChance）且副本在卡组里；场次与费用按扫描时的账本推定，重放时再核一次。
-function buildPurgeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer = false) {
-    if (report?.result !== 'win') return { ok: false, reason: 'combat-purge-not-victory' };
-    if (reportIdOf(text) !== directive.reportId) return { ok: false, reason: 'combat-purge-report-mismatch' };
-    if (reportWeakOf(text)) return { ok: false, reason: 'combat-purge-weak-report' };
-    const key = characterKeyFor(index, directive.character, userName);
-    const id = canonicalCharacterId(index, key) ?? key;
-    const heroId = effective?.ok ? effective.attributes?.heroId : null;
-    if (heroId && id !== heroId) return { ok: false, reason: 'combat-points-not-protagonist' };
-    const character = effective?.ok ? effective.characters.get(id) : null;
-    const chance = purgeChance(character, directive.reportId);
-    if (!chance.available) return { ok: false, reason: chance.reason };
-    if (!(character.deckEntries || []).some((row) => row.copyId === directive.copyId)) return { ok: false, reason: 'combat-purge-copy-missing' };
-    const normalized = normalizeLedgerEntry({
-        id: ledgerEntryId('purge', key, anchor), type: 'purge', character: key, anchor,
-        payload: { copyId: directive.copyId, cost: chance.cost, costVersion: PURGE_COST_VERSION, battle: chance.battle, reportId: directive.reportId }, createdAt: now,
-    }, zeroLayer ? { zeroLayer: true } : undefined);
-    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
-}
-
-// 规则 v6 G3c 升级标签 [igs-combat:card-upgrade|角色|战报ID|副本ID] -> 升级记录：只认胜利战报楼里本场普通战报、主角卡组角色，
-// 本场正好满 UPGRADE_EVERY 场普通胜利（upgradeChance）且副本在卡组里、可升级；场次按扫描时的账本推定，重放时再核一次。
-function buildCardUpgradeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer = false) {
-    if (report?.result !== 'win') return { ok: false, reason: 'combat-card-upgrade-not-victory' };
-    if (reportIdOf(text) !== directive.reportId) return { ok: false, reason: 'combat-card-upgrade-report-mismatch' };
-    if (reportWeakOf(text)) return { ok: false, reason: 'combat-card-upgrade-weak-report' };
-    const key = characterKeyFor(index, directive.character, userName);
-    const id = canonicalCharacterId(index, key) ?? key;
-    const heroId = effective?.ok ? effective.attributes?.heroId : null;
-    if (heroId && id !== heroId) return { ok: false, reason: 'combat-points-not-protagonist' };
-    const character = effective?.ok ? effective.characters.get(id) : null;
-    const chance = upgradeChance(character, directive.reportId);
-    if (!chance.available) return { ok: false, reason: chance.reason };
-    const row = upgradableRows(character).find((r) => r.copyId === directive.copyId);
-    if (!row) return { ok: false, reason: 'combat-card-upgrade-copy-missing' };
-    const normalized = normalizeLedgerEntry({
-        id: ledgerEntryId('card-upgrade', key, anchor), type: 'card-upgrade', character: key, anchor,
-        payload: { copyId: row.copyId, cardId: row.cardId, battle: chance.battle, reportId: directive.reportId }, createdAt: now,
-    }, zeroLayer ? { zeroLayer: true } : undefined);
-    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
-}
-
-// 规则 v5 P5b 刻印标签 [igs-combat:inscribe|角色|牌名|刻印名|原因] -> 刻印记录：只在角色卡组里按牌名找第一张未刻、适用该刻印的副本，记录写明 copyId。
-// taken 为本次扫描已分出去的副本（同一轮多个标签不落到同一张）。
-const INSCRIPTION_BY_NAME = new Map(Object.entries(INSCRIPTION_LABELS).flatMap(([key, label]) => [[label, key], [key, key]]));
-const cardNameKey = (value) => String(value || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-function buildInscribeEntry(effective, index, directive, anchor, userName, now, taken, zeroLayer = false) {
-    const inscription = INSCRIPTION_BY_NAME.get(cardNameKey(directive.inscription));
-    if (!inscription) return { ok: false, reason: 'combat-inscribe-unknown' };
-    const key = characterKeyFor(index, directive.character, userName);
-    const character = effective?.ok ? effective.characters.get(canonicalCharacterId(index, key) ?? key) : null;
-    if (character?.kind !== 'deck-character') return { ok: false, reason: 'combat-inscribe-kind-mismatch' };
-    const wanted = cardNameKey(directive.card);
-    const named = (character.deckEntries || []).filter((e) => e.copyId && cardNameKey(character.catalog.get(e.cardId)?.name) === wanted);
-    if (!named.length) return { ok: false, reason: 'combat-inscribe-card-unknown' };
-    const fits = named.filter((e) => inscribable(character.catalog.get(e.cardId), inscription));
-    if (!fits.length) return { ok: false, reason: 'combat-inscribe-invalid' };
-    const pick = fits.find((e) => !e.inscription && !taken.has(e.copyId));
-    if (!pick) return { ok: false, reason: 'combat-inscribe-no-copy' };
-    taken.add(pick.copyId);
-    const normalized = normalizeLedgerEntry({
-        id: ledgerEntryId('inscribe', key, anchor), type: 'inscribe', character: key, anchor,
-        payload: { cardId: pick.cardId, copyId: pick.copyId, inscription, reason: directive.reason || '' }, createdAt: now,
-    }, zeroLayer ? { zeroLayer: true } : undefined);
-    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
-}
-
-// 剧情删卡/遗忘标签 [igs-combat:forget|角色|牌名|原因] -> forget 记录：
-// 卡组角色按牌名找可移除副本（排除专属牌与本轮已选副本；优先删未刻印、未升级、无成长的副本；删后不得少于 deckMin）；
-// 技能角色按技能名找技能（至少保留 1 个技能）。
-function buildForgetEntry(effective, index, directive, anchor, userName, now, taken) {
-    const key = characterKeyFor(index, directive.character, userName);
-    const character = effective?.ok ? effective.characters.get(canonicalCharacterId(index, key) ?? key) : null;
-    if (!character) return { ok: false, reason: 'combat-character-missing' };
-    const wanted = cardNameKey(directive.card);
-    if (character.kind === 'skill-character') {
-        const skills = (character.skills || []).filter((skill) => !taken.has(`skill:${character.id}:${skill.id}`));
-        if (skills.length <= 1) return { ok: false, reason: 'combat-forget-skill-min' };
-        const pick = skills.find((skill) => cardNameKey(skill.name) === wanted);
-        if (!pick) return { ok: false, reason: 'combat-forget-skill-missing' };
-        taken.add(`skill:${character.id}:${pick.id}`);
-        const normalized = normalizeLedgerEntry({
-            id: ledgerEntryId('forget', key, anchor), type: 'forget', character: key, anchor,
-            payload: { skillId: pick.id, ...(directive.reason ? { reason: directive.reason } : {}), source: 'story' }, createdAt: now,
-        });
-        return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
-    }
-    if (character.kind !== 'deck-character') return { ok: false, reason: 'combat-forget-kind-mismatch' };
-    const activeEntries = (character.deckEntries || []).filter((e) => e.copyId && !taken.has(`copy:${character.id}:${e.copyId}`));
-    if (activeEntries.length <= COMBAT_RULES.deckMin) return { ok: false, reason: 'combat-forget-deck-min' };
-    const named = activeEntries.filter((e) => cardNameKey(character.catalog.get(e.cardId)?.name) === wanted);
-    if (!named.length) return { ok: false, reason: 'combat-forget-card-unknown' };
-    const eligible = named.filter((e) => character.catalog.get(e.cardId)?.rarity !== 'signature');
-    if (!eligible.length) return { ok: false, reason: 'combat-forget-signature' };
-    const weight = (e) => (e.inscription ? 4 : 0) + (e.upgraded ? 2 : 0) + (e.bonus ? 1 : 0);
-    const pick = [...eligible].sort((a, b) => weight(a) - weight(b))[0];
-    taken.add(`copy:${character.id}:${pick.copyId}`);
-    const normalized = normalizeLedgerEntry({
-        id: ledgerEntryId('forget', key, anchor), type: 'forget', character: key, anchor,
-        payload: { cardId: pick.cardId, copyId: pick.copyId, ...(directive.reason ? { reason: directive.reason } : {}), source: 'story' }, createdAt: now,
-    });
-    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) };
-}
-
-// 治疗量缩放：难度的 healScale 取整到 1–100。
-const healScalePercent = (healScale) => Math.min(100, Math.max(1, Math.round(100 * (Number(healScale) || 1))));
-// 传入空/非法的快照时统一的失败结果。
-const invalidSnapshotResult = (snapshot) => (snapshot?.ok === false ? snapshot : { ok: false, reason: 'combat-ledger-read-failed' });
-
-// 扫描聊天里的成长标签（exp/learn/upgrade/class/loot/unequip/heal/keepsake、rel/stat）。
-// 返回 { entries（可直接写入的记录）, pendingGeneration（还要 AI 生成内容的标签）, diagnostics, attributes }。
-// options.effectiveState：调用方已有同一输入的有效状态时可传入，省去重放（内部用，结果不变）。
-function scanGrowthTags(snapshot, chat, options = {}) {
-    if (!snapshot || snapshot.ok !== true) return invalidSnapshotResult(snapshot);
-    const floors = Array.isArray(chat) ? chat : [];
-    const zeroLayer = options.zeroLayer === true;
-    const turnIndexMap = zeroLayer ? buildTurnIndexMap(floors) : null;
-    const userName = options.userName || '';
-    const index = indexProfiles(snapshot.profiles, []);
-    bindProtagonistAliases(index, userName, { chat: floors, attributes: snapshot.attributes });
-    const messageIds = Array.isArray(options.messageIds) ? options.messageIds : floors.map((_, at) => at);
-    const now = Number.isInteger(options.now) ? options.now : 0;
-    const healScale = healScalePercent(options.healScale);
-    const entries = [];
-    const pendingGeneration = [];
-    const diagnostics = [];
-    const activeIds = activeBaseIds(snapshot);
-    // 该标签位置是否已有一条未被撤销的同类记录
-    const alreadyWritten = (kinds, character, anchor) => kinds.some((kind) => candidateEntryIds(index, kind, character, userName, anchor).some((id) => activeIds.has(id)));
-    const attributes = [];
-    // 本次扫描已被刻印 / 遗忘标签分走的副本（同楼多个标签不落到同一张）。
-    const inscribeTaken = new Set();
-    const forgetTaken = new Set();
-    const knownAttr = (kind, character, anchor) => candidateEntryIds(index, kind, character, userName, anchor).some((id) => snapshot.attributeIds?.has(id) === true);
-    const effective = options.effectiveState ?? computeEffectiveState(snapshot, floors, { sourceFilter: options.sourceFilter, userName, ...(zeroLayer ? { zeroLayer: true } : {}) });
-    const scan = { index, userName, now, ctx: buildScanContext(snapshot, effective, index, options, turnIndexMap), knownAttr, attributes, entries, diagnostics };
-    const queueGeneration = (directive, anchor) => {
-        const { index: _index, tagHash: _tagHash, occurrence: _occurrence, ...rest } = directive;
-        pendingGeneration.push({ ...rest, characterId: resolveCharacterId(index, directive.character, userName), anchor });
-    };
-    for (const messageId of messageIds) {
-        const floor = floors[messageId];
-        if (!isObject(floor)) continue;
-        const text = messageText(floor);
-        const report = floor.is_user === true ? combatReportResult(text) : null;
-        if (floor.is_user === true && !report) continue; // 用户楼只认战报
-        const parsed = report ? extractGrowthDirectives(text, { raw: true, expCap: false }) : extractGrowthDirectives(text, { sourceFilter: options.sourceFilter });
-        diagnostics.push(...parsed.diagnostics.map((item) => ({ ...item, messageId })));
-        for (const directive of parsed.directives) {
-            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
-            if (directive.kind === 'rel' || directive.kind === 'stat') {
-                if (report) diagnostics.push({ code: 'combat-attribute-tag-in-report', messageId, kind: directive.kind, character: directive.character });
-                else collectAttributeDirective(directive, anchor, messageId, scan);
-                continue;
-            }
-            if (options.attributesOnly) continue;
-            if (directive.kind === 'loot') {
-                if (alreadyWritten(['loot'], directive.character, anchor)) continue;
-                const built = buildLootEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer, turnIndexMap);
-                if (built.ok) entries.push(built.entry);
-                else diagnostics.push({ code: built.reason, messageId, character: directive.character, reportId: directive.reportId });
-                continue;
-            }
-            if (directive.kind === 'purge') {
-                if (!report) { diagnostics.push({ code: 'combat-purge-tag-outside-report', messageId, character: directive.character }); continue; }
-                if (alreadyWritten(['purge'], directive.character, anchor)) continue;
-                const built = buildPurgeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer);
-                if (built.ok) entries.push(built.entry);
-                else diagnostics.push({ code: built.reason, messageId, character: directive.character, reportId: directive.reportId });
-                continue;
-            }
-            if (directive.kind === 'card-upgrade') {
-                if (!report) { diagnostics.push({ code: 'combat-card-upgrade-tag-outside-report', messageId, character: directive.character }); continue; }
-                // 同一战报里同一张副本既删又升：升级记录先重放会被随后的删卡吞掉，直接拒收升级。
-                if (parsed.directives.some((d) => d.kind === 'purge' && d.copyId === directive.copyId)) {
-                    diagnostics.push({ code: 'combat-card-upgrade-purge-conflict', messageId, character: directive.character, reportId: directive.reportId });
-                    continue;
-                }
-                if (alreadyWritten(['card-upgrade'], directive.character, anchor)) continue;
-                const built = buildCardUpgradeEntry(effective, index, directive, anchor, report, text, userName, now, zeroLayer);
-                if (built.ok) entries.push(built.entry);
-                else diagnostics.push({ code: built.reason, messageId, character: directive.character, reportId: directive.reportId });
-                continue;
-            }
-            if (directive.kind === 'exp') {
-                if (report?.result === 'lose') { diagnostics.push({ code: 'combat-defeat-no-exp', messageId, character: directive.character }); continue; }
-                if (alreadyWritten(['exp'], directive.character, anchor)) continue;
-                const key = characterKeyFor(index, directive.character, userName);
-                entries.push({ id: ledgerEntryId('exp', key, anchor), type: 'exp', character: key, anchor, payload: { amount: directive.amount, reason: directive.reason, ...(COMBAT_RULES.version >= 6 ? { added: true } : {}) }, createdAt: now });
-            } else if (directive.kind === 'unequip') {
-                if (alreadyWritten(['unequip'], directive.character, anchor)) continue;
-                const key = characterKeyFor(index, directive.character, userName);
-                entries.push({ id: ledgerEntryId('unequip', key, anchor), type: 'unequip', character: key, anchor, payload: { gearId: gearIdFor(directive.name) }, createdAt: now });
-            } else if (directive.kind === 'heal') {
-                if (report) { diagnostics.push({ code: 'combat-heal-tag-in-report', messageId, character: directive.character }); continue; }
-                if (alreadyWritten(['heal'], directive.character, anchor)) continue;
-                const key = characterKeyFor(index, directive.character, userName);
-                entries.push({
-                    id: ledgerEntryId('heal', key, anchor), type: 'heal', character: key, anchor,
-                    payload: { amount: directive.amount, mode: directive.mode, scale: healScale, reason: directive.reason }, createdAt: now,
-                });
-            } else if (directive.kind === 'inscribe') {
-                if (report) { diagnostics.push({ code: 'combat-inscribe-tag-in-report', messageId, character: directive.character }); continue; }
-                if (alreadyWritten(['inscribe'], directive.character, anchor)) continue;
-                const built = buildInscribeEntry(effective, index, directive, anchor, userName, now, inscribeTaken, zeroLayer);
-                if (built.ok) entries.push(built.entry);
-                else diagnostics.push({ code: built.reason, messageId, character: directive.character, card: directive.card });
-            } else if (directive.kind === 'forget') {
-                if (report) { diagnostics.push({ code: 'combat-forget-tag-in-report', messageId, character: directive.character }); continue; }
-                if (alreadyWritten(['forget'], directive.character, anchor)) continue;
-                const built = buildForgetEntry(effective, index, directive, anchor, userName, now, forgetTaken);
-                if (built.ok) entries.push(built.entry);
-                else diagnostics.push({ code: built.reason, messageId, character: directive.character, card: directive.card });
-            } else if (GENERATION_KINDS.has(directive.kind)) {
-                if (alreadyWritten(directive.kind === 'upgrade' ? ['upgrade', 'learn'] : [directive.kind], directive.character, anchor)) continue;
-                queueGeneration(directive, anchor);
-            }
-        }
-        if (report || options.attributesOnly) continue;
-        // 获得类标签（纪念品等）只在 AI 楼里认
-        const gains = extractGainDirectives(text, { sourceFilter: options.sourceFilter });
-        diagnostics.push(...gains.diagnostics.map((item) => ({ ...item, messageId })));
-        for (const directive of gains.directives) {
-            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
-            if (alreadyWritten([directive.kind], directive.character, anchor)) continue;
-            if (directive.kind === 'keepsake') {
-                const key = characterKeyFor(index, directive.character, userName);
-                entries.push({
-                    id: ledgerEntryId('keepsake', key, anchor), type: 'keepsake', character: key, anchor,
-                    payload: { itemId: itemIdFor(directive.name), name: directive.name, origin: directive.origin, ...(directive.rarity ? { rarity: directive.rarity } : {}) },
-                    createdAt: now,
-                });
-                continue;
-            }
-            queueGeneration(directive, anchor);
-        }
-        const losses = extractLossDirectives(text, { sourceFilter: options.sourceFilter });
-        diagnostics.push(...losses.diagnostics.map((item) => ({ ...item, messageId })));
-        for (const directive of losses.directives) {
-            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
-            if (alreadyWritten(['lose'], directive.character, anchor)) continue;
-            const key = characterKeyFor(index, directive.character, userName);
-            entries.push({
-                id: ledgerEntryId('lose', key, anchor), type: 'lose', character: key, anchor,
-                payload: { name: directive.name, ...(directive.all ? { all: true } : { count: directive.count }), reason: directive.reason },
-                createdAt: now,
-            });
-        }
-    }
-    return { ok: true, entries, pendingGeneration, diagnostics, attributes };
-}
-
-// 扫描聊天里的「生活」标签：战斗/受伤标签 -> hurt 记录，治疗标签 -> heal 记录。需要用户名与主角生命上限。
-// options.effectiveState 同 scanGrowthTags。
-function scanLifeTags(snapshot, chat, options = {}) {
-    if (!snapshot || snapshot.ok !== true) return invalidSnapshotResult(snapshot);
-    const floors = Array.isArray(chat) ? chat : [];
-    const zeroLayer = options.zeroLayer === true;
-    const userName = options.userName || '';
-    if (!userName) return { ok: false, reason: 'combat-user-missing' };
-    const index = indexProfiles(snapshot.profiles, []);
-    bindProtagonistAliases(index, userName, { chat: floors, attributes: snapshot.attributes });
-    const messageIds = Array.isArray(options.messageIds) ? options.messageIds : floors.map((_, at) => at);
-    const now = Number.isInteger(options.now) ? options.now : 0;
-    const healScale = healScalePercent(options.healScale);
-    const battleHurts = options.battleHurts instanceof Map ? options.battleHurts : new Map();
-    const effective = options.effectiveState ?? computeEffectiveState(snapshot, floors, { sourceFilter: options.sourceFilter, userName, ...(zeroLayer ? { zeroLayer: true } : {}) });
-    if (!effective.ok) return effective;
-    const maxHp = vitalsForName(effective, userName, userName, { heroPrefs: options.heroPrefs })?.maxHp;
-    if (!(maxHp > 0)) return { ok: false, reason: 'combat-vitals-unavailable' };
-    const heroKey = characterKeyFor(index, userName, userName);
-    const entries = [];
-    const alreadyWritten = (kind, character, anchor) => candidateEntryIds(index, kind, character, userName, anchor)
-        .some((id) => snapshot.ids.has(id) || entries.some((entry) => entry.id === id));
-    // 自然回血（数值系统结算给出的 { messageId, name, amount }，amount 为最大生命的百分比 1–100）：每个角色每楼每 swipe 只写一条，
-    // 重新生成换了 swipe 后旧记录自动失效，不会重复计；回血量不乘难度倍率（scale 固定 100）。
-    for (const heal of Array.isArray(options.naturalHeals) ? options.naturalHeals : []) {
-        const floor = floors[heal && heal.messageId];
-        if (!isObject(floor) || floor.is_user === true || !heal.name) continue;
-        const anchor = makeFloorAnchor(floor, heal.messageId, NATURAL_HEAL_TAG_HASH, 0, zeroLayer);
-        if (alreadyWritten('heal', heal.name, anchor)) continue;
-        const key = characterKeyFor(index, heal.name, userName);
-        entries.push({
-            id: ledgerEntryId('heal', key, anchor), type: 'heal', character: key, anchor,
-            payload: { amount: Math.min(100, Math.max(1, Math.round(Number(heal.amount) || 1))), mode: 'percent', scale: 100, reason: String(heal.reason || '自然回血').slice(0, 80) }, createdAt: now,
-        });
-    }
-    for (const messageId of messageIds) {
-        const floor = floors[messageId];
-        if (!isObject(floor) || floor.is_user === true) continue;
-        const text = messageText(floor);
-        let battleSeen = false; // 同一楼只认第一个战斗标签
-        for (const tag of scanStatLifeTags(text)) {
-            if (tag.kind === 'battle' && battleSeen) continue;
-            if (tag.kind === 'battle') battleSeen = true;
-            const tier = tag.kind === 'hurt' ? tag.tier : battleHurts.get(messageId);
-            if (!Object.hasOwn(HURT_PCT, tier || '')) continue;
-            const anchor = anchorOf(floor, messageId, tag, zeroLayer);
-            if (alreadyWritten('hurt', userName, anchor)) continue;
-            entries.push({
-                id: ledgerEntryId('hurt', heroKey, anchor), type: 'hurt', character: heroKey, anchor,
-                payload: { tier, pct: HURT_PCT[tier], maxHp }, createdAt: now,
-            });
-        }
-        for (const directive of extractGrowthDirectives(text, { sourceFilter: options.sourceFilter }).directives) {
-            if (directive.kind !== 'heal') continue;
-            const anchor = anchorOf(floor, messageId, directive, zeroLayer);
-            if (alreadyWritten('heal', directive.character, anchor)) continue;
-            const key = characterKeyFor(index, directive.character, userName);
-            entries.push({
-                id: ledgerEntryId('heal', key, anchor), type: 'heal', character: key, anchor,
-                payload: { amount: directive.amount, mode: directive.mode, scale: healScale, reason: directive.reason }, createdAt: now,
-            });
-        }
-    }
-    return { ok: true, entries };
-}
-
-// ---------------------------------------------------------------------------
-// 面板操作生成的记录：卡组、升级奖励、属性分配、装备、出售、主角面板（改建/转职/晋升/特质）。
-// 都挂在最后一楼的当前 swipe 上；返回 { ok, entry } 或 { ok:false, reason }。
-// ---------------------------------------------------------------------------
-const snapshotFailure = (snapshot) => ({ ok: false, reason: snapshot?.reason || 'combat-ledger-read-failed' });
-const invalidEntry = (normalized) => ({ ok: false, reason: 'combat-entry-invalid', errors: normalized.errors });
-
-// 卡组整理。同一楼发生过改建/转职/晋升后改挂 panel 标签，保证重放顺序。
-function buildDeckEntry(snapshot, chat, character, cards, now = 0, zeroLayer = false) {
-    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
-    const floors = Array.isArray(chat) ? chat : [];
-    const last = floors.length - 1;
-    if (last < 0) return { ok: false, reason: 'combat-deck-no-floor' };
-    const swipeId = swipeOf(floors[last]);
-    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
-    const decks = snapshot.entries.filter((entry) => entry.type === 'deck' && entry.character === character);
-    const revision = decks.reduce((max, entry) => Math.max(max, entry.payload.revision), 0) + 1;
-    const anchor = hasTierChange(snapshot, character, last, swipeId, turnId)
-        ? makeFloorAnchor(floors[last], last, PANEL_TAG_HASH, countPanelEntries(snapshot, character, last, swipeId, turnId), zeroLayer)
-        : makeFloorAnchor(floors[last], last, DECK_TAG_HASH, decks.filter((entry) => anchorMatchesFloor(entry.anchor, last, swipeId, turnId)).length, zeroLayer);
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('deck', character, anchor), type: 'deck', character, anchor, payload: { cards: [...cards], revision }, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
-    return normalized.ok ? { ok: true, entry: normalized.value } : invalidEntry(normalized);
-}
-
-
-// 主角手动分配属性点。校验：已建属性表、是主角、点数够、不超过上限。同一楼多次分配用 occurrence 区分。
-function buildAllocEntries(snapshot, chat, effective, characterId, picks, now = 0, zeroLayer = false) {
-    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
-    if (snapshot.attributeTable !== 'ok') return { ok: false, reason: 'combat-attribute-table-missing' };
-    const character = effective?.ok ? effective.characters.get(characterId) : null;
-    if (!character) return { ok: false, reason: 'combat-character-missing' };
-    const view = character.attributes;
-    if (!view?.protagonist) return { ok: false, reason: 'combat-alloc-not-protagonist' };
-    const floors = Array.isArray(chat) ? chat : [];
-    const last = floors.length - 1;
-    if (last < 0) return { ok: false, reason: 'combat-alloc-no-floor' };
-    const requested = Array.isArray(picks) ? picks : [];
-    if (!requested.length) return { ok: false, reason: 'combat-alloc-empty' };
-    const totals = new Map();
-    for (const pick of requested) {
-        if (!ABILITY_KEYS.includes(pick?.ability) || !Number.isInteger(pick?.amount) || pick.amount < 1 || pick.amount > ASI_POINTS) return { ok: false, reason: 'combat-alloc-invalid' };
-        totals.set(pick.ability, (totals.get(pick.ability) || 0) + pick.amount);
-    }
-    const total = [...totals.values()].reduce((sum, amount) => sum + amount, 0);
-    if (total > view.balance) return { ok: false, reason: 'combat-alloc-over-balance', detail: { balance: view.balance, requested: total } };
-    for (const [ability, amount] of totals) {
-        if (view.scores[ability] + amount > view.cap) return { ok: false, reason: 'combat-alloc-over-cap', detail: { ability, cap: view.cap } };
-    }
-    const swipeId = swipeOf(floors[last]);
-    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
-    const sameFloor = (snapshot.attributes || []).filter((record) => record.type === 'alloc' && record.character === characterId && anchorMatchesFloor(record.anchor, last, swipeId, turnId));
-    const occurrence = Math.max(-1, ...sameFloor.map((record) => record.anchor.occurrence)) + 1;
-    const anchor = makeFloorAnchor(floors[last], last, ALLOC_TAG_HASH, occurrence, zeroLayer);
-    const merged = [...totals].map(([ability, amount]) => ({ ability, amount }));
-    const normalized = normalizeAttributeRecord({
-        id: ledgerEntryId('alloc', characterId, anchor), type: 'alloc', character: characterId, anchor, payload: { picks: merged },
-        createdAt: now, change: merged.map((pick) => `${ABILITY_LABELS[pick.ability]}+${pick.amount}`).join('、'),
-    }, zeroLayer ? { zeroLayer: true } : undefined);
-    return normalized.ok ? { ok: true, entries: [normalized.value] } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors };
-}
-
-// 装备/卸下背包里的装备（面板操作）。equip 为 true 表示从背包装上，false 表示从槽位卸下。
-// slotIndex（规则 v6，可选）：装宝物时指定替换第几格；缺省时没满追加、满了替换最早的一件。
-function buildGearEntry(snapshot, chat, character, gearId, equip, now = 0, slotIndex = undefined, zeroLayer = false) {
-    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
-    const floors = Array.isArray(chat) ? chat : [];
-    const last = floors.length - 1;
-    if (last < 0) return { ok: false, reason: 'combat-deck-no-floor' };
-    if (!character) return { ok: false, reason: 'combat-character-missing' };
-    const slotted = equippedGear(character.gear?.slots).find((item) => item?.gearId === gearId);
-    const bagged = (character.gear?.bag || []).find((item) => item.gearId === gearId);
-    if (equip ? !bagged : !slotted) return { ok: false, reason: 'combat-gear-missing' };
-    const swipeId = swipeOf(floors[last]);
-    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
-    const anchor = makeFloorAnchor(floors[last], last, GEAR_TAG_HASH, countPanelEntries(snapshot, character.id, last, swipeId, turnId), zeroLayer);
-    const type = equip ? 'equip' : 'unequip';
-    const payload = equip
-        ? {
-            gearId, name: bagged.name, slot: bagged.slot, ...(bagged.passive ? { passive: bagged.passive } : {}),
-            description: bagged.description || '', ...(bagged.rarity ? { rarity: bagged.rarity } : {}),
-            ...(bagged.bonus ? { bonus: bagged.bonus } : {}), ...(bagged.relic ? { relic: { ...bagged.relic } } : {}),
-            ...(Number.isInteger(slotIndex) && bagged.slot === 'treasure' ? { slotIndex } : {}),
-        }
-        : { gearId };
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId(type, character.id, anchor), type, character: character.id, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
-    return normalized.ok ? { ok: true, entry: normalized.value } : invalidEntry(normalized);
-}
-
-// 按剧情给的初始装备（profile-gear）：每件一条 equip，锚点 tagHash = INIT_GEAR_TAG_HASH、occurrence 为部位序号，ID 确定、重复写幂等。
-// anchor 缺省时取当前最新楼层（同构筑面板换装）；开战准备传开战楼锚点。归并时只核对楼层与 swipe。
-function buildInitialGearEntries(chat, characterId, items, now = 0, anchor = null, zeroLayer = false) {
-    const floors = Array.isArray(chat) ? chat : [];
-    const lastFloor = floors.length ? floors[floors.length - 1] : null;
-    const defaultTurnId = logicalTurnIdOf(lastFloor, zeroLayer);
-    const base = anchor || (lastFloor
-        ? (defaultTurnId ? { turnId: defaultTurnId } : { messageId: floors.length - 1, swipeId: swipeOf(lastFloor) })
-        : null);
-    if (!base) return { ok: false, reason: 'combat-deck-no-floor' };
-    if (!characterId) return { ok: false, reason: 'combat-character-missing' };
-    const useZero = zeroLayer === true && typeof base.turnId === 'string' && base.turnId.length > 0;
-    const entries = [];
-    for (const gear of Array.isArray(items) ? items : []) {
-        const at = useZero
-            ? { turnId: base.turnId, tagHash: INIT_GEAR_TAG_HASH, occurrence: GEAR_SLOTS.indexOf(gear?.slot) }
-            : { messageId: base.messageId, swipeId: base.swipeId, tagHash: INIT_GEAR_TAG_HASH, occurrence: GEAR_SLOTS.indexOf(gear?.slot) };
-        const normalized = normalizeLedgerEntry({ id: ledgerEntryId('equip', characterId, at), type: 'equip', character: characterId, anchor: at, payload: gear, createdAt: now }, useZero ? { zeroLayer: true } : undefined);
-        if (!normalized.ok) return invalidEntry(normalized);
-        entries.push(normalized.value);
-    }
-    return { ok: true, entries };
-}
-
-// profile-gear 生成结果落账：按名字解析角色 ID 后经 ledger.grantInitialGear 写入；返回是否尝试过写入（调用方据此重读状态）。
-// 找不到角色或写失败只记诊断，不阻断。
-async function grantGeneratedGear(ledgerImpl, generation, ownerOf, { anchor = null, diagnostics = [], ...writeOptions } = {}) {
-    let wrote = false;
-    for (const item of generation?.accepted || []) {
-        if (!writeActive(writeOptions)) break;
-        if (item.kind !== 'profile-gear' || !item.gear?.items?.length) continue;
-        const owner = typeof ownerOf === 'function' ? ownerOf(item.gear.name) : null;
-        if (!owner) {
-            diagnostics.push({ code: 'combat-character-missing', name: item.gear.name });
-            continue;
-        }
-        let result;
-        try {
-            result = typeof ledgerImpl?.grantInitialGear === 'function'
-                ? await ledgerImpl.grantInitialGear(owner, item.gear.items, { anchor, ...writeOptions })
-                : { ok: false, reason: 'combat-gear-unavailable' };
-        } catch {
-            result = null;
-        }
-        if (result?.ok !== true) diagnostics.push({ code: result?.reason || 'combat-gear-write-failed', name: item.gear.name });
-        wrote = true;
-    }
-    return wrote;
-}
-
-function writeActive({ signal, shouldStart } = {}) {
-    try { return !signal?.aborted && (!shouldStart || shouldStart() === true); }
-    catch { return false; }
-}
-const staleWrite = () => ({ ok: false, reason: 'request-stale', written: [], present: [], rejected: [], pending: [] });
-
-
-// 出售装备或纪念品换点数，只有主角能卖。target 为字符串时当作 lootId。
-// 主角库存由背包表管理时，记录里写 itemId + rarity；否则写 lootId。
-function buildSellEntry(snapshot, chat, effective, target, now = 0, zeroLayer = false) {
-    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
-    const floors = Array.isArray(chat) ? chat : [];
-    const last = floors.length - 1;
-    if (last < 0) return { ok: false, reason: 'combat-sell-no-floor' };
-    const heroId = effective?.ok ? effective.attributes.heroId : null;
-    const hero = heroId ? effective.characters.get(heroId) : null;
-    if (!hero) return { ok: false, reason: 'combat-points-not-protagonist' };
-    const request = typeof target === 'string' ? { lootId: target } : target || {};
-    const count = request.count === undefined ? 1 : request.count;
-    if (!Number.isSafeInteger(count) || count < 1) return { ok: false, reason: 'combat-sell-count-invalid' };
-    let payload;
-    let price;
-    const stocked = !!hero.inventory;
-    if (!stocked && count !== 1) return { ok: false, reason: 'combat-sell-count-invalid' };
-    if (stocked && hero.inventory.ok !== true) return { ok: false, reason: hero.inventory.reason || 'inventory-table-read-failed' };
-    if (request.gearId) {
-        const gear = (hero.gear?.bag || []).find((item) => item.gearId === request.gearId);
-        if (!gear && equippedGear(hero.gear?.slots).some((item) => item?.gearId === request.gearId)) return { ok: false, reason: 'combat-gear-equipped' };
-        if (!gear) return { ok: false, reason: 'combat-gear-missing' };
-        if (stocked && count > gear.count) return { ok: false, reason: 'combat-sell-count-insufficient' };
-        payload = { gearId: request.gearId, ...(stocked ? { rarity: gear.rarity || 'common' } : {}) };
-        price = sellPrice(gear.rarity, request.gearId);
-    } else {
-        const targetId = request.itemId || request.lootId;
-        const keepsake = hero.collection.find((item) => (stocked ? item.itemId : item.lootId) === targetId);
-        if (!keepsake) return { ok: false, reason: 'combat-keepsake-missing' };
-        if (stocked && count > keepsake.count) return { ok: false, reason: 'combat-sell-count-insufficient' };
-        const junk = keepsake.junk === true;
-        payload = stocked ? { itemId: targetId, rarity: keepsake.rarity || 'common', ...(junk ? { junk: true } : {}) } : { lootId: targetId };
-        price = sellPrice(keepsake.rarity, targetId, { junk });
-    }
-    if (stocked) payload.count = count;
-    price *= count;
-    if (!Number.isSafeInteger(price)) return { ok: false, reason: 'combat-sell-count-invalid' };
-    const swipeId = swipeOf(floors[last]);
-    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
-    const anchor = makeFloorAnchor(floors[last], last, SELL_TAG_HASH, countPanelEntries(snapshot, heroId, last, swipeId, turnId), zeroLayer);
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId('sell', heroId, anchor), type: 'sell', character: heroId, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
-    return normalized.ok ? { ok: true, entry: normalized.value, price } : invalidEntry(normalized);
-}
-
-// 主角面板操作类型 -> 挂的标签。
-const PANEL_ACTION_TAGS = Object.freeze({
-    rebuild: REBUILD_TAG_HASH, respec: RESPEC_TAG_HASH, ascend: ASCEND_TAG_HASH, trait: TRAIT_TAG_HASH, 'trait-pick': TRAIT_TAG_HASH, 'trait-slot': TRAIT_TAG_HASH,
-    'relic-inscribe': TRAIT_TAG_HASH,
-    'card-draw': PANEL_TAG_HASH, 'card-flip': PANEL_TAG_HASH, 'card-pick': PANEL_TAG_HASH, 'card-upgrade': PANEL_TAG_HASH, forget: PANEL_TAG_HASH,
-});
-
-// 主角面板操作（改建卡组、转职、晋升、抽特质、选特质、解锁特质槽）。只有主角的卡组角色能做，点数要够。
-// wallet：数值侧金钱余额，与战斗积分合并成一个钱包（战斗净流水可为负，余额判断只在这里做）。
-function buildHeroPanelEntry(snapshot, chat, effective, characterId, action, payload, now = 0, wallet = 0, zeroLayer = false) {
-    if (!snapshot || snapshot.ok !== true) return snapshotFailure(snapshot);
-    if (!Object.hasOwn(PANEL_ACTION_TAGS, action)) return { ok: false, reason: 'combat-entry-invalid' };
-    const floors = Array.isArray(chat) ? chat : [];
-    const last = floors.length - 1;
-    if (last < 0) return { ok: false, reason: `combat-${action}-no-floor` };
-    const heroId = effective?.ok ? effective.attributes.heroId : null;
-    const hero = heroId && heroId === characterId ? effective.characters.get(heroId) : null;
-    if (!hero) return { ok: false, reason: 'combat-points-not-protagonist' };
-    if (hero.kind !== 'deck-character') return { ok: false, reason: `combat-${action}-kind-mismatch` };
-    if (payload?.cost > 0 && (hero.points || 0) + (Number(wallet) || 0) < payload.cost) return { ok: false, reason: 'combat-points-insufficient' };
-    const swipeId = swipeOf(floors[last]);
-    const turnId = logicalTurnIdOf(floors[last], zeroLayer);
-    const anchor = makeFloorAnchor(floors[last], last, PANEL_ACTION_TAGS[action], countPanelEntries(snapshot, heroId, last, swipeId, turnId), zeroLayer);
-    const normalized = normalizeLedgerEntry({ id: ledgerEntryId(action, heroId, anchor), type: action, character: heroId, anchor, payload, createdAt: now }, zeroLayer ? { zeroLayer: true } : undefined);
-    return normalized.ok ? { ok: true, entry: normalized.value } : { ok: false, reason: 'combat-entry-invalid', errors: normalized.errors };
-}
-
-// ---------------------------------------------------------------------------
-// 记忆化辅助：楼层集合签名与表戳。
-// ---------------------------------------------------------------------------
-
-// 楼层集合签名：会影响重放结果的只有楼层数、每层的正文、swipe_id、是否用户楼。
-// 正文直接存字符串引用比较（引用相同时 === 是 O(1)，不同时多数在首个字符就分出结果）。
-function floorSignature(floors) {
-    const texts = new Array(floors.length);
-    const pointsIds = new Array(floors.length);
-    const swipes = new Array(floors.length);
-    const kinds = new Array(floors.length); // 0 非对象楼，1 AI 楼，2 用户楼
-    const userNames = new Array(floors.length);
-    for (let at = 0; at < floors.length; at += 1) {
-        const floor = floors[at];
-        if (!isObject(floor)) { texts[at] = ''; swipes[at] = 0; kinds[at] = 0; userNames[at] = ''; continue; }
-        texts[at] = messageText(floor);
-        pointsIds[at] = floor.extra?.[POINTS_FLOOR_KEY] || (floor.isLogical && floor.turnId) || '';
-        swipes[at] = swipeOf(floor);
-        kinds[at] = floor.is_system === true ? 3 : floor.is_user === true ? 2 : 1;
-        userNames[at] = floor.is_user === true ? String(floor.name || '') : '';
-    }
-    return { texts, swipes, kinds, pointsIds, userNames };
-}
-function sameSignature(a, b) {
-    if (a.texts.length !== b.texts.length) return false;
-    for (let at = 0; at < a.texts.length; at += 1) {
-        if (a.kinds[at] !== b.kinds[at] || a.swipes[at] !== b.swipes[at] || a.texts[at] !== b.texts[at]) return false;
-        if (a.pointsIds[at] !== b.pointsIds[at]) return false;
-        if ((a.userNames?.[at] || '') !== (b.userNames?.[at] || '')) return false;
-    }
-    return true;
-}
-
-// 表戳 = (表版本号, 导出数据对象引用)。版本号在每次写入和插件的表更新事件后 +1；
-// 导出数据引用额外兜住「缓存过期后重新导出」这种不经过版本号的变化。
-// client 没有这两个接口时返回 null，表示这一路不能缓存。
-function tableStamp(client) {
-    try {
-        const version = client?.version?.();
-        if (!Number.isInteger(version) || typeof client.readTables !== 'function') return null;
-        const read = client.readTables();
-        if (!read?.ok || !read.data || typeof read.data !== 'object') return null;
-        return { version, data: read.data };
-    } catch {
-        return null;
-    }
-}
-
-const sameStamp = (a, b) => !!a && !!b && a.version === b.version && a.data === b.data;
-// 账本只用档案、日志、属性三种表，读表时不解码数值日志。
-const LEDGER_KINDS = Object.freeze(['profile', 'ledger', 'attribute']);
-
-// 账本入口。
-//   tables       combat-tables 的 createCombatTables 返回值（read/append）；
-//   chat         聊天楼层数组，或返回它的函数；userName / sourceFilter / difficulty 同样可以是函数；
-//   inventory    createInventoryTables 的返回值（可选）。主角库存以背包表为准。
-// 记忆化（只在 tables.client 提供 version() 时启用，否则每次照旧读表重放）：
-//   - 快照读取：同一表戳只读一次，并发调用共用同一个 Promise；
-//   - 有效状态：同一快照 + 楼层集合签名 + 用户名 + 来源过滤 + 背包表戳 + 难度只重放一次。
-// read()/effectiveState() 返回的对象在调用方之间共享，必须视为只读，不要原地修改。
-function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat, chatId = '', userName = '', sourceFilter, difficulty, now = () => Date.now(), inventory = null, wallet = 0, spendingGate, zeroLayer = false } = {}) {
-    const isZeroLayer = zeroLayer === true || tables?.zeroLayer === true;
-    const getChat = () => (typeof chat === 'function' ? chat() : chat) || [];
-    const getChatId = () => String((typeof chatId === 'function' ? chatId() : chatId) || '');
-    const getUserName = () => (typeof userName === 'function' ? userName() : userName);
-    const getSourceFilter = () => (typeof sourceFilter === 'function' ? sourceFilter() : sourceFilter);
-    // 数值侧金钱（同步取值，取不到按 0）；只用于 effectiveState() 的主角余额与主角面板写口的预检。
-    const getWallet = () => { try { return Number(typeof wallet === 'function' ? wallet() : wallet) || 0; } catch { return 0; } };
-    const getHealScale = () => difficultyRule(typeof difficulty === 'function' ? difficulty() : difficulty).healScale;
-    const stats = { tableReads: 0, snapshotHits: 0, stateComputes: 0, stateHits: 0 };
-
-    // 背包表视图；读取抛错按读取失败处理。
-    function readInventoryView() {
-        let result;
-        try {
-            result = inventory.read();
-        } catch {
-            result = { ok: false, reason: 'inventory-table-read-failed' };
-        }
-        return heroInventoryView(result);
-    }
-    // 重放选项。withInventory 为 false 时不带背包（扫描、初始化沿用 v0.39 的不带背包算法）。
-    function replayOptions(withInventory = true) {
-        const base = { sourceFilter: getSourceFilter(), userName: getUserName(), chatId: getChatId(), ...(isZeroLayer ? { zeroLayer: true } : {}) };
-        if (!withInventory || !inventory || typeof inventory.read !== 'function') return base;
-        return { ...base, heroInventory: readInventoryView() };
-    }
-
-    // ---- 快照读取（带记忆） ----
-    async function readSnapshotUncached(includePendingRewards = false) {
-        try {
-            const opts = isZeroLayer
-                ? (includePendingRewards ? { zeroLayer: true, includePendingRewards: true } : { zeroLayer: true })
-                : undefined;
-            return normalizeSnapshot(await tables.read({ kinds: LEDGER_KINDS }), opts);
-        } catch (error) {
-            return { ok: false, reason: 'combat-ledger-read-failed', detail: String(error?.message || error) };
-        }
-    }
-
-    const snapshotMemos = { auth: null, pending: null }; // { stamp, promise }
-    function readSnapshot(includePendingRewards = false) {
-        const status = attributeStore?.status();
-        if (status && !status.ok) return Promise.resolve(status);
-        const slot = isZeroLayer && includePendingRewards === true ? 'pending' : 'auth';
-        const stamp = tableStamp(tables?.client);
-        const currentMemo = snapshotMemos[slot];
-        if (stamp && currentMemo && sameStamp(currentMemo.stamp, stamp)) {
-            stats.snapshotHits += 1;
-            return currentMemo.promise;
-        }
-        stats.tableReads += 1;
-        const promise = readSnapshotUncached(slot === 'pending');
-        if (stamp) {
-            const memo = { stamp, promise };
-            snapshotMemos[slot] = memo;
-            // 读失败的结果不留缓存，下次重试
-            promise.then((snapshot) => { if (!snapshot.ok && snapshotMemos[slot] === memo) snapshotMemos[slot] = null; });
-        }
-        return promise;
-    }
-
-    // ---- 有效状态（带记忆，同步） ----
-    const stateMemos = { with: null, without: null, pendingWith: null, pendingWithout: null }; // 带背包 / 不带背包与含 pending 视图各自独立记忆
-    // 返回 { state, options }。options 是这次重放用的选项（带背包时含 heroInventory），供调用方复用。
-    function resolveState(snapshot, floors, withInventory = true, includePendingRewards = false) {
-        const name = getUserName();
-        const filter = getSourceFilter();
-        const healScale = getHealScale();
-        const hasInventory = withInventory && !!inventory && typeof inventory.read === 'function';
-        const inventoryStamp = hasInventory ? tableStamp(inventory.client) : null;
-        // 带背包但拿不到背包表戳时无法判断背包是否变化，不缓存
-        const cacheable = !hasInventory || !!inventoryStamp;
-        const signature = floorSignature(floors);
-        const usePending = isZeroLayer && includePendingRewards === true;
-        const memoKey = usePending
-            ? (hasInventory ? 'pendingWith' : 'pendingWithout')
-            : (hasInventory ? 'with' : 'without');
-        const memo = stateMemos[memoKey];
-        if (cacheable && memo && memo.snapshot === snapshot && memo.userName === name && memo.sourceFilter === filter
-            && memo.chatId === getChatId() && memo.healScale === healScale && sameSignature(memo.signature, signature)
-            && (!hasInventory || sameStamp(memo.inventoryStamp, inventoryStamp))) {
-            stats.stateHits += 1;
-            return { state: memo.state, options: memo.options };
-        }
-        const options = {
-            sourceFilter: filter, userName: name, chatId: getChatId(),
-            ...(isZeroLayer ? { zeroLayer: true } : {}),
-            ...(hasInventory ? { heroInventory: readInventoryView() } : {}),
-        };
-        stats.stateComputes += 1;
-        const state = computeEffectiveState(snapshot, floors, options);
-        if (cacheable && state.ok) {
-            stateMemos[memoKey] = { snapshot, signature, chatId: getChatId(), userName: name, sourceFilter: filter, healScale, inventoryStamp, options, state };
-        }
-        return { state, options };
-    }
-
-    async function read() {
-        return readSnapshot();
-    }
-
-    async function readOfferCommit(offer, writeOptions) {
-        if (!writeActive(writeOptions)) return staleWrite();
-        const normalized = normalizeLedgerEntry(offer, isZeroLayer ? { zeroLayer: true } : undefined);
-        const record = normalized.value;
-        if (!normalized.ok || record.type !== 'offer' || record.id !== ledgerEntryId('offer', record.character, record.anchor)) {
-            return { ok: false, reason: 'combat-offer-intent-invalid' };
-        }
-        const conflict = { ok: false, reason: 'combat-offer-save-conflict' };
-        try {
-            tables.client?.invalidate?.();
-            const state = await tables.read({ kinds: ['ledger'], recoveryRecords: [{ kind: 'ledger', record }] });
-            if (!writeActive(writeOptions)) return staleWrite();
-            if (!state?.ok || !Array.isArray(state.ledger)) return { ok: false, reason: state?.reason || 'combat-ledger-read-failed' };
-            for (const issue of state.diagnostics || []) {
-                if (issue.kind !== 'ledger' || (issue.key && issue.key !== record.id)) continue;
-                if (issue.key !== record.id || issue.code !== 'combat-row-segment-incomplete'
-                    || tables.matchesIncomplete?.('ledger', record) !== true) return conflict;
-            }
-            const rows = state.ledger.filter(row => row.id === record.id
-                || (row.type === 'offer' && row.payload?.combatId === record.payload.combatId));
-            if (!rows.length) return { ok: true, present: false };
-            if (rows.length !== 1) return conflict;
-            const { id, type, character, anchor, payload, createdAt } = rows[0];
-            const actual = normalizeLedgerEntry({ id, type, character, anchor, payload, createdAt }, isZeroLayer ? { stored: true, zeroLayer: true } : { stored: true });
-            return actual.ok && JSON.stringify(actual.value) === JSON.stringify(record) ? { ok: true, present: true } : conflict;
-        } catch {
-            return writeActive(writeOptions) ? { ok: false, reason: 'combat-ledger-read-failed' } : staleWrite();
-        }
-    }
-
-    // 只供 Origin 在校验自身写入意图后读取其他份额，不是可消费的共享余额。
-    async function externalPoints() {
-        const snapshot = await readSnapshot();
-        if (!snapshot.ok) return snapshot;
-        const state = computeEffectiveState({ ...snapshot, origin: { ok: true, raw: null } }, getChat(), replayOptions(false));
-        if (!state.ok) return state;
-        const balance = (Number(state.characters.get(state.attributes?.heroId)?.points) || 0) + state.gamePoints;
-        return Number.isSafeInteger(balance) ? { ok: true, balance } : { ok: false, reason: 'origin-points-invalid' };
-    }
-
-    // 主角的 points：v2 直接取共享积分表确认余额，不再叠旧数值钱包或旧战斗/Origin 分量；legacy 照旧合成。
-    const walletViews = new WeakMap();
-    function withWallet(state) {
-        if (!state || state.ok !== true) return state;
-        const heroId = state.attributes && state.attributes.heroId;
-        const hero = heroId ? state.characters.get(heroId) : null;
-        if (!hero) return state;
-        if (sharedPoints?.isV2?.()) {
-            const shared = sharedPoints.readBalanceSync?.();
-            if (!shared?.ok) return state;
-            const target = shared.balance;
-            if ((hero.points || 0) === target) return state;
-            const cached = walletViews.get(state);
-            if (cached && cached.mode === 'shared' && cached.balance === target) return cached.view;
-            const view = { ...state, characters: new Map(state.characters).set(heroId, { ...hero, points: target }) };
-            walletViews.set(state, { mode: 'shared', balance: target, view });
-            return view;
-        }
-        const extra = getWallet() + (state?.originPoints || 0) + (state?.gamePoints || 0);
-        if (!extra) return state;
-        const cached = walletViews.get(state);
-        if (cached && cached.mode === 'legacy' && cached.extra === extra) return cached.view;
-        const view = { ...state, characters: new Map(state.characters).set(heroId, { ...hero, points: (hero.points || 0) + extra }) };
-        walletViews.set(state, { mode: 'legacy', extra, view });
-        return view;
-    }
-
-    // raw：只要战斗侧自己的流水（缓存用，避免把会变的数值侧金钱缓存进去）。
-    // includePendingRewards：仅零层视图（卡组页 / 战前装载）显式传入，合并当前作用域 pending 战斗奖励草稿，不污染权威账本。
-    async function effectiveState({ raw = false, throughMessageId, includePanelBoundary = false, includePendingRewards = false } = {}) {
-        const floors = getChat();
-        if (throughMessageId !== undefined && (!Number.isInteger(throughMessageId) || throughMessageId < 0 || throughMessageId >= floors.length)) return { ok: false, reason: 'combat-floor-invalid' };
-        const usePending = isZeroLayer && includePendingRewards === true;
-        const snapshot = await readSnapshot(usePending);
-        if (!snapshot.ok) return computeEffectiveState(snapshot, []);
-        const state = resolveState(snapshot, throughMessageId === undefined ? floors : floors.slice(0, throughMessageId + 1), true, usePending).state;
-        const view = raw ? state : withWallet(state);
-        if (!includePanelBoundary || !state.ok) return view;
-        const messageId = throughMessageId ?? floors.length - 1;
-        const swipeId = swipeOf(floors[messageId]);
-        const turnId = logicalTurnIdOf(floors[messageId], isZeroLayer);
-        return { ...view, panelBoundary: {
-            messageId, swipeId, ...(turnId ? { turnId } : {}),
-            counts: Object.fromEntries([...state.characters.keys()].map(id => [id, countPanelEntries(snapshot, id, messageId, swipeId, turnId)])),
-        } };
-    }
-
-    // 只读统计（测试用）：读表次数、快照缓存命中、重放次数、重放缓存命中。
-    const readStats = () => ({ ...stats });
-
-    // ---- 写入 ----
-    async function append(input, writeOptions = {}) {
-        if (!writeActive(writeOptions)) return staleWrite();
-        const accepted = [];
-        const rejected = [];
-        for (const raw of Array.isArray(input) ? input : [input]) {
-            const normalized = normalizeLedgerEntry(raw, isZeroLayer ? { zeroLayer: true } : undefined);
-            if (raw?.type === 'reward') rejected.push({ id: raw.id ?? null, reason: 'combat-reward-retired' });
-            else if (normalized.ok) accepted.push(normalized.value);
-            else rejected.push({ id: raw?.id ?? null, reason: 'combat-entry-invalid', errors: normalized.errors.slice(0, 5) });
-        }
-        if (!accepted.length) return { ok: rejected.length === 0, written: [], present: [], rejected, pending: [] };
-        // 库存类记录（装备/物品/战利品/出售…）要同步改背包表，单独走库存串行队列
-        const stockEntries = inventory ? accepted.filter((entry) => STOCK_TYPES.includes(entry.type)) : [];
-        const plainEntries = accepted.filter((entry) => !stockEntries.includes(entry));
-        let result = plainEntries.length ? await tables.append('ledger', plainEntries, writeOptions) : { ok: true, written: [], present: [], rejected: [], pending: [] };
-        if (stockEntries.length) result = mergeResults(result, await appendStockEntries(stockEntries, writeOptions));
-        return rejected.length ? { ...result, ok: false, rejected: [...(result.rejected || []), ...rejected] } : result;
-    }
-
-    // 合并两段写入结果。
-    function mergeResults(first, second) {
-        const failure = first.ok === false ? first : second.ok === false ? second : null;
-        return {
-            ...first, ...(failure?.reason ? { reason: failure.reason } : {}),
-            ok: first.ok !== false && second.ok !== false,
-            written: [...(first.written || []), ...(second.written || [])],
-            present: [...(first.present || []), ...(second.present || [])],
-            rejected: [...(first.rejected || []), ...(second.rejected || [])],
-            pending: second.pending || first.pending || [],
-            stock: [...(first.stock || []), ...(second.stock || [])],
-        };
-    }
-
-    let stockTail = Promise.resolve();
-    function appendStockEntries(entries, writeOptions = {}) {
-        const run = stockTail.then(async () => {
-            let merged = { ok: true, written: [], present: [], rejected: [], pending: [], stock: [] };
-            for (const entry of entries) {
-                if (!writeActive(writeOptions)) return mergeResults(merged, staleWrite());
-                merged = mergeResults(merged, await appendStockEntry(entry, writeOptions));
-                if (!writeActive(writeOptions)) return mergeResults(merged, staleWrite());
-            }
-            return merged;
-        });
-        stockTail = run.catch(() => {});
-        return run;
-    }
-
-    const skippedStock = (entry, reason) => ({ ok: true, written: [], present: [], rejected: [], pending: [], stock: [{ id: entry.id, ok: false, skipped: true, reason }] });
-    const failedStock = (entry, reason, extra = {}) => ({
-        ok: false, reason, written: [], present: [], rejected: [{ id: entry.id, reason }], pending: [], stock: [{ id: entry.id, ok: false, reason, ...extra }],
-    });
-
-    // 一条库存类记录：先写账本，再改背包表；背包表写失败就撤销账本记录。
-    // 不是主角的记录、或不需要改背包的记录，直接按普通记录写入。
-    async function appendStockEntry(entry, writeOptions = {}) {
-        const alive = () => writeActive(writeOptions);
-        if (!alive()) return staleWrite();
-        const snapshot = await readSnapshot();
-        if (!alive()) return staleWrite();
-        if (!snapshot.ok) return failedStock(entry, snapshot.reason || 'combat-ledger-read-failed');
-        const index = indexProfiles(snapshot.profiles, []);
-        const name = getUserName();
-        const heroId = name ? resolveCharacterId(index, name, name) : null;
-        if (!heroId || canonicalCharacterId(index, entry.character) !== heroId) return tables.append('ledger', [entry], writeOptions);
-        const ensureFailure = await ensureInventory({ shouldStart: alive });
-        if (!alive()) return staleWrite();
-        if (ensureFailure) return failedStock(entry, ensureFailure);
-        const floors = getChat();
-        const { state, options } = resolveState(snapshot, floors, true);
-        if (!state.ok) return failedStock(entry, state.reason || 'combat-ledger-read-failed');
-        const hero = state.characters.get(heroId);
-        if (hero?.inventory?.ok !== true) return failedStock(entry, hero?.inventory?.reason || 'inventory-table-read-failed');
-        const slot = stockEntryId(snapshot, entry.id);
-        if (slot.present) return { ok: true, written: [], present: [slot.present], rejected: [], pending: [], stock: [] };
-        if (slot.error) return failedStock(entry, slot.error);
-        const stockEntry = slot.id === entry.id ? entry : { ...entry, id: slot.id };
-        const plan = stockPlan(stockEntry, hero, { panelTag: GEAR_TAG_HASH });
-        if (plan === null) return tables.append('ledger', [stockEntry], writeOptions);
-        const refuse = (reason) => stockEntry.type === 'sell' ? failedStock(stockEntry, reason) : skippedStock(stockEntry, reason);
-        if (!plan.ok) return refuse(plan.reason);
-        // 试算：把这条记录加进去重放，看它会不会被判为失效或产生诊断
-        const trial = computeEffectiveState({ ...snapshot, entries: [...snapshot.entries, stockEntry] }, floors, options);
-        const trialFailure = trial.ok
-            ? trial.inactive.find((item) => item.id === stockEntry.id)?.reason || trial.diagnostics.find((item) => item.id === stockEntry.id)?.code
-            : trial.reason || 'combat-ledger-read-failed';
-        if (trialFailure) return refuse(trialFailure);
-        let saleBefore = null;
-        if (stockEntry.type === 'sell') {
-            try { saleBefore = inventory.read(); }
-            catch { return failedStock(stockEntry, 'inventory-table-read-failed'); }
-            if (saleBefore?.ok !== true) return failedStock(stockEntry, saleBefore?.reason || 'inventory-table-read-failed');
-        }
-        const leased = Boolean(writeOptions.signal || writeOptions.shouldStart);
-        const write = leased ? { ...writeOptions, retainOnFailure: false } : writeOptions;
-        let written;
-        try {
-            written = await tables.append('ledger', [stockEntry], write);
-        } catch {
-            written = { ok: false, reason: 'combat-ledger-insert-failed' };
-        }
-        if (!alive()) return { ...written, ok: false, reason: 'request-stale' };
-        if ((written.present || []).includes(stockEntry.id)) return { ...written, stock: [] };
-        if (!(written.written || []).includes(stockEntry.id)) {
-            const reason = written.reason || 'combat-ledger-insert-failed';
-            if (leased) return { ...written, ok: false, reason, stock: [{ id: stockEntry.id, ok: false, reason }] };
-            const revoked = await revokeEntry(stockEntry, reason, write);
-            return { ...written, ok: false, reason, stock: [{ id: stockEntry.id, ok: false, reason, revoked }] };
-        }
-        let stockFailure;
-        try {
-            stockFailure = await applyStockPlan(plan, { requireCleanup: stockEntry.type === 'sell', shouldStart: alive });
-        } catch {
-            stockFailure = 'inventory-write-failed';
-        }
-        if (!alive()) return { ...written, ok: false, reason: 'request-stale' };
-        if (stockFailure) {
-            const restored = saleBefore ? await restoreSellStock(plan, saleBefore, write) : undefined;
-            const revoked = await revokeEntry(stockEntry, stockFailure, write);
-            if (!alive()) return { ...written, ok: false, reason: 'request-stale' };
-            const reason = !revoked ? 'combat-stock-revoke-failed' : restored === false ? 'combat-sell-rollback-failed' : stockFailure;
-            return failedStock(stockEntry, reason, { detail: stockFailure, revoked, ...(saleBefore ? { restored } : {}) });
-        }
-        return { ...written, stock: [{ id: stockEntry.id, ok: true }] };
-    }
-
-    // 确保背包表与装备表存在（缺表缺列时补建）。成功返回 null，失败返回原因。
-    async function ensureInventory(writeOptions) {
-        if (typeof inventory?.ensure !== 'function') return 'inventory-ensure-unavailable';
-        let result;
-        try {
-            result = await inventory.ensure(writeOptions);
-        } catch {
-            result = { ok: false, reason: 'inventory-ensure-failed' };
-        }
-        return result?.ok === true ? null : result?.reason || 'inventory-ensure-failed';
-    }
-
-    // 背包写入步骤是否可接受：成功，或只是写后刷新世界书失败。
-    const stockStepOk = (result) => result?.ok === true || result?.reason === 'inventory-refresh-failed';
-
-    // 执行库存计划：先写装备定义行，再改数量，最后清理。成功返回 null，失败返回原因。
-    async function applyStockPlan(plan, { requireCleanup = false, shouldStart = () => true } = {}) {
-        for (const row of plan.rows) {
-            if (!writeActive({ shouldStart })) return 'request-stale';
-            const result = await inventory.setGearRow(row.name, row.record, { shouldStart });
-            if (!stockStepOk(result)) return result?.reason || 'gear-write-failed';
-        }
-        if (plan.changes.length) {
-            if (!writeActive({ shouldStart })) return 'request-stale';
-            const result = await inventory.changeQuantities(plan.changes, { shouldStart });
-            if (!stockStepOk(result) && (result?.applied?.length || 0) < plan.changes.length) return result?.reason || 'inventory-write-failed';
-        }
-        for (const row of plan.after) {
-            if (!writeActive({ shouldStart })) return 'request-stale';
-            try {
-                const result = await inventory.setGearRow(row.name, row.record, { shouldStart });
-                if (requireCleanup && !stockStepOk(result)) return result?.reason || 'gear-write-failed';
-            } catch {
-                if (requireCleanup) return 'gear-write-failed';
-            }
-        }
-        return null;
-    }
-
-    // 回收不是跨表事务：失败时只恢复本次目标，遇到非预期数量则停止补偿并交回诊断。
-    async function restoreSellStock(plan, before, writeOptions) {
-        try {
-            for (const change of plan.changes) {
-                if (!writeActive(writeOptions)) return false;
-                const original = before.inventory.items.find((item) => item.name === change.name);
-                const current = inventory.read();
-                if (!original || original.lost || current?.ok !== true) return false;
-                const held = current.inventory.items.find((item) => item.name === change.name);
-                const quantity = held?.quantity ?? 0;
-                if (held?.lost || ![original.quantity, original.quantity + change.delta].includes(quantity)) return false;
-                const definition = before.gear?.rows.find((row) => row.name === change.name);
-                const sameDefinition = (row) => !!row && row.equipped === definition?.equipped
-                    && JSON.stringify(row.definition) === JSON.stringify(definition?.definition);
-                if (definition && !sameDefinition(current.gear?.rows.find((row) => row.name === change.name))) {
-                    const table = before.tables.find((item) => item.name === before.gear.name);
-                    const cells = table?.rows[definition.rowIndex - 1];
-                    if (!cells) return false;
-                    const cell = (name) => String(cells[table.columns.indexOf(name)] ?? '');
-                    const result = await inventory.setGearRow(change.name, {
-                        category: cell('类别'), rarity: cell('稀有度'), slot: cell('部位'),
-                        bonusText: cell('六维加成'), passiveText: cell('被动'), effectText: cell('效果'),
-                        equipped: definition.equipped, definition: definition.definition,
-                    }, { shouldStart: () => writeActive(writeOptions) });
-                    if (!writeActive(writeOptions) || !stockStepOk(result)) return false;
-                }
-                if (quantity !== original.quantity) {
-                    const result = await inventory.changeQuantities({
-                        name: original.name, delta: original.quantity - quantity,
-                        description: original.description, category: original.category,
-                    }, { shouldStart: () => writeActive(writeOptions) });
-                    if (!writeActive(writeOptions) || !stockStepOk(result)) return false;
-                }
-                const verified = inventory.read();
-                const restored = verified?.ok === true && verified.inventory.items.find((item) => item.name === change.name);
-                if (!restored || restored.lost || restored.quantity !== original.quantity) return false;
-                if (definition && !sameDefinition(verified.gear?.rows.find((row) => row.name === change.name))) return false;
-            }
-            return true;
-        } catch {
-            return false;
-        }
-    }
-
-    // 撤销一条已写入的账本记录（写一条 revoke 记录指向它）。成功返回 true。
-    async function revokeEntry(entry, reason, writeOptions) {
-        if (!writeActive(writeOptions)) return false;
-        const normalized = normalizeLedgerEntry({
-            id: `revoke|${entry.id}`, type: 'revoke', character: entry.character, anchor: null,
-            payload: { targetEntryId: entry.id, reason: String(reason || '').slice(0, 80) }, createdAt: now(),
-        });
-        if (!normalized.ok) return false;
-        try {
-            const result = await tables.append('ledger', [normalized.value], writeOptions);
-            return writeActive(writeOptions) && ((result.written || []).includes(normalized.value.id) || (result.present || []).includes(normalized.value.id));
-        } catch {
-            return false;
-        }
-    }
-
-    // ---- 扫描 ----
-    // 属性记录写入属性表。属性表缺失时由调用方决定是否跳过。
-    async function appendAttributes(input, options) {
-        if (attributeStore) return attributeStore.append(input, options);
-        const accepted = [];
-        const rejected = [];
-        for (const raw of Array.isArray(input) ? input : [input]) {
-            const normalized = normalizeAttributeRecord(raw, isZeroLayer ? { zeroLayer: true } : undefined);
-            if (normalized.ok) accepted.push(normalized.value);
-            else rejected.push({ id: raw?.id ?? null, reason: 'combat-attribute-invalid', errors: normalized.errors.slice(0, 5) });
-        }
-        if (!accepted.length) return { ok: rejected.length === 0, written: [], present: [], rejected, pending: [] };
-        const result = await tables.append('attribute', accepted, options);
-        return rejected.length ? { ...result, ok: false, rejected: [...(result.rejected || []), ...rejected] } : result;
-    }
-
-    const attributeWriteOk = (write) => write === null || write.ok === true;
-    const writeAttributesIfAny = (snapshot, attributes) => {
-        if (!attributes.length) return null;
-        return snapshot.attributeTable === 'ok'
-            ? appendAttributes(attributes)
-            : { ok: false, reason: 'combat-attribute-table-missing', skipped: attributes.length };
-    };
-
-    async function scan({ messageIds } = {}) {
-        const snapshot = await readSnapshot();
-        if (!snapshot.ok) return snapshot;
-        const floors = getChat();
-        const effectiveState = resolveState(snapshot, floors, false).state;
-        const scanned = scanGrowthTags(snapshot, floors, {
-            userName: getUserName(), sourceFilter: getSourceFilter(), messageIds, now: now(), healScale: getHealScale(), effectiveState,
-            ...(isZeroLayer ? { zeroLayer: true } : {}),
-        });
-        const write = scanned.entries.length ? await append(scanned.entries) : null;
-        const attributeWrite = await writeAttributesIfAny(snapshot, scanned.attributes);
-        const ok = (write === null || write.ok === true) && attributeWriteOk(attributeWrite);
-        return { ...scanned, ok, write, attributeWrite };
-    }
-
-    async function scanLife({ messageIds, battleHurts, heroPrefs, naturalHeals } = {}) {
-        const snapshot = await readSnapshot();
-        if (!snapshot.ok) return snapshot;
-        const floors = getChat();
-        const effectiveState = resolveState(snapshot, floors, false).state;
-        const life = scanLifeTags(snapshot, floors, {
-            userName: getUserName(), sourceFilter: getSourceFilter(), messageIds, now: now(), healScale: getHealScale(), battleHurts, heroPrefs, naturalHeals, effectiveState,
-            ...(isZeroLayer ? { zeroLayer: true } : {}),
-        });
-        if (!life.ok) return life;
-        const write = life.entries.length ? await append(life.entries) : null;
-        // 属性标签（关系档位、剧情加点）也一并补扫，但不再写成长记录
-        const attributeScan = scanGrowthTags(snapshot, floors, {
-            userName: getUserName(), sourceFilter: getSourceFilter(), messageIds, now: now(), attributesOnly: true, effectiveState,
-            ...(isZeroLayer ? { zeroLayer: true } : {}),
-        });
-        const attributeWrite = attributeScan.ok ? await writeAttributesIfAny(snapshot, attributeScan.attributes) : attributeScan;
-        const ok = (write === null || write.ok === true) && attributeWriteOk(attributeWrite);
-        return { ...life, ok, write, attributeWrite };
-    }
-
-    // ---- 面板操作 ----
-    // 写入前读最新快照、写入后返回新记录；成功路径统一为 { ...写入结果, entry }。
-    const withEntry = async (built, extra = {}, writeOptions) => ({ ...await append([built.entry], writeOptions), entry: built.entry, ...extra });
-
-    async function saveDeck(characterId, cards) {
-        const snapshot = await readSnapshot();
-        if (!snapshot.ok) return snapshot;
-        const floors = getChat();
-        // 规则 v6 卡组即持有：不再自由组卡，只有旧档案卡组需要调整时才写 deck 记录；已有 deck 记录照旧重放。
-        const character = resolveState(snapshot, floors, true).state.characters?.get(characterId);
-        if (!character || character.kind !== 'deck-character') return { ok: false, reason: 'combat-deck-invalid' };
-        if (character.deckNeedsAdjust !== true) return { ok: false, reason: 'combat-deck-locked' };
-        const built = buildDeckEntry(snapshot, floors, characterId, cards, now(), isZeroLayer);
-        return built.ok ? withEntry(built) : built;
-    }
-
-
-    // 属性分配：串行排队，开始前和读表后各检查一次聊天是否还是当初那一楼。
-    let allocateTail = Promise.resolve();
-    function allocate(characterId, picks, { shouldStart, expectedRevision } = {}) {
-        const floors = getChat();
-        const lastFloor = floors.at(-1);
-        const swipeAtStart = swipeOf(lastFloor);
-        const stillCurrent = () => getChat() === floors && floors.at(-1) === lastFloor && swipeOf(lastFloor) === swipeAtStart && (!shouldStart || shouldStart() === true);
-        const copiedPicks = Array.isArray(picks) ? picks.map((pick) => ({ ...pick })) : [];
-        const run = allocateTail.then(async () => {
-            if (!stillCurrent()) return { ok: false, reason: 'request-stale' };
-            const snapshot = await readSnapshot();
-            if (!stillCurrent()) return { ok: false, reason: 'request-stale' };
-            if (!snapshot.ok) return snapshot;
-            const effective = resolveState(snapshot, floors, true).state;
-            if (!effective.ok) return effective;
-            if (expectedRevision !== undefined && expectedRevision !== effective.characters.get(characterId)?.attributes?.revision)
-                return { ok: false, reason: 'stats-attribute-conflict' };
-            const built = buildAllocEntries(snapshot, floors, effective, characterId, copiedPicks, now(), isZeroLayer);
-            return built.ok ? { ...await appendAttributes(built.entries, { shouldStart: stillCurrent, expectedRows: snapshot.attributes }), entries: built.entries } : built;
-        });
-        allocateTail = run.catch(() => {});
-        return run;
-    }
-
-    // 属性初始化（manual 为 true 表示用户手填，必须带 scores）。已初始化的角色原样返回 unchanged。
-    let initTail = Promise.resolve();
-    function writeInit(name, init, options = {}) {
-        const run = initTail.then(() => writeInitNow(name, init, options));
-        initTail = run.catch(() => {});
-        return run;
-    }
-    // replace 为真（须同时 manual）：已初始化的角色也写一条「手改」记录覆盖原初始化，剧情与升级加点照常叠加。
-    async function writeInitNow(name, init, { signal, shouldStart, manual = false, replace = false, expectedRevision } = {}) {
-        const alive = () => !signal?.aborted && (!shouldStart || shouldStart() === true);
-        const stale = () => ({ ok: false, reason: 'request-stale' });
-        if (!alive()) return stale();
-        if (manual && init?.scores === undefined) return { ok: false, reason: 'combat-init-invalid', field: 'scores', problem: 'required' };
-        const parsed = parseCombatInit(init, { allowScores: manual });
-        if (!parsed.ok) return { ok: false, reason: 'combat-init-invalid', field: parsed.field, problem: parsed.problem };
-        const characterName = String(name || '').trim();
-        if (!characterName) return { ok: false, reason: 'combat-init-invalid', field: 'name', problem: 'required' };
-        const snapshot = await readSnapshot();
-        if (!alive()) return stale();
-        if (!snapshot.ok) return snapshot;
-        if (snapshot.attributeTable !== 'ok') return { ok: false, reason: 'combat-attribute-table-missing' };
-        const user = getUserName();
-        const state = resolveState(snapshot, getChat(), false).state;
-        if (!state.ok) return state;
-        const view = abilitiesForName(state, characterName, user);
-        if (expectedRevision !== undefined && view?.revision !== expectedRevision) return { ok: false, reason: 'stats-attribute-conflict' };
-        const edit = manual && replace === true && Boolean(view?.initialized);
-        if (!edit && view?.initialized) return { ok: true, unchanged: true };
-        const index = indexProfiles(snapshot.profiles, []);
-        bindProtagonistAliases(index, user, { chat: getChat(), attributes: snapshot.attributes });
-        const key = characterKeyFor(index, characterName, user);
-        const at = Math.max(now(), (state.attributes.fold.get(key)?.initTime ?? -1) + 1);
-        const record = edit
-            ? { id: `${ledgerEntryId('init', key)}|edit|${at}`, type: 'init', character: key, anchor: null, payload: parsed.value, createdAt: at, change: INIT_EDIT_CHANGE }
-            : { id: ledgerEntryId('init', key), type: 'init', character: key, anchor: null, payload: parsed.value, createdAt: at, change: '初始化' };
-        if (!alive()) return stale();
-        let written;
-        try {
-            written = await appendAttributes([record], { signal, shouldStart: alive, expectedRows: snapshot.attributes });
-        } catch {
-            return { ok: false, reason: 'combat-init-write-failed' };
-        }
-        return alive() ? { ...written, record } : stale();
-    }
-
-    // 装备/卸下、出售、使用物品、主角面板操作共用一条串行队列。
-    let actionTail = Promise.resolve();
-    function queueAction(task) {
-        const run = actionTail.then(task);
-        actionTail = run.catch(() => {});
-        return run;
-    }
-
-    // slotIndex（规则 v6，可选）：装宝物时替换第几格，见 buildGearEntry。
-    function setGear(characterId, gearId, equip, slotIndex) {
-        return queueAction(async () => {
-            const snapshot = await readSnapshot();
-            if (!snapshot.ok) return snapshot;
-            const floors = getChat();
-            const character = resolveState(snapshot, floors, true).state.characters?.get(characterId);
-            const built = buildGearEntry(snapshot, floors, character, gearId, equip === true, now(), slotIndex, isZeroLayer);
-            return built.ok ? withEntry(built) : built;
-        });
-    }
-
-    // 初始装备落账（profile-gear）：items 为组装好的 equip 载荷；anchor 缺省取最新楼层。没有装备时不写。
-    function grantInitialGear(characterId, items, { anchor = null, ...writeOptions } = {}) {
-        return queueAction(async () => {
-            if (!writeActive(writeOptions)) return staleWrite();
-            const built = buildInitialGearEntries(getChat(), characterId, items, now(), anchor, isZeroLayer);
-            if (!built.ok) return built;
-            if (!built.entries.length) return { ok: true, written: [], present: [], rejected: [], pending: [], entries: [] };
-            const written = await append(built.entries, writeOptions);
-            return { ...written, entries: built.entries };
-        });
-    }
-
-    function sell(target) {
-        return queueAction(async () => {
-            const snapshot = await readSnapshot();
-            if (!snapshot.ok) return snapshot;
-            const floors = getChat();
-            const effective = resolveState(snapshot, floors, true).state;
-            const built = buildSellEntry(snapshot, floors, effective, target, now(), isZeroLayer);
-            if (!built.ok) return built;
-            const written = await withEntry(built, { price: built.price });
-            if (!written.ok || !sharedPoints?.isV2?.() || !(built.price > 0)) return written;
-            const credited = await sharedPoints.credit({
-                sourceId: `combat-sell:${built.entry.id}`, domain: 'combat', amount: built.price,
-                meta: { entryId: built.entry.id },
-            });
-            return credited?.ok ? written : { ...written, ok: false, reason: credited?.reason || 'points-write-failed', stage: 'points' };
-        });
-    }
-    const sellKeepsake = (lootId, count = 1) => sell({ lootId, count });
-    const sellGear = (gearId, count = 1) => sell({ gearId, count });
-
-    // 使用背包里的治疗物品：写一条 heal 记录，再写一条 consume 记录扣物品；扣失败就撤销 heal。
-    function useItem(itemId, { messageId } = {}) {
-        return queueAction(async () => {
-            if (!inventory) return { ok: false, reason: 'combat-use-unavailable' };
-            const snapshot = await readSnapshot();
-            if (!snapshot.ok) return snapshot;
-            const floors = getChat();
-            const state = resolveState(snapshot, floors, true).state;
-            if (!state.ok) return state;
-            const heroId = state.attributes.heroId;
-            const hero = heroId ? state.characters.get(heroId) : null;
-            if (!hero) return { ok: false, reason: 'combat-points-not-protagonist' };
-            if (hero.inventory?.ok !== true) return { ok: false, reason: hero.inventory?.reason || 'inventory-table-read-failed' };
-            const item = hero.items.find((candidate) => candidate.itemId === itemId);
-            if (!item) return { ok: false, reason: 'combat-item-insufficient' };
-            const healAmount = (item.effects || []).filter((effect) => effect.op === 'heal').reduce((sum, effect) => sum + (Number(effect.amount) || 0), 0);
-            if (!(healAmount > 0)) return { ok: false, reason: 'combat-use-battle-only' };
-            if (!hero.wound) return { ok: false, reason: 'combat-use-full-hp' };
-            const floorId = Number.isInteger(messageId) ? messageId : floors.length - 1;
-            if (!floors[floorId]) return { ok: false, reason: 'combat-use-no-floor' };
-            const swipeId = swipeOf(floors[floorId]);
-            const firstOccurrence = countPanelEntries(snapshot, heroId, floorId, swipeId);
-            const anchorAt = (occurrence) => ({ messageId: floorId, swipeId, tagHash: USE_TAG_HASH, occurrence });
-            const heal = normalizeLedgerEntry({
-                id: ledgerEntryId('heal', heroId, anchorAt(firstOccurrence)), type: 'heal', character: heroId, anchor: anchorAt(firstOccurrence),
-                payload: { amount: Math.min(9999, healAmount), mode: 'flat', scale: healScalePercent(getHealScale()), reason: `使用${item.name}`.slice(0, 80) }, createdAt: now(),
-            });
-            const consume = normalizeLedgerEntry({
-                id: ledgerEntryId('consume', heroId, anchorAt(firstOccurrence + 1)), type: 'consume', character: heroId, anchor: anchorAt(firstOccurrence + 1),
-                payload: { itemId, count: 1, reportId: '' }, createdAt: now(),
-            });
-            if (!heal.ok || !consume.ok) return { ok: false, reason: 'combat-entry-invalid' };
-            let healWrite;
-            try {
-                healWrite = await tables.append('ledger', [heal.value]);
-            } catch {
-                healWrite = { ok: false, reason: 'combat-ledger-insert-failed' };
-            }
-            if (!(healWrite.written || []).includes(heal.value.id)) {
-                const reason = healWrite.reason || 'combat-ledger-insert-failed';
-                return { ok: false, reason, revoked: await revokeEntry(heal.value, reason) };
-            }
-            const consumeWrite = await appendStockEntries([consume.value]);
-            if (!(consumeWrite.stock || []).some((step) => step.ok === true)) {
-                const reason = consumeWrite.stock?.[0]?.reason || consumeWrite.reason || 'combat-use-failed';
-                return { ok: false, reason, revoked: await revokeEntry(heal.value, reason) };
-            }
-            return { ok: true, item: item.name, amount: healAmount, entries: [heal.value, consume.value] };
-        });
-    }
-
-    // 主角面板操作：先算出记录，再把它加进去试重放，没有被判失效或产生诊断才写入。
-    function heroPanelAction(characterId, action, payload, { expectedDraws, ...writeOptions } = {}) {
-        return queueAction(async () => {
-            if (!writeActive(writeOptions)) return staleWrite();
-            if (payload?.cost > 0 && typeof spendingGate === 'function') {
-                const allowed = await spendingGate();
-                if (!writeActive(writeOptions)) return staleWrite();
-                if (!allowed?.ok) return allowed || { ok: false, reason: 'points-settlement-pending' };
-            }
-            const snapshot = await readSnapshot();
-            if (!writeActive(writeOptions)) return staleWrite();
-            if (!snapshot.ok) return snapshot;
-            const floors = getChat();
-            const { state, options } = resolveState(snapshot, floors, true);
-            if (action === 'trait' && expectedDraws !== undefined && state.characters.get(characterId)?.traitDraws !== expectedDraws) return { ok: false, reason: 'combat-trait-stale' };
-            const isV2 = sharedPoints?.isV2?.() === true;
-            let extraPoints = getWallet() + (state.originPoints || 0) + (state.gamePoints || 0);
-            if (isV2) {
-                const shared = await sharedPoints.balance();
-                if (!writeActive(writeOptions)) return staleWrite();
-                if (!shared?.ok) return shared || { ok: false, reason: 'points-read-failed' };
-                extraPoints = shared.balance - (state.characters.get(characterId)?.points || 0);
-            }
-            const built = buildHeroPanelEntry(snapshot, floors, state, characterId, action, payload, now(), extraPoints, isZeroLayer);
-            if (!built.ok) return built;
-            const trial = computeEffectiveState({ ...snapshot, entries: [...snapshot.entries, built.entry] }, floors, options);
-            const trialDiagnostic = trial.ok ? trial.diagnostics.find((item) => item.id === built.entry.id) : null;
-            if (!trial.ok || trialDiagnostic) return { ok: false, reason: trialDiagnostic?.code || trial.reason || `combat-${action}-invalid` };
-            const cost = built.entry.payload.cost || 0;
-            if (isV2 && cost > 0) {
-                const spent = await sharedPoints.spend({
-                    sourceId: `combat:${built.entry.id}`, domain: 'combat', cost, action,
-                    meta: { entryId: built.entry.id, characterId },
-                    apply: () => withEntry(built, { cost }, writeOptions),
-                    shouldStart: () => writeActive(writeOptions),
-                });
-                return spent.ok ? (spent.applied || { ok: true, entry: built.entry, cost }) : spent;
-            }
-            return withEntry(built, built.entry.payload.cost === undefined ? {} : { cost: built.entry.payload.cost }, writeOptions);
-        });
-    }
-
-    const rebuildDeck = (characterId, plan, writeOptions) => heroPanelAction(characterId, 'rebuild', { personalPool: plan?.personalPool, starterDeck: plan?.starterDeck, cost: REBUILD_COST }, writeOptions);
-    const respecClass = (characterId, classRef, writeOptions) => heroPanelAction(characterId, 'respec', { classRef, cost: RESPEC_COST }, writeOptions);
-    function ascendClass(characterId, { classRef, tier, tierName, cards } = {}, writeOptions) {
-        const rule = ASCEND_TIERS[tier];
-        return rule
-            ? heroPanelAction(characterId, 'ascend', { classRef, tier, tierName, cards, cost: rule.cost }, writeOptions)
-            : Promise.resolve({ ok: false, reason: 'combat-ascend-tier-invalid' });
-    }
-    function drawTrait(characterId, trait = {}, options = {}) {
-        const { traitId, name, origin = '', rarity, kind, passive, skill, link, relic } = trait;
-        return heroPanelAction(characterId, 'trait', {
-            traitId, name, origin, rarity, ...(kind ? { kind } : {}), passive, ...(skill ? { skill } : {}), ...(link ? { link } : {}),
-            ...(COMBAT_RULES.version >= 6 && offCombatModel(relic)?.kind === 'pickup' ? { pickup: true } : {}),
-            ...(relic ? { relic: { relicId: relic.relicId, model: relic.model } } : {}), cost: TRAIT_DRAW_COST,
-            ...(COMBAT_RULES.version >= 6 && offCombatModel(relic)?.copy > 0 ? { added: true } : {}),
-        }, options);
-    }
-    const pickTrait = (characterId, traitId, drop) => heroPanelAction(characterId, 'trait-pick', { traitId, drop });
-    // 规则 v6 G5f-4d 御印：为挂起的遗物刻印选定一张卡组副本。
-    const inscribeRelic = (characterId, { relicId, model, copyId, cardId, inscription } = {}) => heroPanelAction(characterId, 'relic-inscribe', { relicId, model, copyId, cardId, inscription });
-    function unlockTraitSlot(characterId, slot) {
-        const cost = TRAIT_SLOT_COSTS[slot];
-        return cost ? heroPanelAction(characterId, 'trait-slot', { slot, cost }) : Promise.resolve({ ok: false, reason: 'combat-trait-slot-invalid' });
-    }
-    const drawCard = (characterId, { drawId, choices, free } = {}, writeOptions) => heroPanelAction(characterId, 'card-draw', {
-        drawId, choices, cost: free === undefined ? CARD_DRAW_COST : 0, ...(free === undefined ? {} : { free }),
-    }, writeOptions);
-    const upgradeCard = (characterId, { level, copyId, cardId } = {}) => heroPanelAction(characterId, 'card-upgrade', { level, copyId, cardId });
-    const forgetLearnedCard = (characterId, { copyId, cardId, reason } = {}, writeOptions) => heroPanelAction(characterId, 'forget', {
-        copyId, cardId, source: 'panel', ...(reason ? { reason } : {}),
-    }, writeOptions);
-    const flipCard = (characterId, drawId, position) => heroPanelAction(characterId, 'card-flip', { drawId, position });
-    const pickCard = (characterId, drawId, pick) => heroPanelAction(characterId, 'card-pick', { drawId, pick, ...(COMBAT_RULES.version >= 6 && pick !== 'skip' ? { added: true } : {}) });
-
-    return {
-        read, readOfferCommit, effectiveState, externalPoints, append, appendAttributes, scan, scanLife, saveDeck, setGear, grantInitialGear, allocate, writeInit,
-        recoverAttributes: options => attributeStore?.recover(options) ?? { ok: false, reason: 'stats-attribute-recovery-unavailable' },
-        sellKeepsake, sellGear, useItem, rebuildDeck, respecClass, ascendClass, drawTrait, pickTrait, unlockTraitSlot, inscribeRelic, drawCard, flipCard, pickCard, upgradeCard, forgetLearnedCard,
-        stats: readStats, withPointsLock: queueAction,
-    };
-}
-
-__igsDefine(exports, "normalizeSnapshot", () => normalizeSnapshot);
-__igsDefine(exports, "indexProfiles", () => indexProfiles);
-__igsDefine(exports, "resolveClass", () => resolveClass);
-__igsDefine(exports, "resolveCharacterId", () => resolveCharacterId);
-__igsDefine(exports, "characterKeyFor", () => characterKeyFor);
-__igsDefine(exports, "stockEntryId", () => stockEntryId);
-__igsDefine(exports, "purgeOpportunity", () => purgeOpportunity);
-__igsDefine(exports, "purgeChance", () => purgeChance);
-__igsDefine(exports, "upgradeOpportunity", () => upgradeOpportunity);
-__igsDefine(exports, "upgradeChance", () => upgradeChance);
-__igsDefine(exports, "dailyUpgradableRows", () => dailyUpgradableRows);
-__igsDefine(exports, "dailyPurgeChance", () => dailyPurgeChance);
-__igsDefine(exports, "dailyUpgradeChance", () => dailyUpgradeChance);
-__igsDefine(exports, "signaturePending", () => signaturePending);
-__igsDefine(exports, "attributeViewFor", () => attributeViewFor);
-__igsDefine(exports, "abilitiesForName", () => abilitiesForName);
-__igsDefine(exports, "vitalsForName", () => vitalsForName);
-__igsDefine(exports, "replayCharacterState", () => replayCharacterState);
-__igsDefine(exports, "computeEffectiveState", () => computeEffectiveState);
-__igsDefine(exports, "scanGrowthTags", () => scanGrowthTags);
-__igsDefine(exports, "scanLifeTags", () => scanLifeTags);
-__igsDefine(exports, "buildDeckEntry", () => buildDeckEntry);
-__igsDefine(exports, "buildAllocEntries", () => buildAllocEntries);
-__igsDefine(exports, "buildGearEntry", () => buildGearEntry);
-__igsDefine(exports, "buildInitialGearEntries", () => buildInitialGearEntries);
-__igsDefine(exports, "grantGeneratedGear", () => grantGeneratedGear);
-__igsDefine(exports, "buildSellEntry", () => buildSellEntry);
-__igsDefine(exports, "buildHeroPanelEntry", () => buildHeroPanelEntry);
-__igsDefine(exports, "floorSignature", () => floorSignature);
-__igsDefine(exports, "sameSignature", () => sameSignature);
-__igsDefine(exports, "createCombatLedger", () => createCombatLedger);
-__igsDefine(exports, "PROTAGONIST_ALIASES", () => PROTAGONIST_ALIASES);
-__igsDefine(exports, "DECK_TAG_HASH", () => DECK_TAG_HASH);
-__igsDefine(exports, "REWARD_TAG_HASH", () => REWARD_TAG_HASH);
-__igsDefine(exports, "CONSUME_TAG_HASH", () => CONSUME_TAG_HASH);
-__igsDefine(exports, "WOUND_TAG_HASH", () => WOUND_TAG_HASH);
-__igsDefine(exports, "BATTLE_GROWTH_TAG_HASH", () => BATTLE_GROWTH_TAG_HASH);
-__igsDefine(exports, "BATTLE_POINTS_TAG_HASH", () => BATTLE_POINTS_TAG_HASH);
-__igsDefine(exports, "CARD_LOST_TAG_HASH", () => CARD_LOST_TAG_HASH);
-__igsDefine(exports, "CARD_IMPLANT_TAG_HASH", () => CARD_IMPLANT_TAG_HASH);
-__igsDefine(exports, "GEAR_TAG_HASH", () => GEAR_TAG_HASH);
-__igsDefine(exports, "SELL_TAG_HASH", () => SELL_TAG_HASH);
-__igsDefine(exports, "REBUILD_TAG_HASH", () => REBUILD_TAG_HASH);
-__igsDefine(exports, "RESPEC_TAG_HASH", () => RESPEC_TAG_HASH);
-__igsDefine(exports, "ASCEND_TAG_HASH", () => ASCEND_TAG_HASH);
-__igsDefine(exports, "TRAIT_TAG_HASH", () => TRAIT_TAG_HASH);
-__igsDefine(exports, "PANEL_TAG_HASH", () => PANEL_TAG_HASH);
-__igsDefine(exports, "USE_TAG_HASH", () => USE_TAG_HASH);
-__igsDefine(exports, "NATURAL_HEAL_TAG_HASH", () => NATURAL_HEAL_TAG_HASH);
-__igsDefine(exports, "ALLOC_TAG_HASH", () => ALLOC_TAG_HASH);
-__igsDefine(exports, "CHALLENGE_REWARD_TAG_HASH", () => CHALLENGE_REWARD_TAG_HASH);
-__igsDefine(exports, "DAILY_DECK_TAG_HASH", () => DAILY_DECK_TAG_HASH);
-__igsDefine(exports, "DAILY_WIN_TAG_HASH", () => DAILY_WIN_TAG_HASH);
-__igsDefine(exports, "DAILY_LOOT_TAG_HASH", () => DAILY_LOOT_TAG_HASH);
-__igsDefine(exports, "DAILY_PURGE_TAG_HASH", () => DAILY_PURGE_TAG_HASH);
-__igsDefine(exports, "DAILY_UPGRADE_TAG_HASH", () => DAILY_UPGRADE_TAG_HASH);
-__igsDefine(exports, "SURVIVAL_COMBAT_TAG_HASH", () => SURVIVAL_COMBAT_TAG_HASH);
-__igsDefine(exports, "nameKey", () => nameKey);
-__igsDefine(exports, "upgradableCard", () => upgradableCard);
-__igsDefine(exports, "cardModelKey", () => cardModelKey);
-__igsDefine(exports, "upgradableRows", () => upgradableRows);
-});
-__igsRegister("src/scene/stats/attribute-profile.js", function(module, exports, require) {
-const { ASI_POINTS, DEFAULT_REL_TIER, asiCountAt, defaultPrefs, deriveAbilities, levelCap, normalizePrefs, prefsFromScores, relLevel } = require("src/combat/abilities.js");
-const { COMBAT_RULES, expProgress } = require("src/combat/rules.js");
-const { hash32 } = require("src/combat/random.js");
-const INIT_EDIT_CHANGE = '手改';
-const order = { rel: 0, story: 1, reward: 2, alloc: 3 };
-const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-const isBase = row => row.type === 'init' || row.type === 'hero-base' || row.type === 'npc-base';
-const empty = () => ({ init: null, initId: null, heroBase: null, heroBaseId: null, heroUncapped: false, initTime: -1, rel: [], story: [], reward: [], alloc: [] });
-function foldAttributes(records, actorKey, scanFloor, diagnostics, options = {}) {
-    const zeroLayer = options?.zeroLayer === true;
-    const fold = new Map(), inactive = [];
-    const bucketFor = character => {
-        const key = actorKey(character) ?? character;
-        if (!fold.has(key)) fold.set(key, empty());
-        return fold.get(key);
-    };
-    for (const row of records.filter(isBase).sort((a, b) => a.createdAt - b.createdAt || byId(a, b))) {
-        const bucket = bucketFor(row.character);
-        if (row.type === 'npc-base') {
-            bucket.npcBase = row.payload.scores;
-            bucket.npcBaseId = row.id;
-            bucket.initTime = row.createdAt;
-        } else if (row.type === 'hero-base') {
-            if ((bucket.init || bucket.heroBase || bucket.npcBase) && row.change !== INIT_EDIT_CHANGE) {
-                diagnostics.push({ code: 'combat-attribute-init-duplicate', id: row.id, character: row.character });
-            } else {
-                bucket.heroBase = row.payload.scores;
-                bucket.heroUncapped = row.payload.uncapped === true;
-                bucket.heroBaseId = row.id;
-                bucket.initTime = row.createdAt;
-            }
-        } else if ((bucket.init || bucket.heroBase || bucket.npcBase) && row.change !== INIT_EDIT_CHANGE) {
-            diagnostics.push({ code: 'combat-attribute-init-duplicate', id: row.id, character: row.character });
-        } else {
-            bucket.init = row.payload;
-            bucket.heroBase = null;
-            bucket.heroUncapped = false;
-            bucket.heroBaseId = null;
-            delete bucket.npcBase;
-            delete bucket.npcBaseId;
-            bucket.initId = row.id;
-            bucket.initTime = row.createdAt;
-        }
-    }
-    const anchorOrder = (row) => {
-        if (zeroLayer && typeof row.anchor?.turnId === 'string') {
-            const turn = scanFloor(row.anchor.turnId);
-            return Number.isInteger(turn?.ordinal) ? turn.ordinal : Number.MAX_SAFE_INTEGER;
-        }
-        return row.anchor.messageId;
-    };
-    const events = records.filter(r => !isBase(r)).sort((a, b) => anchorOrder(a) - anchorOrder(b)
-        || order[a.type] - order[b.type] || a.anchor.occurrence - b.anchor.occurrence || byId(a, b));
-    for (const row of events) {
-        if (zeroLayer && typeof row.anchor?.turnId === 'string') {
-            const { turnId, tagHash, occurrence } = row.anchor;
-            const turn = scanFloor(turnId);
-            const reason = !turn ? 'turn-not-in-lineage'
-                : row.type !== 'alloc' && !turn.keys.has(`${tagHash}#${occurrence}`) ? 'tag-missing' : null;
-            if (reason) inactive.push({ id: row.id, reason });
-            else bucketFor(row.character)[row.type].push(row);
-            continue;
-        }
-        const { messageId, swipeId, tagHash, occurrence } = row.anchor;
-        const floor = scanFloor(messageId);
-        const reason = !floor ? 'message-missing' : floor.swipeId !== swipeId ? 'swipe-changed'
-            : row.type !== 'alloc' && !floor.keys.has(`${tagHash}#${occurrence}`) ? 'tag-missing' : null;
-        if (reason) inactive.push({ id: row.id, reason });
-        else bucketFor(row.character)[row.type].push(row);
-    }
-    return { fold, inactive };
-}
-
-const roles = Object.keys(COMBAT_RULES.archetypes);
-const roleFor = (name, archetype) => roles.includes(archetype) ? archetype : roles[hash32(`role:${name}`) % roles.length];
-function computeAttributes({ key, name, protagonist, exp = 0, archetype, className = '', gearBonuses = [], fallbackPrefs = null }, context) {
-    const bucket = context.fold.get(key) || empty();
-    const init = bucket.init;
-    const heroBase = protagonist && bucket.heroBase ? bucket.heroBase : null;
-    const heroUncapped = Boolean(protagonist && bucket.heroUncapped);
-    const role = init?.role ?? roleFor(name, archetype);
-    const prefs = heroBase ? prefsFromScores(heroBase) : init ? { major: init.major, minor: init.minor, weak: init.weak } : normalizePrefs(fallbackPrefs) || defaultPrefs(role);
-    const relation = protagonist ? null : bucket.rel.at(-1)?.payload;
-    const tier = protagonist ? null : relation?.tier ?? DEFAULT_REL_TIER;
-    const level = protagonist ? expProgress(exp).level : relation
-        ? Math.max(1, Math.min(levelCap(false), relation.anchorLevel + relation.offset))
-        : relLevel({ name, tier, anchorLevel: context.heroLevel });
-    const picks = bucket.alloc.flatMap(row => row.payload.picks || [row.payload]);
-    const grants = [...bucket.story, ...bucket.reward].map(row => row.payload);
-    const adjustments = [...grants.filter(item => item.ability !== 'free'), ...picks];
-    // 角色卡删除或重生成只撤掉它点名取代的那条手改；之后确认的手改 ID 不同，仍然生效。
-    const ownBase = !protagonist && bucket.npcBase && !context.baseDrops?.has(bucket.npcBaseId) ? bucket.npcBase : null;
-    const legacyBase = !protagonist && !init && !ownBase ? context.sheetBases?.get(name) : null;
-    const npcBase = !protagonist && (ownBase || legacyBase);
-    const input = { prefs, name, level, protagonist, tier: tier ?? DEFAULT_REL_TIER, base: init?.scores, heroBase, heroUncapped, npcBase, adjustments };
-    const permanent = deriveAbilities(input);
-    const effective = gearBonuses.length ? deriveAbilities({ ...input, adjustments: [...adjustments, ...gearBonuses] }) : permanent;
-    const free = grants.reduce((n, item) => n + (item.ability === 'free' ? item.amount : 0), 0);
-    const spent = picks.reduce((n, item) => n + item.amount, 0);
-    const balance = protagonist ? Math.max(0, asiCountAt(level, true) * ASI_POINTS + free - spent) : 0;
-    const baseId = heroBase ? bucket.heroBaseId : ownBase ? bucket.npcBaseId : null;
-    const revision = JSON.stringify([key, bucket.initId, level, ...(heroBase ? [bucket.heroBaseId] : []), ...(npcBase ? [baseId || legacyBase] : []), ...[...bucket.rel, ...bucket.story, ...bucket.reward, ...bucket.alloc].map(row => row.id)]);
-    const initialized = !!(init || heroBase || npcBase);
-    const source = initialized ? 'formal' : (protagonist ? 'default' : 'relative');
-    return { key, className: className || init?.className || '', role, prefs, initialized, uncapped: heroUncapped, source, protagonist: !!protagonist,
-        tier, relTagged: !!relation, level, ...effective, permanentScores: permanent.scores, balance, table: context.table, revision, baseId };
-}
-
-__igsDefine(exports, "foldAttributes", () => foldAttributes);
-__igsDefine(exports, "computeAttributes", () => computeAttributes);
-__igsDefine(exports, "INIT_EDIT_CHANGE", () => INIT_EDIT_CHANGE);
-});
-__igsRegister("src/scene/stats/attribute-store.js", function(module, exports, require) {
-const { normalizeAttributeRecord } = require("src/combat/schema.js");
-const fail = reason => ({ ok: false, reason });
-const conflict = () => fail('stats-attribute-conflict');
-const stamp = row => JSON.stringify(row);
-const baseOf = (rows, targets) => rows.filter(row => !targets.has(row.id)).map(stamp).sort();
-
-// 只读校验也用于战斗冷回放；仅显式恢复可为残段提供证据。
-function readAttributeRows(snapshot, tables, records = [], options = {}) {
-    if (!snapshot?.ok) return snapshot || fail('stats-attribute-read-failed');
-    if (!Array.isArray(snapshot.attribute)) return fail('combat-attribute-table-missing');
-    const zeroLayer = options?.zeroLayer === true || snapshot.zeroLayer === true;
-    const includePending = options?.includePending === true;
-    const proof = records.map(record => ({ kind: 'attribute', record }));
-    for (const issue of snapshot.diagnostics || []) {
-        if (issue.kind !== 'attribute') continue;
-        const record = records.find(row => row.id === issue.key);
-        if (!record || issue.code !== 'combat-row-segment-incomplete' || !tables.matchesIncomplete('attribute', record, proof))
-            return { ...fail('stats-attribute-record-invalid'), diagnostics: [issue] };
-    }
-    const rows = [], ids = new Set();
-    for (const raw of snapshot.attribute) {
-        if (zeroLayer && !includePending && raw?.pending === true) continue;
-        const cleanRaw = zeroLayer && raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'pending')
-            ? (({ pending: _p, ...rest }) => rest)(raw)
-            : raw;
-        const parsed = normalizeAttributeRecord(cleanRaw, zeroLayer ? { zeroLayer: true } : undefined);
-        if (!parsed.ok || ids.has(parsed.value.id)) return fail('stats-attribute-record-invalid');
-        ids.add(parsed.value.id);
-        rows.push(parsed.value);
-    }
-    return { ok: true, rows, layout: snapshot.layout };
-}
-function createAttributeStore({ tables, chatId, journal, isCurrent, onConfirmed, onPending, zeroLayer = false }) {
-    let tail = Promise.resolve();
-    const serial = task => {
-        const run = tail.then(task, task);
-        tail = run.catch(() => {});
-        return run;
-    };
-    const current = options => isCurrent() && !options?.signal?.aborted && (!options?.shouldStart || options.shouldStart() === true);
-    const stale = () => fail('request-stale');
-    function status() {
-        if (!isCurrent()) return stale();
-        const pending = journal.read();
-        return pending.ok && pending.intent ? { ...fail('stats-attribute-save-pending'), operation: JSON.stringify(pending.intent.records.map(row => row.id)) } : pending;
-    }
-    function inspect(records = []) {
-        tables.client.invalidate();
-        const snapshot = tables.read({ recoveryRecords: records.map(record => ({ kind: 'attribute', record })) });
-        if (snapshot.layoutPending) return fail('igs-layout-unconfirmed');
-        return readAttributeRows(snapshot, tables, records, zeroLayer ? { zeroLayer: true, includePending: true } : undefined);
-    }
-    function compare(view, intent) {
-        if (!view.ok) return view;
-        const targets = new Map(intent.records.map(row => [row.id, row]));
-        if (intent.layout !== view.layout || stamp(baseOf(view.rows, targets)) !== stamp(intent.base)) return conflict();
-        const present = [];
-        for (const row of view.rows) {
-            if (!targets.has(row.id)) continue;
-            if (stamp(row) !== stamp(targets.get(row.id))) return conflict();
-            present.push(row.id);
-            targets.delete(row.id);
-        }
-        return { ok: true, present, missing: [...targets.values()] };
-    }
-    async function finish(intent, options, recovery) {
-        const alive = () => current(options);
-        const proof = recovery ? intent.records : [];
-        const ensureMissingTable = async (view) => {
-            if (view.ok || (view.reason !== 'igs-layout-unconfirmed' && view.reason !== 'combat-attribute-table-missing')
-                || typeof tables.ensure !== 'function') return view;
-            const made = await tables.ensure({
-                shouldStart: alive,
-                signal: options?.signal,
-                recoveryRecords: proof.map(record => ({ kind: 'attribute', record })),
-            });
-            if (!alive()) return stale();
-            return made?.ok ? inspect(proof) : made || view;
-        };
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-            if (!alive()) return stale();
-            let view = await ensureMissingTable(inspect(proof));
-            if (!alive()) return stale();
-            const before = compare(view, intent);
-            if (!before.ok) {
-                // 零层生存模式下，若首回合 start op 已在血统中确定性派生并初始化了同角色的基准属性，
-                // 旧本地 pending 意图已过时；自动清理以免永久死锁「人物状态」。
-                if (zeroLayer && recovery && before.reason === 'stats-attribute-conflict' && view.ok && Array.isArray(view.rows)) {
-                    const initializedChars = new Set(
-                        view.rows
-                            .filter(row => row && (row.type === 'init' || row.type === 'hero-base'))
-                            .map(row => row.character)
-                            .filter(Boolean),
-                    );
-                    const allSuperseded = intent.records.every(row =>
-                        (row?.type === 'init' || row?.type === 'hero-base') && initializedChars.has(row.character));
-                    if (allSuperseded) {
-                        const cleared = journal.replace(intent, null);
-                        if (!cleared.ok) return cleared;
-                        if (alive()) onConfirmed?.();
-                        return { ok: true, written: [], rejected: [], pending: [], present: [], superseded: true };
-                    }
-                }
-                return before;
-            }
-            let result = { ok: true, written: [], rejected: [], pending: [] };
-            if (before.missing.length) result = await tables.append('attribute', before.missing, {
-                shouldStart: alive, signal: options?.signal, retainOnFailure: false, recoverSegments: recovery,
-                recoveryRecords: proof.map(record => ({ kind: 'attribute', record })),
-            });
-            if (!alive()) return stale();
-            const afterView = inspect();
-            if (attempt === 0 && !afterView.ok
-                && (afterView.reason === 'igs-layout-unconfirmed' || afterView.reason === 'combat-attribute-table-missing')
-                && typeof tables.ensure === 'function') {
-                continue;
-            }
-            const after = compare(afterView, intent);
-            if (!after.ok || after.missing.length) return !result.ok ? result : !after.ok ? after : fail('stats-attribute-write-unverified');
-            if (!alive()) return stale();
-            const cleared = journal.replace(intent, null);
-            if (!cleared.ok) return cleared;
-            if (alive()) onConfirmed?.();
-            return { ...result, ok: true, present: before.present };
-        }
-        return fail('stats-attribute-write-unverified');
-    }
-    function recover(options) {
-        return serial(async () => {
-            if (!current(options)) return stale();
-            const saved = journal.read();
-            if (!saved.ok) return saved;
-            if (options?.operation !== undefined && (!saved.intent || JSON.stringify(saved.intent.records.map(row => row.id)) !== options.operation)) return stale();
-            return saved.intent ? finish(saved.intent, options, true) : inspect();
-        });
-    }
-    function append(input, options = {}) {
-        return serial(async () => {
-            if (!current(options)) return stale();
-            const ready = status();
-            if (!ready.ok) return ready;
-            const view = inspect();
-            if (!view.ok) return view;
-            const existing = new Map(view.rows.map(row => [row.id, row]));
-            const records = [], present = [];
-            for (const value of Array.isArray(input) ? input : [input]) {
-                const parsed = normalizeAttributeRecord(value, zeroLayer ? { zeroLayer: true } : undefined);
-                if (!parsed.ok) return fail('combat-attribute-invalid');
-                const row = parsed.value, previous = existing.get(row.id);
-                if (previous) {
-                    if (stamp(previous) !== stamp(row)) return conflict();
-                    present.push(row.id);
-                } else { records.push(row); existing.set(row.id, row); }
-            }
-            if (!records.length) return { ok: true, written: [], present, pending: [], rejected: [] };
-            const base = baseOf(view.rows, new Set());
-            if (options.expectedRows && stamp(baseOf(options.expectedRows, new Set())) !== stamp(base)) return conflict();
-            if (!current(options)) return stale();
-            const intent = { version: 1, chatId, layout: view.layout, records, base };
-            const saved = journal.replace(null, intent);
-            if (!saved.ok) return saved;
-            try { return await finish(intent, options, false); }
-            finally { if (isCurrent() && status().reason === 'stats-attribute-save-pending') onPending?.(); }
-        });
-    }
-    return { status, read() { const s = status(); return s.ok ? inspect() : s; }, append, recover };
-}
-
-__igsDefine(exports, "readAttributeRows", () => readAttributeRows);
-__igsDefine(exports, "createAttributeStore", () => createAttributeStore);
-});
-__igsRegister("src/combat/vitals.js", function(module, exports, require) {
-// 战斗生命与速度：同伴档位、能力修正后的生命/速度、主角基础值、跨战斗的生命快照。纯函数。
-const { COMBAT_RULES, combatSpeedFor } = require("src/combat/rules.js");
-const { REL_TIERS } = require("src/combat/abilities.js");
-const clampRound = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
-const HERO_BASE_ARCHETYPE = 'warrior';
-// 主角基础生命：战士生命区间的中点。
-const HERO_BASE_HP = (() => {
-    const [low, high] = COMBAT_RULES.archetypes[HERO_BASE_ARCHETYPE].hp;
-    return Math.round((low + high) / 2);
-})();
-
-// 角色档案里的同伴档位；档位名非法时回落默认档。
-function allyTierOf(profile) {
-    const key = Object.hasOwn(COMBAT_RULES.allyTiers, profile?.tier) ? profile.tier : COMBAT_RULES.defaultAllyTier;
-    return { key, ...COMBAT_RULES.allyTiers[key] };
-}
-
-// 技能档位：带关系标记的属性优先按关系档取同伴档，否则按角色档案。
-function skillTierFor(character) {
-    const relAlly = character.attributes?.relTagged ? REL_TIERS[character.attributes.tier]?.ally : null;
-    return relAlly && COMBAT_RULES.allyTiers[relAlly]
-        ? { key: relAlly, ...COMBAT_RULES.allyTiers[relAlly] }
-        : allyTierOf(character.profile);
-}
-
-// 能力修正：体质按等级加生命（至少剩一半），敏捷加速度。没有 mods 原样返回。
-function applyAbilities(hp, speed, attributes) {
-    if (!attributes?.mods) return { hp, speed };
-    const level = Math.max(1, Number(attributes.level) || 1);
-    return {
-        hp: clampRound(Math.max(Math.ceil(hp / 2), hp + attributes.mods.con * level), 1, 9999),
-        speed: clampRound(speed + attributes.mods.dex * 2, 40, 200),
-    };
-}
-
-// 角色的战斗生命与速度。牌组角色用 hpMax；其余按同伴档位的生命倍率缩放。
-function characterCombatStats(character) {
-    const isDeckCharacter = character.kind === 'deck-character';
-    const tier = isDeckCharacter ? null : skillTierFor(character);
-    const hp = isDeckCharacter ? character.hpMax : tier.hp === 1 ? character.profile.base.hp : clampRound(character.profile.base.hp * tier.hp, 1, 999);
-    const speed = character.profile.base.speed ?? combatSpeedFor({ ...(isDeckCharacter && { archetype: character.classProfile?.archetype }), id: character.id });
-    return applyAbilities(hp, speed, character.attributes);
-}
-
-// 主角基础生命与速度（战士模板 + 能力修正）。
-function heroBaseStats(attributes, id = 'hero') {
-    return applyAbilities(HERO_BASE_HP, combatSpeedFor({ archetype: HERO_BASE_ARCHETYPE, id }), attributes);
-}
-
-// 带入新战斗的生命快照：无快照满血；倒下则 0 血；否则保留已损失的生命（至少剩 1）。
-function vitalsOf(maxHp, saved) {
-    if (!saved) return { hp: maxHp, maxHp, down: false };
-    if (saved.down) return { hp: 0, maxHp, down: true };
-    return { hp: Math.min(maxHp, Math.max(1, maxHp - Math.max(0, saved.maxHp - saved.hp))), maxHp, down: false };
-}
-
-__igsDefine(exports, "allyTierOf", () => allyTierOf);
-__igsDefine(exports, "skillTierFor", () => skillTierFor);
-__igsDefine(exports, "applyAbilities", () => applyAbilities);
-__igsDefine(exports, "characterCombatStats", () => characterCombatStats);
-__igsDefine(exports, "heroBaseStats", () => heroBaseStats);
-__igsDefine(exports, "vitalsOf", () => vitalsOf);
-__igsDefine(exports, "HERO_BASE_ARCHETYPE", () => HERO_BASE_ARCHETYPE);
-__igsDefine(exports, "HERO_BASE_HP", () => HERO_BASE_HP);
-});
-__igsRegister("src/scene/stats/stat-directives.js", function(module, exports, require) {
-// [igs-stat:…] 数值标签解析与剔除。只认离散档位；战斗数量与时间跳跃天数是结构参数，单独限幅。
-// 容错（易错点 C1）：[] 或 【】 包裹、半角或全角冒号与竖线、字段两侧多空格与换行。
-const { FAVOR_STRENGTHS, INTIMATE_LEVELS, DIM_DIRECTIONS, DIM_KINDS, ENEMY_TIERS, FAVOR_DIRECTIONS_LEGACY, HERO_STATES, HURT_TIERS, KEY_EVENTS, KEY_EVENTS_LEGACY, TRAIT_EVENTS, MONEY_FLOWS, MONEY_TIERS, ROLL_DIFFICULTIES, STAMINA_EVENTS, START_FIX_DIMS, START_FIX_LEVELS, STRESS_STRENGTHS, normalizeTier, parseStartRelation, resolveFavorWord } = require("src/scene/stats/stat-vocab.js");
-const { SKIP_DAYS_MAX, SKIP_DAYS_MAX_LEGACY, parseSkipDays } = require("src/scene/stats/stat-duration.js");
-const { STATUS_TAG_OFF, STATUS_TAG_ON, getStatusDef } = require("src/scene/stats/stat-status-defs.js");
-const { STRAIN_NAMES, normalizeStressSource } = require("src/scene/stats/stat-strain.js");
-const tagPattern = () => /[\[【]\s*igs-stat\s*[:：]([^\]】]*)[\]】]/gi;
-const BATTLE_COUNT_MAX = 9;
-const MY_DIMS = Object.freeze(['好感', '信任', '了解', '芥蒂', '欲望']);
-const FREE_TEXT_MAX = 20;
-
-function freeText(raw) {
-    const text = String(raw ?? '').trim();
-    return text && text.length <= FREE_TEXT_MAX && !/[0-9０-９]/.test(text) ? text : null;
-}
-
-// 声望标签字段：找到方向词所在位置，之前的一段为条名、两段为条名与搭档，之后一段为可选强度（小/中/大，写了归一不了整条丢弃）。
-const FAME_STRENGTH_WORDS = Object.freeze(['小', '中', '大']);
-function parseFame(fields) {
-    const list = fields.map((f) => String(f ?? '').trim());
-    const at = list.slice(0, 4).findIndex((f) => normalizeTier('dim', DIM_DIRECTIONS, f));
-    if (at < 0) return null;
-    const value = normalizeTier('dim', DIM_DIRECTIONS, list[at]);
-    const given = list[at + 1] || '';
-    const strength = given ? normalizeTier('strength', FAME_STRENGTH_WORDS, given) : null;
-    if (given && !strength) return null;
-    const segs = list.slice(0, at).map(freeText);
-    if (segs.some((seg) => !seg)) return null;
-    return { kind: 'fame', value, segs, ...(strength ? { strength } : {}) };
-}
-
-// 金额：纯数字（可带千分位逗号与小数），取整后为正；上限只防溢出，不设单楼限额。
-function moneyAmount(raw) {
-    const text = String(raw ?? '').trim().replace(/,/g, '');
-    if (!/^\d+(\.\d+)?$/.test(text)) return null;
-    const n = Math.round(Number(text));
-    return Number.isSafeInteger(n) && n > 0 ? n : null;
-}
-
-// 称呼文本：去掉引号与尖括号（注入句用「」包称呼，中间不能再有引号），去首尾空白，截断到 12 字。
-function addressText(raw) {
-    return String(raw ?? '').replace(/["“”「」『』<>]/g, '').replace(/^[\s'‘’]+|[\s'‘’]+$/g, '').slice(0, 12);
-}
-
-function battleCount(raw) {
-    const text = String(raw ?? '').trim();
-    if (!text) return 1;
-    const count = Number.parseInt(text, 10);
-    return Number.isInteger(count) && count >= 1 ? Math.min(BATTLE_COUNT_MAX, count) : null;
-}
-
-// ctx：{ rev, moodGroups, diagnostics }。rev ≥ 1（新楼）才认新方向词、情绪组兜底、芥蒂与压力强度；rev ≥ 3 金钱标签可写具体数目；rev ≥ 2 另认交心、clear、insight、hero、romance、起始关系标记、更多近义词与十年跳跃上限；缺省按旧规则，旧楼重算结果不变。
-function parseFields([kindRaw, a, b, c, d, e], ctx = {}) {
-    const rev = Number(ctx.rev) >= 1;
-    const rev2 = Number(ctx.rev) >= 2;
-    const kind = String(kindRaw || '').trim().toLowerCase();
-    const target = freeText(a);
-    if (kind === 'favor' || kind === '好感') {
-        let value;
-        if (rev) {
-            const hit = resolveFavorWord(b, ctx.moodGroups, Number(ctx.rev) || 0);
-            if (!hit) { if (ctx.diagnostics && target) ctx.diagnostics.push({ code: 'stat-favor-unknown', name: target, word: String(b ?? '').slice(0, 20) }); return null; }
-            if (hit.valued === false && ctx.diagnostics) ctx.diagnostics.push({ code: 'stat-favor-group-unvalued', name: target, group: hit.group });
-            value = hit.value;
-        } else value = normalizeTier('favor', FAVOR_DIRECTIONS_LEGACY, b);
-        // 第四段为可选强度；写了但归一不了（含数字）整条丢弃，省略则由结算按方向推定。
-        const given = String(c ?? '').trim();
-        const strength = given ? normalizeTier('strength', FAVOR_STRENGTHS, given) : null;
-        if (given && !strength) return null;
-        return target && value ? { kind: 'favor', target, dim: '好感', value, ...(strength ? { strength } : {}) } : null;
-    }
-    if (kind === 'my') {
-        if (!ctx.heroSide) return null;
-        const dim = MY_DIMS.includes(String(b ?? '').trim()) ? String(b).trim() : null;
-        const value = normalizeTier('dim', DIM_DIRECTIONS, c);
-        const given = String(d ?? '').trim();
-        const strength = given ? normalizeTier('strength', FAVOR_STRENGTHS, given) : null;
-        if (given && !strength) return null;
-        return target && dim && value ? { kind: 'my', target, dim, value, ...(strength ? { strength } : {}) } : null;
-    }
-    if (kind === 'start' || kind === '起始关系') {
-        const parsed = parseStartRelation(b, c, { marks: rev2 });
-        return target && parsed ? { kind: 'start', target, value: parsed.tier, ...(parsed.mods.length ? { mods: parsed.mods } : {}), ...(parsed.marks ? { marks: parsed.marks } : {}), ...(parsed.kin ? { kin: true } : {}) } : null;
-    }
-    // 开局修正：[igs-stat:startfix|角色|信任/芥蒂|轻/中/重]，每个角色每项只生效一次。
-    if (kind === 'startfix' || kind === '开局修正') {
-        const dim = normalizeTier('fixDim', START_FIX_DIMS, b);
-        const level = normalizeTier('fixLevel', START_FIX_LEVELS, c);
-        return target && dim && level ? { kind: 'startfix', target, dim, value: level } : null;
-    }
-    if (DIM_KINDS[kind]) {
-        const value = normalizeTier('dim', DIM_DIRECTIONS, b);
-        // 信任可带强度（第四段）；新楼的芥蒂同样可带。写了但归一不了（含数字）整条丢弃，省略按「小」。其他维度不读第四段。
-        const given = DIM_KINDS[kind] === '信任' || (rev && DIM_KINDS[kind] === '芥蒂') ? String(c ?? '').trim() : '';
-        const strength = given ? normalizeTier('strength', FAVOR_STRENGTHS, given) : null;
-        if (given && !strength) return null;
-        return target && value ? { kind: 'dim', target, dim: DIM_KINDS[kind], value, ...(strength ? { strength } : {}) } : null;
-    }
-    switch (kind) {
-    // 生活条标签可选带角色名：stamina|档位 或 stamina|角色|档位；money|收入/花费|档位 或 money|角色|收入/花费|档位。不带角色名算主角。
-    case 'stamina': {
-        const own = normalizeTier('stamina', STAMINA_EVENTS, a);
-        const value = own || normalizeTier('stamina', STAMINA_EVENTS, b);
-        const who = own ? null : freeText(a);
-        return value && (own || who) ? { kind, value, ...(who ? { target: who } : {}) } : null;
-    }
-    case 'stress': {
-        const own = normalizeTier('dim', DIM_DIRECTIONS, a);
-        const value = own || normalizeTier('dim', DIM_DIRECTIONS, b);
-        const who = own ? null : freeText(a);
-        // 新楼可带强度：方向在第一段时第二段为强度，第一段是角色名时第三段为强度；省略按「中」，写了但归一不了整条丢弃。
-        const given = rev ? String((own ? b : c) ?? '').trim() : '';
-        const tier = given ? normalizeTier('stressStrength', STRESS_STRENGTHS, given) : null;
-        if (given && !tier) return null;
-        // 极大只在 rev ≥ 2 且为上升时有效，其余按「大」。
-        const strength = tier === '极大' && !(rev2 && value === '上升') ? '大' : tier;
-        // rev ≥ 2：强度之后可带来源（被迫、恐惧等），认不出的来源忽略，不影响整条。
-        const source = rev2 ? normalizeStressSource(own ? c : d) : null;
-        return value && (own || who) ? { kind, value, ...(who ? { target: who } : {}), ...(strength ? { strength } : {}), ...(source ? { source } : {}) } : null;
-    }
-    // 压力满后转换（rev ≥ 2）：break|状态名（主角）或 break|角色名|状态名。
-    case 'break': {
-        if (!rev2) return null;
-        const own = STRAIN_NAMES.includes(String(a ?? '').trim()) ? String(a).trim() : null;
-        const name = own || (STRAIN_NAMES.includes(String(b ?? '').trim()) ? String(b).trim() : null);
-        const who = own ? null : freeText(a);
-        return name && (own || who) ? { kind, value: name, ...(who ? { target: who } : {}) } : null;
-    }
-    case 'money': {
-        const own = normalizeTier('flow', MONEY_FLOWS, a);
-        const flow = own || normalizeTier('flow', MONEY_FLOWS, b);
-        const raw = own ? b : c;
-        // rev ≥ 3：金额段是正数时按具体数目入账（amount），否则照旧查档位词；旧楼带数字的写法仍丢弃。
-        const amount = Number(ctx.rev) >= 3 ? moneyAmount(raw) : null;
-        const value = amount ? String(amount) : normalizeTier('moneyTier', MONEY_TIERS, raw);
-        const who = own ? null : freeText(a);
-        return flow && value && (own || who) ? { kind, flow, value, ...(amount ? { amount } : {}), ...(who ? { target: who } : {}) } : null;
-    }
-    // 称呼（rev ≥ 3）：address|角色名|新称呼，第四段写「人前」记人前的叫法；去首尾空白与引号，空的丢弃。
-    case 'address': case '称呼': {
-        if (Number(ctx.rev) < 3) return null;
-        const name = addressText(b);
-        const scope = String(c ?? '').trim() === '人前' ? 'public' : 'private';
-        return target && name ? { kind: 'address', target, value: name, scope } : null;
-    }
-    case 'intimate': case '亲密': {
-        const level = normalizeTier('intimate', INTIMATE_LEVELS, b);
-        return target && level ? { kind: 'intimate', target, value: level } : null;
-    }
-    case 'sleep': return { kind };
-    case 'hurt': { const value = normalizeTier('hurt', HURT_TIERS, a); return value ? { kind, value } : null; }
-    case 'event': {
-        const value = normalizeTier('event', rev2 ? KEY_EVENTS : KEY_EVENTS_LEGACY, b);
-        if (value) return target ? { kind, target, value } : null;
-        const mark = rev2 ? normalizeTier('event', TRAIT_EVENTS, b) : null;
-        return target && mark ? { kind: 'traitEvent', target, value: mark } : null;
-    }
-    case 'gift': { const value = freeText(b); return target && value ? { kind, target, value } : null; }
-    case 'grow': { const skill = freeText(b); return target && skill ? { kind, target, skill } : null; }
-    case 'work': return { kind, value: freeText(a) || '打工' };
-    case 'battle': {
-        const tier = normalizeTier('enemy', ENEMY_TIERS, a);
-        const count = battleCount(b);
-        const ally = freeText(c);
-        return tier && count ? { kind, tier, count, ...(ally ? { ally } : {}) } : null;
-    }
-    // 误会解除、顿悟、主角离体复归、恋爱结束：rev≥2 才认。
-    case 'clear': return rev2 && target ? { kind, target } : null;
-    case 'insight': { const skill = freeText(b); return rev2 && target && skill ? { kind, target, skill } : null; }
-    case 'hero': { const value = rev2 ? normalizeTier('hero', HERO_STATES, a) : null; return value ? { kind, value } : null; }
-    case 'romance': { const end = rev2 && String(b ?? '').trim() === '结束'; return end && target ? { kind, target, value: '结束' } : null; }
-    // 声望（rev≥2）：fame|条名|方向|强度 或 fame|方向|强度（只开一条时）；组合热度 fame|条名|搭档|方向|强度；归属非主角的条在条名前加归属段。
-    case 'fame': case '声望': return rev2 ? parseFame([a, b, c, d, e]) : null;
-    // 状态（rev ≥ 2）：status|角色名|状态名|开始/结束，关系状态第五段为对象名；状态名须在定义表里，开始/结束词认不出整条丢弃。
-    case 'status': case '状态': {
-        const def = rev2 ? getStatusDef(String(b ?? '').trim()) : null;
-        const word = String(c ?? '').trim();
-        const on = STATUS_TAG_ON.includes(word) ? true : STATUS_TAG_OFF.includes(word) ? false : null;
-        const toward = def && def.relation ? freeText(d) : null;
-        return target && def && on !== null && (!def.relation || toward) ? { kind: 'status', target, status: def.name, on, ...(toward ? { toward } : {}) } : null;
-    }
-    case 'skip': { const skip = parseSkipDays(a, rev2 ? SKIP_DAYS_MAX : SKIP_DAYS_MAX_LEGACY); return skip ? { kind, ...skip } : null; }
-    default: return null;
-    }
-}
-
-// 预掷 / 手动掷骰标签（v2 §5.2）：[igs-stat:roll|技能|难度|属性或「对抗:角色」|对方技能]。第 3 栏起顺序不限。
-const ROLL_OPPOSE = /^(?:对抗|对|vs)\s*[:：]\s*(.+)$/i;
-
-function parseRoll(fields) {
-    const skill = freeText(fields[1]);
-    if (!skill) return null;
-    const out = { kind: 'roll', skill, difficulty: '普通' };
-    let sawOppose = false;
-    for (const raw of fields.slice(2)) {
-        const text = String(raw || '').trim();
-        if (!text) continue;
-        const diff = normalizeTier('difficulty', ROLL_DIFFICULTIES, text);
-        const oppose = text.match(ROLL_OPPOSE);
-        if (diff) out.difficulty = diff;
-        else if (oppose && freeText(oppose[1])) { out.against = freeText(oppose[1]); sawOppose = true; }
-        else if (sawOppose && !out.opposedSkill && freeText(text)) out.opposedSkill = freeText(text);
-        else if (!out.attribute && freeText(text)) out.attribute = freeText(text);
-    }
-    return out;
-}
-
-// 返回 { directives, diagnostics }；被拒的标签记诊断，不抛错。
-// opts：{ rev（≥1 为新规则）, moodGroups（当前情绪分组，用于好感方向词兜底） }。
-function parseStatDirectives(text, opts = {}) {
-    const directives = [];
-    const diagnostics = [];
-    for (const match of String(text ?? '').matchAll(tagPattern())) {
-        const fields = match[1].split(/[|｜]/).map((field) => field.replace(/\s+/g, ' ').trim());
-        const directive = String(fields[0] || '').trim().toLowerCase() === 'roll' || fields[0] === '检定' ? parseRoll(fields) : parseFields(fields, { rev: opts.rev, moodGroups: opts.moodGroups, heroSide: opts.heroSide === true, diagnostics });
-        if (directive) directives.push(directive);
-        else diagnostics.push({ code: 'stat-tag-rejected', raw: match[0].slice(0, 80) });
-    }
-    return { directives, diagnostics };
-}
-
-// 短哈希（FNV-1a）：给生命类标签算 tagHash，战斗账本按它去重与对账。
-function shortHash(text) {
-    let h = 2166136261;
-    for (let i = 0; i < text.length; i += 1) {
-        h ^= text.charCodeAt(i);
-        h = Math.imul(h, 16777619);
-    }
-    return `sh${(h >>> 0).toString(36)}`;
-}
-
-// 只扫生命类标签（battle、hurt，以及体力「受伤」折成轻伤），给每个标签算 tagHash 与同哈希出现序号，交给战斗账本记伤势。
-function scanStatLifeTags(text) {
-    const out = [];
-    const seen = new Map();
-    const push = (tag, key) => {
-        const tagHash = shortHash(key);
-        const occurrence = seen.get(tagHash) || 0;
-        seen.set(tagHash, occurrence + 1);
-        out.push({ ...tag, tagHash, occurrence });
-    };
-    for (const match of String(text ?? '').matchAll(tagPattern())) {
-        const directive = parseFields(match[1].split(/[|｜]/).map((field) => field.replace(/\s+/g, ' ').trim()));
-        if (directive && directive.kind === 'battle') {
-            push({ kind: 'battle' }, `battle|${directive.tier}|${directive.count}|${directive.ally || ''}`);
-            continue;
-        }
-        const tier = directive && directive.kind === 'hurt' ? directive.value
-            : directive && directive.kind === 'stamina' && !directive.target && directive.value === '受伤' ? '轻伤' : null;
-        if (tier) push({ kind: 'hurt', tier }, `hurt|${tier}`);
-    }
-    return out;
-}
-
-// 阅读器、语音、漫画泡、弹幕统一用剔除后的文本（易错点 C4；出口接入在 P1.5 之后）。
-function stripStatDirectives(text) {
-    const source = String(text ?? '');
-    if (!tagPattern().test(source)) return source;
-    return source.replace(tagPattern(), '').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n');
-}
-
-__igsDefine(exports, "addressText", () => addressText);
-__igsDefine(exports, "parseStatDirectives", () => parseStatDirectives);
-__igsDefine(exports, "scanStatLifeTags", () => scanStatLifeTags);
-__igsDefine(exports, "stripStatDirectives", () => stripStatDirectives);
-});
-__igsRegister("src/combat/inventory-view.js", function(module, exports, require) {
-// 主角背包视图：把酒馆表格读出的物品表与装备定义表，合成为战斗系统使用的背包结构。
-// 装备/消耗品的定义经账本规范化（normalizeLedgerEntry）校验后才采用，
-// 校验不过或定义缺失的物品落入 others，并记诊断，不丢数据。
-const { gearIdFor, itemIdFor, normalizeLedgerEntry } = require("src/combat/schema.js");
-const { slotCapacity, slotGearList } = require("src/combat/gear-slots.js");
-// 装备定义表里允许的 kind
-const INVENTORY_DEF_KINDS = Object.freeze(['gear', 'item', 'keepsake']);
-
-const emptyView = () => ({ gear: { slots: {}, bag: [] }, items: [], collection: [], others: [], lost: [] });
-
-// 规范化探针用的占位锚点
-const PROBE_ANCHOR = Object.freeze({ messageId: 0, swipeId: 0, tagHash: 'inventory', occurrence: 0 });
-
-// 借用账本规范化来校验一份定义；通过则返回规范化后的 payload，否则 null。
-function normalizePayload(type, payload) {
-    const entry = normalizeLedgerEntry({
-        id: 'inventory-probe',
-        type,
-        character: 'inventory',
-        anchor: PROBE_ANCHOR,
-        payload,
-        createdAt: 0,
-    });
-    return entry.ok ? entry.value.payload : null;
-}
-
-// 装备定义 -> 规范化的 equip payload
-function gearPayload(item, definition) {
-    const gearId = gearIdFor(item.name);
-    return normalizePayload('equip', {
-        gearId,
-        name: item.name,
-        slot: definition.slot,
-        ...(definition.passive ? { passive: definition.passive } : {}),
-        description: definition.description || '',
-        ...(definition.rarity ? { rarity: definition.rarity } : {}),
-        ...(definition.bonus ? { bonus: definition.bonus } : {}),
-        ...(definition.link ? { link: definition.link } : {}),
-        ...(definition.relic ? { relic: { ...definition.relic } } : {}),
-    });
-}
-
-// 消耗品定义 -> 规范化的 item payload（数量固定 1，真实数量由调用方覆盖）
-function itemPayload(item, definition) {
-    return normalizePayload('item', {
-        itemId: itemIdFor(item.name),
-        name: item.name,
-        count: 1,
-        effects: definition.effects,
-        description: definition.description || '',
-    });
-}
-
-// 生成主角背包视图。table 是表格读取结果，读取失败时返回空视图与原因。
-function heroInventoryView(table) {
-    if (!table || table.ok !== true) {
-        return { ok: false, reason: table?.reason || 'inventory-table-read-failed', ...emptyView(), diagnostics: [] };
-    }
-    const view = emptyView();
-    const diagnostics = [...(table.diagnostics || [])];
-    // 装备定义行按 key 索引
-    const definitionRows = new Map((table.gear?.rows || []).map((row) => [row.key, row]));
-
-    for (const item of table.inventory.items) {
-        const row = definitionRows.get(item.key);
-        const definition = row?.definition && typeof row.definition === 'object' ? row.definition : null;
-        const plain = { name: item.name, count: item.quantity, description: item.description, category: item.category };
-        if (item.lost) {
-            view.lost.push({ name: item.name, itemId: itemIdFor(item.name), kind: definition?.kind || 'other', definition });
-            continue;
-        }
-        // 没有定义行：当作普通杂项
-        if (!row) {
-            view.others.push(plain);
-            continue;
-        }
-        if (!definition || !INVENTORY_DEF_KINDS.includes(definition.kind)) {
-            diagnostics.push({ code: 'gear-definition-kind-invalid', name: item.name });
-            view.others.push(plain);
-            continue;
-        }
-        // 纪念品：不经规范化，直接进收藏
-        if (definition.kind === 'keepsake') {
-            view.collection.push({
-                itemId: itemIdFor(item.name),
-                name: item.name,
-                origin: String(definition.origin || ''),
-                rarity: definition.rarity || 'common',
-                count: item.quantity,
-                ...(definition.junk === true ? { junk: true } : {}),
-            });
-            continue;
-        }
-        const payload = definition.kind === 'gear' ? gearPayload(item, definition) : itemPayload(item, definition);
-        if (!payload) {
-            diagnostics.push({ code: 'gear-definition-invalid', name: item.name, kind: definition.kind });
-            view.others.push(plain);
-            continue;
-        }
-        if (definition.kind === 'item') {
-            view.items.push({ ...payload, count: item.quantity });
-            continue;
-        }
-        // 装备：已装备且部位没满则占一格（一件；宝物部位最多 4 件、视图为数组，规则 v6），其余进背包；部位已满记诊断
-        const capacity = slotCapacity(payload.slot);
-        const worn = slotGearList(view.gear.slots[payload.slot]);
-        const takesSlot = row.equipped && worn.length < capacity;
-        if (row.equipped && !takesSlot) diagnostics.push({ code: 'gear-slot-conflict', name: item.name, slot: payload.slot });
-        if (takesSlot) {
-            const one = { ...payload, count: 1 };
-            view.gear.slots[payload.slot] = capacity > 1 ? [...worn, one] : one;
-        }
-        const bagCount = item.quantity - (takesSlot ? 1 : 0);
-        if (bagCount > 0) view.gear.bag.push({ ...payload, count: bagCount });
-    }
-
-    // 有定义行却没有对应物品的孤儿行
-    const inventoryKeys = new Set(table.inventory.items.map((item) => item.key));
-    for (const row of definitionRows.values()) {
-        if (!inventoryKeys.has(row.key)) diagnostics.push({ code: 'gear-row-orphan', name: row.name });
-    }
-    return { ok: true, ...view, diagnostics };
-}
-
-__igsDefine(exports, "heroInventoryView", () => heroInventoryView);
-__igsDefine(exports, "INVENTORY_DEF_KINDS", () => INVENTORY_DEF_KINDS);
-});
-__igsRegister("src/combat/inventory-writes.js", function(module, exports, require) {
-// 库存写入计划：把一条账本条目（装备/卸下/获得/消耗/战利品/出售/纪念品）
-// 翻译成对「物品表 + 装备定义表」的改动计划，不直接写表。
-//   rows    需要新建或更新的定义行 { name, record }（record 为 null 表示删除该行）
-//   changes 物品数量变化 { name, delta, ... }
-//   after   changes 执行后才能确定的清理（数量归零时删除定义行）
-const { itemIdFor } = require("src/combat/schema.js");
-const { ABILITY_LABELS } = require("src/combat/abilities.js");
-const { equippedGear, slotCapacity, slotGearList } = require("src/combat/gear-slots.js");
-const STOCK_TYPES = Object.freeze(['equip', 'unequip', 'item', 'consume', 'loot', 'sell', 'keepsake', 'lose']);
-const STOCK_RARITY_LABELS = Object.freeze({ common: '普通', uncommon: '罕见', rare: '稀有', epic: '史诗', mythic: '神话' });
-const STOCK_SLOT_LABELS = Object.freeze({ weapon: '武器', armor: '防具', accessory: '饰品', treasure: '宝物' });
-const CATEGORY_LABELS = Object.freeze({ gear: '装备', item: '消耗品', keepsake: '杂物' });
-
-// 两个名字是否指向同一物品（按物品 id 归一）
-const sameName = (a, b) => itemIdFor(a) === itemIdFor(b);
-// 背包里的全部装备：槽位上的（宝物部位为数组，规则 v6）+ 背包里的
-const allGear = (inventory) => [...equippedGear(inventory.gear.slots), ...inventory.gear.bag];
-
-// 判断名字在背包视图里属于哪一类：gear / item / keepsake / other，不存在返回 null
-function stockKindOf(inventory, name) {
-    if (allGear(inventory).some((entry) => sameName(entry.name, name))) return 'gear';
-    if (inventory.items.some((entry) => sameName(entry.name, name))) return 'item';
-    if (inventory.collection.some((entry) => sameName(entry.name, name))) return 'keepsake';
-    if (inventory.others.some((entry) => sameName(entry.name, name))) return 'other';
-    return null;
-}
-
-// 装备实例 -> 装备定义
-const gearDefinition = (gear) => ({
-    kind: 'gear',
-    slot: gear.slot,
-    ...(gear.passive ? { passive: gear.passive } : {}),
-    description: gear.description || '',
-    ...(gear.rarity ? { rarity: gear.rarity } : {}),
-    ...(gear.bonus ? { bonus: gear.bonus } : {}),
-    ...(gear.link ? { link: gear.link } : {}),
-    ...(gear.relic ? { relic: { ...gear.relic } } : {}),
-});
-
-// 以下三个函数把定义转成表行记录（展示用文本字段 + 原始定义）
-const gearRecord = (definition, equipped) => ({
-    category: CATEGORY_LABELS.gear,
-    rarity: STOCK_RARITY_LABELS[definition.rarity] || '',
-    slot: STOCK_SLOT_LABELS[definition.slot] || definition.slot,
-    bonusText: definition.bonus ? `${ABILITY_LABELS[definition.bonus.ability] || definition.bonus.ability}+${definition.bonus.amount}` : '',
-    passiveText: definition.passive?.description || definition.passive?.name || '',
-    effectText: definition.description || '',
-    equipped,
-    definition,
-});
-const itemRecord = (definition) => ({
-    category: CATEGORY_LABELS.item,
-    rarity: STOCK_RARITY_LABELS[definition.rarity] || '',
-    slot: '',
-    bonusText: '',
-    passiveText: '',
-    effectText: definition.description || '',
-    equipped: false,
-    definition,
-});
-const keepsakeRecord = (definition) => ({
-    category: CATEGORY_LABELS.keepsake,
-    rarity: STOCK_RARITY_LABELS[definition.rarity] || '',
-    slot: '',
-    bonusText: '',
-    passiveText: '',
-    effectText: definition.origin || '',
-    equipped: false,
-    definition,
-});
-
-// 穿上装备：自身行置为已装备；部位已满（宝物 4 件、其余 1 件）时卸下被替换的那件（displaced）：
-// 指定 slotIndex 时替换该格，否则替换最早的一件；同名装备不算占用。
-function equipRows(inventory, gear, definition, slotIndex) {
-    const worn = slotGearList(inventory.gear.slots[definition.slot]);
-    if (worn.some((item) => sameName(item.name, gear.name))) return { own: [{ name: gear.name, record: gearRecord(definition, true) }], displaced: [] };
-    const chosen = Number.isInteger(slotIndex) ? worn[slotIndex] : null;
-    const occupant = chosen || (worn.length >= slotCapacity(definition.slot) ? worn[0] : null);
-    const displaced = occupant ? [{ name: occupant.name, record: gearRecord(gearDefinition(occupant), false) }] : [];
-    return { own: [{ name: gear.name, record: gearRecord(definition, true) }], displaced };
-}
-
-// 同名物品已属于别的类别时拒绝（other 类不算冲突）
-const kindConflict = (inventory, name, expected) => {
-    const kind = stockKindOf(inventory, name);
-    return kind && kind !== expected && kind !== 'other' ? { ok: false, reason: 'inventory-kind-conflict', name } : null;
-};
-
-const plan = (rows, changes, after = []) => ({ ok: true, rows, changes, after });
-// 数量减到 0 以下时，清理对应的定义行
-const cleanupIfEmpty = (name, current, delta) => (current + delta <= 0 ? [{ name, record: null }] : []);
-// 再获得已丢失物品时保留原定义，不重置加成、被动与效果。
-const revive = (inventory, name, kind, definition) => (inventory.lost || []).find((entry) => entry.definition?.kind === kind && sameName(entry.name, name))?.definition || definition;
-
-// 物品表按名字叠数量；普通与劣等杂物不能共用一份定义，包括已丢失的物品。
-function keepsakeStockName(inventory, item) {
-    const known = (name) => inventory.collection.find((entry) => sameName(entry.name, name))
-        || (inventory.lost || []).find((entry) => entry.definition?.kind === 'keepsake' && sameName(entry.name, name));
-    const differs = (entry) => entry && (entry.junk === true || entry.definition?.junk === true) !== (item.junk === true);
-    if (!differs(known(item.name))) return item.name;
-    const quality = item.junk === true ? '劣等' : '普通';
-    for (let n = 1; ; n += 1) {
-        const name = `${item.name}（${quality}${n === 1 ? '' : n}）`;
-        const kind = stockKindOf(inventory, name);
-        if ((!kind || kind === 'keepsake') && !differs(known(name))) return name;
-    }
-}
-
-function keepsakePlan(inventory, item, restore = false) {
-    const name = keepsakeStockName(inventory, item);
-    const conflict = kindConflict(inventory, name, 'keepsake');
-    if (conflict) return conflict;
-    const definition = { kind: 'keepsake', origin: item.origin || '', ...(item.rarity ? { rarity: item.rarity } : {}), ...(item.junk === true ? { junk: true } : {}) };
-    const value = restore ? revive(inventory, name, 'keepsake', definition) : definition;
-    const rows = stockKindOf(inventory, name) === 'keepsake' ? [] : [{ name, record: keepsakeRecord(value) }];
-    return plan(rows, [{ name, delta: 1, description: value.origin, category: CATEGORY_LABELS.keepsake }]);
-}
-
-// 为一条账本条目生成库存计划。不认识的类型返回 null。
-// panelTag：来自战斗面板的装备操作（背包里已有，直接穿上）。
-function stockPlan(entry, inventory, { panelTag } = {}) {
-    const payload = entry.payload;
-    switch (entry.type) {
-        case 'item': {
-            const conflict = kindConflict(inventory, payload.name, 'item');
-            if (conflict) return conflict;
-            const rows = stockKindOf(inventory, payload.name) === 'item' ? [] : [{ name: payload.name, record: itemRecord(revive(inventory, payload.name, 'item', { kind: 'item', effects: payload.effects, description: payload.description || '' })) }];
-            return plan(rows, [{ name: payload.name, delta: payload.count, description: payload.description || '', category: CATEGORY_LABELS.item }]);
-        }
-        case 'equip': {
-            // 面板装备：必须是背包里已有的装备
-            if (entry.anchor?.tagHash === panelTag) {
-                const owned = inventory.gear.bag.find((gear) => gear.gearId === payload.gearId);
-                if (!owned) return { ok: false, reason: 'combat-gear-missing' };
-                const equipped = equipRows(inventory, owned, gearDefinition(owned), payload.slotIndex);
-                return plan(equipped.own, [], equipped.displaced);
-            }
-            const conflict = kindConflict(inventory, payload.name, 'gear');
-            if (conflict) return conflict;
-            const known = stockKindOf(inventory, payload.name) === 'gear';
-            const definition = known ? gearDefinition(payload) : revive(inventory, payload.name, 'gear', gearDefinition(payload));
-            const worn = slotGearList(inventory.gear.slots[definition.slot]);
-            // 部位没满或本就装着同名装备时才标记为已装备
-            const fits = worn.length < slotCapacity(definition.slot) || worn.some((item) => sameName(item.name, payload.name));
-            const rows = [{ name: payload.name, record: gearRecord(definition, fits) }];
-            return plan(rows, known ? [] : [{ name: payload.name, delta: 1, description: payload.description || '', category: CATEGORY_LABELS.gear }]);
-        }
-        case 'unequip': {
-            const equipped = equippedGear(inventory.gear.slots).find((gear) => gear.gearId === payload.gearId);
-            return equipped ? plan([{ name: equipped.name, record: gearRecord(gearDefinition(equipped), false) }], []) : { ok: false, reason: 'combat-gear-missing' };
-        }
-        case 'consume': {
-            const item = inventory.items.find((candidate) => candidate.itemId === payload.itemId);
-            if (!item || item.count < payload.count) return { ok: false, reason: 'combat-item-insufficient' };
-            return plan([], [{ name: item.name, delta: -payload.count }], cleanupIfEmpty(item.name, item.count, -payload.count));
-        }
-        case 'lose': {
-            const kind = stockKindOf(inventory, payload.name);
-            if (!kind) return { ok: false, reason: 'combat-item-missing' };
-            const pool = kind === 'gear' ? allGear(inventory) : kind === 'item' ? inventory.items : kind === 'keepsake' ? inventory.collection : inventory.others;
-            const hits = pool.filter((item) => sameName(item.name, payload.name));
-            const have = hits.reduce((count, item) => count + (Number.isInteger(item.count) ? item.count : 1), 0);
-            const count = payload.all ? have : Math.min(payload.count, have);
-            if (!hits.length || count <= 0) return { ok: false, reason: 'combat-item-missing' };
-            const worn = kind === 'gear' && count >= have ? equippedGear(inventory.gear.slots).find((gear) => sameName(gear.name, payload.name)) : null;
-            return plan(worn ? [{ name: worn.name, record: gearRecord(gearDefinition(worn), false) }] : [], [{ name: hits[0].name, delta: -count, lost: true }]);
-        }
-        case 'keepsake':
-            return keepsakePlan(inventory, payload, true);
-        case 'loot': {
-            const slot = payload.slot;
-            if (slot.kind === 'gear') {
-                const conflict = kindConflict(inventory, slot.gear.name, 'gear');
-                if (conflict) return conflict;
-                const known = stockKindOf(inventory, slot.gear.name) === 'gear';
-                const definition = gearDefinition({ ...slot.gear, rarity: slot.rarity });
-                return plan(known ? [] : [{ name: slot.gear.name, record: gearRecord(definition, false) }], [{ name: slot.gear.name, delta: 1, description: definition.description, category: CATEGORY_LABELS.gear }]);
-            }
-            if (slot.kind === 'item') {
-                const conflict = kindConflict(inventory, slot.item.name, 'item');
-                if (conflict) return conflict;
-                const definition = { kind: 'item', effects: slot.item.effects, description: slot.item.description || '', rarity: slot.rarity };
-                const rows = stockKindOf(inventory, slot.item.name) === 'item' ? [] : [{ name: slot.item.name, record: itemRecord(definition) }];
-                return plan(rows, [{ name: slot.item.name, delta: slot.item.count, description: definition.description, category: CATEGORY_LABELS.item }]);
-            }
-            if (slot.kind === 'keepsake') {
-                return keepsakePlan(inventory, slot);
-            }
-            return null;
-        }
-        case 'sell': {
-            const count = payload.count === undefined ? 1 : payload.count;
-            if (!Number.isSafeInteger(count) || count < 1) return { ok: false, reason: 'combat-sell-count-invalid' };
-            if (payload.gearId) {
-                const inSlot = equippedGear(inventory.gear.slots).some((gear) => gear.gearId === payload.gearId);
-                // 只剩已装备的一件时不能卖
-                if (inSlot && !inventory.gear.bag.some((gear) => gear.gearId === payload.gearId)) return { ok: false, reason: 'combat-gear-equipped' };
-                const bagGear = inventory.gear.bag.find((gear) => gear.gearId === payload.gearId);
-                if (!bagGear) return { ok: false, reason: 'combat-gear-missing' };
-                if (count > bagGear.count) return { ok: false, reason: 'combat-sell-count-insufficient' };
-                const equippedCount = inSlot ? 1 : 0;
-                return plan([], [{ name: bagGear.name, delta: -count }], cleanupIfEmpty(bagGear.name, bagGear.count + equippedCount, -count));
-            }
-            const keepsakeId = payload.itemId || payload.lootId;
-            const keepsake = inventory.collection.find((candidate) => candidate.itemId === keepsakeId);
-            if (!keepsake) return { ok: false, reason: 'combat-keepsake-missing' };
-            if (count > keepsake.count) return { ok: false, reason: 'combat-sell-count-insufficient' };
-            return plan([], [{ name: keepsake.name, delta: -count }], cleanupIfEmpty(keepsake.name, keepsake.count, -count));
-        }
-        default:
-            return null;
-    }
-}
-
-__igsDefine(exports, "stockKindOf", () => stockKindOf);
-__igsDefine(exports, "stockPlan", () => stockPlan);
-__igsDefine(exports, "STOCK_TYPES", () => STOCK_TYPES);
-__igsDefine(exports, "STOCK_RARITY_LABELS", () => STOCK_RARITY_LABELS);
-__igsDefine(exports, "STOCK_SLOT_LABELS", () => STOCK_SLOT_LABELS);
-});
-__igsRegister("src/scene/points/points-log.js", function(module, exports, require) {
-const { activePointsAnchor, GAME_IDS, gameReward, mahjongHandAmount, POINTS_POLICY_VERSION, pointsHash } = require("src/scene/points/points-policy.js");
-const { applyPointsExchange } = require("src/scene/points/points-exchange-log.js");
-const isPointsRecord = row => row?.type === 'points' || String(row?.id || '').startsWith('pt|');
-const object = v => v && typeof v === 'object' && !Array.isArray(v);
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-function pointsRecord(payload, now = Date.now()) {
-    const value = JSON.parse(JSON.stringify({ version: POINTS_POLICY_VERSION, ...payload }));
-    return { id: `pt|${pointsHash(value)}`, type: 'points', character: 'Points', anchor: null, createdAt: now, payload: value };
-}
-
-const SHARED_DOMAINS = new Set(['combat', 'origin']);
-function foldPointsRecords(rows, chat, chatId = '') {
-    const rounds = new Map(), exchanges = new Map(), credits = new Map(), operations = new Map(), seen = new Map();
-    let balance = 0;
-    const grants = [];
-    const invalid = () => ({ ok: false, reason: 'points-log-invalid' });
-    if (!Array.isArray(rows)) return invalid();
-    for (const row of (rows || []).filter(r => isPointsRecord(r) && r?.pending !== true)) {
-        const p = row.payload;
-        if (row.type !== 'points' || row.character !== 'Points' || row.anchor !== null || !object(p) || p.version !== POINTS_POLICY_VERSION || row.id !== `pt|${pointsHash(p)}`
-            || typeof p.sourceId !== 'string' || !p.sourceId || typeof p.chatId !== 'string' || !p.chatId
-            || !object(p.anchor) || typeof p.anchor.floorId !== 'string' || !p.anchor.floorId
-            || !Number.isSafeInteger(p.anchor.swipeId) || p.anchor.swipeId < 0) return invalid();
-        if (seen.has(row.id)) { if (!same(seen.get(row.id), p)) return invalid(); else continue; }
-        seen.set(row.id, p);
-        if (p.kind === 'exchange' || p.kind === 'exchange-done') {
-            if (!applyPointsExchange(exchanges, rounds, row)) return invalid();
-            continue;
-        }
-        if (p.kind === 'credit') {
-            if (credits.has(p.sourceId) || rounds.has(p.sourceId) || exchanges.has(p.sourceId) || operations.has(p.sourceId)
-                || p.parent !== null || !SHARED_DOMAINS.has(p.domain)
-                || !Number.isSafeInteger(p.amount) || p.amount < 0) return invalid();
-            credits.set(p.sourceId, {
-                id: p.sourceId, record: row, domain: p.domain, chatId: p.chatId,
-                anchor: p.anchor, amount: p.amount, meta: p.meta ?? null,
-            });
-            continue;
-        }
-        if (p.kind === 'debit') {
-            if (operations.has(p.sourceId) || rounds.has(p.sourceId) || exchanges.has(p.sourceId) || credits.has(p.sourceId)
-                || p.parent !== null || !SHARED_DOMAINS.has(p.domain)
-                || !Number.isSafeInteger(p.amount) || p.amount >= 0
-                || !Number.isSafeInteger(p.balanceBefore) || p.balanceBefore < -p.amount
-                || typeof p.action !== 'string' || !p.action) return invalid();
-            operations.set(p.sourceId, {
-                id: p.sourceId, record: row, domain: p.domain, chatId: p.chatId,
-                anchor: p.anchor, cost: -p.amount, amount: p.amount,
-                balanceBefore: p.balanceBefore, action: p.action, meta: p.meta ?? null, done: false,
-            });
-            continue;
-        }
-        if (p.kind === 'debit-done') {
-            const op = operations.get(p.sourceId);
-            if (!op || op.done || p.parent !== op.record.id || p.chatId !== op.chatId
-                || !same(p.anchor, op.anchor) || p.amount !== 0) return invalid();
-            op.done = true;
-            continue;
-        }
-        let r = rounds.get(p.sourceId);
-        if (p.kind === 'start') {
-            if (r || exchanges.has(p.sourceId) || credits.has(p.sourceId) || operations.has(p.sourceId) || p.parent !== null || !GAME_IDS.includes(p.game)) return invalid();
-            if (p.game === 'mahjong' && !['chengdu', 'riichi'].includes(p.rules)) return invalid();
-            r = { id: p.sourceId, game: p.game, rules: p.rules, anchor: p.anchor, chatId: p.chatId,
-                hands: [], total: 0, settled: false, award: null, revision: row.id, start: row.id };
-            rounds.set(p.sourceId, r);
-        } else {
-            if (!r || p.parent !== r.revision || r.settled || !same(r.anchor, p.anchor) || r.chatId !== p.chatId) return invalid();
-            if (p.kind === 'award') {
-                const wanted = gameReward(r.game, p.result);
-                if (r.game === 'mahjong' || !object(p.result) || p.approved !== wanted
-                    || !Number.isSafeInteger(p.amount) || p.amount < 0 || p.amount > wanted
-                    || typeof p.limitReason !== 'string') return invalid();
-                r.award = { anchor: r.anchor, amount: p.amount, sourceId: r.id, game: r.game };
-                r.result = p.result; r.limitReason = p.limitReason; r.approved = p.approved;
-                r.total = p.amount; r.settled = true;
-            } else if (p.kind === 'hand') {
-                if (r.game !== 'mahjong' || p.index !== r.hands.length || p.rules !== r.rules
-                    || typeof p.handId !== 'string' || !p.handId || r.hands.some(h => h.handId === p.handId)
-                    || !object(p.raw)) return invalid();
-                try { if (mahjongHandAmount(p) !== p.amount) return invalid(); } catch { return invalid(); }
-                if (r.closing || (r.hands.length && !r.checked)) return invalid();
-                r.hands.push(p); r.total += p.amount;
-                r.checked = false;
-            } else if (p.kind === 'check') {
-                if (r.game !== 'mahjong' || r.closing || r.checked || !r.hands.length
-                    || p.handId !== r.hands.at(-1).handId || !Number.isSafeInteger(p.balance)
-                    || (r.total < 0 && -r.total > p.balance)) return invalid();
-                r.checked = true;
-            } else if (p.kind === 'close') {
-                if (r.game !== 'mahjong' || r.closing || !r.hands.length || p.amount !== r.total
-                    || !['manual', 'insufficient'].includes(p.reason)) return invalid();
-                if (p.reason === 'insufficient' && (!Number.isSafeInteger(p.balance)
-                    || r.total >= 0 || -r.total <= p.balance)) return invalid();
-                r.closing = true;
-                r.closeReason = p.reason;
-            } else if (p.kind === 'settle') {
-                if (r.game !== 'mahjong' || !r.closing || p.amount !== r.total || !r.hands.length) return invalid();
-                r.settled = true;
-            } else return invalid();
-            r.revision = row.id;
-        }
-        if (!Number.isSafeInteger(r.total)) return invalid();
-    }
-    for (const r of rounds.values()) {
-        r.active = (!chatId || r.chatId === chatId) && activePointsAnchor(r.anchor, chat);
-        if (!r.active || !r.settled) continue;
-        balance += r.total;
-        if (r.award?.amount > 0) grants.push(r.award);
-    }
-    for (const credit of credits.values()) {
-        credit.active = (!chatId || credit.chatId === chatId) && activePointsAnchor(credit.anchor, chat);
-        if (!credit.active) continue;
-        balance += credit.amount;
-    }
-    for (const op of operations.values()) {
-        if (!chatId || op.chatId === chatId) balance += op.amount;
-    }
-    for (const exchange of exchanges.values()) {
-        if (!chatId || exchange.chatId === chatId) balance -= exchange.points;
-    }
-    return Number.isSafeInteger(balance) ? { ok: true, balance, rounds, grants, exchanges, credits, operations } : invalid();
-}
-
-__igsDefine(exports, "pointsRecord", () => pointsRecord);
-__igsDefine(exports, "foldPointsRecords", () => foldPointsRecords);
-__igsDefine(exports, "isPointsRecord", () => isPointsRecord);
-});
-__igsRegister("src/scene/points/points-policy.js", function(module, exports, require) {
-const { hash53, isAiMsg } = require("src/stubs/origin.js");
-const POINTS_POLICY_VERSION = 1;
-const POINTS_FLOOR_KEY = 'igs_points_uid';
-const POINTS_WINDOW = 10;
-const GAME_IDS = Object.freeze(['rps', 'whosaid', 'mood', 'memory', 'tiles', 'snake', 'ludo', 'mahjong']);
-const newPointsId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-const pointsSwipe = m => Number.isSafeInteger(m?.swipe_id) && m.swipe_id >= 0 ? m.swipe_id : 0;
-function pointsFloorId(message) {
-    if (message?.isLogical === true && typeof message.turnId === 'string' && message.turnId) {
-        return message.turnId;
-    }
-    const ids = [message?.extra?.[POINTS_FLOOR_KEY], ...(Array.isArray(message?.swipe_info)
-        ? message.swipe_info.map(s => s?.extra?.[POINTS_FLOOR_KEY]) : [])].filter(v => v !== undefined && v !== null && v !== '');
-    return ids.length && ids.every(v => typeof v === 'string' && v && v === ids[0]) ? ids[0] : '';
-}
-const pointFloors = chat => (Array.isArray(chat) ? chat : []).flatMap((m, messageId) =>
-    m && isAiMsg(m) && !m.is_system ? [{ messageId, floorId: pointsFloorId(m), swipeId: pointsSwipe(m) }] : []);
-const activePointsAnchor = (anchor, chat) => {
-    const matches = pointFloors(chat).filter(f => f.floorId && f.floorId === anchor?.floorId);
-    return matches.length === 1 && matches[0].swipeId === anchor.swipeId;
-};
-const anchorKey = a => JSON.stringify([a?.floorId || '', a?.swipeId ?? 0]);
-function gameAllowance(chat, grants, anchor, game) {
-    const sameFloor = grants.filter(g => anchorKey(g.anchor) === anchorKey(anchor) && g.amount > 0);
-    if (sameFloor.length >= 2 || sameFloor.some(g => g.game === game)) return 0;
-    return windowAllowance(pointFloors(chat), grants, anchor, 60);
-}
-
-// 检查包含迟到来源的所有连续窗口，而不只检查其之前的十楼。
-function windowAllowance(floors, grants, anchor, cap) {
-    const at = floors.findIndex(f => f.floorId === anchor.floorId && f.swipeId === anchor.swipeId);
-    if (at < 0) return 0;
-    let left = cap;
-    for (let start = Math.max(0, at - POINTS_WINDOW + 1); start <= at; start += 1) {
-        const keys = new Set(floors.slice(start, start + POINTS_WINDOW).map(anchorKey));
-        left = Math.min(left, cap - grants.filter(g => keys.has(anchorKey(g.anchor))).reduce((n, g) => n + g.amount, 0));
-    }
-    return Math.max(0, left);
-}
-function gameReward(game, result = {}) {
-    if (!result || typeof result !== 'object' || Array.isArray(result)) return 0;
-    if (game === 'snake') return result.terminal === true && Number.isSafeInteger(result.score) && result.score >= 0
-        ? result.won === true ? 20 : result.score >= 20 ? 15 : result.score >= 10 ? 10 : 0 : 0;
-    if (result.win !== true) return 0;
-    return ({ rps: 2, whosaid: result.first === true ? 3 : 0, mood: result.first === true ? 3 : 0, memory: result.levels === 5 ? 15 : 0,
-        tiles: result.levels === 2 ? 15 : 0, ludo: result.humans === 1 ? 20 : 0 })[game] || 0;
-}
-function mahjongAmount(legs) {
-    if (!Array.isArray(legs) || legs.length !== 3 || legs.some(n => !Number.isSafeInteger(n))) throw new Error('points-mahjong-invalid');
-    return legs.reduce((sum, n) => sum + 10 * Math.max(-20, Math.min(20, n)), 0);
-}
-function mahjongHandAmount({ rules, legs, fan } = {}) {
-    if (rules === 'chengdu') return mahjongAmount(legs);
-    if (rules !== 'riichi' || !Number.isSafeInteger(fan)) throw new Error('points-mahjong-invalid');
-    return 10 * Math.max(-20, Math.min(20, fan));
-}
-const pointsHash = value => hash53(JSON.stringify(value));
-
-__igsDefine(exports, "pointsFloorId", () => pointsFloorId);
-__igsDefine(exports, "gameAllowance", () => gameAllowance);
-__igsDefine(exports, "windowAllowance", () => windowAllowance);
-__igsDefine(exports, "gameReward", () => gameReward);
-__igsDefine(exports, "mahjongAmount", () => mahjongAmount);
-__igsDefine(exports, "mahjongHandAmount", () => mahjongHandAmount);
-__igsDefine(exports, "POINTS_POLICY_VERSION", () => POINTS_POLICY_VERSION);
-__igsDefine(exports, "POINTS_FLOOR_KEY", () => POINTS_FLOOR_KEY);
-__igsDefine(exports, "POINTS_WINDOW", () => POINTS_WINDOW);
-__igsDefine(exports, "GAME_IDS", () => GAME_IDS);
-__igsDefine(exports, "newPointsId", () => newPointsId);
-__igsDefine(exports, "pointsSwipe", () => pointsSwipe);
-__igsDefine(exports, "pointFloors", () => pointFloors);
-__igsDefine(exports, "activePointsAnchor", () => activePointsAnchor);
-__igsDefine(exports, "anchorKey", () => anchorKey);
-__igsDefine(exports, "pointsHash", () => pointsHash);
-});
-__igsRegister("src/scene/points/points-exchange-log.js", function(module, exports, require) {
-const { currencyForPoints, normalizeCurrencyConfig, normalizeCurrencyWrite } = require("src/scene/stats/stat-currency.js");
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-function applyPointsExchange(exchanges, rounds, row) {
-    const p = row.payload;
-    if (p.kind === 'exchange') {
-        const config = normalizeCurrencyConfig(p.currency), write = normalizeCurrencyWrite(p.write);
-        const points = -p.amount, amount = currencyForPoints(config, points);
-        if (exchanges.has(p.sourceId) || rounds.has(p.sourceId) || p.parent !== null
-            || !Number.isSafeInteger(points) || points <= 0 || !Number.isSafeInteger(amount) || amount <= 0
-            || !config || !same(config, p.currency) || !write || !same(write, p.write)
-            || write.after - write.before !== amount || !Number.isSafeInteger(p.balanceBefore) || p.balanceBefore < points) return false;
-        exchanges.set(p.sourceId, { id: p.sourceId, record: row, chatId: p.chatId, anchor: p.anchor,
-            points, amount, currency: config, write, done: false });
-        return true;
-    }
-    const exchange = exchanges.get(p.sourceId);
-    if (p.kind !== 'exchange-done' || !exchange || exchange.done || p.parent !== exchange.record.id
-        || p.chatId !== exchange.chatId || !same(p.anchor, exchange.anchor) || p.amount !== 0) return false;
-    exchange.done = true;
-    return true;
-}
-
-__igsDefine(exports, "applyPointsExchange", () => applyPointsExchange);
-});
-__igsRegister("src/scene/stats/stat-currency.js", function(module, exports, require) {
-// 剧情货币：物品表里固定一行（数量即余额）；配置保存在 chat:currency，修改走可恢复意图。
-// 纯函数：只做校验、请求构造与回复解析，不读写宿主。
-const { MONEY_TIERS } = require("src/scene/stats/stat-vocab.js");
-const CURRENCY_NAME_MAX = 6;
-const CURRENCY_INITIAL_FACTOR = 10;
-const CURRENCY_RATE_MIN = 0.01;
-const CURRENCY_RATE_MAX = 100;
-const CURRENCY_CATEGORY = '货币';
-const CURRENCY_DESCRIPTION = '剧情货币';
-const currencyNameKey = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
-const NAME_RE = /^[^\s|｜\[\]【】<>]+$/u;
-
-const positiveInt = (value) => (Number.isSafeInteger(value) && value > 0 ? value : null);
-
-// 四档价格：整数、逐档严格递增。
-function normalizeCurrencyTable(raw) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const table = {};
-    let previous = 0;
-    for (const tier of MONEY_TIERS) {
-        const value = positiveInt(Number(raw[tier]));
-        if (!value || value <= previous) return null;
-        table[tier] = value;
-        previous = value;
-    }
-    return Object.freeze(table);
-}
-
-// 聊天级货币配置 { name, table, rate }；不合规返回 null。
-function normalizeCurrencyConfig(raw) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || typeof raw.name !== 'string') return null;
-    const name = String(raw.name ?? '').trim();
-    const key = currencyNameKey(name);
-    if (!key || key === '积分' || [...name].length > CURRENCY_NAME_MAX || !NAME_RE.test(name) || !NAME_RE.test(key)) return null;
-    const table = normalizeCurrencyTable(raw.table);
-    const rate = Number(raw.rate);
-    if (!table || !Number.isFinite(rate) || rate < CURRENCY_RATE_MIN || rate > CURRENCY_RATE_MAX) return null;
-    return Object.freeze({ name, table, rate: Math.round(rate * 100) / 100 });
-}
-
-// 写入意图记录写前与目标数量；重试只接受这两个状态，不覆盖外部改动。
-function normalizeCurrencyWrite(raw) {
-    if (!raw || !Number.isSafeInteger(raw.before) || raw.before < 0 || !Number.isSafeInteger(raw.after) || raw.after < 0) return null;
-    return { before: raw.before, after: raw.after };
-}
-function normalizeCurrencySettlement(raw) {
-    if (!raw || !Number.isSafeInteger(raw.delta) || !Number.isSafeInteger(raw.balance) || raw.balance < 0) return null;
-    const write = raw.write === undefined ? null : normalizeCurrencyWrite(raw.write);
-    if (raw.write !== undefined && !write) return null;
-    return { delta: raw.delta, balance: raw.balance, ...(write && { write }), applied: raw.applied === true };
-}
-
-// seeded 与物品行分开保存：已初始化的缺行代表余额 0。
-function normalizeCurrencyRecord(raw) {
-    const config = normalizeCurrencyConfig(raw);
-    if (!config) return null;
-    const initial = Number(raw.initial);
-    if (!Number.isSafeInteger(initial) || initial < 0) return null;
-    const seed = raw.seed === undefined ? null : normalizeCurrencyWrite(raw.seed);
-    if (raw.seed !== undefined && (!seed || seed.after - seed.before !== initial)) return null;
-    return Object.freeze({ ...config, initial, seeded: raw.seeded === true, ...(seed && { seed }) });
-}
-const currencyRecordValue = (record) => ({
-    name: record.name, table: { ...record.table }, rate: record.rate, initial: record.initial, seeded: record.seeded,
-    ...(record.seed && { seed: { ...record.seed } }),
-});
-function currencyBalanceOf(snapshot, name) {
-    if (snapshot?.ok !== true || !Array.isArray(snapshot.inventory?.items)) return { ok: false, reason: snapshot?.reason || 'inventory-table-read-failed' };
-    const key = currencyNameKey(name);
-    const issue = (snapshot.diagnostics || []).find((entry) => currencyNameKey(entry.name) === key);
-    if (issue) return { ok: false, reason: issue.code || 'stats-currency-balance-invalid' };
-    const item = snapshot.inventory.items.find((row) => currencyNameKey(row.name) === key && !row.lost);
-    const balance = item ? item.quantity : 0;
-    return Number.isSafeInteger(balance) && balance >= 0 ? { ok: true, balance, exists: Boolean(item) } : { ok: false, reason: 'stats-currency-balance-invalid' };
-}
-
-// 积分兑换：points 积分换多少货币（向下取整，至少要换得 1 单位）。
-function currencyForPoints(config, points) {
-    const n = Number(points);
-    if (!config || !Number.isSafeInteger(n) || n <= 0) return 0;
-    return Math.floor(n * config.rate + 1e-9);
-}
-
-// 开局判定请求：剧情资料 + 世界观 → 货币名、初始金额、四档价格、兑换比例。
-function buildCurrencyRequest({ protagonist = '主角', worldview = '', story = '', people = [] } = {}, { prompt = '' } = {}) {
-    const lines = [`主角：${protagonist}`];
-    if (worldview) lines.push(`世界观：${worldview}`);
-    if (story) lines.push(`剧情：${String(story)}`);
-    const intro = (Array.isArray(people) ? people : []).filter((p) => p && p.name).slice(0, 6).map((p) => `- ${p.name}：${String(p.summary || '')}`);
-    if (intro.length) lines.push(`角色资料：\n${intro.join('\n')}`);
-    return { system: prompt || DEFAULT_CURRENCY_PROMPT, user: lines.join('\n') };
-}
-const DEFAULT_CURRENCY_PROMPT = [
-    '你为一段角色扮演判定剧情里使用的货币。只输出一个 JSON 对象，不要解释。',
-    '字段：name（货币名，1–6 字，如 铜钱、金币、信用点，不可使用「积分」）；initial（主角开局持有的数量，整数）；',
-    'prices（对象，键为 少量、普通、昂贵、巨额，值为该档花费在这种货币下的整数价格，逐档递增）；',
-    'rate（游戏积分兑换这种货币的比例：1 积分可换多少单位货币，0.01–100，按世界观物价判断）。',
-    '依据主角身份与世界观给出合理的开局家底：开局数量不超过「巨额」价格的 10 倍。',
-].join('\n');
-
-// 解析判定回复；返回 { ok, config, initial } 或 { ok:false, reason }。
-function parseCurrencyReply(text) {
-    const raw = String(text || '');
-    const start = raw.indexOf('{');
-    const end = raw.lastIndexOf('}');
-    if (start < 0 || end <= start) return { ok: false, reason: raw.trim() ? 'stats-currency-not-json' : 'stats-currency-reply-empty' };
-    let data;
-    try { data = JSON.parse(raw.slice(start, end + 1)); } catch { return { ok: false, reason: 'stats-currency-not-json' }; }
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, reason: 'stats-currency-config-invalid' };
-    const config = normalizeCurrencyConfig({ name: data.name, table: data.prices, rate: data.rate });
-    if (!config) return { ok: false, reason: 'stats-currency-config-invalid' };
-    const initial = Number(data.initial);
-    if (!Number.isSafeInteger(initial) || initial < 0 || initial > config.table.巨额 * CURRENCY_INITIAL_FACTOR) return { ok: false, reason: 'stats-currency-initial-invalid' };
-    return { ok: true, config, initial };
-}
-const REQUEST_REASONS = new Set(['request-stale', 'request-timeout', 'stats-no-model', 'invalid-llm-messages',
-    'ordered-messages-unsupported', 'secondary-llm-http-failed', 'secondary-llm-transport-failed', 'secondary-llm-backend-unreachable']);
-function currencyRequestFailure(error) {
-    const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : null;
-    return { ok: false, stage: 'request', reason: REQUEST_REASONS.has(error?.reason) ? error.reason : 'stats-currency-request-failed',
-        ...(status && { status }) };
-}
-
-const CURRENCY_STAGES = Object.freeze({ request: '请求', parse: '解析', seed: '初始化', recover: '恢复', read: '余额读取', edit: '修改' });
-const CURRENCY_FAILURES = Object.freeze({
-    'stats-no-model': '辅助模型不可用',
-    'stats-currency-request-failed': '请求失败，发送状态未知',
-    'stats-hero-init-request-failed': '请求失败，发送状态未知',
-    'secondary-llm-http-failed': '接口拒绝或服务端错误',
-    'secondary-llm-transport-failed': '传输失败，发送状态未知',
-    'secondary-llm-backend-unreachable': '酒馆后端未能连接上游',
-    'request-timeout': '请求已结束但未收到成功回执，上游可能仍在执行',
-    'invalid-llm-messages': '请求消息格式无效',
-    'ordered-messages-unsupported': '当前宿主不支持请求消息顺序',
-    'stats-currency-reply-empty': '回复为空',
-    'stats-hero-init-reply-empty': '回复为空',
-    'stats-currency-not-json': '回复不是有效 JSON',
-    'stats-hero-init-not-json': '回复不是有效 JSON',
-    'stats-hero-init-attributes-invalid': '主角六维不完整或超出合法范围',
-    'stats-hero-init-intent-invalid': '本地主角初始化待恢复记录不合法',
-    'stats-hero-init-intent-read-failed': '本地主角初始化待恢复记录读取失败',
-    'stats-hero-init-intent-save-failed': '本地主角初始化待恢复记录保存未确认',
-    'stats-currency-config-invalid': '货币名称、四档金额或兑换比例不合法',
-    'stats-currency-initial-invalid': '初始金额不合法',
-    'points-wallet-unavailable': '共享积分钱包暂不可读',
-    'inventory-table-read-failed': '物品表读取失败',
-    'inventory-table-ambiguous': '物品表不唯一',
-    'inventory-quantity-invalid': '物品数量不合法',
-    'inventory-quantity-conflict': '余额已变化，未覆盖外部修改',
-    'inventory-write-unverified': '物品写入尚未确认',
-    'stats-currency-edit-pending': '原货币修改尚未完成，请恢复原操作',
-    'stats-currency-edit-stale': '聊天或货币配置已变化，请重新打开表单',
-    'stats-currency-edit-conflict': '货币配置与原意图不一致，未覆盖现有数据',
-    'stats-currency-edit-log-conflict': '货币修改记录残缺或不一致，已停止后续写入',
-    'stats-currency-edit-invalid': '货币修改意图不合法',
-    'stats-currency-edit-intent-invalid': '本地待提交意图不合法',
-    'stats-currency-edit-intent-read-failed': '本地待提交意图读取失败',
-    'stats-currency-edit-intent-save-failed': '本地待提交意图保存未确认',
-    'inventory-rename-target-occupied': '目标名称已被物品占用',
-    'inventory-rename-conflict': '原物品行已变化，未覆盖外部修改',
-});
-function describeCurrencyFailure({ stage = 'recover', reason = '', status, done = false } = {}) {
-    const code = /^[a-z][a-z0-9-]{0,79}$/.test(reason) ? reason : 'stats-currency-failed';
-    const detail = CURRENCY_FAILURES[code] || code;
-    const http = Number.isInteger(status) && status >= 400 && status <= 599 ? `（HTTP ${status}）` : '';
-    if (done) return `兑换已完成，余额暂不可确认：${detail}${http}。可重试读取，请勿再次提交兑换`;
-    return `剧情货币${CURRENCY_STAGES[stage] || '处理'}失败：${detail}${http}。可手动重试`;
-}
-__igsDefine(exports, "normalizeCurrencyTable", () => normalizeCurrencyTable);
-__igsDefine(exports, "normalizeCurrencyConfig", () => normalizeCurrencyConfig);
-__igsDefine(exports, "normalizeCurrencyWrite", () => normalizeCurrencyWrite);
-__igsDefine(exports, "normalizeCurrencySettlement", () => normalizeCurrencySettlement);
-__igsDefine(exports, "normalizeCurrencyRecord", () => normalizeCurrencyRecord);
-__igsDefine(exports, "currencyBalanceOf", () => currencyBalanceOf);
-__igsDefine(exports, "currencyForPoints", () => currencyForPoints);
-__igsDefine(exports, "buildCurrencyRequest", () => buildCurrencyRequest);
-__igsDefine(exports, "parseCurrencyReply", () => parseCurrencyReply);
-__igsDefine(exports, "currencyRequestFailure", () => currencyRequestFailure);
-__igsDefine(exports, "describeCurrencyFailure", () => describeCurrencyFailure);
-__igsDefine(exports, "CURRENCY_NAME_MAX", () => CURRENCY_NAME_MAX);
-__igsDefine(exports, "CURRENCY_INITIAL_FACTOR", () => CURRENCY_INITIAL_FACTOR);
-__igsDefine(exports, "CURRENCY_RATE_MIN", () => CURRENCY_RATE_MIN);
-__igsDefine(exports, "CURRENCY_RATE_MAX", () => CURRENCY_RATE_MAX);
-__igsDefine(exports, "CURRENCY_CATEGORY", () => CURRENCY_CATEGORY);
-__igsDefine(exports, "CURRENCY_DESCRIPTION", () => CURRENCY_DESCRIPTION);
-__igsDefine(exports, "currencyNameKey", () => currencyNameKey);
-__igsDefine(exports, "currencyRecordValue", () => currencyRecordValue);
-__igsDefine(exports, "DEFAULT_CURRENCY_PROMPT", () => DEFAULT_CURRENCY_PROMPT);
-});
 __igsRegister("src/combat/enemy-loadout.js", function(module, exports, require) {
 // 敌人装配：按难度档与阶级给敌人补词缀（被动）和补满的技能。
 // 词缀表与补技能名表为冻结常量，输出前对 effects 做 JSON 深拷贝以免调用方改动共享数据。
@@ -172862,480 +174368,6 @@ __igsDefine(exports, "validCombatRewardIntents", () => validCombatRewardIntents)
 __igsDefine(exports, "createCombatRewardIntents", () => createCombatRewardIntents);
 __igsDefine(exports, "combatRewardIntentsKey", () => combatRewardIntentsKey);
 });
-__igsRegister("src/survival/survival-combat-rewards.js", function(module, exports, require) {
-// 生存版零层战后翻牌奖励与每 5 胜删卡/升级规划器（纯函数，零物理写楼、零 LLM 等待）：
-// 复用 IGS 原生 rewards.js / flip.js / ledger.js / fixed-cards / relics，将离线确定的 3~4 槽翻牌奖励、
-// 卡牌三选一、遗物/装备/刻印与每满 5 场普通胜利的删卡（purge）+ 免费升级（card-upgrade）
-// 完整接入生存模式并通过零层 combatLedger（combat-panel table-append op）落盘持久化。
-const { planRewardSlots } = require("src/combat/rewards.js");
-const { planRewardMarks, settleRewardOffer } = require("src/combat/reward-cards.js");
-const { fixedCard, FIXED_GENERAL_CARDS, fixedClassPool } = require("src/combat/fixed-cards/index.js");
-const { resolveRelic, relicText } = require("src/combat/relics/draw.js");
-const { upgradedCardFace } = require("src/combat/card-upgrade.js");
-const { purgeChance, SURVIVAL_COMBAT_TAG_HASH, upgradableRows, upgradeChance } = require("src/combat/ledger.js");
-const { INSCRIPTION_LABELS } = require("src/combat/mechanics/inscription.js");
-const { battlePoints, PURGE_COST_VERSION, REROLL_COST } = require("src/combat/points.js");
-const { hash32 } = require("src/combat/random.js");
-const { reportIdFor } = require("src/combat/report.js");
-const PURGE_KEYWORD_KEYS = Object.freeze(['unplayable', 'innate', 'retain', 'ethereal', 'sly', 'replay', 'radiance', 'temp', 'onDiscard']);
-
-const WASTELAND_GEAR_CATALOG = Object.freeze({
-    weapon: [
-        { id: 'surv_w_pipe', name: '铆钉撬棍', bonus: { ability: 'str', amount: 1 }, passive: { id: 'p_pipe', name: '破甲重击', trigger: 'battle-start', effects: [{ op: 'status', status: 'strength', stacks: 1, target: 'self' }] }, description: '加固铁管焊成的重手近战武器，开战即添一分狠劲。' },
-        { id: 'surv_w_carbine', name: '改装土猎枪', bonus: { ability: 'dex', amount: 2 }, passive: { id: 'p_carbine', name: '先手瞄准', trigger: 'battle-start', effects: [{ op: 'draw', amount: 1 }] }, description: '旧公路巡逻队遗留的短管步枪，开战额外多抓一张手牌。' },
-        { id: 'surv_w_sawblade', name: '锯齿战刃', bonus: { ability: 'str', amount: 2 }, passive: { id: 'p_saw', name: '锯刃威慑', trigger: 'battle-start', effects: [{ op: 'status', status: 'vulnerable', stacks: 1, target: 'all-enemies' }] }, description: '废铁厂切割片磨出的宽刃，一出手便令敌军露出破绽。' },
-    ],
-    armor: [
-        { id: 'surv_a_plate', name: '拼接防刺背心', bonus: { ability: 'con', amount: 1 }, passive: { id: 'p_plate', name: '铁片护胸', trigger: 'battle-start', effects: [{ op: 'block', amount: 7, target: 'self' }] }, description: '铆接路牌与帆布制成的护甲，开局稳稳挡下一轮流弹。' },
-        { id: 'surv_a_coat', name: '防风硬皮大衣', bonus: { ability: 'con', amount: 2 }, passive: { id: 'p_coat', name: '厚皮减震', trigger: 'turn-end', effects: [{ op: 'block', amount: 3, target: 'self' }] }, description: '内衬海绵与旧轮胎皮的废土长衣，回合末自动补一层掩护。' },
-        { id: 'surv_a_riot', name: '旧警用防暴甲', bonus: { ability: 'con', amount: 2 }, passive: { id: 'p_riot', name: '铁壁反刺', trigger: 'battle-start', effects: [{ op: 'block', amount: 9, target: 'self' }, { op: 'status', status: 'thorns', stacks: 2, target: 'self' }] }, description: '难得保存完好的防暴护具，开战构筑反击护盾。' },
-    ],
-    accessory: [
-        { id: 'surv_ac_compass', name: '黄铜行军罗盘', bonus: { ability: 'wis', amount: 1 }, passive: { id: 'p_comp', name: '战局预判', trigger: 'battle-start', effects: [{ op: 'draw', amount: 1 }] }, description: '指针依然精准的旧世罗盘，让你在混战中先人一步看清局势。' },
-        { id: 'surv_ac_kit', name: '野战急救腰包', bonus: { ability: 'int', amount: 2 }, passive: { id: 'p_kit', name: '便携包扎', trigger: 'turn-end', effects: [{ op: 'heal', amount: 2, target: 'self' }] }, description: '装满止血棉与消毒安瓿的腰包，每回合末稳步回复生命。' },
-        { id: 'surv_ac_radio', name: '高频战术耳机', bonus: { ability: 'dex', amount: 2 }, passive: { id: 'p_radio', name: '战术协同', trigger: 'battle-start', effects: [{ op: 'status', status: 'dexterity', stacks: 1, target: 'self' }] }, description: '能在风沙噪声中捕捉敌方脚步声的旧军用耳机。' },
-    ],
-});
-
-const WASTELAND_ITEM_CATALOG = Object.freeze([
-    { id: 'surv_it_medshot', name: '速效急救针', count: 1, effects: [{ op: 'heal', amount: 18, target: 'ally' }], description: '战地高浓度止血强心剂，立刻恢复 18 点生命。' },
-    { id: 'surv_it_grenade', name: '废土破片雷', count: 1, effects: [{ op: 'damage', amount: 14, target: 'all-enemies' }, { op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' }], description: '土法装填铁钉的手雷，对全体敌人造成伤害并施加易伤。' },
-    { id: 'surv_it_smoke', name: '掩护烟雾罐', count: 1, effects: [{ op: 'block', amount: 12, target: 'self' }, { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' }], description: '拉环瞬间释放浓烟，获得高额格挡并削弱全体敌人。' },
-    { id: 'surv_it_adren', name: '提神肾上腺素', count: 1, effects: [{ op: 'energy', amount: 2 }, { op: 'draw', amount: 2 }], description: '立刻回复 2 点能量并抽 2 张牌，绝境翻盘利器。' },
-]);
-
-const WASTELAND_KEEPSAKES = Object.freeze([
-    { name: '锈蚀铜怀表', origin: '从敌军首领衣袋里翻出的停摆怀表，或许能卖给行商换些积分。' },
-    { name: '旧世军用徽章', origin: '磨损严重的金属肩章，见证着荒原上曾经的秩序。' },
-    { name: '密封燃油打火机', origin: '刻着模糊公路编号的黄铜打火机，擦拭后依然能点出火苗。' },
-    { name: '老式胶片相机', origin: '镜头微裂但机身完好，里面还留着半卷未冲洗的胶片。' },
-]);
-
-function pickFrom(list, seed) {
-    if (!Array.isArray(list) || !list.length) return null;
-    return list[hash32(seed) % list.length];
-}
-
-function cloneCardForSlot(card) {
-    if (!card) return null;
-    return JSON.parse(JSON.stringify(card));
-}
-
-function materializeCardSlot(slot, seed, heroView) {
-    const archetype = slot.archetype || heroView?.classProfile?.archetype || 'warrior';
-    const classPool = fixedClassPool(archetype);
-    const generalPool = FIXED_GENERAL_CARDS;
-    const allPool = [...classPool, ...generalPool];
-    const choices = [];
-    const usedIds = new Set();
-
-    for (const id of Array.isArray(slot.fixedIds) ? slot.fixedIds : []) {
-        const c = fixedCard(id);
-        if (c && !usedIds.has(c.id)) {
-            choices.push(cloneCardForSlot(c));
-            usedIds.add(c.id);
-        }
-    }
-
-    const wantCount = Math.max(3, choices.length || 3);
-    const lootRarities = new Set(['common', 'uncommon', 'rare']);
-    const rarityFirst = allPool.filter((c) => !usedIds.has(c.id) && c.rarity === slot.rarity && lootRarities.has(c.rarity));
-    const fallbackPool = allPool.filter((c) => !usedIds.has(c.id) && lootRarities.has(c.rarity));
-    const candidates = [...rarityFirst, ...fallbackPool];
-
-    let step = 0;
-    while (choices.length < wantCount && candidates.length > 0 && step < 40) {
-        const idx = hash32(`${seed}|card-fill|${slot.index}|${step}`) % candidates.length;
-        const picked = candidates.splice(idx, 1)[0];
-        if (picked && !usedIds.has(picked.id)) {
-            choices.push(cloneCardForSlot(picked));
-            usedIds.add(picked.id);
-        }
-        step += 1;
-    }
-
-    if (choices.length === 0) return null;
-    const primary = choices[0];
-    const resolvedRarity = lootRarities.has(primary.rarity) ? primary.rarity : 'common';
-    const marks = slot.inscribeCount > 0 ? planRewardMarks(choices, `${seed}|${slot.index}`, slot.inscribeCount) : undefined;
-    return {
-        index: slot.index,
-        kind: 'card',
-        rarity: resolvedRarity,
-        name: String(primary.name || '战术卡牌').slice(0, 20),
-        origin: '战后实战感悟与战术手册'.slice(0, 30),
-        card: primary,
-        choices,
-        ...(marks ? { marks } : {}),
-        ...(slot.upgradeNoDamage === true ? { upgradeNoDamage: true } : {}),
-    };
-}
-
-function materializeGearSlot(slot, seed, encounterTitle = '') {
-    const gSlot = slot.gearSlot || 'weapon';
-    if (gSlot === 'treasure' && slot.relic?.relicId) {
-        const resolved = resolveRelic(slot.relic.relicId, slot.relic.model);
-        const desc = String(relicText(slot.relic) || resolved?.description || '荒原深处发掘的奇异遗物。').slice(0, 80);
-        const gearName = String(resolved?.name || '荒原遗物').slice(0, 20);
-        return {
-            index: slot.index,
-            kind: 'gear',
-            rarity: slot.rarity || 'rare',
-            name: gearName,
-            origin: (encounterTitle ? `于「${encounterTitle}」缴获` : '战后废墟缴获').slice(0, 30),
-            gear: {
-                gearId: `rel_${slot.relic.relicId}_${slot.relic.model}_${hash32(`${seed}|${slot.index}`) % 9999}`,
-                name: gearName,
-                slot: 'treasure',
-                description: desc,
-                rarity: slot.rarity || 'rare',
-                relic: { relicId: slot.relic.relicId, model: slot.relic.model },
-            },
-        };
-    }
-
-    const pool = WASTELAND_GEAR_CATALOG[gSlot] || WASTELAND_GEAR_CATALOG.weapon;
-    const tpl = pickFrom(pool, `${seed}|gear|${slot.index}`) || pool[0];
-    const suffix = hash32(`${seed}|gid|${slot.index}`).toString(36).slice(0, 5);
-    return {
-        index: slot.index,
-        kind: 'gear',
-        rarity: slot.rarity || 'common',
-        name: tpl.name.slice(0, 20),
-        origin: (encounterTitle ? `于「${encounterTitle}」缴获` : '战后废墟缴获').slice(0, 30),
-        gear: {
-            gearId: `${tpl.id}_${suffix}`,
-            name: tpl.name.slice(0, 20),
-            slot: gSlot === 'treasure' ? 'accessory' : gSlot,
-            passive: JSON.parse(JSON.stringify(tpl.passive)),
-            description: tpl.description.slice(0, 80),
-            rarity: slot.rarity || 'common',
-            bonus: { ...tpl.bonus },
-        },
-    };
-}
-
-function materializeItemSlot(slot, seed, encounterTitle = '') {
-    const tpl = pickFrom(WASTELAND_ITEM_CATALOG, `${seed}|item|${slot.index}`) || WASTELAND_ITEM_CATALOG[0];
-    return {
-        index: slot.index,
-        kind: 'item',
-        rarity: slot.rarity || 'common',
-        name: tpl.name.slice(0, 20),
-        origin: (encounterTitle ? `于「${encounterTitle}」回收` : '战后回收补给').slice(0, 30),
-        item: {
-            itemId: tpl.id,
-            name: tpl.name.slice(0, 20),
-            count: tpl.count || 1,
-            effects: JSON.parse(JSON.stringify(tpl.effects)),
-            description: tpl.description.slice(0, 80),
-        },
-    };
-}
-
-function materializeKeepsakeSlot(slot, seed, encounterTitle = '') {
-    const tpl = pickFrom(WASTELAND_KEEPSAKES, `${seed}|ks|${slot.index}`) || WASTELAND_KEEPSAKES[0];
-    return {
-        index: slot.index,
-        kind: 'keepsake',
-        rarity: slot.rarity || 'common',
-        name: tpl.name.slice(0, 20),
-        origin: tpl.origin.slice(0, 30),
-        ...(slot.junk === true ? { junk: true } : {}),
-    };
-}
-
-function materializeSlot(slot, seed, heroView, encounterTitle = '') {
-    if (slot.kind === 'card') {
-        const cardSlot = materializeCardSlot(slot, seed, heroView);
-        if (cardSlot) return cardSlot;
-        return materializeItemSlot({ ...slot, kind: 'item' }, seed, encounterTitle);
-    }
-    if (slot.kind === 'inscribe' && slot.cardId && slot.copyId && slot.inscription) {
-        return {
-            index: slot.index,
-            kind: 'inscribe',
-            rarity: slot.rarity || 'uncommon',
-            name: INSCRIPTION_LABELS[slot.inscription].slice(0, 20),
-            origin: `为「${slot.cardName || slot.cardId}」铭刻强化`.slice(0, 30),
-            inscription: slot.inscription,
-            cardId: slot.cardId,
-            copyId: slot.copyId,
-            cardName: String(slot.cardName || slot.cardId).slice(0, 20),
-        };
-    }
-    if (slot.kind === 'gear') return materializeGearSlot(slot, seed, encounterTitle);
-    if (slot.kind === 'item') return materializeItemSlot(slot, seed, encounterTitle);
-    return materializeKeepsakeSlot(slot, seed, encounterTitle);
-}
-
-function materializeSlotGroup(plannedSlots, seed, heroView, encounterTitle = '') {
-    const list = (Array.isArray(plannedSlots) ? plannedSlots : []).map((slot) => materializeSlot(slot, seed, heroView, encounterTitle));
-    // 生存版保底机制：每组翻牌至少含 1 个卡牌三选一槽位，让玩家每场战斗都有稳定肉鸽构筑正反馈
-    if (list.length > 0 && !list.some((s) => s.kind === 'card')) {
-        const replaceIdx = list.findIndex((s) => s.kind === 'keepsake');
-        const idx = replaceIdx >= 0 ? replaceIdx : 0;
-        const cardSlot = materializeCardSlot({
-            index: idx,
-            kind: 'card',
-            rarity: list[idx]?.rarity || 'common',
-            archetype: heroView?.classProfile?.archetype || 'warrior',
-        }, `${seed}|guaranteed-card`, heroView);
-        if (cardSlot) list[idx] = cardSlot;
-    }
-    return list.map((slot, idx) => ({ ...slot, index: idx }));
-}
-function buildPurgeCardRows(deckEntries, catalog) {
-    return (deckEntries || []).filter((row) => row.copyId).map((row) => {
-        const definition = catalog?.get?.(row.cardId) || {};
-        const card = row.upgraded ? upgradedCardFace(definition) : definition;
-        const keywords = Object.fromEntries(PURGE_KEYWORD_KEYS.filter((k) => card[k] !== undefined && card[k] !== false).map((k) => [k, card[k]]));
-        return {
-            copyId: row.copyId,
-            cardId: row.cardId,
-            name: card.name || row.cardId,
-            type: card.type || '',
-            cost: card.cost ?? '',
-            rarity: card.rarity || '',
-            effects: card.effects || [],
-            ...(row.upgraded ? { upgraded: true } : {}),
-            ...(row.bonus ? { bonus: row.bonus } : {}),
-            ...(row.inscription ? { inscription: row.inscription } : {}),
-            ...(Object.keys(keywords).length ? { keywords } : {}),
-        };
-    });
-}
-function buildUpgradeCardRows(rows, catalog) {
-    return (rows || []).map((row) => {
-        const card = catalog?.get?.(row.cardId) || {};
-        const after = upgradedCardFace(card);
-        const keywords = Object.fromEntries(PURGE_KEYWORD_KEYS.filter((k) => card[k] !== undefined && card[k] !== false).map((k) => [k, card[k]]));
-        const upKeywords = Object.fromEntries(PURGE_KEYWORD_KEYS.filter((k) => after[k] !== undefined && after[k] !== false).map((k) => [k, after[k]]));
-        return {
-            copyId: row.copyId,
-            cardId: row.cardId,
-            name: card.name || row.cardId,
-            type: card.type || '',
-            rarity: card.rarity || '',
-            cost: card.cost ?? '',
-            effects: card.effects || [],
-            upCost: after.cost ?? '',
-            upEffects: after.effects || [],
-            upKeywords,
-            ...(row.bonus ? { bonus: row.bonus } : {}),
-            ...(row.inscription ? { inscription: row.inscription } : {}),
-            ...(Object.keys(keywords).length ? { keywords } : {}),
-        };
-    });
-}
-
-// 规划一场生存胜利的完整翻牌奖励上下文（含每 5 胜删卡 purge 与免费升级 upgrade）
-function buildSurvivalFlipContext({
-    combatId,
-    reportId = reportIdFor(String(combatId || '')),
-    tier = 'normal',
-    enemyTiers = ['normal'],
-    encounterTitle = '',
-    heroView = null,
-    heroName = '主角',
-    hpLost = 0,
-    seedKey = '',
-} = {}) {
-    if (!heroView || heroView.kind !== 'deck-character') return null;
-    const effectiveSeed = seedKey || String(combatId || 'surv-combat');
-    const planned = planRewardSlots({
-        combatId: String(combatId),
-        randomKey: effectiveSeed,
-        tier,
-        enemyTiers: Array.isArray(enemyTiers) && enemyTiers.length ? enemyTiers : [tier],
-        character: heroView,
-        inscribe: true,
-        candidates: true,
-    });
-    const offerRaw = {
-        combatId: String(combatId),
-        randomKey: effectiveSeed,
-        tier: planned.tier,
-        exp: planned.exp,
-        reveal: planned.links?.reveal || 0,
-        slots: materializeSlotGroup(planned.slots, `${effectiveSeed}|main`, heroView, encounterTitle),
-        reserve: materializeSlotGroup(planned.reserve, `${effectiveSeed}|reserve`, heroView, encounterTitle),
-        ...(planned.flipRelics?.length ? { flipRelics: planned.flipRelics } : {}),
-        ...(planned.traitBias ? { traitBias: planned.traitBias } : {}),
-        ...(planned.traitFlip ? { traitFlip: planned.traitFlip } : {}),
-        ...(planned.traitHeld?.length ? { traitHeld: planned.traitHeld } : {}),
-    };
-    const offer = settleRewardOffer(offerRaw, hpLost);
-    const winPoints = battlePoints(offer.tier || 'normal', String(combatId)) || 40;
-    const currentPoints = (Number(heroView.points) || 0) + winPoints;
-
-    // 每满 5 场普通胜利触发一次删卡（purge）与免费升级（upgrade）
-    const pChance = purgeChance(heroView, reportId);
-    let purge = null;
-    if (pChance.reason !== 'combat-purge-not-due' && pChance.reason !== 'combat-purge-kind-mismatch') {
-        const short = pChance.available && currentPoints < pChance.cost;
-        const base = {
-            battle: pChance.battle,
-            cost: pChance.cost,
-            available: pChance.available && !short,
-            ...(short ? { reason: 'combat-points-insufficient' } : (pChance.reason ? { reason: pChance.reason } : {})),
-        };
-        purge = base.available ? { ...base, cards: buildPurgeCardRows(heroView.deckEntries, heroView.catalog) } : base;
-    }
-
-    const uChance = upgradeChance(heroView, reportId);
-    let upgrade = null;
-    if (uChance.reason !== 'combat-card-upgrade-not-due' && uChance.reason !== 'combat-card-upgrade-kind-mismatch') {
-        const base = {
-            battle: uChance.battle,
-            available: uChance.available,
-            ...(uChance.reason ? { reason: uChance.reason } : {}),
-        };
-        upgrade = base.available ? { ...base, cards: buildUpgradeCardRows(upgradableRows(heroView), heroView.catalog) } : base;
-    }
-
-    return {
-        combatId: String(combatId),
-        reportId,
-        offer,
-        winPoints,
-        points: currentPoints,
-        payer: true,
-        characterId: heroView.id,
-        character: heroView.name || heroName,
-        heroName: heroView.name || heroName,
-        hpLost,
-        purge,
-        upgrade,
-        freeReroll: false,
-    };
-}
-
-// 将本场生存胜利的经验/胜场、积分、翻牌战利品、满 5 胜删卡与升级编码为标准零层 IGS ledger 条目
-function buildSurvivalCombatLedgerEntries({
-    flipContext,
-    loot = null,
-    purgeCard = null,
-    upgradeCard = null,
-    turnId = 'root',
-    now = Date.now(),
-} = {}) {
-    if (!flipContext || !flipContext.characterId) return [];
-    const { combatId, reportId, offer, characterId, winPoints, purge, upgrade } = flipContext;
-    const baseOcc = (hash32(`surv-occ|${combatId}|${reportId}`) % 9000) + 10;
-    const mkAnchor = (offset) => ({
-        turnId: String(turnId || 'root'),
-        tagHash: SURVIVAL_COMBAT_TAG_HASH,
-        occurrence: baseOcc + offset,
-    });
-    const safePrefix = String(reportId || combatId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32);
-    const entries = [];
-
-    // 1. 奖励单 offer
-    entries.push({
-        id: `soffer_${safePrefix}`,
-        type: 'offer',
-        character: characterId,
-        anchor: mkAnchor(1),
-        payload: offer,
-        createdAt: now,
-    });
-
-    // 2. 战斗胜利经验与胜场计数（累计满 5 场触发删卡与升级）
-    entries.push({
-        id: `sexp_${safePrefix}`,
-        type: 'exp',
-        character: characterId,
-        anchor: mkAnchor(2),
-        payload: {
-            amount: Math.max(10, Number(offer.exp) || 25),
-            reason: `战斗:${reportId}`,
-        },
-        createdAt: now + 1,
-    });
-
-    // 3. 战斗胜利积分（可用于翻牌重抽与满 5 胜删卡费用）
-    if (winPoints > 0) {
-        entries.push({
-            id: `spts_${safePrefix}`,
-            type: 'battle-points',
-            character: characterId,
-            anchor: mkAnchor(3),
-            payload: {
-                amount: winPoints,
-                tier: offer.tier || 'normal',
-                combatId: String(combatId),
-                reportId,
-            },
-            createdAt: now + 2,
-        });
-    }
-
-    // 4. 翻牌选中战利品（卡牌三选一 / 装备 / 遗物 / 刻印 / 道具 / 杂物）
-    if (loot && loot.slot) {
-        const reserved = loot.set === 'reserve';
-        const cost = reserved ? (flipContext.freeReroll ? 0 : REROLL_COST) : 0;
-        entries.push({
-            id: `sloot_${safePrefix}`,
-            type: 'loot',
-            character: characterId,
-            anchor: mkAnchor(4),
-            payload: {
-                combatId,
-                reportId,
-                set: loot.set,
-                slot: loot.slot,
-                cost,
-                ...(loot.pick !== undefined ? { pick: loot.pick } : {}),
-                ...(loot.slot.kind === 'card' && loot.pick !== 'skip' ? { added: true } : {}),
-            },
-            createdAt: now + 3,
-        });
-    }
-
-    // 5. 每 5 胜免费/积分删卡（purge）
-    if (purgeCard && purge?.available) {
-        entries.push({
-            id: `spurge_${safePrefix}`,
-            type: 'purge',
-            character: characterId,
-            anchor: mkAnchor(5),
-            payload: {
-                copyId: purgeCard.copyId,
-                cost: Number(purge.cost) || 0,
-                battle: purge.battle,
-                reportId,
-                costVersion: PURGE_COST_VERSION,
-            },
-            createdAt: now + 4,
-        });
-    }
-
-    // 6. 每 5 胜免费升级（card-upgrade）
-    if (upgradeCard && upgrade?.available) {
-        entries.push({
-            id: `supg_${safePrefix}`,
-            type: 'card-upgrade',
-            character: characterId,
-            anchor: mkAnchor(6),
-            payload: {
-                copyId: upgradeCard.copyId,
-                cardId: upgradeCard.cardId,
-                battle: upgrade.battle,
-                reportId,
-            },
-            createdAt: now + 5,
-        });
-    }
-
-    return entries;
-}
-
-__igsDefine(exports, "buildPurgeCardRows", () => buildPurgeCardRows);
-__igsDefine(exports, "buildUpgradeCardRows", () => buildUpgradeCardRows);
-__igsDefine(exports, "buildSurvivalFlipContext", () => buildSurvivalFlipContext);
-__igsDefine(exports, "buildSurvivalCombatLedgerEntries", () => buildSurvivalCombatLedgerEntries);
-});
 __igsRegister("src/visual/survival/turn-input-bar.js", function(module, exports, require) {
 // 生存版最小可用输入框（显示“N 项待提交”与零层状态门禁提示）。
 // 严格遵守 Z3：不拦截、不隐藏宿主 #send_textarea 的 Enter；宿主 Enter 发送后待提交草稿保留，面板持续提示“N 项待提交”。
@@ -174142,7 +175174,7 @@ const { getBlueprintSlotLimit, listCustomBlueprints, VALID_BLUEPRINT_KINDS } = r
 const { detectStoryProposalHints, requestBlueprintDraft } = require("src/survival/blueprint-director.js");
 const { BACKBONE_TECH_TREE, canStartTech, computeCurrentEra, getZeitgeistModifiers, TECH_TRACKS, TECH_TRACK_LABELS, ZEITGEIST_ROUTES } = require("src/survival/tech-zeitgeist-engine.js");
 const { canAccessRegionalNode, getVehicleExpeditionBonuses, MAX_OUTPOSTS, OUTPOST_CATALOG, REGIONAL_MAP_NODES, VEHICLE_MOD_CATALOG } = require("src/survival/outpost-vehicle-engine.js");
-const { computeSettlementMarketPrices, WASTELAND_SETTLEMENTS } = require("src/survival/faction-diplomacy-engine.js");
+const { computeKeepsakeScripPrice, computeSettlementMarketPrices, WASTELAND_SETTLEMENTS } = require("src/survival/faction-diplomacy-engine.js");
 const { classifyCouncilFactions, CRAFT_DOMAIN_IDS, CRAFT_DOMAINS, ensureSurvivorMastery, evaluateCampNeedsLadder, getCraftEfficiencyBonus, listUnlockedMasterRecipes, NEEDS_DIMENSIONS } = require("src/survival/social-mastery-engine.js");
 const { ERA_BY_NUMBER, ERA_DEFINITIONS, evaluateEraProgression, getMegaprojectDef, MEGAPROJECT_CATALOG } = require("src/survival/megaproject-engine.js");
 const { getKitbashShellFallbackUrl, loadPersonalBlueprintLibrary, removeFromPersonalBlueprintLibrary, renderBlueprintArchiveCardHtml, renderKitbashDeskSketchDataUrl, renderKitbashOilDataUrl, saveToPersonalBlueprintLibrary } = require("src/visual/survival/camp-kitbash-renderer.js");
@@ -174184,8 +175216,8 @@ const CAMP_RESOURCE_LABELS = Object.freeze({
     ration: '口粮',
     rations: '口粮',
     research: '科研点',
-    credits: '信用券',
-    scrip: '营地券',
+    credits: '废土信用券',
+    scrip: '废土信用券',
 });
 const OUTCOME_RES_LABEL = CAMP_RESOURCE_LABELS;
 function resolveCampResourceLabel(resId, resDefs = null) {
@@ -175488,6 +176520,10 @@ function createCampPanel({
     delegatedSlotMs = null,
     departureAnimMs = null,
     onOpenReader = null,
+    onOpenHeroBag = null,
+    onOpenHeroDeck = null,
+    getHeroInventory = null,
+    onSellKeepsakeToSettlement = null,
     onSubmitStoryTurn = null,
     onSubmitBackgroundExpeditionTurn = null,
     onStartRaidCombat = null,
@@ -175497,6 +176533,7 @@ function createCampPanel({
     let launcher = null;
     let isOpen = false;
     let primaryMode = false;
+    let cachedHeroInventory = null;
 
     function bgImgSrcAttrs(url) {
         const raw = String(url || '').trim();
@@ -177554,6 +178591,33 @@ function createCampPanel({
             const escortLevel = Math.max(0, Math.min(3, Number(target.getAttribute('data-escort')) || 0));
             if (!outpostId) return;
             await enqueueCampOp({ v: 1, op: 'outpost-convoy', outpostId, escortLevel }, `已调整补给线护航等级至 Lv.${escortLevel}`);
+            return;
+        }
+        if (action === 'open-hero-bag') {
+            if (typeof onOpenHeroBag === 'function') await onOpenHeroBag();
+            return;
+        }
+        if (action === 'open-hero-deck') {
+            if (typeof onOpenHeroDeck === 'function') await onOpenHeroDeck();
+            return;
+        }
+        if (action === 'settlement-sell-keepsake') {
+            const settlementId = target.getAttribute('data-settlement-id');
+            const keepsakeId = target.getAttribute('data-keepsake-id');
+            const keepsakeName = target.getAttribute('data-keepsake-name') || '战利品杂物';
+            const rarity = target.getAttribute('data-keepsake-rarity') || 'common';
+            const junk = target.getAttribute('data-keepsake-junk') === '1';
+            if (!settlementId || !keepsakeId || typeof onSellKeepsakeToSettlement !== 'function') return;
+            const res = await onSellKeepsakeToSettlement({
+                settlementId,
+                keepsake: { lootId: keepsakeId, itemId: keepsakeId, name: keepsakeName, rarity, junk },
+            });
+            if (res && res.ok !== false) {
+                showToast(`已将「${keepsakeName}」售予行商，获得 ${res.totalScrip || ''} 废土信用券`, 'good');
+                await refresh({ force: true });
+            } else {
+                showToast(res?.message || res?.reason || '出售杂物失败', 'bad');
+            }
             return;
         }
         if (action === 'settlement-trade') {
@@ -184247,11 +185311,15 @@ function createCampPanel({
             const contracts = (dip.activeContracts || []).filter((c) => c && c.settlementId === curSid);
             const hasCaravan = (dip.activeCaravans || []).some((cv) => cv && cv.settlementId === curSid);
 
+            const soldSet = new Set(Array.isArray(dip.soldKeepsakeIds) ? dip.soldKeepsakeIds : []);
+            const sellableKeepsakes = (Array.isArray(cachedHeroInventory?.collection) ? cachedHeroInventory.collection : [])
+                .filter((ks) => ks && (ks.lootId || ks.itemId) && !soldSet.has(ks.lootId || ks.itemId));
+
             bodyHtml = `
               <div class="igs-camp-section" data-strat-diplomacy="1">
                 <div class="igs-camp-section-head">
                   <span class="igs-camp-section-title">四大废土聚落</span>
-                  <span class="igs-camp-tag" data-tone="accent">信用券 ${formatStockInteger(camp.resources?.scrip || 0)}</span>
+                  <span class="igs-camp-tag" data-tone="accent">废土信用券 ${formatStockInteger(camp.resources?.scrip || 0)}</span>
                 </div>
                 <div class="igs-bp-kind-row">
                   ${allSettlements.map((st) => {
@@ -184298,6 +185366,29 @@ function createCampPanel({
                       `;
                   }).join('')}
                 </div>
+                ${typeof onSellKeepsakeToSettlement === 'function' ? `
+                  <div class="igs-camp-muted-note" style="margin-top:8px;" data-keepsake-market="1">出售主角战利品杂物换取废土信用券（与背包分解换战斗积分分轨，每件仅可处理一次）：</div>
+                  ${sellableKeepsakes.length ? `
+                    <div class="igs-tech-list">
+                      ${sellableKeepsakes.map((ks) => {
+                          const ksId = ks.lootId || ks.itemId;
+                          const quote = computeKeepsakeScripPrice(ks, { settlementId: curSid, reputation: curState.reputation, day: curDay });
+                          return `
+                            <div class="igs-tech-node-card" data-market-keepsake="${escapeHtml(ksId)}">
+                              <div class="igs-tech-node-main">
+                                <div class="igs-camp-craft-head">
+                                  <strong>${escapeHtml(ks.name || '战利品杂物')}</strong>
+                                  <span class="igs-camp-tag" data-tone="accent">+${quote} 废土信用券</span>
+                                </div>
+                                ${ks.origin ? `<div class="igs-camp-muted-note">${escapeHtml(ks.origin)}</div>` : ''}
+                              </div>
+                              <button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="settlement-sell-keepsake" data-settlement-id="${escapeHtml(curSid)}" data-keepsake-id="${escapeHtml(ksId)}" data-keepsake-name="${escapeHtml(ks.name || '战利品杂物')}" data-keepsake-rarity="${escapeHtml(ks.rarity || 'common')}" data-keepsake-junk="${ks.junk === true ? '1' : '0'}" ${curState.hostile ? 'disabled' : ''}>卖给行商</button>
+                            </div>
+                          `;
+                      }).join('')}
+                    </div>
+                  ` : '<div class="igs-camp-muted-note">主角背包中暂无待售战利品杂物。</div>'}
+                ` : ''}
                 ${contracts.length ? `
                   <div class="igs-camp-muted-note" style="margin-top:6px;">当前聚落委托合同：</div>
                   <div class="igs-tech-list">
@@ -185094,6 +186185,8 @@ function createCampPanel({
                       <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日"${endWarnAttr}${endRaidAttr}${endWarnTitle ? ` title="${escapeHtml(endWarnTitle)}"` : ''}>${endArmed ? `确认结束今日 (+${dayRemainHours}h)` : ((arrivedWarn || hasPendingRaid) ? `⚠ 结束今日 (+${dayRemainHours}h)` : `结束今日 (+${dayRemainHours}h)`)}</button>
                     `;
                 })()}
+                ${typeof onOpenHeroBag === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-bag" title="打开主角随身背包与统一战备袋">🎒 背包</button>' : ''}
+                ${typeof onOpenHeroDeck === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-deck" title="打开主角人物状态与卡组构筑">构筑</button>' : ''}
                 ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-story-archive" title="浏览过往剧情目录">剧情</button>' : ''}
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close">${primaryMode ? '返回酒馆' : '× 关闭'}</button>
               </div>
@@ -185351,6 +186444,9 @@ function createCampPanel({
         }
         if (isOpen && view?.preview) {
             await resolveSurvivorPortraits(view.preview);
+        }
+        if (isOpen && typeof getHeroInventory === 'function') {
+            try { cachedHeroInventory = await getHeroInventory(); } catch { /* ignore */ }
         }
         if (isOpen) renderCurrentView();
         updateLauncherBadge();
@@ -200867,6 +201963,23 @@ function createIgsReaderHost(options = {}) {
         },
         closeReader,
         refreshCurrentScene: () => (state.activeReader ? rerenderActiveReader() : null),
+        openRecord(type) {
+            const current = state.activeReader;
+            const overlay = current?.dom?.overlay;
+            const settings = current?.snapshot?.readerSettings;
+            if (!overlay || !current?.dom?.recordController) return { ok: false, reason: 'reader-not-open' };
+            if (current.dom.recordController.isOpen?.()) current.dom.recordController.close();
+            if (current.dom.combatDeckController?.isOpen?.()) current.dom.combatDeckController.close();
+            return current.dom.recordController.open(overlay, settings, type);
+        },
+        openCombatDeck(openOpts) {
+            const current = state.activeReader;
+            const overlay = current?.dom?.overlay;
+            if (!overlay || !current?.dom?.combatDeckController) return { ok: false, reason: 'reader-not-open' };
+            if (current.dom.recordController?.isOpen?.()) current.dom.recordController.close();
+            if (current.dom.combatDeckController.isOpen?.()) current.dom.combatDeckController.close();
+            return current.dom.combatDeckController.open(overlay, openOpts);
+        },
         closeSettings,
         getState,
         destroy,
@@ -206346,6 +207459,7 @@ ${row.key}`;
         const combatDeckController = createCombatDeckPanelController(doc, {
             getLedger: () => (typeof options.getCombatLedger === 'function' ? options.getCombatLedger() : null),
             getSession: () => (typeof options.getCombatSession === 'function' ? options.getCombatSession() : null),
+            ...(options.combatPricing ? { pricing: options.combatPricing } : {}),
             generateDeckProfile: typeof options.generateCombatDeckProfile === 'function' ? (input, opts) => options.generateCombatDeckProfile(input, opts) : null,
             inspectGenerationMaterials: typeof options.inspectCombatGenerationMaterials === 'function' ? (input) => options.inspectCombatGenerationMaterials(input) : null,
             regenerateDeck: typeof options.regenerateCombatDeck === 'function' ? (opts) => options.regenerateCombatDeck(opts) : null,
@@ -256500,7 +257614,7 @@ const { deckReasonText, renderCombatDeckPanelHtml } = require("src/visual/igs-ui
 const { CARD_TYPE_LABELS, cardArtSvg, describeEffects } = require("src/visual/igs-ui/combat-card-art.js");
 const { safePortraitUrl } = require("src/visual/igs-ui/fx-battle-model.js");
 const { ASI_POINTS } = require("src/combat/abilities.js");
-const { ASCEND_TIERS, CARD_DRAW_COST, REBUILD_COST, RESPEC_COST, TRAIT_DRAW_COST } = require("src/combat/points.js");
+const { resolvePointsPricing } = require("src/combat/points.js");
 const { nextTraitSlot, traitSwap } = require("src/combat/traits.js");
 const { prefersReducedMotion } = require("src/visual/igs-ui/reduced-motion.js");
 const { openItemImageViewer, closeItemImageViewer } = require("src/stubs/cg-gallery.js");
@@ -256571,6 +257685,7 @@ function createCombatDeckPanelController(doc, options = {}) {
     let unwatchLayout = null;
     const readTheme = () => { try { return normalizeSettingsTheme(options.getTheme?.() || ''); } catch (error) { return normalizeSettingsTheme(''); } };
 
+    const activePricing = resolvePointsPricing(options.pricing || null);
     const generationForm = createCombatGenerationForm({ inspect: options.inspectGenerationMaterials, render, errorText: deckReasonText });
     const ledger = () => (typeof options.getLedger === 'function' ? options.getLedger() : null);
     const session = () => (typeof options.getSession === 'function' ? options.getSession() : null);
@@ -256671,6 +257786,7 @@ function createCombatDeckPanelController(doc, options = {}) {
             reveal: reveal ? { phase: reveal.phase, rarity: reveal.rarity, traitId: reveal.traitId, fresh: reveal.phase === 'open' && !reveal.played && !still } : null,
             reduced: still, theme, canTheme: typeof options.setTheme === 'function',
             readonly,
+            pricing: activePricing,
             roster: deckRosterView(state), classes: classChoices(state),
             detail: view ? withPendingSync(view, withItemArt(withCardArt(view, deckDetailView(view, view.kind === 'deck-character' ? draft : null)))) : null,
             alloc: view ? allocView(view.attributes, allocDraft, { readonly }) : null,
@@ -257025,7 +258141,7 @@ function createCombatDeckPanelController(doc, options = {}) {
         if (isCombatBusy(sessionState())) return fail('combat-deck-readonly');
         if (typeof options.regenerateDeck !== 'function') return fail('combat-rebuild-unavailable');
         if (view.attributes?.protagonist !== true) return fail('combat-points-not-protagonist');
-        if ((view.points || 0) < REBUILD_COST) return fail('combat-points-insufficient');
+        if ((view.points || 0) < activePricing.rebuild) return fail('combat-points-insufficient');
         rebuild = true; respec = null; ascend = false; trait = false; draw = false; freeUpgrade = null;
         generationForm.open(view.name, 'rebuild');
         notice = '';
@@ -257063,7 +258179,7 @@ function createCombatDeckPanelController(doc, options = {}) {
     function respecOpen() {
         const g = heroAction('respecClass', 'respec');
         if (!g.ok) return g;
-        if ((g.view.points || 0) < RESPEC_COST) return fail('combat-points-insufficient');
+        if ((g.view.points || 0) < activePricing.respec) return fail('combat-points-insufficient');
         generationForm.reset();
         respec = { picked: false, classRef: null }; rebuild = false; ascend = false; trait = false; draw = false; freeUpgrade = null; notice = '';
         render();
@@ -257103,7 +258219,7 @@ function createCombatDeckPanelController(doc, options = {}) {
     function ascendOpen() {
         const g = heroAction('ascendClass', 'ascend');
         if (!g.ok) return g;
-        const rule = ASCEND_TIERS[(g.view.classTier || 1) + 1];
+        const rule = activePricing.ascend[(g.view.classTier || 1) + 1];
         if (!rule) return fail('combat-ascend-max');
         if ((g.view.level || 1) < rule.level) return fail('combat-ascend-level-unreached');
         if ((g.view.points || 0) < rule.cost) return fail('combat-points-insufficient');
@@ -257134,7 +258250,7 @@ function createCombatDeckPanelController(doc, options = {}) {
         const g = heroAction('drawTrait', 'trait');
         if (!g.ok) return g;
         if (g.view.pendingTrait) return fail('combat-trait-pending');
-        if ((g.view.points || 0) < TRAIT_DRAW_COST) return fail('combat-points-insufficient');
+        if ((g.view.points || 0) < activePricing.traitDraw) return fail('combat-points-insufficient');
         generationForm.reset();
         trait = true; rebuild = false; respec = null; ascend = false; draw = false; freeUpgrade = null; notice = '';
         render();
@@ -257239,7 +258355,7 @@ function createCombatDeckPanelController(doc, options = {}) {
         if (!g.ok) return g;
         if (g.view.pendingDraw) return fail('combat-card-draw-pending');
         const level = g.view.freeDraws?.[0];
-        if (level === undefined && (g.view.points || 0) < CARD_DRAW_COST) return fail('combat-points-insufficient');
+        if (level === undefined && (g.view.points || 0) < activePricing.cardDraw) return fail('combat-points-insufficient');
         generationForm.reset();
         draw = { free: level === undefined ? null : { level } }; freeUpgrade = null; trait = false; rebuild = false; respec = null; ascend = false; notice = '';
         render();
@@ -258056,7 +259172,7 @@ const { combatReasonText } = require("src/visual/igs-ui/combat-panel-render.js")
 const { recordPageHeadHtml } = require("src/visual/igs-ui/record-page-shell.js");
 const { renderSettingsThemeSwitch } = require("src/visual/igs-ui/settings-theme.js");
 const { DECK_PAGES, DECK_PAGE_LABELS } = require("src/visual/igs-ui/combat-deck-panel-model.js");
-const { ASCEND_TIERS, CARD_DRAW_COST, REBUILD_COST, RESPEC_COST, TRAIT_DRAW_COST } = require("src/combat/points.js");
+const { resolvePointsPricing } = require("src/combat/points.js");
 const { TRAIT_LINK_LABELS } = require("src/combat/traits.js");
 // 人物状态面板的 HTML：动作走 data-deck-act / data-deck-id；只输出字段、状态、错误与操作确认。
 const REASON_TEXT = Object.freeze({
@@ -258254,10 +259370,11 @@ function cardRow(c, readonly, editable = !readonly, canForgetLearned = false, pe
 // 重新生成基础卡组：只主角、不在战斗中且注入了生成能力时给按钮，积分不足置灰；点后在原处确认或取消。
 function rebuildHtml(v, d) {
     if (v.readonly || !v.canRebuild || !d.canSell) return '';
+    const pricing = resolvePointsPricing(v.pricing);
     const busy = Boolean(v.pending) || v.generationForm?.loading === true;
     const inner = v.rebuild
-        ? btn('rebuild-confirm', v.pending === 'rebuild' ? '生成中' : `确认重新生成 · ${REBUILD_COST} 积分`, { primary: true, disabled: busy }) + btn('rebuild-cancel', '取消', { disabled: busy })
-        : btn('rebuild-open', `重新生成基础卡组（消耗${REBUILD_COST}积分）`, { disabled: busy || (d.points || 0) < REBUILD_COST });
+        ? btn('rebuild-confirm', v.pending === 'rebuild' ? '生成中' : `确认重新生成 · ${pricing.rebuild} 积分`, { primary: true, disabled: busy }) + btn('rebuild-cancel', '取消', { disabled: busy })
+        : btn('rebuild-open', `重新生成基础卡组（消耗${pricing.rebuild}积分）`, { disabled: busy || (d.points || 0) < pricing.rebuild });
     return `<p class="igs-deck-help">重新生成只更换个人牌并重组起始卡组，保留当前职业牌；个人卡池不一定全部加入起始卡组。</p>${v.rebuild ? renderCombatGenerationForm(v.generationForm, Boolean(v.pending)) : ''}<div class="igs-deck-actions">${inner}</div>`;
 }
 
@@ -258294,12 +259411,13 @@ function drawHtml(v, d) {
         return `<section class="igs-deck-reveal igs-deck-draw" data-phase="back"${v.reduced ? ' data-still' : ''}><div class="igs-deck-draw-row">${backs}</div><p class="igs-deck-reveal-state">${esc(v.pending === 'card-flip' ? '翻牌中' : '翻开一张')}</p>${skip}</section>`;
     }
     if (v.readonly || !v.canDrawCard) return '';
+    const pricing = resolvePointsPricing(v.pricing);
     const free = v.draw ? Boolean(v.draw.free) : Boolean(d.freeDraws?.length);
-    const label = free ? `免费抽卡（剩 ${d.freeDraws.length} 次）` : `抽卡（消耗${CARD_DRAW_COST}积分）`;
-    const confirm = free ? '确认免费抽卡' : `确认抽卡 · ${CARD_DRAW_COST} 积分`;
+    const label = free ? `免费抽卡（剩 ${d.freeDraws.length} 次）` : `抽卡（消耗${pricing.cardDraw}积分）`;
+    const confirm = free ? '确认免费抽卡' : `确认抽卡 · ${pricing.cardDraw} 积分`;
     const inner = v.draw
         ? btn('draw-confirm', v.pending === 'card-draw' ? '生成中' : confirm, { primary: true, disabled: busy }) + btn('draw-cancel', '取消', { disabled: busy })
-        : btn('draw-open', label, { disabled: busy || (!free && (d.points || 0) < CARD_DRAW_COST) });
+        : btn('draw-open', label, { disabled: busy || (!free && (d.points || 0) < pricing.cardDraw) });
     return `<div class="igs-deck-actions">${inner}</div>`;
 }
 
@@ -258322,19 +259440,20 @@ function freeUpgradeHtml(v, d) {
 // 升阶按钮写下一阶的等级门槛与花费，已到三阶不显示，等级或积分不足置灰，点后在原处确认或取消。
 function classActionsHtml(v, d) {
     if (v.readonly || !d.canSell || d.kind !== 'deck-character') return '';
+    const pricing = resolvePointsPricing(v.pricing);
     const busy = Boolean(v.pending) || v.generationForm?.loading === true;
-    const next = ASCEND_TIERS[(d.classTier || 1) + 1];
+    const next = pricing.ascend[(d.classTier || 1) + 1];
     if (v.respec && v.canRespec) {
         const picks = v.classes.filter((c) => c.id !== d.classRef).map((c) => btn('respec-pick', c.name, { id: c.id, pressed: v.respec.picked && v.respec.classRef === c.id, disabled: busy })).join('')
             + btn('respec-pick', '新职业', { pressed: v.respec.picked && !v.respec.classRef, disabled: busy });
-        const confirm = v.respec.picked ? btn('respec-confirm', v.pending === 'respec' ? '转职中' : `确认转职 · ${RESPEC_COST} 积分`, { primary: true, disabled: busy }) : '';
+        const confirm = v.respec.picked ? btn('respec-confirm', v.pending === 'respec' ? '转职中' : `确认转职 · ${pricing.respec} 积分`, { primary: true, disabled: busy }) : '';
         return `<p class="igs-deck-help">转职切换职业和职业被动，保留已有卡组，职业阶数重置为一阶。</p>${row('转职', picks)}${v.respec.picked && !v.respec.classRef ? renderCombatGenerationForm(v.generationForm, Boolean(v.pending)) : ''}<div class="igs-deck-actions">${confirm}${btn('respec-cancel', '取消', { disabled: busy })}</div>`;
     }
     if (v.ascend && v.canAscend && next) {
         return `${renderCombatGenerationForm(v.generationForm, Boolean(v.pending))}<div class="igs-deck-actions">${btn('ascend-confirm', v.pending === 'ascend' ? '生成中' : `确认升阶 · ${next.cost} 积分`, { primary: true, disabled: busy })}${btn('ascend-cancel', '取消', { disabled: busy })}</div>`;
     }
     const acts = [];
-    if (v.canRespec) acts.push(btn('respec-open', `转职（消耗${RESPEC_COST}积分）`, { disabled: busy || (d.points || 0) < RESPEC_COST }));
+    if (v.canRespec) acts.push(btn('respec-open', `转职（消耗${pricing.respec}积分）`, { disabled: busy || (d.points || 0) < pricing.respec }));
     if (v.canAscend && next) acts.push(btn('ascend-open', `职业升阶（需 Lv${next.level} · 消耗${next.cost}积分）`, { disabled: busy || (d.expLevel || 1) < next.level || (d.points || 0) < next.cost }));
     return acts.length ? `<div class="igs-deck-actions">${acts.join('')}</div>` : '';
 }
@@ -258440,9 +259559,10 @@ function traitsHtml(v, d) {
     if (rows.length) parts.push(section(slots ? `人物特性 · ${list.length}/${slots.slots}` : '人物特性', `<ul class="igs-deck-collection">${rows.join('')}</ul>`));
     if (fresh) parts.push(section('新特性', `<ul class="igs-deck-collection">${traitRow(fresh.rarity, initial(fresh.name), traitHead(fresh), canPick ? btn('trait-drop', '放弃', { id: fresh.traitId, disabled: busy }) : '')}</ul>`));
     if (hero && !fresh && !v.readonly && v.canDrawTrait) {
+        const pricing = resolvePointsPricing(v.pricing);
         const inner = v.trait
-            ? btn('trait-confirm', v.pending === 'trait' ? '生成中' : `确认抽取 · ${TRAIT_DRAW_COST} 积分`, { primary: true, disabled: busy }) + btn('trait-cancel', '取消', { disabled: busy })
-            : btn('trait-open', `抽人物特性（消耗${TRAIT_DRAW_COST}积分）`, { disabled: busy || (d.points || 0) < TRAIT_DRAW_COST });
+            ? btn('trait-confirm', v.pending === 'trait' ? '生成中' : `确认抽取 · ${pricing.traitDraw} 积分`, { primary: true, disabled: busy }) + btn('trait-cancel', '取消', { disabled: busy })
+            : btn('trait-open', `抽人物特性（消耗${pricing.traitDraw}积分）`, { disabled: busy || (d.points || 0) < pricing.traitDraw });
         parts.push(`<div class="igs-deck-actions">${inner}</div>`);
     }
     if (hero && d.relicInscribe?.length) parts.push(sealHtml(v, d));
@@ -262967,20 +264087,113 @@ function indexHeroInventory(view) {
             if (!it?.name) continue;
             // 同名装备穿着一件、背包还有余量时，背包里的那件可以卖。
             if (index.has(it.name)) { if (kind === 'gear' && !extra.equipped) index.get(it.name).spare = true; continue; }
-            index.set(it.name, { kind, slot: it.slot || '', rarity: it.rarity || '', gearId: kind === 'gear' ? String(it.gearId || '') : '', itemId: kind === 'keepsake' ? String(it.itemId || '') : '',
+            index.set(it.name, {
+                kind,
+                slot: it.slot || '',
+                rarity: it.rarity || '',
+                gearId: kind === 'gear' ? String(it.gearId || '') : '',
+                itemId: kind === 'keepsake' ? String(it.itemId || it.lootId || '') : '',
+                ...(it.forged === true ? { forged: true } : {}),
+                ...(it.unsellable === true ? { unsellable: true } : {}),
                 ...(kind === 'keepsake' && it.junk === true ? { junk: true } : {}),
-                ...(kind === 'gear' && it.bonus ? { bonus: it.bonus } : {}), ...(kind === 'gear' && it.passive ? { passive: it.passive } : {}), ...extra });
+                ...(kind === 'gear' && it.bonus ? { bonus: it.bonus } : {}),
+                ...(kind === 'gear' && it.passive ? { passive: it.passive } : {}),
+                ...extra,
+            });
         }
     };
     put(equippedGear(view.gear?.slots), 'gear', { equipped: true });
     put(view.gear?.bag, 'gear'); put(view.items, 'item'); put(view.collection, 'keepsake'); put(view.others, 'other');
     return index;
 }
-// 可卖出：杂物，以及背包里（未穿着或有余量）的装备；道具与没有装配定义的剧情物品不可卖。售价按稀有度与物品身份确定。
-const sellKeyOf = meta => (meta?.kind === 'keepsake' ? meta.itemId : meta?.kind === 'gear' && (!meta.equipped || meta.spare) ? meta.gearId : '');
+// 可卖出：杂物，以及背包里（未穿着或有余量）的装备；道具、永久锻造件与没有装配定义的剧情物品不可卖。售价按稀有度与物品身份确定。
+const sellKeyOf = meta => (meta?.unsellable === true || meta?.forged === true ? '' : meta?.kind === 'keepsake' ? meta.itemId : meta?.kind === 'gear' && (!meta.equipped || meta.spare) ? meta.gearId : '');
 const sellPriceOf = meta => sellPrice(meta?.rarity || 'common', sellKeyOf(meta), { junk: meta?.junk === true });
 // 不可售出标记：道具与没有装配定义的剧情物品；装备穿着时卸下即可卖，只显示「已装备」，不标不可售。
 const unsellableOf = meta => Boolean(meta) && meta.kind !== 'gear' && !sellKeyOf(meta);
+
+function buildHeroInventoryEntries(view) {
+    if (!view || view.ok !== true) return [];
+    const entries = [];
+    const seen = new Set();
+    let rowIndex = 0;
+    const pushEntry = (id, title, quantity, category, status, desc, extraCells = []) => {
+        const cleanTitle = String(title || '').trim();
+        if (!cleanTitle || seen.has(cleanTitle)) return;
+        seen.add(cleanTitle);
+        const detailCells = [
+            ...(desc ? [{ label: '说明', value: String(desc) }] : []),
+            ...extraCells,
+        ];
+        entries.push({
+            id: String(id || `hero:${rowIndex}`),
+            uid: 'igs-hero-inventory',
+            rowIndex,
+            title: cleanTitle,
+            quantity: String(quantity ?? '1'),
+            category,
+            status: status || '',
+            detailCells,
+        });
+        rowIndex += 1;
+    };
+    for (const g of equippedGear(view.gear?.slots)) {
+        if (!g) continue;
+        pushEntry(
+            `hero-eq:${g.gearId || g.name}`,
+            g.name,
+            1,
+            '装备',
+            g.forged ? '兵工厂锻造' : '已装备',
+            g.description || '',
+        );
+    }
+    for (const g of view.gear?.bag || []) {
+        if (!g) continue;
+        pushEntry(
+            `hero-bg:${g.gearId || g.name}`,
+            g.name,
+            Number.isSafeInteger(g.count) ? g.count : 1,
+            '装备',
+            g.forged ? '兵工厂锻造' : '',
+            g.description || '',
+        );
+    }
+    for (const it of view.items || []) {
+        if (!it) continue;
+        pushEntry(
+            `hero-it:${it.itemId || it.name}`,
+            it.name,
+            Number.isSafeInteger(it.count) ? it.count : 1,
+            '道具',
+            it.sourceLabel || '',
+            it.description || '',
+        );
+    }
+    for (const k of view.collection || []) {
+        if (!k) continue;
+        pushEntry(
+            `hero-ks:${k.itemId || k.lootId || k.name}`,
+            k.name,
+            Number.isSafeInteger(k.count) ? k.count : 1,
+            '杂物',
+            '',
+            k.origin || '战后缴获的旧世杂物，可回收分解换战斗积分，或前往聚落行市卖给行商换废土信用券。',
+        );
+    }
+    for (const o of view.others || []) {
+        if (!o) continue;
+        pushEntry(
+            `hero-ot:${o.itemId || o.name}`,
+            o.name,
+            Number.isSafeInteger(o.count) ? o.count : 1,
+            '其他',
+            o.status || '',
+            o.description || '',
+        );
+    }
+    return entries;
+}
 const DIARY_PREFS_KEY = 'igs_record_diary_prefs';
 const DIARY_READ_KEY = 'igs_record_diary_read';
 const DIARY_READ_LIMIT = 2000;
@@ -263249,9 +264462,27 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         return [itemGroup(item), meta?.slot && STOCK_SLOT_LABELS[meta.slot], meta?.rarity && STOCK_RARITY_LABELS[meta.rarity]].filter(Boolean).join(' · ');
     };
     const wornTag = item => heroInv && heroOf(item)?.equipped ? '<span class="igs-record-tag">已装备</span>' : '';
+    function syncHeroInventoryIntoModel() {
+        if (category !== 'inventory' || !heroInv || heroInv.ok !== true) return;
+        const needSynthetic = heroInv.zeroLayer === true || !(model?.entries?.length);
+        if (!needSynthetic) return;
+        const synth = buildHeroInventoryEntries(heroInv);
+        const tables = Array.isArray(model?.tables) && model.tables.length
+            ? model.tables
+            : [{ uid: 'igs-hero-inventory', name: '随身背包', columns: [], rows: [], diagnostics: [] }];
+        model = {
+            ...(model || {}),
+            status: 'ready',
+            tables,
+            entries: synth,
+        };
+        if (!table()) activeUid = tables[0]?.uid || '';
+        if (selectedId && !synth.some(entry => entry.id === selectedId)) selectedId = '';
+    }
     function setHeroInventory(value) {
         heroInv = value?.ok === true ? value : null;
         heroMeta = indexHeroInventory(heroInv);
+        syncHeroInventoryIntoModel();
     }
     // 战斗开启时由宿主注入主角背包投影；未注入或读取失败时退回按名称分组，不显示装备映射。
     function refreshHeroInventory() {
@@ -263539,6 +264770,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
             if (!relationshipPeople().some(person => person.id === relationshipPersonId)) relationshipPersonId = relationshipPeople()[0]?.id || '';
             selectedId = '';
         } else if (selectedId && !entries().some(entry => entry.id === selectedId)) selectedId = '';
+        if (category === 'inventory') syncHeroInventoryIntoModel();
         if (category === 'diary') syncReadKeys();
         render();
     }
@@ -263664,7 +264896,8 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         const key = sellKeyOf(meta);
         if (!key || typeof options.sellHeroItem !== 'function') return;
         const stock = meta.kind === 'keepsake' ? heroInv.collection : heroInv.gear?.bag;
-        const available = stock?.find(entry => (meta.kind === 'keepsake' ? entry.itemId : entry.gearId) === key)?.count;
+        const matched = stock?.find(entry => (meta.kind === 'keepsake' ? (entry.itemId || entry.lootId) : entry.gearId) === key);
+        const available = matched ? (Number.isSafeInteger(matched.count) ? matched.count : 1) : 0;
         if (!Number.isSafeInteger(available) || available < 1) return;
         const unitPrice = sellPriceOf(meta);
         const target = root;
@@ -263846,7 +265079,8 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         const chips = groups.length > 1 ? `<div class="igs-record-groups" role="group" aria-label="物品分类"><button type="button" class="igs-rp-chip" data-record-act="group" data-record-id="" aria-pressed="${invGroup ? 'false' : 'true'}">全部<small>${total}</small></button>${groups.map(label =>
             `<button type="button" class="igs-rp-chip" data-record-act="group" data-record-id="${escapeHtml(label)}" aria-pressed="${label === invGroup ? 'true' : 'false'}">${escapeHtml(label)}<small>${(model?.entries || []).filter(item => itemGroup(item) === label).length}</small></button>`).join('')}</div>` : '';
         const sortLabel = INVENTORY_SORTS.find(([key]) => key === invSort)?.[1] || '默认';
-        const points = heroInv && Number.isFinite(Number(heroInv.points)) ? `<span class="igs-record-points" role="status">金钱 ${escapeHtml(heroInv.points)}</span>` : '';
+        const pointsLabel = heroInv?.pointsLabel || '金钱';
+        const points = heroInv && Number.isFinite(Number(heroInv.points)) ? `<span class="igs-record-points" role="status">${escapeHtml(pointsLabel)} ${escapeHtml(heroInv.points)}</span>` : '';
         const tools = total || points ? `<div class="igs-record-inventory-tools">${chips}<div class="igs-record-inventory-actions">${points}<label class="igs-rp-search">${RECORD_ICONS.search}<input type="search" data-record-input="query" value="${escapeHtml(invQuery)}" placeholder="搜索物品" aria-label="搜索物品" autocomplete="off"></label><button type="button" class="igs-rp-chip igs-rp-chip-icon" data-record-act="sort" aria-label="排序：${sortLabel}">${RECORD_ICONS.sort}<span>${sortLabel}</span></button></div></div>` : '';
         let detail = '';
         if (chosen) {
@@ -263861,8 +265095,8 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
             const bonusText = chosenMeta?.kind === 'gear' ? gearBonusText(chosenMeta) : '';
             const passiveText = chosenMeta?.kind === 'gear' ? (chosenMeta.passive?.description || chosenMeta.passive?.name || '') : '';
             const gearCells = [...(chosenMeta?.junk === true || canRecycle ? [{ label: '品质', value: canRecycle ? `${quality} · ${sellPriceOf(chosenMeta)} 积分` : quality }] : []), ...(bonusText ? [{ label: '加成', value: bonusText }] : []), ...(passiveText ? [{ label: '被动', value: passiveText }] : [])];
-            // 战斗开启时装备不给「使用」：穿着的给「卸下」，背包里的给「装上」。
-            const wearButton = chosenMeta?.gearId && typeof options.setHeroGear === 'function'
+            // 战斗开启时装备不给「使用」：穿着的给「卸下」，背包里的给「装上」；兵工厂永久锻造件常驻生效不可卸下。
+            const wearButton = chosenMeta?.gearId && !chosenMeta.forged && typeof options.setHeroGear === 'function'
                 ? `<div class="igs-record-item-actions"><button type="button" class="igs-rp-btn" data-record-act="${chosenMeta.equipped ? 'unequip' : 'equip'}">${chosenMeta.equipped ? '卸下' : '装上'}</button></div>` : '';
             const sellButton = canRecycle
                 ? `<button type="button" class="igs-rp-btn" data-record-act="sell">回收</button>` : '';
@@ -280379,7 +281613,7 @@ const { generateWithRetry } = require("src/combat/generation-retry.js");
 const { itemIdFor, normalizeProfile, profileIdFor, validateStarterDeck } = require("src/combat/schema.js");
 const { COMBAT_RULES } = require("src/combat/rules.js");
 const { equippedGear } = require("src/combat/gear-slots.js");
-const { ASCEND_TIERS, CARD_DRAW_COST, REBUILD_COST, RESPEC_COST, TRAIT_DRAW_COST } = require("src/combat/points.js");
+const { resolvePointsPricing } = require("src/combat/points.js");
 const { ownedRelicIds, planCardDraw } = require("src/combat/rewards.js");
 const { planTraitRelic } = require("src/combat/relics/draw.js");
 const { fixedCard } = require("src/combat/fixed-cards/index.js");
@@ -280499,6 +281733,7 @@ function createCombatServices(options = {}) {
     const getSourceFilter = () => (typeof options.getSourceFilter === 'function' ? options.getSourceFilter() : undefined);
     const latestFloorHasVisibleIgsTag = () => hasVisibleIgsTagOnLatestFloor(getChat(), getSourceFilter());
     const getLlm = () => normalizeAutoIllustrationSettings(typeof options.getAutoIllustration === 'function' ? options.getAutoIllustration() : {}).llm;
+    const activePricing = resolvePointsPricing(options.pricing || null);
     const readLore = typeof options.readLore === 'function' ? options.readLore : undefined;
     const materialContext = createCombatMaterialContext({ read: options.readGenerationMaterials, getChatId, getUserName });
     const readStoryContext = typeof options.readStoryContext === 'function' ? options.readStoryContext : undefined;
@@ -280795,6 +282030,7 @@ function createCombatServices(options = {}) {
                 attributeStore: shared?.attributeStore,
                 sharedPoints,
                 zeroLayer: Boolean(shared?.zeroLayer),
+                ...(options.pricing ? { pricing: options.pricing } : {}),
                 difficulty: () => settings().difficulty, inventory,
                 spendingGate: () => points().spendingGate(),
                 // 旧 bars.money 是只读积分份额，剧情货币不进入此处。
@@ -281982,7 +283218,7 @@ function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (!context.ok) return context;
         const { ledgerImpl, state, hero } = context;
-        if ((hero.points || 0) < REBUILD_COST) return { ok: false, reason: 'combat-points-insufficient' };
+        if ((hero.points || 0) < activePricing.rebuild) return { ok: false, reason: 'combat-points-insufficient' };
         const llm = resolveCombatLlm(getLlm());
         if (!llm.ok) return llmFailure(llm);
         const material = await materialContext.load({ name: hero.name, generationHint, materialSelection, materialChatId, signal });
@@ -282039,7 +283275,7 @@ function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         const written = await ledgerImpl.rebuildDeck(hero.id, rebuilt, { signal, shouldStart: alive });
         if (!alive()) return { ok: false, reason: 'request-stale' };
-        return written?.ok !== true ? { ok: false, reason: written?.reason || 'combat-ledger-insert-failed' } : { ok: true, id: hero.id, cost: REBUILD_COST };
+        return written?.ok !== true ? { ok: false, reason: written?.reason || 'combat-ledger-insert-failed' } : { ok: true, id: hero.id, cost: activePricing.rebuild };
     }
 
     const respecClass = (args = {}) => runGeneration('respec', args, runRespecClass);
@@ -282049,13 +283285,13 @@ function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (!context.ok) return context;
         const { ledgerImpl, state, hero } = context;
-        if ((hero.points || 0) < RESPEC_COST) return { ok: false, reason: 'combat-points-insufficient' };
+        if ((hero.points || 0) < activePricing.respec) return { ok: false, reason: 'combat-points-insufficient' };
         if (classRef) {
             if (!state.classes.has(classRef)) return { ok: false, reason: 'combat-class-missing' };
             if (classRef === hero.classRef) return { ok: false, reason: 'combat-respec-same-class' };
             const switched = await ledgerImpl.respecClass(hero.id, classRef, { signal, shouldStart: alive });
             if (!alive()) return { ok: false, reason: 'request-stale' };
-            return switched?.ok !== true ? { ok: false, reason: switched?.reason || 'combat-ledger-insert-failed' } : { ok: true, id: hero.id, classRef, cost: RESPEC_COST };
+            return switched?.ok !== true ? { ok: false, reason: switched?.reason || 'combat-ledger-insert-failed' } : { ok: true, id: hero.id, classRef, cost: activePricing.respec };
         }
         const llm = resolveCombatLlm(getLlm());
         if (!llm.ok) return llmFailure(llm);
@@ -282075,7 +283311,7 @@ function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         return switched?.ok !== true
             ? { ok: false, reason: switched?.reason || 'combat-ledger-insert-failed', classRef: profile.id }
-            : { ok: true, id: hero.id, classRef: profile.id, cost: RESPEC_COST, created: true };
+            : { ok: true, id: hero.id, classRef: profile.id, cost: activePricing.respec, created: true };
     }
 
     const ascendClass = (args = {}) => runGeneration('ascend', args, runAscendClass);
@@ -282086,7 +283322,7 @@ function createCombatServices(options = {}) {
         if (!context.ok) return context;
         const { ledgerImpl, state, hero } = context;
         const tier = (hero.classTier || 1) + 1;
-        const tierRule = ASCEND_TIERS[tier];
+        const tierRule = activePricing.ascend[tier];
         if (!tierRule) return { ok: false, reason: 'combat-ascend-max' };
         if ((hero.level || 1) < tierRule.level) return { ok: false, reason: 'combat-ascend-level-unreached' };
         if ((hero.points || 0) < tierRule.cost) return { ok: false, reason: 'combat-points-insufficient' };
@@ -282125,7 +283361,7 @@ function createCombatServices(options = {}) {
         const { ledgerImpl, state, hero } = context;
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (hero.pendingTrait) return { ok: false, reason: 'combat-trait-pending' };
-        if ((hero.points || 0) < TRAIT_DRAW_COST) return { ok: false, reason: 'combat-points-insufficient' };
+        if ((hero.points || 0) < activePricing.traitDraw) return { ok: false, reason: 'combat-points-insufficient' };
         const llm = resolveCombatLlm(getLlm());
         if (!llm.ok) return llmFailure(llm);
         const savedSeed = await traitSeeds.ensure({ signal });
@@ -282154,7 +283390,7 @@ function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (written?.ok !== true) return { ok: false, reason: written?.reason || 'combat-ledger-insert-failed' };
         const pending = trait.kind ? !traitFits(hero, trait.kind) : (hero.traits || []).length >= TRAIT_BASE_SLOTS;
-        return { ok: true, id: hero.id, trait, pending, cost: TRAIT_DRAW_COST };
+        return { ok: true, id: hero.id, trait, pending, cost: activePricing.traitDraw };
     }
 
     async function pickTrait({ drop } = {}) {
@@ -282208,7 +283444,7 @@ function createCombatServices(options = {}) {
             return { ok: false, reason: 'combat-card-draw-free-unavailable' };
         }
         const freeDraw = free === undefined ? null : { level: free.level };
-        if (!freeDraw && (hero.points || 0) < CARD_DRAW_COST) return { ok: false, reason: 'combat-points-insufficient' };
+        if (!freeDraw && (hero.points || 0) < activePricing.cardDraw) return { ok: false, reason: 'combat-points-insufficient' };
         const plan = planCardDraw(hero);
         if (!plan) return { ok: false, reason: 'combat-card-draw-pool-empty' };
         const llm = resolveCombatLlm(getLlm());
@@ -282227,7 +283463,7 @@ function createCombatServices(options = {}) {
         const written = await ledgerImpl.drawCard(hero.id, { drawId: plan.drawId, choices, ...(freeDraw ? { free: freeDraw } : {}) }, { signal, shouldStart: alive });
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (written?.ok !== true) return { ok: false, reason: written?.reason || 'combat-ledger-insert-failed' };
-        return { ok: true, id: hero.id, drawId: plan.drawId, choices, cost: freeDraw ? 0 : CARD_DRAW_COST };
+        return { ok: true, id: hero.id, drawId: plan.drawId, choices, cost: freeDraw ? 0 : activePricing.cardDraw };
     }
 
     async function upgradeCard({ level, copyId } = {}) {
