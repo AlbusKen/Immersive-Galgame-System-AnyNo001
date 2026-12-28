@@ -6154,6 +6154,8 @@ ${row.key}`;
             // 背包「使用」（P7c）：有装配定义的回复道具走场外使用；返回 draft 时照旧填草稿。
             useInventoryItem: typeof options.useCombatInventoryItem === 'function' ? (name) => options.useCombatInventoryItem(name) : null,
             // 背包分组、已装备标记与装备映射（P7e）：战斗开启时读主角背包投影；装上 / 卸下走现有换装服务。
+            // 零层生存模式下背包严格以零层主角背包投影为准，不混入数据库中的基地物资/仓库表。
+            zeroLayerInventory: zeroLayerMode,
             getHeroInventory: typeof options.getCombatHeroInventory === 'function' ? () => options.getCombatHeroInventory() : null,
             setHeroGear: typeof options.setCombatHeroGear === 'function' ? (gearId, equip, slotIndex) => options.setCombatHeroGear(gearId, equip, slotIndex) : null,
             // 背包卖出（v0.39.2）：人物状态面板的背包页已取消，主角装备与杂物统一在这里卖出。

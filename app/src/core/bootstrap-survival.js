@@ -162,9 +162,10 @@ export const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze([
     'origin',
     'stress',
     'money',
+    'points',
 ]);
-const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money']));
-const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^压力$/;
+const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money', 'points']));
+const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^(?:压力|积分)$/;
 // 生存版 768×960 半身立绘默认缩放（中位黄金比例 88%，高马尾顶部留白约 13%，普通发型头顶留白约 18%）
 export const SURVIVAL_DEFAULT_SPRITE_SCALE = 88;
 
@@ -1594,7 +1595,6 @@ export function bootstrapIGS(options = {}) {
             try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
         },
     });
-    let cachedHeroPoints = null;
 
     async function resolveSurvivalHeroLedger() {
         const ledgerImpl = combatServices?.getLedger?.();
@@ -1624,9 +1624,6 @@ export function bootstrapIGS(options = {}) {
             } catch { /* ignore */ }
         }
         const inv = buildSurvivalHeroInventoryView(ctx.hero, preview);
-        if (inv && Number.isFinite(Number(inv.points))) {
-            cachedHeroPoints = inv.points;
-        }
         return inv;
     }
 
@@ -3370,8 +3367,6 @@ export function bootstrapIGS(options = {}) {
         survivalBgCache,
         resolveActiveEventStageOverlay: resolveActiveEventStageOverlayFromRunner,
         onOpenCampMain: (opts = {}) => campPanel.open({ primaryMode: true, ...opts }),
-        onOpenHeroBag: () => openSurvivalHeroPanel('inventory'),
-        getHeroPoints: () => cachedHeroPoints,
         onEnterFullscreen: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable('web', { skipTitle: true })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
