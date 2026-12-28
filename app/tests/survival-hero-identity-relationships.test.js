@@ -8,6 +8,9 @@ import { createRecordPanelController } from '../src/visual/igs-ui/record-panel.j
 import { createMemoryStorage } from '../src/storage/preset-store.js';
 import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { isPromptExampleGhostSurvivor } from '../src/survival/survivor-engine.js';
+import { WASTELAND_VISITOR_POOL } from '../src/survival/expedition-planner.js';
 
 function createFakeStatsTables() {
     const rows = [];
@@ -345,4 +348,127 @@ test('原版非生存 IGS 回归保护：未注入生存主角时仍以酒馆 na
     const text = doc.querySelector('.igs-record-relationship-detail')?.textContent || '';
     assert.match(text, /陈默/, '原版 IGS 人际关系页应正常显示酒馆 user 陈默');
     assert.match(text, /三十岁短发男性/, '原版 IGS 主角简介应仍读取 persona_description');
+});
+
+test('T23: 彻底拦截世界书示例脏同伴「陈默|流浪机械师|眉骨带旧疤」，保留真实同伴且修复访客池撞名', async (t) => {
+    // 1. 单点判定：命中世界书示例指纹与纯占位名，不误伤普通真实同伴
+    assert.equal(isPromptExampleGhostSurvivor({ name: '陈默', roleTitle: '流浪机械师', appearance: '三十岁短发男性，深色工装夹克，眉骨带旧疤' }), true);
+    assert.equal(isPromptExampleGhostSurvivor({ name: '陈默', role: '路人', appearance: '眉骨带旧疤，背着旧工具袋' }), true);
+    assert.equal(isPromptExampleGhostSurvivor({ name: '陈默', roleTitle: '流浪机械师', appearance: '' }), true);
+    assert.equal(isPromptExampleGhostSurvivor({ name: '姓名', roleTitle: '拾荒者' }), true);
+    assert.equal(isPromptExampleGhostSurvivor({ name: '角色全名', roleTitle: '医护' }), true);
+    assert.equal(isPromptExampleGhostSurvivor({ name: '陶青山', roleTitle: '机械师', appearance: '五十岁灰发机修技师，戴着护目镜' }), false);
+
+    // 2. 访客池 w_chenmo 保留 id 兼容旧存档，显示名改为「周诚」避免撞车
+    const renamedVisitor = WASTELAND_VISITOR_POOL.find((v) => v.id === 'w_chenmo');
+    assert.ok(renamedVisitor, 'WASTELAND_VISITOR_POOL 必须保留 w_chenmo ID 兼容旧存档');
+    assert.equal(renamedVisitor.name, '周诚');
+    assert.equal(WASTELAND_VISITOR_POOL.some((v) => v.name === '陈默'), false);
+
+    // 3. 模拟已污染旧存档：正文含世界书示例 [surv:companion|陈默|流浪机械师|三十岁短发男性，深色工装夹克，眉骨带旧疤]
+    //    + 历史 companion-join op + 重要角色表残留脏行，且酒馆 userName 不是「陈默」（设为「旅人」）
+    const cfg = buildSampleSurvivalConfig();
+    const startInput = formatTurnBlock({
+        batchId: 'b-ghost-chenmo-1',
+        ops: [
+            {
+                v: 1,
+                op: 'start',
+                seed: 'seed-ghost-chenmo',
+                scenario: 'open_wasteland',
+                difficulty: 'standard',
+                prologue: true,
+                protagonist: {
+                    name: '林野',
+                    occupation: '退役工兵',
+                    appearance: '黑发高马尾女性',
+                },
+            },
+            {
+                v: 1,
+                op: 'companion-join',
+                id: 'comp_ghost_chenmo',
+                name: '陈默',
+                role: '流浪机械师',
+                appearance: '三十岁短发男性，深色工装夹克，眉骨带旧疤',
+            },
+        ],
+    }).block;
+
+    const pollutedTurns = [
+        {
+            turnId: 't-1',
+            parentTurnId: null,
+            ordinal: 1,
+            input: startInput,
+            body: [
+                '[igs-scene:旧国道废墟|清晨|灰烬阴天]',
+                '[igs-char:林野|冷静|先检查四周。]',
+                '[surv:companion|陈默|流浪机械师|三十岁短发男性，深色工装夹克，眉骨带旧疤]',
+                '[surv:companion|林野|退役工兵|与主角同名标签应拦截]',
+                '[surv:companion|陶青山|机械师|五十岁灰发机修技师，戴着护目镜]',
+            ].join('\n'),
+        },
+    ];
+
+    const replayed = replayJournal(pollutedTurns, cfg, { sessionId: 'sess-ghost-chenmo' });
+    const survivorNames = Object.values(replayed.survivors.byId).map((s) => s.name);
+    assert.equal(survivorNames.includes('陈默'), false, `重放绝不可写入世界书示例脏同伴「陈默」，实际: ${survivorNames.join(', ')}`);
+    assert.ok(survivorNames.includes('林野'), '正牌主角林野必须存在');
+    assert.ok(survivorNames.includes('陶青山'), '真实同伴陶青山必须保留');
+    assert.equal(replayed.chronicles.some((c) => c.title.includes('陈默')), false, '编年史不得记录被拦截的脏同伴陈默');
+
+    // 4. 完整 survival bootstrap + 重要角色表也含脏行（首行即为陈默）-> 刷新打开人际关系页彻底消失，且默认中心落在正牌主角「林野」
+    const dom = new JSDOM('<div id="chat"></div>', { url: 'http://127.0.0.1:8000/' });
+    const win = dom.window;
+    const pollutedTable = {
+        sheet_people: {
+            uid: 'sheet_people',
+            name: '重要角色表',
+            content: [
+                [null, '编号', '姓名', '身份', '外貌特征', '人际关系'],
+                ['0', 'comp_ghost', '陈默', '流浪机械师', '三十岁短发男性，深色工装夹克，眉骨带旧疤', '林野:同行'],
+                ['1', 'comp_tao', '陶青山', '机械师', '五十岁灰发机修技师，戴着护目镜', '林野:同伴'],
+            ],
+        },
+    };
+    win.AutoCardUpdaterAPI = createFakeZeroLayerApi(pollutedTurns, pollutedTable);
+    win.SillyTavern = {
+        getContext: () => ({
+            chatId: 'chat-ghost-chenmo',
+            name1: '旅人',
+            name2: '末日求生',
+            chat: [],
+            eventSource: { on() {}, off() {}, removeListener() {} },
+            event_types: {},
+        }),
+    };
+    const igs = bootstrapSurvivalIGS({
+        global: win,
+        startupDelayMs: 0,
+        indexedDB: null,
+        autoEnterSurvivalUi: false,
+        autoAttachMagicWand: false,
+        survivalConfig: cfg,
+    });
+    t.after(async () => {
+        await igs.shutdown();
+        win.close();
+    });
+
+    await igs.replayCampWithDrafts({ force: true });
+    const opened = await igs.openViewerFromMessage(1, 'pc', { skipTitle: true });
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    const doc = win.document;
+    doc.querySelector('[data-act="relationships"]').click();
+
+    const names = Array.from(doc.querySelectorAll('.igs-record-people-list [data-record-act="person"]'))
+        .map((btn) => (btn.querySelector('strong')?.textContent || btn.textContent).trim());
+    assert.equal(names.includes('陈默'), false, `人际关系人物索引绝不可出现脏同伴「陈默」，实际: ${names.join(', ')}`);
+    assert.ok(names.includes('林野'));
+    assert.ok(names.includes('陶青山'));
+    const centerName = doc.querySelector('.igs-record-relationship-node.is-current .igs-record-node-name')?.textContent?.trim();
+    assert.equal(centerName, '林野', '打开人际关系页默认关系图中心必须优先定位到正牌主角林野');
+    const detailHeading = doc.querySelector('.igs-record-relationship-detail h2')?.textContent?.trim();
+    assert.equal(detailHeading, '林野', '右侧详情默认应展示正牌主角林野');
 });

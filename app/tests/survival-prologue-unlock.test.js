@@ -276,7 +276,7 @@ test('solo prologue: spawns ONLY lead (1 person), requires BOTH companion and ba
         parentTurnId: 't-2',
         ordinal: 3,
         input: '救下废墟中的拾荒机械师并邀其同行',
-        body: '陈默点头同意和你一起立足。\n[surv:companion|陈默|流浪机械师|三十岁短发男性，深色工装夹克]',
+        body: '顾明点头同意和你一起立足。\n[surv:companion|顾明|机械师|三十岁短发男性，深色工装夹克]',
     };
     const s3 = replayJournal([t1, t2, t3], cfg, { sessionId: 'solo-test' });
     const u3 = getCampUnlockStatus(s3);
@@ -287,10 +287,10 @@ test('solo prologue: spawns ONLY lead (1 person), requires BOTH companion and ba
     assert.equal(s3.camp.established, true);
     assert.equal(s3.camp.memberCount, 2);
 
-    const chenmo = Object.values(s3.survivors.byId).find((s) => s.name === '陈默');
-    assert.ok(chenmo && chenmo.status === 'member', 'companion should be a camp member');
-    assert.ok(chenmo.recipe && chenmo.recipe.kitId === 'wasteland-v1', 'companion gets auto-derived sprite recipe');
-    assert.ok(s3.chronicles.some((c) => c.title.includes('陈默')), 'companion join recorded in chronicles');
+    const guming = Object.values(s3.survivors.byId).find((s) => s.name === '顾明');
+    assert.ok(guming && guming.status === 'member', 'companion should be a camp member');
+    assert.ok(guming.recipe && guming.recipe.kitId === 'wasteland-v1', 'companion gets auto-derived sprite recipe');
+    assert.ok(s3.chronicles.some((c) => c.title.includes('顾明')), 'companion join recorded in chronicles');
 
     // Verify display text strips [surv:companion|...] cleanly
     const stripped = stripThinkBlocksForReader(t3.body);

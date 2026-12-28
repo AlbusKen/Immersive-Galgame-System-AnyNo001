@@ -35,8 +35,7 @@ const REMOVED_BUTTON_RE = new RegExp(
 
 const SURVIVAL_CHROME_HIDE_CSS = [
     '#igs-hud-record-menu [data-act="map"],',
-    '#igs-hud-record-menu [data-act="origin"],',
-    '#igs-hud-record-menu [data-act="inventory"] { display: none !important; }',
+    '#igs-hud-record-menu [data-act="origin"] { display: none !important; }',
 ].join('');
 
 const FILTERED_READER_HTML = baseGetOriginalReaderHtml().replace(REMOVED_BUTTON_RE, '');

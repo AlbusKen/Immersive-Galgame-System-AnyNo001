@@ -53,7 +53,7 @@ import { getVehicleExpeditionBonuses } from '../survival/outpost-vehicle-engine.
 import { computeKeepsakeScripPrice } from '../survival/faction-diplomacy-engine.js';
 import { buildSurvivalHeroInventoryView } from '../survival/survival-combat-rewards.js';
 import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
-import { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
+import { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, isPromptExampleGhostSurvivor, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
@@ -3807,7 +3807,7 @@ export function bootstrapIGS(options = {}) {
         const leadName = String(byId?.lead?.name || '').trim();
         const stName = String(resolveTavernContext()?.name1 || '').trim();
         if (!leadName || !stName || stName === leadName || clean !== stName) return false;
-        return !Object.values(byId).some((s) => s && s.id !== 'lead' && String(s.name || '').trim() === stName);
+        return !Object.values(byId).some((s) => s && s.id !== 'lead' && !isPromptExampleGhostSurvivor(s) && String(s.name || '').trim() === stName);
     };
     const resolveSurvivalCombatUserName = resolveSurvivalHeroName;
 
@@ -3925,7 +3925,7 @@ export function bootstrapIGS(options = {}) {
         statsFavorOverview: () => {
             const overview = app.statsRuntime && typeof app.statsRuntime.favorOverview === 'function' ? app.statsRuntime.favorOverview() : null;
             if (!overview || !Array.isArray(overview.people)) return overview;
-            const filtered = overview.people.filter((p) => !isGhostTavernUserName(p?.name));
+            const filtered = overview.people.filter((p) => !isGhostTavernUserName(p?.name) && !isPromptExampleGhostSurvivor(p));
             return filtered.length === overview.people.length ? overview : { ...overview, people: filtered };
         },
         statsProtagonistLookup: () => (app.statsRuntime && typeof app.statsRuntime.protagonistLookup === 'function' ? app.statsRuntime.protagonistLookup() : null),
@@ -4190,13 +4190,14 @@ export function bootstrapIGS(options = {}) {
                 status: 'wild',
             }, { seed });
         },
+        isSurvivalGhostPerson: (person) => isPromptExampleGhostSurvivor(person),
         getSurvivalPeople: () => {
             const preview = readCachedSurvivalPreview();
             const byId = readSurvivors();
             if (!byId || typeof byId !== 'object') return [];
             const seed = preview?.startConfig?.seed || 'default';
             const list = Object.values(byId)
-                .filter((s) => s && (s.name || s.id))
+                .filter((s) => s && (s.name || s.id) && (s.id === 'lead' || !isPromptExampleGhostSurvivor(s)))
                 .map((s) => buildSurvivorRelationshipProfile(s, { seed }))
                 .filter(Boolean);
             list.sort((a, b) => Number(b.isLead) - Number(a.isLead));
@@ -5166,18 +5167,23 @@ export function bootstrapIGS(options = {}) {
                 ? SURVIVAL_STAGE_PROMPT_RULE
                 : normalizedRule,
         };
-        const prevHiddenEntries = Array.isArray(baseReaderSettings?.statusHud?.hiddenEntries)
-            ? baseReaderSettings.statusHud.hiddenEntries : [];
-        const mergedHiddenEntries = Array.from(new Set([...prevHiddenEntries, ...SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES]));
+        const baseStatusHud = baseReaderSettings.statusHud && typeof baseReaderSettings.statusHud === 'object'
+            ? baseReaderSettings.statusHud
+            : {};
+        const prevHiddenEntries = Array.isArray(baseStatusHud.hiddenEntries)
+            ? baseStatusHud.hiddenEntries : [];
+        // 治愈历史版本生存版持久化进 localStorage 的 'inventory' 强制隐藏残留：
+        // 除非用户在生存版设置页显式手动隐藏过（_survivalInventoryHiddenManual === true），否则自动剔除 'inventory' 恢复可见。
+        const cleanedPrevHiddenEntries = baseStatusHud._survivalInventoryHiddenManual === true
+            ? prevHiddenEntries
+            : prevHiddenEntries.filter((entry) => entry !== 'inventory');
+        const mergedHiddenEntries = Array.from(new Set([...cleanedPrevHiddenEntries, ...SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES]));
         const prevHiddenBtns = Array.isArray(baseReaderSettings?.hiddenBtns)
             ? baseReaderSettings.hiddenBtns : [];
         const illustrationOn = Boolean(bridge?.autoIllustration?.enabled === true || bridge?.autoIllustration?.cgEnabled === true);
         const mergedHiddenBtns = illustrationOn
             ? prevHiddenBtns
             : Array.from(new Set([...prevHiddenBtns, ...SURVIVAL_DEFAULT_HIDDEN_TOOLBAR_BTNS]));
-        const baseStatusHud = baseReaderSettings.statusHud && typeof baseReaderSettings.statusHud === 'object'
-            ? baseReaderSettings.statusHud
-            : {};
         const survivalHudExplicitOff = baseStatusHud._survivalManual === true && baseStatusHud.enabled === false;
         const survivalLocExplicitOff = baseStatusHud._survivalManual === true && baseStatusHud.showLocation === false;
         const baseCombatExpansion = baseReaderSettings.combatExpansion && typeof baseReaderSettings.combatExpansion === 'object'
@@ -5277,9 +5283,16 @@ export function bootstrapIGS(options = {}) {
         if (payload.readerSettings && typeof payload.readerSettings === 'object') {
             readerSettingsByMode.default = cloneData(payload.readerSettings);
             if (payload.readerSettings.statusHud && typeof payload.readerSettings.statusHud === 'object') {
+                const nextHiddenEntries = Array.isArray(payload.readerSettings.statusHud.hiddenEntries)
+                    ? payload.readerSettings.statusHud.hiddenEntries
+                    : null;
+                const invHiddenManual = nextHiddenEntries
+                    ? nextHiddenEntries.includes('inventory')
+                    : (prevReaderSettings?.statusHud?._survivalInventoryHiddenManual === true);
                 readerSettingsByMode.default.statusHud = {
                     ...readerSettingsByMode.default.statusHud,
                     _survivalManual: true,
+                    _survivalInventoryHiddenManual: invHiddenManual,
                 };
             }
             if (payload.readerSettings.combatExpansion && typeof payload.readerSettings.combatExpansion === 'object') {

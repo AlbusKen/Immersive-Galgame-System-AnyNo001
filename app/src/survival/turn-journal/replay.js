@@ -49,6 +49,7 @@ import {
     createInitialSurvivorsState,
     ensureSurvivorRecord,
     evaluatePersonalQuests,
+    isPromptExampleGhostSurvivor,
     resolveCampResourceId,
 } from '../survivor-engine.js';
 import {
@@ -328,7 +329,7 @@ function hydrateStarterSurvivors(state, config, op) {
         ? config.starterMembers
         : ((state.camp?.memberCount || 1) >= 2 ? DEFAULT_STARTER_COMPANIONS : []);
     for (const comp of companions) {
-        if (!comp?.id || comp.id === 'lead') continue;
+        if (!comp?.id || comp.id === 'lead' || isPromptExampleGhostSurvivor(comp)) continue;
         const rec = ensureSurvivorRecord(state, comp.id, {
             name: comp.name || comp.id,
             status: 'member',
@@ -353,7 +354,7 @@ function hydrateStarterSurvivors(state, config, op) {
             ? config.starterVisitors
             : DEFAULT_STARTER_VISITORS;
         for (const vis of visitors) {
-            if (!vis?.id || state.survivors?.byId?.[vis.id]) continue;
+            if (!vis?.id || state.survivors?.byId?.[vis.id] || isPromptExampleGhostSurvivor(vis)) continue;
             const rec = ensureSurvivorRecord(state, vis.id, {
                 name: vis.name || vis.id,
                 status: 'wild',
@@ -1258,10 +1259,22 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.survivors.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'companion-join') {
+            if (isPromptExampleGhostSurvivor(op)) {
+                return { ok: true, skipped: 'prompt-example-ghost' };
+            }
+            return { ok: true };
+        }
         if (op.op === 'survivor-meet') {
+            if (isPromptExampleGhostSurvivor(op)) {
+                return { ok: true, skipped: 'prompt-example-ghost' };
+            }
             return applySurvivorMeet(state, config, op, ctx);
         }
         if (op.op === 'recruit') {
+            if (isPromptExampleGhostSurvivor(op)) {
+                return { ok: true, skipped: 'prompt-example-ghost' };
+            }
             const res = applySurvivorRecruit(state, config, op, ctx);
             if (res.ok) {
                 const pendingEst = tryCompletePendingCampEstablishment(state, config);

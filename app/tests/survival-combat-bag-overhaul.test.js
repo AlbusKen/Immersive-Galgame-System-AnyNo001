@@ -54,9 +54,15 @@ import { createRecordPanelController } from '../src/visual/igs-ui/record-panel.j
 import { CAMP_RESOURCE_LABELS, createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { createSurvivalIgsHud } from '../src/visual/survival/survival-igs-hud.js';
 import {
+    bootstrapSurvivalIGS,
     filterSurvivalStatusHudMetrics,
     SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES,
 } from '../src/core/bootstrap-survival.js';
+import { createIgsReaderHost } from '../src/visual/igs-ui/reader-host.js';
+import {
+    ORIGINAL_READER_TOOLBAR_BUTTONS as SURVIVAL_TOOLBAR_BUTTONS,
+    getOriginalReaderStyleText as getSurvivalReaderStyleText,
+} from '../src/survival/original-reader-source-survival.js';
 
 function buildSeededSource(turns) {
     const snap = {
@@ -747,4 +753,139 @@ test('T20: HUD toolbar omits bag/points button, camp bar uses plain text, and ze
     const vanillaText = doc.getElementById('igs-record-panel').textContent;
     assert.match(vanillaText, /校园学生证/);
     vanillaPanel.close();
+});
+
+test('T23: heals legacy localStorage hidden inventory, restores native monochrome SVG inventory button in toolbar, and preserves vanilla IGS', async (t) => {
+    // 1. 生存版外壳样式不再强制隐藏 #igs-hud-record-menu [data-act="inventory"]，工具栏按钮保留 inventory 且紧邻 combat-status
+    const survStyle = getSurvivalReaderStyleText();
+    assert.equal(survStyle.includes('#igs-hud-record-menu [data-act="inventory"]'), false, 'survival CSS must not hide HUD inventory entry');
+    const ids = SURVIVAL_TOOLBAR_BUTTONS.map((b) => b.id);
+    const combatIdx = ids.indexOf('combat-status');
+    const invIdx = ids.indexOf('inventory');
+    assert.ok(combatIdx >= 0 && invIdx === combatIdx + 1, `inventory toolbar button must sit immediately after combat-status (ids=${ids.join(',')})`);
+
+    // 2. 模拟老用户 localStorage 残留 statusHud.hiddenEntries: ['inventory', 'map']
+    const dom = new JSDOM('<div id="chat"></div>', { url: 'http://127.0.0.1:8000/' });
+    const win = dom.window;
+    win.localStorage.setItem('igs_reader_settings', JSON.stringify({
+        statusHud: {
+            enabled: true,
+            hiddenEntries: ['inventory', 'map'],
+            _survivalManual: true,
+        },
+    }));
+
+    const cfg = buildSampleSurvivalConfig();
+    const startTurn = makeStartTurn();
+    const turns = [startTurn];
+    const buildSnapshot = () => ({
+        protocolVersion: 1,
+        sessionId: 'sess-t23-bag',
+        branchId: 'main',
+        carrierRef: { carrierId: 'c0', swipeId: 0 },
+        headTurnId: startTurn.turnId,
+        revision: 1,
+        status: 'published',
+        currentBody: startTurn.body,
+        currentPublicState: { availability: 'unavailable', value: null },
+        snapshotToken: 'tok-t23-bag-1',
+    });
+    win.AutoCardUpdaterAPI = {
+        exportTableAsJson: () => ({}),
+        zeroLayer: {
+            async getSnapshot() { return { ok: true, value: buildSnapshot() }; },
+            async readHistory() { return { ok: true, value: { items: turns.slice(), hasMore: false, nextCursor: null } }; },
+            subscribe(listener) {
+                if (typeof listener === 'function') listener({ kind: 'snapshot', snapshot: buildSnapshot() });
+                return () => {};
+            },
+        },
+    };
+    win.SillyTavern = {
+        getContext: () => ({
+            chatId: 'chat-t23-bag',
+            name1: '旅人',
+            name2: '末日求生',
+            chat: [],
+            eventSource: { on() {}, off() {}, removeListener() {} },
+            event_types: {},
+        }),
+    };
+
+    const igs = bootstrapSurvivalIGS({
+        global: win,
+        startupDelayMs: 0,
+        indexedDB: null,
+        autoEnterSurvivalUi: false,
+        autoAttachMagicWand: false,
+        survivalConfig: cfg,
+    });
+    t.after(async () => {
+        await igs.shutdown();
+        win.close();
+    });
+
+    await igs.replayCampWithDrafts({ force: true });
+    const opened = await igs.openViewerFromMessage(1, 'pc', { skipTitle: true });
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+
+    const doc = win.document;
+    // 老用户残留的 'inventory' 隐藏已被自动剔除；'map' 与 'points' 仍受强隐藏保护
+    const hudMenuInv = doc.querySelector('#igs-hud-record-menu [data-act="inventory"]');
+    assert.ok(hudMenuInv, 'HUD record menu must restore inventory entry for legacy localStorage users');
+    assert.equal(hudMenuInv.getAttribute('title'), '背包');
+    assert.equal(hudMenuInv.getAttribute('aria-label'), '背包');
+    assert.equal(doc.querySelector('#igs-hud-record-menu [data-act="map"]'), null, 'map must remain hidden');
+
+    // 原生工具栏紧邻 combat-status 渲染单色线性 SVG 背包按钮（零 emoji、零外露积分）
+    const toolbarInvBtn = doc.querySelector('#igs-ctrl-bar #igs-btn-inventory');
+    const toolbarCombatBtn = doc.querySelector('#igs-ctrl-bar #igs-btn-combat-status');
+    assert.ok(toolbarInvBtn, 'native toolbar must render #igs-btn-inventory');
+    assert.ok(toolbarCombatBtn, 'native toolbar must render #igs-btn-combat-status');
+    assert.equal(toolbarInvBtn.getAttribute('data-act'), 'inventory');
+    assert.equal(toolbarInvBtn.classList.contains('igs-icon-btn'), true);
+    assert.notEqual(toolbarInvBtn.style.display, 'none', 'toolbar inventory button must be visible in survival mode');
+    assert.equal(toolbarCombatBtn.nextElementSibling, toolbarInvBtn, '#igs-btn-inventory must sit immediately after #igs-btn-combat-status');
+    assert.ok(toolbarInvBtn.querySelector('svg[stroke="currentColor"]'), 'toolbar inventory button must use monochrome linear SVG');
+    assert.equal(toolbarInvBtn.textContent.includes('🎒'), false);
+    assert.doesNotMatch(toolbarInvBtn.textContent, /\d+\s*分/);
+
+    // 展开工具栏（此时 toolbarCollapsed === false）并点击原生工具栏背包按钮 -> 直接打开主角背包面板（不受 HUD 折叠态限制）
+    doc.querySelector('#igs-ctrl-bar [data-act="toggle-bar"]').click();
+    toolbarInvBtn.click();
+    await new Promise((resolve) => setImmediate(resolve));
+    const recordPanel = doc.getElementById('igs-record-panel');
+    assert.ok(recordPanel, 'clicking native toolbar inventory button must open record panel directly');
+    assert.equal(recordPanel.getAttribute('data-record-category'), 'inventory');
+
+    // 3. 原版非生存 IGS（未传 zeroLayerMode）：默认隐藏工具栏 #igs-btn-inventory，资料菜单保持「物品」
+    const vanillaDom = new JSDOM('<div id="chat"></div>', { url: 'http://127.0.0.1:8000/' });
+    const vanillaWin = vanillaDom.window;
+    const vanillaHost = createIgsReaderHost({
+        global: vanillaWin,
+        getSettingsSnapshot: () => ({
+            bridge: {},
+            readerMode: 'pc',
+            readerSettings: {
+                statusHud: { enabled: true, hiddenEntries: [] },
+                combatExpansion: { enabled: true, kind: 'combat' },
+            },
+        }),
+    });
+    t.after(() => {
+        vanillaHost.destroy();
+        vanillaWin.close();
+    });
+    const vanillaOpened = await vanillaHost.openReader({
+        mode: 'pc',
+        messageId: 1,
+        skipTitle: true,
+        raw: '[igs-scene:教室|上午|晴]\n[igs-char:林小雨|平和|校服|早安。]',
+    });
+    assert.equal(vanillaOpened.ok, true);
+    const vanillaInvToolbarBtn = vanillaWin.document.querySelector('#igs-ctrl-bar #igs-btn-inventory');
+    assert.equal(vanillaInvToolbarBtn?.style.display, 'none', 'vanilla non-survival IGS must hide toolbar #igs-btn-inventory');
+    const vanillaHudInv = vanillaWin.document.querySelector('#igs-hud-record-menu [data-act="inventory"]');
+    assert.ok(vanillaHudInv, 'vanilla HUD record menu still renders inventory');
+    assert.equal(vanillaHudInv.getAttribute('title'), '物品', 'vanilla HUD record menu keeps label 物品');
 });

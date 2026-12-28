@@ -313,6 +313,21 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         if (!leadName || !stUserName || stUserName === leadName || clean !== stUserName) return false;
         return !survivalPeople.some(p => !p.isLead && String(p.name || '').trim() === stUserName);
     };
+    const isSurvivalGhost = (person, survivalPeople = readSurvivalPeople()) => {
+        if (!person) return false;
+        const survivalLead = survivalPeople.find(p => p.isLead);
+        if (!survivalLead) return false;
+        const leadName = String(survivalLead.name || '').trim();
+        const name = typeof person === 'string' ? person.trim() : String(person.name || '').trim();
+        if (!name || name === leadName) return false;
+        if (isGhostTavernUser(name, survivalPeople)) return true;
+        if (typeof options.isSurvivalGhostPerson === 'function') {
+            try {
+                if (options.isSurvivalGhostPerson(typeof person === 'string' ? { name } : person) === true) return true;
+            } catch (_) { /* ignore */ }
+        }
+        return false;
+    };
     const isHeroPerson = (name, survivalPeople = readSurvivalPeople()) => {
         const clean = String(name || '').trim();
         if (!clean) return false;
@@ -676,14 +691,24 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                 const tables = Array.isArray(next.tables) ? next.tables.slice() : [];
                 let people = Array.isArray(next.people) ? next.people.slice() : [];
                 let edges = Array.isArray(next.edges) ? next.edges.slice() : [];
-                // 生存模式已有自建主角时：彻底移除不存在的酒馆默认 user 幽灵条目及相关连线；
+                // 生存模式已有自建主角时：彻底移除不存在的酒馆默认 user 与世界书旧示例幽灵条目及相关连线；
                 // 同时把表格里残留的「主角」/「lead」占位条目归并到正牌主角名下，避免重复主角。
                 if (survivalLead) {
-                    const ghostFilter = (name) => isGhostTavernUser(name, survivalPeople);
-                    if (stUserName && stUserName !== heroDisplayName) {
-                        people = people.filter(person => !ghostFilter(person?.name));
-                        edges = edges.filter(edge => !ghostFilter(edge?.from) && !ghostFilter(edge?.to));
-                    }
+                    const removedGhostNames = new Set();
+                    people = people.filter(person => {
+                        if (isSurvivalGhost(person, survivalPeople)) {
+                            const ghostName = String(person?.name || '').trim();
+                            if (ghostName) removedGhostNames.add(ghostName);
+                            return false;
+                        }
+                        return true;
+                    });
+                    edges = edges.filter(edge => {
+                        const from = String(edge?.from || '').trim();
+                        const to = String(edge?.to || '').trim();
+                        return !removedGhostNames.has(from) && !removedGhostNames.has(to)
+                            && !isGhostTavernUser(from, survivalPeople) && !isGhostTavernUser(to, survivalPeople);
+                    });
                     const isPlaceholderHero = (name) => {
                         const clean = String(name || '').trim();
                         return Boolean(clean) && clean !== heroDisplayName && (clean === 'lead' || isUserName(clean, ''));
@@ -802,7 +827,6 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                 // 生存模式确保正牌主角始终位于列表首位（左侧关系图默认中心），不被配角或旧行挤掉。
                 if (survivalLead) {
                     people.sort((a, b) => {
-                        if (a.uid !== b.uid) return 0;
                         const aLead = String(a?.name || '').trim() === heroDisplayName ? 1 : 0;
                         const bLead = String(b?.name || '').trim() === heroDisplayName ? 1 : 0;
                         return bLead - aLead;
@@ -878,7 +902,13 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                     ...(mergedAttributes ? { attributes: mergedAttributes } : {}),
                 };
             };
-            if (!relationshipPeople().some(person => person.id === relationshipPersonId)) relationshipPersonId = relationshipPeople()[0]?.id || '';
+            const currentRelPeople = relationshipPeople();
+            if (!currentRelPeople.some(person => person.id === relationshipPersonId)) {
+                const preferredLead = survivalLead
+                    ? currentRelPeople.find(person => String(person?.name || '').trim() === heroDisplayName)
+                    : null;
+                relationshipPersonId = (preferredLead || currentRelPeople[0])?.id || '';
+            }
             selectedId = '';
         } else if (selectedId && !entries().some(entry => entry.id === selectedId)) selectedId = '';
         if (category === 'inventory') syncHeroInventoryIntoModel();
@@ -1074,7 +1104,13 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         if (action !== 'toggle-prefs' && action !== 'pref' && action !== 'font-size') message = '';
         if (action === 'table' && model.tables.some(item => item.uid === id)) {
             activeUid = id;
-            if (category === 'relationships') relationshipPersonId = relationshipPeople()[0]?.id || '';
+            if (category === 'relationships') {
+                const tablePeople = relationshipPeople();
+                const survivalLead = readSurvivalPeople().find(p => p.isLead);
+                const leadName = String(survivalLead?.name || '').trim();
+                const preferredLead = leadName ? tablePeople.find(person => String(person?.name || '').trim() === leadName) : null;
+                relationshipPersonId = (preferredLead || tablePeople[0])?.id || '';
+            }
             selectedId = '';
         }
         if (action === 'book' && category === 'diary') {

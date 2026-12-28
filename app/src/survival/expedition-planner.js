@@ -579,7 +579,7 @@ export const WASTELAND_VISITOR_POOL = Object.freeze([
     },
     {
         id: 'w_chenmo',
-        name: '陈默',
+        name: '周诚',
         roleTitle: '旧网电工',
         gender: 'male',
         appearance: '三十九岁沉默中年男子，黑灰寸头，深色绝缘夹克与耐磨手套，眉心常锁',

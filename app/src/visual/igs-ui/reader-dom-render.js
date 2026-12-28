@@ -519,6 +519,8 @@ export function applyToolbarState(root, current) {
     if (!getWaitStageGamePack() || readerSettings.waitStage?.games === false) hiddenSet.add('mini-games');
     // 「人物状态」只在卡牌战斗开启（enabled 且非纯日常模式）时显示。未开启卡片战斗时不显示。
     if (!combatBattleOn(readerSettings.combatExpansion)) hiddenSet.add('combat-status');
+    // 「背包」工具栏入口仅在开启零层/生存主角背包时显示；原版非生存 IGS 隐藏该按钮，不改变原版工具栏按钮清单。
+    if (!current.toolbarInventoryVisible) hiddenSet.add('inventory');
     // 窄屏阅读模式：列表盖住大半画面，「隐藏对话框」总要放出来，才能看清背景和 CG；「自动播放」也总放出来（一批出完、念完再出下一批）。
     if (current.logReaderActive) { hiddenSet.delete('hide'); hiddenSet.delete('auto-play'); }
     // 「连续播放」开关只在窄屏阅读模式出现。
@@ -1068,8 +1070,9 @@ function statusHudKey(root, snapshot, hud, radius) {
     const optionsVisible = Boolean(root.classList && root.classList.contains('igs-options-visible'));
     // 资料菜单的「人物状态」项随卡牌战斗开关增减（纯日常模式不显示），必须进重建签名。
     const combat = combatBattleOn(snapshot && snapshot.readerSettings && snapshot.readerSettings.combatExpansion);
+    const zeroLayer = Boolean(snapshot && snapshot.zeroLayerMode);
     try {
-        return JSON.stringify([hud || null, hudSettings ? [hudSettings.collapsed, hudSettings.size, hudSettings.hiddenEntries] : null, optionsVisible, radius, combat]);
+        return JSON.stringify([hud || null, hudSettings ? [hudSettings.collapsed, hudSettings.size, hudSettings.hiddenEntries] : null, optionsVisible, radius, combat, zeroLayer]);
     } catch {
         return '';
     }
@@ -1261,7 +1264,8 @@ export function applyStatusHudToDom(root, snapshot) {
     const items = ['map', 'diary', 'inventory', 'relationships', ...(hasFavorBar ? ['favor'] : []), ...(hasCombat ? ['combat'] : []), ...(origin ? ['origin'] : [])].filter(name => !hiddenEntries.includes(name));
     // 入口全部隐藏时连展开箭头一起不放。
     if (!items.length) arrow.remove?.();
-    for (const [category, label] of items.map(name => [name, ({ map: '地图', diary: '日记', inventory: '物品', relationships: '人际关系', favor: '好感度', combat: '人物状态', origin: origin ? origin.settings.sysName || '随身系统' : '' })[name]])) {
+    const inventoryLabel = snapshot?.zeroLayerMode === true ? '背包' : '物品';
+    for (const [category, label] of items.map(name => [name, ({ map: '地图', diary: '日记', inventory: inventoryLabel, relationships: '人际关系', favor: '好感度', combat: '人物状态', origin: origin ? origin.settings.sysName || '随身系统' : '' })[name]])) {
         const button = doc.createElement('button');
         button.type = 'button';
         button.className = 'igs-hud-entry-item';
