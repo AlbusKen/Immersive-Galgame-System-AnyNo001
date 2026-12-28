@@ -103,7 +103,7 @@ const { getVehicleExpeditionBonuses } = require("src/survival/outpost-vehicle-en
 const { computeKeepsakeScripPrice } = require("src/survival/faction-diplomacy-engine.js");
 const { buildSurvivalHeroInventoryView } = require("src/survival/survival-combat-rewards.js");
 const { SURVIVAL_POINTS_ECONOMY } = require("src/combat/points.js");
-const { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
+const { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, isPromptExampleGhostSurvivor, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
 const { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } = require("src/survival/expedition-planner.js");
 const { listUnlockedQuestDestinations } = require("src/survival/quest-chain-engine.js");
@@ -3835,7 +3835,7 @@ function bootstrapIGS(options = {}) {
         const leadName = String(byId?.lead?.name || '').trim();
         const stName = String(resolveTavernContext()?.name1 || '').trim();
         if (!leadName || !stName || stName === leadName || clean !== stName) return false;
-        return !Object.values(byId).some((s) => s && s.id !== 'lead' && String(s.name || '').trim() === stName);
+        return !Object.values(byId).some((s) => s && s.id !== 'lead' && !isPromptExampleGhostSurvivor(s) && String(s.name || '').trim() === stName);
     };
     const resolveSurvivalCombatUserName = resolveSurvivalHeroName;
 
@@ -3953,7 +3953,7 @@ function bootstrapIGS(options = {}) {
         statsFavorOverview: () => {
             const overview = app.statsRuntime && typeof app.statsRuntime.favorOverview === 'function' ? app.statsRuntime.favorOverview() : null;
             if (!overview || !Array.isArray(overview.people)) return overview;
-            const filtered = overview.people.filter((p) => !isGhostTavernUserName(p?.name));
+            const filtered = overview.people.filter((p) => !isGhostTavernUserName(p?.name) && !isPromptExampleGhostSurvivor(p));
             return filtered.length === overview.people.length ? overview : { ...overview, people: filtered };
         },
         statsProtagonistLookup: () => (app.statsRuntime && typeof app.statsRuntime.protagonistLookup === 'function' ? app.statsRuntime.protagonistLookup() : null),
@@ -4218,13 +4218,14 @@ function bootstrapIGS(options = {}) {
                 status: 'wild',
             }, { seed });
         },
+        isSurvivalGhostPerson: (person) => isPromptExampleGhostSurvivor(person),
         getSurvivalPeople: () => {
             const preview = readCachedSurvivalPreview();
             const byId = readSurvivors();
             if (!byId || typeof byId !== 'object') return [];
             const seed = preview?.startConfig?.seed || 'default';
             const list = Object.values(byId)
-                .filter((s) => s && (s.name || s.id))
+                .filter((s) => s && (s.name || s.id) && (s.id === 'lead' || !isPromptExampleGhostSurvivor(s)))
                 .map((s) => buildSurvivorRelationshipProfile(s, { seed }))
                 .filter(Boolean);
             list.sort((a, b) => Number(b.isLead) - Number(a.isLead));
@@ -5194,18 +5195,23 @@ function bootstrapIGS(options = {}) {
                 ? SURVIVAL_STAGE_PROMPT_RULE
                 : normalizedRule,
         };
-        const prevHiddenEntries = Array.isArray(baseReaderSettings?.statusHud?.hiddenEntries)
-            ? baseReaderSettings.statusHud.hiddenEntries : [];
-        const mergedHiddenEntries = Array.from(new Set([...prevHiddenEntries, ...SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES]));
+        const baseStatusHud = baseReaderSettings.statusHud && typeof baseReaderSettings.statusHud === 'object'
+            ? baseReaderSettings.statusHud
+            : {};
+        const prevHiddenEntries = Array.isArray(baseStatusHud.hiddenEntries)
+            ? baseStatusHud.hiddenEntries : [];
+        // 治愈历史版本生存版持久化进 localStorage 的 'inventory' 强制隐藏残留：
+        // 除非用户在生存版设置页显式手动隐藏过（_survivalInventoryHiddenManual === true），否则自动剔除 'inventory' 恢复可见。
+        const cleanedPrevHiddenEntries = baseStatusHud._survivalInventoryHiddenManual === true
+            ? prevHiddenEntries
+            : prevHiddenEntries.filter((entry) => entry !== 'inventory');
+        const mergedHiddenEntries = Array.from(new Set([...cleanedPrevHiddenEntries, ...SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES]));
         const prevHiddenBtns = Array.isArray(baseReaderSettings?.hiddenBtns)
             ? baseReaderSettings.hiddenBtns : [];
         const illustrationOn = Boolean(bridge?.autoIllustration?.enabled === true || bridge?.autoIllustration?.cgEnabled === true);
         const mergedHiddenBtns = illustrationOn
             ? prevHiddenBtns
             : Array.from(new Set([...prevHiddenBtns, ...SURVIVAL_DEFAULT_HIDDEN_TOOLBAR_BTNS]));
-        const baseStatusHud = baseReaderSettings.statusHud && typeof baseReaderSettings.statusHud === 'object'
-            ? baseReaderSettings.statusHud
-            : {};
         const survivalHudExplicitOff = baseStatusHud._survivalManual === true && baseStatusHud.enabled === false;
         const survivalLocExplicitOff = baseStatusHud._survivalManual === true && baseStatusHud.showLocation === false;
         const baseCombatExpansion = baseReaderSettings.combatExpansion && typeof baseReaderSettings.combatExpansion === 'object'
@@ -5305,9 +5311,16 @@ function bootstrapIGS(options = {}) {
         if (payload.readerSettings && typeof payload.readerSettings === 'object') {
             readerSettingsByMode.default = cloneData(payload.readerSettings);
             if (payload.readerSettings.statusHud && typeof payload.readerSettings.statusHud === 'object') {
+                const nextHiddenEntries = Array.isArray(payload.readerSettings.statusHud.hiddenEntries)
+                    ? payload.readerSettings.statusHud.hiddenEntries
+                    : null;
+                const invHiddenManual = nextHiddenEntries
+                    ? nextHiddenEntries.includes('inventory')
+                    : (prevReaderSettings?.statusHud?._survivalInventoryHiddenManual === true);
                 readerSettingsByMode.default.statusHud = {
                     ...readerSettingsByMode.default.statusHud,
                     _survivalManual: true,
+                    _survivalInventoryHiddenManual: invHiddenManual,
                 };
             }
             if (payload.readerSettings.combatExpansion && typeof payload.readerSettings.combatExpansion === 'object') {
@@ -58460,6 +58473,7 @@ const TOOLBAR_ACTIONS = Object.freeze([
     ['sprite-edit', '调整立绘'],
     ['live2d-settings', 'Live2D 角色绑定'],
     ['combat-status', '人物状态'],
+    ['inventory', '背包'],
     ['mini-games', '小游戏'],
     ['rescan', '重新加载'],
     ['settings', '设置'],
@@ -88609,7 +88623,7 @@ const { extractJournalLineage } = require("src/survival/turn-journal/lineage.js"
 const { stripCotBlocks } = require("src/survival/logical-message-view.js");
 const { advanceToNextMilestone, applyBodyTimeTags, applyClockOp, createInitialClock, setClockSpeed } = require("src/survival/clock.js");
 const { advancePrologueHungerTurn, applyBodyIncidentTags, applyBodyMoraleTags, applyBodyResourceTags, applyBuildCancel, applyBuildDemolish, applyBuildStart, applyBuildUpgrade, applyBuildUpgradeBranch, applyCampAssign, applyCampEstablish, applyCampTrade, applyCampUnassign, applyFacilityModInstall, applyFacilityModRemove, applyIncidentResolveOp, applyLotPowerToggle, applyProductionBillSet, applyResourceChange, createInitialCampState, createInitialPrologueState, formatCampBrief, getCampUnlockStatus, recomputeCampDerived, settleCampDay, tryCompletePendingCampEstablishment } = require("src/survival/camp-engine.js");
-const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAction, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, assignPersonalQuest, attachFixedSpriteDescription, canAssignSurvivorToCamp, createInitialSurvivorsState, ensureSurvivorRecord, evaluatePersonalQuests, resolveCampResourceId } = require("src/survival/survivor-engine.js");
+const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAction, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, assignPersonalQuest, attachFixedSpriteDescription, canAssignSurvivorToCamp, createInitialSurvivorsState, ensureSurvivorRecord, evaluatePersonalQuests, isPromptExampleGhostSurvivor, resolveCampResourceId } = require("src/survival/survivor-engine.js");
 const { applyArmoryForgeOp, applyCampCraft, consumeCampCombatPrep } = require("src/survival/camp-arsenal.js");
 const { applyCornerstonePick, createInitialOrdersState, hasCornerstone } = require("src/survival/camp-orders.js");
 const { applyBodyExpeditionReturnTags, applyCombatReportOp, applyExpeditionChoice, applyExpeditionDepart, applyExpeditionQuickStep, applyExpeditionReturnOp, applyRegionDiscoverOp, applyRegionProgressUpdate, createInitialRegionsState, ensureRegionsState, getUnlockedRegionRings, settleDueDelegatedExpeditions } = require("src/survival/expedition-planner.js");
@@ -88779,7 +88793,7 @@ function hydrateStarterSurvivors(state, config, op) {
         ? config.starterMembers
         : ((state.camp?.memberCount || 1) >= 2 ? DEFAULT_STARTER_COMPANIONS : []);
     for (const comp of companions) {
-        if (!comp?.id || comp.id === 'lead') continue;
+        if (!comp?.id || comp.id === 'lead' || isPromptExampleGhostSurvivor(comp)) continue;
         const rec = ensureSurvivorRecord(state, comp.id, {
             name: comp.name || comp.id,
             status: 'member',
@@ -88804,7 +88818,7 @@ function hydrateStarterSurvivors(state, config, op) {
             ? config.starterVisitors
             : DEFAULT_STARTER_VISITORS;
         for (const vis of visitors) {
-            if (!vis?.id || state.survivors?.byId?.[vis.id]) continue;
+            if (!vis?.id || state.survivors?.byId?.[vis.id] || isPromptExampleGhostSurvivor(vis)) continue;
             const rec = ensureSurvivorRecord(state, vis.id, {
                 name: vis.name || vis.id,
                 status: 'wild',
@@ -89700,10 +89714,22 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.survivors.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'companion-join') {
+            if (isPromptExampleGhostSurvivor(op)) {
+                return { ok: true, skipped: 'prompt-example-ghost' };
+            }
+            return { ok: true };
+        }
         if (op.op === 'survivor-meet') {
+            if (isPromptExampleGhostSurvivor(op)) {
+                return { ok: true, skipped: 'prompt-example-ghost' };
+            }
             return applySurvivorMeet(state, config, op, ctx);
         }
         if (op.op === 'recruit') {
+            if (isPromptExampleGhostSurvivor(op)) {
+                return { ok: true, skipped: 'prompt-example-ghost' };
+            }
             const res = applySurvivorRecruit(state, config, op, ctx);
             if (res.ok) {
                 const pendingEst = tryCompletePendingCampEstablishment(state, config);
@@ -106856,6 +106882,43 @@ function getSurvivorSpriteAppearance(surv) {
 const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
 const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
 
+const PROMPT_EXAMPLE_PLACEHOLDER_NAMES = Object.freeze(new Set(['姓名', '角色名', '角色全名', '同伴姓名', '同伴名']));
+const PROMPT_EXAMPLE_CHENMO_ROLE_RE = /^流浪机械师$/;
+const PROMPT_EXAMPLE_CHENMO_APPEARANCE_RE = /眉骨带旧疤|深色工装夹克/;
+
+// 单点权威判定：拦截被 AI 照抄的世界书旧示例脏同伴（陈默|流浪机械师|眉骨带旧疤/深色工装夹克）及纯占位名，
+// 避免污染 survivors.byId、回合日志重放与人际关系面板（主角 lead 本人由调用方单独保护，不在此误伤）。
+function isPromptExampleGhostSurvivor(survivorOrFields) {
+    if (!survivorOrFields || typeof survivorOrFields !== 'object') return false;
+    const name = String(survivorOrFields.name || '').trim();
+    if (!name) return false;
+    if (PROMPT_EXAMPLE_PLACEHOLDER_NAMES.has(name)) return true;
+    if (name !== '陈默') return false;
+    const role = String(
+        survivorOrFields.roleTitle
+        ?? survivorOrFields.role
+        ?? survivorOrFields.occupation
+        ?? '',
+    ).trim();
+    const appearance = String(
+        survivorOrFields.narrativeAppearance
+        ?? survivorOrFields.rawAppearance
+        ?? survivorOrFields.appearance
+        ?? survivorOrFields.description
+        ?? '',
+    ).trim();
+    const profileText = Array.isArray(survivorOrFields.profile)
+        ? survivorOrFields.profile.map((f) => String(f?.value || '')).join(' ')
+        : '';
+    const cellsText = Array.isArray(survivorOrFields.cells)
+        ? survivorOrFields.cells.map((c) => String(c?.value || '')).join(' ')
+        : '';
+    const combinedAppearance = `${appearance} ${profileText} ${cellsText}`.trim();
+    if (PROMPT_EXAMPLE_CHENMO_ROLE_RE.test(role)) return true;
+    if (PROMPT_EXAMPLE_CHENMO_APPEARANCE_RE.test(combinedAppearance)) return true;
+    return false;
+}
+
 const FAVOR_WORD_DELTAS = Object.freeze({
     大涨: 8,
     大幅上升: 8,
@@ -107209,6 +107272,9 @@ function ensureSurvivorRecord(state, survivorId, defaults = {}) {
 function applySurvivorMeet(state, config, op, ctx = {}) {
     const id = String(op?.survivorId || '').trim();
     if (!id) return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
+    if (id !== 'lead' && isPromptExampleGhostSurvivor(op)) {
+        return { ok: false, reason: 'prompt-example-ghost', message: `忽略世界书示例脏同伴：${String(op?.name || id)}` };
+    }
     const existing = state.survivors?.byId?.[id];
     if (existing && existing.status === 'dead') {
         return { ok: false, reason: 'survivor-dead', message: `幸存者 ${existing.name} 已死亡，无法再次遇见` };
@@ -107243,6 +107309,9 @@ function applySurvivorRecruit(state, config, op, ctx = {}) {
     const id = String(op?.survivorId || '').trim();
     if (!id) {
         return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
+    }
+    if (id !== 'lead' && isPromptExampleGhostSurvivor(op)) {
+        return { ok: false, reason: 'prompt-example-ghost', message: `忽略世界书示例脏同伴：${String(op?.name || id)}` };
     }
     let surv = state.survivors?.byId?.[id] || null;
     if (!surv && op?.name) {
@@ -108563,6 +108632,14 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         const roleTitle = String(parts[1] || '荒原同伴').trim().slice(0, 40) || '荒原同伴';
         const appearance = String(parts[2] || '').trim().slice(0, 200);
         const bio = String(parts[3] || '').trim().slice(0, 240);
+        if (isPromptExampleGhostSurvivor({ name, roleTitle: String(parts[1] || '').trim(), appearance, bio })) {
+            diagnostics.push({
+                code: 'companion-tag-prompt-example-ghost',
+                tag: tag?.raw || '',
+                message: `拦截世界书示例脏同伴标签：${name}`,
+            });
+            continue;
+        }
 
         let surv = byId[name]
             || Object.values(byId).find((s) => s && s.id !== 'lead' && (s.name === name || s.id === name))
@@ -108681,6 +108758,7 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
 __igsDefine(exports, "attachFixedSpriteDescription", () => attachFixedSpriteDescription);
 __igsDefine(exports, "getSurvivorDisplayAppearance", () => getSurvivorDisplayAppearance);
 __igsDefine(exports, "getSurvivorSpriteAppearance", () => getSurvivorSpriteAppearance);
+__igsDefine(exports, "isPromptExampleGhostSurvivor", () => isPromptExampleGhostSurvivor);
 __igsDefine(exports, "evaluateRecruitPersuasionCheck", () => evaluateRecruitPersuasionCheck);
 __igsDefine(exports, "deriveDefaultAbilities", () => deriveDefaultAbilities);
 __igsDefine(exports, "createInitialSurvivorsState", () => createInitialSurvivorsState);
@@ -116261,7 +116339,7 @@ const WASTELAND_VISITOR_POOL = Object.freeze([
     },
     {
         id: 'w_chenmo',
-        name: '陈默',
+        name: '周诚',
         roleTitle: '旧网电工',
         gender: 'male',
         appearance: '三十九岁沉默中年男子，黑灰寸头，深色绝缘夹克与耐磨手套，眉心常锁',
@@ -202319,6 +202397,8 @@ function createIgsReaderHost(options = {}) {
             snapshot,
             // 人物状态入口（P8c）：只开数值系统、本聊天为手动建档时也显示，面板只有建档页。
             buildEntry: () => { try { return typeof options.statsBuildEntry === 'function' && options.statsBuildEntry() === true; } catch (error) { return false; } },
+            // 工具栏原生「背包」入口：仅在零层/生存模式下显示，原版非生存 IGS 不改变原版工具栏清单。
+            toolbarInventoryVisible: zeroLayerMode === true || runtimeMode === 'survival',
             combatResumable: () => Boolean(unfinishedCombatState(typeof options.getCombatSession === 'function' ? options.getCombatSession() : null)),
             controller,
             dom: domState,
@@ -204162,6 +204242,16 @@ function createIgsReaderHost(options = {}) {
             const host = overlay?.querySelector?.('#igs-status-hud');
             const arrow = host?.querySelector?.('.igs-hud-entry-arrow');
             const menu = host?.querySelector?.('#igs-hud-record-menu');
+            // 零层/生存模式下原生工具栏独立提供「背包」入口，点击直接打开主角背包，不受左上角 HUD 或工具栏折叠态限制。
+            if (normalizedAction === 'inventory' && current.toolbarInventoryVisible) {
+                if (anyPanelOpen(current.dom)) return { ok: false, reason: 'panel-open' };
+                if (menu && !menu.hasAttribute('hidden')) {
+                    menu.setAttribute('hidden', '');
+                    arrow?.setAttribute('aria-expanded', 'false');
+                }
+                if (!overlay || !current.dom?.recordController) return { ok: false, reason: 'reader-not-open' };
+                return current.dom.recordController.open(overlay, settings, 'inventory');
+            }
             if (!hud?.enabled || (!hud.character && !hud.location && !hud.hero && !hud.alwaysShow) || settings?.statusHud?.collapsed || !current.toolbarCollapsed
                 || overlay?.classList?.contains('igs-options-visible') || !host || !menu || host.classList?.contains('igs-hud-collapsed'))
                 return { ok: false, reason: 'record-entry-not-visible' };
@@ -207089,6 +207179,7 @@ ${row.key}`;
 
         return {
             mode,
+            zeroLayerMode,
             [preparedFloorKey]: prepared,
             messageId: firstDefined(payload.messageId, payload.message && payload.message.id, scene.messageId, null),
             selectors: Array.from(ORIGINAL_READER_REQUIRED_SELECTORS),
@@ -207524,6 +207615,7 @@ ${row.key}`;
             setTheme: (settingsTheme) => saveBridgePatch({ settingsTheme, survivalThemeExplicit: true }),
             defaultTheme: options.defaultRecordTheme || '',
             getSurvivalPeople: typeof options.getSurvivalPeople === 'function' ? () => options.getSurvivalPeople() : null,
+            isSurvivalGhostPerson: typeof options.isSurvivalGhostPerson === 'function' ? (person) => options.isSurvivalGhostPerson(person) : null,
             resolveSurvivalFallbackProfile: typeof options.resolveSurvivalFallbackProfile === 'function' ? (person) => options.resolveSurvivalFallbackProfile(person) : null,
             readHeroBio: typeof options.readHeroBio === 'function' ? (name) => options.readHeroBio(name) : null,
             // 数值系统接管已登记角色的人物数值；未接管时返回 null，人际关系页照旧读表格。
@@ -217719,6 +217811,8 @@ function applyToolbarState(root, current) {
     if (!getWaitStageGamePack() || readerSettings.waitStage?.games === false) hiddenSet.add('mini-games');
     // 「人物状态」只在卡牌战斗开启（enabled 且非纯日常模式）时显示。未开启卡片战斗时不显示。
     if (!combatBattleOn(readerSettings.combatExpansion)) hiddenSet.add('combat-status');
+    // 「背包」工具栏入口仅在开启零层/生存主角背包时显示；原版非生存 IGS 隐藏该按钮，不改变原版工具栏按钮清单。
+    if (!current.toolbarInventoryVisible) hiddenSet.add('inventory');
     // 窄屏阅读模式：列表盖住大半画面，「隐藏对话框」总要放出来，才能看清背景和 CG；「自动播放」也总放出来（一批出完、念完再出下一批）。
     if (current.logReaderActive) { hiddenSet.delete('hide'); hiddenSet.delete('auto-play'); }
     // 「连续播放」开关只在窄屏阅读模式出现。
@@ -218266,8 +218360,9 @@ function statusHudKey(root, snapshot, hud, radius) {
     const optionsVisible = Boolean(root.classList && root.classList.contains('igs-options-visible'));
     // 资料菜单的「人物状态」项随卡牌战斗开关增减（纯日常模式不显示），必须进重建签名。
     const combat = combatBattleOn(snapshot && snapshot.readerSettings && snapshot.readerSettings.combatExpansion);
+    const zeroLayer = Boolean(snapshot && snapshot.zeroLayerMode);
     try {
-        return JSON.stringify([hud || null, hudSettings ? [hudSettings.collapsed, hudSettings.size, hudSettings.hiddenEntries] : null, optionsVisible, radius, combat]);
+        return JSON.stringify([hud || null, hudSettings ? [hudSettings.collapsed, hudSettings.size, hudSettings.hiddenEntries] : null, optionsVisible, radius, combat, zeroLayer]);
     } catch {
         return '';
     }
@@ -218457,7 +218552,8 @@ function applyStatusHudToDom(root, snapshot) {
     const items = ['map', 'diary', 'inventory', 'relationships', ...(hasFavorBar ? ['favor'] : []), ...(hasCombat ? ['combat'] : []), ...(origin ? ['origin'] : [])].filter(name => !hiddenEntries.includes(name));
     // 入口全部隐藏时连展开箭头一起不放。
     if (!items.length) arrow.remove?.();
-    for (const [category, label] of items.map(name => [name, ({ map: '地图', diary: '日记', inventory: '物品', relationships: '人际关系', favor: '好感度', combat: '人物状态', origin: origin ? origin.settings.sysName || '随身系统' : '' })[name]])) {
+    const inventoryLabel = snapshot?.zeroLayerMode === true ? '背包' : '物品';
+    for (const [category, label] of items.map(name => [name, ({ map: '地图', diary: '日记', inventory: inventoryLabel, relationships: '人际关系', favor: '好感度', combat: '人物状态', origin: origin ? origin.settings.sysName || '随身系统' : '' })[name]])) {
         const button = doc.createElement('button');
         button.type = 'button';
         button.className = 'igs-hud-entry-item';
@@ -219917,8 +220013,7 @@ const REMOVED_BUTTON_RE = new RegExp(
 
 const SURVIVAL_CHROME_HIDE_CSS = [
     '#igs-hud-record-menu [data-act="map"],',
-    '#igs-hud-record-menu [data-act="origin"],',
-    '#igs-hud-record-menu [data-act="inventory"] { display: none !important; }',
+    '#igs-hud-record-menu [data-act="origin"] { display: none !important; }',
 ].join('');
 
 const FILTERED_READER_HTML = baseGetOriginalReaderHtml().replace(REMOVED_BUTTON_RE, '');
@@ -220011,6 +220106,7 @@ const { FORUM_READER_STYLE_TEXT } = require("src/stubs/forum.js");const { SETTIN
 const { STATUS_HUD_PHONE_MEDIA } = require("src/data/shujuku/status-hud-model.js");
 const { IGS_UI_BLUR, IGS_UI_EDGE_NIGHT, IGS_UI_ELEVATION, IGS_UI_FONT_SANS, IGS_UI_INK, IGS_UI_RADIUS, IGS_UI_THICKNESS, igsUiSurface } = require("src/styles/ui-material.js");
 const { ORIGINAL_READER_ICONS } = require("src/visual/igs-ui/reader-icons.js");
+const { RECORD_ICONS } = require("src/visual/igs-ui/record-icons.js");
 // 提示弹窗兜底配色：对话框皮肤有专属主题时由 dialog-theme-hud.js 的提示弹窗规则覆盖，否则取设置器主题的面板 token。
 const TOAST_THEME_STYLE_TEXT = SETTINGS_THEME_OPTIONS.map(({ value }) => {
     const { tokens } = getSettingsThemePalette(value);
@@ -220051,6 +220147,8 @@ const ORIGINAL_READER_TOOLBAR_BUTTONS = Object.freeze([
     { id: 'sprite-edit', group: 'view', title: '调整立绘', html: ORIGINAL_READER_ICONS.spriteEdit },
     // 人物状态：只在卡牌战斗扩展开启时显示（applyToolbarState 按设置隐藏），打开与资料菜单「人物状态」项同一面板。
     { id: 'combat-status', group: 'view', title: '人物状态', html: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>' },
+    // 背包：仅在开启零层/生存主角背包时在工具栏显示（applyToolbarState 按运行时标记隐藏），复用原生单色线性 SVG，零 emoji、零外露积分。
+    { id: 'inventory', group: 'view', title: '背包', html: RECORD_ICONS.inventory },
     { id: 'mini-games', group: 'view', title: '小游戏（立直麻将等，玩完回到当前楼）', html: ORIGINAL_READER_ICONS.games },
     { id: 'rescan', group: 'system', title: '重新加载', html: ORIGINAL_READER_ICONS.rescan },
     { id: 'settings', group: 'system', title: '设置', html: ORIGINAL_READER_ICONS.settings },
@@ -264568,6 +264666,21 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         if (!leadName || !stUserName || stUserName === leadName || clean !== stUserName) return false;
         return !survivalPeople.some(p => !p.isLead && String(p.name || '').trim() === stUserName);
     };
+    const isSurvivalGhost = (person, survivalPeople = readSurvivalPeople()) => {
+        if (!person) return false;
+        const survivalLead = survivalPeople.find(p => p.isLead);
+        if (!survivalLead) return false;
+        const leadName = String(survivalLead.name || '').trim();
+        const name = typeof person === 'string' ? person.trim() : String(person.name || '').trim();
+        if (!name || name === leadName) return false;
+        if (isGhostTavernUser(name, survivalPeople)) return true;
+        if (typeof options.isSurvivalGhostPerson === 'function') {
+            try {
+                if (options.isSurvivalGhostPerson(typeof person === 'string' ? { name } : person) === true) return true;
+            } catch (_) { /* ignore */ }
+        }
+        return false;
+    };
     const isHeroPerson = (name, survivalPeople = readSurvivalPeople()) => {
         const clean = String(name || '').trim();
         if (!clean) return false;
@@ -264931,14 +265044,24 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                 const tables = Array.isArray(next.tables) ? next.tables.slice() : [];
                 let people = Array.isArray(next.people) ? next.people.slice() : [];
                 let edges = Array.isArray(next.edges) ? next.edges.slice() : [];
-                // 生存模式已有自建主角时：彻底移除不存在的酒馆默认 user 幽灵条目及相关连线；
+                // 生存模式已有自建主角时：彻底移除不存在的酒馆默认 user 与世界书旧示例幽灵条目及相关连线；
                 // 同时把表格里残留的「主角」/「lead」占位条目归并到正牌主角名下，避免重复主角。
                 if (survivalLead) {
-                    const ghostFilter = (name) => isGhostTavernUser(name, survivalPeople);
-                    if (stUserName && stUserName !== heroDisplayName) {
-                        people = people.filter(person => !ghostFilter(person?.name));
-                        edges = edges.filter(edge => !ghostFilter(edge?.from) && !ghostFilter(edge?.to));
-                    }
+                    const removedGhostNames = new Set();
+                    people = people.filter(person => {
+                        if (isSurvivalGhost(person, survivalPeople)) {
+                            const ghostName = String(person?.name || '').trim();
+                            if (ghostName) removedGhostNames.add(ghostName);
+                            return false;
+                        }
+                        return true;
+                    });
+                    edges = edges.filter(edge => {
+                        const from = String(edge?.from || '').trim();
+                        const to = String(edge?.to || '').trim();
+                        return !removedGhostNames.has(from) && !removedGhostNames.has(to)
+                            && !isGhostTavernUser(from, survivalPeople) && !isGhostTavernUser(to, survivalPeople);
+                    });
                     const isPlaceholderHero = (name) => {
                         const clean = String(name || '').trim();
                         return Boolean(clean) && clean !== heroDisplayName && (clean === 'lead' || isUserName(clean, ''));
@@ -265057,7 +265180,6 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                 // 生存模式确保正牌主角始终位于列表首位（左侧关系图默认中心），不被配角或旧行挤掉。
                 if (survivalLead) {
                     people.sort((a, b) => {
-                        if (a.uid !== b.uid) return 0;
                         const aLead = String(a?.name || '').trim() === heroDisplayName ? 1 : 0;
                         const bLead = String(b?.name || '').trim() === heroDisplayName ? 1 : 0;
                         return bLead - aLead;
@@ -265133,7 +265255,13 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                     ...(mergedAttributes ? { attributes: mergedAttributes } : {}),
                 };
             };
-            if (!relationshipPeople().some(person => person.id === relationshipPersonId)) relationshipPersonId = relationshipPeople()[0]?.id || '';
+            const currentRelPeople = relationshipPeople();
+            if (!currentRelPeople.some(person => person.id === relationshipPersonId)) {
+                const preferredLead = survivalLead
+                    ? currentRelPeople.find(person => String(person?.name || '').trim() === heroDisplayName)
+                    : null;
+                relationshipPersonId = (preferredLead || currentRelPeople[0])?.id || '';
+            }
             selectedId = '';
         } else if (selectedId && !entries().some(entry => entry.id === selectedId)) selectedId = '';
         if (category === 'inventory') syncHeroInventoryIntoModel();
@@ -265329,7 +265457,13 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         if (action !== 'toggle-prefs' && action !== 'pref' && action !== 'font-size') message = '';
         if (action === 'table' && model.tables.some(item => item.uid === id)) {
             activeUid = id;
-            if (category === 'relationships') relationshipPersonId = relationshipPeople()[0]?.id || '';
+            if (category === 'relationships') {
+                const tablePeople = relationshipPeople();
+                const survivalLead = readSurvivalPeople().find(p => p.isLead);
+                const leadName = String(survivalLead?.name || '').trim();
+                const preferredLead = leadName ? tablePeople.find(person => String(person?.name || '').trim() === leadName) : null;
+                relationshipPersonId = (preferredLead || tablePeople[0])?.id || '';
+            }
             selectedId = '';
         }
         if (action === 'book' && category === 'diary') {

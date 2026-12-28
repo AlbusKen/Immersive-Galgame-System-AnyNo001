@@ -863,10 +863,12 @@ test('T23: heals legacy localStorage hidden inventory, restores native monochrom
     const vanillaWin = vanillaDom.window;
     const vanillaHost = createIgsReaderHost({
         global: vanillaWin,
-        getSettingsSnapshot: () => ({
+        isStatsEnabled: () => true,
+        getUnifiedSettings: () => ({
             bridge: {},
             readerMode: 'pc',
             readerSettings: {
+                titleScreen: false,
                 statusHud: { enabled: true, hiddenEntries: [] },
                 combatExpansion: { enabled: true, kind: 'combat' },
             },
