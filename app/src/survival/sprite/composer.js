@@ -261,7 +261,6 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
     const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
     const partMeta = step.meta && typeof step.meta === 'object' ? step.meta : {};
     const scaleH = height / 640;
-    const scaleW = width / 512;
     const fineSx = Number.isFinite(partMeta.scaleX) ? partMeta.scaleX : 1.0;
     const fineSy = Number.isFinite(partMeta.scaleY) ? partMeta.scaleY : 1.0;
     const fineDx = Number.isFinite(partMeta.offsetX) ? partMeta.offsetX : 0;
@@ -272,7 +271,7 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
     }
 
     const { ref } = style;
-    const hairDy = Math.round((baseMeta.crownY - ref.crownY) * 0.55 + (baseMeta.eyeY - ref.eyeY) * 0.45);
+    const hairDy = Math.round(baseMeta.eyeY - ref.eyeY);
     const baseHeadSx = clamp(baseMeta.foreheadW / Math.max(1, ref.foreheadW), 0.88, 1.12);
     const baseHeadSy = clamp(1.0 + (baseHeadSx - 1.0) * 0.5, 0.92, 1.08);
 
@@ -284,13 +283,14 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
             if (bust === 'flat') sx *= 0.97;
             else if (bust === 'full') sx *= 1.03;
         }
-        const sy = 1.0 + (sx - 1.0) * 0.28;
-        const dy = Math.round(clamp((baseMeta.shoulderY - ref.shoulderY) * 0.65, -12 * scaleH, 2 * scaleH));
+        const dy = Math.round((baseMeta.shoulderY - ref.shoulderY) * 0.55 + fineDy);
+        // 肩线与下摆分别锚定。窄肩只缩横向，不能把下摆也拉离底边。
+        const sy = Math.max(1 + (sx - 1) * 0.28, 1 - dy / Math.max(1, height - ref.shoulderY));
         return {
             scaleX: sx * fineSx,
             scaleY: sy * fineSy,
             offsetX: fineDx,
-            offsetY: dy + fineDy,
+            offsetY: dy,
             pivotY: Math.round(ref.shoulderY),
         };
     }
@@ -301,7 +301,7 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
             scaleY: baseHeadSy * fineSy,
             offsetX: fineDx,
             offsetY: hairDy + fineDy,
-            pivotY: Math.round(185 * scaleH),
+            pivotY: Math.round(ref.eyeY),
         };
     }
 
@@ -325,7 +325,7 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
         }
         if (anchor === 'forehead' || anchor === 'crown') {
             const s = clamp(baseMeta.foreheadW / Math.max(1, ref.foreheadW), 0.88, 1.10);
-            const pY = anchor === 'crown' ? Math.round(ref.crownY) : Math.round(140 * scaleH);
+            const pY = Math.round(ref.eyeY);
             return { scaleX: s * fineSx, scaleY: s * fineSy, offsetX: fineDx, offsetY: hairDy + fineDy, pivotY: pY };
         }
         if (anchor === 'ear_left' || anchor === 'ear_right') {
@@ -380,47 +380,93 @@ function applyChestBandContour(sourceCanvas, width, height, bustDelta, createCan
     return out;
 }
 
-function clipBaseCanvasForOutfit(tctx, width, height, kit, basePartId, outfitPartId) {
-    if (!tctx || typeof tctx.clearRect !== 'function') return;
-    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
-    const outfitMeta = resolveOutfitMeta(kit, outfitPartId, width);
-    const mode = outfitMeta.clipMode || 'standard';
-    if (mode === 'none') return;
+// 两层均已在最终坐标系（包括胸围变形）。由中轴向两侧分别找领内沿和袖外沿，
+// 不以肩高或领型推算领深：即使领口开到底也只裁外侧，不在胸前横切。
+function clipBaseCanvasForOutfit(base, outfit, width, height, anchors, mode) {
+    const ctx = base.getContext('2d');
+    const coat = outfit.getContext?.('2d');
+    if (!ctx?.getImageData || !ctx.putImageData || !coat?.getImageData) return;
+    const cx = Math.floor(width / 2);
+    const jaw = Math.max(0, Math.round((anchors.eyeY + anchors.shoulderY) / 2));
+    let pixels, fabric;
+    try {
+        pixels = ctx.getImageData(0, 0, width, height);
+        fabric = coat.getImageData(0, 0, width, height).data;
+    } catch { return; } // 跨域或只写画布宁可保留原图，也不猜测领口。
+    const skin = pixels.data;
+    for (const dir of [-1, 1]) {
+        const limit = dir < 0 ? cx : width - 1 - cx;
+        let widest = 0;
+        let neck = limit;
+        let first = height;
+        let sleeveEnd = height;
+        const outer = new Int32Array(height);
+        const inner = new Int32Array(height);
+        for (let y = jaw; y < height; y++) {
+            const center = (y * width + cx) * 4;
+            let edge = limit;
+            while (edge > 0 && fabric[center + dir * edge * 4 + 3] < 128) edge--;
+            outer[y] = edge;
+            if (!edge) continue;
+            first = Math.min(first, y);
+            let lip = 0;
+            while (lip < edge && fabric[center + dir * lip * 4 + 3] < 128) lip++;
+            inner[y] = lip;
+            // 卷袖/披肩最宽处以下，露出的手臂和下摆由原素体提供。
+            if (mode === 'rolled_sleeves' && edge >= widest) {
+                widest = edge;
+                sleeveEnd = y;
+            }
+        }
+        if (first === height) continue;
+        // 宽肩底衫可能在衣领上缘之前就已向外展开。沿下颌下方最窄处收拢
+        // 到衣领起点，避免在上缘留一块悬空的底衫；两侧单独处理不对称领。
+        let throat = jaw;
+        for (let y = jaw; y < first; y++) {
+            const center = (y * width + cx) * 4;
+            let x = 0;
+            while (x < limit && skin[center + dir * (x + 1) * 4 + 3] >= 128) x++;
+            if (x && x < neck) {
+                throat = y;
+                neck = x;
+            }
+        }
+        // 让颈侧轮廓平滑过渡到领尖（左右斜率分别计算），避免阶梯或硬直角。
+        const tip = clamp(inner[first], Math.min(neck, outer[first]), anchors.shoulderW / 2);
+        for (let y = throat; y < sleeveEnd; y++) {
+            const t = (y - throat) / Math.max(1, first - throat);
+            const edge = y < first ? Math.round(neck + (tip - neck) * t * t) : outer[y];
+            if (!edge) continue;
+            const center = (y * width + cx) * 4;
+            const stride = dir * 4;
+            for (let x = edge + 1; x <= limit; x++) skin[center + stride * x + 3] = 0;
 
-    const cx = Math.round(width / 2);
-    const scaleH = height / 640;
-    const scaleW = width / 512;
+            // 衣袖与腰身之间的负空间不应透出底衫；保留深 V 的中心开口。
+            if (y >= anchors.shoulderY && mode !== 'rolled_sleeves') {
+                for (let x = Math.max(inner[y], Math.round(anchors.shoulderW / 4)); x < edge; x++) {
+                    const i = center + stride * x + 3;
+                    if (fabric[i] < 128) skin[i] = 0;
+                }
+            }
 
-    const eyeY = baseMeta?.eyeY ?? (204 * scaleH);
-    const shoulderY = baseMeta?.shoulderY ?? (340 * scaleH);
-    const neckW = baseMeta?.neckW ?? (72 * scaleW);
-    // 严格从耳垂/下颌线之下、肩斜方肌之上开切（对 v1/v2 全 25 款素体均不切耳且彻底消除底衫露肩穿模）
-    const cutY = Math.round(Math.max(eyeY + 74 * scaleH, Math.min(shoulderY - 40 * scaleH, eyeY + 80 * scaleH)));
-    const neckHalfW = Math.round(neckW * 0.54 + 5 * scaleW);
-
-    if (mode === 'rolled_sleeves') {
-        const cuffY = Math.round(490 * scaleH);
-        const collarBotY = Math.round(426 * scaleH);
-        const torsoHalfW = Math.round(108 * scaleW);
-        tctx.clearRect(0, cutY, Math.max(0, cx - neckHalfW), Math.max(0, cuffY - cutY));
-        tctx.clearRect(cx + neckHalfW, cutY, Math.max(0, width - (cx + neckHalfW)), Math.max(0, cuffY - cutY));
-        tctx.clearRect(Math.max(0, cx - torsoHalfW), collarBotY, torsoHalfW * 2, height - collarBotY);
-        return;
+            // 窄颈配宽领时，领口上端有时比原素体宽。只将同一行的颈侧皮肤
+            // 延伸到领内沿下方；不可采到透明背景、外侧手臂或深色轮廓线。
+            const lip = y < first ? edge : inner[y];
+            if (!lip || lip > anchors.shoulderW / 2) continue;
+            let last = 0;
+            while (last < lip && skin[center + stride * (last + 1) + 3] >= 240) last++;
+            if (!last || last === lip) continue;
+            const sourceEnd = y < first ? last : Math.max(1, last - Math.ceil(anchors.neckW * 0.07));
+            // 从外往内重采样同一行，保留渐变和锁骨线条，避免把单像素拉成横线。
+            const from = Math.floor(sourceEnd / 2);
+            for (let x = lip; x > from; x--) {
+                const dst = center + stride * x;
+                const src = center + stride * (from + Math.floor((x - from) * (sourceEnd - from) / (lip - from)));
+                skin.copyWithin(dst, src, src + 4);
+            }
+        }
     }
-
-    if (mode === 'open_collar') {
-        const openHalfW = Math.round(neckW * 0.62 + 16 * scaleW);
-        const neckBottomY = Math.round(442 * scaleH);
-        tctx.clearRect(0, cutY, Math.max(0, cx - openHalfW), height - cutY);
-        tctx.clearRect(cx + openHalfW, cutY, Math.max(0, width - (cx + openHalfW)), height - cutY);
-        tctx.clearRect(0, neckBottomY, width, height - neckBottomY);
-        return;
-    }
-
-    const neckBottomY = Math.round(395 * scaleH);
-    tctx.clearRect(0, cutY, Math.max(0, cx - neckHalfW), height - cutY);
-    tctx.clearRect(cx + neckHalfW, cutY, Math.max(0, width - (cx + neckHalfW)), height - cutY);
-    tctx.clearRect(0, neckBottomY, width, height - neckBottomY);
+    ctx.putImageData(pixels, 0, 0);
 }
 
 function isHatPart(part) {
@@ -436,8 +482,8 @@ function clipHairCanvasForHat(tctx, width, height, kit, basePartId, createCanvas
     if (!tctx) return;
     const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
     const scaleH = height / 640;
-    const scaleW = width / 512;
     const cx = width / 2;
+    const scaleW = width / 512;
     const eyeY = baseMeta?.eyeY ?? (204 * scaleH);
     const crownY = baseMeta?.crownY ?? (92 * scaleH);
     const headH = Math.max(40 * scaleH, eyeY - crownY);
@@ -525,7 +571,7 @@ function castContactShadow(ctx, layerCanvas, width, height, createCanvas, { dy =
     ctx.restore();
 }
 
-function drawPreparedLayer(ctx, img, tintColor, width, height, createCanvas, {
+function prepareLayer(img, tintColor, width, height, createCanvas, {
     kit = null,
     style = null,
     layerId = '',
@@ -535,10 +581,9 @@ function drawPreparedLayer(ctx, img, tintColor, width, height, createCanvas, {
     offsetX = 0,
     offsetY = 0,
     pivotY = 204,
-    clipBaseForOutfit = false,
+    forceCanvas = false,
     clipHairForHat = false,
     basePartId = '',
-    outfitPartId = '',
     bustDelta = 0,
     bustCenterY = null,
     shadow = null,
@@ -547,19 +592,13 @@ function drawPreparedLayer(ctx, img, tintColor, width, height, createCanvas, {
     const needsTransform = Math.abs(scaleX - 1.0) > 0.005 || Math.abs(scaleY - 1.0) > 0.005 || Math.abs(offsetX) >= 1 || Math.abs(offsetY) >= 1;
     const needsBustWarp = Math.abs(bustDelta) >= 0.01 && hasRealDims;
     const needsShadow = Boolean(shadow) && hasRealDims;
-    const needsTemp = Boolean(tintColor) || clipBaseForOutfit || clipHairForHat || needsTransform || needsBustWarp || needsShadow;
+    const needsTemp = Boolean(tintColor) || forceCanvas || clipHairForHat || needsTransform || needsBustWarp || needsShadow;
 
-    if (!needsTemp) {
-        ctx.drawImage(img, 0, 0, width, height);
-        return;
-    }
+    if (!needsTemp) return img;
 
     const temp = createCanvas(width, height);
     const tctx = temp && typeof temp.getContext === 'function' ? temp.getContext('2d') : null;
-    if (!tctx) {
-        ctx.drawImage(img, 0, 0, width, height);
-        return;
-    }
+    if (!tctx) return img;
     tctx.clearRect(0, 0, width, height);
 
     if (needsTransform) {
@@ -570,10 +609,6 @@ function drawPreparedLayer(ctx, img, tintColor, width, height, createCanvas, {
         tctx.drawImage(img, dx, dy, nw, nh);
     } else {
         tctx.drawImage(img, 0, 0, width, height);
-    }
-
-    if (clipBaseForOutfit) {
-        clipBaseCanvasForOutfit(tctx, width, height, kit, basePartId, outfitPartId);
     }
 
     const tintMode = style?.tintMode || 'ink-preserving';
@@ -618,14 +653,9 @@ function drawPreparedLayer(ctx, img, tintColor, width, height, createCanvas, {
         clipHairCanvasForHat(tctx, width, height, kit, basePartId, createCanvas);
     }
 
-    const finalLayer = needsBustWarp
+    return needsBustWarp
         ? applyChestBandContour(temp, width, height, bustDelta, createCanvas, bustCenterY)
         : temp;
-
-    if (needsShadow) {
-        castContactShadow(ctx, finalLayer, width, height, createCanvas, shadow);
-    }
-    ctx.drawImage(finalLayer, 0, 0, width, height);
 }
 
 function findContentYBounds(canvas, width, height) {
@@ -922,7 +952,7 @@ export async function composeSprite(kit, recipe, {
     ctx.clearRect(0, 0, width, height);
     const drawnLayers = [];
     const outfitStep = plan.steps.find((s) => s.layerId === 'outfit') || null;
-    const hasOutfitStep = Boolean(outfitStep);
+    const clipMode = outfitStep ? resolveOutfitMeta(kit, outfitStep.partId, width).clipMode : 'none';
     const hasHatStep = plan.steps.some((s) => isHatGearStep(s));
     const outfitPartId = outfitStep?.partId || '';
     const basePartId = recipe?.picks?.base || '';
@@ -930,9 +960,23 @@ export async function composeSprite(kit, recipe, {
     const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
     const scaleH = height / 640;
 
-    for (const step of plan.steps) {
+    // 服装只解码/变换一次，素体遮罩和最终叠加共享这一份像素；绘制仍按原 zIndex。
+    let preparedOutfit = null;
+    const deferOutfit = clipMode !== 'none';
+    const prepareOrder = deferOutfit
+        ? [outfitStep, ...plan.steps]
+        : plan.steps;
+    for (const [index, step] of prepareOrder.entries()) {
         if (hasHatStep && step.layerId === 'hair_back') continue;
         try {
+            if (deferOutfit && index > 0 && step === outfitStep) {
+                if (preparedOutfit) {
+                    if (preparedOutfit.shadow) castContactShadow(ctx, preparedOutfit.layer, width, height, createCanvas, preparedOutfit.shadow);
+                    ctx.drawImage(preparedOutfit.layer, 0, 0, width, height);
+                    drawnLayers.push(step.layerId);
+                }
+                continue;
+            }
             const img = preloaded.get(step) ?? await loadImage(step.src);
             if (!img) throw new Error('empty-image');
             const isBase = step.layerId === 'base';
@@ -951,7 +995,7 @@ export async function composeSprite(kit, recipe, {
                         : (isGear ? { dy: 3 * scaleH, blur: shBlur * 0.72, opacity: shOp * 1.05, color: style.shadowColor } : null)))
                 : null;
 
-            drawPreparedLayer(ctx, img, step.tint, width, height, createCanvas, {
+            const layer = prepareLayer(img, step.tint, width, height, createCanvas, {
                 kit,
                 style,
                 layerId: step.layerId || '',
@@ -961,14 +1005,22 @@ export async function composeSprite(kit, recipe, {
                 offsetX: xf.offsetX,
                 offsetY: xf.offsetY,
                 pivotY: xf.pivotY,
-                clipBaseForOutfit: isBase && hasOutfitStep,
+                forceCanvas: clipMode !== 'none' && (isBase || isOutfit),
                 clipHairForHat: isHair && hasHatStep,
                 basePartId,
-                outfitPartId,
                 bustDelta: (isBase || isOutfit) ? resolveBustDelta(kit, basePartId, step.layerId, outfitPartId, recipe?.body, width, height) : 0,
                 bustCenterY: baseMeta?.bustY ?? null,
                 shadow,
             });
+            if (deferOutfit && isOutfit) {
+                preparedOutfit = { layer, shadow: img.width > 0 ? shadow : null };
+                continue;
+            }
+            if (isBase && layer !== img && preparedOutfit) {
+                clipBaseCanvasForOutfit(layer, preparedOutfit.layer, width, height, baseMeta || style.ref, clipMode);
+            }
+            if (shadow && img.width > 0) castContactShadow(ctx, layer, width, height, createCanvas, shadow);
+            ctx.drawImage(layer, 0, 0, width, height);
             drawnLayers.push(step.layerId || step.wound);
         } catch (error) {
             diagnostics.push({

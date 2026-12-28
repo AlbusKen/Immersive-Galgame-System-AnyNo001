@@ -76,7 +76,10 @@ export const WASTELAND_V2_MANIFEST = {
           "id": "wolf_cut_back",
           "label": "野性狼尾中长碎发后发",
           "src": "./hair_back/wolf_cut_back.png",
-          "weight": 9
+          "weight": 9,
+          "meta": {
+            "offsetY": -8
+          }
         }
       ]
     },
@@ -128,8 +131,8 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 118,
               "foreheadW": 221,
               "earW": 243,
-              "eyeY": 320,
-              "neckW": 94,
+              "eyeY": 317,
+              "neckW": 95,
               "shoulderY": 536,
               "shoulderW": 423
             },
@@ -184,10 +187,10 @@ export const WASTELAND_V2_MANIFEST = {
             "defaultBust": "flat",
             "sleeveless": true,
             "anchors": {
-              "crownY": 142,
+              "crownY": 140,
               "foreheadW": 203,
               "earW": 235,
-              "eyeY": 306,
+              "eyeY": 321,
               "neckW": 84,
               "shoulderY": 513,
               "shoulderW": 336
@@ -246,13 +249,13 @@ export const WASTELAND_V2_MANIFEST = {
             "defaultBust": "full",
             "sleeveless": true,
             "anchors": {
-              "crownY": 150,
+              "crownY": 148,
               "foreheadW": 200,
               "earW": 228,
-              "eyeY": 321,
+              "eyeY": 314,
               "neckW": 100,
               "shoulderY": 524,
-              "shoulderW": 411
+              "shoulderW": 409
             },
             "recommended": {
               "hair": [
@@ -307,10 +310,10 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 144,
               "foreheadW": 201,
               "earW": 211,
-              "eyeY": 339,
-              "neckW": 109,
+              "eyeY": 313,
+              "neckW": 110,
               "shoulderY": 536,
-              "shoulderW": 429
+              "shoulderW": 430
             },
             "recommended": {
               "hair": [
@@ -364,10 +367,10 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 137,
               "foreheadW": 207,
               "earW": 224,
-              "eyeY": 314,
+              "eyeY": 306,
               "neckW": 108,
               "shoulderY": 539,
-              "shoulderW": 462
+              "shoulderW": 460
             },
             "recommended": {
               "hair": [
@@ -421,8 +424,8 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 118,
               "foreheadW": 221,
               "earW": 243,
-              "eyeY": 320,
-              "neckW": 94,
+              "eyeY": 317,
+              "neckW": 95,
               "shoulderY": 532,
               "shoulderW": 410
             },
@@ -478,10 +481,10 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 137,
               "foreheadW": 207,
               "earW": 224,
-              "eyeY": 314,
+              "eyeY": 306,
               "neckW": 108,
               "shoulderY": 539,
-              "shoulderW": 462
+              "shoulderW": 460
             },
             "recommended": {
               "hair": [
@@ -534,10 +537,10 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 163,
               "foreheadW": 193,
               "earW": 228,
-              "eyeY": 332,
-              "neckW": 89,
+              "eyeY": 322,
+              "neckW": 90,
               "shoulderY": 528,
-              "shoulderW": 382
+              "shoulderW": 381
             },
             "recommended": {
               "hair": [
@@ -590,7 +593,7 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 123,
               "foreheadW": 216,
               "earW": 250,
-              "eyeY": 300,
+              "eyeY": 304,
               "neckW": 138,
               "shoulderY": 549,
               "shoulderW": 539
@@ -654,10 +657,10 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 129,
               "foreheadW": 204,
               "earW": 246,
-              "eyeY": 305,
-              "neckW": 171,
+              "eyeY": 302,
+              "neckW": 172,
               "shoulderY": 550,
-              "shoulderW": 568
+              "shoulderW": 566
             },
             "recommended": {
               "hair": [
@@ -711,13 +714,13 @@ export const WASTELAND_V2_MANIFEST = {
             "defaultBust": "",
             "sleeveless": false,
             "anchors": {
-              "crownY": 147,
+              "crownY": 146,
               "foreheadW": 207,
               "earW": 244,
-              "eyeY": 303,
-              "neckW": 168,
+              "eyeY": 298,
+              "neckW": 170,
               "shoulderY": 541,
-              "shoulderW": 586
+              "shoulderW": 578
             },
             "recommended": {
               "hair": [
@@ -773,10 +776,10 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 129,
               "foreheadW": 204,
               "earW": 246,
-              "eyeY": 305,
-              "neckW": 171,
+              "eyeY": 302,
+              "neckW": 172,
               "shoulderY": 550,
-              "shoulderW": 568
+              "shoulderW": 566
             },
             "recommended": {
               "hair": [
@@ -831,10 +834,10 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 144,
               "foreheadW": 201,
               "earW": 211,
-              "eyeY": 339,
-              "neckW": 109,
+              "eyeY": 317,
+              "neckW": 110,
               "shoulderY": 536,
-              "shoulderW": 429
+              "shoulderW": 430
             },
             "recommended": {
               "hair": [
@@ -888,8 +891,8 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 118,
               "foreheadW": 221,
               "earW": 243,
-              "eyeY": 320,
-              "neckW": 94,
+              "eyeY": 317,
+              "neckW": 95,
               "shoulderY": 532,
               "shoulderW": 410
             },
@@ -946,7 +949,7 @@ export const WASTELAND_V2_MANIFEST = {
               "crownY": 123,
               "foreheadW": 216,
               "earW": 250,
-              "eyeY": 300,
+              "eyeY": 307,
               "neckW": 138,
               "shoulderY": 549,
               "shoulderW": 539
@@ -1002,13 +1005,13 @@ export const WASTELAND_V2_MANIFEST = {
             "defaultBust": "",
             "sleeveless": false,
             "anchors": {
-              "crownY": 147,
+              "crownY": 146,
               "foreheadW": 207,
               "earW": 244,
-              "eyeY": 303,
-              "neckW": 168,
+              "eyeY": 295,
+              "neckW": 170,
               "shoulderY": 541,
-              "shoulderW": 586
+              "shoulderW": 578
             },
             "recommended": {
               "hair": [
@@ -1056,8 +1059,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "open_collar",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -6
+            "intrinsicW": 466,
+            "offsetY": -14
           }
         },
         {
@@ -1084,8 +1087,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -8
+            "intrinsicW": 490,
+            "offsetY": -14
           }
         },
         {
@@ -1110,8 +1113,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -8
+            "intrinsicW": 510,
+            "offsetY": -14
           }
         },
         {
@@ -1138,8 +1141,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -12
+            "intrinsicW": 450,
+            "offsetY": -14
           }
         },
         {
@@ -1164,8 +1167,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "rolled_sleeves",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -10
+            "intrinsicW": 478,
+            "offsetY": -14
           }
         },
         {
@@ -1191,8 +1194,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
-            "intrinsicW": 561,
-            "offsetY": -8
+            "intrinsicW": 492,
+            "offsetY": -14
           }
         },
         {
@@ -1222,8 +1225,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
-            "intrinsicW": 534,
-            "offsetY": -8
+            "intrinsicW": 491,
+            "offsetY": -14
           }
         },
         {
@@ -1250,8 +1253,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
-            "intrinsicW": 561,
-            "offsetY": -8
+            "intrinsicW": 511,
+            "offsetY": -14
           }
         },
         {
@@ -1279,7 +1282,7 @@ export const WASTELAND_V2_MANIFEST = {
             "bustResponsive": false,
             "baseWidthClass": "masc",
             "intrinsicW": 561,
-            "offsetY": -8
+            "offsetY": -14
           }
         },
         {
@@ -1306,8 +1309,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
-            "intrinsicW": 561,
-            "offsetY": -8
+            "intrinsicW": 506,
+            "offsetY": -14
           }
         },
         {
@@ -1334,8 +1337,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "open_collar",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -12
+            "intrinsicW": 450,
+            "offsetY": -14
           }
         },
         {
@@ -1361,8 +1364,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "open_collar",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -8
+            "intrinsicW": 433,
+            "offsetY": -14
           }
         },
         {
@@ -1390,8 +1393,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
-            "intrinsicW": 561,
-            "offsetY": -8
+            "intrinsicW": 506,
+            "offsetY": -14
           }
         },
         {
@@ -1417,8 +1420,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -8
+            "intrinsicW": 426,
+            "offsetY": -14
           }
         },
         {
@@ -1444,8 +1447,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
-            "intrinsicW": 561,
-            "offsetY": -8
+            "intrinsicW": 562,
+            "offsetY": -14
           }
         },
         {
@@ -1471,8 +1474,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -8
+            "intrinsicW": 429,
+            "offsetY": -14
           }
         },
         {
@@ -1499,8 +1502,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
-            "intrinsicW": 561,
-            "offsetY": -8
+            "intrinsicW": 495,
+            "offsetY": -14
           }
         },
         {
@@ -1527,8 +1530,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
-            "intrinsicW": 561,
-            "offsetY": -8
+            "intrinsicW": 571,
+            "offsetY": -14
           }
         },
         {
@@ -1554,8 +1557,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
-            "intrinsicW": 440,
-            "offsetY": -8
+            "intrinsicW": 447,
+            "offsetY": -14
           }
         },
         {
@@ -1582,8 +1585,8 @@ export const WASTELAND_V2_MANIFEST = {
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
-            "intrinsicW": 561,
-            "offsetY": -8
+            "intrinsicW": 530,
+            "offsetY": -14
           }
         }
       ]
@@ -1779,7 +1782,7 @@ export const WASTELAND_V2_MANIFEST = {
         {
           "id": "masc_slick",
           "label": "成熟偏分大背头",
-          "src": "./hair_front/older_short.png",
+          "src": "./hair_front/masc_slick.png",
           "weight": 9,
           "keywords": [
             "背头",

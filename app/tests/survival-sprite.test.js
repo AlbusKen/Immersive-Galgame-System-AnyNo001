@@ -721,52 +721,12 @@ test('wasteland-v2 child-outfit exclusion (K0-K5 + protagonist-creator + sprite-
     }
 });
 
-test('wasteland-v2 shoulder-clip & collar-alignment regression: clips broad male shoulders strictly below ears and above shoulder flare', async () => {
-    const v2 = buildWastelandV2Kit();
-    assert.equal(v2.kitVersion, '1.1.1');
-    const outfitLayer = v2.layers.find((l) => l.id === 'outfit');
-    const scout = outfitLayer?.parts?.find((p) => p.id === 'scout');
-    assert.equal(scout?.meta?.clipMode, 'rolled_sleeves');
-    assert.equal(scout?.meta?.offsetY, -10);
-
-    const clearRectCalls = [];
-    const makeTrackCanvas = (w, h) => ({
-        width: w,
-        height: h,
-        getContext() {
-            return {
-                clearRect(x, y, cw, ch) {
-                    clearRectCalls.push({ w, h, x, y, cw, ch });
-                },
-                drawImage() {},
-                save() {},
-                restore() {},
-                translate() {},
-                scale() {},
-                beginPath() {},
-                moveTo() {},
-                lineTo() {},
-                closePath() {},
-                clip() {},
-            };
-        },
-        toDataURL: () => 'data:image/webp;base64,ok',
-    });
-
-    const recipe = {
-        kitId: 'wasteland-v2',
-        kitVersion: v2.kitVersion,
-        seed: 'shoulder-clip-check',
-        picks: { base: 'masc_elder_sage', outfit: 'engineer', hair: 'older_short' },
-        palette: { hair: '#b8bdc2' },
-    };
-    const res = await composeSprite(v2, recipe, {
-        loadImage: async () => ({ width: 768, height: 960 }),
-        createCanvas: makeTrackCanvas,
-    });
-    assert.equal(res.ok, true);
-    // On masc_elder_sage (eyeY=303, earBotY=373, shoulder flare=447, shoulderY=541 on 768x960):
-    // shoulder clearRect must start strictly below ears (>380) and strictly above shoulder flare (<=445)
-    const shoulderCuts = clearRectCalls.filter((c) => c.x === 0 && c.y > 380 && c.y <= 445 && c.cw > 100 && c.ch > 200);
-    assert.ok(shoulderCuts.length >= 1, `expected shoulder cutY in (380, 445] for masc_elder_sage, got calls: ${JSON.stringify(clearRectCalls)}`);
+test('composer geometry revision misses cached portraits from before contour clipping', async () => {
+    const cache = createSpriteCache();
+    const key = buildSpriteCacheKey({ kitId: 'wasteland-v2', kitVersion: '1.1.1' });
+    assert.match(key, /\|cv=3\|/);
+    const old = key.replace('|cv=3|', '|cv=2|');
+    await cache.set(old, { url: 'stale' });
+    assert.equal(await cache.get(key), null);
+    assert.equal((await cache.get(old)).url, 'stale');
 });
