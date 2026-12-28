@@ -6,7 +6,9 @@ import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/surviv
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
 import { renderImmersiveEventStatusBarHtml } from '../src/visual/survival/camp-panel-map.js';
-import { createSurvivalIgsHud, IGS_EVENT_DOCK_SLOT_ID } from '../src/visual/survival/survival-igs-hud.js';
+import { createSurvivalIgsHud, getSurvivalHudCss, IGS_EVENT_DOCK_SLOT_ID } from '../src/visual/survival/survival-igs-hud.js';
+import { shelterCrestImg } from '../src/visual/survival/camp-panel-icons.js';
+import { WELCOME_CSS } from '../src/visual/survival/welcome-panel.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 
 function makeBaseView({ events = {}, campOverrides = {}, survivors = null } = {}) {
@@ -303,4 +305,26 @@ test('UX-Batch 5: unready events do NOT render map bubbles, top pills, or tab do
         panel.destroy();
         dom.window.close();
     }
+});
+
+test('Shelter crests retain caller dimensions and independent paint servers across panels', () => {
+    const fragment = JSDOM.fragment(shelterCrestImg(20, 'small') + shelterCrestImg(48, 'large'));
+    const ids = new Set();
+    for (const [cls, size] of [['small', '20'], ['large', '48']]) {
+        const crest = fragment.querySelector(`svg.igs-camp-art-img.${cls}`);
+        assert.equal(crest.getAttribute('viewBox'), '0 0 36 36');
+        assert.equal(crest.getAttribute('width'), size);
+        assert.equal(crest.getAttribute('height'), size);
+        assert.equal(crest.getAttribute('aria-hidden'), 'true');n        const id = crest.querySelector('linearGradient').id;
+        assert.equal(crest.querySelector('path[fill]').getAttribute('fill'), `url(#${id})`);
+        ids.add(id);
+    }
+    assert.equal(ids.size, 2);
+});
+
+test('Welcome, event choices and camp tabs use full frames instead of one-sided accents', () => {
+    assert.doesNotMatch(WELCOME_CSS, /\.igs-wlc-(?:start|nav|diff)-btn[^{}]*::(?:before|after)/);
+    assert.match(WELCOME_CSS, /\.igs-wlc-diff-btn\[aria-pressed="true"\]\s*\{[^}]*border-color:/);
+    assert.doesNotMatch(getSurvivalHudCss(), /\.igs-sh-(?:galgame-bar|choice-btn)[^{]*\{[^}]*border-left/);
+    assert.doesNotMatch(CAMP_PANEL_CSS, /linear-gradient\(to top,[^;]*transparent 2px|inset 0 2px 0 rgba/);
 });

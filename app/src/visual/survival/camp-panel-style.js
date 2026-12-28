@@ -140,8 +140,6 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-crest {
   width: 34px;
   height: 34px;
-  object-fit: contain;
-  filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.8));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tab-art {
   width: 16px;
@@ -1332,20 +1330,19 @@ export const CAMP_PANEL_CSS = `
   background: rgba(11, 17, 24, 0.94);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(196, 214, 236, 0.24);
-  border-left: 3px solid ${COPPER_LIGHT};
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.76);
   color: ${BONE};
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-status-bar[data-camp-event-status-bar="segment-ready"] {
-  border-left-color: ${GOOD};
+  border-color: rgba(111, 209, 156, 0.42);
   background: linear-gradient(135deg, rgba(16, 30, 26, 0.95), rgba(11, 17, 24, 0.96));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-status-bar[data-camp-event-status-bar="failed"] {
-  border-left-color: ${BAD};
+  border-color: rgba(220, 108, 96, 0.46);
   background: linear-gradient(135deg, rgba(44, 16, 16, 0.95), rgba(14, 17, 24, 0.96));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-status-bar[data-camp-event-status-bar="force-resolve-pending"] {
-  border-left-color: #d99b42;
+  border-color: rgba(217, 155, 66, 0.44);
   background: linear-gradient(135deg, rgba(42, 28, 12, 0.95), rgba(14, 17, 24, 0.96));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-evbar-dot {
@@ -1388,7 +1385,6 @@ export const CAMP_PANEL_CSS = `
   padding: 10px 12px;
   background: rgba(54, 18, 16, 0.42);
   border: 1px solid rgba(220, 108, 96, 0.36);
-  border-left: 3px solid ${BAD};
   color: #f4d3ce;
   font-size: 12px;
   line-height: 1.5;
@@ -1396,7 +1392,6 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-recovery-box[data-tone="warn"] {
   background: rgba(62, 42, 16, 0.42);
   border-color: rgba(217, 155, 66, 0.4);
-  border-left-color: #d99b42;
   color: #f4dec0;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-recovery-actions {
@@ -4004,35 +3999,29 @@ export const CAMP_PANEL_CSS = `
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.58);
   text-shadow: 0 1px 2px rgba(4, 7, 12, 0.85);
 }
+/* 导航在实景和图纸模式下都用固定宽度细框标示层级，切换时不改变布局。 */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tab {
   margin: 4px 2px;
-  padding: 0 14px;
+  padding: 0 13px;
+}
+#${CAMP_PANEL_ROOT_ID} :is(.igs-camp-tab, .igs-camp-drawer-tab, .igs-zone-tab-pill, .igs-camp-mode-pill, .igs-camp-cam-pill, .igs-camp-dock-btn) {
+  border: 1px solid rgba(236, 240, 246, 0.14);
   border-radius: 3px;
-  background:
-    linear-gradient(175deg, rgba(44, 58, 78, 0.44) 0%, rgba(22, 31, 45, 0.56) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
+  background: rgba(24, 32, 44, 0.68);
   color: #cdd9e8;
   font-weight: 400;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34);
-  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tab:hover {
-  transform: translateY(-0.5px);
-  background:
-    linear-gradient(175deg, rgba(72, 92, 118, 0.56) 0%, rgba(38, 52, 72, 0.68) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
+#${CAMP_PANEL_ROOT_ID} :is(.igs-camp-tab, .igs-camp-drawer-tab, .igs-zone-tab-pill, .igs-camp-mode-pill, .igs-camp-cam-pill, .igs-camp-dock-btn):hover {
+  background: rgba(46, 60, 78, 0.78);
+  border-color: rgba(236, 240, 246, 0.32);
   color: #f4f8ff;
-  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.46);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"] {
-  background:
-    linear-gradient(to top, rgba(228, 238, 250, 0.86) 0 2px, transparent 2px),
-    linear-gradient(175deg, rgba(132, 156, 188, 0.38) 0%, rgba(64, 82, 108, 0.52) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
+#${CAMP_PANEL_ROOT_ID} :is(.igs-camp-tab, .igs-camp-drawer-tab, .igs-zone-tab-pill, .igs-camp-mode-pill, .igs-camp-cam-pill, .igs-camp-dock-btn)[data-active="1"] {
+  border-color: rgba(192, 214, 242, 0.52);
+  background: rgba(74, 93, 116, 0.76);
   color: #f7faff;
-  font-weight: 400;
-  text-shadow: 0 1px 2px rgba(6, 10, 18, 0.8);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tab[data-active="1"] .igs-tab-count {
   background: rgba(232, 240, 250, 0.22);
@@ -4090,54 +4079,6 @@ export const CAMP_PANEL_CSS = `
     url("${OIL_CARD}") center / cover no-repeat;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.56);
   text-shadow: 0 1px 2px rgba(4, 7, 12, 0.85);
-}
-/* 可交互地图模式/分区/底栏按钮：哑光厚涂冷岩分级（克制明度差＋底部浅光釉标示激活，不刺眼不塑料） */
-#${CAMP_PANEL_ROOT_ID} .igs-zone-tab-pill,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-cam-pill {
-  border-radius: 3px;
-  background:
-    linear-gradient(174deg, rgba(44, 58, 78, 0.48) 0%, rgba(22, 31, 45, 0.62) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
-  color: #cddae9;
-  font-weight: 400;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
-  text-shadow: 0 1px 2px rgba(4, 8, 16, 0.85);
-  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn {
-  border-radius: 3px;
-  background:
-    linear-gradient(172deg, rgba(60, 78, 102, 0.62) 0%, rgba(34, 46, 64, 0.78) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
-  color: #e6effa;
-  font-weight: 400;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.48);
-  text-shadow: 0 1px 2px rgba(4, 8, 16, 0.85);
-  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-zone-tab-pill:hover,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill:hover,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-cam-pill:hover,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn:hover {
-  transform: translateY(-1px);
-  background:
-    linear-gradient(172deg, rgba(84, 106, 136, 0.72) 0%, rgba(48, 64, 88, 0.84) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
-  color: #ffffff;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.56), 0 0 12px rgba(176, 206, 242, 0.22);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-zone-tab-pill[data-active="1"],
-#${CAMP_PANEL_ROOT_ID} .igs-camp-mode-pill[data-active="1"],
-#${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-active="1"] {
-  background:
-    linear-gradient(to top, rgba(228, 238, 250, 0.88) 0 2px, transparent 2px),
-    linear-gradient(174deg, rgba(136, 160, 192, 0.42) 0%, rgba(68, 86, 114, 0.58) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
-  color: #f7faff;
-  font-weight: 400;
-  text-shadow: 0 1px 2px rgba(6, 10, 18, 0.8);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.52);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-dock-btn[data-active="1"] .igs-camp-dock-badge:not([data-tone="accent"]):not([data-tone="bad"]) {
   background: rgba(232, 240, 250, 0.24);
@@ -4208,23 +4149,6 @@ export const CAMP_PANEL_CSS = `
     url("${OIL_CARD}") center / cover no-repeat;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab {
-  border-radius: 3px;
-  background:
-    linear-gradient(174deg, rgba(44, 58, 78, 0.48) 0%, rgba(22, 31, 45, 0.62) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
-  color: #ccd9e8;
-  font-weight: 400;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
-  transition: transform 0.14s ease, background 0.14s ease, color 0.14s ease;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab:hover {
-  transform: translateY(-0.5px);
-  background:
-    linear-gradient(174deg, rgba(74, 94, 120, 0.62) 0%, rgba(40, 54, 74, 0.74) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
-  color: #ffffff;
-}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-card[data-selected="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-card:hover,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-build-card:hover,
@@ -4235,22 +4159,12 @@ export const CAMP_PANEL_CSS = `
     url("${OIL_CARD}") center / cover no-repeat;
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.64);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-drawer-tab[data-active="1"] {
-  background:
-    linear-gradient(to top, rgba(228, 238, 250, 0.88) 0 2px, transparent 2px),
-    linear-gradient(174deg, rgba(132, 156, 188, 0.42) 0%, rgba(66, 84, 112, 0.56) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
-  color: #f7faff;
-  font-weight: 400;
-  text-shadow: 0 1px 2px rgba(6, 10, 18, 0.8);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.46);
-}
-
 /* 按钮体系：克制哑光厚涂四档层级（仅核心主行动用暖象牙石膏白；常规交互键用顺滑冷岩厚涂，去掉生硬顶部塑料反光条） */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn,
 #${CAMP_PANEL_ROOT_ID} .igs-threat-action-btn,
 #${CAMP_PANEL_ROOT_ID} .igs-quest-case-go,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip {
+  border: 1px solid rgba(236, 240, 246, 0.14);
   border-radius: 3px;
   font-family: ${FONT_SERIF};
   letter-spacing: 0.05em;
@@ -4267,6 +4181,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-threat-action-btn:hover:not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-quest-case-go:hover:not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip:hover:not(:disabled) {
+  border-color: rgba(236, 240, 246, 0.32);
   transform: translateY(-1px);
   background:
     linear-gradient(172deg, rgba(92, 116, 148, 0.76) 0%, rgba(60, 78, 106, 0.84) 56%, rgba(42, 56, 78, 0.90) 100%),
@@ -4283,6 +4198,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-squad-chip[data-selected="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn,
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-cmd-btn[data-primary="1"] {
+  border: 1px solid rgba(236, 240, 246, 0.44);
   border-radius: 3px;
   font-family: ${FONT_SERIF};
   letter-spacing: 0.05em;
@@ -4370,10 +4286,8 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-tab[data-active="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-dock-btn[data-active="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-drawer-tab[data-active="1"] {
-  background:
-    linear-gradient(to top, rgba(238, 234, 226, 0.88) 0 2px, transparent 2px),
-    linear-gradient(174deg, rgba(144, 142, 138, 0.42) 0%, rgba(78, 78, 76, 0.56) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
+  border-color: rgba(238, 234, 226, 0.54);
+  background: rgba(94, 91, 86, 0.72);
   color: #faf8f4;
   font-weight: 400;
   text-shadow: 0 1px 2px rgba(10, 10, 12, 0.8);
@@ -4503,9 +4417,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-mode-pill:not([data-active="1"]),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-zone-tab-pill:not([data-active="1"]),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="desk"] .igs-camp-tab:not([data-active="1"]) {
-  background:
-    linear-gradient(174deg, rgba(52, 54, 58, 0.46) 0%, rgba(28, 30, 34, 0.60) 100%),
-    url("${OIL_CARD}") center / cover no-repeat;
+  background: rgba(32, 34, 38, 0.68);
   color: #d6d4ce;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
 }
@@ -4561,8 +4473,8 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-plate,
 #${CAMP_PANEL_ROOT_ID} .igs-homestead-node[data-view-mode="desk"] .igs-hs-plate {
   border-radius: 3px;
+  border: 1px solid rgba(156, 37, 27, 0.22);
   background:
-    linear-gradient(to top, rgba(156, 37, 27, 0.36) 0 1.5px, transparent 1.5px),
     radial-gradient(ellipse 98% 92% at 50% 50%, rgba(238, 235, 230, 0.94) 55%, rgba(234, 230, 224, 0.72) 86%, transparent 100%);
   color: #1c1e22;
   text-shadow: none;
@@ -4571,9 +4483,8 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-painterly-plate,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-selected="1"] .igs-painterly-plate,
 #${CAMP_PANEL_ROOT_ID} .igs-homestead-node[data-view-mode="desk"]:hover .igs-hs-plate {
-  background:
-    linear-gradient(to top, #9c251b 0 2.5px, transparent 2.5px),
-    rgba(244, 241, 236, 0.98);
+  border-color: rgba(156, 37, 27, 0.64);
+  background: rgba(244, 241, 236, 0.98);
   box-shadow: 0 6px 16px rgba(18, 17, 16, 0.30), 0 0 10px rgba(156, 37, 27, 0.22);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-lot-name {
@@ -4887,11 +4798,11 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 
 /* ====== Wave 2：士气濒临瓦解缓冲窗冷灰低饱和警示条 ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-collapse-alert {
-  border: 0;
+  border: 1px solid rgba(224, 102, 102, 0.28);
   outline: none;
   background: linear-gradient(180deg, rgba(44, 24, 28, 0.94), rgba(24, 16, 20, 0.96));
   color: #f4d6d6;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(224, 102, 102, 0.28);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.62);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-collapse-alert:hover {
   background: linear-gradient(180deg, rgba(58, 28, 34, 0.96), rgba(32, 18, 24, 0.98));
@@ -4912,7 +4823,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   white-space: nowrap;
 }
 
-/* ====== Wave 2：深休整 +6h 快捷条（冷灰无描边明度分层） ====== */
+/* ====== Wave 2：深休整 +6h 快捷条（冷灰明度分层） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-deep-rest-bar {
   display: flex;
   align-items: center;
@@ -4922,7 +4833,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   padding: 9px 12px;
   border-radius: 5px;
   background: ${ASH_2};
-  box-shadow: inset 0 1px 0 rgba(232, 237, 245, 0.06);
+  border: 1px solid rgba(232, 237, 245, 0.08);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-deep-rest-copy {
   display: flex;
@@ -4939,7 +4850,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   font-size: 11px;
   color: ${BONE_SUB};
 }
-/* ====== 方案 A：成员页顶部 3 档「营地作息排班」开关与引擎实时对比预览（冷灰无描边） ====== */
+/* ====== 方案 A：成员页顶部 3 档「营地作息排班」开关与引擎实时对比预览（冷灰细框） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-bar {
   display: flex;
   flex-direction: column;
@@ -4947,7 +4858,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   padding: 10px 12px;
   border-radius: 5px;
   background: ${ASH_2};
-  box-shadow: inset 0 1px 0 rgba(232, 237, 245, 0.06);
+  border: 1px solid rgba(232, 237, 245, 0.08);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-head {
   display: flex;
@@ -4974,7 +4885,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   align-items: flex-start;
   gap: 3px;
   padding: 8px 9px;
-  border: 0;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   outline: none;
   border-radius: 4px;
   background: ${ASH_1};
@@ -4988,13 +4899,14 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt[data-active="1"] {
   background: linear-gradient(180deg, rgba(44, 58, 78, 0.92), rgba(26, 36, 50, 0.96));
-  box-shadow: inset 0 2px 0 rgba(122, 174, 224, 0.65), 0 6px 16px rgba(0, 0, 0, 0.42);
+  border-color: rgba(122, 174, 224, 0.52);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.42);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt[data-active="1"][data-tone="good"] {
-  box-shadow: inset 0 2px 0 rgba(111, 209, 156, 0.72), 0 6px 16px rgba(0, 0, 0, 0.42);
+  border-color: rgba(111, 209, 156, 0.54);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt[data-active="1"][data-tone="warn"] {
-  box-shadow: inset 0 2px 0 rgba(154, 174, 240, 0.72), 0 6px 16px rgba(0, 0, 0, 0.42);
+  border-color: rgba(154, 174, 240, 0.54);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-schedule-opt-top {
   display: flex;
@@ -5072,7 +4984,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   padding: 9px 11px;
   border-radius: 5px;
   background: ${ASH_1};
-  box-shadow: inset 0 1px 0 rgba(232, 237, 245, 0.06);
+  border: 1px solid rgba(232, 237, 245, 0.08);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-quick-result[data-encounter="combat"] {
   background: rgba(40, 22, 26, 0.92);
@@ -5123,7 +5035,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   background: rgba(16, 22, 30, 0.86);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-clock-speed-btn {
-  border: 0;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   outline: none;
   padding: 2px 6px;
   border-radius: 3px;
@@ -5139,6 +5051,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   color: ${BONE};
 }
 #${CAMP_PANEL_ROOT_ID} .igs-clock-speed-btn[data-active="1"] {
+  border-color: rgba(192, 214, 242, 0.48);
   background: rgba(122, 174, 224, 0.28);
   color: ${BONE};
 }
@@ -5152,7 +5065,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   gap: 3px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-heatmap-pill {
-  border: 0;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   outline: none;
   padding: 2px 7px;
   border-radius: 3px;
@@ -5163,6 +5076,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-heatmap-pill[data-active="1"] {
+  border-color: rgba(192, 214, 242, 0.48);
   background: rgba(122, 174, 224, 0.28);
   color: ${BONE};
   font-weight: 700;
@@ -5189,7 +5103,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 
 #${CAMP_PANEL_ROOT_ID} .igs-lot-clear-btn {
   margin-top: 4px;
-  border: 0;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   outline: none;
   padding: 3px 9px;
   border-radius: 4px;
@@ -5332,7 +5246,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   gap: 5px;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-bp-kind-pill {
-  border: 0;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   outline: none;
   padding: 4px 9px;
   border-radius: 4px;
@@ -5342,6 +5256,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   cursor: pointer;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-bp-kind-pill[data-active="1"] {
+  border-color: rgba(192, 214, 242, 0.48);
   background: rgba(122, 174, 224, 0.28);
   color: ${BONE};
   font-weight: 700;
@@ -5747,7 +5662,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(232, 214, 184, 0.10);
-  border-left: 2px solid rgba(232, 214, 184, 0.42);
   white-space: pre-wrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-foot {
@@ -5786,7 +5700,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(232, 214, 184, 0.15);
-  box-shadow: inset 0 1px 0 rgba(255, 248, 232, 0.06);
   color: ${BONE};
   cursor: pointer;
   transition: transform 0.15s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
@@ -5797,8 +5710,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   border-color: rgba(232, 214, 184, 0.44);
   box-shadow:
     0 12px 26px rgba(0, 0, 0, 0.48),
-    0 0 16px rgba(232, 214, 184, 0.14),
-    inset 0 1px 0 rgba(255, 248, 232, 0.14);
+    0 0 16px rgba(232, 214, 184, 0.14);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-cs-cta {
   width: 100%;
@@ -5890,7 +5802,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(232, 214, 184, 0.12);
-  box-shadow: inset 0 1px 0 rgba(255, 248, 232, 0.04);
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.14s ease;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-story-archive-modal.igs-report-frosted .igs-story-chapter-item:hover {
@@ -6163,7 +6074,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs button,
 #${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tab {
-  border: 0;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   outline: none;
   padding: 4px 12px;
   border-radius: 999px;
@@ -6183,9 +6094,10 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs button[data-active="1"],
 #${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tab[data-active="1"] {
+  border-color: rgba(192, 214, 242, 0.48);
   background: linear-gradient(165deg, rgba(122, 174, 224, 0.30) 0%, rgba(64, 100, 144, 0.36) 100%);
   color: #f4f8ff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 3px 10px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.32);
 }
 
 #${CAMP_PANEL_ROOT_ID} .igs-exp-trait-chip {
@@ -6262,8 +6174,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   -webkit-backdrop-filter: blur(14px) saturate(112%);
   border: 1px dashed rgba(208, 224, 244, 0.24);
   box-shadow:
-    0 14px 34px rgba(0, 0, 0, 0.44),
-    inset 0 1px 0 rgba(255, 248, 232, 0.08);
+    0 14px 34px rgba(0, 0, 0, 0.44);
   color: ${BONE};
   overflow: hidden;
   transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
@@ -6284,8 +6195,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   transform: translateY(-1px);
   box-shadow:
     0 18px 38px rgba(0, 0, 0, 0.52),
-    0 0 22px rgba(122, 174, 224, 0.16),
-    inset 0 1px 0 rgba(255, 248, 232, 0.14);
+    0 0 22px rgba(122, 174, 224, 0.16);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-fog-beacon {
   position: relative;
@@ -6512,7 +6422,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   letter-spacing: 0.08em;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-guide-skip-btn {
-  border: 0;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   outline: none;
   padding: 3px 8px;
   border-radius: 4px;
@@ -6545,7 +6455,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   padding: 6px 9px;
   border-radius: 5px;
   background: rgba(232, 214, 184, 0.07);
-  border-left: 2px solid rgba(227, 192, 104, 0.64);
+  border: 1px solid rgba(227, 192, 104, 0.24);
   font-size: 11px;
   line-height: 1.48;
   color: #e6d8bd;

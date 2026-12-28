@@ -102,6 +102,7 @@ const HUD_CSS = `
 #${IGS_HUD_ROOT_ID} .igs-sh-btn {
   height: 32px;
   padding: 0 14px;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   border-radius: 6px;
   background: rgba(12, 17, 24, 0.88);
   color: #e1e8f1;
@@ -148,7 +149,6 @@ const HUD_CSS = `
   background: linear-gradient(180deg, rgba(214, 146, 70, 0.32) 0%, rgba(154, 92, 38, 0.44) 100%);
   color: #fff3dd;
   font-weight: 700;
-  box-shadow: inset 0 1px 0 rgba(255, 232, 184, 0.22);
 }
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-btn[data-primary="1"]:hover:not(:disabled) {
   border-color: rgba(244, 198, 130, 0.78);
@@ -258,10 +258,13 @@ const HUD_CSS = `
   background: linear-gradient(180deg, rgba(26, 23, 20, 0.56) 0%, rgba(16, 15, 14, 0.64) 100%);
   -webkit-backdrop-filter: blur(12px) saturate(112%);
   backdrop-filter: blur(12px) saturate(112%);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 240, 212, 0.08);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-dock[data-sh-combat-prompt="1"] {
+  border-color: rgba(216, 102, 87, 0.48);
 }
 /* 废土半透明磨砂居中 Galgame 选项浮层（对齐原生 IGS 半透明美学，避免全屏遮挡立绘） */
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-dock[data-sh-galgame="1"],
@@ -292,13 +295,13 @@ const HUD_CSS = `
   width: 100%;
   min-height: 50px;
   padding: 11px 20px;
-  border: 1px solid rgba(226, 206, 176, 0.20);
-  border-radius: 7px;
+  border: 1px solid rgba(236, 240, 246, 0.14);
+  border-radius: 3px;
   outline: none;
-  background: linear-gradient(180deg, rgba(26, 23, 20, 0.42) 0%, rgba(16, 15, 14, 0.50) 100%);
+  background: rgba(14, 19, 27, 0.58);
   -webkit-backdrop-filter: blur(11px) saturate(112%);
   backdrop-filter: blur(11px) saturate(112%);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 240, 212, 0.08);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30);
   color: #efe7d8;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
   cursor: pointer;
@@ -311,27 +314,25 @@ const HUD_CSS = `
   transition: background 0.18s ease, border-color 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease, color 0.16s ease;
 }
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar:hover:not(:disabled) {
-  background: linear-gradient(180deg, rgba(44, 38, 32, 0.56) 0%, rgba(26, 23, 20, 0.64) 100%);
-  border-color: rgba(232, 188, 126, 0.46);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 236, 198, 0.16), 0 0 14px rgba(214, 148, 72, 0.14);
+  background: rgba(44, 52, 64, 0.66);
+  border-color: rgba(236, 240, 246, 0.32);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
   color: #fff6e4;
   transform: translateY(-1px);
 }
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar:active:not(:disabled) {
   transform: translateY(0) scale(0.99);
 }
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"] {
-  background: linear-gradient(90deg, rgba(214, 144, 68, 0.22) 0%, rgba(34, 28, 22, 0.46) 48%, rgba(20, 18, 17, 0.50) 100%);
-  border: 1px solid rgba(228, 176, 108, 0.48);
-  border-left: 3px solid rgba(234, 174, 86, 0.92);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 228, 176, 0.16), inset 0 0 18px rgba(214, 144, 68, 0.08);
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"],
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-adv="1"] {
+  background: rgba(68, 50, 31, 0.66);
+  border-color: rgba(228, 184, 122, 0.55);
   color: #fff4df;
 }
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"]:hover:not(:disabled) {
-  background: linear-gradient(90deg, rgba(226, 156, 78, 0.32) 0%, rgba(46, 36, 27, 0.58) 52%, rgba(28, 24, 20, 0.62) 100%);
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"]:hover:not(:disabled),
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-adv="1"]:hover:not(:disabled) {
+  background: rgba(92, 68, 40, 0.72);
   border-color: rgba(242, 194, 126, 0.74);
-  border-left-color: #f2be6a;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 236, 196, 0.22), 0 0 18px rgba(228, 162, 78, 0.20);
   color: #ffffff;
 }
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"] .igs-sh-choice-label {
@@ -340,15 +341,6 @@ const HUD_CSS = `
 }
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-primary="1"] .igs-sh-choice-desc {
   color: rgba(242, 232, 214, 0.86);
-}
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-adv="1"] {
-  border-color: rgba(224, 176, 112, 0.42);
-  border-left: 3px solid rgba(226, 172, 92, 0.86);
-  background: linear-gradient(90deg, rgba(196, 134, 64, 0.18) 0%, rgba(26, 24, 21, 0.46) 55%, rgba(18, 17, 16, 0.50) 100%);
-}
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-adv="1"]:hover:not(:disabled) {
-  border-color: rgba(238, 190, 122, 0.66);
-  background: linear-gradient(90deg, rgba(212, 146, 72, 0.28) 0%, rgba(40, 34, 28, 0.58) 55%, rgba(26, 23, 20, 0.62) 100%);
 }
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar:disabled {
   opacity: 0.46;
@@ -384,7 +376,7 @@ const HUD_CSS = `
   background: linear-gradient(180deg, rgba(24, 21, 19, 0.40) 0%, rgba(15, 14, 14, 0.48) 100%);
   -webkit-backdrop-filter: blur(11px) saturate(112%);
   backdrop-filter: blur(11px) saturate(112%);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 240, 212, 0.08);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -488,8 +480,7 @@ const HUD_CSS = `
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-choice-btn[data-adv="1"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-btn:not(.igs-sh-galgame-bar)[data-adv="1"] {
   border-color: rgba(224, 176, 112, 0.40);
-  border-left: 3px solid rgba(226, 172, 92, 0.86);
-  background: linear-gradient(90deg, rgba(196, 134, 64, 0.18) 0%, rgba(28, 26, 23, 0.52) 55%, rgba(20, 19, 18, 0.58) 100%);
+  background: rgba(68, 50, 31, 0.66);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-choice-label, #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-label {
   font-size: 12.5px;
@@ -609,12 +600,12 @@ const HUD_CSS = `
   line-height: 1.55;
   color: #f3d7b0;
   background: rgba(128, 76, 24, 0.28);
-  border-left: 3px solid #d49642;
+  border: 1px solid rgba(212, 150, 66, 0.36);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-event-diag[data-tone="bad"], #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-diag[data-tone="bad"] {
   color: #f6c8c3;
   background: rgba(138, 36, 28, 0.3);
-  border-left-color: #df6657;
+  border-color: rgba(223, 102, 87, 0.42);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-outcome-modal {
   width: min(540px, 94vw);
@@ -774,7 +765,7 @@ const HUD_CSS = `
   min-width: 220px;
   padding: 7px 11px;
   border-radius: 3px;
-  border-left: 3px solid #c86336;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   background: rgba(20, 17, 15, 0.84);
   backdrop-filter: blur(10px);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.56);
@@ -783,11 +774,11 @@ const HUD_CSS = `
   gap: 4px;
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="warn"] {
-  border-left-color: #d68a42;
+  border-color: rgba(214, 138, 66, 0.46);
   background: rgba(28, 21, 14, 0.88);
 }
 #${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] {
-  border-left-color: #d85a4f;
+  border-color: rgba(216, 90, 79, 0.58);
   background: rgba(40, 15, 14, 0.92);
   box-shadow: 0 12px 32px rgba(145, 32, 24, 0.42);
 }
@@ -859,7 +850,6 @@ const HUD_CSS = `
   padding: 9px 11px;
   border-radius: 5px;
   border: 1px solid rgba(206, 224, 248, 0.18);
-  border-left: 3px solid #7ea8d6;
   background: rgba(7, 11, 16, 0.85);
   display: flex;
   flex-direction: column;
@@ -967,7 +957,7 @@ const HUD_CSS = `
   min-width: 28px;
   padding: 0 8px;
   margin: 0;
-  border: 0;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   border-radius: 7px;
   background: transparent;
   box-shadow: none;
@@ -1776,7 +1766,7 @@ export function createSurvivalIgsHud({
                 `;
             } else if (showCombatPrompt && pendingStoryCombat) {
                 dockHtml = `
-            <div class="igs-sh-event-dock" data-sh-combat-prompt="1" style="border-left-color:#d86657;">
+            <div class="igs-sh-event-dock" data-sh-combat-prompt="1">
               <div class="igs-sh-event-head">
                 <div class="igs-sh-event-title" style="color:#f8d4ce;">⚔ 遭遇敌情 · ${escapeHtml(pendingStoryCombat.encounterTitle || '荒原遇敌')}</div>
                 <span class="igs-sh-event-hint">${escapeHtml(pendingStoryCombat.destName || '探险现场')}</span>
