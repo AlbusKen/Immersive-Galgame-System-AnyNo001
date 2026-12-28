@@ -1,6 +1,7 @@
 // 生存版 1A + 2A + 3A + 4 战利品/积分经济/主角随身背包/兵工厂战经桥接闭环回归测试
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
 
 import {
     ASCEND_TIERS,
@@ -49,7 +50,9 @@ import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { renderCombatPanelHtml } from '../src/visual/igs-ui/combat-panel-render.js';
 import { renderCombatDeckPanelHtml } from '../src/visual/igs-ui/combat-deck-panel-render.js';
-import { CAMP_RESOURCE_LABELS } from '../src/visual/survival/camp-panel.js';
+import { createRecordPanelController } from '../src/visual/igs-ui/record-panel.js';
+import { CAMP_RESOURCE_LABELS, createCampPanel } from '../src/visual/survival/camp-panel.js';
+import { createSurvivalIgsHud } from '../src/visual/survival/survival-igs-hud.js';
 import {
     filterSurvivalStatusHudMetrics,
     SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES,
@@ -391,10 +394,10 @@ test('2A: original points.js defaults untouched, survival points boosted & disco
     assert.equal(tradeRes2.reason, 'keepsake_already_sold');
 });
 
-test('3A: HUD unhides inventory/points, hero bag merges forgedGear & unified tactical bag, and combat splits consumption accurately', async () => {
-    // 1. HUD 强隐藏解除验证
+test('3A: HUD unhides inventory while hiding exposed points, hero bag excludes camp resources, and combat splits consumption accurately', async () => {
+    // 1. HUD 强隐藏：放开资料菜单 inventory，收起主画面外露 points / stress / money
     assert.equal(SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES.includes('inventory'), false);
-    assert.equal(SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES.includes('points'), false);
+    assert.equal(SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES.includes('points'), true);
     assert.equal(SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES.includes('stress'), true);
     assert.equal(SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES.includes('money'), true);
 
@@ -404,7 +407,7 @@ test('3A: HUD unhides inventory/points, hero bag merges forgedGear & unified tac
         { key: 'stress', label: '压力', value: 30 },
         { key: 'money', label: '金钱', value: 50 },
     ]);
-    assert.deepEqual(keptMetrics.map((m) => m.key), ['hp', 'points']);
+    assert.deepEqual(keptMetrics.map((m) => m.key), ['hp']);
 
     // 2. 别名归一与统一战备袋合并（含老存档 surv_it_grenade）
     assert.equal(normalizeTacticalItemId('surv_it_grenade'), 'craft_frag_grenade');
@@ -425,27 +428,41 @@ test('3A: HUD unhides inventory/points, hero bag merges forgedGear & unified tac
     assert.equal(grenade.campCount, 2);
     assert.equal(merged.find((it) => it.itemId === 'surv_it_medshot')?.count, 1);
 
-    // 3. buildSurvivalHeroInventoryView 融合锻造件 + 统一战备袋 + 序章随身补给
+    // 3. buildSurvivalHeroInventoryView 融合锻造件 + 统一战备袋 + 战利品杂物；绝不混入 camp.resources 基地物资（无论序章还是建营后）
     const { heroView } = await createZeroLayerHeroEnv();
     const fakeHero = {
         ...heroView,
         points: 185,
         items: [{ itemId: 'surv_it_grenade', name: '废土破片雷', count: 1, effects: [{ op: 'damage', amount: 14, target: 'all-enemies' }] }],
+        collection: [{ itemId: 'ks_watch', lootId: 'ks_watch', name: '锈蚀铜怀表', rarity: 'rare', origin: '战利品' }],
     };
-    const inv = buildSurvivalHeroInventoryView(fakeHero, {
-        camp: {
-            established: false,
-            resources: { food: 4, water: 3 },
-            tacticalBag: { frag_grenade: 2 },
-            forgedGear: [{ gearId: 'serrated_machete', name: '锯齿砍刀', slot: 'weapon' }],
-        },
-    });
-    assert.equal(inv.ok, true);
-    assert.equal(inv.points, 185);
-    assert.equal(inv.pointsLabel, '战斗积分');
-    assert.equal(inv.items.find((i) => i.itemId === 'craft_frag_grenade')?.count, 3);
-    assert.ok(inv.gear.bag.some((g) => g.forged === true && g.name === '锯齿砍刀'));
-    assert.ok(inv.others.some((o) => o.name === '随身口粮' && o.count === 4));
+    const allCampResources = { food: 12, water: 9, wood: 24, scrap: 18, medicine: 5, fuel: 7, alloy: 3 };
+    for (const established of [false, true]) {
+        const inv = buildSurvivalHeroInventoryView(fakeHero, {
+            camp: {
+                established,
+                resources: allCampResources,
+                tacticalBag: { frag_grenade: 2 },
+                forgedGear: [{ gearId: 'serrated_machete', name: '锯齿砍刀', slot: 'weapon' }],
+            },
+        });
+        assert.equal(inv.ok, true);
+        assert.equal(inv.points, 185);
+        assert.equal(inv.pointsLabel, '战斗积分');
+        assert.equal(inv.items.find((i) => i.itemId === 'craft_frag_grenade')?.count, 3);
+        assert.ok(inv.gear.bag.some((g) => g.forged === true && g.name === '锯齿砍刀'));
+        assert.ok(inv.collection.some((k) => k.name === '锈蚀铜怀表'));
+        assert.deepEqual(inv.others, [], `camp.resources must never enter hero bag others (established=${established})`);
+        const allNames = [
+            ...(inv.gear.bag || []).map((x) => x.name),
+            ...(inv.items || []).map((x) => x.name),
+            ...(inv.collection || []).map((x) => x.name),
+            ...(inv.others || []).map((x) => x.name),
+        ].join('|');
+        for (const forbidden of ['口粮', '净水', '木柴', '木材', '废铁', '废料', '药品', '急救药', '燃料']) {
+            assert.equal(allNames.includes(forbidden), false, `base supply "${forbidden}" must never appear in hero bag`);
+        }
+    }
 
     // 4. 战中消耗 2 颗统一破片雷（1 颗来自老存档 ledger，2 颗来自 camp.tacticalBag）：
     //    战后 ledger 写入 consume 1 颗 surv_it_grenade，combat-report.used 只扣 camp 1 颗 craft_frag_grenade！
@@ -569,4 +586,165 @@ test('4: buildCombatBridgePayload injects statBonuses without double stacking, n
     assert.equal(endedTurn.ok, true);
     const enemyAfter = Object.values(endedTurn.state.units).filter((u) => u.side === 'enemy').reduce((sum, u) => sum + u.hp, 0);
     assert.ok(enemyAfter < enemyBefore, `base-defense turret salvo must deal damage on turn-end (before=${enemyBefore}, after=${enemyAfter})`);
+});
+
+test('T20: HUD toolbar omits bag/points button, camp bar uses plain text, and zero-layer record-panel never leaks DB base supplies', async (t) => {
+    const dom = new JSDOM(`
+      <div id="igs-overlay">
+        <div id="igs-ctrl-bar">
+          <button type="button" data-act="toggle-bar">收起</button>
+        </div>
+        <div id="igs-db-layer"></div>
+      </div>
+    `);
+    const win = dom.window;
+    const doc = win.document;
+    t.after(() => dom.window.close());
+
+    // 1. survival-igs-hud 右上角工具栏绝不渲染 🎒 / 背包 / X分
+    const cfgRes = validateSurvivalConfig(buildSampleSurvivalConfig());
+    assert.equal(cfgRes.ok, true);
+    const config = cfgRes.value;
+    const establishedTurn = makeStartTurn([
+        { v: 1, op: 'companion-join', id: 'comp_1', name: '陶青山', role: '机械师' },
+        { v: 1, op: 'camp-establish', name: '灰烬营地', terrain: '旧砖窑' },
+    ]);
+    const preview = replayJournal([establishedTurn], config);
+    const hud = createSurvivalIgsHud({
+        global: win,
+        logicalSource: buildSeededSource([establishedTurn]),
+        replayCampWithDrafts: async () => ({
+            ok: true,
+            snapshot: { status: 'published', turns: [establishedTurn], currentBody: establishedTurn.body },
+            authoritative: preview,
+            preview,
+        }),
+        onOpenCampMain: () => {},
+        onOpenHeroBag: () => {},
+        getHeroPoints: () => 260,
+    });
+    t.after(() => hud.destroy());
+    await hud.refresh();
+    const ctrlBarHtml = doc.getElementById('igs-ctrl-bar').innerHTML;
+    assert.match(ctrlBarHtml, /据点/);
+    assert.doesNotMatch(ctrlBarHtml, /🎒/);
+    assert.doesNotMatch(ctrlBarHtml, /open-hero-bag/);
+    assert.doesNotMatch(ctrlBarHtml, /背包/);
+    assert.doesNotMatch(ctrlBarHtml, /260分/);
+
+    // 2. camp-panel 顶栏按钮为纯文字「背包」（无 🎒 emoji）
+    const campPanel = createCampPanel({
+        global: win,
+        replayCampWithDrafts: async () => ({
+            ok: true,
+            config,
+            snapshot: { status: 'published', turns: [establishedTurn], currentBody: establishedTurn.body },
+            authoritative: preview,
+            preview,
+            pending: [],
+        }),
+        onOpenHeroBag: () => {},
+        onOpenHeroDeck: () => {},
+    });
+    t.after(() => campPanel.destroy());
+    await campPanel.open({ primaryMode: true });
+    const campBagBtn = doc.querySelector('[data-camp-action="open-hero-bag"]');
+    assert.ok(campBagBtn, 'camp panel must retain hero bag entry');
+    assert.equal(campBagBtn.textContent.trim(), '背包');
+    assert.equal(campBagBtn.textContent.includes('🎒'), false);
+    campPanel.close();
+
+    // 3. zeroLayerInventory: true 时，即使数据库存在「营地物资仓库」表且 heroInv 异步加载，首帧与加载后均绝不闪现/混入任何基地物资
+    const dbBaseSuppliesApi = {
+        exportTableAsJson: () => ({
+            sheet_supplies: {
+                uid: 'sheet_supplies',
+                name: '营地物资仓库',
+                content: [
+                    [null, '物品名', '数量', '分类', '说明'],
+                    [null, '口粮', '30', '基地物资', '营地库存口粮'],
+                    [null, '净水', '25', '基地物资', '营地库存净水'],
+                    [null, '木材', '40', '基地物资', '营地库存木材'],
+                    [null, '废铁', '22', '基地物资', '营地库存废铁'],
+                    [null, '药品', '8', '基地物资', '营地库存药品'],
+                    [null, '燃料', '10', '基地物资', '营地库存燃料'],
+                ],
+            },
+        }),
+    };
+    const { heroView } = await createZeroLayerHeroEnv();
+    const heroInvPayload = buildSurvivalHeroInventoryView(
+        {
+            ...heroView,
+            points: 185,
+            items: [{ itemId: 'craft_frag_grenade', name: '破片手雷', count: 2, effects: [{ op: 'damage', amount: 14, target: 'all-enemies' }] }],
+            collection: [{ itemId: 'ks_watch', lootId: 'ks_watch', name: '锈蚀铜怀表', rarity: 'rare', origin: '战利品' }],
+        },
+        {
+            camp: {
+                established: true,
+                resources: { food: 30, water: 25, wood: 40, scrap: 22, medicine: 8, fuel: 10 },
+                tacticalBag: { frag_grenade: 1 },
+                forgedGear: [{ gearId: 'serrated_machete', name: '锯齿砍刀', slot: 'weapon' }],
+            },
+        },
+    );
+
+    let resolveHeroInv;
+    const heroInvPromise = new Promise((resolve) => { resolveHeroInv = resolve; });
+    const zeroPanel = createRecordPanelController(
+        doc,
+        { AutoCardUpdaterAPI: dbBaseSuppliesApi },
+        null,
+        {
+            zeroLayerInventory: true,
+            getHeroInventory: () => heroInvPromise,
+        },
+    );
+    const overlay = doc.getElementById('igs-overlay');
+    zeroPanel.open(overlay, {}, 'inventory');
+    // 首帧异步加载期：只显示加载中，绝不闪现数据库里的基地物资
+    const loadingText = doc.getElementById('igs-record-panel').textContent;
+    assert.match(loadingText, /正在读取主角随身背包/);
+    for (const supply of ['口粮', '净水', '木材', '废铁', '药品', '燃料']) {
+        assert.equal(loadingText.includes(supply), false, `loading frame must never flash DB base supply "${supply}"`);
+    }
+
+    // 加载完成：只展示个人装备/战术道具/杂物与面板内战斗积分，绝不含任何基地物资
+    resolveHeroInv(heroInvPayload);
+    await new Promise((resolve) => setImmediate(resolve));
+    const loadedText = doc.getElementById('igs-record-panel').textContent;
+    assert.match(loadedText, /战斗积分 185/);
+    assert.match(loadedText, /锯齿砍刀/);
+    assert.match(loadedText, /废土破片雷/);
+    assert.match(loadedText, /锈蚀铜怀表/);
+    for (const supply of ['口粮', '净水', '木材', '废铁', '药品', '燃料']) {
+        assert.equal(loadedText.includes(supply), false, `zero-layer hero bag must never render base supply "${supply}"`);
+    }
+    zeroPanel.close();
+
+    // 4. 原版非生存 IGS（未设 zeroLayerInventory）：数据库物品表读取保持 100% 兼容
+    const vanillaPanel = createRecordPanelController(
+        doc,
+        {
+            AutoCardUpdaterAPI: {
+                exportTableAsJson: () => ({
+                    sheet_items: {
+                        uid: 'sheet_items',
+                        name: '随身物品表',
+                        content: [
+                            [null, '物品名', '数量', '说明'],
+                            [null, '校园学生证', '1', '普通日常道具'],
+                        ],
+                    },
+                }),
+            },
+        },
+        null,
+        {},
+    );
+    vanillaPanel.open(overlay, {}, 'inventory');
+    const vanillaText = doc.getElementById('igs-record-panel').textContent;
+    assert.match(vanillaText, /校园学生证/);
+    vanillaPanel.close();
 });

@@ -242,6 +242,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
     let message = '';
     let heroInv = null;
     let heroMeta = new Map();
+    let heroInvRequestId = 0;
     // 回收请求绑定本次物品；关闭、重读或切换物品时取消确认。
     let recyclePending = null;
     const recycleModal = createIgsModal({ getHost: () => root, getTheme: () => theme, global: { document: doc } });
@@ -413,10 +414,16 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
     const currentBook = () => { const books = diaryBooks(); return books.find(item => item.key === diaryBook) || books[0] || null; };
     const diaryList = () => diaryView === 'timeline' ? newestFirst(model?.entries || []) : (currentBook()?.entries || []);
 
+    const isZeroLayerInventory = () => category === 'inventory' && (options.zeroLayerInventory === true || options.zeroLayerMode === true);
     const heroOf = item => heroMeta.get(String(item?.title ?? '').trim());
     const itemGroup = item => heroInv ? HERO_KIND_LABELS[heroOf(item)?.kind || 'other'] : (item.category || inventoryGroupLabel(item.title));
     const inventoryGroups = () => {
-        if (heroInv) return [...HERO_GROUP_ORDER];
+        if (heroInv) {
+            if (heroInv.zeroLayer === true && !(heroInv.others?.length)) {
+                return HERO_GROUP_ORDER.filter(label => label !== HERO_KIND_LABELS.other);
+            }
+            return [...HERO_GROUP_ORDER];
+        }
         const present = new Set((model?.entries || []).map(itemGroup));
         const ordered = INVENTORY_GROUP_ORDER.filter(label => present.has(label));
         return [...ordered, ...[...present].filter(label => !ordered.includes(label))];
@@ -440,7 +447,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
     const wornTag = item => heroInv && heroOf(item)?.equipped ? '<span class="igs-record-tag">已装备</span>' : '';
     function syncHeroInventoryIntoModel() {
         if (category !== 'inventory' || !heroInv || heroInv.ok !== true) return;
-        const needSynthetic = heroInv.zeroLayer === true || !(model?.entries?.length);
+        const needSynthetic = isZeroLayerInventory() || heroInv.zeroLayer === true || !(model?.entries?.length);
         if (!needSynthetic) return;
         const synth = buildHeroInventoryEntries(heroInv);
         const tables = Array.isArray(model?.tables) && model.tables.length
@@ -461,16 +468,44 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         syncHeroInventoryIntoModel();
     }
     // 战斗开启时由宿主注入主角背包投影；未注入或读取失败时退回按名称分组，不显示装备映射。
+    // 零层生存模式下严格以 heroInv 为唯一权威来源，加载期不渲染数据库物资/库存表，杜绝基地物资闪现混入。
     function refreshHeroInventory() {
-        if (typeof options.getHeroInventory !== 'function') { setHeroInventory(null); return; }
+        const zeroLayerInv = isZeroLayerInventory();
+        const reqId = ++heroInvRequestId;
+        if (typeof options.getHeroInventory !== 'function') {
+            setHeroInventory(null);
+            if (zeroLayerInv) model = { status: 'empty', tables: [], entries: [] };
+            return;
+        }
         const target = root;
         let value;
         try { value = options.getHeroInventory(); } catch (_) { value = null; }
         if (value && typeof value.then === 'function') {
-            value.then(next => { if (root !== target) return; setHeroInventory(next); if (model) render(); }, () => {});
+            if (zeroLayerInv) {
+                setHeroInventory(null);
+                model = { status: 'loading', tables: [], entries: [] };
+            }
+            value.then(next => {
+                if (root !== target || reqId !== heroInvRequestId || category !== 'inventory') return;
+                setHeroInventory(next);
+                if (zeroLayerInv && (!heroInv || heroInv.ok !== true)) {
+                    model = { status: 'empty', tables: [], entries: [] };
+                }
+                if (model) render();
+            }, () => {
+                if (root !== target || reqId !== heroInvRequestId || category !== 'inventory') return;
+                setHeroInventory(null);
+                if (zeroLayerInv) {
+                    model = { status: 'empty', tables: [], entries: [] };
+                    render();
+                }
+            });
             return;
         }
         setHeroInventory(value);
+        if (zeroLayerInv && (!heroInv || heroInv.ok !== true)) {
+            model = { status: 'empty', tables: [], entries: [] };
+        }
     }
 
     function open(overlay, readerSettings, type) {
@@ -532,6 +567,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
 
     function close() {
         tableReadController?.abort(); tableReadController = null;
+        heroInvRequestId += 1;
         cancelRecycle();
         if (!root) return { ok: true, reason: 'not-open' };
         closeItemImageViewer(doc);
@@ -564,7 +600,13 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
     function reload() {
         tableReadController?.abort();
         cancelRecycle();
-        if (category === 'inventory') refreshHeroInventory();
+        if (category === 'inventory') {
+            refreshHeroInventory();
+            if (isZeroLayerInventory()) {
+                render();
+                return;
+            }
+        }
         // 数值系统开启：好感总览直接取 IGS 数值，不读表格。
         favorLive = category === 'favor' ? readFavorLive() : null;
         if (favorLive) {
@@ -1462,16 +1504,17 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         const items = entries();
         const tabs = category === 'relationships' && model.tables.length > 1 ? `<nav class="igs-record-tabs" aria-label="选择资料来源">${model.tables.map(item =>
             `<button type="button" class="igs-rp-chip" data-record-act="table" data-record-id="${escapeHtml(item.uid)}" aria-pressed="${item.uid === activeUid ? 'true' : 'false'}" ${item.uid === activeUid ? 'aria-current="true"' : ''}>${escapeHtml(item.name)}</button>`).join('')}</nav>` : '';
-        const error = model.status === 'read-error' ? `${labels[category]}读取失败：${model.reason}`
+        const error = model.status === 'loading' ? '正在读取主角随身背包…'
+            : model.status === 'read-error' ? `${labels[category]}读取失败：${model.reason}`
             : model.status === 'no-selection' && !favorLive ? '状态栏还没有选择读取表格，请在「界面 › 状态栏」里选择含好感度的表'
             : model.status === 'no-tables' ? `未找到匹配的${labels[category]}表`
-                : model.status === 'empty' ? (favorLive ? '数值系统还没有登记的角色' : '匹配表没有可阅读的记录') : '';
+                : model.status === 'empty' ? (favorLive ? '数值系统还没有登记的角色' : (isZeroLayerInventory() ? '随身背包暂无物品' : '匹配表没有可阅读的记录')) : '';
         const diagnostics = category === 'relationships'
             ? (current?.diagnostics || [])
             : (model.tables || []).flatMap(item => item.diagnostics || []);
         let content = '';
         if (category === 'diary') content = renderDiary();
-        else if (category === 'inventory') content = renderInventory();
+        else if (category === 'inventory') content = model.status === 'loading' ? '' : renderInventory();
         else if (category === 'relationships') content = renderRelationships();
         else if (category === 'favor') content = renderFavor();
         else if (current && items.length) {

@@ -574,16 +574,7 @@ export function buildSurvivalCombatLedgerEntries({
     return entries;
 }
 
-const PROLOGUE_SUPPLY_LABELS = Object.freeze({
-    food: '随身口粮',
-    water: '随身净水',
-    medicine: '随身急救药',
-    scrap: '随身废料',
-    wood: '随身木柴',
-    fuel: '随身燃料',
-});
-
-// 3A 主角随身背包投影（融合零层战斗账本装备/杂物/积分 + 统一战备袋 + 兵工厂永久锻造件 + 序章随身基础补给）
+// 3A 主角随身背包投影（严格只含个人装备/遗物与兵工厂锻造装、统一战术战备袋、战利品杂物；绝不混入 camp.resources 基地大宗物资）
 export function buildSurvivalHeroInventoryView(heroView, preview = null) {
     if (!heroView || heroView.kind !== 'deck-character') return null;
     const camp = preview?.camp || null;
@@ -642,24 +633,6 @@ export function buildSurvivalHeroInventoryView(heroView, preview = null) {
             count: Number.isSafeInteger(k.count) ? k.count : 1,
         }));
 
-    // 序章未建营时兼管随身基础补给
-    const others = [];
-    if (camp && camp.established === false && camp.resources && typeof camp.resources === 'object') {
-        for (const [resId, label] of Object.entries(PROLOGUE_SUPPLY_LABELS)) {
-            const qty = Math.floor(Number(camp.resources[resId]) || 0);
-            if (qty > 0) {
-                others.push({
-                    itemId: `prologue_${resId}`,
-                    name: label,
-                    count: qty,
-                    status: '随身补给',
-                    description: '序章阶段随身携带的基础废土生存补给，建营后自动并入营地仓库。',
-                    unsellable: true,
-                });
-            }
-        }
-    }
-
     return {
         ok: true,
         zeroLayer: true,
@@ -667,7 +640,7 @@ export function buildSurvivalHeroInventoryView(heroView, preview = null) {
         gear: { slots: clonedSlots, bag: bagGear },
         items: unifiedItems,
         collection,
-        others,
+        others: [],
         points: Number(heroView.points) || 0,
     };
 }
