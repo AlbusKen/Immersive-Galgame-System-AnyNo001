@@ -1290,11 +1290,18 @@ export function createIgsReaderHost(options = {}) {
         const stCtx = getSillyTavernContext(options.global || globalThis);
         const userName = String(stCtx?.name1 || '').trim();
         const userChar = String(sceneAssets.userCharacter || '').trim();
-        const isHeroTarget = isUserName(raw, userName) || (Boolean(userChar) && raw === userChar);
-        const lead = options.getSurvivalCast?.(sceneAssets).lead;
-        if (lead && (isHeroTarget || raw === lead.name)) {
-            return concreteReaderAssetUrl(options.survivalSpriteResolve(lead.name, '平和', { survivor: lead }).url, 'high');
+        const lead = options.getSurvivalCast?.(sceneAssets)?.lead || null;
+        if (lead) {
+            const leadName = String(lead.name || '').trim();
+            if (raw === leadName || raw === '主角' || raw === 'lead' || raw === '我' || raw === '你') {
+                return concreteReaderAssetUrl(options.survivalSpriteResolve(leadName, '平和', { survivor: lead }).url, 'high');
+            }
+            // 生存模式已有自建主角时，严禁把主角立绘张冠李戴给不存在的酒馆 userName。
+            if (userName && userName !== leadName && raw === userName) return '';
         }
+        const isHeroTarget = lead
+            ? false
+            : (isUserName(raw, userName) || (Boolean(userChar) && raw === userChar));
         const seedNames = isHeroTarget
             ? [...new Set([userChar, raw, userName, '主角'].filter(Boolean))]
             : [raw];
@@ -1315,6 +1322,12 @@ export function createIgsReaderHost(options = {}) {
             const canonical = canonicalName(sceneAssets, seed);
             const url = lookup(canonical) || (canonical !== seed ? lookup(seed) : '');
             if (url) return url;
+        }
+        if (typeof options.survivalSpriteResolve === 'function') {
+            try {
+                const hit = options.survivalSpriteResolve(raw, '平和', {});
+                if (hit && hit.url) return concreteReaderAssetUrl(hit.url, 'high');
+            } catch (_) { /* ignore */ }
         }
         return '';
     }
@@ -5153,9 +5166,11 @@ ${row.key}`;
             const protagonistLookup = tavernLookup && typeof options.statsProtagonistLookup === 'function' ? options.statsProtagonistLookup() : null;
             const statsLookup = protagonistLookup ? (name) => protagonistLookup(name) || tavernLookup(name) : tavernLookup;
             const heroBlock = tavernLookup && typeof options.statsProtagonistBlock === 'function' ? options.statsProtagonistBlock() : null;
-            const userName = String((getSillyTavernContext(options.global || globalThis) || {}).name1 || '');
-            // 「设为User立绘」的角色名常与酒馆用户名不同，也按主角处理。
-            const userCharacter = String(sceneAssets.userCharacter || '').trim();
+            const stUserName = String((getSillyTavernContext(options.global || globalThis) || {}).name1 || '');
+            const survivalLeadName = String(options.getSurvivalCast?.(sceneAssets)?.lead?.name || '').trim();
+            const userName = survivalLeadName || stUserName;
+            // 「设为User立绘」或生存版自建主角按主角处理，不叠加好感。
+            const userCharacter = survivalLeadName || String(sceneAssets.userCharacter || '').trim();
             const asHero = Boolean(userCharacter) && (speaker === userCharacter || hud.character === userCharacter);
             const heroSpeaker = asHero ? PROTAGONIST : speaker;
             const composed = withConcreteAvatar(dropUserFavor(composeStatsHud(hud, { lookup: statsLookup, heroLookup: protagonistLookup, heroBlock, speaker: heroSpeaker }), heroSpeaker, userName));
@@ -6124,6 +6139,8 @@ ${row.key}`;
             setTheme: (settingsTheme) => saveBridgePatch({ settingsTheme, survivalThemeExplicit: true }),
             defaultTheme: options.defaultRecordTheme || '',
             getSurvivalPeople: typeof options.getSurvivalPeople === 'function' ? () => options.getSurvivalPeople() : null,
+            resolveSurvivalFallbackProfile: typeof options.resolveSurvivalFallbackProfile === 'function' ? (person) => options.resolveSurvivalFallbackProfile(person) : null,
+            readHeroBio: typeof options.readHeroBio === 'function' ? (name) => options.readHeroBio(name) : null,
             // 数值系统接管已登记角色的人物数值；未接管时返回 null，人际关系页照旧读表格。
             statsLookup: () => (typeof options.statsLookup === 'function' ? options.statsLookup() : null),
             statsProtagonistLookup: () => (typeof options.statsProtagonistLookup === 'function' ? options.statsProtagonistLookup() : null),

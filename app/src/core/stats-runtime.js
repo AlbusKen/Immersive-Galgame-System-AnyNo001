@@ -197,6 +197,8 @@ export function createStatsRuntime({
     traitCodexStore = null,
     // 来源过滤配置读取函数：用于判断当前最新楼层是否存在可见的 IGS 格式标签。
     sourceFilter = () => undefined,
+    // 可选单点权威主角名覆写（如生存版自建主角名）；未传时沿用宿主 ctx().name1。
+    getUserName = null,
 } = {}) {
     const store = createChatStatsStore(getContext);
     let ledger = null;
@@ -358,7 +360,15 @@ export function createStatsRuntime({
         return v > 0 ? v : null;
     };
     const heroPrefs = () => (ledger && currentStatsState(ledger).protagonist.prefs) || null;
-    const userName = () => String((ctx() && ctx().name1) || '');
+    const userName = () => {
+        if (typeof getUserName === 'function') {
+            try {
+                const custom = String(getUserName() || '').trim();
+                if (custom) return custom;
+            } catch (error) { /* ignore */ }
+        }
+        return String((ctx() && ctx().name1) || '');
+    };
     // 共享净流水不含 bars.money，与旧钱包份额相加一次；不受战斗界面开关影响。
     const combatPoints = () => {
         const s = life();

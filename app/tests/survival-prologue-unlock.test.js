@@ -215,7 +215,8 @@ test('生存版捏脸：只在序章建档发布后分配擅长，同一聊天�
     assert.match(requests[0].user, /姓名：林野[\s\S]*身份：退役工兵[\s\S]*外貌：身穿做旧机修工装皮夹克[\s\S]*背景：曾修复旧国道[\s\S]*工程抢修.*掩体构筑.*拆解回收/);
     assert.doesNotMatch(requests[0].user, /酒馆旧人设/);
     const access = igs.chatStore.get().attributeAccess;
-    const hero = access.readHero('陈默');
+    assert.equal(access.readHero('陈默').ok, false, '酒馆默认 userName 绝不可冒充生存版自建主角');
+    const hero = access.readHero('林野');
     assert.equal(hero.ok, true, hero.reason);
     assert.deepEqual(hero.view.scores, { str: 14, dex: 11, con: 14, int: 12, wis: 11, cha: 10 });
     const scores = { ...hero.view.scores, str: 16, con: 12 };

@@ -302,20 +302,38 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
             return Array.isArray(list) ? list.filter(p => p && String(p.name || '').trim()) : [];
         } catch (_) { return []; }
     };
-    const isHeroPerson = name => {
+    const isGhostTavernUser = (name, survivalPeople = readSurvivalPeople()) => {
         const clean = String(name || '').trim();
-        const survivalLead = readSurvivalPeople().find(p => p.isLead);
-        if (survivalLead && clean === String(survivalLead.name || '').trim()) return true;
+        if (!clean) return false;
+        const survivalLead = survivalPeople.find(p => p.isLead);
+        if (!survivalLead) return false;
+        const leadName = String(survivalLead.name || '').trim();
+        const stUserName = String(getSillyTavernContext(global || globalThis)?.name1 || '').trim();
+        if (!leadName || !stUserName || stUserName === leadName || clean !== stUserName) return false;
+        return !survivalPeople.some(p => !p.isLead && String(p.name || '').trim() === stUserName);
+    };
+    const isHeroPerson = (name, survivalPeople = readSurvivalPeople()) => {
+        const clean = String(name || '').trim();
+        if (!clean) return false;
+        const survivalLead = survivalPeople.find(p => p.isLead);
+        if (survivalLead) {
+            const leadName = String(survivalLead.name || '').trim();
+            return clean === leadName || clean === 'lead' || isUserName(clean, '');
+        }
         const userName = getSillyTavernContext(global || globalThis)?.name1;
         const userCharacter = String(((settings?._sceneAssets || settings?.sceneAssets) || {}).userCharacter || '').trim();
         return (Boolean(userCharacter) && clean === userCharacter) || isUserName(clean, userName);
     };
-    const readHeroBio = name => {
+    const readHeroBio = (name, survivalPeople = readSurvivalPeople()) => {
         if (typeof options.readHeroBio === 'function') {
             try {
                 const custom = String(options.readHeroBio(name) || '').trim();
                 if (custom) return custom;
             } catch (_) { /* */ }
+        }
+        const survivalLead = survivalPeople.find(p => p.isLead);
+        if (survivalLead) {
+            return String(survivalLead.bio || survivalLead.appearance || '').trim();
         }
         const stCtx = getSillyTavernContext(global || globalThis);
         const persona = String(stCtx?.powerUserSettings?.persona_description || '').trim();
@@ -556,8 +574,11 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         }
         const read = () => {
             const readResult = client.readTables();
+            const survivalSnapshot = readSurvivalPeople();
             const next = category === 'relationships' ? buildRelationshipModel(readResult)
-                : category === 'favor' ? buildFavorOverviewModel(readResult, resolveStatusHudPicks(settings?.statusHud, readResult), { skipName: (name) => isUserName(name, getSillyTavernContext()?.name1) })
+                : category === 'favor' ? buildFavorOverviewModel(readResult, resolveStatusHudPicks(settings?.statusHud, readResult), {
+                    skipName: (name) => isHeroPerson(name, survivalSnapshot) || isGhostTavernUser(name, survivalSnapshot),
+                })
                     : buildRecordModel(readResult, category);
             if (next.status === 'read-error') throw new Error(next.reason);
             return { model: next, readResult };
@@ -602,6 +623,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
             };
             // 重要角色表为空、缺表或未收录主角/数值系统已登记角色/生存营地成员时，将其并入人际关系页。
             const survivalPeople = readSurvivalPeople();
+            const survivalByName = new Map(survivalPeople.map(sp => [String(sp.name || '').trim(), sp]));
             const survivalLead = survivalPeople.find(p => p.isLead) || null;
             const stUserName = String(getSillyTavernContext(global || globalThis)?.name1 || '').trim();
             const heroDisplayName = (survivalLead && String(survivalLead.name || '').trim()) || userCharacter || stUserName || '主角';
@@ -611,13 +633,40 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
             if (hasHeroData || livePeople.length || survivalPeople.length) {
                 const tables = Array.isArray(next.tables) ? next.tables.slice() : [];
                 let people = Array.isArray(next.people) ? next.people.slice() : [];
-                // 生存模式主角名与酒馆默认人设名不同时，滤除仅含占位简介的默认人设幽灵条目，避免与主角重复出现。
-                if (survivalLead && stUserName && stUserName !== heroDisplayName) {
-                    people = people.filter(person => {
-                        const pName = String(person?.name || '').trim();
-                        if (pName !== stUserName) return true;
-                        return !person.synthetic && !/这里是用户人设/.test(String(person.description || ''));
-                    });
+                let edges = Array.isArray(next.edges) ? next.edges.slice() : [];
+                // 生存模式已有自建主角时：彻底移除不存在的酒馆默认 user 幽灵条目及相关连线；
+                // 同时把表格里残留的「主角」/「lead」占位条目归并到正牌主角名下，避免重复主角。
+                if (survivalLead) {
+                    const ghostFilter = (name) => isGhostTavernUser(name, survivalPeople);
+                    if (stUserName && stUserName !== heroDisplayName) {
+                        people = people.filter(person => !ghostFilter(person?.name));
+                        edges = edges.filter(edge => !ghostFilter(edge?.from) && !ghostFilter(edge?.to));
+                    }
+                    const isPlaceholderHero = (name) => {
+                        const clean = String(name || '').trim();
+                        return Boolean(clean) && clean !== heroDisplayName && (clean === 'lead' || isUserName(clean, ''));
+                    };
+                    if (people.some(person => isPlaceholderHero(person?.name))) {
+                        const renamed = [];
+                        for (const person of people) {
+                            if (isPlaceholderHero(person?.name)) {
+                                if (!renamed.some(item => item.uid === person.uid && String(item.name || '').trim() === heroDisplayName)
+                                    && !people.some(item => item.uid === person.uid && String(item.name || '').trim() === heroDisplayName)) {
+                                    renamed.push({ ...person, name: heroDisplayName });
+                                }
+                            } else {
+                                renamed.push(person);
+                            }
+                        }
+                        people = renamed;
+                        edges = edges
+                            .map(edge => ({
+                                ...edge,
+                                from: isPlaceholderHero(edge?.from) ? heroDisplayName : edge.from,
+                                to: isPlaceholderHero(edge?.to) ? heroDisplayName : edge.to,
+                            }))
+                            .filter(edge => edge.from && edge.to && edge.from !== edge.to);
+                    }
                 }
                 if (!tables.length) {
                     tables.push({ uid: 'igs-stats', name: survivalPeople.length ? '营地名册' : '数值档案', columns: [], rows: [], diagnostics: [] });
@@ -633,6 +682,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                         const existing = people.find(person => person.uid === uid && String(person.name || '').trim() === spName);
                         const spProfile = [];
                         if (sp.appearance) spProfile.push({ key: 'appearance', label: '外貌', value: sp.appearance });
+                        if (sp.bio && sp.bio !== sp.appearance) spProfile.push({ key: 'past', label: '过往经历', value: sp.bio });
                         const spCells = [];
                         if (sp.role) spCells.push({ label: '身份', value: sp.role });
                         if (sp.status) spCells.push({ label: '状态', value: sp.status });
@@ -640,7 +690,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                         if (!sp.isLead && sp.trust != null) spCells.push({ label: '信任', value: String(sp.trust) });
                         if (existing) {
                             if (!existing.role && sp.role) existing.role = sp.role;
-                            if (!existing.description && sp.appearance) existing.description = sp.appearance;
+                            if (!existing.description && (sp.appearance || sp.bio)) existing.description = sp.appearance || sp.bio;
                             if ((!existing.profile || !existing.profile.length) && spProfile.length) {
                                 existing.profile = spProfile;
                                 existing.hasProfile = true;
@@ -657,7 +707,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                             rowIndex: -1,
                             name: spName,
                             role: sp.role || (sp.isLead ? '主角' : '幸存者'),
-                            description: sp.appearance || '',
+                            description: sp.appearance || sp.bio || '',
                             relatedText: '',
                             hasProfile: spProfile.length > 0,
                             profile: spProfile,
@@ -667,7 +717,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                             statsOnly: false,
                         });
                     }
-                    if (hasHeroData && !people.some(person => person.uid === uid && isHeroPerson(person.name))) {
+                    if (hasHeroData && !people.some(person => person.uid === uid && isHeroPerson(person.name, survivalPeople))) {
                         people.push({
                             id: `${uid}:stats-hero:${heroDisplayName}`,
                             uid,
@@ -687,8 +737,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                     }
                     for (const npc of livePeople) {
                         const npcName = String(npc?.name || '').trim();
-                        if (!npcName || isHeroPerson(npcName)) continue;
-                        if (survivalLead && stUserName && stUserName !== heroDisplayName && npcName === stUserName) continue;
+                        if (!npcName || isHeroPerson(npcName, survivalPeople) || isGhostTavernUser(npcName, survivalPeople)) continue;
                         if (people.some(person => person.uid === uid && String(person.name || '').trim() === npcName)) continue;
                         people.push({
                             id: `${uid}:stats-npc:${npcName}`,
@@ -708,22 +757,84 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                         });
                     }
                 }
+                // 生存模式确保正牌主角始终位于列表首位（左侧关系图默认中心），不被配角或旧行挤掉。
+                if (survivalLead) {
+                    people.sort((a, b) => {
+                        if (a.uid !== b.uid) return 0;
+                        const aLead = String(a?.name || '').trim() === heroDisplayName ? 1 : 0;
+                        const bLead = String(b?.name || '').trim() === heroDisplayName ? 1 : 0;
+                        return bLead - aLead;
+                    });
+                }
                 model = {
                     ...next,
                     tables,
                     people,
+                    edges,
                     status: people.length && (next.status === 'empty' || next.status === 'no-tables') ? 'ready' : next.status,
                 };
             }
             metricsOf = (name) => {
+                const cleanName = String(name || '').trim();
                 const userName = getSillyTavernContext(global || globalThis)?.name1;
-                const picked = Boolean(userCharacter) && String(name || '').trim() === userCharacter;
-                if (!picked && !isUserName(name, userName)) return others(name);
-                const own = resolveHeroMetrics(name);
-                if (own && ((own.metrics && own.metrics.length) || (own.attributes && own.attributes.length) || own.sheet || own.bio)) return own;
-                let fromTable = null;
-                try { fromTable = tableLookup ? tableLookup(name) : null; } catch (_) { fromTable = null; }
-                return { ...dropUserFavor({ metrics: (fromTable && fromTable.metrics) || [] }, picked ? '主角' : name, userName), stages: [] };
+                if (isHeroPerson(cleanName, survivalPeople)) {
+                    const own = resolveHeroMetrics(cleanName);
+                    const hasOwn = Boolean(own && ((own.metrics && own.metrics.length) || (own.attributes && own.attributes.length) || own.sheet || own.bio));
+                    if (survivalLead) {
+                        const base = hasOwn ? own : { metrics: [], stages: [] };
+                        const mergedAttributes = (Array.isArray(base.attributes) && base.attributes.length === 6)
+                            ? base.attributes
+                            : (Array.isArray(survivalLead.attributes) && survivalLead.attributes.length === 6 ? survivalLead.attributes : undefined);
+                        const ownStrong = Array.isArray(base.sheet?.strong) ? base.sheet.strong.filter(Boolean) : [];
+                        const leadStrong = Array.isArray(survivalLead.sheet?.strong) ? survivalLead.sheet.strong.filter(Boolean) : [];
+                        const mergedSheet = ownStrong.length
+                            ? base.sheet
+                            : (leadStrong.length ? survivalLead.sheet : base.sheet);
+                        const mergedMetrics = (Array.isArray(base.metrics) && base.metrics.length)
+                            ? base.metrics
+                            : (Array.isArray(survivalLead.metrics) ? survivalLead.metrics : []);
+                        const mergedBio = String(base.bio || survivalLead.bio || '').trim();
+                        return {
+                            ...base,
+                            metrics: mergedMetrics,
+                            stages: Array.isArray(base.stages) ? base.stages : [],
+                            ...(mergedSheet ? { sheet: mergedSheet } : {}),
+                            ...(mergedAttributes ? { attributes: mergedAttributes } : {}),
+                            ...(mergedBio ? { bio: mergedBio } : {}),
+                        };
+                    }
+                    if (hasOwn) return own;
+                    let fromTable = null;
+                    try { fromTable = tableLookup ? tableLookup(cleanName) : null; } catch (_) { fromTable = null; }
+                    const picked = Boolean(userCharacter) && cleanName === userCharacter;
+                    return { ...dropUserFavor({ metrics: (fromTable && fromTable.metrics) || [] }, picked ? '主角' : cleanName, userName), stages: [] };
+                }
+                const base = others(cleanName) || { metrics: [], stages: [] };
+                let sp = survivalByName.get(cleanName) || null;
+                if (!sp && survivalLead && typeof options.resolveSurvivalFallbackProfile === 'function') {
+                    const personEntry = (model?.people || []).find(p => String(p?.name || '').trim() === cleanName) || { name: cleanName };
+                    try { sp = options.resolveSurvivalFallbackProfile(personEntry) || null; } catch (_) { sp = null; }
+                }
+                if (!sp) return base;
+                const mergedAttributes = (Array.isArray(base.attributes) && base.attributes.length === 6)
+                    ? base.attributes
+                    : (Array.isArray(sp.attributes) && sp.attributes.length === 6 ? sp.attributes : undefined);
+                const mergedSheet = (base.sheet && !base.sheet.missing)
+                    ? base.sheet
+                    : (sp.sheet || base.sheet);
+                const mergedMetrics = (Array.isArray(base.metrics) && base.metrics.length)
+                    ? base.metrics
+                    : (Array.isArray(sp.metrics) ? sp.metrics : []);
+                const mergedStages = (Array.isArray(base.stages) && base.stages.length)
+                    ? base.stages
+                    : (Array.isArray(sp.stages) ? sp.stages : []);
+                return {
+                    ...base,
+                    metrics: mergedMetrics,
+                    stages: mergedStages,
+                    ...(mergedSheet ? { sheet: mergedSheet } : {}),
+                    ...(mergedAttributes ? { attributes: mergedAttributes } : {}),
+                };
             };
             if (!relationshipPeople().some(person => person.id === relationshipPersonId)) relationshipPersonId = relationshipPeople()[0]?.id || '';
             selectedId = '';
