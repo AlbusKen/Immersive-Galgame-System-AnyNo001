@@ -231,12 +231,28 @@ export const RULES_TEMPLATE = '';
 export const WARDROBE_TEMPLATE = '';
 export const EVENTCG_TEMPLATE = '';
 export const SCENE_HEAD_TEMPLATE = '';
-export const PARSE_TEMPLATE = '';
+export const PARSE_TEMPLATE = `
+<div class="igs-settings-grid" data-settings-pane="parse">
+  <div class="igs-source-filter">
+    <div class="igs-source-filter-title">标签过滤与自定义排除{{resetBasicSourceFilter}}</div>
+    <div class="igs-settings-row igs-filter-toggle-row">{{filterToggle}}</div>
+    <div class="igs-settings-sub"{{filterHidden}}>
+      <div class="igs-source-filter-note">每行填写一个要从正文剔除的自定义标签名（如 think_nya、nya_plan、Status_block，无需写尖括号）；支持换行或逗号分隔。</div>
+      <div class="igs-source-filter-grid">
+        {{textExcludeField}}
+        {{textIncludeField}}
+      </div>
+      <div class="igs-settings-section">{{filterOptionToggles}}</div>
+    </div>
+  </div>
+</div>
+`.trim();
 export const BACKUP_TEMPLATE = '';
 
 const PAGE_TEMPLATES = Object.freeze({
     style: READER_DIALOG_TEMPLATE,
     text: READER_TEXT_TEMPLATE,
+    parse: PARSE_TEMPLATE,
     stats: STATS_TEMPLATE,
     'stats-npc': STATS_NPC_TEMPLATE,
     'stats-codex': STATS_CODEX_TEMPLATE,

@@ -1,10 +1,16 @@
 // 生存版逻辑消息视图：把零层逻辑回合（LogicalTurn）投影成 IGS 阅读器、标签扫描器与聊天列表消费的消息视图。
 // 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
 
-import { hasAnyIgsFormatTag } from '../scene/directive-tags.js';
+import { findFirstIgsFormatTagIndex, hasAnyIgsFormatTag } from '../scene/directive-tags.js';
+import { parseTagList } from '../scene/message-source.js';
 import { stripSurvTurnTags } from './turn-journal/block.js';
 
-const THINK_BLOCK_RE = /<(?:think|thinking)\b[^>]*>[\s\S]*?<\/(?:think|thinking)\s*>/gi;
+// 单点权威思维链/隐藏控制块正则：覆盖 <think>/<thinking>/<think_nya>/<think-xxx>/<xxx_think>/<thought>/<reasoning>/<cot>/<scratchpad>/<inner_monologue>/<reflection>/<hidden> 等成对块。
+// 使用反向引用 \1 强制起止标签同名，避免跨标签误吞 <content>/<start>/<igs-combat> 等正文容器。
+const COT_TAG_NAME_SOURCE = '(?:(?:think(?:ing)?|thoughts?|reasoning|cot|scratchpad|inner_monologue|reflection|hidden)(?:[_-][\\w-]+)?|[\\w-]+[_-](?:think(?:ing)?|thoughts?|cot|reasoning|scratchpad))';
+export const COT_BLOCK_RE = new RegExp(`<(${COT_TAG_NAME_SOURCE})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, 'gi');
+const ORPHAN_COT_CLOSE_RE = new RegExp(`^[\\s\\S]*?<\\/${COT_TAG_NAME_SOURCE}\\s*>`, 'i');
+const UNCLOSED_COT_OPEN_RE = new RegExp(`<${COT_TAG_NAME_SOURCE}\\b[^>]*>`, 'i');
 const WAVE_BLOCK_RE = /<(wave_[\w-]+)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 const WAVE_CLOCK_RE = /^[ \t]*>[^\r\n]*?<!--\s*wave-clock:[^\r\n]*?-->/gim;
 const CONTENT_WRAPPER_RE = /<\/?(?:content|start)\b[^>]*>/gi;
@@ -12,6 +18,36 @@ const SURV_TAG_DISPLAY_RE = /(?:\[|【)(?:surv:[a-z0-9_-]+|igs-combat-start)(?:\
 // 若 AI 偶发输出 4 栏 [igs-char:角色|表情|服装|对白] 或 [igs-thought:角色|表情|服装|心里话]，
 // 在未启用衣柜时统一规整为 IGS 解析器 100% 识别的 3 栏格式，确保角色大立绘稳定上台且不漏出“服装|”前缀。
 const FOUR_COL_CHAR_TAG_RE = /\[igs-(char|thought):([^|\]]+)\|([^|\]]*)\|[^|\]]+\|([^\]]+)\]/gi;
+const NON_TEXT_DIRECTIVE_RE = /[\[［【]\s*igs\s*-?\s*(?:scene|bg|fx|combat|challenge|stat|check|dread|forum|reply|anke|sticker|chat-time|chat-end)\s*(?:[:：][^\]］】\n]*)?[\]］】]|<\/?\s*igs-combat\s*>/gi;
+
+function escapeRegExp(value) {
+    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function stripCustomExcludeTags(raw, sourceFilter = null) {
+    const source = String(raw ?? '');
+    if (!source || !sourceFilter || sourceFilter.enabled === false) return source;
+    const tags = parseTagList(sourceFilter.textExcludeTags);
+    if (!tags.length) return source;
+    let out = source;
+    for (const tag of tags) {
+        const escaped = escapeRegExp(tag);
+        const blockRe = new RegExp(`<${escaped}(?=[\\s/>])[^>]*>[\\s\\S]*?<\\/${escaped}\\s*>`, 'gi');
+        out = out.replace(blockRe, '');
+    }
+    return out;
+}
+
+export function stripCotBlocks(raw) {
+    let text = String(raw ?? '').replace(COT_BLOCK_RE, '');
+    // 兼容预设 prefill 注入起始思维链标签、AI 只输出推理体 + </think_nya> + 正文的场景。
+    const orphanClose = ORPHAN_COT_CLOSE_RE.exec(text);
+    if (orphanClose && !/<\/content\s*>/i.test(orphanClose[0])) {
+        const after = text.slice(orphanClose[0].length);
+        if (after.trim()) text = after;
+    }
+    return text;
+}
 
 export function normalizeLegacyFourColIgsTags(raw) {
     return String(raw ?? '').replace(FOUR_COL_CHAR_TAG_RE, '[igs-$1:$2|$3|$4]');
@@ -25,18 +61,36 @@ function stripDisplayTags(source) {
         .trim();
 }
 
-const HIDDEN_BLOCK_RE = /<hidden\b[^>]*>[\s\S]*?<\/hidden\s*>/gi;
+function sliceFromFirstIgsTag(source) {
+    const firstIdx = findFirstIgsFormatTagIndex(source);
+    if (firstIdx <= 0) return source;
+    const sliced = source.slice(firstIdx);
+    const prefix = source.slice(0, firstIdx);
+    // 兜底保护：若首个有效 IGS 标签之后仅剩无文本标记指令（如末尾孤立 [igs-scene:...]），
+    // 且前文是不含 XML/思维链标签的干净叙事，保留前文避免整楼变空屏。
+    const visibleAfterTag = sliced.replace(NON_TEXT_DIRECTIVE_RE, '').trim();
+    if (!visibleAfterTag && !/<[a-z!/]/i.test(prefix) && prefix.trim()) {
+        return source;
+    }
+    return sliced;
+}
+
 const TAIL_META_BLOCK_RE = /<(?:sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:sumUp|pose|choices)\s*>/gi;
 
-// 开场白和营地展示仍清理整段，提取 <content> 正文并剥离 <think>/<hidden>/<sumUp>/<pose>/<choices> 控制块，避免前言/解密前缀泄漏到剧情目录。
-export function stripThinkBlocksForReader(raw) {
+// 开场白和营地展示清理整段：提取 <content> 正文并剥离思维链/自定义排除/隐藏/尾部控制块；保留开场白首标签前的干净旁白。
+export function stripThinkBlocksForReader(raw, sourceFilter = null) {
     const source = String(raw ?? '');
-    const stripped = normalizeLegacyFourColIgsTags(source)
-        .replace(THINK_BLOCK_RE, '')
-        .replace(HIDDEN_BLOCK_RE, '')
+    const stripped = stripCotBlocks(stripCustomExcludeTags(normalizeLegacyFourColIgsTags(source), sourceFilter))
+        .replace(WAVE_BLOCK_RE, '')
+        .replace(WAVE_CLOCK_RE, '')
         .replace(TAIL_META_BLOCK_RE, '');
     const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(stripped);
-    const body = contentMatch ? contentMatch[1] : stripped;
+    let body = contentMatch ? contentMatch[1] : stripped;
+    // 若开场白正文前混入了未闭合思维链开头（如 <think_nya>）且后接有效 IGS 标签，直接从首个有效 IGS 标签起截断。
+    const firstIdx = findFirstIgsFormatTagIndex(body);
+    if (firstIdx > 0 && UNCLOSED_COT_OPEN_RE.test(body.slice(0, firstIdx))) {
+        body = body.slice(firstIdx);
+    }
     return stripDisplayTags(body) || stripDisplayTags(stripped) || source;
 }
 
@@ -45,33 +99,41 @@ function inferUntaggedText(text, inferSpeakers) {
     return inferSpeakers && /[「“"]/.test(text) && !hasAnyIgsFormatTag(text) ? inferSpeakers(text) : text;
 }
 
-function logicalReaderFields(body, inferSpeakers) {
-    // 正文以 content 为界，场景/对白指令不是正文起点。先去掉可能也含指令和包装的控制块。
-    const source = stripSurvTurnTags(body.replace(THINK_BLOCK_RE, '').replace(WAVE_BLOCK_RE, '')
-        .replace(WAVE_CLOCK_RE, '').replace(/<!--[\s\S]*?-->/g, ''));
+function logicalReaderFields(body, inferSpeakers, sourceFilter = null) {
+    // 1) 先剥离用户自定义排除标签、已知思维链（含 <think_nya> 等预设自定义标签）与控制块，避免块内示例标签干扰正文起点判定。
+    const source = stripSurvTurnTags(
+        stripCotBlocks(stripCustomExcludeTags(body, sourceFilter))
+            .replace(WAVE_BLOCK_RE, '')
+            .replace(WAVE_CLOCK_RE, '')
+            .replace(TAIL_META_BLOCK_RE, '')
+            .replace(/<!--[\s\S]*?-->/g, ''),
+    );
+    // 2) 若带 <content> 正文容器则优先锁定其区间，并丢弃 </content> 之后的后记/残片。
     const [prefix, content] = source.split(/<content\b[^>]*>/i, 2);
     const ranges = (content ?? prefix).split(/<\/content\s*>/i);
-    // 旧回合可能缺少开标签，且正文前已有孤立闭标签；只跳过这种前言和起首的无效指令。
+    // 旧回合可能缺少开标签，且正文前已有孤立闭标签；跳过无有效 IGS 标签的前言段。
     let range = ranges[0];
     if (content === undefined && ranges.length > 2 && !hasAnyIgsFormatTag(range)) {
         const tagged = ranges.slice(1, -1).find(hasAnyIgsFormatTag);
-        if (tagged) range = tagged.replace(/^\s*\[igs-[\w-]+:[^\]\n]*\]/i, tag => hasAnyIgsFormatTag(tag) ? tag : '');
+        if (tagged) range = tagged;
     }
-    const display = stripDisplayTags(normalizeLegacyFourColIgsTags(range));
+    // 3) 规整四栏标签并剥离展示包装与 [surv:...]，随后若有有效 IGS 标签则从首个有效 IGS 标签起渲染，
+    // 彻底截断未知自定义思维链（如 <nya_plan>、未闭合 <think_nya>）及前置杂项；无任何 IGS 标签时保留纯正文。
+    const display = sliceFromFirstIgsTag(stripDisplayTags(normalizeLegacyFourColIgsTags(range)));
     const text = inferUntaggedText(display, inferSpeakers);
     // getMessagePrimaryText 先读 rawHtml 再读 html；逻辑回合没有宿主 HTML，只给解析输入补壳。
     return { text, rawHtml: '', html: `<content>${text}</content>`, visibleText: text };
 }
 
 // 按楼层读取原本直接返回正文；没有推断出对白时不截掉前言、包装或结算标签。
-export function logicalFloorText(body, inferSpeakers) {
+export function logicalFloorText(body, inferSpeakers, sourceFilter = null) {
     if (!inferSpeakers || !/[「“"]/.test(body)) return body;
-    const display = logicalReaderFields(body).text;
+    const display = logicalReaderFields(body, null, sourceFilter).text;
     const text = inferUntaggedText(display, inferSpeakers);
     return text === display ? body : text;
 }
 
-export function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers = null) {
+export function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers = null, sourceFilter = null) {
     if (!turn || typeof turn !== 'object' || typeof turn.turnId !== 'string' || !turn.turnId.trim()) {
         return null;
     }
@@ -88,7 +150,7 @@ export function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers
         body,
         // IGS 阅读器与消息源兼容字段
         id: ordinal,
-        ...logicalReaderFields(body, inferSpeakers),
+        ...logicalReaderFields(body, inferSpeakers, sourceFilter),
         isUser: false,
         isSystem: false,
         isHidden: false,
@@ -102,13 +164,13 @@ export function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers
 }
 
 // 零层刚启用、0 个已发布回合时的开场白视图（ordinal = 0，turnId = null）
-export function toOpeningSeedView(snapshot, inferSpeakers = null) {
+export function toOpeningSeedView(snapshot, inferSpeakers = null, sourceFilter = null) {
     if (!snapshot || snapshot.ok !== true) return null;
     const body = [snapshot.currentBody, snapshot.openingBody, snapshot.seedBody, snapshot.carrierBody]
         .map((v) => String(v ?? ''))
         .find((s) => s.trim().length > 0) || '';
     if (!body) return null;
-    const displayBody = inferUntaggedText(stripThinkBlocksForReader(body), inferSpeakers);
+    const displayBody = inferUntaggedText(stripThinkBlocksForReader(body, sourceFilter), inferSpeakers);
     return Object.freeze({
         ordinal: 0,
         turnId: null,
@@ -133,7 +195,7 @@ export function toOpeningSeedView(snapshot, inferSpeakers = null) {
 }
 
 // 把逻辑聊天源的 read() 结果投影成有序消息视图列表；失败态透传错误，绝不返回空数组。
-export function toLogicalTurnMessages(snapshot, inferSpeakers = null) {
+export function toLogicalTurnMessages(snapshot, inferSpeakers = null, sourceFilter = null) {
     if (!snapshot || snapshot.ok !== true || !Array.isArray(snapshot.turns)) {
         return {
             ok: false,
@@ -146,7 +208,7 @@ export function toLogicalTurnMessages(snapshot, inferSpeakers = null) {
     const messages = [];
     for (let i = 0; i < snapshot.turns.length; i += 1) {
         const turn = snapshot.turns[i];
-        const view = toLogicalMessageView(turn, i + 1, inferSpeakers);
+        const view = toLogicalMessageView(turn, i + 1, inferSpeakers, sourceFilter);
         if (!view) {
             return {
                 ok: false,
@@ -172,11 +234,11 @@ export function toLogicalTurnMessages(snapshot, inferSpeakers = null) {
 }
 
 // 阅读器当前显示回合视图：有已发布回合时以 currentBody 渲染末回合，0 回合时渲染开场白 seedBody。
-export function toCurrentReaderMessage(snapshot, inferSpeakers = null) {
-    const projected = toLogicalTurnMessages(snapshot, inferSpeakers);
+export function toCurrentReaderMessage(snapshot, inferSpeakers = null, sourceFilter = null) {
+    const projected = toLogicalTurnMessages(snapshot, inferSpeakers, sourceFilter);
     if (!projected.ok) return projected;
     if (projected.messages.length === 0) {
-        const seed = toOpeningSeedView(snapshot, inferSpeakers);
+        const seed = toOpeningSeedView(snapshot, inferSpeakers, sourceFilter);
         return {
             ok: true,
             state: 'ready',
@@ -189,7 +251,7 @@ export function toCurrentReaderMessage(snapshot, inferSpeakers = null) {
     const currentBody = projected.currentBody;
     const isPublished = !projected.status || projected.status === 'published';
     const message = isPublished && currentBody && currentBody !== last.body
-        ? Object.freeze({ ...last, body: currentBody, ...logicalReaderFields(currentBody, inferSpeakers) })
+        ? Object.freeze({ ...last, body: currentBody, ...logicalReaderFields(currentBody, inferSpeakers, sourceFilter) })
         : last;
     return {
         ok: true,

@@ -10,9 +10,24 @@ import {
 } from '../visual/igs-ui/settings-search.js';
 import { isSettingsPage } from './settings-pages.js';
 
-export const SETTINGS_SEARCH_INDEX = Object.freeze(
-    BASE_SETTINGS_SEARCH_INDEX.filter((entry) => entry && entry.target && isSettingsPage(entry.target.page)),
-);
+const SURVIVAL_EXCLUDED_SEARCH_IDS = new Set(['image-count', 'body-format']);
+
+const SURVIVAL_EXTRA_SEARCH_ENTRIES = Object.freeze([
+    Object.freeze({
+        id: 'text-exclude-tags',
+        label: '正文排除标签',
+        location: '对话皮肤 / 打字机 › 标签过滤',
+        aliases: Object.freeze(['排除标签', '自定义标签', '自定义排除', '标签筛选', '过滤标签', '思维链', 'think_nya']),
+        target: Object.freeze({ page: 'parse', open: Object.freeze([]), path: 'bridge.sourceFilter.textExcludeTags' }),
+    }),
+]);
+
+export const SETTINGS_SEARCH_INDEX = Object.freeze([
+    ...BASE_SETTINGS_SEARCH_INDEX.filter(
+        (entry) => entry && entry.target && isSettingsPage(entry.target.page) && !SURVIVAL_EXCLUDED_SEARCH_IDS.has(entry.id),
+    ),
+    ...SURVIVAL_EXTRA_SEARCH_ENTRIES,
+]);
 
 export function buildSettingsSearchIndex(renderPage, base = SETTINGS_SEARCH_INDEX) {
     return baseBuildSettingsSearchIndex(renderPage, base);

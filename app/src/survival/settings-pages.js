@@ -20,6 +20,7 @@ export const SETTINGS_NAV_GROUPS = Object.freeze({
 export const SETTINGS_PAGES = Object.freeze([
     Object.freeze(['style', '对话皮肤 / 打字机', 'style']),
     Object.freeze(['text', '文字排版', 'style']),
+    Object.freeze(['parse', '标签过滤', 'style']),
     Object.freeze(['stats', '我的角色', 'stats']),
     Object.freeze(['stats-npc', '其他角色', 'stats']),
     Object.freeze(['stats-codex', '特质图鉴', 'stats']),
@@ -116,6 +117,7 @@ export function resolveSettingsPage(spec = {}) {
     const tab = String(src.tab || '').trim();
     if (!tab) return DEFAULT_SETTINGS_PAGE;
     if (tab === 'reader') return src.readerSubTab === 'text' ? 'text' : 'style';
+    if (tab === 'textfmt' || tab === 'parse') return 'parse';
     if (tab === 'image' || tab === 'ai' || tab === 'llm') return 'secondary-api';
     if (tab === 'scene' || tab === 'chars') return 'sprite';
     if (CATEGORY_IDS.has(tab) || PAGE_BY_ID.has(canon(tab))) return defaultPageOfCategory(tab);

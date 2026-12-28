@@ -21,10 +21,11 @@ export function createZeroLayerMessageHost(globalObject = globalThis, options = 
         if (!snap || snap.ok !== true) return null;
 
         const inferSpeakers = (options.createSpeakerFallback || getRuntime()?.createSpeakerFallback)?.(snap);
+        const sourceFilter = (options.getSourceFilter || getRuntime()?.getSourceFilter)?.() || null;
         const chatId = base.getChatId();
         const turns = Array.isArray(snap.turns) ? snap.turns : [];
         if (turns.length === 0) {
-            const seed = toOpeningSeedView(snap);
+            const seed = toOpeningSeedView(snap, null, sourceFilter);
             if (!seed) return null;
             if (messageId != null && Number(messageId) !== 0) return null;
             return {
@@ -36,7 +37,7 @@ export function createZeroLayerMessageHost(globalObject = globalThis, options = 
                 isAi: true,
                 isLatest: true,
                 isLogical: true,
-                text: logicalFloorText(seed.body, inferSpeakers),
+                text: logicalFloorText(seed.body, inferSpeakers, sourceFilter),
             };
         }
 
@@ -54,7 +55,7 @@ export function createZeroLayerMessageHost(globalObject = globalThis, options = 
             isAi: true,
             isLatest: matched.turnId === latest.turnId,
             isLogical: true,
-            text: logicalFloorText(matched.body, inferSpeakers),
+            text: logicalFloorText(matched.body, inferSpeakers, sourceFilter),
         };
     }
 
