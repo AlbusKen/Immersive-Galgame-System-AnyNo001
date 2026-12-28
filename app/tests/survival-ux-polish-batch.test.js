@@ -235,6 +235,13 @@ test('UX-Batch 4: establish stage auto-appears centered on last page without ter
         assert.ok(dock?.querySelector('[data-sh-establish-stage="1"]'), 'establish prompt appears centered on last page');
         assert.equal(dock.getAttribute('data-layout'), 'galgame');
         assert.equal(dock.querySelector('[data-sh-est="terrain"]'), null, 'no manual terrain selector');
+        // 输入据点名称时仅刷新地形预览行，绝不销毁输入框本身
+        const campNameInput = dock.querySelector('[data-sh-est="name"]');
+        assert.ok(campNameInput, 'camp name input renders');
+        campNameInput.value = '青禾渡口';
+        campNameInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        assert.equal(dock.querySelector('[data-sh-est="name"]'), campNameInput, 'typing in camp name input must keep input mounted instead of wiping it');
+        assert.equal(dock.querySelector('[data-sh-est-preview="1"]')?.getAttribute('data-terrain-id'), 'highway_gate');
         dock.querySelector('[data-sh-action="confirm-establish"]').click();
         await new Promise((r) => setTimeout(r, 30));
         assert.deepEqual(callOrder, ['establish:highway_gate', 'openCamp', 'closeReader'], 'opens camp BEFORE closing reader so Tavern floor never flashes');
