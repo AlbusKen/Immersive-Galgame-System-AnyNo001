@@ -166,6 +166,12 @@ test('real v2 collars meet both neck edges, keep ears, hide broad shoulders and 
             for (let x = cx - 145; x <= cx + 145; x++) assert.equal(alpha(skin, x, y), alpha(source, x, y));
         }
         for (let y = 420; y < 680; y++) {
+            // The fitted coat may hide a pixel but must not stretch or recolor the neck outline.
+            for (let x = cx - 100; x <= cx + 100; x++) {
+                const i = (y * width + x) * 4;
+                if (skin._data[i + 3] < 128) continue;
+                for (let c = 0; c < 4; c++) assert.equal(skin._data[i + c], source._data[i + c]);
+            }
             assert.ok(alpha(output, cx, y) >= 128, `${base}/${outfit}: center y=${y}`);
             for (const dir of [-1, 1]) {
                 let x = cx;
@@ -184,6 +190,33 @@ test('real v2 collars meet both neck edges, keep ears, hide broad shoulders and 
         }
         assert.equal(measureAlphaYBounds(output).maxY, height - 1);
         if (outfit === 'scout') assert.ok(alpha(output, cx, height - 1) >= 128);
+    }
+});
+
+test('v2 side hair does not erase ears or bite into the jaw, even without an outfit', async () => {
+    const kit = buildWastelandV2Kit();
+    kit.style.shadowOpacity = 0;
+    for (const [base, hair] of [['fem_mature_full', 'wolf_cut'], ['masc_broad', 'bob'], ['fem_young', 'hime_cut']]) {
+        const source = await loadRealV2Image(`survival-sprite-v2/bases/${base}.png`);
+        let output;
+        const res = await composeSprite(kit, { picks: { base, hair } }, {
+            loadImage: loadRealV2Image,
+            createCanvas(w, h) {
+                const canvas = createRgbaCanvas(w, h);
+                output ??= canvas;
+                return canvas;
+            },
+        });
+        assert.equal(res.fallback, false);
+        assert.ok(res.drawnLayers.includes('hair'));
+        const { eyeY } = kit.layers.find(l => l.id === 'base').parts.find(p => p.id === base).meta.anchors;
+        for (let y = eyeY - 15; y <= eyeY + 108; y++) {
+            for (let x = 230; x < 540; x++) {
+                const i = (kit.width * y + x) * 4;
+                if (source._data[i + 3] !== 255) continue;
+                for (let c = 0; c < 3; c++) assert.equal(output._data[i + c], source._data[i + c]);
+            }
+        }
     }
 });
 

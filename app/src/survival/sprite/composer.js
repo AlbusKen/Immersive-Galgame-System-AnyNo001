@@ -380,24 +380,36 @@ function applyChestBandContour(sourceCanvas, width, height, bustDelta, createCan
     return out;
 }
 
-// 两层均已在最终坐标系（包括胸围变形）。由中轴向两侧分别找领内沿和袖外沿，
-// 不以肩高或领型推算领深：即使领口开到底也只裁外侧，不在胸前横切。
+// 先按真实锁骨位置落领，不放大或横向拉伸素体皮肤。每行从中轴向两侧
+// 寻找领口内沿；需要时整体下移衣服，直至左右内沿都落在不透明的皮肤上。
 function clipBaseCanvasForOutfit(base, outfit, width, height, anchors, mode) {
     const ctx = base.getContext('2d');
     const coat = outfit.getContext?.('2d');
-    if (!ctx?.getImageData || !ctx.putImageData || !coat?.getImageData) return;
+    if (!ctx?.getImageData || !ctx.putImageData || !coat?.getImageData || !coat.putImageData) return;
     const cx = Math.floor(width / 2);
     const jaw = Math.max(0, Math.round((anchors.eyeY + anchors.shoulderY) / 2));
-    let pixels, fabric;
+    if (jaw >= height || jaw >= anchors.shoulderY) return;
+    let pixels, cloth;
     try {
         pixels = ctx.getImageData(0, 0, width, height);
-        fabric = coat.getImageData(0, 0, width, height).data;
-    } catch { return; } // 跨域或只写画布宁可保留原图，也不猜测领口。
+        cloth = coat.getImageData(0, 0, width, height);
+    } catch { return; }
     const skin = pixels.data;
+    const fabric = cloth.data;
+    const pad = Math.ceil(width / 192);
+    const sides = [];
+    let drop = 0;
     for (const dir of [-1, 1]) {
         const limit = dir < 0 ? cx : width - 1 - cx;
+        // 原图颈缘有些描边与皮肤间隔 1~7px 透明像素，不能靠单点命中判断接触。
+        const stop = Math.min(height, Math.ceil(anchors.shoulderY));
+        const reach = new Int32Array(stop);
+        for (let y = jaw; y < stop; y++) {
+            let x = 0;
+            while (x < limit && skin[(y * width + cx + dir * (x + 1)) * 4 + 3] >= 128) x++;
+            reach[y] = x;
+        }
         let widest = 0;
-        let neck = limit;
         let first = height;
         let sleeveEnd = height;
         const outer = new Int32Array(height);
@@ -412,57 +424,98 @@ function clipBaseCanvasForOutfit(base, outfit, width, height, anchors, mode) {
             let lip = 0;
             while (lip < edge && fabric[center + dir * lip * 4 + 3] < 128) lip++;
             inner[y] = lip;
-            // 卷袖/披肩最宽处以下，露出的手臂和下摆由原素体提供。
             if (mode === 'rolled_sleeves' && edge >= widest) {
                 widest = edge;
                 sleeveEnd = y;
             }
         }
-        if (first === height) continue;
-        // 宽肩底衫可能在衣领上缘之前就已向外展开。沿下颌下方最窄处收拢
-        // 到衣领起点，避免在上缘留一块悬空的底衫；两侧单独处理不对称领。
-        let throat = jaw;
-        for (let y = jaw; y < first; y++) {
-            const center = (y * width + cx) * 4;
-            let x = 0;
-            while (x < limit && skin[center + dir * (x + 1) * 4 + 3] >= 128) x++;
-            if (x && x < neck) {
-                throat = y;
-                neck = x;
-            }
+        if (first < height) sides.push({ dir, first, inner, outer, limit, sleeveEnd, reach });
+    }
+    // 取能同时容纳两片衣领的最小位移。任一侧若遇到轮廓凹陷，必须重新核验另一侧。
+    const fits = ({ first, inner, reach }) => {
+        for (let y = first; y + drop < reach.length; y++) {
+            const lip = inner[y];
+            if (lip && lip <= anchors.shoulderW / 2 && reach[y + drop] < lip + pad) return false;
         }
-        // 让颈侧轮廓平滑过渡到领尖（左右斜率分别计算），避免阶梯或硬直角。
-        const tip = clamp(inner[first], Math.min(neck, outer[first]), anchors.shoulderW / 2);
-        for (let y = throat; y < sleeveEnd; y++) {
-            const t = (y - throat) / Math.max(1, first - throat);
-            const edge = y < first ? Math.round(neck + (tip - neck) * t * t) : outer[y];
-            if (!edge) continue;
+        return true;
+    };
+    while (!sides.every(fits)) drop++;
+    if (drop) {
+        // 不依赖 putImageData 的非零坐标支持，兼容简化画布。
+        const start = drop * width * 4;
+        fabric.set(fabric.subarray(0, fabric.length - start), start);
+        fabric.fill(0, 0, start);
+        coat.putImageData(cloth, 0, 0);
+    }
+    for (const { dir, first, inner, outer, limit, sleeveEnd, reach } of sides) {
+        const stride = dir * 4;
+        const tip = inner[first] + pad;
+        let throat = jaw;
+        for (let y = jaw; y < first + drop && y < reach.length; y++) {
+            if (reach[y] < reach[throat]) throat = y;
+        }
+        for (let y = throat; y < height && y - drop < sleeveEnd; y++) {
+            const row = y - drop;
             const center = (y * width + cx) * 4;
-            const stride = dir * 4;
+            const t = (y - throat) / Math.max(1, first + drop - throat);
+            const edge = row < first
+                ? Math.round(reach[throat] + pad + (tip - reach[throat] - pad) * t * t)
+                : outer[row];
+            if (!edge) continue;
             for (let x = edge + 1; x <= limit; x++) skin[center + stride * x + 3] = 0;
-
-            // 衣袖与腰身之间的负空间不应透出底衫；保留深 V 的中心开口。
-            if (y >= anchors.shoulderY && mode !== 'rolled_sleeves') {
-                for (let x = Math.max(inner[y], Math.round(anchors.shoulderW / 4)); x < edge; x++) {
+            if (y >= anchors.shoulderY && row >= first && mode !== 'rolled_sleeves') {
+                for (let x = Math.max(inner[row], Math.round(anchors.shoulderW / 4)); x < edge; x++) {
                     const i = center + stride * x + 3;
                     if (fabric[i] < 128) skin[i] = 0;
                 }
             }
+        }
+    }
+    ctx.putImageData(pixels, 0, 0);
+}
 
-            // 窄颈配宽领时，领口上端有时比原素体宽。只将同一行的颈侧皮肤
-            // 延伸到领内沿下方；不可采到透明背景、外侧手臂或深色轮廓线。
-            const lip = y < first ? edge : inner[y];
-            if (!lip || lip > anchors.shoulderW / 2) continue;
-            let last = 0;
-            while (last < lip && skin[center + stride * (last + 1) + 3] >= 240) last++;
-            if (!last || last === lip) continue;
-            const sourceEnd = y < first ? last : Math.max(1, last - Math.ceil(anchors.neckW * 0.07));
-            // 从外往内重采样同一行，保留渐变和锁骨线条，避免把单像素拉成横线。
-            const from = Math.floor(sourceEnd / 2);
-            for (let x = lip; x > from; x--) {
-                const dst = center + stride * x;
-                const src = center + stride * (from + Math.floor((x - from) * (sourceEnd - from) / (lip - from)));
-                skin.copyWithin(dst, src, src + 4);
+// 侧发的脸孔是按参考脸挖出的；按当前素体实际耳朵和下颌 Alpha 让侧发退到脸后。
+function maskHairForFace(hair, base, width, height, anchors, linkedBack) {
+    const ctx = hair.getContext('2d');
+    const face = base.getContext?.('2d');
+    if (!ctx?.getImageData || !ctx.putImageData || !face?.getImageData) return;
+    let pixels, skin;
+    try {
+        pixels = ctx.getImageData(0, 0, width, height);
+        skin = face.getImageData(0, 0, width, height).data;
+    } catch { return; }
+    const { eyeY, shoulderY } = anchors;
+    const span = shoulderY - eyeY;
+    const fade = Math.max(1, span * 0.10);
+    const top = Math.max(0, Math.floor(eyeY - fade * 1.6));
+    const bottom = Math.min(height, Math.ceil(eyeY + span * 0.78));
+    for (let y = top; y < bottom; y++) {
+        const lower = clamp((bottom - y) / fade, 0, 1);
+        for (let x = 0; x < width; x++) {
+            const i = (y * width + x) * 4 + 3;
+            if (!pixels.data[i] || !skin[i]) continue;
+            const u = Math.min(1, Math.abs(x - width / 2) / Math.max(1, anchors.foreheadW / 2));
+            const brow = clamp(((y - top) / fade - 0.45 * u * u) * 4, 0, 1);
+            pixels.data[i] *= 1 - lower * brow * skin[i] / 255;
+        }
+    }
+    // 分层抠图时，前发淡出结束后有时只剩原素体的肩线残影。仅当联动后发已
+    // 实际接管、且前发覆盖宽度骤降到细线量级，才移除这条残留轮廓。
+    if (linkedBack?.getContext) {
+        const { minY } = findContentYBounds(linkedBack, width, height);
+        if (minY > eyeY && minY < height) {
+            // 联动层可能另有偏移；残留描边末行以实际前发为准，而不是后发底边。
+            let lastDense = height - 1;
+            for (; lastDense >= minY; lastDense--) {
+                const start = lastDense * width * 4;
+                let count = 0;
+                for (let i = start + 3; i < start + width * 4; i += 4) {
+                    if (pixels.data[i] > 32) count++;
+                }
+                if (count >= anchors.neckW * 0.6) break;
+            }
+            if (lastDense >= minY && lastDense - minY < fade) {
+                pixels.data.fill(0, (lastDense + 1) * width * 4);
             }
         }
     }
@@ -962,6 +1015,8 @@ export async function composeSprite(kit, recipe, {
 
     // 服装只解码/变换一次，素体遮罩和最终叠加共享这一份像素；绘制仍按原 zIndex。
     let preparedOutfit = null;
+    let face = null;
+    let backHair = null;
     const deferOutfit = clipMode !== 'none';
     const prepareOrder = deferOutfit
         ? [outfitStep, ...plan.steps]
@@ -1005,7 +1060,7 @@ export async function composeSprite(kit, recipe, {
                 offsetX: xf.offsetX,
                 offsetY: xf.offsetY,
                 pivotY: xf.pivotY,
-                forceCanvas: clipMode !== 'none' && (isBase || isOutfit),
+                forceCanvas: (deferOutfit && (isBase || isOutfit)) || (baseMeta && (isBase || isHair)),
                 clipHairForHat: isHair && hasHatStep,
                 basePartId,
                 bustDelta: (isBase || isOutfit) ? resolveBustDelta(kit, basePartId, step.layerId, outfitPartId, recipe?.body, width, height) : 0,
@@ -1013,11 +1068,17 @@ export async function composeSprite(kit, recipe, {
                 shadow,
             });
             if (deferOutfit && isOutfit) {
-                preparedOutfit = { layer, shadow: img.width > 0 ? shadow : null };
+                preparedOutfit = { layer, canClip: layer !== img, shadow: img.width > 0 ? shadow : null };
                 continue;
             }
-            if (isBase && layer !== img && preparedOutfit) {
+            if (isBase && layer !== img && preparedOutfit?.canClip) {
                 clipBaseCanvasForOutfit(layer, preparedOutfit.layer, width, height, baseMeta || style.ref, clipMode);
+            }
+            if (isBase && layer !== img) face = layer;
+            if (step.layerId === 'hair_back') backHair = { id: step.partId, layer };
+            if (isHair && layer !== img && face && baseMeta && !hasHatStep) {
+                const linkedBack = step.meta?.linkedPart?.hair_back === backHair?.id ? backHair?.layer : null;
+                maskHairForFace(layer, face, width, height, baseMeta, linkedBack);
             }
             if (shadow && img.width > 0) castContactShadow(ctx, layer, width, height, createCanvas, shadow);
             ctx.drawImage(layer, 0, 0, width, height);

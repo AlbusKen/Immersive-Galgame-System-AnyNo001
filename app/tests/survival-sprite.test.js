@@ -724,8 +724,8 @@ test('wasteland-v2 child-outfit exclusion (K0-K5 + protagonist-creator + sprite-
 test('composer geometry revision misses cached portraits from before contour clipping', async () => {
     const cache = createSpriteCache();
     const key = buildSpriteCacheKey({ kitId: 'wasteland-v2', kitVersion: '1.1.1' });
-    assert.match(key, /\|cv=3\|/);
-    const old = key.replace('|cv=3|', '|cv=2|');
+    assert.match(key, /\|cv=4\|/);
+    const old = key.replace('|cv=4|', '|cv=3|');
     await cache.set(old, { url: 'stale' });
     assert.equal(await cache.get(key), null);
     assert.equal((await cache.get(old)).url, 'stale');
