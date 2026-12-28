@@ -104,6 +104,129 @@ export const CAMP_CRAFT_RECIPES = Object.freeze([
 
 export const SUPPORTED_CRAFT_IDS = Object.freeze(CAMP_CRAFT_RECIPES.map((r) => r.id));
 
+// 3A 统一随身战备袋道具别名映射：收敛战利品道具（surv_it_*）与营地制作道具（craft_* / recipeId）到单一标准 ID，兼容老存档。
+export const TACTICAL_ITEM_ALIASES = Object.freeze({
+    surv_it_grenade: 'craft_frag_grenade',
+    frag_grenade: 'craft_frag_grenade',
+    craft_frag_grenade: 'craft_frag_grenade',
+    surv_it_smoke: 'craft_smoke_bomb',
+    smoke_bomb: 'craft_smoke_bomb',
+    craft_smoke_bomb: 'craft_smoke_bomb',
+    surv_it_adren: 'craft_stim_shot',
+    stim_shot: 'craft_stim_shot',
+    craft_stim_shot: 'craft_stim_shot',
+    caltrops: 'craft_caltrops',
+    craft_caltrops: 'craft_caltrops',
+    surv_it_medshot: 'surv_it_medshot',
+});
+
+export const UNIFIED_TACTICAL_ITEM_DEFS = Object.freeze({
+    craft_frag_grenade: Object.freeze({
+        itemId: 'craft_frag_grenade',
+        recipeId: 'frag_grenade',
+        name: '废土破片雷',
+        effects: Object.freeze([
+            Object.freeze({ op: 'damage', amount: 14, target: 'all-enemies' }),
+            Object.freeze({ op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' }),
+        ]),
+        description: '对全体敌人造成 14 点伤害并施加 2 层易伤。',
+    }),
+    craft_caltrops: Object.freeze({
+        itemId: 'craft_caltrops',
+        recipeId: 'caltrops',
+        name: '铁蒺藜阵',
+        effects: Object.freeze([
+            Object.freeze({ op: 'block', amount: 12, target: 'self' }),
+            Object.freeze({ op: 'status', status: 'thorns', stacks: 3, target: 'self' }),
+        ]),
+        description: '主角获得 12 点格挡与 3 层荆棘反伤。',
+    }),
+    craft_stim_shot: Object.freeze({
+        itemId: 'craft_stim_shot',
+        recipeId: 'stim_shot',
+        name: '肾上腺素针',
+        effects: Object.freeze([
+            Object.freeze({ op: 'energy', amount: 2 }),
+            Object.freeze({ op: 'draw', amount: 2 }),
+            Object.freeze({ op: 'status', status: 'strength', stacks: 2, target: 'self' }),
+        ]),
+        description: '立刻获得 2 点能量、抽 2 张牌并赋予 2 层力量。',
+    }),
+    craft_smoke_bomb: Object.freeze({
+        itemId: 'craft_smoke_bomb',
+        recipeId: 'smoke_bomb',
+        name: '烟雾遮蔽弹',
+        effects: Object.freeze([
+            Object.freeze({ op: 'block', amount: 10, target: 'self' }),
+            Object.freeze({ op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' }),
+        ]),
+        description: '获得 10 点格挡并令全体敌人陷入 2 层虚弱。',
+    }),
+    surv_it_medshot: Object.freeze({
+        itemId: 'surv_it_medshot',
+        recipeId: null,
+        name: '速效急救针',
+        effects: Object.freeze([
+            Object.freeze({ op: 'heal', amount: 18, target: 'ally' }),
+        ]),
+        description: '战地高浓度止血强心剂，立刻恢复 18 点生命。',
+    }),
+});
+
+export function normalizeTacticalItemId(rawId) {
+    const key = String(rawId || '').trim().replace(/^craft:/, '');
+    if (!key) return '';
+    return TACTICAL_ITEM_ALIASES[key] || key;
+}
+
+// 统一合并主角战利品账本道具（ledgerItems）与营地战术制作包（campTacticalBag）：
+// 按规范 itemId 合并总数量，并保留来源拆分（ledgerCount / campCount / ledgerRawItems），供战前装填与战后精确扣减。
+export function mergeUnifiedTacticalBag(campTacticalBag = null, ledgerItems = []) {
+    const byId = new Map();
+    const ensure = (canonicalId, fallback = null) => {
+        if (!byId.has(canonicalId)) {
+            const def = UNIFIED_TACTICAL_ITEM_DEFS[canonicalId] || null;
+            byId.set(canonicalId, {
+                itemId: canonicalId,
+                recipeId: def?.recipeId || fallback?.recipeId || null,
+                name: def?.name || fallback?.name || canonicalId,
+                effects: JSON.parse(JSON.stringify(def?.effects || fallback?.effects || [])),
+                description: def?.description || fallback?.description || '',
+                count: 0,
+                ledgerCount: 0,
+                campCount: 0,
+                ledgerRawItems: [],
+            });
+        }
+        return byId.get(canonicalId);
+    };
+
+    for (const raw of Array.isArray(ledgerItems) ? ledgerItems : []) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rawId = String(raw.itemId || raw.id || '').trim();
+        const cnt = Math.max(0, Math.floor(Number(raw.count) || 0));
+        if (!rawId || cnt <= 0) continue;
+        const canonicalId = normalizeTacticalItemId(rawId);
+        const entry = ensure(canonicalId, raw);
+        entry.ledgerCount += cnt;
+        entry.count += cnt;
+        const existingRaw = entry.ledgerRawItems.find((x) => x.itemId === rawId);
+        if (existingRaw) existingRaw.count += cnt;
+        else entry.ledgerRawItems.push({ itemId: rawId, count: cnt });
+    }
+
+    for (const campItem of buildTacticalCombatItems(campTacticalBag)) {
+        const canonicalId = normalizeTacticalItemId(campItem.itemId || campItem.recipeId);
+        const cnt = Math.max(0, Math.floor(Number(campItem.count) || 0));
+        if (!canonicalId || cnt <= 0) continue;
+        const entry = ensure(canonicalId, campItem);
+        entry.campCount += cnt;
+        entry.count += cnt;
+    }
+
+    return [...byId.values()].filter((it) => it.count > 0 && Array.isArray(it.effects) && it.effects.length > 0);
+}
+
 export function getCraftRecipe(recipeId) {
     return CAMP_CRAFT_RECIPES.find((r) => r.id === recipeId) || null;
 }
@@ -199,10 +322,11 @@ export function consumeCampCombatPrep(camp, usedList = []) {
     }
     if (!camp.tacticalBag || typeof camp.tacticalBag !== 'object') return;
     for (const item of Array.isArray(usedList) ? usedList : []) {
-        const key = String(item?.resource || item?.itemId || '').trim();
+        const rawKey = String(item?.resource || item?.itemId || '').trim();
+        const key = normalizeTacticalItemId(rawKey);
         const amt = Math.max(0, Math.floor(Number(item?.amount) || 0));
-        if (!key || amt <= 0) continue;
-        const matched = CAMP_CRAFT_RECIPES.find((r) => r.kind === 'item' && (r.id === key || r.itemId === key || `craft:${r.id}` === key));
+        if (!rawKey || amt <= 0) continue;
+        const matched = CAMP_CRAFT_RECIPES.find((r) => r.kind === 'item' && (r.id === rawKey || r.itemId === rawKey || r.itemId === key || `craft:${r.id}` === rawKey));
         if (matched && camp.tacticalBag[matched.id] > 0) {
             camp.tacticalBag[matched.id] = Math.max(0, camp.tacticalBag[matched.id] - amt);
             if (camp.tacticalBag[matched.id] <= 0) delete camp.tacticalBag[matched.id];

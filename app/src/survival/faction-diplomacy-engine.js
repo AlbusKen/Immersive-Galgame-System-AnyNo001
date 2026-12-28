@@ -19,6 +19,31 @@ export const BASE_RESOURCE_VALUES = Object.freeze({
     scrip: 1,
 });
 
+// 2A 战利品杂物在外部聚落行市的废土信用券（scrip）基础收购价（与背包分解换战斗积分 points 分轨）
+export const KEEPSAKE_SCRIP_BASE = Object.freeze({
+    common: 12,
+    uncommon: 24,
+    rare: 48,
+    epic: 90,
+    mythic: 160,
+});
+
+export function computeKeepsakeScripPrice(
+    keepsake,
+    { settlementId = 'rust_caravan', reputation = 0, day = 1 } = {},
+) {
+    const rarity = String(keepsake?.rarity || 'common').trim().toLowerCase();
+    const baseRaw = KEEPSAKE_SCRIP_BASE[rarity] ?? KEEPSAKE_SCRIP_BASE.common;
+    const base = keepsake?.junk === true ? Math.max(2, Math.floor(baseRaw * 0.25)) : baseRaw;
+    const def = WASTELAND_SETTLEMENTS[String(settlementId || '').trim()] || null;
+    const rep = clamp(Number(reputation) || 0, -100, 100);
+    const repMult = 1 + clamp(rep / 100, -0.35, 0.5) * 0.4;
+    // 商帮枢纽与黑市帮派对旧世杂物收购溢价略高
+    const collectorMult = def && (def.id === 'rust_caravan' || def.id === 'scrap_raiders') ? 1.12 : 1.0;
+    const dayPhase = 1 + Math.sin((Math.max(1, Number(day) || 1) + hashFnv1a(def?.id || 'ks') % 7) * 0.65) * 0.04;
+    return Math.max(2, Math.round(base * repMult * collectorMult * dayPhase));
+}
+
 export const WASTELAND_SETTLEMENTS = Object.freeze({
     rust_caravan: Object.freeze({
         id: 'rust_caravan',
@@ -163,6 +188,7 @@ export function createInitialDiplomacyState() {
         alliedAidActive: [],
         tradeHistory: [],
         hostileEvents: [],
+        soldKeepsakeIds: [],
     };
 }
 
@@ -175,6 +201,7 @@ function ensureDiplomacyState(target) {
         if (!Array.isArray(target.alliedAidActive)) target.alliedAidActive = [];
         if (!Array.isArray(target.tradeHistory)) target.tradeHistory = [];
         if (!Array.isArray(target.hostileEvents)) target.hostileEvents = [];
+        if (!Array.isArray(target.soldKeepsakeIds)) target.soldKeepsakeIds = [];
         return target;
     }
     if (!target.diplomacy || typeof target.diplomacy !== 'object') {
@@ -306,13 +333,49 @@ export function applySettlementTradeOp(state, op = {}) {
     }
 
     const action = String(op.action || 'buy').trim().toLowerCase();
+    const day = Math.max(1, Math.round(Number(op.day) || 1));
+
+    // 2A 杂物回收通道 B：将主角战利品杂物卖给聚落行商换取废土信用券（scrip），以 keepsakeId 防重复变现
+    if (action === 'sell_keepsake') {
+        const keepsakeId = cleanText(op.keepsakeId || op.lootId || '', 120);
+        if (!keepsakeId) return { ok: false, reason: 'invalid_keepsake_id', message: '缺少待售杂物 ID' };
+        if (dip.soldKeepsakeIds.includes(keepsakeId)) {
+            return { ok: false, reason: 'keepsake_already_sold', message: '该战利品杂物已售出，无法重复变现' };
+        }
+        const totalGain = computeKeepsakeScripPrice(
+            { rarity: op.rarity || 'common', junk: op.junk === true },
+            { settlementId, reputation: record.reputation, day },
+        );
+        resources.scrip = round2((Number(resources.scrip) || 0) + totalGain);
+        dip.soldKeepsakeIds.push(keepsakeId);
+        record.reputation = clamp(record.reputation + Math.min(3, Math.max(1, Math.floor(totalGain / 18))), -100, 100);
+        record.tier = getRelationshipTier(record.reputation);
+        record.lastTradeDay = day;
+        dip.tradeHistory.push({
+            day,
+            settlementId,
+            action: 'sell_keepsake',
+            keepsakeId,
+            keepsakeName: cleanText(op.keepsakeName || '战利品杂物', 32),
+            rarity: String(op.rarity || 'common'),
+            totalScrip: totalGain,
+        });
+        return {
+            ok: true,
+            action: 'sell_keepsake',
+            keepsakeId,
+            keepsakeName: cleanText(op.keepsakeName || '战利品杂物', 32),
+            totalScrip: totalGain,
+            reputation: record.reputation,
+        };
+    }
+
     const resId = String(op.resource || '').trim();
     const quantity = Math.max(1, Math.round(Number(op.quantity) || 1));
     if (!Object.prototype.hasOwnProperty.call(BASE_RESOURCE_VALUES, resId) || resId === 'scrip') {
         return { ok: false, reason: 'invalid_resource', message: `不可交易资源 ${resId}` };
     }
 
-    const day = Math.max(1, Math.round(Number(op.day) || 1));
     const market = computeSettlementMarketPrices(settlementId, {
         weather: op.weather || 'normal',
         reputation: record.reputation,

@@ -47,6 +47,12 @@ import { createImmersiveSegmentRunner, SEGMENT_PHASES } from '../survival/immers
 import { settleCampEventIgnore } from '../survival/camp-events.js';
 import { getOutcomeIllustrationSpec } from '../visual/survival/camp-panel-icons.js';
 import { buildCombatTacticalPackage } from '../survival/tactical-check-engine.js';
+import { buildCombatBridgePayload, normalizeTacticalItemId } from '../survival/camp-arsenal.js';
+import { evaluatePowerGrid } from '../survival/grid-thermal-engine.js';
+import { getVehicleExpeditionBonuses } from '../survival/outpost-vehicle-engine.js';
+import { computeKeepsakeScripPrice } from '../survival/faction-diplomacy-engine.js';
+import { buildSurvivalHeroInventoryView } from '../survival/survival-combat-rewards.js';
+import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
@@ -154,13 +160,11 @@ const DEFAULT_STARTUP_DELAY_MS = 3000;
 export const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze([
     'map',
     'origin',
-    'inventory',
     'stress',
     'money',
-    'points',
 ]);
-const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money', 'points']));
-const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^(?:压力|积分)$/;
+const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money']));
+const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^压力$/;
 // 生存版 768×960 半身立绘默认缩放（中位黄金比例 88%，高马尾顶部留白约 13%，普通发型头顶留白约 18%）
 export const SURVIVAL_DEFAULT_SPRITE_SCALE = 88;
 
@@ -1584,11 +1588,185 @@ export function bootstrapIGS(options = {}) {
                 const text = '承接刚结束的战斗，以本轮程序块中的战报为准续写探险，不要重复结算战斗。';
                 return handleImmersiveSegmentAction(expedition.id, { kind: 'custom', text });
             }
+            try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
             try { await expeditionPanel?.refresh?.(); } catch { /* ignore */ }
             try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
         },
     });
+    let cachedHeroPoints = null;
+
+    async function resolveSurvivalHeroLedger() {
+        const ledgerImpl = combatServices?.getLedger?.();
+        if (!ledgerImpl || typeof ledgerImpl.effectiveState !== 'function') return null;
+        try {
+            const st = await ledgerImpl.effectiveState({ includePendingRewards: true });
+            if (!st?.ok || !(st.characters instanceof Map)) return null;
+            const heroId = st.attributes?.heroId;
+            const byIdHero = heroId ? st.characters.get(heroId) : null;
+            const hero = (byIdHero && byIdHero.kind === 'deck-character')
+                ? byIdHero
+                : ([...st.characters.values()].find((c) => c && c.kind === 'deck-character') || null);
+            return hero ? { ledgerImpl, state: st, hero } : null;
+        } catch {
+            return null;
+        }
+    }
+
+    async function readSurvivalHeroInventory() {
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx) return null;
+        let preview = readCachedSurvivalPreview();
+        if (!preview && publicApi && typeof publicApi.replayCampWithDrafts === 'function') {
+            try {
+                const view = await publicApi.replayCampWithDrafts();
+                if (view?.ok) preview = view.preview;
+            } catch { /* ignore */ }
+        }
+        const inv = buildSurvivalHeroInventoryView(ctx.hero, preview);
+        if (inv && Number.isFinite(Number(inv.points))) {
+            cachedHeroPoints = inv.points;
+        }
+        return inv;
+    }
+
+    async function setSurvivalHeroGear(gearId, equip, slotIndex = undefined) {
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx || typeof ctx.ledgerImpl.setGear !== 'function') {
+            return { ok: false, reason: 'combat-generate-unavailable' };
+        }
+        const res = await ctx.ledgerImpl.setGear(ctx.hero.id, gearId, equip === true, slotIndex);
+        if (res?.ok === true) {
+            try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+        }
+        return res;
+    }
+
+    async function sellSurvivalHeroItem(kind, id, count = 1) {
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx) return { ok: false, reason: 'combat-sell-unavailable' };
+        const fn = kind === 'gear'
+            ? ctx.ledgerImpl.sellGear
+            : (kind === 'keepsake' ? ctx.ledgerImpl.sellKeepsake : null);
+        if (typeof fn !== 'function') return { ok: false, reason: 'combat-sell-unavailable' };
+        const res = await fn(String(id || ''), count);
+        if (res?.ok === true) {
+            try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
+            try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
+        }
+        return res;
+    }
+
+    async function useSurvivalInventoryItem(itemRef) {
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx || typeof ctx.ledgerImpl.useItem !== 'function') {
+            return { ok: false, reason: 'combat-use-unavailable' };
+        }
+        const refText = String(itemRef || '').trim();
+        const normRef = normalizeTacticalItemId(refText);
+        const ledgerItem = (ctx.hero.items || []).find((it) => {
+            if (!it) return false;
+            return it.itemId === refText
+                || it.name === refText
+                || (normRef && normalizeTacticalItemId(it.itemId) === normRef);
+        });
+        if (ledgerItem) {
+            const hasHeal = (ledgerItem.effects || []).some((ef) => ef?.op === 'heal' && Number(ef.amount) > 0);
+            if (!hasHeal) return { ok: false, reason: 'combat-use-battle-only' };
+            const res = await ctx.ledgerImpl.useItem(ledgerItem.itemId);
+            if (res?.ok === true) {
+                try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
+                try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+            }
+            return res;
+        }
+        const inv = await readSurvivalHeroInventory();
+        const unifiedItem = (inv?.items || []).find((it) => it && (it.itemId === refText || it.name === refText || (normRef && it.itemId === normRef)));
+        if (unifiedItem) {
+            const hasHeal = (unifiedItem.effects || []).some((ef) => ef?.op === 'heal' && Number(ef.amount) > 0);
+            return { ok: false, reason: hasHeal ? 'combat-use-full-hp' : 'combat-use-battle-only' };
+        }
+        return { ok: false, reason: 'combat-item-insufficient' };
+    }
+
+    async function sellKeepsakeToSettlement({ settlementId, keepsake } = {}) {
+        const sid = String(settlementId || '').trim();
+        const lootId = String(keepsake?.lootId || keepsake?.itemId || '').trim();
+        if (!sid || !lootId) return { ok: false, reason: 'invalid_keepsake_id', message: '缺少聚落或杂物信息' };
+        const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            ? await publicApi.replayCampWithDrafts()
+            : null;
+        const preview = view?.ok ? view.preview : readCachedSurvivalPreview();
+        const dip = preview?.diplomacy || null;
+        const stRec = dip?.settlements?.[sid] || null;
+        if (stRec && (stRec.hostile || Number(stRec.reputation) <= -60)) {
+            return { ok: false, reason: 'settlement_hostile', message: '该聚落当前与营地敌对，拒绝收购杂物' };
+        }
+        if (Array.isArray(dip?.soldKeepsakeIds) && dip.soldKeepsakeIds.includes(lootId)) {
+            return { ok: false, reason: 'keepsake_already_sold', message: '该战利品杂物已售出，无法重复变现' };
+        }
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx || typeof ctx.ledgerImpl.sellKeepsake !== 'function') {
+            return { ok: false, reason: 'combat-sell-unavailable', message: '无法核销主角背包杂物' };
+        }
+        const scope = await resolveCurrentDraftScope();
+        if (!scope || !draftsStore || typeof draftsStore.enqueueOp !== 'function') {
+            return { ok: false, reason: 'drafts-unavailable', message: '草稿账本暂不可用' };
+        }
+        // 先核销主角战斗账本中的对应杂物（payout: 'scrip'，不发放战斗积分），杜绝同一件杂物重复分解刷钱
+        const revokeRes = await ctx.ledgerImpl.sellKeepsake(lootId, 1, { payout: 'scrip' });
+        if (!revokeRes || revokeRes.ok !== true) {
+            return { ok: false, reason: revokeRes?.reason || 'combat-keepsake-missing', message: '背包中已无此战利品杂物' };
+        }
+        const day = Math.max(1, Number(preview?.clock?.day) || 1);
+        const totalScrip = computeKeepsakeScripPrice(
+            { rarity: keepsake?.rarity || 'common', junk: keepsake?.junk === true },
+            { settlementId: sid, reputation: Number(stRec?.reputation) || 0, day },
+        );
+        const enq = await draftsStore.enqueueOp(scope, {
+            v: 1,
+            op: 'settlement-trade',
+            settlementId: sid,
+            action: 'sell_keepsake',
+            keepsakeId: lootId,
+            keepsakeName: String(keepsake?.name || '战利品杂物').slice(0, 32),
+            rarity: String(keepsake?.rarity || 'common'),
+            ...(keepsake?.junk === true ? { junk: true } : {}),
+            day,
+        }, { source: 'camp-panel-keepsake-trade' });
+        if (!enq || enq.ok === false) {
+            return { ok: false, reason: enq?.reason || 'settlement-trade-failed', message: enq?.message || '写入行市交易失败' };
+        }
+        try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
+        try { await survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+        return { ok: true, keepsakeId: lootId, totalScrip };
+    }
+
+    async function openSurvivalHeroPanel(kind = 'inventory') {
+        try { await readSurvivalHeroInventory(); } catch { /* ignore */ }
+        const tryOpen = () => {
+            if (kind === 'combat-deck' && typeof app?.igsUi?.openCombatDeck === 'function') {
+                return app.igsUi.openCombatDeck();
+            }
+            if (typeof app?.igsUi?.openRecord === 'function') {
+                return app.igsUi.openRecord('inventory');
+            }
+            return { ok: false, reason: 'reader-not-open' };
+        };
+        const direct = tryOpen();
+        if (direct && direct.ok !== false) return direct;
+        if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+            const opened = await publicApi.openLatestAvailable('web', { skipTitle: true }).catch(() => ({ ok: false }));
+            if (opened && opened.ok !== false) {
+                try { campPanel?.close?.(); } catch { /* ignore */ }
+                return tryOpen();
+            }
+        }
+        return direct;
+    }
+
     async function openLocalCombatForEncounter(encounter, kind = 'expedition') {
         const effectiveKind = encounter?.kind || kind || 'expedition';
         const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
@@ -1669,6 +1847,31 @@ export function bootstrapIGS(options = {}) {
                 })
                 : null);
 
+        // 4. 完整接通兵工厂 buildCombatBridgePayload（statBonuses / forgedGear / allInjectedCards / turretSalvos）
+        let combatBridge = null;
+        if (preview?.camp) {
+            try {
+                const vehBonuses = getVehicleExpeditionBonuses(preview);
+                const gridReport = evaluatePowerGrid(preview.camp, view?.config || null, preview?.customRegistry || null);
+                // 若战术情报包已生成反制卡，避免与 deployedPreps 重复注入同名 0 费反制卡
+                const bridgeDeployedPreps = tacticalPackage?.mode === 'advantage' ? [] : (preview.camp.deployedPreps || []);
+                combatBridge = buildCombatBridgePayload(preview.camp, {
+                    customRegistry: preview?.customRegistry || null,
+                    vehicleBonuses: { ...vehBonuses, cards: vehBonuses.supportCards || [] },
+                    isBaseDefense: effectiveKind === 'raid' || effectiveKind === 'incident',
+                    deployedPreps: bridgeDeployedPreps,
+                    gridReport,
+                });
+            } catch (err) {
+                console.warn('[IGS Survival] buildCombatBridgePayload failed:', err);
+                combatBridge = null;
+            }
+        }
+        const highDanger = effectiveKind === 'raid'
+            || encounter?.danger === 'high'
+            || encounter?.danger === 'extreme'
+            || Number(encounter?.threat || encounter?.effectiveStrength || 0) >= 28;
+
         return survivalCombatHost.open({
             kind: effectiveKind,
             combatId: encounter?.combatId || `cbt_${Date.now()}`,
@@ -1681,6 +1884,8 @@ export function bootstrapIGS(options = {}) {
             battleBuff: preview?.camp?.battleBuff || null,
             tacticalBag: preview?.camp?.tacticalBag || null,
             tacticalPackage,
+            combatBridge,
+            highDanger,
             threatId: encounter?.threatId || null,
             incidentId: encounter?.incidentId || null,
             cornerstones: preview?.orders?.cornerstones || preview?.camp?.cornerstones || [],
@@ -2916,6 +3121,10 @@ export function bootstrapIGS(options = {}) {
             try { campPanel?.showToast?.(errMsg, 'bad'); } catch { /* ignore */ }
             return res;
         },
+        onOpenHeroBag: () => openSurvivalHeroPanel('inventory'),
+        onOpenHeroDeck: () => openSurvivalHeroPanel('combat-deck'),
+        getHeroInventory: () => readSurvivalHeroInventory(),
+        onSellKeepsakeToSettlement: (args) => sellKeepsakeToSettlement(args),
         onSubmitBackgroundExpeditionTurn: submitBackgroundExpeditionTurn,
         onSubmitStoryTurn: async ({ playerText, title = '营地事务', activityText = '', actorName = '', kind = 'story' } = {}) => {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
@@ -3000,6 +3209,10 @@ export function bootstrapIGS(options = {}) {
         explorationStatus,
         getExpeditionRuntime,
         segmentRunner,
+        onOpenHeroBag: () => openSurvivalHeroPanel('inventory'),
+        onOpenHeroDeck: () => openSurvivalHeroPanel('combat-deck'),
+        getHeroInventory: () => readSurvivalHeroInventory(),
+        onSellKeepsakeToSettlement: (args) => sellKeepsakeToSettlement(args),
         onSubmitBackgroundExpeditionTurn: submitBackgroundExpeditionTurn,
         getProtagonistBusyLock: (preview) => campPanel.getProtagonistBusyLock(preview),
         onRetryBackgroundExpeditionTurn: retryBackgroundExpeditionTurn,
@@ -3157,6 +3370,8 @@ export function bootstrapIGS(options = {}) {
         survivalBgCache,
         resolveActiveEventStageOverlay: resolveActiveEventStageOverlayFromRunner,
         onOpenCampMain: (opts = {}) => campPanel.open({ primaryMode: true, ...opts }),
+        onOpenHeroBag: () => openSurvivalHeroPanel('inventory'),
+        getHeroPoints: () => cachedHeroPoints,
         onEnterFullscreen: () => (publicApi && typeof publicApi.openLatestAvailable === 'function'
             ? publicApi.openLatestAvailable('web', { skipTitle: true })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
@@ -3615,6 +3830,7 @@ export function bootstrapIGS(options = {}) {
         storage: storageLike,
         chatRecord: combatChatRecord,
         pointsFloorRecord,
+        pricing: SURVIVAL_POINTS_ECONOMY.pricing,
         getChat: readLogicalChatList,
         send: (text, sendOptions) => typeAndSend(text, sendOptions),
         request: (prompt, llm) => secondaryLlm.request(prompt, {
@@ -3886,11 +4102,18 @@ export function bootstrapIGS(options = {}) {
         upgradeCombatCard: (opts) => combatServices.upgradeCard(opts),
         flipCombatCard: (opts) => combatServices.flipCard(opts),
         pickCombatCard: (opts) => combatServices.pickCard(opts),
-        setCombatGear: typeof combatServices.setGear === 'function' ? (name, gearId, equip, slotIndex) => combatServices.setGear(name, gearId, equip, null, slotIndex) : undefined,
-        useCombatInventoryItem: undefined,
-        getCombatHeroInventory: undefined,
-        setCombatHeroGear: undefined,
-        sellCombatHeroItem: undefined,
+        setCombatGear: (characterId, gearId, equip, slotIndex) => {
+            const ledgerImpl = combatServices?.getLedger?.();
+            if (!ledgerImpl || typeof ledgerImpl.setGear !== 'function') {
+                return Promise.resolve({ ok: false, reason: 'combat-generate-unavailable' });
+            }
+            return ledgerImpl.setGear(characterId, gearId, equip === true, slotIndex);
+        },
+        useCombatInventoryItem: (itemRef) => useSurvivalInventoryItem(itemRef),
+        getCombatHeroInventory: () => readSurvivalHeroInventory(),
+        setCombatHeroGear: (gearId, equip, slotIndex) => setSurvivalHeroGear(gearId, equip, slotIndex),
+        sellCombatHeroItem: (kind, id, count) => sellSurvivalHeroItem(kind, id, count),
+        combatPricing: SURVIVAL_POINTS_ECONOMY.pricing,
         setCombatAllyTier: (name, tier) => combatServices.setAllyTier(name, tier),
         getCombatGrowth: () => combatServices.getGrowth(),
         getCombatCheckReplay: (messageId, body) => {

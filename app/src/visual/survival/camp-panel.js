@@ -135,6 +135,7 @@ import {
     VEHICLE_MOD_CATALOG,
 } from '../../survival/outpost-vehicle-engine.js';
 import {
+    computeKeepsakeScripPrice,
     computeSettlementMarketPrices,
     WASTELAND_SETTLEMENTS,
 } from '../../survival/faction-diplomacy-engine.js';
@@ -225,8 +226,8 @@ export const CAMP_RESOURCE_LABELS = Object.freeze({
     ration: '口粮',
     rations: '口粮',
     research: '科研点',
-    credits: '信用券',
-    scrip: '营地券',
+    credits: '废土信用券',
+    scrip: '废土信用券',
 });
 
 export const OUTCOME_RES_LABEL = CAMP_RESOURCE_LABELS;
@@ -1549,6 +1550,10 @@ export function createCampPanel({
     delegatedSlotMs = null,
     departureAnimMs = null,
     onOpenReader = null,
+    onOpenHeroBag = null,
+    onOpenHeroDeck = null,
+    getHeroInventory = null,
+    onSellKeepsakeToSettlement = null,
     onSubmitStoryTurn = null,
     onSubmitBackgroundExpeditionTurn = null,
     onStartRaidCombat = null,
@@ -1558,6 +1563,7 @@ export function createCampPanel({
     let launcher = null;
     let isOpen = false;
     let primaryMode = false;
+    let cachedHeroInventory = null;
 
     function bgImgSrcAttrs(url) {
         const raw = String(url || '').trim();
@@ -3615,6 +3621,33 @@ export function createCampPanel({
             const escortLevel = Math.max(0, Math.min(3, Number(target.getAttribute('data-escort')) || 0));
             if (!outpostId) return;
             await enqueueCampOp({ v: 1, op: 'outpost-convoy', outpostId, escortLevel }, `已调整补给线护航等级至 Lv.${escortLevel}`);
+            return;
+        }
+        if (action === 'open-hero-bag') {
+            if (typeof onOpenHeroBag === 'function') await onOpenHeroBag();
+            return;
+        }
+        if (action === 'open-hero-deck') {
+            if (typeof onOpenHeroDeck === 'function') await onOpenHeroDeck();
+            return;
+        }
+        if (action === 'settlement-sell-keepsake') {
+            const settlementId = target.getAttribute('data-settlement-id');
+            const keepsakeId = target.getAttribute('data-keepsake-id');
+            const keepsakeName = target.getAttribute('data-keepsake-name') || '战利品杂物';
+            const rarity = target.getAttribute('data-keepsake-rarity') || 'common';
+            const junk = target.getAttribute('data-keepsake-junk') === '1';
+            if (!settlementId || !keepsakeId || typeof onSellKeepsakeToSettlement !== 'function') return;
+            const res = await onSellKeepsakeToSettlement({
+                settlementId,
+                keepsake: { lootId: keepsakeId, itemId: keepsakeId, name: keepsakeName, rarity, junk },
+            });
+            if (res && res.ok !== false) {
+                showToast(`已将「${keepsakeName}」售予行商，获得 ${res.totalScrip || ''} 废土信用券`, 'good');
+                await refresh({ force: true });
+            } else {
+                showToast(res?.message || res?.reason || '出售杂物失败', 'bad');
+            }
             return;
         }
         if (action === 'settlement-trade') {
@@ -10308,11 +10341,15 @@ export function createCampPanel({
             const contracts = (dip.activeContracts || []).filter((c) => c && c.settlementId === curSid);
             const hasCaravan = (dip.activeCaravans || []).some((cv) => cv && cv.settlementId === curSid);
 
+            const soldSet = new Set(Array.isArray(dip.soldKeepsakeIds) ? dip.soldKeepsakeIds : []);
+            const sellableKeepsakes = (Array.isArray(cachedHeroInventory?.collection) ? cachedHeroInventory.collection : [])
+                .filter((ks) => ks && (ks.lootId || ks.itemId) && !soldSet.has(ks.lootId || ks.itemId));
+
             bodyHtml = `
               <div class="igs-camp-section" data-strat-diplomacy="1">
                 <div class="igs-camp-section-head">
                   <span class="igs-camp-section-title">四大废土聚落</span>
-                  <span class="igs-camp-tag" data-tone="accent">信用券 ${formatStockInteger(camp.resources?.scrip || 0)}</span>
+                  <span class="igs-camp-tag" data-tone="accent">废土信用券 ${formatStockInteger(camp.resources?.scrip || 0)}</span>
                 </div>
                 <div class="igs-bp-kind-row">
                   ${allSettlements.map((st) => {
@@ -10359,6 +10396,29 @@ export function createCampPanel({
                       `;
                   }).join('')}
                 </div>
+                ${typeof onSellKeepsakeToSettlement === 'function' ? `
+                  <div class="igs-camp-muted-note" style="margin-top:8px;" data-keepsake-market="1">出售主角战利品杂物换取废土信用券（与背包分解换战斗积分分轨，每件仅可处理一次）：</div>
+                  ${sellableKeepsakes.length ? `
+                    <div class="igs-tech-list">
+                      ${sellableKeepsakes.map((ks) => {
+                          const ksId = ks.lootId || ks.itemId;
+                          const quote = computeKeepsakeScripPrice(ks, { settlementId: curSid, reputation: curState.reputation, day: curDay });
+                          return `
+                            <div class="igs-tech-node-card" data-market-keepsake="${escapeHtml(ksId)}">
+                              <div class="igs-tech-node-main">
+                                <div class="igs-camp-craft-head">
+                                  <strong>${escapeHtml(ks.name || '战利品杂物')}</strong>
+                                  <span class="igs-camp-tag" data-tone="accent">+${quote} 废土信用券</span>
+                                </div>
+                                ${ks.origin ? `<div class="igs-camp-muted-note">${escapeHtml(ks.origin)}</div>` : ''}
+                              </div>
+                              <button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="settlement-sell-keepsake" data-settlement-id="${escapeHtml(curSid)}" data-keepsake-id="${escapeHtml(ksId)}" data-keepsake-name="${escapeHtml(ks.name || '战利品杂物')}" data-keepsake-rarity="${escapeHtml(ks.rarity || 'common')}" data-keepsake-junk="${ks.junk === true ? '1' : '0'}" ${curState.hostile ? 'disabled' : ''}>卖给行商</button>
+                            </div>
+                          `;
+                      }).join('')}
+                    </div>
+                  ` : '<div class="igs-camp-muted-note">主角背包中暂无待售战利品杂物。</div>'}
+                ` : ''}
                 ${contracts.length ? `
                   <div class="igs-camp-muted-note" style="margin-top:6px;">当前聚落委托合同：</div>
                   <div class="igs-tech-list">
@@ -11155,6 +11215,8 @@ export function createCampPanel({
                       <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日"${endWarnAttr}${endRaidAttr}${endWarnTitle ? ` title="${escapeHtml(endWarnTitle)}"` : ''}>${endArmed ? `确认结束今日 (+${dayRemainHours}h)` : ((arrivedWarn || hasPendingRaid) ? `⚠ 结束今日 (+${dayRemainHours}h)` : `结束今日 (+${dayRemainHours}h)`)}</button>
                     `;
                 })()}
+                ${typeof onOpenHeroBag === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-bag" title="打开主角随身背包与统一战备袋">🎒 背包</button>' : ''}
+                ${typeof onOpenHeroDeck === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-deck" title="打开主角人物状态与卡组构筑">构筑</button>' : ''}
                 ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-story-archive" title="浏览过往剧情目录">剧情</button>' : ''}
                 <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="close">${primaryMode ? '返回酒馆' : '× 关闭'}</button>
               </div>
@@ -11412,6 +11474,9 @@ export function createCampPanel({
         }
         if (isOpen && view?.preview) {
             await resolveSurvivorPortraits(view.preview);
+        }
+        if (isOpen && typeof getHeroInventory === 'function') {
+            try { cachedHeroInventory = await getHeroInventory(); } catch { /* ignore */ }
         }
         if (isOpen) renderCurrentView();
         updateLauncherBadge();

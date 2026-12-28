@@ -5,7 +5,7 @@ import { deckReasonText, renderCombatDeckPanelHtml } from './combat-deck-panel-r
 import { CARD_TYPE_LABELS, cardArtSvg, describeEffects } from './combat-card-art.js';
 import { safePortraitUrl } from './fx-battle-model.js';
 import { ASI_POINTS } from '../../combat/abilities.js';
-import { ASCEND_TIERS, CARD_DRAW_COST, REBUILD_COST, RESPEC_COST, TRAIT_DRAW_COST } from '../../combat/points.js';
+import { resolvePointsPricing } from '../../combat/points.js';
 import { nextTraitSlot, traitSwap } from '../../combat/traits.js';
 import { prefersReducedMotion } from './reduced-motion.js';
 import { openItemImageViewer, closeItemImageViewer } from './item-image-viewer.js';
@@ -78,6 +78,7 @@ export function createCombatDeckPanelController(doc, options = {}) {
     let unwatchLayout = null;
     const readTheme = () => { try { return normalizeSettingsTheme(options.getTheme?.() || ''); } catch (error) { return normalizeSettingsTheme(''); } };
 
+    const activePricing = resolvePointsPricing(options.pricing || null);
     const generationForm = createCombatGenerationForm({ inspect: options.inspectGenerationMaterials, render, errorText: deckReasonText });
     const ledger = () => (typeof options.getLedger === 'function' ? options.getLedger() : null);
     const session = () => (typeof options.getSession === 'function' ? options.getSession() : null);
@@ -178,6 +179,7 @@ export function createCombatDeckPanelController(doc, options = {}) {
             reveal: reveal ? { phase: reveal.phase, rarity: reveal.rarity, traitId: reveal.traitId, fresh: reveal.phase === 'open' && !reveal.played && !still } : null,
             reduced: still, theme, canTheme: typeof options.setTheme === 'function',
             readonly,
+            pricing: activePricing,
             roster: deckRosterView(state), classes: classChoices(state),
             detail: view ? withPendingSync(view, withItemArt(withCardArt(view, deckDetailView(view, view.kind === 'deck-character' ? draft : null)))) : null,
             alloc: view ? allocView(view.attributes, allocDraft, { readonly }) : null,
@@ -532,7 +534,7 @@ export function createCombatDeckPanelController(doc, options = {}) {
         if (isCombatBusy(sessionState())) return fail('combat-deck-readonly');
         if (typeof options.regenerateDeck !== 'function') return fail('combat-rebuild-unavailable');
         if (view.attributes?.protagonist !== true) return fail('combat-points-not-protagonist');
-        if ((view.points || 0) < REBUILD_COST) return fail('combat-points-insufficient');
+        if ((view.points || 0) < activePricing.rebuild) return fail('combat-points-insufficient');
         rebuild = true; respec = null; ascend = false; trait = false; draw = false; freeUpgrade = null;
         generationForm.open(view.name, 'rebuild');
         notice = '';
@@ -570,7 +572,7 @@ export function createCombatDeckPanelController(doc, options = {}) {
     function respecOpen() {
         const g = heroAction('respecClass', 'respec');
         if (!g.ok) return g;
-        if ((g.view.points || 0) < RESPEC_COST) return fail('combat-points-insufficient');
+        if ((g.view.points || 0) < activePricing.respec) return fail('combat-points-insufficient');
         generationForm.reset();
         respec = { picked: false, classRef: null }; rebuild = false; ascend = false; trait = false; draw = false; freeUpgrade = null; notice = '';
         render();
@@ -610,7 +612,7 @@ export function createCombatDeckPanelController(doc, options = {}) {
     function ascendOpen() {
         const g = heroAction('ascendClass', 'ascend');
         if (!g.ok) return g;
-        const rule = ASCEND_TIERS[(g.view.classTier || 1) + 1];
+        const rule = activePricing.ascend[(g.view.classTier || 1) + 1];
         if (!rule) return fail('combat-ascend-max');
         if ((g.view.level || 1) < rule.level) return fail('combat-ascend-level-unreached');
         if ((g.view.points || 0) < rule.cost) return fail('combat-points-insufficient');
@@ -641,7 +643,7 @@ export function createCombatDeckPanelController(doc, options = {}) {
         const g = heroAction('drawTrait', 'trait');
         if (!g.ok) return g;
         if (g.view.pendingTrait) return fail('combat-trait-pending');
-        if ((g.view.points || 0) < TRAIT_DRAW_COST) return fail('combat-points-insufficient');
+        if ((g.view.points || 0) < activePricing.traitDraw) return fail('combat-points-insufficient');
         generationForm.reset();
         trait = true; rebuild = false; respec = null; ascend = false; draw = false; freeUpgrade = null; notice = '';
         render();
@@ -746,7 +748,7 @@ export function createCombatDeckPanelController(doc, options = {}) {
         if (!g.ok) return g;
         if (g.view.pendingDraw) return fail('combat-card-draw-pending');
         const level = g.view.freeDraws?.[0];
-        if (level === undefined && (g.view.points || 0) < CARD_DRAW_COST) return fail('combat-points-insufficient');
+        if (level === undefined && (g.view.points || 0) < activePricing.cardDraw) return fail('combat-points-insufficient');
         generationForm.reset();
         draw = { free: level === undefined ? null : { level } }; freeUpgrade = null; trait = false; rebuild = false; respec = null; ascend = false; notice = '';
         render();

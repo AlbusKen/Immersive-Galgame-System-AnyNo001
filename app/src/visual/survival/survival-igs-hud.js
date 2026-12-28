@@ -1323,6 +1323,8 @@ export function createSurvivalIgsHud({
     survivalBgCache = null,
     resolveActiveEventStageOverlay = null,
     onOpenCampMain = null,
+    onOpenHeroBag = null,
+    getHeroPoints = null,
     onEnterFullscreen = null,
     onCloseReader = null,
     onRecoverZeroLayer = null,
@@ -1595,6 +1597,15 @@ export function createSurvivalIgsHud({
         }
         if (unlocked) {
             buttons.push(`<button type="button" class="igs-st-btn" data-primary="1" data-sh-action="go-camp" title="返回据点主界面">据点</button>`);
+        }
+        if (typeof onOpenHeroBag === 'function') {
+            let ptsNum = null;
+            try {
+                const rawPts = typeof getHeroPoints === 'function' ? getHeroPoints() : null;
+                if (Number.isFinite(Number(rawPts))) ptsNum = Math.max(0, Math.floor(Number(rawPts)));
+            } catch { ptsNum = null; }
+            const ptsSuffix = ptsNum !== null ? ` · ${ptsNum}分` : '';
+            buttons.push(`<button type="button" class="igs-st-btn" data-sh-action="open-hero-bag" title="查看主角随身背包、统一战备袋与战斗积分">🎒 背包${ptsSuffix}</button>`);
         }
         if (embedded) {
             buttons.push(`<button type="button" class="igs-st-btn" data-sh-action="enter-fullscreen" title="切换至全屏 IGS">全屏</button>`);
@@ -2008,6 +2019,10 @@ export function createSurvivalIgsHud({
 
         if (action === 'enter-fullscreen') {
             if (typeof onEnterFullscreen === 'function') await onEnterFullscreen();
+            return;
+        }
+        if (action === 'open-hero-bag') {
+            if (typeof onOpenHeroBag === 'function') await onOpenHeroBag();
             return;
         }
         if (action === 'dismiss-combat-prompt') {

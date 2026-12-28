@@ -1,0 +1,570 @@
+// 生存版 1A + 2A + 3A + 4 战利品/积分经济/主角随身背包/兵工厂战经桥接闭环回归测试
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+    ASCEND_TIERS,
+    BATTLE_POINTS_RANGE,
+    CARD_DRAW_COST,
+    PURGE_BASE_COST,
+    PURGE_MAX_COST,
+    PURGE_STEP_COST,
+    REBUILD_COST,
+    REROLL_COST,
+    RESPEC_COST,
+    SURVIVAL_POINTS_ECONOMY,
+    TRAIT_DRAW_COST,
+    purgeCostFor,
+} from '../src/combat/points.js';
+import { applyAction, createBattle, seedFor } from '../src/combat/engine.js';
+import { chooseCard, emptyPick, flipCard, flipOrder, flipView, hasCardChoices, lootOf, pickCardChoice } from '../src/combat/flip.js';
+import { createCombatLedger } from '../src/combat/ledger.js';
+import {
+    buildSurvivalCombatLedgerEntries,
+    buildSurvivalFlipContext,
+    buildSurvivalHeroInventoryView,
+    cardDismantlePointsFor,
+    computeSurvivalBattlePoints,
+    computeSurvivalVictorySpoils,
+} from '../src/survival/survival-combat-rewards.js';
+import {
+    buildCombatBridgePayload,
+    consumeCampCombatPrep,
+    mergeUnifiedTacticalBag,
+    normalizeTacticalItemId,
+} from '../src/survival/camp-arsenal.js';
+import {
+    buildSurvivalCombatSetup,
+    createSurvivalCombatSession,
+} from '../src/survival/survival-combat-session.js';
+import {
+    applySettlementTradeOp,
+    computeKeepsakeScripPrice,
+    createInitialDiplomacyState,
+} from '../src/survival/faction-diplomacy-engine.js';
+import { createTurnJournalTables } from '../src/survival/turn-journal-tables.js';
+import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
+import { loadSurvivalConfig } from '../src/survival/config/load.js';
+import { renderCombatPanelHtml } from '../src/visual/igs-ui/combat-panel-render.js';
+import { renderCombatDeckPanelHtml } from '../src/visual/igs-ui/combat-deck-panel-render.js';
+import { CAMP_RESOURCE_LABELS } from '../src/visual/survival/camp-panel.js';
+import {
+    filterSurvivalStatusHudMetrics,
+    SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES,
+} from '../src/core/bootstrap-survival.js';
+
+function buildSeededSource(turns) {
+    const snap = {
+        ok: true,
+        state: 'ready',
+        sessionId: 'overhaul-session',
+        branchId: 'main',
+        headTurnId: turns[turns.length - 1]?.turnId || 'root',
+        revision: turns.length,
+        turns,
+    };
+    return {
+        getCached: () => snap,
+        read: async () => snap,
+        subscribe: () => () => {},
+    };
+}
+
+function makeStartTurn(ops = []) {
+    return {
+        turnId: 'turn-1',
+        parentTurnId: null,
+        ordinal: 1,
+        input: `开局\n${formatTurnBlock({
+            batchId: 'b-overhaul-1',
+            ops: [
+                {
+                    v: 1,
+                    op: 'start',
+                    scenario: 'shelter',
+                    difficulty: 'standard',
+                    seed: 'overhaul-seed-1',
+                    protagonist: { name: '林野', occupation: '退役工兵' },
+                },
+                ...ops,
+            ],
+        }).block}`,
+        body: '开局正文',
+    };
+}
+
+async function createZeroLayerHeroEnv(extraOps = [], { pricing = SURVIVAL_POINTS_ECONOMY.pricing } = {}) {
+    const turn = makeStartTurn(extraOps);
+    const tables = createTurnJournalTables(buildSeededSource([turn]), null, { userName: () => '林野' });
+    const floors = [
+        { mes: '', swipe_id: 0, turnId: 'root', isLogical: true },
+        { mes: turn.body, swipe_id: 0, turnId: 'turn-1', ordinal: 1, isLogical: true },
+    ];
+    const ledger = createCombatLedger({
+        tables: tables.subset(['profile', 'ledger', 'attribute']),
+        chat: () => floors,
+        userName: () => '林野',
+        zeroLayer: true,
+        inventory: null,
+        pricing,
+    });
+    const state = await ledger.effectiveState({ raw: true });
+    assert.equal(state.ok, true);
+    const heroView = [...state.characters.values()][0];
+    assert.ok(heroView);
+    return { ledger, state, heroView, turn, floors };
+}
+
+test('1A: single-layer card slot has exactly 1 card, dismantle credits points without adding card, and victory grants spoils', async () => {
+    const { heroView } = await createZeroLayerHeroEnv();
+
+    const ctx = buildSurvivalFlipContext({
+        combatId: 'cbt_1a_single',
+        tier: 'elite',
+        enemyTiers: ['elite'],
+        encounterTitle: '铁锈公路遭遇战',
+        heroView,
+        hpLost: 0,
+        turns: 2,
+        seedKey: 'seed-1a-single',
+    });
+    assert.ok(ctx);
+
+    const cardSlots = (ctx.offer.slots || []).filter((s) => s.kind === 'card');
+    assert.ok(cardSlots.length >= 1, 'guaranteed at least 1 card slot');
+    for (const slot of cardSlots) {
+        assert.equal(slot.choices.length, 1, '1A must never expand to 3-card choice row');
+        assert.equal(slot.choices[0].id, slot.card.id);
+        assert.equal(slot.dismantlePoints, cardDismantlePointsFor(slot.rarity));
+        assert.ok(slot.dismantlePoints > 0);
+    }
+
+    // 校验渲染层：生存版单卡显示「收进卡组」与「分解 +X 积分」及顶部收益摘要，不渲染第二排 3 选 1
+    const cardSlot = cardSlots[0];
+    const displayPos = flipOrder(ctx.offer, 'main').indexOf(cardSlot.index);
+    const flipped = flipCard(ctx.offer, emptyPick(), displayPos);
+    const pick = (flipped.ok ? flipped : chooseCard(ctx.offer, emptyPick(), displayPos)).pick;
+    const fView = {
+        ...flipView(ctx.offer, pick, { points: ctx.points, payer: true, rerollCost: ctx.rerollCost }),
+        survivalSummary: ctx.victorySummary,
+    };
+    const html = renderCombatPanelHtml({
+        status: 'ended',
+        encounter: '铁锈公路遭遇战',
+        battle: { allies: [], enemies: [], hand: [], track: [], order: [], items: [] },
+        end: { outcome: 'victory', label: '胜利', turn: 2, allies: [{ name: '林野', injury: '无伤' }] },
+        flip: fView,
+    });
+    assert.match(html, /收进卡组/);
+    assert.match(html, new RegExp(`分解 \\+${cardSlot.dismantlePoints} 积分`));
+    assert.doesNotMatch(html, /igs-combat-loot-choices/);
+    assert.match(html, /data-survival-victory-summary="1"/);
+    assert.match(html, /无伤完胜/);
+    assert.match(html, /速胜突击/);
+    assert.match(html, /废土缴获/);
+
+    // 校验原版非生存单卡（无 dismantlePoints 与 survivalSummary）仍保留「接受 / 放弃」
+    const vanillaOffer = JSON.parse(JSON.stringify(ctx.offer));
+    for (const s of vanillaOffer.slots) delete s.dismantlePoints;
+    const vanillaHtml = renderCombatPanelHtml({
+        status: 'ended',
+        encounter: '普通战斗',
+        battle: { allies: [], enemies: [], hand: [], track: [], order: [], items: [] },
+        end: { outcome: 'victory', label: '胜利', turn: 2, allies: [{ name: '林野', injury: '无伤' }] },
+        flip: flipView(vanillaOffer, pick, { points: 50, payer: true }),
+    });
+    assert.match(vanillaHtml, />接受</);
+    assert.match(vanillaHtml, />放弃</);
+    assert.doesNotMatch(vanillaHtml, /data-survival-victory-summary="1"/);
+
+    // 选择分解（skip）：不加卡组，且战后账本积分增加 winPoints + dismantlePoints
+    const skipped = pickCardChoice(ctx.offer, pick, 'skip');
+    assert.equal(skipped.ok, true);
+    const resolvedLoot = lootOf(ctx.offer, skipped.pick);
+    const entries = buildSurvivalCombatLedgerEntries({
+        flipContext: ctx,
+        loot: resolvedLoot,
+        turnId: 'turn-1',
+        now: 1700000100000,
+    });
+    const replayed = await createZeroLayerHeroEnv([{
+        v: 1,
+        op: 'combat-panel',
+        kind: 'table-append',
+        table: 'ledger',
+        entries,
+    }]);
+    assert.equal(replayed.state.diagnostics.length, 0, `unexpected diagnostics: ${JSON.stringify(replayed.state.diagnostics)}`);
+    assert.equal(replayed.heroView.deck.length, heroView.deck.length, 'dismantled card must not enter deck');
+    assert.equal(
+        replayed.heroView.points,
+        (heroView.points || 0) + ctx.winPoints + cardSlot.dismantlePoints,
+        'dismantlePoints must be credited to hero points',
+    );
+
+    // 校验胜利废土基础物资 op 校验与 replayJournal 落账
+    const spoils = computeSurvivalVictorySpoils({ tier: 'elite', combatId: 'cbt_1a_single' });
+    assert.ok(spoils.resources.scrap >= 3);
+    assert.ok(spoils.resources.medicine >= 1);
+    assert.ok(spoils.resources.component >= 1);
+    const reportOp = {
+        v: 1,
+        op: 'combat-report',
+        combatId: 'cbt_1a_single',
+        reportId: 'r_1a_single',
+        outcome: 'victory',
+        used: [],
+        wounds: [],
+        growth: [],
+        spoils: spoils.resources,
+    };
+    assert.equal(validateOp(reportOp).ok, true);
+    const config = loadSurvivalConfig().config;
+    const baseState = replayJournal([makeStartTurn()], config);
+    const afterState = replayJournal([makeStartTurn([reportOp])], config);
+    assert.equal(
+        afterState.camp.resources.scrap,
+        (baseState.camp.resources.scrap || 0) + spoils.resources.scrap,
+    );
+});
+
+test('2A: original points.js defaults untouched, survival points boosted & discounted, and keepsake dual-track anti-dupe works', async () => {
+    // 1. 原版 IGS points.js 基准常量零改动
+    assert.equal(REROLL_COST, 30);
+    assert.equal(REBUILD_COST, 200);
+    assert.equal(RESPEC_COST, 150);
+    assert.equal(ASCEND_TIERS[2].cost, 300);
+    assert.equal(ASCEND_TIERS[3].cost, 600);
+    assert.equal(TRAIT_DRAW_COST, 100);
+    assert.equal(CARD_DRAW_COST, 150);
+    assert.equal(PURGE_BASE_COST, 75);
+    assert.equal(PURGE_STEP_COST, 50);
+    assert.equal(PURGE_MAX_COST, 500);
+    assert.deepEqual(BATTLE_POINTS_RANGE.normal, [10, 15]);
+    assert.deepEqual(BATTLE_POINTS_RANGE.elite, [16, 22]);
+    assert.deepEqual(BATTLE_POINTS_RANGE.boss, [23, 30]);
+
+    // 2. 生存版积分提档 + 战术加分明细 + 降价表
+    const normalPts = computeSurvivalBattlePoints({ tier: 'normal', combatId: 'c_n1', hpLost: 5, turns: 5 });
+    assert.ok(normalPts.base >= 28 && normalPts.base <= 38);
+    assert.equal(normalPts.bonuses.length, 0);
+    assert.equal(normalPts.total, normalPts.base);
+
+    const bossPerfect = computeSurvivalBattlePoints({ tier: 'boss', combatId: 'c_b1', hpLost: 0, turns: 3 });
+    assert.ok(bossPerfect.base >= 80 && bossPerfect.base <= 105);
+    assert.equal(bossPerfect.bonuses.length, 3);
+    assert.equal(
+        bossPerfect.total,
+        bossPerfect.base + Math.round(bossPerfect.base * 0.25) + Math.round(bossPerfect.base * 0.15) + Math.round(bossPerfect.base * 0.2),
+    );
+    assert.equal(purgeCostFor(0, 1, SURVIVAL_POINTS_ECONOMY.pricing), 40);
+    assert.equal(purgeCostFor(1, 1, SURVIVAL_POINTS_ECONOMY.pricing), 70);
+    assert.equal(purgeCostFor(10, 1, SURVIVAL_POINTS_ECONOMY.pricing), 220);
+
+    // 3. 构筑面板展示价与注入 pricing 严格一致
+    const fakeDeckView = (pricing) => renderCombatDeckPanelHtml({
+        status: 'ready',
+        page: 'deck',
+        readonly: false,
+        pricing,
+        roster: [{ id: 'hero', kind: 'deck-character', kindLabel: '卡组', name: '林野', level: 5, into: 0, next: 100 }],
+        selectedId: 'hero',
+        classes: [],
+        canRebuild: true,
+        canRespec: true,
+        canAscend: true,
+        canDrawCard: true,
+        detail: {
+            id: 'hero',
+            kind: 'deck-character',
+            name: '林野',
+            level: 5,
+            expLevel: 5,
+            classTier: 1,
+            points: 500,
+            canSell: true,
+            owned: [],
+            signature: [],
+            freeDraws: [],
+            freeUpgrades: [],
+            check: { ok: true, size: 12, min: 10, errors: [] },
+        },
+    });
+    const survDeckHtml = fakeDeckView(SURVIVAL_POINTS_ECONOMY.pricing);
+    assert.match(survDeckHtml, /抽卡（消耗80积分）/);
+    assert.match(survDeckHtml, /重新生成基础卡组（消耗100积分）/);
+    assert.match(survDeckHtml, /转职（消耗80积分）/);
+    assert.match(survDeckHtml, /职业升阶（需 Lv5 · 消耗150积分）/);
+
+    const vanillaDeckHtml = fakeDeckView(null);
+    assert.match(vanillaDeckHtml, /抽卡（消耗150积分）/);
+    assert.match(vanillaDeckHtml, /重新生成基础卡组（消耗200积分）/);
+
+    // 4. 统一命名：scrip -> 废土信用券
+    assert.equal(CAMP_RESOURCE_LABELS.scrip, '废土信用券');
+
+    // 5. 杂物双通道回收与防二次刷钱
+    const { heroView } = await createZeroLayerHeroEnv();
+    const ksEntry = {
+        id: 'ks_entry_1',
+        type: 'keepsake',
+        character: heroView.id,
+        anchor: { turnId: 'turn-1', tagHash: 'surv-combat', occurrence: 50 },
+        payload: { itemId: 'ks_watch', name: '锈蚀铜怀表', origin: '战利品', rarity: 'rare' },
+        createdAt: 1700000200000,
+    };
+    const withKs = await createZeroLayerHeroEnv([{
+        v: 1,
+        op: 'combat-panel',
+        kind: 'table-append',
+        table: 'ledger',
+        entries: [ksEntry],
+    }]);
+    assert.equal(withKs.heroView.collection.length, 1);
+    const lootId = withKs.heroView.collection[0].lootId;
+
+    // 通道 B：卖给聚落行商换废土信用券（ledger 核销但不加 points）
+    const sellForScripEntry = {
+        id: 'sell_scrip_1',
+        type: 'sell',
+        character: heroView.id,
+        anchor: { turnId: 'turn-1', tagHash: 'combat-sell', occurrence: 51 },
+        payload: { lootId, payout: 'scrip' },
+        createdAt: 1700000200100,
+    };
+    const afterScripSell = await createZeroLayerHeroEnv([{
+        v: 1,
+        op: 'combat-panel',
+        kind: 'table-append',
+        table: 'ledger',
+        entries: [ksEntry, sellForScripEntry],
+    }]);
+    assert.equal(afterScripSell.state.diagnostics.length, 0);
+    assert.equal(afterScripSell.heroView.collection.length, 0, 'keepsake must be removed from hero bag after scrip sale');
+    assert.equal(afterScripSell.heroView.points, withKs.heroView.points, 'selling keepsake for scrip must NOT grant combat points');
+
+    // 再试图在背包分解同一件杂物换 points -> 必须拒收（combat-keepsake-missing）
+    const dupeSellPoints = {
+        id: 'sell_pts_dupe',
+        type: 'sell',
+        character: heroView.id,
+        anchor: { turnId: 'turn-1', tagHash: 'combat-sell', occurrence: 52 },
+        payload: { lootId },
+        createdAt: 1700000200200,
+    };
+    const afterDupe = await createZeroLayerHeroEnv([{
+        v: 1,
+        op: 'combat-panel',
+        kind: 'table-append',
+        table: 'ledger',
+        entries: [ksEntry, sellForScripEntry, dupeSellPoints],
+    }]);
+    assert.ok(afterDupe.state.diagnostics.some((d) => d.code === 'combat-keepsake-missing'));
+
+    // 聚落行市入账 scrip，且重复提交同一 keepsakeId 被拒绝
+    const campState = { camp: { resources: { scrip: 10 } }, diplomacy: createInitialDiplomacyState() };
+    const quote = computeKeepsakeScripPrice({ rarity: 'rare' }, { settlementId: 'rust_caravan', reputation: 10, day: 1 });
+    assert.ok(quote >= 40);
+    const tradeRes1 = applySettlementTradeOp(campState, {
+        settlementId: 'rust_caravan',
+        action: 'sell_keepsake',
+        keepsakeId: lootId,
+        keepsakeName: '锈蚀铜怀表',
+        rarity: 'rare',
+        day: 1,
+    });
+    assert.equal(tradeRes1.ok, true);
+    assert.equal(campState.camp.resources.scrip, 10 + tradeRes1.totalScrip);
+    const tradeRes2 = applySettlementTradeOp(campState, {
+        settlementId: 'rust_caravan',
+        action: 'sell_keepsake',
+        keepsakeId: lootId,
+        keepsakeName: '锈蚀铜怀表',
+        rarity: 'rare',
+        day: 1,
+    });
+    assert.equal(tradeRes2.ok, false);
+    assert.equal(tradeRes2.reason, 'keepsake_already_sold');
+});
+
+test('3A: HUD unhides inventory/points, hero bag merges forgedGear & unified tactical bag, and combat splits consumption accurately', async () => {
+    // 1. HUD 强隐藏解除验证
+    assert.equal(SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES.includes('inventory'), false);
+    assert.equal(SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES.includes('points'), false);
+    assert.equal(SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES.includes('stress'), true);
+    assert.equal(SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES.includes('money'), true);
+
+    const keptMetrics = filterSurvivalStatusHudMetrics([
+        { key: 'hp', label: '生命', value: 80 },
+        { key: 'points', label: '积分', value: 120 },
+        { key: 'stress', label: '压力', value: 30 },
+        { key: 'money', label: '金钱', value: 50 },
+    ]);
+    assert.deepEqual(keptMetrics.map((m) => m.key), ['hp', 'points']);
+
+    // 2. 别名归一与统一战备袋合并（含老存档 surv_it_grenade）
+    assert.equal(normalizeTacticalItemId('surv_it_grenade'), 'craft_frag_grenade');
+    assert.equal(normalizeTacticalItemId('surv_it_smoke'), 'craft_smoke_bomb');
+    assert.equal(normalizeTacticalItemId('surv_it_adren'), 'craft_stim_shot');
+
+    const merged = mergeUnifiedTacticalBag(
+        { frag_grenade: 2 },
+        [
+            { itemId: 'surv_it_grenade', name: '废土破片雷', count: 1, effects: [{ op: 'damage', amount: 14, target: 'all-enemies' }] },
+            { itemId: 'surv_it_medshot', name: '速效急救针', count: 1, effects: [{ op: 'heal', amount: 18, target: 'ally' }] },
+        ],
+    );
+    const grenade = merged.find((it) => it.itemId === 'craft_frag_grenade');
+    assert.ok(grenade);
+    assert.equal(grenade.count, 3, '1 legacy ledger grenade + 2 camp grenades = 3 unified');
+    assert.equal(grenade.ledgerCount, 1);
+    assert.equal(grenade.campCount, 2);
+    assert.equal(merged.find((it) => it.itemId === 'surv_it_medshot')?.count, 1);
+
+    // 3. buildSurvivalHeroInventoryView 融合锻造件 + 统一战备袋 + 序章随身补给
+    const { heroView } = await createZeroLayerHeroEnv();
+    const fakeHero = {
+        ...heroView,
+        points: 185,
+        items: [{ itemId: 'surv_it_grenade', name: '废土破片雷', count: 1, effects: [{ op: 'damage', amount: 14, target: 'all-enemies' }] }],
+    };
+    const inv = buildSurvivalHeroInventoryView(fakeHero, {
+        camp: {
+            established: false,
+            resources: { food: 4, water: 3 },
+            tacticalBag: { frag_grenade: 2 },
+            forgedGear: [{ gearId: 'serrated_machete', name: '锯齿砍刀', slot: 'weapon' }],
+        },
+    });
+    assert.equal(inv.ok, true);
+    assert.equal(inv.points, 185);
+    assert.equal(inv.pointsLabel, '战斗积分');
+    assert.equal(inv.items.find((i) => i.itemId === 'craft_frag_grenade')?.count, 3);
+    assert.ok(inv.gear.bag.some((g) => g.forged === true && g.name === '锯齿砍刀'));
+    assert.ok(inv.others.some((o) => o.name === '随身口粮' && o.count === 4));
+
+    // 4. 战中消耗 2 颗统一破片雷（1 颗来自老存档 ledger，2 颗来自 camp.tacticalBag）：
+    //    战后 ledger 写入 consume 1 颗 surv_it_grenade，combat-report.used 只扣 camp 1 颗 craft_frag_grenade！
+    let capturedLedgerEntries = [];
+    let capturedReportOp = null;
+    const sess = createSurvivalCombatSession({
+        kind: 'expedition',
+        combatId: 'cbt_3a_split',
+        enemyName: '荒原匪徒',
+        enemyThreat: 10,
+        protagonist: { id: 'lead', name: '林野', occupation: '退役工兵', abilities: { str: 16, dex: 14, con: 16, int: 12, wis: 12, cha: 10 } },
+        heroLedgerView: fakeHero,
+        tacticalBag: { frag_grenade: 2 },
+        combatLedger: {
+            append: async (entries) => {
+                capturedLedgerEntries.push(...entries);
+                return { ok: true, written: entries.map((e) => e.id), rejected: [] };
+            },
+        },
+        getAnchorTurnId: async () => 'turn-1',
+        onCommitReport: async (reportOp) => {
+            capturedReportOp = reportOp;
+            return { ok: true };
+        },
+    });
+    assert.equal(sess.start().ok, true);
+    assert.equal(sess.state().battle.items.list.find((it) => it.itemId === 'craft_frag_grenade')?.count, 3);
+
+    // 连续投掷 2 颗统一破片雷
+    assert.equal(sess.act({ type: 'item', itemId: 'craft_frag_grenade' }).ok, true);
+    if (sess.state().status === 'battle') {
+        assert.equal(sess.act({ type: 'item', itemId: 'craft_frag_grenade' }).ok, true);
+    }
+    const usedInBattle = 3 - (sess.state().battle.items.list.find((it) => it.itemId === 'craft_frag_grenade')?.count ?? 0);
+    assert.ok(usedInBattle >= 1);
+    const fin = await sess.finish({ allowIncompleteFlip: true });
+    assert.equal(fin.ok, true);
+
+    const consumeEntries = capturedLedgerEntries.filter((e) => e.type === 'consume');
+    assert.equal(consumeEntries.length, 1);
+    assert.equal(consumeEntries[0].payload.itemId, 'surv_it_grenade');
+    assert.equal(consumeEntries[0].payload.count, 1);
+
+    const campUsedEntry = (capturedReportOp?.used || []).find((u) => u.resource === 'craft_frag_grenade');
+    if (usedInBattle === 2) {
+        assert.equal(campUsedEntry?.amount, 1, 'only overflow (2 - 1 = 1) deducted from camp.tacticalBag');
+        const campMock = { tacticalBag: { frag_grenade: 2 } };
+        consumeCampCombatPrep(campMock, capturedReportOp.used);
+        assert.equal(campMock.tacticalBag.frag_grenade, 1);
+    } else {
+        assert.equal(campUsedEntry, undefined, 'when only 1 used, camp bag untouched');
+    }
+});
+
+test('4: buildCombatBridgePayload injects statBonuses without double stacking, normalizes cards, and fires base-defense turretSalvos', () => {
+    const camp = {
+        battleBuff: { id: 'hot_meal', name: '热餐饱腹', maxHpBonus: 14, startEnergy: 1 },
+        tacticalBag: {},
+        forgedGear: [
+            { gearId: 'serrated_machete' },
+            { gearId: 'reinforced_plate' },
+            { gearId: 'field_med_kit' },
+        ],
+        lots: {
+            lot_t1: { id: 'lot_t1', durability: 100, powerEnabled: true, building: { buildingId: 'auto_turret', level: 2 } },
+        },
+        grid: { overloaded: false },
+    };
+
+    const bridge = buildCombatBridgePayload(camp, {
+        isBaseDefense: true,
+        vehicleBonuses: { mountedWeaponDamage: 9, vehicleName: '改装铁皮车' },
+        deployedPreps: [{ id: 'fire_trap', name: '焦油火沟' }],
+    });
+
+    // 基线（不带 bridge、只带 battleBuff）vs 带 bridge：确认 battleBuff.maxHpBonus (+14) 与 field_med_kit (+8) 只叠加一次（+22，不是 +36！）
+    const baseOpts = {
+        kind: 'raid',
+        combatId: 'cbt_4_bridge',
+        enemyName: '铁锈帮突击手',
+        enemyThreat: 16,
+        protagonist: { id: 'lead', name: '林野', occupation: '退役工兵', abilities: { str: 12, dex: 12, con: 12, int: 10, wis: 10, cha: 10 } },
+        battleBuff: camp.battleBuff,
+    };
+    const withoutBridge = buildSurvivalCombatSetup(baseOpts);
+    const withBridge = buildSurvivalCombatSetup({ ...baseOpts, combatBridge: bridge });
+
+    const heroNoBridge = withoutBridge.setup.units.find((u) => u.id === 'hero');
+    const heroWithBridge = withBridge.setup.units.find((u) => u.id === 'hero');
+    assert.equal(heroWithBridge.maxHp - heroNoBridge.maxHp, 8, 'field_med_kit +8 added once without double-counting hot_meal +14');
+
+    // statBonuses -> battle-start passive (shield +4, atk/strength +2, def/dexterity +3)
+    const statPassive = heroWithBridge.passives.find((p) => p.id === 'armory_combat_bridge_stats');
+    assert.ok(statPassive);
+    assert.equal(statPassive.trigger, 'battle-start');
+    assert.ok(statPassive.effects.some((e) => e.op === 'block' && e.amount === 4));
+    assert.ok(statPassive.effects.some((e) => e.op === 'status' && e.status === 'strength' && e.stacks === 2));
+    assert.ok(statPassive.effects.some((e) => e.op === 'status' && e.status === 'dexterity' && e.stacks === 3));
+
+    // allInjectedCards 全部归一化 cardId -> id 并注入 catalog & deck
+    for (const expectedId of ['armory_serrated_slash', 'armory_ballistic_brace', 'armory_field_triage', 'vehicle_mounted_salvo', 'prep_counter_fire_trap']) {
+        assert.ok(heroWithBridge.catalog[expectedId], `catalog must contain ${expectedId}`);
+        assert.equal(heroWithBridge.catalog[expectedId].id, expectedId);
+        assert.ok(heroWithBridge.deck.includes(expectedId), `deck must include ${expectedId}`);
+    }
+
+    // turretSalvos 转为 turn-end 被动；野外非基地防卫战（isBaseDefense: false）不注入炮台
+    const turretPassives = heroWithBridge.passives.filter((p) => p.trigger === 'turn-end' && p.id.startsWith('turret_salvo_'));
+    assert.equal(turretPassives.length, 1);
+
+    const fieldBridge = buildCombatBridgePayload(camp, { isBaseDefense: false });
+    const fieldSetup = buildSurvivalCombatSetup({ ...baseOpts, kind: 'expedition', combatBridge: fieldBridge });
+    const fieldHero = fieldSetup.setup.units.find((u) => u.id === 'hero');
+    assert.equal(fieldHero.passives.filter((p) => p.id.startsWith('turret_salvo_')).length, 0);
+
+    // 真实跑入 combat/engine.js createBattle + 结束第一回合，确认炮台齐射实际造成伤害且整套注入卡完全合规！
+    const created = createBattle(withBridge.setup, seedFor('cbt_4_bridge'));
+    assert.equal(created.ok, true, `createBattle failed: ${JSON.stringify(created.error)}`);
+    const enemyBefore = Object.values(created.state.units).filter((u) => u.side === 'enemy').reduce((sum, u) => sum + u.hp, 0);
+    const endedTurn = applyAction(created.state, { type: 'end-turn' });
+    assert.equal(endedTurn.ok, true);
+    const enemyAfter = Object.values(endedTurn.state.units).filter((u) => u.side === 'enemy').reduce((sum, u) => sum + u.hp, 0);
+    assert.ok(enemyAfter < enemyBefore, `base-defense turret salvo must deal damage on turn-end (before=${enemyBefore}, after=${enemyAfter})`);
+});

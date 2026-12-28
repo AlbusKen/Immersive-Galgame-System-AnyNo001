@@ -45,20 +45,113 @@ function indexHeroInventory(view) {
             if (!it?.name) continue;
             // 同名装备穿着一件、背包还有余量时，背包里的那件可以卖。
             if (index.has(it.name)) { if (kind === 'gear' && !extra.equipped) index.get(it.name).spare = true; continue; }
-            index.set(it.name, { kind, slot: it.slot || '', rarity: it.rarity || '', gearId: kind === 'gear' ? String(it.gearId || '') : '', itemId: kind === 'keepsake' ? String(it.itemId || '') : '',
+            index.set(it.name, {
+                kind,
+                slot: it.slot || '',
+                rarity: it.rarity || '',
+                gearId: kind === 'gear' ? String(it.gearId || '') : '',
+                itemId: kind === 'keepsake' ? String(it.itemId || it.lootId || '') : '',
+                ...(it.forged === true ? { forged: true } : {}),
+                ...(it.unsellable === true ? { unsellable: true } : {}),
                 ...(kind === 'keepsake' && it.junk === true ? { junk: true } : {}),
-                ...(kind === 'gear' && it.bonus ? { bonus: it.bonus } : {}), ...(kind === 'gear' && it.passive ? { passive: it.passive } : {}), ...extra });
+                ...(kind === 'gear' && it.bonus ? { bonus: it.bonus } : {}),
+                ...(kind === 'gear' && it.passive ? { passive: it.passive } : {}),
+                ...extra,
+            });
         }
     };
     put(equippedGear(view.gear?.slots), 'gear', { equipped: true });
     put(view.gear?.bag, 'gear'); put(view.items, 'item'); put(view.collection, 'keepsake'); put(view.others, 'other');
     return index;
 }
-// 可卖出：杂物，以及背包里（未穿着或有余量）的装备；道具与没有装配定义的剧情物品不可卖。售价按稀有度与物品身份确定。
-const sellKeyOf = meta => (meta?.kind === 'keepsake' ? meta.itemId : meta?.kind === 'gear' && (!meta.equipped || meta.spare) ? meta.gearId : '');
+// 可卖出：杂物，以及背包里（未穿着或有余量）的装备；道具、永久锻造件与没有装配定义的剧情物品不可卖。售价按稀有度与物品身份确定。
+const sellKeyOf = meta => (meta?.unsellable === true || meta?.forged === true ? '' : meta?.kind === 'keepsake' ? meta.itemId : meta?.kind === 'gear' && (!meta.equipped || meta.spare) ? meta.gearId : '');
 const sellPriceOf = meta => sellPrice(meta?.rarity || 'common', sellKeyOf(meta), { junk: meta?.junk === true });
 // 不可售出标记：道具与没有装配定义的剧情物品；装备穿着时卸下即可卖，只显示「已装备」，不标不可售。
 const unsellableOf = meta => Boolean(meta) && meta.kind !== 'gear' && !sellKeyOf(meta);
+
+function buildHeroInventoryEntries(view) {
+    if (!view || view.ok !== true) return [];
+    const entries = [];
+    const seen = new Set();
+    let rowIndex = 0;
+    const pushEntry = (id, title, quantity, category, status, desc, extraCells = []) => {
+        const cleanTitle = String(title || '').trim();
+        if (!cleanTitle || seen.has(cleanTitle)) return;
+        seen.add(cleanTitle);
+        const detailCells = [
+            ...(desc ? [{ label: '说明', value: String(desc) }] : []),
+            ...extraCells,
+        ];
+        entries.push({
+            id: String(id || `hero:${rowIndex}`),
+            uid: 'igs-hero-inventory',
+            rowIndex,
+            title: cleanTitle,
+            quantity: String(quantity ?? '1'),
+            category,
+            status: status || '',
+            detailCells,
+        });
+        rowIndex += 1;
+    };
+    for (const g of equippedGear(view.gear?.slots)) {
+        if (!g) continue;
+        pushEntry(
+            `hero-eq:${g.gearId || g.name}`,
+            g.name,
+            1,
+            '装备',
+            g.forged ? '兵工厂锻造' : '已装备',
+            g.description || '',
+        );
+    }
+    for (const g of view.gear?.bag || []) {
+        if (!g) continue;
+        pushEntry(
+            `hero-bg:${g.gearId || g.name}`,
+            g.name,
+            Number.isSafeInteger(g.count) ? g.count : 1,
+            '装备',
+            g.forged ? '兵工厂锻造' : '',
+            g.description || '',
+        );
+    }
+    for (const it of view.items || []) {
+        if (!it) continue;
+        pushEntry(
+            `hero-it:${it.itemId || it.name}`,
+            it.name,
+            Number.isSafeInteger(it.count) ? it.count : 1,
+            '道具',
+            it.sourceLabel || '',
+            it.description || '',
+        );
+    }
+    for (const k of view.collection || []) {
+        if (!k) continue;
+        pushEntry(
+            `hero-ks:${k.itemId || k.lootId || k.name}`,
+            k.name,
+            Number.isSafeInteger(k.count) ? k.count : 1,
+            '杂物',
+            '',
+            k.origin || '战后缴获的旧世杂物，可回收分解换战斗积分，或前往聚落行市卖给行商换废土信用券。',
+        );
+    }
+    for (const o of view.others || []) {
+        if (!o) continue;
+        pushEntry(
+            `hero-ot:${o.itemId || o.name}`,
+            o.name,
+            Number.isSafeInteger(o.count) ? o.count : 1,
+            '其他',
+            o.status || '',
+            o.description || '',
+        );
+    }
+    return entries;
+}
 const DIARY_PREFS_KEY = 'igs_record_diary_prefs';
 const DIARY_READ_KEY = 'igs_record_diary_read';
 const DIARY_READ_LIMIT = 2000;
@@ -327,9 +420,27 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         return [itemGroup(item), meta?.slot && STOCK_SLOT_LABELS[meta.slot], meta?.rarity && STOCK_RARITY_LABELS[meta.rarity]].filter(Boolean).join(' · ');
     };
     const wornTag = item => heroInv && heroOf(item)?.equipped ? '<span class="igs-record-tag">已装备</span>' : '';
+    function syncHeroInventoryIntoModel() {
+        if (category !== 'inventory' || !heroInv || heroInv.ok !== true) return;
+        const needSynthetic = heroInv.zeroLayer === true || !(model?.entries?.length);
+        if (!needSynthetic) return;
+        const synth = buildHeroInventoryEntries(heroInv);
+        const tables = Array.isArray(model?.tables) && model.tables.length
+            ? model.tables
+            : [{ uid: 'igs-hero-inventory', name: '随身背包', columns: [], rows: [], diagnostics: [] }];
+        model = {
+            ...(model || {}),
+            status: 'ready',
+            tables,
+            entries: synth,
+        };
+        if (!table()) activeUid = tables[0]?.uid || '';
+        if (selectedId && !synth.some(entry => entry.id === selectedId)) selectedId = '';
+    }
     function setHeroInventory(value) {
         heroInv = value?.ok === true ? value : null;
         heroMeta = indexHeroInventory(heroInv);
+        syncHeroInventoryIntoModel();
     }
     // 战斗开启时由宿主注入主角背包投影；未注入或读取失败时退回按名称分组，不显示装备映射。
     function refreshHeroInventory() {
@@ -617,6 +728,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
             if (!relationshipPeople().some(person => person.id === relationshipPersonId)) relationshipPersonId = relationshipPeople()[0]?.id || '';
             selectedId = '';
         } else if (selectedId && !entries().some(entry => entry.id === selectedId)) selectedId = '';
+        if (category === 'inventory') syncHeroInventoryIntoModel();
         if (category === 'diary') syncReadKeys();
         render();
     }
@@ -742,7 +854,8 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         const key = sellKeyOf(meta);
         if (!key || typeof options.sellHeroItem !== 'function') return;
         const stock = meta.kind === 'keepsake' ? heroInv.collection : heroInv.gear?.bag;
-        const available = stock?.find(entry => (meta.kind === 'keepsake' ? entry.itemId : entry.gearId) === key)?.count;
+        const matched = stock?.find(entry => (meta.kind === 'keepsake' ? (entry.itemId || entry.lootId) : entry.gearId) === key);
+        const available = matched ? (Number.isSafeInteger(matched.count) ? matched.count : 1) : 0;
         if (!Number.isSafeInteger(available) || available < 1) return;
         const unitPrice = sellPriceOf(meta);
         const target = root;
@@ -924,7 +1037,8 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         const chips = groups.length > 1 ? `<div class="igs-record-groups" role="group" aria-label="物品分类"><button type="button" class="igs-rp-chip" data-record-act="group" data-record-id="" aria-pressed="${invGroup ? 'false' : 'true'}">全部<small>${total}</small></button>${groups.map(label =>
             `<button type="button" class="igs-rp-chip" data-record-act="group" data-record-id="${escapeHtml(label)}" aria-pressed="${label === invGroup ? 'true' : 'false'}">${escapeHtml(label)}<small>${(model?.entries || []).filter(item => itemGroup(item) === label).length}</small></button>`).join('')}</div>` : '';
         const sortLabel = INVENTORY_SORTS.find(([key]) => key === invSort)?.[1] || '默认';
-        const points = heroInv && Number.isFinite(Number(heroInv.points)) ? `<span class="igs-record-points" role="status">金钱 ${escapeHtml(heroInv.points)}</span>` : '';
+        const pointsLabel = heroInv?.pointsLabel || '金钱';
+        const points = heroInv && Number.isFinite(Number(heroInv.points)) ? `<span class="igs-record-points" role="status">${escapeHtml(pointsLabel)} ${escapeHtml(heroInv.points)}</span>` : '';
         const tools = total || points ? `<div class="igs-record-inventory-tools">${chips}<div class="igs-record-inventory-actions">${points}<label class="igs-rp-search">${RECORD_ICONS.search}<input type="search" data-record-input="query" value="${escapeHtml(invQuery)}" placeholder="搜索物品" aria-label="搜索物品" autocomplete="off"></label><button type="button" class="igs-rp-chip igs-rp-chip-icon" data-record-act="sort" aria-label="排序：${sortLabel}">${RECORD_ICONS.sort}<span>${sortLabel}</span></button></div></div>` : '';
         let detail = '';
         if (chosen) {
@@ -939,8 +1053,8 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
             const bonusText = chosenMeta?.kind === 'gear' ? gearBonusText(chosenMeta) : '';
             const passiveText = chosenMeta?.kind === 'gear' ? (chosenMeta.passive?.description || chosenMeta.passive?.name || '') : '';
             const gearCells = [...(chosenMeta?.junk === true || canRecycle ? [{ label: '品质', value: canRecycle ? `${quality} · ${sellPriceOf(chosenMeta)} 积分` : quality }] : []), ...(bonusText ? [{ label: '加成', value: bonusText }] : []), ...(passiveText ? [{ label: '被动', value: passiveText }] : [])];
-            // 战斗开启时装备不给「使用」：穿着的给「卸下」，背包里的给「装上」。
-            const wearButton = chosenMeta?.gearId && typeof options.setHeroGear === 'function'
+            // 战斗开启时装备不给「使用」：穿着的给「卸下」，背包里的给「装上」；兵工厂永久锻造件常驻生效不可卸下。
+            const wearButton = chosenMeta?.gearId && !chosenMeta.forged && typeof options.setHeroGear === 'function'
                 ? `<div class="igs-record-item-actions"><button type="button" class="igs-rp-btn" data-record-act="${chosenMeta.equipped ? 'unequip' : 'equip'}">${chosenMeta.equipped ? '卸下' : '装上'}</button></div>` : '';
             const sellButton = canRecycle
                 ? `<button type="button" class="igs-rp-btn" data-record-act="sell">回收</button>` : '';

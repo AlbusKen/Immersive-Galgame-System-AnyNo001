@@ -1448,6 +1448,17 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                     }
                 }
             }
+            // 1A 战斗胜利必得废土基础物资缴获（已建营入 camp.resources，序章未建营同管随身补给）
+            if (op.outcome === 'victory' && op.spoils && typeof op.spoils === 'object') {
+                for (const [rawKey, rawAmt] of Object.entries(op.spoils)) {
+                    const amt = Math.floor(Number(rawAmt) || 0);
+                    if (amt <= 0) continue;
+                    const resKey = rawKey === 'medicine' || rawKey === 'meds'
+                        ? resolveCampResourceId(state.camp, config, ['medicine', 'meds'], '药品')
+                        : rawKey;
+                    if (resKey) applyResourceChange(state.camp, config, resKey, amt);
+                }
+            }
             // 废土基石「以战养营」：每次战斗胜利自动缴获废铁 +4、口粮 +3
             if (op.outcome === 'victory' && hasCornerstone(state, 'cs_spoils_of_war')) {
                 applyResourceChange(state.camp, config, 'scrap', 4);

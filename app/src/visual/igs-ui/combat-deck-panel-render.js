@@ -5,7 +5,7 @@ import { combatReasonText } from './combat-panel-render.js';
 import { recordPageHeadHtml } from './record-page-shell.js';
 import { renderSettingsThemeSwitch } from './settings-theme.js';
 import { DECK_PAGES, DECK_PAGE_LABELS } from './combat-deck-panel-model.js';
-import { ASCEND_TIERS, CARD_DRAW_COST, REBUILD_COST, RESPEC_COST, TRAIT_DRAW_COST } from '../../combat/points.js';
+import { resolvePointsPricing } from '../../combat/points.js';
 import { TRAIT_LINK_LABELS } from '../../combat/traits.js';
 
 // 人物状态面板的 HTML：动作走 data-deck-act / data-deck-id；只输出字段、状态、错误与操作确认。
@@ -204,10 +204,11 @@ function cardRow(c, readonly, editable = !readonly, canForgetLearned = false, pe
 // 重新生成基础卡组：只主角、不在战斗中且注入了生成能力时给按钮，积分不足置灰；点后在原处确认或取消。
 function rebuildHtml(v, d) {
     if (v.readonly || !v.canRebuild || !d.canSell) return '';
+    const pricing = resolvePointsPricing(v.pricing);
     const busy = Boolean(v.pending) || v.generationForm?.loading === true;
     const inner = v.rebuild
-        ? btn('rebuild-confirm', v.pending === 'rebuild' ? '生成中' : `确认重新生成 · ${REBUILD_COST} 积分`, { primary: true, disabled: busy }) + btn('rebuild-cancel', '取消', { disabled: busy })
-        : btn('rebuild-open', `重新生成基础卡组（消耗${REBUILD_COST}积分）`, { disabled: busy || (d.points || 0) < REBUILD_COST });
+        ? btn('rebuild-confirm', v.pending === 'rebuild' ? '生成中' : `确认重新生成 · ${pricing.rebuild} 积分`, { primary: true, disabled: busy }) + btn('rebuild-cancel', '取消', { disabled: busy })
+        : btn('rebuild-open', `重新生成基础卡组（消耗${pricing.rebuild}积分）`, { disabled: busy || (d.points || 0) < pricing.rebuild });
     return `<p class="igs-deck-help">重新生成只更换个人牌并重组起始卡组，保留当前职业牌；个人卡池不一定全部加入起始卡组。</p>${v.rebuild ? renderCombatGenerationForm(v.generationForm, Boolean(v.pending)) : ''}<div class="igs-deck-actions">${inner}</div>`;
 }
 
@@ -244,12 +245,13 @@ function drawHtml(v, d) {
         return `<section class="igs-deck-reveal igs-deck-draw" data-phase="back"${v.reduced ? ' data-still' : ''}><div class="igs-deck-draw-row">${backs}</div><p class="igs-deck-reveal-state">${esc(v.pending === 'card-flip' ? '翻牌中' : '翻开一张')}</p>${skip}</section>`;
     }
     if (v.readonly || !v.canDrawCard) return '';
+    const pricing = resolvePointsPricing(v.pricing);
     const free = v.draw ? Boolean(v.draw.free) : Boolean(d.freeDraws?.length);
-    const label = free ? `免费抽卡（剩 ${d.freeDraws.length} 次）` : `抽卡（消耗${CARD_DRAW_COST}积分）`;
-    const confirm = free ? '确认免费抽卡' : `确认抽卡 · ${CARD_DRAW_COST} 积分`;
+    const label = free ? `免费抽卡（剩 ${d.freeDraws.length} 次）` : `抽卡（消耗${pricing.cardDraw}积分）`;
+    const confirm = free ? '确认免费抽卡' : `确认抽卡 · ${pricing.cardDraw} 积分`;
     const inner = v.draw
         ? btn('draw-confirm', v.pending === 'card-draw' ? '生成中' : confirm, { primary: true, disabled: busy }) + btn('draw-cancel', '取消', { disabled: busy })
-        : btn('draw-open', label, { disabled: busy || (!free && (d.points || 0) < CARD_DRAW_COST) });
+        : btn('draw-open', label, { disabled: busy || (!free && (d.points || 0) < pricing.cardDraw) });
     return `<div class="igs-deck-actions">${inner}</div>`;
 }
 
@@ -272,19 +274,20 @@ function freeUpgradeHtml(v, d) {
 // 升阶按钮写下一阶的等级门槛与花费，已到三阶不显示，等级或积分不足置灰，点后在原处确认或取消。
 function classActionsHtml(v, d) {
     if (v.readonly || !d.canSell || d.kind !== 'deck-character') return '';
+    const pricing = resolvePointsPricing(v.pricing);
     const busy = Boolean(v.pending) || v.generationForm?.loading === true;
-    const next = ASCEND_TIERS[(d.classTier || 1) + 1];
+    const next = pricing.ascend[(d.classTier || 1) + 1];
     if (v.respec && v.canRespec) {
         const picks = v.classes.filter((c) => c.id !== d.classRef).map((c) => btn('respec-pick', c.name, { id: c.id, pressed: v.respec.picked && v.respec.classRef === c.id, disabled: busy })).join('')
             + btn('respec-pick', '新职业', { pressed: v.respec.picked && !v.respec.classRef, disabled: busy });
-        const confirm = v.respec.picked ? btn('respec-confirm', v.pending === 'respec' ? '转职中' : `确认转职 · ${RESPEC_COST} 积分`, { primary: true, disabled: busy }) : '';
+        const confirm = v.respec.picked ? btn('respec-confirm', v.pending === 'respec' ? '转职中' : `确认转职 · ${pricing.respec} 积分`, { primary: true, disabled: busy }) : '';
         return `<p class="igs-deck-help">转职切换职业和职业被动，保留已有卡组，职业阶数重置为一阶。</p>${row('转职', picks)}${v.respec.picked && !v.respec.classRef ? renderCombatGenerationForm(v.generationForm, Boolean(v.pending)) : ''}<div class="igs-deck-actions">${confirm}${btn('respec-cancel', '取消', { disabled: busy })}</div>`;
     }
     if (v.ascend && v.canAscend && next) {
         return `${renderCombatGenerationForm(v.generationForm, Boolean(v.pending))}<div class="igs-deck-actions">${btn('ascend-confirm', v.pending === 'ascend' ? '生成中' : `确认升阶 · ${next.cost} 积分`, { primary: true, disabled: busy })}${btn('ascend-cancel', '取消', { disabled: busy })}</div>`;
     }
     const acts = [];
-    if (v.canRespec) acts.push(btn('respec-open', `转职（消耗${RESPEC_COST}积分）`, { disabled: busy || (d.points || 0) < RESPEC_COST }));
+    if (v.canRespec) acts.push(btn('respec-open', `转职（消耗${pricing.respec}积分）`, { disabled: busy || (d.points || 0) < pricing.respec }));
     if (v.canAscend && next) acts.push(btn('ascend-open', `职业升阶（需 Lv${next.level} · 消耗${next.cost}积分）`, { disabled: busy || (d.expLevel || 1) < next.level || (d.points || 0) < next.cost }));
     return acts.length ? `<div class="igs-deck-actions">${acts.join('')}</div>` : '';
 }
@@ -390,9 +393,10 @@ function traitsHtml(v, d) {
     if (rows.length) parts.push(section(slots ? `人物特性 · ${list.length}/${slots.slots}` : '人物特性', `<ul class="igs-deck-collection">${rows.join('')}</ul>`));
     if (fresh) parts.push(section('新特性', `<ul class="igs-deck-collection">${traitRow(fresh.rarity, initial(fresh.name), traitHead(fresh), canPick ? btn('trait-drop', '放弃', { id: fresh.traitId, disabled: busy }) : '')}</ul>`));
     if (hero && !fresh && !v.readonly && v.canDrawTrait) {
+        const pricing = resolvePointsPricing(v.pricing);
         const inner = v.trait
-            ? btn('trait-confirm', v.pending === 'trait' ? '生成中' : `确认抽取 · ${TRAIT_DRAW_COST} 积分`, { primary: true, disabled: busy }) + btn('trait-cancel', '取消', { disabled: busy })
-            : btn('trait-open', `抽人物特性（消耗${TRAIT_DRAW_COST}积分）`, { disabled: busy || (d.points || 0) < TRAIT_DRAW_COST });
+            ? btn('trait-confirm', v.pending === 'trait' ? '生成中' : `确认抽取 · ${pricing.traitDraw} 积分`, { primary: true, disabled: busy }) + btn('trait-cancel', '取消', { disabled: busy })
+            : btn('trait-open', `抽人物特性（消耗${pricing.traitDraw}积分）`, { disabled: busy || (d.points || 0) < pricing.traitDraw });
         parts.push(`<div class="igs-deck-actions">${inner}</div>`);
     }
     if (hero && d.relicInscribe?.length) parts.push(sealHtml(v, d));

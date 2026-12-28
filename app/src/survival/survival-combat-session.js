@@ -12,12 +12,94 @@ import { characterCombatStats, deckCardLoadout } from '../combat/session.js';
 import { keptInnateKinds } from '../combat/traits.js';
 import { equippedGear } from '../combat/gear-slots.js';
 import { chooseCard, emptyPick, flipCard, flipView, hasCardChoices, lootOf, pickCardChoice, pickPurgeChoice, pickUpgradeChoice, rerollPick } from '../combat/flip.js';
-import { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext } from './survival-combat-rewards.js';
-import { buildTacticalCombatItems } from './camp-arsenal.js';
+import { SURVIVAL_COMBAT_TAG_HASH } from '../combat/ledger.js';
+import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
+import { hash32 } from '../combat/random.js';
+import { STATUSES } from '../combat/schema.js';
+import { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext, computeSurvivalVictorySpoils } from './survival-combat-rewards.js';
+import { mergeUnifiedTacticalBag } from './camp-arsenal.js';
 import { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
 
 const AUTO_STEP_LIMIT = 400;
 const SKIP_AUTO_STEP_LIMIT = 800;
+
+const VALID_ENGINE_STATUSES = new Set(STATUSES);
+const BRIDGE_STATUS_ALIAS = Object.freeze({
+    bleed: 'poison',
+    burn: 'poison',
+    shock: 'vulnerable',
+    stun: 'weak',
+});
+const VALID_BRIDGE_CARD_TYPES = new Set(['attack', 'skill', 'power']);
+const VALID_OFFENSE_TARGETS = new Set(['enemy', 'all-enemies', 'random-enemy']);
+const VALID_SUPPORT_TARGETS = new Set(['self', 'ally', 'all-allies']);
+
+function normalizeBridgeEffect(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const op = String(raw.op || '').trim();
+    if (op === 'damage') {
+        const amount = Math.max(1, Math.min(99, Math.round(Number(raw.amount) || 0)));
+        if (!(amount > 0)) return null;
+        const target = VALID_OFFENSE_TARGETS.has(raw.target) ? raw.target : 'enemy';
+        const hits = Number.isInteger(Number(raw.hits)) && Number(raw.hits) > 1 ? Math.min(5, Number(raw.hits)) : undefined;
+        return { op: 'damage', amount, target, ...(hits ? { hits } : {}) };
+    }
+    if (op === 'block' || op === 'heal') {
+        const cap = op === 'heal' ? 60 : 99;
+        const amount = Math.max(1, Math.min(cap, Math.round(Number(raw.amount) || 0)));
+        if (!(amount > 0)) return null;
+        const target = VALID_SUPPORT_TARGETS.has(raw.target) ? raw.target : 'self';
+        return { op, amount, target };
+    }
+    if (op === 'draw') {
+        const amount = Math.max(1, Math.min(5, Math.round(Number(raw.amount) || 0)));
+        return amount > 0 ? { op: 'draw', amount } : null;
+    }
+    if (op === 'energy') {
+        const amount = Math.max(1, Math.min(3, Math.round(Number(raw.amount) || 0)));
+        return amount > 0 ? { op: 'energy', amount } : null;
+    }
+    if (op === 'status') {
+        const rawStatus = String(raw.status || '').trim().toLowerCase();
+        const status = VALID_ENGINE_STATUSES.has(rawStatus) ? rawStatus : BRIDGE_STATUS_ALIAS[rawStatus];
+        if (!status) return null;
+        const stacks = Math.max(1, Math.min(10, Math.round(Number(raw.stacks) || 1)));
+        const target = (VALID_OFFENSE_TARGETS.has(raw.target) || VALID_SUPPORT_TARGETS.has(raw.target))
+            ? raw.target
+            : (['strength', 'dexterity', 'regen', 'thorns', 'intangible', 'artifact', 'endure'].includes(status) ? 'self' : 'enemy');
+        return { op: 'status', status, stacks, target };
+    }
+    return null;
+}
+
+function normalizeBridgeCard(raw, idx) {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawId = String(raw.id || raw.cardId || '').trim();
+    if (!rawId) return null;
+    const id = rawId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+    if (!id) return null;
+    const name = String(raw.name || raw.cardName || id).trim().slice(0, 20) || `战术牌${idx + 1}`;
+    const type = VALID_BRIDGE_CARD_TYPES.has(raw.type) ? raw.type : 'skill';
+    const costNum = Number(raw.cost);
+    const cost = Number.isInteger(costNum) && costNum >= 0 && costNum <= 3 ? costNum : 1;
+    const rarity = ['basic', 'common', 'uncommon', 'rare', 'epic', 'mythic'].includes(raw.rarity) ? raw.rarity : 'uncommon';
+    const rawEffects = Array.isArray(raw.effects) ? raw.effects : [];
+    const normalizedEffects = rawEffects.map(normalizeBridgeEffect).filter(Boolean);
+    // 空效果占位卡：若无合法效果则跳过，避免无意义死牌进入战斗引擎
+    if (!normalizedEffects.length) return null;
+    const copies = Math.max(1, Math.min(3, Math.floor(Number(raw.copies) || 1)));
+    return {
+        card: {
+            id,
+            name,
+            type,
+            cost,
+            rarity,
+            effects: normalizedEffects,
+        },
+        copies,
+    };
+}
 
 function resolveAutoPendingChoice(battle) {
     const pending = battle?.pending;
@@ -702,6 +784,8 @@ export function buildSurvivalCombatSetup({
     battleBuff = null,
     tacticalBag = null,
     tacticalPackage = null,
+    combatBridge = null,
+    highDanger = false,
     cornerstones = [],
     protagonist = null,
     heroLedgerView = null,
@@ -722,12 +806,19 @@ export function buildSurvivalCombatSetup({
         && heroLedgerView.deckEntries.length > 0,
     );
 
+    // 4. 兵工厂战经载荷单点汇总属性加成（buildCombatBridgePayload.statBonuses 已含 battleBuff 与 forgedGear，严禁双倍叠加）
+    const bridgeStats = combatBridge && typeof combatBridge === 'object' && combatBridge.statBonuses && typeof combatBridge.statBonuses === 'object'
+        ? combatBridge.statBonuses
+        : null;
     const buffHpBonus = Math.max(0, Math.round(Number(battleBuff?.maxHpBonus) || 0));
+    const totalHeroHpBonus = bridgeStats
+        ? Math.max(0, Math.round(Number(bridgeStats.maxHp) || 0))
+        : buffHpBonus;
     const ledgerStats = useLedgerHero ? characterCombatStats(heroLedgerView) : null;
     const baseHeroMaxHp = useLedgerHero
         ? clamp(Math.round(Number(ledgerStats?.hp) || 80), 40, 240)
         : clamp(Math.round(62 + con * 2.4), 60, 120);
-    const maxHp = clamp(baseHeroMaxHp + buffHpBonus, 40, 280);
+    const maxHp = clamp(baseHeroMaxHp + totalHeroHpBonus, 40, 280);
     const woundPenalty = Math.min(Math.round(maxHp * 0.35), (protagonist?.wounds?.length || 0) * 8);
     const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
     const speed = useLedgerHero
@@ -784,14 +875,52 @@ export function buildSurvivalCombatSetup({
         });
     }
 
-    // Phase 2：战前热餐首回合能量增益
-    const startEnergyBonus = Math.max(0, Math.round(Number(battleBuff?.startEnergy) || 0));
+    // Phase 2 & 4：战前热餐 / 兵工厂首回合能量增益（bridgeStats.startEnergy 已汇总热餐与锻造，不重复叠加）
+    const startEnergyBonus = bridgeStats
+        ? Math.max(0, Math.round(Number(bridgeStats.startEnergy) || 0))
+        : Math.max(0, Math.round(Number(battleBuff?.startEnergy) || 0));
     if (startEnergyBonus > 0) {
         heroPassives.push({
             id: 'camp_hot_meal_energy',
-            name: battleBuff?.name || '战前热餐',
+            name: battleBuff?.name || '战备能量补给',
             trigger: 'battle-start',
-            effects: [{ op: 'energy', amount: startEnergyBonus }],
+            effects: [{ op: 'energy', amount: Math.min(3, startEnergyBonus) }],
+        });
+    }
+
+    // 4. 兵工厂 statBonuses（开场护盾 / 力量 / 敏捷）转 battle-start 被动
+    if (bridgeStats) {
+        const bridgeStartEffects = [];
+        const shieldAmt = Math.max(0, Math.round(Number(bridgeStats.shield) || 0));
+        const atkAmt = Math.max(0, Math.round(Number(bridgeStats.atk) || 0));
+        const defAmt = Math.max(0, Math.round(Number(bridgeStats.def) || 0));
+        if (shieldAmt > 0) bridgeStartEffects.push({ op: 'block', amount: Math.min(99, shieldAmt), target: 'self' });
+        if (atkAmt > 0) bridgeStartEffects.push({ op: 'status', status: 'strength', stacks: Math.min(10, atkAmt), target: 'self' });
+        if (defAmt > 0) bridgeStartEffects.push({ op: 'status', status: 'dexterity', stacks: Math.min(10, defAmt), target: 'self' });
+        if (bridgeStartEffects.length) {
+            heroPassives.push({
+                id: 'armory_combat_bridge_stats',
+                name: '兵工厂军械强化',
+                trigger: 'battle-start',
+                effects: bridgeStartEffects,
+            });
+        }
+    }
+
+    // 4. 基地防卫自动炮台 / 高压铁幕 / 探照灯齐射（仅 isBaseDefense !== false 时生效，回合末触发）
+    if (combatBridge && combatBridge.isBaseDefense !== false && Array.isArray(combatBridge.turretSalvos)) {
+        combatBridge.turretSalvos.forEach((salvo, idx) => {
+            if (!salvo || typeof salvo !== 'object') return;
+            const effects = (Array.isArray(salvo.effects) ? salvo.effects : [])
+                .map(normalizeBridgeEffect)
+                .filter(Boolean);
+            if (!effects.length) return;
+            heroPassives.push({
+                id: safeUnitId(`turret_salvo_${idx}_${salvo.lotId || salvo.source || 'def'}`, `turret_salvo_${idx}`),
+                name: String(salvo.name || '防线炮台齐射').slice(0, 20),
+                trigger: 'turn-end',
+                effects,
+            });
         });
     }
 
@@ -860,6 +989,20 @@ export function buildSurvivalCombatSetup({
         ...(heroSkill ? { heroSkill } : {}),
         passives: [...heroPassives],
     };
+
+    // 4. 兵工厂 / 载具 / 自创战术牌 / 0费反制牌统一归一化（cardId -> id）并注入主角卡组
+    if (combatBridge && Array.isArray(combatBridge.allInjectedCards)) {
+        combatBridge.allInjectedCards.forEach((rawCard, idx) => {
+            const norm = normalizeBridgeCard(rawCard, idx);
+            if (!norm) return;
+            if (!heroUnit.catalog[norm.card.id]) {
+                heroUnit.catalog[norm.card.id] = norm.card;
+            }
+            for (let c = 0; c < norm.copies; c += 1) {
+                heroUnit.deck.push(norm.card.id);
+            }
+        });
+    }
 
     const foeUnits = buildEnemySquad({
         enemyName,
@@ -960,8 +1103,22 @@ export function buildSurvivalCombatSetup({
     }
 
     const usableMeds = Math.min(3, Math.max(0, Math.floor(Number(medsAvailable) || 0)));
-    const tacticalItems = buildTacticalCombatItems(tacticalBag);
-    const initialTacticalCounts = Object.fromEntries(tacticalItems.map((it) => [it.itemId, it.count]));
+    // 3A 统一随身战备袋：合并 camp.tacticalBag 与 heroLedgerView.items（含老存档 surv_it_* 别名归一）
+    const unifiedTactical = mergeUnifiedTacticalBag(tacticalBag, heroLedgerView?.items || []);
+    const initialTacticalCounts = Object.fromEntries(unifiedTactical.map((it) => [it.itemId, it.count]));
+    const initialTacticalSplit = Object.fromEntries(unifiedTactical.map((it) => [it.itemId, {
+        total: it.count,
+        ledgerCount: it.ledgerCount,
+        campCount: it.campCount,
+        ledgerRawItems: it.ledgerRawItems.map((raw) => ({ ...raw })),
+    }]));
+    const tacticalItems = unifiedTactical.map((it) => ({
+        itemId: it.itemId,
+        name: it.name,
+        count: it.count,
+        effects: JSON.parse(JSON.stringify(it.effects)),
+        description: it.description,
+    }));
     const items = [
         ...(usableMeds > 0
             ? [{
@@ -1058,8 +1215,10 @@ export function buildSurvivalCombatSetup({
         enemyTiers: foeUnits.map((u) => u.tier || 'normal'),
         heroName,
         primaryAbility: kit.primaryAbility,
+        highDanger: highDanger === true,
         initialMedkits: usableMeds,
         initialTacticalCounts,
+        initialTacticalSplit,
         survivorIdByUnitId,
         setup,
         lobby,
@@ -1109,13 +1268,17 @@ export function createSurvivalCombatSession(config = {}) {
 
     function viewOfFlip(ctx) {
         if (!ctx) return { status: 'none' };
-        return flipView(
+        const rerollCost = Number.isFinite(Number(ctx.rerollCost))
+            ? Number(ctx.rerollCost)
+            : SURVIVAL_POINTS_ECONOMY.pricing.reroll;
+        const view = flipView(
             ctx.offer,
             ctx.pick,
-            { points: ctx.points, payer: ctx.payer, locked: committed, free: ctx.freeReroll === true },
+            { points: ctx.points, payer: ctx.payer, locked: committed, free: ctx.freeReroll === true, rerollCost },
             ctx.purge,
             ctx.upgrade,
         );
+        return ctx.victorySummary ? { ...view, survivalSummary: ctx.victorySummary } : view;
     }
 
     function ensureVictoryFlipContext(battleState) {
@@ -1133,6 +1296,8 @@ export function createSurvivalCombatSession(config = {}) {
             heroView: heroLedgerView,
             heroName: built.heroName,
             hpLost,
+            turns: Number(battleState.turn) || null,
+            highDanger: built.highDanger === true,
             seedKey: config.seedKey || built.combatId,
         });
         if (!ctx) return null;
@@ -1171,7 +1336,12 @@ export function createSurvivalCombatSession(config = {}) {
     const flip = (index) => updateFlip((ctx) => flipCard(ctx.offer, ctx.pick, index));
     const choose = (index) => updateFlip((ctx) => chooseCard(ctx.offer, ctx.pick, index));
     const pickCard = (value) => updateFlip((ctx) => pickCardChoice(ctx.offer, ctx.pick, value));
-    const reroll = () => updateFlip((ctx) => rerollPick(ctx.offer, ctx.pick, { points: ctx.points, payer: ctx.payer, free: ctx.freeReroll === true }));
+    const reroll = () => updateFlip((ctx) => rerollPick(ctx.offer, ctx.pick, {
+        points: ctx.points,
+        payer: ctx.payer,
+        free: ctx.freeReroll === true,
+        rerollCost: Number.isFinite(Number(ctx.rerollCost)) ? Number(ctx.rerollCost) : SURVIVAL_POINTS_ECONOMY.pricing.reroll,
+    }));
     const pickPurge = (value) => updateFlip((ctx) => pickPurgeChoice(ctx.purge, ctx.pick, value));
     const pickUpgrade = (value) => updateFlip((ctx) => pickUpgradeChoice(ctx.upgrade, ctx.pick, value));
 
@@ -1188,6 +1358,31 @@ export function createSurvivalCombatSession(config = {}) {
         return () => { listeners.delete(fn); };
     }
 
+    // 拆分统一战备袋的战后消耗：优先扣减主角账本道具（写入 ledger consume），超出部分再交由 combat-report.used 扣减 camp.tacticalBag
+    function splitTacticalConsumption(battleState) {
+        const itemList = battleState?.items?.list || [];
+        const campUsed = [];
+        const ledgerUsed = [];
+        for (const [itemId, split] of Object.entries(built.initialTacticalSplit || {})) {
+            const rem = itemList.find((it) => it.itemId === itemId)?.count ?? 0;
+            const consumed = Math.max(0, Number(split.total) - Number(rem));
+            if (consumed <= 0) continue;
+            let remain = consumed;
+            for (const raw of split.ledgerRawItems || []) {
+                if (remain <= 0) break;
+                const take = Math.min(raw.count, remain);
+                if (take > 0) {
+                    ledgerUsed.push({ itemId: raw.itemId, count: take });
+                    remain -= take;
+                }
+            }
+            if (remain > 0 && split.campCount > 0) {
+                campUsed.push({ resource: itemId, amount: Math.min(split.campCount, remain) });
+            }
+        }
+        return { campUsed, ledgerUsed };
+    }
+
     function buildCombatReportOp(battleState) {
         const rawOutcome = battleState?.outcome || 'escape';
         const outcome = rawOutcome === 'victory' ? 'victory' : (rawOutcome === 'defeat' ? 'defeat' : 'flee');
@@ -1196,11 +1391,8 @@ export function createSurvivalCombatSession(config = {}) {
         const remainingMeds = itemList.find((it) => it.itemId === 'camp_medkit')?.count ?? built.initialMedkits;
         const medkitsUsed = Math.max(0, built.initialMedkits - remainingMeds);
         const used = medkitsUsed > 0 ? [{ resource: 'medicine', amount: medkitsUsed }] : [];
-        for (const [itemId, initCount] of Object.entries(built.initialTacticalCounts || {})) {
-            const rem = itemList.find((it) => it.itemId === itemId)?.count ?? 0;
-            const consumed = Math.max(0, Number(initCount) - Number(rem));
-            if (consumed > 0) used.push({ resource: itemId, amount: consumed });
-        }
+        const { campUsed } = splitTacticalConsumption(battleState);
+        for (const item of campUsed) used.push(item);
 
         const wounds = [];
         for (const [unitId, survId] of Object.entries(built.survivorIdByUnitId)) {
@@ -1220,6 +1412,9 @@ export function createSurvivalCombatSession(config = {}) {
         const growth = outcome === 'victory'
             ? [{ ability: built.primaryAbility || 'str', delta: 1 }]
             : [];
+        const spoils = outcome === 'victory'
+            ? (flipContext?.spoils?.resources || computeSurvivalVictorySpoils({ tier: built.tier || 'normal', combatId: built.combatId }).resources)
+            : undefined;
 
         return {
             v: 1,
@@ -1230,6 +1425,7 @@ export function createSurvivalCombatSession(config = {}) {
             used,
             wounds,
             growth,
+            ...(spoils && Object.keys(spoils).length ? { spoils } : {}),
         };
     }
 
@@ -1393,18 +1589,46 @@ export function createSurvivalCombatSession(config = {}) {
                 purgedCard: resolvedPurgeCard,
                 upgradedCard: resolvedUpgradeCard,
             };
-            // 先把本场胜利经验、积分、翻牌新卡/装备/遗物/刻印以及满 5 胜删卡/升级写入零层战斗账本（零物理写楼）
+            // 先把本场胜利经验、积分、翻牌新卡/装备/遗物/刻印、满 5 胜删卡/升级以及战中消耗的主角账本道具写入零层战斗账本（零物理写楼）
             let ledgerFailure = '';
-            if (current.battle.outcome === 'victory' && flipContext && combatLedger && typeof combatLedger.append === 'function') {
+            const { ledgerUsed } = splitTacticalConsumption(current.battle);
+            const needLedgerWrite = (current.battle.outcome === 'victory' && Boolean(flipContext))
+                || (ledgerUsed.length > 0 && Boolean(heroLedgerView?.id));
+            if (needLedgerWrite && combatLedger && typeof combatLedger.append === 'function') {
                 try {
                     const turnId = getAnchorTurnId ? (await getAnchorTurnId()) : 'root';
-                    const ledgerEntries = buildSurvivalCombatLedgerEntries({
-                        flipContext,
-                        loot: resolvedLoot,
-                        purgeCard: resolvedPurgeCard,
-                        upgradeCard: resolvedUpgradeCard,
-                        turnId: turnId || 'root',
-                    });
+                    const ledgerEntries = current.battle.outcome === 'victory' && flipContext
+                        ? buildSurvivalCombatLedgerEntries({
+                            flipContext,
+                            loot: resolvedLoot,
+                            purgeCard: resolvedPurgeCard,
+                            upgradeCard: resolvedUpgradeCard,
+                            turnId: turnId || 'root',
+                        })
+                        : [];
+                    if (ledgerUsed.length > 0 && heroLedgerView?.id) {
+                        const baseOcc = (hash32(`surv-occ|${built.combatId}|${built.reportId}`) % 9000) + 20;
+                        const safePrefix = String(built.reportId || built.combatId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32);
+                        const nowTs = Date.now();
+                        ledgerUsed.forEach((u, idx) => {
+                            ledgerEntries.push({
+                                id: `scons_${safePrefix}_${idx}`,
+                                type: 'consume',
+                                character: heroLedgerView.id,
+                                anchor: {
+                                    turnId: String(turnId || 'root'),
+                                    tagHash: SURVIVAL_COMBAT_TAG_HASH,
+                                    occurrence: baseOcc + idx,
+                                },
+                                payload: {
+                                    itemId: u.itemId,
+                                    count: u.count,
+                                    reportId: built.reportId,
+                                },
+                                createdAt: nowTs + 10 + idx,
+                            });
+                        });
+                    }
                     if (ledgerEntries.length > 0) {
                         const appendRes = await combatLedger.append(ledgerEntries);
                         const rejected = Array.isArray(appendRes?.rejected) ? appendRes.rejected : [];

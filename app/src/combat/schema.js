@@ -1199,7 +1199,12 @@ function validateRewardSlot(slot, path, state) {
     const at = (key) => joinPath(path, key);
     const kind = enumField(slot.kind, at('kind'), state, REWARD_KINDS);
     if (kind === undefined) return;
-    checkKnownFields(slot, ['index', 'kind', 'rarity', 'name', 'origin', ...REWARD_PAYLOAD_FIELDS[kind]], path, state);
+    const allowedFields = [
+        'index', 'kind', 'rarity', 'name', 'origin',
+        ...REWARD_PAYLOAD_FIELDS[kind],
+        ...(state.zeroLayer === true && kind === 'card' ? ['dismantlePoints'] : []),
+    ];
+    checkKnownFields(slot, allowedFields, path, state);
     const result = {
         index: intField(slot.index, at('index'), state, 0, REWARD_SLOT_MAX - 1),
         kind,
@@ -1221,6 +1226,9 @@ function validateRewardSlot(slot, path, state) {
         if (slot.upgradeNoDamage !== undefined) {
             if (slot.upgradeNoDamage !== true) addIssue(state, at('upgradeNoDamage'), 'expected-true');
             else result.upgradeNoDamage = true;
+        }
+        if (state.zeroLayer === true && slot.dismantlePoints !== undefined) {
+            result.dismantlePoints = intField(slot.dismantlePoints, at('dismantlePoints'), state, 0, 1000);
         }
         if (slot.marks !== undefined) result.marks = arrayField(slot.marks, at('marks'), state, cards.length, cards.length, (mark, markPath, st) => {
             if (!objectField(mark, markPath, st)) return;
@@ -1469,17 +1477,24 @@ function validateLedgerPayload(type, payload, path, state) {
                 ...addedFlag(payload, path, state, payload.slot?.kind === 'card' && payload.pick !== 'skip'),
             };
         case 'sell': {
-            checkKnownFields(payload, ['lootId', 'gearId', 'itemId', 'rarity', 'junk', 'count'], path, state);
+            const sellFields = state.zeroLayer === true
+                ? ['lootId', 'gearId', 'itemId', 'rarity', 'junk', 'count', 'payout']
+                : ['lootId', 'gearId', 'itemId', 'rarity', 'junk', 'count'];
+            checkKnownFields(payload, sellFields, path, state);
             // lootId / gearId / itemId 必须恰好有一个。
             if (['lootId', 'gearId', 'itemId'].filter((key) => key in payload).length !== 1) return addIssue(state, path, 'sell-target-invalid');
             const rarity = payload.rarity === undefined ? {} : { rarity: enumField(payload.rarity, at('rarity'), state, LOOT_RARITIES) };
             const count = payload.count === undefined ? {} : { count: intField(payload.count, at('count'), state, 1, 'lootId' in payload ? 1 : Number.MAX_SAFE_INTEGER) };
+            const payout = state.zeroLayer === true && payload.payout !== undefined
+                ? { payout: enumField(payload.payout, at('payout'), state, ['points', 'scrip']) }
+                : {};
             if (payload.junk !== undefined && !('itemId' in payload)) addIssue(state, at('junk'), 'sell-junk-target-invalid');
+            if (state.zeroLayer === true && payload.payout !== undefined && !('lootId' in payload)) addIssue(state, at('payout'), 'sell-payout-target-invalid');
             if ('gearId' in payload) return { gearId: idField(payload.gearId, at('gearId'), state), ...rarity, ...count };
             // 规则 v6 G3d：主角背包里劣等杂物的卖出带 junk（卖价按 1/4）；只在为真时写。
             if (payload.junk !== undefined && payload.junk !== true) addIssue(state, at('junk'), 'expected-true');
             if ('itemId' in payload) return { itemId: idField(payload.itemId, at('itemId'), state), ...rarity, ...count, ...(payload.junk === true ? { junk: true } : {}) };
-            return { lootId: idField(payload.lootId, at('lootId'), state, LEDGER_ID_PATTERN), ...rarity, ...count };
+            return { lootId: idField(payload.lootId, at('lootId'), state, LEDGER_ID_PATTERN), ...rarity, ...count, ...payout };
         }
         case 'trait': {
             checkKnownFields(payload, ['traitId', 'name', 'origin', 'rarity', 'kind', 'passive', 'skill', 'link', 'relic', 'pickup', 'added', 'cost'], path, state);
@@ -1659,10 +1674,12 @@ function validateLedgerPayload(type, payload, path, state) {
             if (payload.weak !== undefined && payload.weak !== true) addIssue(state, at('weak'), 'expected-true');
             const weak = payload.weak === true;
             const range = BATTLE_POINTS_RANGE[tier] || [BATTLE_POINTS_RANGE.normal[0], BATTLE_POINTS_RANGE.boss[1]];
-            const amount = intField(payload.amount, at('amount'), state, weak ? 0 : range[0], range[1]);
+            const amount = state.zeroLayer === true
+                ? intField(payload.amount, at('amount'), state, 0, 1000)
+                : intField(payload.amount, at('amount'), state, weak ? 0 : range[0], range[1]);
             const combatId = textField(payload.combatId, at('combatId'), state, 120);
-            // 金额必须等于按档位与战斗 ID 重算的定额，账本重放可独立复核。
-            if (BATTLE_POINTS_RANGE[tier] && typeof combatId === 'string' && amount !== (weak ? weakBattlePoints : battlePoints)(tier, combatId)) addIssue(state, at('amount'), 'battle-points-mismatch');
+            // 金额必须等于按档位与战斗 ID 重算的定额，账本重放可独立复核（生存零层模式使用独立提档与分解加分口径）。
+            if (state.zeroLayer !== true && BATTLE_POINTS_RANGE[tier] && typeof combatId === 'string' && amount !== (weak ? weakBattlePoints : battlePoints)(tier, combatId)) addIssue(state, at('amount'), 'battle-points-mismatch');
             const value = { amount, tier, combatId, reportId: textField(payload.reportId, at('reportId'), state, 40), ...(weak ? { weak: true } : {}) };
             if (payload.bonus === undefined) return value;
             if (weak) addIssue(state, at('bonus'), 'battle-points-weak-bonus');
