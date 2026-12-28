@@ -19,6 +19,7 @@ import { STATUSES } from '../combat/schema.js';
 import { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext, computeSurvivalVictorySpoils } from './survival-combat-rewards.js';
 import { mergeUnifiedTacticalBag } from './camp-arsenal.js';
 import { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
+import { buildAllySpecialtyCombatPassive } from './specialty-bonuses.js';
 
 const AUTO_STEP_LIMIT = 400;
 const SKIP_AUTO_STEP_LIMIT = 800;
@@ -541,6 +542,8 @@ function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expeditio
     const woundPenalty = Math.min(Math.round(maxHp * 0.35), (survivor?.wounds?.length || 0) * 8);
     const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
     const passives = Array.isArray(profile?.passives) ? profile.passives.map((p) => ({ ...p })) : [];
+    const specialty = buildAllySpecialtyCombatPassive(survivor);
+    if (specialty) passives.push(specialty);
     if (kind === 'raid' && defenseBonus > 0) {
         passives.push({
             id: `${id}_raid_cover`,

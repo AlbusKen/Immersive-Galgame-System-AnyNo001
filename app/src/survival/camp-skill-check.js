@@ -6,6 +6,7 @@
 // 严禁在玩家文案中泄露原始骰点/DC 机制词，统一用沉浸式把握度标签呈现。
 
 import { getSurvivorVitalTier } from './survivor-vitals.js';
+import { getSkillCheckSpecialtyBonus } from './specialty-bonuses.js';
 
 export const SKILL_STAT_LABELS = Object.freeze({
     str: '力量',
@@ -81,11 +82,20 @@ export function abilityModifier(score) {
 }
 
 // 计算某次过判定的沉浸式把握度预览（供按钮标签展示，绝不暴露 DC/d20 字样）
-export function previewCampSkillCheck({ stat = 'wis', dc = 12, score = 11, bonus = 0 } = {}) {
+export function previewCampSkillCheck({
+    stat = 'wis', dc = 12, score = 11, bonus = 0,
+    state, survivor, party, tags, context, specialtyBonus, specialtyName,
+} = {}) {
     const normStat = normalizeSkillStat(stat);
     const statLabel = getSkillStatLabel(normStat);
     const mod = abilityModifier(score);
-    const needRoll = Math.max(1, Math.min(21, Math.round(Number(dc) || 12) - mod - Math.round(Number(bonus) || 0)));
+    const actors = party ?? survivor ?? state?.survivors?.byId?.lead ?? state?.startConfig?.protagonist;
+    const match = actors && specialtyBonus == null
+        ? getSkillCheckSpecialtyBonus(actors, { stat: normStat, tags, context }) : null;
+    const extra = Math.max(0, Math.min(2, Math.round(Number(specialtyBonus ?? match?.bonus) || 0)));
+    const name = String(specialtyName || match?.matchedName || '').trim();
+    const note = extra ? `专精加持${name ? `(${name})` : ''} · ` : '';
+    const needRoll = Math.max(1, Math.min(21, Math.round(Number(dc) || 12) - mod - Math.round(Number(bonus) || 0) - extra));
     // d20 中满足 roll >= needRoll 的概率（保留 1 必定失手、20 必定成功的自然张力）
     const successFaces = Math.max(1, Math.min(19, 21 - needRoll));
     const chancePct = Math.round((successFaces / 20) * 100);
@@ -113,16 +123,17 @@ export function previewCampSkillCheck({ stat = 'wis', dc = 12, score = 11, bonus
         chancePct,
         graspLabel,
         graspTone,
-        badgeText: `${statLabel}判定 · ${graspLabel}`,
+        ...(extra ? { specialtyBonus: extra, specialtyName: name } : {}),
+        badgeText: `${statLabel}判定 · ${note}${graspLabel}`,
     };
 }
 
 // 执行确定性属性过判定（回放完全一致，且掷点不依赖 score 以保证属性越高严格单调更稳）
-export function runCampSkillCheck({ stat = 'wis', dc = 12, score = 11, bonus = 0, seed = '' } = {}) {
-    const prev = previewCampSkillCheck({ stat, dc, score, bonus });
+export function runCampSkillCheck({ seed = '', ...options } = {}) {
+    const prev = previewCampSkillCheck(options);
     const h = hashFnv1a(`${seed}|${prev.stat}|${prev.dc}`);
     const roll = (h % 20) + 1;
-    const total = roll + prev.mod + prev.bonus;
+    const total = roll + prev.mod + prev.bonus + (prev.specialtyBonus || 0);
     const passed = roll === 20 || (roll !== 1 && total >= prev.dc);
     const tier = roll === 20
         ? 'crit_pass'
