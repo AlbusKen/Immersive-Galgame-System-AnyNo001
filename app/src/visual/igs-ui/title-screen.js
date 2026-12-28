@@ -122,7 +122,7 @@ export function playTitleBgm(overlay, snapshot) {
 // 主界面要画的东西全在这里算好；renderTitleScreen 只拼 HTML。
 // userName：酒馆当前用户名。有名字时主菜单「设置」下多一个「生成主角立绘」，开局前就能按用户设定画好主角。
 // cgCovers：0 楼已有的 CG 地址，和封面一起按 gate.coverTurn 轮换。
-export function buildTitleScreenModel({ snapshot, gate, card = {}, globalSkin, resolveUrl, userName = '', cgCovers = [] } = {}) {
+export function buildTitleScreenModel({ snapshot, gate, card = {}, globalSkin, resolveUrl, userName = '', cgCovers = [], hideStyleBadge = false } = {}) {
     const readerSettings = plain(snapshot && snapshot.readerSettings);
     const content = plain(snapshot && snapshot.content);
     const sceneAssets = plain(readerSettings._sceneAssets);
@@ -151,6 +151,7 @@ export function buildTitleScreenModel({ snapshot, gate, card = {}, globalSkin, r
         horrorStyle: sceneAssets.horrorStyle,
         userName: String(userName || '').trim(),
         resume: state.resume || null,
+        hideStyleBadge: hideStyleBadge === true,
     };
 }
 
@@ -294,8 +295,8 @@ function menuHtml(model) {
   <div class="igs-ts-dots" aria-hidden="true"></div>
   <div class="igs-ts-chip" aria-hidden="true"></div>
   <div class="igs-ts-slab-mark" aria-hidden="true">${esc(WORLD_EN[model.worldview] || '')}</div>
-  <div class="igs-ts-tag"><span class="igs-ts-en">${worldCode(model.worldview)} ${esc(WORLD_EN[model.worldview] || '')}</span><span>${esc(worldLabel(model.worldview))} · ${esc(dialogSkinLabel(model.skin))}</span></div>
-  <div class="igs-ts-title" data-size="${titleSize(model.title)}">${titleGlyphsHtml(model.title)}<span class="igs-ts-title-seal" aria-hidden="true">${esc(Array.from(model.title)[0] || '')}</span></div>
+  ${model.hideStyleBadge ? '' : `<div class="igs-ts-tag"><span class="igs-ts-en">${worldCode(model.worldview)} ${esc(WORLD_EN[model.worldview] || '')}</span><span>${esc(worldLabel(model.worldview))} · ${esc(dialogSkinLabel(model.skin))}</span></div>`}
+  <div class="igs-ts-title" data-size="${titleSize(model.title)}">${titleGlyphsHtml(model.title)}${model.hideStyleBadge ? '' : `<span class="igs-ts-title-seal" aria-hidden="true">${esc(Array.from(model.title)[0] || '')}</span>`}</div>
 </div>
 <nav class="igs-ts-menu" aria-label="主界面">${items}</nav>
 <div class="igs-ts-foot" aria-hidden="true"><span class="igs-ts-barcode"></span><span class="igs-ts-code">Prologue · N°000</span><span class="igs-ts-hazard"></span></div>`;

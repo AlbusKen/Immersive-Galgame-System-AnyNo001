@@ -3,6 +3,8 @@
 
 export const SPRITE_CACHE_DB_NAME = 'surv-sprite-cache';
 const STORE_NAME = 'sprites';
+// 合成器渲染几何变更版本号（变更时自动失效 IndexedDB 旧裁切图缓存）
+const COMPOSER_CACHE_REV = 2;
 
 function stableJson(obj) {
     if (obj === null || typeof obj !== 'object') return JSON.stringify(obj);
@@ -23,6 +25,7 @@ export function buildSpriteCacheKey({ kitId, kitVersion, recipe, mood = '平和'
     return [
         String(kitId || recipe?.kitId || 'unknown'),
         `v=${ver}`,
+        `cv=${COMPOSER_CACHE_REV}`,
         `m=${String(mood || '平和')}`,
         `p=${stableJson(recipe?.picks || {})}`,
         `c=${stableJson(recipe?.palette || {})}`,

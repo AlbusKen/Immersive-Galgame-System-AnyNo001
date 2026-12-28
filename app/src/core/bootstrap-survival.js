@@ -161,6 +161,8 @@ export const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze([
 ]);
 const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money', 'points']));
 const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^(?:压力|积分)$/;
+// 生存版 768×960 半身立绘默认缩放（对齐原版 IGS 视觉占比，头顶留白约 26%）
+export const SURVIVAL_DEFAULT_SPRITE_SCALE = 76;
 
 export function filterSurvivalStatusHudMetrics(metrics) {
     if (!Array.isArray(metrics)) return [];
@@ -3891,6 +3893,7 @@ export function bootstrapIGS(options = {}) {
             ? combatServices.prepareProtagonist({ ...input, manual: true }) : Promise.resolve({ ok: false, reason: 'combat-generate-unavailable' })),
         onCombatProtagonistUpdated: (handler) => (typeof combatServices.onProtagonistUpdated === 'function' ? combatServices.onProtagonistUpdated(handler) : () => {}),
         zeroLayerMode: true,
+        runtimeMode: 'survival',
         resumeReply: null,
         setInputText(text) {
             return typeof hostAdapter.setInputText === 'function' ? hostAdapter.setInputText(text) : { ok: false, reason: 'missing-input-api' };
@@ -4334,26 +4337,30 @@ export function bootstrapIGS(options = {}) {
                 maybeAutoHealRecovery(snap);
             }
             if (snap && Array.isArray(snap.turns)) {
-                const count = snap.turns.length;
-                if (snap.headTurnId && snap.headTurnId !== lastObservedHeadTurnId) {
-                    lastObservedHeadTurnId = snap.headTurnId;
-                    resetPregenFailureGuard();
-                }
-                void reconcileNativePackedBatches(snap).catch(() => {});
-                void combatOutbox.acknowledgePublishedReports?.(snap.turns).catch(() => {});
-                void ingestPublishedRegionClueTags(snap).catch(() => {});
-                if (lastObservedTurnCount >= 0 && count > lastObservedTurnCount && !pendingProtagonist) {
-                    const ov = globalObject?.document?.getElementById?.('igs-overlay');
-                    const isEmbedded = Boolean(ov && (ov.classList?.contains?.('igs-mode-embedded') || ov.classList?.contains?.('igs-embedded-overlay')));
-                    const overlayOpen = Boolean(ov && ov.style?.display !== 'none' && (ov.offsetWidth > 0 || ov.classList?.contains?.('open') || isEmbedded));
-                    const campOpen = Boolean(campPanel.getState?.()?.open);
-                    if (!campOpen && overlayOpen && publicApi && typeof publicApi.openLatestAvailable === 'function') {
-                        void publicApi.openLatestAvailable(isEmbedded ? 'embedded' : 'web', { skipTitle: true }).catch(() => {});
+                // 假流式配合：流式生成/preparing/busy 期间绝不提前消费半截文本或触发阅读器重载，待 status === 'published' 后一次性加载
+                const isPublished = !snap.status || snap.status === 'published';
+                if (isPublished) {
+                    const count = snap.turns.length;
+                    if (snap.headTurnId && snap.headTurnId !== lastObservedHeadTurnId) {
+                        lastObservedHeadTurnId = snap.headTurnId;
+                        resetPregenFailureGuard();
                     }
+                    void reconcileNativePackedBatches(snap).catch(() => {});
+                    void combatOutbox.acknowledgePublishedReports?.(snap.turns).catch(() => {});
+                    void ingestPublishedRegionClueTags(snap).catch(() => {});
+                    if (lastObservedTurnCount >= 0 && count > lastObservedTurnCount && !pendingProtagonist) {
+                        const ov = globalObject?.document?.getElementById?.('igs-overlay');
+                        const isEmbedded = Boolean(ov && (ov.classList?.contains?.('igs-mode-embedded') || ov.classList?.contains?.('igs-embedded-overlay')));
+                        const overlayOpen = Boolean(ov && ov.style?.display !== 'none' && (ov.offsetWidth > 0 || ov.classList?.contains?.('open') || isEmbedded));
+                        const campOpen = Boolean(campPanel.getState?.()?.open);
+                        if (!campOpen && overlayOpen && publicApi && typeof publicApi.openLatestAvailable === 'function') {
+                            void publicApi.openLatestAvailable(isEmbedded ? 'embedded' : 'web', { skipTitle: true }).catch(() => {});
+                        }
+                    }
+                    lastObservedTurnCount = count;
+                    maybeAutoEnterSurvivalIgs(snap);
+                    maybeAutoOpenWelcome();
                 }
-                lastObservedTurnCount = count;
-                maybeAutoEnterSurvivalIgs(snap);
-                maybeAutoOpenWelcome();
             }
         }
     });
@@ -4839,19 +4846,6 @@ export function bootstrapIGS(options = {}) {
         bridge.sentencePaging = paging.sentencePaging;
         bridge.dialogueSentencePaging = paging.dialogueSentencePaging;
         bridge.sentencePagingMigrationVersion = paging.sentencePagingMigrationVersion;
-        const rawSceneAssets = bridge.sceneAssets && typeof bridge.sceneAssets === 'object' && !Array.isArray(bridge.sceneAssets)
-            ? bridge.sceneAssets
-            : {};
-        const normalizedRule = rawSceneAssets.promptRule ? normalizeScenePromptRule(rawSceneAssets.promptRule) : '';
-        bridge.sceneAssets = {
-            ...rawSceneAssets,
-            // 生存版始终启用舞台背景/多层缝合立绘与 IGS 标签解析（AI 实时生图已由 stubs 禁用），
-            // 防止同源普通版 IGS 在 localStorage 遗留的 enabled:false 导致背景匹配、角色名牌与中央缝合立绘全部失效。
-            enabled: true,
-            promptRule: (!normalizedRule || normalizedRule === DEFAULT_SCENE_PROMPT_RULE)
-                ? SURVIVAL_STAGE_PROMPT_RULE
-                : normalizedRule,
-        };
         const readerMode = resolveLegacyReaderMode(
             input && typeof input === 'object' ? input.mode : input,
             state.legacyIgs && state.legacyIgs.displayMode,
@@ -4863,6 +4857,44 @@ export function bootstrapIGS(options = {}) {
             : hasKeys(readerSettingsByMode.pc) ? readerSettingsByMode.pc
             : hasKeys(readerSettingsByMode.mobile) ? readerSettingsByMode.mobile
             : state.legacyIgs.readerSettings || {};
+        const rawSceneAssets = bridge.sceneAssets && typeof bridge.sceneAssets === 'object' && !Array.isArray(bridge.sceneAssets)
+            ? bridge.sceneAssets
+            : {};
+        const survivalWorldviewExplicit = rawSceneAssets._survivalWorldviewManual === true;
+        const survivalDialogSkinExplicit = baseReaderSettings._survivalDialogSkinManual === true;
+        const survivalSpriteScaleExplicit = baseReaderSettings._survivalSpriteScaleManual === true;
+        const sanitizeSceneScopeStyle = (entry) => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+            if (survivalWorldviewExplicit && survivalDialogSkinExplicit) return entry;
+            const copy = { ...entry };
+            if (!survivalWorldviewExplicit) {
+                delete copy.worldview;
+                delete copy.ancient;
+            }
+            if (!survivalDialogSkinExplicit) {
+                delete copy.dialogSkin;
+            }
+            return copy;
+        };
+        const sanitizedCards = rawSceneAssets.cards && typeof rawSceneAssets.cards === 'object' && !Array.isArray(rawSceneAssets.cards)
+            ? Object.fromEntries(Object.entries(rawSceneAssets.cards).map(([k, v]) => [k, sanitizeSceneScopeStyle(v)]))
+            : rawSceneAssets.cards;
+        const normalizedRule = rawSceneAssets.promptRule ? normalizeScenePromptRule(rawSceneAssets.promptRule) : '';
+        bridge.sceneAssets = {
+            ...rawSceneAssets,
+            ...(sanitizedCards !== undefined ? { cards: sanitizedCards } : {}),
+            // 生存版默认世界观固定为 apocalypse（末日废土），隔离同源普通版 IGS 在 localStorage 遗留的 ancient/其他世界观；
+            // 仅当用户在生存版中手动修改（_survivalWorldviewManual）后保留其选择。
+            ...(survivalWorldviewExplicit ? {} : { worldview: 'apocalypse', ancient: false }),
+            // 隔离普通版 IGS 在 sceneAssets / cards 上遗留的 dialogSkin（如 wuxia-ink），防止覆盖生存版废土皮肤。
+            ...(survivalDialogSkinExplicit ? {} : { dialogSkin: '' }),
+            // 生存版始终启用舞台背景/多层缝合立绘与 IGS 标签解析（AI 实时生图已由 stubs 禁用），
+            // 防止同源普通版 IGS 在 localStorage 遗留的 enabled:false 导致背景匹配、角色名牌与中央缝合立绘全部失效。
+            enabled: true,
+            promptRule: (!normalizedRule || normalizedRule === DEFAULT_SCENE_PROMPT_RULE)
+                ? SURVIVAL_STAGE_PROMPT_RULE
+                : normalizedRule,
+        };
         const prevHiddenEntries = Array.isArray(baseReaderSettings?.statusHud?.hiddenEntries)
             ? baseReaderSettings.statusHud.hiddenEntries : [];
         const mergedHiddenEntries = Array.from(new Set([...prevHiddenEntries, ...SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES]));
@@ -4892,12 +4924,24 @@ export function bootstrapIGS(options = {}) {
                 ? normalizedCombatExpansion.kind
                 : 'combat',
         };
+        const baseSpriteGenderScale = baseReaderSettings.spriteGenderScale && typeof baseReaderSettings.spriteGenderScale === 'object'
+            ? baseReaderSettings.spriteGenderScale
+            : {};
         const resolvedReaderSettings = {
             ...baseReaderSettings,
-            // 计划第 9 节：生存版默认对话皮肤设为 wasteland-rust（废土锈铁），用户显式改过则尊重已存值。
-            dialogSkin: (typeof baseReaderSettings.dialogSkin === 'string' && baseReaderSettings.dialogSkin.trim())
+            // 生存版默认对话皮肤设为 wasteland-rust（废土锈铁），隔离同源普通版 IGS 在 localStorage 遗留的 dialogSkin（如 wuxia-ink）；
+            // 仅当用户在生存版显式切换并保存后才尊重已存值。
+            dialogSkin: (survivalDialogSkinExplicit && typeof baseReaderSettings.dialogSkin === 'string' && baseReaderSettings.dialogSkin.trim())
                 ? baseReaderSettings.dialogSkin
                 : DIALOG_SKIN_WASTELAND_RUST,
+            // 生存版 768×960 半身拼装立绘默认缩放为 76%（贴合原版 IGS 构图占比），
+            // 隔离同源普通版 IGS 在 localStorage 遗留的 100% 及性别默认缩放覆写；仅生存版显式调整后尊重用户值。
+            spriteDefaultScale: survivalSpriteScaleExplicit
+                ? baseReaderSettings.spriteDefaultScale
+                : SURVIVAL_DEFAULT_SPRITE_SCALE,
+            spriteGenderScale: survivalSpriteScaleExplicit
+                ? baseSpriteGenderScale
+                : { ...baseSpriteGenderScale, enabled: false },
             hiddenBtns: mergedHiddenBtns,
             combatExpansion: resolvedCombatExpansion,
             statusHud: {
@@ -4973,12 +5017,42 @@ export function bootstrapIGS(options = {}) {
                     _survivalManual: true,
                 };
             }
+            const prevDialogSkinManual = prevReaderSettings._survivalDialogSkinManual === true;
+            const nextDialogSkin = typeof payload.readerSettings.dialogSkin === 'string'
+                ? payload.readerSettings.dialogSkin.trim()
+                : '';
+            if (prevDialogSkinManual || (nextDialogSkin && nextDialogSkin !== DIALOG_SKIN_WASTELAND_RUST)) {
+                readerSettingsByMode.default._survivalDialogSkinManual = true;
+            }
+            const prevSpriteScaleManual = prevReaderSettings._survivalSpriteScaleManual === true;
+            const rawNextScale = payload.readerSettings.spriteDefaultScale;
+            const nextScaleNum = rawNextScale != null && String(rawNextScale).trim() !== ''
+                ? Number(rawNextScale)
+                : NaN;
+            const genderScaleEnabled = payload.readerSettings.spriteGenderScale?.enabled === true;
+            if (prevSpriteScaleManual
+                || genderScaleEnabled
+                || (Number.isFinite(nextScaleNum) && nextScaleNum !== 0 && Math.round(nextScaleNum) !== SURVIVAL_DEFAULT_SPRITE_SCALE)) {
+                readerSettingsByMode.default._survivalSpriteScaleManual = true;
+            }
         }
         if (payload.bridge && typeof payload.bridge === 'object' && payload.bridge.stats && typeof payload.bridge.stats === 'object') {
             nextBridge.stats = {
                 ...nextBridge.stats,
                 _survivalManual: true,
             };
+        }
+        if (payload.bridge && typeof payload.bridge === 'object' && payload.bridge.sceneAssets && typeof payload.bridge.sceneAssets === 'object') {
+            const prevWorldviewManual = currentLegacy.bridge?.sceneAssets?._survivalWorldviewManual === true;
+            const sa = payload.bridge.sceneAssets;
+            const explicitWorldviewChanged = (typeof sa.worldview === 'string' && sa.worldview.trim() !== '' && sa.worldview !== 'apocalypse')
+                || sa.ancient === true;
+            if (prevWorldviewManual || explicitWorldviewChanged) {
+                nextBridge.sceneAssets = {
+                    ...(nextBridge.sceneAssets && typeof nextBridge.sceneAssets === 'object' ? nextBridge.sceneAssets : {}),
+                    _survivalWorldviewManual: true,
+                };
+            }
         }
         const nextStatsOn = Boolean(nextBridge.stats?._survivalManual === true && nextBridge.stats?.enabled === true);
         if (!prevStatsOn && nextStatsOn && payload.readerSettings?.statusHud?.enabled !== false) {

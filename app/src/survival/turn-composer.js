@@ -519,8 +519,9 @@ export function createTurnComposer({
                         return;
                     }
 
-                    // 检测新 head 是否已出现
-                    if (latest.headTurnId && latest.headTurnId !== scope.headTurnId) {
+                    // 仅在零层已发布（published）后确认新 head 落盘；流式/preparing/busy 期间继续等待，避免提前消费半截剧情
+                    const isPublished = !latest.status || latest.status === 'published';
+                    if (isPublished && latest.headTurnId && latest.headTurnId !== scope.headTurnId) {
                         const headTurn = latest.turns.find((t) => t.turnId === latest.headTurnId)
                             || latest.turns[latest.turns.length - 1];
                         if (!hasBlock) {

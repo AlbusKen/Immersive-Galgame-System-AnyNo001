@@ -412,6 +412,7 @@ export function createIgsReaderHost(options = {}) {
     let embeddedStoryObserver = null;
     let embeddedStoryTimer = null;
     const zeroLayerMode = options.zeroLayerMode === true;
+    const runtimeMode = options.runtimeMode || (zeroLayerMode ? 'survival' : '');
     const streamObserver = createChatStreamObserver({
         global: options.global || globalThis,
         getDocument: () => resolveEmbeddedDocument(state.activeReader),
@@ -6886,6 +6887,7 @@ ${row.key}`;
             userName: (getSillyTavernContext(options.global || globalThis) || {}).name1 || '',
             globalSkin: resolveBridgeConfigSnapshot({ mode: current.mode }).readerSettings.dialogSkin,
             resolveUrl: (url) => resolveReaderAssetUrl(url, current),
+            hideStyleBadge: runtimeMode === 'survival',
         });
     }
 
