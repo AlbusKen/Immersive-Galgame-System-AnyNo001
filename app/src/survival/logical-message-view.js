@@ -187,7 +187,8 @@ export function toCurrentReaderMessage(snapshot, inferSpeakers = null) {
     const last = (projected.headTurnId && findLogicalTurnById(projected.messages, projected.headTurnId))
         || projected.messages[projected.messages.length - 1];
     const currentBody = projected.currentBody;
-    const message = currentBody && currentBody !== last.body
+    const isPublished = !projected.status || projected.status === 'published';
+    const message = isPublished && currentBody && currentBody !== last.body
         ? Object.freeze({ ...last, body: currentBody, ...logicalReaderFields(currentBody, inferSpeakers) })
         : last;
     return {

@@ -628,6 +628,33 @@ function drawPreparedLayer(ctx, img, tintColor, width, height, createCanvas, {
     ctx.drawImage(finalLayer, 0, 0, width, height);
 }
 
+function findContentYBounds(canvas, width, height) {
+    const fallback = { minY: Math.round(height * 0.03), maxY: height - 1 };
+    const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!ctx || typeof ctx.getImageData !== 'function') {
+        return fallback;
+    }
+    try {
+        const data = ctx.getImageData(0, 0, width, height).data;
+        const rowStride = width * 4;
+        let minY = height;
+        let maxY = -1;
+        for (let y = 0; y < height; y += 1) {
+            const rowOffset = y * rowStride;
+            for (let x = 3; x < rowStride; x += 4) {
+                if (data[rowOffset + x] > 10) {
+                    if (y < minY) minY = y;
+                    maxY = y;
+                    break;
+                }
+            }
+        }
+        return { minY, maxY };
+    } catch {
+        return fallback;
+    }
+}
+
 function applyBodyMetricsTransform(sourceCanvas, width, height, body, createCanvas) {
     if (!body || typeof body !== 'object') return sourceCanvas;
     const hKey = body.height || 'average';
@@ -635,7 +662,8 @@ function applyBodyMetricsTransform(sourceCanvas, width, height, body, createCanv
     if (hKey === 'average' && bKey === 'average') return sourceCanvas;
 
     const hScale = hKey === 'short' ? 0.93 : (hKey === 'tall' ? 1.05 : 1.0);
-    const hDy = hKey === 'short' ? Math.round(height * (36 / 640)) : (hKey === 'tall' ? -Math.round(height * (18 / 640)) : 0);
+    // tall 不再叠加负向 hDy，避免腰部底边脱离画布底缘出现悬空平切
+    const hDy = hKey === 'short' ? Math.round(height * (36 / 640)) : 0;
     const bSx = bKey === 'slim' ? 0.92 : (bKey === 'stocky' ? 1.08 : 1.0);
 
     const out = createCanvas(width, height);
@@ -645,7 +673,21 @@ function applyBodyMetricsTransform(sourceCanvas, width, height, body, createCanv
     const tw = Math.round(width * hScale * bSx);
     const th = Math.round(height * hScale);
     const ox = Math.round((width - tw) / 2);
-    const oy = (height - th) + hDy;
+    let oy = (height - th) + hDy;
+    if (hScale > 1.0) {
+        const { minY, maxY } = findContentYBounds(sourceCanvas, width, height);
+        // 底边贴底不悬空（即使上层服装微缩让内容 maxY 略高于画布底缘）
+        if (maxY >= Math.round(height * 0.8)) {
+            const flushBottomOy = Math.ceil((height - 1) - maxY * hScale);
+            if (oy < flushBottomOy) oy = flushBottomOy;
+        }
+        // 顶部安全边距约束：杜绝高马尾/丸子头等高顶发型在 tall 档位裁顶
+        if (minY < height) {
+            const safeTop = Math.max(8, Math.round(height * 0.01));
+            const minSafeOy = Math.ceil(safeTop - minY * hScale);
+            if (oy < minSafeOy) oy = minSafeOy;
+        }
+    }
     octx.drawImage(sourceCanvas, ox, oy, tw, th);
     return out;
 }

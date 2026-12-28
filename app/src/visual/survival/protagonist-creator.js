@@ -223,11 +223,11 @@ const CREATOR_CSS = `
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage img {
   width: 98%;
-  height: 94%;
+  height: 96%;
   object-fit: contain;
   object-position: center bottom;
   display: block;
-  margin-bottom: 12px;
+  margin-bottom: 0;
   filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.82));
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage-badge {

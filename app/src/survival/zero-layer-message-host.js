@@ -89,6 +89,7 @@ export function createZeroLayerMessageHost(globalObject = globalThis, options = 
         let lastHeadTurnId = source.getCached()?.headTurnId ?? null;
         return source.subscribe((event) => {
             if (!event || event.ok !== true) return;
+            if (event.status && event.status !== 'published') return;
             if (event.headTurnId && event.headTurnId !== lastHeadTurnId) {
                 lastHeadTurnId = event.headTurnId;
                 const headOrdinal = Array.isArray(event.turns) ? event.turns.length : 0;
