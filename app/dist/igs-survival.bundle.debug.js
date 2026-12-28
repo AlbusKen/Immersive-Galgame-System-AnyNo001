@@ -103,7 +103,7 @@ const { getVehicleExpeditionBonuses } = require("src/survival/outpost-vehicle-en
 const { computeKeepsakeScripPrice } = require("src/survival/faction-diplomacy-engine.js");
 const { buildSurvivalHeroInventoryView } = require("src/survival/survival-combat-rewards.js");
 const { SURVIVAL_POINTS_ECONOMY } = require("src/combat/points.js");
-const { buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
+const { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
 const { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } = require("src/survival/edict-raid-engine.js");
 const { buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } = require("src/survival/expedition-planner.js");
 const { listUnlockedQuestDestinations } = require("src/survival/quest-chain-engine.js");
@@ -3826,11 +3826,23 @@ function bootstrapIGS(options = {}) {
         }
         return resolveTavernContext()?.chat || [];
     };
-    const resolveSurvivalCombatUserName = () => {
+    const resolveSurvivalHeroName = () => {
+        const leadName = String(readSurvivors()?.lead?.name || '').trim();
+        if (leadName) return leadName;
         const hostName = String(illustrationMessageHost.getUserName?.() || '').trim();
         if (hostName) return hostName;
-        return String(readCachedSurvivalPreview()?.survivors?.byId?.lead?.name || '主角').trim() || '主角';
+        return '主角';
     };
+    const isGhostTavernUserName = (name) => {
+        const clean = String(name || '').trim();
+        if (!clean) return false;
+        const byId = readSurvivors();
+        const leadName = String(byId?.lead?.name || '').trim();
+        const stName = String(resolveTavernContext()?.name1 || '').trim();
+        if (!leadName || !stName || stName === leadName || clean !== stName) return false;
+        return !Object.values(byId).some((s) => s && s.id !== 'lead' && String(s.name || '').trim() === stName);
+    };
+    const resolveSurvivalCombatUserName = resolveSurvivalHeroName;
 
     const chatStore = createSurvivalChatStore({
         logicalSource,
@@ -3943,7 +3955,12 @@ function bootstrapIGS(options = {}) {
         statsIsCoc: () => !!(app.statsRuntime && typeof app.statsRuntime.investigatorSnapshot === 'function' && app.statsRuntime.investigatorSnapshot()),
         statsAbilities: (name) => (app.statsRuntime && typeof app.statsRuntime.abilitiesOf === 'function' ? app.statsRuntime.abilitiesOf(name) : null),
         traitNamesOf: (name) => (app.statsRuntime && typeof app.statsRuntime.traitNamesOf === 'function' ? app.statsRuntime.traitNamesOf(name) : null),
-        statsFavorOverview: () => (app.statsRuntime && typeof app.statsRuntime.favorOverview === 'function' ? app.statsRuntime.favorOverview() : null),
+        statsFavorOverview: () => {
+            const overview = app.statsRuntime && typeof app.statsRuntime.favorOverview === 'function' ? app.statsRuntime.favorOverview() : null;
+            if (!overview || !Array.isArray(overview.people)) return overview;
+            const filtered = overview.people.filter((p) => !isGhostTavernUserName(p?.name));
+            return filtered.length === overview.people.length ? overview : { ...overview, people: filtered };
+        },
         statsProtagonistLookup: () => (app.statsRuntime && typeof app.statsRuntime.protagonistLookup === 'function' ? app.statsRuntime.protagonistLookup() : null),
         statsProtagonistBlock: () => (app.statsRuntime && typeof app.statsRuntime.protagonistBlock === 'function' ? app.statsRuntime.protagonistBlock() : null),
         onStatsUpdated: (handler) => events.on('igs:stats-updated', handler),
@@ -3985,7 +4002,7 @@ function bootstrapIGS(options = {}) {
                 const owner = chatStore.get();
                 if (payload?.chatId !== owner.chatId || payload?.ownerGeneration !== owner.generation || typeof payload?.expectedRevision !== 'string')
                     return { ok: false, reason: 'request-stale' };
-                const heroName = (typeof illustrationMessageHost.getUserName === 'function' && String(illustrationMessageHost.getUserName() || '').trim()) || '主角';
+                const heroName = resolveSurvivalHeroName();
                 if (!payload?.role) {
                     return Promise.resolve(owner.attributeAccess.editHero(heroName, payload?.scores, {
                         expectedRevision: payload.expectedRevision,
@@ -4189,30 +4206,34 @@ function bootstrapIGS(options = {}) {
         getCurrentMessage: () => hostAdapter.getCurrentMessage(),
         resolveEmbeddedMessageElement: (doc) => resolveZeroLayerCarrierFloor(doc),
         defaultRecordTheme: 'dark',
+        readHeroBio: () => {
+            const lead = readSurvivors()?.lead;
+            if (!lead) return '';
+            return String(lead.profileSummary || lead.bio || lead.appearance || '').trim();
+        },
+        resolveSurvivalFallbackProfile: (person) => {
+            if (!person || !String(person.name || '').trim()) return null;
+            const preview = readCachedSurvivalPreview();
+            const seed = preview?.startConfig?.seed || 'default';
+            return buildSurvivorRelationshipProfile({
+                id: String(person.id || person.name).trim(),
+                name: String(person.name).trim(),
+                roleTitle: String(person.role || '').trim(),
+                appearance: String(person.description || '').trim(),
+                status: 'wild',
+            }, { seed });
+        },
         getSurvivalPeople: () => {
             const preview = readCachedSurvivalPreview();
-            const byId = preview?.survivors?.byId;
+            const byId = readSurvivors();
             if (!byId || typeof byId !== 'object') return [];
-            const statusLabels = {
-                member: '营地成员',
-                visitor: '在野访客',
-                guest: '暂居访客',
-                hostile: '敌对',
-                dead: '已故',
-                left: '已离队',
-            };
-            return Object.values(byId)
+            const seed = preview?.startConfig?.seed || 'default';
+            const list = Object.values(byId)
                 .filter((s) => s && (s.name || s.id))
-                .map((s) => {
-                    const isLead = s.id === 'lead';
-                    const name = String(s.name || s.id || '').trim();
-                    const role = String(s.role || s.occupationLabel || (isLead ? '营长核心' : '幸存者')).trim();
-                    const appearance = String(s.appearance || s.bio || '').trim();
-                    const statusLabel = isLead ? '营长核心' : (statusLabels[s.status] || String(s.status || '同行'));
-                    const favor = Number.isFinite(Number(s.favor)) ? Math.round(Number(s.favor)) : null;
-                    const trust = Number.isFinite(Number(s.trust)) ? Math.round(Number(s.trust)) : null;
-                    return { id: s.id, isLead, name, role, appearance, status: statusLabel, favor, trust };
-                });
+                .map((s) => buildSurvivorRelationshipProfile(s, { seed }))
+                .filter(Boolean);
+            list.sort((a, b) => Number(b.isLead) - Number(a.isLead));
+            return list;
         },
         onReaderClosed: ({ mode }) => {
             if (state.destroyed || pendingProtagonist) return;
@@ -4807,13 +4828,16 @@ function bootstrapIGS(options = {}) {
         const c = resolveTavernContext();
         const cards = (c && Array.isArray(c.characters)) ? c.characters : [];
         const out = [];
+        const { lead: activeLead } = readSurvivors();
         for (const name of names) {
-            if (name === '主角') {
-                const { lead } = readSurvivors();
+            if (name === '主角' || (activeLead?.name && name === activeLead.name)) {
+                const lead = activeLead;
                 if (lead) {
-                    const specialties = lead.specialties.map(sp => `${sp.name}（${sp.bonusLabel}）`).join('、');
-                    const own = [`姓名：${lead.name}`, `身份：${lead.roleTitle}`, `外貌：${lead.appearance}`,
-                        lead.bio && `背景：${lead.bio}`, `职业擅长：${specialties}`].filter(Boolean).join('\n');
+                    const specialties = Array.isArray(lead.specialties)
+                        ? lead.specialties.map(sp => `${sp.name}${sp.bonusLabel ? `（${sp.bonusLabel}）` : ''}`).join('、')
+                        : '';
+                    const own = [`姓名：${lead.name}`, `身份：${lead.roleTitle || lead.occupation || ''}`, `外貌：${lead.appearance || ''}`,
+                        lead.bio && `背景：${lead.bio}`, specialties && `职业擅长：${specialties}`].filter(Boolean).join('\n');
                     out.push({ name, summary: own, own, world: '' });
                     continue;
                 }
@@ -4893,9 +4917,24 @@ function bootstrapIGS(options = {}) {
 
     const statsRuntime = createStatsRuntime({
         getContext: resolveTavernContext,
+        getUserName: resolveSurvivalHeroName,
         originStats: () => null,
-        userCharacter: () => String((peekBridge().sceneAssets || {}).userCharacter || ''),
-        characterAliases: () => (peekBridge().sceneAssets || {}).characterAliases || {},
+        userCharacter: () => {
+            const leadName = String(readSurvivors()?.lead?.name || '').trim();
+            return leadName || String((peekBridge().sceneAssets || {}).userCharacter || '');
+        },
+        characterAliases: () => {
+            const raw = (peekBridge().sceneAssets || {}).characterAliases || {};
+            const leadName = String(readSurvivors()?.lead?.name || '').trim();
+            if (!leadName) return raw;
+            const out = {};
+            for (const [k, list] of Object.entries(raw)) {
+                if (isGhostTavernUserName(k)) continue;
+                const cleanList = Array.isArray(list) ? list.filter((n) => !isGhostTavernUserName(n)) : [];
+                out[k] = cleanList;
+            }
+            return out;
+        },
         isNsfw: () => false,
         moodGroups: () => (peekBridge().sceneAssets || {}).moodGroups || null,
         sourceFilter: () => peekBridge().sourceFilter,
@@ -4922,7 +4961,8 @@ function bootstrapIGS(options = {}) {
             const read = createShujukuClient(globalObject.AutoCardUpdaterAPI).readTables();
             if (!read || read.ok === false) return [];
             const hudTables = resolveStatusHudPicks(((getUnifiedSettingsSnapshot() || {}).readerSettings || {}).statusHud, read);
-            return [...new Set([...buildRelationshipModel(read).people, ...buildFavorOverviewModel(read, hudTables).people].map((p) => p.name))];
+            return [...new Set([...buildRelationshipModel(read).people, ...buildFavorOverviewModel(read, hudTables).people].map((p) => p.name))]
+                .filter((name) => !isGhostTavernUserName(name));
         },
         attributeAccess: () => chatStore.get().attributeAccess,
         combatSource: () => (typeof combatServices.lifeSource === 'function' ? combatServices.lifeSource() : null),
@@ -106760,6 +106800,7 @@ __igsRegister("src/survival/survivor-engine.js", function(module, exports, requi
 // 严禁导入 visual、host、core；状态完全由回合日志重放得出，分支回退天然一致。
 const { readMorale } = require("src/survival/morale.js");
 const { FAVOR_DROP_DAILY_MAX, favorTierLimits, stageOf } = require("src/scene/stats/stat-favor.js");
+const { getOccupationProfileTemplate } = require("src/survival/protagonist-profile.js");
 const { buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
 const { describeSpriteRecipe, rollRecipe } = require("src/survival/sprite/recipe.js");
 const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
@@ -108171,6 +108212,205 @@ function buildSurvivorSkillCharacter(survivor, { bondBoost = false } = {}) {
     return { ok: true, profile };
 }
 
+const SURVIVOR_ABILITY_DISPLAY_ORDER = Object.freeze([
+    ['str', '力量'],
+    ['dex', '敏捷'],
+    ['con', '体质'],
+    ['int', '智力'],
+    ['wis', '感知'],
+    ['cha', '魅力'],
+]);
+
+const SURVIVOR_ABILITY_FALLBACK_SKILLS = Object.freeze({
+    str: '近战突围',
+    dex: '潜行避险',
+    con: '荒原耐力',
+    int: '器物检修',
+    wis: '荒原侦察',
+    cha: '废土交涉',
+});
+
+const SURVIVOR_STATUS_LABELS = Object.freeze({
+    member: '营地成员',
+    wild: '在野访客',
+    visitor: '在野访客',
+    guest: '暂居访客',
+    hostile: '敌对',
+    dead: '已故',
+    left: '已离队',
+    unmet: '未照面',
+});
+
+function resolveOccupationTemplateForRole(roleText = '') {
+    const text = String(roleText || '').trim();
+    if (!text) return null;
+    if (/医|药|诊|护|草药|卫生/.test(text)) return getOccupationProfileTemplate('战地医护');
+    if (/工兵|机械|机修|修理|电工|焊工|工程|铁匠|兵工|军|警|护卫/.test(text)) return getOccupationProfileTemplate('退役工兵');
+    if (/斥候|侦察|猎|狙|哨|向导|拾荒客|流浪猎手/.test(text)) return getOccupationProfileTemplate('荒原斥候');
+    if (/木工|泥瓦|木匠|工匠|建筑|农|厨|后勤/.test(text)) return getOccupationProfileTemplate('拾荒木工');
+    const direct = getOccupationProfileTemplate(text);
+    return direct && direct.occupation !== '废土幸存者' ? direct : null;
+}
+
+function tierWordForScore(score, rankIndex = 0) {
+    const val = Number(score) || 10;
+    if (val >= 14 || (rankIndex === 0 && val >= 13)) return '精通';
+    if (val >= 11 || rankIndex <= 1) return '熟练';
+    return '入门';
+}
+
+// 9b. 生存版人际关系面板单源投影：复用 survivor-engine 与 protagonist-profile 的权威六维与职业擅长，
+// 确保正牌主角与所有幸存者（成员/访客）均能稳定展示六维雷达图、擅长项、状态与外貌，无需另造重复体系。
+function buildSurvivorRelationshipProfile(survivor, { seed = 'default' } = {}) {
+    if (!survivor || typeof survivor !== 'object') return null;
+    const isLead = survivor.id === 'lead';
+    const id = String(survivor.id || survivor.name || '').trim();
+    const name = String(survivor.name || survivor.id || '').trim();
+    if (!name) return null;
+
+    const fallbackAb = deriveDefaultAbilities(id || name, seed);
+    const rawAb = (survivor.abilities && typeof survivor.abilities === 'object') ? survivor.abilities : {};
+    const abilities = {};
+    let abSum = 0;
+    for (const [key] of SURVIVOR_ABILITY_DISPLAY_ORDER) {
+        const parsed = Number(rawAb[key]);
+        const score = Number.isFinite(parsed) && parsed >= 1 && parsed <= 30
+            ? Math.round(parsed)
+            : fallbackAb[key];
+        abilities[key] = score;
+        abSum += score;
+    }
+    const avg = abSum / SURVIVOR_ABILITY_DISPLAY_ORDER.length;
+
+    const attributes = SURVIVOR_ABILITY_DISPLAY_ORDER.map(([key, label]) => {
+        const score = abilities[key];
+        const mod = Math.floor((score - 10) / 2);
+        return {
+            name: label,
+            value: clamp(score * 5, 5, 100),
+            display: `${score}（${mod >= 0 ? '+' : ''}${mod}）`,
+        };
+    });
+
+    const role = String(
+        survivor.roleTitle
+        || survivor.occupation
+        || survivor.role
+        || survivor.occupationLabel
+        || (isLead ? '营长' : '废土幸存者'),
+    ).trim();
+    const statusLabel = isLead
+        ? '主角'
+        : (SURVIVOR_STATUS_LABELS[survivor.status] || String(survivor.status || '同行'));
+
+    const rankedAbilities = [...SURVIVOR_ABILITY_DISPLAY_ORDER]
+        .map(([key]) => ({ key, score: abilities[key] }))
+        .sort((a, b) => b.score - a.score);
+
+    const skillNames = [];
+    const seenSkills = new Set();
+    const pushSkill = (rawName) => {
+        const clean = String(rawName || '').trim();
+        if (!clean || seenSkills.has(clean)) return;
+        seenSkills.add(clean);
+        skillNames.push(clean);
+    };
+    if (Array.isArray(survivor.specialties)) {
+        for (const sp of survivor.specialties) {
+            pushSkill(typeof sp === 'string' ? sp : sp?.name);
+        }
+    }
+    if (Array.isArray(survivor.skills)) {
+        for (const sk of survivor.skills) {
+            pushSkill(typeof sk === 'string' ? sk : sk?.name);
+        }
+    }
+    if (skillNames.length < 2) {
+        const tpl = resolveOccupationTemplateForRole(`${role} ${survivor.bio || ''}`);
+        if (tpl && Array.isArray(tpl.specialties)) {
+            for (const sp of tpl.specialties) pushSkill(sp?.name);
+        }
+    }
+    if (skillNames.length < 2) {
+        for (const item of rankedAbilities) {
+            pushSkill(SURVIVOR_ABILITY_FALLBACK_SKILLS[item.key]);
+            if (skillNames.length >= 3) break;
+        }
+    }
+
+    const strong = skillNames.slice(0, 4).map((skillName, index) => {
+        const refScore = rankedAbilities[Math.min(index, rankedAbilities.length - 1)]?.score ?? Math.round(avg);
+        return `${skillName} ${tierWordForScore(refScore, index)}`;
+    });
+
+    const rank = avg >= 13.5 ? '精英' : (avg >= 11.5 ? '老手' : '幸存者');
+    const sheet = isLead
+        ? { name, hero: true, strong, missing: strong.length === 0 }
+        : { name, rank, strong, provisional: false };
+
+    const rawFavor = survivor.dims?.好感 ?? survivor.favor;
+    const rawTrust = survivor.dims?.信任 ?? survivor.trust;
+    const favor = rawFavor !== undefined && rawFavor !== null && Number.isFinite(Number(rawFavor))
+        ? Math.round(Number(rawFavor))
+        : null;
+    const trust = rawTrust !== undefined && rawTrust !== null && Number.isFinite(Number(rawTrust))
+        ? Math.round(Number(rawTrust))
+        : null;
+
+    const stamina = Number.isFinite(Number(survivor.stamina)) ? clamp(Math.round(Number(survivor.stamina)), 0, 100) : null;
+    const metrics = [];
+    const stages = [];
+    if (isLead) {
+        if (stamina !== null) {
+            metrics.push({ label: '体力', percent: stamina, display: String(stamina), colorKey: 'slot-2', sourceUid: 'igs-survival' });
+        }
+    } else {
+        if (favor !== null) {
+            const negative = favor < 0;
+            metrics.push({
+                label: '好感',
+                percent: clamp(Math.abs(favor), 0, 100),
+                display: String(favor),
+                colorKey: negative ? 'cold' : 'like',
+                sourceUid: 'igs-survival',
+            });
+            stages.push({ label: '关系阶段', value: stageOf(favor).name });
+        }
+        if (trust !== null) {
+            metrics.push({
+                label: '信任',
+                percent: clamp(Math.max(0, trust), 0, 100),
+                display: String(trust),
+                colorKey: 'trust',
+                sourceUid: 'igs-survival',
+            });
+        }
+        if (stamina !== null) {
+            metrics.push({ label: '体力', percent: stamina, display: String(stamina), colorKey: 'slot-2', sourceUid: 'igs-survival' });
+        }
+    }
+
+    const appearance = getSurvivorDisplayAppearance(survivor);
+    const bio = String(survivor.bio || survivor.profileSummary || '').trim();
+
+    return {
+        id,
+        isLead,
+        name,
+        role,
+        status: statusLabel,
+        appearance,
+        bio,
+        favor,
+        trust,
+        abilities,
+        attributes,
+        sheet,
+        metrics,
+        stages,
+    };
+}
+
 // 10. 只读关联数据库叙事表（按 survivorId + 姓名匹配），严格区分 read-error 与 no-data
 async function joinSurvivorNarrativeTable(survivorsState, readTableFn) {
     if (typeof readTableFn !== 'function') {
@@ -108465,11 +108705,347 @@ __igsDefine(exports, "assignPersonalQuest", () => assignPersonalQuest);
 __igsDefine(exports, "evaluatePersonalQuests", () => evaluatePersonalQuests);
 __igsDefine(exports, "buildAllyBondPassive", () => buildAllyBondPassive);
 __igsDefine(exports, "buildSurvivorSkillCharacter", () => buildSurvivorSkillCharacter);
+__igsDefine(exports, "buildSurvivorRelationshipProfile", () => buildSurvivorRelationshipProfile);
 __igsDefine(exports, "joinSurvivorNarrativeTable", () => joinSurvivorNarrativeTable);
 __igsDefine(exports, "deriveCompanionRecipeFromText", () => deriveCompanionRecipeFromText);
 __igsDefine(exports, "applyBodyCompanionTags", () => applyBodyCompanionTags);
 __igsDefine(exports, "SURVIVOR_STATUSES", () => SURVIVOR_STATUSES);
 __igsDefine(exports, "BOND_MILESTONES", () => BOND_MILESTONES);
+});
+__igsRegister("src/survival/protagonist-profile.js", function(module, exports, require) {
+// 主角自动建档纯函数引擎（单源事实：供 replay.js 与 protagonist-creator.js 共用）
+// 严禁导入 visual / host / core；输出确定性、可序列化，零副作用。
+
+const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
+
+function clampInt(val, min, max, fallback) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function cleanText(val, maxLen = 120) {
+    return String(val ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function cloneSpecialty(spec) {
+    return {
+        id: String(spec.id || '').trim(),
+        name: String(spec.name || '').trim(),
+        category: String(spec.category || 'survival').trim(),
+        desc: String(spec.desc || '').trim(),
+        tags: Array.isArray(spec.tags) ? spec.tags.map((t) => String(t || '').trim()).filter(Boolean) : [],
+        bonusLabel: String(spec.bonusLabel || '').trim(),
+    };
+}
+const PROTAGONIST_OCCUPATION_PROFILES = Object.freeze({
+    退役工兵: Object.freeze({
+        occupation: '退役工兵',
+        abilities: Object.freeze({ str: 14, dex: 11, con: 14, int: 12, wis: 11, cha: 10 }),
+        starterResources: Object.freeze({ scrap: 4 }),
+        specialties: Object.freeze([
+            Object.freeze({
+                id: 'spec_field_repair',
+                name: '工程抢修',
+                category: 'engineering',
+                desc: '熟悉工事搭建与机械检修，显著提升设施建造与应急抢修效率。',
+                tags: Object.freeze(['build', 'repair', 'engineering']),
+                bonusLabel: '设施建造/抢修 +20%',
+            }),
+            Object.freeze({
+                id: 'spec_fortification',
+                name: '掩体构筑',
+                category: 'defense',
+                desc: '精通防线加固与路障布置，值守据点防线时更稳固可靠。',
+                tags: Object.freeze(['defense', 'wall', 'combat']),
+                bonusLabel: '防线构筑 +15%',
+            }),
+            Object.freeze({
+                id: 'spec_scrap_salvage',
+                name: '拆解回收',
+                category: 'scavenge',
+                desc: '擅长拆解旧世机械与钢架，外出搜刮废铁与金属构件收获更丰。',
+                tags: Object.freeze(['scavenge', 'scrap', 'salvage']),
+                bonusLabel: '废铁拆解 +20%',
+            }),
+        ]),
+        skills: Object.freeze(['掩体构筑', '机械抢修', '近战突围', '爆破拆解']),
+        traits: Object.freeze(['沉稳老兵', '铁手巧匠']),
+        profileSummary: '前工程兵骨干，筋骨硬朗且精通筑防与机械抢修，是据点基建与突围的中流砥柱。',
+    }),
+    战地医护: Object.freeze({
+        occupation: '战地医护',
+        abilities: Object.freeze({ str: 10, dex: 11, con: 11, int: 14, wis: 14, cha: 12 }),
+        starterResources: Object.freeze({ medicine: 2 }),
+        specialties: Object.freeze([
+            Object.freeze({
+                id: 'spec_combat_triage',
+                name: '战地急救',
+                category: 'medical',
+                desc: '精通创伤清创与战时止血，大幅提高急救回血与医疗设施产出。',
+                tags: Object.freeze(['medical', 'heal', 'triage']),
+                bonusLabel: '急救回血/医疗产出 +25%',
+            }),
+            Object.freeze({
+                id: 'spec_field_chemistry',
+                name: '药剂调配',
+                category: 'craft',
+                desc: '善于利用草药与消毒原料配制应急敷料，提高医疗物资转化率。',
+                tags: Object.freeze(['medicine', 'craft', 'chemistry']),
+                bonusLabel: '药品调制效率 +20%',
+            }),
+            Object.freeze({
+                id: 'spec_wasteland_empathy',
+                name: '废土交涉',
+                category: 'social',
+                desc: '医者仁心易获流浪者信任，招募说服与安抚营地人心更具优势。',
+                tags: Object.freeze(['social', 'recruit', 'cha']),
+                bonusLabel: '魅力/口才招募检定 +2',
+            }),
+        ]),
+        skills: Object.freeze(['战地清创', '应急配药', '危情安抚', '伤情研判']),
+        traits: Object.freeze(['冷静诊手', '仁心医者']),
+        profileSummary: '经验丰富的战地医护，擅长急救清创与药剂调配，能稳住伤员与营地士气。',
+    }),
+    荒原斥候: Object.freeze({
+        occupation: '荒原斥候',
+        abilities: Object.freeze({ str: 11, dex: 14, con: 11, int: 11, wis: 13, cha: 12 }),
+        starterResources: Object.freeze({ food: 4 }),
+        specialties: Object.freeze([
+            Object.freeze({
+                id: 'spec_wasteland_recon',
+                name: '荒原侦察',
+                category: 'exploration',
+                desc: '熟悉废墟暗巷与求救信号追踪，外出探索更容易发现幸存者与新区域线索。',
+                tags: Object.freeze(['exploration', 'recon', 'survivor']),
+                bonusLabel: '探索遇人/线索发现 +20%',
+            }),
+            Object.freeze({
+                id: 'spec_stealth_scavenge',
+                name: '潜行摸哨',
+                category: 'stealth',
+                desc: '惯于规避危险游荡群，遭遇伏击时突围与避险检定显著占优。',
+                tags: Object.freeze(['stealth', 'breakout', 'dex']),
+                bonusLabel: '突围/避险检定 +2',
+            }),
+            Object.freeze({
+                id: 'spec_wasteland_negotiation',
+                name: '废土交涉',
+                category: 'social',
+                desc: '常与荒原散客与行商打交道，擅长以暗号与情报打动陌生幸存者。',
+                tags: Object.freeze(['social', 'recruit', 'cha']),
+                bonusLabel: '魅力/口才招募检定 +2',
+            }),
+        ]),
+        skills: Object.freeze(['迹线追踪', '潜行避险', '远距侦察', '荒原联络']),
+        traits: Object.freeze(['敏锐直觉', '独行老手']),
+        profileSummary: '久经废土的荒原斥候，步履敏捷且眼界独到，擅长寻址开图、遇人联络与险境脱身。',
+    }),
+    拾荒木工: Object.freeze({
+        occupation: '拾荒木工',
+        abilities: Object.freeze({ str: 13, dex: 11, con: 13, int: 11, wis: 13, cha: 11 }),
+        starterResources: Object.freeze({ wood: 6 }),
+        specialties: Object.freeze([
+            Object.freeze({
+                id: 'spec_timber_craft',
+                name: '木作搭建',
+                category: 'construction',
+                desc: '精通梁木榫卯与废料加固，营地木料设施搭建与扩建效率更高。',
+                tags: Object.freeze(['build', 'wood', 'construction']),
+                bonusLabel: '木料设施效率 +20%',
+            }),
+            Object.freeze({
+                id: 'spec_resource_eye',
+                name: '慧眼拾荒',
+                category: 'scavenge',
+                desc: '一眼能辨出可拆门框与完好建材，外出搜刮木材与废料更加稳当。',
+                tags: Object.freeze(['scavenge', 'wood', 'scrap']),
+                bonusLabel: '建材搜刮产出 +15%',
+            }),
+            Object.freeze({
+                id: 'spec_camp_handyman',
+                name: '营地百工',
+                category: 'maintenance',
+                desc: '擅长日常修补屋棚与农具，降低据点设施磨损并提升维护效率。',
+                tags: Object.freeze(['repair', 'maintenance', 'camp']),
+                bonusLabel: '日常维护修补 +15%',
+            }),
+        ]),
+        skills: Object.freeze(['木构搭建', '废料翻新', '结构加固', '工具锻修']),
+        traits: Object.freeze(['巧手木匠', '节俭持家']),
+        profileSummary: '手艺扎实的拾荒木工，善于化废为宝与快速搭棚立灶，是白手起家建营的能手。',
+    }),
+});
+const DEFAULT_PROTAGONIST_PROFILE = Object.freeze({
+    occupation: '废土幸存者',
+    abilities: Object.freeze({ str: 11, dex: 11, con: 11, int: 11, wis: 12, cha: 11 }),
+    starterResources: Object.freeze({}),
+    specialties: Object.freeze([
+        Object.freeze({
+            id: 'spec_wasteland_grit',
+            name: '废土求生',
+            category: 'survival',
+            desc: '在灰烬荒原摸爬滚打练就的应变本能，兼顾外出搜刮与营地统筹。',
+            tags: Object.freeze(['survival', 'scavenge']),
+            bonusLabel: '通用生存检定 +1',
+        }),
+        Object.freeze({
+            id: 'spec_wasteland_negotiation',
+            name: '废土交涉',
+            category: 'social',
+            desc: '懂得如何在资源匮乏的废土中与陌生幸存者建立基本互信。',
+            tags: Object.freeze(['social', 'recruit', 'cha']),
+            bonusLabel: '魅力/口才招募检定 +2',
+        }),
+    ]),
+    skills: Object.freeze(['废土求生', '应急搜刮', '营火统筹']),
+    traits: Object.freeze(['顽强求生', '沉着应变']),
+    profileSummary: '在灰烬废土中摸索前行的幸存者，具备稳健的求生应变与据点统筹能力。',
+});
+const STARTER_OCCUPATION_IDS = Object.freeze(Object.keys(PROTAGONIST_OCCUPATION_PROFILES));
+
+const OCCUPATION_ALIASES = Object.freeze({
+    工兵: '退役工兵',
+    engineer: '退役工兵',
+    医护: '战地医护',
+    医生: '战地医护',
+    medic: '战地医护',
+    斥候: '荒原斥候',
+    侦察兵: '荒原斥候',
+    scout: '荒原斥候',
+    木工: '拾荒木工',
+    carpenter: '拾荒木工',
+});
+function getOccupationProfileTemplate(occupation = '') {
+    const raw = cleanText(occupation, 48);
+    const direct = PROTAGONIST_OCCUPATION_PROFILES[raw];
+    if (direct) return direct;
+    const lower = raw.toLowerCase();
+    const aliasKey = OCCUPATION_ALIASES[raw] || OCCUPATION_ALIASES[lower];
+    if (aliasKey && PROTAGONIST_OCCUPATION_PROFILES[aliasKey]) {
+        return PROTAGONIST_OCCUPATION_PROFILES[aliasKey];
+    }
+    for (const key of STARTER_OCCUPATION_IDS) {
+        if (raw && (raw.includes(key) || key.includes(raw))) {
+            return PROTAGONIST_OCCUPATION_PROFILES[key];
+        }
+    }
+    return DEFAULT_PROTAGONIST_PROFILE;
+}
+
+/**
+ * 纯函数为主角自动建档：补齐六维 abilities、2~3 项玩法擅长项 specialties、skills、traits 与 profileSummary。
+ * 若 rawProtagonist 已带有自定义属性微调，会兼容保留。
+ * @param {object} rawProtagonist
+ */
+function buildProtagonistProfile(rawProtagonist = {}) {
+    const raw = (rawProtagonist && typeof rawProtagonist === 'object') ? rawProtagonist : {};
+    const name = cleanText(raw.name || '营长', 40) || '营长';
+    const rawOcc = cleanText(raw.occupation || raw.roleTitle || '', 48);
+    const tpl = getOccupationProfileTemplate(rawOcc);
+    const occupation = rawOcc || tpl.occupation;
+
+    const abilities = {};
+    for (const k of ABILITY_KEYS) {
+        const baseVal = Number(tpl.abilities[k]) || 11;
+        const customVal = raw.abilities && Object.prototype.hasOwnProperty.call(raw.abilities, k)
+            ? Number(raw.abilities[k])
+            : NaN;
+        abilities[k] = Number.isFinite(customVal) ? clampInt(customVal, 6, 20, baseVal) : baseVal;
+    }
+
+    let specialties = [];
+    if (Array.isArray(raw.specialties) && raw.specialties.length > 0) {
+        const seen = new Set();
+        for (const item of raw.specialties) {
+            if (!item || typeof item !== 'object' || !item.id || !item.name) continue;
+            if (seen.has(item.id)) continue;
+            seen.add(item.id);
+            specialties.push(cloneSpecialty(item));
+            if (specialties.length >= 3) break;
+        }
+    }
+    if (specialties.length < 2) {
+        const seen = new Set(specialties.map((s) => s.id));
+        for (const item of tpl.specialties) {
+            if (seen.has(item.id)) continue;
+            seen.add(item.id);
+            specialties.push(cloneSpecialty(item));
+            if (specialties.length >= 3) break;
+        }
+    }
+
+    const rawSkills = Array.isArray(raw.skills) ? raw.skills : [];
+    const skills = [];
+    const seenSkills = new Set();
+    for (const s of [...rawSkills, ...tpl.skills]) {
+        const clean = cleanText(s, 24);
+        if (!clean || seenSkills.has(clean)) continue;
+        seenSkills.add(clean);
+        skills.push(clean);
+        if (skills.length >= 4) break;
+    }
+
+    const customTraitText = cleanText(raw.trait || '', 40);
+    const rawTraits = Array.isArray(raw.traits) ? raw.traits : [];
+    const traits = [];
+    const seenTraits = new Set();
+    const traitSources = rawTraits.length > 0
+        ? [...rawTraits, ...tpl.traits]
+        : (customTraitText ? [customTraitText, ...tpl.traits] : [...tpl.traits]);
+    for (const t of traitSources) {
+        const clean = cleanText(t, 32);
+        if (!clean || seenTraits.has(clean)) continue;
+        seenTraits.add(clean);
+        traits.push(clean);
+        if (traits.length >= 2) break;
+    }
+
+    const profileSummary = cleanText(raw.profileSummary || '', 180) || tpl.profileSummary;
+    const starterResources = { ...(tpl.starterResources || {}) };
+
+    const normalized = {
+        ...raw,
+        name,
+        occupation,
+        roleTitle: occupation,
+        trait: customTraitText || traits[0] || '',
+        bio: cleanText(raw.bio || '', 240),
+        appearance: cleanText(raw.appearance || '', 240),
+        abilities,
+        specialties,
+        skills,
+        traits,
+        profileSummary,
+        starterResources,
+        autoProfiled: true,
+    };
+    if (raw.recipe && typeof raw.recipe === 'object') {
+        normalized.recipe = structuredClone(raw.recipe);
+    }
+    return normalized;
+}
+function hasProtagonistSpecialty(survivorOrState, idOrTag) {
+    const target = String(idOrTag || '').trim().toLowerCase();
+    if (!target) return false;
+    const lead = survivorOrState?.survivors?.byId?.lead
+        || survivorOrState?.protagonist
+        || survivorOrState
+        || null;
+    const list = Array.isArray(lead?.specialties) ? lead.specialties : [];
+    return list.some((sp) => (
+        String(sp?.id || '').toLowerCase() === target
+        || String(sp?.category || '').toLowerCase() === target
+        || (Array.isArray(sp?.tags) && sp.tags.some((t) => String(t || '').toLowerCase() === target))
+    ));
+}
+
+__igsDefine(exports, "getOccupationProfileTemplate", () => getOccupationProfileTemplate);
+__igsDefine(exports, "buildProtagonistProfile", () => buildProtagonistProfile);
+__igsDefine(exports, "hasProtagonistSpecialty", () => hasProtagonistSpecialty);
+__igsDefine(exports, "PROTAGONIST_OCCUPATION_PROFILES", () => PROTAGONIST_OCCUPATION_PROFILES);
+__igsDefine(exports, "DEFAULT_PROTAGONIST_PROFILE", () => DEFAULT_PROTAGONIST_PROFILE);
+__igsDefine(exports, "STARTER_OCCUPATION_IDS", () => STARTER_OCCUPATION_IDS);
 });
 __igsRegister("src/survival/sprite/kits.js", function(module, exports, require) {
 // 内置立绘套件定义（计划第 14 节 / v3 多脸型与女性身材胸型多层缝合套件）：
@@ -119239,341 +119815,6 @@ __igsDefine(exports, "EXTERNAL_EXPEDITION_ZONE_ID", () => EXTERNAL_EXPEDITION_ZO
 __igsDefine(exports, "ZONE_BIOME_PRESETS", () => ZONE_BIOME_PRESETS);
 __igsDefine(exports, "BUILTIN_ZONE_CATALOG", () => BUILTIN_ZONE_CATALOG);
 __igsDefine(exports, "ZONE_SPECIALIZATION_RULES", () => ZONE_SPECIALIZATION_RULES);
-});
-__igsRegister("src/survival/protagonist-profile.js", function(module, exports, require) {
-// 主角自动建档纯函数引擎（单源事实：供 replay.js 与 protagonist-creator.js 共用）
-// 严禁导入 visual / host / core；输出确定性、可序列化，零副作用。
-
-const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
-
-function clampInt(val, min, max, fallback) {
-    const n = Number(val);
-    if (!Number.isFinite(n)) return fallback;
-    return Math.max(min, Math.min(max, Math.round(n)));
-}
-
-function cleanText(val, maxLen = 120) {
-    return String(val ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
-}
-
-function cloneSpecialty(spec) {
-    return {
-        id: String(spec.id || '').trim(),
-        name: String(spec.name || '').trim(),
-        category: String(spec.category || 'survival').trim(),
-        desc: String(spec.desc || '').trim(),
-        tags: Array.isArray(spec.tags) ? spec.tags.map((t) => String(t || '').trim()).filter(Boolean) : [],
-        bonusLabel: String(spec.bonusLabel || '').trim(),
-    };
-}
-const PROTAGONIST_OCCUPATION_PROFILES = Object.freeze({
-    退役工兵: Object.freeze({
-        occupation: '退役工兵',
-        abilities: Object.freeze({ str: 14, dex: 11, con: 14, int: 12, wis: 11, cha: 10 }),
-        starterResources: Object.freeze({ scrap: 4 }),
-        specialties: Object.freeze([
-            Object.freeze({
-                id: 'spec_field_repair',
-                name: '工程抢修',
-                category: 'engineering',
-                desc: '熟悉工事搭建与机械检修，显著提升设施建造与应急抢修效率。',
-                tags: Object.freeze(['build', 'repair', 'engineering']),
-                bonusLabel: '设施建造/抢修 +20%',
-            }),
-            Object.freeze({
-                id: 'spec_fortification',
-                name: '掩体构筑',
-                category: 'defense',
-                desc: '精通防线加固与路障布置，值守据点防线时更稳固可靠。',
-                tags: Object.freeze(['defense', 'wall', 'combat']),
-                bonusLabel: '防线构筑 +15%',
-            }),
-            Object.freeze({
-                id: 'spec_scrap_salvage',
-                name: '拆解回收',
-                category: 'scavenge',
-                desc: '擅长拆解旧世机械与钢架，外出搜刮废铁与金属构件收获更丰。',
-                tags: Object.freeze(['scavenge', 'scrap', 'salvage']),
-                bonusLabel: '废铁拆解 +20%',
-            }),
-        ]),
-        skills: Object.freeze(['掩体构筑', '机械抢修', '近战突围', '爆破拆解']),
-        traits: Object.freeze(['沉稳老兵', '铁手巧匠']),
-        profileSummary: '前工程兵骨干，筋骨硬朗且精通筑防与机械抢修，是据点基建与突围的中流砥柱。',
-    }),
-    战地医护: Object.freeze({
-        occupation: '战地医护',
-        abilities: Object.freeze({ str: 10, dex: 11, con: 11, int: 14, wis: 14, cha: 12 }),
-        starterResources: Object.freeze({ medicine: 2 }),
-        specialties: Object.freeze([
-            Object.freeze({
-                id: 'spec_combat_triage',
-                name: '战地急救',
-                category: 'medical',
-                desc: '精通创伤清创与战时止血，大幅提高急救回血与医疗设施产出。',
-                tags: Object.freeze(['medical', 'heal', 'triage']),
-                bonusLabel: '急救回血/医疗产出 +25%',
-            }),
-            Object.freeze({
-                id: 'spec_field_chemistry',
-                name: '药剂调配',
-                category: 'craft',
-                desc: '善于利用草药与消毒原料配制应急敷料，提高医疗物资转化率。',
-                tags: Object.freeze(['medicine', 'craft', 'chemistry']),
-                bonusLabel: '药品调制效率 +20%',
-            }),
-            Object.freeze({
-                id: 'spec_wasteland_empathy',
-                name: '废土交涉',
-                category: 'social',
-                desc: '医者仁心易获流浪者信任，招募说服与安抚营地人心更具优势。',
-                tags: Object.freeze(['social', 'recruit', 'cha']),
-                bonusLabel: '魅力/口才招募检定 +2',
-            }),
-        ]),
-        skills: Object.freeze(['战地清创', '应急配药', '危情安抚', '伤情研判']),
-        traits: Object.freeze(['冷静诊手', '仁心医者']),
-        profileSummary: '经验丰富的战地医护，擅长急救清创与药剂调配，能稳住伤员与营地士气。',
-    }),
-    荒原斥候: Object.freeze({
-        occupation: '荒原斥候',
-        abilities: Object.freeze({ str: 11, dex: 14, con: 11, int: 11, wis: 13, cha: 12 }),
-        starterResources: Object.freeze({ food: 4 }),
-        specialties: Object.freeze([
-            Object.freeze({
-                id: 'spec_wasteland_recon',
-                name: '荒原侦察',
-                category: 'exploration',
-                desc: '熟悉废墟暗巷与求救信号追踪，外出探索更容易发现幸存者与新区域线索。',
-                tags: Object.freeze(['exploration', 'recon', 'survivor']),
-                bonusLabel: '探索遇人/线索发现 +20%',
-            }),
-            Object.freeze({
-                id: 'spec_stealth_scavenge',
-                name: '潜行摸哨',
-                category: 'stealth',
-                desc: '惯于规避危险游荡群，遭遇伏击时突围与避险检定显著占优。',
-                tags: Object.freeze(['stealth', 'breakout', 'dex']),
-                bonusLabel: '突围/避险检定 +2',
-            }),
-            Object.freeze({
-                id: 'spec_wasteland_negotiation',
-                name: '废土交涉',
-                category: 'social',
-                desc: '常与荒原散客与行商打交道，擅长以暗号与情报打动陌生幸存者。',
-                tags: Object.freeze(['social', 'recruit', 'cha']),
-                bonusLabel: '魅力/口才招募检定 +2',
-            }),
-        ]),
-        skills: Object.freeze(['迹线追踪', '潜行避险', '远距侦察', '荒原联络']),
-        traits: Object.freeze(['敏锐直觉', '独行老手']),
-        profileSummary: '久经废土的荒原斥候，步履敏捷且眼界独到，擅长寻址开图、遇人联络与险境脱身。',
-    }),
-    拾荒木工: Object.freeze({
-        occupation: '拾荒木工',
-        abilities: Object.freeze({ str: 13, dex: 11, con: 13, int: 11, wis: 13, cha: 11 }),
-        starterResources: Object.freeze({ wood: 6 }),
-        specialties: Object.freeze([
-            Object.freeze({
-                id: 'spec_timber_craft',
-                name: '木作搭建',
-                category: 'construction',
-                desc: '精通梁木榫卯与废料加固，营地木料设施搭建与扩建效率更高。',
-                tags: Object.freeze(['build', 'wood', 'construction']),
-                bonusLabel: '木料设施效率 +20%',
-            }),
-            Object.freeze({
-                id: 'spec_resource_eye',
-                name: '慧眼拾荒',
-                category: 'scavenge',
-                desc: '一眼能辨出可拆门框与完好建材，外出搜刮木材与废料更加稳当。',
-                tags: Object.freeze(['scavenge', 'wood', 'scrap']),
-                bonusLabel: '建材搜刮产出 +15%',
-            }),
-            Object.freeze({
-                id: 'spec_camp_handyman',
-                name: '营地百工',
-                category: 'maintenance',
-                desc: '擅长日常修补屋棚与农具，降低据点设施磨损并提升维护效率。',
-                tags: Object.freeze(['repair', 'maintenance', 'camp']),
-                bonusLabel: '日常维护修补 +15%',
-            }),
-        ]),
-        skills: Object.freeze(['木构搭建', '废料翻新', '结构加固', '工具锻修']),
-        traits: Object.freeze(['巧手木匠', '节俭持家']),
-        profileSummary: '手艺扎实的拾荒木工，善于化废为宝与快速搭棚立灶，是白手起家建营的能手。',
-    }),
-});
-const DEFAULT_PROTAGONIST_PROFILE = Object.freeze({
-    occupation: '废土幸存者',
-    abilities: Object.freeze({ str: 11, dex: 11, con: 11, int: 11, wis: 12, cha: 11 }),
-    starterResources: Object.freeze({}),
-    specialties: Object.freeze([
-        Object.freeze({
-            id: 'spec_wasteland_grit',
-            name: '废土求生',
-            category: 'survival',
-            desc: '在灰烬荒原摸爬滚打练就的应变本能，兼顾外出搜刮与营地统筹。',
-            tags: Object.freeze(['survival', 'scavenge']),
-            bonusLabel: '通用生存检定 +1',
-        }),
-        Object.freeze({
-            id: 'spec_wasteland_negotiation',
-            name: '废土交涉',
-            category: 'social',
-            desc: '懂得如何在资源匮乏的废土中与陌生幸存者建立基本互信。',
-            tags: Object.freeze(['social', 'recruit', 'cha']),
-            bonusLabel: '魅力/口才招募检定 +2',
-        }),
-    ]),
-    skills: Object.freeze(['废土求生', '应急搜刮', '营火统筹']),
-    traits: Object.freeze(['顽强求生', '沉着应变']),
-    profileSummary: '在灰烬废土中摸索前行的幸存者，具备稳健的求生应变与据点统筹能力。',
-});
-const STARTER_OCCUPATION_IDS = Object.freeze(Object.keys(PROTAGONIST_OCCUPATION_PROFILES));
-
-const OCCUPATION_ALIASES = Object.freeze({
-    工兵: '退役工兵',
-    engineer: '退役工兵',
-    医护: '战地医护',
-    医生: '战地医护',
-    medic: '战地医护',
-    斥候: '荒原斥候',
-    侦察兵: '荒原斥候',
-    scout: '荒原斥候',
-    木工: '拾荒木工',
-    carpenter: '拾荒木工',
-});
-function getOccupationProfileTemplate(occupation = '') {
-    const raw = cleanText(occupation, 48);
-    const direct = PROTAGONIST_OCCUPATION_PROFILES[raw];
-    if (direct) return direct;
-    const lower = raw.toLowerCase();
-    const aliasKey = OCCUPATION_ALIASES[raw] || OCCUPATION_ALIASES[lower];
-    if (aliasKey && PROTAGONIST_OCCUPATION_PROFILES[aliasKey]) {
-        return PROTAGONIST_OCCUPATION_PROFILES[aliasKey];
-    }
-    for (const key of STARTER_OCCUPATION_IDS) {
-        if (raw && (raw.includes(key) || key.includes(raw))) {
-            return PROTAGONIST_OCCUPATION_PROFILES[key];
-        }
-    }
-    return DEFAULT_PROTAGONIST_PROFILE;
-}
-
-/**
- * 纯函数为主角自动建档：补齐六维 abilities、2~3 项玩法擅长项 specialties、skills、traits 与 profileSummary。
- * 若 rawProtagonist 已带有自定义属性微调，会兼容保留。
- * @param {object} rawProtagonist
- */
-function buildProtagonistProfile(rawProtagonist = {}) {
-    const raw = (rawProtagonist && typeof rawProtagonist === 'object') ? rawProtagonist : {};
-    const name = cleanText(raw.name || '营长', 40) || '营长';
-    const rawOcc = cleanText(raw.occupation || raw.roleTitle || '', 48);
-    const tpl = getOccupationProfileTemplate(rawOcc);
-    const occupation = rawOcc || tpl.occupation;
-
-    const abilities = {};
-    for (const k of ABILITY_KEYS) {
-        const baseVal = Number(tpl.abilities[k]) || 11;
-        const customVal = raw.abilities && Object.prototype.hasOwnProperty.call(raw.abilities, k)
-            ? Number(raw.abilities[k])
-            : NaN;
-        abilities[k] = Number.isFinite(customVal) ? clampInt(customVal, 6, 20, baseVal) : baseVal;
-    }
-
-    let specialties = [];
-    if (Array.isArray(raw.specialties) && raw.specialties.length > 0) {
-        const seen = new Set();
-        for (const item of raw.specialties) {
-            if (!item || typeof item !== 'object' || !item.id || !item.name) continue;
-            if (seen.has(item.id)) continue;
-            seen.add(item.id);
-            specialties.push(cloneSpecialty(item));
-            if (specialties.length >= 3) break;
-        }
-    }
-    if (specialties.length < 2) {
-        const seen = new Set(specialties.map((s) => s.id));
-        for (const item of tpl.specialties) {
-            if (seen.has(item.id)) continue;
-            seen.add(item.id);
-            specialties.push(cloneSpecialty(item));
-            if (specialties.length >= 3) break;
-        }
-    }
-
-    const rawSkills = Array.isArray(raw.skills) ? raw.skills : [];
-    const skills = [];
-    const seenSkills = new Set();
-    for (const s of [...rawSkills, ...tpl.skills]) {
-        const clean = cleanText(s, 24);
-        if (!clean || seenSkills.has(clean)) continue;
-        seenSkills.add(clean);
-        skills.push(clean);
-        if (skills.length >= 4) break;
-    }
-
-    const customTraitText = cleanText(raw.trait || '', 40);
-    const rawTraits = Array.isArray(raw.traits) ? raw.traits : [];
-    const traits = [];
-    const seenTraits = new Set();
-    const traitSources = rawTraits.length > 0
-        ? [...rawTraits, ...tpl.traits]
-        : (customTraitText ? [customTraitText, ...tpl.traits] : [...tpl.traits]);
-    for (const t of traitSources) {
-        const clean = cleanText(t, 32);
-        if (!clean || seenTraits.has(clean)) continue;
-        seenTraits.add(clean);
-        traits.push(clean);
-        if (traits.length >= 2) break;
-    }
-
-    const profileSummary = cleanText(raw.profileSummary || '', 180) || tpl.profileSummary;
-    const starterResources = { ...(tpl.starterResources || {}) };
-
-    const normalized = {
-        ...raw,
-        name,
-        occupation,
-        roleTitle: occupation,
-        trait: customTraitText || traits[0] || '',
-        bio: cleanText(raw.bio || '', 240),
-        appearance: cleanText(raw.appearance || '', 240),
-        abilities,
-        specialties,
-        skills,
-        traits,
-        profileSummary,
-        starterResources,
-        autoProfiled: true,
-    };
-    if (raw.recipe && typeof raw.recipe === 'object') {
-        normalized.recipe = structuredClone(raw.recipe);
-    }
-    return normalized;
-}
-function hasProtagonistSpecialty(survivorOrState, idOrTag) {
-    const target = String(idOrTag || '').trim().toLowerCase();
-    if (!target) return false;
-    const lead = survivorOrState?.survivors?.byId?.lead
-        || survivorOrState?.protagonist
-        || survivorOrState
-        || null;
-    const list = Array.isArray(lead?.specialties) ? lead.specialties : [];
-    return list.some((sp) => (
-        String(sp?.id || '').toLowerCase() === target
-        || String(sp?.category || '').toLowerCase() === target
-        || (Array.isArray(sp?.tags) && sp.tags.some((t) => String(t || '').toLowerCase() === target))
-    ));
-}
-
-__igsDefine(exports, "getOccupationProfileTemplate", () => getOccupationProfileTemplate);
-__igsDefine(exports, "buildProtagonistProfile", () => buildProtagonistProfile);
-__igsDefine(exports, "hasProtagonistSpecialty", () => hasProtagonistSpecialty);
-__igsDefine(exports, "PROTAGONIST_OCCUPATION_PROFILES", () => PROTAGONIST_OCCUPATION_PROFILES);
-__igsDefine(exports, "DEFAULT_PROTAGONIST_PROFILE", () => DEFAULT_PROTAGONIST_PROFILE);
-__igsDefine(exports, "STARTER_OCCUPATION_IDS", () => STARTER_OCCUPATION_IDS);
 });
 __igsRegister("src/survival/camp-events.js", function(module, exports, require) {
 // 营地每日概率特殊事件纯函数引擎（地图特殊气泡 + 零等待多选决策卡 / IGS 亲赴剧情 + 忽略变动后果）：
@@ -202481,11 +202722,18 @@ function createIgsReaderHost(options = {}) {
         const stCtx = getSillyTavernContext(options.global || globalThis);
         const userName = String(stCtx?.name1 || '').trim();
         const userChar = String(sceneAssets.userCharacter || '').trim();
-        const isHeroTarget = isUserName(raw, userName) || (Boolean(userChar) && raw === userChar);
-        const lead = options.getSurvivalCast?.(sceneAssets).lead;
-        if (lead && (isHeroTarget || raw === lead.name)) {
-            return concreteReaderAssetUrl(options.survivalSpriteResolve(lead.name, '平和', { survivor: lead }).url, 'high');
+        const lead = options.getSurvivalCast?.(sceneAssets)?.lead || null;
+        if (lead) {
+            const leadName = String(lead.name || '').trim();
+            if (raw === leadName || raw === '主角' || raw === 'lead' || raw === '我' || raw === '你') {
+                return concreteReaderAssetUrl(options.survivalSpriteResolve(leadName, '平和', { survivor: lead }).url, 'high');
+            }
+            // 生存模式已有自建主角时，严禁把主角立绘张冠李戴给不存在的酒馆 userName。
+            if (userName && userName !== leadName && raw === userName) return '';
         }
+        const isHeroTarget = lead
+            ? false
+            : (isUserName(raw, userName) || (Boolean(userChar) && raw === userChar));
         const seedNames = isHeroTarget
             ? [...new Set([userChar, raw, userName, '主角'].filter(Boolean))]
             : [raw];
@@ -202506,6 +202754,12 @@ function createIgsReaderHost(options = {}) {
             const canonical = canonicalName(sceneAssets, seed);
             const url = lookup(canonical) || (canonical !== seed ? lookup(seed) : '');
             if (url) return url;
+        }
+        if (typeof options.survivalSpriteResolve === 'function') {
+            try {
+                const hit = options.survivalSpriteResolve(raw, '平和', {});
+                if (hit && hit.url) return concreteReaderAssetUrl(hit.url, 'high');
+            } catch (_) { /* ignore */ }
         }
         return '';
     }
@@ -206344,9 +206598,11 @@ ${row.key}`;
             const protagonistLookup = tavernLookup && typeof options.statsProtagonistLookup === 'function' ? options.statsProtagonistLookup() : null;
             const statsLookup = protagonistLookup ? (name) => protagonistLookup(name) || tavernLookup(name) : tavernLookup;
             const heroBlock = tavernLookup && typeof options.statsProtagonistBlock === 'function' ? options.statsProtagonistBlock() : null;
-            const userName = String((getSillyTavernContext(options.global || globalThis) || {}).name1 || '');
-            // 「设为User立绘」的角色名常与酒馆用户名不同，也按主角处理。
-            const userCharacter = String(sceneAssets.userCharacter || '').trim();
+            const stUserName = String((getSillyTavernContext(options.global || globalThis) || {}).name1 || '');
+            const survivalLeadName = String(options.getSurvivalCast?.(sceneAssets)?.lead?.name || '').trim();
+            const userName = survivalLeadName || stUserName;
+            // 「设为User立绘」或生存版自建主角按主角处理，不叠加好感。
+            const userCharacter = survivalLeadName || String(sceneAssets.userCharacter || '').trim();
             const asHero = Boolean(userCharacter) && (speaker === userCharacter || hud.character === userCharacter);
             const heroSpeaker = asHero ? PROTAGONIST : speaker;
             const composed = withConcreteAvatar(dropUserFavor(composeStatsHud(hud, { lookup: statsLookup, heroLookup: protagonistLookup, heroBlock, speaker: heroSpeaker }), heroSpeaker, userName));
@@ -207315,6 +207571,8 @@ ${row.key}`;
             setTheme: (settingsTheme) => saveBridgePatch({ settingsTheme, survivalThemeExplicit: true }),
             defaultTheme: options.defaultRecordTheme || '',
             getSurvivalPeople: typeof options.getSurvivalPeople === 'function' ? () => options.getSurvivalPeople() : null,
+            resolveSurvivalFallbackProfile: typeof options.resolveSurvivalFallbackProfile === 'function' ? (person) => options.resolveSurvivalFallbackProfile(person) : null,
+            readHeroBio: typeof options.readHeroBio === 'function' ? (name) => options.readHeroBio(name) : null,
             // 数值系统接管已登记角色的人物数值；未接管时返回 null，人际关系页照旧读表格。
             statsLookup: () => (typeof options.statsLookup === 'function' ? options.statsLookup() : null),
             statsProtagonistLookup: () => (typeof options.statsProtagonistLookup === 'function' ? options.statsProtagonistLookup() : null),
@@ -264344,20 +264602,38 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
             return Array.isArray(list) ? list.filter(p => p && String(p.name || '').trim()) : [];
         } catch (_) { return []; }
     };
-    const isHeroPerson = name => {
+    const isGhostTavernUser = (name, survivalPeople = readSurvivalPeople()) => {
         const clean = String(name || '').trim();
-        const survivalLead = readSurvivalPeople().find(p => p.isLead);
-        if (survivalLead && clean === String(survivalLead.name || '').trim()) return true;
+        if (!clean) return false;
+        const survivalLead = survivalPeople.find(p => p.isLead);
+        if (!survivalLead) return false;
+        const leadName = String(survivalLead.name || '').trim();
+        const stUserName = String(getSillyTavernContext(global || globalThis)?.name1 || '').trim();
+        if (!leadName || !stUserName || stUserName === leadName || clean !== stUserName) return false;
+        return !survivalPeople.some(p => !p.isLead && String(p.name || '').trim() === stUserName);
+    };
+    const isHeroPerson = (name, survivalPeople = readSurvivalPeople()) => {
+        const clean = String(name || '').trim();
+        if (!clean) return false;
+        const survivalLead = survivalPeople.find(p => p.isLead);
+        if (survivalLead) {
+            const leadName = String(survivalLead.name || '').trim();
+            return clean === leadName || clean === 'lead' || isUserName(clean, '');
+        }
         const userName = getSillyTavernContext(global || globalThis)?.name1;
         const userCharacter = String(((settings?._sceneAssets || settings?.sceneAssets) || {}).userCharacter || '').trim();
         return (Boolean(userCharacter) && clean === userCharacter) || isUserName(clean, userName);
     };
-    const readHeroBio = name => {
+    const readHeroBio = (name, survivalPeople = readSurvivalPeople()) => {
         if (typeof options.readHeroBio === 'function') {
             try {
                 const custom = String(options.readHeroBio(name) || '').trim();
                 if (custom) return custom;
             } catch (_) { /* */ }
+        }
+        const survivalLead = survivalPeople.find(p => p.isLead);
+        if (survivalLead) {
+            return String(survivalLead.bio || survivalLead.appearance || '').trim();
         }
         const stCtx = getSillyTavernContext(global || globalThis);
         const persona = String(stCtx?.powerUserSettings?.persona_description || '').trim();
@@ -264598,8 +264874,11 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         }
         const read = () => {
             const readResult = client.readTables();
+            const survivalSnapshot = readSurvivalPeople();
             const next = category === 'relationships' ? buildRelationshipModel(readResult)
-                : category === 'favor' ? buildFavorOverviewModel(readResult, resolveStatusHudPicks(settings?.statusHud, readResult), { skipName: (name) => isUserName(name, getSillyTavernContext()?.name1) })
+                : category === 'favor' ? buildFavorOverviewModel(readResult, resolveStatusHudPicks(settings?.statusHud, readResult), {
+                    skipName: (name) => isHeroPerson(name, survivalSnapshot) || isGhostTavernUser(name, survivalSnapshot),
+                })
                     : buildRecordModel(readResult, category);
             if (next.status === 'read-error') throw new Error(next.reason);
             return { model: next, readResult };
@@ -264644,6 +264923,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
             };
             // 重要角色表为空、缺表或未收录主角/数值系统已登记角色/生存营地成员时，将其并入人际关系页。
             const survivalPeople = readSurvivalPeople();
+            const survivalByName = new Map(survivalPeople.map(sp => [String(sp.name || '').trim(), sp]));
             const survivalLead = survivalPeople.find(p => p.isLead) || null;
             const stUserName = String(getSillyTavernContext(global || globalThis)?.name1 || '').trim();
             const heroDisplayName = (survivalLead && String(survivalLead.name || '').trim()) || userCharacter || stUserName || '主角';
@@ -264653,13 +264933,40 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
             if (hasHeroData || livePeople.length || survivalPeople.length) {
                 const tables = Array.isArray(next.tables) ? next.tables.slice() : [];
                 let people = Array.isArray(next.people) ? next.people.slice() : [];
-                // 生存模式主角名与酒馆默认人设名不同时，滤除仅含占位简介的默认人设幽灵条目，避免与主角重复出现。
-                if (survivalLead && stUserName && stUserName !== heroDisplayName) {
-                    people = people.filter(person => {
-                        const pName = String(person?.name || '').trim();
-                        if (pName !== stUserName) return true;
-                        return !person.synthetic && !/这里是用户人设/.test(String(person.description || ''));
-                    });
+                let edges = Array.isArray(next.edges) ? next.edges.slice() : [];
+                // 生存模式已有自建主角时：彻底移除不存在的酒馆默认 user 幽灵条目及相关连线；
+                // 同时把表格里残留的「主角」/「lead」占位条目归并到正牌主角名下，避免重复主角。
+                if (survivalLead) {
+                    const ghostFilter = (name) => isGhostTavernUser(name, survivalPeople);
+                    if (stUserName && stUserName !== heroDisplayName) {
+                        people = people.filter(person => !ghostFilter(person?.name));
+                        edges = edges.filter(edge => !ghostFilter(edge?.from) && !ghostFilter(edge?.to));
+                    }
+                    const isPlaceholderHero = (name) => {
+                        const clean = String(name || '').trim();
+                        return Boolean(clean) && clean !== heroDisplayName && (clean === 'lead' || isUserName(clean, ''));
+                    };
+                    if (people.some(person => isPlaceholderHero(person?.name))) {
+                        const renamed = [];
+                        for (const person of people) {
+                            if (isPlaceholderHero(person?.name)) {
+                                if (!renamed.some(item => item.uid === person.uid && String(item.name || '').trim() === heroDisplayName)
+                                    && !people.some(item => item.uid === person.uid && String(item.name || '').trim() === heroDisplayName)) {
+                                    renamed.push({ ...person, name: heroDisplayName });
+                                }
+                            } else {
+                                renamed.push(person);
+                            }
+                        }
+                        people = renamed;
+                        edges = edges
+                            .map(edge => ({
+                                ...edge,
+                                from: isPlaceholderHero(edge?.from) ? heroDisplayName : edge.from,
+                                to: isPlaceholderHero(edge?.to) ? heroDisplayName : edge.to,
+                            }))
+                            .filter(edge => edge.from && edge.to && edge.from !== edge.to);
+                    }
                 }
                 if (!tables.length) {
                     tables.push({ uid: 'igs-stats', name: survivalPeople.length ? '营地名册' : '数值档案', columns: [], rows: [], diagnostics: [] });
@@ -264675,6 +264982,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                         const existing = people.find(person => person.uid === uid && String(person.name || '').trim() === spName);
                         const spProfile = [];
                         if (sp.appearance) spProfile.push({ key: 'appearance', label: '外貌', value: sp.appearance });
+                        if (sp.bio && sp.bio !== sp.appearance) spProfile.push({ key: 'past', label: '过往经历', value: sp.bio });
                         const spCells = [];
                         if (sp.role) spCells.push({ label: '身份', value: sp.role });
                         if (sp.status) spCells.push({ label: '状态', value: sp.status });
@@ -264682,7 +264990,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                         if (!sp.isLead && sp.trust != null) spCells.push({ label: '信任', value: String(sp.trust) });
                         if (existing) {
                             if (!existing.role && sp.role) existing.role = sp.role;
-                            if (!existing.description && sp.appearance) existing.description = sp.appearance;
+                            if (!existing.description && (sp.appearance || sp.bio)) existing.description = sp.appearance || sp.bio;
                             if ((!existing.profile || !existing.profile.length) && spProfile.length) {
                                 existing.profile = spProfile;
                                 existing.hasProfile = true;
@@ -264699,7 +265007,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                             rowIndex: -1,
                             name: spName,
                             role: sp.role || (sp.isLead ? '主角' : '幸存者'),
-                            description: sp.appearance || '',
+                            description: sp.appearance || sp.bio || '',
                             relatedText: '',
                             hasProfile: spProfile.length > 0,
                             profile: spProfile,
@@ -264709,7 +265017,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                             statsOnly: false,
                         });
                     }
-                    if (hasHeroData && !people.some(person => person.uid === uid && isHeroPerson(person.name))) {
+                    if (hasHeroData && !people.some(person => person.uid === uid && isHeroPerson(person.name, survivalPeople))) {
                         people.push({
                             id: `${uid}:stats-hero:${heroDisplayName}`,
                             uid,
@@ -264729,8 +265037,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                     }
                     for (const npc of livePeople) {
                         const npcName = String(npc?.name || '').trim();
-                        if (!npcName || isHeroPerson(npcName)) continue;
-                        if (survivalLead && stUserName && stUserName !== heroDisplayName && npcName === stUserName) continue;
+                        if (!npcName || isHeroPerson(npcName, survivalPeople) || isGhostTavernUser(npcName, survivalPeople)) continue;
                         if (people.some(person => person.uid === uid && String(person.name || '').trim() === npcName)) continue;
                         people.push({
                             id: `${uid}:stats-npc:${npcName}`,
@@ -264750,22 +265057,84 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                         });
                     }
                 }
+                // 生存模式确保正牌主角始终位于列表首位（左侧关系图默认中心），不被配角或旧行挤掉。
+                if (survivalLead) {
+                    people.sort((a, b) => {
+                        if (a.uid !== b.uid) return 0;
+                        const aLead = String(a?.name || '').trim() === heroDisplayName ? 1 : 0;
+                        const bLead = String(b?.name || '').trim() === heroDisplayName ? 1 : 0;
+                        return bLead - aLead;
+                    });
+                }
                 model = {
                     ...next,
                     tables,
                     people,
+                    edges,
                     status: people.length && (next.status === 'empty' || next.status === 'no-tables') ? 'ready' : next.status,
                 };
             }
             metricsOf = (name) => {
+                const cleanName = String(name || '').trim();
                 const userName = getSillyTavernContext(global || globalThis)?.name1;
-                const picked = Boolean(userCharacter) && String(name || '').trim() === userCharacter;
-                if (!picked && !isUserName(name, userName)) return others(name);
-                const own = resolveHeroMetrics(name);
-                if (own && ((own.metrics && own.metrics.length) || (own.attributes && own.attributes.length) || own.sheet || own.bio)) return own;
-                let fromTable = null;
-                try { fromTable = tableLookup ? tableLookup(name) : null; } catch (_) { fromTable = null; }
-                return { ...dropUserFavor({ metrics: (fromTable && fromTable.metrics) || [] }, picked ? '主角' : name, userName), stages: [] };
+                if (isHeroPerson(cleanName, survivalPeople)) {
+                    const own = resolveHeroMetrics(cleanName);
+                    const hasOwn = Boolean(own && ((own.metrics && own.metrics.length) || (own.attributes && own.attributes.length) || own.sheet || own.bio));
+                    if (survivalLead) {
+                        const base = hasOwn ? own : { metrics: [], stages: [] };
+                        const mergedAttributes = (Array.isArray(base.attributes) && base.attributes.length === 6)
+                            ? base.attributes
+                            : (Array.isArray(survivalLead.attributes) && survivalLead.attributes.length === 6 ? survivalLead.attributes : undefined);
+                        const ownStrong = Array.isArray(base.sheet?.strong) ? base.sheet.strong.filter(Boolean) : [];
+                        const leadStrong = Array.isArray(survivalLead.sheet?.strong) ? survivalLead.sheet.strong.filter(Boolean) : [];
+                        const mergedSheet = ownStrong.length
+                            ? base.sheet
+                            : (leadStrong.length ? survivalLead.sheet : base.sheet);
+                        const mergedMetrics = (Array.isArray(base.metrics) && base.metrics.length)
+                            ? base.metrics
+                            : (Array.isArray(survivalLead.metrics) ? survivalLead.metrics : []);
+                        const mergedBio = String(base.bio || survivalLead.bio || '').trim();
+                        return {
+                            ...base,
+                            metrics: mergedMetrics,
+                            stages: Array.isArray(base.stages) ? base.stages : [],
+                            ...(mergedSheet ? { sheet: mergedSheet } : {}),
+                            ...(mergedAttributes ? { attributes: mergedAttributes } : {}),
+                            ...(mergedBio ? { bio: mergedBio } : {}),
+                        };
+                    }
+                    if (hasOwn) return own;
+                    let fromTable = null;
+                    try { fromTable = tableLookup ? tableLookup(cleanName) : null; } catch (_) { fromTable = null; }
+                    const picked = Boolean(userCharacter) && cleanName === userCharacter;
+                    return { ...dropUserFavor({ metrics: (fromTable && fromTable.metrics) || [] }, picked ? '主角' : cleanName, userName), stages: [] };
+                }
+                const base = others(cleanName) || { metrics: [], stages: [] };
+                let sp = survivalByName.get(cleanName) || null;
+                if (!sp && survivalLead && typeof options.resolveSurvivalFallbackProfile === 'function') {
+                    const personEntry = (model?.people || []).find(p => String(p?.name || '').trim() === cleanName) || { name: cleanName };
+                    try { sp = options.resolveSurvivalFallbackProfile(personEntry) || null; } catch (_) { sp = null; }
+                }
+                if (!sp) return base;
+                const mergedAttributes = (Array.isArray(base.attributes) && base.attributes.length === 6)
+                    ? base.attributes
+                    : (Array.isArray(sp.attributes) && sp.attributes.length === 6 ? sp.attributes : undefined);
+                const mergedSheet = (base.sheet && !base.sheet.missing)
+                    ? base.sheet
+                    : (sp.sheet || base.sheet);
+                const mergedMetrics = (Array.isArray(base.metrics) && base.metrics.length)
+                    ? base.metrics
+                    : (Array.isArray(sp.metrics) ? sp.metrics : []);
+                const mergedStages = (Array.isArray(base.stages) && base.stages.length)
+                    ? base.stages
+                    : (Array.isArray(sp.stages) ? sp.stages : []);
+                return {
+                    ...base,
+                    metrics: mergedMetrics,
+                    stages: mergedStages,
+                    ...(mergedSheet ? { sheet: mergedSheet } : {}),
+                    ...(mergedAttributes ? { attributes: mergedAttributes } : {}),
+                };
             };
             if (!relationshipPeople().some(person => person.id === relationshipPersonId)) relationshipPersonId = relationshipPeople()[0]?.id || '';
             selectedId = '';
@@ -269274,6 +269643,8 @@ function createStatsRuntime({
     traitCodexStore = null,
     // 来源过滤配置读取函数：用于判断当前最新楼层是否存在可见的 IGS 格式标签。
     sourceFilter = () => undefined,
+    // 可选单点权威主角名覆写（如生存版自建主角名）；未传时沿用宿主 ctx().name1。
+    getUserName = null,
 } = {}) {
     const store = createChatStatsStore(getContext);
     let ledger = null;
@@ -269435,7 +269806,15 @@ function createStatsRuntime({
         return v > 0 ? v : null;
     };
     const heroPrefs = () => (ledger && currentStatsState(ledger).protagonist.prefs) || null;
-    const userName = () => String((ctx() && ctx().name1) || '');
+    const userName = () => {
+        if (typeof getUserName === 'function') {
+            try {
+                const custom = String(getUserName() || '').trim();
+                if (custom) return custom;
+            } catch (error) { /* ignore */ }
+        }
+        return String((ctx() && ctx().name1) || '');
+    };
     // 共享净流水不含 bars.money，与旧钱包份额相加一次；不受战斗界面开关影响。
     const combatPoints = () => {
         const s = life();
