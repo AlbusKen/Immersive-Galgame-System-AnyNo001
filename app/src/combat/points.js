@@ -57,3 +57,69 @@ export function sellPrice(rarity, seed, { junk = false } = {}) {
     const price = Math.max(1, base - spread + (hash32(`igs-sell:${seed ?? ''}`) % (spread * 2 + 1)));
     return junk === true ? Math.max(1, weakShare(price)) : price;
 }
+
+// 默认费用表（原版非生存 IGS 基准，只读引用，绝不改动上述基准常量）。
+export const DEFAULT_POINTS_PRICING = Object.freeze({
+    reroll: REROLL_COST,
+    rebuild: REBUILD_COST,
+    respec: RESPEC_COST,
+    ascend: ASCEND_TIERS,
+    traitDraw: TRAIT_DRAW_COST,
+    cardDraw: CARD_DRAW_COST,
+    purgeBase: PURGE_BASE_COST,
+    purgeStep: PURGE_STEP_COST,
+    purgeMax: PURGE_MAX_COST,
+});
+
+// 生存版独立战斗积分经济权威表（2A）：产出提档 + 构筑合理降价 + 单卡分解积分，不改动原版 IGS 基准。
+export const SURVIVAL_POINTS_ECONOMY = Object.freeze({
+    battlePointsRange: Object.freeze({
+        normal: Object.freeze([28, 38]),
+        elite: Object.freeze([48, 65]),
+        boss: Object.freeze([80, 105]),
+    }),
+    cardDismantlePoints: Object.freeze({
+        common: 15,
+        uncommon: 28,
+        rare: 45,
+        epic: 75,
+        mythic: 120,
+    }),
+    pricing: Object.freeze({
+        reroll: 15,
+        rebuild: 100,
+        respec: 80,
+        ascend: Object.freeze({
+            2: Object.freeze({ cost: 150, level: 5, rarity: 'rare' }),
+            3: Object.freeze({ cost: 300, level: 10, rarity: 'epic' }),
+        }),
+        traitDraw: 60,
+        cardDraw: 80,
+        purgeBase: 40,
+        purgeStep: 30,
+        purgeMax: 220,
+    }),
+});
+
+export function resolvePointsPricing(pricing = null) {
+    if (!pricing || typeof pricing !== 'object') return DEFAULT_POINTS_PRICING;
+    const ascend = pricing.ascend && typeof pricing.ascend === 'object' ? pricing.ascend : ASCEND_TIERS;
+    return {
+        reroll: Number.isFinite(Number(pricing.reroll)) && Number(pricing.reroll) >= 0 ? Number(pricing.reroll) : REROLL_COST,
+        rebuild: Number.isFinite(Number(pricing.rebuild)) && Number(pricing.rebuild) >= 0 ? Number(pricing.rebuild) : REBUILD_COST,
+        respec: Number.isFinite(Number(pricing.respec)) && Number(pricing.respec) >= 0 ? Number(pricing.respec) : RESPEC_COST,
+        ascend,
+        traitDraw: Number.isFinite(Number(pricing.traitDraw)) && Number(pricing.traitDraw) >= 0 ? Number(pricing.traitDraw) : TRAIT_DRAW_COST,
+        cardDraw: Number.isFinite(Number(pricing.cardDraw)) && Number(pricing.cardDraw) >= 0 ? Number(pricing.cardDraw) : CARD_DRAW_COST,
+        purgeBase: Number.isFinite(Number(pricing.purgeBase)) && Number(pricing.purgeBase) >= 0 ? Number(pricing.purgeBase) : PURGE_BASE_COST,
+        purgeStep: Number.isFinite(Number(pricing.purgeStep)) && Number(pricing.purgeStep) >= 0 ? Number(pricing.purgeStep) : PURGE_STEP_COST,
+        purgeMax: Number.isFinite(Number(pricing.purgeMax)) && Number(pricing.purgeMax) >= 0 ? Number(pricing.purgeMax) : PURGE_MAX_COST,
+    };
+}
+
+export function purgeCostFor(used, version = PURGE_COST_VERSION, pricing = null) {
+    if (!pricing) return purgeCost(used, version);
+    const p = resolvePointsPricing(pricing);
+    const cost = p.purgeBase + p.purgeStep * Math.max(0, Number(used) || 0);
+    return version === 0 ? cost : Math.min(p.purgeMax, cost);
+}

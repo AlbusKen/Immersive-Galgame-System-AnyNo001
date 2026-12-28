@@ -685,6 +685,28 @@ function traitSourceHtml(f) {
     }).filter(Boolean);
     return lines.length ? `<p class="igs-combat-state">${lines.join('　')}</p>` : '';
 }
+function survivalVictorySummaryHtml(f) {
+    const s = f?.survivalSummary;
+    if (!s || typeof s !== 'object') return '';
+    const chips = [];
+    if (Number(s.exp) > 0) chips.push(`<span class="igs-combat-chip">经验 +${esc(s.exp)}</span>`);
+    const pb = s.pointsBreakdown;
+    if (pb && Number(pb.total) > 0) {
+        const parts = [`基础 ${pb.base}`];
+        for (const b of Array.isArray(pb.bonuses) ? pb.bonuses : []) {
+            if (Number(b.amount) > 0) parts.push(`${b.label} +${b.amount}`);
+        }
+        const detail = parts.length > 1 ? `（${parts.join(' · ')}）` : '';
+        chips.push(`<span class="igs-combat-chip" data-survival-points="1">战斗积分 +${esc(pb.total)}${esc(detail)}</span>`);
+    }
+    const spoilItems = Array.isArray(s.spoils?.items) ? s.spoils.items : [];
+    if (spoilItems.length) {
+        const text = spoilItems.map((it) => `${it.label} +${it.amount}`).join(' · ');
+        chips.push(`<span class="igs-combat-chip" data-survival-spoils="1">废土缴获：${esc(text)}</span>`);
+    }
+    if (!chips.length) return '';
+    return `<div class="igs-combat-row igs-combat-survival-summary" data-survival-victory-summary="1"><span class="igs-combat-label">本场收益</span>${chips.join('')}</div>`;
+}
 // 结算的战利品区：读取中 / 读取失败只出状态行；读到后出牌，选定后才出重新抽取（积分不足置灰，不能重抽时不出按钮）。没有 offer（status none）时不出。
 function lootHtml(v) {
     const f = v.flip;
@@ -699,18 +721,23 @@ function lootHtml(v) {
     const r = f.reroll;
     const reroll = f.done && r && (r.available || r.reason === 'combat-points-insufficient')
         ? btn('reroll', r.cost > 0 ? `重抽·${r.cost}积分` : '重抽·免费', { disabled: pending || !r.available, full: r.cost > 0 ? `重新抽取（消耗${r.cost}积分）` : '重新抽取（免费）' }) : '';
-    const count = f.done ? rewardCardChoices(f.cards.find((c) => c.chosen)?.slot).length : 0;
+    const chosenSlot = f.done ? f.cards.find((c) => c.chosen)?.slot : null;
+    const count = chosenSlot ? rewardCardChoices(chosenSlot).length : 0;
     const single = count === 1;
     const singlePending = single && f.card === undefined;
-    const accept = singlePending ? btn('pick-card', '接受', { id: '0', primary: f.needCard === true, disabled: pending }) : '';
-    const skipLabel = single ? '放弃' : (f.card === 'skip' ? '已跳过' : '跳过');
+    const dismantlePoints = single && Number(chosenSlot?.dismantlePoints) > 0 ? Math.floor(Number(chosenSlot.dismantlePoints)) : 0;
+    const acceptLabel = dismantlePoints > 0 ? '收进卡组' : '接受';
+    const accept = singlePending ? btn('pick-card', acceptLabel, { id: '0', primary: f.needCard === true, disabled: pending }) : '';
+    const skipLabel = single
+        ? (dismantlePoints > 0 ? `分解 +${dismantlePoints} 积分` : '放弃')
+        : (f.card === 'skip' ? '已跳过' : '跳过');
     const skip = count && (!single || singlePending) ? btn('pick-card', skipLabel, { id: 'skip', disabled: pending }) : '';
     const tools = `${accept}${skip}${reroll}${purgeButton(f, pending)}${upgradeButton(f, pending)}`;
     const choices = lootChoicesHtml(f, pending, singlePending ? tools : '');
     const flipRuleHint = !f.done
         ? `<span class="igs-combat-loot-rule">${f.flips > 1 ? `（翻开 ${f.flips} 张后选 1 张获得）` : '（翻开即获得）'}</span>`
         : '';
-    return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}><div class="igs-combat-loot-cap">战利品${flipRuleHint}</div>`
+    return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}>${survivalVictorySummaryHtml(f)}<div class="igs-combat-loot-cap">战利品${flipRuleHint}</div>`
         + `<div class="igs-combat-loot-row" style="--n:${f.cards.length}">${f.cards.map((c) => lootCardHtml(c, f, fresh, struck, pending)).join('')}</div>`
         + `${traitSourceHtml(f)}${choices}${!singlePending && tools ? `<div class="igs-combat-loot-tools">${tools}</div>` : ''}</section>`;
 }

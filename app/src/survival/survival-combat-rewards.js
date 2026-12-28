@@ -1,7 +1,6 @@
-// 生存版零层战后翻牌奖励与每 5 胜删卡/升级规划器（纯函数，零物理写楼、零 LLM 等待）：
-// 复用 IGS 原生 rewards.js / flip.js / ledger.js / fixed-cards / relics，将离线确定的 3~4 槽翻牌奖励、
-// 卡牌三选一、遗物/装备/刻印与每满 5 场普通胜利的删卡（purge）+ 免费升级（card-upgrade）
-// 完整接入生存模式并通过零层 combatLedger（combat-panel table-append op）落盘持久化。
+// 生存版零层战后单层明牌翻牌奖励、分解积分、废土基础物资缴获与每 5 胜删卡/升级规划器（纯函数，零物理写楼、零 LLM 等待）：
+// 复用 IGS 原生 rewards.js / flip.js / ledger.js / fixed-cards / relics，采用 1A 单层明牌翻牌（每卡牌槽直出 1 张明牌，
+// 支持「收进卡组」或「分解 +X 积分」）、2A 生存积分提档与战术表现加分、胜利必得废土基础物资，以及每满 5 胜删卡/免费升级。
 
 import { planRewardSlots } from '../combat/rewards.js';
 import { planRewardMarks, settleRewardOffer } from '../combat/reward-cards.js';
@@ -10,9 +9,10 @@ import { resolveRelic, relicText } from '../combat/relics/draw.js';
 import { upgradedCardFace } from '../combat/card-upgrade.js';
 import { purgeChance, SURVIVAL_COMBAT_TAG_HASH, upgradableRows, upgradeChance } from '../combat/ledger.js';
 import { INSCRIPTION_LABELS } from '../combat/mechanics/inscription.js';
-import { battlePoints, PURGE_COST_VERSION, REROLL_COST } from '../combat/points.js';
+import { PURGE_COST_VERSION, SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { hash32 } from '../combat/random.js';
 import { reportIdFor } from '../combat/report.js';
+import { ARMORY_FORGE_RECIPES, mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } from './camp-arsenal.js';
 
 const PURGE_KEYWORD_KEYS = Object.freeze(['unplayable', 'innate', 'retain', 'ethereal', 'sly', 'replay', 'radiance', 'temp', 'onDiscard']);
 
@@ -35,11 +35,90 @@ const WASTELAND_GEAR_CATALOG = Object.freeze({
 });
 
 const WASTELAND_ITEM_CATALOG = Object.freeze([
-    { id: 'surv_it_medshot', name: '速效急救针', count: 1, effects: [{ op: 'heal', amount: 18, target: 'ally' }], description: '战地高浓度止血强心剂，立刻恢复 18 点生命。' },
-    { id: 'surv_it_grenade', name: '废土破片雷', count: 1, effects: [{ op: 'damage', amount: 14, target: 'all-enemies' }, { op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' }], description: '土法装填铁钉的手雷，对全体敌人造成伤害并施加易伤。' },
-    { id: 'surv_it_smoke', name: '掩护烟雾罐', count: 1, effects: [{ op: 'block', amount: 12, target: 'self' }, { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' }], description: '拉环瞬间释放浓烟，获得高额格挡并削弱全体敌人。' },
-    { id: 'surv_it_adren', name: '提神肾上腺素', count: 1, effects: [{ op: 'energy', amount: 2 }, { op: 'draw', amount: 2 }], description: '立刻回复 2 点能量并抽 2 张牌，绝境翻盘利器。' },
+    { id: 'surv_it_medshot', name: UNIFIED_TACTICAL_ITEM_DEFS.surv_it_medshot.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.surv_it_medshot.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.surv_it_medshot.description },
+    { id: 'craft_frag_grenade', name: UNIFIED_TACTICAL_ITEM_DEFS.craft_frag_grenade.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_frag_grenade.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.craft_frag_grenade.description },
+    { id: 'craft_smoke_bomb', name: UNIFIED_TACTICAL_ITEM_DEFS.craft_smoke_bomb.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_smoke_bomb.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.craft_smoke_bomb.description },
+    { id: 'craft_stim_shot', name: UNIFIED_TACTICAL_ITEM_DEFS.craft_stim_shot.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_stim_shot.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.craft_stim_shot.description },
+    { id: 'craft_caltrops', name: UNIFIED_TACTICAL_ITEM_DEFS.craft_caltrops.name, count: 1, effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_caltrops.effects, description: UNIFIED_TACTICAL_ITEM_DEFS.craft_caltrops.description },
 ]);
+
+const SPOIL_RESOURCE_LABELS = Object.freeze({
+    scrap: '废铁',
+    food: '口粮',
+    water: '净水',
+    medicine: '药品',
+    component: '精密零件',
+    alloy: '精炼钢材',
+    fuel: '燃料',
+});
+
+export function cardDismantlePointsFor(rarity) {
+    return SURVIVAL_POINTS_ECONOMY.cardDismantlePoints[String(rarity || 'common')] ?? SURVIVAL_POINTS_ECONOMY.cardDismantlePoints.common;
+}
+
+// 2A 生存版战后战斗积分提档与战术表现加分明细（无伤 +25% / 速胜 +15% / 强敌或高危 +20%）。
+export function computeSurvivalBattlePoints({
+    tier = 'normal',
+    combatId = '',
+    hpLost = 0,
+    turns = null,
+    highDanger = false,
+} = {}) {
+    const cleanTier = SURVIVAL_POINTS_ECONOMY.battlePointsRange[tier] ? tier : 'normal';
+    const [min, max] = SURVIVAL_POINTS_ECONOMY.battlePointsRange[cleanTier];
+    const base = min + (hash32(`igs-surv-win:${combatId ?? ''}`) % (max - min + 1));
+    const bonuses = [];
+    if (Number(hpLost) === 0) {
+        bonuses.push({ id: 'flawless', label: '无伤完胜', pct: 25, amount: Math.round(base * 0.25) });
+    }
+    if (Number.isFinite(Number(turns)) && Number(turns) > 0 && Number(turns) <= 3) {
+        bonuses.push({ id: 'fast', label: '速胜突击', pct: 15, amount: Math.round(base * 0.15) });
+    }
+    if (cleanTier === 'elite' || cleanTier === 'boss' || highDanger === true) {
+        bonuses.push({
+            id: 'tough',
+            label: cleanTier === 'boss' ? '首领强敌' : (cleanTier === 'elite' ? '精英强敌' : '高危区作战'),
+            pct: 20,
+            amount: Math.round(base * 0.2),
+        });
+    }
+    const total = base + bonuses.reduce((sum, item) => sum + item.amount, 0);
+    return { tier: cleanTier, base, bonuses, total };
+}
+
+// 1A 战斗胜利必得废土基础物资缴获（按敌人档位与战斗 ID 确定性生成）。
+export function computeSurvivalVictorySpoils({ tier = 'normal', combatId = '' } = {}) {
+    const cleanTier = SURVIVAL_POINTS_ECONOMY.battlePointsRange[tier] ? tier : 'normal';
+    const h = hash32(`igs-surv-spoils:${cleanTier}:${combatId ?? ''}`);
+    const resources = {};
+    if (cleanTier === 'boss') {
+        resources.scrap = 5 + (h % 3);
+        resources.food = 3 + ((h >>> 3) % 2);
+        resources.water = 3 + ((h >>> 5) % 2);
+        resources.medicine = 2;
+        resources.component = 2;
+        resources.alloy = 2 + ((h >>> 7) % 2);
+        resources.fuel = 2;
+    } else if (cleanTier === 'elite') {
+        resources.scrap = 3 + (h % 3);
+        resources.food = 2 + ((h >>> 3) % 2);
+        resources.water = 2 + ((h >>> 5) % 2);
+        resources.medicine = 1 + ((h >>> 7) % 2);
+        resources.component = 1 + ((h >>> 9) % 2);
+    } else {
+        resources.scrap = 2 + (h % 3);
+        resources.food = 2 + ((h >>> 3) % 2);
+        resources.water = 2 + ((h >>> 5) % 2);
+    }
+    const items = Object.entries(resources)
+        .filter(([, amt]) => Number(amt) > 0)
+        .map(([resource, amount]) => ({
+            resource,
+            label: SPOIL_RESOURCE_LABELS[resource] || resource,
+            amount,
+        }));
+    return { tier: cleanTier, resources, items };
+}
 
 const WASTELAND_KEEPSAKES = Object.freeze([
     { name: '锈蚀铜怀表', origin: '从敌军首领衣袋里翻出的停摆怀表，或许能卖给行商换些积分。' },
@@ -58,43 +137,37 @@ function cloneCardForSlot(card) {
     return JSON.parse(JSON.stringify(card));
 }
 
+// 1A 单层明牌卡牌槽：每槽仅直出 1 张确定明牌（彻底取消二层 3 选 1 展开），附带可分解积分 dismantlePoints。
 function materializeCardSlot(slot, seed, heroView) {
     const archetype = slot.archetype || heroView?.classProfile?.archetype || 'warrior';
     const classPool = fixedClassPool(archetype);
     const generalPool = FIXED_GENERAL_CARDS;
     const allPool = [...classPool, ...generalPool];
-    const choices = [];
-    const usedIds = new Set();
+    const lootRarities = new Set(['common', 'uncommon', 'rare']);
 
+    let primary = null;
     for (const id of Array.isArray(slot.fixedIds) ? slot.fixedIds : []) {
         const c = fixedCard(id);
-        if (c && !usedIds.has(c.id)) {
-            choices.push(cloneCardForSlot(c));
-            usedIds.add(c.id);
+        if (c && lootRarities.has(c.rarity)) {
+            primary = cloneCardForSlot(c);
+            break;
         }
     }
 
-    const wantCount = Math.max(3, choices.length || 3);
-    const lootRarities = new Set(['common', 'uncommon', 'rare']);
-    const rarityFirst = allPool.filter((c) => !usedIds.has(c.id) && c.rarity === slot.rarity && lootRarities.has(c.rarity));
-    const fallbackPool = allPool.filter((c) => !usedIds.has(c.id) && lootRarities.has(c.rarity));
-    const candidates = [...rarityFirst, ...fallbackPool];
-
-    let step = 0;
-    while (choices.length < wantCount && candidates.length > 0 && step < 40) {
-        const idx = hash32(`${seed}|card-fill|${slot.index}|${step}`) % candidates.length;
-        const picked = candidates.splice(idx, 1)[0];
-        if (picked && !usedIds.has(picked.id)) {
-            choices.push(cloneCardForSlot(picked));
-            usedIds.add(picked.id);
+    if (!primary) {
+        const rarityFirst = allPool.filter((c) => c.rarity === slot.rarity && lootRarities.has(c.rarity));
+        const fallbackPool = allPool.filter((c) => lootRarities.has(c.rarity));
+        const pool = rarityFirst.length ? rarityFirst : fallbackPool;
+        if (pool.length) {
+            primary = cloneCardForSlot(pool[hash32(`${seed}|card-single|${slot.index}`) % pool.length]);
         }
-        step += 1;
     }
 
-    if (choices.length === 0) return null;
-    const primary = choices[0];
+    if (!primary) return null;
+    const choices = [primary];
     const resolvedRarity = lootRarities.has(primary.rarity) ? primary.rarity : 'common';
     const marks = slot.inscribeCount > 0 ? planRewardMarks(choices, `${seed}|${slot.index}`, slot.inscribeCount) : undefined;
+    const dismantlePoints = cardDismantlePointsFor(resolvedRarity);
     return {
         index: slot.index,
         kind: 'card',
@@ -103,6 +176,7 @@ function materializeCardSlot(slot, seed, heroView) {
         origin: '战后实战感悟与战术手册'.slice(0, 30),
         card: primary,
         choices,
+        dismantlePoints,
         ...(marks ? { marks } : {}),
         ...(slot.upgradeNoDamage === true ? { upgradeNoDamage: true } : {}),
     };
@@ -208,7 +282,7 @@ function materializeSlot(slot, seed, heroView, encounterTitle = '') {
 
 function materializeSlotGroup(plannedSlots, seed, heroView, encounterTitle = '') {
     const list = (Array.isArray(plannedSlots) ? plannedSlots : []).map((slot) => materializeSlot(slot, seed, heroView, encounterTitle));
-    // 生存版保底机制：每组翻牌至少含 1 个卡牌三选一槽位，让玩家每场战斗都有稳定肉鸽构筑正反馈
+    // 生存版保底机制：每组翻牌至少含 1 个单卡明牌槽位，让玩家每场战斗都有稳定肉鸽构筑（收卡或分解换积分）正反馈
     if (list.length > 0 && !list.some((s) => s.kind === 'card')) {
         const replaceIdx = list.findIndex((s) => s.kind === 'keepsake');
         const idx = replaceIdx >= 0 ? replaceIdx : 0;
@@ -268,7 +342,7 @@ export function buildUpgradeCardRows(rows, catalog) {
     });
 }
 
-// 规划一场生存胜利的完整翻牌奖励上下文（含每 5 胜删卡 purge 与免费升级 upgrade）
+// 规划一场生存胜利的完整翻牌奖励上下文（含 1A 单层明牌/废土物资缴获、2A 积分提档加分明细与每 5 胜删卡/升级）
 export function buildSurvivalFlipContext({
     combatId,
     reportId = reportIdFor(String(combatId || '')),
@@ -278,6 +352,8 @@ export function buildSurvivalFlipContext({
     heroView = null,
     heroName = '主角',
     hpLost = 0,
+    turns = null,
+    highDanger = false,
     seedKey = '',
 } = {}) {
     if (!heroView || heroView.kind !== 'deck-character') return null;
@@ -305,11 +381,21 @@ export function buildSurvivalFlipContext({
         ...(planned.traitHeld?.length ? { traitHeld: planned.traitHeld } : {}),
     };
     const offer = settleRewardOffer(offerRaw, hpLost);
-    const winPoints = battlePoints(offer.tier || 'normal', String(combatId)) || 40;
+    const resolvedTier = offer.tier || 'normal';
+    const pointsBreakdown = computeSurvivalBattlePoints({
+        tier: resolvedTier,
+        combatId: String(combatId),
+        hpLost,
+        turns,
+        highDanger,
+    });
+    const winPoints = pointsBreakdown.total;
+    const spoils = computeSurvivalVictorySpoils({ tier: resolvedTier, combatId: String(combatId) });
     const currentPoints = (Number(heroView.points) || 0) + winPoints;
+    const survivalPricing = SURVIVAL_POINTS_ECONOMY.pricing;
 
     // 每满 5 场普通胜利触发一次删卡（purge）与免费升级（upgrade）
-    const pChance = purgeChance(heroView, reportId);
+    const pChance = purgeChance(heroView, reportId, survivalPricing);
     let purge = null;
     if (pChance.reason !== 'combat-purge-not-due' && pChance.reason !== 'combat-purge-kind-mismatch') {
         const short = pChance.available && currentPoints < pChance.cost;
@@ -333,11 +419,21 @@ export function buildSurvivalFlipContext({
         upgrade = base.available ? { ...base, cards: buildUpgradeCardRows(upgradableRows(heroView), heroView.catalog) } : base;
     }
 
+    const victorySummary = {
+        exp: Math.max(10, Number(offer.exp) || 25),
+        pointsBreakdown,
+        spoils,
+    };
+
     return {
         combatId: String(combatId),
         reportId,
         offer,
         winPoints,
+        pointsBreakdown,
+        spoils,
+        victorySummary,
+        rerollCost: survivalPricing.reroll,
         points: currentPoints,
         payer: true,
         characterId: heroView.id,
@@ -350,7 +446,7 @@ export function buildSurvivalFlipContext({
     };
 }
 
-// 将本场生存胜利的经验/胜场、积分、翻牌战利品、满 5 胜删卡与升级编码为标准零层 IGS ledger 条目
+// 将本场生存胜利的经验/胜场、积分（含单卡分解换积分）、翻牌战利品、满 5 胜删卡与升级编码为标准零层 IGS ledger 条目
 export function buildSurvivalCombatLedgerEntries({
     flipContext,
     loot = null,
@@ -393,15 +489,20 @@ export function buildSurvivalCombatLedgerEntries({
         createdAt: now + 1,
     });
 
-    // 3. 战斗胜利积分（可用于翻牌重抽与满 5 胜删卡费用）
-    if (winPoints > 0) {
+    // 3. 战斗胜利积分（含 1A 单卡分解换取的积分，避免拆分成多条冲突或漏记）
+    const isCardDismantled = Boolean(loot?.slot?.kind === 'card' && loot?.pick === 'skip');
+    const dismantleGain = isCardDismantled
+        ? Math.max(0, Math.floor(Number(loot.slot.dismantlePoints) || cardDismantlePointsFor(loot.slot.rarity)))
+        : 0;
+    const totalPointsGain = Math.max(0, (Number(winPoints) || 0) + dismantleGain);
+    if (totalPointsGain > 0) {
         entries.push({
             id: `spts_${safePrefix}`,
             type: 'battle-points',
             character: characterId,
             anchor: mkAnchor(3),
             payload: {
-                amount: winPoints,
+                amount: totalPointsGain,
                 tier: offer.tier || 'normal',
                 combatId: String(combatId),
                 reportId,
@@ -410,10 +511,13 @@ export function buildSurvivalCombatLedgerEntries({
         });
     }
 
-    // 4. 翻牌选中战利品（卡牌三选一 / 装备 / 遗物 / 刻印 / 道具 / 杂物）
+    // 4. 翻牌选中战利品（单卡收进卡组或分解 / 装备 / 遗物 / 刻印 / 统一道具 / 杂物）
     if (loot && loot.slot) {
         const reserved = loot.set === 'reserve';
-        const cost = reserved ? (flipContext.freeReroll ? 0 : REROLL_COST) : 0;
+        const rerollUnitCost = Number.isFinite(Number(flipContext.rerollCost))
+            ? Number(flipContext.rerollCost)
+            : SURVIVAL_POINTS_ECONOMY.pricing.reroll;
+        const cost = reserved ? (flipContext.freeReroll ? 0 : rerollUnitCost) : 0;
         entries.push({
             id: `sloot_${safePrefix}`,
             type: 'loot',
@@ -468,4 +572,102 @@ export function buildSurvivalCombatLedgerEntries({
     }
 
     return entries;
+}
+
+const PROLOGUE_SUPPLY_LABELS = Object.freeze({
+    food: '随身口粮',
+    water: '随身净水',
+    medicine: '随身急救药',
+    scrap: '随身废料',
+    wood: '随身木柴',
+    fuel: '随身燃料',
+});
+
+// 3A 主角随身背包投影（融合零层战斗账本装备/杂物/积分 + 统一战备袋 + 兵工厂永久锻造件 + 序章随身基础补给）
+export function buildSurvivalHeroInventoryView(heroView, preview = null) {
+    if (!heroView || heroView.kind !== 'deck-character') return null;
+    const camp = preview?.camp || null;
+    const slots = heroView.gear?.slots || {};
+    const clonedSlots = {
+        weapon: slots.weapon ? { ...slots.weapon } : null,
+        armor: slots.armor ? { ...slots.armor } : null,
+        accessory: slots.accessory ? { ...slots.accessory } : null,
+        treasure: Array.isArray(slots.treasure) ? slots.treasure.map((g) => (g ? { ...g } : g)) : [],
+    };
+    const bagGear = (heroView.gear?.bag || []).map((g) => ({
+        ...g,
+        count: Number.isSafeInteger(g.count) ? g.count : 1,
+    }));
+
+    // 兵工厂永久锻造军械：只读常驻展示于主角装备背包，不可卸下/不可分解出售
+    const forgedRaw = Array.isArray(camp?.forgedGear) ? camp.forgedGear : [];
+    for (const fg of forgedRaw) {
+        const gid = typeof fg === 'string' ? fg : (fg?.gearId || fg?.id);
+        if (!gid) continue;
+        const recipe = ARMORY_FORGE_RECIPES.find((r) => r.id === gid) || null;
+        const name = (typeof fg === 'object' && fg?.name) || recipe?.name || gid;
+        const desc = recipe?.description || recipe?.shortTag || '兵工厂永久锻造精良军械，开战自动注入专属战技与属性加成。';
+        bagGear.push({
+            gearId: `forged_${gid}`,
+            name,
+            slot: (typeof fg === 'object' && fg?.slot) || recipe?.slot || 'weapon',
+            rarity: 'epic',
+            description: desc,
+            count: 1,
+            forged: true,
+            unsellable: true,
+        });
+    }
+
+    const unifiedItems = mergeUnifiedTacticalBag(camp?.tacticalBag || null, heroView.items || []).map((it) => ({
+        itemId: it.itemId,
+        name: it.name,
+        count: it.count,
+        ledgerCount: it.ledgerCount,
+        campCount: it.campCount,
+        effects: it.effects,
+        description: it.description,
+        sourceLabel: it.campCount > 0 && it.ledgerCount > 0
+            ? `战备袋（营地${it.campCount}+随身${it.ledgerCount}）`
+            : (it.campCount > 0 ? '营地战备袋' : '随身战备袋'),
+    }));
+
+    const soldIds = new Set(Array.isArray(preview?.diplomacy?.soldKeepsakeIds) ? preview.diplomacy.soldKeepsakeIds : []);
+    const collection = (heroView.collection || [])
+        .filter((k) => k && !soldIds.has(k.lootId || k.itemId))
+        .map((k) => ({
+            ...k,
+            itemId: k.itemId || k.lootId || '',
+            lootId: k.lootId || k.itemId || '',
+            count: Number.isSafeInteger(k.count) ? k.count : 1,
+        }));
+
+    // 序章未建营时兼管随身基础补给
+    const others = [];
+    if (camp && camp.established === false && camp.resources && typeof camp.resources === 'object') {
+        for (const [resId, label] of Object.entries(PROLOGUE_SUPPLY_LABELS)) {
+            const qty = Math.floor(Number(camp.resources[resId]) || 0);
+            if (qty > 0) {
+                others.push({
+                    itemId: `prologue_${resId}`,
+                    name: label,
+                    count: qty,
+                    status: '随身补给',
+                    description: '序章阶段随身携带的基础废土生存补给，建营后自动并入营地仓库。',
+                    unsellable: true,
+                });
+            }
+        }
+    }
+
+    return {
+        ok: true,
+        zeroLayer: true,
+        pointsLabel: '战斗积分',
+        gear: { slots: clonedSlots, bag: bagGear },
+        items: unifiedItems,
+        collection,
+        others,
+        points: Number(heroView.points) || 0,
+    };
 }

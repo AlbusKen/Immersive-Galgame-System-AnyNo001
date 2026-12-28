@@ -434,7 +434,7 @@ const OP_SPECS = Object.freeze({
         },
     },
     'combat-report': {
-        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth'],
+        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth', 'spoils'],
         validate(raw) {
             if (!isNonEmptyString(raw.combatId, 128)) return 'combatId';
             if (!isNonEmptyString(raw.reportId, 128)) return 'reportId';
@@ -442,6 +442,7 @@ const OP_SPECS = Object.freeze({
             if (raw.used !== undefined && !Array.isArray(raw.used)) return 'used';
             if (raw.wounds !== undefined && !Array.isArray(raw.wounds) && !isPlainObject(raw.wounds)) return 'wounds';
             if (raw.growth !== undefined && !Array.isArray(raw.growth) && !isPlainObject(raw.growth)) return 'growth';
+            if (raw.spoils !== undefined && !isResourceMap(raw.spoils)) return 'spoils';
             return null;
         },
     },
@@ -810,12 +811,19 @@ const OP_SPECS = Object.freeze({
         },
     },
     'settlement-trade': {
-        allowed: ['v', 'op', 'settlementId', 'action', 'resource', 'quantity', 'payResource', 'weather', 'day'],
+        allowed: ['v', 'op', 'settlementId', 'action', 'resource', 'quantity', 'payResource', 'weather', 'day', 'keepsakeId', 'keepsakeName', 'rarity', 'junk'],
         validate(raw) {
             if (!isNonEmptyString(raw.settlementId, 64)) return 'settlementId';
-            if (!['buy', 'sell', 'barter'].includes(raw.action)) return 'action';
-            if (!isNonEmptyString(raw.resource, 48)) return 'resource';
-            if (!isPosInt(raw.quantity, 1, 999)) return 'quantity';
+            if (!['buy', 'sell', 'barter', 'sell_keepsake'].includes(raw.action)) return 'action';
+            if (raw.action === 'sell_keepsake') {
+                if (!isNonEmptyString(raw.keepsakeId, 120)) return 'keepsakeId';
+                if (raw.keepsakeName !== undefined && !isNonEmptyString(raw.keepsakeName, 48)) return 'keepsakeName';
+                if (raw.rarity !== undefined && !isNonEmptyString(raw.rarity, 24)) return 'rarity';
+                if (raw.junk !== undefined && typeof raw.junk !== 'boolean') return 'junk';
+            } else {
+                if (!isNonEmptyString(raw.resource, 48)) return 'resource';
+                if (!isPosInt(raw.quantity, 1, 999)) return 'quantity';
+            }
             if (raw.payResource !== undefined && !isNonEmptyString(raw.payResource, 48)) return 'payResource';
             if (raw.weather !== undefined && !isNonEmptyString(raw.weather, 32)) return 'weather';
             if (raw.day !== undefined && !isPosInt(raw.day, 1, 9999)) return 'day';

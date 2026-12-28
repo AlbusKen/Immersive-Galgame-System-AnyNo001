@@ -33,7 +33,7 @@ import { generateWithRetry } from '../combat/generation-retry.js';
 import { itemIdFor, normalizeProfile, profileIdFor, validateStarterDeck } from '../combat/schema.js';
 import { COMBAT_RULES } from '../combat/rules.js';
 import { equippedGear } from '../combat/gear-slots.js';
-import { ASCEND_TIERS, CARD_DRAW_COST, REBUILD_COST, RESPEC_COST, TRAIT_DRAW_COST } from '../combat/points.js';
+import { resolvePointsPricing } from '../combat/points.js';
 import { ownedRelicIds, planCardDraw } from '../combat/rewards.js';
 import { planTraitRelic } from '../combat/relics/draw.js';
 import { fixedCard } from '../combat/fixed-cards/index.js';
@@ -155,6 +155,7 @@ export function createCombatServices(options = {}) {
     const getSourceFilter = () => (typeof options.getSourceFilter === 'function' ? options.getSourceFilter() : undefined);
     const latestFloorHasVisibleIgsTag = () => hasVisibleIgsTagOnLatestFloor(getChat(), getSourceFilter());
     const getLlm = () => normalizeAutoIllustrationSettings(typeof options.getAutoIllustration === 'function' ? options.getAutoIllustration() : {}).llm;
+    const activePricing = resolvePointsPricing(options.pricing || null);
     const readLore = typeof options.readLore === 'function' ? options.readLore : undefined;
     const materialContext = createCombatMaterialContext({ read: options.readGenerationMaterials, getChatId, getUserName });
     const readStoryContext = typeof options.readStoryContext === 'function' ? options.readStoryContext : undefined;
@@ -451,6 +452,7 @@ export function createCombatServices(options = {}) {
                 attributeStore: shared?.attributeStore,
                 sharedPoints,
                 zeroLayer: Boolean(shared?.zeroLayer),
+                ...(options.pricing ? { pricing: options.pricing } : {}),
                 difficulty: () => settings().difficulty, inventory,
                 spendingGate: () => points().spendingGate(),
                 // 旧 bars.money 是只读积分份额，剧情货币不进入此处。
@@ -1638,7 +1640,7 @@ export function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (!context.ok) return context;
         const { ledgerImpl, state, hero } = context;
-        if ((hero.points || 0) < REBUILD_COST) return { ok: false, reason: 'combat-points-insufficient' };
+        if ((hero.points || 0) < activePricing.rebuild) return { ok: false, reason: 'combat-points-insufficient' };
         const llm = resolveCombatLlm(getLlm());
         if (!llm.ok) return llmFailure(llm);
         const material = await materialContext.load({ name: hero.name, generationHint, materialSelection, materialChatId, signal });
@@ -1695,7 +1697,7 @@ export function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         const written = await ledgerImpl.rebuildDeck(hero.id, rebuilt, { signal, shouldStart: alive });
         if (!alive()) return { ok: false, reason: 'request-stale' };
-        return written?.ok !== true ? { ok: false, reason: written?.reason || 'combat-ledger-insert-failed' } : { ok: true, id: hero.id, cost: REBUILD_COST };
+        return written?.ok !== true ? { ok: false, reason: written?.reason || 'combat-ledger-insert-failed' } : { ok: true, id: hero.id, cost: activePricing.rebuild };
     }
 
     const respecClass = (args = {}) => runGeneration('respec', args, runRespecClass);
@@ -1705,13 +1707,13 @@ export function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (!context.ok) return context;
         const { ledgerImpl, state, hero } = context;
-        if ((hero.points || 0) < RESPEC_COST) return { ok: false, reason: 'combat-points-insufficient' };
+        if ((hero.points || 0) < activePricing.respec) return { ok: false, reason: 'combat-points-insufficient' };
         if (classRef) {
             if (!state.classes.has(classRef)) return { ok: false, reason: 'combat-class-missing' };
             if (classRef === hero.classRef) return { ok: false, reason: 'combat-respec-same-class' };
             const switched = await ledgerImpl.respecClass(hero.id, classRef, { signal, shouldStart: alive });
             if (!alive()) return { ok: false, reason: 'request-stale' };
-            return switched?.ok !== true ? { ok: false, reason: switched?.reason || 'combat-ledger-insert-failed' } : { ok: true, id: hero.id, classRef, cost: RESPEC_COST };
+            return switched?.ok !== true ? { ok: false, reason: switched?.reason || 'combat-ledger-insert-failed' } : { ok: true, id: hero.id, classRef, cost: activePricing.respec };
         }
         const llm = resolveCombatLlm(getLlm());
         if (!llm.ok) return llmFailure(llm);
@@ -1731,7 +1733,7 @@ export function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         return switched?.ok !== true
             ? { ok: false, reason: switched?.reason || 'combat-ledger-insert-failed', classRef: profile.id }
-            : { ok: true, id: hero.id, classRef: profile.id, cost: RESPEC_COST, created: true };
+            : { ok: true, id: hero.id, classRef: profile.id, cost: activePricing.respec, created: true };
     }
 
     const ascendClass = (args = {}) => runGeneration('ascend', args, runAscendClass);
@@ -1742,7 +1744,7 @@ export function createCombatServices(options = {}) {
         if (!context.ok) return context;
         const { ledgerImpl, state, hero } = context;
         const tier = (hero.classTier || 1) + 1;
-        const tierRule = ASCEND_TIERS[tier];
+        const tierRule = activePricing.ascend[tier];
         if (!tierRule) return { ok: false, reason: 'combat-ascend-max' };
         if ((hero.level || 1) < tierRule.level) return { ok: false, reason: 'combat-ascend-level-unreached' };
         if ((hero.points || 0) < tierRule.cost) return { ok: false, reason: 'combat-points-insufficient' };
@@ -1781,7 +1783,7 @@ export function createCombatServices(options = {}) {
         const { ledgerImpl, state, hero } = context;
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (hero.pendingTrait) return { ok: false, reason: 'combat-trait-pending' };
-        if ((hero.points || 0) < TRAIT_DRAW_COST) return { ok: false, reason: 'combat-points-insufficient' };
+        if ((hero.points || 0) < activePricing.traitDraw) return { ok: false, reason: 'combat-points-insufficient' };
         const llm = resolveCombatLlm(getLlm());
         if (!llm.ok) return llmFailure(llm);
         const savedSeed = await traitSeeds.ensure({ signal });
@@ -1810,7 +1812,7 @@ export function createCombatServices(options = {}) {
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (written?.ok !== true) return { ok: false, reason: written?.reason || 'combat-ledger-insert-failed' };
         const pending = trait.kind ? !traitFits(hero, trait.kind) : (hero.traits || []).length >= TRAIT_BASE_SLOTS;
-        return { ok: true, id: hero.id, trait, pending, cost: TRAIT_DRAW_COST };
+        return { ok: true, id: hero.id, trait, pending, cost: activePricing.traitDraw };
     }
 
     async function pickTrait({ drop } = {}) {
@@ -1864,7 +1866,7 @@ export function createCombatServices(options = {}) {
             return { ok: false, reason: 'combat-card-draw-free-unavailable' };
         }
         const freeDraw = free === undefined ? null : { level: free.level };
-        if (!freeDraw && (hero.points || 0) < CARD_DRAW_COST) return { ok: false, reason: 'combat-points-insufficient' };
+        if (!freeDraw && (hero.points || 0) < activePricing.cardDraw) return { ok: false, reason: 'combat-points-insufficient' };
         const plan = planCardDraw(hero);
         if (!plan) return { ok: false, reason: 'combat-card-draw-pool-empty' };
         const llm = resolveCombatLlm(getLlm());
@@ -1883,7 +1885,7 @@ export function createCombatServices(options = {}) {
         const written = await ledgerImpl.drawCard(hero.id, { drawId: plan.drawId, choices, ...(freeDraw ? { free: freeDraw } : {}) }, { signal, shouldStart: alive });
         if (!alive()) return { ok: false, reason: 'request-stale' };
         if (written?.ok !== true) return { ok: false, reason: written?.reason || 'combat-ledger-insert-failed' };
-        return { ok: true, id: hero.id, drawId: plan.drawId, choices, cost: freeDraw ? 0 : CARD_DRAW_COST };
+        return { ok: true, id: hero.id, drawId: plan.drawId, choices, cost: freeDraw ? 0 : activePricing.cardDraw };
     }
 
     async function upgradeCard({ level, copyId } = {}) {

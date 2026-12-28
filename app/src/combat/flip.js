@@ -122,8 +122,10 @@ export function pickUpgradeChoice(upgrade, pick, value) {
 
 // 重抽状态：费用、当前点数、是否可用及不可用原因。locked 指已锁定（不可再改）。
 // free 为真（特质免费重抽，见 trait-reward-bias.js）时本次重抽免 REROLL_COST。
-export function rerollState(reward, pick, { points = 0, payer = false, locked = false, free = false } = {}) {
-    const cost = free === true ? 0 : REROLL_COST;
+// rerollCost（可选）：生存版等覆写重抽单价，缺省沿用原版 REROLL_COST。
+export function rerollState(reward, pick, { points = 0, payer = false, locked = false, free = false, rerollCost = REROLL_COST } = {}) {
+    const baseCost = Number.isFinite(Number(rerollCost)) && Number(rerollCost) >= 0 ? Number(rerollCost) : REROLL_COST;
+    const cost = free === true ? 0 : baseCost;
     const reason = locked ? 'combat-flip-locked'
         : pick.set === 'reserve' ? 'combat-reroll-used'
             : !hasReserve(reward) || !payer ? 'combat-reroll-unavailable'

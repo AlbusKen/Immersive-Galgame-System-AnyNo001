@@ -25,7 +25,7 @@ import { combatBodyText, extractGainDirectives, extractGrowthDirectives, extract
 import { combatReportResult } from '../scene/combat-prompt.js';
 import { reportHpLostOf, reportIdFor, reportIdOf, reportWeakOf } from './report.js';
 import { parseChallengeReport } from './challenge-report.js';
-import { ASCEND_TIERS, CARD_DRAW_COST, DAILY_PURGE_EVERY, DAILY_UPGRADE_EVERY, PURGE_COST_VERSION, PURGE_EVERY, REBUILD_COST, RESPEC_COST, REROLL_COST, TRAIT_DRAW_COST, UPGRADE_EVERY, purgeCost, sellPrice } from './points.js';
+import { ASCEND_TIERS, CARD_DRAW_COST, DAILY_PURGE_EVERY, DAILY_UPGRADE_EVERY, PURGE_COST_VERSION, PURGE_EVERY, REBUILD_COST, RESPEC_COST, REROLL_COST, TRAIT_DRAW_COST, UPGRADE_EVERY, purgeCost, purgeCostFor, resolvePointsPricing, sellPrice } from './points.js';
 import { passiveAtTier } from './card-templates.js';
 import { CLASS_PASSIVE_VERSION, fixedClassPassive } from './class-passives.js';
 import { TRAIT_BASE_SLOTS, TRAIT_SLOT_COSTS, nextTraitSlot, traitFits, traitSwap } from './traits.js';
@@ -1252,13 +1252,17 @@ const handlers = Object.freeze({
         const keepsake = state.keepsakes.get(payload.lootId);
         if (!keepsake) return 'combat-keepsake-missing';
         state.keepsakes.delete(payload.lootId);
-        state.points += sellPrice(keepsake.rarity, payload.lootId, { junk: keepsake.junk === true });
+        // 生存零层模式卖给聚落行商换信用券（payout: 'scrip'）时，仅从账本核销杂物，不重复发放战斗积分。
+        if (!(context.zeroLayer === true && payload.payout === 'scrip')) {
+            state.points += sellPrice(keepsake.rarity, payload.lootId, { junk: keepsake.junk === true });
+        }
         return null;
     },
-    rebuild(state, payload, { heroId, entry }) {
+    rebuild(state, payload, { heroId, entry, pricing }) {
         if (state.kind !== 'deck-character') return 'combat-rebuild-kind-mismatch';
         if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        if (payload.cost !== REBUILD_COST) return 'combat-rebuild-cost-invalid';
+        const rebuildPrice = resolvePointsPricing(pricing).rebuild;
+        if (payload.cost !== rebuildPrice && payload.cost !== REBUILD_COST) return 'combat-rebuild-cost-invalid';
         const rebuilt = { ...state.profile, personalPool: payload.personalPool, starterDeck: payload.starterDeck };
         if (!state.classProfile || !validateStarterDeck({ ...rebuilt, classRef: state.classProfile.id }, state.classProfile).ok) return 'combat-rebuild-invalid';
         const oldPoolIds = new Set((state.profile.personalPool || []).map((card) => card.id));
@@ -1320,7 +1324,8 @@ const handlers = Object.freeze({
     respec(state, payload, context) {
         if (state.kind !== 'deck-character') return 'combat-respec-kind-mismatch';
         if (context.heroId && state.id !== context.heroId) return 'combat-points-not-protagonist';
-        if (payload.cost !== RESPEC_COST) return 'combat-respec-cost-invalid';
+        const respecPrice = resolvePointsPricing(context.pricing).respec;
+        if (payload.cost !== respecPrice && payload.cost !== RESPEC_COST) return 'combat-respec-cost-invalid';
         const classProfile = resolveClass(context.index, payload.classRef);
         if (!classProfile) return 'combat-class-missing';
         if (classProfile.id === state.classRef) return 'combat-respec-same-class';
@@ -1328,14 +1333,15 @@ const handlers = Object.freeze({
         state.points -= payload.cost;
         return null;
     },
-    ascend(state, payload, { index, heroId }) {
+    ascend(state, payload, { index, heroId, pricing }) {
         if (state.kind !== 'deck-character') return 'combat-ascend-kind-mismatch';
         if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const tier = ASCEND_TIERS[payload.tier];
+        const tier = resolvePointsPricing(pricing).ascend[payload.tier];
+        const defaultTier = ASCEND_TIERS[payload.tier];
         if (!tier || payload.tier !== state.classTier + 1) return 'combat-ascend-tier-invalid';
         const classProfile = resolveClass(index, payload.classRef);
         if (!classProfile || !state.classProfile || classProfile.id !== state.classProfile.id) return 'combat-ascend-class-mismatch';
-        if (payload.cost !== tier.cost) return 'combat-ascend-cost-invalid';
+        if (payload.cost !== tier.cost && (!defaultTier || payload.cost !== defaultTier.cost)) return 'combat-ascend-cost-invalid';
         if (expProgress(state.exp).level < tier.level) return 'combat-ascend-level-unreached';
         if (payload.cards.some((card) => card.rarity !== tier.rarity)) return 'combat-ascend-rarity-invalid';
         if (payload.cards.some((card) => state.catalog.has(card.id))) return 'combat-card-id-collision';
@@ -1349,10 +1355,11 @@ const handlers = Object.freeze({
         state.points -= payload.cost;
         return null;
     },
-    trait(state, payload, { heroId, entry }) {
+    trait(state, payload, { heroId, entry, pricing }) {
         if (state.kind !== 'deck-character') return 'combat-trait-kind-mismatch';
         if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        if (payload.cost !== TRAIT_DRAW_COST) return 'combat-trait-cost-invalid';
+        const traitPrice = resolvePointsPricing(pricing).traitDraw;
+        if (payload.cost !== traitPrice && payload.cost !== TRAIT_DRAW_COST) return 'combat-trait-cost-invalid';
         if (state.pendingTrait) return 'combat-trait-pending';
         if (state.traits.some((trait) => trait.traitId === payload.traitId)) return 'combat-trait-duplicate';
         if (overCap(payload)) return 'combat-trait-damage-cap';
@@ -1400,12 +1407,14 @@ const handlers = Object.freeze({
         return null;
     },
     // 规则 v6 删卡：只主角卡组角色；当前胜场须正好是 PURGE_EVERY 的倍数且这次机会未用过（过期作废），费用按已删次数，删后不少于 deckMin 张。
-    purge(state, payload, { heroId }) {
+    purge(state, payload, { heroId, pricing }) {
         if (state.kind !== 'deck-character') return 'combat-purge-kind-mismatch';
         if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const opportunity = purgeOpportunity(state);
+        const opportunity = purgeOpportunity(state, pricing);
         if (!opportunity.available || payload.battle !== opportunity.battle) return 'combat-purge-unavailable';
-        if (payload.cost !== purgeCost(state.purges || 0, payload.costVersion ?? 0)) return 'combat-purge-cost-invalid';
+        const activeCost = purgeCostFor(state.purges || 0, payload.costVersion ?? 0, pricing);
+        const legacyCost = purgeCost(state.purges || 0, payload.costVersion ?? 0);
+        if (payload.cost !== activeCost && payload.cost !== legacyCost) return 'combat-purge-cost-invalid';
         const at = state.deckCopies.indexOf(payload.copyId);
         if (at < 0 || !state.copies.has(payload.copyId)) return 'combat-purge-copy-missing';
         state.copies.delete(payload.copyId);
@@ -1493,10 +1502,13 @@ const handlers = Object.freeze({
     },
     // 规则 v6 积分抽卡：只主角卡组角色；付 CARD_DRAW_COST 抽出 3 张本职业候选成为待选（有待选时不能再抽）。
     // 候选须为本职业固定池 2 张 + 非固定随机卡 1 张（不含无色固定卡）。
-    'card-draw'(state, payload, { heroId }) {
+    'card-draw'(state, payload, { heroId, pricing }) {
         if (state.kind !== 'deck-character') return 'combat-card-draw-kind-mismatch';
         if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        if (payload.cost !== (payload.free ? 0 : CARD_DRAW_COST)) return 'combat-card-draw-cost-invalid';
+        const cardDrawPrice = resolvePointsPricing(pricing).cardDraw;
+        const validPaid = !payload.free && (payload.cost === cardDrawPrice || payload.cost === CARD_DRAW_COST);
+        const validFree = Boolean(payload.free) && payload.cost === 0;
+        if (!validPaid && !validFree) return 'combat-card-draw-cost-invalid';
         if (payload.free) {
             const reason = freeLevelReason(state, payload.free.level, state.freeDrawnAt);
             if (reason) return `combat-card-draw-free-${reason}`;
@@ -1563,9 +1575,9 @@ function traitSlotHandler(state, payload, heroId, source) {
 
 // 规则 v6 删卡机会：普通战斗胜场 battle 正好是 PURGE_EVERY 的倍数、这一档还没用过、卡组多于 deckMin 张时可删；
 // 再赢一场即过期作废（D-07）。cost 为下一次删卡的费用。
-export function purgeOpportunity(state) {
+export function purgeOpportunity(state, pricing = null) {
     const battle = state?.battleWins?.size || 0;
-    const cost = purgeCost(state?.purges || 0);
+    const cost = purgeCostFor(state?.purges || 0, PURGE_COST_VERSION, pricing);
     const size = Array.isArray(state?.deck) ? state.deck.length : 0;
     const reason = state?.kind !== 'deck-character' ? 'combat-purge-kind-mismatch'
         : battle === 0 || battle % PURGE_EVERY !== 0 ? 'combat-purge-not-due'
@@ -1581,20 +1593,22 @@ export function purgeOpportunity(state) {
 
 // 规则 v6 删卡：按角色视图算某场普通胜利（战报 ID）结算时的删卡机会。这场还没计入胜场时（战报尚未发出）按下一场算，
 // 已计入时按它当时的场次算；不是最近一场即已过期。结算页与战报楼删卡标签共用这一口径。
-export function purgeChance(view, reportId) {
+export function purgeChance(view, reportId, pricing = null) {
     if (view?.kind !== 'deck-character') return { available: false, reason: 'combat-purge-kind-mismatch' };
     const p = view.purge;
     const wins = Array.isArray(p?.wins) ? p.wins : [];
     const at = reportId ? wins.indexOf(reportId) : -1;
     const battle = at < 0 ? wins.length + 1 : at + 1;
-    const cost = p?.cost ?? purgeCost(0);
+    const resolvedCost = pricing
+        ? purgeCostFor(Number.isInteger(view.purges) ? view.purges : 0, PURGE_COST_VERSION, pricing)
+        : (p?.cost ?? purgeCost(0));
     const size = Array.isArray(view.deck) ? view.deck.length : 0;
     const reason = battle % PURGE_EVERY !== 0 ? 'combat-purge-not-due'
         : at >= 0 && battle !== wins.length ? 'combat-purge-expired'
             : at >= 0 && p?.reason === 'combat-purge-used' ? 'combat-purge-used'
                 : size <= COMBAT_RULES.deckMin ? 'combat-purge-deck-min'
                     : null;
-    return { battle, cost, available: reason === null, ...(reason ? { reason } : {}) };
+    return { battle, cost: resolvedCost, available: reason === null, ...(reason ? { reason } : {}) };
 }
 
 // 规则 v6 G3c 升级机会：与删卡共用普通胜场 battle，正好是 UPGRADE_EVERY 的倍数、这一档升级机会还没用过、卡组里还有可升级的副本时可升；
@@ -1883,7 +1897,8 @@ function presentCharacter(state, options = {}) {
         deckNeedsAdjust: state.deckNeedsAdjust === true || !deckCheck.ok,
         claimedLevels: [...state.claimed].sort((a, b) => a - b), freeDraws, freeUpgrades,
         // 规则 v6 删卡：有普通战斗胜场或删过牌时给出删卡机会视图；没有时不写字段，旧视图形状不变。
-        ...(state.battleWins?.size || state.purges ? { purge: purgeOpportunity(state) } : {}),
+        ...(state.battleWins?.size || state.purges ? { purge: purgeOpportunity(state, options.pricing || null) } : {}),
+        ...(state.purges ? { purges: state.purges } : {}),
         // 规则 v6 G3c：有普通战斗胜场或用过升级机会时给出升级机会视图；没有时不写字段，旧视图形状不变。
         ...(state.battleWins?.size || state.upgradedAt?.size ? { upgrade: upgradeOpportunity(state) } : {}),
         ...(state.flipWins.size ? { flipWins: Object.fromEntries(state.flipWins) } : {}),
@@ -2102,7 +2117,7 @@ export function replayCharacterState(snapshot, chat, options = {}) {
         // floorReport：记录所在楼/回合的战报，exp 据此计普通战斗胜场。
         const floorKey = zeroLayer && typeof entry.anchor?.turnId === 'string' ? entry.anchor.turnId : entry.anchor.messageId;
         const floorReport = entry.type === 'exp' || entry.type === 'loot' ? scanFloor(floorKey)?.report ?? null : null;
-        const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport, zeroLayer });
+        const failure = handlers[entry.type](state, entry.payload, { index, entry, diagnostics, offers, loots, heroId, heroStock, floorReport, zeroLayer, pricing: options.pricing || null });
         if (failure) { pushDiagnostic(diagnostics, failure, entry); continue; }
         applied.push(entry.id);
         if (snapshot.pendingEntryIds instanceof Set && snapshot.pendingEntryIds.has(entry.id)) {
@@ -2165,6 +2180,7 @@ export function replayCharacterState(snapshot, chat, options = {}) {
     const characters = new Map([...states].map(([id, state]) => {
         const presented = presentCharacter(state, {
             heroId, attributeContext, ...(heroStock ? { heroInventory: options.heroInventory } : {}),
+            ...(options.pricing ? { pricing: options.pricing } : {}),
         });
         if (state._pendingSync && state._pendingSync.entryIds.length > 0) {
             const ps = state._pendingSync;
@@ -2833,8 +2849,11 @@ export function buildSellEntry(snapshot, chat, effective, target, now = 0, zeroL
         if (!keepsake) return { ok: false, reason: 'combat-keepsake-missing' };
         if (stocked && count > keepsake.count) return { ok: false, reason: 'combat-sell-count-insufficient' };
         const junk = keepsake.junk === true;
-        payload = stocked ? { itemId: targetId, rarity: keepsake.rarity || 'common', ...(junk ? { junk: true } : {}) } : { lootId: targetId };
-        price = sellPrice(keepsake.rarity, targetId, { junk });
+        const forScrip = zeroLayer === true && !stocked && request.payout === 'scrip';
+        payload = stocked
+            ? { itemId: targetId, rarity: keepsake.rarity || 'common', ...(junk ? { junk: true } : {}) }
+            : { lootId: targetId, ...(forScrip ? { payout: 'scrip' } : {}) };
+        price = forScrip ? 0 : sellPrice(keepsake.rarity, targetId, { junk });
     }
     if (stocked) payload.count = count;
     price *= count;
@@ -2934,8 +2953,9 @@ const LEDGER_KINDS = Object.freeze(['profile', 'ledger', 'attribute']);
 //   - 快照读取：同一表戳只读一次，并发调用共用同一个 Promise；
 //   - 有效状态：同一快照 + 楼层集合签名 + 用户名 + 来源过滤 + 背包表戳 + 难度只重放一次。
 // read()/effectiveState() 返回的对象在调用方之间共享，必须视为只读，不要原地修改。
-export function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat, chatId = '', userName = '', sourceFilter, difficulty, now = () => Date.now(), inventory = null, wallet = 0, spendingGate, zeroLayer = false } = {}) {
+export function createCombatLedger({ tables, attributeStore, sharedPoints = null, chat, chatId = '', userName = '', sourceFilter, difficulty, now = () => Date.now(), inventory = null, wallet = 0, spendingGate, zeroLayer = false, pricing = null } = {}) {
     const isZeroLayer = zeroLayer === true || tables?.zeroLayer === true;
+    const activePricing = resolvePointsPricing(pricing);
     const getChat = () => (typeof chat === 'function' ? chat() : chat) || [];
     const getChatId = () => String((typeof chatId === 'function' ? chatId() : chatId) || '');
     const getUserName = () => (typeof userName === 'function' ? userName() : userName);
@@ -2957,7 +2977,11 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
     }
     // 重放选项。withInventory 为 false 时不带背包（扫描、初始化沿用 v0.39 的不带背包算法）。
     function replayOptions(withInventory = true) {
-        const base = { sourceFilter: getSourceFilter(), userName: getUserName(), chatId: getChatId(), ...(isZeroLayer ? { zeroLayer: true } : {}) };
+        const base = {
+            sourceFilter: getSourceFilter(), userName: getUserName(), chatId: getChatId(),
+            ...(isZeroLayer ? { zeroLayer: true } : {}),
+            ...(pricing ? { pricing } : {}),
+        };
         if (!withInventory || !inventory || typeof inventory.read !== 'function') return base;
         return { ...base, heroInventory: readInventoryView() };
     }
@@ -3547,13 +3571,13 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
             return credited?.ok ? written : { ...written, ok: false, reason: credited?.reason || 'points-write-failed', stage: 'points' };
         });
     }
-    const sellKeepsake = (lootId, count = 1) => sell({ lootId, count });
+    const sellKeepsake = (lootId, count = 1, sellOptions = {}) => sell({ lootId, count, ...(sellOptions && typeof sellOptions === 'object' ? sellOptions : {}) });
     const sellGear = (gearId, count = 1) => sell({ gearId, count });
 
     // 使用背包里的治疗物品：写一条 heal 记录，再写一条 consume 记录扣物品；扣失败就撤销 heal。
     function useItem(itemId, { messageId } = {}) {
         return queueAction(async () => {
-            if (!inventory) return { ok: false, reason: 'combat-use-unavailable' };
+            if (!inventory && !isZeroLayer) return { ok: false, reason: 'combat-use-unavailable' };
             const snapshot = await readSnapshot();
             if (!snapshot.ok) return snapshot;
             const floors = getChat();
@@ -3562,8 +3586,8 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
             const heroId = state.attributes.heroId;
             const hero = heroId ? state.characters.get(heroId) : null;
             if (!hero) return { ok: false, reason: 'combat-points-not-protagonist' };
-            if (hero.inventory?.ok !== true) return { ok: false, reason: hero.inventory?.reason || 'inventory-table-read-failed' };
-            const item = hero.items.find((candidate) => candidate.itemId === itemId);
+            if (inventory && hero.inventory?.ok !== true) return { ok: false, reason: hero.inventory?.reason || 'inventory-table-read-failed' };
+            const item = hero.items.find((candidate) => candidate.itemId === itemId || candidate.name === itemId);
             if (!item) return { ok: false, reason: 'combat-item-insufficient' };
             const healAmount = (item.effects || []).filter((effect) => effect.op === 'heal').reduce((sum, effect) => sum + (Number(effect.amount) || 0), 0);
             if (!(healAmount > 0)) return { ok: false, reason: 'combat-use-battle-only' };
@@ -3571,17 +3595,31 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
             const floorId = Number.isInteger(messageId) ? messageId : floors.length - 1;
             if (!floors[floorId]) return { ok: false, reason: 'combat-use-no-floor' };
             const swipeId = swipeOf(floors[floorId]);
-            const firstOccurrence = countPanelEntries(snapshot, heroId, floorId, swipeId);
-            const anchorAt = (occurrence) => ({ messageId: floorId, swipeId, tagHash: USE_TAG_HASH, occurrence });
+            const turnId = logicalTurnIdOf(floors[floorId], isZeroLayer);
+            const firstOccurrence = countPanelEntries(snapshot, heroId, floorId, swipeId, turnId);
+            const anchorAt = (occurrence) => makeFloorAnchor(floors[floorId], floorId, USE_TAG_HASH, occurrence, isZeroLayer);
+            const normOpts = isZeroLayer ? { zeroLayer: true } : undefined;
             const heal = normalizeLedgerEntry({
                 id: ledgerEntryId('heal', heroId, anchorAt(firstOccurrence)), type: 'heal', character: heroId, anchor: anchorAt(firstOccurrence),
                 payload: { amount: Math.min(9999, healAmount), mode: 'flat', scale: healScalePercent(getHealScale()), reason: `使用${item.name}`.slice(0, 80) }, createdAt: now(),
-            });
+            }, normOpts);
             const consume = normalizeLedgerEntry({
                 id: ledgerEntryId('consume', heroId, anchorAt(firstOccurrence + 1)), type: 'consume', character: heroId, anchor: anchorAt(firstOccurrence + 1),
-                payload: { itemId, count: 1, reportId: '' }, createdAt: now(),
-            });
+                payload: { itemId: item.itemId, count: 1, reportId: '' }, createdAt: now(),
+            }, normOpts);
             if (!heal.ok || !consume.ok) return { ok: false, reason: 'combat-entry-invalid' };
+            if (isZeroLayer && !inventory) {
+                let bothWrite;
+                try {
+                    bothWrite = await tables.append('ledger', [heal.value, consume.value]);
+                } catch {
+                    bothWrite = { ok: false, reason: 'combat-ledger-insert-failed' };
+                }
+                if (bothWrite?.ok === false || !(bothWrite?.written || []).includes(consume.value.id)) {
+                    return { ok: false, reason: bothWrite?.reason || 'combat-ledger-insert-failed' };
+                }
+                return { ok: true, item: item.name, amount: healAmount, entries: [heal.value, consume.value] };
+            }
             let healWrite;
             try {
                 healWrite = await tables.append('ledger', [heal.value]);
@@ -3643,10 +3681,10 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
         });
     }
 
-    const rebuildDeck = (characterId, plan, writeOptions) => heroPanelAction(characterId, 'rebuild', { personalPool: plan?.personalPool, starterDeck: plan?.starterDeck, cost: REBUILD_COST }, writeOptions);
-    const respecClass = (characterId, classRef, writeOptions) => heroPanelAction(characterId, 'respec', { classRef, cost: RESPEC_COST }, writeOptions);
+    const rebuildDeck = (characterId, plan, writeOptions) => heroPanelAction(characterId, 'rebuild', { personalPool: plan?.personalPool, starterDeck: plan?.starterDeck, cost: activePricing.rebuild }, writeOptions);
+    const respecClass = (characterId, classRef, writeOptions) => heroPanelAction(characterId, 'respec', { classRef, cost: activePricing.respec }, writeOptions);
     function ascendClass(characterId, { classRef, tier, tierName, cards } = {}, writeOptions) {
-        const rule = ASCEND_TIERS[tier];
+        const rule = activePricing.ascend[tier];
         return rule
             ? heroPanelAction(characterId, 'ascend', { classRef, tier, tierName, cards, cost: rule.cost }, writeOptions)
             : Promise.resolve({ ok: false, reason: 'combat-ascend-tier-invalid' });
@@ -3656,7 +3694,7 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
         return heroPanelAction(characterId, 'trait', {
             traitId, name, origin, rarity, ...(kind ? { kind } : {}), passive, ...(skill ? { skill } : {}), ...(link ? { link } : {}),
             ...(COMBAT_RULES.version >= 6 && offCombatModel(relic)?.kind === 'pickup' ? { pickup: true } : {}),
-            ...(relic ? { relic: { relicId: relic.relicId, model: relic.model } } : {}), cost: TRAIT_DRAW_COST,
+            ...(relic ? { relic: { relicId: relic.relicId, model: relic.model } } : {}), cost: activePricing.traitDraw,
             ...(COMBAT_RULES.version >= 6 && offCombatModel(relic)?.copy > 0 ? { added: true } : {}),
         }, options);
     }
@@ -3668,7 +3706,7 @@ export function createCombatLedger({ tables, attributeStore, sharedPoints = null
         return cost ? heroPanelAction(characterId, 'trait-slot', { slot, cost }) : Promise.resolve({ ok: false, reason: 'combat-trait-slot-invalid' });
     }
     const drawCard = (characterId, { drawId, choices, free } = {}, writeOptions) => heroPanelAction(characterId, 'card-draw', {
-        drawId, choices, cost: free === undefined ? CARD_DRAW_COST : 0, ...(free === undefined ? {} : { free }),
+        drawId, choices, cost: free === undefined ? activePricing.cardDraw : 0, ...(free === undefined ? {} : { free }),
     }, writeOptions);
     const upgradeCard = (characterId, { level, copyId, cardId } = {}) => heroPanelAction(characterId, 'card-upgrade', { level, copyId, cardId });
     const forgetLearnedCard = (characterId, { copyId, cardId, reason } = {}, writeOptions) => heroPanelAction(characterId, 'forget', {

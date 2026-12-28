@@ -772,6 +772,23 @@ export function createIgsReaderHost(options = {}) {
         },
         closeReader,
         refreshCurrentScene: () => (state.activeReader ? rerenderActiveReader() : null),
+        openRecord(type) {
+            const current = state.activeReader;
+            const overlay = current?.dom?.overlay;
+            const settings = current?.snapshot?.readerSettings;
+            if (!overlay || !current?.dom?.recordController) return { ok: false, reason: 'reader-not-open' };
+            if (current.dom.recordController.isOpen?.()) current.dom.recordController.close();
+            if (current.dom.combatDeckController?.isOpen?.()) current.dom.combatDeckController.close();
+            return current.dom.recordController.open(overlay, settings, type);
+        },
+        openCombatDeck(openOpts) {
+            const current = state.activeReader;
+            const overlay = current?.dom?.overlay;
+            if (!overlay || !current?.dom?.combatDeckController) return { ok: false, reason: 'reader-not-open' };
+            if (current.dom.recordController?.isOpen?.()) current.dom.recordController.close();
+            if (current.dom.combatDeckController.isOpen?.()) current.dom.combatDeckController.close();
+            return current.dom.combatDeckController.open(overlay, openOpts);
+        },
         closeSettings,
         getState,
         destroy,
@@ -6251,6 +6268,7 @@ ${row.key}`;
         const combatDeckController = createCombatDeckPanelController(doc, {
             getLedger: () => (typeof options.getCombatLedger === 'function' ? options.getCombatLedger() : null),
             getSession: () => (typeof options.getCombatSession === 'function' ? options.getCombatSession() : null),
+            ...(options.combatPricing ? { pricing: options.combatPricing } : {}),
             generateDeckProfile: typeof options.generateCombatDeckProfile === 'function' ? (input, opts) => options.generateCombatDeckProfile(input, opts) : null,
             inspectGenerationMaterials: typeof options.inspectCombatGenerationMaterials === 'function' ? (input) => options.inspectCombatGenerationMaterials(input) : null,
             regenerateDeck: typeof options.regenerateCombatDeck === 'function' ? (opts) => options.regenerateCombatDeck(opts) : null,
