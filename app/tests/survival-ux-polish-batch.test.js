@@ -315,7 +315,8 @@ test('Shelter crests retain caller dimensions and independent paint servers acro
         assert.equal(crest.getAttribute('viewBox'), '0 0 36 36');
         assert.equal(crest.getAttribute('width'), size);
         assert.equal(crest.getAttribute('height'), size);
-        assert.equal(crest.getAttribute('aria-hidden'), 'true');n        const id = crest.querySelector('linearGradient').id;
+        assert.equal(crest.getAttribute('aria-hidden'), 'true');
+        const id = crest.querySelector('linearGradient').id;
         assert.equal(crest.querySelector('path[fill]').getAttribute('fill'), `url(#${id})`);
         ids.add(id);
     }
