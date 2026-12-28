@@ -68,7 +68,7 @@ const { createPublicApi, attachPublicApi, detachPublicApi } = require("src/api/p
 const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
 const { readMorale } = require("src/survival/morale.js");
 const { createLogicalChatSource } = require("src/survival/logical-chat-source.js");
-const { toLogicalChatList } = require("src/survival/logical-message-view.js");
+const { stripCotBlocks, toLogicalChatList, toLogicalMessageView, toOpeningSeedView } = require("src/survival/logical-message-view.js");
 const { normalizeCombatExpansionSettings } = require("src/visual/igs-ui/combat-settings.js");
 const { createZeroLayerDiagnostics, registerZeroLayerRuntime, unregisterZeroLayerRuntime } = require("src/survival/zero-layer-guard.js");
 const { createZeroLayerHostAdapter } = require("src/survival/zero-layer-host-adapter.js");
@@ -197,8 +197,8 @@ const SURVIVAL_FORCED_HIDDEN_HUD_ENTRIES = Object.freeze([
 ]);
 const SURVIVAL_HIDDEN_HUD_METRIC_KEYS = Object.freeze(new Set(['stress', 'money', 'points']));
 const SURVIVAL_HIDDEN_HUD_METRIC_LABELS_RE = /^(?:压力|积分)$/;
-// 生存版 768×960 半身立绘默认缩放（对齐原版 IGS 视觉占比，头顶留白约 26%）
-const SURVIVAL_DEFAULT_SPRITE_SCALE = 76;
+// 生存版 768×960 半身立绘默认缩放（中位黄金比例 88%，高马尾顶部留白约 13%，普通发型头顶留白约 18%）
+const SURVIVAL_DEFAULT_SPRITE_SCALE = 88;
 function filterSurvivalStatusHudMetrics(metrics) {
     if (!Array.isArray(metrics)) return [];
     return metrics.filter((m) => {
@@ -253,7 +253,7 @@ const REGION_DANGER_LABELS = Object.freeze({
  * 产出严格合法的 region-progress op（默认增加探索度 +35 与线索文本）。
  */
 function parseRegionClueBodyTags(bodyText, { state = null, config = null, fallbackDestId = '' } = {}) {
-    const cleaned = String(bodyText ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+    const cleaned = stripCotBlocks(bodyText);
     if (!cleaned || !/\[surv:region-clue\|/i.test(cleaned)) return [];
 
     const avail = getAvailableDestinations(state || {}, config || {});
@@ -3283,8 +3283,10 @@ function bootstrapIGS(options = {}) {
         };
     }
 
+    const getSourceFilter = () => peekBridge().sourceFilter;
     const zeroLayerRuntime = {
         createSpeakerFallback,
+        getSourceFilter,
         logicalSource,
         secondaryLlm,
         diagnostics: zeroLayerDiagnostics,
@@ -3300,6 +3302,7 @@ function bootstrapIGS(options = {}) {
         logicalSource,
         secondaryLlm,
         diagnostics: zeroLayerDiagnostics,
+        getSourceFilter,
         submitTurnHandler: options.submitTurnHandler || null,
     });
     const inputChannel = createInputChannel(hostAdapter);
@@ -3307,6 +3310,7 @@ function bootstrapIGS(options = {}) {
         readWorldInfoExclude,
         logicalSource,
         diagnostics: zeroLayerDiagnostics,
+        getSourceFilter,
     });
 
     // 禁用模块全部走 fail-closed 桩：不探测宿主、不启动轮询或写入禁用 IDB。
@@ -3708,6 +3712,15 @@ function bootstrapIGS(options = {}) {
         global: globalObject,
         survivalBgCache,
         getSurvivalCast,
+        reprojectMessage: (msg, nextSourceFilter) => {
+            if (!msg || msg.isLogical !== true || typeof msg.body !== 'string') return msg;
+            const snap = logicalSource.getCached();
+            const infer = createSpeakerFallback(snap);
+            if (msg.isOpeningSeed) {
+                return toOpeningSeedView({ ...(snap || {}), ok: true, currentBody: msg.body }, infer, nextSourceFilter) || msg;
+            }
+            return toLogicalMessageView(msg, msg.ordinal, infer, nextSourceFilter) || msg;
+        },
         survivalSpriteResolve: survivalSpriteResolverFn,
         statsLookup: () => (app.statsRuntime && typeof app.statsRuntime.metricsLookup === 'function' ? app.statsRuntime.metricsLookup() : null),
         statsCocSkill: (skill) => (app.statsRuntime && typeof app.statsRuntime.cocSkillOf === 'function' ? app.statsRuntime.cocSkillOf(skill) : null),
@@ -4962,7 +4975,7 @@ function bootstrapIGS(options = {}) {
             dialogSkin: (survivalDialogSkinExplicit && typeof baseReaderSettings.dialogSkin === 'string' && baseReaderSettings.dialogSkin.trim())
                 ? baseReaderSettings.dialogSkin
                 : DIALOG_SKIN_WASTELAND_RUST,
-            // 生存版 768×960 半身拼装立绘默认缩放为 76%（贴合原版 IGS 构图占比），
+            // 生存版 768×960 半身拼装立绘默认缩放为 88%（介于 76% 与 100% 之间的中位黄金比例），
             // 隔离同源普通版 IGS 在 localStorage 遗留的 100% 及性别默认缩放覆写；仅生存版显式调整后尊重用户值。
             spriteDefaultScale: survivalSpriteScaleExplicit
                 ? baseReaderSettings.spriteDefaultScale
@@ -12187,10 +12200,14 @@ function hasIgsDirectiveTags(text) {
     return IGS_DIRECTIVE_START_RE.test(String(text || ''));
 }
 
-// 任意可见 IGS 格式标签（含场景、角色、心理、插图、演出、战斗、挑战、CG、聊天、数值、检定、恐怖、论坛、表情包）。
-const ANY_IGS_FORMAT_TAG_RE = /(?:[\[［【]\s*igs\s*-?\s*(?:(?:scene|char|thought|img|fx|combat|challenge|cg|chat(?:-time)?|msg|stat|check|dread|forum|reply|anke|sticker)\s*[:：]|chat-end\s*[\]］】])|<\s*igs-combat\s*>)/i;
+// 任意可见 IGS 格式标签（含场景、背景、角色、心理、插图、演出、战斗、挑战、CG、聊天、数值、检定、恐怖、论坛、表情包）。
+const ANY_IGS_FORMAT_TAG_RE = /(?:[\[［【]\s*igs\s*-?\s*(?:(?:scene|bg|char|thought|img|fx|combat|challenge|cg|chat(?:-time)?|msg|stat|check|dread|forum|reply|anke|sticker)\s*[:：]|chat-end\s*[\]］】])|<\s*igs-combat\s*>)/i;
+function findFirstIgsFormatTagIndex(text) {
+    const match = ANY_IGS_FORMAT_TAG_RE.exec(String(text || ''));
+    return match ? match.index : -1;
+}
 function hasAnyIgsFormatTag(text) {
-    return ANY_IGS_FORMAT_TAG_RE.test(String(text || ''));
+    return findFirstIgsFormatTagIndex(text) >= 0;
 }
 
 // AI 偶尔把指令写走样：全角括号 / 冒号 / 竖线（【igs-char：名｜表情｜台词】）、括号和字段两边带空格、大写 IGS-CHAR、
@@ -12337,6 +12354,7 @@ function stripOutfitFields(text, outfitResolver) {
 __igsDefine(exports, "normalizeClosedIgsDialogueLines", () => normalizeClosedIgsDialogueLines);
 __igsDefine(exports, "splitIgsDirectiveLines", () => splitIgsDirectiveLines);
 __igsDefine(exports, "hasIgsDirectiveTags", () => hasIgsDirectiveTags);
+__igsDefine(exports, "findFirstIgsFormatTagIndex", () => findFirstIgsFormatTagIndex);
 __igsDefine(exports, "hasAnyIgsFormatTag", () => hasAnyIgsFormatTag);
 __igsDefine(exports, "canonicalizeIgsDirectives", () => canonicalizeIgsDirectives);
 __igsDefine(exports, "stickerTagsOf", () => stickerTagsOf);
@@ -14253,9 +14271,15 @@ __igsDefine(exports, "onImageActivity", () => onImageActivity);
 __igsRegister("src/survival/logical-message-view.js", function(module, exports, require) {
 // 生存版逻辑消息视图：把零层逻辑回合（LogicalTurn）投影成 IGS 阅读器、标签扫描器与聊天列表消费的消息视图。
 // 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
-const { hasAnyIgsFormatTag } = require("src/scene/directive-tags.js");
+const { findFirstIgsFormatTagIndex, hasAnyIgsFormatTag } = require("src/scene/directive-tags.js");
+const { parseTagList } = require("src/scene/message-source.js");
 const { stripSurvTurnTags } = require("src/survival/turn-journal/block.js");
-const THINK_BLOCK_RE = /<(?:think|thinking)\b[^>]*>[\s\S]*?<\/(?:think|thinking)\s*>/gi;
+// 单点权威思维链/隐藏控制块正则：覆盖 <think>/<thinking>/<think_nya>/<think-xxx>/<xxx_think>/<thought>/<reasoning>/<cot>/<scratchpad>/<inner_monologue>/<reflection>/<hidden> 等成对块。
+// 使用反向引用 \1 强制起止标签同名，避免跨标签误吞 <content>/<start>/<igs-combat> 等正文容器。
+const COT_TAG_NAME_SOURCE = '(?:(?:think(?:ing)?|thoughts?|reasoning|cot|scratchpad|inner_monologue|reflection|hidden)(?:[_-][\\w-]+)?|[\\w-]+[_-](?:think(?:ing)?|thoughts?|cot|reasoning|scratchpad))';
+const COT_BLOCK_RE = new RegExp(`<(${COT_TAG_NAME_SOURCE})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, 'gi');
+const ORPHAN_COT_CLOSE_RE = new RegExp(`^[\\s\\S]*?<\\/${COT_TAG_NAME_SOURCE}\\s*>`, 'i');
+const UNCLOSED_COT_OPEN_RE = new RegExp(`<${COT_TAG_NAME_SOURCE}\\b[^>]*>`, 'i');
 const WAVE_BLOCK_RE = /<(wave_[\w-]+)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 const WAVE_CLOCK_RE = /^[ \t]*>[^\r\n]*?<!--\s*wave-clock:[^\r\n]*?-->/gim;
 const CONTENT_WRAPPER_RE = /<\/?(?:content|start)\b[^>]*>/gi;
@@ -14263,6 +14287,34 @@ const SURV_TAG_DISPLAY_RE = /(?:\[|【)(?:surv:[a-z0-9_-]+|igs-combat-start)(?:\
 // 若 AI 偶发输出 4 栏 [igs-char:角色|表情|服装|对白] 或 [igs-thought:角色|表情|服装|心里话]，
 // 在未启用衣柜时统一规整为 IGS 解析器 100% 识别的 3 栏格式，确保角色大立绘稳定上台且不漏出“服装|”前缀。
 const FOUR_COL_CHAR_TAG_RE = /\[igs-(char|thought):([^|\]]+)\|([^|\]]*)\|[^|\]]+\|([^\]]+)\]/gi;
+const NON_TEXT_DIRECTIVE_RE = /[\[［【]\s*igs\s*-?\s*(?:scene|bg|fx|combat|challenge|stat|check|dread|forum|reply|anke|sticker|chat-time|chat-end)\s*(?:[:：][^\]］】\n]*)?[\]］】]|<\/?\s*igs-combat\s*>/gi;
+
+function escapeRegExp(value) {
+    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function stripCustomExcludeTags(raw, sourceFilter = null) {
+    const source = String(raw ?? '');
+    if (!source || !sourceFilter || sourceFilter.enabled === false) return source;
+    const tags = parseTagList(sourceFilter.textExcludeTags);
+    if (!tags.length) return source;
+    let out = source;
+    for (const tag of tags) {
+        const escaped = escapeRegExp(tag);
+        const blockRe = new RegExp(`<${escaped}(?=[\\s/>])[^>]*>[\\s\\S]*?<\\/${escaped}\\s*>`, 'gi');
+        out = out.replace(blockRe, '');
+    }
+    return out;
+}
+function stripCotBlocks(raw) {
+    let text = String(raw ?? '').replace(COT_BLOCK_RE, '');
+    // 兼容预设 prefill 注入起始思维链标签、AI 只输出推理体 + </think_nya> + 正文的场景。
+    const orphanClose = ORPHAN_COT_CLOSE_RE.exec(text);
+    if (orphanClose && !/<\/content\s*>/i.test(orphanClose[0])) {
+        const after = text.slice(orphanClose[0].length);
+        if (after.trim()) text = after;
+    }
+    return text;
+}
 function normalizeLegacyFourColIgsTags(raw) {
     return String(raw ?? '').replace(FOUR_COL_CHAR_TAG_RE, '[igs-$1:$2|$3|$4]');
 }
@@ -14275,18 +14327,36 @@ function stripDisplayTags(source) {
         .trim();
 }
 
-const HIDDEN_BLOCK_RE = /<hidden\b[^>]*>[\s\S]*?<\/hidden\s*>/gi;
+function sliceFromFirstIgsTag(source) {
+    const firstIdx = findFirstIgsFormatTagIndex(source);
+    if (firstIdx <= 0) return source;
+    const sliced = source.slice(firstIdx);
+    const prefix = source.slice(0, firstIdx);
+    // 兜底保护：若首个有效 IGS 标签之后仅剩无文本标记指令（如末尾孤立 [igs-scene:...]），
+    // 且前文是不含 XML/思维链标签的干净叙事，保留前文避免整楼变空屏。
+    const visibleAfterTag = sliced.replace(NON_TEXT_DIRECTIVE_RE, '').trim();
+    if (!visibleAfterTag && !/<[a-z!/]/i.test(prefix) && prefix.trim()) {
+        return source;
+    }
+    return sliced;
+}
+
 const TAIL_META_BLOCK_RE = /<(?:sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:sumUp|pose|choices)\s*>/gi;
 
-// 开场白和营地展示仍清理整段，提取 <content> 正文并剥离 <think>/<hidden>/<sumUp>/<pose>/<choices> 控制块，避免前言/解密前缀泄漏到剧情目录。
-function stripThinkBlocksForReader(raw) {
+// 开场白和营地展示清理整段：提取 <content> 正文并剥离思维链/自定义排除/隐藏/尾部控制块；保留开场白首标签前的干净旁白。
+function stripThinkBlocksForReader(raw, sourceFilter = null) {
     const source = String(raw ?? '');
-    const stripped = normalizeLegacyFourColIgsTags(source)
-        .replace(THINK_BLOCK_RE, '')
-        .replace(HIDDEN_BLOCK_RE, '')
+    const stripped = stripCotBlocks(stripCustomExcludeTags(normalizeLegacyFourColIgsTags(source), sourceFilter))
+        .replace(WAVE_BLOCK_RE, '')
+        .replace(WAVE_CLOCK_RE, '')
         .replace(TAIL_META_BLOCK_RE, '');
     const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(stripped);
-    const body = contentMatch ? contentMatch[1] : stripped;
+    let body = contentMatch ? contentMatch[1] : stripped;
+    // 若开场白正文前混入了未闭合思维链开头（如 <think_nya>）且后接有效 IGS 标签，直接从首个有效 IGS 标签起截断。
+    const firstIdx = findFirstIgsFormatTagIndex(body);
+    if (firstIdx > 0 && UNCLOSED_COT_OPEN_RE.test(body.slice(0, firstIdx))) {
+        body = body.slice(firstIdx);
+    }
     return stripDisplayTags(body) || stripDisplayTags(stripped) || source;
 }
 
@@ -14295,32 +14365,40 @@ function inferUntaggedText(text, inferSpeakers) {
     return inferSpeakers && /[「“"]/.test(text) && !hasAnyIgsFormatTag(text) ? inferSpeakers(text) : text;
 }
 
-function logicalReaderFields(body, inferSpeakers) {
-    // 正文以 content 为界，场景/对白指令不是正文起点。先去掉可能也含指令和包装的控制块。
-    const source = stripSurvTurnTags(body.replace(THINK_BLOCK_RE, '').replace(WAVE_BLOCK_RE, '')
-        .replace(WAVE_CLOCK_RE, '').replace(/<!--[\s\S]*?-->/g, ''));
+function logicalReaderFields(body, inferSpeakers, sourceFilter = null) {
+    // 1) 先剥离用户自定义排除标签、已知思维链（含 <think_nya> 等预设自定义标签）与控制块，避免块内示例标签干扰正文起点判定。
+    const source = stripSurvTurnTags(
+        stripCotBlocks(stripCustomExcludeTags(body, sourceFilter))
+            .replace(WAVE_BLOCK_RE, '')
+            .replace(WAVE_CLOCK_RE, '')
+            .replace(TAIL_META_BLOCK_RE, '')
+            .replace(/<!--[\s\S]*?-->/g, ''),
+    );
+    // 2) 若带 <content> 正文容器则优先锁定其区间，并丢弃 </content> 之后的后记/残片。
     const [prefix, content] = source.split(/<content\b[^>]*>/i, 2);
     const ranges = (content ?? prefix).split(/<\/content\s*>/i);
-    // 旧回合可能缺少开标签，且正文前已有孤立闭标签；只跳过这种前言和起首的无效指令。
+    // 旧回合可能缺少开标签，且正文前已有孤立闭标签；跳过无有效 IGS 标签的前言段。
     let range = ranges[0];
     if (content === undefined && ranges.length > 2 && !hasAnyIgsFormatTag(range)) {
         const tagged = ranges.slice(1, -1).find(hasAnyIgsFormatTag);
-        if (tagged) range = tagged.replace(/^\s*\[igs-[\w-]+:[^\]\n]*\]/i, tag => hasAnyIgsFormatTag(tag) ? tag : '');
+        if (tagged) range = tagged;
     }
-    const display = stripDisplayTags(normalizeLegacyFourColIgsTags(range));
+    // 3) 规整四栏标签并剥离展示包装与 [surv:...]，随后若有有效 IGS 标签则从首个有效 IGS 标签起渲染，
+    // 彻底截断未知自定义思维链（如 <nya_plan>、未闭合 <think_nya>）及前置杂项；无任何 IGS 标签时保留纯正文。
+    const display = sliceFromFirstIgsTag(stripDisplayTags(normalizeLegacyFourColIgsTags(range)));
     const text = inferUntaggedText(display, inferSpeakers);
     // getMessagePrimaryText 先读 rawHtml 再读 html；逻辑回合没有宿主 HTML，只给解析输入补壳。
     return { text, rawHtml: '', html: `<content>${text}</content>`, visibleText: text };
 }
 
 // 按楼层读取原本直接返回正文；没有推断出对白时不截掉前言、包装或结算标签。
-function logicalFloorText(body, inferSpeakers) {
+function logicalFloorText(body, inferSpeakers, sourceFilter = null) {
     if (!inferSpeakers || !/[「“"]/.test(body)) return body;
-    const display = logicalReaderFields(body).text;
+    const display = logicalReaderFields(body, null, sourceFilter).text;
     const text = inferUntaggedText(display, inferSpeakers);
     return text === display ? body : text;
 }
-function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers = null) {
+function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers = null, sourceFilter = null) {
     if (!turn || typeof turn !== 'object' || typeof turn.turnId !== 'string' || !turn.turnId.trim()) {
         return null;
     }
@@ -14337,7 +14415,7 @@ function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers = null
         body,
         // IGS 阅读器与消息源兼容字段
         id: ordinal,
-        ...logicalReaderFields(body, inferSpeakers),
+        ...logicalReaderFields(body, inferSpeakers, sourceFilter),
         isUser: false,
         isSystem: false,
         isHidden: false,
@@ -14351,13 +14429,13 @@ function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers = null
 }
 
 // 零层刚启用、0 个已发布回合时的开场白视图（ordinal = 0，turnId = null）
-function toOpeningSeedView(snapshot, inferSpeakers = null) {
+function toOpeningSeedView(snapshot, inferSpeakers = null, sourceFilter = null) {
     if (!snapshot || snapshot.ok !== true) return null;
     const body = [snapshot.currentBody, snapshot.openingBody, snapshot.seedBody, snapshot.carrierBody]
         .map((v) => String(v ?? ''))
         .find((s) => s.trim().length > 0) || '';
     if (!body) return null;
-    const displayBody = inferUntaggedText(stripThinkBlocksForReader(body), inferSpeakers);
+    const displayBody = inferUntaggedText(stripThinkBlocksForReader(body, sourceFilter), inferSpeakers);
     return Object.freeze({
         ordinal: 0,
         turnId: null,
@@ -14382,7 +14460,7 @@ function toOpeningSeedView(snapshot, inferSpeakers = null) {
 }
 
 // 把逻辑聊天源的 read() 结果投影成有序消息视图列表；失败态透传错误，绝不返回空数组。
-function toLogicalTurnMessages(snapshot, inferSpeakers = null) {
+function toLogicalTurnMessages(snapshot, inferSpeakers = null, sourceFilter = null) {
     if (!snapshot || snapshot.ok !== true || !Array.isArray(snapshot.turns)) {
         return {
             ok: false,
@@ -14395,7 +14473,7 @@ function toLogicalTurnMessages(snapshot, inferSpeakers = null) {
     const messages = [];
     for (let i = 0; i < snapshot.turns.length; i += 1) {
         const turn = snapshot.turns[i];
-        const view = toLogicalMessageView(turn, i + 1, inferSpeakers);
+        const view = toLogicalMessageView(turn, i + 1, inferSpeakers, sourceFilter);
         if (!view) {
             return {
                 ok: false,
@@ -14421,11 +14499,11 @@ function toLogicalTurnMessages(snapshot, inferSpeakers = null) {
 }
 
 // 阅读器当前显示回合视图：有已发布回合时以 currentBody 渲染末回合，0 回合时渲染开场白 seedBody。
-function toCurrentReaderMessage(snapshot, inferSpeakers = null) {
-    const projected = toLogicalTurnMessages(snapshot, inferSpeakers);
+function toCurrentReaderMessage(snapshot, inferSpeakers = null, sourceFilter = null) {
+    const projected = toLogicalTurnMessages(snapshot, inferSpeakers, sourceFilter);
     if (!projected.ok) return projected;
     if (projected.messages.length === 0) {
-        const seed = toOpeningSeedView(snapshot, inferSpeakers);
+        const seed = toOpeningSeedView(snapshot, inferSpeakers, sourceFilter);
         return {
             ok: true,
             state: 'ready',
@@ -14438,7 +14516,7 @@ function toCurrentReaderMessage(snapshot, inferSpeakers = null) {
     const currentBody = projected.currentBody;
     const isPublished = !projected.status || projected.status === 'published';
     const message = isPublished && currentBody && currentBody !== last.body
-        ? Object.freeze({ ...last, body: currentBody, ...logicalReaderFields(currentBody, inferSpeakers) })
+        ? Object.freeze({ ...last, body: currentBody, ...logicalReaderFields(currentBody, inferSpeakers, sourceFilter) })
         : last;
     return {
         ok: true,
@@ -14549,6 +14627,8 @@ function getAdjacentLogicalMessage(views, currentIdOrTurnId, delta = 1) {
     return views[index + step] || null;
 }
 
+__igsDefine(exports, "stripCustomExcludeTags", () => stripCustomExcludeTags);
+__igsDefine(exports, "stripCotBlocks", () => stripCotBlocks);
 __igsDefine(exports, "normalizeLegacyFourColIgsTags", () => normalizeLegacyFourColIgsTags);
 __igsDefine(exports, "stripThinkBlocksForReader", () => stripThinkBlocksForReader);
 __igsDefine(exports, "logicalFloorText", () => logicalFloorText);
@@ -14560,6 +14640,7 @@ __igsDefine(exports, "toLogicalChatList", () => toLogicalChatList);
 __igsDefine(exports, "findLogicalTurnById", () => findLogicalTurnById);
 __igsDefine(exports, "findLogicalTurnByOrdinal", () => findLogicalTurnByOrdinal);
 __igsDefine(exports, "getAdjacentLogicalMessage", () => getAdjacentLogicalMessage);
+__igsDefine(exports, "COT_BLOCK_RE", () => COT_BLOCK_RE);
 });
 __igsRegister("src/survival/turn-journal/block.js", function(module, exports, require) {
 // 回合日志块解析与生成：<surv-turn v="1" batch="b_xxx">{"ops":[...],"brief":"…"}</surv-turn>
@@ -14873,6 +14954,7 @@ function createZeroLayerHostAdapter(globalObject = globalThis.window || globalTh
     const getDiagnostics = () => deps.diagnostics || getRuntime()?.diagnostics || null;
     const getSubmitHandler = () => submitTurnHandler || getRuntime()?.submitTurnHandler || null;
     const speakerFallback = snap => (deps.createSpeakerFallback || getRuntime()?.createSpeakerFallback)?.(snap);
+    const currentSourceFilter = () => (typeof deps.getSourceFilter === 'function' ? deps.getSourceFilter() : getRuntime()?.getSourceFilter?.()) || null;
 
     async function readSnapshot({ force = false } = {}) {
         const source = getLogicalSource();
@@ -14910,12 +14992,13 @@ function createZeroLayerHostAdapter(globalObject = globalThis.window || globalTh
     async function readProjectedViews() {
         const snap = await readSnapshot();
         const inferSpeakers = speakerFallback(snap);
-        const projected = toLogicalTurnMessages(snap, inferSpeakers);
+        const sourceFilter = currentSourceFilter();
+        const projected = toLogicalTurnMessages(snap, inferSpeakers, sourceFilter);
         if (!projected.ok) return { ok: false, snapshot: snap, projected, views: [] };
         if (projected.messages.length > 0) {
             return { ok: true, snapshot: snap, projected, views: projected.messages };
         }
-        const seed = toOpeningSeedView(snap, inferSpeakers);
+        const seed = toOpeningSeedView(snap, inferSpeakers, sourceFilter);
         return { ok: true, snapshot: snap, projected, views: seed ? [seed] : [] };
     }
 
@@ -14938,19 +15021,20 @@ function createZeroLayerHostAdapter(globalObject = globalThis.window || globalTh
 
         async getCurrentMessage() {
             const snap = await readSnapshot();
-            const current = toCurrentReaderMessage(snap, speakerFallback(snap));
+            const sourceFilter = currentSourceFilter();
+            const current = toCurrentReaderMessage(snap, speakerFallback(snap), sourceFilter);
             if (current.ok && current.message) return current.message;
             // 若当前读取失败或开场白暂未同步，强制重读一次并按投影列表回退最新逻辑楼层，避免误报 no-message
             const refreshed = await readSnapshot({ force: true });
             const inferSpeakers = speakerFallback(refreshed);
-            const retryCurrent = toCurrentReaderMessage(refreshed, inferSpeakers);
+            const retryCurrent = toCurrentReaderMessage(refreshed, inferSpeakers, sourceFilter);
             if (retryCurrent.ok && retryCurrent.message) return retryCurrent.message;
-            const projected = toLogicalTurnMessages(refreshed, inferSpeakers);
+            const projected = toLogicalTurnMessages(refreshed, inferSpeakers, sourceFilter);
             if (projected.ok) {
                 if (projected.messages.length > 0) {
                     return projected.messages[projected.messages.length - 1];
                 }
-                return toOpeningSeedView(refreshed, inferSpeakers);
+                return toOpeningSeedView(refreshed, inferSpeakers, sourceFilter);
             }
             return null;
         },
@@ -14972,11 +15056,12 @@ function createZeroLayerHostAdapter(globalObject = globalThis.window || globalTh
             // 若缓存未含最新回合，强制重读一次再查，避免剧情目录「阅览 →」找不到新回合或落到旧缓存
             const snap = await readSnapshot({ force: true });
             const inferSpeakers = speakerFallback(snap);
-            const projected = toLogicalTurnMessages(snap, inferSpeakers);
+            const sourceFilter = currentSourceFilter();
+            const projected = toLogicalTurnMessages(snap, inferSpeakers, sourceFilter);
             if (!projected.ok) return null;
             const views = projected.messages.length > 0
                 ? projected.messages
-                : (toOpeningSeedView(snap, inferSpeakers) ? [toOpeningSeedView(snap, inferSpeakers)] : []);
+                : (toOpeningSeedView(snap, inferSpeakers, sourceFilter) ? [toOpeningSeedView(snap, inferSpeakers, sourceFilter)] : []);
             return lookup(views);
         },
 
@@ -59436,6 +59521,7 @@ const SETTINGS_NAV_GROUPS = Object.freeze({
 const SETTINGS_PAGES = Object.freeze([
     Object.freeze(['style', '对话皮肤 / 打字机', 'style']),
     Object.freeze(['text', '文字排版', 'style']),
+    Object.freeze(['parse', '标签过滤', 'style']),
     Object.freeze(['stats', '我的角色', 'stats']),
     Object.freeze(['stats-npc', '其他角色', 'stats']),
     Object.freeze(['stats-codex', '特质图鉴', 'stats']),
@@ -59520,6 +59606,7 @@ function resolveSettingsPage(spec = {}) {
     const tab = String(src.tab || '').trim();
     if (!tab) return DEFAULT_SETTINGS_PAGE;
     if (tab === 'reader') return src.readerSubTab === 'text' ? 'text' : 'style';
+    if (tab === 'textfmt' || tab === 'parse') return 'parse';
     if (tab === 'image' || tab === 'ai' || tab === 'llm') return 'secondary-api';
     if (tab === 'scene' || tab === 'chars') return 'sprite';
     if (CATEGORY_IDS.has(tab) || PAGE_BY_ID.has(canon(tab))) return defaultPageOfCategory(tab);
@@ -84669,10 +84756,11 @@ function createZeroLayerMessageHost(globalObject = globalThis, options = {}) {
         if (!snap || snap.ok !== true) return null;
 
         const inferSpeakers = (options.createSpeakerFallback || getRuntime()?.createSpeakerFallback)?.(snap);
+        const sourceFilter = (options.getSourceFilter || getRuntime()?.getSourceFilter)?.() || null;
         const chatId = base.getChatId();
         const turns = Array.isArray(snap.turns) ? snap.turns : [];
         if (turns.length === 0) {
-            const seed = toOpeningSeedView(snap);
+            const seed = toOpeningSeedView(snap, null, sourceFilter);
             if (!seed) return null;
             if (messageId != null && Number(messageId) !== 0) return null;
             return {
@@ -84684,7 +84772,7 @@ function createZeroLayerMessageHost(globalObject = globalThis, options = {}) {
                 isAi: true,
                 isLatest: true,
                 isLogical: true,
-                text: logicalFloorText(seed.body, inferSpeakers),
+                text: logicalFloorText(seed.body, inferSpeakers, sourceFilter),
             };
         }
 
@@ -84702,7 +84790,7 @@ function createZeroLayerMessageHost(globalObject = globalThis, options = {}) {
             isAi: true,
             isLatest: matched.turnId === latest.turnId,
             isLogical: true,
-            text: logicalFloorText(matched.body, inferSpeakers),
+            text: logicalFloorText(matched.body, inferSpeakers, sourceFilter),
         };
     }
 
@@ -88167,6 +88255,7 @@ __igsRegister("src/survival/turn-journal/replay.js", function(module, exports, r
 // 当 config 包含合法 survival_config（resources/buildings/lots）时，自动驱动时钟、营地引擎与跨日 7 阶段结算，
 // 并支持 replayWithPendingDrafts 叠加本地待提交草稿供建设页纯程序即时演算部署（2026-11-25 助手裁决）。
 const { extractJournalLineage } = require("src/survival/turn-journal/lineage.js");
+const { stripCotBlocks } = require("src/survival/logical-message-view.js");
 const { advanceToNextMilestone, applyBodyTimeTags, applyClockOp, createInitialClock, setClockSpeed } = require("src/survival/clock.js");
 const { advancePrologueHungerTurn, applyBodyIncidentTags, applyBodyMoraleTags, applyBodyResourceTags, applyBuildCancel, applyBuildDemolish, applyBuildStart, applyBuildUpgrade, applyBuildUpgradeBranch, applyCampAssign, applyCampEstablish, applyCampTrade, applyCampUnassign, applyFacilityModInstall, applyFacilityModRemove, applyIncidentResolveOp, applyLotPowerToggle, applyProductionBillSet, applyResourceChange, createInitialCampState, createInitialPrologueState, formatCampBrief, getCampUnlockStatus, recomputeCampDerived, settleCampDay, tryCompletePendingCampEstablishment } = require("src/survival/camp-engine.js");
 const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAction, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, assignPersonalQuest, attachFixedSpriteDescription, canAssignSurvivorToCamp, createInitialSurvivorsState, ensureSurvivorRecord, evaluatePersonalQuests, resolveCampResourceId } = require("src/survival/survivor-engine.js");
@@ -88386,8 +88475,7 @@ function hydrateStarterSurvivors(state, config, op) {
 }
 
 function cleanChoiceTagField(raw, maxLen = 160) {
-    return String(raw == null ? '' : raw)
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    return stripCotBlocks(raw == null ? '' : raw)
         .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
         .replace(/\s+/g, ' ')
         .trim()
@@ -88472,25 +88560,23 @@ function parseEventChoicesTag(bodyOrTag) {
     return last.parsed ? structuredClone(last.parsed) : parseEventChoicesParts(last.parts);
 }
 function extractVisibleStoryExcerpt(body, maxLen = 260) {
-    let text = String(body ?? '')
-        .replace(/<(?:think|thinking|hidden|sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden|sumUp|pose|choices)\s*>/gi, '');
+    let text = stripCotBlocks(body)
+        .replace(/<(?:sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:sumUp|pose|choices)\s*>/gi, '');
     const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(text);
     if (contentMatch) {
         text = contentMatch[1];
     }
     return text
-        .replace(/<\/?(?:content|think|thinking|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
+        .replace(/<\/?(?:content|think(?:ing)?(?:[_-][\w-]+)?|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
         .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, maxLen);
 }
 function parseBodySurvivalTags(body) {
-    let text = String(body ?? '');
-    // 先剥离 <think>/<thinking>/<hidden> 思考/隐藏块；若正文包在 <content> 内则只扫描正文段，
+    // 先剥离已知思维链/隐藏块（含 <think_nya> 等自定义思考标签）；若正文包在 <content> 内则只扫描正文段，
     // 防止 AI 在思考块里写 [surv:event-choices] 等占位示例污染标签解析。
-    text = text
-        .replace(/<(?:think|thinking|hidden)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden)\s*>/gi, '');
+    let text = stripCotBlocks(body);
     const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(text);
     if (contentMatch) {
         text = contentMatch[1];
@@ -127884,17 +127970,18 @@ __igsRegister("src/survival/camp-event-runner.js", function(module, exports, req
 // 营地沉浸事件提示词构造、预选项确定性结算与结局摘要/回执提取工具（纯逻辑，严禁导入 visual / host / core）。
 // 多段状态机与持久化已统一迁至 immersive-segment-runner.js。
 const { parseBodySurvivalTags } = require("src/survival/turn-journal/replay.js");
+const { stripCotBlocks } = require("src/survival/logical-message-view.js");
 const { getThreatHudView } = require("src/survival/threat-intel-engine.js");
 const { evaluateThreatReadiness } = require("src/survival/tactical-check-engine.js");
 function cleanText(raw, maxLen = 160) {
-    let s = String(raw == null ? '' : raw)
-        .replace(/<(?:think|thinking|hidden|sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden|sumUp|pose|choices)\s*>/gi, '');
+    let s = stripCotBlocks(raw == null ? '' : raw)
+        .replace(/<(?:sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:sumUp|pose|choices)\s*>/gi, '');
     const contentMatch = /<content\b[^>]*>([\s\S]*?)(?:<\/content\s*>|$)/i.exec(s);
     if (contentMatch) {
         s = contentMatch[1];
     }
     return s
-        .replace(/<\/?(?:content|think|thinking|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
+        .replace(/<\/?(?:content|think(?:ing)?(?:[_-][\w-]+)?|hidden|sumUp|pose|choices)\b[^>]*>/gi, '')
         .replace(/\[(?:igs|surv)[^\]]*\]/gi, '')
         .replace(/\s+/g, ' ')
         .trim()
@@ -128125,9 +128212,7 @@ function resolvePresetChoicePayload({ event = null, action = null, linkedEvent =
 
 // 从主AI生成的完整 IGS 结局正文中抽取干净可读的弹窗叙事摘要（剥离思考与舞台标签，保留对白与关键动作）
 function extractOutcomeNarrativeExcerpt(bodyText, maxLen = 340) {
-    const raw = String(bodyText || '')
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
-        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+    const raw = stripCotBlocks(bodyText)
         .replace(/<surv-turn\b[^>]*>[\s\S]*?<\/surv-turn\s*>/gi, '')
         .replace(/\[igs-scene:[^\]]*\]/gi, '')
         .replace(/\[igs-fx:[^\]]*\]/gi, '')
@@ -208666,6 +208751,14 @@ function createSettingsHost(deps) {
             if (filterChanged || formatChanged || pagingChanged) {
                 current.sourceFilter = cloneData(snapshot.bridge.sourceFilter);
                 current.virtualRegex = cloneData(snapshot.bridge.virtualRegex);
+                if (filterChanged && typeof options.reprojectMessage === 'function' && current.message) {
+                    const nextMsg = options.reprojectMessage(current.message, current.sourceFilter);
+                    if (nextMsg) {
+                        current.message = nextMsg;
+                        current.raw = nextMsg.rawHtml || nextMsg.html || nextMsg.text || current.raw;
+                        current.visibleText = nextMsg.visibleText || '';
+                    }
+                }
                 // These values were produced with the old rules; the reader must reparse its message.
                 current.textSegments = null;
                 current.segmentImageSlots = null;
@@ -251234,9 +251327,23 @@ __igsRegister("src/survival/settings-search-survival.js", function(module, expor
 // 生存版设置搜索包装器：只保留属于生存版 6 个分页的搜索条目。
 const { SETTINGS_SEARCH_INDEX: BASE_SETTINGS_SEARCH_INDEX, buildSettingsSearchIndex: baseBuildSettingsSearchIndex, extractPageEntries, findSettingNode, renderSettingsSearchResults: baseRenderSettingsSearchResults, searchSettings: baseSearchSettings, suggestSettings: baseSuggestSettings } = require("src/visual/igs-ui/settings-search.js");
 const { isSettingsPage } = require("src/survival/settings-pages.js");
-const SETTINGS_SEARCH_INDEX = Object.freeze(
-    BASE_SETTINGS_SEARCH_INDEX.filter((entry) => entry && entry.target && isSettingsPage(entry.target.page)),
-);
+const SURVIVAL_EXCLUDED_SEARCH_IDS = new Set(['image-count', 'body-format']);
+
+const SURVIVAL_EXTRA_SEARCH_ENTRIES = Object.freeze([
+    Object.freeze({
+        id: 'text-exclude-tags',
+        label: '正文排除标签',
+        location: '对话皮肤 / 打字机 › 标签过滤',
+        aliases: Object.freeze(['排除标签', '自定义标签', '自定义排除', '标签筛选', '过滤标签', '思维链', 'think_nya']),
+        target: Object.freeze({ page: 'parse', open: Object.freeze([]), path: 'bridge.sourceFilter.textExcludeTags' }),
+    }),
+]);
+const SETTINGS_SEARCH_INDEX = Object.freeze([
+    ...BASE_SETTINGS_SEARCH_INDEX.filter(
+        (entry) => entry && entry.target && isSettingsPage(entry.target.page) && !SURVIVAL_EXCLUDED_SEARCH_IDS.has(entry.id),
+    ),
+    ...SURVIVAL_EXTRA_SEARCH_ENTRIES,
+]);
 function buildSettingsSearchIndex(renderPage, base = SETTINGS_SEARCH_INDEX) {
     return baseBuildSettingsSearchIndex(renderPage, base);
 }
@@ -254406,12 +254513,28 @@ const RULES_TEMPLATE = '';
 const WARDROBE_TEMPLATE = '';
 const EVENTCG_TEMPLATE = '';
 const SCENE_HEAD_TEMPLATE = '';
-const PARSE_TEMPLATE = '';
+const PARSE_TEMPLATE = `
+<div class="igs-settings-grid" data-settings-pane="parse">
+  <div class="igs-source-filter">
+    <div class="igs-source-filter-title">标签过滤与自定义排除{{resetBasicSourceFilter}}</div>
+    <div class="igs-settings-row igs-filter-toggle-row">{{filterToggle}}</div>
+    <div class="igs-settings-sub"{{filterHidden}}>
+      <div class="igs-source-filter-note">每行填写一个要从正文剔除的自定义标签名（如 think_nya、nya_plan、Status_block，无需写尖括号）；支持换行或逗号分隔。</div>
+      <div class="igs-source-filter-grid">
+        {{textExcludeField}}
+        {{textIncludeField}}
+      </div>
+      <div class="igs-settings-section">{{filterOptionToggles}}</div>
+    </div>
+  </div>
+</div>
+`.trim();
 const BACKUP_TEMPLATE = '';
 
 const PAGE_TEMPLATES = Object.freeze({
     style: READER_DIALOG_TEMPLATE,
     text: READER_TEXT_TEMPLATE,
+    parse: PARSE_TEMPLATE,
     stats: STATS_TEMPLATE,
     'stats-npc': STATS_NPC_TEMPLATE,
     'stats-codex': STATS_CODEX_TEMPLATE,

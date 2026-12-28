@@ -327,13 +327,14 @@ test('T9-UI: 生存版设置页暴露「标签过滤 / 正文排除标签」入�
 
     await igs.logicalSource.read();
     // 1. 打开设置面板 -> 对话皮肤 / 打字机 -> 标签过滤（parse 子页），确认原版 bridge.sourceFilter.textExcludeTags 控件可见
-    const openedSettings = await igs.igsUi.openSettings({ page: 'parse' });
+    const openedSettings = igs.openSettings({ page: 'parse' });
     assert.equal(openedSettings.ok, true);
     const excludeTextarea = win.document.querySelector('textarea[data-path="bridge.sourceFilter.textExcludeTags"]');
-    const filterCheckbox = win.document.querySelector('input[data-path="bridge.sourceFilter.enabled"]');
+    const filterSwitch = win.document.querySelector('button[data-switch="bridge.sourceFilter.enabled"]');
     assert.ok(excludeTextarea, 'survival settings parse page must render bridge.sourceFilter.textExcludeTags textarea');
-    assert.ok(filterCheckbox, 'survival settings parse page must render bridge.sourceFilter.enabled checkbox');
-    igs.igsUi.closeSettings();
+    assert.ok(filterSwitch, 'survival settings parse page must render bridge.sourceFilter.enabled switch');
+    win.document.querySelector('#igs-unified-settings [data-action="close"]')?.click();
+    assert.equal(win.document.getElementById('igs-unified-settings'), null);
 
     // 2. 先打开阅读器（此时未配置 my_cot / custom_status）
     const opened = await igs.openViewerFromMessage(1, 'pc', { skipTitle: true });
