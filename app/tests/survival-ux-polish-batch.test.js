@@ -238,7 +238,7 @@ test('UX-Batch 4: establish stage auto-appears centered on last page without ter
         hud.setReaderLastPage(true, { messageId: 1 });
         const dock = dom.window.document.getElementById(IGS_EVENT_DOCK_SLOT_ID);
         assert.ok(dock?.querySelector('[data-sh-establish-stage="1"].igs-sh-cinema'));
-        assert.equal(dom.window.document.querySelector('.igs-sh-prologue-hunger').hidden, true
+        assert.equal(dom.window.document.querySelector('.igs-sh-prologue-hunger').hidden, true);
         assert.equal(dock.querySelector('[data-sh-galgame="1"]'), null);
         assert.equal(dock.getAttribute('data-layout'), 'galgame');
         assert.equal(dock.querySelector('.igs-sh-cinema .igs-sh-event-title').textContent, '建立据点');
