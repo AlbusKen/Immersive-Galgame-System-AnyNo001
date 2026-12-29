@@ -75,6 +75,14 @@ test('新存档首次 replay 后自动挂到父文档，全屏且默认标准难
     assert.ok(root);
     assert.equal(root.parentElement, doc.documentElement);
     assert.equal(root.dataset.open, '1');
+    assert.equal(root.querySelector('h1').textContent, '灰烬纪元');
+    assert.match(root.querySelector('.igs-wlc-brand').textContent, /ASHEN ERA \/\/ YEAR 03/);
+    assert.equal(root.querySelector('.igs-wlc-reel, [data-wlc-slide-idx], .igs-wlc-diff-mult, .igs-wlc-status-dot'), null);
+    assert.equal(root.querySelectorAll('[data-wlc-bg-slot]').length, 2);
+    const menu = root.querySelector('.igs-wlc-menu');
+    assert.deepEqual([...menu.querySelectorAll('button:not([hidden])')].map((btn) => btn.textContent.trim()),
+        ['开始求生', '难度 · 标准求生', 'API配置 · 未配置', '返回酒馆']);
+    assert.equal(menu.querySelector('[data-wlc-diff-desc]').textContent, '产出 1.0× · 消耗 1.0× · 威胁 1.0×');
     assert.equal(root.querySelector('[data-difficulty="standard"]').getAttribute('aria-pressed'), 'true');
     const css = doc.getElementById(WELCOME_STYLE_ID).textContent;
     assert.match(css, /position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh/);
@@ -103,9 +111,18 @@ test('待提交 start 草稿已进入 preview.started，即使尚无已发布回
 test('开始求生关闭欢迎层并将玩家选择的难度交给现有 creator', async (t) => {
     const { dom, calls, igs } = await fixture(t);
     const root = dom.window.document.getElementById(WELCOME_ROOT_ID);
-    for (const difficulty of ['relaxed', 'standard', 'hard']) {
+    for (const [difficulty, label, tip] of [
+        ['hard', '焦土硬核', '产出 0.9× · 消耗 1.15× · 威胁 1.2×'],
+        ['relaxed', '休整模式', '产出 1.2× · 消耗 0.85× · 威胁 0.8×'],
+        ['standard', '标准求生', '产出 1.0× · 消耗 1.0× · 威胁 1.0×'],
+    ]) {
         igs.openWelcome();
-        root.querySelector(`[data-difficulty="${difficulty}"]`).click();
+        root.querySelector('[data-difficulty]:not([hidden])').click();
+        const visible = root.querySelectorAll('[data-difficulty]:not([hidden])');
+        assert.equal(visible.length, 1);
+        assert.equal(visible[0].dataset.difficulty, difficulty);
+        assert.equal(visible[0].textContent, `难度 · ${label}`);
+        assert.equal(root.querySelector('[data-wlc-diff-desc]').textContent, tip);
         root.querySelector('[data-welcome-start]').click();
         assert.deepEqual(calls.at(-1), { scenario: 'open_wasteland', difficulty });
         assert.equal(root.dataset.open, '0');
@@ -306,7 +323,9 @@ test('数据库已有当前可用 API 预设时不弹配置窗口；未配置时
     panelA.open();
     const rootA = domConfigured.window.document.getElementById(WELCOME_ROOT_ID);
     assert.equal(rootA.querySelector('[data-wlc-api-mask]').dataset.visible, '0', '已有预设时不自动弹出配置窗口');
-    assert.equal(rootA.querySelector('[data-wlc-api-tag]').textContent, '深空填表');
+    assert.equal(rootA.querySelector('[data-welcome-open-guide]').textContent, 'API配置 · 已就绪');
+    assert.equal(rootA.querySelector('[data-wlc-api-tag]').title, '深空填表');
+    assert.equal(rootA.querySelector('[data-wlc-api-dot]').dataset.ready, '1');
     rootA.querySelector('[data-welcome-start]').click();
     assert.equal(rootA.querySelector('[data-wlc-api-mask]').dataset.visible, '0', '点击开始求生也不弹窗');
     assert.equal(startCallsA.length, 1);
@@ -342,6 +361,8 @@ test('数据库已有当前可用 API 预设时不弹配置窗口；未配置时
     t.after(() => { panelB.destroy(); domUnconfigured.window.close(); });
     panelB.open();
     const rootB = domUnconfigured.window.document.getElementById(WELCOME_ROOT_ID);
+    assert.equal(rootB.querySelector('[data-welcome-open-guide]').textContent, 'API配置 · 未配置');
+    assert.equal(rootB.querySelector('[data-wlc-api-tag]').dataset.ready, '0');
     assert.equal(rootB.querySelector('[data-wlc-api-mask]').dataset.visible, '1', '未配置当前预设时自动弹出配置引导窗口');
 
     // 场景 C：真实 shujuku v2.2.2 隔离槽存储键（shujuku_v120_globalMeta_v1 + shujuku_v120_profile_v1____default____settings）
@@ -499,14 +520,20 @@ test('开局核心素材预载期间锁定「开始求生」并推进进度条�
     assert.equal(startedCalls.length, 0, '预载期间点击开始求生不得进入捏人');
 
     progressCb({ state: 'loading', label: '正在预载角色立绘部件', done: 15, total: 30, pct: 50 });
-    assert.equal(root.querySelector('[data-wlc-preload-stat]').textContent, '15/30 · 50%');
+    assert.equal(root.querySelector('[data-wlc-preload-stat]').textContent, '50%');
+    assert.equal(root.querySelector('[data-wlc-preload-stat]').title, '15/30 · 正在预载角色立绘部件');
+    assert.equal(startBtn.textContent, '开始求生');
+    const track = root.querySelector('.igs-wlc-preload-track');
+    assert.equal(dom.window.getComputedStyle(track).height, '1px');
+    assert.equal(dom.window.getComputedStyle(track).opacity, '1');
     assert.equal(root.querySelector('[data-wlc-preload-fill]').style.width, '50%');
 
     finishPreload({ ok: true, state: 'ready', total: 30, loaded: 30, failed: 0 });
     await flush();
 
     assert.equal(box.dataset.state, 'ready');
-    assert.equal(box.style.display, 'none', '素材就绪后应隐藏预载进度条');
+    assert.equal(dom.window.getComputedStyle(track).opacity, '0', '素材就绪后进度光丝应淡出');
+    assert.equal(box.querySelector('[data-wlc-preload-label]').textContent, 'ARCHIVE // READY');
     assert.equal(root.querySelector('.igs-wlc-reel'), null, '欢迎页右下角不得显示场景轮播条');
     assert.equal(startBtn.disabled, false, '核心素材就绪后应自动解锁开始求生');
     assert.equal(root.querySelector('[data-wlc-preload-fill]').style.width, '100%');

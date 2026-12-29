@@ -9,6 +9,7 @@ import { renderImmersiveEventStatusBarHtml } from '../src/visual/survival/camp-p
 import { createSurvivalIgsHud, getSurvivalHudCss, IGS_EVENT_DOCK_SLOT_ID } from '../src/visual/survival/survival-igs-hud.js';
 import { shelterCrestImg } from '../src/visual/survival/camp-panel-icons.js';
 import { WELCOME_CSS } from '../src/visual/survival/welcome-panel.js';
+import { createProtagonistCreatorPanel, PROTAGONIST_CREATOR_ROOT_ID, PROTAGONIST_CREATOR_STYLE_ID } from '../src/visual/survival/protagonist-creator.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 
 function makeBaseView({ events = {}, campOverrides = {}, survivors = null } = {}) {
@@ -236,6 +237,9 @@ test('UX-Batch 4: establish stage auto-appears centered on last page without ter
         const dock = dom.window.document.getElementById(IGS_EVENT_DOCK_SLOT_ID);
         assert.ok(dock?.querySelector('[data-sh-establish-stage="1"]'), 'establish prompt appears centered on last page');
         assert.equal(dock.getAttribute('data-layout'), 'galgame');
+        assert.equal(dock.querySelector('.igs-sh-cinema .igs-sh-event-title').textContent, '建立据点');
+        assert.ok(dock.querySelector('.igs-sh-cinema > img').getAttribute('src'));
+        assert.equal(dock.querySelectorAll('.igs-sh-decisions .igs-sh-galgame-bar').length, 2);
         assert.equal(dock.querySelector('[data-sh-est="terrain"]'), null, 'no manual terrain selector');
         // 输入据点名称时仅刷新地形预览行，绝不销毁输入框本身
         const campNameInput = dock.querySelector('[data-sh-est="name"]');
@@ -323,9 +327,98 @@ test('Shelter crests retain caller dimensions and independent paint servers acro
     assert.equal(ids.size, 2);
 });
 
-test('Welcome, event choices and camp tabs use full frames instead of one-sided accents', () => {
-    assert.doesNotMatch(WELCOME_CSS, /\.igs-wlc-(?:start|nav|diff)-btn[^{}]*::(?:before|after)/);
-    assert.match(WELCOME_CSS, /\.igs-wlc-diff-btn\[aria-pressed="true"\]\s*\{[^}]*border-color:/);
-    assert.doesNotMatch(getSurvivalHudCss(), /\.igs-sh-(?:galgame-bar|choice-btn)[^{]*\{[^}]*border-left/);
+test('Welcome and survival choices use hairlines, never side rails or framed menu items', () => {
+    const css = getSurvivalHudCss();
+    assert.doesNotMatch(WELCOME_CSS + css, /border-(?:left|inline-start)\s*:/);
+    assert.doesNotMatch(WELCOME_CSS, /igs-wlc-(?:reel|start-arrow|diff-mult|status-dot|nav-btn--quiet)/);
+    assert.match(WELCOME_CSS, /\.igs-wlc-start-btn::before\s*\{[^}]*width: 5px; height: 5px;/);
+    assert.match(css, /center top \/ 96% 1px no-repeat, var\(--hair\) center bottom \/ 96% 1px no-repeat/);
+    assert.match(css, /mask-image: radial-gradient\(ellipse 52% 48%/);
+    assert.match(css, /#igs-dialog\[data-igs-dialog-skin="wasteland-rust"\] #igs-text\s*\{[^}]*line-height: 1\.75/);
+    for (const line of css.split('\n').filter((line) => line.includes('#igs-overlay'))) {
+        assert.match(line, /^\s*html\.igs-survival-active #igs-overlay/);
+    }
     assert.doesNotMatch(CAMP_PANEL_CSS, /linear-gradient\(to top,[^;]*transparent 2px|inset 0 2px 0 rgba/);
+});
+
+test('主角档案：修改姓名、体型与职业刷新雷达，保留手写简述和开局提交契约', async (t) => {
+    const dom = new JSDOM('<!doctype html><body></body>');
+    const doc = dom.window.document;
+    const calls = [];
+    const creator = createProtagonistCreatorPanel({ global: dom.window, onConfirmStart: (data) => calls.push(data) });
+    t.after(() => { creator.destroy(); dom.window.close(); });
+    await creator.open({ difficulty: 'hard' });
+    const root = doc.getElementById(PROTAGONIST_CREATOR_ROOT_ID);
+    const css = doc.getElementById(PROTAGONIST_CREATOR_STYLE_ID).textContent;
+    assert.doesNotMatch(css, /border-left:|background:\s*#fff\b/);
+    assert.equal(root.querySelectorAll('.igs-pc-radar [data-ability]').length, 6);
+    const polygon = () => root.querySelector('.igs-pc-radar-profile').getAttribute('points');
+    const initial = polygon();
+    for (const [field, value] of [['name', '青禾'], ['bio', '熟悉北方旧路']]) {
+        const input = root.querySelector(`[data-pc-input="${field}"]`);
+        input.value = value;
+        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    }
+    root.querySelector('#igs-pc-body summary').click();
+    root.querySelector('[data-pc-action="pick-build"][data-build="stocky"]').click();
+    assert.ok(root.querySelector('#igs-pc-body').open);
+    root.querySelector('[data-pc-action="pick-occ"][data-occ="战地医护"]').click();
+    assert.notEqual(polygon(), initial);
+    assert.equal(root.querySelector('[data-pc-preview-name]').textContent, '青禾');
+    assert.ok(root.querySelector('[data-specialty-id]'));
+    const confirm = root.querySelector('[data-pc-action="confirm"]');
+    assert.equal(confirm.textContent, '确认建档 · 进入灰烬纪元');
+    confirm.click();
+    assert.equal(calls.length, 1);
+    const { difficulty, protagonist } = calls[0];
+    assert.equal(difficulty, 'hard');
+    assert.equal(protagonist.name, '青禾');
+    assert.equal(protagonist.bio, '熟悉北方旧路');
+    assert.equal(protagonist.occupation, '战地医护');
+    assert.equal(protagonist.build, 'stocky');
+    assert.equal(root.dataset.open, '0');
+});
+
+test('阅读舞台：原生栏仅在生存态换肤，末页选项保留消费门禁与决断回调，战报可回看或关闭', async (t) => {
+    const dom = new JSDOM(`<div id="igs-overlay"><div id="igs-ctrl-bar"></div>
+        <div id="igs-dialog" data-igs-dialog-skin="wasteland-rust"><div id="igs-text"></div></div></div>`);
+    const doc = dom.window.document;
+    const hud = createSurvivalIgsHud({ global: dom.window, replayCampWithDrafts: async () => makeBaseView() });
+    t.after(() => { hud.destroy(); dom.window.close(); });
+    await hud.refresh();
+    const textStyle = () => dom.window.getComputedStyle(doc.querySelector('#igs-text'));
+    assert.notEqual(textStyle().lineHeight, '1.75');
+    doc.documentElement.classList.add('igs-survival-active');
+    assert.equal(textStyle().lineHeight, '1.75');
+    assert.ok(doc.querySelector('.igs-sh-caption .igs-sh-quest'));
+    const actions = [];
+    hud.setEventStageOverlay({
+        mode: 'segment', targetOrdinal: 1, title: '寒潮预警',
+        choices: [
+            { id: 'repair', label: '封住门缝', cost: { wood: 99 } },
+            { id: 'visit', label: '前往巡查', type: 'advance', intelAdvantage: true },
+        ],
+        onSubmitAction: (action) => actions.push(action),
+    });
+    hud.setReaderLastPage(false, { messageId: 1 });
+    assert.equal(doc.querySelector('[data-choice-idx]'), null);
+    hud.setReaderLastPage(true, { messageId: 1 });
+    const choices = doc.querySelectorAll('.igs-sh-galgame-bar[data-sh-action="pick-event-choice"]');
+    assert.equal(choices.length, 2);
+    assert.equal(choices[0].disabled, true);
+    assert.equal(choices[1].dataset.adv, '1');
+    choices[0].click();
+    choices[1].click();
+    assert.deepEqual(actions.map((a) => a.choiceId), ['visit']);
+    const outcome = { title: '寒潮预警', storyOutcomeOrdinal: 1, onOpenStory: () => actions.push('story'), onClose: () => actions.push('close') };
+    hud.showOutcomeModal(outcome);
+    const modal = doc.querySelector('[data-sh-outcome-modal] .igs-sh-cinema');
+    assert.equal(modal.querySelector('.igs-sh-event-title').textContent, '寒潮预警');
+    assert.ok(modal.querySelector('img').getAttribute('src'));
+    assert.doesNotMatch(modal.textContent, /[★◆⚠⚔→×]/);
+    modal.querySelector('[data-sh-action="open-outcome-story"]').click();
+    hud.showOutcomeModal(outcome);
+    doc.querySelector('.igs-sh-decisions [data-sh-action="close-outcome-modal"]').click();
+    assert.deepEqual(actions.slice(1), ['story', 'close']);
+    assert.equal(doc.querySelector('[data-sh-outcome-modal]'), null);
 });

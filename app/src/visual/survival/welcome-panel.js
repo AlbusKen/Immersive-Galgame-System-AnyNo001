@@ -1,5 +1,5 @@
 // 独立游戏质感开局欢迎舞台（参考 The Long Dark / Frostpunk / This War of Mine 主菜单架构）：
-// 全幅无边框动态视差场景 + 60fps 寒灰飘雪与微光余烬粒子画布 + 冷灰磨砂与浅象牙菜单；
+// 全幅无边框动态视差场景 + 寒灰飘雪与微光余烬粒子画布 + 象牙白纯字菜单；
 // 启动时自动校验酒馆数据库插件版本（不足/缺失时拉取仓库最新版并停用旧版、遮罩提示「正在加载必要数据」与刷新），
 // 并内置数据库 API 预设配置引导（打开数据库面板时自动让位 z-index，关闭后无缝返回）。
 
@@ -14,7 +14,6 @@ import {
 } from '../../survival/db-plugin-guard.js';
 import {
     getCorePreloadCampAssetUrls,
-    getUiMetalTexUrl,
     getWelcomeHeroUrl,
     shelterCrestImg,
 } from './camp-panel-icons.js';
@@ -25,39 +24,22 @@ export const WELCOME_ROOT_ID = 'igs-survival-welcome';
 export const WELCOME_STYLE_ID = 'igs-survival-welcome-style';
 const API_PRESET_CONFIRMED_KEY = 'igs.survival.welcome.dbApiConfirmed.v1';
 
-const METAL_TEX = getUiMetalTexUrl();
-
 const WELCOME_SLIDE_INTERVAL_MS = 6800;
 const WELCOME_SLIDES = Object.freeze([
-    { id: 'cold_night_shelter', label: '寒夜避难所', url: SURVIVAL_BG_ASSETS.cold_night_shelter || getWelcomeHeroUrl(), pos: '62% center' },
-    { id: 'brick_kiln_camp', label: '旧砖窑避难所', url: SURVIVAL_BG_ASSETS.brick_kiln_camp || getWelcomeHeroUrl(), pos: '56% center' },
-    { id: 'ash_highway', label: '旧国道废墟', url: SURVIVAL_BG_ASSETS.ash_highway || getWelcomeHeroUrl(), pos: '58% center' },
-    { id: 'rusted_outpost', label: '红砖五金厂', url: SURVIVAL_BG_ASSETS.rusted_outpost || getWelcomeHeroUrl(), pos: '54% center' },
-    { id: 'forest_ruins', label: '枯林水井谷', url: SURVIVAL_BG_ASSETS.forest_ruins || getWelcomeHeroUrl(), pos: '60% center' },
-    { id: 'abandoned_clinic', label: '废墟社区诊所', url: SURVIVAL_BG_ASSETS.abandoned_clinic || getWelcomeHeroUrl(), pos: '52% center' },
-    { id: 'raider_ambush', label: '铁锈帮封锁线', url: SURVIVAL_BG_ASSETS.raider_ambush || getWelcomeHeroUrl(), pos: '56% center' },
-    { id: 'ruined_supermarket', label: '废弃超市', url: SURVIVAL_BG_ASSETS.ruined_supermarket || getWelcomeHeroUrl(), pos: '58% center' },
+    { url: SURVIVAL_BG_ASSETS.cold_night_shelter || getWelcomeHeroUrl(), pos: '60% 48%' },
+    { url: SURVIVAL_BG_ASSETS.brick_kiln_camp || getWelcomeHeroUrl(), pos: '56% center' },
+    { url: SURVIVAL_BG_ASSETS.ash_highway || getWelcomeHeroUrl(), pos: '58% center' },
+    { url: SURVIVAL_BG_ASSETS.rusted_outpost || getWelcomeHeroUrl(), pos: '54% center' },
+    { url: SURVIVAL_BG_ASSETS.forest_ruins || getWelcomeHeroUrl(), pos: '60% center' },
+    { url: SURVIVAL_BG_ASSETS.abandoned_clinic || getWelcomeHeroUrl(), pos: '52% center' },
+    { url: SURVIVAL_BG_ASSETS.raider_ambush || getWelcomeHeroUrl(), pos: '56% center' },
+    { url: SURVIVAL_BG_ASSETS.ruined_supermarket || getWelcomeHeroUrl(), pos: '58% center' },
 ]);
 
 const DIFFICULTY_META = Object.freeze([
-    {
-        id: 'relaxed',
-        label: '休整',
-        mult: '1.2×',
-        tip: '产出 1.2× · 消耗 0.85× · 威胁 0.8× · 初始士气 70',
-    },
-    {
-        id: 'standard',
-        label: '标准',
-        mult: '1.0×',
-        tip: '产出 1.0× · 消耗 1.0× · 威胁 1.0× · 初始士气 62',
-    },
-    {
-        id: 'hard',
-        label: '焦土',
-        mult: '0.9×',
-        tip: '产出 0.9× · 消耗 1.15× · 威胁 1.2× · 初始士气 56',
-    },
+    { id: 'relaxed', label: '休整模式', tip: '产出 1.2× · 消耗 0.85× · 威胁 0.8×' },
+    { id: 'standard', label: '标准求生', tip: '产出 1.0× · 消耗 1.0× · 威胁 1.0×' },
+    { id: 'hard', label: '焦土硬核', tip: '产出 0.9× · 消耗 1.15× · 威胁 1.2×' },
 ]);
 
 export const WELCOME_CSS = `
@@ -100,18 +82,17 @@ export const WELCOME_CSS = `
 }
 #${WELCOME_ROOT_ID} .igs-wlc-bg-layer {
   position: absolute;
-  inset: -6%;
+  inset: -1%;
   background-size: cover;
   background-position: 60% center;
   opacity: 0;
-  filter: contrast(1.09) saturate(0.72) brightness(0.86) hue-rotate(-5deg);
+  filter: contrast(1.03) saturate(0.96);
   transform: translate3d(calc(var(--px) * -0.5), calc(var(--py) * -0.38), 0) scale(1.06);
   transition: opacity 2.2s cubic-bezier(0.37, 0, 0.63, 1);
   will-change: transform, opacity;
 }
 #${WELCOME_ROOT_ID} .igs-wlc-bg-layer[data-active="1"] {
   opacity: 1;
-  z-index: 1;
 }
 #${WELCOME_ROOT_ID} .igs-wlc-bg-layer[data-kb="a"] {
   animation: igs-wlc-kenburns 14s ease-out forwards;
@@ -126,88 +107,6 @@ export const WELCOME_CSS = `
 @keyframes igs-wlc-kenburns-alt {
   0% { transform: translate3d(calc(var(--px) * -0.5 + 1.2%), calc(var(--py) * -0.38 + 0.5%), 0) scale(1.13); }
   100% { transform: translate3d(calc(var(--px) * -0.5 - 1.2%), calc(var(--py) * -0.38 - 0.5%), 0) scale(1.05); }
-}
-
-/* 右下角极克制胶片场景进度条与地名签（点击可手动切图） */
-#${WELCOME_ROOT_ID} .igs-wlc-reel {
-  position: absolute;
-  right: clamp(28px, 5vw, 72px);
-  bottom: clamp(28px, 5.4vh, 62px);
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-  pointer-events: auto;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-meta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 10px;
-  color: rgba(232, 238, 246, 0.74);
-  font-size: 11.5px;
-  letter-spacing: 0.14em;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.78);
-  transition: opacity 0.45s ease;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-num {
-  font-variant-numeric: tabular-nums;
-  color: rgba(214, 224, 236, 0.48);
-  font-size: 10.5px;
-  letter-spacing: 0.18em;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-name {
-  font-family: ${IGS_UI_FONT_SERIF};
-  font-size: 13px;
-  color: rgba(238, 243, 249, 0.86);
-  letter-spacing: 0.16em;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-bars {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-btn {
-  width: 22px;
-  height: 12px;
-  padding: 5px 0;
-  border: none;
-  background: transparent;
-  display: flex;
-  align-items: center;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-track {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 2px;
-  background: rgba(226, 234, 244, 0.2);
-  overflow: hidden;
-  border-radius: 1px;
-  transition: background 0.2s ease, transform 0.2s ease;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-btn:hover .igs-wlc-reel-track {
-  background: rgba(226, 234, 244, 0.44);
-  transform: scaleY(1.4);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 0%;
-  background: linear-gradient(90deg, rgba(235, 241, 248, 0.72), #ffffff);
-  box-shadow: 0 0 8px rgba(232, 240, 250, 0.45);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-btn[data-active="1"] .igs-wlc-reel-fill {
-  animation: igs-wlc-reel-progress ${WELCOME_SLIDE_INTERVAL_MS}ms linear forwards;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-reel-btn[data-passed="1"] .igs-wlc-reel-fill {
-  width: 100%;
-  background: rgba(226, 234, 244, 0.48);
-  box-shadow: none;
-}
-@keyframes igs-wlc-reel-progress {
-  0% { width: 0%; }
-  100% { width: 100%; }
 }
 
 /* 体积冷雾流动 + 极克制远景风雪光晕（无浑浊黄光） */
@@ -252,356 +151,76 @@ export const WELCOME_CSS = `
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(96deg, rgba(6, 9, 14, 0.92) 0%, rgba(7, 10, 16, 0.72) 32%, rgba(7, 10, 16, 0.18) 62%, rgba(5, 8, 12, 0.42) 100%),
-    linear-gradient(180deg, rgba(6, 9, 14, 0.56) 0%, transparent 26%, transparent 66%, rgba(5, 7, 11, 0.9) 100%);
+    linear-gradient(90deg, rgba(9,12,16,.88), rgba(10,13,18,.72) 24%, rgba(11,14,19,.22) 50%, rgba(11,14,19,.06) 76%, rgba(9,12,16,.34)),
+    linear-gradient(180deg, rgba(9,12,16,.48), rgba(9,12,16,.04) 26%, rgba(9,12,16,.06) 72%, rgba(8,10,14,.62));
 }
-#${WELCOME_ROOT_ID} .igs-wlc-grain {
-  position: absolute;
-  inset: 0;
-  opacity: 0.06;
-  background: url("${METAL_TEX}") repeat;
-  background-size: 240px 240px;
-  mix-blend-mode: overlay;
-}
-
-/* ====== 同行独立生存游戏主菜单构图：左上角标题，左下角纵向主菜单，右侧全幅留给动态场景 ====== */
 #${WELCOME_ROOT_ID} .igs-wlc-shell {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  height: 100%;
-  padding: clamp(36px, 6.2vh, 76px) clamp(32px, 6.4vw, 96px);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: flex-start;
-  pointer-events: none;
+  position: absolute; inset: 0; overflow: auto;
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between;
+  padding: 8.15vh 0 9.63vh 6.53vw; gap: 32px;
+  --mono: "Cascadia Mono", Consolas, monospace;
 }
-#${WELCOME_ROOT_ID} .igs-wlc-brand,
-#${WELCOME_ROOT_ID} .igs-wlc-menu {
-  pointer-events: auto;
-  transform: translate3d(calc(var(--px) * 0.12), calc(var(--py) * 0.08), 0);
-  transition: transform 0.2s ease-out;
-}
-
-/* 左上角游戏主标题（纯冷雪白金属渐层 + 无描边徽章，零副标题/注释字） */
-#${WELCOME_ROOT_ID} .igs-wlc-brand {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-crest {
-  flex-shrink: 0;
-  display: block;
+#${WELCOME_ROOT_ID} .igs-wlc-brand .igs-wlc-crest {
+  display: block; margin-bottom: 20px; filter: drop-shadow(0 2px 14px rgba(224,155,74,.16));
 }
 #${WELCOME_ROOT_ID} h1 {
-  margin: 0;
-  font-family: ${IGS_UI_FONT_SERIF};
-  font-size: clamp(38px, 4.9vw, 64px);
-  font-weight: 400;
-  letter-spacing: 0.22em;
-  line-height: 1.06;
-  background: linear-gradient(180deg, #ffffff 0%, #e4eaf2 62%, #a8b5c6 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.9));
+  margin: 0 0 0 -4px; font: 500 clamp(36px, 5.14vw, 86px)/1.05 ${IGS_UI_FONT_SERIF};
+  letter-spacing: .26em; color: #ece6da; text-shadow: 0 4px 28px rgba(0,0,0,.65);
 }
-
-/* 左下角纵向主菜单（等宽细框、均匀表面与微动效） */
-#${WELCOME_ROOT_ID} .igs-wlc-menu {
-  width: min(368px, 100%);
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
+#${WELCOME_ROOT_ID} .igs-wlc-subtitle {
+  margin-top: 24px; display: flex; align-items: center; gap: 18px;
+  font: 11.5px var(--mono); letter-spacing: .22em; color: rgba(232,226,214,.56);
 }
-
+#${WELCOME_ROOT_ID} .igs-wlc-subtitle::before {
+  content: ''; width: min(174px, 12vw); height: 10px; opacity: .68;
+  background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat,
+    repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 29px),
+    repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 5.8px) center / 100% 4px no-repeat;
+}
 #${WELCOME_ROOT_ID} button {
-  appearance: none;
-  border: 1px solid rgba(236, 240, 246, 0.14);
-  outline: none;
-  font: inherit;
-  cursor: pointer;
-  position: relative;
-  overflow: hidden;
-  border-radius: 2px;
-  background: transparent;
-  color: #e9eef4;
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, color 0.18s ease, box-shadow 0.22s ease, opacity 0.18s ease;
+  appearance: none; cursor: pointer; margin: 0; padding: 0; border: 0; border-radius: 0;
+  background: none; box-shadow: none; font: inherit; color: inherit; transition: color .2s, opacity .2s;
 }
-#${WELCOME_ROOT_ID} button:active:not(:disabled) {
-  transform: translateY(1px);
+#${WELCOME_ROOT_ID} button:disabled { opacity: .48; cursor: wait; }
+#${WELCOME_ROOT_ID} button:focus-visible { outline: 1px dotted currentColor; outline-offset: 5px; }
+#${WELCOME_ROOT_ID} .igs-wlc-menu {
+  margin-left: 24px; display: flex; flex-direction: column; align-items: flex-start;
+  width: min(288px, calc(100% - 36px)); gap: 24px;
 }
-#${WELCOME_ROOT_ID} button:focus-visible {
-  outline: 1px solid rgba(240, 245, 252, 0.84);
-  outline-offset: 2px;
-}
-#${WELCOME_ROOT_ID} button:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-
-/* 开局基础地图与角色素材优先预载进度条（未就绪前锁定「开始求生」，避免进捏人缺素材） */
-#${WELCOME_ROOT_ID} .igs-wlc-preload {
-  width: 100%;
-  margin-bottom: 10px;
-  padding: 10px 13px 11px;
-  border-radius: 2px;
-  background: rgba(11, 15, 22, 0.72);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(236, 240, 246, 0.14);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 7px;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  font-size: 12px;
-  letter-spacing: 0.06em;
-  color: rgba(232, 238, 246, 0.88);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload-dot {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #e05a47;
-  box-shadow: 0 0 8px rgba(224, 90, 71, 0.85);
-  animation: igs-wlc-pulse 1.3s ease-in-out infinite;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="ready"] .igs-wlc-preload-dot {
-  background: #62c598;
-  box-shadow: 0 0 8px rgba(98, 197, 152, 0.72);
-  animation: none;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="partial"] .igs-wlc-preload-dot {
-  background: #d8a354;
-  box-shadow: 0 0 8px rgba(216, 163, 84, 0.72);
-  animation: none;
-}
-@keyframes igs-wlc-pulse {
-  0%, 100% { opacity: 0.45; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1.15); }
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload-stat {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.08em;
-  color: rgba(214, 224, 238, 0.74);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload-retry {
-  padding: 1px 6px;
-  border-radius: 2px;
-  font-size: 10.5px;
-  letter-spacing: 0.06em;
-  color: #f3d7a3;
-  background: rgba(216, 163, 84, 0.16);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload-retry:hover {
-  background: rgba(216, 163, 84, 0.3);
-  color: #fff;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload-track {
-  position: relative;
-  width: 100%;
-  height: 4px;
-  border-radius: 1px;
-  background: rgba(225, 233, 244, 0.12);
-  overflow: hidden;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload-fill {
-  position: relative;
-  height: 100%;
-  width: 0%;
-  background: linear-gradient(90deg, #b83730 0%, #e06346 58%, #f3d5bd 100%);
-  box-shadow: 0 0 12px rgba(224, 99, 70, 0.55);
-  transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.35s ease;
-  overflow: hidden;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="loading"] .igs-wlc-preload-fill::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(105deg, transparent 20%, rgba(255, 255, 255, 0.52) 50%, transparent 80%);
-  animation: igs-wlc-bar-sheen 1.4s linear infinite;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="ready"] .igs-wlc-preload-fill {
-  background: linear-gradient(90deg, #3c9c74 0%, #62c598 65%, #b8f0d6 100%);
-  box-shadow: 0 0 10px rgba(98, 197, 152, 0.45);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="partial"] .igs-wlc-preload-fill {
-  background: linear-gradient(90deg, #a87b34 0%, #d8a354 65%, #f5deb0 100%);
-  box-shadow: 0 0 10px rgba(216, 163, 84, 0.45);
-}
-@keyframes igs-wlc-bar-sheen {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(100%); }
-}
-#${WELCOME_ROOT_ID} .igs-wlc-start-btn[data-preload-locked="1"] {
-  background: linear-gradient(135deg, rgba(164, 174, 188, 0.32) 0%, rgba(114, 126, 144, 0.28) 100%);
-  color: rgba(232, 238, 246, 0.72);
-  font-size: 16px;
-  letter-spacing: 0.14em;
-  border-color: rgba(236, 240, 246, 0.14);
-  opacity: 0.92;
-}
-
-/* 主入口：开始求生（浅象牙面，悬停时仅提亮表面与箭头） */
 #${WELCOME_ROOT_ID} .igs-wlc-start-btn {
-  width: 100%;
-  padding: 16px 22px;
-  margin-bottom: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-family: ${IGS_UI_FONT_SERIF};
-  font-size: 21px;
-  font-weight: 400;
-  letter-spacing: 0.24em;
-  color: #0b0e14;
-  background: #eeeae1;
-  border-color: rgba(255, 252, 244, 0.6);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+  position: relative; text-align: left; width: calc(100% + 24px); margin-left: -24px; padding: 0 0 22px 24px;
+  color: #ece6da; font: 500 28px/1.35 ${IGS_UI_FONT_SERIF}; letter-spacing: .16em;
+  text-shadow: 0 2px 18px rgba(0,0,0,.72);
+  background: linear-gradient(90deg, rgba(224,155,74,.72), rgba(236,230,218,.24) 66%, transparent) left bottom / 100% 1px no-repeat;
 }
-#${WELCOME_ROOT_ID} .igs-wlc-start-btn:hover:not(:disabled) {
-  background: #fffaf0;
-  border-color: #fffcf5;
+#${WELCOME_ROOT_ID} .igs-wlc-start-btn::before {
+  content: ''; position: absolute; top: .6em; left: 0; width: 5px; height: 5px;
+  transform: rotate(45deg); background: #e09b4a; box-shadow: 0 0 8px rgba(224,155,74,.55);
 }
-#${WELCOME_ROOT_ID} .igs-wlc-start-arrow {
-  font-family: ${IGS_UI_FONT_SANS};
-  font-size: 16px;
-  letter-spacing: 0;
-  color: inherit;
-  transition: transform 0.2s ease;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-start-btn:hover:not(:disabled) .igs-wlc-start-arrow {
-  transform: translateX(4px);
-}
-
-/* 难度行：暖色全周框与表面亮度标示选中项 */
-#${WELCOME_ROOT_ID} .igs-wlc-difficulties {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  padding: 5px;
-  margin-bottom: 4px;
-  border-radius: 2px;
-  background: rgba(14, 18, 26, 0.62);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.44);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-diff-desc {
-  margin: 0 0 8px;
-  padding: 4px 8px;
-  font-size: 11.5px;
-  line-height: 1.45;
-  letter-spacing: 0.03em;
-  color: rgba(218, 228, 240, 0.78);
-  text-align: center;
-  background: rgba(12, 16, 24, 0.48);
-  border-radius: 2px;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-diff-btn {
-  padding: 10px 6px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  color: rgba(220, 228, 238, 0.76);
-  border-color: transparent;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-diff-name {
-  font-family: ${IGS_UI_FONT_SERIF};
-  font-size: 15px;
-  letter-spacing: 0.14em;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-diff-mult {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  opacity: 0.72;
-  font-variant-numeric: tabular-nums;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-diff-btn:hover {
-  color: #eef3f8;
-  background: rgba(236, 240, 246, 0.08);
-  border-color: rgba(236, 240, 246, 0.2);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-diff-btn[aria-pressed="true"] {
-  color: #f7e8cc;
-  background: rgba(228, 169, 87, 0.13);
-  border-color: rgba(228, 184, 122, 0.55);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-diff-btn[aria-pressed="true"] .igs-wlc-diff-mult {
-  opacity: 1;
-}
-
-/* 纵向次级菜单项共享冷灰磨砂底与等宽细框 */
 #${WELCOME_ROOT_ID} .igs-wlc-nav-btn {
-  width: 100%;
-  padding: 12px 18px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 14.5px;
-  letter-spacing: 0.14em;
-  color: rgba(226, 233, 242, 0.78);
-  background: rgba(14, 19, 27, 0.58);
-  backdrop-filter: blur(10px);
+  color: rgba(236,230,218,.84); font: 400 15.5px/1.5 ${IGS_UI_FONT_SANS};
+  letter-spacing: .1em; text-shadow: 0 1px 10px rgba(0,0,0,.75); text-align: left;
 }
-#${WELCOME_ROOT_ID} .igs-wlc-nav-btn--quiet {
-  color: rgba(214, 223, 236, 0.72);
+#${WELCOME_ROOT_ID} .igs-wlc-menu button:is(:hover,:focus-visible):enabled { color: #fff; }
+#${WELCOME_ROOT_ID} .igs-wlc-diff-desc {
+  margin-top: 7px; color: rgba(158,168,178,.68); font-size: 11.5px; letter-spacing: .06em;
 }
-#${WELCOME_ROOT_ID} .igs-wlc-nav-btn:hover {
-  color: #ffffff;
-  background: rgba(44, 52, 64, 0.66);
-  border-color: rgba(236, 240, 246, 0.32);
+#${WELCOME_ROOT_ID} [data-wlc-api-tag][data-ready="0"] { color: #c68172; }
+#${WELCOME_ROOT_ID} .igs-wlc-preload {
+  position: absolute; top: 5.68vh; right: 4.03vw; font: 11px var(--mono); letter-spacing: .24em;
+  color: rgba(232,226,214,.44); text-align: right;
 }
-#${WELCOME_ROOT_ID} .igs-wlc-api-btn-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
+#${WELCOME_ROOT_ID} .igs-wlc-preload button { display: block; margin: 8px 0 0 auto; color: #e2b888; }
+#${WELCOME_ROOT_ID} .igs-wlc-preload-track {
+  position: fixed; inset: auto 0 0; height: 1px; pointer-events: none; background: rgba(236,230,218,.09);
+  opacity: 0; transition: opacity .65s .2s;
 }
-#${WELCOME_ROOT_ID} .igs-wlc-status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: #e05246;
-  box-shadow: 0 0 10px rgba(224, 82, 70, 0.85);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-status-dot[data-ready="1"] {
-  background: #4fc986;
-  box-shadow: 0 0 10px rgba(79, 201, 134, 0.82);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-api-tag {
-  font-size: 11.5px;
-  letter-spacing: 0.08em;
-  color: #ea8880;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-api-tag[data-ready="1"] {
-  color: #7ee0aa;
+#${WELCOME_ROOT_ID} [data-state="loading"] .igs-wlc-preload-track { opacity: 1; transition-delay: 0s; }
+#${WELCOME_ROOT_ID} .igs-wlc-preload-fill {
+  height: 100%; width: 0; transition: width .2s; background: linear-gradient(90deg, #e09b4a, #ece6da);
+  box-shadow: 0 0 6px rgba(224,155,74,.64);
 }
 
-/* ====== 无描边深雾磨砂遮罩层（加载必要数据 / 提示刷新 / API 预设引导） ====== */
 #${WELCOME_ROOT_ID} .igs-wlc-mask {
   position: absolute;
   inset: 0;
@@ -619,11 +238,7 @@ export const WELCOME_CSS = `
   width: min(448px, 100%);
   padding: 32px 30px 26px;
   border: none;
-  border-radius: 3px;
-  background: linear-gradient(180deg, rgba(19, 24, 33, 0.94) 0%, rgba(11, 14, 20, 0.97) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 34px 90px rgba(0, 0, 0, 0.88);
+  max-height: 100%; overflow: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -700,25 +315,9 @@ export const WELCOME_CSS = `
   font-size: 13.5px;
   letter-spacing: 0.12em;
 }
-#${WELCOME_ROOT_ID} .igs-wlc-btn-primary {
-  background: linear-gradient(135deg, #f3f6fa 0%, #d8e1ec 100%);
-  color: #0b0e14;
-  font-weight: 600;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.52);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-btn-primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, #ffffff 0%, #e7eef6 100%);
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.64);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-btn-crimson {
-  background: linear-gradient(135deg, #d1433a 0%, #a52d26 100%);
-  color: #ffffff;
-  font-weight: 600;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.52);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-btn-crimson:hover:not(:disabled) {
-  background: linear-gradient(135deg, #e04d44 0%, #b8332b 100%);
-}
+#${WELCOME_ROOT_ID} .igs-wlc-btn-primary { background: rgba(148,186,212,.16); color: #ece6da; }
+#${WELCOME_ROOT_ID} .igs-wlc-btn-crimson { background: rgba(200,112,96,.16); color: #e8b2a6; }
+#${WELCOME_ROOT_ID} .igs-wlc-dialog-actions button:hover:enabled { color: #fff; background: rgba(148,186,212,.23); }
 #${WELCOME_ROOT_ID} .igs-wlc-btn-slate {
   background: rgba(255, 255, 255, 0.08);
   color: #dce4ee;
@@ -818,14 +417,15 @@ export const WELCOME_CSS = `
   pointer-events: auto;
 }
 
-@media (max-width: 760px) {
-  #${WELCOME_ROOT_ID} .igs-wlc-reel { display: none; }
+@media (max-height: 540px) {
+  #${WELCOME_ROOT_ID} .igs-wlc-shell { padding-block: 20px; gap: 20px; }
+  #${WELCOME_ROOT_ID} .igs-wlc-brand .igs-wlc-crest { width: 32px; height: 32px; margin-bottom: 10px; }
+  #${WELCOME_ROOT_ID} h1 { font-size: 36px; }
+  #${WELCOME_ROOT_ID} .igs-wlc-subtitle { margin-top: 12px; }
+  #${WELCOME_ROOT_ID} .igs-wlc-menu { gap: 12px; }
 }
 @media (max-width: 640px) {
-  #${WELCOME_ROOT_ID} .igs-wlc-shell { padding: 28px 22px; }
-  #${WELCOME_ROOT_ID} .igs-wlc-brand { gap: 12px; }
-  #${WELCOME_ROOT_ID} .igs-wlc-brand .igs-wlc-crest { width: 52px; height: 52px; }
-  #${WELCOME_ROOT_ID} .igs-wlc-menu { width: 100%; }
+  #${WELCOME_ROOT_ID} .igs-wlc-preload { font-size: 10px; letter-spacing: .12em; }
   #${WELCOME_ROOT_ID} .igs-wlc-dialog-actions { flex-direction: column; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1123,28 +723,25 @@ export function createSurvivalWelcomePanel({
         root.dataset.acuConfiguring = uiState.acuConfiguring ? '1' : '0';
 
         root.querySelectorAll('[data-difficulty]').forEach((btn) => {
-            btn.setAttribute('aria-pressed', String(btn.dataset.difficulty === difficulty));
+            btn.hidden = btn.dataset.difficulty !== difficulty;
+            btn.setAttribute('aria-pressed', String(!btn.hidden));
         });
-        const diffDescEl = root.querySelector('[data-wlc-diff-desc]');
-        if (diffDescEl) {
-            const meta = DIFFICULTY_META.find((d) => d.id === difficulty) || DIFFICULTY_META[1];
-            diffDescEl.textContent = meta?.tip || '';
-        }
+        root.querySelector('[data-wlc-diff-desc]').textContent = DIFFICULTY_META.find((d) => d.id === difficulty).tip;
 
         const preloadBox = root.querySelector('[data-wlc-preload-box]');
         if (preloadBox) {
-            const showPreload = uiState.preloadState === 'loading' || uiState.preloadState === 'partial';
-            preloadBox.style.display = showPreload ? '' : 'none';
             preloadBox.dataset.state = uiState.preloadState;
             const labelEl = preloadBox.querySelector('[data-wlc-preload-label]');
             const statEl = preloadBox.querySelector('[data-wlc-preload-stat]');
             const fillEl = preloadBox.querySelector('[data-wlc-preload-fill]');
             const retryBtn = preloadBox.querySelector('[data-wlc-preload-retry]');
-            if (labelEl) labelEl.textContent = uiState.preloadLabel || '';
+            if (labelEl) {
+                labelEl.textContent = uiState.preloadState === 'ready' ? 'ARCHIVE // READY' : 'ARCHIVE // ';
+                labelEl.title = uiState.preloadLabel;
+            }
             if (statEl) {
-                statEl.textContent = uiState.preloadTotal > 0
-                    ? `${uiState.preloadDone}/${uiState.preloadTotal} · ${uiState.preloadPct}%`
-                    : `${uiState.preloadPct}%`;
+                statEl.textContent = uiState.preloadState === 'ready' ? '' : `${uiState.preloadPct}%`;
+                statEl.title = `${uiState.preloadDone}/${uiState.preloadTotal} · ${uiState.preloadLabel}`;
             }
             if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, Number(uiState.preloadPct) || 0))}%`;
             if (retryBtn) retryBtn.style.display = uiState.preloadState === 'partial' ? '' : 'none';
@@ -1155,26 +752,13 @@ export function createSurvivalWelcomePanel({
             const lockedByPreload = uiState.preloadState === 'loading';
             startBtn.disabled = lockedByPreload;
             startBtn.dataset.preloadLocked = lockedByPreload ? '1' : '0';
-            const textEl = startBtn.querySelector('[data-welcome-start-text]');
-            const arrowEl = startBtn.querySelector('.igs-wlc-start-arrow');
-            if (textEl) {
-                textEl.textContent = lockedByPreload
-                    ? `正在准备基础素材… ${uiState.preloadPct}%`
-                    : '开始求生';
-            }
-            if (arrowEl) {
-                arrowEl.textContent = lockedByPreload ? '···' : '→';
-            }
         }
 
-        const dot = root.querySelector('[data-wlc-api-dot]');
         const tag = root.querySelector('[data-wlc-api-tag]');
-        if (dot) dot.dataset.ready = uiState.apiConfirmed ? '1' : '0';
         if (tag) {
             tag.dataset.ready = uiState.apiConfirmed ? '1' : '0';
-            tag.textContent = uiState.apiConfirmed
-                ? (uiState.apiPresetLabel || '已配置')
-                : '待配置';
+            tag.textContent = uiState.apiConfirmed ? '已就绪' : '未配置';
+            tag.title = uiState.apiPresetLabel;
         }
 
         const dbMask = root.querySelector('[data-wlc-db-mask]');
@@ -1269,7 +853,7 @@ export function createSurvivalWelcomePanel({
             </div>
             ${uiState.apiProbeMessage ? `<div class="igs-wlc-probe-pill" data-tone="${probeTone}">${escapeHtml(uiState.apiProbeMessage)}</div>` : ''}
             <div class="igs-wlc-dialog-actions">
-              <button type="button" class="igs-wlc-btn-primary" data-welcome-open-acu-api>前往配置 API →</button>
+              <button type="button" class="igs-wlc-btn-primary" data-welcome-open-acu-api>前往配置 API</button>
               <button type="button" class="igs-wlc-btn-slate" data-welcome-probe-api ${uiState.apiProbeState === 'testing' ? 'disabled' : ''}>${uiState.apiProbeState === 'testing' ? '检测中…' : '测试连通'}</button>
             </div>
             <div class="igs-wlc-dialog-actions" style="margin-top:-2px;">
@@ -1423,35 +1007,6 @@ export function createSurvivalWelcomePanel({
         }
     }
 
-    function updateSlideReelDom() {
-        if (!root) return;
-        const slide = WELCOME_SLIDES[slideIndex] || WELCOME_SLIDES[0];
-        const numEl = root.querySelector('[data-wlc-reel-num]');
-        const nameEl = root.querySelector('[data-wlc-reel-name]');
-        if (numEl) {
-            numEl.textContent = `${String(slideIndex + 1).padStart(2, '0')} / ${String(WELCOME_SLIDES.length).padStart(2, '0')}`;
-        }
-        if (nameEl) {
-            nameEl.textContent = slide?.label || '';
-        }
-        root.querySelectorAll('[data-wlc-slide-idx]').forEach((btn) => {
-            const idx = Number(btn.dataset.wlcSlideIdx);
-            const isAct = idx === slideIndex;
-            btn.dataset.active = isAct ? '1' : '0';
-            btn.dataset.passed = idx < slideIndex ? '1' : '0';
-            btn.setAttribute('aria-current', isAct ? 'true' : 'false');
-            // 重新触发当前条的平滑填充进度动画
-            if (isAct) {
-                const fill = btn.querySelector('.igs-wlc-reel-fill');
-                if (fill) {
-                    fill.style.animation = 'none';
-                    void fill.offsetWidth;
-                    fill.style.animation = '';
-                }
-            }
-        });
-    }
-
     function stopSlideshow() {
         if (slideTimer) {
             clearTimeout(slideTimer);
@@ -1507,7 +1062,6 @@ export function createSurvivalWelcomePanel({
         }
         activeSlot = nextSlot;
         slideIndex = nextIdx;
-        updateSlideReelDom();
         scheduleNextSlide();
     }
 
@@ -1538,14 +1092,6 @@ export function createSurvivalWelcomePanel({
         const target = event.target;
         if (target.closest('[data-wlc-preload-retry]')) {
             void runCoreAssetPreload({ force: true });
-            return;
-        }
-        const slideBtn = target.closest('[data-wlc-slide-idx]');
-        if (slideBtn) {
-            const idx = Number(slideBtn.dataset.wlcSlideIdx);
-            if (Number.isInteger(idx) && idx !== slideIndex) {
-                goToSlide(idx);
-            }
             return;
         }
         if (target.closest('[data-welcome-close]')) {
@@ -1628,8 +1174,10 @@ export function createSurvivalWelcomePanel({
         }
         const choice = target.closest('[data-difficulty]');
         if (choice) {
-            difficulty = choice.dataset.difficulty || 'standard';
+            const index = DIFFICULTY_META.findIndex((item) => item.id === choice.dataset.difficulty);
+            difficulty = choice.hidden ? choice.dataset.difficulty : DIFFICULTY_META[(index + 1) % DIFFICULTY_META.length].id;
             syncDynamicDom();
+            root.querySelector(`[data-difficulty="${difficulty}"]`).focus();
             return;
         }
         if (target.closest('[data-welcome-start]')) {
@@ -1685,52 +1233,28 @@ export function createSurvivalWelcomePanel({
             <div class="igs-wlc-fog igs-wlc-fog-b"></div>
             <canvas class="igs-wlc-particles" data-wlc-particles></canvas>
             <div class="igs-wlc-vignette"></div>
-            <div class="igs-wlc-grain"></div>
           </div>
           <div class="igs-wlc-shell">
             <header class="igs-wlc-brand">
-              ${shelterCrestImg(68, 'igs-wlc-crest')}
-              <h1 id="igs-welcome-title">灰烬避难所</h1>
+              ${shelterCrestImg(52, 'igs-wlc-crest')}
+              <h1 id="igs-welcome-title">灰烬纪元</h1>
+              <div class="igs-wlc-subtitle">ASHEN ERA // YEAR 03</div>
             </header>
+            <div class="igs-wlc-preload" data-wlc-preload-box data-state="idle" role="status" aria-live="polite">
+              <span data-wlc-preload-label></span><span data-wlc-preload-stat></span>
+              <button type="button" data-wlc-preload-retry>重试补载</button>
+              <div class="igs-wlc-preload-track" aria-hidden="true"><div class="igs-wlc-preload-fill" data-wlc-preload-fill></div></div>
+            </div>
             <nav class="igs-wlc-menu" aria-label="主菜单">
-              <div class="igs-wlc-preload" data-wlc-preload-box data-state="idle" style="display:none;" role="status" aria-live="polite">
-                <div class="igs-wlc-preload-head">
-                  <span class="igs-wlc-preload-label">
-                    <span class="igs-wlc-preload-dot" aria-hidden="true"></span>
-                    <span data-wlc-preload-label>准备预载基础地图与角色素材</span>
-                  </span>
-                  <span class="igs-wlc-preload-stat">
-                    <span data-wlc-preload-stat>0%</span>
-                    <button type="button" class="igs-wlc-preload-retry" data-wlc-preload-retry style="display:none;">重试补载</button>
-                  </span>
-                </div>
-                <div class="igs-wlc-preload-track" aria-hidden="true">
-                  <div class="igs-wlc-preload-fill" data-wlc-preload-fill></div>
-                </div>
-              </div>
-              <button type="button" class="igs-wlc-start-btn" data-welcome-start>
-                <span data-welcome-start-text>开始求生</span>
-                <span class="igs-wlc-start-arrow" aria-hidden="true">→</span>
-              </button>
+              <button type="button" class="igs-wlc-start-btn" data-welcome-start><span data-welcome-start-text>开始求生</span></button>
               <div class="igs-wlc-difficulties" role="group" aria-label="求生难度">
                 ${DIFFICULTY_META.map((item) => `
-                  <button type="button" class="igs-wlc-diff-btn" data-difficulty="${item.id}" aria-pressed="${item.id === difficulty ? 'true' : 'false'}" title="${escapeHtml(item.tip)}">
-                    <span class="igs-wlc-diff-name">${escapeHtml(item.label)}</span>
-                    <span class="igs-wlc-diff-mult">${escapeHtml(item.mult)}</span>
-                  </button>
+                  <button type="button" class="igs-wlc-nav-btn igs-wlc-diff-btn" data-difficulty="${item.id}" title="点击切换难度">难度 · ${escapeHtml(item.label)}</button>
                 `).join('')}
+                <div class="igs-wlc-diff-desc" data-wlc-diff-desc></div>
               </div>
-              <div class="igs-wlc-diff-desc" data-wlc-diff-desc>${escapeHtml((DIFFICULTY_META.find((d) => d.id === difficulty) || DIFFICULTY_META[1]).tip)}</div>
-              <button type="button" class="igs-wlc-nav-btn" data-welcome-open-guide>
-                <span class="igs-wlc-api-btn-left">
-                  <span class="igs-wlc-status-dot" data-wlc-api-dot data-ready="${uiState.apiConfirmed ? '1' : '0'}" aria-hidden="true"></span>
-                  <span>数据库 API 预设</span>
-                </span>
-                <span class="igs-wlc-api-tag" data-wlc-api-tag data-ready="${uiState.apiConfirmed ? '1' : '0'}">${uiState.apiConfirmed ? '已配置' : '待配置'}</span>
-              </button>
-              <button type="button" class="igs-wlc-nav-btn igs-wlc-nav-btn--quiet" data-welcome-close>
-                <span>返回酒馆</span>
-              </button>
+              <button type="button" class="igs-wlc-nav-btn" data-welcome-open-guide>API配置 · <span data-wlc-api-dot data-wlc-api-tag></span></button>
+              <button type="button" class="igs-wlc-nav-btn" data-welcome-close>返回酒馆</button>
             </nav>
           </div>
           <div class="igs-wlc-mask" data-wlc-db-mask data-visible="0"></div>
@@ -1766,7 +1290,6 @@ export function createSurvivalWelcomePanel({
         const willRunDbGuard = !skipAutoDbCheck && typeof global?.fetch === 'function';
         refreshApiPresetStatus({ autoPrompt: !willRunDbGuard });
         syncDynamicDom();
-        updateSlideReelDom();
         scheduleNextSlide();
         particles?.start?.();
         root.querySelector(`[data-difficulty="${difficulty}"]`)?.focus?.();
