@@ -70,7 +70,10 @@ export const WASTELAND_V2_MANIFEST = {
           "id": "long_wavy_back",
           "label": "披散大波浪长发后发",
           "src": "./hair_back/long_wavy_back.png",
-          "weight": 10
+          "weight": 10,
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "wolf_cut_back",
@@ -78,6 +81,7 @@ export const WASTELAND_V2_MANIFEST = {
           "src": "./hair_back/wolf_cut_back.png",
           "weight": 9,
           "meta": {
+            "gender": "unisex",
             "offsetY": -8
           }
         }
@@ -322,9 +326,7 @@ export const WASTELAND_V2_MANIFEST = {
                 "hair_bun"
               ],
               "outfit": [
-                "fitted_jacket",
-                "trench_coat",
-                "guard_uniform"
+                "fitted_jacket"
               ]
             }
           }
@@ -380,7 +382,6 @@ export const WASTELAND_V2_MANIFEST = {
               ],
               "outfit": [
                 "medic",
-                "parka",
                 "work_overalls"
               ]
             }
@@ -436,7 +437,6 @@ export const WASTELAND_V2_MANIFEST = {
                 "short"
               ],
               "outfit": [
-                "raider_armor",
                 "tactical_vest",
                 "scout"
               ]
@@ -493,7 +493,6 @@ export const WASTELAND_V2_MANIFEST = {
               ],
               "outfit": [
                 "knit_sweater",
-                "parka",
                 "medic"
               ]
             }
@@ -549,9 +548,8 @@ export const WASTELAND_V2_MANIFEST = {
                 "short"
               ],
               "outfit": [
-                "hoodie_worn",
-                "scout",
-                "work_overalls"
+                "engineer",
+                "parka"
               ]
             }
           }
@@ -606,8 +604,7 @@ export const WASTELAND_V2_MANIFEST = {
               ],
               "outfit": [
                 "engineer",
-                "guard_uniform",
-                "scout"
+                "guard_uniform"
               ]
             }
           }
@@ -789,7 +786,6 @@ export const WASTELAND_V2_MANIFEST = {
               ],
               "outfit": [
                 "raider_armor",
-                "scout",
                 "trench_coat"
               ]
             }
@@ -846,9 +842,7 @@ export const WASTELAND_V2_MANIFEST = {
                 "hair_bun"
               ],
               "outfit": [
-                "medic",
-                "hazmat",
-                "priest_robe"
+                "medic"
               ]
             }
           }
@@ -904,7 +898,6 @@ export const WASTELAND_V2_MANIFEST = {
               ],
               "outfit": [
                 "mechanic_jumpsuit",
-                "engineer",
                 "work_overalls"
               ]
             }
@@ -961,7 +954,6 @@ export const WASTELAND_V2_MANIFEST = {
                 "masc_slick"
               ],
               "outfit": [
-                "medic",
                 "formal_tattered",
                 "trench_coat"
               ]
@@ -1056,6 +1048,7 @@ export const WASTELAND_V2_MANIFEST = {
             "exposure"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "open_collar",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1084,6 +1077,7 @@ export const WASTELAND_V2_MANIFEST = {
             "exposure"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1110,6 +1104,7 @@ export const WASTELAND_V2_MANIFEST = {
             "jacket"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1138,6 +1133,7 @@ export const WASTELAND_V2_MANIFEST = {
             "civilian"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1160,10 +1156,10 @@ export const WASTELAND_V2_MANIFEST = {
             "狙击手"
           ],
           "tags": [
-            "scout",
-            "unisex"
+            "scout"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "rolled_sleeves",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1191,6 +1187,7 @@ export const WASTELAND_V2_MANIFEST = {
             "heavy"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1218,10 +1215,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "parka",
-            "heavy",
-            "unisex"
+            "heavy"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1246,10 +1243,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "hazmat",
-            "unisex",
             "special-npc"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1278,6 +1275,7 @@ export const WASTELAND_V2_MANIFEST = {
             "heavy"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1302,10 +1300,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "merchant",
-            "unisex",
             "special-npc"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1330,10 +1328,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "worker",
-            "unisex",
             "civilian"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "open_collar",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1357,10 +1355,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "civilian",
-            "unisex",
             "youth"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "open_collar",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1390,6 +1388,7 @@ export const WASTELAND_V2_MANIFEST = {
             "heavy"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1413,10 +1412,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "civilian",
-            "scavenger",
-            "unisex"
+            "scavenger"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1444,6 +1443,7 @@ export const WASTELAND_V2_MANIFEST = {
             "heavy"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1467,10 +1467,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "engineer",
-            "worker",
-            "unisex"
+            "worker"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1495,10 +1495,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "cult",
-            "special-npc",
-            "unisex"
+            "special-npc"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1527,6 +1527,7 @@ export const WASTELAND_V2_MANIFEST = {
             "special-npc"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1554,6 +1555,7 @@ export const WASTELAND_V2_MANIFEST = {
             "civilian"
           ],
           "meta": {
+            "gender": "fem",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "fem",
@@ -1582,6 +1584,7 @@ export const WASTELAND_V2_MANIFEST = {
             "faction"
           ],
           "meta": {
+            "gender": "masc",
             "clipMode": "standard",
             "bustResponsive": false,
             "baseWidthClass": "masc",
@@ -1618,6 +1621,7 @@ export const WASTELAND_V2_MANIFEST = {
             "fem-hair"
           ],
           "meta": {
+            "gender": "fem",
             "linkedPart": {
               "hair_back": "long_wavy_back"
             }
@@ -1641,6 +1645,7 @@ export const WASTELAND_V2_MANIFEST = {
             "unisex-hair"
           ],
           "meta": {
+            "gender": "unisex",
             "scaleX": 1.0231,
             "scaleY": 1.0114,
             "offsetY": 6
@@ -1663,7 +1668,10 @@ export const WASTELAND_V2_MANIFEST = {
           "tags": [
             "messy-hair",
             "unisex-hair"
-          ]
+          ],
+          "meta": {
+            "gender": "unisex"
+          }
         },
         {
           "id": "bob",
@@ -1681,7 +1689,10 @@ export const WASTELAND_V2_MANIFEST = {
           "tags": [
             "bob-hair",
             "fem-hair"
-          ]
+          ],
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "ponytail",
@@ -1699,7 +1710,10 @@ export const WASTELAND_V2_MANIFEST = {
           "tags": [
             "long-hair",
             "fem-hair"
-          ]
+          ],
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "twin_braid",
@@ -1716,7 +1730,10 @@ export const WASTELAND_V2_MANIFEST = {
           "tags": [
             "braid-hair",
             "fem-hair"
-          ]
+          ],
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "long_straight",
@@ -1734,7 +1751,10 @@ export const WASTELAND_V2_MANIFEST = {
           "tags": [
             "long-hair",
             "fem-hair"
-          ]
+          ],
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "hair_bun",
@@ -1753,7 +1773,10 @@ export const WASTELAND_V2_MANIFEST = {
           "tags": [
             "bun-hair",
             "fem-hair"
-          ]
+          ],
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "wolf_cut",
@@ -1774,6 +1797,7 @@ export const WASTELAND_V2_MANIFEST = {
             "unisex-hair"
           ],
           "meta": {
+            "gender": "unisex",
             "linkedPart": {
               "hair_back": "wolf_cut_back"
             }
@@ -1798,6 +1822,7 @@ export const WASTELAND_V2_MANIFEST = {
             "masc-hair"
           ],
           "meta": {
+            "gender": "masc",
             "scaleX": 1.0231,
             "scaleY": 1.0114,
             "offsetY": 6
@@ -1822,6 +1847,7 @@ export const WASTELAND_V2_MANIFEST = {
             "masc-hair"
           ],
           "meta": {
+            "gender": "masc",
             "scaleX": 1.0231,
             "scaleY": 1.0114,
             "offsetY": 6
@@ -1847,6 +1873,7 @@ export const WASTELAND_V2_MANIFEST = {
             "older-hair"
           ],
           "meta": {
+            "gender": "unisex",
             "scaleX": 1.0231,
             "scaleY": 1.0114,
             "offsetY": 6
@@ -1869,7 +1896,10 @@ export const WASTELAND_V2_MANIFEST = {
             "long-hair",
             "fem-hair",
             "youth-hair"
-          ]
+          ],
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "hime_cut",
@@ -1888,7 +1918,10 @@ export const WASTELAND_V2_MANIFEST = {
           "tags": [
             "long-hair",
             "fem-hair"
-          ]
+          ],
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "side_braid",
@@ -1907,7 +1940,10 @@ export const WASTELAND_V2_MANIFEST = {
           "tags": [
             "braid-hair",
             "fem-hair"
-          ]
+          ],
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "pixie_short",
@@ -1925,9 +1961,11 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "short-hair",
-            "fem-hair",
-            "unisex-hair"
-          ]
+            "fem-hair"
+          ],
+          "meta": {
+            "gender": "fem"
+          }
         },
         {
           "id": "masc_long_tied",
@@ -1945,10 +1983,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "long-hair",
-            "masc-hair",
-            "unisex-hair"
+            "masc-hair"
           ],
           "meta": {
+            "gender": "masc",
             "scaleX": 1.0231,
             "scaleY": 1.0114,
             "offsetY": 6
@@ -1970,10 +2008,10 @@ export const WASTELAND_V2_MANIFEST = {
           ],
           "tags": [
             "short-hair",
-            "masc-hair",
-            "unisex-hair"
+            "masc-hair"
           ],
           "meta": {
+            "gender": "masc",
             "scaleX": 1.0231,
             "scaleY": 1.0114,
             "offsetY": 6

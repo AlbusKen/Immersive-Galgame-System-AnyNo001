@@ -3,7 +3,7 @@
 
 import { composeSprite } from './composer.js';
 import { buildSpriteCacheKey } from './cache.js';
-import { rollRecipe } from './recipe.js';
+import { normalizeSpriteGender, rollRecipe, sanitizeRecipeGender } from './recipe.js';
 
 export function createSurvivalSpriteProvider({
     kits = new Map(),
@@ -67,6 +67,22 @@ export function createSurvivalSpriteProvider({
         return null;
     }
 
+    // 同步预热、异步合成和缓存查询必须使用完全相同的已修复配方。
+    function resolveRecipe(kit, character, ctx, surv, explicitRecipe) {
+        const gender = normalizeSpriteGender(ctx?.gender) || normalizeSpriteGender(surv?.gender)
+            || normalizeSpriteGender(surv?.recipe?.gender);
+        const saved = explicitRecipe || surv?.recipe;
+        if (saved?.picks) {
+            const diagnostics = [];
+            return { recipe: sanitizeRecipeGender(kit, saved, gender, { diagnostics }), diagnostics };
+        }
+        return rollRecipe(kit, {
+            gender,
+            seed: surv?.id || String(character || 'anon'),
+            appearanceText: ctx?.appearanceText || surv?.appearance || '',
+        });
+    }
+
     // 异步完整解析（用于预热缓存、幸存者列表、捏脸预览与阅读器刷新）
     async function resolveAsync(character, mood = '平和', ctx = {}, outfit = '') {
         // 1. 最高优先级：手动立绘（用户手动上传或指定；实时捏脸/编辑显式传 ignoreManual 或 previewRecipe 时跳过）
@@ -100,16 +116,7 @@ export function createSurvivalSpriteProvider({
             };
         }
 
-        let recipe = explicitRecipe || surv?.recipe || null;
-        const diagnostics = [];
-        if (!recipe || !recipe.picks) {
-            const rolled = rollRecipe(kit, {
-                seed: surv?.id || String(character || 'anon'),
-                appearanceText: ctx?.appearanceText || surv?.appearance || '',
-            });
-            recipe = rolled.recipe;
-            diagnostics.push(...(rolled.diagnostics || []));
-        }
+        const { recipe, diagnostics } = resolveRecipe(kit, character, ctx, surv, explicitRecipe);
 
         const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
         const cacheKey = buildSpriteCacheKey({
@@ -184,8 +191,7 @@ export function createSurvivalSpriteProvider({
             return { url: fallbackSilhouette, character, mood, source: 'silhouette', reason: '' };
         }
 
-        const appearanceText = String(ctx?.appearanceText || surv?.appearance || '');
-        const recipe = explicitRecipe || surv?.recipe || rollRecipe(kit, { seed: surv?.id || String(character || 'anon'), appearanceText }).recipe;
+        const { recipe } = resolveRecipe(kit, character, ctx, surv, explicitRecipe);
         const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
         const cacheKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood, wounds });
         const recipeKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood: '', wounds });

@@ -201,7 +201,7 @@ export const BASE_TEMPLATE_META = Object.freeze({
         shoulderScale: 1.04,
         sleeveless: false,
         recommendedHairs: ['bob', 'short', 'ponytail'],
-        recommendedOutfits: ['medic', 'parka', 'knit_sweater'],
+        recommendedOutfits: ['medic', 'knit_sweater'],
     }),
     youth_slim: Object.freeze({
         id: 'youth_slim',
@@ -223,7 +223,7 @@ export const BASE_TEMPLATE_META = Object.freeze({
         shoulderScale: 0.90,
         sleeveless: false,
         recommendedHairs: ['messy', 'short'],
-        recommendedOutfits: ['scout', 'parka', 'tactical_vest'],
+        recommendedOutfits: ['parka'],
     }),
     masc_young: Object.freeze({
         id: 'masc_young',
@@ -245,7 +245,7 @@ export const BASE_TEMPLATE_META = Object.freeze({
         shoulderScale: 1.08,
         sleeveless: false,
         recommendedHairs: ['short', 'messy'],
-        recommendedOutfits: ['engineer', 'scout', 'parka'],
+        recommendedOutfits: ['engineer', 'parka'],
     }),
     masc_broad: Object.freeze({
         id: 'masc_broad',
@@ -267,7 +267,7 @@ export const BASE_TEMPLATE_META = Object.freeze({
         shoulderScale: 1.16,
         sleeveless: false,
         recommendedHairs: ['short', 'messy'],
-        recommendedOutfits: ['engineer', 'parka', 'scout'],
+        recommendedOutfits: ['engineer', 'parka'],
     }),
     masc_older: Object.freeze({
         id: 'masc_older',
@@ -328,7 +328,7 @@ export const OUTFIT_TEMPLATE_META = Object.freeze({
     }),
     scout: Object.freeze({
         id: 'scout',
-        category: 'unisex',
+        category: 'fem',
         baseClipMode: 'standard',
         bustResponsive: false,
         baseWidthClass: 'fem',
@@ -381,6 +381,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                 parts: [
                     {
                         id: 'fem_petite_flat',
+                        meta: { gender: 'fem' },
                         label: '娇小少女（18岁 · 鹅蛋脸 · 纤细平胸）',
                         src: SPRITE_ART_ASSETS.baseFemPetiteFlat,
                         weight: 9,
@@ -389,6 +390,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'fem_young',
+                        meta: { gender: 'fem' },
                         label: '青年女性（25岁 · 瓜子脸 · 匀称适中）',
                         src: SPRITE_ART_ASSETS.baseFemYoung,
                         weight: 10,
@@ -397,6 +399,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'fem_curvy_round',
+                        meta: { gender: 'fem' },
                         label: '丰满女性（25岁 · 圆润脸 · 丰腴饱满）',
                         src: SPRITE_ART_ASSETS.baseFemCurvyRound,
                         weight: 9,
@@ -405,6 +408,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'fem_mature_full',
+                        meta: { gender: 'fem' },
                         label: '成熟御姐（32岁 · 冷艳长脸 · 成熟丰满）',
                         src: SPRITE_ART_ASSETS.baseFemMatureFull,
                         weight: 9,
@@ -413,6 +417,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'fem_older',
+                        meta: { gender: 'fem' },
                         label: '中年干练女（45岁 · 端正脸 · 沉稳）',
                         src: SPRITE_ART_ASSETS.baseFemOlder,
                         weight: 8,
@@ -421,6 +426,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'youth_slim',
+                        meta: { gender: 'masc' },
                         label: '少年清瘦（17岁 · 小鹅蛋脸 · 纤细）',
                         src: SPRITE_ART_ASSETS.baseYouthSlim,
                         weight: 8,
@@ -429,6 +435,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'masc_young',
+                        meta: { gender: 'masc' },
                         label: '青年男性（26岁 · 棱角脸 · 精干）',
                         src: SPRITE_ART_ASSETS.baseMascYoung,
                         weight: 10,
@@ -437,6 +444,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'masc_broad',
+                        meta: { gender: 'masc' },
                         label: '魁梧硬汉（34岁 · 方颌宽肩 · 壮硕）',
                         src: SPRITE_ART_ASSETS.baseMascBroad,
                         weight: 9,
@@ -445,6 +453,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'masc_older',
+                        meta: { gender: 'masc' },
                         label: '年长硬汉（52岁 · 沧桑方脸 · 敦实）',
                         src: SPRITE_ART_ASSETS.baseMascOlder,
                         weight: 9,
@@ -463,6 +472,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                 parts: [
                     {
                         id: 'tactical_vest',
+                        meta: { gender: 'fem', baseWidthClass: 'fem' },
                         label: '修身暗绿战术背心与束带',
                         src: SPRITE_ART_ASSETS.outfitTacticalVest,
                         weight: 10,
@@ -471,6 +481,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'fitted_jacket',
+                        meta: { gender: 'fem', baseWidthClass: 'fem' },
                         label: '短款做旧修身皮夹克',
                         src: SPRITE_ART_ASSETS.outfitFittedJacket,
                         weight: 10,
@@ -479,6 +490,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'knit_sweater',
+                        meta: { gender: 'fem', baseWidthClass: 'fem' },
                         label: '粗针修身高领毛衣与挎带',
                         src: SPRITE_ART_ASSETS.outfitKnitSweater,
                         weight: 10,
@@ -487,6 +499,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'medic',
+                        meta: { gender: 'fem', baseWidthClass: 'fem' },
                         label: '战地白大褂与急救背带',
                         src: SPRITE_ART_ASSETS.outfitMedic,
                         weight: 10,
@@ -495,6 +508,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'scout',
+                        meta: { gender: 'fem', baseWidthClass: 'fem' },
                         label: '暗绿防风斗篷与胸挂',
                         src: SPRITE_ART_ASSETS.outfitScout,
                         weight: 10,
@@ -503,6 +517,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'engineer',
+                        meta: { gender: 'masc', baseWidthClass: 'masc' },
                         label: '做旧机修工装皮夹克',
                         src: SPRITE_ART_ASSETS.outfitEngineer,
                         weight: 10,
@@ -511,6 +526,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'parka',
+                        meta: { gender: 'masc', baseWidthClass: 'masc' },
                         label: '厚绒防寒求生派克大衣',
                         src: SPRITE_ART_ASSETS.outfitParka,
                         weight: 10,
@@ -529,6 +545,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                 parts: [
                     {
                         id: 'short',
+                        meta: { gender: 'unisex' },
                         label: '干练层次短发',
                         src: SPRITE_ART_ASSETS.hairShort,
                         weight: 11,
@@ -537,6 +554,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'messy',
+                        meta: { gender: 'unisex' },
                         label: '风尘凌乱碎发',
                         src: SPRITE_ART_ASSETS.hairMessy,
                         weight: 10,
@@ -545,6 +563,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'bob',
+                        meta: { gender: 'fem' },
                         label: '齐肩微乱波波头',
                         src: SPRITE_ART_ASSETS.hairBob,
                         weight: 10,
@@ -553,6 +572,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'ponytail',
+                        meta: { gender: 'fem' },
                         label: '利落高马尾',
                         src: SPRITE_ART_ASSETS.hairPonytail,
                         weight: 10,
@@ -561,6 +581,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'long_wavy',
+                        meta: { gender: 'fem' },
                         label: '披肩大波浪长发',
                         src: SPRITE_ART_ASSETS.hairLongWavy,
                         weight: 10,
@@ -569,6 +590,7 @@ export function buildWastelandV1Kit(versionOverride = '4.0.0') {
                     },
                     {
                         id: 'twin_braid',
+                        meta: { gender: 'fem' },
                         label: '双麻花辫（空气刘海）',
                         src: SPRITE_ART_ASSETS.hairTwinBraid,
                         weight: 9,
@@ -631,12 +653,13 @@ export function buildTuku1TransitionKit(entries = []) {
             src: String(e.src || e.url || ''),
             weight: Number.isInteger(e.weight) ? e.weight : 10,
             keywords: Array.isArray(e.keywords) ? e.keywords : [],
+            meta: { gender: e.meta?.gender || e.gender || '' },
             moodVariants: e.moodVariants && typeof e.moodVariants === 'object' ? e.moodVariants : {},
         }))
         : [
-            { id: 'tuku_medic', label: '图片库1 · 青年女', src: SPRITE_ART_ASSETS.baseFemYoung, weight: 10, keywords: ['医护', '短发'] },
-            { id: 'tuku_mechanic', label: '图片库1 · 年长硬汉', src: SPRITE_ART_ASSETS.baseMascOlder, weight: 10, keywords: ['技师', '老陶'] },
-            { id: 'tuku_scout', label: '图片库1 · 少年清瘦', src: SPRITE_ART_ASSETS.baseYouthSlim, weight: 10, keywords: ['斥候', '少年'] },
+            { id: 'tuku_medic', label: '图片库1 · 青年女', src: SPRITE_ART_ASSETS.baseFemYoung, weight: 10, keywords: ['医护'], meta: { gender: 'fem' } },
+            { id: 'tuku_mechanic', label: '图片库1 · 年长硬汉', src: SPRITE_ART_ASSETS.baseMascOlder, weight: 10, keywords: ['技师', '老陶'], meta: { gender: 'masc' } },
+            { id: 'tuku_scout', label: '图片库1 · 少年清瘦', src: SPRITE_ART_ASSETS.baseYouthSlim, weight: 10, keywords: ['斥候', '少年'], meta: { gender: 'masc' } },
         ];
 
     const raw = {

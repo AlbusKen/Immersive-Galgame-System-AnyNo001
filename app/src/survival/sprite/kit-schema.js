@@ -8,7 +8,7 @@ export const SPRITE_KIT_SCHEMA_VERSION = 1;
 const ALLOWED_TINT_MODES = new Set(['ink-preserving', 'multiply', 'source-atop', 'none']);
 const ALLOWED_CLIP_MODES = new Set(['none', 'standard', 'open_collar', 'rolled_sleeves']);
 const ALLOWED_GEAR_ANCHORS = new Set(['none', 'eyes', 'forehead', 'ear_left', 'ear_right', 'neck', 'crown']);
-const ALLOWED_GENDERS = new Set(['fem', 'masc', 'neutral', '']);
+const ALLOWED_GENDERS = new Set(['fem', 'masc', 'unisex', 'neutral', '']);
 
 function isPlainObject(v) {
     return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -398,6 +398,20 @@ export function validateSpriteKit(raw) {
     }
 
     layers.sort((a, b) => a.zIndex - b.zIndex || a.id.localeCompare(b.id));
+
+    // 旧外部包可能只在素体推荐表中声明配套前发。仅继承明确且唯一的推荐性别，
+    // 不把缺失标注或存在冲突的发型默认视为通用款。
+    const bases = layers.find((l) => l.id === 'base')?.parts || [];
+    const hair = layers.find((l) => l.id === 'hair')?.parts || [];
+    for (const part of hair) {
+        if (part.meta?.gender || part.tags.length) continue;
+        const recommendedBy = bases.filter((base) => base.meta?.recommended?.hair?.includes(part.id));
+        const genders = new Set(recommendedBy.map((base) => base.meta.gender));
+        const gender = recommendedBy[0]?.meta.gender;
+        if (genders.size === 1 && (gender === 'fem' || gender === 'masc')) {
+            part.meta = { ...part.meta, gender };
+        }
+    }
 
     if (errors.length > 0) {
         return { ok: false, reason: 'schema-validation-failed', value: null, errors };

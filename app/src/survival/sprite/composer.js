@@ -7,6 +7,7 @@
 //   女性胸型平滑曲线变形与可选整图画风色调统一（`style.toneGrade`）。
 
 import { BASE_TEMPLATE_META, OUTFIT_TEMPLATE_META } from './kits.js';
+import { isPartCompatibleWithGender, resolvePartGender, sanitizeRecipeGender } from './recipe.js';
 import { fetchAssetBlobWithMirrors, getPreloadedAssetBlob } from '../asset-preloader.js';
 
 function clamp(v, lo, hi) {
@@ -132,7 +133,7 @@ function resolveBaseMeta(kit, basePartId, width, height) {
     const sh = height / 640;
     const a = pm?.anchors || {};
     return {
-        gender: pm?.gender || builtin?.gender || '',
+        gender: resolvePartGender(part, 'base') || builtin?.gender || '',
         defaultBust: pm?.defaultBust || builtin?.defaultBust || '',
         sleeveless: pm?.sleeveless !== undefined ? Boolean(pm.sleeveless) : Boolean(builtin?.sleeveless),
         crownY: Number.isFinite(a.crownY) ? a.crownY : (builtin?.crownY ?? 92) * sh,
@@ -146,18 +147,19 @@ function resolveBaseMeta(kit, basePartId, width, height) {
     };
 }
 
-function resolveOutfitMeta(kit, outfitPartId, width) {
+function resolveOutfitMeta(kit, outfitPartId, width, baseMeta) {
     const part = findKitPart(kit, 'outfit', outfitPartId);
     const pm = part?.meta && typeof part.meta === 'object' ? part.meta : null;
     const builtin = OUTFIT_TEMPLATE_META[outfitPartId] || null;
     const sw = width / 512;
+    const baseWidthClass = pm?.baseWidthClass || builtin?.baseWidthClass || baseMeta?.gender || 'unisex';
     return {
         clipMode: pm?.clipMode || builtin?.baseClipMode || 'standard',
         bustResponsive: pm?.bustResponsive !== undefined ? Boolean(pm.bustResponsive) : Boolean(builtin?.bustResponsive),
-        baseWidthClass: pm?.baseWidthClass || builtin?.baseWidthClass || 'fem',
+        baseWidthClass,
         intrinsicW: Number.isFinite(pm?.intrinsicW)
             ? pm.intrinsicW
-            : (builtin?.intrinsicW ? builtin.intrinsicW * sw : (builtin?.baseWidthClass === 'masc' ? 430 * sw : 306 * sw)),
+            : (builtin?.intrinsicW || (baseWidthClass === 'masc' ? 430 : 306)) * sw,
     };
 }
 
@@ -276,7 +278,7 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
     const baseHeadSy = clamp(1.0 + (baseHeadSx - 1.0) * 0.5, 0.92, 1.08);
 
     if (step.layerId === 'outfit') {
-        const outfitMeta = resolveOutfitMeta(kit, step.partId, width);
+        const outfitMeta = resolveOutfitMeta(kit, step.partId, width, baseMeta);
         let sx = clamp((baseMeta.shoulderW * 1.04) / Math.max(1, outfitMeta.intrinsicW), 0.78, 1.44);
         if (baseMeta.gender === 'fem' && outfitMeta.bustResponsive) {
             const bust = body?.bust || baseMeta.defaultBust || 'medium';
@@ -789,7 +791,7 @@ function resolveBustDelta(kit, basePartId, layerId, outfitPartId, body, width, h
     }
 
     if (layerId === 'outfit') {
-        const outfitMeta = resolveOutfitMeta(kit, outfitPartId, width);
+        const outfitMeta = resolveOutfitMeta(kit, outfitPartId, width, baseMeta);
         if (!outfitMeta.bustResponsive) return 0;
         if (targetBust === 'flat') return -0.08;
         if (targetBust === 'full') return 0.08;
@@ -803,7 +805,6 @@ function resolveBustDelta(kit, basePartId, layerId, outfitPartId, body, width, h
 export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] } = {}) {
     const diagnostics = [];
     const steps = [];
-    const rawPicks = recipe?.picks || {};
     const palette = recipe?.palette || {};
 
     if (!kit || !Array.isArray(kit.layers)) {
@@ -815,6 +816,10 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
             diagnostics: [{ code: 'kit-missing', message: '未找到有效立绘套件' }],
         };
     }
+
+    // 先修复前发及素体，再决定帽子裁切和联动层，避免展开旧配方中的异性后发。
+    const safeRecipe = sanitizeRecipeGender(kit, recipe, null, { firstSafe: true, diagnostics });
+    const rawPicks = safeRecipe?.picks || {};
 
     // 检测本帧是否佩戴任意帽子（gearAnchor === 'crown'）：戴帽时自动隐藏后发并把前发裁切至前端刘海区域
     const hasCrownHat = kit.layers.some((layer) => {
@@ -835,6 +840,11 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
             for (const [targetLayerId, targetPartId] of Object.entries(linked)) {
                 if (hasCrownHat && targetLayerId === 'hair_back') continue;
                 if (!effectivePicks[targetLayerId] && targetPartId) {
+                    const target = findKitPart(kit, targetLayerId, targetPartId);
+                    if (target && !isPartCompatibleWithGender(target, safeRecipe?.gender, targetLayerId)) {
+                        diagnostics.push({ code: 'gender-mismatch', layerId: targetLayerId, partId: targetPartId, message: '已跳过性别冲突的联动部件' });
+                        continue;
+                    }
                     effectivePicks[targetLayerId] = targetPartId;
                 }
             }
@@ -1005,12 +1015,12 @@ export async function composeSprite(kit, recipe, {
     ctx.clearRect(0, 0, width, height);
     const drawnLayers = [];
     const outfitStep = plan.steps.find((s) => s.layerId === 'outfit') || null;
-    const clipMode = outfitStep ? resolveOutfitMeta(kit, outfitStep.partId, width).clipMode : 'none';
     const hasHatStep = plan.steps.some((s) => isHatGearStep(s));
     const outfitPartId = outfitStep?.partId || '';
-    const basePartId = recipe?.picks?.base || '';
+    const basePartId = plan.steps.find((s) => s.layerId === 'base')?.partId || '';
     const style = resolveKitStyle(kit, width, height);
     const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
+    const clipMode = outfitStep ? resolveOutfitMeta(kit, outfitStep.partId, width, baseMeta).clipMode : 'none';
     const scaleH = height / 640;
 
     // 服装只解码/变换一次，素体遮罩和最终叠加共享这一份像素；绘制仍按原 zIndex。
