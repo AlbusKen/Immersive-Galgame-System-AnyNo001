@@ -19,12 +19,11 @@ const CAMP_ART_FILES = Object.freeze({
     zoneSubstationDesk: new URL('../../../assets/survival-camp/zone-substation-desk.webp', import.meta.url).href,
     terrain: new URL('../../../assets/survival-camp/terrain-map.webp', import.meta.url).href,
 
-    // 定制 UI 质感与主视觉栅格素材（冷灰厚涂油画画布/笔触材质 / 冷枪铁底纹 / 避难所金属徽章 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
+    // 定制 UI 质感与主视觉栅格素材（冷灰厚涂油画画布/笔触材质 / 冷枪铁底纹 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
     uiOilCanvasDark: new URL('../../../assets/survival-camp/ui-oil-canvas-dark.webp', import.meta.url).href,
     uiOilSurfaceCard: new URL('../../../assets/survival-camp/ui-oil-surface-card.webp', import.meta.url).href,
     uiOilBrushLight: new URL('../../../assets/survival-camp/ui-oil-brush-light.webp', import.meta.url).href,
     uiTexGunmetal: new URL('../../../assets/survival-camp/ui-tex-gunmetal.webp', import.meta.url).href,
-    uiCrestShelter: new URL('../../../assets/survival-camp/ui-crest-shelter.webp', import.meta.url).href,
     uiPortraitBackdrop: new URL('../../../assets/survival-camp/ui-portrait-backdrop.webp', import.meta.url).href,
     uiPbrPedestal: new URL('../../../assets/survival-camp/ui-pbr-pedestal-stage.webp', import.meta.url).href,
     uiWelcomeHero: new URL('../../../assets/survival-camp/ui-welcome-hero.webp', import.meta.url).href,
@@ -180,7 +179,7 @@ export function getUiOilBrushLightUrl() {
 }
 
 export function getShelterCrestUrl() {
-    return CAMP_ART_FILES.uiCrestShelter;
+    return SHELTER_CREST_URL;
 }
 
 export function getPortraitBackdropUrl() {
@@ -485,7 +484,7 @@ export function getResourceArtUrl(iconOrId) {
 
 export function getUiArtUrl(kind) {
     const key = String(kind || '').toLowerCase();
-    if (key === 'camp' || key === 'crest') return CAMP_ART_FILES.uiCrestShelter;
+    if (key === 'camp' || key === 'crest') return getShelterCrestUrl();
     if (key === 'expedition' || key === 'compass') return CAMP_ART_FILES.uiIconExpedition;
     if (CAMP_ART_FILES[key]) return CAMP_ART_FILES[key];
     return CAMP_ART_FILES.facility;
@@ -496,9 +495,30 @@ function renderArtImg(src, size, cls = '', alt = '') {
     return `<img${clsAttr} src="${escapeAttr(src)}" width="${size}" height="${size}" alt="${escapeAttr(alt)}" decoding="async" draggable="false">`;
 }
 
+// 灰烬坐标 · 余烬棱晶。内联 SVG 共享文档 ID 空间，避免隐藏面板的渐变被其他纹章引用。
+let crestSequence = 0;
 export function shelterCrestImg(size = 28, cls = '') {
-    return renderArtImg(CAMP_ART_FILES.uiCrestShelter, size, cls, '避难所徽章');
+    // 营地地图容器只接收 img 美术层；同源矢量以独立图像绘制，不在地图 DOM 混入 SVG 节点。
+    if (/\bigs-camp-(?:head-art|tab-art|crest|hud-art)\b/.test(cls)) {
+        return renderArtImg(getShelterCrestUrl(), escapeAttr(size), cls);
+    }
+    const id = `igs-shelter-ember-${++crestSequence}`;
+    const edge = escapeAttr(size);
+    const classes = cls ? `igs-camp-art-img ${escapeAttr(cls)}` : 'igs-camp-art-img';
+    return `<svg xmlns="http://www.w3.org/2000/svg" class="${classes}" width="${edge}" height="${edge}" viewBox="0 0 36 36" aria-hidden="true" focusable="false" fill="none">
+  <defs><linearGradient id="${id}" x1="0" y1="1" x2="0" y2="0">
+    <stop stop-color="#e4a957"/><stop offset="1" stop-color="#f7e8cc"/>
+  </linearGradient></defs>
+  <g stroke="rgba(232,226,214,0.72)" stroke-width="1.25">
+    <path d="M3 16 16 3M20 3 33 16M33 20 20 33M16 33 3 20"/>
+    <path d="M18 0v5M36 18h-5M18 36v-5M0 18h5"/>
+  </g>
+  <path fill="url(#${id})" d="M18 7 11 20 17 27 15 20Z M18 7 25 20 19 27 21 20Z"/>
+</svg>`;
 }
+
+// 仍需 URL 的图片/背景调用方使用相同矢量源，保持 URL 稳定。
+const SHELTER_CREST_URL = `data:image/svg+xml,${encodeURIComponent(shelterCrestImg(36))}`;
 
 export function expeditionIconImg(size = 18, cls = '') {
     return renderArtImg(CAMP_ART_FILES.uiIconExpedition, size, cls, '探索罗盘');
@@ -529,7 +549,8 @@ export function getEmotionArtUrl(kind = 'death-farewell') {
 }
 
 export function uiArtImg(name, size = 18, cls = '') {
-    return renderArtImg(getUiArtUrl(name), size, cls);
+    const url = getUiArtUrl(name);
+    return url === SHELTER_CREST_URL ? shelterCrestImg(size, cls) : renderArtImg(url, size, cls);
 }
 
 // 开局欢迎页优先预载的基础地图、捏人影棚与核心建筑底材（约 1.4MB）

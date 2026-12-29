@@ -163,7 +163,7 @@ const CREATOR_CSS = `
   background: #0a0a09;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title-wrap { display: flex; align-items: center; gap: 12px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-crest { width: 32px; height: 32px; object-fit: contain; filter: drop-shadow(0 3px 8px rgba(0,0,0,0.8)); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-crest { display: block; flex-shrink: 0; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title {
   margin: 0;
   font-family: ${IGS_UI_FONT_SERIF};
@@ -174,7 +174,7 @@ const CREATOR_CSS = `
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag {
   padding: 3px 11px;
-  border-left: 2px solid #c86336;
+  border: 1px solid rgba(238, 234, 224, 0.14);
   background: rgba(238, 234, 224, 0.06);
   color: #c8c2b6;
   font-size: 12px;
@@ -254,7 +254,6 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta {
   padding: 10px 12px;
   border: 1px solid rgba(238, 234, 224, 0.16);
-  border-left: 3px solid #c86336;
   background: rgba(18, 17, 15, 0.88);
   font-size: 11.5px;
   line-height: 1.55;
@@ -305,7 +304,7 @@ const CREATOR_CSS = `
   flex-direction: column;
   gap: 7px;
   padding: 9px 11px;
-  border-left: 2px solid rgba(238, 234, 224, 0.22);
+  border: 1px solid rgba(238, 234, 224, 0.12);
   background: rgba(10, 10, 9, 0.52);
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sub-label {
@@ -331,10 +330,9 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card {
   text-align: left;
   padding: 10px 12px;
-  border: 1px solid rgba(238, 234, 224, 0.2);
-  border-left: 2px solid rgba(238, 234, 224, 0.28);
+  border: 1px solid rgba(236, 240, 246, 0.14);
   border-radius: 0;
-  background: rgba(14, 13, 12, 0.85);
+  background: rgba(14, 16, 19, 0.68);
   color: #eeeae0;
   cursor: pointer;
   display: flex;
@@ -342,21 +340,23 @@ const CREATOR_CSS = `
   gap: 4px;
   transition: all 0.14s ease;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card:hover { border-color: rgba(238, 234, 224, 0.56); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] {
-  border-color: #eeeae0;
-  border-left: 3px solid #c86336;
-  background: #eeeae0;
-  color: #11110f;
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-occ-card, .igs-pc-chip):hover:where(:not(:disabled)) {
+  border-color: rgba(236, 240, 246, 0.32);
+  background: rgba(236, 240, 246, 0.08);
+  color: #eeeae0;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-occ-card, .igs-pc-chip)[data-active="1"] {
+  border-color: rgba(228, 184, 122, 0.55);
+  background: rgba(228, 169, 87, 0.13);
+  color: #f7e8cc;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-name { font-family: ${IGS_UI_FONT_SERIF}; font-size: 15px; font-weight: 400; letter-spacing: 0.08em; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11px; color: #df8a57; font-weight: 600; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] .igs-pc-occ-perk { color: #8c3d1b; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11px; color: #bcb8b0; font-weight: 600; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] .igs-pc-occ-perk { color: #edc58e; }
 
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-auto-profile {
   padding: 10px 12px;
   border: 1px solid rgba(238, 234, 224, 0.18);
-  border-left: 3px solid #c86336;
   background: rgba(11, 11, 10, 0.78);
   display: flex;
   flex-direction: column;
@@ -415,7 +415,6 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge {
   padding: 3px 8px;
   border: 1px solid rgba(142, 184, 208, 0.34);
-  border-left: 2px solid #8eb8d0;
   background: rgba(20, 27, 34, 0.72);
   color: #dbe8f2;
   font-size: 11px;
@@ -458,9 +457,9 @@ const CREATOR_CSS = `
   align-items: center;
   gap: 5px;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="attack"] { border-left: 2px solid #d86657; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="skill"] { border-left: 2px solid #8eb8d0; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="power"] { border-left: 2px solid #d49a4a; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="attack"] { border-color: rgba(216, 102, 87, 0.44); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="skill"] { border-color: rgba(142, 184, 208, 0.44); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="power"] { border-color: rgba(212, 154, 74, 0.44); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cost { font-family: "IGS Oswald", ${IGS_UI_FONT_SANS}; color: #df8a57; font-weight: 600; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-qty { color: #8e887d; font-size: 10.5px; }
 
@@ -468,20 +467,16 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip {
   height: 28px;
   padding: 0 10px;
-  border: 1px solid rgba(238, 234, 224, 0.2);
+  border: 1px solid rgba(236, 240, 246, 0.14);
   border-radius: 0;
-  background: rgba(16, 15, 14, 0.85);
+  background: rgba(14, 16, 19, 0.68);
   color: #c8c2b6;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.12s ease;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip:hover:not(:disabled) { border-color: rgba(238, 234, 224, 0.6); color: #eeeae0; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip[data-active="1"] {
-  border-color: #eeeae0;
-  background: #eeeae0;
-  color: #11110f;
   font-weight: 700;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip:disabled { opacity: 0.3; cursor: not-allowed; text-decoration: line-through; }
@@ -491,13 +486,12 @@ const CREATOR_CSS = `
   width: 22px;
   height: 22px;
   border-radius: 0;
-  border: 1.5px solid #090908;
-  box-shadow: 0 0 0 1px rgba(238, 234, 224, 0.26);
+  border: 1px solid rgba(238, 234, 224, 0.26);
   cursor: pointer;
   transition: transform 0.12s ease;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch:hover { transform: scale(1.12); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch[data-active="1"] { border-color: #eeeae0; box-shadow: 0 0 0 2px #c86336; transform: scale(1.1); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch[data-active="1"] { border-color: #f7e8cc; transform: scale(1.1); }
 
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn {
   height: 36px;
@@ -515,7 +509,6 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn:hover:not(:disabled) { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn[data-primary="1"] {
   border-color: #eeeae0;
-  border-left: 4px solid #c86336;
   background: #eeeae0;
   color: #11110f;
   font-family: ${IGS_UI_FONT_SERIF};
@@ -523,7 +516,6 @@ const CREATOR_CSS = `
   font-weight: 400;
   letter-spacing: 0.18em;
   padding: 0 26px;
-  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn[data-primary="1"]:hover:not(:disabled) { background: #ffffff; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn:disabled { opacity: 0.4; cursor: not-allowed; }

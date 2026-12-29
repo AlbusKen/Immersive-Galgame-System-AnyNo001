@@ -1,5 +1,5 @@
 // 独立游戏质感开局欢迎舞台（参考 The Long Dark / Frostpunk / This War of Mine 主菜单架构）：
-// 全幅无边框动态视差场景 + 60fps 寒灰飘雪与微光余烬粒子画布 + 无描边冷灰雪白质感菜单；
+// 全幅无边框动态视差场景 + 60fps 寒灰飘雪与微光余烬粒子画布 + 冷灰磨砂与浅象牙菜单；
 // 启动时自动校验酒馆数据库插件版本（不足/缺失时拉取仓库最新版并停用旧版、遮罩提示「正在加载必要数据」与刷新），
 // 并内置数据库 API 预设配置引导（打开数据库面板时自动让位 z-index，关闭后无缝返回）。
 
@@ -171,6 +171,7 @@ export const WELCOME_CSS = `
   width: 22px;
   height: 12px;
   padding: 5px 0;
+  border: none;
   background: transparent;
   display: flex;
   align-items: center;
@@ -263,7 +264,7 @@ export const WELCOME_CSS = `
   mix-blend-mode: overlay;
 }
 
-/* ====== 同行独立生存游戏主菜单构图：左上角标题，左下角纵向无框主菜单，右侧全幅留给动态场景 ====== */
+/* ====== 同行独立生存游戏主菜单构图：左上角标题，左下角纵向主菜单，右侧全幅留给动态场景 ====== */
 #${WELCOME_ROOT_ID} .igs-wlc-shell {
   position: relative;
   z-index: 2;
@@ -291,7 +292,7 @@ export const WELCOME_CSS = `
 }
 #${WELCOME_ROOT_ID} .igs-wlc-crest {
   flex-shrink: 0;
-  filter: saturate(0.76) contrast(1.08) drop-shadow(0 10px 26px rgba(0, 0, 0, 0.88));
+  display: block;
 }
 #${WELCOME_ROOT_ID} h1 {
   margin: 0;
@@ -307,7 +308,7 @@ export const WELCOME_CSS = `
   filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.9));
 }
 
-/* 左下角纵向主菜单（零描边、零表单感、纯层次光影与微动效） */
+/* 左下角纵向主菜单（等宽细框、均匀表面与微动效） */
 #${WELCOME_ROOT_ID} .igs-wlc-menu {
   width: min(368px, 100%);
   display: flex;
@@ -318,7 +319,7 @@ export const WELCOME_CSS = `
 
 #${WELCOME_ROOT_ID} button {
   appearance: none;
-  border: none;
+  border: 1px solid rgba(236, 240, 246, 0.14);
   outline: none;
   font: inherit;
   cursor: pointer;
@@ -327,13 +328,14 @@ export const WELCOME_CSS = `
   border-radius: 2px;
   background: transparent;
   color: #e9eef4;
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, color 0.18s ease, box-shadow 0.22s ease, opacity 0.18s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, color 0.18s ease, box-shadow 0.22s ease, opacity 0.18s ease;
 }
 #${WELCOME_ROOT_ID} button:active:not(:disabled) {
   transform: translateY(1px);
 }
 #${WELCOME_ROOT_ID} button:focus-visible {
-  box-shadow: 0 0 0 2px rgba(240, 245, 252, 0.72);
+  outline: 1px solid rgba(240, 245, 252, 0.84);
+  outline-offset: 2px;
 }
 #${WELCOME_ROOT_ID} button:disabled {
   opacity: 0.48;
@@ -348,14 +350,8 @@ export const WELCOME_CSS = `
   border-radius: 2px;
   background: rgba(11, 15, 22, 0.72);
   backdrop-filter: blur(12px);
-  box-shadow: inset 3px 0 0 #c83e36, 0 12px 28px rgba(0, 0, 0, 0.48);
-  transition: box-shadow 0.35s ease, opacity 0.35s ease;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="ready"] {
-  box-shadow: inset 3px 0 0 #62c598, 0 10px 24px rgba(0, 0, 0, 0.42);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-preload[data-state="partial"] {
-  box-shadow: inset 3px 0 0 #d8a354, 0 10px 24px rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(236, 240, 246, 0.14);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
 }
 #${WELCOME_ROOT_ID} .igs-wlc-preload-head {
   display: flex;
@@ -462,14 +458,14 @@ export const WELCOME_CSS = `
   color: rgba(232, 238, 246, 0.72);
   font-size: 16px;
   letter-spacing: 0.14em;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 26px rgba(0, 0, 0, 0.48);
+  border-color: rgba(236, 240, 246, 0.14);
   opacity: 0.92;
 }
 
-/* 主入口：开始求生（无描边高质感实色冰白/深绯微光板 + 扫光） */
+/* 主入口：开始求生（浅象牙面，悬停时仅提亮表面与箭头） */
 #${WELCOME_ROOT_ID} .igs-wlc-start-btn {
   width: 100%;
-  padding: 17px 24px;
+  padding: 16px 22px;
   margin-bottom: 10px;
   display: flex;
   align-items: center;
@@ -479,60 +475,26 @@ export const WELCOME_CSS = `
   font-weight: 400;
   letter-spacing: 0.24em;
   color: #0b0e14;
-  background: linear-gradient(135deg, #f5f7fa 0%, #dde4ee 58%, #c7d1df 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    0 16px 40px rgba(0, 0, 0, 0.68),
-    0 2px 12px rgba(208, 222, 240, 0.16);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-start-btn::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 4px;
-  background: #c83e36;
-  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-start-btn::after {
-  content: "";
-  position: absolute;
-  top: -20%;
-  left: -45%;
-  width: 36%;
-  height: 140%;
-  background: linear-gradient(105deg, transparent 0%, rgba(255, 255, 255, 0.62) 50%, transparent 100%);
-  transform: skewX(-18deg);
-  transition: left 0.58s cubic-bezier(0.22, 1, 0.36, 1);
-  pointer-events: none;
+  background: #eeeae1;
+  border-color: rgba(255, 252, 244, 0.6);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
 }
 #${WELCOME_ROOT_ID} .igs-wlc-start-btn:hover:not(:disabled) {
-  transform: translateX(4px);
-  background: linear-gradient(135deg, #ffffff 0%, #e9eef6 60%, #d6dfe9 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 20px 48px rgba(0, 0, 0, 0.76),
-    0 0 28px rgba(226, 236, 248, 0.24);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-start-btn:hover:not(:disabled)::before {
-  width: 6px;
-}
-#${WELCOME_ROOT_ID} .igs-wlc-start-btn:hover:not(:disabled)::after {
-  left: 118%;
+  background: #fffaf0;
+  border-color: #fffcf5;
 }
 #${WELCOME_ROOT_ID} .igs-wlc-start-arrow {
   font-family: ${IGS_UI_FONT_SANS};
   font-size: 16px;
   letter-spacing: 0;
-  color: #c83e36;
+  color: inherit;
   transition: transform 0.2s ease;
 }
 #${WELCOME_ROOT_ID} .igs-wlc-start-btn:hover:not(:disabled) .igs-wlc-start-arrow {
   transform: translateX(4px);
 }
 
-/* 难度行：经典 PC 游戏无边框分段选档 */
+/* 难度行：暖色全周框与表面亮度标示选中项 */
 #${WELCOME_ROOT_ID} .igs-wlc-difficulties {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -556,14 +518,14 @@ export const WELCOME_CSS = `
   border-radius: 2px;
 }
 #${WELCOME_ROOT_ID} .igs-wlc-diff-btn {
-  padding: 11px 6px;
+  padding: 10px 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
-  color: rgba(214, 222, 232, 0.54);
-  background: transparent;
+  color: rgba(220, 228, 238, 0.76);
+  border-color: transparent;
 }
 #${WELCOME_ROOT_ID} .igs-wlc-diff-name {
   font-family: ${IGS_UI_FONT_SERIF};
@@ -579,32 +541,22 @@ export const WELCOME_CSS = `
 }
 #${WELCOME_ROOT_ID} .igs-wlc-diff-btn:hover {
   color: #eef3f8;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(236, 240, 246, 0.08);
+  border-color: rgba(236, 240, 246, 0.2);
 }
 #${WELCOME_ROOT_ID} .igs-wlc-diff-btn[aria-pressed="true"] {
-  color: #ffffff;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.06) 100%);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-diff-btn[aria-pressed="true"]::after {
-  content: "";
-  position: absolute;
-  left: 22%;
-  right: 22%;
-  bottom: 0;
-  height: 2px;
-  background: #d2443b;
-  box-shadow: 0 0 10px rgba(210, 68, 59, 0.75);
+  color: #f7e8cc;
+  background: rgba(228, 169, 87, 0.13);
+  border-color: rgba(228, 184, 122, 0.55);
 }
 #${WELCOME_ROOT_ID} .igs-wlc-diff-btn[aria-pressed="true"] .igs-wlc-diff-mult {
   opacity: 1;
-  color: #cfd9e6;
 }
 
-/* 纵向次级菜单项（数据库 API 预设 / 返回酒馆）：无边框、左侧滑入亮条 + 渐隐雾底 */
+/* 纵向次级菜单项共享冷灰磨砂底与等宽细框 */
 #${WELCOME_ROOT_ID} .igs-wlc-nav-btn {
   width: 100%;
-  padding: 13px 16px 13px 18px;
+  padding: 12px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -612,34 +564,16 @@ export const WELCOME_CSS = `
   font-size: 14.5px;
   letter-spacing: 0.14em;
   color: rgba(226, 233, 242, 0.78);
-  background: linear-gradient(90deg, rgba(16, 21, 30, 0.52) 0%, rgba(16, 21, 30, 0.14) 78%, transparent 100%);
-  backdrop-filter: blur(8px);
+  background: rgba(14, 19, 27, 0.58);
+  backdrop-filter: blur(10px);
 }
-#${WELCOME_ROOT_ID} .igs-wlc-nav-btn::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 22%;
-  bottom: 22%;
-  width: 2px;
-  background: rgba(236, 242, 248, 0.22);
-  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+#${WELCOME_ROOT_ID} .igs-wlc-nav-btn--quiet {
+  color: rgba(214, 223, 236, 0.72);
 }
 #${WELCOME_ROOT_ID} .igs-wlc-nav-btn:hover {
   color: #ffffff;
-  transform: translateX(5px);
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.03) 76%, transparent 100%);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-nav-btn:hover::before {
-  top: 12%;
-  bottom: 12%;
-  width: 3px;
-  background: #d2443b;
-  box-shadow: 0 0 10px rgba(210, 68, 59, 0.75);
-}
-#${WELCOME_ROOT_ID} .igs-wlc-nav-btn--quiet {
-  color: rgba(196, 206, 220, 0.62);
-  background: linear-gradient(90deg, rgba(14, 18, 26, 0.34) 0%, transparent 80%);
+  background: rgba(44, 52, 64, 0.66);
+  border-color: rgba(236, 240, 246, 0.32);
 }
 #${WELCOME_ROOT_ID} .igs-wlc-api-btn-left {
   display: inline-flex;
@@ -890,7 +824,7 @@ export const WELCOME_CSS = `
 @media (max-width: 640px) {
   #${WELCOME_ROOT_ID} .igs-wlc-shell { padding: 28px 22px; }
   #${WELCOME_ROOT_ID} .igs-wlc-brand { gap: 12px; }
-  #${WELCOME_ROOT_ID} .igs-wlc-crest { width: 52px !important; height: 52px !important; }
+  #${WELCOME_ROOT_ID} .igs-wlc-brand .igs-wlc-crest { width: 52px; height: 52px; }
   #${WELCOME_ROOT_ID} .igs-wlc-menu { width: 100%; }
   #${WELCOME_ROOT_ID} .igs-wlc-dialog-actions { flex-direction: column; }
 }
