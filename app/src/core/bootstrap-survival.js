@@ -20,7 +20,7 @@ import { createCombatChatRecord } from '../survival/combat-outbox-adapter.js';
 import { createCombatOutbox } from '../survival/combat-outbox.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
 import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
-import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt } from '../survival/turn-journal/replay.js';
+import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
 import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
 import { generateBatchId, stripSurvTurnTags } from '../survival/turn-journal/block.js';
@@ -58,6 +58,7 @@ import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../surv
 import { activeSpire, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
 import { computeSpireTeamFingerprint, isSpireDowned } from '../survival/spire-map-engine.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
+import { inferGenderFromText, normalizeSpriteGender } from '../survival/sprite/recipe.js';
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
 import { createSpriteKitRegistry } from '../survival/sprite/kit-loader.js';
@@ -1197,9 +1198,12 @@ export function bootstrapIGS(options = {}) {
         const key = String(ref || '').trim();
         if (!key) return null;
         const byId = readSurvivors();
+        if (Object.hasOwn(byId, key)) return byId[key];
+        const exact = Object.values(byId).find(s => s?.id === key || s?.name === key);
+        if (exact) return exact;
         const lead = byId.lead;
-        if (lead && (key === lead.name || key === '你' || key === '我' || leadAliases(getUnifiedSettingsSnapshot().bridge.sceneAssets).includes(key))) return lead;
-        return byId[key] || Object.values(byId).find(s => s.name === key || (s.name && key.includes(s.name))) || null;
+        if (lead && (key === '你' || key === '我' || leadAliases(getUnifiedSettingsSnapshot().bridge.sceneAssets).includes(key))) return lead;
+        return null;
     }
     const spriteProvider = options.spriteProvider || createSurvivalSpriteProvider({
         kits: builtinKits,
@@ -1219,106 +1223,68 @@ export function bootstrapIGS(options = {}) {
             const sp = doc?.getElementById?.('igs-sprite');
             if (sp && sp.style.display !== 'none' && silhouetteUrl && sp.style.backgroundImage.includes(silhouetteUrl)) {
                 const curSpeaker = doc.querySelector('#igs-name, .igs-speaker-name, .igs-name')?.textContent?.trim();
-                if (!curSpeaker || curSpeaker.includes(character)) {
+                if (!curSpeaker || curSpeaker === character) {
                     sp.style.backgroundImage = `url("${String(url).replace(/"/g, '%22')}")`;
                 }
             }
         },
     });
     function inferNpcAppearanceClues(character, ctx) {
-        const existing = String(ctx?.appearanceText || '').trim();
-        if (existing) return existing;
-        const name = String(character || '').trim();
-        if (!name) return '';
+        const survivor = ctx?.survivor;
+        const name = String(survivor?.name || character || '').trim();
         const clues = [];
+        let tableGender = null;
+        // 同名行的性别列是权威值，不能因已有 appearanceText 或存档配方而跳过。
+        const raw = readSafeAcuTablesForRecall();
+        const tables = raw?.value ?? raw?.data ?? raw?.tables ?? raw;
+        for (const [key, sheet] of Object.entries(tables || {})) {
+            if (!name || !/角色|幸存者|人物/.test(sheet?.name || key)) continue;
+            const rows = sheet?.content || sheet?.rows;
+            if (!Array.isArray(rows) || !Array.isArray(rows[0])) continue;
+            const header = rows[0].map(c => String(c ?? '').trim());
+            const nameIdx = header.findIndex(h => ['姓名', '角色', '角色名', '名称'].includes(h));
+            if (nameIdx < 0) continue;
+            const row = rows.find((r, i) => i > 0 && Array.isArray(r) && String(r[nameIdx] ?? '').trim() === name);
+            if (!row) continue;
+            tableGender ||= normalizeSpriteGender(row[header.indexOf('性别')]);
+            header.forEach((h, i) => {
+                if (['外貌特征', '外貌', '打扮', '穿着打扮', '年龄', '身份', '职业'].includes(h) && row[i]) clues.push(row[i]);
+            });
+            if (tableGender) break;
+        }
 
-        // 1. 优先查 ACU 重要角色表中该角色的身份与外貌特征列
-        try {
-            const rawAcu = readSafeAcuTables();
-            if (rawAcu && typeof rawAcu === 'object') {
-                for (const sheet of Object.values(rawAcu)) {
-                    if (!sheet || !Array.isArray(sheet.content) || sheet.content.length < 2) continue;
-                    const sheetName = String(sheet.name || '');
-                    if (!sheetName.includes('角色') && !sheetName.includes('幸存者')) continue;
-                    const header = sheet.content[0].map((c) => String(c || '').trim());
-                    const nameIdx = header.findIndex((h) => ['姓名', '角色', '名称'].includes(h));
-                    if (nameIdx < 0) continue;
-                    for (let i = 1; i < sheet.content.length; i += 1) {
-                        const row = sheet.content[i];
-                        if (!Array.isArray(row)) continue;
-                        const rowName = String(row[nameIdx] || '').trim();
-                        if (!rowName || (rowName !== name && !rowName.includes(name) && !name.includes(rowName))) continue;
-                        for (let c = 0; c < header.length; c += 1) {
-                            if (['一句话介绍', '外貌特征', '外貌', '打扮', '穿着打扮', '性别', '年龄', '身份'].includes(header[c])) {
-                                const val = String(row[c] || '').trim();
-                                if (val) clues.push(val);
-                            }
-                        }
-                        break;
-                    }
-                }
+        let gender = tableGender || normalizeSpriteGender(ctx?.gender) || normalizeSpriteGender(survivor?.gender)
+            || normalizeSpriteGender(ctx?.recipe?.gender) || normalizeSpriteGender(survivor?.recipe?.gender);
+        // 仅使用同名结构化标签中的身份、外貌和可选性别；不截取正文窗口、简介或其他人的台词。
+        if (!gender && name) {
+            const snap = logicalSource.getCached();
+            const recent = Array.isArray(snap?.turns) ? snap.turns.slice(-3).reverse().map(t => t?.body) : [];
+            for (const body of new Set([snap?.currentBody, ...recent])) {
+                if (typeof body !== 'string' || !body.includes(name)) continue;
+                const tag = parseBodySurvivalTags(body).find(t => ['companion', 'meet', 'recruit'].includes(t.kind) && t.parts[0] === name);
+                if (!tag) continue;
+                gender = normalizeSpriteGender(tag.parts[3]);
+                clues.push(...tag.parts.slice(1, 3));
+                break;
             }
-        } catch { /* ignore */ }
+        }
+        const appearanceText = (clues.join(' ').trim() || survivor?.appearance || String(ctx?.appearanceText || ''))
+            .replace(/[他她]/g, '').trim();
+        return { gender: gender || inferGenderFromText(appearanceText), appearanceText };
+    }
 
-        // 2. 扫描当前与最近 3 轮正文中的 [surv:companion/meet] 标签及角色名附近上下文，提取性别与年龄线索
-        try {
-            const cached = logicalSource.getCached();
-            const texts = [];
-            if (cached?.currentBody) texts.push(String(cached.currentBody));
-            if (Array.isArray(cached?.turns)) {
-                for (let i = cached.turns.length - 1; i >= Math.max(0, cached.turns.length - 3); i -= 1) {
-                    const b = String(cached.turns[i]?.body || '');
-                    if (b && !texts.includes(b)) texts.push(b);
-                }
-            }
-            const joined = texts.join('\n');
-            if (joined) {
-                const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                const tagRe = new RegExp(`\\[surv:(?:companion|meet)\\|${escaped}\\|([^\\]]+)\\]`, 'i');
-                const tagMatch = joined.match(tagRe);
-                if (tagMatch && tagMatch[1]) {
-                    clues.push(tagMatch[1].replace(/\|/g, ' '));
-                }
-                // 提取角色名周围窗口的性别/年龄关键词（按明确出现频次判断，避免把主角或其他人误算进来）
-                const snippetRe = new RegExp(`(?:^|[。！？\\n])[^。！？\\n]*${escaped}[^。！？\\n]*`, 'g');
-                const snippets = (joined.match(snippetRe) || []).slice(0, 4).join(' ');
-                const contextText = `${clues.join(' ')} ${snippets}`;
-                if (contextText.trim()) {
-                    const maleRe = /(男性|男人|男子|大叔|老汉|老头|老伯|大爷|汉子|壮汉|小伙|少年|男孩|青年男|胡茬|胡子|寸头|板寸|宽肩|喉结|老兵|硬汉|粗犷|叔|哥|爷爷)/g;
-                    const femRe = /(女性|女人|女子|少女|女孩|姑娘|小姐|姐姐|阿姨|大姐|婆婆|御姐|萝莉|长发|马尾|娇小|纤细|她(?![们]))/g;
-                    const maleHits = (contextText.match(maleRe) || []).length;
-                    const femHits = (contextText.match(femRe) || []).length;
-                    if (maleHits > femHits && maleHits > 0) {
-                        clues.push('男性');
-                        if (/(大叔|老汉|老头|老伯|大爷|中年|胡茬|沧桑|爷爷|老[张王李赵陈刘杨黄周吴徐孙胡朱高林何郭马罗梁宋郑谢韩唐冯于董萧程曹袁邓许傅沈曾彭吕苏卢蒋蔡贾丁魏薛叶阎余潘杜戴夏钟汪田任姜范方石姚谭廖邹熊金陆郝孔白崔康毛邱秦江史顾侯邵孟龙万段雷钱汤尹黎易常武乔贺赖龚文陶])/.test(`${name} ${contextText}`)) {
-                            clues.push('中年大叔');
-                        } else if (/(少年|男孩|十几岁)/.test(contextText)) {
-                            clues.push('少年');
-                        } else {
-                            clues.push('青年男');
-                        }
-                    } else if (femHits > maleHits && femHits > 0) {
-                        clues.push('女性');
-                        if (/(少女|女孩|十几岁|娇小|萝莉|小姑娘)/.test(contextText)) clues.push('少女');
-                        else if (/(大姐|阿姨|御姐|成熟|干练)/.test(contextText)) clues.push('成熟女性');
-                    } else if (/^老[\u4e00-\u9fa5]$/.test(name)) {
-                        clues.push('男性 中年大叔');
-                    }
-                    if (snippets) clues.push(snippets.slice(0, 140));
-                }
-            }
-        } catch { /* ignore */ }
-
-        return clues.join(' ').trim();
+    function survivorSpriteContext(survivor) {
+        if (survivor.id === 'lead') return { survivor, gender: survivor.gender, recipe: survivor.recipe };
+        return { survivor, ...inferNpcAppearanceClues(survivor.name, { survivor }) };
     }
 
     const survivalSpriteResolverFn = (character, mood, ctx, outfit) => {
         const survivor = ctx?.survivor || getSurvivorByRef(character);
         if (survivor?.id === 'lead') {
-            return spriteProvider.resolveSync(survivor.name, mood, { survivor, recipe: survivor.recipe });
+            return spriteProvider.resolveSync(survivor.name, mood, survivorSpriteContext(survivor));
         }
-        const inferred = inferNpcAppearanceClues(character, ctx);
-        return spriteProvider.resolveSync(character, mood, { ...ctx, survivor, appearanceText: inferred }, outfit);
+        const clues = inferNpcAppearanceClues(character, { ...ctx, survivor });
+        return spriteProvider.resolveSync(character, mood, { ...ctx, survivor, ...clues }, outfit);
     };
     if (globalObject && typeof globalObject === 'object') {
         globalObject.__IGS_SURVIVAL_SPRITE_RESOLVE__ = survivalSpriteResolverFn;
@@ -3500,7 +3466,7 @@ export function bootstrapIGS(options = {}) {
                         const view = await publicApi.replayCampWithDrafts({ force: true });
                         if (view?.ok && view.preview?.survivors?.byId) {
                             for (const s of Object.values(view.preview.survivors.byId)) {
-                                await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
+                                await spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s));
                             }
                         }
                     } catch { /* ignore */ }
@@ -3667,7 +3633,7 @@ export function bootstrapIGS(options = {}) {
                         }
                         if (view?.ok && view.preview?.survivors?.byId) {
                             for (const s of Object.values(view.preview.survivors.byId)) {
-                                await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
+                                await spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s));
                             }
                         }
                     } catch (error) { console.warn('[IGS 生存] 序章档案回放或立绘预热失败：', error); }
@@ -3728,7 +3694,7 @@ export function bootstrapIGS(options = {}) {
                 const view = await publicApi.replayCampWithDrafts({ force: true });
                 if (view?.ok && view.preview?.survivors?.byId) {
                     for (const s of Object.values(view.preview.survivors.byId)) {
-                        await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
+                        await spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s));
                     }
                 }
             } catch { /* ignore */ }
@@ -3902,7 +3868,7 @@ export function bootstrapIGS(options = {}) {
         const matchedSurv = (targetName && Object.values(byId).find((s) => s && (s.name === targetName || s.id === targetName))) || lead;
         if (!next.avatar && matchedSurv) {
             try {
-                const sp = spriteProvider.resolveSync(matchedSurv.name || matchedSurv.id, '平和', { survivor: matchedSurv });
+                const sp = spriteProvider.resolveSync(matchedSurv.name || matchedSurv.id, '平和', survivorSpriteContext(matchedSurv));
                 if (sp?.url) {
                     next.avatar = sp.url;
                     next.avatarCrop = next.avatarCrop || { x: 0, y: 0, zoom: 100 };
@@ -4066,7 +4032,7 @@ export function bootstrapIGS(options = {}) {
                 const updatedView = await publicApi.replayCampWithDrafts({ force: true });
                 if (updatedView?.ok && updatedView.preview?.survivors?.byId) {
                     for (const s of Object.values(updatedView.preview.survivors.byId)) {
-                        await spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s });
+                        await spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s));
                     }
                 }
             } catch { /* ignore */ }
@@ -4855,7 +4821,7 @@ export function bootstrapIGS(options = {}) {
                 const targetMode = unlock.unlocked ? 'embedded' : 'web';
                 if (view?.ok && view.preview?.survivors?.byId) {
                     for (const s of Object.values(view.preview.survivors.byId)) {
-                        void spriteProvider.resolveAsync(s.name || s.id, '平和', { survivor: s }).catch(() => {});
+                        void spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s)).catch(() => {});
                     }
                 }
                 if (publicApi && typeof publicApi.openLatestAvailable === 'function') {

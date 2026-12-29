@@ -171,3 +171,239 @@ test('tuku1-transition 整图：医护、短发、强制女图均不得覆盖男
     const plan = resolveComposePlan(tuku, { gender: 'masc', picks: { portrait: 'tuku_medic' } });
     assert.equal(plan.steps[0].partId, 'tuku_mechanic');
 });
+
+﻿import { JSDOM } from 'jsdom';
+import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
+import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
+import { spawnWastelandVisitor, WASTELAND_VISITOR_POOL } from '../src/survival/expedition-planner.js';
+import { applyBodyCompanionTags, applySurvivorMeet, applySurvivorRecipeEdit, createInitialSurvivorsState, ensureSurvivorRecord } from '../src/survival/survivor-engine.js';
+import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
+import { parseBodySurvivalTags, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
+import { createProtagonistCreatorPanel } from '../src/visual/survival/protagonist-creator.js';
+import { createSpriteEditorPanel } from '../src/visual/survival/sprite-editor-panel.js';
+import { buildWastelandRaiderRecipe } from '../src/visual/survival/survival-combat-host.js';
+
+const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
+config.spriteKit.id = v2.kitId;
+const start = { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'gender-replay', protagonist: { name: '林野', gender: '男' } };
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('访客池：所有 override 均合法且原样落盘，不依赖异性重抽纠错', () => {
+    const state = { survivors: createInitialSurvivorsState() };
+    for (const visitor of WASTELAND_VISITOR_POOL) {
+        const { diagnostics, recipe } = rollRecipe(v2, { overrides: visitor.picks, gender: visitor.gender, appearanceText: visitor.appearance });
+        assert.deepEqual(diagnostics, [], visitor.id);
+        const spawned = spawnWastelandVisitor(state, config, { roleHint: visitor.roleTitle });
+        assert.equal(spawned.id, visitor.id);
+        assert.equal(spawned.gender, visitor.gender);
+        assert.deepEqual(spawned.recipe.picks, visitor.picks);
+        for (const r of [recipe, spawned.recipe]) assertTracks(v2, r, normalizeSpriteGender(visitor.gender));
+    }
+});
+
+test('战斗：覆盖五套男匪、三类特殊男匪和两套女匪，原始配方没有异性部件', () => {
+    const outfits = new Set();
+    const female = new Set();
+    for (let i = 0; i < 60; i++) {
+        const male = buildWastelandRaiderRecipe(`暴徒${i}`);
+        const f = buildWastelandRaiderRecipe(`女匪${i}`);
+        assertTracks(v2, male, 'masc');
+        assertTracks(v2, f, 'fem');
+        outfits.add(male.picks.outfit);
+        female.add(f.picks.base);
+    }
+    assert.equal(outfits.size, 5);
+    assert.equal(female.size, 2);
+    for (const name of ['纵火犯', '哨兵', '匪帮首领']) assertTracks(v2, buildWastelandRaiderRecipe(name), 'masc');
+});
+
+test('协议与回放：性别别名、旧档、手动改轨、主角和初始同伴，禁止污染输入日志', () => {
+    const recipe = rollRecipe(v2, { gender: 'fem', overrides: { base: 'fem_young', outfit: 'medic', hair: 'bob' } }).recipe;
+    const meet = { v: 1, op: 'survivor-meet', survivorId: 'doc', name: '顾平', gender: '男', recipe };
+    const edit = { v: 1, op: 'recipe-edit', survivorId: 'doc', recipe };
+    for (const gender of ['masc', 'fem', 'male', 'female', '男', '女']) {
+        assert.ok(validateOp({ ...meet, gender }).ok);
+        assert.ok(validateOp({ ...edit, recipe: { ...recipe, gender } }).ok);
+        assert.ok(validateOp({ ...start, protagonist: { gender, recipe } }).ok);
+    }
+    for (const gender of [false, 2, {}, 'invalid', 'x'.repeat(40)]) {
+        assert.equal(validateOp({ ...meet, gender }).ok, false);
+        assert.equal(validateOp({ ...edit, recipe: { ...recipe, gender } }).ok, false);
+    }
+    const { preview, pendingRejected } = replayWithPendingDrafts([], [start, meet], config);
+    assert.deepEqual(pendingRejected, []);
+    const { lead, m1, w_suhe, doc } = preview.survivors.byId;
+    for (const [person, kit, gender] of [[lead, v2, 'masc'], [m1, v1, 'masc'], [w_suhe, v1, 'fem'], [doc, v2, 'masc']]) {
+        assert.equal(person.gender, gender);
+        assertTracks(kit, person.recipe, gender);
+    }
+    assertTracks(v2, preview.protagonist.recipe, 'masc');
+    assertTracks(v2, recipe, 'fem');
+    assertTracks(v2, applySurvivorRecipeEdit(preview, edit).survivor.recipe, 'fem');
+    assert.equal(doc.gender, 'fem');
+    const legacy = { kitId: v2.kitId, picks: { base: 'masc_young', outfit: 'medic', hair: 'bob' } };
+    assertTracks(v2, applySurvivorRecipeEdit(preview, { ...edit, recipe: legacy }).survivor.recipe, 'masc');
+    assert.equal(doc.gender, 'masc');
+    assertTracks(v2, applySurvivorMeet(preview, config, { ...meet, gender: undefined }).survivor.recipe, 'fem');
+    delete doc.gender;
+    assert.equal(ensureSurvivorRecord(preview, 'doc').gender, 'fem');
+    const dirtyStart = { ...start, protagonist: { ...start.protagonist, recipe } };
+    const starterMembers = [{ id: 'repair', name: '江秋', gender: '女', roleTitle: '电工' }];
+    const again = replayWithPendingDrafts([], [dirtyStart], { ...config, starterMembers }).preview;
+    assertTracks(v2, again.survivors.byId.lead.recipe, 'masc');
+    assertTracks(v2, again.survivors.byId.repair.recipe, 'fem');
+});
+
+test('同伴标签：第四段性别与旧简介共存，仅解析自己的职业和外貌', () => {
+    const state = { survivors: createInitialSurvivorsState() };
+    const tags = parseBodySurvivalTags('她看着他。[surv:meet|岑松|护士|长发|男|野战医院出身]她走近了。[surv:meet|程远|男医生|寸头|她的同事][surv:meet|何青|女技师|短发]');
+    applyBodyCompanionTags(state, config, tags);
+    const byName = Object.fromEntries(Object.values(state.survivors.byId).map(s => [s.name, s]));
+    assert.equal(byName.岑松.bio, '野战医院出身');
+    assert.equal(byName.程远.bio, '她的同事');
+    for (const person of Object.values(byName)) {
+        assert.equal(person.gender, person.name === '何青' ? 'fem' : 'masc');
+        assert.equal(person.recipe.kitVersion, v2.kitVersion);
+        assertTracks(v2, person.recipe, person.gender);
+    }
+    applyBodyCompanionTags(state, config, ['[surv:meet|何青|电工|短发|男]']);
+    assertTracks(v2, byName.何青.recipe, 'masc');
+});
+
+function panelEnv(t) {
+    const { window } = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+    const spriteProvider = createSurvivalSpriteProvider({
+        kits: { [v2.kitId]: v2, [v1.kitId]: v1, [tuku.kitId]: tuku }, defaultKitId: v2.kitId,
+        composer: async (kit, recipe) => ({ url: `${recipe.gender}.webp` }),
+    });
+    t.after(() => window.close());
+    return { global: window, spriteProvider };
+}
+
+function expectedOptions(kit, layer, gender) {
+    return filterPartsForGender(parts(kit, layer), gender, layer).map(p => p.id);
+}
+
+test('捏人 DOM：性别切换立即清理冲突，随机十次、职业及推荐搭配均不翻轨', async t => {
+    const env = panelEnv(t);
+    const creator = createProtagonistCreatorPanel(env);
+    t.after(() => creator.destroy());
+    await creator.open();
+    const doc = env.global.document;
+    const click = selector => doc.querySelector(selector).click();
+    const recipe = () => creator.getState().form.recipe;
+    const check = gender => {
+        assertTracks(v2, recipe(), gender);
+        for (const layer of ['base', 'outfit', 'hair']) {
+            const ids = [...doc.querySelectorAll(`[data-pc-action="pick-part"][data-layer="${layer}"]`)].map(b => b.dataset.part).filter(Boolean);
+            assert.deepEqual(ids, expectedOptions(v2, layer, gender));
+        }
+    };
+    assert.equal(recipe().kitVersion, v2.kitVersion);
+    click('[data-gender="fem"]');
+    click('[data-part="fem_young"]');
+    click('[data-part="ponytail"]');
+    click('[data-part="medic"]');
+    check('fem');
+    click('[data-gender="masc"]');
+    check('masc');
+    assert.equal(recipe().body.bust, undefined);
+    assert.equal(recipe().picks.outfit, 'engineer');
+    assert.equal(recipe().picks.hair, 'short');
+    for (let i = 0; i < 10; i++) {
+        click('[data-pc-action="reroll"]');
+        check('masc');
+    }
+    for (const selector of ['[data-occ="战地医护"]', '[data-pc-action="apply-face-pairing"]', '[data-part="masc_spiky"]']) {
+        click(selector);
+        check('masc');
+    }
+    click('[data-gender="fem"]');
+    check('fem');
+    await tick();
+    assert.match(doc.querySelector('[data-pc-preview-img]').src, /fem.webp$/);
+});
+
+test('立绘编辑器 DOM：素体分组，整套/逐层重抽、换包、预览和保存均保持手动选轨', async t => {
+    const env = panelEnv(t);
+    const saved = [];
+    const editor = createSpriteEditorPanel({ ...env, getScope: () => ({}), draftsStore: {
+        enqueueOp: (_scope, op) => { saved.push(op); return validateOp(op); },
+    } });
+    t.after(() => editor.destroy());
+    const doc = env.global.document;
+    const select = async (selector, id) => {
+        const el = doc.querySelector(selector);
+        el.value = id;
+        el.dispatchEvent(new env.global.Event('change', { bubbles: true }));
+        await tick();
+    };
+    const check = (kit, gender) => {
+        assertTracks(kit, editor.getRecipe(), gender);
+        for (const layer of ['outfit', 'hair']) {
+            const ids = [...doc.querySelectorAll(`[data-se-layer-select="${layer}"] option`)].map(p => p.value).filter(Boolean);
+            assert.deepEqual(ids, expectedOptions(kit, layer, gender));
+        }
+    };
+    await editor.open({ survivorId: 'doc', recipe: rollRecipe(v2, { gender: 'fem', overrides: { hair: 'bob' } }).recipe });
+    const groups = [...doc.querySelectorAll('[data-se-layer-select="base"] optgroup')];
+    assert.deepEqual(groups.map(g => g.label), ['男性素体', '女性素体']);
+    groups.forEach((g, i) => assert.deepEqual([...g.children].map(p => p.value), expectedOptions(v2, 'base', i ? 'fem' : 'masc')));
+    await select('[data-se-layer-select="base"]', 'masc_young');
+    check(v2, 'masc');
+    assert.equal(editor.getRecipe().body.bust, undefined);
+    for (const layer of ['', 'base', 'outfit', 'hair']) {
+        for (let i = 0; i < 4; i++) {
+            doc.querySelector(layer ? `[data-se-action="reroll-layer"][data-layer-id="${layer}"]` : '[data-se-action="reroll-all"]').click();
+            await tick();
+            check(v2, 'masc');
+        }
+    }
+    await select('[data-se-kit-select]', v1.kitId);
+    check(v1, 'masc');
+    await select('[data-se-kit-select]', tuku.kitId);
+    assert.equal(editor.getRecipe().gender, 'masc');
+    assert.notEqual(editor.getRecipe().picks.portrait, 'tuku_medic');
+    await select('[data-se-kit-select]', v2.kitId);
+    check(v2, 'masc');
+    await select('[data-se-layer-select="hair"]', 'masc_spiky');
+    await select('[data-se-layer-select="base"]', 'fem_young');
+    check(v2, 'fem');
+    assert.ok((await editor.saveRecipeOp()).ok);
+    assertTracks(v2, saved[0].recipe, 'fem');
+});
+
+test('Bootstrap：ACU 性别列优先、短名不误绑；同步缓存和异步合成都不读多人旁白', async t => {
+    const { global, spriteProvider } = panelEnv(t);
+    const rows = [['姓名', '性别', '身份', '外貌特征'], ['禾', '女', '护士', '长发'], ['苏禾', '男', '医生', '长发'], ['程舟', '', '男医生', '寸头']];
+    global.AutoCardUpdaterAPI = { exportTableAsJson: () => ({ sheet: { name: '重要角色表', content: rows } }) };
+    const body = '苏禾看着她，她是长发女孩。程舟喊住她。[surv:meet|陆远|护士|长发|男]';
+    const turns = [{ turnId: 't1', parentTurnId: null, ordinal: 1, input: formatTurnBlock({ batchId: 'init', ops: [start] }).block, body }];
+    const snap = { ok: true, turns, currentBody: body, sessionId: 'gender', branchId: 'main', headTurnId: 't1' };
+    const logicalSource = { getCached: () => snap, read: async () => snap, subscribe: () => () => {} };
+    const calls = [];
+    const sync = spriteProvider.resolveSync;
+    spriteProvider.resolveSync = (name, mood, ctx, outfit) => {
+        calls.push(ctx);
+        return sync(name, mood, ctx, outfit);
+    };
+    const api = bootstrapSurvivalIGS({ global, spriteProvider, logicalSource, survivalConfig: config, indexedDB: null,
+        autoAttachMagicWand: false, autoAttachExplorationPill: false });
+    t.after(() => api.shutdown());
+    const resolve = global.__IGS_SURVIVAL_SPRITE_RESOLVE__;
+    for (const name of ['苏禾', '程舟', '陆远']) {
+        const ctx = name === '苏禾' ? { gender: '女', appearanceText: '她是女护士' } : {};
+        resolve(name, '平和', ctx);
+        const request = calls.at(-1);
+        assert.equal(request.gender, 'masc');
+        assert.doesNotMatch(request.appearanceText, /她/);
+        if (name === '苏禾') assert.equal(request.survivor.id, 'w_suhe');
+        const result = await spriteProvider.resolveAsync(name, '平和', request);
+        assertTracks(spriteProvider.getKit(result.recipe.kitId), result.recipe, 'masc');
+        assert.equal(resolve(name, '平和', ctx).url, 'masc.webp');
+    }
+    resolve('小苏禾', '平和');
+    assert.equal(calls.at(-1).survivor, null);
+    assert.equal(calls.at(-1).gender, null);
+});

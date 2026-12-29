@@ -48,6 +48,7 @@ import {
     attachFixedSpriteDescription,
     canAssignSurvivorToCamp,
     createInitialSurvivorsState,
+    deriveCompanionRecipeFromText,
     ensureSurvivorRecord,
     evaluatePersonalQuests,
     isPromptExampleGhostSurvivor,
@@ -196,6 +197,7 @@ const DEFAULT_STARTER_COMPANIONS = Object.freeze([
     {
         id: 'm1',
         name: '老陶',
+        gender: 'masc',
         roleTitle: '泥瓦木工老手',
         appearance: '五十二岁敦实中年男，花白短发，眼角风霜皱纹与淡胡茬，穿着做旧机修皮夹克，额头挂着黄铜风镜',
         recipe: {
@@ -214,6 +216,7 @@ const DEFAULT_STARTER_VISITORS = Object.freeze([
     {
         id: 'w_suhe',
         name: '苏禾',
+        gender: 'fem',
         roleTitle: '流浪草药师',
         appearance: '二十五岁清瘦女性，深棕高马尾，身穿洗旧野战急救白大褂与围巾，背着帆布药包，神色警觉又温和',
         bio: '沿着旧国道采集草药与消毒酒精的流浪医护，暂借营火歇脚，对稳妥守信的营长有好感。',
@@ -262,20 +265,24 @@ function hydrateStarterSurvivors(state, config, op) {
         : [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, rawProtApp, rawProtBio].filter(Boolean);
 
     const activeKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
-    const activeKitVer = activeKitId === 'wasteland-v1' ? '4.0.0' : '2.0.0';
+    // 已有的捏人/预设配方由 ensureSurvivorRecord 校正冲突，不重抽合法选择。
+    const starterSprite = (person, id) => ({
+        gender: person?.gender,
+        recipe: person?.recipe || deriveCompanionRecipeFromText({
+            kitId: activeKitId,
+            seed: `${op.seed}|${id}`,
+            name: person?.name,
+            gender: person?.gender,
+            roleTitle: person?.roleTitle || person?.occupation,
+            appearance: person?.appearance,
+        }),
+    });
     const lead = ensureSurvivorRecord(state, 'lead', {
         name: autoProfile.name || '营长',
         status: 'member',
         roleTitle: autoProfile.occupation || '营长',
         abilities: { ...autoProfile.abilities },
-        recipe: prot?.recipe || {
-            kitId: activeKitId,
-            kitVersion: activeKitVer,
-            seed: String(op?.seed || 'lead-default'),
-            picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy', gear: 'scarf' },
-            palette: { hair: '#231f20' },
-            body: { height: 'average', build: 'average' },
-        },
+        ...starterSprite(prot, 'lead'),
     });
     if (lead) {
         lead.status = 'member';
@@ -290,8 +297,7 @@ function hydrateStarterSurvivors(state, config, op) {
         lead.traits = [...autoProfile.traits];
         lead.profileSummary = autoProfile.profileSummary;
         lead.autoProfiled = true;
-        if (prot?.recipe) lead.recipe = structuredClone(prot.recipe);
-        attachFixedSpriteDescription(lead, activeKitId);
+        attachFixedSpriteDescription(lead);
 
         const bonus = prot ? (OCCUPATION_BONUSES[lead.roleTitle] || null) : null;
         const starterResources = bonus?.resources || (prot ? autoProfile.starterResources : null);
@@ -314,6 +320,8 @@ function hydrateStarterSurvivors(state, config, op) {
             ...structuredClone(autoProfile),
             id: 'lead',
             name: lead.name,
+            gender: lead.gender,
+            recipe: structuredClone(lead.recipe),
             occupation: lead.roleTitle,
             roleTitle: lead.roleTitle,
             abilities: { ...lead.abilities },
@@ -345,7 +353,7 @@ function hydrateStarterSurvivors(state, config, op) {
             status: 'member',
             roleTitle: comp.roleTitle || '营地同伴',
             abilities: { ...NEUTRAL_STARTER_ABILITIES },
-            recipe: comp.recipe || null,
+            ...starterSprite(comp, comp.id),
             favor: 10,
             trust: 10,
         });
@@ -353,8 +361,7 @@ function hydrateStarterSurvivors(state, config, op) {
             rec.status = 'member';
             rec.appearance = String(comp.appearance || '');
             rec.bio = String(comp.bio || '');
-            if (comp.recipe) rec.recipe = structuredClone(comp.recipe);
-            attachFixedSpriteDescription(rec, activeKitId);
+            attachFixedSpriteDescription(rec);
             assignPersonalQuest(rec, op?.seed || 'default');
         }
     }
@@ -370,7 +377,7 @@ function hydrateStarterSurvivors(state, config, op) {
                 status: 'wild',
                 roleTitle: vis.roleTitle || '暂居往来幸存者',
                 abilities: { str: 9, dex: 11, con: 10, int: 13, wis: 13, cha: 12 },
-                recipe: vis.recipe || null,
+                ...starterSprite(vis, vis.id),
                 favor: 12,
                 trust: 8,
             });
@@ -378,8 +385,7 @@ function hydrateStarterSurvivors(state, config, op) {
                 rec.status = 'wild';
                 rec.appearance = String(vis.appearance || '');
                 rec.bio = String(vis.bio || '');
-                if (vis.recipe) rec.recipe = structuredClone(vis.recipe);
-            attachFixedSpriteDescription(rec, activeKitId);
+                attachFixedSpriteDescription(rec);
             }
         }
     }

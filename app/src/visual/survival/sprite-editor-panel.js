@@ -3,7 +3,7 @@
 // 确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
 
 import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
-import { checkPartConstraints, rollRecipe, validateRecipeConstraints } from '../../survival/sprite/recipe.js';
+import { checkPartConstraints, filterPartsForGender, normalizeSpriteGender, resolvePartGender, rollRecipe, sanitizeRecipeGender, validateRecipeConstraints } from '../../survival/sprite/recipe.js';
 import { getPbrPedestalUrl, getUiMetalTexUrl, shelterCrestImg } from './camp-panel-icons.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 
@@ -209,6 +209,7 @@ export function createSpriteEditorPanel({
     let importUrl = '';
     let importStatus = '';
     let rollCounter = 0;
+    let previewSeq = 0;
 
     function doc() {
         try { return global && global.document ? global.document : null; } catch { return null; }
@@ -274,10 +275,10 @@ export function createSpriteEditorPanel({
         const part = baseLayer?.parts?.find((p) => p.id === partId) || null;
         const pm = part?.meta && typeof part.meta === 'object' ? part.meta : null;
         const builtin = BASE_TEMPLATE_META[partId] || null;
-        if (!pm && !builtin) return null;
+        if (!part && !builtin) return null;
         return {
             id: partId,
-            gender: pm?.gender || builtin?.gender || ((part?.tags || []).includes('fem') ? 'fem' : 'masc'),
+            gender: resolvePartGender(part, 'base'),
             shortLabel: pm?.shortLabel || builtin?.shortLabel || part?.label || partId,
             defaultHeight: pm?.defaultHeight || builtin?.defaultHeight || 'average',
             defaultBuild: pm?.defaultBuild || builtin?.defaultBuild || 'average',
@@ -289,11 +290,14 @@ export function createSpriteEditorPanel({
 
     async function refreshPreview() {
         if (!spriteProvider || !currentKit || !draftRecipe) return;
+        const request = ++previewSeq;
         const res = await spriteProvider.resolveAsync(currentSurvivorName || currentSurvivorId, '平和', {
             kitId: currentKit.kitId,
             recipe: draftRecipe,
+            gender: draftRecipe.gender,
             ignoreManual: true,
         });
+        if (request !== previewSeq) return;
         previewUrl = res?.url || currentKit.silhouetteUrl || '';
         render();
     }
@@ -302,17 +306,25 @@ export function createSpriteEditorPanel({
         const el = ensureMounted();
         if (!el || !currentKit || !draftRecipe) return;
         const baseMeta = resolveBaseMetaForId(draftRecipe.picks?.base);
-        const isFem = baseMeta?.gender === 'fem';
+        const isFem = draftRecipe.gender === 'fem';
+        const kits = spriteKits?.list?.() || spriteProvider?.listKits?.() || [];
         const layerRows = currentKit.layers.filter((layer) => !layer.hiddenInUi).map((layer) => {
             const curPart = draftRecipe.picks?.[layer.id] || '';
             const emptyLabel = layer.id === 'outfit' ? '贴身背心' : '无';
-            const opts = [
-                ...(layer.required ? [] : [`<option value="" ${!curPart ? 'selected' : ''}>${emptyLabel}</option>`]),
-                ...layer.parts.map((p) => {
-                    const allowed = isPartAllowedInEditor(layer.id, p);
-                    return `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''} ${allowed ? '' : 'disabled'}>${escapeHtml(p.label)}${allowed ? '' : '（当前素体不可用）'}</option>`;
-                }),
-            ].join('');
+            const options = parts => parts.map(p => {
+                const allowed = isPartAllowedInEditor(layer.id, p);
+                return `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''} ${allowed ? '' : 'disabled'}>${escapeHtml(p.label)}${allowed ? '' : '（当前素体不可用）'}</option>`;
+            }).join('');
+            let opts = layer.required ? '' : `<option value="" ${!curPart ? 'selected' : ''}>${emptyLabel}</option>`;
+            if (layer.id === 'base' || layer.id === 'portrait') {
+                const male = filterPartsForGender(layer.parts, 'masc', layer.id);
+                const female = filterPartsForGender(layer.parts, 'fem', layer.id);
+                if (male.length) opts += `<optgroup label="男性素体">${options(male)}</optgroup>`;
+                if (female.length) opts += `<optgroup label="女性素体">${options(female)}</optgroup>`;
+                if (!male.length && !female.length && !draftRecipe.gender) opts += options(layer.parts);
+            } else {
+                opts += options(filterPartsForGender(layer.parts, draftRecipe.gender, layer.id));
+            }
 
             let swatchHtml = '';
             if (layer.tintable) {
@@ -386,7 +398,13 @@ export function createSpriteEditorPanel({
                 ${baseMeta ? `<div style="font-size:12px;font-weight:600;color:#cbd5e1;text-align:center;">${escapeHtml(baseMeta.shortLabel)}</div>` : ''}
                 <button type="button" class="igs-se-btn" style="width:100%;" data-se-action="reroll-all">随机外观</button>
               </div>
-              <div class="igs-se-controls">${bodyRow}${layerRows}</div>
+              <div class="igs-se-controls">
+                ${kits.length > 1 ? `
+                  <select class="igs-se-select" data-se-kit-select aria-label="立绘套件">
+                    ${kits.map(k => `<option value="${escapeHtml(k.kitId)}" ${k.kitId === currentKit.kitId ? 'selected' : ''}>${escapeHtml(k.name || k.kitId)}</option>`).join('')}
+                  </select>` : ''}
+                ${bodyRow}${layerRows}
+              </div>
             </div>
             <div class="igs-se-foot">
               <button type="button" class="igs-se-btn" data-se-action="close">取消</button>
@@ -405,7 +423,7 @@ export function createSpriteEditorPanel({
         const nextKit = spriteProvider?.getKit?.(kitId);
         if (!nextKit || nextKit.kitId !== kitId) return;
         currentKit = nextKit;
-        draftRecipe = rollRecipe(currentKit, { seed: `${currentSurvivorId}|kit|${kitId}` }).recipe;
+        draftRecipe = rollRecipe(currentKit, { gender: draftRecipe.gender, seed: `${currentSurvivorId}|kit|${kitId}` }).recipe;
         await refreshPreview();
     }
 
@@ -438,13 +456,15 @@ export function createSpriteEditorPanel({
                 return;
             }
         }
-        const prevMeta = layerId === 'base' ? resolveBaseMetaForId(draftRecipe.picks?.base) : null;
+        let gender = draftRecipe.gender;
         const nextPicks = { ...(draftRecipe.picks || {}) };
         if (val) nextPicks[layerId] = val;
         else delete nextPicks[layerId];
 
         let nextBody = draftRecipe.body ? { ...draftRecipe.body } : { height: 'average', build: 'average' };
-        if (layerId === 'base') {
+        if (layerId === 'base' || layerId === 'portrait') {
+            const selected = currentKit.layers.find(l => l.id === layerId)?.parts.find(p => p.id === val);
+            gender = normalizeSpriteGender(resolvePartGender(selected, layerId)) || gender;
             const nextMeta = resolveBaseMetaForId(val);
             if (nextMeta) {
                 nextBody = {
@@ -452,15 +472,12 @@ export function createSpriteEditorPanel({
                     build: nextMeta.defaultBuild,
                     ...(nextMeta.gender === 'fem' ? { bust: nextMeta.defaultBust || 'medium' } : {}),
                 };
-                if (prevMeta && prevMeta.gender !== nextMeta.gender) {
-                    if (nextMeta.recommendedHairs?.[0]) nextPicks.hair = nextMeta.recommendedHairs[0];
-                    if (nextMeta.recommendedOutfits?.[0] && nextPicks.outfit) {
-                        nextPicks.outfit = nextMeta.recommendedOutfits[0];
-                    }
-                }
             }
+            previewUrl = '';
         }
-        draftRecipe = { ...draftRecipe, picks: sanitizeEditorPicks(nextPicks), body: nextBody };
+        draftRecipe = sanitizeRecipeGender(currentKit, { ...draftRecipe, picks: nextPicks, body: nextBody }, gender, { firstSafe: true });
+        draftRecipe.picks = sanitizeEditorPicks(draftRecipe.picks);
+        render();
         await refreshPreview();
     }
 
@@ -503,7 +520,7 @@ export function createSpriteEditorPanel({
         if (action === 'apply-face-pairing' && draftRecipe) {
             const meta = resolveBaseMetaForId(draftRecipe.picks?.base);
             if (meta) {
-                draftRecipe = {
+                draftRecipe = sanitizeRecipeGender(currentKit, {
                     ...draftRecipe,
                     picks: {
                         ...(draftRecipe.picks || {}),
@@ -515,14 +532,15 @@ export function createSpriteEditorPanel({
                         build: meta.defaultBuild,
                         ...(meta.gender === 'fem' ? { bust: meta.defaultBust || 'medium' } : {}),
                     },
-                };
+                }, draftRecipe.gender, { firstSafe: true });
+                draftRecipe.picks = sanitizeEditorPicks(draftRecipe.picks);
                 await refreshPreview();
             }
             return;
         }
         if (action === 'reroll-all' && currentKit) {
             rollCounter += 1;
-            const rolled = rollRecipe(currentKit, { seed: `${currentSurvivorId}|reroll|${rollCounter}` });
+            const rolled = rollRecipe(currentKit, { gender: draftRecipe.gender, seed: `${currentSurvivorId}|reroll|${rollCounter}` });
             if (rolled.ok) draftRecipe = rolled.recipe;
             await refreshPreview();
             return;
@@ -533,6 +551,7 @@ export function createSpriteEditorPanel({
             const overrides = { ...(draftRecipe.picks || {}) };
             delete overrides[layerId];
             const rolled = rollRecipe(currentKit, {
+                gender: draftRecipe.gender,
                 seed: `${currentSurvivorId}|layer|${layerId}|${rollCounter}`,
                 overrides,
                 paletteOverrides: draftRecipe.palette || {},
@@ -577,6 +596,7 @@ export function createSpriteEditorPanel({
             survivorId: currentSurvivorId,
             recipe: {
                 kitId: draftRecipe.kitId,
+                ...(draftRecipe.gender ? { gender: draftRecipe.gender } : {}),
                 kitVersion: String(currentKit?.kitVersion || draftRecipe.kitVersion || '4.0.0'),
                 seed: String(draftRecipe.seed || currentSurvivorId),
                 picks: { ...(draftRecipe.picks || {}) },
@@ -589,7 +609,7 @@ export function createSpriteEditorPanel({
         return res;
     }
 
-    async function open({ survivorId, survivorName = '', kitId = '', recipe = null } = {}) {
+    async function open({ survivorId, survivorName = '', kitId = '', recipe = null, gender = null } = {}) {
         if (destroyed) return { ok: false, reason: 'destroyed' };
         const el = ensureMounted();
         if (!el) return { ok: false, reason: 'document-unavailable' };
@@ -599,8 +619,9 @@ export function createSpriteEditorPanel({
         currentKit = spriteProvider?.getKit?.(targetKitId) || null;
         if (!currentKit) return { ok: false, reason: 'kit-not-found' };
         draftRecipe = recipe && recipe.picks
-            ? structuredClone(recipe)
-            : rollRecipe(currentKit, { seed: currentSurvivorId }).recipe;
+            ? sanitizeRecipeGender(currentKit, structuredClone(recipe), gender, { firstSafe: true })
+            : rollRecipe(currentKit, { gender, seed: currentSurvivorId }).recipe;
+        draftRecipe.picks = sanitizeEditorPicks(draftRecipe.picks);
         isOpen = true;
         el.setAttribute('data-open', '1');
         await refreshPreview();
