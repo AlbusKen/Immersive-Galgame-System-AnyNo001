@@ -7035,15 +7035,15 @@ export function createCampPanel({
             </div>
             <div class="igs-camp-craft-list">${recipeRows}</div>
           </div>
-          <div class="igs-camp-section" data-camp-armory-forge="1">
+          <div class="igs-camp-section" data-camp-armory-forge="1" role="group" aria-labelledby="igs-armory-title" aria-describedby="igs-armory-slots">
             <div class="igs-camp-section-head">
               <div class="igs-camp-section-title">
                 ${uiArtImg('shield', 18, 'igs-camp-head-art')}
-                <span>兵工厂 · 永久军械锻造</span>
+                <span id="igs-armory-title">兵工厂 · 永久军械锻造</span>
+                <span id="igs-armory-slots" hidden>军械分类：${Object.values(ARMORY_SLOT_LABELS).join('、')}</span>
               </div>
               <span class="igs-camp-tag" data-tone="${forgedGear.length > 0 ? 'good' : 'accent'}">已锻造 ${armoryRecipes.filter((r) => forgedIds.has(r.id)).length}/${armoryRecipes.length}</span>
             </div>
-            <div class="igs-camp-muted-note">装备部位：${Object.values(ARMORY_SLOT_LABELS).join(' · ')}</div>
             <div class="igs-camp-craft-list">${armoryRows}</div>
           </div>
           <div class="igs-camp-section" data-camp-combat-bridge="1">

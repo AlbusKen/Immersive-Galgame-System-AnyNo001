@@ -1061,6 +1061,7 @@ export function settleDay(inputState, config, {
         produceTarget: produce?.produced || null,
     });
     const billsReport = processProductionBills(state.camp, state.camp.productionBills, {
+        state,
         powerScale: gridReport.ratio,
         workerEfficiency: Math.max(0.5, 1 - (Number(state.camp?.workPenalty) || 0)),
         customRegistry,

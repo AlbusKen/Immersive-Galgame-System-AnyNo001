@@ -383,7 +383,6 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'workshop',
-        requiredTechId: 'eng_manual_salvage',
         name: '废土工坊',
         category: 'facility',
         ring: 2,

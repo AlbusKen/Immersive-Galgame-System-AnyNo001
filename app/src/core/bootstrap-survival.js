@@ -1931,7 +1931,7 @@ export function bootstrapIGS(options = {}) {
             defenseBonus: effectiveKind === 'raid' ? (preview?.camp?.defense || 0) : 4,
             campDefense: preview?.camp?.defense || 0,
             battleBuff: preview?.camp?.battleBuff || null,
-            tacticalBag: carried ? Object.fromEntries(Object.entries(preview.camp.tacticalBag || {}).map(([key, n]) => [key, Math.min(n, carried[key] || 0)])) : preview?.camp?.tacticalBag || null,
+            tacticalBag: carried ? {} : preview?.camp?.tacticalBag || null,
             ...(carried ? { supplies: carried } : {}),
             tacticalPackage,
             combatBridge,

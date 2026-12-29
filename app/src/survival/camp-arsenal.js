@@ -256,11 +256,15 @@ export function collectUnlockedBlueprintIds(state) {
         }
     }
     // 普通残骸不等于图纸；仅接受有明确图纸标记的掉落。
-    for (const relic of Array.isArray(tech?.relicInventory) ? tech.relicInventory : []) {
-        const id = typeof relic === 'string' ? relic : relic?.id;
-        if (relic?.lockedByResearch || relic?.pendingParent) continue;
-        if (relic?.blueprintId) ids.add(relic.blueprintId);
-        else if (typeof id === 'string' && id.startsWith('bp_')) ids.add(id);
+    for (const list of [tech?.relicInventory, state?.protagonist?.bagItems]) {
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+            if (item?.lockedByResearch || item?.pendingParent) continue;
+            const id = typeof item === 'string' ? item : item?.id;
+            if (item?.blueprintId) ids.add(item.blueprintId);
+            else if (typeof id === 'string' && id.startsWith('bp_')) ids.add(id);
+            else if (typeof item?.itemId === 'string' && item.itemId.startsWith('bp_')) ids.add(item.itemId);
+        }
     }
     const registry = state?.customRegistry;
     for (const [id, bp] of Object.entries(registry?.byId || {})) {
