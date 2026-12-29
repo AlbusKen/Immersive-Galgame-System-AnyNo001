@@ -7219,12 +7219,12 @@ export function createCampPanel({
           <div class="igs-exp-fog-card" data-exp-fog-card="1" data-target-ring="${fogTargetRing}" data-pending-clues="${pendingClues}">
             <div class="igs-exp-fog-title-wrap">
               <strong class="igs-exp-fog-title">未探明信号区</strong>
-              <span class="igs-camp-tag igs-exp-fog-badge" data-tone="${pendingClues > 0 ? 'good' : 'accent'}" title="${escapeHtml(`${fogTargetLabel} (Ring ${fogTargetRing})`)}">${pendingClues > 0 ? `线索 ${pendingClues}` : `待勘探 · ${escapeHtml(fogTargetLabel)}`}</span>
+              <span class="igs-exp-fog-badge" data-tone="${pendingClues > 0 ? 'good' : 'accent'}" title="${escapeHtml(`${fogTargetLabel} (Ring ${fogTargetRing})`)}">${pendingClues > 0 ? `线索 ${pendingClues}` : `待勘探 · ${escapeHtml(fogTargetLabel)}`}</span>
             </div>
             <div class="igs-exp-fog-actions">
               <button
                 type="button"
-                class="igs-camp-btn igs-exp-fog-cta"
+                class="igs-exp-fog-cta"
                 data-variant="primary"
                 data-size="sm"
                 data-camp-action="discover-new-region"
@@ -10521,9 +10521,9 @@ export function createCampPanel({
             const val = Number(camp.resources?.[r.id]) || 0;
             const rawDelta = Number(dailyNet[r.id]) || 0;
             const delta = Math.abs(rawDelta) < 1e-6 ? 0 : rawDelta;
-            const sign = delta > 0 ? 'pos' : (delta < 0 ? 'neg' : 'zero');
             const stockText = formatStockInteger(val);
             const deltaShort = delta === 0 ? '0' : formatDailyDelta(delta);
+            const deltaHtml = delta === 0 ? '' : `<span class="igs-chip-delta" data-sign="${delta > 0 ? 'pos' : 'neg'}">${deltaShort}</span>`;
             const isVitalSupply = r.id === 'food' || r.id === 'water';
             const daysLeft = isVitalSupply ? estimateSupplyDaysLeft(val, delta, camp.memberCount) : Infinity;
             const isCritical = isVitalSupply && daysLeft < 2;
@@ -10540,7 +10540,7 @@ export function createCampPanel({
               <div class="igs-ledger-item${isIndustrial ? ' igs-camp-t2-chip' : ''}" data-camp-res="${escapeHtml(r.id)}" data-critical="${isCritical ? '1' : '0'}" title="${escapeHtml(tip)}">
                 <span class="igs-chip-label">${escapeHtml(r.name)}</span>
                 <span class="igs-chip-val">${stockText}</span>
-                  <span class="igs-chip-delta" data-sign="${sign}">${deltaShort}</span>
+                ${deltaHtml}
               </div>
             `;
         };
