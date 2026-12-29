@@ -1,0 +1,380 @@
+import { TIME_SLOTS } from '../../survival/clock.js';
+import { activeSpire } from '../../survival/expedition-planner.js';
+import { computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } from '../../survival/spire-map-engine.js';
+import { describeInjuryTier, escapeHtml as esc, resolveDestinationBgSpec } from './expedition-panel.js';
+
+export const SPIRE_PANEL_STYLE_ID = 'igs-survival-spire-panel-style';
+const ROOT = 'igs-survival-spire-panel';
+const CSS = `
+#${ROOT} {
+  --ivory:#f0ebe1; --bone:#d4cfc4; --mist:#96a2ae; --ice:#a4c8de; --amber:#e0a860; --rust:#df867c;
+  --song:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+  --gutter:clamp(16px,3.33vw,64px); --hair:linear-gradient(90deg,#e8e2d633,#e8e2d614 34%,#d4746a3d 50%,#e8e2d614 66%,#e8e2d633);
+  position:fixed; inset:0; z-index:2147483067; display:none; overflow:hidden; isolation:isolate;
+  color:var(--ivory); background:#080b0f; text-shadow:0 2px 14px #000; letter-spacing:.9px;
+  font:12.5px/1.45 "Noto Sans SC","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums;
+  grid-template-columns:19.64% minmax(0,1fr) 22%; grid-template-rows:auto minmax(0,1fr);
+  padding:0 var(--gutter); color-scheme:dark;
+}
+#${ROOT}[data-open="1"] {display:grid}
+#${ROOT} * {box-sizing:border-box; margin:0; padding:0; min-width:0}
+#${ROOT} ::-webkit-scrollbar {width:4px; height:4px}
+#${ROOT} ::-webkit-scrollbar-track {background:transparent}
+#${ROOT} ::-webkit-scrollbar-thumb {background:#acc4da38; border-radius:4px}
+@supports not selector(::-webkit-scrollbar) {
+  #${ROOT} * {scrollbar-width:thin; scrollbar-color:#acc4da38 transparent}
+}
+#${ROOT} button {appearance:none; border:none; box-shadow:none; background:none; text-shadow:inherit; color:inherit; font:14px/1.4 var(--song); letter-spacing:2px; cursor:pointer}
+#${ROOT} button:disabled {cursor:default}
+#${ROOT} button:enabled:hover, #${ROOT} button:focus-visible {color:var(--ivory); text-shadow:0 0 12px #9ec2d8aa}
+#${ROOT} button:focus-visible {outline:1px dotted var(--ice); outline-offset:2px}
+#${ROOT} .scene {position:absolute; inset:0; z-index:-2; width:100%; height:100%; object-fit:cover; object-position:50% 42%; filter:saturate(.22) contrast(1.14) brightness(.50); transform:scale(1.02)}
+#${ROOT}::before {content:''; position:absolute; inset:0; z-index:-1; background:
+  radial-gradient(1.5px at 29% 22%,#d8e4ef55,transparent),radial-gradient(1.5px at 44% 38%,#e0c8a455,transparent),radial-gradient(1.5px at 72% 54%,#e0c8a455,transparent),
+  linear-gradient(180deg,#070a0eeb,#080b1085 14%,#090d1275 52%,#080b0fc7 84%,#070a0ef5),
+  linear-gradient(90deg,#070a0ee6,#080b0f8f 24%,#080b0f57 50%,#080b0f8f 76%,#070a0eeb)}
+#${ROOT} .top {grid-column:1/-1; display:grid; grid-template-columns:1fr auto 1fr; gap:12px; align-items:center; min-height:72px; background:var(--hair) bottom/100% 1px no-repeat; color:var(--mist)}
+#${ROOT} .location {font:500 21px var(--song); color:var(--ivory); letter-spacing:3px; margin-right:16px}
+#${ROOT} .radio {text-align:center; max-width:46vw; padding:6px 0}
+#${ROOT} .radio .alert::before {content:''; display:inline-block; width:4px; height:4px; margin:0 8px 3px; border-radius:50%; background:#d46960; box-shadow:0 0 8px #d46960cc}
+#${ROOT} .alert, #${ROOT} .hurt .health {color:var(--rust)}
+#${ROOT} .gold {color:var(--amber)}
+#${ROOT} .back {justify-self:end; color:#e8e2d6ad; padding:8px 0}
+#${ROOT} .team, #${ROOT} .right {overflow:auto; margin:30px 0 38px; display:flex; flex-direction:column; gap:20px}
+#${ROOT} .kicker {color:#8995a2; font-size:11px; letter-spacing:3px; display:flex; justify-content:space-between}
+#${ROOT} .members {display:grid; gap:20px}
+#${ROOT} .member {display:flex; align-items:center; gap:14px}
+#${ROOT} .portrait {position:relative; flex:none; width:58px; height:76px; overflow:hidden; mask-image:linear-gradient(#000 68%,transparent); background:radial-gradient(ellipse,#84adc517,transparent 75%)}
+#${ROOT} .portrait img {position:absolute; width:98px; max-width:none; left:50%; transform:translateX(-50%); top:-5px; filter:contrast(1.04) saturate(.9)}
+#${ROOT} .hurt img {filter:contrast(1.06) saturate(.74)}
+#${ROOT} .vitals {flex:1; color:#8995a2; font-size:11px}
+#${ROOT} .vitals > div {display:flex; justify-content:space-between; align-items:baseline; gap:3px}
+#${ROOT} .name {font:500 16.5px var(--song); color:var(--ivory); letter-spacing:2px}
+#${ROOT} .vitals .meter {font-size:10.5px; margin:6px 0 3px}
+#${ROOT} .track {display:block; background:#e8e2d61f; height:2px}
+#${ROOT} .track i {display:block; height:100%; background:linear-gradient(90deg,#d4dae09e,#eef0f2eb)}
+#${ROOT} .hurt .track i, #${ROOT} .over .track i {background:linear-gradient(90deg,#ba584eb8,#d87066f2)}
+#${ROOT} .track.sta i {background:linear-gradient(90deg,#709ab494,#a4c8dee0)}
+#${ROOT} .load {margin-top:auto; padding-top:18px; color:var(--bone); background:linear-gradient(90deg,#e8e2d633,transparent) top/100% 1px no-repeat}
+#${ROOT} .load .track {margin:8px 0 16px}
+#${ROOT} .load.over {color:var(--rust)}
+#${ROOT} .pack {display:grid; gap:8px; color:#d4cfc4c2; overflow-wrap:anywhere}
+#${ROOT} .pack button {display:flex; justify-content:space-between; text-align:left; font:inherit; letter-spacing:.9px; gap:6px; padding:2px 0}
+#${ROOT} .pack small {white-space:nowrap; color:var(--mist); font:12px var(--song)}
+#${ROOT} .pack button:hover small {color:var(--amber)}
+#${ROOT} .map {position:relative; overflow:auto; overscroll-behavior:contain; margin:0 1.4vw; container-type:inline-size}
+#${ROOT} .sky {height:100%; min-height:660px; position:relative; margin-left:12px}
+#${ROOT} .paths {position:absolute; inset:0; width:100%; height:100%; pointer-events:none}
+#${ROOT} .ruler {position:absolute; left:0; transform:translateY(-50%); font:11px Bahnschrift,monospace; color:#96a2ae61}
+#${ROOT} .mark {color:#e0a86099}
+#${ROOT} .star {position:absolute; width:42px; height:42px; transform:translate(-50%,-50%); display:grid; place-items:center; color:#ced6e0bf; font:12.5px sans-serif; letter-spacing:1.1px; white-space:nowrap}
+#${ROOT} .dot {position:relative; width:16px; height:16px; border:1px solid #a8b4c07a; border-radius:50%; background:#0a0e13; color:#b6c2ce99; display:grid; place-items:center}
+#${ROOT} .dot::after {content:''; width:4px; height:4px; border-radius:50%; background:currentColor}
+#${ROOT} .label {position:absolute; left:calc(50% + 15px); text-align:left; line-height:1.2; text-shadow:0 2px 14px #000,0 0 6px #080b0f}
+#${ROOT} .west .label {left:auto; right:calc(50% + 15px); text-align:right}
+#${ROOT} .label small {color:#9aa6b28f; font:11px sans-serif; letter-spacing:.9px}
+#${ROOT} .label small::before {content:' · '; opacity:.45}
+#${ROOT} .elite .dot, #${ROOT} .elite small {color:#de8c84cc; border-color:#de8c8488}
+#${ROOT} .skipped {opacity:.32; font-size:11.5px}
+#${ROOT} .past {color:#ded8ccad}
+#${ROOT} .past .dot {color:#e0a860aa; border-color:currentColor}
+#${ROOT} .next {font:500 15px var(--song); letter-spacing:1.6px; color:#e2dcd0}
+#${ROOT} .next small {color:var(--ice)}
+#${ROOT} .next .dot {color:var(--ice); border-color:currentColor; box-shadow:0 0 14px #84adc555}
+#${ROOT} .chosen {font:500 17px var(--song); letter-spacing:2px; color:var(--ivory); z-index:1}
+#${ROOT} .chosen small {color:var(--amber); font-size:12px}
+#${ROOT} .chosen .dot, #${ROOT} .landmark .dot {width:21px; height:21px; color:var(--amber); border-color:currentColor; box-shadow:0 0 24px 6px #e0a86033}
+#${ROOT} .chosen .dot::before, #${ROOT} .landmark .dot::before {content:''; position:absolute; inset:-7px; border:1px solid #e0a86099; border-radius:inherit}
+#${ROOT} .chosen .dot::after, #${ROOT} .landmark .dot::after {width:7px; height:7px; box-shadow:0 0 10px var(--amber)}
+#${ROOT} .chosen.west .label {right:calc(50% + 24px)}
+#${ROOT} .chosen:not(.west) .label {left:calc(50% + 24px)}
+#${ROOT} .landmark .dot {transform:rotate(45deg); border-radius:1px; width:24px; height:24px}
+#${ROOT} .star.landmark .label {left:calc(50% + 40px); color:#f4dfc0; font:500 18px var(--song); letter-spacing:2.6px}
+#${ROOT} .landmark::before {content:''; position:absolute; inset:-10px; border-radius:50%; border:1px dashed #e0a86057}
+#${ROOT} .landmark.chosen::before {border-color:var(--amber); box-shadow:0 0 22px #e0a86033}
+#${ROOT} .right {text-align:right; align-items:flex-end; gap:22px}
+#${ROOT} .dossier {margin-top:auto; padding-bottom:28px; background:linear-gradient(270deg,#e8e2d647,transparent) bottom right/min(248px,100%) 1px no-repeat}
+#${ROOT} .dossier small {font-size:11.5px; color:var(--amber); letter-spacing:3.2px}
+#${ROOT} .title {font:500 30px/1.15 var(--song); letter-spacing:3.6px; margin:10px 0 16px}
+#${ROOT} .flavor {font-size:13px; color:#ced4daca; line-height:1.78; max-width:286px}
+#${ROOT} .advance {font:500 28px/1.1 var(--song); letter-spacing:.18em; padding:6px 0 10px; text-align:right; min-width:min(148px,100%); background:linear-gradient(270deg,#e0a860e0,#ece6da42 68%,transparent) bottom/100% 1px no-repeat}
+#${ROOT} .retreat {color:#cad0d68f; font-size:13.5px; letter-spacing:1.8px}
+#${ROOT} .retreat:disabled {opacity:.4}
+#${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:2; color:var(--amber); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
+#${ROOT} .veil {position:absolute; inset:0; background:radial-gradient(ellipse,#10151cef,#06090dfc 86%); backdrop-filter:blur(12px); z-index:3; display:flex; flex-direction:column; gap:22px; align-items:center; text-align:center; justify-content:center; padding:24px}
+#${ROOT} .veil .title {font-size:clamp(26px,4vw,48px); letter-spacing:.22em}
+#${ROOT} .veil p {font:16px/1.9 var(--song); color:var(--bone); max-width:32em}
+#${ROOT} .veil button {font-size:18px; padding:8px; color:#f4dfc0}
+#${ROOT} .veil .pack {width:min(360px,90vw); overflow:auto; max-height:54vh}
+#${ROOT} .veil .pack button {font-size:15px}
+#${ROOT} .mobile {display:none}
+@container (max-width:740px) {
+  #${ROOT} .star:not(.landmark) .label {font-size:clamp(11px,2.7cqw,14px); letter-spacing:.5px}
+  #${ROOT} .label small {display:block; margin-top:2px}
+  #${ROOT} .label small::before {content:none}
+  #${ROOT} .star.center .label {left:50%; transform:translateX(-50%); bottom:calc(50% + 18px); text-align:center}
+  #${ROOT} .star.landmark .label {font-size:clamp(12px,3.85cqw,16.5px); letter-spacing:1px; left:calc(50% + 34px)}
+}
+@media (max-width: 760px) {
+  #${ROOT} {grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr) auto auto; padding:0; --gutter:clamp(12px,4.65vw,22px)}
+  #${ROOT}::before {background:linear-gradient(180deg,#070a0ef5,#080b1094 12%,#090d1270 48%,#080b0fbd 80%,#070a0efa),radial-gradient(ellipse 88% 58% at 50% 48%,#090d1238,#06090dc7 92%)}
+  #${ROOT} .desktop, #${ROOT} .dossier, #${ROOT} .team .kicker, #${ROOT} .vitals > div, #${ROOT} .vitals .sta {display:none}
+  #${ROOT} .mobile {display:inline}
+  #${ROOT} .top {grid-template-columns:1fr auto; margin:0 var(--gutter); padding:10px 0 4px; gap:0; min-height:78px}
+  #${ROOT} .location {font-size:18px; letter-spacing:2.4px; margin-right:11px}
+  #${ROOT} .radio {grid-area:2/1/3/-1; max-width:none; text-align:left; font-size:11.5px; letter-spacing:.5px}
+  #${ROOT} .map {grid-row:2; margin:0; mask-image:linear-gradient(transparent,#000e 7%,#000 14%,#000 88%,#000d 94%,transparent)}
+  #${ROOT} .sky {min-height:1070px; margin:0 5px 0 14px}
+  #${ROOT} .star.next:not(.landmark) .label {font-size:clamp(12px,3.4vw,14.5px)}
+  #${ROOT} .star.chosen:not(.landmark) .label {font-size:clamp(12px,3.7vw,16px)}
+  #${ROOT} .team, #${ROOT} .right {flex-direction:row; justify-content:space-between; margin:0 var(--gutter); align-items:center; gap:10px; background:var(--hair) top/100% 1px no-repeat; padding:14px 0}
+  #${ROOT} .team {grid-row:3}
+  #${ROOT} .members {display:flex; gap:12px; overflow:auto}
+  #${ROOT} .member {flex:none; display:block}
+  #${ROOT} .portrait {width:36px; height:36px; border-radius:50%; mask-image:none; border:1px solid #e2dcd057; overflow:hidden; margin-bottom:4px}
+  #${ROOT} .portrait img {width:60px; top:-3px}
+  #${ROOT} .load {flex:none; background:none; margin:0; padding:0; font-size:11.5px; text-align:right}
+  #${ROOT} .load .track {margin:5px 0}
+  #${ROOT} .right {flex-direction:row-reverse; padding-bottom:max(16px,env(safe-area-inset-bottom))}
+  #${ROOT} .advance {font-size:21px; min-width:108px}
+  #${ROOT} .notice {bottom:145px; width:100%}
+}
+`;
+
+const pad = n => String(n).padStart(2, '0');
+const bar = (pct, extra = '') => `<span class="track ${extra}"><i style="width:${Math.min(100, Math.max(0, pct))}%"></i></span>`;
+const button = (action, label, attrs = '') => `<button type="button" data-spire-action="${action}" ${attrs}>${label}</button>`;
+const modal = (title, body) => `<div class="veil" role="dialog" aria-modal="true"><div class="title">${esc(title)}</div>${body}</div>`;
+
+function memberRow(member, portrait) {
+    const down = isSpireDowned(member);
+    const max = Number(member.maxHp) || 100;
+    const hp = down ? 0 : Number(member.hp ?? Math.round(max * (1 - (member.injury || 0) / 100)));
+    const stamina = Number(member.stamina ?? 100);
+    const injury = describeInjuryTier(member.injury || (100 - 100 * hp / max));
+    const severe = member.wounds?.some(w => /重伤|重度|重创/.test(w.label || w) || ['heavy', 'severe'].includes(w.severity));
+    const status = member.dead || member.status === 'dead' ? '阵亡' : down || severe || injury.pct >= 60 ? '重伤'
+        : injury.pct || member.wounds?.length ? '轻伤' : stamina <= 0 || member.energy === 0 ? '力竭' : '';
+    return `<div class="member ${status ? 'hurt' : ''}" title="${esc(member.name)} ${esc(status)} ${hp} / ${max}">
+      <div class="portrait">${portrait ? `<img alt="" src="${esc(portrait)}">` : esc(member.name)}</div>
+      <div class="vitals">
+        <div><span class="name">${esc(member.name)}</span><span class="alert">${esc(status)}</span></div>
+        <div>${member.id === 'lead' ? '队长 · ' : ''}${esc(member.roleTitle || member.occupation || '幸存者')}</div>
+        <div class="meter">生命<span class="health">${hp} / ${max}</span></div>${bar(100 * hp / max)}
+        <div class="meter">体力<span>${stamina}%</span></div>${bar(stamina, 'sta')}
+      </div></div>`;
+}
+
+function skyMap(exp, available, selected) {
+    const walked = new Set(exp.nodes.map(n => n.id));
+    const points = new Map();
+    let labels = '', paths = '';
+    for (const row of exp.spireMap.floors) {
+        const floor = row[0].floor;
+        const y = [0, 692, 632, 568, 496, 412, 336, 268, 202, 134, 62][floor];
+        const top = 100 * y / 736;
+        labels += `<span class="ruler ${floor === selected?.floor ? 'gold' : floor % 5 ? '' : 'mark'}" style="top:${top}%">${pad(floor)}</span>`;
+        for (const node of row) {
+            const x = 50 + (node.col - .5) * (row.length === 2 ? 87 : 78);
+            const next = available.includes(node);
+            const chosen = selected?.id === node.id;
+            const past = walked.has(node.id);
+            const skipped = !past && floor <= exp.currentFloor;
+            const state = chosen ? 'chosen' : next ? 'next' : past ? 'past' : skipped ? 'skipped' : '';
+            const side = row.length === 1 ? 'landmark' : x < 50 ? 'west' : x === 50 ? 'center' : 'east';
+            points.set(node.id, { x, y });
+            for (const id of node.prevIds) {
+                const from = points.get(id);
+                const dy = (from.y - y) * .46;
+                const active = walked.has(id) && (past || next);
+                const stroke = !active ? '#96a2ae29' : next && !chosen ? '#84adc5a8' : '#e0a860d6';
+                paths += `<path d="M${from.x} ${from.y} C${from.x} ${from.y - dy},${x} ${y + dy},${x} ${y}" stroke="${stroke}" stroke-width="${active ? 1.6 : 1}" vector-effect="non-scaling-stroke"/>`;
+            }
+            const kind = node.kindLabel && !skipped ? `<small>${esc(node.kindLabel)}</small>` : '';
+            labels += button('node', `<span class="dot"></span><span class="label">${esc(node.title)}${kind}</span>`,
+                `class="star ${side} ${state} ${node.kind === 'elite' ? 'elite' : ''}" style="left:${x}%;top:${top}%" data-node-id="${esc(node.id)}" data-floor="${floor}" aria-pressed="${chosen}" ${next ? '' : 'disabled'}`);
+        }
+    }
+    return `<div class="map"><div class="sky"><svg class="paths" viewBox="0 0 100 736" fill="none" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>${labels}</div></div>`;
+}
+
+export function createSpirePanel({
+    global = globalThis.window || globalThis, replayState, onMoveNode, onExtract, onDiscardLoot,
+    onOpenEncounter, onEnterStoryNode, onBackToCamp, onLoadGame, onNewGame,
+} = {}) {
+    let root, state, config, exp, selectedId, discard, noticeTimer;
+    let packOpen = false, busy = false, destroyed = false, revision = 0;
+    const isOpen = () => root?.dataset.open === '1';
+    const resourceName = id => config?.resources?.find(r => r.id === id)?.name || ({ food: '口粮', water: '净水', scrap: '废铁', blueprint: '图纸', medicine: '药品', meds: '药品', ammo: '弹药', wood: '木材' })[id] || id;
+    const candidates = () => exp.pendingStory || exp.pendingEncounter || exp.pendingAmbush ? []
+        : (exp.spireMap.floors[exp.currentFloor] || []).filter(n => !exp.currentNodeId || n.prevIds.includes(exp.currentNodeId));
+
+    function notice(text) {
+        clearTimeout(noticeTimer);
+        const el = root?.querySelector('.notice');
+        if (!el) return;
+        el.textContent = text;
+        noticeTimer = setTimeout(() => { el.textContent = ''; }, 3000);
+    }
+
+    function render(focus = false) {
+        const scroll = root.querySelector('.map')?.scrollTop || 0;
+        const teamScroll = root.querySelector('.team')?.scrollTop || 0;
+        const dest = config?.destinations?.find(d => d.id === exp?.destId) || { id: exp?.destId, name: exp?.destName || state.gameOver?.location };
+        const scene = `<img class="scene" src="${esc(resolveDestinationBgSpec(dest).url)}" alt="">`;
+        if (state.gameOver?.gameOver) {
+            root.innerHTML = scene + modal('求生终结', `<p>${esc(state.gameOver.summary)}</p>${button('load', '读取存档')}${button('new', '开启新局')}`);
+            return;
+        }
+        const { clock = {}, awayRaidWarning: raid } = state;
+        const available = candidates();
+        const chosen = available.find(n => n.id === selectedId) || available[0] || exp.nodes.at(-1);
+        const { usedKg, capacityKg, ratio, overloaded } = computeExpeditionCarryState(state, exp);
+        const { percent } = computeExtractionAmbushChance(state, exp);
+        const members = exp.squad.map(id => state.survivors.byId[id]).filter(Boolean).map(m => memberRow(m,
+            global.__IGS_SURVIVAL_SPRITE_RESOLVE__?.(m.name || m.id, '平和', { survivor: m })?.url || m.portraitUrl)).join('');
+        const locked = available.length ? '' : 'disabled';
+        const loot = Object.entries(exp.bagLoot).map(([key, n]) => button('discard', `${esc(resourceName(key))} × ${n}<small>丢弃</small>`, `data-key="${esc(key)}" ${locked}`));
+        for (const item of exp.bagItems) loot.push(button('discard', `${esc(item.name)}<small>丢弃</small>`, `class="gold" data-item="${esc(item.id)}" ${locked}`));
+        const pack = `<div class="pack">${loot.join('') || '暂无收获'}</div>`;
+        let overlay = '';
+        if (exp.pendingAmbush) overlay = modal(exp.pendingAmbush.enemyName || '拦路者', button('fight-ambush', '正面突围') + button('decoy-drop', '丢弃部分行囊脱身'));
+        else if (discard) overlay = modal(discard.name, button('confirm', '丢弃') + (discard.count > 1 ? button('all', `全部丢弃 · ${discard.count}`) : '') + button('cancel', '取消'));
+        else if (packOpen) overlay = modal('本趟行囊', pack + button('cancel', '返回'));
+        const alert = raid ? `<span class="alert">${esc(raid.enemyName)} · ${esc(raid.etaSlots)} 时段后抵近</span>（留守防线 ${esc(raid.defense)}）` : '';
+        root.innerHTML = `${scene}<div class="top">
+          <div><span class="location">${esc(exp.destName)}</span><span class="gold">${pad(chosen?.floor || 1)}</span> / 10</div>
+          <div class="radio">营地 · DAY ${pad(clock.day || 1)} ${esc(clock.slotName || TIME_SLOTS[clock.slotIndex ?? clock.slot] || '')}${alert}</div>
+          ${button('back', '返回<span class="desktop">营地</span>', 'class="back"')}
+        </div><div class="team"><div class="kicker">出征小队<span>${exp.squad.length}</span></div><div class="members">${members}</div>
+          <div class="load ${overloaded ? 'over' : ''}">负重　${usedKg} / ${capacityKg} kg${bar(100 * ratio)}${button('pack', `行囊 · ${loot.length}`, 'class="mobile"')}</div>
+          <div class="desktop"><div class="kicker">本趟行囊</div>${pack}</div>
+        </div>${skyMap(exp, available, chosen)}
+        <div class="right"><div class="dossier"><small>${esc(chosen?.kindLabel)}</small><div class="title">${esc(chosen?.title)}</div><div class="flavor">${esc(chosen?.flavor)}</div></div>
+          ${button('advance', '继续推进', 'class="advance"')}
+          ${button('attempt', `提前撤离 · <span class="desktop">拦路风险 </span><span class="gold">${percent}%</span>`, `class="retreat" ${locked}`)}
+        </div><div class="notice" role="status"></div>${overlay}`;
+        const map = root.querySelector('.map');
+        map.scrollTop = focus ? (root.querySelector('.chosen')?.offsetTop || 0) - map.clientHeight * .66 : scroll;
+        root.querySelector('.team').scrollTop = teamScroll;
+        if (overlay) {
+            for (const el of root.querySelectorAll('.top,.team,.map,.right')) el.inert = true;
+            root.querySelector('.veil button')?.focus({ preventScroll: true });
+        }
+    }
+
+    function close() {
+        revision++;
+        clearTimeout(noticeTimer);
+        if (root) root.dataset.open = '0';
+        return { ok: true };
+    }
+
+    async function refresh(view = null) {
+        if (!isOpen() || destroyed) return { ok: false, reason: 'closed' };
+        const seq = ++revision;
+        const next = view?.preview ? view : await replayState();
+        if (seq !== revision || !isOpen()) return { ok: false, reason: 'superseded' };
+        if (!next || next.ok === false) return { ok: false, reason: 'replay-unavailable' };
+        state = next.preview || next;
+        config = next.config;
+        exp = state.expeditions?.byId && activeSpire(state);
+        if (!exp && !state.gameOver?.gameOver) {
+            close();
+            return { ok: false, reason: 'spire-not-active' };
+        }
+        selectedId = discard = null;
+        packOpen = false;
+        render(true);
+        return { ok: true };
+    }
+
+    async function handleClick(event) {
+        const btn = event.target.closest('[data-spire-action]');
+        if (!btn || busy || btn.disabled || !isOpen()) return;
+        const { spireAction: action, nodeId, key, item } = btn.dataset;
+        busy = true;
+        try {
+            if (action === 'new' || action === 'load') {
+                const result = await (action === 'load' ? onLoadGame() : onNewGame());
+                if (result?.ok !== false) close();
+                return;
+            }
+            if (action === 'back') { close(); await onBackToCamp?.(); return; }
+            if (action === 'node' && nodeId !== selectedId) {
+                selectedId = nodeId;
+                render();
+                return;
+            }
+            if (action === 'pack' || action === 'cancel' || action === 'discard') {
+                packOpen = action === 'pack';
+                discard = action !== 'discard' ? null : key ? { key, name: resourceName(key), count: exp.bagLoot[key] }
+                    : { item, name: exp.bagItems.find(i => i.id === item).name };
+                render();
+                return;
+            }
+            const { expId } = exp;
+            let result;
+            if (action === 'confirm' || action === 'all') {
+                result = await onDiscardLoot({ expId, resources: discard.key ? { [discard.key]: action === 'all' ? discard.count : 1 } : {}, itemIds: discard.item ? [discard.item] : [] });
+            } else if (['attempt', 'fight-ambush', 'decoy-drop'].includes(action)) {
+                result = await onExtract({ expId, mode: action });
+            } else if (!exp.pendingEncounter && !exp.pendingStory) {
+                const next = candidates().find(n => n.id === selectedId) || candidates()[0];
+                if (!next) return;
+                result = await onMoveNode({ expId, nodeId: next.id });
+            }
+            if (!isOpen()) return;
+            if (result?.ok === false) { notice('行动受阻，请重试'); return; }
+            const updated = await refresh(result);
+            if (!updated.ok) {
+                if (updated.reason === 'spire-not-active') await onBackToCamp?.();
+                else notice('暂时失去联络');
+                return;
+            }
+            if (state.gameOver?.gameOver || exp.pendingAmbush || exp.expId !== expId) return;
+            const node = exp.nodes.at(-1);
+            if (exp.pendingEncounter) result = await onOpenEncounter(exp, exp.pendingEncounter);
+            else if (exp.pendingStory) {
+                notice('静候回音…');
+                result = await onEnterStoryNode(exp, node);
+            } else if (action === 'node' || action === 'advance') {
+                const gains = Object.entries(node.loot || {}).map(([k, n]) => `${resourceName(k)} +${n}`).join(' · ');
+                notice(gains || (node.kind === 'rest' ? '小队恢复体力' : '退路已探明'));
+            }
+            if (result?.ok === false) notice('暂时失去联络，请重试');
+        } catch {
+            notice('行动受阻，请重试');
+        } finally { busy = false; }
+    }
+
+    async function open(opts = {}) {
+        const doc = global.document;
+        if (destroyed || !doc?.body) return { ok: false, reason: 'unavailable' };
+        if (!root) {
+            if (!doc.getElementById(SPIRE_PANEL_STYLE_ID)) {
+                const style = doc.createElement('style');
+                style.id = SPIRE_PANEL_STYLE_ID;
+                style.textContent = CSS;
+                doc.head.appendChild(style);
+            }
+            root = doc.createElement('div');
+            root.id = ROOT;
+            root.addEventListener('click', handleClick);
+            doc.documentElement.appendChild(root);
+        }
+        root.dataset.open = '1';
+        const result = await refresh(opts);
+        if (!result.ok && result.reason !== 'superseded') close();
+        return result;
+    }
+
+    function destroy() {
+        destroyed = true;
+        close();
+        root?.removeEventListener('click', handleClick);
+        root?.remove();
+        root = null;
+    }
+    return { open, close, refresh, destroy, isOpen };
+}

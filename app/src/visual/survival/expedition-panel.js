@@ -1,8 +1,4 @@
-// 异步外出探索面板（2026-11-25 助手裁决 / 计划第 15 节）：
-// - 亲征先登记出发，再由共享多段运行器后台生成；小队代行仍走纯程序草稿。
-// - 生成期间探索卡显示「正在探索…」（玩家可随时切去建设页或基地 NPC 互动，不被阻塞）；
-// - 酒馆生成完毕后切换为「探索完成 · 点击调阅」，点击即打开 IGS 阅读器调阅正文；
-// - 遇敌节点直接提供本地开战入口（combatId、敌人、助战成员）。
+// 亲征从规划页直接进入地图；保留代行和旧存档的多段探险。
 
 import { getDestinationBgSpec } from './camp-panel-icons.js';
 import { collectActiveExpeditionMemberIds } from './camp-roaming.js';
@@ -12,7 +8,8 @@ import { previewCampSkillCheck, resolveProtagonistStatScore } from '../../surviv
 import { deriveDefaultAbilities } from '../../survival/survivor-engine.js';
 import { getRegionTraitDefs } from '../../survival/region-compiler.js';
 import { TIME_SLOTS } from '../../survival/clock.js';
-import { getAvailableDestinations, resolveDestinationById } from '../../survival/expedition-planner.js';
+import { activeSpire, getAvailableDestinations, resolveDestinationById } from '../../survival/expedition-planner.js';
+import { computeExpeditionCarryState } from '../../survival/spire-map-engine.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 
 export const EXPEDITION_PANEL_STYLE_ID = 'igs-survival-expedition-panel-style';
@@ -127,7 +124,7 @@ const PANEL_CSS = `
 ${EXPEDITION_PLAN_CSS}
 `.trim();
 
-function escapeHtml(text) {
+export function escapeHtml(text) {
     return String(text ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -186,9 +183,9 @@ function renderMember(member, selected, away, portrait, action) {
       <span class="igs-exp-figure">${portrait ? `<img src="${escapeHtml(portrait)}" alt="" draggable="false">` : ''}
         <small>${away ? '探险中' : (selected ? '出征' : '留守')}</small>
       </span>
-      <span class="igs-exp-person"><span class="igs-exp-name" title="${escapeHtml(member.name)}">${escapeHtml(member.name)}</span><span class="igs-exp-injury">${injury.label}</span></span>
+      <span class="igs-exp-person"><span class="igs-exp-name" title="${escapeHtml(member.name)}">${escapeHtml(member.name)}</span><span class="igs-exp-injury">${injury.pct >= 60 ? '重伤' : injury.pct ? '轻伤' : vitals.tier === 'collapsed' ? '力竭' : ''}</span></span>
       <span class="igs-exp-role" title="${escapeHtml(role)}">${member.id === 'lead' ? '队长 · ' : ''}${escapeHtml(role)}</span>
-      <span class="igs-exp-skill" title="${escapeHtml(skills)}">${escapeHtml(skills || vitals.label)}</span>
+      <span class="igs-exp-skill" title="${escapeHtml(skills)}">${escapeHtml(skills)}</span>
       <span class="igs-exp-stamina" title="体力 ${vitals.stamina} · 精力 ${vitals.energy}"><i style="--pct:${vitals.stamina}%;--fill:${injury.pct || vitals.stamina < 40 ? '#c8504d' : '#e2dcd0'}"></i>${vitals.stamina}</span>
     </button>`;
 }
@@ -199,7 +196,7 @@ function renderSiteFacts(dest) {
 }
 
 function renderSiteStory(dest, config) {
-    if (!dest) return '<div class="igs-exp-headline">未加载目的地目录</div>';
+    if (!dest) return '<div class="igs-exp-headline">暂无去处</div>';
     const traits = dest.traitDefs?.length ? dest.traitDefs : getRegionTraitDefs(dest.traitIds || []);
     const loot = Array.isArray(dest.lootTable) ? dest.lootTable.map((item) => item.resource) : Object.keys(dest.lootTable || {});
     const yields = [...new Set(loot)].map((id) => config.resources?.find((r) => r.id === id)?.name || id);
@@ -220,16 +217,46 @@ function renderSiteStory(dest, config) {
       </div>`;
 }
 
+// 出发记录只做随身库存快照，实际消耗由战报统一扣减。
+export function expeditionSupplies(camp, squad) {
+    const count = squad.length;
+    const limits = { food: count, water: count, medicine: 2, meds: 2, ammo: 6, bandage: 2, grenade: 2 };
+    const supplies = {};
+    for (const [key, max] of Object.entries(limits)) {
+        const available = Math.floor(camp?.resources?.[key] || 0);
+        if (available > 0) supplies[key] = Math.min(max, available);
+    }
+    for (const [key, amount] of Object.entries(camp?.tacticalBag || {})) {
+        if (Number.isInteger(amount) && amount > 0) supplies[key] = amount;
+    }
+    return supplies;
+}
+
 export function renderExpeditionPlan({
     view, destinations, destinationId, selectedIds, getPortrait, getAbilityScore, bgImgSrcAttrs,
     memberAction, siteAction, backAction, renderDispatch, status, links, filters = '', notice = '', travelTime,
+    spirePlanning = view?.spirePlanning,
 }) {
     const preview = view?.preview || {};
+    const running = spirePlanning && preview.expeditions?.byId && activeSpire(preview);
+    if (running) {
+        return `<section class="igs-exp-plan"><div class="igs-exp-scene">
+          <div class="igs-exp-landscape"><img ${bgImgSrcAttrs(resolveDestinationBgSpec({ id: running.destId, name: running.destName }).url)} alt=""></div>
+          <div class="igs-exp-story"><h2 class="igs-exp-headline">${escapeHtml(running.destName)}</h2>${running.currentFloor} / 10</div>
+        </div><div class="igs-exp-lower"><div></div><div class="igs-exp-command"><div class="igs-exp-launch">
+          <button type="button" ${backAction}>返回营地</button>
+          <button type="button" data-primary="1" data-camp-action="command-expedition" data-exp-action="resume-spire" data-exp-id="${escapeHtml(running.expId)}">继续推进</button>
+        </div></div></div></section>`;
+    }
     const clock = preview.clock || {};
     const dest = destinations.find((d) => d.id === destinationId) || destinations[0];
     const out = collectActiveExpeditionMemberIds(preview.expeditions);
     const members = Object.values(preview.survivors?.byId || {}).filter((s) => s?.status === 'member');
     const party = members.filter((m) => selectedIds.includes(m.id) && !out.has(m.id));
+    const squad = party.map(m => m.id);
+    const carry = spirePlanning && squad.includes('lead') ? computeExpeditionCarryState(preview, {
+        squad, broughtSupplies: expeditionSupplies(preview.camp, squad),
+    }) : null;
     const sites = destinations.map((d) => `
       <button type="button" class="igs-exp-site" ${siteAction} data-dest-card="${escapeHtml(d.id)}" data-ring="${Number(d.ring) || 1}"
         data-danger="${escapeHtml(d.danger)}" data-quest-rescue="${d.isQuestRescue ? '1' : '0'}" aria-pressed="${d === dest}">
@@ -257,7 +284,8 @@ export function renderExpeditionPlan({
         <div class="igs-exp-command">
           ${notice}<div class="igs-exp-links">${links}</div>
           <div class="igs-exp-summary">
-            <div>敏捷突围把握（预估）<strong class="igs-exp-chance">${breakoutChance(preview, dest, party, getAbilityScore)}</strong></div>
+            ${carry ? `<div>带入负重<strong style="color:${carry.overloaded ? '#df867c' : '#e2dcd0'}">${carry.usedKg} / ${carry.capacityKg} kg</strong></div>` : ''}
+            ${carry ? '' : `<div>突围把握<strong class="igs-exp-chance">${breakoutChance(preview, dest, party, getAbilityScore)}</strong></div>`}
             <div>消耗时段<strong>${dest ? escapeHtml(travelTime(dest)) : '—'}</strong></div>
             <div>小队状态<strong>${status}</strong></div>
           </div>
@@ -281,6 +309,7 @@ export function createExpeditionPanel({
     onFallbackSettleExpedition = null,
     onOpenReader = null,
     onStartLocalCombat = null,
+    onEnterSpire = null,
 } = {}) {
     let root = null;
     let isOpen = false;
@@ -351,6 +380,32 @@ export function createExpeditionPanel({
             }
         }
 
+        if (onEnterSpire) {
+            if (actionBusy || !lastView.scope || !draftsStore) return { ok: false, reason: 'dispatch-unavailable' };
+            actionBusy = true;
+            const scope = lastView.scope;
+            try {
+                op.spire = true;
+                op.carriedSupplies = expeditionSupplies(lastView.preview.camp, op.squad);
+                const enqueued = await draftsStore.enqueueOp(scope, op, { source: 'expedition-panel' });
+                if (!enqueued.ok) {
+                    actionNotice = enqueued.message || '小队未能出发';
+                    return enqueued;
+                }
+                const view = await refresh();
+                const rejected = view?.pendingRejected?.find(r => r.op?.expId === expId);
+                if (rejected || !view?.ok) {
+                    if (enqueued.id) await draftsStore.removeOp(scope, enqueued.id);
+                    actionNotice = rejected?.message || '小队未能出发';
+                    return { ok: false, reason: rejected?.reason || 'replay-unavailable' };
+                }
+                close();
+                return await onEnterSpire({ expId, destId, squad: op.squad }) ?? enqueued;
+            } finally {
+                actionBusy = false;
+                if (isOpen) render();
+            }
+        }
         const enqueued = await draftsStore.enqueueOp(lastView.scope, op, { source: 'expedition-panel' });
         if (!enqueued.ok) return enqueued;
         await refresh();
@@ -377,6 +432,12 @@ export function createExpeditionPanel({
             return;
         }
         const action = btn.getAttribute('data-exp-action');
+        if (action === 'resume-spire' && onEnterSpire) {
+            const { expId, destId, squad } = activeSpire(lastView.preview);
+            close();
+            await onEnterSpire({ expId, destId, squad });
+            return;
+        }
         if (action === 'close') {
             close();
             return;
@@ -385,7 +446,7 @@ export function createExpeditionPanel({
             if (typeof onOpenReader === 'function') {
                 const res = await onOpenReader(btn.getAttribute('data-exp-id'));
                 if (res && res.ok === false) {
-                    actionNotice = res.message || `无法调阅正文（${res.reason || 'unknown'}）`;
+                    actionNotice = res.message || '暂无战报';
                     render();
                     return;
                 }
@@ -397,15 +458,15 @@ export function createExpeditionPanel({
             const expId = btn.getAttribute('data-exp-id');
             if (!expId || actionBusy) return;
             actionBusy = true;
-            actionNotice = '正在重试现场推进…';
+            actionNotice = '呼叫小队…';
             render();
             try {
                 const res = typeof onRetryBackgroundExpeditionTurn === 'function'
                     ? await onRetryBackgroundExpeditionTurn(expId)
                     : { ok: false, reason: 'retry-handler-unavailable' };
                 actionNotice = res && res.ok !== false
-                    ? '现场推进已恢复并完成。'
-                    : (res?.message || res?.guidance || `重试失败（${res?.reason || 'unknown'}）`);
+                    ? '已恢复联络'
+                    : '小队失联';
             } finally {
                 await finishAction();
             }
@@ -415,7 +476,7 @@ export function createExpeditionPanel({
             const expId = btn.getAttribute('data-exp-id');
             if (!expId || actionBusy) return;
             actionBusy = true;
-            actionNotice = '正在按本地探索结算返营…';
+            actionNotice = '小队返程中…';
             render();
             try {
                 let res;
@@ -427,17 +488,15 @@ export function createExpeditionPanel({
                         op: 'expedition-return',
                         expId,
                         outcome: 'returned',
-                        summary: action === 'fallback-settle'
-                            ? '现场通讯中断，已按本地探索保底结算并安全返营。'
-                            : '快进完成本次探索并安全返营。',
+                        summary: '小队安全返营。',
                     }, { source: 'expedition-panel' });
                 } else {
                     res = { ok: false, reason: 'fallback-settle-unavailable' };
                 }
                 pendingRetreatExpId = null;
                 actionNotice = res && res.ok !== false
-                    ? '已按本地探索结算返营，物资与回岗已登记。'
-                    : (res?.message || `结算返营失败（${res?.reason || 'unknown'}）`);
+                    ? '小队安全返营'
+                    : '归途受阻';
             } finally {
                 await finishAction();
             }
@@ -464,7 +523,7 @@ export function createExpeditionPanel({
                     const res = await onFallbackSettleExpedition(expId);
                     actionNotice = res.ok ? '小队已撤离返营。' : res.message;
                 } else if (!draftsStore || !lastView?.scope) {
-                    actionNotice = '当前草稿库不可用，无法登记撤回。';
+                    actionNotice = '小队失联';
                 } else {
                     const res = await draftsStore.enqueueOp(lastView.scope, {
                         v: 1,
@@ -474,8 +533,8 @@ export function createExpeditionPanel({
                         summary: '中途紧急撤回营地',
                     }, { source: 'expedition-panel-retreat' });
                     actionNotice = res && res.ok !== false
-                        ? '已登记紧急撤回（全营士气 -3，小队已折返整顿）。'
-                        : (res?.message || `撤回失败（${res?.reason || 'unknown'}）`);
+                        ? '紧急撤回 · 士气 -3'
+                        : '归途受阻';
                 }
                 pendingRetreatExpId = null;
             } finally {
@@ -551,16 +610,16 @@ export function createExpeditionPanel({
           <div class="igs-exp-card" data-active-exp="${escapeHtml(exp.expId)}">
             <div class="igs-exp-card-top">
               <span>${escapeHtml(exp.destName)}（${exp.mode === 'led' ? '营长亲征' : '小队代行'}）</span>
-              <span class="igs-exp-meta">节点 ${exp.currentNodeIndex + 1}/${exp.nodes.length}${isSubmitting ? ' · 现场推进中…' : (isFailed ? ' · 现场推进失败' : '')}</span>
+              <span class="igs-exp-meta">${exp.currentNodeIndex + 1}/${exp.nodes.length}${isSubmitting ? ' · 行进中' : ''}</span>
             </div>
-            <div class="igs-exp-meta">队员：${escapeHtml(exp.squad.join('、'))}</div>
+            <div class="igs-exp-meta">队员：${escapeHtml(exp.squad.map(id => lastView.preview.survivors?.byId?.[id]?.name || '幸存者').join('、'))}</div>
             ${isFailed ? `
               <div class="igs-exp-alert" data-exp-error="${escapeHtml(exp.expId)}">
-                后台推进失败：${escapeHtml(runtime.error || runtime.reason || '未知错误')}。可重试现场推进，或直接按本地探索结算返营以避免卡死。
+                小队失联
               </div>
               <div class="igs-exp-actions">
-                <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="retry-turn" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>重试现场推进</button>
-                <button type="button" class="igs-exp-btn" data-exp-action="fallback-settle" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>按本地探索结算返营</button>
+                <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="retry-turn" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>重新联络</button>
+                <button type="button" class="igs-exp-btn" data-exp-action="fallback-settle" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>收队返营</button>
               </div>
             ` : ''}
             ${exp.pendingEncounter ? `
@@ -570,16 +629,16 @@ export function createExpeditionPanel({
             ` : ''}
             ${exp.mode === 'led' ? `
               <div class="igs-exp-actions">
-                ${!isFailed ? `<button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="fast-forward-return" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>快进/推进至返营</button>` : ''}
+                ${!isFailed ? `<button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="fast-forward-return" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>收队返营</button>` : ''}
                 <button type="button" class="igs-exp-btn" data-exp-action="read-body" data-exp-id="${escapeHtml(exp.expId)}" ${isSubmitting ? 'disabled' : ''}>${runtime?.status === 'ready' ? '继续观看' : '调阅现场'}</button>
                 ${!confirmingRetreat ? `<button type="button" class="igs-exp-btn" data-danger="1" data-exp-action="retreat-request" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>紧急撤回</button>` : ''}
               </div>
             ` : ''}
             ${confirmingRetreat ? `
               <div class="igs-exp-confirm" data-retreat-confirm-box="${escapeHtml(exp.expId)}">
-                <div>确认紧急撤回「${escapeHtml(exp.destName)}」？紧急撤回将导致全营士气 -3，并按已耗时段扣除小队成员体能与精力。</div>
+                <div>${escapeHtml(exp.destName)} · 士气 -3 · 消耗体能与精力</div>
                 <div class="igs-exp-actions">
-                  <button type="button" class="igs-exp-btn" data-danger="1" data-exp-action="retreat-confirm" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>确认撤回（士气 -3）</button>
+                  <button type="button" class="igs-exp-btn" data-danger="1" data-exp-action="retreat-confirm" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>确认撤回</button>
                   <button type="button" class="igs-exp-btn" data-exp-action="retreat-cancel" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>取消</button>
                 </div>
               </div>
@@ -603,6 +662,7 @@ export function createExpeditionPanel({
           ${led ? delegated : ''}`;
         el.innerHTML = renderExpeditionPlan({
             view: lastView, destinations, destinationId, selectedIds, links,
+            spirePlanning: Boolean(onEnterSpire),
             getPortrait: (m) => global.__IGS_SURVIVAL_SPRITE_RESOLVE__?.(m.name || m.id, '平和', { survivor: m })?.url || m.portraitUrl,
             bgImgSrcAttrs: (url) => `src="${escapeHtml(url)}"`,
             siteAction: 'data-exp-action="select-site"', memberAction: 'data-exp-action="toggle-member"', backAction: 'data-exp-action="close"',
