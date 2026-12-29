@@ -4,6 +4,8 @@ import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
+import { computeExpeditionCarryState } from '../src/survival/spire-map-engine.js';
+import { createSurvivalCombatHost } from '../src/visual/survival/survival-combat-host.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createSpirePanel, SPIRE_PANEL_STYLE_ID } from '../src/visual/survival/spire-panel.js';
 import { extractPendingStoryCombat } from '../src/visual/survival/survival-igs-hud.js';
@@ -39,7 +41,8 @@ test('星图、真实行囊、二击选路、急电、撤退和终局', async t 
     await panel.open();
     const root = doc.querySelector('#igs-survival-spire-panel');
     assert.match(doc.getElementById(SPIRE_PANEL_STYLE_ID).textContent, /@supports not selector\(::-webkit-scrollbar\)/);
-    assert.match(root.textContent, /铁锈帮游骑.*留守防线 14/);
+    assert.match(root.textContent, /铁锈帮游骑 · 4 层后.*留守防线 14/);
+    assert.doesNotMatch(root.querySelector('.alert').textContent, /时段|抵近/);
     assert.match(root.textContent, /负重\s*3 \/ /);
     assert.doesNotMatch(root.textContent, /满血|中继剧情|剧情已就绪|终点核心|防穿帮|预生成/);
     assert.equal(root.querySelectorAll('.landmark').length, 2);
@@ -149,6 +152,35 @@ test('亲征零请求；从营地重进并交接卡牌战斗', async t => {
     await until(() => encounters.length);
     assert.match(encounters[0].combatId, /^spire_/);
     assert.equal(requests.length, 0);
+});
+
+test('爬塔携行弹药进入战斗库存，NPC 射击后真实战报重放同步减重', async t => {
+    const ops = [start, { ...depart, squad: ['lead', 'm1'], carriedSupplies: { ammo: 4 } }];
+    const { api, doc, encounters } = runtime(t, ops);
+    await api.openSpireMap();
+    click(doc, 'advance');
+    await until(() => encounters.length);
+    const { preview, pendingOps } = await api.replayCampWithDrafts();
+    const run = preview.expeditions.byId.run;
+    assert.deepEqual(encounters[0].supplies, { ammo: 4 });
+    const journal = [];
+    const host = createSurvivalCombatHost({
+        global: doc.defaultView, getScope: () => ({ sessionId: 'spire', branchId: 'main' }),
+        draftsStore: { enqueueOp(_, op) { journal.push(op); return { ok: true }; } },
+    });
+    t.after(() => host.destroy());
+    const { session } = await host.open({ ...encounters[0], autoStart: true });
+    assert.equal(session.state().battle.items.list.find(it => it.itemId === 'ammo').count, 4);
+    assert.ok(session.act({ type: 'ally-order', order: 'offense' }).ok);
+    assert.ok(session.act({ type: 'end-turn' }).ok);
+    assert.deepEqual(session.state().battle.consumedSupplies, { ammo: 1 });
+    assert.ok(session.act({ type: 'escape' }).ok);
+    assert.ok((await session.finish()).ok);
+    assert.deepEqual(journal[0].used, [{ itemId: 'ammo', amount: 1 }]);
+    const after = replay([...ops, ...pendingOps, ...journal]);
+    const settled = after.expeditions.byId.run;
+    assert.equal(settled.broughtSupplies.ammo, 3);
+    assert.deepEqual([computeExpeditionCarryState(preview, run).usedKg, computeExpeditionCarryState(after, settled).usedKg], [1.2, 0.9]);
 });
 
 function beforeThirdFloor() {
