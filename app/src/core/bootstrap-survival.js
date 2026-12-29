@@ -65,6 +65,8 @@ import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } fro
 import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
 import { createExpeditionPanel, expeditionSupplies } from '../visual/survival/expedition-panel.js';
 import { createSpirePanel } from '../visual/survival/spire-panel.js';
+import { createRadioPanel } from '../visual/survival/radio-panel.js';
+import { validateOp as validateRadioOp } from '../survival/turn-journal/ops-schema.js';
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
 import { createSurvivalWelcomePanel, WELCOME_ROOT_ID } from '../visual/survival/welcome-panel.js';
 import { createSurvivalIgsHud, deriveActiveSystemQuest } from '../visual/survival/survival-igs-hud.js';
@@ -2089,6 +2091,7 @@ export function bootstrapIGS(options = {}) {
         if (!exp || after.preview.gameOver?.gameOver) {
             if (op !== 'spire-story-settle') clearSpireStories();
         } else if (op === 'spire-move') prefetchSpire(exp, after.preview);
+        syncRadio(after);
         return after;
     }
 
@@ -3237,18 +3240,101 @@ export function bootstrapIGS(options = {}) {
             squad: exp.squad, destName: exp.destName });
     }
 
+    // 只请求独立预览；把最终答复固化在草稿中，回放不接触网络。
+    async function generateRadioReply(op, call, camp) {
+        const api = globalObject.AutoCardUpdaterAPI;
+        if (typeof api?.submitZeroLayerConcurrent !== 'function') return op;
+        const controller = new AbortController();
+        let timeout;
+        try {
+            const prompt = {
+                id: 'igs-radio-reply', position: 'system', role: 'system',
+                content: `你是${call.speakerName}。用第一人称一句话回报眼前结果。指令只代表倾向，危险行动百分判定为${call.roll}（低于30失手）。只返回JSON，格式 {"outcomeText":"口语，不加姓名或注释","resources":{},"morale":0}。物资变化只允许 food、water、scrap、wood、medicine、meds，至多两项；物资与士气每项整数 -4 到 4，没发生则零。`,
+            };
+            const preview = api.submitZeroLayerConcurrent(`${call.message}\n我的回话：${op.customReply}`,
+                buildZeroLayerSubmitOptions({ markerId: `igs_${call.id}`, previewOnly: true, skipTableBackfill: true,
+                    turnPrompts: [prompt], signal: controller.signal }));
+            const result = await Promise.race([preview, new Promise(resolve => {
+                timeout = setTimer(() => { controller.abort(); resolve(null); }, options.radioTimeoutMs ?? 6000);
+            })]);
+            if (!result || result.ok === false) return op;
+            const data = JSON.parse(String(result.body).trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
+            const { outcomeText, resources = {}, morale = 0 } = data;
+            const reply = { ...op, outcomeText, resources, morale };
+            if (!validateRadioOp(reply).ok || !outcomeText?.trim() || /[<>\[\]]/.test(outcomeText)
+                || Math.abs(morale) > 4 || Object.keys(resources).length > 2) return op;
+            for (const [key, delta] of Object.entries(resources)) {
+                if (!['food', 'water', 'scrap', 'wood', 'medicine', 'meds'].includes(key)
+                    || !Object.hasOwn(camp.resources, key) || Math.abs(delta) > 4 || camp.resources[key] + delta < 0) return op;
+            }
+            return reply;
+        } catch {
+            return op;
+        } finally {
+            clearTimer(timeout);
+        }
+    }
+
+    async function respondRadio(op, call) {
+        const scopeKey = resolveSyncScopeKey();
+        let before = await publicApi.replayCampWithDrafts();
+        if (!before.ok) return before;
+        if (op.customReply) {
+            op = await generateRadioReply(op, call, before.preview.camp);
+            before = await publicApi.replayCampWithDrafts();
+        }
+        const live = before.preview?.radioCalls?.byId[op.callId];
+        if (state.destroyed || scopeKey !== resolveSyncScopeKey() || live?.status !== 'pending'
+            || live.expId !== call.expId || live.message !== call.message) return { ok: false, reason: 'radio-stale' };
+        const enq = await draftsStore.enqueueOp(before.scope, op, { source: 'radio-panel' });
+        if (!enq.ok) return enq;
+        const after = await publicApi.replayCampWithDrafts();
+        if (!after.ok || state.destroyed || scopeKey !== resolveSyncScopeKey()) return { ok: false, reason: 'scope-changed' };
+        const rejected = after.pendingRejected?.find(r => enq.id && after.pendingItems?.[r.index]?.id === enq.id);
+        if (rejected) {
+            await draftsStore.removeOp(before.scope, enq.id);
+            return { ok: false, reason: rejected.reason };
+        }
+        syncRadio(after);
+        if (spirePanel.isOpen?.()) await spirePanel.refresh(after);
+        else if (campPanel.getState?.().open) await campPanel.refresh();
+        return after;
+    }
+
+    const radioPanel = options.radioPanel || createRadioPanel({ global: globalObject, spriteProvider, onRespond: respondRadio });
+    // 两个面板的内部返回按钮直接调用各自的 close；只订阅开关属性，不观察大地图子树。
+    const radioObserver = globalObject.MutationObserver && globalObject.document?.documentElement
+        ? new globalObject.MutationObserver(() => syncRadio(cachedHudPreview)) : null;
+    radioObserver?.observe(globalObject.document.documentElement, { attributes: true, attributeFilter: ['data-camp-panel-open'] });
+
+    function syncRadio(view) {
+        if (state.destroyed) return;
+        const spire = spirePanel.isOpen?.();
+        if (spire && radioObserver) {
+            const root = globalObject.document.getElementById('igs-survival-spire-panel');
+            if (root) radioObserver.observe(root, { attributes: true, attributeFilter: ['data-open'] });
+        }
+        const context = spire ? 'spire' : campPanel.getState?.().open ? 'camp' : null;
+        radioPanel.sync(view, context);
+    }
+
     async function openSpireMap(opts = {}) {
         const res = await spirePanel.open(opts);
         if (res?.ok) {
             campPanel.close();
             expeditionPanel.close?.();
+            syncRadio(opts.preview ? opts : cachedHudPreview);
         }
         return res;
     }
 
     const spirePanel = options.spirePanel || createSpirePanel({
         global: globalObject,
-        replayState: () => publicApi.replayCampWithDrafts(),
+        replayState: async () => {
+            const view = await publicApi.replayCampWithDrafts();
+            syncRadio(view);
+            return view;
+        },
         onMoveNode: data => enqueueSpire('spire-move', data),
         onDiscardLoot: data => enqueueSpire('spire-discard', data),
         onExtract: data => enqueueSpire('spire-extract', data),
@@ -3286,7 +3372,10 @@ export function bootstrapIGS(options = {}) {
             },
         },
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
-            ? publicApi.replayCampWithDrafts(opts).then(view => ({ ...view, spirePlanning: true }))
+            ? publicApi.replayCampWithDrafts(opts).then(view => {
+                if (!spirePanel.isOpen?.()) syncRadio(view);
+                return { ...view, spirePlanning: true };
+            })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
         getAbilityScore: readSurvivalAbilityScore,
         spriteProvider,
@@ -4533,6 +4622,8 @@ export function bootstrapIGS(options = {}) {
     publicApi.combatOutbox = combatOutbox;
     publicApi.expeditionPanel = expeditionPanel;
     publicApi.spirePanel = spirePanel;
+    publicApi.radioPanel = radioPanel;
+    publicApi.openRadioCall = callId => radioPanel.openCall(callId);
     publicApi.openSpireMap = openSpireMap;
     publicApi.openExpeditionPanel = async (opts = {}) => {
         const view = await publicApi.replayCampWithDrafts(opts);
@@ -5843,6 +5934,7 @@ export function bootstrapIGS(options = {}) {
             autoEnteredScopeKey = null;
             lastObservedTurnCount = -1;
             cachedHudPreview = null;
+            radioPanel.sync(null, null);
             spirePanel.close();
             try { app?.igsUi?.closeReader?.({ silent: true }); } catch { /* ignore */ }
             campPanel.close();
@@ -5967,6 +6059,8 @@ export function bootstrapIGS(options = {}) {
             }
         });
         close(() => expeditionPanel.destroy?.());
+        close(() => radioObserver?.disconnect());
+        close(() => radioPanel.destroy?.());
         close(() => spirePanel.destroy?.());
         close(() => spriteEditor.destroy?.());
         close(() => campPanel.destroy?.());

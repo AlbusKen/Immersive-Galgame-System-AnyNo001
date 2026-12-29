@@ -312,6 +312,25 @@ const OP_SPECS = Object.freeze({
             return null;
         },
     },
+    'radio-respond': {
+        allowed: ['v', 'op', 'callId', 'choiceId', 'customReply', 'outcomeText', 'resources', 'morale'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.callId, 64)) return 'callId';
+            if (raw.choiceId !== undefined) {
+                if (!isNonEmptyString(raw.choiceId, 64)) return 'choiceId';
+                return ['customReply', 'outcomeText', 'resources', 'morale'].find(key => raw[key] !== undefined) || null;
+            }
+            if (!isNonEmptyString(raw.customReply, 400)) return 'customReply';
+            if (!isOptionalString(raw.outcomeText, 400)) return 'outcomeText';
+            if (raw.resources !== undefined && (!isPlainObject(raw.resources)
+                || Object.keys(raw.resources).length > 6
+                || !Object.entries(raw.resources).every(([key, delta]) =>
+                    isNonEmptyString(key, 64) && !Object.hasOwn(Object.prototype, key)
+                    && Number.isInteger(delta) && Math.abs(delta) <= 10))) return 'resources';
+            if (raw.morale !== undefined && (!Number.isInteger(raw.morale) || Math.abs(raw.morale) > 10)) return 'morale';
+            return null;
+        },
+    },
     'spire-move': {
         allowed: ['v', 'op', 'expId', 'nodeId', 'optionId'],
         validate(raw) {

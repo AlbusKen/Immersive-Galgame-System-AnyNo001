@@ -83,6 +83,7 @@ import {
     getUnlockedRegionRings,
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
+import { applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } from '../radio-engine.js';
 import { extractGainDirectives } from '../../scene/combat-directives.js';
 import { buildProtagonistProfile } from '../protagonist-profile.js';
 import {
@@ -507,6 +508,7 @@ function applyInjuryTag(state, [name, level, reason]) {
         member.wounds.pop();
         member.injury = Math.max(0, (member.injury || 0) - 30);
     } else if (level === '轻伤' || level === '重伤') {
+        member.injury = Math.max(Number(member.injury) || 0, level === '重伤' ? 68 : 22);
         applySurvivorWounds(state, member.id, [{ label: level, severity: level === '重伤' ? 'heavy' : 'light', reason }]);
     }
 }
@@ -960,6 +962,12 @@ function refreshCampTopologyAndDerived(state, config, campCtx) {
     });
 }
 
+function settleReturningSquads(state, config, getAbilityScore) {
+    for (const { expId } of settleDueDelegatedExpeditions(state, config, { getAbilityScore })) {
+        finishExpeditionRadio(state, config, state.expeditions.byId[expId]);
+    }
+}
+
 function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers = null }) {
     const { turnId, ordinal, batchId, opIndex } = ctx;
     if (state.gameOver?.gameOver) return { ok: false, reason: 'game-over' };
@@ -1357,12 +1365,22 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'radio-respond') {
+            const res = applyRadioRespondOp(state, config, op);
+            if (!res.ok) return res;
+            recomputeCampDerived(state.camp, config, campCtx);
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            return res;
+        }
         if (op.op.startsWith('spire-')) {
             // 复用完整的 clock 路径（作业、跨日、留守和委派），不额外写入一条日志 op。
             const advanceSlot = () => applySingleOpToState(state, { v: 1, op: 'clock', advance: 1, reason: '外出探索' },
                 ctx, { config, fullConfig, sessionId, getAbilityScore, customRegistryHandlers });
             const res = applySpireOp(state, config, op, advanceSlot);
             if (res.ok) {
+                const exp = state.expeditions.byId[op.expId];
+                if (exp.status !== 'active') finishExpeditionRadio(state, config, exp);
+                else if (op.op === 'spire-move') tickSpireRadioCalls(state, config, exp, { seedKey: sessionId });
                 state.expeditions.ops.push({ ...op, turnId, ordinal });
                 recomputeCampDerived(state.camp, config, { ...campCtx, day: state.clock.day, survivors: state.survivors });
             }
@@ -1380,6 +1398,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'expedition-return') {
             const res = applyExpeditionReturnOp(state, config, op, { getAbilityScore });
+            if (res.ok) finishExpeditionRadio(state, config, state.expeditions.byId[op.expId]);
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -1531,6 +1550,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             if (isSpireCombat) {
                 const res = applySpireCombatReport(state, config, spire, op);
+                if (res.ok) finishExpeditionRadio(state, config, spire);
                 evaluatePersonalQuests(state);
                 recomputeCampDerived(state.camp, config, campCtx);
                 return res;
@@ -1642,7 +1662,8 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                     rollDailySpecialEvent(state, config, { sessionId, day: nextDay });
                 }
             }
-            settleDueDelegatedExpeditions(state, config, { getAbilityScore });
+            if (!spire) tickCampRadioCalls(state, config, step.advanced, { seedKey: sessionId });
+            settleReturningSquads(state, config, getAbilityScore);
             evaluatePersonalQuests(state);
             recomputeCampDerived(state.camp, config, campCtx);
             syncZonesWithCampState(state);
@@ -1708,6 +1729,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             const hit = checkpointCache.get(prefixHashes[idx]);
             if (hit && hit.state) {
                 state = structuredClone(hit.state);
+                state.radioCalls ??= { byId: {}, order: [], seq: 0 };
                 startEntryIndex = idx + 1;
                 lastCheckpointDay = Number(hit.day) || 0;
                 resumedCheckpointDay = lastCheckpointDay;
@@ -1741,6 +1763,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             orders: createInitialOrdersState(),
             milestones: { fullMoonCleared: false, fullMoonDay: null, fullMoonSummary: null, endlessWavesSpawned: [] },
             expeditions: { byId: {}, ops: [] },
+            radioCalls: { byId: {}, order: [], seq: 0 },
             events: createInitialEventsState(),
             threat: createInitialThreatState(),
             zones: createInitialZonesState(),
@@ -2183,7 +2206,8 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                         rollDailySpecialEvent(state, config, { sessionId, day: nextDay });
                     }
                 }
-                settleDueDelegatedExpeditions(state, config, { getAbilityScore });
+                if (!activeLedList.length) tickCampRadioCalls(state, config, timeOutcome.advanced, { seedKey: sessionId });
+                settleReturningSquads(state, config, getAbilityScore);
             }
             evaluatePersonalQuests(state);
             // 序章未建营回合推进：每回合扣减随身口粮并累加饥饿度（含断粮扣体/扣士气与警示）
