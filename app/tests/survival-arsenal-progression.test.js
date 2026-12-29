@@ -16,8 +16,10 @@ import {
     listVisibleBackboneTechs, settleTechDailyProgress,
 } from '../src/survival/tech-zeitgeist-engine.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
+import { createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
-import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
+import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
 import { expeditionSupplies } from '../src/visual/survival/expedition-panel.js';
@@ -86,6 +88,12 @@ test('advanced recipes require either the matching tech or the actual blueprint 
     tech.relicInventory = ['metal', { blueprintId: 'bp_ammo_pack' }];
     tech.unlockedBlueprints.push('bp_scrap_firearm');
     assert.deepEqual(collectUnlockedBlueprintIds(state), new Set(['bp_scrap_firearm', 'bp_ammo_pack']));
+    const bagItems = [
+        { id: 'loot_1', itemId: 'bp_flashbang' }, { blueprintId: 'bp_stim_shot' },
+        { id: 'bp_serrated_machete' }, { id: 'bp_frag_grenade', lockedByResearch: true },
+    ];
+    assert.deepEqual(collectUnlockedBlueprintIds({ protagonist: { bagItems } }),
+        new Set(['bp_flashbang', 'bp_stim_shot', 'bp_serrated_machete']));
     assert.equal(applyCampCraft(state, config, { recipeId: 'ammo_pack' }).ok, true);
     assert.equal(applyArmoryForgeOp(state, config, { gearId: 'scrap_firearm' }).ok, true);
     assert.deepEqual(applyCampCraft(state, config, { recipeId: 'frag_grenade' }), locked);
@@ -127,6 +135,60 @@ test('expedition merges capped resources with crafted supplies; reports spend pa
     assert.deepEqual(camp.tacticalBag, { caltrops: 1, smoke_bomb: 1 });
     consumeCampCombatPrep(camp, [{ itemId: 'ammo', amount: 1 }]);
     assert.equal(camp.resources.ammo, 10);
+});
+
+test('亲征爬塔：制作与图纸解锁经日志回放，绷带、干粮和三发弹药只装填并结算一次', async t => {
+    const cfg = structuredClone(config);
+    cfg.resources.push({ id: 'chemical', name: '化学品', initial: 1 });
+    const ops = [];
+    const replay = (...next) => {
+        for (const op of next) assert.ok(validateOp(op).ok, op.op);
+        ops.push(...next);
+        const draft = replayWithPendingDrafts(turns, ops, cfg, scope);
+        assert.deepEqual(draft.pendingRejected, []);
+        return draft.preview;
+    };
+    const craft = recipeId => ({ v: 1, op: 'camp-craft', recipeId });
+    assert.ok(validateOp(craft('flashbang')).ok);
+    const { camp } = replay(craft('cloth_bandage'), craft('trail_ration'), {
+        v: 1, op: 'custom-blueprint-register',
+        blueprint: { id: 'bp_ammo_pack', kind: 'custom_recipe', name: '复装弹药', atoms: [] },
+    }, craft('ammo_pack'));
+    assert.deepEqual(camp.tacticalBag, { cloth_bandage: 1, trail_ration: 1, ammo_pack: 1 });
+    const carriedSupplies = expeditionSupplies(camp, ['lead']);
+    const run = replay({
+        v: 1, op: 'expedition-depart', expId: 'run', leader: 'lead', squad: [],
+        destId: cfg.destinations[0].id, spire: true, carriedSupplies,
+    }, { v: 1, op: 'spire-move', expId: 'run', nodeId: 'f1_0' }).expeditions.byId.run;
+    const session = createSurvivalCombatSession({
+        combatId: run.pendingEncounter.combatId, enemyThreat: 24, combatBridge: buildCombatBridgePayload(camp),
+        tacticalBag: {}, supplies: run.broughtSupplies, medsAvailable: run.broughtSupplies.meds,
+    });
+    t.after(() => session.dispose());
+    assert.ok(session.start().ok);
+    const items = session.state().battle.items.list;
+    assert.equal(items.length, 4);
+    assert.deepEqual(Object.fromEntries(items.map(i => [i.itemId, i.count])), { bandage: 1, ammo: 3, ration: 1, camp_medkit: 2 });
+    assert.ok(session.act({ type: 'item', itemId: 'bandage', targetId: 'hero' }).ok);
+    assert.ok(session.act({ type: 'item', itemId: 'ration' }).ok);
+    for (let i = 0; i < 3; i++) assert.ok(session.act({ type: 'item', itemId: 'ammo', targetId: 'foe_1' }).ok);
+    assert.ok(session.act({ type: 'escape' }).ok);
+    const { reportOp } = await session.finish();
+    // 与 survival-combat-host 一致，v1 日志只写入 used，不重复写引擎统计字段。
+    const { consumedSupplies, ...report } = reportOp;
+    assert.deepEqual(consumedSupplies, { bandage: 1, ration: 1, ammo: 3 });
+    assert.deepEqual(report.used, [
+        { itemId: 'bandage', amount: 1 }, { itemId: 'ration', amount: 1 }, { itemId: 'ammo', amount: 3 },
+    ]);
+    const preview = replay(report);
+    const turn = { turnId: 't2', parentTurnId: 't1', ordinal: 2, body: '', input: formatTurnBlock({ batchId: 'run', ops }).block };
+    const settled = replayJournal([...turns, turn], cfg, { ...scope, headTurnId: 't2' });
+    assert.deepEqual(settled.rejectedOps, []);
+    for (const state of [preview, settled]) {
+        assert.deepEqual(state.expeditions.byId.run.broughtSupplies, { ...carriedSupplies, bandage: 0, ration: 0, ammo: 0 });
+        assert.deepEqual(state.camp.tacticalBag, {});
+        assert.deepEqual(state.camp.resources, camp.resources);
+    }
 });
 
 test('industry gates and backbone frontier agree with tech progress and keep legacy probes usable', () => {

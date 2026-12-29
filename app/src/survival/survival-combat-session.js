@@ -22,7 +22,7 @@ import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { hash32 } from '../combat/random.js';
 import { STATUSES } from '../combat/schema.js';
 import { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext, computeSurvivalVictorySpoils } from './survival-combat-rewards.js';
-import { mergeUnifiedTacticalBag } from './camp-arsenal.js';
+import { CAMP_CRAFT_RECIPES, mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } from './camp-arsenal.js';
 import { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
 import { buildAllySpecialtyCombatPassive } from './specialty-bonuses.js';
 
@@ -198,8 +198,14 @@ const SUPPLY_ITEMS = {
     bandage: { name: '绷带', effects: [{ op: 'heal', amount: 7, target: 'ally' }] },
     meds: { name: '药品', effects: [{ op: 'heal', amount: 10, target: 'ally' }] },
     stim: { name: '止痛针', effects: [{ op: 'heal', amount: 9, target: 'ally' }] },
+    ration: { name: '行军干粮', effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_trail_ration.effects },
+    smoke_bomb: { name: '简易烟雾弹', effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_smoke_bomb.effects },
+    caltrops: { name: '铁蒺藜阵', effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_caltrops.effects },
 };
-const SUPPLY_TYPES = { craft_frag_grenade: 'grenade', craft_stim_shot: 'stim', surv_it_medshot: 'meds', craft_smoke_bomb: 'flashbang' };
+const SUPPLY_TYPES = {
+    ...Object.fromEntries(CAMP_CRAFT_RECIPES.filter(r => r.supplyKey).map(r => [r.itemId, r.supplyKey])),
+    surv_it_medshot: 'meds',
+};
 
 // 相同 ID 合并成一格，携行量优先消耗，差额才扣账本。已装成急救包的携行药品不重复装填。
 function loadSupplies(unified, supplies, packedMeds) {
@@ -208,6 +214,8 @@ function loadSupplies(unified, supplies, packedMeds) {
         const reserved = itemId === 'meds' ? packedMeds : 0;
         const count = clamp(Math.floor(Number(supplies?.[itemId]) || 0) - reserved, 0, 99);
         if (!count) continue;
+        // 未指定携行清单时也会读取战术包，勿重复装填与补给同名的配方。
+        if (unified.some(it => it.campCount > 0 && it.recipeId === itemId)) continue;
         const shared = unified.find((it) => it.itemId === itemId);
         if (shared) shared.count = Math.min(99, shared.count + count);
         else items.push({ itemId, count, ...def });
@@ -818,6 +826,11 @@ export function buildSurvivalCombatSetup({
         return Object.hasOwn(SUPPLY_ITEMS, id) && !item.effects?.length ? { ...SUPPLY_ITEMS[id], ...item } : item;
     }) : [];
     const unifiedTactical = mergeUnifiedTacticalBag(tacticalBag, ledgerItems);
+    // 旧战术包也可直接按补给键传入闪光弹，保留原 ID 供队友共享这一格。
+    if (!tacticalSupplies && !supplies && !tacticalPackage?.supplies) {
+        const flashbang = unifiedTactical.find(it => it.recipeId === 'flashbang' && it.campCount && !it.ledgerCount);
+        if (flashbang) flashbang.itemId = 'flashbang';
+    }
     const initialTacticalCounts = Object.fromEntries(unifiedTactical.map((it) => [it.itemId, it.count]));
     const initialTacticalSplit = Object.fromEntries(unifiedTactical.map((it) => [it.itemId, {
         total: it.count,

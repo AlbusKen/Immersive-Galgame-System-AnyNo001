@@ -1,6 +1,7 @@
 // 回合日志 ops v1 判别联合 schema 校验。
 // 覆盖设计 7.2 节全部 op；严格校验 v === 1，未知高版本 fail-closed，未知字段一律拒收。
 
+import { SUPPORTED_CRAFT_IDS } from '../camp-arsenal.js';
 import {
     CAMP_TERRAIN_CATALOG,
     REGION_BIOME_BG_MAP,
@@ -492,7 +493,7 @@ const OP_SPECS = Object.freeze({
     'camp-craft': {
         allowed: ['v', 'op', 'recipeId'],
         validate(raw) {
-            if (!['hot_meal', 'frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb'].includes(raw.recipeId)) return 'recipeId';
+            if (!SUPPORTED_CRAFT_IDS.includes(raw.recipeId)) return 'recipeId';
             return null;
         },
     },

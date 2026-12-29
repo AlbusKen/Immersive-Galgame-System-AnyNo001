@@ -1063,6 +1063,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
     // 接入内置时钟与营地引擎（存在完整配置时）
     if (fullConfig) {
         const campCtx = {
+            state,
             day: state.clock.day,
             survivors: state.survivors,
             orders: state.orders,
