@@ -233,9 +233,13 @@ test('UX-Batch 4: establish stage auto-appears centered on last page without ter
     });
     try {
         await hud.refresh();
+        hud.setReaderLastPage(false, { messageId: 1 });
+        assert.ok(dom.window.document.querySelector('.igs-sh-prologue-hunger .igs-sh-ph-meter'));
         hud.setReaderLastPage(true, { messageId: 1 });
         const dock = dom.window.document.getElementById(IGS_EVENT_DOCK_SLOT_ID);
-        assert.ok(dock?.querySelector('[data-sh-establish-stage="1"]'), 'establish prompt appears centered on last page');
+        assert.ok(dock?.querySelector('[data-sh-establish-stage="1"].igs-sh-cinema'));
+        assert.equal(dom.window.document.querySelector('.igs-sh-prologue-hunger').hidden, true
+        assert.equal(dock.querySelector('[data-sh-galgame="1"]'), null);
         assert.equal(dock.getAttribute('data-layout'), 'galgame');
         assert.equal(dock.querySelector('.igs-sh-cinema .igs-sh-event-title').textContent, '建立据点');
         assert.ok(dock.querySelector('.igs-sh-cinema > img').getAttribute('src'));
@@ -327,17 +331,19 @@ test('Shelter crests retain caller dimensions and independent paint servers acro
     assert.equal(ids.size, 2);
 });
 
-test('Welcome and survival choices use hairlines, never side rails or framed menu items', () => {
+test('Gal uses native controls and centered frosted choices; only cinema gets the full-screen backdrop and feathered decisions', () => {
     const css = getSurvivalHudCss();
     assert.doesNotMatch(WELCOME_CSS + css, /border-(?:left|inline-start)\s*:/);
     assert.doesNotMatch(WELCOME_CSS, /igs-wlc-(?:reel|start-arrow|diff-mult|status-dot|nav-btn--quiet)/);
     assert.match(WELCOME_CSS, /\.igs-wlc-start-btn::before\s*\{[^}]*width: 5px; height: 5px;/);
+    assert.doesNotMatch(css, /html\.igs-survival-active #igs-overlay|\.igs-sh-caption|#igs-dialog-bar|#igs-ctrl-bar|\.igs-option-bubble/);
+    assert.match(css, /#igs-status-hud \.igs-hud-metrics\s*\{[^}]*display:grid/);
+    assert.match(css, /#igs-survival-event-dock-slot\[data-layout="galgame"\]\s*\{[^}]*left: 50%;[^}]*translateX\(-50%\)[^}]*width: min\(548px,/);
+    assert.match(css, /\[data-sh-galgame="1"\]\) \.igs-sh-galgame-bar\s*\{[^}]*backdrop-filter: blur\(11px\) saturate\(112%\)/);
+    assert.match(css, /#igs-survival-event-dock-slot:has\(\.igs-sh-cinema\),[^{}]*\{[^}]*inset: 0;[^}]*max-width: none;[^}]*background: radial-gradient/);
+    assert.match(css, /\.igs-sh-cinema \.igs-sh-decisions\s*\{[^}]*display: flex;[^}]*margin-top: auto;/);
     assert.match(css, /center top \/ 96% 1px no-repeat, var\(--hair\) center bottom \/ 96% 1px no-repeat/);
     assert.match(css, /mask-image: radial-gradient\(ellipse 52% 48%/);
-    assert.match(css, /#igs-dialog\[data-igs-dialog-skin="wasteland-rust"\] #igs-text\s*\{[^}]*line-height: 1\.75/);
-    for (const line of css.split('\n').filter((line) => line.includes('#igs-overlay'))) {
-        assert.match(line, /^\s*html\.igs-survival-active #igs-overlay/);
-    }
     assert.doesNotMatch(CAMP_PANEL_CSS, /linear-gradient\(to top,[^;]*transparent 2px|inset 0 2px 0 rgba/);
 });
 
@@ -351,6 +357,9 @@ test('主角档案：修改姓名、体型与职业刷新雷达，保留手写�
     const root = doc.getElementById(PROTAGONIST_CREATOR_ROOT_ID);
     const css = doc.getElementById(PROTAGONIST_CREATOR_STYLE_ID).textContent;
     assert.doesNotMatch(css, /border-left:|background:\s*#fff\b/);
+    assert.match(css, /::-webkit-scrollbar\s*\{ width: 4px; height: 4px;/);
+    assert.match(css, /::-webkit-scrollbar-thumb\s*\{ background: rgba\(180,200,220,\.18\)/);
+    assert.match(css, /scrollbar-color: rgba\(180,200,220,\.2\) transparent;/);
     assert.equal(root.querySelectorAll('.igs-pc-radar [data-ability]').length, 6);
     const polygon = () => root.querySelector('.igs-pc-radar-profile').getAttribute('points');
     const initial = polygon();
@@ -379,7 +388,7 @@ test('主角档案：修改姓名、体型与职业刷新雷达，保留手写�
     assert.equal(root.dataset.open, '0');
 });
 
-test('阅读舞台：原生栏仅在生存态换肤，末页选项保留消费门禁与决断回调，战报可回看或关闭', async (t) => {
+test('阅读舞台：不接管原生栏，末页磨砂选项保留消费门禁与决断回调，全屏战报可回看或关闭', async (t) => {
     const dom = new JSDOM(`<div id="igs-overlay"><div id="igs-ctrl-bar"></div>
         <div id="igs-dialog" data-igs-dialog-skin="wasteland-rust"><div id="igs-text"></div></div></div>`);
     const doc = dom.window.document;
@@ -387,10 +396,14 @@ test('阅读舞台：原生栏仅在生存态换肤，末页选项保留消费�
     t.after(() => { hud.destroy(); dom.window.close(); });
     await hud.refresh();
     const textStyle = () => dom.window.getComputedStyle(doc.querySelector('#igs-text'));
-    assert.notEqual(textStyle().lineHeight, '1.75');
+    const originalLineHeight = textStyle().lineHeight;
     doc.documentElement.classList.add('igs-survival-active');
-    assert.equal(textStyle().lineHeight, '1.75');
-    assert.ok(doc.querySelector('.igs-sh-caption .igs-sh-quest'));
+    assert.equal(textStyle().lineHeight, originalLineHeight);
+    assert.equal(doc.querySelector('.igs-sh-caption'), null);
+    assert.ok(doc.querySelector('#igs-ctrl-bar #igs-survival-toolbar-slot [data-sh-action="go-camp"]'));
+    hud.setTurnPending({ status: 'generating', title: '寒潮预警' });
+    assert.ok(doc.querySelector('.igs-sh-banner .igs-sh-activity-dot'));
+    hud.setTurnPending(null);
     const actions = [];
     hud.setEventStageOverlay({
         mode: 'segment', targetOrdinal: 1, title: '寒潮预警',
@@ -403,7 +416,10 @@ test('阅读舞台：原生栏仅在生存态换肤，末页选项保留消费�
     hud.setReaderLastPage(false, { messageId: 1 });
     assert.equal(doc.querySelector('[data-choice-idx]'), null);
     hud.setReaderLastPage(true, { messageId: 1 });
-    const choices = doc.querySelectorAll('.igs-sh-galgame-bar[data-sh-action="pick-event-choice"]');
+    const dock = doc.getElementById(IGS_EVENT_DOCK_SLOT_ID);
+    assert.equal(dock.querySelector('.igs-sh-cinema'), null);
+    assert.equal(dock.dataset.layout, 'galgame');
+    const choices = dock.querySelectorAll('[data-sh-galgame="1"] .igs-sh-galgame-bar[data-sh-action="pick-event-choice"]');
     assert.equal(choices.length, 2);
     assert.equal(choices[0].disabled, true);
     assert.equal(choices[1].dataset.adv, '1');
@@ -421,4 +437,25 @@ test('阅读舞台：原生栏仅在生存态换肤，末页选项保留消费�
     doc.querySelector('.igs-sh-decisions [data-sh-action="close-outcome-modal"]').click();
     assert.deepEqual(actions.slice(1), ['story', 'close']);
     assert.equal(doc.querySelector('[data-sh-outcome-modal]'), null);
+});
+
+test('遭遇敌情和事件结案保留全屏插画与决断，切回普通开场后撤掉暗幕', async (t) => {
+    const dom = new JSDOM('<div id="igs-overlay"><div id="igs-ctrl-bar"></div></div>');
+    const view = makeBaseView();
+    view.snapshot.currentBody = '[igs-combat-start|渡口突袭|暴徒|normal]';
+    const hud = createSurvivalIgsHud({ global: dom.window, replayCampWithDrafts: async () => view, onStartCombat() {} });
+    t.after(() => { hud.destroy(); dom.window.close(); });
+    await hud.refresh();
+    hud.setReaderLastPage(true, { messageId: 1 });
+    const dock = dom.window.document.getElementById(IGS_EVENT_DOCK_SLOT_ID);
+    assert.equal(dock.querySelectorAll('.igs-sh-cinema[data-sh-combat-prompt] .igs-sh-decisions button').length, 2);
+    for (const mode of ['conclusion', 'outcome', 'force-resolve-pending', 'failed']) {
+        hud.setEventStageOverlay({ mode, title: '渡口突袭' });
+        const cinema = dock.querySelector(`.igs-sh-cinema[data-sh-event-dock="${mode}"]`);
+        assert.ok(cinema.querySelector('img').getAttribute('src'));
+        assert.ok(cinema.querySelector('.igs-sh-decisions button'));
+    }
+    hud.setEventStageOverlay({ mode: 'opening', choices: [{ id: 'go', label: '巡查' }] });
+    assert.ok(dock.querySelector('[data-sh-galgame="1"] .igs-sh-galgame-bar'));
+    assert.equal(dock.querySelector('.igs-sh-cinema'), null);
 });
