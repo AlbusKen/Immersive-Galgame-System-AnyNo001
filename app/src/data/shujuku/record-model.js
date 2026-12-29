@@ -70,13 +70,38 @@ export const OUTFIT_CLUE_FIELDS = Object.freeze({
     itemStatus: FIELDS.inventory.status,
 });
 
+// 生存标签、旧存档和表格投影共用同一身份判定。不要按职业或某个写死的姓名猜测。
+export function isSurvivalPlaceholderName(value) {
+    const name = String(value ?? '').replace(/[\s\p{Cf}]/gu, '');
+    return /^[\p{P}\p{S}\p{M}]+$/u.test(name)
+        || /^(?:姓名|角色名|角色全名|同伴姓名|同伴名|无|暂无|未知|待定|待补充|null|undefined|n\/a|\{\{user\}\})$/i.test(name);
+}
+
+export function isSurvivalGhostRecord(person, { leadName, tavernUserName, tavernUserBio } = {}) {
+    const name = String(typeof person === 'string' ? person : person?.name ?? '').trim();
+    if (isSurvivalPlaceholderName(name)) return true;
+    const lead = String(leadName || '').trim();
+    if (!lead || name === lead) return false;
+    if (name && name === String(tavernUserName || '').trim()) return true;
+    const persona = String(tavernUserBio || '').trim();
+    if (!persona || !person || typeof person === 'string') return false;
+    const containsPersona = value => String(value || '').includes(persona);
+    return [person.appearance, person.narrativeAppearance, person.rawAppearance, person.spriteAppearance,
+        person.spriteDesc, person.bio, person.description, person.profileSummary, person.summary].some(containsPersona)
+        || (Array.isArray(person.profile) && person.profile.some(field => containsPersona(field.value)))
+        || (Array.isArray(person.cells) && person.cells.some(cell => containsPersona(cell.value)));
+}
+
 // 关系页纯展示模型：人物行（主体/身份/描述/显式相关人员）与成对关系行（A+B+关系）。
 // 不跨来源合并同名人物；无法定位的相关人员保留为纯名称条目，不捏造身份与生平。
-export function buildRelationshipModel(readResult) {
+export function buildRelationshipModel(readResult, options = {}) {
     const selection = selectRecordTables(readResult, 'relationships');
     if (selection.status !== 'ready') return { ...selection, people: [], edges: [] };
-    const people = [];
+    let people = [];
     const edges = [];
+    const survival = options.runtimeMode === 'survival';
+    const excluded = new Set();
+    const reject = person => isSurvivalGhostRecord(person, options) || options.skipPerson?.(person);
     for (const table of selection.tables) {
         const idx = names => fieldIndex(table.columns, names);
         const nameIdx = idx(RELATIONSHIP_FIELDS.name);
@@ -133,9 +158,19 @@ export function buildRelationshipModel(readResult) {
             }
         });
     }
+    // 先收齐被拒绝的名字，避免另一张表或纯名称关系端点复活含 persona 的行。
+    if (survival) {
+        for (const person of people) if (reject(person)) excluded.add(person.name);
+        for (const { from, to } of edges) {
+            if (reject({ name: from })) excluded.add(from);
+            if (reject({ name: to })) excluded.add(to);
+        }
+        people = people.filter(person => !excluded.has(person.name));
+    }
     // 去重：同源、同一无序两人、同一标签只保留一条边。
     const seen = new Set();
     const dedupedEdges = edges.filter(edge => {
+        if (excluded.has(edge.from) || excluded.has(edge.to)) return false;
         const pair = [edge.from, edge.to].sort();
         const key = `${edge.uid}|${pair[0]}|${pair[1]}|${edge.label}`;
         if (seen.has(key)) return false;
@@ -147,7 +182,8 @@ export function buildRelationshipModel(readResult) {
         if (!people.some(person => person.uid === edge.uid && person.name === name))
             people.push({ id: `${edge.uid}:edge-name:${name}`, uid: edge.uid, source: '', rowIndex: -1, name, role: '', description: '', relatedText: '', hasProfile: false, profile: [], cells: [], detailCells: [], synthetic: true });
     }
-    return { ...selection, people, edges: dedupedEdges, status: people.length || dedupedEdges.length ? 'ready' : 'empty' };
+    return { ...selection, people, edges: dedupedEdges, ...(survival ? { excluded } : {}),
+        status: people.length || dedupedEdges.length ? 'ready' : 'empty' };
 }
 
 export function buildRecordModel(readResult, category) {

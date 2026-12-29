@@ -1,6 +1,7 @@
 // 生存版幸存者系统纯函数引擎（设计第 10 节 / 计划第 13 节）。
 // 严禁导入 visual、host、core；状态完全由回合日志重放得出，分支回退天然一致。
 
+import { isSurvivalGhostRecord } from '../data/shujuku/record-model.js';
 import { readMorale } from './morale.js';
 import {
     FAVOR_DROP_DAILY_MAX,
@@ -70,11 +71,22 @@ export function getSurvivorSpriteAppearance(surv) {
 export const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
 const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
 
-const PROMPT_EXAMPLE_PLACEHOLDER_NAMES = Object.freeze(new Set(['姓名', '角色名', '角色全名', '同伴姓名', '同伴名']));
+export function isPromptExampleGhostSurvivor(survivorOrFields, identity) {
+    return isSurvivalGhostRecord(survivorOrFields, identity);
+}
 
-// 仅过滤标签模板的占位名，具体姓名、职业和外貌不能作为误生成的证据。
-export function isPromptExampleGhostSurvivor(survivorOrFields) {
-    return PROMPT_EXAMPLE_PLACEHOLDER_NAMES.has(String(survivorOrFields?.name || '').trim());
+function companionIdentity(state, config, ctx) {
+    return {
+        leadName: state.survivors?.byId?.lead?.name || state.protagonist?.name,
+        tavernUserName: ctx.tavernUserName ?? config?.tavernUserName,
+        tavernUserBio: ctx.tavernUserBio ?? config?.tavernUserBio,
+    };
+}
+
+function isGhostCompanionOp(state, config, op, ctx) {
+    const identity = companionIdentity(state, config, ctx);
+    const existing = state.survivors?.byId?.[op.survivorId];
+    return isSurvivalGhostRecord(op, identity) || isSurvivalGhostRecord(existing, identity);
 }
 
 const FAVOR_WORD_DELTAS = Object.freeze({
@@ -432,7 +444,7 @@ export function ensureSurvivorRecord(state, survivorId, defaults = {}) {
 export function applySurvivorMeet(state, config, op, ctx = {}) {
     const id = String(op?.survivorId || '').trim();
     if (!id) return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
-    if (id !== 'lead' && isPromptExampleGhostSurvivor(op)) {
+    if (id !== 'lead' && isGhostCompanionOp(state, config, op, ctx)) {
         return { ok: false, reason: 'prompt-example-ghost', message: `忽略世界书示例脏同伴：${String(op?.name || id)}` };
     }
     const existing = state.survivors?.byId?.[id];
@@ -470,7 +482,7 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
     if (!id) {
         return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
     }
-    if (id !== 'lead' && isPromptExampleGhostSurvivor(op)) {
+    if (id !== 'lead' && isGhostCompanionOp(state, config, op, ctx)) {
         return { ok: false, reason: 'prompt-example-ghost', message: `忽略世界书示例脏同伴：${String(op?.name || id)}` };
     }
     let surv = state.survivors?.byId?.[id] || null;
@@ -1643,7 +1655,8 @@ export function buildSurvivorRelationshipProfile(survivor, { seed = 'default' } 
 }
 
 // 10. 只读关联数据库叙事表（按 survivorId + 姓名匹配），严格区分 read-error 与 no-data
-export async function joinSurvivorNarrativeTable(survivorsState, readTableFn) {
+export async function joinSurvivorNarrativeTable(survivorsState, readTableFn, options = {}) {
+    const identity = { ...options, leadName: survivorsState?.byId?.lead?.name };
     if (typeof readTableFn !== 'function') {
         return {
             ok: false,
@@ -1718,9 +1731,11 @@ export async function joinSurvivorNarrativeTable(survivorsState, readTableFn) {
     const records = {};
     const unmatchedIds = [];
     for (const surv of Object.values(survivorsState?.byId || {})) {
+        if (isSurvivalGhostRecord(surv, identity)) continue;
         const found = dataRows.find((r) => {
             const idVal = r.survivorId || r['编号'] || r.ID || r.id || '';
             const nameVal = r['姓名'] || r['名字'] || r['角色'] || r.name || '';
+            if (isSurvivalGhostRecord({ name: nameVal, description: Object.values(r).join('\n') }, identity)) return false;
             return (idVal && idVal === surv.id) || (nameVal && nameVal === surv.name);
         });
         if (found) {
@@ -1777,7 +1792,8 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     if (!state) return { ok: true, joined, met, persuasionChecks, diagnostics };
     if (!state.survivors) state.survivors = createInitialSurvivorsState();
     const byId = state.survivors.byId || {};
-    const leadName = String(byId.lead?.name || '').trim();
+    const identity = companionIdentity(state, config, ctx);
+    const leadName = String(identity.leadName || '').trim();
     const sessionSeed = String(state.startConfig?.seed || 'default');
     const configuredKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
     const currentDay = Number(state.clock?.day) || 1;
@@ -1800,11 +1816,10 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         const roleTitle = String(parts[1] || '荒原同伴').trim().slice(0, 40) || '荒原同伴';
         const appearance = String(parts[2] || '').trim().slice(0, 200);
         const bio = String(parts[3] || '').trim().slice(0, 240);
-        if (isPromptExampleGhostSurvivor({ name })) {
+        if (isPromptExampleGhostSurvivor({ name, appearance: parts[2], bio: parts[3] }, identity)) {
             diagnostics.push({
                 code: 'companion-tag-prompt-example-ghost',
-                tag: tag?.raw || '',
-                message: `拦截世界书示例脏同伴标签：${name}`,
+                message: '已忽略占位或宿主人设同伴标签',
             });
             continue;
         }
@@ -1812,6 +1827,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         let surv = byId[name]
             || Object.values(byId).find((s) => s && s.id !== 'lead' && (s.name === name || s.id === name))
             || null;
+        if (isSurvivalGhostRecord(surv, identity)) continue;
         if (surv && surv.status === 'dead') {
             diagnostics.push({ code: 'companion-dead', tag: tag?.raw || '', message: `角色「${name}」已死亡，忽略入队标签` });
             continue;
