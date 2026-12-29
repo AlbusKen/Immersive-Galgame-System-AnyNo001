@@ -14796,19 +14796,140 @@ body:has(#${s}[data-open="1"]) #${E},
 #${s} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate .igs-lot-name { font: 500 12px var(--song); letter-spacing: .14em; color: #f2ede4ef; }
 #${s} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate .igs-lot-meta { font: 10.5px Bahnschrift,sans-serif; color: var(--ice); }
 #${s} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate::after { content: ''; position: absolute; bottom: 0; left: 14%; width: 72%; height: 1px; background: linear-gradient(90deg,transparent,#ece6da47,transparent); }
+/* 全景右抽屉：暖暗墨幕布，页签与目录只用发丝线区分层次。 */
 #${s} .igs-camp-shell[data-page] .igs-camp-body .igs-camp-side-pane {
-  top: var(--ledger-height); right: 0; bottom: 0; border: none; border-radius: 0; box-shadow: none;
-  background: linear-gradient(90deg,#080d1488,#0a0f16dc 16%,#090e15ed); backdrop-filter: blur(20px) saturate(.5);
+  top: var(--ledger-height); right: 0; bottom: 0; width: min(392px, calc(100% - 16px));
+  border: none; border-radius: 0; color: #efe8dc; text-shadow: none;
+  background: linear-gradient(90deg, rgba(8, 9, 12, 0.78) 0%, rgba(10, 11, 14, 0.93) 14%, rgba(9, 10, 13, 0.97) 100%);
+  -webkit-backdrop-filter: blur(22px) saturate(0.75); backdrop-filter: blur(22px) saturate(0.75);
+  box-shadow: inset 1px 0 0 rgba(226, 206, 174, 0.12), -20px 0 48px rgba(0, 0, 0, 0.56);
 }
 #${s} .igs-camp-side-pane[data-open="0"] { visibility: hidden; }
 #${s} .igs-camp-shell .igs-camp-side-pane[data-open="1"] { animation: igsMistIn .24s ease-out; }
 @keyframes igsMistIn { from { opacity: 0; transform: translateX(28px); } }
-#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-drawer-bar,.igs-camp-section,.igs-camp-build-card,.igs-camp-feature-banner,.igs-camp-detail-scroll,.igs-threat-card,.igs-camp-card-art) {
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-drawer-bar,.igs-camp-drawer-tabs,.igs-camp-drawer-tab,.igs-bp-kind-pill,.igs-camp-section,.igs-camp-feature-banner,.igs-camp-detail-scroll,.igs-threat-card,.igs-camp-card-art) {
   border: none; box-shadow: none; border-radius: 0; background: none; backdrop-filter: none;
 }
-#${s} .igs-camp-side-pane .igs-camp-drawer-title { font: 500 18px var(--song); color: var(--paper); }
-#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-drawer-tabs { gap: 9px 14px; color: var(--mist); }
-#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-drawer-tab[data-active="1"] { color: var(--paper); }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-drawer-bar {
+  padding: 14px 18px 12px; gap: 12px; align-items: flex-start;
+  background: linear-gradient(90deg, transparent, rgba(224, 188, 138, 0.24) 10%, rgba(224, 188, 138, 0.24) 90%, transparent) bottom / 100% 1px no-repeat;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-drawer-title { font: 500 18px var(--song); color: #f2ece1; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-drawer-tabs { gap: 8px 15px; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-drawer-tab {
+  font: 400 13.5px/1.35 var(--song); letter-spacing: 0.1em; padding: 2px 0 5px; color: #9b9488; text-shadow: none;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-bp-kind-row {
+  gap: 14px; padding-bottom: 8px;
+  background: linear-gradient(90deg, rgba(226, 206, 174, 0.14), transparent 90%) bottom / 100% 1px no-repeat;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-bp-kind-pill {
+  padding: 3px 0 6px; font: 400 13px/1.3 var(--song); letter-spacing: 0.08em; color: #9a9285;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-drawer-tab,.igs-bp-kind-pill):hover {
+  color: #ede6da; text-shadow: none;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-drawer-tab[data-active="1"] {
+  color: #f4eee3; background: linear-gradient(90deg, transparent, #dfa75c 18%, #dfa75c 82%, transparent) bottom / 100% 1px no-repeat;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-bp-kind-pill[data-active="1"] {
+  color: #f4eee3; background: linear-gradient(90deg, transparent, #dfa75c 12%, #dfa75c 88%, transparent) bottom / 100% 1px no-repeat;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-drawer-bar > .igs-camp-btn {
+  font: 400 12.5px/1.4 var(--song); color: #9e978a !important; padding: 2px 0 5px; height: auto; border-radius: 0; text-shadow: none;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-drawer-bar > .igs-camp-btn:hover {
+  color: #f4eee3 !important; text-shadow: none; transform: none;
+}
+
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll { padding: 16px 20px 26px; gap: 20px; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll::-webkit-scrollbar { width: 4px; height: 4px; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll::-webkit-scrollbar-thumb { background: rgba(184, 175, 160, 0.32); }
+@supports not selector(::-webkit-scrollbar) {
+  #${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll { scrollbar-width: thin; scrollbar-color: rgba(184, 175, 160, 0.32) transparent; }
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-drawer-pane[data-active="1"],.igs-tech-drawer,.igs-strat-drawer,.igs-ind-drawer,.igs-bp-drawer) {
+  display: flex; flex-direction: column; gap: 20px;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-section { padding: 0; gap: 10px; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-section-head {
+  flex-wrap: wrap; padding-bottom: 8px;
+  background: linear-gradient(90deg, rgba(226, 206, 174, 0.22), rgba(226, 206, 174, 0.08) 72%, transparent) bottom / 100% 1px no-repeat;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-section-title {
+  font: 500 15.5px/1.3 var(--song); letter-spacing: 0.12em; color: #f2ece1;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-head-art,.igs-camp-kv-pill img) { display: none; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-craft-list,.igs-tech-list,.igs-camp-build-list,.igs-ind-bill-list,.igs-bp-list,.igs-zeitgeist-list,.igs-camp-worker-list,.igs-camp-mod-catalog) { gap: 0; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(
+  .igs-camp-craft-row,.igs-tech-node-card,.igs-zeitgeist-card,.igs-camp-build-card,.igs-camp-order-row,.igs-ind-bill-row,.igs-bp-list-row,
+  .igs-camp-mod-row,.igs-camp-mod-opt,.igs-camp-worker-row,.igs-camp-power-row,.igs-tech-active-box,.igs-strat-settlement-box,.igs-mega-victory-box,
+  .igs-camp-branch-group,.igs-camp-mod-section,.igs-threat-forecast-box,.igs-camp-report-card,.igs-camp-incident-card
+) {
+  border: none; border-radius: 0; box-shadow: none; padding: 11px 2px 12px;
+  background: linear-gradient(90deg, rgba(226, 206, 174, 0.13), rgba(226, 206, 174, 0.05) 78%, transparent) bottom / 100% 1px no-repeat;
+  &:last-child { background: none; }
+  &:hover { background-color: rgba(240, 234, 222, 0.035); }
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-tech-node-card[data-state="done"],.igs-tech-node-card[data-done="1"],.igs-zeitgeist-card[data-picked="1"],.igs-camp-order-row[data-done="1"]) {
+  background-color: rgba(142, 196, 162, 0.045);
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-tech-node-card[data-state="active"] { background-color: rgba(223, 167, 92, 0.055); }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(
+  .igs-camp-craft-head strong,.igs-tech-node-main strong,.igs-camp-build-name,.igs-camp-order-title,.igs-camp-order-title strong,
+  .igs-ind-bill-copy strong,.igs-bp-list-copy strong,.igs-camp-mod-copy strong,.igs-camp-section-subtitle,.igs-camp-section-head > strong,.igs-facility-management summary
+) { font: 500 14.5px/1.35 var(--song); letter-spacing: 0.07em; color: #f2ece1; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(
+  .igs-camp-craft-tag,.igs-camp-order-desc,.igs-camp-muted-note,.igs-camp-report-excerpt,.igs-camp-mod-copy span,.igs-ind-bill-copy span,.igs-bp-list-copy span
+) { color: #b8afa0; font: 12px/1.6 ${i}; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-order-bar,.igs-tech-active-box .igs-needs-bar) {
+  height: 2px; border-radius: 0; background: rgba(226, 206, 174, 0.13);
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-order-bar > span,.igs-tech-active-box .igs-needs-fill) {
+  border-radius: 0; background: linear-gradient(90deg, #b88444, #e4b876);
+}
+
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-tag,.igs-camp-cs-chip) {
+  background: none; border: none; border-radius: 0; padding: 0; font-size: 11.5px; font-weight: 500; letter-spacing: 0.06em;
+  color: #9e9688; white-space: normal; overflow-wrap: anywhere;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-tag[data-tone="accent"],.igs-camp-order-prog) { color: #dfa75c; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-tag[data-tone="good"] { color: #8ec4a2; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-tag[data-tone="bad"],.igs-camp-kv-pill[data-lack="1"],.igs-camp-reason) { color: #dc7872; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-tag[data-tone="warn"] { color: #e0b068; }
+/* 建造、战略与军械预览的材料行带有旧版内联样式。 */
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-kv-row {
+  gap: 4px 12px !important; margin-top: 2px !important; background: none !important; padding: 0 !important;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-kv-pill {
+  background: none; border: none; padding: 0; color: #cfc6b6; font: 12px/1.4 Bahnschrift, ${i}; font-variant-numeric: tabular-nums;
+}
+
+/* 仅内容区操作带底线；覆盖通用主按钮伪元素、基石领取与禁用态的强制配色。 */
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll .igs-camp-btn {
+  font: 500 13.5px/1.2 var(--song); letter-spacing: 0.14em; padding: 4px 2px 6px; height: auto; min-height: 30px;
+  color: #efe8dc !important; border-radius: 0; text-shadow: none; transform: none;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll .igs-camp-btn::after { content: none; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll .igs-camp-btn:not(:disabled) {
+  background: linear-gradient(90deg, transparent, rgba(223, 167, 92, 0.68) 18%, rgba(223, 167, 92, 0.68) 82%, transparent) bottom / 100% 1px no-repeat !important;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll .igs-camp-btn:hover:not(:disabled) {
+  color: #f7e2be !important; text-shadow: 0 0 12px rgba(223, 167, 92, 0.5);
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll .igs-camp-btn[data-variant="danger"]:not(:disabled) {
+  color: #de7b75 !important; text-shadow: none;
+  background: linear-gradient(90deg, transparent, rgba(187, 85, 78, 0.68) 18%, rgba(187, 85, 78, 0.68) 82%, transparent) bottom / 100% 1px no-repeat !important;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-detail-scroll .igs-camp-btn:disabled { opacity: 0.34; color: #8c857a !important; }
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-btn,.igs-camp-drawer-tab,.igs-bp-kind-pill):focus-visible {
+  outline: 1px solid #dfa75c; outline-offset: 2px;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-select,.igs-ind-target-input,.igs-bp-textarea) {
+  background: rgba(8, 9, 12, 0.72); border: none; border-bottom: 1px solid rgba(184, 175, 160, 0.45); border-radius: 0;
+  color: #f2ece1; color-scheme: dark; box-shadow: none;
+}
+#${s} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-select,.igs-ind-target-input,.igs-bp-textarea):focus { border-bottom-color: #dfa75c; }
 #${s} .igs-facility-management summary { padding: 8px 12px; color: var(--ice); font: 15px var(--song); }
 #${s} .igs-camp-shell[data-page] :is(.igs-camp-btn,.igs-iso-exp-cmd-btn,.igs-iso-exp-pill,.igs-camp-urgent-pill,.igs-iso-event-bubble,.igs-clock-speed-btn) {
   background: none !important; border: none !important; box-shadow: none !important; color: #d8dfe6; text-shadow: 0 1px 8px #000; backdrop-filter: none;
