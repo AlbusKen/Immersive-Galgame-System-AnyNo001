@@ -235,6 +235,7 @@ test('opening DOM excludes locked rows, hidden panes, future tech, pending deriv
     assert(root.querySelector('[data-building-id="tent"]'));
     assert.ok(root.querySelector('[data-bill-recipe-select] option[value="charcoal_fuel"]'));
     assert.ok(root.querySelector('[data-tech-id="eng_manual_salvage"]'));
+    assert.doesNotMatch(root.querySelector('[data-camp-tech-drawer]').textContent, /AI 衍生科技|混合科技树|当前无在研项目/);
     assert.equal(root.querySelector('[data-camp-tech-drawer] [data-state="locked"], [data-camp-zeitgeist-section], [data-camp-relic-section], [data-camp-blueprint-section]'), null);
     assert.doesNotMatch(root.innerHTML, /未开放蓝图|前置未达成|待挂载科技|思潮|hidden_bill|assemble_core_cell|eng_dc_microgrid|eng_precision_machining|machine_shop|auto_turret|精密机床|自动哨戒塔/);
 });

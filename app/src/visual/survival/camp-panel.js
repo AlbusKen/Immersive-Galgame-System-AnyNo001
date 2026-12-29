@@ -9993,7 +9993,7 @@ export function createCampPanel({
                   </div>
                 `;
             })()
-            : '<div class="igs-camp-muted-note">当前无在研项目，请在下方择一骨干或 AI 衍生科技立项研发。</div>';
+            : '';
 
         const nodeCardsHtml = trackNodes.map((node) => {
             const done = unlockedSet.has(node.id);
@@ -10081,7 +10081,7 @@ export function createCampPanel({
           <div class="igs-tech-drawer" data-camp-tech-drawer="1">
             <div class="igs-camp-section">
               <div class="igs-camp-section-head">
-                <span class="igs-camp-section-title">混合科技树</span>
+                <span class="igs-camp-section-title">科技研发</span>
                 <span class="igs-camp-tag" data-tone="accent">已掌握 ${unlockedSet.size} 项 · 纪元 ${curEra}</span>
               </div>
               ${activeBarHtml}
