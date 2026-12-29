@@ -1,4 +1,4 @@
-// 主角信息设定与实时多层立绘捏脸页面（0 SVG / v3 多脸型与女性身材胸型）：
+// 主角档案：实时多层立绘与职业六维预览。
 // 点击开场白「开始求生」后进入；实时调用 spriteProvider.resolveAsync 缝合脸型/年纪/胸型素体 + 身高体型 + 服装 + 发型发色 + 配饰；
 // 确认后提交 start (prologue: true, protagonist) 并直接跳转全屏 IGS 序章寻址流程。
 
@@ -8,12 +8,7 @@ import { buildProtagonistProfile } from '../../survival/protagonist-profile.js';
 import { describeOccupationStarterPreview } from '../../survival/survival-starter-deck.js';
 import { describeEffects } from '../igs-ui/combat-card-art.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
-import {
-    getPbrPedestalUrl,
-    getUiMetalTexUrl,
-    getWelcomeHeroUrl,
-    shelterCrestImg,
-} from './camp-panel-icons.js';
+import { getWelcomeHeroUrl, shelterCrestImg } from './camp-panel-icons.js';
 
 export const PROTAGONIST_CREATOR_STYLE_ID = 'igs-survival-protagonist-creator-style';
 export const PROTAGONIST_CREATOR_ROOT_ID = 'igs-survival-protagonist-creator';
@@ -104,8 +99,30 @@ function formatAbilityMod(score) {
     return mod >= 0 ? `+${mod}` : String(mod);
 }
 
-const METAL_TEX = getUiMetalTexUrl();
-const PEDESTAL_BG = getPbrPedestalUrl();
+function renderAbilityRadar(abilities) {
+    const axes = ABILITY_META.map(({ key, label }, index) => {
+        const angle = index * Math.PI / 3 - Math.PI / 2;
+        const score = Number(abilities[key]) || 10;
+        const point = (radius) => [150 + radius * Math.cos(angle), 107 + radius * Math.sin(angle)];
+        return { key, label, score, point };
+    });
+    return `
+      <svg class="igs-pc-radar" viewBox="0 0 300 224" role="img" aria-label="六维能力">
+        <g fill="none" stroke="rgba(180,205,226,.28)" stroke-width=".8">
+          ${[20, 40, 60, 80].map((r) => `<polygon points="${axes.map((a) => a.point(r)).join(' ')}"/>`).join('')}
+          ${axes.map(({ point }) => `<path d="M150 112 L${point(80)}"/>`).join('')}
+        </g>
+        <polygon class="igs-pc-radar-profile" points="${axes.map(({ point, score }) => point(80 * Math.min(1, score / 18))).join(' ')}"
+          fill="rgba(120,184,214,.22)" stroke="#9ad2ec" stroke-width="1.4"/>
+        ${axes.map(({ key, label, score, point }) => {
+            const [x, y] = point(99);
+            return `<text data-ability="${key}" x="${x}" y="${y}" text-anchor="middle" fill="#dbe7f3" font-size="12">
+              ${label} ${score}<tspan x="${x}" dy="13" fill="#8b9bb0" font-size="10">(${formatAbilityMod(score)})</tspan>
+            </text>`;
+        }).join('')}
+      </svg>`;
+}
+
 const HERO_BG = getWelcomeHeroUrl();
 
 const CREATOR_CSS = `
@@ -117,429 +134,129 @@ const CREATOR_CSS = `
   height: 100dvh;
   z-index: 2147483070;
   display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background:
-    radial-gradient(ellipse 75% 65% at 50% 35%, rgba(12, 12, 11, 0.78), rgba(6, 6, 5, 0.96)),
-    url("${HERO_BG}") center / cover no-repeat;
-  backdrop-filter: blur(6px);
-  box-sizing: border-box;
-  font-family: ${IGS_UI_FONT_SANS};
-  color: #eeeae0;
-  text-shadow: none;
-  -webkit-font-smoothing: antialiased;
+  padding: clamp(14px, 4vh, 40px) 4.5vw 4.8vh 3.75vw;
+  background: radial-gradient(ellipse 52% 66% at 24% 46%, rgba(92,140,178,.13), transparent 74%),
+    radial-gradient(ellipse 46% 52% at 78% 28%, rgba(62,94,124,.06), transparent 70%), #0a0e13;
+  box-sizing: border-box; color: #e7eff6; font: 13px/1.55 ${IGS_UI_FONT_SANS}; text-shadow: none;
+  --rule: linear-gradient(90deg, rgba(168,194,220,.18), rgba(168,194,220,.03)) left bottom / 100% 1px no-repeat;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID}[data-open="1"] { display: flex; }
+#${PROTAGONIST_CREATOR_ROOT_ID}[data-open="1"] { display: block; }
 #${PROTAGONIST_CREATOR_ROOT_ID} * { box-sizing: border-box; }
-#${PROTAGONIST_CREATOR_ROOT_ID} ::-webkit-scrollbar { width: 5px; height: 5px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} ::-webkit-scrollbar-track { background: rgba(9, 9, 8, 0.5); }
-#${PROTAGONIST_CREATOR_ROOT_ID} ::-webkit-scrollbar-thumb { background: rgba(238, 234, 224, 0.22); }
-#${PROTAGONIST_CREATOR_ROOT_ID} ::-webkit-scrollbar-thumb:hover { background: #c86336; }
-
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-shell {
-  width: min(1220px, 100%);
-  height: min(840px, calc(100dvh - 28px));
-  max-height: calc(100dvh - 28px);
-  display: flex;
-  flex-direction: column;
-  border: 1px solid rgba(238, 234, 224, 0.3);
-  border-radius: 0;
-  background:
-    linear-gradient(180deg, rgba(16, 15, 14, 0.92), rgba(10, 10, 9, 0.96)),
-    url("${METAL_TEX}") repeat;
-  background-blend-mode: overlay;
-  background-size: auto, 260px 260px;
-  box-shadow: 0 32px 84px rgba(0, 0, 0, 0.92);
-  overflow: hidden;
+  height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 2.5vh;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 20px;
-  border-bottom: 1px solid rgba(238, 234, 224, 0.16);
-  background: #0a0a09;
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-head, .igs-pc-title-wrap, .igs-pc-preview-actions, .igs-pc-foot, .igs-pc-ap-head, .igs-pc-deck-head) {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title-wrap { display: flex; align-items: center; gap: 12px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-crest { display: block; flex-shrink: 0; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title {
-  margin: 0;
-  font-family: ${IGS_UI_FONT_SERIF};
-  font-size: 19px;
-  font-weight: 400;
-  letter-spacing: 0.18em;
-  color: #f5f1e8;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title { margin: 0; color: #f3f6fa; font: 500 18px ${IGS_UI_FONT_SERIF}; letter-spacing: .26em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag { color: #718298; font: 10.5px Consolas, monospace; letter-spacing: .22em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} button {
+  appearance: none; border: 0; border-radius: 0; box-shadow: none; background: none; margin: 0;
+  padding: 4px 0; font: inherit; letter-spacing: .1em; color: #98a8bc; cursor: pointer;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag {
-  padding: 3px 11px;
-  border: 1px solid rgba(238, 234, 224, 0.14);
-  background: rgba(238, 234, 224, 0.06);
-  color: #c8c2b6;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-}
+#${PROTAGONIST_CREATOR_ROOT_ID} button:disabled { opacity: .4; cursor: not-allowed; }
+#${PROTAGONIST_CREATOR_ROOT_ID} button:is(:hover,:focus-visible):enabled,
+#${PROTAGONIST_CREATOR_ROOT_ID} button[data-active="1"] { color: #f0ebe1; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-actions { gap: clamp(10px, 2vw, 34px); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-body {
-  display: grid;
-  grid-template-columns: 392px minmax(0, 1fr);
-  gap: 0;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
+  min-height: 0; display: grid; grid-template-columns: 41% minmax(0, 1fr); gap: 3.2vw;
 }
-
-/* 左侧 UE5 3D 转台人物展厅（零圆角、全高震撼立绘比例） */
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  border-right: 1px solid rgba(238, 234, 224, 0.16);
-  background: #0b0b0a;
-  min-height: 0;
-  overflow-y: auto;
-  perspective: 900px;
+  position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; perspective: 1000px;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col::before {
+  content: ''; position: absolute; inset: -6% -10%; pointer-events: none;
+  background: url("${HERO_BG}") center / cover; opacity: .42; filter: saturate(.18) brightness(.56) contrast(1.08);
+  mask-image: radial-gradient(ellipse 68% 72% at 46% 44%, black 18%, rgba(0,0,0,.45) 56%, transparent 88%);
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage {
-  position: relative;
-  width: 100%;
-  flex: 1 1 auto;
-  min-height: 240px;
-  border: 1px solid rgba(238, 234, 224, 0.24);
-  border-radius: 0;
-  background:
-    radial-gradient(ellipse 65% 32% at 50% 88%, rgba(200, 99, 54, 0.24), transparent 72%),
-    linear-gradient(180deg, rgba(10, 10, 9, 0.14) 0%, rgba(10, 10, 9, 0.36) 100%),
-    url("${PEDESTAL_BG}") center bottom / cover no-repeat;
-  box-shadow: inset 0 0 36px rgba(0, 0, 0, 0.6);
-  overflow: hidden;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  transform-style: preserve-3d;
-  transition: transform 0.2s ease;
+  position: absolute; inset: 0; background: radial-gradient(ellipse closest-side, rgba(120,184,214,.12), transparent);
+  transition: transform .25s ease-out;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage img {
-  width: 98%;
-  height: 96%;
-  object-fit: contain;
-  object-position: center bottom;
-  display: block;
-  margin-bottom: 0;
-  filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.82));
+  width: 100%; height: 100%; object-fit: contain; object-position: center top;
+  filter: contrast(1.04) drop-shadow(0 18px 42px rgba(0,0,0,.65));
+  mask-image: linear-gradient(black 54%, rgba(0,0,0,.82) 69%, rgba(0,0,0,.15) 84%, transparent 96%);
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage-badge {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  right: 10px;
-  display: flex;
-  justify-content: space-between;
-  gap: 6px;
-  pointer-events: none;
-  z-index: 4;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance {
+  position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 7%; margin: 0 4%;
+  color: #8b9bb0; text-shadow: 0 1px 5px #030608;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-pill {
-  padding: 2px 8px;
-  border-radius: 0;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  background: rgba(10, 10, 9, 0.84);
-  border: 1px solid rgba(238, 234, 224, 0.26);
-  color: #c8c2b6;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta { grid-column: 1/-1; font-size: 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta strong { color: #e7eff6; }
+#${PROTAGONIST_CREATOR_ROOT_ID} summary {
+  display: flex; justify-content: space-between; gap: 8px; list-style: none; cursor: pointer;
+  background: var(--rule); padding-bottom: 7px; letter-spacing: .12em;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta {
-  padding: 10px 12px;
-  border: 1px solid rgba(238, 234, 224, 0.16);
-  background: rgba(18, 17, 15, 0.88);
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: #8e887d;
+#${PROTAGONIST_CREATOR_ROOT_ID} summary::-webkit-details-marker { display: none; }
+#${PROTAGONIST_CREATOR_ROOT_ID} summary span { color: #e7eff6; }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(summary:hover, details[open] summary) { color: #9ad2ec; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance .igs-pc-section {
+  position: absolute; inset: auto -4% calc(100% + 6px); max-height: 52vh; overflow: auto; padding: 14px 4%;
+  background: linear-gradient(110deg, rgba(10,14,19,.97), rgba(15,23,32,.92)); backdrop-filter: blur(12px);
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta strong {
-  font-family: ${IGS_UI_FONT_SERIF};
-  color: #f5f1e8;
-  font-size: 16px;
-  font-weight: 400;
-  letter-spacing: 0.08em;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-group-box { padding: 8px 0; background: var(--rule); }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-chips, .igs-pc-swatches, .igs-pc-body-options) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-actions { display: flex; gap: 8px; }
-
-/* 右侧建筑级配置工作台 */
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-  overflow-y: auto;
-  padding: 16px 20px;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip[data-active="1"] { text-decoration: underline #78b8d6; text-underline-offset: 4px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch { width: 18px; height: 18px; border-radius: 50%; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch[data-active="1"] { outline: 1px solid #9ad2ec; outline-offset: 2px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col { display: flex; flex-direction: column; min-height: 0; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col > .igs-pc-section { overflow: auto; scrollbar-width: thin; flex: 1; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input {
+  display: block; width: 100%; height: auto; margin: 0; border: 0; border-radius: 0; padding: 5px 0;
+  font: 13px/1.75 ${IGS_UI_FONT_SANS}; letter-spacing: .04em; color: #a5b5c8;
+  background: var(--rule); box-shadow: none; resize: vertical; user-select: text;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-section {
-  padding: 13px 15px;
-  border: 1px solid rgba(238, 234, 224, 0.16);
-  border-radius: 0;
-  background: rgba(18, 17, 15, 0.78);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input:focus { outline: none; color: #f3f6fa; }
+#${PROTAGONIST_CREATOR_ROOT_ID} [data-pc-input="name"] {
+  font: 500 clamp(32px, 3.6vw, 52px)/1.15 ${IGS_UI_FONT_SERIF}; letter-spacing: .26em; color: #f6f9fc;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sec-title {
-  font-family: ${IGS_UI_FONT_SERIF};
-  font-size: 15px;
-  font-weight: 400;
-  letter-spacing: 0.14em;
-  color: #f5f1e8;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid rgba(238, 234, 224, 0.14);
+  margin: 14px 0 10px; color: #8192a6; font-size: 11.5px; letter-spacing: .22em;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-group-box {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 9px 11px;
-  border: 1px solid rgba(238, 234, 224, 0.12);
-  background: rgba(10, 10, 9, 0.52);
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sub-label {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  color: #8e887d;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-field-row { display: grid; grid-template-columns: 156px minmax(0, 1fr); gap: 10px; align-items: start; }
-#${PROTAGONIST_CREATOR_ROOT_ID} textarea.igs-pc-input { min-height: 52px; height: auto; padding: 7px 10px; line-height: 1.45; resize: vertical; font-family: inherit; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; font-weight: 600; color: #8e887d; letter-spacing: 0.06em; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input {
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid rgba(238, 234, 224, 0.26);
-  border-radius: 0;
-  background: #090908;
-  color: #eeeae0;
-  font-size: 13px;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input:focus { outline: none; border-color: #eeeae0; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 10px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card {
-  text-align: left;
-  padding: 10px 12px;
-  border: 1px solid rgba(236, 240, 246, 0.14);
-  border-radius: 0;
-  background: rgba(14, 16, 19, 0.68);
-  color: #eeeae0;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  transition: all 0.14s ease;
+  display: grid; gap: 4px; text-align: left; padding: 12px 16px; background: rgba(210,232,255,.035);
+  font-size: 15px; color: #cfdae6; transition: background .2s;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-occ-card, .igs-pc-chip):hover:where(:not(:disabled)) {
-  border-color: rgba(236, 240, 246, 0.32);
-  background: rgba(236, 240, 246, 0.08);
-  color: #eeeae0;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card:hover { background: rgba(172,204,236,.08); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] {
+  background: linear-gradient(110deg, rgba(146,196,225,.22), rgba(151,181,212,.1)); color: #f0ebe1;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-occ-card, .igs-pc-chip)[data-active="1"] {
-  border-color: rgba(228, 184, 122, 0.55);
-  background: rgba(228, 169, 87, 0.13);
-  color: #f7e8cc;
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11.5px; letter-spacing: .04em; color: #899bae; }
+#${PROTAGONIST_CREATOR_ROOT_ID} [data-active="1"] .igs-pc-occ-perk { color: #bad6e8; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-auto-profile { display: grid; grid-template-columns: 44% 1fr; gap: 0 4%; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-head { grid-column: 1/-1; color: #a5b5c8; margin-top: 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-traits, .igs-pc-ap-skills, .igs-pc-deck-cards) { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-radar { display: block; width: 100%; max-height: 224px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge { display: block; margin: 0 0 10px; font-size: 14px; letter-spacing: .08em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge small { display: block; margin-top: 3px; color: #9caec2; letter-spacing: .03em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-skills, .igs-pc-deck-preview) { color: #8b9bb0; font-size: 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { padding: 8px 0; margin: 8px 0; color: #b4c8d9; background: var(--rule); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card { color: #c2d4e6; }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-deck-qty, .igs-pc-deck-cost) { color: #8da7bd; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-foot { padding-top: 16px; flex-wrap: wrap; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-status { color: #8599af; font-size: 12px; letter-spacing: .08em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} [data-primary="1"] {
+  margin-left: auto; font: 500 clamp(18px, 1.65vw, 26px)/1.35 ${IGS_UI_FONT_SERIF}; color: #f0ebe1;
+  padding-bottom: 10px; letter-spacing: .16em;
+  background: linear-gradient(270deg, rgba(224,168,96,.78), rgba(236,230,218,.24) 68%, transparent) right bottom / 100% 1px no-repeat;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-name { font-family: ${IGS_UI_FONT_SERIF}; font-size: 15px; font-weight: 400; letter-spacing: 0.08em; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11px; color: #bcb8b0; font-weight: 600; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] .igs-pc-occ-perk { color: #edc58e; }
-
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-auto-profile {
-  padding: 10px 12px;
-  border: 1px solid rgba(238, 234, 224, 0.18);
-  background: rgba(11, 11, 10, 0.78);
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
+@media (max-width: 850px) {
+  #${PROTAGONIST_CREATOR_ROOT_ID} { overflow: auto; padding: 16px; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-shell { height: auto; display: block; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-head { flex-wrap: wrap; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag { display: none; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-body { display: block; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col > .igs-pc-section { flex: auto; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col { height: max(460px, 72vh); margin-bottom: 24px; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance .igs-pc-section { max-height: max(260px, 36vh); }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-auto-profile { display: block; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card { padding: 10px; }
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #eeeae0;
-  letter-spacing: 0.06em;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-traits { display: inline-flex; flex-wrap: wrap; gap: 5px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-trait {
-  padding: 1px 7px;
-  border: 1px solid rgba(200, 99, 54, 0.48);
-  background: rgba(200, 99, 54, 0.14);
-  color: #f0be96;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-abilities {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px 10px;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px;
-  font-size: 11px;
-  color: #b4ada0;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-val { font-family: "IGS Oswald", ${IGS_UI_FONT_SANS}; color: #eeeae0; font-weight: 600; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-stat-mod { font-family: "IGS Oswald", ${IGS_UI_FONT_SANS}; color: #df8a57; font-size: 10.5px; font-weight: 600; margin-left: 3px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-bar-track {
-  height: 4px;
-  background: rgba(238, 234, 224, 0.14);
-  overflow: hidden;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-bar-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #b8582e, #e5a56d);
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-specs { display: flex; flex-wrap: wrap; gap: 6px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge {
-  padding: 3px 8px;
-  border: 1px solid rgba(142, 184, 208, 0.34);
-  background: rgba(20, 27, 34, 0.72);
-  color: #dbe8f2;
-  font-size: 11px;
-  font-weight: 600;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-skills { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 11px; color: #9c9589; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-skill {
-  padding: 1px 7px;
-  border: 1px solid rgba(238, 234, 224, 0.18);
-  background: rgba(238, 234, 224, 0.05);
-  color: #d8d2c6;
-  font-size: 10.5px;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-summary {
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: #b4ada0;
-}
-
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-preview {
-  padding: 9px 11px;
-  border: 1px solid rgba(238, 234, 224, 0.14);
-  background: rgba(10, 10, 9, 0.68);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12px; color: #eeeae0; font-weight: 600; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-meta { font-size: 11.5px; color: #b4ada0; line-height: 1.5; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cards { display: flex; flex-wrap: wrap; gap: 5px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card {
-  padding: 2px 8px;
-  border: 1px solid rgba(238, 234, 224, 0.22);
-  border-radius: 0;
-  background: #141311;
-  color: #eeeae0;
-  font-size: 11px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="attack"] { border-color: rgba(216, 102, 87, 0.44); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="skill"] { border-color: rgba(142, 184, 208, 0.44); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card[data-type="power"] { border-color: rgba(212, 154, 74, 0.44); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cost { font-family: "IGS Oswald", ${IGS_UI_FONT_SANS}; color: #df8a57; font-weight: 600; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-qty { color: #8e887d; font-size: 10.5px; }
-
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chips { display: flex; flex-wrap: wrap; gap: 5px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid rgba(236, 240, 246, 0.14);
-  border-radius: 0;
-  background: rgba(14, 16, 19, 0.68);
-  color: #c8c2b6;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.12s ease;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip[data-active="1"] {
-  font-weight: 700;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip:disabled { opacity: 0.3; cursor: not-allowed; text-decoration: line-through; }
-
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch {
-  width: 22px;
-  height: 22px;
-  border-radius: 0;
-  border: 1px solid rgba(238, 234, 224, 0.26);
-  cursor: pointer;
-  transition: transform 0.12s ease;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch:hover { transform: scale(1.12); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch[data-active="1"] { border-color: #f7e8cc; transform: scale(1.1); }
-
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn {
-  height: 36px;
-  padding: 0 16px;
-  border: 1px solid rgba(238, 234, 224, 0.32);
-  border-radius: 0;
-  background: rgba(238, 234, 224, 0.05);
-  color: #eeeae0;
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn:hover:not(:disabled) { border-color: #eeeae0; background: rgba(238, 234, 224, 0.14); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn[data-primary="1"] {
-  border-color: #eeeae0;
-  background: #eeeae0;
-  color: #11110f;
-  font-family: ${IGS_UI_FONT_SERIF};
-  font-size: 15px;
-  font-weight: 400;
-  letter-spacing: 0.18em;
-  padding: 0 26px;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn[data-primary="1"]:hover:not(:disabled) { background: #ffffff; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 12px 20px;
-  border-top: 1px solid rgba(238, 234, 224, 0.16);
-  background: #0a0a09;
-}
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-status { font-size: 12px; color: #df8a57; font-weight: 600; }
-@media (max-width: 860px) {
-  #${PROTAGONIST_CREATOR_ROOT_ID} { padding: 0; }
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-shell { width: 100%; height: 100dvh; max-height: 100dvh; border: 0; }
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-body { grid-template-columns: 1fr; overflow-y: auto; }
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col { border-right: 0; border-bottom: 1px solid rgba(238, 234, 224, 0.16); }
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage { min-height: 280px; }
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-field-row,
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { grid-template-columns: 1fr; }
-}
-`.trim();
+`;
 
 function escapeHtml(text) {
     return String(text ?? '')
@@ -776,7 +493,7 @@ export function createProtagonistCreatorPanel({
         const isFem = baseMeta.gender === 'fem';
         const isChild = isChildBase(kit, form.recipe.picks.base);
         const curBust = form.recipe.body?.bust || baseMeta.defaultBust || 'medium';
-        const layersCount = Object.values(form.recipe.picks || {}).filter(Boolean).length + (previewWounds ? 1 : 0);
+
         const autoProfile = buildProtagonistProfile({
             name: form.name,
             occupation: form.occupation,
@@ -785,114 +502,36 @@ export function createProtagonistCreatorPanel({
         const starterDeckPreview = describeOccupationStarterPreview(form.occupation);
         const heroSkillSummary = describeEffects(starterDeckPreview.heroSkillEffects || []);
 
+        const openGroup = el.querySelector('.igs-pc-appearance details[open]')?.id;
+        const scrollTop = el.querySelector('.igs-pc-appearance details[open] .igs-pc-section')?.scrollTop;
+        const partLabel = (layer) => layer?.parts.find((p) => p.id === form.recipe.picks[layer.id])?.label;
         el.innerHTML = `
           <div class="igs-pc-shell">
             <div class="igs-pc-head">
               <div class="igs-pc-title-wrap">
                 ${shelterCrestImg(32, 'igs-pc-crest')}
                 <h2 class="igs-pc-title">主角档案</h2>
-              </div>
-              <span class="igs-pc-step-tag">${escapeHtml(scenNames[form.scenario] || form.scenario)} · ${escapeHtml(diffNames[form.difficulty] || form.difficulty)}</span>
+              <span class="igs-pc-step-tag">DOSSIER // 00-A</span>
+            </div>
+            <div class="igs-pc-preview-actions">
+              <button type="button" class="igs-pc-btn" data-pc-action="reroll">随机外观</button>
+              <button type="button" class="igs-pc-btn" data-pc-action="apply-face-pairing">推荐搭配</button>
+                  <button type="button" class="igs-pc-btn" data-pc-action="toggle-wound" title="仅预览受伤时的立绘绷带效果，开局默认无伤">${previewWounds ? '隐藏战伤预览' : '预览战伤'}</button>
+                <button type="button" class="igs-pc-btn" data-pc-action="close" ${submitting ? 'disabled' : ''}>返回</button>
+            </div>
             </div>
             <div class="igs-pc-body">
               <div class="igs-pc-preview-col">
                 <div class="igs-pc-stage">
-                  <div class="igs-pc-stage-badge" style="justify-content:flex-end;">
-                    <span class="igs-pc-pill">${escapeHtml(baseMeta.faceShape)}</span>
-                  </div>
                   <img data-pc-preview-img src="${escapeHtml(previewUrl)}" alt="主角立绘" />
                 </div>
+              <div class="igs-pc-appearance">
                 <div class="igs-pc-preview-meta">
-                  <div><strong data-pc-preview-name>${escapeHtml(form.name || '未命名')}</strong> · ${escapeHtml(form.occupation)}</div>
-                  <div>${escapeHtml(buildAppearanceSummary())}</div>
+                  <strong data-pc-preview-name>${escapeHtml(form.name || '未命名')}</strong> · ${escapeHtml(buildAppearanceSummary())}
                 </div>
-                <div class="igs-pc-preview-actions">
-                  <button type="button" class="igs-pc-btn" style="flex:1;" data-pc-action="reroll">随机外观</button>
-                  <button type="button" class="igs-pc-btn" data-pc-action="toggle-wound" title="仅预览受伤时的立绘绷带效果，开局默认无伤">${previewWounds ? '隐藏战伤预览' : '预览战伤'}</button>
-                </div>
-              </div>
-
-              <div class="igs-pc-form-col">
-                <div class="igs-pc-section">
-                  <div class="igs-pc-sec-title"><span>档案与出身</span></div>
-                  <div class="igs-pc-field-row">
-                    <label class="igs-pc-label">
-                      姓名
-                      <input type="text" class="igs-pc-input" data-pc-input="name" maxlength="24" value="${escapeHtml(form.name)}" placeholder="代号或姓名" />
-                    </label>
-                    <label class="igs-pc-label">
-                      简述
-                      <textarea class="igs-pc-input" data-pc-input="bio" rows="2" maxlength="120" placeholder="背景或性格">${escapeHtml(form.bio)}</textarea>
-                    </label>
-                  </div>
-                  <div class="igs-pc-occ-grid">
-                    ${OCCUPATIONS.map((occ) => `
-                      <button type="button" class="igs-pc-occ-card" data-pc-action="pick-occ" data-occ="${escapeHtml(occ.id)}" data-active="${form.occupation === occ.id ? '1' : '0'}" title="${escapeHtml(occ.desc)}">
-                        <span class="igs-pc-occ-name">${escapeHtml(occ.label)}</span>
-                        <span class="igs-pc-occ-perk">${escapeHtml(occ.perk)}</span>
-                      </button>
-                    `).join('')}
-                  </div>
-                  <div class="igs-pc-auto-profile" data-protagonist-auto-profile="1" data-occ="${escapeHtml(autoProfile.occupation)}">
-                    <div class="igs-pc-ap-head">
-                      <span>职业档案 · ${escapeHtml(autoProfile.occupation)}</span>
-                      <span class="igs-pc-ap-traits">
-                        ${(autoProfile.traits || []).map((t) => `<span class="igs-pc-ap-trait" data-pc-trait="${escapeHtml(t)}">${escapeHtml(t)}</span>`).join('')}
-                      </span>
-                    </div>
-                    <div class="igs-pc-ap-abilities">
-                      ${ABILITY_META.map((ab) => {
-                        const score = Number(autoProfile.abilities?.[ab.key]) || 10;
-                        const mod = formatAbilityMod(score);
-                        const pct = Math.max(20, Math.min(100, Math.round((score / 18) * 100)));
-                        return `
-                          <div class="igs-pc-ap-stat" data-ability="${ab.key}">
-                            <div class="igs-pc-ap-stat-top">
-                              <span>${escapeHtml(ab.label)}</span>
-                              <span><span class="igs-pc-ap-stat-val">${score}</span><span class="igs-pc-ap-stat-mod">(${escapeHtml(mod)})</span></span>
-                            </div>
-                            <div class="igs-pc-ap-bar-track"><div class="igs-pc-ap-bar-fill" style="width:${pct}%"></div></div>
-                          </div>
-                        `;
-                      }).join('')}
-                    </div>
-                    <div class="igs-pc-ap-specs">
-                      ${(autoProfile.specialties || []).map((sp) => `
-                        <span class="igs-pc-ap-spec-badge" data-specialty-id="${escapeHtml(sp.id)}" title="${escapeHtml(sp.desc || '')}">${escapeHtml(sp.name)}${sp.bonusLabel ? ` · ${escapeHtml(sp.bonusLabel)}` : ''}</span>
-                      `).join('')}
-                    </div>
-                    <div class="igs-pc-ap-skills">
-                      <span>自带技能：</span>
-                      ${(autoProfile.skills || []).map((sk) => `<span class="igs-pc-ap-skill">${escapeHtml(sk)}</span>`).join('')}
-                    </div>
-                  </div>
-                  <div class="igs-pc-deck-preview" data-pc-starter-deck>
-                    <div class="igs-pc-deck-head">
-                      <span>初始卡组 · ${escapeHtml(starterDeckPreview.archetypeLabel)} (${starterDeckPreview.deckSize})</span>
-                      <span>基础生命 ${starterDeckPreview.hp}</span>
-                    </div>
-                    <div class="igs-pc-deck-meta">
-                      被动：<strong>${escapeHtml(starterDeckPreview.classPassiveName)}</strong> ｜ 技能：<strong>${escapeHtml(starterDeckPreview.heroSkillName)}</strong>${heroSkillSummary ? `（${escapeHtml(heroSkillSummary)}）` : ''}
-                    </div>
-                    <div class="igs-pc-deck-cards">
-                      ${starterDeckPreview.cards.map((c) => `
-                        <span class="igs-pc-deck-card" data-type="${escapeHtml(c.type)}" title="${escapeHtml(describeEffects(c.effects || []))}">
-                          <span class="igs-pc-deck-cost">${escapeHtml(c.cost)}费</span>
-                          <span>${escapeHtml(c.name)}</span>
-                          <span class="igs-pc-deck-qty">×${c.copies}</span>
-                        </span>
-                      `).join('')}
-                    </div>
-                  </div>
-                </div>
-
-                <div class="igs-pc-section">
-                  <div class="igs-pc-sec-title">
-                    <span>素体与身材</span>
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <button type="button" class="igs-pc-chip" style="height:26px;font-size:11px;" data-pc-action="apply-face-pairing">推荐搭配</button>
-                    </div>
-                  </div>
+                <details name="igs-pc-appearance" id="igs-pc-body">
+                  <summary>体型<span>${escapeHtml(baseMeta.shortLabel)}</span></summary>
+                  <div class="igs-pc-section">
                   ${femBases.length ? `
                     <div class="igs-pc-group-box">
                       <div class="igs-pc-sub-label">女性素体</div>
@@ -915,7 +554,7 @@ export function createProtagonistCreatorPanel({
                   ` : ''}
                   <div class="igs-pc-group-box">
                     <div class="igs-pc-sub-label">体格参数</div>
-                    <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                    <div class="igs-pc-body-options">
                       <div class="igs-pc-chips">
                         ${HEIGHT_OPTIONS.map((h) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-height" data-height="${h.id}" data-active="${(form.recipe.body?.height || 'average') === h.id ? '1' : '0'}">身高 · ${h.label.split('（')[0]}</button>
@@ -935,11 +574,12 @@ export function createProtagonistCreatorPanel({
                       ` : ''}
                     </div>
                   </div>
-                </div>
-
-                <div class="igs-pc-section">
-                  <div class="igs-pc-sec-title"><span>发型、服装与配饰</span></div>
-                  ${hairLayer ? `
+                  </div>
+                </details>
+                ${hairLayer ? `
+                <details name="igs-pc-appearance" id="igs-pc-hair">
+                  <summary>发型<span>${escapeHtml(partLabel(hairLayer) || '默认')}</span></summary>
+                  <div class="igs-pc-section">
                     <div class="igs-pc-group-box">
                       <div class="igs-pc-sub-label">发型 & 发色</div>
                       <div class="igs-pc-chips">
@@ -953,8 +593,12 @@ export function createProtagonistCreatorPanel({
                         `).join('')}
                       </div>
                     </div>
-                  ` : ''}
-                  ${outfitLayer ? `
+                  </div>
+                </details>` : ''}
+                ${outfitLayer ? `
+                <details name="igs-pc-appearance" id="igs-pc-outfit">
+                  <summary>服装<span>${escapeHtml(partLabel(outfitLayer) || '贴身背心')}</span></summary>
+                  <div class="igs-pc-section">
                     <div class="igs-pc-group-box">
                       <div class="igs-pc-sub-label">服装 & 服色</div>
                       <div class="igs-pc-chips">
@@ -971,7 +615,12 @@ export function createProtagonistCreatorPanel({
                         `).join('')}
                       </div>
                     </div>
-                  ` : ''}
+                  </div>
+                </details>` : ''}
+                ${gearLayer || extraLayers.length ? `
+                <details name="igs-pc-appearance" id="igs-pc-gear">
+                  <summary>配饰<span>${escapeHtml(partLabel(gearLayer) || '无配饰')}</span></summary>
+                  <div class="igs-pc-section">
                   ${gearLayer ? `
                     <div class="igs-pc-group-box">
                       <div class="igs-pc-sub-label">配饰</div>
@@ -994,18 +643,84 @@ export function createProtagonistCreatorPanel({
                       </div>
                     </div>
                   `).join('')}
-                </div>
+                  </div>
+                </details>` : ''}
               </div>
-            </div>
-            <div class="igs-pc-foot">
-              <span class="igs-pc-status" data-pc-status>${escapeHtml(statusMessage)}</span>
-              <div style="display:flex;gap:10px;">
-                <button type="button" class="igs-pc-btn" data-pc-action="close" ${submitting ? 'disabled' : ''}>返回</button>
-                <button type="button" class="igs-pc-btn" data-primary="1" data-pc-action="confirm" ${submitting ? 'disabled' : ''}>${submitting ? '启程中…' : '确认进入'}</button>
+              </div>
+
+              <div class="igs-pc-form-col">
+                <div class="igs-pc-section">
+                  <input type="text" aria-label="姓名" class="igs-pc-input" data-pc-input="name" maxlength="24" value="${escapeHtml(form.name)}" placeholder="代号或姓名" />
+                  <div class="igs-pc-sec-title">出身职业</div>
+                  <div class="igs-pc-occ-grid">
+                    ${OCCUPATIONS.map((occ) => `
+                      <button type="button" class="igs-pc-occ-card" data-pc-action="pick-occ" data-occ="${escapeHtml(occ.id)}" data-active="${form.occupation === occ.id ? '1' : '0'}" title="${escapeHtml(occ.desc)}">
+                        <span class="igs-pc-occ-name">${escapeHtml(occ.label)}</span>
+                        <span class="igs-pc-occ-perk">${escapeHtml(occ.perk)}</span>
+                      </button>
+                    `).join('')}
+                  </div>
+
+                  <textarea class="igs-pc-input" data-pc-input="bio" aria-label="简述" rows="2" maxlength="120" placeholder="背景或性格">${escapeHtml(form.bio)}</textarea>
+                  <div class="igs-pc-auto-profile" data-protagonist-auto-profile="1" data-occ="${escapeHtml(autoProfile.occupation)}">
+                    <div class="igs-pc-ap-head">
+                      <span>职业档案 · ${escapeHtml(autoProfile.occupation)}</span>
+                      <span class="igs-pc-ap-traits">
+                        ${(autoProfile.traits || []).map((t) => `<span class="igs-pc-ap-trait" data-pc-trait="${escapeHtml(t)}">${escapeHtml(t)}</span>`).join('')}
+                      </span>
+                    </div>
+                    <div class="igs-pc-ap-abilities">
+                    <div class="igs-pc-sec-title">六维能力</div>
+                    ${renderAbilityRadar(autoProfile.abilities)}
+                    </div>
+                    <div class="igs-pc-ap-specs">
+                    <div class="igs-pc-sec-title">核心专精</div>
+                    ${(autoProfile.specialties || []).map((sp) => `
+                      <span class="igs-pc-ap-spec-badge" data-specialty-id="${escapeHtml(sp.id)}">
+                        ${escapeHtml(sp.name)}${sp.bonusLabel ? ` · ${escapeHtml(sp.bonusLabel)}` : ''}
+                        <small>${escapeHtml(sp.desc || '')}</small>
+                      </span>
+                    `).join('')}
+                    <div class="igs-pc-ap-skills">
+                      <span>自带技能：</span>
+                      ${(autoProfile.skills || []).map((sk) => `<span class="igs-pc-ap-skill">${escapeHtml(sk)}</span>`).join('')}
+                    </div>
+                  </div>
+                </div>
+                  <div class="igs-pc-deck-preview" data-pc-starter-deck>
+                    <div class="igs-pc-deck-head">
+                      <span>初始卡组 · ${escapeHtml(starterDeckPreview.archetypeLabel)} (${starterDeckPreview.deckSize})</span>
+                      <span>基础生命 ${starterDeckPreview.hp}</span>
+                    </div>
+                    <div class="igs-pc-deck-meta">
+                      被动：<strong>${escapeHtml(starterDeckPreview.classPassiveName)}</strong> ｜ 技能：<strong>${escapeHtml(starterDeckPreview.heroSkillName)}</strong>${heroSkillSummary ? `（${escapeHtml(heroSkillSummary)}）` : ''}
+                    </div>
+                    <div class="igs-pc-deck-cards">
+                      ${starterDeckPreview.cards.map((c) => `
+                        <span class="igs-pc-deck-card" data-type="${escapeHtml(c.type)}" title="${escapeHtml(describeEffects(c.effects || []))}">
+                          <span class="igs-pc-deck-cost">${escapeHtml(c.cost)}费</span>
+                          <span>${escapeHtml(c.name)}</span>
+                          <span class="igs-pc-deck-qty">×${c.copies}</span>
+                        </span>
+                      `).join('')}
+                    </div>
+                  </div>
+                </div>
+              <div class="igs-pc-foot">
+                <span class="igs-pc-status" data-pc-status>${escapeHtml(statusMessage || `${scenNames[form.scenario] || form.scenario} · ${diffNames[form.difficulty] || form.difficulty}`)}</span>
+                <button type="button" class="igs-pc-btn" data-primary="1" data-pc-action="confirm" ${submitting ? 'disabled' : ''}>${submitting ? '启程中…' : '确认建档 · 进入灰烬纪元'}</button>
               </div>
             </div>
           </div>
+        </div>
         `;
+        if (openGroup) {
+            const group = el.querySelector(`#${openGroup}`);
+            if (group) {
+                group.open = true;
+                group.querySelector('.igs-pc-section').scrollTop = scrollTop;
+            }
+        }
     }
 
     function handlePointerMove(ev) {
