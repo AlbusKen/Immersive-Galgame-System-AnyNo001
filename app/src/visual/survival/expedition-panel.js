@@ -27,6 +27,12 @@ export const EXPEDITION_PLAN_CSS = `
   min-height: 580px; overflow: hidden; background: #090c10; color: var(--paper);
   font: 13px/1.45 ${IGS_UI_FONT_SANS}; font-variant-numeric: tabular-nums;
 }
+.igs-exp-plan ::-webkit-scrollbar { width: 4px; height: 4px; }
+.igs-exp-plan ::-webkit-scrollbar-track { background: transparent; }
+.igs-exp-plan ::-webkit-scrollbar-thumb { background: rgba(180,200,220,.18); }
+@supports not selector(::-webkit-scrollbar) {
+  .igs-exp-plan * { scrollbar-width: thin; scrollbar-color: rgba(180,200,220,.2) transparent; }
+}
 .igs-exp-plan button, .igs-exp-plan summary {
   margin: 0; border: 0; background: none; box-shadow: none; color: inherit;
   font: inherit; padding: 0; cursor: pointer; text-shadow: 0 2px 12px #000; letter-spacing: .1em;
@@ -42,7 +48,7 @@ export const EXPEDITION_PLAN_CSS = `
   content: ''; background: linear-gradient(180deg,#070a0e9e,#090c1024 30%,#090c1085 72%,#090c10),
     linear-gradient(90deg,#080b0fd6,#080b0f6b 38%,#080b0f29 64%,#080b0fdb);
 }
-.igs-exp-story, .igs-exp-sites { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; scrollbar-width: thin; }
+.igs-exp-story, .igs-exp-sites { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; }
 .igs-exp-story { left: var(--gutter); width: min(54%,720px); color: #9ea8b2; }
 .igs-exp-kicker { color: #8c9eb0; font-size: 11.5px; letter-spacing: .32em; }
 .igs-exp-story .igs-exp-headline { color: var(--paper); font: 500 clamp(30px,min(4vw,6.7vh),54px)/1.1 var(--song); letter-spacing: .09em; margin: 14px 0 16px; text-shadow: 0 4px 26px #000; }
@@ -51,9 +57,9 @@ export const EXPEDITION_PLAN_CSS = `
 .igs-exp-story strong { color: #e2dcd0; font-weight: 500; letter-spacing: .08em; }
 .igs-exp-story .igs-exp-features { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; font-size: 12px; }
 .igs-exp-sites { right: var(--gutter); width: 32%; text-align: right; }
-.igs-exp-sites .igs-exp-site { display: block; margin: clamp(10px,2.2vh,20px) 0 0 auto; position: relative; padding-right: 16px; text-align: right; font-size: 16.5px; color: #e8e2d678; }
-.igs-exp-site small { display: block; font-size: 11.5px; font-weight: 400; letter-spacing: 1px; color: #b2bac476; }
-.igs-exp-sites .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-size: 21px; font-weight: 600; }
+.igs-exp-sites .igs-exp-site { display: block; margin: clamp(7px,1.4vh,14px) 0 0 auto; position: relative; padding-right: 16px; text-align: right; font-size: 16px; line-height: 1.28; color: #e8e2d690; }
+.igs-exp-site small { display: block; font-size: 11.5px; font-weight: 400; letter-spacing: 1px; color: #b2bac498; }
+.igs-exp-sites .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-size: 20px; font-weight: 600; }
 .igs-exp-site[aria-pressed="true"] small { color: #9eacba; }
 .igs-exp-plan :is(.igs-exp-story,[aria-pressed="true"]) .igs-exp-risk, .igs-exp-plan [data-danger="1"], .igs-exp-injury { color: var(--rust); }
 .igs-exp-site[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; top: 4px; bottom: 4px; width: 2px; background: linear-gradient(#e0a860d9,#ece6daad); box-shadow: 0 0 10px #e0a86047; }
@@ -61,20 +67,25 @@ export const EXPEDITION_PLAN_CSS = `
 .igs-exp-formation { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .igs-exp-formation .igs-exp-kicker { margin-top: -18px; }
 .igs-exp-formation .igs-exp-kicker span { margin-left: 16px; color: #e2dcd0; font-size: 13px; letter-spacing: .1em; }
-.igs-exp-people { flex: 1; display: flex; align-items: stretch; overflow: auto; gap: min(2.5vw,36px); scrollbar-width: thin; }
-.igs-exp-people .igs-exp-member { flex: 0 0 clamp(145px,14.2vw,204px); display: flex; flex-direction: column; text-align: left; justify-content: flex-end; padding: 0 8px 3px; position: relative; }
+.igs-exp-people { flex: 1; display: flex; align-items: stretch; overflow: auto; gap: min(2.5vw,36px); }
+.igs-exp-people .igs-exp-member {
+  flex: 0 0 clamp(150px, 14vw, 200px); width: clamp(150px, 14vw, 200px); max-width: 204px; min-width: 0; overflow: hidden;
+  display: flex; flex-direction: column; text-align: left; justify-content: flex-end; padding: 0 8px 3px; position: relative;
+}
+.igs-exp-member span { min-width: 0; max-width: 100%; }
 .igs-exp-member[data-selected="0"] { opacity: .44; filter: saturate(.32); }
 .igs-exp-member:not(:disabled):hover { opacity: 1; }
 .igs-exp-member .igs-exp-figure { position: relative; flex: 1; width: 100%; min-height: 75px; max-height: 235px; background: radial-gradient(ellipse 68% 64% at 50% 62%,#84adc51c,transparent 82%); }
 .igs-exp-member .igs-exp-figure img { position: absolute; width: 100%; height: 100%; object-fit: contain; object-position: center bottom; filter: saturate(.46) contrast(1.08) brightness(.95); mask-image: linear-gradient(#000 70%,transparent); }
 .igs-exp-figure small { position: relative; font-size: 10.5px; letter-spacing: 2px; }
 .igs-exp-person { display: flex; align-items: baseline; justify-content: space-between; width: 100%; margin-top: -12px; position: relative; font: 500 20px/1.35 var(--song); }
-.igs-exp-injury { font: 600 11.5px ${IGS_UI_FONT_SANS}; }
-.igs-exp-role, .igs-exp-skill { font-size: 12px; color: #8693a0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.igs-exp-injury { flex: none; font: 600 11.5px ${IGS_UI_FONT_SANS}; }
+.igs-exp-name, .igs-exp-role, .igs-exp-skill { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.igs-exp-role, .igs-exp-skill { font-size: 12px; color: #8693a0; }
 .igs-exp-skill { color: #84adc5; margin-top: 6px; letter-spacing: .05em; }
 .igs-exp-stamina { display: flex; width: 100%; gap: 8px; align-items: center; font: 10.5px Bahnschrift,sans-serif; color: #7f8d9c; margin-top: 10px; }
 .igs-exp-stamina i { flex: 1; height: 2px; background: linear-gradient(90deg,var(--fill) var(--pct),#ece6da1c var(--pct)); }
-.igs-exp-command { min-height: 0; align-self: end; max-height: 100%; overflow: auto; padding-bottom: 16px; color: #96a2ae; scrollbar-width: thin; }
+.igs-exp-command { min-height: 0; align-self: end; max-height: 100%; overflow: auto; padding-bottom: 16px; color: #96a2ae; }
 .igs-exp-summary { display: grid; gap: 10px; padding-bottom: 18px; border-bottom: 1px solid #ece6da17; font-size: 12.5px; letter-spacing: .09em; }
 .igs-exp-summary > div, .igs-exp-launch { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .igs-exp-summary strong { color: #e2dcd0; font-weight: 500; font-size: 14px; }
@@ -175,8 +186,8 @@ function renderMember(member, selected, away, portrait, action) {
       <span class="igs-exp-figure">${portrait ? `<img src="${escapeHtml(portrait)}" alt="" draggable="false">` : ''}
         <small>${away ? '探险中' : (selected ? '出征' : '留守')}</small>
       </span>
-      <span class="igs-exp-person">${escapeHtml(member.name)}<span class="igs-exp-injury">${injury.label}</span></span>
-      <span class="igs-exp-role">${member.id === 'lead' ? '队长 · ' : ''}${escapeHtml(role)}</span>
+      <span class="igs-exp-person"><span class="igs-exp-name" title="${escapeHtml(member.name)}">${escapeHtml(member.name)}</span><span class="igs-exp-injury">${injury.label}</span></span>
+      <span class="igs-exp-role" title="${escapeHtml(role)}">${member.id === 'lead' ? '队长 · ' : ''}${escapeHtml(role)}</span>
       <span class="igs-exp-skill" title="${escapeHtml(skills)}">${escapeHtml(skills || vitals.label)}</span>
       <span class="igs-exp-stamina" title="体力 ${vitals.stamina} · 精力 ${vitals.energy}"><i style="--pct:${vitals.stamina}%;--fill:${injury.pct || vitals.stamina < 40 ? '#c8504d' : '#e2dcd0'}"></i>${vitals.stamina}</span>
     </button>`;

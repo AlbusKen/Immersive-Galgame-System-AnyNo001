@@ -100,9 +100,19 @@ test('camp panorama keeps five supplies, folds the depot, and limits the roster 
         await panel.open();
         const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
         const get = (selector) => root.querySelector(selector);
+        const style = (selector) => dom.window.getComputedStyle(get(selector));
         const ledger = () => [...root.querySelectorAll('.igs-ledger [data-camp-res]')].map((item) => item.dataset.campRes);
         const expected = ['food', 'water', 'wood', 'scrap', 'meds'];
         assert.deepEqual(ledger(), expected);
+        for (const id of ['wood', 'scrap', 'meds']) {
+            const chip = get(`.igs-ledger [data-camp-res="${id}"]`);
+            assert.ok(chip.querySelector('.igs-chip-val'));
+            assert.equal(chip.querySelector('.igs-chip-delta'), null, `${id} should omit the zero daily delta`);
+        }
+        const foodDelta = get('.igs-ledger [data-camp-res="food"] .igs-chip-delta');
+        assert.equal(foodDelta.dataset.sign, 'neg');
+        assert.match(foodDelta.textContent, /^-\d/);
+        assert.equal(style('.igs-command-time').whiteSpace, 'nowrap');
         assert.equal(get('.igs-camp-side-pane').dataset.open, '0');
         const depot = '[data-camp-action="toggle-t2-resources"]';
         assert.equal(get(depot).textContent, '仓库');
@@ -138,14 +148,31 @@ test('camp panorama keeps five supplies, folds the depot, and limits the roster 
         get('[data-camp-action="switch-zone"][data-zone-id="kiln_yard"]').click();
         get('.igs-camp-orders [data-camp-action="build-on-map"]').click();
         assert.equal(get('.igs-camp-body').dataset.building, '1');
+        assert.equal(style('.igs-camp-map-pane').right, '0px');
+        assert.equal(style('.igs-camp-side-pane').bottom, '0px');
+        assert.equal(style('.igs-command-desk').display, 'none');
+        assert.equal(style('.igs-zone-portal-sign').fontSize, '11.5px');
         get('.igs-camp-plot[data-camp-select-lot="lot-1c"]').click();
         assert.ok(get('[data-camp-action="build-start"][data-lot-id="lot-1c"]'));
         get('[data-camp-action="close-drawer"]').click();
         assert.equal(get('.igs-camp-side-pane').dataset.open, '0');
         assert.equal(get('.igs-camp-body').dataset.building, '0');
+        assert.equal(style('.igs-command-desk').display, 'flex');
 
         get('.igs-camp-orders [data-tab="expedition"]').click();
         assert.ok(get('.igs-exp-plan .igs-exp-landscape img:not([hidden])'));
+        assert.equal(root.querySelectorAll('.igs-exp-people .igs-exp-member').length, 4);
+        for (const filter of ['.igs-exp-ring-tabs', '.igs-exp-ring-tab[data-active="1"]', '.igs-exp-fog-badge']) {
+            assert.equal(style(filter).backgroundImage, 'none');
+            assert.equal(style(filter).backgroundColor, 'rgba(0, 0, 0, 0)');
+        }
+        assert.equal(style('.igs-exp-ring-tab[data-active="1"]').fontWeight, '600');
+        assert.equal(style('.igs-exp-member').minWidth, '0px');
+        assert.equal(style('.igs-exp-member').maxWidth, '204px');
+        assert.equal(style('.igs-exp-member').overflow, 'hidden');
+        for (const field of ['.igs-exp-name', '.igs-exp-role', '.igs-exp-skill']) {
+            assert.equal(style(field).textOverflow, 'ellipsis');
+        }
         assert.equal(get('[data-camp-action="exp-depart-squad"]').textContent, '率队出发');
         get('.igs-exp-site[aria-pressed="false"]').click();
         assert.equal(get('[data-camp-action="exp-depart-squad"]').dataset.destId, get('.igs-exp-site[aria-pressed="true"]').dataset.destCard);

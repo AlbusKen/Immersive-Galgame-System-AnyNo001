@@ -1356,7 +1356,7 @@ export function renderRingMapHtml({
               <span class="igs-threat-intel-pill">${threatHud.intelLevel}/${threatHud.maxIntel}</span>
             </div>
             <div class="igs-threat-strip-sub">
-              <span class="igs-threat-omen">${escapeHtml(threatHud.displaySubtitle)}</span>
+              <span class="igs-threat-omen" title="${escapeHtml(threatHud.displaySubtitle)}">${escapeHtml(threatHud.displaySubtitle)}</span>
               <button type="button" class="igs-threat-action-btn" data-camp-action="open-desk-threat">${escapeHtml(threatStripBtnLabel)}</button>
             </div>
           </div>

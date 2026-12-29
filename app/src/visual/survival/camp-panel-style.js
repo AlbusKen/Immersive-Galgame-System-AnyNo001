@@ -125,10 +125,12 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} :is(button, input, select, textarea), #${CAMP_LAUNCHER_ID} { border: 0; outline: none; }
 #${CAMP_PANEL_ROOT_ID} :is(button, input, select, textarea, [tabindex]):focus-visible, #${CAMP_LAUNCHER_ID}:focus-visible { outline: none; box-shadow: 0 0 12px rgba(206, 224, 248, 0.72); }
-#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar { width: 5px; height: 5px; }
-#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-track { background: rgba(7, 11, 16, 0.5); }
-#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-thumb { background: rgba(225, 232, 241, 0.22); }
-#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-thumb:hover { background: ${COPPER}; }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar { width: 4px; height: 4px; }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-track { background: transparent; }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-thumb { background: rgba(180,200,220,.18); }
+@supports not selector(::-webkit-scrollbar) {
+  #${CAMP_PANEL_ROOT_ID} * { scrollbar-width: thin; scrollbar-color: rgba(180,200,220,.2) transparent; }
+}
 
 #${CAMP_PANEL_ROOT_ID} .igs-camp-art-img {
   display: block;
@@ -1293,11 +1295,8 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="gap"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="none"] { background: rgba(150, 52, 62, 0.42); color: #ffd3d6; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-text { min-width: 0; }
-/* R29：宽屏桌面端（>=1100px）抽屉滑出时地图视口让出抽屉宽度；中等视口（821–1099px，如 927px）与窄屏保持右侧浮层，避免把沙盘地图挤出视口 */
-@media (min-width: 1100px) {
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane { transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-pane { right: calc(min(360px, 100% - 20px) + 10px); }
-}
+/* 抽屉覆盖在舞台上，开合不改变 16:9 地图与地块坐标。 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-pane { right: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
   max-width: 100%; white-space: normal; text-align: left; line-height: 1.35; overflow-wrap: anywhere;
@@ -4324,7 +4323,7 @@ export const CAMP_PANEL_CSS = `
   width: 100%;
   max-width: 100%;
 }
-/* 基于 .igs-camp-map-pane 实际宽度的容器查询（中宽屏展开右侧抽屉收窄至 ~557px 时自动紧致不挤压，极窄屏纵向顺排零重叠） */
+/* 基于 .igs-camp-map-pane 实际宽度的容器查询，窄屏纵向顺排。 */
 @container (max-width: 680px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-row {
     top: 10px;
@@ -6059,45 +6058,17 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   transition: opacity 220ms ease-in;
 }
 
-/* ====== 探索三环分栏、特质徽章、探索度条与「勘探新区域」磨砂迷雾卡 ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 4px;
-  border-radius: 999px;
-  background: rgba(12, 16, 22, 0.68);
-  border: 1px solid rgba(232, 214, 184, 0.10);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+/* ====== 探索三环分栏、特质徽章、探索度条与「勘探新区域」信号区 ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tabs {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; margin-top: 14px;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs button,
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tab {
-  border: 1px solid rgba(236, 240, 246, 0.14);
-  outline: none;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: transparent;
-  color: ${BONE_SUB};
-  font-family: ${FONT_SANS};
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tab {
+  background: none; border: none; box-shadow: none; padding: 3px 0; white-space: nowrap;
+  font: 11.5px/1.35 ${FONT_SANS}; color: var(--mist); letter-spacing: .04em;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs button:hover,
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tab:hover {
-  background: rgba(232, 214, 184, 0.08);
-  color: ${BONE};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs button[data-active="1"],
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tab[data-active="1"] {
-  border-color: rgba(192, 214, 242, 0.48);
-  background: linear-gradient(165deg, rgba(122, 174, 224, 0.30) 0%, rgba(64, 100, 144, 0.36) 100%);
-  color: #f4f8ff;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.32);
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tab[data-active="1"] {
+  color: var(--paper); font-weight: 600; text-decoration: underline;
+  text-decoration-color: #ece6da80; text-decoration-thickness: 1px; text-underline-offset: 4px;
 }
 
 #${CAMP_PANEL_ROOT_ID} .igs-exp-trait-chip {
@@ -6156,93 +6127,14 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   transition: width 0.28s ease;
 }
 
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  text-align: center;
-  gap: 12px;
-  padding: 22px 18px;
-  min-height: 176px;
-  border-radius: 8px;
-  background:
-    radial-gradient(ellipse 72% 64% at 50% 42%, rgba(122, 174, 224, 0.16), transparent 72%),
-    linear-gradient(155deg, rgba(24, 31, 42, 0.72) 0%, rgba(11, 15, 22, 0.84) 100%);
-  backdrop-filter: blur(14px) saturate(112%);
-  -webkit-backdrop-filter: blur(14px) saturate(112%);
-  border: 1px dashed rgba(208, 224, 244, 0.24);
-  box-shadow:
-    0 14px 34px rgba(0, 0, 0, 0.44);
-  color: ${BONE};
-  overflow: hidden;
-  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card,
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-title-wrap {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 4px 12px;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: repeating-linear-gradient(
-    -35deg,
-    rgba(220, 232, 248, 0.025) 0 10px,
-    transparent 10px 22px
-  );
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-card:hover {
-  border-color: rgba(168, 206, 242, 0.48);
-  transform: translateY(-1px);
-  box-shadow:
-    0 18px 38px rgba(0, 0, 0, 0.52),
-    0 0 22px rgba(122, 174, 224, 0.16);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-beacon {
-  position: relative;
-  z-index: 1;
-  width: 44px;
-  height: 44px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  background: radial-gradient(circle, rgba(138, 186, 240, 0.24) 0%, rgba(28, 42, 60, 0.56) 72%);
-  border: 1px solid rgba(168, 206, 242, 0.42);
-  box-shadow: 0 0 0 6px rgba(122, 174, 224, 0.08), 0 0 18px rgba(122, 174, 224, 0.24);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-title-wrap {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-title {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: ${BONE};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-badge {
-  margin: 0;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-actions {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  margin-top: 2px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-cta {
-  min-width: 128px;
-  padding: 0 16px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  box-shadow: 0 6px 18px rgba(94, 148, 204, 0.32);
-}
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card { margin-top: 12px; color: var(--mist); }
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-title { font-size: 12px; font-weight: 500; letter-spacing: .06em; }
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-badge { font-size: 11px; }
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-cta { font: 500 13px/1.5 var(--song); color: var(--paper); }
 
 /* ====== 二次元手游式聚光灯新手引导 ====== */
 @keyframes igsGuideSpotlightPulse {
@@ -6534,14 +6426,9 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-exp-plan { flex: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-landscape img[hidden] { display: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-landscape img:not([hidden]) { display: block; position: static; width: 100%; height: 100%; object-fit: cover; filter: saturate(.20) contrast(1.16) brightness(.76); }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tabs { margin-top: 16px; justify-content: end; }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card { justify-content: end; min-height: 0; gap: 10px; margin-top: 12px; }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card::before { content: none; }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan :is(.igs-exp-fog-card,.igs-exp-ring-tabs,.igs-exp-ring-tab,.igs-camp-report-card,.igs-exp-quick-result,.igs-exp-quick-completed) {
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan :is(.igs-camp-report-card,.igs-exp-quick-result,.igs-exp-quick-completed) {
   background: none; box-shadow: none; border: none; backdrop-filter: none; padding: 4px 0;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tabs .igs-exp-ring-tab { font: 11px ${FONT_SANS}; color: var(--mist); }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tabs .igs-exp-ring-tab[data-active="1"] { color: var(--paper); }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-progress-bar { width: 100px; height: 2px; }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-trait-chip { font: inherit; color: var(--ice); background: none; border: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-body .igs-camp-map-pane::after {
@@ -6576,7 +6463,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-label { color: #c0cad28f; font: 11px ${FONT_SANS}; letter-spacing: .14em; }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-val { font: 500 18px Bahnschrift,sans-serif; color: var(--paper); font-variant-numeric: tabular-nums; }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-delta { color: var(--ice); font: 11px Bahnschrift,sans-serif; }
-#${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-delta[data-sign="zero"] { color: var(--mist); }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item[data-critical="1"] .igs-chip-val,
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-delta[data-sign="neg"] { color: var(--rust); }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-sep { width: 1px; height: 18px; background: linear-gradient(transparent,#e0a86085,transparent); }
@@ -6604,7 +6490,12 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-command-desk {
   position: absolute; z-index: 6; right: clamp(16px,2.64vw,38px); bottom: 26px; display: flex; flex-direction: column; align-items: end; gap: 0; text-shadow: 0 2px 16px #000;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-command-time { font: 500 24px/1 Bahnschrift,sans-serif; letter-spacing: .08em; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell:has(.igs-camp-body[data-drawer-open="1"]) .igs-command-desk { display: none; }
+/* 当居中指令栏与 360px 抽屉无法并排时，避免指令浮在抽屉内容上。 */
+@media (max-width: 1260px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell:has(.igs-camp-body[data-drawer-open="1"]) .igs-camp-orders { display: none; }
+}
+#${CAMP_PANEL_ROOT_ID} .igs-command-time { white-space: nowrap; text-align: right; font: 500 24px/1 Bahnschrift,sans-serif; letter-spacing: .08em; }
 #${CAMP_PANEL_ROOT_ID} .igs-command-time span { font: 500 23px/1 var(--song); letter-spacing: .16em; margin-right: -.16em; }
 #${CAMP_PANEL_ROOT_ID} .igs-phase-track { width: 172px; margin-top: 9px; display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; font: 9.5px ${FONT_SANS}; text-align: center; color: #d2d8de66; }
 #${CAMP_PANEL_ROOT_ID} .igs-phase-track span::before { content: ''; display: block; height: 1.5px; margin-bottom: 4px; background: #ece6da24; }
@@ -6623,7 +6514,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   color: #cad2daaa; text-shadow: 0 1px 10px #000; font-size: 11px; letter-spacing: .12em;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-roster > div { display: flex; justify-content: space-between; padding-bottom: 9px; border-bottom: 1px solid #ece6da24; margin-bottom: 14px; }
-#${CAMP_PANEL_ROOT_ID} .igs-zone-roster section { display: flex; flex-direction: column; gap: 15px; overflow: auto; scrollbar-width: thin; }
+#${CAMP_PANEL_ROOT_ID} .igs-zone-roster section { display: flex; flex-direction: column; gap: 15px; overflow: auto; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-zone-roster .igs-zone-person { display: flex; gap: 13px; align-items: center; text-align: left; }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-avatar { width: 44px; height: 44px; flex: none; border-radius: 50%; overflow: hidden; display: grid; place-items: center; background: radial-gradient(#242e3adb,#0a0e14f5); }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-avatar img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; }
@@ -6635,7 +6526,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-map-hud-top { position: absolute; left: 50%; transform: translateX(-50%); max-width: 55%; align-items: center; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-iso-exp-hud { max-width: min(30%,330px); max-height: 30%; overflow: auto; pointer-events: auto; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-objectives {
-  position: absolute; left: 0; bottom: 0; width: min(300px,26%); max-height: min(30vh,240px); overflow: auto; scrollbar-width: thin;
+  position: absolute; left: 0; bottom: 0; width: min(300px,26%); max-height: min(30vh,240px); overflow: auto;
   display: grid; gap: 14px; pointer-events: auto; text-shadow: 0 1px 10px #000;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-objectives :is(.igs-phase-goal,.igs-threat-strip,.igs-quest-case-strip,.igs-camp-quest-strip) {
@@ -6646,7 +6537,8 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-phase-goal small { display: block; margin-top: 4px; font: 11.5px/1.45 ${FONT_SANS}; color: #cad2daad; letter-spacing: .05em; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-objectives :is(.igs-threat-strip,.igs-quest-case-strip,.igs-camp-quest-strip)::before { content: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-objectives .igs-threat-strip :is(.igs-threat-badge,.igs-threat-intel-pill) { padding: 0; background: none; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-objectives .igs-threat-action-btn { color: var(--ice); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-objectives .igs-threat-strip-sub { gap: 18px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-objectives .igs-threat-action-btn { color: var(--ice); font: 12px/1.5 var(--song); white-space: nowrap; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top .igs-zone-switcher { gap: 12px; color: #bec9d4; font: 12px var(--song); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-zone-switcher .igs-zone-tab-pill[data-active="1"] { color: var(--paper); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-plot {
@@ -6665,12 +6557,15 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   opacity: 1; bottom: 90%; min-width: max-content; max-width: none; padding: 3px 18px 4px; gap: 6px; flex-flow: row wrap;
   background: linear-gradient(90deg,transparent,#070a0fc7 20%,#070a0fc7 80%,transparent); transform: translateX(-50%); box-shadow: none; backdrop-filter: none; border: none;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-camp-lot-node[data-ring="0"] .igs-painterly-plate { bottom: -6%; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-ring-stage[data-view-mode="oil"] .igs-zone-portal-sign {
+  font-family: var(--song); font-size: 11.5px; line-height: 1.5; color: #ced7dfaa; padding: 3px 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-camp-lot-node[data-ring="0"] .igs-painterly-plate { bottom: calc(-6% - 36px); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate .igs-lot-name { font: 500 12px var(--song); letter-spacing: .14em; color: #f2ede4ef; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate .igs-lot-meta { font: 10.5px Bahnschrift,sans-serif; color: var(--ice); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate::after { content: ''; position: absolute; bottom: 0; left: 14%; width: 72%; height: 1px; background: linear-gradient(90deg,transparent,#ece6da47,transparent); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-body .igs-camp-side-pane {
-  top: calc(var(--ledger-height) + 8px); right: 0; bottom: 168px; border: none; border-radius: 0; box-shadow: none;
+  top: var(--ledger-height); right: 0; bottom: 0; border: none; border-radius: 0; box-shadow: none;
   background: linear-gradient(90deg,#080d1488,#0a0f16dc 16%,#090e15ed); backdrop-filter: blur(20px) saturate(.5);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane[data-open="0"] { visibility: hidden; }
@@ -6700,8 +6595,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-objectives { width: 26%; }
   #${CAMP_PANEL_ROOT_ID} .igs-zone-roster { width: 23%; font-size: 10px; letter-spacing: 0; }
   #${CAMP_PANEL_ROOT_ID} .igs-zone-avatar { width: 34px; height: 34px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-body .igs-camp-side-pane { bottom: 80px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell:has(.igs-camp-body[data-drawer-open="1"]) .igs-command-desk { display: none; }
 }
 @media (max-width: 860px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] { --ledger-height: 72px; }
@@ -6721,6 +6614,5 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-map-hud-top { max-width: 100%; }
   #${CAMP_PANEL_ROOT_ID} .igs-core-stock { max-width: 100%; overflow-x: auto; }
   #${CAMP_PANEL_ROOT_ID} .igs-next-crisis { max-width: 43vw; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body[data-drawer-open="1"] .igs-camp-map-pane { right: 0; }
 }
 `.trim();
