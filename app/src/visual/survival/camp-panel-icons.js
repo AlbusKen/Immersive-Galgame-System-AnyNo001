@@ -127,6 +127,14 @@ const CAMP_ART_FILES = Object.freeze({
     medicine: new URL('../../../assets/survival-camp/res-medicine.webp', import.meta.url).href,
     power: new URL('../../../assets/survival-camp/res-power.webp', import.meta.url).href,
 
+    // 随身背包道具，与营地大宗资源图标分开查询
+    bagRation: new URL('../../../assets/survival-camp/bag-ration.webp', import.meta.url).href,
+    bagBandage: new URL('../../../assets/survival-camp/bag-bandage.webp', import.meta.url).href,
+    bagAntibiotic: new URL('../../../assets/survival-camp/bag-antibiotic.webp', import.meta.url).href,
+    bagFlashbang: new URL('../../../assets/survival-camp/bag-flashbang.webp', import.meta.url).href,
+    bagStim: new URL('../../../assets/survival-camp/bag-stim.webp', import.meta.url).href,
+    bagPurifier: new URL('../../../assets/survival-camp/bag-purifier.webp', import.meta.url).href,
+
     // HUD 指标与地块状态
     morale: new URL('../../../assets/survival-camp/ui-morale.webp', import.meta.url).href,
     shield: new URL('../../../assets/survival-camp/ui-defense.webp', import.meta.url).href,
@@ -480,6 +488,17 @@ export function getResourceArtUrl(iconOrId) {
     if (key.includes('med') || key.includes('drug') || key.includes('herb') || key.includes('chem')) return CAMP_ART_FILES.medicine;
     if (key.includes('power') || key.includes('elec') || key.includes('energy') || key.includes('fuel') || key.includes('battery') || key.includes('core_cell')) return CAMP_ART_FILES.power;
     return CAMP_ART_FILES.scrap;
+}
+
+export function getBagItemArtUrl(itemIdOrName) {
+    const key = String(itemIdOrName ?? '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase();
+    if (/压缩口粮|干粮|\b(?:rations?|dry food)\b/.test(key)) return CAMP_ART_FILES.bagRation;
+    if (/绷带|纱布|\b(?:bandages?|gauze)\b/.test(key)) return CAMP_ART_FILES.bagBandage;
+    if (/抗生素|药瓶|\b(?:antibiotics?|medicine bottle)\b/.test(key)) return CAMP_ART_FILES.bagAntibiotic;
+    if (/闪光弹|震撼弹|手雷|破片雷|\b(?:flash ?bang|grenade|stun bomb)\b/.test(key)) return CAMP_ART_FILES.bagFlashbang;
+    if (/止痛针|肾上腺素|急救针|\b(?:stim|adren|adrenaline|med ?shot|painkiller)\b/.test(key)) return CAMP_ART_FILES.bagStim;
+    if (/净水片|净水胶囊|\b(?:purifier|water purification|water tablets?)\b/.test(key)) return CAMP_ART_FILES.bagPurifier;
+    return '';
 }
 
 export function getUiArtUrl(kind) {
