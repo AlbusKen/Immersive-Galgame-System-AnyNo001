@@ -606,7 +606,7 @@ export const WASTELAND_VISITOR_POOL = Object.freeze([
         appearance: '三十九岁沉默中年男子，黑灰寸头，深色绝缘夹克与耐磨手套，眉心常锁',
         bio: '前变电站检修班长，对蓄电池、电台和电网维护手到擒来。',
         abilities: { str: 11, dex: 11, con: 13, int: 15, wis: 12, cha: 8 },
-        picks: { base: 'masc_older', outfit: 'engineer', hair: 'short', gear: 'none' },
+        picks: { base: 'masc_older', outfit: 'engineer', hair: 'short' },
         palette: { hair: '#2f3237' },
         body: { height: 'tall', build: 'average' },
     },
@@ -630,7 +630,7 @@ export const WASTELAND_VISITOR_POOL = Object.freeze([
         appearance: '四十五岁魁梧汉子，灰黑短茬发，旧军用防刺背心配帆布肩带，左颊一道浅疤',
         bio: '曾在旧防线驻守的铁血老兵，守夜从不打盹，正面接敌极其可靠。',
         abilities: { str: 14, dex: 11, con: 15, int: 9, wis: 12, cha: 9 },
-        picks: { base: 'masc_older', outfit: 'guard', hair: 'short', gear: 'none' },
+        picks: { base: 'masc_older', outfit: 'guard_uniform', hair: 'short' },
         palette: { hair: '#55585e' },
         body: { height: 'tall', build: 'stocky' },
     },
@@ -642,7 +642,7 @@ export const WASTELAND_VISITOR_POOL = Object.freeze([
         appearance: '二十三岁温和女孩，栗色麻花辫，卡其帆布围裙与草帽挂在背上，指尖沾着泥土',
         bio: '带着一袋耐旱菜种与土壤改良笔记的农学院毕业生，能让温室和菜圃翻倍增产。',
         abilities: { str: 9, dex: 11, con: 11, int: 13, wis: 14, cha: 13 },
-        picks: { base: 'fem_young', outfit: 'farmer', hair: 'braid', gear: 'none' },
+        picks: { base: 'fem_young', outfit: 'work_overalls', hair: 'twin_braid' },
         palette: { hair: '#6b4730' },
         body: { height: 'average', build: 'average', bust: 'medium' },
     },
@@ -674,6 +674,7 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
     const rolled = rollRecipe(kit, {
         seed: `${seed}|${picked.id}`,
+        gender: picked.gender,
         appearanceText: picked.appearance || '',
         overrides: picked.picks || {},
         paletteOverrides: picked.palette || {},
@@ -681,7 +682,7 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     });
     const recipe = rolled?.recipe || {
         kitId,
-        kitVersion: kitId === 'wasteland-v1' ? '4.0.0' : '2.0.0',
+        kitVersion: kit.kitVersion,
         seed: `${seed}|${picked.id}`,
         picks: picked.picks,
         palette: picked.palette,
@@ -693,6 +694,7 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
         op: 'survivor-meet',
         survivorId: picked.id,
         name: picked.name,
+        gender: picked.gender,
         recipe,
     }, { turnId: 'visitor-spawn', ordinal: 0 });
     if (!res.ok || !res.survivor) return null;
@@ -784,6 +786,7 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
         const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
         const recipe = rollRecipe(kit, {
             seed: `${seedStr}|${survivorId}`,
+            gender,
             appearanceText: gender === 'masc' ? '废土男性幸存者' : '废土女性幸存者',
         }).recipe;
         return {
@@ -1296,6 +1299,7 @@ export function applyExpeditionChoice(state, config, op, ctx = {}) {
                 op: 'survivor-meet',
                 survivorId: node.survivorId,
                 name: node.survivorName,
+                gender: node.gender,
                 recipe: node.recipe,
             }, ctx);
         }
@@ -1480,6 +1484,7 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
             op: 'survivor-meet',
             survivorId: node.survivorId,
             name: node.survivorName,
+            gender: node.gender,
             recipe: node.recipe,
         }, ctx);
         exp._visitorMet = true;

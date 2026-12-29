@@ -1,6 +1,7 @@
 // 回合日志 ops v1 判别联合 schema 校验。
 // 覆盖设计 7.2 节全部 op；严格校验 v === 1，未知高版本 fail-closed，未知字段一律拒收。
 
+import { normalizeSpriteGender } from '../sprite/recipe.js';
 import { SUPPORTED_CRAFT_IDS } from '../camp-arsenal.js';
 import {
     CAMP_TERRAIN_CATALOG,
@@ -46,15 +47,20 @@ function isStringArray(value, { min = 0, max = 64 } = {}) {
         && value.every((item) => isNonEmptyString(item, 128));
 }
 
+function isSpriteGender(value) {
+    return isOptionalString(value, 24) && Boolean(normalizeSpriteGender(value));
+}
+
 function isRecipeShape(value) {
     if (!isPlainObject(value)) return false;
-    const allowed = new Set(['kitId', 'kitVersion', 'seed', 'picks', 'palette', 'body']);
+    const allowed = new Set(['kitId', 'kitVersion', 'seed', 'gender', 'picks', 'palette', 'body']);
     for (const k of Object.keys(value)) {
         if (!allowed.has(k)) return false;
     }
     if (!isNonEmptyString(value.kitId, 64)) return false;
     if (value.kitVersion !== undefined && !isNonEmptyString(String(value.kitVersion), 32)) return false;
     if (value.seed !== undefined && !isNonEmptyString(String(value.seed), 128)) return false;
+    if (value.gender != null && !isSpriteGender(value.gender)) return false;
     if (!isPlainObject(value.picks)) return false;
     if (value.palette !== undefined && !isPlainObject(value.palette)) return false;
     if (value.body !== undefined) {
@@ -272,10 +278,11 @@ const OP_SPECS = Object.freeze({
         },
     },
     'survivor-meet': {
-        allowed: ['v', 'op', 'survivorId', 'name', 'recipe'],
+        allowed: ['v', 'op', 'survivorId', 'name', 'gender', 'recipe'],
         validate(raw) {
             if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
             if (!isNonEmptyString(raw.name, 64)) return 'name';
+            if (raw.gender !== undefined && !isSpriteGender(raw.gender)) return 'gender';
             if (!isRecipeShape(raw.recipe)) return 'recipe';
             return null;
         },

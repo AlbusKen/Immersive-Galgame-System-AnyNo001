@@ -29,14 +29,14 @@ const MONSTER_ENEMY_ART_KEYS = new Set([
 
 const WASTELAND_RAIDER_PRESETS_MALE = Object.freeze([
     Object.freeze({ base: 'masc_raider', outfit: 'raider_armor', hair: 'masc_spiky', gear: 'goggles', hairColor: '#231f20' }),
-    Object.freeze({ base: 'masc_broad', outfit: 'tactical_vest', hair: 'older_short', gear: 'scarf', hairColor: '#4a3528' }),
+    Object.freeze({ base: 'masc_broad', outfit: 'guard_uniform', hair: 'older_short', gear: 'scarf', hairColor: '#4a3528' }),
     Object.freeze({ base: 'masc_older', outfit: 'heavy_exo_vest', hair: 'messy', gear: 'eyepatch', hairColor: '#a9b0ba' }),
-    Object.freeze({ base: 'masc_raider', outfit: 'fitted_jacket', hair: 'short', gear: 'bandana_mask', hairColor: '#231f20' }),
+    Object.freeze({ base: 'masc_raider', outfit: 'trench_coat', hair: 'short', gear: 'bandana_mask', hairColor: '#231f20' }),
     Object.freeze({ base: 'masc_broad', outfit: 'engineer', hair: 'masc_spiky', gear: 'mask_respirator', hairColor: '#5b6355' }),
 ]);
 
 const WASTELAND_RAIDER_PRESETS_FEMALE = Object.freeze([
-    Object.freeze({ base: 'fem_scarred', outfit: 'raider_armor', hair: 'wolf_cut', gear: 'goggles', hairColor: '#231f20' }),
+    Object.freeze({ base: 'fem_scarred', outfit: 'fitted_jacket', hair: 'wolf_cut', gear: 'goggles', hairColor: '#231f20' }),
     Object.freeze({ base: 'fem_tough_tomboy', outfit: 'tactical_vest', hair: 'pixie_short', gear: 'scarf', hairColor: '#4a3528' }),
 ]);
 
@@ -65,7 +65,7 @@ export function buildWastelandRaiderRecipe(name, foe = null) {
     } else if (/纵火|爆破|燃烧/.test(clean)) {
         preset = { base: 'masc_raider', outfit: 'engineer', hair: 'messy', gear: 'mask_respirator', hairColor: '#4a3528' };
     } else if (/哨兵|斥候|狙击|探子/.test(clean)) {
-        preset = { base: 'masc_young', outfit: 'scout', hair: 'short', gear: 'bandana_mask', hairColor: '#231f20' };
+        preset = { base: 'masc_young', outfit: 'parka', hair: 'short', gear: 'bandana_mask', hairColor: '#231f20' };
     } else if (foe?.tier === 'boss' || /头目|首领|老大|帮主/.test(clean)) {
         preset = { base: 'masc_raider', outfit: 'raider_armor', hair: 'masc_spiky', gear: 'eyepatch', hairColor: '#231f20' };
     } else {
@@ -82,6 +82,7 @@ export function buildWastelandRaiderRecipe(name, foe = null) {
         kitId: 'wasteland-v2',
         kitVersion: '1.1.1',
         seed: `raider:${clean}`,
+        gender: isFemale ? 'fem' : 'masc',
         picks,
         palette: { hair: preset.hairColor },
     };
@@ -419,7 +420,7 @@ export function createSurvivalCombatHost({
             try {
                 const raiderRecipe = enemyRecipeMap.get(key) || null;
                 const sync = raiderRecipe
-                    ? spriteProvider.resolveSync(key, '愤怒', { recipe: raiderRecipe, ignoreManual: true })
+                    ? spriteProvider.resolveSync(key, '愤怒', { recipe: raiderRecipe, gender: raiderRecipe.gender, ignoreManual: true })
                     : spriteProvider.resolveSync(key, '紧张');
                 if (sync?.url) {
                     portraitMap.set(key, sync.url);
@@ -525,7 +526,7 @@ export function createSurvivalCombatHost({
             if (spriteProvider && typeof spriteProvider.resolveAsync === 'function') {
                 const recipe = buildWastelandRaiderRecipe(name, foe);
                 enemyRecipeMap.set(name, recipe);
-                resolveOne(name, '愤怒', { recipe, ignoreManual: true });
+                resolveOne(name, '愤怒', { recipe, gender: recipe.gender, ignoreManual: true });
             }
         }
         await Promise.all(tasks);

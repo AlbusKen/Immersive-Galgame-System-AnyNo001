@@ -10,8 +10,8 @@ import {
 } from '../scene/stats/stat-favor.js';
 import { getOccupationProfileTemplate } from './protagonist-profile.js';
 import { allyTacticalPassives } from './specialty-bonuses.js';
-import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
-import { describeSpriteRecipe, rollRecipe } from './sprite/recipe.js';
+import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
+import { describeSpriteRecipe, inferGenderFromText, normalizeSpriteGender, rollRecipe, sanitizeRecipeGender } from './sprite/recipe.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { hasCornerstone } from './camp-orders.js';
 import { applyThreatClueOp } from './threat-intel-engine.js';
@@ -21,11 +21,22 @@ export { ensureSurvivorVitals, getSurvivorVitalTier, adjustSurvivorVitals };
 
 const cachedSpriteKits = new Map();
 function getSpriteKitById(kitId = 'wasteland-v2') {
-    const id = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
-    if (!cachedSpriteKits.has(id)) {
-        cachedSpriteKits.set(id, id === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit());
+    if (!cachedSpriteKits.has(kitId)) {
+        const build = kitId === 'wasteland-v1' ? buildWastelandV1Kit
+            : kitId === 'wasteland-v2' ? buildWastelandV2Kit
+            : kitId === 'tuku1-transition' ? buildTuku1TransitionKit : null;
+        if (!build) return null;
+        cachedSpriteKits.set(kitId, build());
     }
-    return cachedSpriteKits.get(id);
+    return cachedSpriteKits.get(kitId);
+}
+
+// 回放只掌握内置清单。外部套件保留原部件，由已加载该套件的编辑器和 Provider 校验。
+function setSurvivorSprite(surv, recipe, gender) {
+    const target = normalizeSpriteGender(gender) || normalizeSpriteGender(recipe?.gender);
+    const kit = getSpriteKitById(recipe?.kitId);
+    surv.recipe = recipe ? sanitizeRecipeGender(kit, structuredClone(recipe), target) : null;
+    surv.gender = target || normalizeSpriteGender(surv.recipe?.gender) || normalizeSpriteGender(surv.gender);
 }
 
 // P0-5：彻底分离立绘视觉特征（spriteAppearance）与剧情/档案展示外貌（narrativeAppearance），
@@ -35,6 +46,7 @@ export function attachFixedSpriteDescription(surv, kitIdOverride = '') {
     const kitId = kitIdOverride || surv.recipe.kitId || 'wasteland-v2';
     try {
         const kit = getSpriteKitById(kitId);
+        if (!kit) return surv;
         const spriteDesc = describeSpriteRecipe(kit, surv.recipe);
         if (spriteDesc) {
             const prevDesc = String(surv.spriteAppearance || surv.spriteDesc || '').trim();
@@ -416,7 +428,8 @@ export function ensureSurvivorRecord(state, survivorId, defaults = {}) {
             id,
             name: String(defaults.name || id),
             status: defaults.status || 'unmet',
-            recipe: defaults.recipe ? structuredClone(defaults.recipe) : null,
+            gender: null,
+            recipe: null,
             abilities: defaults.abilities ? { ...defaults.abilities } : deriveDefaultAbilities(id, seed),
             dims: {
                 好感: Number(defaults.favor) || 0,
@@ -436,9 +449,12 @@ export function ensureSurvivorRecord(state, survivorId, defaults = {}) {
             expelledCount: 0,
             roleTitle: String(defaults.roleTitle || '废土幸存者'),
         };
+        setSurvivorSprite(state.survivors.byId[id], defaults.recipe, defaults.gender);
     }
-    ensureSurvivorVitals(state.survivors.byId[id]);
-    return state.survivors.byId[id];
+    const surv = state.survivors.byId[id];
+    surv.gender = normalizeSpriteGender(surv.gender) || normalizeSpriteGender(surv.recipe?.gender);
+    ensureSurvivorVitals(surv);
+    return surv;
 }
 
 // 1. survivor-meet: unmet -> wild（若已存在且活着则刷新名/配方；dead 拒收）
@@ -455,11 +471,11 @@ export function applySurvivorMeet(state, config, op, ctx = {}) {
     const surv = ensureSurvivorRecord(state, id, {
         name: op.name,
         status: 'unmet',
-        recipe: op.recipe,
     });
     if (op.name) surv.name = String(op.name);
-    if (op.recipe) {
-        surv.recipe = structuredClone(op.recipe);
+    const gender = normalizeSpriteGender(op.gender) || normalizeSpriteGender(op.recipe?.gender) || surv.gender;
+    if (op.recipe || gender) {
+        setSurvivorSprite(surv, op.recipe || surv.recipe, gender);
         attachFixedSpriteDescription(surv);
     }
     if (surv.status === 'unmet') {
@@ -469,7 +485,7 @@ export function applySurvivorMeet(state, config, op, ctx = {}) {
             surv.dims.好感 = clamp((Number(surv.dims?.好感) || 0) + 12, -100, 100);
         }
     }
-    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    state.survivors.ops.push({ ...op, ...(surv.gender ? { gender: surv.gender } : {}), recipe: surv.recipe, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
 }
 
@@ -808,9 +824,13 @@ export function applySurvivorRecipeEdit(state, op, ctx = {}) {
     const id = String(op?.survivorId || '').trim();
     const surv = state.survivors?.byId?.[id];
     if (!surv) return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
-    surv.recipe = structuredClone(op.recipe);
+    setSurvivorSprite(surv, op.recipe, op.recipe?.gender);
+    if (id === 'lead' && state.protagonist) {
+        state.protagonist.gender = surv.gender;
+        state.protagonist.recipe = structuredClone(surv.recipe);
+    }
     attachFixedSpriteDescription(surv);
-    state.survivors.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    state.survivors.ops.push({ ...op, recipe: surv.recipe, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
 }
 
@@ -1756,29 +1776,16 @@ export async function joinSurvivorNarrativeTable(survivorsState, readTableFn, op
     };
 }
 
-export function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', seed = 'companion', kitId = 'wasteland-v2' } = {}) {
-    const targetKitId = kitId === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
-    const appearanceText = [roleTitle, appearance, name].filter(Boolean).join('，');
-    try {
-        const rolled = rollRecipe(getSpriteKitById(targetKitId), {
-            seed: `${seed}|${name}|${roleTitle}`,
-            appearanceText,
-        });
-        if (rolled?.ok && rolled.recipe) return rolled.recipe;
-    } catch { /* fallback below */ }
-    return {
-        kitId: targetKitId,
-        kitVersion: targetKitId === 'wasteland-v1' ? '4.0.0' : '2.0.0',
-        seed: `${seed}|${name}`,
-        picks: { base: 'masc_young', outfit: 'engineer', hair: 'short', gear: 'scarf' },
-        palette: { hair: '#2c2520' },
-        body: { height: 'average', build: 'average' },
-    };
+export function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', gender = null, seed = 'companion', kitId = 'wasteland-v2' } = {}) {
+    const kit = getSpriteKitById(kitId) || getSpriteKitById();
+    const appearanceText = [roleTitle, appearance].filter(Boolean).join('，').replace(/[他她]/g, '');
+    // rollRecipe 从实际清单取 kitVersion，不再用硬编码男装作跨套件兜底。
+    return rollRecipe(kit, { seed: `${seed}|${name}|${roleTitle}`, gender, appearanceText }).recipe;
 }
 
 const LEAD_ALIAS_SET = new Set(['lead', '主角', '营长', '你', '我', '玩家']);
 
-// 解析并应用正文中的 [surv:companion|姓名|职业身份|外貌简述] / [surv:recruit|...] / [surv:meet|...] 标签
+// 解析并应用正文中的 [surv:companion|姓名|职业身份|外貌简述|可选性别|可选简介] / [surv:recruit|...] / [surv:meet|...] 标签
 // 仅在序章尚未建营且正式成员 < 2 时允许第一个同伴按剧情直招破冰；建营后或满 2 人起强制走魅力/口才检定（未过留在营地外围作在野访客）
 export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     const joined = [];
@@ -1799,7 +1806,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     ).length;
 
     for (const tag of Array.isArray(tags) ? tags : []) {
-        const kind = String(tag?.kind || '').toLowerCase();
+        const kind = String(tag?.kind || (typeof tag === 'string' && tag.match(/^\[surv:(\w+)\|/i)?.[1]) || '').toLowerCase();
         if (kind !== 'companion' && kind !== 'recruit' && kind !== 'meet') continue;
         const parts = Array.isArray(tag?.parts)
             ? tag.parts
@@ -1811,8 +1818,10 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         }
         const roleTitle = String(parts[1] || '荒原同伴').trim().slice(0, 40) || '荒原同伴';
         const appearance = String(parts[2] || '').trim().slice(0, 200);
-        const bio = String(parts[3] || '').trim().slice(0, 240);
-        if (isPromptExampleGhostSurvivor({ name, appearance: parts[2], bio: parts[3] }, identity)) {
+        // 原协议第 4 段为简介，只在整段是性别值时才按新协议读取。
+        const explicitGender = normalizeSpriteGender(parts[3]);
+        const bio = String(parts[explicitGender ? 4 : 3] || '').trim().slice(0, 240);
+        if (isPromptExampleGhostSurvivor({ name, appearance, bio }, identity)) {
             diagnostics.push({
                 code: 'companion-tag-prompt-example-ghost',
                 message: '已忽略占位或宿主人设同伴标签',
@@ -1833,6 +1842,8 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
             continue;
         }
 
+        const gender = explicitGender || normalizeSpriteGender(surv?.gender) || normalizeSpriteGender(surv?.recipe?.gender)
+            || inferGenderFromText(`${roleTitle}，${appearance}`.replace(/[他她]/g, ''));
         const isNew = !surv;
         const wasMember = Boolean(surv && surv.status === 'member');
         const isPrologueIcebreaker = !state.camp?.established && countFormalMembers() < 2;
@@ -1844,7 +1855,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
                 name,
                 status: initialStatus,
                 roleTitle,
-                recipe: deriveCompanionRecipeFromText({ name, roleTitle, appearance, seed: `${sessionSeed}|${generatedId}`, kitId: configuredKitId }),
+                gender,
                 favor: initialStatus === 'member' ? 25 : 10,
                 trust: initialStatus === 'member' ? 20 : 8,
             });
@@ -1860,9 +1871,12 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         }
         if (bio) surv.bio = bio;
         if (!surv.recipe) {
-            surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance: surv.appearance, seed: `${sessionSeed}|${surv.id}`, kitId: configuredKitId });
+            surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance, gender, seed: `${sessionSeed}|${surv.id}`, kitId: configuredKitId });
+            surv.gender = gender || normalizeSpriteGender(surv.recipe?.gender);
+        } else if (gender) {
+            setSurvivorSprite(surv, surv.recipe, gender);
         }
-        attachFixedSpriteDescription(surv, configuredKitId);
+        attachFixedSpriteDescription(surv);
 
         if (kind === 'meet') {
             if (surv.status === 'unmet') surv.status = 'wild';
