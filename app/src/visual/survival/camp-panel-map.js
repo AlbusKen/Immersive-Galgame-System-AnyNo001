@@ -1,5 +1,5 @@
 // 营地双态融合视图渲染器（方案 1 表现主义油画刮刀等距 × 方案 3 营长指挥桌手绘牛皮纸布防图）：
-// - 默认「油画实景」态：16:9 满屏《极乐迪斯科 × 冰汽时代》表现主义厚涂油画旧砖窑庭院 + 零接缝透明油画建筑（Lv.1/Lv.2/施工脚手架），默认零常驻黑框与角标，仅极简圆点微标＋悬停宋体引注；
+// - 默认「油画实景」态：油画建筑、悬浮铭牌与可点击地基，进入建造抽屉时点亮空地。
 // - 一键切换「布防图纸」态：营长木桌煤油灯＋泛黄手绘地形等高线图 + 正片叠底（multiply）炭笔建筑草图，墨线直接吃进纸纹褶皱与灯火暖光中；
 // - 全程零 SVG，完整保留幸存者漫步互动、派驻值守、突发事件气泡与昼夜氛围。
 
@@ -426,6 +426,7 @@ export function renderRingMapHtml({
     isLeadAway = false,
     quest = null,
     urgentAlertHtml = '',
+    objectivesHtml = '',
     viewMode = 'oil',
     threatHud = null,
     realtimeInfo = null,
@@ -488,9 +489,14 @@ export function renderRingMapHtml({
         const pDef = proj ? bDefs.get(proj.buildingId) : null;
         const customBp = lot.building ? (customRegistry?.byId?.[lot.building.buildingId] || null) : null;
         const isEmpty = !lot.building && !proj && !needsClear;
-        // 严格功能分离：油画实景不渲染空地建设位与封锁废墟位，只呈现已建成（或施工中）的实景建筑供主角走近使用！
-        if (!isDesk && (isLocked || isEmpty || needsClear)) {
-            return '';
+        if (!isDesk && (isLocked || needsClear)) return '';
+        if (!isDesk && isEmpty) {
+            // 全景只留实际地基命中区；其余地面仍可自由漫步。
+            return `<button type="button" class="igs-camp-plot" data-camp-select-lot="${escapeHtml(lot.id)}"
+                data-lot-x="${xPct}" data-lot-y="${yPct}" data-selected="${isSelected ? '1' : '0'}"
+                aria-label="建造 · ${escapeHtml(lot.label || '空地')}" style="left:${xPct}%;top:${yPct}%">
+              <span>${escapeHtml(lot.label || '空地')} · 可建造</span>
+            </button>`;
         }
         const curLevel = lot.building?.level || 1;
         const kind = lot.building
@@ -583,6 +589,10 @@ export function renderRingMapHtml({
                 : (slots > 0
                     ? (workers > 0 ? `值守 ${workers}/${slots}` : `空岗 0/${slots}`)
                     : (lot.ring === 0 ? '据点核心' : '正常运转'));
+            if (!isDesk) {
+                nameText = `${bDef?.name || lot.building.buildingId}${branchSuffix}${customTag}`;
+                metaText = `Lv.${curLevel}${slots ? ` · ${workers}/${slots}` : ''}${lot.powerEnabled === false ? ' · 停电' : ''}`;
+            }
             if (!isDesk) fxHtml = renderBuildingFxHtml(kind, { running: isRunning, level: curLevel });
         } else {
             pipStatus = 'empty';
@@ -1405,9 +1415,12 @@ export function renderRingMapHtml({
         <div class="igs-camp-map-hud-top">
           ${deskLegendHtml}
           ${zoneTabsHtml}
+        </div>
+        <div class="igs-camp-objectives">
+          ${objectivesHtml}
           ${threatStripHtml}
           ${questCaseStripHtml}
-          ${questPillHtml}
+          ${objectivesHtml ? '' : questPillHtml}
         </div>
         ${rightHudHtml ? `<div class="igs-iso-exp-hud" data-camp-exp-hud="1">${rightHudHtml}</div>` : ''}
       </div>
