@@ -181,8 +181,7 @@ ${PANEL} .igs-combat-loot-row {
 }
 ${PANEL} .igs-combat-loot-card {
   width:100%; min-width:0; aspect-ratio:auto; border-radius:0; border:0;
-  --mist:.055;
-  background:linear-gradient(180deg,rgba(158,194,216,var(--mist)),rgba(14,20,28,.22) 55%,rgba(9,13,18,.06));
+  background:linear-gradient(180deg,rgba(158,194,216,.055),rgba(14,20,28,.22) 55%,rgba(9,13,18,.06));
 }
 ${PANEL} .igs-combat-loot-card::before {
   content:''; position:absolute; top:0; left:0; right:0; height:1px; opacity:.72;
@@ -191,7 +190,8 @@ ${PANEL} .igs-combat-loot-card::before {
 ${PANEL} .igs-combat-loot-card.is-chosen { transform:none; }
 ${PANEL} .igs-combat-loot-card.is-dim { opacity:.75; }
 ${PANEL} .igs-combat-loot-card:is(:hover,:focus-visible,.is-chosen) {
-  --mist:.11; opacity:1; box-shadow:inset 0 -18px 26px -24px rgba(158,194,216,.38);
+  background-image:linear-gradient(180deg,rgba(158,194,216,.11),rgba(14,20,28,.22) 55%,rgba(9,13,18,.06));
+  opacity:1; box-shadow:inset 0 -18px 26px -24px rgba(158,194,216,.38);
 }
 ${PANEL} .igs-combat-loot-card:is(:hover,:focus-visible,.is-chosen)::before {
   opacity:1; filter:brightness(1.25) drop-shadow(0 1px 4px currentColor);

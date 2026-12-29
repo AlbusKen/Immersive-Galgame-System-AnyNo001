@@ -269,6 +269,12 @@ test('生存宿主结算：翻开后只有一层牌面，原奖励按钮、效�
     assert.equal(thread.style.height, '1px');
     assert.equal(thread.style.color, 'var(--rar)');
     assert.match(thread.style.backgroundImage, /linear-gradient/);
+    const computed = selector => window.getComputedStyle(panel.querySelector(selector));
+    assert.equal(computed('.igs-combat-result-team').justifyContent, 'flex-start');
+    assert.equal(computed('.igs-combat-result-team').alignSelf, 'stretch');
+    assert.match(computed('.igs-combat-loot-card').backgroundImage, /linear-gradient/);
+    const tools = panel.querySelector('.igs-combat-loot-tools, .igs-combat-loot-detail-tools');
+    assert.equal(window.getComputedStyle(tools).justifyContent, 'flex-end');
     for (const rule of css) {
         if (rule.selectorText) assert.ok(rule.selectorText.startsWith('#igs-survival-combat-host'), rule.selectorText);
     }
@@ -290,6 +296,9 @@ test('随身背包：六件战备按 ID 或名字显示 48px WebP，搜索和选
     await new Promise(resolve => setImmediate(resolve));
     const panel = window.document.querySelector('#igs-overlay[data-survival-mode="1"] #igs-record-panel');
     assert.equal(window.getComputedStyle(panel).backgroundColor, 'rgb(11, 15, 20)');
+    assert.equal(window.getComputedStyle(panel.querySelector('.igs-rp-font-select')).display, 'none');
+    assert.equal(window.getComputedStyle(panel.querySelector('.igs-rp-search')).borderBottomWidth, '1px');
+    assert.equal(window.getComputedStyle(panel.querySelector('.igs-record-slot-unsellable')).display, 'block');
     const images = () => [...panel.querySelectorAll('.igs-record-slots img')];
     assert.equal(images().length, 6);
     for (const key of ['ration', 'bandage', 'antibiotic', 'flashbang', 'stim', 'purifier']) {
@@ -307,6 +316,7 @@ test('随身背包：六件战备按 ID 或名字显示 48px WebP，搜索和选
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(panel.querySelector('.igs-record-item-detail-icon img')?.src, getBagItemArtUrl('bandage'));
     assert.ok(panel.querySelector('[data-record-act="use"]'));
+    assert.equal(window.getComputedStyle(panel.querySelector('.igs-record-item-actions')).alignItems, 'center');
 });
 
 test('2A: original points.js defaults untouched, survival points boosted & discounted, and keepsake dual-track anti-dupe works', async () => {
