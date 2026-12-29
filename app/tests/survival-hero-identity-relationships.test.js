@@ -9,7 +9,9 @@ import { createIgsReaderHost } from '../src/visual/igs-ui/reader-host.js';
 import { createMemoryStorage } from '../src/storage/preset-store.js';
 import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
-import { isPromptExampleGhostSurvivor } from '../src/survival/survivor-engine.js';
+import { createStatsSheetContext } from '../src/host/stats-sheet-context.js';
+import { buildRelationshipModel } from '../src/data/shujuku/record-model.js';
+import { applyBodyCompanionTags, isPromptExampleGhostSurvivor } from '../src/survival/survivor-engine.js';
 import { WASTELAND_VISITOR_POOL } from '../src/survival/expedition-planner.js';
 
 function createFakeStatsTables() {
@@ -368,6 +370,7 @@ test('同一页面重新打开普通 IGS：保留的生存样式不覆盖原版�
             const panel = window.document.querySelector('#igs-record-panel');
             assert.equal(window.getComputedStyle(panel).backgroundColor === 'rgb(10, 14, 19)', survival);
             assert.equal(window.getComputedStyle(panel.querySelector('.igs-rp-back svg')).display === 'none', survival);
+            assert.equal(window.getComputedStyle(panel.querySelector('.igs-rp-font-select')).display === 'none', survival);
             assert.ok(host.openRecord('diary').ok);
             assert.notEqual(window.getComputedStyle(window.document.querySelector('#igs-record-panel')).backgroundColor, 'rgb(10, 14, 19)');
         } finally {
@@ -388,15 +391,21 @@ test('仅拦截抽象占位名，保留真实姓名及访客池旧存档 ID', ()
     assert.equal(WASTELAND_VISITOR_POOL.some((v) => v.name === '陈默'), false);
 });
 
-test('酒馆同名的剧情同伴陈默正常入队、站台并显示独立立绘和完整档案', async (t) => {
+const persona = '三十岁短发男性，深色工装夹克，眉骨带旧疤';
+const emptyNames = ['...', '…', '—', '暂无', '--', '·', '/', '无', '未知', '待定', '待补充', 'null', 'undefined', 'N/A'];
+const ghostNames = ['陈默', ...emptyNames];
+const lead = { id: 'lead', isLead: true, name: '林野', bio: '北线工兵', appearance: '高马尾' };
+const identity = { leadName: lead.name, tavernUserName: '陈默', tavernUserBio: persona };
+
+test('自建林野：回放拒绝酒馆同名、完整人设与占位标签；正常机械师仍有立绘、属性和技能', async (t) => {
     const cfg = buildSampleSurvivalConfig();
     const startInput = formatTurnBlock({
-        batchId: 'b-companion-chenmo-1',
+        batchId: 'b-companion-zhou-1',
         ops: [
             {
                 v: 1,
                 op: 'start',
-                seed: 'seed-companion-chenmo',
+                seed: 'seed-companion-zhou',
                 scenario: 'open_wasteland',
                 difficulty: 'standard',
                 prologue: true,
@@ -429,8 +438,11 @@ test('酒馆同名的剧情同伴陈默正常入队、站台并显示独立立�
             input: startInput,
             body: [
                 '[igs-scene:旧国道废墟|清晨|灰烬阴天]',
-                '[igs-char:陈默|平和|我来修车。]',
-                '[surv:companion|陈默|流浪机械师|三十岁短发男性，深色工装夹克，眉骨带旧疤]',
+                '[igs-char:周诚|平和|我来修车。]',
+                '[surv:companion|陈默|流浪机械师|戴着护目镜]',
+                `[surv:companion|借名者|流浪机械师|外貌：${persona}]`,
+                ...emptyNames.map(name => `[surv:companion|${name}|拾荒者|戴着护目镜]`),
+                '[surv:companion|周诚|流浪机械师|戴着护目镜]',
                 '[surv:companion|林野|退役工兵|与主角同名标签应拦截]',
                 '[surv:companion|姓名|机械师|戴着护目镜]',
             ].join('\n'),
@@ -445,7 +457,8 @@ test('酒馆同名的剧情同伴陈默正常入队、站台并显示独立立�
             name: '重要角色表',
             content: [
                 [null, '编号', '姓名', '身份', '外貌特征', '人际关系'],
-                ['0', 'comp_chen', '陈默', '流浪机械师', '三十岁短发男性，深色工装夹克，眉骨带旧疤', '林野:同行'],
+                ['0', 'comp_zhou', '周诚', '流浪机械师', '戴着护目镜', '林野:同行;陈默:陌生人;…:失联'],
+                ['2', 'user', '陈默', '机械师', persona, '林野:同行'],
                 ['1', 'comp_placeholder', '角色全名', '机械师', '戴着护目镜', '林野:同伴'],
             ],
         },
@@ -453,8 +466,9 @@ test('酒馆同名的剧情同伴陈默正常入队、站台并显示独立立�
     win.AutoCardUpdaterAPI = createFakeZeroLayerApi(turns, table);
     win.SillyTavern = {
         getContext: () => ({
-            chatId: 'chat-companion-chenmo',
+            chatId: 'chat-companion-zhou',
             name1: '陈默',
+            powerUserSettings: { persona_description: persona },
             name2: '末日求生',
             chat: [],
             eventSource: { on() {}, off() {}, removeListener() {} },
@@ -470,7 +484,7 @@ test('酒馆同名的剧情同伴陈默正常入队、站台并显示独立立�
         survivalConfig: cfg,
         spriteCache: {
             get: async key => ({
-                url: key.includes('fem_young') ? 'https://example.org/linye.png' : 'https://example.org/chenmo.png',
+                url: key.includes('fem_young') ? 'https://example.org/linye.png' : 'https://example.org/zhou.png',
                 source: 'composed-cache',
             }),
         },
@@ -480,42 +494,144 @@ test('酒馆同名的剧情同伴陈默正常入队、站台并显示独立立�
         win.close();
     });
 
-    const { authoritative } = await igs.replayCampWithDrafts({ force: true });
+    const { authoritative, preview } = await igs.replayCampWithDrafts({ force: true });
     const survivors = Object.values(authoritative.survivors.byId);
-    assert.deepEqual(survivors.map(s => s.name).sort(), ['林野', '陈默']);
-    const chen = survivors.find(s => s.name === '陈默');
-    assert.equal(chen.status, 'member');
+    assert.deepEqual(survivors.map(s => s.name).sort(), ['周诚', '林野']);
+    const zhou = survivors.find(s => s.name === '周诚');
+    assert.equal(zhou.status, 'member');
     assert.equal(authoritative.camp.memberCount, 2);
-    assert.ok(chen.recipe?.picks?.base);
-    assert.ok(authoritative.chronicles.some(c => c.title.includes('陈默')));
+    assert.ok(zhou.recipe?.picks?.base);
+    assert.ok(authoritative.chronicles.some(c => c.title.includes('周诚')));
     const lead = authoritative.survivors.byId.lead;
     const leadSprite = await igs.spriteProvider.resolveAsync(lead.name, '平和', { survivor: lead });
-    const chenSprite = await igs.spriteProvider.resolveAsync(chen.name, '平和', { survivor: chen });
+    const zhouSprite = await igs.spriteProvider.resolveAsync(zhou.name, '平和', { survivor: zhou });
     assert.equal(leadSprite.url, 'https://example.org/linye.png');
-    assert.equal(chenSprite.url, 'https://example.org/chenmo.png');
+    assert.equal(zhouSprite.url, 'https://example.org/zhou.png');
+    // 模拟旧存档已有同名成员，回放后的只读投影不得因成员身份放行。
+    preview.survivors.byId.legacy = { ...zhou, id: 'legacy', name: '陈默' };
     const opened = await igs.openViewerFromMessage(1, 'pc', { skipTitle: true });
     assert.equal(opened.ok, true, JSON.stringify(opened));
     const { content } = igs.getState().igsUi.activeReader.snapshot;
     assert.equal(content.userChar.key, '林野');
-    assert.equal(content.spriteMatch?.character, '陈默');
+    assert.equal(content.spriteMatch?.character, '周诚');
     assert.equal(content.statusHud.metrics.find(m => m.label === '同伴')?.display, '1/1');
     const doc = win.document;
     doc.querySelector('[data-act="relationships"]').click();
 
     const buttons = Array.from(doc.querySelectorAll('.igs-record-people-list [data-record-act="person"]'));
     const names = buttons.map(btn => (btn.querySelector('strong')?.textContent || btn.textContent).trim());
-    assert.equal(names.includes('角色全名'), false);
-    assert.equal(names.filter(name => name === '陈默').length, 1);
+    assert.deepEqual(names, ['林野', '周诚']);
     const centerName = doc.querySelector('.igs-record-relationship-node.is-current .igs-record-node-name')?.textContent?.trim();
     assert.equal(centerName, '林野', '打开人际关系页默认关系图中心必须优先定位到正牌主角林野');
     const detail = () => doc.querySelector('.igs-record-relationship-detail');
     assert.equal(detail().querySelector('.igs-record-person-portrait img')?.src, leadSprite.url);
-    buttons[names.indexOf('陈默')].click();
-    assert.equal(detail().querySelector('h2')?.textContent?.trim(), '陈默');
-    assert.equal(detail().querySelector('.igs-record-person-portrait img')?.src, chenSprite.url);
+    buttons[names.indexOf('周诚')].click();
+    assert.equal(detail().querySelector('h2')?.textContent?.trim(), '周诚');
+    assert.equal(detail().querySelector('.igs-record-person-portrait img')?.src, zhouSprite.url);
     const radar = detail().querySelector('.igs-record-person-radar svg.igs-stats-radar');
     assert.match(radar?.getAttribute('aria-label'), /力量 \d+.*敏捷 \d+.*体质 \d+.*智力 \d+.*感知 \d+.*魅力 \d+/);
     assert.match(detail().textContent, /擅长/);
     assert.match(detail().textContent, /工程抢修|掩体构筑|拆解回收/);
     assert.doesNotMatch(detail().textContent, /未生成/);
+});
+
+test('同伴标签：同名即拒绝，改名复制宿主简介也拒绝，不按固定姓名误杀', () => {
+    const state = { survivors: { byId: { lead: { ...lead } }, ops: [] } };
+    for (const kind of ['companion', 'meet', 'recruit']) {
+        const tags = [...ghostNames.map(name => ({ kind, parts: [name, '机械师', '普通外貌'] })),
+            { kind, parts: ['冒名者', '医师', '普通外貌', `简介：${persona}`] }];
+        const result = applyBodyCompanionTags(state, {}, tags, identity);
+        assert.equal(result.diagnostics.length, tags.length);
+        assert.deepEqual(Object.keys(state.survivors.byId), ['lead']);
+    }
+    assert.equal(isPromptExampleGhostSurvivor({ name: '陈默' }, { ...identity, leadName: '陈默' }), false);
+    assert.equal(isPromptExampleGhostSurvivor({ name: 'A-17' }, identity), false);
+});
+
+function dirtyTables() {
+    return { sheet_people: { uid: 'sheet_people', name: '重要角色表', content: [
+        [null, '姓名', '外貌', '人际关系', '人物A', '人物B', '关系'],
+        ['0', '林野', '高马尾', ['周诚:同伴', ...ghostNames.map(name => `${name}:旧识`)].join(';')],
+        ['1', '借名者', `外貌：${persona}`, '林野:旧识'],
+        ...ghostNames.flatMap((name, i) => [
+            [`p${i}`, name, '普通外貌', '林野:旧识'],
+            [`a${i}`, '', '', '', name, '林野', '同行'],
+            [`b${i}`, '', '', '', '林野', name, '同行'],
+        ]),
+    ] } };
+}
+
+test('关系模型：人物行、成对边和人际关系文本端点都拒绝占位和宿主人设，普通模式不改表', () => {
+    const read = { ok: true, data: dirtyTables() };
+    const model = buildRelationshipModel(read, { runtimeMode: 'survival', ...identity });
+    assert.deepEqual(model.people.map(p => p.name), ['林野', '周诚']);
+    assert.deepEqual(model.edges.map(e => [e.from, e.to]), [['林野', '周诚']]);
+    assert.ok(buildRelationshipModel(read).people.some(p => p.name === '陈默'));
+});
+
+test('关系面板：旧成员快照、数据库和 live stats 各自都不能复活幽灵', t => {
+    const { window } = new JSDOM('<div id="overlay"></div>');
+    t.after(() => window.close());
+    const doc = window.document;
+    const dirty = ghostNames.map(name => ({ name, status: 'member' }));
+    for (const source of ['survivors', 'live', 'both']) {
+        const panel = createRecordPanelController(doc, {
+            SillyTavern: { getContext: () => ({ name1: '陈默', powerUserSettings: { persona_description: persona } }) },
+            AutoCardUpdaterAPI: { exportTableAsJson: () => source === 'both' ? dirtyTables() : {} },
+        }, null, {
+            getSurvivalPeople: () => [lead, { name: '周诚' }, ...(source === 'live' ? [] : [...dirty, { name: '伪装者', appearance: persona }])],
+            statsFavorOverview: () => ({ people: [{ name: '沈昭' }, ...(source === 'survivors' ? [] : [...dirty,
+                { name: '复制者', bio: `背景：${persona}` }, ...(source === 'both' ? [{ name: '借名者' }] : [])])] }),
+        });
+        try {
+            panel.open(doc.querySelector('#overlay'), {}, 'relationships');
+            const names = [...doc.querySelectorAll('.igs-record-people-list strong')].map(el => el.textContent);
+            assert.deepEqual(names, ['林野', '周诚', '沈昭'], source);
+            assert.doesNotMatch(doc.querySelector('#igs-record-panel').textContent, /陈默|眉骨带旧疤|伪装者|借名者|复制者/);
+            for (const el of doc.querySelectorAll('.igs-record-node-name')) assert.ok(names.includes(el.textContent));
+        } finally { panel.close(); }
+    }
+});
+
+test('stats sheet 上下文：只用自建档案，切回普通 IGS 恢复 User 和 Persona', async () => {
+    const ctx = { name1: '陈默', powerUserSettings: { persona_description: persona }, chat: [],
+        characters: [{ name: '陈默', description: persona }, { name: '林野', description: '同名酒馆卡' }], characterId: 0 };
+    const host = { SillyTavern: { getContext: () => ctx } };
+    const opts = { resolveWorldInfo: async () => ({ ok: true, text: '' }) };
+    const args = { names: ['主角', ...ghostNames], protagonists: ['主角'], protagonistCards: ['陈默'] };
+    const sheet = await createStatsSheetContext(host, { ...opts, getSurvivalProtagonist: () => lead })(args);
+    assert.equal(sheet.ok, true);
+    assert.deepEqual(sheet.people.map(p => p.name), ['主角']);
+    assert.match(sheet.people[0].own, /林野.*北线工兵/s);
+    assert.doesNotMatch(JSON.stringify(sheet), /陈默|眉骨带旧疤|同名酒馆卡/);
+    const classic = await createStatsSheetContext(host, opts)(args);
+    assert.equal(classic.userPersona, `User：陈默\n${persona}`);
+    assert.equal(classic.people[0].own, persona);
+});
+
+test('stats runtime：实际建档请求拦截宿主身份及污染的补充信息，普通模式保留原生回退', async () => {
+    for (const mode of ['survival', 'injected', 'classic']) {
+        const ctx = { chatId: `sheet-${mode}`, name1: '陈默', chat: [], chatMetadata: {},
+            powerUserSettings: { persona_description: persona }, getCurrentChatId: () => ctx.chatId };
+        let sent;
+        const rt = createStatsRuntime({
+            getContext: () => ctx, readSettings: () => ({ enabled: true, ruleset: 'dnd5e' }),
+            statsTables: createFakeStatsTables(), currencyEditStorage: createMemoryStorage(),
+            getBackgroundRequest: () => async prompt => { sent = prompt.user; return ''; },
+            ...(mode === 'classic' ? {} : { runtimeMode: 'survival', getSurvivalProtagonist: () => lead }),
+            ...(mode === 'injected' ? { readSheetContext: async ({ names }) => ({ ok: true, userPersona: persona,
+                people: names.map(name => ({ name, own: `陈默：${persona}` })) }) } : {}),
+        });
+        try {
+            rt.sync();
+            await rt.enableForChat();
+            const result = await rt.generateSheets(mode === 'classic' ? ['主角'] : ['主角', ...ghostNames]);
+            assert.ok(sent, JSON.stringify(result));
+            if (mode === 'classic') assert.ok(sent.includes(persona));
+            else {
+                assert.match(sent, /林野.*北线工兵/s);
+                assert.doesNotMatch(sent, /陈默|眉骨带旧疤|【暂无】|【…】|【—】|【\.\.\.】/);
+            }
+        } finally { rt.destroy(); }
+    }
 });

@@ -203,7 +203,7 @@ ${SURVIVAL_PAGES} {
   --igs-rp-fill:rgba(205,224,243,.035);
   --igs-rp-fill-hover:rgba(187,211,233,.08);
   --igs-rp-fill-active:rgba(158,194,216,.12);
-  --igs-rp-pane:linear-gradient(125deg,rgba(149,181,212,.065),rgba(149,181,212,.015));
+  --igs-rp-pane:radial-gradient(ellipse at 50% 0%,rgba(149,181,212,.045),transparent 75%);
   --igs-rp-pane-edge:none;
   --igs-rp-solid:#10161e;
   --igs-rp-accent:#9ec2d8;
@@ -216,6 +216,22 @@ ${SURVIVAL_PAGES} {
 ${SURVIVAL_BAG} { background:radial-gradient(ellipse at 24% 0%,rgba(118,151,187,.07),transparent 65%),#0b0f14; }
 ${SURVIVAL_RELATIONS} { background:radial-gradient(ellipse at 80% 32%,rgba(109,149,187,.09),transparent 55%),#0a0e13; }
 ${SURVIVAL_PAGES} .igs-rp-page::before, ${SURVIVAL_PAGES} .igs-rp-page::after { display:none; }
+${SURVIVAL_PAGES} .igs-rp-head {
+  position:relative; inset:auto; flex:none; box-sizing:border-box; min-height:64px;
+  padding:calc(12px + env(safe-area-inset-top,0px)) clamp(14px,4vw,56px) 8px;
+  grid-template-columns:auto minmax(0,1fr); column-gap:clamp(14px,2vw,30px); align-items:center;
+}
+${SURVIVAL_PAGES} .igs-rp-title { justify-self:start; line-height:1.5; margin:0; padding:0; }
+${SURVIVAL_PAGES} .igs-rp-back { width:auto; font-size:15px; line-height:1.5; white-space:nowrap; }
+${SURVIVAL_PAGES} :is(.igs-record-scroll,.igs-record-relationship-detail,.igs-record-people-list) {
+  scrollbar-width:thin; scrollbar-color:#33404c transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  ${SURVIVAL_PAGES} :is(.igs-record-scroll,.igs-record-relationship-detail,.igs-record-people-list) { scrollbar-width:auto; scrollbar-color:auto; }
+  ${SURVIVAL_PAGES} ::-webkit-scrollbar { display:block; width:3px; height:3px; }
+  ${SURVIVAL_PAGES} ::-webkit-scrollbar-thumb { border-radius:3px; background:#33404c; }
+}
+${SURVIVAL_PAGES} :is(.igs-rp-head-end,.igs-rp-font-select,.igs-rp-font-switch),
 ${SURVIVAL_PAGES} .igs-rp-theme-switch,
 ${SURVIVAL_PAGES} :is(.igs-rp-back,.igs-rp-chip,.igs-rp-search) svg { display:none; }
 ${SURVIVAL_PAGES} :is(.igs-rp-title,.igs-record-person-head h2,.igs-record-item-title h3,.igs-record-node-name) {
@@ -232,6 +248,16 @@ ${SURVIVAL_PAGES} :is(.igs-rp-btn,.igs-rp-back,.igs-rp-chip[aria-pressed="true"]
 }
 ${SURVIVAL_PAGES} .igs-rp-btn { font-size:18px; padding:8px 16px 12px; }
 ${SURVIVAL_PAGES} :is(.igs-rp-back,.igs-rp-chip,.igs-rp-btn):hover { color:var(--igs-rp-accent); }
+${SURVIVAL_BAG} :is(.igs-rp-search,[data-record-act="sort"]) {
+  padding:0 6px; height:34px; box-sizing:border-box; border:0; border-bottom:1px solid rgba(182,213,238,.22);
+  background:transparent; border-radius:0; box-shadow:none;
+}
+${SURVIVAL_BAG} .igs-rp-search input { border:0; background:transparent; box-shadow:none; }
+${SURVIVAL_BAG} :is(.igs-rp-search:focus-within,[data-record-act="sort"]:hover) { border-color:var(--igs-rp-accent); }
+${SURVIVAL_BAG} :is(.igs-record-item-detail,.igs-record-item-empty,.igs-record-gear-map) {
+  border:0; box-shadow:none; background:linear-gradient(90deg,transparent,rgba(182,213,238,.2),transparent) top / 100% 1px no-repeat,
+    var(--igs-rp-pane);
+}
 ${SURVIVAL_BAG} .igs-record-points { font-size:16px; color:var(--igs-rp-accent); letter-spacing:.08em; }
 ${SURVIVAL_BAG} .igs-record-slots {
   grid-template-columns:repeat(auto-fit,minmax(min(100%,214px),1fr)); gap:14px;
@@ -255,7 +281,30 @@ ${SURVIVAL_BAG} .igs-record-slot-quantity {
   position:static; margin-left:auto; color:var(--igs-rp-accent); opacity:1; font-size:15px;
 }
 ${SURVIVAL_BAG} .igs-record-slot-worn { position:static; flex:none; }
-${SURVIVAL_BAG} .igs-record-item-actions { flex-flow:row wrap; justify-content:flex-end; }
+${SURVIVAL_BAG} .igs-record-slot-unsellable { display:block; margin:2px 0 0; font-size:11px; color:#84919e; opacity:.78; }
+${SURVIVAL_BAG} .igs-record-item-actions { flex-flow:row wrap; align-items:center; justify-content:flex-start; gap:10px 16px; }
+${SURVIVAL_BAG} .igs-record-item-actions small { flex:1 1 12em; font-size:12px; line-height:1.7; }
+${SURVIVAL_RELATIONS}:not(.igs-rp-narrow) .igs-record-relationships {
+  grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr); gap:18px clamp(28px,4vw,72px);
+}
+${SURVIVAL_RELATIONS} .igs-record-relationship-detail {
+  padding:12px 10px 24px; background:none; box-shadow:none; border:0;
+}
+${SURVIVAL_RELATIONS} .igs-record-people-list button { background:none; box-shadow:none; }
+${SURVIVAL_RELATIONS} .igs-record-people-list button:is(:hover,[aria-current="true"]) .igs-record-person-avatar {
+  background:transparent; box-shadow:0 0 0 1.5px #d8e8f5,0 0 20px rgba(143,192,228,.24);
+}
+${SURVIVAL_RELATIONS} .igs-record-people-list strong { color:var(--igs-rp-text); font-weight:500; letter-spacing:.08em; }
+${SURVIVAL_RELATIONS} .igs-record-person-intro { align-items:center; gap:clamp(12px,1.4vw,24px); }
+${SURVIVAL_RELATIONS} .igs-record-person-portrait {
+  width:clamp(132px,13vw,206px); max-width:44%; aspect-ratio:4/5; padding:0; border-radius:0;
+  mask-image:linear-gradient(black 66%,transparent);
+}
+${SURVIVAL_RELATIONS} .igs-record-person-portrait img { object-fit:cover; object-position:center top; }
+${SURVIVAL_RELATIONS}.igs-rp-narrow .igs-record-person-portrait { width:clamp(96px,31vw,158px); }
+${SURVIVAL_RELATIONS}:not(.igs-rp-mid,.igs-rp-narrow) .igs-record-person-top.has-radar {
+  grid-template-columns:minmax(0,1fr) clamp(170px,15vw,220px); align-items:center;
+}
 ${SURVIVAL_RELATIONS} .igs-record-relationship-stage {
   background:radial-gradient(circle closest-side,rgba(100,151,191,.09),transparent),
     repeating-radial-gradient(circle closest-side,transparent 0 calc(32% - 1px),rgba(160,198,230,.045) 32%);
@@ -6303,6 +6352,7 @@ ${row.key}`;
             getTheme: () => resolveRenderConfig(state.activeReader ? state.activeReader.mode : 'default').bridge.settingsTheme || options.defaultRecordTheme || '',
             setTheme: (settingsTheme) => saveBridgePatch({ settingsTheme, survivalThemeExplicit: true }),
             defaultTheme: options.defaultRecordTheme || '',
+            runtimeMode,
             getSurvivalPeople: typeof options.getSurvivalPeople === 'function' ? () => options.getSurvivalPeople() : null,
             isSurvivalGhostPerson: typeof options.isSurvivalGhostPerson === 'function' ? (person) => options.isSurvivalGhostPerson(person) : null,
             resolveSurvivalFallbackProfile: typeof options.resolveSurvivalFallbackProfile === 'function' ? (person) => options.resolveSurvivalFallbackProfile(person) : null,

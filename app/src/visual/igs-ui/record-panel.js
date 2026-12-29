@@ -1,5 +1,5 @@
 import { createShujukuClient } from '../../data/shujuku/client.js';
-import { buildRecordModel, buildRelationshipModel, parseLooseDate } from '../../data/shujuku/record-model.js';
+import { buildRecordModel, buildRelationshipModel, isSurvivalGhostRecord, parseLooseDate } from '../../data/shujuku/record-model.js';
 import { buildFavorOverviewModel } from '../../data/shujuku/favor-overview-model.js';
 import { createCharacterMetricsLookup } from '../../data/shujuku/character-metrics.js';
 import { resolveStatusHudPicks } from '../../data/shujuku/status-hud-model.js';
@@ -303,24 +303,14 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
             return Array.isArray(list) ? list.filter(p => p && String(p.name || '').trim()) : [];
         } catch (_) { return []; }
     };
-    const isGhostTavernUser = (name, survivalPeople = readSurvivalPeople()) => {
-        const clean = String(name || '').trim();
-        if (!clean) return false;
-        const survivalLead = survivalPeople.find(p => p.isLead);
-        if (!survivalLead) return false;
-        const leadName = String(survivalLead.name || '').trim();
-        const stUserName = String(getSillyTavernContext(global || globalThis)?.name1 || '').trim();
-        if (!leadName || !stUserName || stUserName === leadName || clean !== stUserName) return false;
-        return !survivalPeople.some(p => !p.isLead && String(p.name || '').trim() === stUserName);
-    };
+    const survival = options.runtimeMode === 'survival' || typeof options.getSurvivalPeople === 'function';
     const isSurvivalGhost = (person, survivalPeople = readSurvivalPeople()) => {
-        if (!person) return false;
-        const survivalLead = survivalPeople.find(p => p.isLead);
-        if (!survivalLead) return false;
-        const leadName = String(survivalLead.name || '').trim();
+        if (!survival || !person) return false;
         const name = typeof person === 'string' ? person.trim() : String(person.name || '').trim();
-        if (!name || name === leadName) return false;
-        if (isGhostTavernUser(name, survivalPeople)) return true;
+        const leadName = survivalPeople.find(p => p.isLead || p.id === 'lead')?.name;
+        const host = getSillyTavernContext(global || globalThis);
+        if (isSurvivalGhostRecord(person, { leadName, tavernUserName: host?.name1,
+            tavernUserBio: host?.powerUserSettings?.persona_description })) return true;
         if (typeof options.isSurvivalGhostPerson === 'function') {
             try {
                 if (options.isSurvivalGhostPerson(typeof person === 'string' ? { name } : person) === true) return true;
@@ -336,6 +326,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
             const leadName = String(survivalLead.name || '').trim();
             return clean === leadName || clean === 'lead' || isUserName(clean, '');
         }
+        if (survival) return clean === 'lead' || isUserName(clean, '');
         const userName = getSillyTavernContext(global || globalThis)?.name1;
         const userCharacter = String(((settings?._sceneAssets || settings?.sceneAssets) || {}).userCharacter || '').trim();
         return (Boolean(userCharacter) && clean === userCharacter) || isUserName(clean, userName);
@@ -351,6 +342,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         if (survivalLead) {
             return String(survivalLead.bio || survivalLead.appearance || '').trim();
         }
+        if (survival) return '';
         const stCtx = getSillyTavernContext(global || globalThis);
         const persona = String(stCtx?.powerUserSettings?.persona_description || '').trim();
         if (persona) return persona;
@@ -632,9 +624,11 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
         const read = () => {
             const readResult = client.readTables();
             const survivalSnapshot = readSurvivalPeople();
-            const next = category === 'relationships' ? buildRelationshipModel(readResult)
+            const next = category === 'relationships' ? buildRelationshipModel(readResult, survival ? {
+                runtimeMode: 'survival', skipPerson: person => isSurvivalGhost(person, survivalSnapshot),
+            } : undefined)
                 : category === 'favor' ? buildFavorOverviewModel(readResult, resolveStatusHudPicks(settings?.statusHud, readResult), {
-                    skipName: (name) => isHeroPerson(name, survivalSnapshot) || isGhostTavernUser(name, survivalSnapshot),
+                    skipName: (name) => isHeroPerson(name, survivalSnapshot) || isSurvivalGhost(name, survivalSnapshot),
                 })
                     : buildRecordModel(readResult, category);
             if (next.status === 'read-error') throw new Error(next.reason);
@@ -679,11 +673,20 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                 return heroLookup(name) || (String(name || '').trim() !== '主角' ? heroLookup('主角') : null);
             };
             // 重要角色表为空、缺表或未收录主角/数值系统已登记角色/生存营地成员时，将其并入人际关系页。
-            const survivalPeople = readSurvivalPeople();
+            const snapshot = readSurvivalPeople();
+            const excluded = next.excluded || new Set();
+            if (survival) {
+                for (const person of [...snapshot, ...(live?.people || [])]) {
+                    if (isSurvivalGhost(person, snapshot)) excluded.add(String(person.name || '').trim());
+                }
+                for (const name of excluded) relationLive.delete(name);
+            }
+            const rejectPerson = person => survival && excluded.has(String(person.name || '').trim());
+            const survivalPeople = snapshot.filter(person => !rejectPerson(person));
             const survivalByName = new Map(survivalPeople.map(sp => [String(sp.name || '').trim(), sp]));
             const survivalLead = survivalPeople.find(p => p.isLead) || null;
             const stUserName = String(getSillyTavernContext(global || globalThis)?.name1 || '').trim();
-            const heroDisplayName = (survivalLead && String(survivalLead.name || '').trim()) || userCharacter || stUserName || '主角';
+            const heroDisplayName = (survivalLead && String(survivalLead.name || '').trim()) || (!survival && (userCharacter || stUserName)) || '主角';
             const heroData = resolveHeroMetrics(heroDisplayName);
             const hasHeroData = Boolean(heroData && ((heroData.metrics && heroData.metrics.length) || (heroData.attributes && heroData.attributes.length) || (heroData.sheet && !heroData.sheet.missing) || heroData.bio));
             const livePeople = Array.isArray(live?.people) ? live.people : [];
@@ -693,22 +696,11 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                 let edges = Array.isArray(next.edges) ? next.edges.slice() : [];
                 // 生存模式已有自建主角时：彻底移除不存在的酒馆默认 user 与世界书旧示例幽灵条目及相关连线；
                 // 同时把表格里残留的「主角」/「lead」占位条目归并到正牌主角名下，避免重复主角。
+                if (survival) {
+                    people = people.filter(person => !rejectPerson(person));
+                    edges = edges.filter(edge => !excluded.has(edge.from) && !excluded.has(edge.to));
+                }
                 if (survivalLead) {
-                    const removedGhostNames = new Set();
-                    people = people.filter(person => {
-                        if (isSurvivalGhost(person, survivalPeople)) {
-                            const ghostName = String(person?.name || '').trim();
-                            if (ghostName) removedGhostNames.add(ghostName);
-                            return false;
-                        }
-                        return true;
-                    });
-                    edges = edges.filter(edge => {
-                        const from = String(edge?.from || '').trim();
-                        const to = String(edge?.to || '').trim();
-                        return !removedGhostNames.has(from) && !removedGhostNames.has(to)
-                            && !isGhostTavernUser(from, survivalPeople) && !isGhostTavernUser(to, survivalPeople);
-                    });
                     const isPlaceholderHero = (name) => {
                         const clean = String(name || '').trim();
                         return Boolean(clean) && clean !== heroDisplayName && (clean === 'lead' || isUserName(clean, ''));
@@ -745,7 +737,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                     const uid = sourceTable.uid;
                     for (const sp of survivalPeople) {
                         const spName = String(sp.name || '').trim();
-                        if (!spName) continue;
+                        if (!spName || rejectPerson(sp)) continue;
                         const existing = people.find(person => person.uid === uid && String(person.name || '').trim() === spName);
                         const spProfile = [];
                         if (sp.appearance) spProfile.push({ key: 'appearance', label: '外貌', value: sp.appearance });
@@ -804,7 +796,7 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                     }
                     for (const npc of livePeople) {
                         const npcName = String(npc?.name || '').trim();
-                        if (!npcName || isHeroPerson(npcName, survivalPeople) || isGhostTavernUser(npcName, survivalPeople)) continue;
+                        if (!npcName || isHeroPerson(npcName, survivalPeople) || rejectPerson(npc)) continue;
                         if (people.some(person => person.uid === uid && String(person.name || '').trim() === npcName)) continue;
                         people.push({
                             id: `${uid}:stats-npc:${npcName}`,
@@ -859,14 +851,14 @@ export function createRecordPanelController(doc, global, fillDraft, options = {}
                         const mergedMetrics = (Array.isArray(base.metrics) && base.metrics.length)
                             ? base.metrics
                             : (Array.isArray(survivalLead.metrics) ? survivalLead.metrics : []);
-                        const mergedBio = String(base.bio || survivalLead.bio || '').trim();
+                        const mergedBio = String(survivalLead.bio || survivalLead.appearance || '').trim();
                         return {
                             ...base,
                             metrics: mergedMetrics,
                             stages: Array.isArray(base.stages) ? base.stages : [],
                             ...(mergedSheet ? { sheet: mergedSheet } : {}),
                             ...(mergedAttributes ? { attributes: mergedAttributes } : {}),
-                            ...(mergedBio ? { bio: mergedBio } : {}),
+                            bio: mergedBio,
                         };
                     }
                     if (hasOwn) return own;

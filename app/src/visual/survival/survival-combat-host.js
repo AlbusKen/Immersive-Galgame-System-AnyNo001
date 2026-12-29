@@ -162,8 +162,10 @@ ${PANEL} .igs-combat-result-title::before, ${PANEL} .igs-combat-feat::before,
 ${PANEL} .igs-combat-loot-card::after,
 ${PANEL} :is(.igs-combat-result-rays,.igs-combat-result-sparks,.igs-combat-loot-burst,.igs-combat-loot-sparks,.igs-combat-loot-ring,.igs-combat-loot-pillar) { display:none; }
 ${PANEL} .igs-combat-result[data-outcome="victory"] .igs-combat-portrait { display:none; }
-${PANEL} .igs-combat-result-team, ${PANEL} .igs-combat-feats { justify-content:flex-start; flex-wrap:wrap; }
-${PANEL} .igs-combat-result[data-outcome="victory"] .igs-combat-result-figure { width:auto; }
+${PANEL} .igs-combat-result > .igs-combat-result-team, ${PANEL} .igs-combat-feats {
+  align-self:stretch; justify-content:flex-start; flex-wrap:wrap; margin:0;
+}
+${PANEL} .igs-combat-result[data-outcome="victory"] .igs-combat-result-figure { width:auto; align-items:flex-start; }
 ${PANEL} .igs-combat-result-figure figcaption { flex-direction:row; gap:6px; text-shadow:none; }
 ${PANEL} .igs-combat-feat { padding:0; }
 ${PANEL} .igs-combat-loot { align-self:stretch; align-items:stretch; gap:14px; }
@@ -179,15 +181,21 @@ ${PANEL} .igs-combat-loot-row {
 }
 ${PANEL} .igs-combat-loot-card {
   width:100%; min-width:0; aspect-ratio:auto; border-radius:0; border:0;
-  background:radial-gradient(ellipse 96% 86% at 50% 0%,rgba(255,255,255,0.03),transparent);
+  background:linear-gradient(180deg,rgba(158,194,216,.055),rgba(14,20,28,.22) 55%,rgba(9,13,18,.06));
 }
 ${PANEL} .igs-combat-loot-card::before {
-  content:''; position:absolute; top:0; left:0; right:0; height:1px; opacity:.55;
+  content:''; position:absolute; top:0; left:0; right:0; height:1px; opacity:.72;
   color:var(--rar); background-image:linear-gradient(90deg,transparent,currentColor,transparent);
 }
 ${PANEL} .igs-combat-loot-card.is-chosen { transform:none; }
 ${PANEL} .igs-combat-loot-card.is-dim { opacity:.75; }
-${PANEL} .igs-combat-loot-card:hover { background-color:rgba(158,194,216,.035); }
+${PANEL} .igs-combat-loot-card:is(:hover,:focus-visible,.is-chosen) {
+  background-image:linear-gradient(180deg,rgba(158,194,216,.11),rgba(14,20,28,.22) 55%,rgba(9,13,18,.06));
+  opacity:1; box-shadow:inset 0 -18px 26px -24px rgba(158,194,216,.38);
+}
+${PANEL} .igs-combat-loot-card:is(:hover,:focus-visible,.is-chosen)::before {
+  opacity:1; filter:brightness(1.25) drop-shadow(0 1px 4px currentColor);
+}
 ${PANEL} .igs-combat-loot-card :is(.igs-combat-loot-back,.igs-combat-loot-face) {
   position:relative; display:flex; flex-direction:column; justify-content:center; gap:12px;
   box-sizing:border-box; height:100%; min-height:clamp(156px,33cqh,332px); padding:clamp(12px,2cqw,26px);
@@ -209,7 +217,9 @@ ${PANEL} > .igs-combat-loot-detail[role="region"] {
   padding:8px var(--gutter) 16px; border-radius:0; background:none; box-shadow:none; text-shadow:none; backdrop-filter:none;
 }
 ${PANEL} > .igs-combat-loot-detail .igs-combat-loot-detail-text[hidden] { display:none; }
-${PANEL} .igs-combat-result > .igs-combat-actions { justify-content:flex-end; margin-top:auto; }
+${PANEL} :is(.igs-combat-loot-tools,.igs-combat-loot-detail-tools), ${PANEL} .igs-combat-result > .igs-combat-actions {
+  align-self:stretch; justify-content:flex-end; align-items:center; gap:8px 18px; margin-top:0;
+}
 ${SETTLEMENT} .igs-combat-btn {
   background:none; border:0; border-radius:0; box-shadow:none; color:#9ba7b2;
   font:400 14px/1.4 ${IGS_UI_FONT_SERIF}; letter-spacing:.1em; text-shadow:none;

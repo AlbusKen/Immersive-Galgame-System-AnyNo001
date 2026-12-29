@@ -2,6 +2,8 @@
 // 只协调宿主事件、账本、注入与后台请求；结算规则在 scene/stats，正文解析不在这里做。
 // 总开关关闭时不挂任何监听（sync 解绑）；本聊天未启用时不注入、不结算，数值冻结。
 import { createGenerationTasks } from '../host/generation-tasks.js';
+import { survivalStatsProfile } from '../host/stats-sheet-context.js';
+import { isSurvivalGhostRecord } from '../data/shujuku/record-model.js';
 import { STATS_LOG_MAX, activeEntryBefore, createStatsLedger, currentStatsState, deleteFloorsFrom, ledgerKey, selectSwipe, stateBefore } from '../scene/stats/stat-ledger.js';
 import { resettleFloor, settleFloor } from '../scene/stats/stat-ledger-settle.js';
 import { MANUAL_DIMS, applyManualRelations, settleFloorText } from '../scene/stats/stat-settle.js';
@@ -199,7 +201,10 @@ export function createStatsRuntime({
     sourceFilter = () => undefined,
     // 可选单点权威主角名覆写（如生存版自建主角名）；未传时沿用宿主 ctx().name1。
     getUserName = null,
+    runtimeMode = '', getSurvivalProtagonist = null, isSurvivalGhostPerson = null,
 } = {}) {
+    const survival = runtimeMode === 'survival' || typeof getSurvivalProtagonist === 'function';
+    const survivalLead = () => getSurvivalProtagonist?.() || null;
     const store = createChatStatsStore(getContext);
     let ledger = null;
     let ledgerPersisted = false;
@@ -361,13 +366,19 @@ export function createStatsRuntime({
     };
     const heroPrefs = () => (ledger && currentStatsState(ledger).protagonist.prefs) || null;
     const userName = () => {
+        if (survival && getSurvivalProtagonist) return String(survivalLead()?.name || '').trim() || PROTAGONIST;
         if (typeof getUserName === 'function') {
             try {
                 const custom = String(getUserName() || '').trim();
                 if (custom) return custom;
             } catch (error) { /* ignore */ }
         }
-        return String((ctx() && ctx().name1) || '');
+        return survival ? PROTAGONIST : String((ctx() && ctx().name1) || '');
+    };
+    const allowSheetName = name => {
+        if (!survival || isProtagonist(name)) return true;
+        if (isSurvivalGhostPerson) return !isSurvivalGhostPerson({ name });
+        return !isSurvivalGhostRecord({ name }, { leadName: userName(), tavernUserName: ctx()?.name1 });
     };
     // 共享净流水不含 bars.money，与旧钱包份额相加一次；不受战斗界面开关影响。
     const combatPoints = () => {
@@ -1070,7 +1081,7 @@ export function createStatsRuntime({
                 protagonist: heroName,
                 worldview: view?.label || '',
                 worldInfo: extraCtx.worldInfo || '',
-                userPersona: extraCtx.userPersona || '',
+                userPersona: survival ? '' : extraCtx.userPersona || '',
                 story: currencyStoryText(),
                 people,
                 needAttributes,
@@ -1327,7 +1338,7 @@ export function createStatsRuntime({
         const c = ctx();
         const skip = new Set([userName(), c && c.name1, PROTAGONIST].filter(Boolean));
         const names = [...new Set(rows.map((row) => canonName(String((row && typeof row === 'object' ? row.name : row) || '').trim())))]
-            .filter((name) => name && !skip.has(name) && !isHero(name));
+            .filter((name) => name && !skip.has(name) && !isHero(name) && allowSheetName(name));
         tableCache = { at: Date.now(), names };
         return names;
     };
@@ -2324,6 +2335,7 @@ export function createStatsRuntime({
     const isHero = (name) => {
         const n = String(name || '').trim();
         if (isProtagonist(name)) return true;
+        if (survival) return n === userName();
         let picked = '';
         let aliases = {};
         try { picked = String(userCharacter() || '').trim(); } catch (error) { picked = ''; }
@@ -2341,6 +2353,7 @@ export function createStatsRuntime({
     // 主角人设写在角色卡里时（如卡名「李哪吒」是主角本人），补全与分配才能按人设给档。
     const describeWithHero = async (names) => {
         const list = typeof describePeople === 'function' ? await describePeople(names) : names.map((name) => ({ name, summary: '' }));
+        if (survival) return list;
         if (!names.includes(PROTAGONIST) || typeof describePeople !== 'function') return list;
         const c = ctx();
         let picked = '';
@@ -3757,7 +3770,7 @@ export function createStatsRuntime({
         });
     }
     function generateNpcCoc(names = null) {
-        const targets = [...new Set((Array.isArray(names) && names.length ? names : npcCocNames().filter((n) => !catalog.npcCoc[n])).map((n) => String(n || '').trim()).filter(Boolean))];
+        const targets = [...new Set((Array.isArray(names) && names.length ? names : npcCocNames().filter((n) => !catalog.npcCoc[n])).map((n) => String(n || '').trim()).filter(Boolean).filter(allowSheetName))];
         if (!targets.length) return Promise.resolve({ ok: true, created: [], skipped: [] });
         const batches = [];
         for (let i = 0; i < targets.length; i += NPC_COC_BATCH_MAX) {
@@ -3993,8 +4006,9 @@ export function createStatsRuntime({
 
     function generateSheets(names = null, { supersede = false } = {}) {
         const requestedNames = Array.isArray(names)
-            ? [...new Set(names.map((n) => canonName(n)).filter(Boolean))]
+            ? [...new Set(names.filter(allowSheetName).map((n) => canonName(n)).filter(Boolean))]
             : null;
+        if (survival && names?.length && !requestedNames?.length) return Promise.resolve({ ok: true, skipped: true });
         const pending = generationTasks.get('sheets');
         if (pending) {
             // 自动建档进行中又有新 NPC 到来：记入待续批队列，等本批结束后自动继续，避免新角色被吞掉。
@@ -4030,9 +4044,9 @@ export function createStatsRuntime({
         // 不点名时：待生成队列，加上有人际档却没有角色卡的角色（角色卡被删或生成失败丢失）。
         const orphans = () => !ledger ? [] : Object.keys(currentStatsState(ledger).characters || {})
             .filter((n) => n !== PROTAGONIST && !isHero(n) && !catalog.sheets[n]);
-        const pool = requestedNames && requestedNames.length
+        const pool = (requestedNames && requestedNames.length
             ? requestedNames
-            : [...new Set([...catalog.queue.people, ...pendingAutoSheetNames, ...orphans()])];
+            : [...new Set([...catalog.queue.people, ...pendingAutoSheetNames, ...orphans()])]).filter(allowSheetName);
         const targets = pool.slice(0, SHEET_BATCH_MAX);
         if (!targets.length) return Promise.resolve({ ok: true, skipped: true });
         for (const name of targets) pendingAutoSheetNames.delete(name);
@@ -4086,7 +4100,7 @@ export function createStatsRuntime({
                 people: targets.map((name) => ({ name, summary: '' })), protagonists,
                 history: sheetHistoryContext(messages(ctx()).filter((m) => m && !m.is_system)
                     .map((m) => ({ user: Boolean(m.is_user), text: m.mes }))),
-                userPersona: protagonists.length ? String(ctx()?.powerUserSettings?.persona_description || '') : '',
+                userPersona: !survival && protagonists.length ? String(ctx()?.powerUserSettings?.persona_description || '') : '',
             };
             if (typeof readSheetContext === 'function') {
                 const c = ctx();
@@ -4105,6 +4119,14 @@ export function createStatsRuntime({
                     return { ok: false, reason };
                 }
                 context = { ...context, ...resolved };
+            }
+            if (survival) {
+                const own = survivalStatsProfile(survivalLead());
+                context.userPersona = '';
+                context.protagonists = protagonists;
+                context.people = targets.map(name => protagonists.includes(name)
+                    ? { name, own, summary: own }
+                    : context.people.find(person => person.name === name) || { name, summary: '' });
             }
             const engine = engineOf();
             const currentWorldSkills = new Set(worldSkillNames(worldviewOf()));
