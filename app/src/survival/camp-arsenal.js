@@ -395,7 +395,7 @@ export function consumeCampCombatPrep(camp, usedList = []) {
 }
 
 // ============================================================================
-// Phase 4：兵工厂精良军械锻造、自动炮台支援与战经闭环载荷聚合
+// Phase 4：据点装备打造、自动炮台支援与战经闭环载荷聚合
 // ============================================================================
 
 function round2(v) {
@@ -405,7 +405,7 @@ function round2(v) {
 export const ARMORY_FORGE_RECIPES = Object.freeze([
     {
         id: 'wooden_club', name: '削尖木棒', slot: 'weapon',
-        shortTag: '木棒敲击 · 攻击+1', description: '削尖硬木，制成随手可用的近战武器。',
+        shortTag: '木棒敲击', description: '削尖硬木，制成随手可用的近战武器。',
         cost: { wood: 4 }, statBonus: { atk: 1 },
         card: {
             cardId: 'armory_club_strike', name: '木棒敲击', cost: 1, type: 'attack', copies: 1, source: 'armory_forge',
@@ -414,7 +414,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
     },
     {
         id: 'spiked_mace', name: '铁钉狼牙棒', slot: 'weapon',
-        shortTag: '钉棒重击 · 攻击+2', description: '用废铁制钉，钉入木棒加强打击力。',
+        shortTag: '钉棒重击', description: '用废铁制钉，钉入木棒加强打击力。',
         cost: { wood: 5, scrap: 4 }, statBonus: { atk: 2 },
         card: {
             cardId: 'armory_mace_smash', name: '钉棒重击', cost: 1, type: 'attack', copies: 1, source: 'armory_forge',
@@ -423,7 +423,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
     },
     {
         id: 'makeshift_vest', name: '简易护具', slot: 'armor',
-        shortTag: '简易护身 · 防御+2 护盾+2', description: '木板内衬废铁片，护住胸腹。',
+        shortTag: '简易护身', description: '木板内衬废铁片，护住胸腹。',
         cost: { wood: 3, scrap: 4 }, statBonus: { def: 2, shield: 2 },
         card: {
             cardId: 'armory_vest_guard', name: '简易护身', cost: 1, type: 'skill', copies: 1, source: 'armory_forge',
@@ -433,7 +433,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
     {
         id: 'scrap_firearm', name: '土制栓动步枪', slot: 'weapon',
         requiredTechId: 'mil_blackpowder_incendiary', requiredBlueprintId: 'bp_scrap_firearm',
-        shortTag: '抵近射击 · 攻击+3 暴击+1', description: '旧枪管配手工枪栓，适合近距离精准射击。',
+        shortTag: '抵近射击', description: '旧枪管配手工枪栓，适合近距离精准射击。',
         cost: { alloy: 4, scrap: 6, component: 1 }, statBonus: { atk: 3, crit: 1 },
         card: {
             cardId: 'armory_close_shot', name: '抵近射击', cost: 1, type: 'attack', copies: 1, source: 'armory_forge',
@@ -446,8 +446,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_serrated_machete',
         name: '锯齿砍刀',
         slot: 'weapon',
-        shortTag: '永久注入「锯齿劈斩」· 攻击+2',
-        description: '精炼钢材淬火开刃的锯齿砍刀，永久向卡组注入「锯齿劈斩」并提升基础攻击力。',
+        shortTag: '锯齿劈斩',
+        description: '精钢淬火开刃，锯齿刀锋增强劈砍力道。',
         cost: { alloy: 4, scrap: 6 },
         statBonus: { atk: 2 },
         card: {
@@ -470,8 +470,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_reinforced_plate',
         name: '加固防弹板',
         slot: 'armor',
-        shortTag: '永久注入「防弹架势」· 防御+3 护盾+4',
-        description: '双层钢板配精密铆钉的胸挂护甲，永久注入「防弹架势」并提供开场护盾。',
+        shortTag: '防弹架势',
+        description: '双层钢板用铆钉固定，开战时提供护盾。',
         cost: { alloy: 5, component: 2 },
         statBonus: { def: 3, shield: 4 },
         card: {
@@ -494,8 +494,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_incendiary_shells',
         name: '燃烧霰弹',
         slot: 'ammo',
-        shortTag: '永久注入「铝热齐射」· 攻击+2',
-        description: '填装化工铝热剂与燃油的霰弹弹鼓，永久向卡组注入全体灼烧牌「铝热齐射」。',
+        shortTag: '铝热齐射',
+        description: '填装铝热剂与燃油的霰弹弹鼓，齐射可灼烧全体敌人。',
         cost: { alloy: 3, chemical: 3, fuel: 2 },
         statBonus: { atk: 2 },
         card: {
@@ -518,8 +518,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_emp_grenade',
         name: '电磁脉冲雷',
         slot: 'gadget',
-        shortTag: '永久注入「电磁脉冲」· 暴击+1',
-        description: '精密电容绕制的脉冲干扰雷，永久注入破盾控场牌「电磁脉冲」。',
+        shortTag: '电磁脉冲',
+        description: '用精密电容制成的脉冲干扰雷，可削弱全体敌人。',
         cost: { component: 4, chemical: 2 },
         statBonus: { crit: 1 },
         card: {
@@ -542,8 +542,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_tactical_scope',
         name: '高倍瞄具',
         slot: 'optic',
-        shortTag: '永久注入「弱点锁定」· 暴击+3',
-        description: '旧世光学棱镜校准的战术瞄具，永久注入 0 费过牌易伤卡「弱点锁定」。',
+        shortTag: '弱点锁定',
+        description: '用旧世光学棱镜校准的瞄具，便于锁定敌人弱点。',
         cost: { component: 4, alloy: 2 },
         statBonus: { crit: 3 },
         card: {
@@ -566,8 +566,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_field_med_kit',
         name: '野战急救组',
         slot: 'support',
-        shortTag: '永久注入「战地止血」· 生命+8',
-        description: '外科急救包配自动止血注射器，永久注入「战地止血」并提高作战最大生命。',
+        shortTag: '战地止血',
+        description: '配有自动止血注射器的急救包，提升生命上限。',
         cost: { medicine: 3, chemical: 2, component: 1 },
         statBonus: { maxHp: 8 },
         card: {
@@ -599,7 +599,7 @@ export function canForgeArmoryGear(camp, config, gearId, { allowDuplicate = fals
     if (state != null && !isRecipeUnlocked(recipe, state)) return { ok: false, reason: 'recipe-locked' };
     const existing = Array.isArray(camp.forgedGear) ? camp.forgedGear : [];
     if (!allowDuplicate && existing.some((g) => g?.gearId === recipe.id || g?.id === recipe.id)) {
-        return { ok: false, reason: 'armory-gear-already-forged', message: `「${recipe.name}」已锻造装备` };
+        return { ok: false, reason: 'armory-gear-already-forged', message: `「${recipe.name}」已打造` };
     }
     const cost = resolveRecipeCost(recipe, camp, config);
     const res = camp.resources || {};
@@ -637,14 +637,14 @@ export function applyArmoryForgeOp(state, config, op = {}, ctx = {}) {
         id: `chr_forge_${recipe.id}_d${day}_${ctx.ordinal || camp.forgedGear.length}`,
         kind: 'note',
         day,
-        title: `第${day}天·兵工厂锻造「${recipe.name}」`,
-        overview: `在据点成功制成军械「${recipe.name}」（${recipe.shortTag}）。`,
+        title: `第${day}天·打造「${recipe.name}」`,
+        overview: `在据点制成装备「${recipe.name}」。`,
         details: recipe.description,
-        impact: `已装备「${recipe.name}」，战斗卡组永久加入「${recipe.card.name}」`,
+        impact: `已装备「${recipe.name}」，获得「${recipe.card.name}」`,
         participants: [],
         location: camp.name || '据点',
         outcome: 'forged',
-        tags: ['兵工厂', '军械'],
+        tags: ['装备'],
     });
 
     return { ok: true, gear: gearEntry, recipe, cost };
@@ -718,7 +718,7 @@ function collectCustomTacticalCardsFromRegistry(customRegistry) {
 
 /**
  * 战经深度闭环统一战斗载荷构造器：
- * 汇总战前热餐 Buff、随身战术道具、兵工厂永久锻造装备牌、防线自动炮台/高压铁幕/自创炮台每回合齐射支援、
+ * 汇总战前热餐 Buff、随身战术道具、据点装备牌、防线自动炮台/高压铁幕/自创炮台每回合齐射支援、
  * 载具野外支援牌、反制布置 0 费王牌卡，以及 AI 自创 custom_tactical_card 王牌卡！
  */
 export function buildCombatBridgePayload(
@@ -744,7 +744,7 @@ export function buildCombatBridgePayload(
         startEnergy: Number(battleBuff?.startEnergy) || 0,
     };
 
-    // 1. 兵工厂永久锻造军械与注入卡
+    // 1. 据点装备与对应卡牌
     const forgedGear = [];
     const forgedCards = [];
     for (const rawGear of Array.isArray(safeCamp.forgedGear) ? safeCamp.forgedGear : []) {

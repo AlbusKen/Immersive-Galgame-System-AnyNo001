@@ -84,6 +84,10 @@ test('UX-Batch 1: arsenal translates all English slot/stat keys, status bar omit
     // Arsenal Chinese labels check (Item 7)
     const dom = new JSDOM('<!doctype html><html><body></body></html>');
     const view = makeBaseView();
+    view.preview.tech = { ...view.preview.tech, unlockedIds: [
+        'mil_melee_forging', 'mil_blackpowder_incendiary', 'mil_armor_welding',
+        'eng_precision_machining', 'eco_bio_fermentation',
+    ] };
     const panel = createCampPanel({
         global: dom.window,
         replayCampWithDrafts: async () => view,
@@ -95,17 +99,23 @@ test('UX-Batch 1: arsenal translates all English slot/stat keys, status bar omit
         await new Promise((r) => setTimeout(r, 15));
         const armoryEl = root.querySelector('[data-camp-armory-forge="1"]');
         assert.ok(armoryEl, 'armory forge section renders');
+        const slots = {
+            serrated_machete: '武器',
+            reinforced_plate: '护甲',
+            incendiary_shells: '弹药',
+            emp_grenade: '器具',
+            tactical_scope: '瞄具',
+            field_med_kit: '支援',
+        };
+        for (const [gearId, label] of Object.entries(slots)) {
+            const tag = armoryEl.querySelector(`[data-armory-gear-id="${gearId}"] .igs-camp-craft-head .igs-camp-tag`);
+            assert.equal(tag?.textContent, label, gearId);
+        }
         const txt = armoryEl.textContent || '';
-        assert.match(txt, /武器/);
-        assert.match(txt, /护甲/);
-        assert.match(txt, /弹药/);
-        assert.match(txt, /器具/);
-        assert.match(txt, /瞄具/);
-        assert.match(txt, /支援/);
         assert.match(txt, /攻击\+/);
         assert.match(txt, /防御\+/);
         assert.match(txt, /护盾\+/);
-        assert.doesNotMatch(txt, /\b(weapon|armor|ammo|gadget|optic|support|atk\+|def\+|shield\+)\b/i, 'arsenal must not leak raw English slot or stat names');
+        assert.doesNotMatch(txt, /\b(weapon|armor|ammo|gadget|optic|support|atk|def|shield|crit|maxHp)\b/i, 'arsenal must not leak raw English slot or stat names');
     } finally {
         panel.destroy();
         dom.window.close();
