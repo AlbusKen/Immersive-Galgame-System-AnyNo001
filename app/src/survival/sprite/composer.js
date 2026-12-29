@@ -164,6 +164,57 @@ function resolveOutfitMeta(kit, outfitPartId, width, baseMeta) {
     };
 }
 
+// 在原画暖肤色范围内按 #f4dece 到目标色的通道比例着色，保留明暗与透明度。
+function applySkinToneTint(tctx, width, height, hexColor, { layerId, inkLumThreshold }) {
+    const rgb = parseHexRgb(hexColor);
+    if (!rgb) return;
+    let pixels;
+    try {
+        pixels = tctx.getImageData(0, 0, width, height);
+    } catch { return; } // 跨域素材不可读时保留原图，不整层覆色。
+    const { data } = pixels;
+    const [tr, tg, tb] = rgb;
+    const scaleR = tr / (244 / 255);
+    const scaleG = tg / (222 / 255);
+    const scaleB = tb / (206 / 255);
+    const inkLo = clamp(inkLumThreshold, 0, 0.45);
+    const inkSpan = Math.max(0.06, inkLo);
+    const outfit = layerId === 'outfit';
+    const maxS = outfit ? 0.40 : 0.52;
+    // 暖肤色区 v = r，服装同时要求 v >= 0.64、r >= 0.68，按较高的下限渐入。
+    const minV = outfit ? 0.68 : 0.44;
+
+    for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 2) continue;
+        const r = data[i] / 255;
+        const g = data[i + 1] / 255;
+        const b = data[i + 2] / 255;
+        // 2°..46° 仅可能在 HSV 的 r > g > b 扇区，故 v = r。
+        if (r <= g || g <= b) continue;
+        const v = r;
+        const s = (r - b) / v;
+        if (s < 0.06 || s > maxS || v < minV) continue;
+        const h = 60 * (g - b) / (r - b);
+        if (h <= 2 || h >= 46) continue;
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const inkW = clamp((lum - inkLo) / inkSpan, 0, 1);
+        if (inkW <= 0.001) continue;
+
+        // 向色相、饱和度与明度边缘平滑衰减，避免腮红和阴影交界出现硬边。
+        const edge = Math.min(1, (h - 2) / 6, (46 - h) / 6, (s - 0.06) / 0.06,
+            (maxS - s) / 0.08, (v - minV) / 0.10);
+        const skinW = edge * edge * (3 - 2 * edge);
+        const w = skinW * inkW;
+        const nr = clamp(r * scaleR, 0, 1);
+        const ng = clamp(g * scaleG, 0, 1);
+        const nb = clamp(b * scaleB, 0, 1);
+        data[i] = Math.round((r + (nr - r) * w) * 255);
+        data[i + 1] = Math.round((g + (ng - g) * w) * 255);
+        data[i + 2] = Math.round((b + (nb - b) * w) * 255);
+    }
+    tctx.putImageData(pixels, 0, 0);
+}
+
 // 保线稿明度着色：完整保留暗线稿（按 kit.style.inkLumThreshold 适配不同 NAI/ChatGPT 线稿风格）
 function applyInkPreservingTint(tctx, width, height, hexColor, {
     mode = 'hair',
@@ -652,6 +703,7 @@ function prepareLayer(img, tintColor, width, height, createCanvas, {
     kit = null,
     style = null,
     layerId = '',
+    skinTint = '',
     tintAlpha = 0.28,
     scaleX = 1.0,
     scaleY = 1.0,
@@ -669,7 +721,8 @@ function prepareLayer(img, tintColor, width, height, createCanvas, {
     const needsTransform = Math.abs(scaleX - 1.0) > 0.005 || Math.abs(scaleY - 1.0) > 0.005 || Math.abs(offsetX) >= 1 || Math.abs(offsetY) >= 1;
     const needsBustWarp = Math.abs(bustDelta) >= 0.01 && hasRealDims;
     const needsShadow = Boolean(shadow) && hasRealDims;
-    const needsTemp = Boolean(tintColor) || forceCanvas || clipHairForHat || needsTransform || needsBustWarp || needsShadow;
+    const needsSkinTint = skinTint && hasRealDims && style.tintMode !== 'none' && (layerId === 'base' || layerId === 'outfit');
+    const needsTemp = needsSkinTint || Boolean(tintColor) || forceCanvas || clipHairForHat || needsTransform || needsBustWarp || needsShadow;
 
     if (!needsTemp) return img;
 
@@ -688,6 +741,9 @@ function prepareLayer(img, tintColor, width, height, createCanvas, {
         tctx.drawImage(img, 0, 0, width, height);
     }
 
+    if (needsSkinTint) {
+        applySkinToneTint(tctx, width, height, skinTint, { layerId, inkLumThreshold: style.inkLumThreshold });
+    }
     const tintMode = style?.tintMode || 'ink-preserving';
     if (tintColor && tintMode !== 'none') {
         const isHairLayer = layerId === 'hair' || layerId === 'hair_back';
@@ -996,6 +1052,7 @@ export async function composeSprite(kit, recipe, {
     const width = kit.width || 512;
     const height = kit.height || 640;
     const style = resolveKitStyle(kit, width, height);
+    const skinTint = recipe?.palette?.skin || '';
     const isPixelLocked = style.composeMode === 'pixel-locked';
     // 先加载帽子图：加载失败时去掉帽子重新规划，恢复后发与完整前发。
     const preloaded = new Map();
@@ -1019,7 +1076,8 @@ export async function composeSprite(kit, recipe, {
         }
     }
 
-    if (kit.mode === 'single-layer' && plan.steps.length === 1 && !plan.steps[0].tint) {
+    if (kit.mode === 'single-layer' && plan.steps.length === 1 && !plan.steps[0].tint
+        && !(skinTint && style.tintMode !== 'none' && ['base', 'outfit'].includes(plan.steps[0].layerId))) {
         return {
             ok: true,
             url: plan.steps[0].src,
@@ -1095,6 +1153,7 @@ export async function composeSprite(kit, recipe, {
             const layer = prepareLayer(img, step.tint, width, height, createCanvas, {
                 kit,
                 style,
+                skinTint,
                 layerId: step.layerId || '',
                 tintAlpha: (isHair || step.layerId === 'hair_back') ? 0.42 : (isOutfit ? 0.24 : 0.28),
                 scaleX: xf.scaleX,

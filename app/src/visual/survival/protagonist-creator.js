@@ -4,6 +4,7 @@
 
 import { BASE_TEMPLATE_META, buildWastelandV2Kit } from '../../survival/sprite/kits.js';
 import {
+    DEFAULT_SKIN_PALETTE, skinToneName,
     checkPartConstraints, filterPartsForGender, filterPartsForRig, normalizeSpriteGender,
     resolvePartGender, resolvePartRig, rollRecipe, sanitizeRecipeGender,
 } from '../../survival/sprite/recipe.js';
@@ -471,6 +472,7 @@ export function createProtagonistCreatorPanel({
         if (!gearLayer) delete form.recipe.picks.gear;
         const extraLayers = (kit?.layers || []).filter((l) => !l.hiddenInUi && !['base', 'outfit', 'hair', 'gear'].includes(l.id)
             && !(isPixelLocked && l.id === 'hair_back'));
+        const skinColors = kit?.palettes?.skin?.length ? kit.palettes.skin : DEFAULT_SKIN_PALETTE;
         const hairColors = kit?.palettes?.[hairLayer?.paletteKey || 'hair'] || [];
         const outfitColors = kit?.palettes?.[outfitLayer?.paletteKey || 'outfit'] || [];
 
@@ -540,6 +542,15 @@ export function createProtagonistCreatorPanel({
                       <div class="igs-pc-chips">
                         ${bases.map((m) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="base" data-part="${escapeHtml(m.id)}" data-active="${form.recipe.picks.base === m.id ? '1' : '0'}">${escapeHtml(m.shortLabel)}</button>
+                        `).join('')}
+                      </div>
+                    </div>
+                    <div class="igs-pc-group-box">
+                      <div class="igs-pc-sub-label">肤色</div>
+                      <div class="igs-pc-swatches">
+                        <button type="button" class="igs-pc-chip" data-pc-action="pick-color" data-layer="skin" data-color="" data-active="${!form.recipe.palette?.skin ? '1' : '0'}">原色</button>
+                        ${skinColors.map((c) => `
+                          <button type="button" class="igs-pc-swatch" data-pc-action="pick-color" data-layer="skin" data-color="${escapeHtml(c)}" data-active="${form.recipe.palette?.skin === c ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(skinToneName(c) || c)}"></button>
                         `).join('')}
                       </div>
                     </div>
