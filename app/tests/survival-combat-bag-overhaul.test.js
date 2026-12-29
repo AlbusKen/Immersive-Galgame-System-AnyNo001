@@ -48,6 +48,7 @@ import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
+import { COMBAT_CUTIN_MS } from '../src/visual/igs-ui/combat-cutin.js';
 import { renderCombatPanelHtml } from '../src/visual/igs-ui/combat-panel-render.js';
 import { renderCombatDeckPanelHtml } from '../src/visual/igs-ui/combat-deck-panel-render.js';
 import { createRecordPanelController } from '../src/visual/igs-ui/record-panel.js';
@@ -241,6 +242,48 @@ test('1A: single-layer card slot has exactly 1 card, dismantle credits points wi
         afterState.camp.resources.scrap,
         (baseState.camp.resources.scrap || 0) + spoils.resources.scrap,
     );
+});
+
+test('生存宿主：开战过场中自动胜利，结算后不再挂载开战演出', async (t) => {
+    const { heroView } = await createZeroLayerHeroEnv();
+    const { window } = new JSDOM('', { url: 'http://localhost/' });
+    const host = createSurvivalCombatHost({ global: window });
+    t.after(() => { host.destroy(); window.close(); });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { controller, session } = await host.open({
+        combatId: 'cbt_1a_single', playerName: '林野', enemyThreat: 1, heroLedgerView: heroView, autoStart: true,
+    });
+    const panel = window.document.querySelector('#igs-survival-combat-host #igs-combat-panel');
+    assert.ok(panel.querySelector('.igs-combat-opening'));
+    assert.equal(session.autoPlay().ok, true);
+    controller.refresh();
+    assert.ok(panel.querySelector('.igs-combat-result[data-outcome="victory"]'));
+    assert.equal(panel.querySelector('.igs-combat-opening'), null);
+    t.mock.timers.tick(COMBAT_CUTIN_MS.opening + 50);
+    assert.equal(panel.querySelector('.igs-fx-battle-vignette, .igs-fx-battle-encounter, .igs-fx-battle-plate, .igs-combat-opening'), null);
+});
+
+test('生存宿主：战斗中只隐藏常驻暗角，保留受击红闪，结算时清理已挂载的演出', async (t) => {
+    const { heroView } = await createZeroLayerHeroEnv();
+    const { window } = new JSDOM('', { url: 'http://localhost/' });
+    const host = createSurvivalCombatHost({ global: window });
+    t.after(() => { host.destroy(); window.close(); });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { controller, session } = await host.open({
+        combatId: 'cbt_1a_single', playerName: '林野', enemyThreat: 1, heroLedgerView: heroView, autoStart: true,
+    });
+    t.mock.timers.tick(COMBAT_CUTIN_MS.opening + 50);
+    const panel = window.document.querySelector('#igs-survival-combat-host #igs-combat-panel');
+    const vignette = panel.querySelector('.igs-fx-battle-vignette');
+    assert.ok(vignette);
+    const rules = [...window.document.getElementById(SURVIVAL_COMBAT_HOST_STYLE_ID).sheet.cssRules];
+    const hidden = rules.filter(rule => rule.style?.display === 'none').map(rule => rule.selectorText);
+    assert.ok(hidden.includes('#igs-survival-combat-host #igs-combat-panel .igs-fx-battle-vignette'));
+    assert.doesNotMatch(hidden.join(' '), /igs-fx-battle-hurt|data-igs-combat-vignette|igs-fx-battle-result/);
+    assert.equal(window.getComputedStyle(vignette).display, 'none');
+    assert.equal(session.autoPlay().ok, true);
+    controller.refresh();
+    assert.equal(panel.querySelector('.igs-fx-battle-vignette, .igs-fx-battle-encounter, .igs-fx-battle-plate'), null);
 });
 
 test('生存宿主结算：翻开后只有一层牌面，原奖励按钮、效果与丝线样式在宿主内生效', async (t) => {

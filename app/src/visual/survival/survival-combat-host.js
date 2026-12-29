@@ -137,12 +137,14 @@ const HOST_WRAPPER_CSS = `
   pointer-events: none;
   white-space: nowrap;
 }
+${PANEL} .igs-fx-battle-vignette { display: none; }
 ${SETTLEMENT} {
   --igs-cb-ink:#f0ebe1; --igs-cb-ink-soft:#a5b1bd; --igs-cb-warm:#9ec2d8;
   --gutter:clamp(16px,4vw,64px);
   background:radial-gradient(ellipse at 40% 20%,transparent,rgba(5,8,12,.64)),
     linear-gradient(180deg,rgba(9,12,16,.78),#0b0f14 62%);
 }
+${SETTLEMENT} :is(.igs-fx-battle-plate, .igs-fx-battle-encounter, .igs-combat-opening) { display: none; }
 ${SETTLEMENT} .igs-combat-head { background:none; padding-inline:var(--gutter); }
 ${SETTLEMENT} .igs-combat-title { font-size:12px; color:#96a2ae; font-weight:400; }
 ${SETTLEMENT} .igs-combat-icon-btn { font:14px ${IGS_UI_FONT_SERIF}; background:none; }
