@@ -6,6 +6,7 @@ import { getSurvivorVitalTier } from '../../survival/survivor-vitals.js';
 import { resolveSurvivorSpecialties } from '../../survival/specialty-bonuses.js';
 import { previewCampSkillCheck, resolveProtagonistStatScore } from '../../survival/camp-skill-check.js';
 import { deriveDefaultAbilities } from '../../survival/survivor-engine.js';
+import { getCraftRecipe } from '../../survival/camp-arsenal.js';
 import { getRegionTraitDefs } from '../../survival/region-compiler.js';
 import { TIME_SLOTS } from '../../survival/clock.js';
 import { activeSpire, getAvailableDestinations, resolveDestinationById } from '../../survival/expedition-planner.js';
@@ -227,7 +228,11 @@ export function expeditionSupplies(camp, squad) {
         if (available > 0) supplies[key] = Math.min(max, available);
     }
     for (const [key, amount] of Object.entries(camp?.tacticalBag || {})) {
-        if (Number.isInteger(amount) && amount > 0) supplies[key] = amount;
+        if (!Number.isInteger(amount) || amount <= 0 || Object.hasOwn(Object.prototype, key)) continue;
+        const recipe = getCraftRecipe(key);
+        if (recipe && !recipe.supplyKey) continue;
+        const supplyKey = recipe?.supplyKey || key;
+        supplies[supplyKey] = (supplies[supplyKey] || 0) + amount * (recipe?.supplyGrant || 1);
     }
     return supplies;
 }

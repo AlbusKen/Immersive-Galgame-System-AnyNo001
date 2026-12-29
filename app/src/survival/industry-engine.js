@@ -383,6 +383,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'workshop',
+        requiredTechId: 'eng_manual_salvage',
         name: '废土工坊',
         category: 'facility',
         ring: 2,
@@ -426,6 +427,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     // --- 以下为 Phase 1A 新增的 13 种工业/能源/战略原生建筑（共 22 种）---
     {
         id: 'smelter',
+        requiredTechId: 'eng_dc_microgrid',
         name: '炼钢炉',
         category: 'production',
         ability: 'str',
@@ -472,6 +474,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'machine_shop',
+        requiredTechId: 'eng_precision_machining',
         name: '精密机床',
         category: 'facility',
         ability: 'int',
@@ -515,6 +518,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'chem_lab',
+        requiredTechId: 'eco_bio_fermentation',
         name: '化工厂',
         category: 'production',
         ability: 'int',
@@ -558,6 +562,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'biogas_digester',
+        requiredTechId: 'eco_livestock_biogas',
         name: '沼气发酵池',
         category: 'facility',
         ability: 'wis',
@@ -601,6 +606,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'diesel_gen',
+        requiredTechId: 'eng_dc_microgrid',
         name: '柴油发电机',
         category: 'facility',
         ability: 'int',
@@ -648,6 +654,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'battery_bank',
+        requiredTechId: 'eng_dc_microgrid',
         name: '蓄电池组',
         category: 'facility',
         ability: 'int',
@@ -689,6 +696,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'water_tower',
+        requiredTechId: 'eco_rain_filter',
         name: '蓄水净水塔',
         category: 'production',
         ability: 'con',
@@ -729,6 +737,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'trade_post',
+        requiredTechId: 'soc_trade_cipher',
         name: '商队驿站',
         category: 'facility',
         ability: 'cha',
@@ -767,6 +776,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'design_studio',
+        requiredTechId: 'eng_precision_machining',
         name: '工程设计室',
         category: 'facility',
         ability: 'int',
@@ -807,6 +817,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'radar_station',
+        requiredTechId: 'mil_radar_warning',
         name: '雷达侦察站',
         category: 'defense',
         ability: 'wis',
@@ -846,6 +857,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'auto_turret',
+        requiredTechId: 'mil_sentry_turret',
         name: '自动哨戒塔',
         category: 'defense',
         ability: 'dex',
@@ -885,6 +897,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'storage_hub',
+        requiredTechId: 'eng_manual_salvage',
         name: '仓储枢纽',
         category: 'facility',
         ability: 'str',
@@ -928,6 +941,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
     },
     {
         id: 'thermal_hub',
+        requiredTechId: 'eng_geothermal_drilling',
         name: '热力枢纽',
         category: 'facility',
         ability: 'con',
@@ -984,6 +998,20 @@ export const V2_BUILDINGS_BY_ID = Object.freeze(
 );
 
 const cachedConfigBuildingMap = new WeakMap();
+
+function hasIndustryAccess(def, state) {
+    if (!def || def.lockedByResearch || state?.customRegistry?.byId?.[def.id]?.lockedByResearch) return false;
+    const unlocked = (state?.tech || state)?.unlockedIds;
+    return !def.requiredTechId || (Array.isArray(unlocked) && unlocked.includes(def.requiredTechId));
+}
+
+export function isBuildingUnlocked(def, state) {
+    return hasIndustryAccess(def, state);
+}
+
+export function isProductionRecipeUnlocked(recipe, state) {
+    return hasIndustryAccess(recipe, state);
+}
 
 export function getBuildingDefV2(buildingId, config = null, customRegistry = null) {
     const id = String(buildingId || '').trim();
@@ -1139,19 +1167,19 @@ export function computeLotModBonuses(lot, customRegistry = null) {
 // ---------------------------------------------------------------------------
 export const PRODUCTION_RECIPES = Object.freeze([
     { id: 'cook_ration', name: '烹制加工军粮', inputs: { food: 3, water: 1 }, outputs: { ration: 3 }, primaryOutput: 'ration', buildings: ['hearth', 'core-fire', 'garden', 'farm', 'workshop'], requiresPower: false },
-    { id: 'smelt_alloy', name: '熔炼精炼钢材', inputs: { scrap: 4, fuel: 1 }, outputs: { alloy: 2 }, primaryOutput: 'alloy', buildings: ['smelter', 'workshop'], requiresPower: true },
+    { id: 'smelt_alloy', requiredTechId: 'eng_dc_microgrid', name: '熔炼精炼钢材', inputs: { scrap: 4, fuel: 1 }, outputs: { alloy: 2 }, primaryOutput: 'alloy', buildings: ['smelter', 'workshop'], requiresPower: true },
     { id: 'charcoal_fuel', name: '炭化制取燃料', inputs: { wood: 4 }, outputs: { fuel: 2 }, primaryOutput: 'fuel', buildings: ['hearth', 'core-fire', 'smelter', 'biogas_digester', 'workshop'], requiresPower: false },
-    { id: 'biogas_fuel', name: '沼气提纯燃料', inputs: { food: 2, water: 1 }, outputs: { fuel: 3 }, primaryOutput: 'fuel', buildings: ['biogas_digester'], requiresPower: false },
-    { id: 'craft_component', name: '车削精密零件', inputs: { alloy: 2, scrap: 2 }, outputs: { component: 2 }, primaryOutput: 'component', buildings: ['machine_shop', 'workshop'], requiresPower: true },
-    { id: 'brew_chemical', name: '提炼化工药剂', inputs: { water: 2, wood: 2 }, outputs: { chemical: 2 }, primaryOutput: 'chemical', buildings: ['chem_lab', 'medical', 'clinic', 'workshop'], requiresPower: false },
-    { id: 'synth_medicine', name: '合成外科急救包', inputs: { chemical: 2, water: 1 }, outputs: { medicine: 2 }, primaryOutput: 'medicine', buildings: ['chem_lab', 'medical', 'clinic'], requiresPower: false },
-    { id: 'salvage_to_parts', name: '精拆废料制件', inputs: { scrap: 5, wood: 2 }, outputs: { alloy: 1, component: 1 }, primaryOutput: 'component', buildings: ['salvage_shed', 'workshop'], requiresPower: false },
+    { id: 'biogas_fuel', requiredTechId: 'eco_livestock_biogas', name: '沼气提纯燃料', inputs: { food: 2, water: 1 }, outputs: { fuel: 3 }, primaryOutput: 'fuel', buildings: ['biogas_digester'], requiresPower: false },
+    { id: 'craft_component', requiredTechId: 'eng_precision_machining', name: '车削精密零件', inputs: { alloy: 2, scrap: 2 }, outputs: { component: 2 }, primaryOutput: 'component', buildings: ['machine_shop', 'workshop'], requiresPower: true },
+    { id: 'brew_chemical', requiredTechId: 'eco_bio_fermentation', name: '提炼化工药剂', inputs: { water: 2, wood: 2 }, outputs: { chemical: 2 }, primaryOutput: 'chemical', buildings: ['chem_lab', 'medical', 'clinic', 'workshop'], requiresPower: false },
+    { id: 'synth_medicine', requiredTechId: 'eco_bio_fermentation', name: '合成外科急救包', inputs: { chemical: 2, water: 1 }, outputs: { medicine: 2 }, primaryOutput: 'medicine', buildings: ['chem_lab', 'medical', 'clinic'], requiresPower: false },
+    { id: 'salvage_to_parts', requiredTechId: 'eng_manual_salvage', name: '精拆废料制件', inputs: { scrap: 5, wood: 2 }, outputs: { alloy: 1, component: 1 }, primaryOutput: 'component', buildings: ['salvage_shed', 'workshop'], requiresPower: false },
     { id: 'distill_water', name: '煮沸蒸馏净水', inputs: { wood: 2 }, outputs: { water: 4 }, primaryOutput: 'water', buildings: ['hearth', 'core-fire', 'well', 'water_tower'], requiresPower: false },
-    { id: 'fortify_ammo_scrip', name: '军械外销换券', inputs: { alloy: 1, chemical: 1 }, outputs: { scrip: 4 }, primaryOutput: 'scrip', buildings: ['trade_post', 'workshop'], requiresPower: false },
-    { id: 'trade_goods_scrip', name: '打包货品换券', inputs: { ration: 2, wood: 3 }, outputs: { scrip: 3 }, primaryOutput: 'scrip', buildings: ['trade_post'], requiresPower: false },
-    { id: 'assemble_core_cell', name: '封装旧世能源核', inputs: { alloy: 4, component: 4, chemical: 3, fuel: 4 }, outputs: { core_cell: 1 }, primaryOutput: 'core_cell', buildings: ['machine_shop', 'design_studio', 'workshop'], requiresPower: true },
-    { id: 'recycle_wood_scrap', name: '废料综合回炉', inputs: { wood: 3, scrap: 3 }, outputs: { alloy: 1, fuel: 1 }, primaryOutput: 'alloy', buildings: ['smelter', 'workshop', 'salvage_shed'], requiresPower: false },
-    { id: 'field_fertilizer', name: '化肥催产口粮', inputs: { chemical: 1, water: 1 }, outputs: { food: 4 }, primaryOutput: 'food', buildings: ['garden', 'farm', 'chem_lab'], requiresPower: false },
+    { id: 'fortify_ammo_scrip', requiredTechId: 'mil_blackpowder_incendiary', name: '军械外销换券', inputs: { alloy: 1, chemical: 1 }, outputs: { scrip: 4 }, primaryOutput: 'scrip', buildings: ['trade_post', 'workshop'], requiresPower: false },
+    { id: 'trade_goods_scrip', requiredTechId: 'soc_trade_cipher', name: '打包货品换券', inputs: { ration: 2, wood: 3 }, outputs: { scrip: 3 }, primaryOutput: 'scrip', buildings: ['trade_post'], requiresPower: false },
+    { id: 'assemble_core_cell', requiredTechId: 'eng_automated_lines', name: '封装旧世能源核', inputs: { alloy: 4, component: 4, chemical: 3, fuel: 4 }, outputs: { core_cell: 1 }, primaryOutput: 'core_cell', buildings: ['machine_shop', 'design_studio', 'workshop'], requiresPower: true },
+    { id: 'recycle_wood_scrap', requiredTechId: 'eng_manual_salvage', name: '废料综合回炉', inputs: { wood: 3, scrap: 3 }, outputs: { alloy: 1, fuel: 1 }, primaryOutput: 'alloy', buildings: ['smelter', 'workshop', 'salvage_shed'], requiresPower: false },
+    { id: 'field_fertilizer', requiredTechId: 'eco_acid_greenhouse', name: '化肥催产口粮', inputs: { chemical: 1, water: 1 }, outputs: { food: 4 }, primaryOutput: 'food', buildings: ['garden', 'farm', 'chem_lab'], requiresPower: false },
 ]);
 
 export const PRODUCTION_RECIPES_BY_ID = Object.freeze(
@@ -1207,6 +1235,7 @@ export function processProductionBills(camp, bills = null, {
     workerEfficiency = 1,
     maxBatchesPerBill = 3,
     customRegistry = null,
+    state = null,
 } = {}) {
     const list = Array.isArray(bills)
         ? bills
@@ -1236,6 +1265,10 @@ export function processProductionBills(camp, bills = null, {
         const recipe = getProductionRecipe(bill.recipeId, customRegistry);
         if (!recipe) {
             skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'unknown-recipe' });
+            continue;
+        }
+        if (state && !isProductionRecipeUnlocked(recipe, state)) {
+            skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'recipe-locked' });
             continue;
         }
         const hostLot = findOperationalLotForRecipe(camp, recipe, bill.lotId || null);

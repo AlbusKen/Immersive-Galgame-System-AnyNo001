@@ -1,11 +1,19 @@
 // 据点后勤反哺战斗纯函数引擎（Phase 2：借《生息演算》&《最后的咒语》）：
 // 1. 战前热餐（hot_meal）：消耗口粮+净水，赋予下一场战斗全员最大生命 +14 且首回合能量 +1 的一次性备战增益；
-// 2. 便携战术军备（frag_grenade / caltrops / stim_shot / smoke_bomb）：消耗废铁/木材/药品制作，存入 camp.tacticalBag，
+// 2. 便携战术军备：按配方 ID 存入 camp.tacticalBag，按 supplyKey 折算探险补给，
 //    开战自动装入 IGS 战斗道具栏，战后按 combat-report.used 精确扣减消耗！
 // 严禁导入 visual / host / core。
 
 import { resolveCampResourceId } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+
+function tacticalRecipe({ id, name, description, effects, ...spec }) {
+    const itemId = `craft_${id}`;
+    return {
+        id, name, description, kind: 'item', itemId, ...spec,
+        combatItem: { itemId, name, description, effects },
+    };
+}
 
 export const CAMP_CRAFT_RECIPES = Object.freeze([
     {
@@ -23,8 +31,23 @@ export const CAMP_CRAFT_RECIPES = Object.freeze([
             startEnergy: 1,
         },
     },
+    tacticalRecipe({
+        id: 'cloth_bandage', name: '布条绷带', supplyKey: 'bandage',
+        shortTag: '回复12生命', description: '用浸药布条包扎伤口，恢复 12 点生命。',
+        cost: { wood: 2, medicine: 1 }, maxStack: 5,
+        effects: [{ op: 'heal', amount: 12, target: 'self' }],
+    }),
+    tacticalRecipe({
+        id: 'trail_ration', name: '行军干粮', supplyKey: 'ration',
+        shortTag: '回复6生命 · 格挡+4', description: '补充体力，恢复 6 点生命并获得 4 点格挡。',
+        cost: { food: 2, wood: 1 }, maxStack: 5,
+        effects: [{ op: 'heal', amount: 6, target: 'self' }, { op: 'block', amount: 4, target: 'self' }],
+    }),
     {
         id: 'frag_grenade',
+        requiredTechId: 'mil_blackpowder_incendiary',
+        requiredBlueprintId: 'bp_frag_grenade',
+        supplyKey: 'grenade',
         name: '废土破片雷',
         kind: 'item',
         itemId: 'craft_frag_grenade',
@@ -44,6 +67,7 @@ export const CAMP_CRAFT_RECIPES = Object.freeze([
     },
     {
         id: 'caltrops',
+        supplyKey: 'caltrops',
         name: '铁蒺藜阵',
         kind: 'item',
         itemId: 'craft_caltrops',
@@ -63,6 +87,9 @@ export const CAMP_CRAFT_RECIPES = Object.freeze([
     },
     {
         id: 'stim_shot',
+        requiredTechId: 'eco_bio_fermentation',
+        requiredBlueprintId: 'bp_stim_shot',
+        supplyKey: 'stim',
         name: '肾上腺素针',
         kind: 'item',
         itemId: 'craft_stim_shot',
@@ -83,6 +110,7 @@ export const CAMP_CRAFT_RECIPES = Object.freeze([
     },
     {
         id: 'smoke_bomb',
+        supplyKey: 'smoke_bomb',
         name: '烟雾遮蔽弹',
         kind: 'item',
         itemId: 'craft_smoke_bomb',
@@ -100,68 +128,43 @@ export const CAMP_CRAFT_RECIPES = Object.freeze([
             description: '获得 10 点格挡并令全体敌人陷入 2 层虚弱。',
         },
     },
+    tacticalRecipe({
+        id: 'ammo_pack', name: '复装弹药', supplyKey: 'ammo', supplyGrant: 3,
+        requiredTechId: 'mil_blackpowder_incendiary', requiredBlueprintId: 'bp_ammo_pack',
+        shortTag: '探险弹药×3', description: '每包提供 3 发探险弹药，整包用于战斗时造成 11 点伤害。',
+        cost: { scrap: 3, chemical: 1 }, maxStack: 6,
+        effects: [{ op: 'damage', amount: 11, target: 'enemy' }],
+    }),
+    tacticalRecipe({
+        id: 'flashbang', name: '震撼闪光弹', supplyKey: 'flashbang',
+        requiredTechId: 'mil_blackpowder_incendiary', requiredBlueprintId: 'bp_flashbang',
+        shortTag: '全体6伤 · 虚弱×2', description: '对全体敌人造成 6 点伤害并施加 2 层虚弱。',
+        cost: { scrap: 3, chemical: 1 }, maxStack: 3,
+        effects: [
+            { op: 'damage', amount: 6, target: 'all-enemies' },
+            { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' },
+        ],
+    }),
 ]);
 
 export const SUPPORTED_CRAFT_IDS = Object.freeze(CAMP_CRAFT_RECIPES.map((r) => r.id));
 
-// 3A 统一随身战备袋道具别名映射：收敛战利品道具（surv_it_*）与营地制作道具（craft_* / recipeId）到单一标准 ID，兼容老存档。
+// 战斗效果和别名直接从配方生成；探险补给键单独结算，避免把散装 ammo 当作整包。
+const tacticalRecipes = CAMP_CRAFT_RECIPES.filter((recipe) => recipe.kind === 'item');
 export const TACTICAL_ITEM_ALIASES = Object.freeze({
+    ...Object.fromEntries(tacticalRecipes.flatMap(({ id, itemId }) => [[id, itemId], [itemId, itemId]])),
     surv_it_grenade: 'craft_frag_grenade',
-    frag_grenade: 'craft_frag_grenade',
-    craft_frag_grenade: 'craft_frag_grenade',
     surv_it_smoke: 'craft_smoke_bomb',
-    smoke_bomb: 'craft_smoke_bomb',
-    craft_smoke_bomb: 'craft_smoke_bomb',
     surv_it_adren: 'craft_stim_shot',
-    stim_shot: 'craft_stim_shot',
-    craft_stim_shot: 'craft_stim_shot',
-    caltrops: 'craft_caltrops',
-    craft_caltrops: 'craft_caltrops',
     surv_it_medshot: 'surv_it_medshot',
 });
 
 export const UNIFIED_TACTICAL_ITEM_DEFS = Object.freeze({
-    craft_frag_grenade: Object.freeze({
-        itemId: 'craft_frag_grenade',
-        recipeId: 'frag_grenade',
-        name: '废土破片雷',
-        effects: Object.freeze([
-            Object.freeze({ op: 'damage', amount: 14, target: 'all-enemies' }),
-            Object.freeze({ op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' }),
-        ]),
-        description: '对全体敌人造成 14 点伤害并施加 2 层易伤。',
-    }),
-    craft_caltrops: Object.freeze({
-        itemId: 'craft_caltrops',
-        recipeId: 'caltrops',
-        name: '铁蒺藜阵',
-        effects: Object.freeze([
-            Object.freeze({ op: 'block', amount: 12, target: 'self' }),
-            Object.freeze({ op: 'status', status: 'thorns', stacks: 3, target: 'self' }),
-        ]),
-        description: '主角获得 12 点格挡与 3 层荆棘反伤。',
-    }),
-    craft_stim_shot: Object.freeze({
-        itemId: 'craft_stim_shot',
-        recipeId: 'stim_shot',
-        name: '肾上腺素针',
-        effects: Object.freeze([
-            Object.freeze({ op: 'energy', amount: 2 }),
-            Object.freeze({ op: 'draw', amount: 2 }),
-            Object.freeze({ op: 'status', status: 'strength', stacks: 2, target: 'self' }),
-        ]),
-        description: '立刻获得 2 点能量、抽 2 张牌并赋予 2 层力量。',
-    }),
-    craft_smoke_bomb: Object.freeze({
-        itemId: 'craft_smoke_bomb',
-        recipeId: 'smoke_bomb',
-        name: '烟雾遮蔽弹',
-        effects: Object.freeze([
-            Object.freeze({ op: 'block', amount: 10, target: 'self' }),
-            Object.freeze({ op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' }),
-        ]),
-        description: '获得 10 点格挡并令全体敌人陷入 2 层虚弱。',
-    }),
+    ...Object.fromEntries(tacticalRecipes.map(({ id, itemId, combatItem }) => [itemId, Object.freeze({
+        ...combatItem,
+        recipeId: id,
+        effects: Object.freeze(combatItem.effects.map((effect) => Object.freeze({ ...effect }))),
+    })])),
     surv_it_medshot: Object.freeze({
         itemId: 'surv_it_medshot',
         recipeId: null,
@@ -242,9 +245,51 @@ export function resolveRecipeCost(recipe, camp, config) {
     return resolved;
 }
 
-export function canCraftRecipe(camp, config, recipeId) {
+export function collectUnlockedBlueprintIds(state) {
+    const ids = new Set();
+    const tech = state?.tech || state;
+    for (const list of [state?.tech?.unlockedBlueprints, state?.camp?.unlockedBlueprints, state?.unlockedBlueprints]) {
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) {
+            const id = typeof entry === 'string' ? entry : entry?.blueprintId || entry?.id;
+            if (typeof id === 'string' && id && !entry?.lockedByResearch && !entry?.pendingParent) ids.add(id);
+        }
+    }
+    // 普通残骸不等于图纸；仅接受有明确图纸标记的掉落。
+    for (const relic of Array.isArray(tech?.relicInventory) ? tech.relicInventory : []) {
+        const id = typeof relic === 'string' ? relic : relic?.id;
+        if (relic?.lockedByResearch || relic?.pendingParent) continue;
+        if (relic?.blueprintId) ids.add(relic.blueprintId);
+        else if (typeof id === 'string' && id.startsWith('bp_')) ids.add(id);
+    }
+    const registry = state?.customRegistry;
+    for (const [id, bp] of Object.entries(registry?.byId || {})) {
+        if (bp && !bp.lockedByResearch && !bp.pendingParent && !registry.removedIds?.includes(id)) ids.add(id);
+    }
+    return ids;
+}
+
+export function isRecipeUnlocked(recipe, state) {
+    if (!recipe) return false;
+    const { requiredTechId, requiredBlueprintId } = recipe;
+    if (!requiredTechId && !requiredBlueprintId) return true;
+    const unlocked = (state?.tech || state)?.unlockedIds;
+    if (requiredTechId && Array.isArray(unlocked) && unlocked.includes(requiredTechId)) return true;
+    return Boolean(requiredBlueprintId && collectUnlockedBlueprintIds(state).has(requiredBlueprintId));
+}
+
+export function listUnlockedCraftRecipes(state) {
+    return CAMP_CRAFT_RECIPES.filter((recipe) => isRecipeUnlocked(recipe, state));
+}
+
+export function listUnlockedArmoryRecipes(state) {
+    return ARMORY_FORGE_RECIPES.filter((recipe) => isRecipeUnlocked(recipe, state));
+}
+
+export function canCraftRecipe(camp, config, recipeId, state = null) {
     const recipe = getCraftRecipe(recipeId);
     if (!recipe || !camp) return { ok: false, reason: 'craft-recipe-unknown' };
+    if (state != null && !isRecipeUnlocked(recipe, state)) return { ok: false, reason: 'recipe-locked' };
     if (recipe.kind === 'buff' && camp.battleBuff?.id === recipe.id) {
         return { ok: false, reason: 'craft-buff-already-active', message: '已备好战前热餐（下场战斗生效）' };
     }
@@ -268,7 +313,7 @@ export function canCraftRecipe(camp, config, recipeId) {
 export function applyCampCraft(state, config, op, ctx = {}) {
     const camp = state?.camp;
     const recipeId = String(op?.recipeId || '').trim();
-    const check = canCraftRecipe(camp, config, recipeId);
+    const check = canCraftRecipe(camp, config, recipeId, state);
     if (!check.ok) return check;
     const { recipe, cost } = check;
     for (const [resId, need] of Object.entries(cost)) {
@@ -326,10 +371,21 @@ export function consumeCampCombatPrep(camp, usedList = []) {
         const key = normalizeTacticalItemId(rawKey);
         const amt = Math.max(0, Math.floor(Number(item?.amount) || 0));
         if (!rawKey || amt <= 0) continue;
-        const matched = CAMP_CRAFT_RECIPES.find((r) => r.kind === 'item' && (r.id === rawKey || r.itemId === rawKey || r.itemId === key || `craft:${r.id}` === rawKey));
-        if (matched && camp.tacticalBag[matched.id] > 0) {
-            camp.tacticalBag[matched.id] = Math.max(0, camp.tacticalBag[matched.id] - amt);
-            if (camp.tacticalBag[matched.id] <= 0) delete camp.tacticalBag[matched.id];
+        const matched = tacticalRecipes.find((r) => r.itemId === key || r.supplyKey === rawKey);
+        if (!matched) continue;
+        const available = Math.max(0, Math.floor(Number(camp.tacticalBag[matched.id]) || 0));
+        const isSupply = rawKey === matched.supplyKey;
+        const grant = isSupply ? matched.supplyGrant || 1 : 1;
+        const spent = Math.min(available, Math.ceil(amt / grant));
+        if (spent > 0) {
+            if (spent === available) delete camp.tacticalBag[matched.id];
+            else camp.tacticalBag[matched.id] = available - spent;
+        }
+        // 探险按散件结算：优先拆包，余弹入库，包内不足的部分再扣散装库存。
+        const delta = spent * grant - amt;
+        if (isSupply && delta !== 0 && (delta > 0 || camp.resources?.[rawKey] > 0)) {
+            camp.resources ??= {};
+            camp.resources[rawKey] = Math.max(0, (Number(camp.resources[rawKey]) || 0) + delta);
         }
     }
 }
@@ -344,7 +400,46 @@ function round2(v) {
 
 export const ARMORY_FORGE_RECIPES = Object.freeze([
     {
+        id: 'wooden_club', name: '削尖木棒', slot: 'weapon',
+        shortTag: '木棒敲击 · 攻击+1', description: '削尖硬木，制成随手可用的近战武器。',
+        cost: { wood: 4 }, statBonus: { atk: 1 },
+        card: {
+            cardId: 'armory_club_strike', name: '木棒敲击', cost: 1, type: 'attack', copies: 1, source: 'armory_forge',
+            effects: [{ op: 'damage', amount: 7, target: 'enemy' }], description: '造成 7 点伤害。',
+        },
+    },
+    {
+        id: 'spiked_mace', name: '铁钉狼牙棒', slot: 'weapon',
+        shortTag: '钉棒重击 · 攻击+2', description: '用废铁制钉，钉入木棒加强打击力。',
+        cost: { wood: 5, scrap: 4 }, statBonus: { atk: 2 },
+        card: {
+            cardId: 'armory_mace_smash', name: '钉棒重击', cost: 1, type: 'attack', copies: 1, source: 'armory_forge',
+            effects: [{ op: 'damage', amount: 9, target: 'enemy' }], description: '造成 9 点伤害。',
+        },
+    },
+    {
+        id: 'makeshift_vest', name: '简易护具', slot: 'armor',
+        shortTag: '简易护身 · 防御+2 护盾+2', description: '木板内衬废铁片，护住胸腹。',
+        cost: { wood: 3, scrap: 4 }, statBonus: { def: 2, shield: 2 },
+        card: {
+            cardId: 'armory_vest_guard', name: '简易护身', cost: 1, type: 'skill', copies: 1, source: 'armory_forge',
+            effects: [{ op: 'block', amount: 8, target: 'self' }], description: '获得 8 点格挡。',
+        },
+    },
+    {
+        id: 'scrap_firearm', name: '土制栓动步枪', slot: 'weapon',
+        requiredTechId: 'mil_blackpowder_incendiary', requiredBlueprintId: 'bp_scrap_firearm',
+        shortTag: '抵近射击 · 攻击+3 暴击+1', description: '旧枪管配手工枪栓，适合近距离精准射击。',
+        cost: { alloy: 4, scrap: 6, component: 1 }, statBonus: { atk: 3, crit: 1 },
+        card: {
+            cardId: 'armory_close_shot', name: '抵近射击', cost: 1, type: 'attack', copies: 1, source: 'armory_forge',
+            effects: [{ op: 'damage', amount: 13, target: 'enemy' }], description: '造成 13 点伤害。',
+        },
+    },
+    {
         id: 'serrated_machete',
+        requiredTechId: 'mil_melee_forging',
+        requiredBlueprintId: 'bp_serrated_machete',
         name: '锯齿砍刀',
         slot: 'weapon',
         shortTag: '永久注入「锯齿劈斩」· 攻击+2',
@@ -367,6 +462,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
     },
     {
         id: 'reinforced_plate',
+        requiredTechId: 'mil_armor_welding',
+        requiredBlueprintId: 'bp_reinforced_plate',
         name: '加固防弹板',
         slot: 'armor',
         shortTag: '永久注入「防弹架势」· 防御+3 护盾+4',
@@ -389,6 +486,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
     },
     {
         id: 'incendiary_shells',
+        requiredTechId: 'mil_blackpowder_incendiary',
+        requiredBlueprintId: 'bp_incendiary_shells',
         name: '燃烧霰弹',
         slot: 'ammo',
         shortTag: '永久注入「铝热齐射」· 攻击+2',
@@ -411,6 +510,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
     },
     {
         id: 'emp_grenade',
+        requiredTechId: 'eng_precision_machining',
+        requiredBlueprintId: 'bp_emp_grenade',
         name: '电磁脉冲雷',
         slot: 'gadget',
         shortTag: '永久注入「电磁脉冲」· 暴击+1',
@@ -433,6 +534,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
     },
     {
         id: 'tactical_scope',
+        requiredTechId: 'eng_precision_machining',
+        requiredBlueprintId: 'bp_tactical_scope',
         name: '高倍瞄具',
         slot: 'optic',
         shortTag: '永久注入「弱点锁定」· 暴击+3',
@@ -455,6 +558,8 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
     },
     {
         id: 'field_med_kit',
+        requiredTechId: 'eco_bio_fermentation',
+        requiredBlueprintId: 'bp_field_med_kit',
         name: '野战急救组',
         slot: 'support',
         shortTag: '永久注入「战地止血」· 生命+8',
@@ -484,9 +589,10 @@ export function getArmoryForgeRecipe(gearId) {
     return ARMORY_FORGE_RECIPES.find((r) => r.id === key) || null;
 }
 
-export function canForgeArmoryGear(camp, config, gearId, { allowDuplicate = false } = {}) {
+export function canForgeArmoryGear(camp, config, gearId, { allowDuplicate = false, state = null } = {}) {
     const recipe = getArmoryForgeRecipe(gearId);
     if (!recipe || !camp) return { ok: false, reason: 'armory-forge-unknown' };
+    if (state != null && !isRecipeUnlocked(recipe, state)) return { ok: false, reason: 'recipe-locked' };
     const existing = Array.isArray(camp.forgedGear) ? camp.forgedGear : [];
     if (!allowDuplicate && existing.some((g) => g?.gearId === recipe.id || g?.id === recipe.id)) {
         return { ok: false, reason: 'armory-gear-already-forged', message: `「${recipe.name}」已锻造装备` };
@@ -504,7 +610,7 @@ export function canForgeArmoryGear(camp, config, gearId, { allowDuplicate = fals
 export function applyArmoryForgeOp(state, config, op = {}, ctx = {}) {
     const camp = state?.camp;
     const gearId = String(op?.gearId || op?.recipeId || '').trim();
-    const check = canForgeArmoryGear(camp, config, gearId, { allowDuplicate: Boolean(op?.allowDuplicate) });
+    const check = canForgeArmoryGear(camp, config, gearId, { allowDuplicate: Boolean(op?.allowDuplicate), state });
     if (!check.ok) return check;
 
     const { recipe, cost } = check;
@@ -528,13 +634,13 @@ export function applyArmoryForgeOp(state, config, op = {}, ctx = {}) {
         kind: 'note',
         day,
         title: `第${day}天·兵工厂锻造「${recipe.name}」`,
-        overview: `在兵工厂成功锻造精良军械「${recipe.name}」（${recipe.shortTag}）。`,
+        overview: `在据点成功制成军械「${recipe.name}」（${recipe.shortTag}）。`,
         details: recipe.description,
         impact: `已装备「${recipe.name}」，战斗卡组永久加入「${recipe.card.name}」`,
         participants: [],
         location: camp.name || '据点',
         outcome: 'forged',
-        tags: ['兵工厂', '精良军械'],
+        tags: ['兵工厂', '军械'],
     });
 
     return { ok: true, gear: gearEntry, recipe, cost };
@@ -585,8 +691,9 @@ function collectCustomTacticalCardsFromRegistry(customRegistry) {
     if (directCards) {
         const list = Array.isArray(directCards) ? directCards : Object.values(directCards);
         for (const c of list) {
-            if (!c || typeof c !== 'object') continue;
+            if (!c || typeof c !== 'object' || c.lockedByResearch) continue;
             const cid = c.cardId || c.id;
+            if (removedSet.has(cid) || customRegistry.byId?.[cid]?.lockedByResearch) continue;
             if (cid && cards.some((x) => x.cardId === cid)) continue;
             cards.push({
                 cardId: cid || `custom_card_${cards.length + 1}`,

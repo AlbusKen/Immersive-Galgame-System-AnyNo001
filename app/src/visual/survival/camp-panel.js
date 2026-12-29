@@ -28,11 +28,12 @@ import { isLedExpeditionStoryEntry } from '../../survival/turn-journal/replay.js
 import { parseTurnBlock } from '../../survival/turn-journal/block.js';
 import { buildEventSpawnOp } from '../../survival/camp-event-director.js';
 import {
-    ARMORY_FORGE_RECIPES,
     buildCombatBridgePayload,
-    CAMP_CRAFT_RECIPES,
     canCraftRecipe,
     canForgeArmoryGear,
+    collectUnlockedBlueprintIds,
+    listUnlockedArmoryRecipes,
+    listUnlockedCraftRecipes,
     resolveRecipeCost,
 } from '../../survival/camp-arsenal.js';
 import { getCornerstoneDefs, hasCornerstone, listActiveOrders } from '../../survival/camp-orders.js';
@@ -103,6 +104,8 @@ import {
     INDUSTRY_RESOURCES_V2,
     PRODUCTION_RECIPES,
     V2_BUILDING_CATALOG,
+    isBuildingUnlocked,
+    isProductionRecipeUnlocked,
 } from '../../survival/industry-engine.js';
 import {
     evaluateCampNoise,
@@ -120,7 +123,7 @@ import {
     requestBlueprintDraft,
 } from '../../survival/blueprint-director.js';
 import {
-    BACKBONE_TECH_TREE,
+    listVisibleBackboneTechs,
     canStartTech,
     computeCurrentEra,
     getZeitgeistModifiers,
@@ -3386,11 +3389,12 @@ export function createCampPanel({
             const recSel = root?.querySelector?.('[data-bill-recipe-select]');
             const modeSel = root?.querySelector?.('[data-bill-mode-select]');
             const targetIn = root?.querySelector?.('[data-bill-target-input]');
-            const recipeId = String(recSel?.value || billDraftRecipeId || 'cook_ration').trim();
+            const recipeId = String(recSel?.value || '').trim();
             const mode = String(modeSel?.value || billDraftMode || 'keep_stock').trim();
             const targetAmount = Math.max(1, Math.min(999, Math.floor(Number(targetIn?.value ?? billDraftTarget) || 10)));
             const billId = `bill_${recipeId}_${Date.now().toString(36).slice(-4)}`;
             const rec = getProductionRecipe(recipeId, lastView?.preview?.customRegistry);
+            if (!canUseProductionRecipe(rec, lastView?.preview)) return;
             await enqueueCampOp(
                 { v: 1, op: 'bill-set', billId, recipeId, mode, targetAmount, enabled: true },
                 `已添加自动化工单「${rec?.name || recipeId}」`,
@@ -3399,7 +3403,7 @@ export function createCampPanel({
         }
         if (action === 'bill-toggle') {
             const billId = target.getAttribute('data-bill-id');
-            const bill = (lastView?.preview?.camp?.productionBills || []).find((b) => b && b.id === billId);
+            const bill = visibleProductionBills(lastView?.preview).find((b) => b.id === billId);
             if (!bill) return;
             const nextEnabled = bill.enabled === false;
             await enqueueCampOp(
@@ -3691,7 +3695,8 @@ export function createCampPanel({
         if (action === 'armory-forge') {
             const gearId = target.getAttribute('data-gear-id');
             if (!gearId) return;
-            const rec = ARMORY_FORGE_RECIPES.find((r) => r.id === gearId);
+            const rec = listUnlockedArmoryRecipes(lastView?.preview).find((r) => r.id === gearId);
+            if (!rec) return;
             await enqueueCampOp({ v: 1, op: 'armory-forge', gearId }, `兵工厂已锻造「${rec?.name || gearId}」并注入战斗卡组`);
             return;
         }
@@ -4657,7 +4662,7 @@ export function createCampPanel({
         if (action === 'camp-craft') {
             const recipeId = target.getAttribute('data-recipe-id');
             const recipeName = target.getAttribute('data-recipe-name') || recipeId;
-            if (!recipeId) return;
+            if (!listUnlockedCraftRecipes(lastView?.preview).some((recipe) => recipe.id === recipeId)) return;
             await enqueueCampOp({ v: 1, op: 'camp-craft', recipeId }, `已制作战备「${recipeName}」`);
             return;
         }
@@ -5922,6 +5927,8 @@ export function createCampPanel({
             const lotId = target.getAttribute('data-lot-id');
             const buildingId = target.getAttribute('data-building-id');
             const name = target.getAttribute('data-building-name') || buildingId;
+            const def = getBuildingDefsMap(lastView?.config, lastView?.preview?.customRegistry).get(buildingId);
+            if (!isBuildingUnlocked(def, lastView?.preview)) return;
             highlightedBuildId = null;
             const res = await enqueueCampOp({ v: 1, op: 'build-start', lotId, buildingId }, '');
             if (res.ok) {
@@ -6068,6 +6075,7 @@ export function createCampPanel({
             return [{ kind: 'staff', lotId: lot.id, buildingId: lot.building.buildingId, text: `「${bDef?.name || lot.building.buildingId}」· ${lot.label || lot.id} ${workers === 0 ? '空岗' : `缺人 ${workers}/${slots}`}，派人值守即恢复${resName(rid)}产出` }];
         });
         const producers = (rid) => (config?.buildings || []).flatMap((bDef) => {
+            if (!isBuildingUnlocked(bDefs.get(bDef.id) || bDef, preview)) return [];
             const lv1 = bDef.levels?.[0];
             const amt = Number(lv1?.effects?.produce?.[rid]) || 0;
             if (amt <= 0) return [];
@@ -6081,7 +6089,7 @@ export function createCampPanel({
                 cloneCampForProbe(camp),
                 config,
                 { v: 1, op: 'build-start', lotId: l.id, buildingId: bDef.id },
-                { day: preview?.clock?.day || 1 },
+                { day: preview?.clock?.day || 1, state: preview },
             ).ok);
             return lot ? [{ bDef, amt, lot, missing }] : [];
         });
@@ -6473,7 +6481,8 @@ export function createCampPanel({
 
             const maxModSlots = Math.max(1, Number(bDef?.maxModSlots) || 2);
             const installedModIds = Array.isArray(lot.mods) ? lot.mods : [];
-            const customModDefs = Object.values(customRegistry?.mods || {});
+            const customModDefs = Object.values(customRegistry?.mods || {}).filter((mod) =>
+                mod && !mod.lockedByResearch && !customRegistry.byId?.[mod.id]?.lockedByResearch);
             const allModDefs = [...customModDefs, ...FACILITY_MODS_CATALOG];
             const compatibleAvailableMods = allModDefs.filter((m) => {
                 if (!m || !m.id || installedModIds.includes(m.id)) return false;
@@ -6611,7 +6620,8 @@ export function createCampPanel({
                     mergedDefsById.set(customId, customDef);
                 }
             }
-            const ringCandidates = Array.from(mergedDefsById.values()).filter((bDef) => bDef.ring == null || bDef.ring === lot.ring);
+            const ringCandidates = Array.from(mergedDefsById.values()).filter((bDef) =>
+                (bDef.ring == null || bDef.ring === lot.ring) && isBuildingUnlocked(bDef, preview));
             const allowedCandidates = [];
             const restrictedNames = [];
             for (const bDef of ringCandidates) {
@@ -6633,7 +6643,7 @@ export function createCampPanel({
                     cloneCampForProbe(camp),
                     config,
                     { v: 1, op: 'build-start', lotId: lot.id, buildingId: bDef.id },
-                    { day: clock.day, customRegistry },
+                    { day: clock.day, customRegistry, state: preview },
                 );
                 const effects = summarizeEffects(lv1, resDefs);
                 if (bDef.powerGenKw) effects.push(`发电 +${bDef.powerGenKw}kW`);
@@ -6918,8 +6928,8 @@ export function createCampPanel({
         const bag = camp.tacticalBag || {};
         const bagTotal = Object.values(bag).reduce((a, b) => a + (Number(b) || 0), 0);
 
-        const recipeRows = CAMP_CRAFT_RECIPES.map((recipe) => {
-            const check = canCraftRecipe(camp, config, recipe.id);
+        const recipeRows = listUnlockedCraftRecipes(preview).map((recipe) => {
+            const check = canCraftRecipe(camp, config, recipe.id, preview);
             const cost = resolveRecipeCost(recipe, camp, config);
             const count = recipe.kind === 'item' ? (Number(bag[recipe.id]) || 0) : (camp.battleBuff?.id === recipe.id ? 1 : 0);
             const isFull = recipe.kind === 'buff' ? count >= 1 : count >= (recipe.maxStack || 3);
@@ -6969,9 +6979,10 @@ export function createCampPanel({
         };
         const forgedGear = Array.isArray(camp.forgedGear) ? camp.forgedGear : [];
         const forgedIds = new Set(forgedGear.map((g) => g?.gearId || g?.id).filter(Boolean));
-        const armoryRows = ARMORY_FORGE_RECIPES.map((recipe) => {
+        const armoryRecipes = listUnlockedArmoryRecipes(preview);
+        const armoryRows = armoryRecipes.map((recipe) => {
             const forged = forgedIds.has(recipe.id);
-            const check = canForgeArmoryGear(camp, config, recipe.id);
+            const check = canForgeArmoryGear(camp, config, recipe.id, { state: preview });
             const cost = resolveRecipeCost(recipe, camp, config);
             const missingLabel = (!check.ok && !forged) ? formatMissingCraftMaterials(cost, camp.resources, resDefs) : '';
             const slotLabel = ARMORY_SLOT_LABELS[recipe.slot] || recipe.slot || '军械';
@@ -7030,8 +7041,9 @@ export function createCampPanel({
                 ${uiArtImg('shield', 18, 'igs-camp-head-art')}
                 <span>兵工厂 · 永久军械锻造</span>
               </div>
-              <span class="igs-camp-tag" data-tone="${forgedGear.length > 0 ? 'good' : 'accent'}">已锻造 ${forgedGear.length}/${ARMORY_FORGE_RECIPES.length}</span>
+              <span class="igs-camp-tag" data-tone="${forgedGear.length > 0 ? 'good' : 'accent'}">已锻造 ${armoryRecipes.filter((r) => forgedIds.has(r.id)).length}/${armoryRecipes.length}</span>
             </div>
+            <div class="igs-camp-muted-note">装备部位：${Object.values(ARMORY_SLOT_LABELS).join(' · ')}</div>
             <div class="igs-camp-craft-list">${armoryRows}</div>
           </div>
           <div class="igs-camp-section" data-camp-combat-bridge="1">
@@ -8470,8 +8482,8 @@ export function createCampPanel({
         // 工坊/拆柴棚现场提供随手制作战备物资入口
         let craftHtml = '';
         if (useView.supportsCraft) {
-            const quickRecipes = CAMP_CRAFT_RECIPES.slice(0, 3).map((rec) => {
-                const check = canCraftRecipe(camp, config, rec.id);
+            const quickRecipes = listUnlockedCraftRecipes(preview).slice(0, 3).map((rec) => {
+                const check = canCraftRecipe(camp, config, rec.id, preview);
                 const cost = resolveRecipeCost(rec, camp, config);
                 const missingLabel = !check.ok ? formatMissingCraftMaterials(cost, camp.resources, resDefs) : '';
                 return `
@@ -9678,6 +9690,17 @@ export function createCampPanel({
         { label: '灰薯私酿酒坊', kind: 'custom_building', text: '用灰薯和净水搭一座小型私酿酒坊，每日酿制劣质烈酒换取营地券并提振士气，但需要原料维持' },
     ]);
 
+    function canUseProductionRecipe(recipe, preview) {
+        return isProductionRecipeUnlocked(recipe, preview) && Object.values(preview?.camp?.lots || {}).some((lot) =>
+            lot?.building && (!recipe.buildings?.length || recipe.buildings.includes(lot.building.buildingId)));
+    }
+
+    function visibleProductionBills(preview) {
+        const bills = preview?.camp?.productionBills;
+        return (Array.isArray(bills) ? bills : []).filter((bill) =>
+            canUseProductionRecipe(getProductionRecipe(bill?.recipeId, preview.customRegistry), preview));
+    }
+
     function renderIndustryDrawerHtml(view) {
         const preview = view?.preview;
         const config = view?.config || {};
@@ -9700,11 +9723,11 @@ export function createCampPanel({
         });
         const noise = evaluateCampNoise(camp, config, customRegistry);
 
-        const bills = Array.isArray(camp.productionBills) ? camp.productionBills : [];
+        const bills = visibleProductionBills(preview);
         const allRecipes = [
             ...Object.values(customRegistry?.recipes || {}),
             ...PRODUCTION_RECIPES,
-        ];
+        ].filter((recipe) => canUseProductionRecipe(recipe, preview));
         const modeLabels = { keep_stock: '维持库存', make_count: '定量制造', continuous: '持续运转' };
         const formatResMap = (obj) => Object.entries(obj || {})
             .filter(([, v]) => Number(v) > 0)
@@ -9778,7 +9801,7 @@ export function createCampPanel({
                     <option value="continuous"${billDraftMode === 'continuous' ? ' selected' : ''}>持续运转</option>
                   </select>
                   <input type="number" min="1" max="999" class="igs-ind-target-input" data-bill-target-input="1" value="${escapeHtml(billDraftTarget)}" title="目标库存/制造次数" />
-                  <button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="bill-add">+ 添加工单</button>
+                  <button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="bill-add" ${allRecipes.length ? '' : 'disabled'}>+ 添加工单</button>
                 </div>
               </div>
             </div>
@@ -9824,10 +9847,16 @@ export function createCampPanel({
         `;
     }
 
+    function visibleCustomBlueprints(preview) {
+        const unlocked = collectUnlockedBlueprintIds(preview);
+        return listCustomBlueprints(preview).filter((bp) => unlocked.has(bp.id)
+            && (bp.kind !== 'custom_tech' || (preview.tech?.derivedNodes?.[bp.id] && !preview.tech.derivedNodes[bp.id].pendingParent)));
+    }
+
     function renderBlueprintsDrawerHtml(view) {
         const preview = view?.preview;
         if (!preview) return '<div class="igs-camp-section"><div class="igs-camp-muted-note">蓝图工作室尚未就绪</div></div>';
-        const registered = listCustomBlueprints(preview);
+        const registered = visibleCustomBlueprints(preview);
         const slotLimit = getBlueprintSlotLimit(preview);
         const personalLib = loadPersonalBlueprintLibrary(getSafeLocalStorage());
 
@@ -9935,25 +9964,22 @@ export function createCampPanel({
         const activeTechId = tech.activeTechId || null;
         const curEra = computeCurrentEra(preview);
         const zeitMod = getZeitgeistModifiers(preview);
-        const relicCount = Array.isArray(tech.relicInventory) ? tech.relicInventory.length : 0;
-        const trackNodes = BACKBONE_TECH_TREE.filter((n) => n.track === activeTechTrack);
-        const derivedMap = { ...(tech.derivedNodes || {}) };
-        for (const [bpId, bp] of Object.entries(preview.customRegistry?.techs || {})) {
-            if (bp && !derivedMap[bpId]) {
-                derivedMap[bpId] = {
-                    id: bpId,
-                    name: bp.name || bpId,
-                    description: bp.description || '已立项的 AI 衍生科技（解锁前置骨干科技后自动挂载）',
-                    cost: Number(bp.techSpec?.researchPoints ?? bp.requiredResearchPoints ?? 45),
-                    pendingParent: true,
-                };
-            }
-        }
-        const derivedList = Object.values(derivedMap);
+        const visibleTechs = listVisibleBackboneTechs(tech);
+        const trackNodes = visibleTechs.filter((n) => n.track === activeTechTrack);
+        const derivedList = Object.values(tech.derivedNodes || {}).filter((node) => node && !node.pendingParent
+            && (unlockedSet.has(node.id) || activeTechId === node.id || canStartTech(tech, node.id).ok));
+        const activeNode = [...visibleTechs, ...derivedList].find((node) => node.id === activeTechId);
+        const blueprintIds = collectUnlockedBlueprintIds(preview);
+        const blueprints = [...listUnlockedCraftRecipes(preview), ...listUnlockedArmoryRecipes(preview)]
+            .filter((recipe) => blueprintIds.has(recipe.requiredBlueprintId));
+        const relics = (tech.relicInventory || []).filter((relic) => {
+            const id = typeof relic === 'string' ? relic : relic?.id;
+            return id && !relic?.lockedByResearch && !relic?.pendingParent && !relic?.blueprintId && !blueprintIds.has(id);
+        });
 
-        const activeBarHtml = activeTechId
+        const activeBarHtml = activeNode
             ? (() => {
-                const node = BACKBONE_TECH_TREE.find((n) => n.id === activeTechId) || tech.derivedNodes?.[activeTechId];
+                const node = activeNode;
                 const cost = Math.max(1, Number(node?.cost) || 30);
                 const prog = Math.min(cost, Math.round(Number(tech.progressById?.[activeTechId]) || 0));
                 const pct = Math.min(100, Math.round((prog / cost) * 100));
@@ -9972,18 +9998,16 @@ export function createCampPanel({
         const nodeCardsHtml = trackNodes.map((node) => {
             const done = unlockedSet.has(node.id);
             const researching = activeTechId === node.id;
-            const check = canStartTech(preview, node.id);
-            const prereqNames = (node.prereqs || [])
-                .map((pid) => BACKBONE_TECH_TREE.find((x) => x.id === pid)?.name || pid);
+            const check = canStartTech(tech, node.id);
             return `
-              <div class="igs-tech-node-card" data-tech-id="${escapeHtml(node.id)}" data-state="${done ? 'done' : (researching ? 'active' : (check.ok ? 'ready' : 'locked'))}">
+              <div class="igs-tech-node-card" data-tech-id="${escapeHtml(node.id)}" data-state="${done ? 'done' : (researching ? 'active' : 'ready')}">
                 <div class="igs-tech-node-main">
                   <div class="igs-camp-craft-head">
                     <strong>T${node.tier} · ${escapeHtml(node.name)}</strong>
                     <span class="igs-camp-tag" data-tone="${done ? 'good' : (researching ? 'accent' : '')}">${done ? '已掌握' : (researching ? '研发中' : `纪元 ${node.era} · ${node.cost} 点`)}</span>
                   </div>
                   <div class="igs-camp-craft-tag">${escapeHtml(node.description || '')}</div>
-                  ${prereqNames.length ? `<div class="igs-camp-muted-note">前置：${escapeHtml(prereqNames.join(' + '))}</div>` : ''}
+
                 </div>
                 <button
                   type="button"
@@ -10003,13 +10027,13 @@ export function createCampPanel({
             ? derivedList.map((dn) => {
                 const done = unlockedSet.has(dn.id);
                 const researching = activeTechId === dn.id;
-                const check = dn.pendingParent ? { ok: false } : canStartTech(preview, dn.id);
+                const check = canStartTech(tech, dn.id);
                 return `
                   <div class="igs-tech-node-card" data-derived-tech-id="${escapeHtml(dn.id)}">
                     <div class="igs-tech-node-main">
                       <div class="igs-camp-craft-head">
                         <strong>★ ${escapeHtml(dn.name || dn.id)}</strong>
-                        <span class="igs-camp-tag" data-tone="${done ? 'good' : (dn.pendingParent ? 'warn' : 'accent')}">${done ? '已掌握' : (researching ? '研发中' : (dn.pendingParent ? '待解锁前置骨干' : `${dn.cost || 45} 点`))}</span>
+                        <span class="igs-camp-tag" data-tone="${done ? 'good' : 'accent'}">${done ? '已掌握' : (researching ? '研发中' : `${dn.cost || 45} 点`)}</span>
                       </div>
                       <div class="igs-camp-craft-tag">${escapeHtml(dn.description || '由蓝图工作室审批挂载的 AI 衍生分支科技')}</div>
                     </div>
@@ -10022,22 +10046,21 @@ export function createCampPanel({
                       data-tech-id="${escapeHtml(dn.id)}"
                       data-tech-name="${escapeHtml(dn.name || dn.id)}"
                       ${check.ok ? '' : 'disabled'}
-                    >${done ? '已掌握' : (researching ? '研发中' : (dn.pendingParent ? '待挂载' : '立项'))}</button>
+                    >${done ? '已掌握' : (researching ? '研发中' : '立项')}</button>
                   </div>
                 `;
             }).join('')
-            : '<div class="igs-camp-muted-note">暂无 AI 衍生分支；在「蓝图」页签审批类型为「科技」的创意蓝图将自动挂载至此。</div>';
+            : '';
 
         const zeitgeistCardsHtml = Object.values(ZEITGEIST_ROUTES).map((route) => {
             const picked = tech.zeitgeist === route.id;
-            const lockedOut = Boolean(tech.zeitgeist) && !picked;
-            const eraOk = curEra >= (route.minEra || 2);
-            const canPick = !tech.zeitgeist && eraOk;
+            if (curEra < (route.minEra || 2) || (tech.zeitgeist && !picked)) return '';
+            const canPick = !picked;
             return `
               <div class="igs-zeitgeist-card" data-zeitgeist-id="${escapeHtml(route.id)}" data-picked="${picked ? '1' : '0'}">
                 <div class="igs-camp-craft-head">
                   <strong>${escapeHtml(route.name)}</strong>
-                  <span class="igs-camp-tag" data-tone="${picked ? 'good' : (lockedOut ? 'bad' : 'accent')}">${picked ? '已确立 · 永久' : (lockedOut ? '已互斥锁定' : (eraOk ? '可选路线' : `需纪元 ${route.minEra || 2}`))}</span>
+                  <span class="igs-camp-tag" data-tone="${picked ? 'good' : 'accent'}">${picked ? '已确立 · 永久' : '可选路线'}</span>
                 </div>
                 <div class="igs-camp-craft-tag">${escapeHtml(route.tagline || '')}</div>
                 <button
@@ -10049,7 +10072,7 @@ export function createCampPanel({
                   data-route-id="${escapeHtml(route.id)}"
                   data-route-name="${escapeHtml(route.name)}"
                   ${canPick ? '' : 'disabled'}
-                >${picked ? '当前思潮' : (lockedOut ? '不可切换' : '确立此思潮')}</button>
+                >${picked ? '当前思潮' : '确立此思潮'}</button>
               </div>
             `;
         }).join('');
@@ -10069,30 +10092,31 @@ export function createCampPanel({
               </div>
               <div class="igs-tech-list">${nodeCardsHtml}</div>
             </div>
-            <div class="igs-camp-section" data-camp-derived-tech="1">
+            ${derivedHtml ? `<div class="igs-camp-section" data-camp-derived-tech="1">
               <div class="igs-camp-section-head">
                 <span class="igs-camp-section-title">AI 衍生科技分支</span>
                 <span class="igs-camp-tag">${derivedList.length} 项</span>
               </div>
               <div class="igs-tech-list">${derivedHtml}</div>
-            </div>
-            <div class="igs-camp-section" data-camp-relic-section="1">
+            </div>` : ''}
+            ${blueprints.length ? `<div class="igs-camp-section" data-camp-blueprint-section="1">
+              <span class="igs-camp-section-title">已获得图纸</span>
+              ${blueprints.map((r) => `<span class="igs-camp-tag" data-blueprint-id="${escapeHtml(r.requiredBlueprintId)}">${escapeHtml(r.name)}</span>`).join('')}
+            </div>` : ''}
+            ${relics.length ? `<div class="igs-camp-section" data-camp-relic-section="1">
+              <span class="igs-camp-section-title">旧世残骸逆向工程</span>
+              ${relics.map((relic) => `<div class="igs-camp-section-head">
+                <span>${escapeHtml(relic.name || '旧世残骸')}</span>
+                <button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="relic-reverse" data-relic-id="${escapeHtml(relic.id || relic)}" data-mode="research_boost" ${activeNode ? '' : 'disabled'}>逆向加速</button>
+              </div>`).join('')}
+            </div>` : ''}
+            ${zeitgeistCardsHtml ? `<div class="igs-camp-section" data-camp-zeitgeist-section="1">
               <div class="igs-camp-section-head">
-                <span class="igs-camp-section-title">旧世遗物逆向工程</span>
-                <span class="igs-camp-tag" data-tone="${relicCount > 0 ? 'good' : ''}">库存遗物 ${relicCount} 件</span>
-              </div>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <span class="igs-camp-muted-note">消耗 1 件旧世遗物，加速当前在研科技进度或突破瓶颈。</span>
-                <button type="button" class="igs-camp-btn" data-size="sm" data-variant="${relicCount > 0 ? 'primary' : ''}" data-camp-action="relic-reverse" data-mode="research_boost" ${relicCount > 0 ? '' : 'disabled'}>逆向加速</button>
-              </div>
-            </div>
-            <div class="igs-camp-section" data-camp-zeitgeist-section="1">
-              <div class="igs-camp-section-head">
-                <span class="igs-camp-section-title">营地思潮路线（三选一）</span>
+                <span class="igs-camp-section-title">营地思潮路线</span>
                 <span class="igs-camp-tag" data-tone="${tech.zeitgeist ? 'good' : 'accent'}">${escapeHtml(zeitMod.routeName || '未确立')}</span>
               </div>
               <div class="igs-zeitgeist-list">${zeitgeistCardsHtml}</div>
-            </div>
+            </div>` : ''}
           </div>
         `;
     }
@@ -10568,8 +10592,8 @@ export function createCampPanel({
             adjacencyByLot: adjacencyReport.byLot,
         });
         const noiseReport = evaluateCampNoise(camp, config, customRegistry);
-        const registeredBpCount = listCustomBlueprints(preview).length;
-        const billsCount = Array.isArray(camp?.productionBills) ? camp.productionBills.length : 0;
+        const registeredBpCount = visibleCustomBlueprints(preview).length;
+        const billsCount = visibleProductionBills(preview).length;
         const eraReport = evaluateEraProgression(preview, {
             day: curDayForV2,
             gridReport: powerGridReport,
@@ -11023,7 +11047,7 @@ export function createCampPanel({
                   <span class="igs-camp-dock-badge" ${registeredBpCount > 0 ? 'data-tone="accent"' : ''}>${registeredBpCount}</span>
                 </button>
                 ` : ''}
-                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="tech" data-active="${activeDrawer === 'tech' ? '1' : '0'}" title="混合科技树、AI 衍生分支与营地思潮">
+                <button type="button" class="igs-camp-dock-btn" data-camp-action="toggle-drawer" data-drawer="tech" data-active="${activeDrawer === 'tech' ? '1' : '0'}" title="科技研发">
                   <span>科技</span>
                   <span class="igs-camp-dock-badge" ${preview?.tech?.activeTechId ? 'data-tone="accent"' : ''}>${techUnlockedCount}</span>
                 </button>
@@ -11108,7 +11132,7 @@ export function createCampPanel({
                     <button type="button" class="igs-clock-speed-btn" data-camp-action="clock-speed" data-speed="2" data-active="${clockSpeedVal === 2 ? '1' : '0'}" title="两倍流速">2x</button>
                     <button type="button" class="igs-clock-speed-btn igs-clock-milestone-btn" data-camp-action="clock-speed" data-milestone="1" title="一键推进至下一竣工、事件或跨日节点">下一节点</button>
                   </div>
-                  <span class="igs-camp-era-pill" data-camp-era="${eraReport.currentEra}" title="${escapeHtml(`${eraReport.eraDef?.name || '残火求生'}（${eraReport.progressPct}%）· ${zeitgeistMod.routeName || '未确立思潮'}`)}">纪元 ${['', 'I', 'II', 'III', 'IV'][eraReport.currentEra] || eraReport.currentEra} · ${escapeHtml(eraReport.eraDef?.name || '残火求生')}${zeitgeistMod.routeId ? ` · ${escapeHtml(zeitgeistMod.routeName)}` : ''}</span>
+                  <span class="igs-camp-era-pill" data-camp-era="${eraReport.currentEra}" title="${escapeHtml(`${eraReport.eraDef?.name || '残火求生'}（${eraReport.progressPct}%）`)}">纪元 ${['', 'I', 'II', 'III', 'IV'][eraReport.currentEra] || eraReport.currentEra} · ${escapeHtml(eraReport.eraDef?.name || '残火求生')}${zeitgeistMod.routeId ? ` · ${escapeHtml(zeitgeistMod.routeName)}` : ''}</span>
                   ${headerTerrainBadgeHtml}
                   <span class="igs-camp-explore-tag" data-busy="${isExploreBusy ? '1' : '0'}">${isRecovery ? '局势待定' : (isExploreBusy ? '探索中' : '营地运转')}</span>
                   <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="oil" data-active="${activeTab === 'build' && mapViewMode !== 'desk' ? '1' : '0'}"${allPendingSpecialEvents.length > 0 ? ` title="有 ${allPendingSpecialEvents.length} 个未过期营地事件待处理（${escapeHtml(pendingEventDeadlineText)}）"` : ''}><span>据点</span>${allPendingSpecialEvents.length > 0 ? `<span class="igs-tab-event-dot" data-pending-events="${allPendingSpecialEvents.length}" aria-label="有待处理营地事件"></span><em class="igs-tab-count igs-tab-event-badge">${escapeHtml(pendingEventDeadlineText)}</em>` : ''}</button>

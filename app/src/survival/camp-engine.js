@@ -24,6 +24,8 @@ import {
     getFacilityModDef,
     getProductionRecipe,
     INDUSTRY_RESOURCES_BY_ID,
+    isBuildingUnlocked,
+    isProductionRecipeUnlocked,
     V2_BUILDING_CATALOG,
 } from './industry-engine.js';
 import { evaluateCampNoise, evaluatePowerGrid } from './grid-thermal-engine.js';
@@ -588,6 +590,7 @@ export function applyBuildStart(camp, config, op, context = {}) {
 
     const bDef = getBuildingDefsMap(config, context.customRegistry).get(op.buildingId);
     if (!bDef) return { ok: false, reason: 'building-not-found', message: `未知建筑：${op.buildingId}` };
+    if (context.state && !isBuildingUnlocked(bDef, context.state)) return { ok: false, reason: 'building-locked' };
     if (bDef.ring !== null && bDef.ring !== undefined && bDef.ring !== lot.ring) {
         return { ok: false, reason: 'building-ring-mismatch', message: `${bDef.name} 只能建造在第 ${bDef.ring} 环` };
     }
@@ -914,6 +917,7 @@ export function applyProductionBillSet(camp, config, op, context = {}) {
     if (!recipe) {
         return { ok: false, reason: 'unknown-recipe', message: `未知加工配方：${op.recipeId}` };
     }
+    if (context.state && !isProductionRecipeUnlocked(recipe, context.state)) return { ok: false, reason: 'recipe-locked' };
     const mode = ['keep_stock', 'make_count', 'continuous'].includes(op.mode) ? op.mode : 'keep_stock';
     const targetAmount = Math.max(0, Math.floor(Number(op.targetAmount ?? 10) || 0));
     const entry = {
