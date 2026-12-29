@@ -160,6 +160,62 @@ export function applyWoundToMember(state, survivorId, amount, reason = 'raid', o
     };
 }
 
+function campDefenders(state) {
+    const away = new Set(Object.values(state.expeditions?.byId || {})
+        .filter(exp => exp.status === 'active').flatMap(exp => exp.squad));
+    return Object.values(state.survivors?.byId || {}).filter(s => s.status === 'member' && !away.has(s.id));
+}
+
+// 只给出预警快照；倒计时与真实损失由时钟及原有 raid-respond 流程负责。
+export function evaluateAwayCampRaidWarning(state, config, { seedKey, awaySlots }) {
+    if (!state.camp?.established || state.awayRaidWarning || awaySlots < 1) return null;
+    const activeLedExp = Object.values(state.expeditions?.byId || {}).find(e => e.mode === 'led' && e.status === 'active');
+    if (!activeLedExp) return null;
+    const defenders = campDefenders(state).length;
+    const defense = Number(state.camp.defense) || 0;
+    const pressure = Number(state.camp.noise?.raidPressureBonus) || 0;
+    const key = `${seedKey}|away|${activeLedExp.expId}|${awaySlots}`;
+    const rng = createSeededRng(key);
+    const risk = clamp(16 + awaySlots * 3 + pressure * 2 - defenders * 6 - defense, 0, 85);
+    if (rng.next() * 100 >= risk) return null;
+    const enemyName = ['铁锈帮游骑', '荒原劫掠队', '拾骨帮斥候'][rng.int(0, 2)];
+    const baseStrength = rng.int(12, 18) + awaySlots + pressure;
+    const mult = config?.difficulty?.[state.startConfig?.difficulty]?.dangerMult ?? 1;
+    const strength = Math.max(1, Math.round(baseStrength * mult));
+    return { raidId: `away_${hashSeed32(key).toString(36)}`, expId: activeLedExp.expId, etaSlots: 2,
+        enemyName, baseStrength, strength, defenders, defense, risk };
+}
+
+// 仅爬塔时钟调用。warning 不是 pending，跨日清算不得提前吃掉回援窗口。
+export function advanceAwayCampRaid(state, config, exp, slots, sessionId) {
+    for (let i = 0; i < slots; i++) {
+        exp.elapsedSlots++;
+        const warning = state.awayRaidWarning;
+        if (warning) {
+            if (--warning.etaSlots === 0) resolveRaidAutoDefense(state, config, warning.raidId, { sessionId });
+            continue;
+        }
+        const next = evaluateAwayCampRaidWarning(state, config, { seedKey: exp.seed, awaySlots: exp.elapsedSlots });
+        if (!next) continue;
+        const [raid] = registerTimelineRaids(state, config, [{ kind: 'raid', id: next.raidId,
+            title: next.enemyName, raidStrength: next.baseStrength, day: state.clock.day }], { sessionId });
+        raid.status = 'warning';
+        raid.awayExpId = exp.expId;
+        state.awayRaidWarning = next;
+        state.pendingBriefLines.push(`${next.enemyName}将在两时段后抵达，威胁 ${raid.effectiveStrength}，留守 ${next.defenders} 人，防线 ${next.defense}。`);
+    }
+}
+
+// 回援后仍须选择迎战或自动防守，不能用撤离抹掉来袭敌人。
+export function rallyAwayCampRaid(state) {
+    const warning = state.awayRaidWarning;
+    if (!warning) return;
+    const raid = state.raids.byId[warning.raidId];
+    raid.day = state.clock.day;
+    raid.status = 'pending';
+    state.awayRaidWarning = null;
+}
+
 export function registerTimelineRaids(state, config, dueNodes = [], { sessionId = 'default-session', difficultyId = null } = {}) {
     if (!state.raids || typeof state.raids !== 'object') {
         state.raids = createInitialRaidsState();
@@ -341,7 +397,9 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
     const { outcome, outcomeLabel, defense, strength, weaken } = previewRaidAutoDefense(state, config, raidId);
     if (state.camp && weaken > 0) state.camp.nextRaidWeaken = 0;
     const rng = createSeededRng(`${sessionId}|raid-settle|${raid.day}|${raid.id}`);
-    const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const members = raid.awayExpId ? campDefenders(state)
+        : Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    if (state.awayRaidWarning?.raidId === raidId) state.awayRaidWarning = null;
     const difficulty = String(state?.startConfig?.difficulty || state?.camp?.difficulty || 'standard').trim().toLowerCase();
     const isHardcore = difficulty === 'hardcore';
 
@@ -388,7 +446,7 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
                     if (w.died) deaths.push(w.survivorId);
                 }
             }
-        } else if (defense === 0 && gap >= 26 && rng.next() < 0.35) {
+        } else if (!raid.awayExpId && defense === 0 && gap >= 26 && rng.next() < 0.35) {
             state.camp.deaths = (Number(state.camp.deaths) || 0) + 1;
             state.camp.memberCount = Math.max(1, (Number(state.camp.memberCount) || 2) - 1);
             deaths.push(`anonymous_day_${raid.day}`);
@@ -504,6 +562,7 @@ export function applyRaidRespondOp(state, config, op, { sessionId = 'default-ses
         return resolveRaidAutoDefense(state, config, raid.id, { sessionId });
     }
     if (op.mode === 'fight-in-person') {
+        if (raid.status === 'warning') return { ok: false, reason: 'raid-leader-away' };
         raid.status = 'in-combat';
         raid.mode = 'fight-in-person';
         if (op.combatId) raid.combatId = String(op.combatId);
@@ -517,7 +576,7 @@ export function applyRaidCombatReport(state, config, op) {
     const combatId = String(op?.combatId || '').trim();
     if (!combatId || !state?.raids?.byId) return { ok: true, matchedRaid: false };
 
-    const raid = Object.values(state.raids.byId).find((r) => r && r.combatId === combatId && r.status !== 'resolved');
+    const raid = Object.values(state.raids.byId).find((r) => r && r.combatId === combatId && r.status !== 'resolved' && r.status !== 'warning');
     if (!raid) return { ok: true, matchedRaid: false };
 
     const outcomeRaw = op.outcome;

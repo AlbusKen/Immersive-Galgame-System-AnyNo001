@@ -43,6 +43,7 @@ import {
     applySurvivorMeet,
     applySurvivorRecipeEdit,
     applySurvivorRecruit,
+    applySurvivorWounds,
     assignPersonalQuest,
     attachFixedSpriteDescription,
     canAssignSurvivorToCamp,
@@ -56,6 +57,8 @@ import {
     applyArmoryForgeOp,
     applyCampCraft,
     consumeCampCombatPrep,
+    normalizeTacticalItemId,
+    UNIFIED_TACTICAL_ITEM_DEFS,
 } from '../camp-arsenal.js';
 import {
     applyCornerstonePick,
@@ -63,6 +66,7 @@ import {
     hasCornerstone,
 } from '../camp-orders.js';
 import {
+    activeSpire,
     applyBodyExpeditionReturnTags,
     applyCombatReportOp,
     applyExpeditionChoice,
@@ -71,13 +75,18 @@ import {
     applyExpeditionReturnOp,
     applyRegionDiscoverOp,
     applyRegionProgressUpdate,
+    applySpireCombatReport,
+    applySpireOp,
+    packStoryItems,
     createInitialRegionsState,
     ensureRegionsState,
     getUnlockedRegionRings,
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
+import { extractGainDirectives } from '../../scene/combat-directives.js';
 import { buildProtagonistProfile } from '../protagonist-profile.js';
 import {
+    advanceAwayCampRaid,
     applyEdictOp,
     applyRaidCombatReport,
     applyRaidRespondOp,
@@ -180,7 +189,7 @@ import {
     resolveMegaprojectCrisisOp,
 } from '../megaproject-engine.js';
 
-const SURV_TAG_RE = /(?:\[|【)surv:(time|res|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|event-choices|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
+const SURV_TAG_RE = /(?:\[|【)surv:(time|res|injury|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|event-choices|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
 
 const DEFAULT_STARTER_COMPANIONS = Object.freeze([
     {
@@ -479,7 +488,7 @@ export function extractVisibleStoryExcerpt(body, maxLen = 260) {
         .slice(0, maxLen);
 }
 
-export function parseBodySurvivalTags(body) {
+function survivalBodyText(body) {
     // 先剥离已知思维链/隐藏块（含 <think_nya> 等自定义思考标签）；若正文包在 <content> 内则只扫描正文段，
     // 防止 AI 在思考块里写 [surv:event-choices] 等占位示例污染标签解析。
     let text = stripCotBlocks(body);
@@ -487,6 +496,23 @@ export function parseBodySurvivalTags(body) {
     if (contentMatch) {
         text = contentMatch[1];
     }
+    return text;
+}
+
+function applyInjuryTag(state, [name, level, reason]) {
+    const id = ['主角', '我'].includes(name) ? 'lead' : name;
+    const member = Object.values(state.survivors.byId).find(s => s.id === id || s.name === name);
+    if (!member || member.status !== 'member') return;
+    if (level === '恢复') {
+        member.wounds.pop();
+        member.injury = Math.max(0, (member.injury || 0) - 30);
+    } else if (level === '轻伤' || level === '重伤') {
+        applySurvivorWounds(state, member.id, [{ label: level, severity: level === '重伤' ? 'heavy' : 'light', reason }]);
+    }
+}
+
+export function parseBodySurvivalTags(body) {
+    const text = survivalBodyText(body);
     const tags = [];
     let match;
     SURV_TAG_RE.lastIndex = 0;
@@ -936,6 +962,7 @@ function refreshCampTopologyAndDerived(state, config, campCtx) {
 
 function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers = null }) {
     const { turnId, ordinal, batchId, opIndex } = ctx;
+    if (state.gameOver?.gameOver) return { ok: false, reason: 'game-over' };
 
     // 允许延迟首帧 start：只要尚未启动（!state.started）且尚未进入已建营态，允许首个 start op 正常落盘；仍严格拒收重复 start
     if (op.op === 'start') {
@@ -1330,6 +1357,17 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op.startsWith('spire-')) {
+            // 复用完整的 clock 路径（作业、跨日、留守和委派），不额外写入一条日志 op。
+            const advanceSlot = () => applySingleOpToState(state, { v: 1, op: 'clock', advance: 1, reason: '外出探索' },
+                ctx, { config, fullConfig, sessionId, getAbilityScore, customRegistryHandlers });
+            const res = applySpireOp(state, config, op, advanceSlot);
+            if (res.ok) {
+                state.expeditions.ops.push({ ...op, turnId, ordinal });
+                recomputeCampDerived(state.camp, config, { ...campCtx, day: state.clock.day, survivors: state.survivors });
+            }
+            return res;
+        }
         if (op.op === 'expedition-depart') {
             const res = applyExpeditionDepart(state, config, op, { ...ctx, sessionId });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
@@ -1450,10 +1488,24 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return res;
         }
         if (op.op === 'combat-report') {
+            const spire = activeSpire(state);
+            const isSpireCombat = spire && (spire.pendingEncounter?.combatId === op.combatId
+                || (spire.pendingStory && op.combatId.startsWith('story_')));
+            if ((op.combatId.startsWith('spire_') && !isSpireCombat)
+                || (isSpireCombat && state.combatLedger.reports.some(report => report.reportId === op.reportId))) {
+                return { ok: false, reason: 'spire-combat-mismatch' };
+            }
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
             // 战后统一消耗战前热餐 Buff、战术包消耗品与战斗中用掉的急救药品
             consumeCampCombatPrep(state.camp, op.used);
             for (const item of Array.isArray(op.used) ? op.used : []) {
+                if (isSpireCombat && spire.broughtSupplies && item?.amount > 0) {
+                    const raw = item.resource || item.itemId;
+                    const key = UNIFIED_TACTICAL_ITEM_DEFS[normalizeTacticalItemId(raw)]?.recipeId || raw;
+                    const carried = spire.broughtSupplies;
+                    const id = key === 'medicine' && carried.meds ? 'meds' : key;
+                    if (carried[id]) carried[id] = Math.max(0, carried[id] - item.amount);
+                }
                 if ((item?.resource === 'medicine' || item?.resource === 'meds') && Number(item?.amount) > 0) {
                     const medKey = resolveCampResourceId(state.camp, config, ['medicine', 'meds'], '药品');
                     if (medKey && Object.prototype.hasOwnProperty.call(state.camp?.resources || {}, medKey)) {
@@ -1462,7 +1514,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 }
             }
             // 1A 战斗胜利必得废土基础物资缴获（已建营入 camp.resources，序章未建营同管随身补给）
-            if (op.outcome === 'victory' && op.spoils && typeof op.spoils === 'object') {
+            if (!isSpireCombat && op.outcome === 'victory' && op.spoils && typeof op.spoils === 'object') {
                 for (const [rawKey, rawAmt] of Object.entries(op.spoils)) {
                     const amt = Math.floor(Number(rawAmt) || 0);
                     if (amt <= 0) continue;
@@ -1476,6 +1528,12 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (op.outcome === 'victory' && hasCornerstone(state, 'cs_spoils_of_war')) {
                 applyResourceChange(state.camp, config, 'scrap', 4);
                 applyResourceChange(state.camp, config, 'food', 3);
+            }
+            if (isSpireCombat) {
+                const res = applySpireCombatReport(state, config, spire, op);
+                evaluatePersonalQuests(state);
+                recomputeCampDerived(state.camp, config, campCtx);
+                return res;
             }
             const raidRes = applyRaidCombatReport(state, config, op);
             if (raidRes.matchedRaid) {
@@ -1492,6 +1550,8 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             const step = applyClockOp(state.clock, op);
             if (!step.ok) return step;
             state.clock = step.clock;
+            const spire = activeSpire(state);
+            if (spire) advanceAwayCampRaid(state, config, spire, step.advanced, sessionId);
             ensureLotsDurability(state.camp);
             // 同步推进实时作业队列、末世农牧生长与左上角未知威胁倒计时（与现实时间流逝完全等价！）
             advanceWorkQueueBySlots(state, step.advanced, {
@@ -1508,6 +1568,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                     const isRestClock = /休整|小憩|休息/.test(String(op.reason || ''));
                     for (const surv of Object.values(state.survivors?.byId || {})) {
                         if (!surv || surv.status !== 'member') continue;
+                        if (spire?.squad.includes(surv.id)) continue;
                         const working = Boolean(state.camp?.assignments?.[surv.id]);
                         if (!working || isRestClock) {
                             const baseStamina = isRestClock ? (hasBed ? 16 : 10) : (hasBed ? 8 : 4);
@@ -1601,7 +1662,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         state.raids.ops.push({ ...op, turnId, ordinal });
     } else if (['assign', 'unassign', 'survivor-meet', 'recruit', 'expel', 'attack', 'recipe-edit'].includes(op.op)) {
         state.survivors.ops.push({ ...op, turnId, ordinal });
-    } else if (op.op.startsWith('expedition-')) {
+    } else if (op.op.startsWith('expedition-') || op.op.startsWith('spire-')) {
         state.expeditions.ops.push({ ...op, turnId, ordinal });
     }
     return { ok: true, opIndex };
@@ -1803,6 +1864,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         }
 
         // 2. 再处理本回合 body 中的模型标签
+        if (state.gameOver?.gameOver) continue;
         const tags = parseBodySurvivalTags(entry.body);
         const turnTimeTags = [];
         const turnResTags = [];
@@ -1833,6 +1895,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             } else if (fullConfig) {
                 if (tag.kind === 'time') turnTimeTags.push(record);
                 else if (tag.kind === 'res') turnResTags.push(record);
+                else if (tag.kind === 'injury') applyInjuryTag(state, tag.parts);
                 else if (tag.kind === 'favor') turnFavorTags.push(record);
                 else if (tag.kind === 'morale') turnMoraleTags.push(record);
                 else if (tag.kind === 'incident') turnIncidentTags.push(record);
@@ -1889,8 +1952,13 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             if (unlockedThisTurn) {
                 rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
             }
+            const spire = activeSpire(state);
+            if (state.protagonist && /\[igs-fx:item\|/i.test(entry.body)) {
+                const gains = extractGainDirectives(survivalBodyText(entry.body));
+                if (gains.directives.length) packStoryItems(state, spire, gains.directives);
+            }
             if (turnResTags.length) {
-                const resOutcome = applyBodyResourceTags(state.camp, config, turnResTags);
+                const resOutcome = applyBodyResourceTags(spire ? { resources: spire.bagLoot } : state.camp, config, turnResTags);
                 for (const d of resOutcome.diagnostics) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
@@ -2022,9 +2090,11 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             }
 
             let timeOutcome = null;
-            if (turnTimeTags.length) {
+            // 爬塔的时间只由移动与 Gal 结案推进，正文重复声明不再二次计时。
+            const spireTurn = spire || effectiveValidOps.some(o => o.op.startsWith('spire-'));
+            if (!spireTurn && turnTimeTags.length) {
                 timeOutcome = applyBodyTimeTags(state.clock, turnTimeTags);
-            } else if (isLedExpeditionStoryTurn) {
+            } else if (!spireTurn && isLedExpeditionStoryTurn) {
                 // 主角带队探险期间：基地不自行推进时间，每轮探险剧情若正文未显式声明耗时则默认按 +1 时段（6小时）推进基地时间
                 const autoClock = applyClockOp(state.clock, { op: 'clock', advance: 1, reason: '带队探险耗时' });
                 if (autoClock && autoClock.ok !== false) {
