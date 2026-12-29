@@ -119,9 +119,13 @@ function validateStyleBlock(rawStyle, errors) {
     checkKeys(rawStyle, [
         'artStyle', 'generator', 'tintMode', 'inkLumThreshold', 'hairSourceMidtone',
         'outfitTintStrength', 'shadowColor', 'shadowOpacity', 'shadowBlur',
-        'referenceAnchors', 'toneGrade',
+        'referenceAnchors', 'toneGrade', 'composeMode',
     ], 'style', errors);
 
+    const composeMode = checkStr(rawStyle.composeMode, 'style.composeMode', errors, { optional: true, fallback: 'legacy' });
+    if (composeMode !== 'legacy' && composeMode !== 'pixel-locked') {
+        addErr(errors, 'style.composeMode', 'invalid-enum', `不支持的 composeMode：${composeMode}`);
+    }
     const tintMode = checkStr(rawStyle.tintMode, 'style.tintMode', errors, { max: 24, optional: true, fallback: 'ink-preserving' });
     if (tintMode && !ALLOWED_TINT_MODES.has(tintMode)) {
         addErr(errors, 'style.tintMode', 'invalid-enum', `不支持的 tintMode：${tintMode}`);
@@ -159,6 +163,7 @@ function validateStyleBlock(rawStyle, errors) {
     return {
         artStyle: checkStr(rawStyle.artStyle, 'style.artStyle', errors, { max: 48, optional: true, fallback: '' }),
         generator: checkStr(rawStyle.generator, 'style.generator', errors, { max: 48, optional: true, fallback: '' }),
+        composeMode,
         tintMode: tintMode || 'ink-preserving',
         inkLumThreshold: checkNum(rawStyle.inkLumThreshold, 'style.inkLumThreshold', errors, { min: 0, max: 0.45, optional: true, fallback: 0.14 }),
         hairSourceMidtone: checkNum(rawStyle.hairSourceMidtone, 'style.hairSourceMidtone', errors, { min: 0.2, max: 0.85, optional: true, fallback: 0.53 }),
@@ -178,13 +183,14 @@ function validatePartMeta(rawMeta, path, errors) {
         return null;
     }
     checkKeys(rawMeta, [
-        'gender', 'shortLabel', 'ageGroup', 'faceShape', 'bustLabel',
+        'gender', 'rig', 'shortLabel', 'ageGroup', 'faceShape', 'bustLabel',
         'defaultHeight', 'defaultBuild', 'defaultBust', 'sleeveless',
         'anchors', 'intrinsicW', 'clipMode', 'bustResponsive', 'baseWidthClass',
         'gearAnchor', 'linkedPart', 'recommended', 'offsetX', 'offsetY', 'scaleX', 'scaleY',
     ], path, errors);
 
     const out = {};
+    if (rawMeta.rig != null) out.rig = checkStr(rawMeta.rig, `${path}.rig`, errors, { max: 32, optional: true });
     if (rawMeta.gender != null) {
         const g = checkStr(rawMeta.gender, `${path}.gender`, errors, { max: 16, optional: true, fallback: '' });
         if (!ALLOWED_GENDERS.has(g)) addErr(errors, `${path}.gender`, 'invalid-enum', `无效 gender：${g}`);

@@ -70,6 +70,22 @@ export function filterPartsForGender(parts, gender, layerId = '') {
     return Array.isArray(parts) ? parts.filter((p) => isPartCompatibleWithGender(p, gender, layerId)) : [];
 }
 
+export function resolvePartRig(part) {
+    return part?.meta?.rig?.trim() || '';
+}
+
+export function isPartCompatibleWithRig(part, rig) {
+    if (!rig) return true;
+    if (!part) return false;
+    const partRig = resolvePartRig(part);
+    return !partRig || partRig === rig;
+}
+
+export function filterPartsForRig(parts, rig) {
+    if (!Array.isArray(parts)) return [];
+    return rig ? parts.filter((part) => isPartCompatibleWithRig(part, rig)) : parts;
+}
+
 function selectedPart(layerMap, picks, layerId) {
     const id = picks?.[layerId];
     return id ? layerMap.get(layerId)?.parts?.find((p) => p.id === id) : null;
@@ -99,9 +115,14 @@ function collectSelectedTokens(picks, layerMap) {
 // 双向检查候选部件与已选集合是否满足 requires / excludes 约束
 export function checkPartConstraints(layerId, part, picks, layerMap) {
     if (!part) return { ok: false, reason: 'part-missing' };
-    const baseGender = resolvePartGender(selectedPart(layerMap, picks, 'base'), 'base');
+    const base = selectedPart(layerMap, picks, 'base');
+    const baseGender = resolvePartGender(base, 'base');
     if (!isPartCompatibleWithGender(part, baseGender, layerId)) {
         return { ok: false, reason: 'gender-mismatch', ref: `base:${picks.base}` };
+    }
+    const baseRig = resolvePartRig(base);
+    if (baseRig && layerId !== 'base' && !isPartCompatibleWithRig(part, baseRig)) {
+        return { ok: false, reason: 'rig-mismatch', ref: `rig:${baseRig}` };
     }
     const existingTokens = collectSelectedTokens(picks, layerMap);
 
@@ -331,6 +352,10 @@ export function inferBodyMetrics({ appearanceText = '', basePartId = '', baseMet
     return out;
 }
 
+function isLinkedLayer(kit, layer) {
+    return layer.hiddenInUi || (layer.id === 'hair_back' && kit.style?.composeMode === 'pixel-locked');
+}
+
 // 只替换冲突项，不重抽用户保留的选择、调色或空配饰；返回副本，不改写存档对象。
 // 直接合成时按清单优先级兜底，读档时按原种子修复。
 export function sanitizeRecipeGender(kit, recipe, explicitGender = null, { firstSafe = false, diagnostics = [] } = {}) {
@@ -338,12 +363,29 @@ export function sanitizeRecipeGender(kit, recipe, explicitGender = null, { first
     const layerMap = new Map(kit.layers.map((l) => [l.id, l]));
     const baseId = layerMap.has('base') ? 'base' : 'portrait';
     const picks = { ...recipe.picks };
+    const staleGear = 'gear' in picks && !layerMap.get('gear')?.parts?.length;
+    if (staleGear) delete picks.gear;
     const gender = normalizeSpriteGender(explicitGender) || normalizeSpriteGender(recipe.gender)
         || normalizeSpriteGender(resolvePartGender(selectedPart(layerMap, picks, baseId), baseId));
-    if (!gender) return recipe;
+    if (!gender && !resolvePartRig(selectedPart(layerMap, picks, 'base'))) {
+        return staleGear ? { ...recipe, picks } : recipe;
+    }
+    const rand = createPrng(`${kit.kitId}|${kit.kitVersion}|${recipe.seed ?? 'default-seed'}`);
+    function repair(layer, code) {
+        const layerId = layer.id;
+        const safe = filterPartsForGender(layer.parts, gender, layerId)
+            .filter((p) => p.src && checkPartConstraints(layerId, p, picks, layerMap).ok);
+        // 隐藏后发应由修复后的前发重新联动，不独立补抽。
+        const replacement = isLinkedLayer(kit, layer) ? null : (firstSafe ? safe[0] : weightedPick(safe, rand));
+        if (replacement) picks[layerId] = replacement.id;
+        diagnostics.push({
+            code, layerId, partId: recipe.picks[layerId], replacement: replacement?.id || null,
+            message: `图层 ${layerId} 与 ${code === 'rig-mismatch' ? '当前骨架' : gender} 不兼容，${replacement ? `已替换为 ${replacement.id}` : '已移除'}`,
+        });
+    }
 
-    // 先移除全部错配（含显式指定的后发），避免错误素体参与替换项的约束检查。
-    const conflicts = [];
+    // 先移除性别错配，再按修复后的素体检查骨架，不能沿用旧素体的 rig。
+    const conflicts = new Map();
     for (const layer of kit.layers) {
         const part = selectedPart(layerMap, picks, layer.id);
         // 不把不存在的配饰等误报成性别冲突，交给合成器按缺图策略处理。
@@ -351,24 +393,24 @@ export function sanitizeRecipeGender(kit, recipe, explicitGender = null, { first
         if (!picks[layer.id] && !(layer.required && (layer.id === 'hair' || layer.id === baseId))) continue;
         if (isPartCompatibleWithGender(part, gender, layer.id)) continue;
         delete picks[layer.id];
-        if (layer.id === baseId) conflicts.unshift(layer);
-        else conflicts.push(layer);
+        conflicts.set(layer, recipe.picks[layer.id] ? 'gender-mismatch' : 'required-layer-empty');
     }
-    const missing = new Set(conflicts.filter((layer) => !recipe.picks[layer.id]));
-    const rand = createPrng(`${kit.kitId}|${kit.kitVersion}|${recipe.seed ?? 'default-seed'}`);
-    for (const layer of conflicts) {
-        const layerId = layer.id;
-        const safe = filterPartsForGender(layer.parts, gender, layerId)
-            .filter((p) => p.src && checkPartConstraints(layerId, p, picks, layerMap).ok);
-        // 隐藏后发应由修复后的前发重新联动，不独立补抽。
-        const replacement = layer.hiddenInUi ? null : (firstSafe ? safe[0] : weightedPick(safe, rand));
-        if (replacement) picks[layerId] = replacement.id;
-        diagnostics.push({
-            code: missing.has(layer) ? 'required-layer-empty' : 'gender-mismatch', layerId, partId: recipe.picks[layerId], replacement: replacement?.id || null,
-            message: `图层 ${layerId} 与 ${gender} 不兼容，${replacement ? `已替换为 ${replacement.id}` : '已移除'}`,
-        });
+    const baseLayer = layerMap.get(baseId);
+    if (conflicts.has(baseLayer)) {
+        repair(baseLayer, conflicts.get(baseLayer));
+        conflicts.delete(baseLayer);
     }
-    const result = { ...recipe, gender, picks };
+    const baseRig = resolvePartRig(selectedPart(layerMap, picks, 'base'));
+    if (baseRig) {
+        for (const layer of kit.layers) {
+            if (layer.id === 'base' || !picks[layer.id]) continue;
+            if (isPartCompatibleWithRig(selectedPart(layerMap, picks, layer.id), baseRig)) continue;
+            delete picks[layer.id];
+            conflicts.set(layer, 'rig-mismatch');
+        }
+    }
+    for (const [layer, code] of conflicts) repair(layer, code);
+    const result = { ...recipe, ...(gender ? { gender } : {}), picks };
     if (gender === 'masc' && recipe.body?.bust) {
         result.body = { ...recipe.body };
         delete result.body.bust;
@@ -413,10 +455,16 @@ export function rollRecipe(kit, {
         || inferGenderFromText(appearanceText)
         || defaultKitGender(layerMap.get(baseLayerId)?.parts, rand, baseLayerId);
 
-    for (const layer of kit.layers) {
-        const parts = filterPartsForGender(layer.parts, targetGender, layer.id);
+    // 清单按绘制顺序排列，后发等层可能先于素体，分轨套件必须先抽素体。
+    const baseLayer = layerMap.get('base');
+    const layers = baseLayer !== kit.layers[0] && baseLayer?.parts.some(resolvePartRig)
+        ? [baseLayer, ...kit.layers.filter((l) => l !== baseLayer)] : kit.layers;
+    for (const layer of layers) {
+        if (layer.id === 'gear' && !layer.parts?.length) continue;
         // 隐藏联动层（如 hair_back）由前发 linkedPart 驱动，除非显式传 override 否则不独立乱抽
-        if (layer.hiddenInUi && overrides?.[layer.id] === undefined) continue;
+        if (isLinkedLayer(kit, layer) && overrides?.[layer.id] === undefined) continue;
+        const baseRig = resolvePartRig(selectedPart(layerMap, picks, 'base'));
+        const parts = filterPartsForRig(filterPartsForGender(layer.parts, targetGender, layer.id), baseRig);
 
         // 1. 显式 override
         const overrideId = overrides?.[layer.id];
@@ -500,7 +548,7 @@ export function rollRecipe(kit, {
         }
         if (layer.id === 'outfit') continue;
         // 联动后发不单独抽色，合成时按 `paletteKey` 使用前发颜色。
-        if (layer.hiddenInUi) continue;
+        if (isLinkedLayer(kit, layer)) continue;
         const colors = kit.palettes?.[pKey] || [];
         if (colors.length > 0) {
             const appStr = String(appearanceText || '');

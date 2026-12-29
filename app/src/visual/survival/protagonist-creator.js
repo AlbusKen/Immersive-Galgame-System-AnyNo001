@@ -3,7 +3,10 @@
 // 确认后提交 start (prologue: true, protagonist) 并直接跳转全屏 IGS 序章寻址流程。
 
 import { BASE_TEMPLATE_META, buildWastelandV2Kit } from '../../survival/sprite/kits.js';
-import { checkPartConstraints, filterPartsForGender, normalizeSpriteGender, resolvePartGender, rollRecipe, sanitizeRecipeGender } from '../../survival/sprite/recipe.js';
+import {
+    checkPartConstraints, filterPartsForGender, filterPartsForRig, normalizeSpriteGender,
+    resolvePartGender, resolvePartRig, rollRecipe, sanitizeRecipeGender,
+} from '../../survival/sprite/recipe.js';
 import { buildProtagonistProfile } from '../../survival/protagonist-profile.js';
 import { describeOccupationStarterPreview } from '../../survival/survival-starter-deck.js';
 import { describeEffects } from '../igs-ui/combat-card-art.js';
@@ -171,7 +174,7 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage img {
   width: 100%; height: 100%; object-fit: contain; object-position: center top;
   filter: contrast(1.04) drop-shadow(0 18px 42px rgba(0,0,0,.65));
-  mask-image: linear-gradient(black 54%, rgba(0,0,0,.82) 69%, rgba(0,0,0,.15) 84%, transparent 96%);
+  mask-image: linear-gradient(black 74%, rgba(0,0,0,.82) 81%, rgba(0,0,0,.15) 90%, transparent 96%);
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance {
   position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 7%; margin: 0 4%;
@@ -392,6 +395,7 @@ export function createProtagonistCreatorPanel({
         return {
             id: part.id,
             gender: resolvePartGender(part, 'base'),
+            rig: resolvePartRig(part),
             shortLabel: pm?.shortLabel || builtin?.shortLabel || part.label || part.id,
             ageGroup: pm?.ageGroup || builtin?.ageGroup || part.label || '青年',
             faceShape: pm?.faceShape || builtin?.faceShape || '标准脸型',
@@ -448,9 +452,7 @@ export function createProtagonistCreatorPanel({
         return [
             baseMeta.ageGroup,
             baseMeta.faceShape,
-            `身高${hLabel}`,
-            bLabel,
-            bustLabel,
+            ...(kit.style?.composeMode === 'pixel-locked' ? [] : [`身高${hLabel}`, bLabel, bustLabel]),
             hairPart?.label || '',
             outfitPart?.label ? `身穿${outfitPart.label}` : '身穿贴身背心',
             gearPart?.label ? `佩戴${gearPart.label}` : '',
@@ -464,10 +466,13 @@ export function createProtagonistCreatorPanel({
         const baseLayer = kit?.layers?.find((l) => l.id === 'base');
         const outfitLayer = kit?.layers?.find((l) => l.id === 'outfit');
         const hairLayer = kit?.layers?.find((l) => l.id === 'hair');
-        const gearLayer = kit?.layers?.find((l) => l.id === 'gear');
-        const extraLayers = (kit?.layers || []).filter((l) => !l.hiddenInUi && !['base', 'outfit', 'hair', 'gear'].includes(l.id));
-        const hairColors = kit?.palettes?.hair || [];
-        const outfitColors = kit?.palettes?.outfit || [];
+        const isPixelLocked = kit?.style?.composeMode === 'pixel-locked';
+        const gearLayer = !isPixelLocked && kit?.layers?.find((l) => l.id === 'gear' && Array.isArray(l.parts) && l.parts.length);
+        if (!gearLayer) delete form.recipe.picks.gear;
+        const extraLayers = (kit?.layers || []).filter((l) => !l.hiddenInUi && !['base', 'outfit', 'hair', 'gear'].includes(l.id)
+            && !(isPixelLocked && l.id === 'hair_back'));
+        const hairColors = kit?.palettes?.[hairLayer?.paletteKey || 'hair'] || [];
+        const outfitColors = kit?.palettes?.[outfitLayer?.paletteKey || 'outfit'] || [];
 
         const gender = form.recipe.gender;
         const bodyLayer = baseLayer || kit?.layers?.find(l => l.id === 'portrait');
@@ -477,6 +482,7 @@ export function createProtagonistCreatorPanel({
         const scenNames = { open_wasteland: '开放式废土序章', shelter: '旧砖窑营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
         const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
         const baseMeta = getCurrentBaseMeta();
+        const candidates = (layer) => filterPartsForRig(filterPartsForGender(layer.parts, gender, layer.id), baseMeta.rig);
         const isFem = baseMeta.gender === 'fem';
         const isChild = isChildBase(kit, form.recipe.picks.base);
         const curBust = form.recipe.body?.bust || baseMeta.defaultBust || 'medium';
@@ -517,7 +523,7 @@ export function createProtagonistCreatorPanel({
                   <strong data-pc-preview-name>${escapeHtml(form.name || '未命名')}</strong> · ${escapeHtml(buildAppearanceSummary())}
                 </div>
                 <details name="igs-pc-appearance" id="igs-pc-body">
-                  <summary>体型<span>${escapeHtml(baseMeta.shortLabel)}</span></summary>
+                  <summary>${isPixelLocked ? '五官 / 脸型' : '体型'}<span>${escapeHtml(baseMeta.shortLabel)}</span></summary>
                   <div class="igs-pc-section">
                   ${genders.length ? `
                     <div class="igs-pc-group-box">
@@ -530,7 +536,7 @@ export function createProtagonistCreatorPanel({
                   ` : ''}
                   ${bases.length ? `
                     <div class="igs-pc-group-box">
-                      <div class="igs-pc-sub-label">${isFem ? '女性' : '男性'}素体</div>
+                      <div class="igs-pc-sub-label">${isFem ? '女性' : '男性'}${isPixelLocked ? '五官' : '素体'}</div>
                       <div class="igs-pc-chips">
                         ${bases.map((m) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="base" data-part="${escapeHtml(m.id)}" data-active="${form.recipe.picks.base === m.id ? '1' : '0'}">${escapeHtml(m.shortLabel)}</button>
@@ -538,6 +544,7 @@ export function createProtagonistCreatorPanel({
                       </div>
                     </div>
                   ` : ''}
+                  ${isPixelLocked ? '' : `
                   <div class="igs-pc-group-box">
                     <div class="igs-pc-sub-label">体格参数</div>
                     <div class="igs-pc-body-options">
@@ -560,6 +567,7 @@ export function createProtagonistCreatorPanel({
                       ` : ''}
                     </div>
                   </div>
+                  `}
                   </div>
                 </details>
                 ${hairLayer ? `
@@ -567,17 +575,17 @@ export function createProtagonistCreatorPanel({
                   <summary>发型<span>${escapeHtml(partLabel(hairLayer) || '默认')}</span></summary>
                   <div class="igs-pc-section">
                     <div class="igs-pc-group-box">
-                      <div class="igs-pc-sub-label">发型 & 发色</div>
+                      <div class="igs-pc-sub-label">${hairLayer.tintable === false ? '发型' : '发型 & 发色'}</div>
                       <div class="igs-pc-chips">
-                        ${filterPartsForGender(hairLayer.parts, gender, hairLayer.id).map((p) => `
+                        ${candidates(hairLayer).map((p) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="hair" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.hair === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
                         `).join('')}
                       </div>
-                      <div class="igs-pc-swatches">
+                      ${hairLayer.tintable === false ? '' : `<div class="igs-pc-swatches">
                         ${hairColors.map((c) => `
                           <button type="button" class="igs-pc-swatch" data-pc-action="pick-color" data-layer="hair" data-color="${escapeHtml(c)}" data-active="${form.recipe.palette?.hair === c ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>
                         `).join('')}
-                      </div>
+                      </div>`}
                     </div>
                   </div>
                 </details>` : ''}
@@ -586,33 +594,33 @@ export function createProtagonistCreatorPanel({
                   <summary>服装<span>${escapeHtml(partLabel(outfitLayer) || '贴身背心')}</span></summary>
                   <div class="igs-pc-section">
                     <div class="igs-pc-group-box">
-                      <div class="igs-pc-sub-label">服装 & 服色</div>
+                      <div class="igs-pc-sub-label">${outfitLayer.tintable === false ? '服装' : '服装 & 服色'}</div>
                       <div class="igs-pc-chips">
-                        <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="" data-active="${!form.recipe.picks.outfit ? '1' : '0'}">贴身背心</button>
-                        ${filterPartsForGender(outfitLayer.parts, gender, outfitLayer.id).map((p) => {
+                        ${isPixelLocked && outfitLayer.required ? '' : `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="" data-active="${!form.recipe.picks.outfit ? '1' : '0'}">贴身背心</button>`}
+                        ${candidates(outfitLayer).map((p) => {
                           const allowed = isPartAllowedInCreator(kit, form.recipe.picks, 'outfit', p);
                           return `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.outfit === p.id ? '1' : '0'}" ${allowed ? '' : 'disabled title="当前素体不可选用"'}>${escapeHtml(p.label)}</button>`;
                         }).join('')}
                       </div>
-                      <div class="igs-pc-swatches">
+                      ${outfitLayer.tintable === false ? '' : `<div class="igs-pc-swatches">
                         <button type="button" class="igs-pc-chip" style="height:22px;padding:0 8px;font-size:11px;" data-pc-action="pick-color" data-layer="outfit" data-color="" data-active="${!form.recipe.palette?.outfit ? '1' : '0'}">原色</button>
                         ${outfitColors.map((c) => `
                           <button type="button" class="igs-pc-swatch" data-pc-action="pick-color" data-layer="outfit" data-color="${escapeHtml(c)}" data-active="${form.recipe.palette?.outfit === c ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>
                         `).join('')}
-                      </div>
+                      </div>`}
                     </div>
                   </div>
                 </details>` : ''}
                 ${gearLayer || extraLayers.length ? `
-                <details name="igs-pc-appearance" id="igs-pc-gear">
-                  <summary>配饰<span>${escapeHtml(partLabel(gearLayer) || '无配饰')}</span></summary>
+                <details name="igs-pc-appearance" id="${gearLayer ? 'igs-pc-gear' : 'igs-pc-extra'}">
+                  <summary>${gearLayer ? '配饰' : '其他'}<span>${escapeHtml(gearLayer ? partLabel(gearLayer) || '无配饰' : partLabel(extraLayers[0]) || '')}</span></summary>
                   <div class="igs-pc-section">
                   ${gearLayer ? `
                     <div class="igs-pc-group-box">
                       <div class="igs-pc-sub-label">配饰</div>
                       <div class="igs-pc-chips">
                         <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="gear" data-part="" data-active="${!form.recipe.picks.gear ? '1' : '0'}">无配饰</button>
-                        ${filterPartsForGender(gearLayer.parts, gender, gearLayer.id).map((p) => `
+                        ${candidates(gearLayer).map((p) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="gear" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.gear === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
                         `).join('')}
                       </div>
@@ -623,7 +631,7 @@ export function createProtagonistCreatorPanel({
                       <div class="igs-pc-sub-label">${escapeHtml(layer.label)}</div>
                       <div class="igs-pc-chips">
                         ${layer.required ? '' : `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="${escapeHtml(layer.id)}" data-part="" data-active="${!form.recipe.picks[layer.id] ? '1' : '0'}">无</button>`}
-                        ${filterPartsForGender(layer.parts, gender, layer.id).map((p) => `
+                        ${candidates(layer).map((p) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="${escapeHtml(layer.id)}" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks[layer.id] === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
                         `).join('')}
                       </div>

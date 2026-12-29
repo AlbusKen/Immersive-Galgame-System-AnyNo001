@@ -7,7 +7,7 @@
 //   女性胸型平滑曲线变形与可选整图画风色调统一（`style.toneGrade`）。
 
 import { BASE_TEMPLATE_META, OUTFIT_TEMPLATE_META } from './kits.js';
-import { isPartCompatibleWithGender, resolvePartGender, sanitizeRecipeGender } from './recipe.js';
+import { isPartCompatibleWithGender, isPartCompatibleWithRig, resolvePartGender, resolvePartRig, sanitizeRecipeGender } from './recipe.js';
 import { fetchAssetBlobWithMirrors, getPreloadedAssetBlob } from '../asset-preloader.js';
 
 function clamp(v, lo, hi) {
@@ -102,6 +102,7 @@ function resolveKitStyle(kit, width, height) {
     const sh = height / 640;
     const ref = s.referenceAnchors && typeof s.referenceAnchors === 'object' ? s.referenceAnchors : {};
     return {
+        composeMode: s.composeMode === 'pixel-locked' ? 'pixel-locked' : 'legacy',
         tintMode: s.tintMode || 'ink-preserving',
         inkLumThreshold: Number.isFinite(s.inkLumThreshold) ? s.inkLumThreshold : 0.14,
         hairSourceMidtone: Number.isFinite(s.hairSourceMidtone) ? s.hairSourceMidtone : 0.53,
@@ -260,7 +261,6 @@ function applyFinalToneGrade(canvas, width, height, toneGrade, inkLumThreshold =
 
 // 计算每个图层相对于当前素体的精确比例与锚点偏移（完全数据驱动 + 支持部件级微调 offsetX/Y & scaleX/Y）
 function computeLayerTransform(kit, step, basePartId, body, width, height, style) {
-    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
     const partMeta = step.meta && typeof step.meta === 'object' ? step.meta : {};
     const scaleH = height / 640;
     const fineSx = Number.isFinite(partMeta.scaleX) ? partMeta.scaleX : 1.0;
@@ -268,6 +268,10 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
     const fineDx = Number.isFinite(partMeta.offsetX) ? partMeta.offsetX : 0;
     const fineDy = Number.isFinite(partMeta.offsetY) ? partMeta.offsetY : 0;
 
+    if (style.composeMode === 'pixel-locked') {
+        return { scaleX: fineSx, scaleY: fineSy, offsetX: fineDx, offsetY: fineDy, pivotY: 0 };
+    }
+    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
     if (!baseMeta) {
         return { scaleX: fineSx, scaleY: fineSy, offsetX: fineDx, offsetY: fineDy, pivotY: Math.round(height * 0.32) };
     }
@@ -820,9 +824,10 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
     // 先修复前发及素体，再决定帽子裁切和联动层，避免展开旧配方中的异性后发。
     const safeRecipe = sanitizeRecipeGender(kit, recipe, null, { firstSafe: true, diagnostics });
     const rawPicks = safeRecipe?.picks || {};
+    const baseRig = resolvePartRig(findKitPart(kit, 'base', rawPicks.base));
 
     // 检测本帧是否佩戴任意帽子（gearAnchor === 'crown'）：戴帽时自动隐藏后发并把前发裁切至前端刘海区域
-    const hasCrownHat = kit.layers.some((layer) => {
+    const hasCrownHat = kit.style?.composeMode !== 'pixel-locked' && kit.layers.some((layer) => {
         const pid = rawPicks[layer.id];
         if (!pid) return false;
         const part = layer.parts?.find((p) => p.id === pid);
@@ -843,6 +848,10 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
                     const target = findKitPart(kit, targetLayerId, targetPartId);
                     if (target && !isPartCompatibleWithGender(target, safeRecipe?.gender, targetLayerId)) {
                         diagnostics.push({ code: 'gender-mismatch', layerId: targetLayerId, partId: targetPartId, message: '已跳过性别冲突的联动部件' });
+                        continue;
+                    }
+                    if (target && !isPartCompatibleWithRig(target, baseRig)) {
+                        diagnostics.push({ code: 'rig-mismatch', layerId: targetLayerId, partId: targetPartId, message: '已跳过骨架冲突的联动部件' });
                         continue;
                     }
                     effectivePicks[targetLayerId] = targetPartId;
@@ -964,9 +973,13 @@ export async function composeSprite(kit, recipe, {
         };
     }
 
+    const width = kit.width || 512;
+    const height = kit.height || 640;
+    const style = resolveKitStyle(kit, width, height);
+    const isPixelLocked = style.composeMode === 'pixel-locked';
     // 先加载帽子图：加载失败时去掉帽子重新规划，恢复后发与完整前发。
     const preloaded = new Map();
-    const hatStep = plan.steps.find((s) => isHatGearStep(s));
+    const hatStep = !isPixelLocked && plan.steps.find((s) => isHatGearStep(s));
     if (hatStep) {
         try {
             const hatImg = await loadImage(hatStep.src);
@@ -997,8 +1010,6 @@ export async function composeSprite(kit, recipe, {
         };
     }
 
-    const width = kit.width || 512;
-    const height = kit.height || 640;
     const canvas = createCanvas(width, height);
     const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
     if (!canvas || !ctx) {
@@ -1015,12 +1026,11 @@ export async function composeSprite(kit, recipe, {
     ctx.clearRect(0, 0, width, height);
     const drawnLayers = [];
     const outfitStep = plan.steps.find((s) => s.layerId === 'outfit') || null;
-    const hasHatStep = plan.steps.some((s) => isHatGearStep(s));
+    const hasHatStep = !isPixelLocked && plan.steps.some((s) => isHatGearStep(s));
     const outfitPartId = outfitStep?.partId || '';
     const basePartId = plan.steps.find((s) => s.layerId === 'base')?.partId || '';
-    const style = resolveKitStyle(kit, width, height);
-    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
-    const clipMode = outfitStep ? resolveOutfitMeta(kit, outfitStep.partId, width, baseMeta).clipMode : 'none';
+    const baseMeta = isPixelLocked ? null : resolveBaseMeta(kit, basePartId, width, height);
+    const clipMode = !isPixelLocked && outfitStep ? resolveOutfitMeta(kit, outfitStep.partId, width, baseMeta).clipMode : 'none';
     const scaleH = height / 640;
 
     // 服装只解码/变换一次，素体遮罩和最终叠加共享这一份像素；绘制仍按原 zIndex。
@@ -1073,7 +1083,7 @@ export async function composeSprite(kit, recipe, {
                 forceCanvas: (deferOutfit && (isBase || isOutfit)) || (baseMeta && (isBase || isHair)),
                 clipHairForHat: isHair && hasHatStep,
                 basePartId,
-                bustDelta: (isBase || isOutfit) ? resolveBustDelta(kit, basePartId, step.layerId, outfitPartId, recipe?.body, width, height) : 0,
+                bustDelta: !isPixelLocked && (isBase || isOutfit) ? resolveBustDelta(kit, basePartId, step.layerId, outfitPartId, recipe?.body, width, height) : 0,
                 bustCenterY: baseMeta?.bustY ?? null,
                 shadow,
             });
@@ -1129,7 +1139,7 @@ export async function composeSprite(kit, recipe, {
         applyFinalToneGrade(canvas, width, height, style.toneGrade, style.inkLumThreshold);
     }
 
-    const finalCanvas = applyBodyMetricsTransform(canvas, width, height, recipe?.body, createCanvas);
+    const finalCanvas = isPixelLocked ? canvas : applyBodyMetricsTransform(canvas, width, height, recipe?.body, createCanvas);
     const url = await exportCanvasDataUrl(finalCanvas);
     return {
         ok: true,

@@ -1,0 +1,207 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { validateSpriteKit } from '../src/survival/sprite/kit-schema.js';
+import { buildSpriteCacheKey } from '../src/survival/sprite/cache.js';
+import { composeSprite, resolveComposePlan } from '../src/survival/sprite/composer.js';
+import {
+    checkPartConstraints, describeSpriteRecipe, filterPartsForRig, isPartCompatibleWithRig,
+    resolvePartRig, rollRecipe, sanitizeRecipeGender,
+} from '../src/survival/sprite/recipe.js';
+import { createProtagonistCreatorPanel } from '../src/visual/survival/protagonist-creator.js';
+import { createSpriteEditorPanel } from '../src/visual/survival/sprite-editor-panel.js';
+
+function manifest() {
+    const parts = (layer, label, meta = {}) => ['fem_std', 'fem_alt', 'masc_std'].map(rig => ({
+        id: `${layer}_${rig}`, src: `${layer}_${rig}`, label,
+        meta: { gender: rig.split('_')[0], rig, ...meta },
+    }));
+    const hair = parts('hair', '短发');
+    for (const part of hair) part.meta.linkedPart = { hair_back: `back_${part.meta.rig}` };
+    return {
+        version: 1, kitId: 'locked', kitVersion: '1', name: '同骨架', width: 64, height: 64,
+        style: { composeMode: 'pixel-locked', shadowOpacity: 0, hairSourceMidtone: 0.5 },
+        palettes: { hair: ['#ff0000'], outfit: ['#00ff00'] }, woundOverlays: { minor: 'wound' },
+        layers: [
+            { id: 'hair_back', hiddenInUi: true, tintable: true, paletteKey: 'hair', parts: parts('back', '后发') },
+            { id: 'base', required: true, parts: parts('face', '圆脸', {
+                faceShape: '圆脸', anchors: { eyeY: 14, shoulderY: 36, foreheadW: 36, shoulderW: 50 },
+            }) },
+            { id: 'outfit', required: true, tintable: false, parts: parts('coat', '夹克', { clipMode: 'standard', bustResponsive: true }) },
+            { id: 'hair', required: true, tintable: true, parts: hair },
+        ],
+    };
+}
+
+const picks = rig => ({ base: `face_${rig}`, hair: `hair_${rig}`, outfit: `coat_${rig}` });
+
+test('schema v1 接受像素锁定和 rig，缺省沿用 legacy，拒绝非法模式与过长骨架名', () => {
+    const raw = manifest();
+    const { value, errors } = validateSpriteKit(raw);
+    assert.deepEqual(errors, []);
+    assert.equal(value.version, 1);
+    assert.equal(value.style.composeMode, 'pixel-locked');
+    assert.equal(value.layers[1].parts[0].meta.rig, 'fem_std');
+    delete raw.style.composeMode;
+    assert.equal(validateSpriteKit(raw).value.style.composeMode, 'legacy');
+    raw.style.composeMode = 'stretch';
+    raw.layers[1].parts[0].meta.rig = 'x'.repeat(33);
+    assert.deepEqual(validateSpriteKit(raw).errors.map(e => e.code), ['invalid-enum', 'string-too-long']);
+});
+
+test('同性交叉 rig：重抽、强制选择、修复旧档和联动后发均受素体骨架约束', () => {
+    const kit = manifest();
+    const layers = new Map(kit.layers.map(l => [l.id, l]));
+    const [hair, other] = layers.get('hair').parts;
+    const legacy = { id: 'legacy' };
+    assert.equal(resolvePartRig({ meta: { rig: ' fem_std ' } }), 'fem_std');
+    assert.equal(isPartCompatibleWithRig(null, ''), true);
+    assert.equal(isPartCompatibleWithRig(null, 'fem_std'), false);
+    assert.deepEqual(filterPartsForRig([hair, other, legacy], 'fem_std'), [hair, legacy]);
+    assert.deepEqual(checkPartConstraints('hair', other, picks('fem_std'), layers), {
+        ok: false, reason: 'rig-mismatch', ref: 'rig:fem_std',
+    });
+    const stale = { ...picks('fem_alt'), base: 'face_fem_std', hair_back: 'back_fem_alt', gear: 'old' };
+    const { recipe } = rollRecipe(kit, { overrides: stale, maxRetries: 1 });
+    assert.deepEqual(recipe.picks, { ...picks('fem_std'), hair_back: 'back_fem_std' });
+    assert.match(buildSpriteCacheKey({ recipe }), /\|cv=6\|/);
+    assert.equal(describeSpriteRecipe(kit, recipe, { includeBody: false }), '圆脸，短发，身穿夹克');
+    const fixed = sanitizeRecipeGender(kit, { picks: stale });
+    assert.deepEqual(fixed.picks, picks('fem_std'));
+    assert.equal(stale.gear, 'old');
+    assert.deepEqual(sanitizeRecipeGender(kit, fixed, 'masc').picks, picks('masc_std'));
+    hair.meta.linkedPart.hair_back = 'back_fem_alt';
+    const plan = resolveComposePlan(kit, fixed);
+    assert.ok(!plan.steps.some(s => s.layerId === 'hair_back'));
+    assert.equal(plan.diagnostics[0].code, 'rig-mismatch');
+    kit.layers.push({ id: 'gear', parts: [] });
+    assert.deepEqual(rollRecipe(kit, { overrides: { gear: 'old' } }).diagnostics, []);
+    assert.deepEqual(sanitizeRecipeGender(kit, { picks: stale }).picks, picks('fem_std'));
+});
+
+test('同骨架也必须匹配性别，修复素体后以新骨架为准，缺件不回流异轨', () => {
+    const kit = manifest();
+    const [, bases, outfits, hair] = kit.layers;
+    const stale = { gender: 'fem', picks: { ...picks('fem_alt'), base: 'face_masc_std' } };
+    assert.deepEqual(sanitizeRecipeGender(kit, stale, null, { firstSafe: true }).picks, picks('fem_std'));
+    outfits.parts[2].meta.rig = 'fem_std';
+    hair.parts[2].meta.rig = 'fem_std';
+    const overrides = { ...picks('masc_std'), base: bases.parts[0].id };
+    assert.deepEqual(rollRecipe(kit, { gender: 'fem', overrides }).recipe.picks, picks('fem_std'));
+    hair.parts.shift();
+    assert.equal(rollRecipe(kit, { overrides }).recipe.picks.hair, undefined);
+    assert.equal(resolveComposePlan(kit, { picks: overrides }).fallbackToSilhouette, true);
+});
+
+test('无性别标注的套件仍按 rig 修复', () => {
+    const kit = manifest();
+    for (const layer of kit.layers) for (const p of layer.parts) delete p.meta.gender;
+    const stale = { picks: { ...picks('fem_alt'), base: 'face_fem_std' } };
+    assert.deepEqual(sanitizeRecipeGender(kit, stale).picks, picks('fem_std'));
+});
+
+// 只实现本测试使用的 1:1 source-over；任何位移、拉伸或逐行变形均使绘制失败。
+function canvas(width, height) {
+    const data = new Uint8ClampedArray(width * height * 4);
+    const ctx = {
+        clearRect: () => data.fill(0),
+        getImageData: () => ({ data: data.slice() }),
+        putImageData: image => data.set(image.data),
+        drawImage(image, ...rect) {
+            assert.deepEqual(rect, [0, 0, width, height]);
+            const src = image.data;
+            for (let i = 0; i < data.length; i += 4) {
+                const a = src[i + 3] / 255;
+                if (!a) continue;
+                const b = (1 - a) * data[i + 3] / 255;
+                for (let c = i; c < i + 3; c++) data[c] = (src[c] * a + data[c] * b) / (a + b);
+                data[i + 3] = (a + b) * 255;
+            }
+        },
+    };
+    return { width, height, data, getContext: () => ctx, toDataURL: () => 'pixels' };
+}
+
+test('合成画布逐像素保留颈部、前发透明度和原色服装，联动后发染色，保留表情与伤痕', async () => {
+    const kit = validateSpriteKit(manifest()).value;
+    kit.layers[1].parts[0].moodVariants = { 警惕: 'alert' };
+    const recipe = { picks: picks('fem_std'), body: { height: 'tall', build: 'stocky', bust: 'full' },
+        palette: { hair: '#ff0000', outfit: '#00ff00' } };
+    const images = { alert: canvas(64, 64), back_fem_std: canvas(64, 64), hair_fem_std: canvas(64, 64),
+        coat_fem_std: canvas(64, 64), wound: canvas(64, 64) };
+    const put = (img, x, y, rgba) => img.data.set(rgba, (64 * y + x) * 4);
+    for (let y = 10; y < 46; y++) {
+        for (let x = 20; x <= 44; x++) put(images.alert, x, y, [240, 180, 120, 255]);
+    }
+    put(images.coat_fem_std, 39, 30, [15, 40, 85, 255]);
+    put(images.back_fem_std, 15, 17, [128, 128, 128, 255]);
+    put(images.hair_fem_std, 32, 16, [128, 128, 128, 170]);
+    put(images.hair_fem_std, 18, 18, [128, 128, 128, 130]);
+    put(images.wound, 25, 28, [100, 0, 0, 255]);
+    const expected = images.alert.data.slice();
+    const pixel = (x, y, rgba) => expected.set(rgba, (64 * y + x) * 4);
+    pixel(39, 30, [15, 40, 85, 255]);
+    pixel(15, 17, [255, 0, 0, 255]);
+    pixel(32, 16, [250, 60, 40, 255]);
+    pixel(18, 18, [255, 0, 0, 130]);
+    pixel(25, 28, [100, 0, 0, 255]);
+    for (const gearAnchor of ['none', 'crown']) {
+        kit.layers[2].parts[0].meta.gearAnchor = gearAnchor;
+        let output;
+        const result = await composeSprite(kit, recipe, {
+            mood: '警惕', wounds: ['minor'], loadImage: src => images[src],
+            createCanvas(w, h) {
+                const layer = canvas(w, h);
+                output ??= layer;
+                return layer;
+            },
+        });
+        assert.deepEqual(result.diagnostics, []);
+        assert.deepEqual(result.drawnLayers, ['hair_back', 'base', 'outfit', 'hair', 'minor']);
+        assert.deepEqual(output.data, expected);
+    }
+});
+
+test('建档和编辑器只显示三维选项，同性换脸后重选同骨架发衣并刷新预览', async t => {
+    const { window } = new JSDOM('<!doctype html><body></body>');
+    const kit = manifest();
+    const env = { global: window, spriteProvider: {
+        getKit: () => kit, getDefaultKitId: () => kit.kitId,
+        resolveAsync: async (_, mood, { recipe }) => ({ url: `${recipe.picks.hair}.png` }),
+    } };
+    const creator = createProtagonistCreatorPanel(env);
+    const editor = createSpriteEditorPanel(env);
+    t.after(() => { creator.destroy(); editor.destroy(); window.close(); });
+    const doc = window.document;
+    kit.layers[0].hiddenInUi = false;
+    await creator.open();
+    doc.querySelector('[data-gender="fem"]').click();
+    doc.querySelector('[data-occ="战地医护"]').click();
+    for (const rig of ['fem_std', 'fem_alt']) {
+        doc.querySelector(`[data-part="face_${rig}"]`).click();
+        await Promise.resolve();
+        assert.deepEqual(creator.getState().form.recipe.picks, picks(rig));
+        assert.equal(doc.querySelector('[data-pc-preview-img]').getAttribute('src'), `hair_${rig}.png`);
+        for (const layer of ['hair', 'outfit']) {
+            const buttons = doc.querySelectorAll(`[data-pc-action="pick-part"][data-layer="${layer}"]`);
+            assert.deepEqual([...buttons].map(b => b.dataset.part), [picks(rig)[layer]]);
+        }
+    }
+    assert.equal(doc.querySelector('#igs-pc-gear, [data-layer="hair_back"], .igs-pc-body-options, [data-pc-action="pick-color"][data-layer="outfit"]'), null);
+    assert.ok(doc.querySelector('[data-pc-action="pick-color"][data-layer="hair"]'));
+    kit.layers.push({ id: 'gear', parts: [{ id: 'old', src: 'old' }] });
+    await editor.open({ recipe: { picks: { ...picks('fem_std'), gear: 'old' } } });
+    const select = doc.querySelector('[data-se-layer-select="base"]');
+    select.value = 'face_fem_alt';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await Promise.resolve();
+    assert.deepEqual(editor.getRecipe().picks, picks('fem_alt'));
+    assert.equal(doc.querySelector('.igs-se-preview-img').getAttribute('src'), 'hair_fem_alt.png');
+    assert.deepEqual([...doc.querySelectorAll('[data-se-layer-select]')].map(s => s.dataset.seLayerSelect), ['base', 'hair', 'outfit']);
+    assert.equal(doc.querySelector('[data-se-body-select], [data-se-action="pick-color"][data-layer-id="outfit"]'), null);
+    assert.ok(doc.querySelector('[data-se-action="pick-color"][data-layer-id="hair"]'));
+    for (const layer of ['hair', 'outfit']) {
+        const options = doc.querySelectorAll(`[data-se-layer-select="${layer}"] option`);
+        assert.deepEqual([...options].map(o => o.value), [picks('fem_alt')[layer]]);
+    }
+});

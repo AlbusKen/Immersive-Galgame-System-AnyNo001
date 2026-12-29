@@ -3,7 +3,10 @@
 // 确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
 
 import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
-import { checkPartConstraints, filterPartsForGender, normalizeSpriteGender, resolvePartGender, rollRecipe, sanitizeRecipeGender, validateRecipeConstraints } from '../../survival/sprite/recipe.js';
+import {
+    checkPartConstraints, filterPartsForGender, filterPartsForRig, normalizeSpriteGender,
+    resolvePartGender, resolvePartRig, rollRecipe, sanitizeRecipeGender, validateRecipeConstraints,
+} from '../../survival/sprite/recipe.js';
 import { getPbrPedestalUrl, getUiMetalTexUrl, shelterCrestImg } from './camp-panel-icons.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 
@@ -279,6 +282,7 @@ export function createSpriteEditorPanel({
         return {
             id: partId,
             gender: resolvePartGender(part, 'base'),
+            rig: resolvePartRig(part),
             shortLabel: pm?.shortLabel || builtin?.shortLabel || part?.label || partId,
             defaultHeight: pm?.defaultHeight || builtin?.defaultHeight || 'average',
             defaultBuild: pm?.defaultBuild || builtin?.defaultBuild || 'average',
@@ -288,8 +292,15 @@ export function createSpriteEditorPanel({
         };
     }
 
+    function showGear() {
+        return currentKit.style?.composeMode !== 'pixel-locked'
+            && currentKit.layers.some(l => l.id === 'gear' && Array.isArray(l.parts) && l.parts.length > 0);
+    }
+
     async function refreshPreview() {
-        if (!spriteProvider || !currentKit || !draftRecipe) return;
+        if (!currentKit || !draftRecipe) return;
+        if (!showGear()) delete draftRecipe.picks.gear;
+        if (!spriteProvider) return;
         const request = ++previewSeq;
         const res = await spriteProvider.resolveAsync(currentSurvivorName || currentSurvivorId, '平和', {
             kitId: currentKit.kitId,
@@ -308,7 +319,15 @@ export function createSpriteEditorPanel({
         const baseMeta = resolveBaseMetaForId(draftRecipe.picks?.base);
         const isFem = draftRecipe.gender === 'fem';
         const kits = spriteKits?.list?.() || spriteProvider?.listKits?.() || [];
-        const layerRows = currentKit.layers.filter((layer) => !layer.hiddenInUi).map((layer) => {
+        const isPixelLocked = currentKit.style?.composeMode === 'pixel-locked';
+        const visibleLayers = currentKit.layers.filter(layer => !layer.hiddenInUi
+            && (layer.id !== 'gear' || showGear())
+            && !(isPixelLocked && layer.id === 'hair_back'));
+        if (isPixelLocked) {
+            const order = { base: 0, hair: 1, outfit: 2 };
+            visibleLayers.sort((a, b) => (order[a.id] ?? 3) - (order[b.id] ?? 3));
+        }
+        const layerRows = visibleLayers.map((layer) => {
             const curPart = draftRecipe.picks?.[layer.id] || '';
             const emptyLabel = layer.id === 'outfit' ? '贴身背心' : '无';
             const options = parts => parts.map(p => {
@@ -323,7 +342,7 @@ export function createSpriteEditorPanel({
                 if (female.length) opts += `<optgroup label="女性素体">${options(female)}</optgroup>`;
                 if (!male.length && !female.length && !draftRecipe.gender) opts += options(layer.parts);
             } else {
-                opts += options(filterPartsForGender(layer.parts, draftRecipe.gender, layer.id));
+                opts += options(filterPartsForRig(filterPartsForGender(layer.parts, draftRecipe.gender, layer.id), baseMeta?.rig));
             }
 
             let swatchHtml = '';
@@ -341,7 +360,7 @@ export function createSpriteEditorPanel({
             return `
               <div class="igs-se-layer-row">
                 <div class="igs-se-layer-top">
-                  <span>${escapeHtml(layer.label)}${layer.required ? ' *' : ''}</span>
+                  <span>${isPixelLocked && layer.id === 'base' ? '五官 / 脸型' : escapeHtml(layer.label)}${layer.required ? ' *' : ''}</span>
                   <button type="button" class="igs-se-btn" data-se-action="reroll-layer" data-layer-id="${escapeHtml(layer.id)}">重抽</button>
                 </div>
                 <select class="igs-se-select" data-se-layer-select="${escapeHtml(layer.id)}">${opts}</select>
@@ -353,7 +372,7 @@ export function createSpriteEditorPanel({
         const curH = draftRecipe.body?.height || 'average';
         const curB = draftRecipe.body?.build || 'average';
         const curBust = draftRecipe.body?.bust || baseMeta?.defaultBust || 'medium';
-        const bodyRow = `
+        const bodyRow = isPixelLocked ? '' : `
           <div class="igs-se-layer-row">
             <div class="igs-se-layer-top">
               <span>身高与体型${isFem ? ' · 胸型' : ''}</span>
