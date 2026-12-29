@@ -49,6 +49,14 @@ test('schema v1 接受像素锁定和 rig，缺省沿用 legacy，拒绝非法�
     assert.deepEqual(validateSpriteKit(raw).errors.map(e => e.code), ['invalid-enum', 'string-too-long']);
 });
 
+test('套件与部件的 neckY 均限于 1..4096，不收紧其他部件锚点', () => {
+    const raw = manifest();
+    raw.style.referenceAnchors = { neckY: 4097 };
+    raw.layers[1].parts[0].meta.anchors = { neckY: 0, crownY: 0 };
+    assert.deepEqual(validateSpriteKit(raw).errors.map(e => [e.path.split('.').at(-1), e.code]),
+        [['neckY', 'out-of-range'], ['neckY', 'out-of-range']]);
+});
+
 test('同性交叉 rig：重抽、强制选择、修复旧档和联动后发均受素体骨架约束', () => {
     const kit = manifest();
     const layers = new Map(kit.layers.map(l => [l.id, l]));
@@ -158,6 +166,55 @@ test('合成画布逐像素保留颈部、前发透明度和原色服装，联�
         });
         assert.deepEqual(result.diagnostics, []);
         assert.deepEqual(result.drawnLayers, ['hair_back', 'base', 'outfit', 'hair', 'minor']);
+        assert.deepEqual(output.data, expected);
+    }
+});
+
+test('像素锁定仅在服装就绪时从颈线渐隐素体，袖外不残留手臂', async () => {
+    const raw = manifest();
+    raw.style.referenceAnchors = { neckY: 30 };
+    raw.layers[1].parts[0].meta.anchors = { neckY: 20 };
+    const { value: kit, errors } = validateSpriteKit(raw);
+    assert.deepEqual(errors, []);
+    const base = canvas(64, 64);
+    const coat = canvas(64, 64);
+    const blank = canvas(64, 64);
+    const sleeve = [15, 40, 85, 255];
+    const sleeveIndex = (64 * 48 + 32) * 4;
+    coat.data.set(sleeve, sleeveIndex);
+    for (let i = 0; i < base.data.length; i += 4) base.data.set([240, 180, 120, 196], i);
+
+    for (const [rig, outfit, neckY] of [
+        ['fem_std', 'ready', 20],
+        ['fem_alt', 'ready', 30],
+        ['fem_std', null, null],
+        ['fem_std', 'failed', null],
+    ]) {
+        const selected = picks(rig);
+        if (!outfit) delete selected.outfit;
+        let output;
+        const result = await composeSprite(kit, { picks: selected }, {
+            loadImage(src) {
+                if (src === selected.outfit) return outfit === 'failed' ? null : coat;
+                return src === selected.base ? base : blank;
+            },
+            createCanvas(w, h) {
+                const layer = canvas(w, h);
+                output ??= layer;
+                return layer;
+            },
+        });
+        assert.equal(result.fallback, false);
+        assert.deepEqual(result.diagnostics.map(d => d.code), outfit === 'failed' ? ['layer-image-load-failed'] : []);
+        const expected = base.data.slice();
+        if (neckY) {
+            expected.fill(0, (neckY + 14) * 64 * 4);
+            // 初始 alpha 为 196，14 行内每行递减 14。
+            for (let y = neckY; y < neckY + 14; y++) {
+                for (let x = 0; x < 64; x++) expected[(y * 64 + x) * 4 + 3] -= 14 * (y - neckY);
+            }
+            expected.set(sleeve, sleeveIndex);
+        }
         assert.deepEqual(output.data, expected);
     }
 });

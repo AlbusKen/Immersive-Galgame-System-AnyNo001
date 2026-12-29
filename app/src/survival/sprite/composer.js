@@ -386,6 +386,24 @@ function applyChestBandContour(sourceCanvas, width, height, bustDelta, createCan
     return out;
 }
 
+function resolveNeckCutY(kit, base) {
+    if (kit.style?.composeMode !== 'pixel-locked' || !base) return null;
+    const y = base.meta?.anchors?.neckY ?? kit.style.referenceAnchors?.neckY;
+    return Number.isFinite(y) && y > 0 ? y : null;
+}
+
+function fadeBaseBelowNeck(base, width, height, neckY) {
+    const ctx = base.getContext('2d');
+    const pixels = ctx.getImageData(0, 0, width, height);
+    const fade = 14;
+    for (let y = Math.ceil(neckY); y < height; y++) {
+        const alpha = Math.max(0, 1 - (y - neckY) / fade);
+        const end = (y + 1) * width * 4;
+        for (let i = y * width * 4 + 3; i < end; i += 4) pixels.data[i] *= alpha;
+    }
+    ctx.putImageData(pixels, 0, 0);
+}
+
 // 先按真实锁骨位置落领，不放大或横向拉伸素体皮肤。每行从中轴向两侧
 // 寻找领口内沿；需要时整体下移衣服，直至左右内沿都落在不透明的皮肤上。
 function clipBaseCanvasForOutfit(base, outfit, width, height, anchors, mode) {
@@ -824,7 +842,8 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
     // 先修复前发及素体，再决定帽子裁切和联动层，避免展开旧配方中的异性后发。
     const safeRecipe = sanitizeRecipeGender(kit, recipe, null, { firstSafe: true, diagnostics });
     const rawPicks = safeRecipe?.picks || {};
-    const baseRig = resolvePartRig(findKitPart(kit, 'base', rawPicks.base));
+    const base = findKitPart(kit, 'base', rawPicks.base);
+    const baseRig = resolvePartRig(base);
 
     // 检测本帧是否佩戴任意帽子（gearAnchor === 'crown'）：戴帽时自动隐藏后发并把前发裁切至前端刘海区域
     const hasCrownHat = kit.style?.composeMode !== 'pixel-locked' && kit.layers.some((layer) => {
@@ -869,6 +888,7 @@ export function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] }
         }
         const partId = effectivePicks[layer.id];
         if (!partId) {
+            if (layer.id === 'outfit' && resolveNeckCutY(kit, base)) continue;
             if (layer.required) {
                 missingRequired = true;
                 diagnostics.push({
@@ -1028,7 +1048,9 @@ export async function composeSprite(kit, recipe, {
     const outfitStep = plan.steps.find((s) => s.layerId === 'outfit') || null;
     const hasHatStep = !isPixelLocked && plan.steps.some((s) => isHatGearStep(s));
     const outfitPartId = outfitStep?.partId || '';
-    const basePartId = plan.steps.find((s) => s.layerId === 'base')?.partId || '';
+    const baseStep = plan.steps.find((s) => s.layerId === 'base');
+    const basePartId = baseStep?.partId || '';
+    const neckCutY = outfitStep ? resolveNeckCutY(kit, baseStep) : null;
     const baseMeta = isPixelLocked ? null : resolveBaseMeta(kit, basePartId, width, height);
     const clipMode = !isPixelLocked && outfitStep ? resolveOutfitMeta(kit, outfitStep.partId, width, baseMeta).clipMode : 'none';
     const scaleH = height / 640;
@@ -1037,7 +1059,7 @@ export async function composeSprite(kit, recipe, {
     let preparedOutfit = null;
     let face = null;
     let backHair = null;
-    const deferOutfit = clipMode !== 'none';
+    const deferOutfit = clipMode !== 'none' || neckCutY !== null;
     const prepareOrder = deferOutfit
         ? [outfitStep, ...plan.steps]
         : plan.steps;
@@ -1092,7 +1114,8 @@ export async function composeSprite(kit, recipe, {
                 continue;
             }
             if (isBase && layer !== img && preparedOutfit?.canClip) {
-                clipBaseCanvasForOutfit(layer, preparedOutfit.layer, width, height, baseMeta || style.ref, clipMode);
+                if (neckCutY !== null) fadeBaseBelowNeck(layer, width, height, neckCutY);
+                else clipBaseCanvasForOutfit(layer, preparedOutfit.layer, width, height, baseMeta || style.ref, clipMode);
             }
             if (isBase && layer !== img) face = layer;
             if (step.layerId === 'hair_back') backHair = { id: step.partId, layer };
@@ -1111,7 +1134,7 @@ export async function composeSprite(kit, recipe, {
                 required: Boolean(step.required),
                 message: String(error?.message || error),
             });
-            if (step.required) {
+            if (step.required && !(step === outfitStep && neckCutY !== null)) {
                 return {
                     ok: true,
                     url: plan.silhouetteUrl || '',

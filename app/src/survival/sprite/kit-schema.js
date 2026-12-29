@@ -9,6 +9,8 @@ const ALLOWED_TINT_MODES = new Set(['ink-preserving', 'multiply', 'source-atop',
 const ALLOWED_CLIP_MODES = new Set(['none', 'standard', 'open_collar', 'rolled_sleeves']);
 const ALLOWED_GEAR_ANCHORS = new Set(['none', 'eyes', 'forehead', 'ear_left', 'ear_right', 'neck', 'crown']);
 const ALLOWED_GENDERS = new Set(['fem', 'masc', 'unisex', 'neutral', '']);
+const REFERENCE_ANCHORS = ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'neckY', 'shoulderY', 'shoulderW'];
+const PART_ANCHORS = [...REFERENCE_ANCHORS, 'bustY'];
 
 function isPlainObject(v) {
     return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -136,9 +138,9 @@ function validateStyleBlock(rawStyle, errors) {
         if (!isPlainObject(rawStyle.referenceAnchors)) {
             addErr(errors, 'style.referenceAnchors', 'expected-object', 'referenceAnchors 必须为对象');
         } else {
-            checkKeys(rawStyle.referenceAnchors, ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'shoulderY', 'shoulderW'], 'style.referenceAnchors', errors);
+            checkKeys(rawStyle.referenceAnchors, REFERENCE_ANCHORS, 'style.referenceAnchors', errors);
             referenceAnchors = {};
-            for (const k of ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'shoulderY', 'shoulderW']) {
+            for (const k of REFERENCE_ANCHORS) {
                 if (rawStyle.referenceAnchors[k] != null) {
                     referenceAnchors[k] = checkNum(rawStyle.referenceAnchors[k], `style.referenceAnchors.${k}`, errors, { min: 1, max: 4096 });
                 }
@@ -222,11 +224,11 @@ function validatePartMeta(rawMeta, path, errors) {
         if (!isPlainObject(rawMeta.anchors)) {
             addErr(errors, `${path}.anchors`, 'expected-object', 'anchors 必须为对象');
         } else {
-            checkKeys(rawMeta.anchors, ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'shoulderY', 'shoulderW', 'bustY'], `${path}.anchors`, errors);
+            checkKeys(rawMeta.anchors, PART_ANCHORS, `${path}.anchors`, errors);
             out.anchors = {};
-            for (const ak of ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'shoulderY', 'shoulderW', 'bustY']) {
+            for (const ak of PART_ANCHORS) {
                 if (rawMeta.anchors[ak] != null) {
-                    out.anchors[ak] = checkNum(rawMeta.anchors[ak], `${path}.anchors.${ak}`, errors, { min: 0, max: 4096 });
+                    out.anchors[ak] = checkNum(rawMeta.anchors[ak], `${path}.anchors.${ak}`, errors, { min: ak === 'neckY' ? 1 : 0, max: 4096 });
                 }
             }
         }
