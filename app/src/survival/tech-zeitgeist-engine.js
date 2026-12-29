@@ -382,6 +382,7 @@ export function createInitialTechState() {
         schemaVersion: 1,
         era: 1,
         unlockedIds: [],
+        unlockedBlueprints: [],
         activeTechId: null,
         progressById: {},
         queue: [],
@@ -396,8 +397,10 @@ export function createInitialTechState() {
 function ensureTechState(target) {
     if (!target || typeof target !== 'object') return null;
     // 兼容传入完整 state（含 state.tech）或直接传入 techState
-    if (Object.prototype.hasOwnProperty.call(target, 'unlockedIds')) {
+    if (Object.prototype.hasOwnProperty.call(target, 'unlockedIds')
+        || (!target.tech && !target.camp && Object.hasOwn(target, 'unlockedBlueprints'))) {
         if (!Array.isArray(target.unlockedIds)) target.unlockedIds = [];
+        if (!Array.isArray(target.unlockedBlueprints)) target.unlockedBlueprints = [];
         if (!target.progressById || typeof target.progressById !== 'object') target.progressById = {};
         if (!Array.isArray(target.queue)) target.queue = [];
         if (!target.derivedNodes || typeof target.derivedNodes !== 'object') target.derivedNodes = {};
@@ -409,6 +412,7 @@ function ensureTechState(target) {
     if (!target.tech || typeof target.tech !== 'object') {
         target.tech = createInitialTechState();
     }
+    if (!Array.isArray(target.tech.unlockedIds)) target.tech.unlockedIds = [];
     return ensureTechState(target.tech);
 }
 
@@ -470,6 +474,13 @@ export function canStartTech(techStateOrRoot, techId) {
         return { ok: false, reason: 'era_locked', requiredEra: node.era, currentEra };
     }
     return { ok: true, node };
+}
+
+export function listVisibleBackboneTechs(techStateOrRoot) {
+    const tech = ensureTechState(techStateOrRoot);
+    if (!tech) return [];
+    return BACKBONE_TECH_TREE.filter(({ id }) => tech.unlockedIds.includes(id)
+        || tech.activeTechId === id || canStartTech(tech, id).ok);
 }
 
 // 挂载 Phase 2A 编译器产出的 custom_tech 蓝图作为 AI 衍生分支节点
