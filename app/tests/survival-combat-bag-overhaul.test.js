@@ -53,6 +53,8 @@ import { renderCombatDeckPanelHtml } from '../src/visual/igs-ui/combat-deck-pane
 import { createRecordPanelController } from '../src/visual/igs-ui/record-panel.js';
 import { CAMP_RESOURCE_LABELS, createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { createSurvivalIgsHud } from '../src/visual/survival/survival-igs-hud.js';
+import { createSurvivalCombatHost, SURVIVAL_COMBAT_HOST_STYLE_ID } from '../src/visual/survival/survival-combat-host.js';
+import { getBagItemArtUrl } from '../src/visual/survival/camp-panel-icons.js';
 import {
     bootstrapSurvivalIGS,
     filterSurvivalStatusHudMetrics,
@@ -239,6 +241,72 @@ test('1A: single-layer card slot has exactly 1 card, dismantle credits points wi
         afterState.camp.resources.scrap,
         (baseState.camp.resources.scrap || 0) + spoils.resources.scrap,
     );
+});
+
+test('生存宿主结算：翻开后只有一层牌面，原奖励按钮、效果与丝线样式在宿主内生效', async (t) => {
+    const { heroView } = await createZeroLayerHeroEnv();
+    const { window } = new JSDOM('', { url: 'http://localhost/' });
+    window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+    const host = createSurvivalCombatHost({ global: window });
+    t.after(() => { host.destroy(); window.close(); });
+    const { controller, session } = await host.open({
+        combatId: 'cbt_1a_single', playerName: '林野', enemyThreat: 1, heroLedgerView: heroView, autoStart: true,
+    });
+    assert.equal(session.autoPlay().ok, true);
+    controller.refresh();
+    const panel = window.document.querySelector('#igs-survival-combat-host #igs-combat-panel');
+    assert.ok(panel.querySelector('.igs-combat-result[data-outcome="victory"]'));
+    assert.equal((await session.flip(0)).ok, true);
+    controller.refresh();
+    await new Promise(resolve => setImmediate(resolve));
+    const cards = panel.querySelectorAll('.igs-combat-loot-row .igs-combat-loot-card');
+    assert.equal(cards.length, session.state().flip.cards.length);
+    assert.equal(panel.querySelectorAll('.igs-combat-loot-row').length, 1);
+    assert.ok(panel.querySelector('.igs-combat-loot-card .igs-combat-loot-effect')?.textContent);
+    assert.match(panel.querySelector('[data-combat-act="finish"]').textContent, /确认返回|收入背包/);
+    const css = window.document.getElementById(SURVIVAL_COMBAT_HOST_STYLE_ID).sheet.cssRules;
+    const thread = [...css].find(rule => rule.selectorText?.includes('.igs-combat-loot-card::before'));
+    assert.equal(thread.style.height, '1px');
+    assert.equal(thread.style.color, 'var(--rar)');
+    assert.match(thread.style.backgroundImage, /linear-gradient/);
+    for (const rule of css) {
+        if (rule.selectorText) assert.ok(rule.selectorText.startsWith('#igs-survival-combat-host'), rule.selectorText);
+    }
+});
+
+test('随身背包：六件战备按 ID 或名字显示 48px WebP，搜索和选取重绘后保持，无匹配不生成图片', async (t) => {
+    const { window } = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    const items = [
+        ['ration', '行军食品'], ['bandage', '医用绷带'], ['antibiotic', '广谱抗生素'],
+        ['flashbang', '震撼闪光弹'], ['stim', '军用止痛针'], ['unknown', '净水胶囊'], ['custom', '密封信封'],
+    ].map(([itemId, name]) => ({ itemId, name, count: 2 }));
+    const host = createIgsReaderHost({
+        global: window, zeroLayerMode: true,
+        getCombatHeroInventory: async () => ({ ok: true, zeroLayer: true, items }),
+    });
+    t.after(() => { host.destroy(); window.close(); });
+    assert.ok((await host.openReader({ mode: 'pc', messageId: 1, skipTitle: true, raw: '清点物品。' })).ok);
+    assert.ok(host.openRecord('inventory').ok);
+    await new Promise(resolve => setImmediate(resolve));
+    const panel = window.document.querySelector('#igs-overlay[data-survival-mode="1"] #igs-record-panel');
+    assert.equal(window.getComputedStyle(panel).backgroundColor, 'rgb(11, 15, 20)');
+    const images = () => [...panel.querySelectorAll('.igs-record-slots img')];
+    assert.equal(images().length, 6);
+    for (const key of ['ration', 'bandage', 'antibiotic', 'flashbang', 'stim', 'purifier']) {
+        const image = images().find(img => img.src === getBagItemArtUrl(key));
+        assert.ok(image?.src.endsWith(`/bag-${key}.webp`), key);
+        assert.deepEqual([image.width, image.height], [48, 48]);
+    }
+    assert.equal(panel.querySelector('[data-record-id="hero-it:custom"] img'), null);
+    const query = panel.querySelector('[data-record-input="query"]');
+    query.value = '绷带';
+    query.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(images().map(img => img.src), [getBagItemArtUrl('bandage')]);
+    images()[0].closest('button').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(panel.querySelector('.igs-record-item-detail-icon img')?.src, getBagItemArtUrl('bandage'));
+    assert.ok(panel.querySelector('[data-record-act="use"]'));
 });
 
 test('2A: original points.js defaults untouched, survival points boosted & discounted, and keepsake dual-track anti-dupe works', async () => {
@@ -864,6 +932,7 @@ test('T23: heals legacy localStorage hidden inventory, restores native monochrom
     const vanillaHost = createIgsReaderHost({
         global: vanillaWin,
         isStatsEnabled: () => true,
+        getCombatHeroInventory: () => ({ ok: true, items: [{ itemId: 'bandage', name: '绷带', count: 1 }] }),
         getUnifiedSettings: () => ({
             bridge: {},
             readerMode: 'pc',
@@ -890,4 +959,9 @@ test('T23: heals legacy localStorage hidden inventory, restores native monochrom
     const vanillaHudInv = vanillaWin.document.querySelector('#igs-hud-record-menu [data-act="inventory"]');
     assert.ok(vanillaHudInv, 'vanilla HUD record menu still renders inventory');
     assert.equal(vanillaHudInv.getAttribute('title'), '物品', 'vanilla HUD record menu keeps label 物品');
+    assert.ok(vanillaHost.openRecord('inventory').ok);
+    assert.equal(vanillaWin.document.querySelector('#igs-overlay[data-survival-mode]'), null);
+    assert.equal(vanillaWin.document.getElementById('igs-survival-record-style'), null);
+    assert.ok(vanillaWin.document.querySelector('.igs-record-slot-icon svg'));
+    assert.equal(vanillaWin.document.querySelector('.igs-record-slot-icon img'), null);
 });

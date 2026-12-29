@@ -133,6 +133,8 @@ import { enterCastSlotEdit } from './cast-slot-edit.js';
 import { createDbPanelController } from '../../shujuku-panel/panel-controller.js';
 import { createMapPanelController } from './map-panel.js';
 import { createRecordPanelController } from './record-panel.js';
+import { getBagItemArtUrl } from '../survival/camp-panel-icons.js';
+import { IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 import { createOriginPageController } from './origin-panel.js';
 import { createShujukuClient } from '../../data/shujuku/client.js';
 import { parseTables } from '../../data/shujuku/table-parser.js';
@@ -186,6 +188,121 @@ import { normalizeMangaFxSettings, pickMangaSymbol } from './fx-settings.js';
 import { nextBilingualDisplay, normalizeBilingualSettings, resolveBilingualDisplay } from './bilingual-text.js';
 
 import { applyReaderSnapshotToDom, applyToolbarState, buildFallbackReaderOverlay, buildFallbackSettingsOverlay, normalizeReaderStableLayers, pinEmbeddedHostFrame, applyFrameRadius, watchTitleEmbeddedFrame } from './reader-dom-render.js';
+
+const SURVIVAL_RECORD = '#igs-overlay[data-survival-mode="1"] #igs-record-panel';
+const SURVIVAL_BAG = `${SURVIVAL_RECORD}[data-record-category="inventory"]`;
+const SURVIVAL_RELATIONS = `${SURVIVAL_RECORD}[data-record-category="relationships"]`;
+const SURVIVAL_PAGES = `${SURVIVAL_RECORD}:is([data-record-category="inventory"],[data-record-category="relationships"])`;
+const SURVIVAL_RECORD_CSS = `
+${SURVIVAL_PAGES} {
+  color-scheme:dark;
+  --igs-rp-text:#f0ebe1;
+  --igs-rp-text-soft:#c2cad2;
+  --igs-rp-text-faint:#96a2ae;
+  --igs-rp-text-ghost:rgba(162,191,214,.36);
+  --igs-rp-fill:rgba(205,224,243,.035);
+  --igs-rp-fill-hover:rgba(187,211,233,.08);
+  --igs-rp-fill-active:rgba(158,194,216,.12);
+  --igs-rp-pane:linear-gradient(125deg,rgba(149,181,212,.065),rgba(149,181,212,.015));
+  --igs-rp-pane-edge:none;
+  --igs-rp-solid:#10161e;
+  --igs-rp-accent:#9ec2d8;
+  --igs-rp-mark:var(--igs-rp-accent);
+  --igs-rp-radius-l:2px;
+  --igs-rp-radius-m:2px;
+  --igs-rp-radius-s:1px;
+  --igs-rp-title-size:clamp(18px,2vw,28px);
+}
+${SURVIVAL_BAG} { background:radial-gradient(ellipse at 24% 0%,rgba(118,151,187,.07),transparent 65%),#0b0f14; }
+${SURVIVAL_RELATIONS} { background:radial-gradient(ellipse at 80% 32%,rgba(109,149,187,.09),transparent 55%),#0a0e13; }
+${SURVIVAL_PAGES} .igs-rp-page::before, ${SURVIVAL_PAGES} .igs-rp-page::after { display:none; }
+${SURVIVAL_PAGES} .igs-rp-theme-switch,
+${SURVIVAL_PAGES} :is(.igs-rp-back,.igs-rp-chip,.igs-rp-search) svg { display:none; }
+${SURVIVAL_PAGES} :is(.igs-rp-title,.igs-record-person-head h2,.igs-record-item-title h3,.igs-record-node-name) {
+  font-family:${IGS_UI_FONT_SERIF}; font-weight:500; letter-spacing:.12em; color:var(--igs-rp-text);
+}
+${SURVIVAL_PAGES} :is(.igs-rp-back,.igs-rp-chip,.igs-rp-btn) {
+  border:0; box-shadow:none; border-radius:0; background:none;
+  font-family:${IGS_UI_FONT_SERIF}; letter-spacing:.12em; color:var(--igs-rp-text-faint);
+}
+${SURVIVAL_PAGES} .igs-rp-back::after { content:attr(aria-label); }
+${SURVIVAL_PAGES} :is(.igs-rp-btn,.igs-rp-back,.igs-rp-chip[aria-pressed="true"]) {
+  color:var(--igs-rp-text); font-weight:500;
+  background:linear-gradient(90deg,transparent,rgba(224,168,96,.72),transparent) center bottom 3px / 100% 1px no-repeat;
+}
+${SURVIVAL_PAGES} .igs-rp-btn { font-size:18px; padding:8px 16px 12px; }
+${SURVIVAL_PAGES} :is(.igs-rp-back,.igs-rp-chip,.igs-rp-btn):hover { color:var(--igs-rp-accent); }
+${SURVIVAL_BAG} .igs-record-points { font-size:16px; color:var(--igs-rp-accent); letter-spacing:.08em; }
+${SURVIVAL_BAG} .igs-record-slots {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,214px),1fr)); gap:14px;
+}
+${SURVIVAL_BAG} .igs-record-slots button {
+  flex-direction:row; justify-content:flex-start; gap:12px; aspect-ratio:auto;
+  padding:14px; min-height:80px; text-align:left; color:var(--igs-rp-text);
+  background:rgba(255,255,255,.018); border:1px solid rgba(196,213,230,.09);
+}
+${SURVIVAL_BAG} .igs-record-slots button:is(:hover,[aria-current="true"]) {
+  background:rgba(151,189,219,.075); border-color:rgba(158,194,216,.26);
+}
+${SURVIVAL_BAG} :is(.igs-record-slot-icon,.igs-record-item-detail-icon) {
+  flex:none; width:48px; height:48px; background:#0b0f14;
+}
+${SURVIVAL_BAG} :is(.igs-record-slot-icon,.igs-record-item-detail-icon,.igs-record-gear-icon):not(:has(img)) { display:none; }
+${SURVIVAL_BAG} .igs-record-slot-name {
+  position:static; display:block; font-size:14px; line-height:1.55; overflow-wrap:anywhere;
+}
+${SURVIVAL_BAG} .igs-record-slot-quantity {
+  position:static; margin-left:auto; color:var(--igs-rp-accent); opacity:1; font-size:15px;
+}
+${SURVIVAL_BAG} .igs-record-slot-worn { position:static; flex:none; }
+${SURVIVAL_BAG} .igs-record-item-actions { flex-flow:row wrap; justify-content:flex-end; }
+${SURVIVAL_RELATIONS} .igs-record-relationship-stage {
+  background:radial-gradient(circle closest-side,rgba(100,151,191,.09),transparent),
+    repeating-radial-gradient(circle closest-side,transparent 0 calc(32% - 1px),rgba(160,198,230,.045) 32%);
+}
+${SURVIVAL_RELATIONS} .igs-record-node-avatar { box-shadow:0 0 0 1px rgba(195,213,228,.28); }
+${SURVIVAL_RELATIONS} .is-current .igs-record-node-avatar {
+  box-shadow:0 0 0 1px #d8e8f5,0 0 26px rgba(143,192,228,.18);
+}
+${SURVIVAL_RELATIONS} .igs-record-person-head h2 { font-size:clamp(22px,2.1vw,32px); }
+${SURVIVAL_RELATIONS} :is(.igs-record-person-portrait,.igs-record-person-radar,.igs-record-stage) { background:none; }
+${SURVIVAL_RELATIONS} .igs-record-stage { padding:2px 0; }
+${SURVIVAL_RELATIONS} :is(.igs-record-stage strong,.igs-record-relation-tag,.igs-record-relationship-label) { color:var(--igs-rp-accent); }
+${SURVIVAL_RELATIONS} .igs-record-metric i { height:2px; background:rgba(182,213,238,.13); }
+${SURVIVAL_RELATIONS} .igs-record-metric b { background:linear-gradient(90deg,#6094b6,#a8d7f5 80%,#e0f1ff); }
+${SURVIVAL_RELATIONS}.igs-rp-mid .igs-record-person-top.has-radar { grid-template-columns:minmax(0,1fr); }
+${SURVIVAL_RELATIONS}.igs-rp-mid .igs-record-person-radar { justify-self:center; }
+`;
+
+// 通用物品生图只接受 blob/data URL。随包原画只填充生存背包，不放宽该白名单。
+function watchSurvivalBagArt(panel) {
+    const doc = panel.ownerDocument;
+    const paint = () => {
+        for (const slot of panel.querySelectorAll('.igs-record-slots [data-record-id], .igs-record-item-head')) {
+            const icon = slot.querySelector('.igs-record-slot-icon, .igs-record-item-detail-icon');
+            const entry = slot.dataset.recordId || panel.querySelector('.igs-record-slots [aria-current="true"]')?.dataset.recordId;
+            const id = entry?.replace(/^hero-it:/, '');
+            const name = slot.querySelector('.igs-record-slot-name, h3')?.firstChild?.textContent;
+            const url = getBagItemArtUrl(id) || getBagItemArtUrl(name);
+            if (!icon || !url || icon.firstElementChild?.src === url) continue;
+            const img = doc.createElement('img');
+            img.className = 'igs-record-item-image';
+            img.src = url;
+            img.alt = '';
+            img.width = img.height = 48;
+            img.draggable = false;
+            img.onerror = () => img.remove();
+            icon.replaceChildren(img);
+        }
+    };
+    // 订阅在首次 render 前建立；面板重绘替换整页，搜索仅替换格位列表。
+    const observer = new doc.defaultView.MutationObserver(changes => {
+        if (changes.some(({ target }) => target === panel || target.matches('.igs-record-slots'))) paint();
+    });
+    observer.observe(panel, { childList:true, subtree:true });
+    paint();
+    return () => observer.disconnect();
+}
 
 const CHARACTER_COLLECTIONS = ['characters', 'characterOutfits', 'characterDna', 'characterAliases', 'statusAvatars'];
 // 窄屏阅读模式一批里逐行推进：出字完等朗读起声（最多 LOG_TTS_START_MS）、念完（最多 LOG_TTS_MAX_MS），行间停 LOG_ROW_GAP_MS。
@@ -5934,6 +6051,7 @@ ${row.key}`;
         if (!doc) return null;
         bindImageCacheDocument(doc, options.media?.cache);
         ensureStyleTag(doc, 'igs-overlay-style', getOriginalReaderStyleText());
+        if (runtimeMode === 'survival') ensureStyleTag(doc, 'igs-survival-record-style', SURVIVAL_RECORD_CSS);
         const existing = doc.getElementById('igs-overlay');
         if (existing) existing.remove();
 
@@ -6172,7 +6290,16 @@ ${row.key}`;
             // 背包格位图标是用户选择：生图 / SVG；物品图只读本聊天本地缓存。
             getItemIconMode: () => normalizeItemImageSettings(resolveRenderConfig(state.activeReader ? state.activeReader.mode : 'default').bridge.itemImages).inventoryIcon,
             resolveItemImage: (name) => (options.itemImages && typeof options.itemImages.imageUrlFor === 'function' ? options.itemImages.imageUrlFor(name) : ''),
-            subscribeItemImages: (handler) => (typeof options.onItemImageUpdated === 'function' ? options.onItemImageUpdated(handler) : null),
+            subscribeItemImages: (handler) => {
+                const offImages = typeof options.onItemImageUpdated === 'function' ? options.onItemImageUpdated(handler) : null;
+                const bag = runtimeMode === 'survival' && root.querySelector(SURVIVAL_BAG);
+                if (!bag) return offImages;
+                const offArt = watchSurvivalBagArt(bag);
+                return () => {
+                    offArt();
+                    offImages?.();
+                };
+            },
             getTheme: () => resolveRenderConfig(state.activeReader ? state.activeReader.mode : 'default').bridge.settingsTheme || options.defaultRecordTheme || '',
             setTheme: (settingsTheme) => saveBridgePatch({ settingsTheme, survivalThemeExplicit: true }),
             defaultTheme: options.defaultRecordTheme || '',
@@ -7548,6 +7675,7 @@ ${row.key}`;
                 if (overlay) container.appendChild(overlay);
             }
             normalizeReaderStableLayers(overlay);
+            if (runtimeMode === 'survival') overlay.setAttribute('data-survival-mode', '1');
         }
         return {
             overlay,
