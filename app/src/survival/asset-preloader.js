@@ -13,7 +13,7 @@ const inflightFetches = new Map();
 
 // 捏人页首屏与四出身男/女预设覆盖的核心部件 ID（保证进捏人切换性别/出身/配饰即时出图）
 const CORE_SPRITE_PART_IDS = Object.freeze({
-    base: new Set(['masc_young', 'fem_young', 'masc_broad', 'fem_mature']),
+    base: new Set(['masc_young', 'fem_young', 'masc_broad', 'fem_mature_full']),
     outfit: new Set(['engineer', 'medic', 'scout', 'parka', 'tactical_vest', 'fitted_jacket', 'knit_sweater']),
     hair: new Set(['short', 'messy', 'ponytail', 'bob', 'long_wavy']),
     hair_back: new Set(['long_wavy_back']),

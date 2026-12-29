@@ -1,7 +1,12 @@
 // 拼装立绘配方生成器（计划第 14 节 / v3 多脸型与女性胸型配套）：
-// 支持外貌关键词匹配、确定性种子补全、性别/脸型智能配套偏置、requires / excludes 约束重抽（有上限，抽满上限后该层留空并记诊断）。
+// 先锁定性别，再按外貌、种子与套件推荐挑选同轨部件；始终保留 requires / excludes 约束。
 
-import { BASE_TEMPLATE_META } from './kits.js';
+import { BASE_TEMPLATE_META, OUTFIT_TEMPLATE_META } from './kits.js';
+import { WASTELAND_V2_MANIFEST } from './wasteland-v2-manifest.js';
+
+// 兼容沿用内置前后发 ID、尚未声明性别的旧清单。
+const hairGenders = new Map(WASTELAND_V2_MANIFEST.layers.filter((l) => l.id === 'hair' || l.id === 'hair_back')
+    .flatMap((l) => l.parts.map((p) => [p.id, p.meta.gender])));
 
 function hashString(str) {
     let h = 2166136261 >>> 0;
@@ -23,6 +28,59 @@ function createPrng(seedText) {
     };
 }
 
+export function normalizeSpriteGender(raw) {
+    if (typeof raw !== 'string') return null;
+    const value = raw.trim().toLowerCase();
+    if (['masc', 'male', 'm', '男', '男性'].includes(value)) return 'masc';
+    if (['fem', 'female', 'f', '女', '女性'].includes(value)) return 'fem';
+    return null;
+}
+
+export function resolvePartGender(part, layerId = '') {
+    if (!part) return null;
+    const raw = part.meta?.gender;
+    if (raw === 'unisex' || raw === 'neutral') return 'unisex';
+    const gender = normalizeSpriteGender(raw);
+    if (gender) return gender;
+    // 外部套件可跨层复用 ID，模板回查只作用于对应层。
+    const base = (!layerId || layerId === 'base') && BASE_TEMPLATE_META[part.id]?.gender;
+    const outfit = (!layerId || layerId === 'outfit') && OUTFIT_TEMPLATE_META[part.id]?.baseWidthClass;
+    if (base || outfit) return base || outfit;
+    const tags = part.tags || [];
+    if (tags.includes('masc') || tags.includes('masc-hair')) return 'masc';
+    if (tags.includes('fem') || tags.includes('fem-hair')) return 'fem';
+    if (tags.includes('unisex-hair')) return 'unisex';
+    if (layerId === 'hair' || layerId === 'hair_back') return hairGenders.get(part.id) || null;
+    return null;
+}
+
+export function isPartCompatibleWithGender(part, gender, layerId = '') {
+    const target = normalizeSpriteGender(gender);
+    if (!target) return true;
+    if (!part) return false;
+    const actual = resolvePartGender(part, layerId);
+    if (actual === target) return true;
+    if (layerId === 'base' || layerId === 'portrait') return false;
+    if (layerId === 'outfit') return part.meta?.gender === 'unisex';
+    if (layerId === 'hair') return actual === 'unisex';
+    return actual === 'unisex' || !actual;
+}
+
+export function filterPartsForGender(parts, gender, layerId = '') {
+    return Array.isArray(parts) ? parts.filter((p) => isPartCompatibleWithGender(p, gender, layerId)) : [];
+}
+
+function selectedPart(layerMap, picks, layerId) {
+    const id = picks?.[layerId];
+    return id ? layerMap.get(layerId)?.parts?.find((p) => p.id === id) : null;
+}
+
+// v1 的显式性别不应遮蔽原模板中的年龄、体型和推荐款。
+function baseMetadata(part) {
+    if (!part) return null;
+    return { ...BASE_TEMPLATE_META[part.id], ...part.meta, gender: resolvePartGender(part, 'base') };
+}
+
 function collectSelectedTokens(picks, layerMap) {
     const tokens = new Set();
     for (const [layerId, partId] of Object.entries(picks || {})) {
@@ -41,6 +99,10 @@ function collectSelectedTokens(picks, layerMap) {
 // 双向检查候选部件与已选集合是否满足 requires / excludes 约束
 export function checkPartConstraints(layerId, part, picks, layerMap) {
     if (!part) return { ok: false, reason: 'part-missing' };
+    const baseGender = resolvePartGender(selectedPart(layerMap, picks, 'base'), 'base');
+    if (!isPartCompatibleWithGender(part, baseGender, layerId)) {
+        return { ok: false, reason: 'gender-mismatch', ref: `base:${picks.base}` };
+    }
     const existingTokens = collectSelectedTokens(picks, layerMap);
 
     for (const req of part.requires || []) {
@@ -128,6 +190,10 @@ export function validateRecipeConstraints(kit, recipe) {
             conflicts.push({ layerId, partId, reason: 'part-missing' });
             continue;
         }
+        if ((layerId === 'base' || layerId === 'portrait') && !isPartCompatibleWithGender(part, recipe.gender, layerId)) {
+            conflicts.push({ layerId, partId, reason: 'gender-mismatch', ref: `gender:${recipe.gender}` });
+            continue;
+        }
         const others = { ...picks };
         delete others[layerId];
         const check = checkPartConstraints(layerId, part, others, layerMap);
@@ -161,12 +227,14 @@ const HAIR_COLOR_NAME_MAP = Object.freeze({
 export function inferGenderFromText(appearanceText = '') {
     const text = String(appearanceText || '').trim();
     if (!text) return null;
-    const explicitFem = /(?:女性|青年女|中年女|年长女|姑娘|女孩|少女|御姐|阿姨|大姐|大姐姐|小妹|女工兵|女战士|女技师|女队长|护士|圣女|平胸|丰满|丰腴|大胸|瓜子脸|丹凤|鹅蛋脸|双马尾|麻花辫|长波浪|她)/.test(text);
-    const explicitMasc = /(?:男性|青年男|中年男|年长男|小伙|汉子|大叔|大哥|老伯|老爷子|老陶|老周|胡茬|胡子|寸头|平头|方颌|宽肩|壮汉|硬汉|老兵|暴徒|匪徒|男医生|斯文男|书生|他)/.test(text);
+    const explicitFem = /(?:女性|青年女|中年女|年长女|姑娘|女孩|少女|御姐|阿姨|大姐|大姐姐|小妹|女工兵|女战士|女技师|女队长|护士|圣女|平胸|丰满|丰腴|大胸|瓜子脸|丹凤|鹅蛋脸|双马尾|麻花辫|长波浪)/.test(text);
+    const explicitMasc = /(?:男性|青年男|中年男|年长男|小伙|汉子|大叔|大哥|老伯|老爷子|老陶|老周|胡茬|胡子|寸头|平头|方颌|宽肩|壮汉|硬汉|老兵|暴徒|匪徒|男医生|斯文男|书生)/.test(text);
     if (explicitFem && !explicitMasc) return 'fem';
     if (explicitMasc && !explicitFem) return 'masc';
     if (/女/.test(text) && !/男/.test(text)) return 'fem';
     if (/男/.test(text) && !/女/.test(text)) return 'masc';
+    if (/她/.test(text) && !/他/.test(text)) return 'fem';
+    if (/他/.test(text) && !/她/.test(text)) return 'masc';
     // 典型无性别标记但强男性倾向的传统废土职业称谓（仅当无任何女性词时生效）
     if (/(?:司机|修理工|机修工|泥瓦匠|瓦匠|木匠|铁匠|电工|工兵|搬运工|保镖|水手|矿工|老窑工)/.test(text) && !/女/.test(text)) {
         return 'masc';
@@ -185,7 +253,7 @@ export function describeSpriteRecipe(kit, recipe, { includeBody = true } = {}) {
         return layer?.parts?.find((p) => p.id === partId) || null;
     };
     const basePart = findPart('base', picks.base);
-    const baseMeta = basePart?.meta || BASE_TEMPLATE_META[picks.base] || null;
+    const baseMeta = baseMetadata(basePart) || BASE_TEMPLATE_META[picks.base];
     const hairPart = findPart('hair', picks.hair);
     const outfitPart = findPart('outfit', picks.outfit);
     const gearPart = findPart('gear', picks.gear);
@@ -259,12 +327,69 @@ export function inferBodyMetrics({ appearanceText = '', basePartId = '', baseMet
     }
 
     const out = { height, build };
-    if (bust && BUST_VALUES.has(bust)) out.bust = bust;
+    if (meta?.gender !== 'masc' && bust && BUST_VALUES.has(bust)) out.bust = bust;
     return out;
+}
+
+// 只替换冲突项，不重抽用户保留的选择、调色或空配饰；返回副本，不改写存档对象。
+// 直接合成时按清单优先级兜底，读档时按原种子修复。
+export function sanitizeRecipeGender(kit, recipe, explicitGender = null, { firstSafe = false, diagnostics = [] } = {}) {
+    if (!recipe?.picks || !Array.isArray(kit?.layers)) return recipe;
+    const layerMap = new Map(kit.layers.map((l) => [l.id, l]));
+    const baseId = layerMap.has('base') ? 'base' : 'portrait';
+    const picks = { ...recipe.picks };
+    const gender = normalizeSpriteGender(explicitGender) || normalizeSpriteGender(recipe.gender)
+        || normalizeSpriteGender(resolvePartGender(selectedPart(layerMap, picks, baseId), baseId));
+    if (!gender) return recipe;
+
+    // 先移除全部错配（含显式指定的后发），避免错误素体参与替换项的约束检查。
+    const conflicts = [];
+    for (const layer of kit.layers) {
+        const part = selectedPart(layerMap, picks, layer.id);
+        // 不把不存在的配饰等误报成性别冲突，交给合成器按缺图策略处理。
+        if (!part && layer.id !== baseId && layer.id !== 'outfit' && layer.id !== 'hair') continue;
+        if (!picks[layer.id] && !(layer.required && (layer.id === 'hair' || layer.id === baseId))) continue;
+        if (isPartCompatibleWithGender(part, gender, layer.id)) continue;
+        delete picks[layer.id];
+        if (layer.id === baseId) conflicts.unshift(layer);
+        else conflicts.push(layer);
+    }
+    const missing = new Set(conflicts.filter((layer) => !recipe.picks[layer.id]));
+    const rand = createPrng(`${kit.kitId}|${kit.kitVersion}|${recipe.seed ?? 'default-seed'}`);
+    for (const layer of conflicts) {
+        const layerId = layer.id;
+        const safe = filterPartsForGender(layer.parts, gender, layerId)
+            .filter((p) => p.src && checkPartConstraints(layerId, p, picks, layerMap).ok);
+        // 隐藏后发应由修复后的前发重新联动，不独立补抽。
+        const replacement = layer.hiddenInUi ? null : (firstSafe ? safe[0] : weightedPick(safe, rand));
+        if (replacement) picks[layerId] = replacement.id;
+        diagnostics.push({
+            code: missing.has(layer) ? 'required-layer-empty' : 'gender-mismatch', layerId, partId: recipe.picks[layerId], replacement: replacement?.id || null,
+            message: `图层 ${layerId} 与 ${gender} 不兼容，${replacement ? `已替换为 ${replacement.id}` : '已移除'}`,
+        });
+    }
+    const result = { ...recipe, gender, picks };
+    if (gender === 'masc' && recipe.body?.bust) {
+        result.body = { ...recipe.body };
+        delete result.body.bust;
+    }
+    return result;
+}
+
+// 没有任何性别线索时，双轨套件先等概率选轨；只有一轨或完全无标注的旧外部包不虚构另一轨。
+function defaultKitGender(parts, rand, layerId) {
+    const genders = new Set();
+    for (const part of parts || []) {
+        const gender = normalizeSpriteGender(resolvePartGender(part, layerId));
+        if (gender) genders.add(gender);
+        if (genders.size === 2) return rand() < 0.5 ? 'masc' : 'fem';
+    }
+    return genders.values().next().value || null;
 }
 
 export function rollRecipe(kit, {
     seed = 'default-seed',
+    gender = null,
     appearanceText = '',
     overrides = {},
     paletteOverrides = {},
@@ -281,10 +406,15 @@ export function rollRecipe(kit, {
     const palette = {};
     const diagnostics = [];
     const retryCap = Math.max(1, Math.min(64, Number(maxRetries) || 12));
+    const baseLayerId = layerMap.has('base') ? 'base' : 'portrait';
+    const forcedBase = selectedPart(layerMap, overrides, baseLayerId);
+    const targetGender = normalizeSpriteGender(gender)
+        || normalizeSpriteGender(resolvePartGender(forcedBase, baseLayerId))
+        || inferGenderFromText(appearanceText)
+        || defaultKitGender(layerMap.get(baseLayerId)?.parts, rand, baseLayerId);
 
     for (const layer of kit.layers) {
-        const parts = Array.isArray(layer.parts) ? layer.parts : [];
-        if (parts.length === 0) continue;
+        const parts = filterPartsForGender(layer.parts, targetGender, layer.id);
         // 隐藏联动层（如 hair_back）由前发 linkedPart 驱动，除非显式传 override 否则不独立乱抽
         if (layer.hiddenInUi && overrides?.[layer.id] === undefined) continue;
 
@@ -307,33 +437,15 @@ export function rollRecipe(kit, {
             });
         }
 
-        // 2. 性别硬约束过滤（仅针对 base 素体层，且不覆盖显式 override）+ 关键词匹配优先候选
+        // 2. 年龄与关键词仅在同性候选池内匹配。
         let eligibleParts = parts;
         if (layer.id === 'base') {
-            const inferredGender = inferGenderFromText(appearanceText);
-            if (inferredGender) {
-                const genderPool = parts.filter((p) => {
-                    const g = p?.meta?.gender || BASE_TEMPLATE_META[p.id]?.gender || ((p.tags || []).includes('masc') ? 'masc' : ((p.tags || []).includes('fem') ? 'fem' : ''));
-                    return g === inferredGender;
-                });
-                if (genderPool.length > 0) eligibleParts = genderPool;
-            }
             const appAgeText = String(appearanceText || '');
             const isExplicitYoungOrThirties = /(?:十[六七八九]|二十[一二三四五六七八九]?|三十[一二三四五六七八九]?|[123]\d)\s*岁|青年|小伙|姑娘|少女|年轻/.test(appAgeText);
             const isExplicitElder = /(?:五十|六十|七十|[567]\d)\s*岁|老人|老伯|老妪|老年|年长|花甲|苍老|银发|白发/.test(appAgeText);
             if (isExplicitYoungOrThirties && !isExplicitElder) {
                 const nonElderPool = eligibleParts.filter((p) => p.id !== 'masc_older' && p.id !== 'fem_elder' && !(p.tags || []).includes('older') && !(p.tags || []).includes('elder'));
                 if (nonElderPool.length > 0) eligibleParts = nonElderPool;
-            }
-        } else if (layer.id === 'hair' && picks.base) {
-            const basePartObj = layerMap.get('base')?.parts?.find((p) => p.id === picks.base) || null;
-            const baseGender = basePartObj?.meta?.gender || BASE_TEMPLATE_META[picks.base]?.gender || '';
-            if (baseGender === 'fem') {
-                const femHairPool = parts.filter((p) => !(p.tags || []).includes('masc-hair') && !String(p.id || '').startsWith('masc_'));
-                if (femHairPool.length > 0) eligibleParts = femHairPool;
-            } else if (baseGender === 'masc') {
-                const mascHairPool = parts.filter((p) => !(p.tags || []).includes('fem-hair') && !String(p.id || '').startsWith('fem_'));
-                if (mascHairPool.length > 0) eligibleParts = mascHairPool;
             }
         }
         const keywordPool = matchKeywordCandidates(eligibleParts, appearanceText, layer.id);
@@ -350,18 +462,11 @@ export function rollRecipe(kit, {
         if (!chosen && layer.id === 'gear' && !layer.required && String(appearanceText || '').trim() && keywordPool.length === 0) {
             continue;
         }
-        if (!chosen) {
-            const basePartObj = layerMap.get('base')?.parts?.find((p) => p.id === picks.base) || null;
-            const baseMeta = basePartObj?.meta || BASE_TEMPLATE_META[picks.base] || null;
+        if (!chosen && eligibleParts.length) {
+            const baseMeta = baseMetadata(selectedPart(layerMap, picks, 'base'));
             const recList = baseMeta?.recommended?.[layer.id]
                 || (layer.id === 'hair' ? baseMeta?.recommendedHairs : (layer.id === 'outfit' ? baseMeta?.recommendedOutfits : null));
-            const biasFn = (part) => {
-                if (!baseMeta) return 1;
-                if (Array.isArray(recList) && recList.includes(part.id)) return 2.6;
-                if (layer.id === 'hair' && baseMeta.gender === 'masc' && (part.tags || []).includes('fem-hair')) return 0.15;
-                if (layer.id === 'outfit' && baseMeta.gender === 'masc' && (part.tags || []).includes('fitted')) return 0.2;
-                return 1;
-            };
+            const biasFn = (part) => Array.isArray(recList) && recList.includes(part.id) ? 2.6 : 1;
             for (let attempt = 0; attempt < retryCap; attempt += 1) {
                 const candidate = weightedPick(eligibleParts, rand, biasFn);
                 if (candidate && checkPartConstraints(layer.id, candidate, picks, layerMap).ok) {
@@ -414,11 +519,10 @@ export function rollRecipe(kit, {
         }
     }
 
-    const chosenBasePart = layerMap.get('base')?.parts?.find((p) => p.id === picks.base) || null;
     const body = inferBodyMetrics({
         appearanceText,
         basePartId: picks.base || '',
-        baseMetaOverride: chosenBasePart?.meta || null,
+        baseMetaOverride: baseMetadata(selectedPart(layerMap, picks, 'base')),
         overrides: bodyOverrides,
     });
 
@@ -426,6 +530,7 @@ export function rollRecipe(kit, {
         kitId: kit.kitId,
         kitVersion: String(kit.kitVersion),
         seed: String(seed),
+        gender: targetGender,
         picks,
         body,
         ...(Object.keys(palette).length ? { palette } : {}),
