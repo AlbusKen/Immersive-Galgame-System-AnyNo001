@@ -7,7 +7,12 @@ import { enemyArtKeyFor } from '../combat/enemy-art.js';
 import { chooseAllyPlay, pickCards } from '../combat/policy.js';
 import { injuryLevel, reportIdFor } from '../combat/report.js';
 import { COMBAT_RULES } from '../combat/rules.js';
-import { createAttributePolicy } from '../combat/attribute-policy.js';
+import { createAttributePolicy, OFFENSE_ABILITY } from '../combat/attribute-policy.js';
+import { fixedPoolsFor } from '../combat/fixed-cards/index.js';
+import { defaultHeroSkill } from '../combat/card-templates.js';
+import { fixedClassPassive } from '../combat/class-passives.js';
+import { planStarterTemplateDeck } from '../combat/generation-assembly.js';
+import { buildSurvivalStarterCombatRecords, resolveSurvivalStarterSpec } from './survival-starter-deck.js';
 import { characterCombatStats, deckCardLoadout } from '../combat/session.js';
 import { keptInnateKinds } from '../combat/traits.js';
 import { equippedGear } from '../combat/gear-slots.js';
@@ -184,352 +189,56 @@ function safeUnitId(raw, fallback = 'unit') {
     return (cleaned || fallback).slice(0, 48);
 }
 
-// 按主角出身/职业构筑废土风味起始卡组 + 英雄技 + 觉醒（全部严格符合 combat/engine.js 规则）
-function buildProtagonistKit(protagonist = null, abilities = {}) {
-    const occText = `${protagonist?.occupation || ''} ${protagonist?.roleTitle || ''} ${protagonist?.trait || ''}`;
-    const str = Number(abilities.str) || 10;
-    const dex = Number(abilities.dex) || 10;
-    const con = Number(abilities.con) || 10;
-    const int = Number(abilities.int) || 10;
-    const wis = Number(abilities.wis) || 10;
+const SUPPLY_ITEMS = {
+    firearm: { name: '枪械', equipment: true, effects: [] },
+    gun: { name: '枪械', equipment: true, effects: [] },
+    ammo: { name: '弹药', effects: [{ op: 'damage', amount: 11, target: 'enemy' }] },
+    grenade: { name: '手雷', effects: [{ op: 'damage', amount: 8, target: 'all-enemies' }] },
+    flashbang: { name: '闪光弹', effects: [{ op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' }] },
+    bandage: { name: '绷带', effects: [{ op: 'heal', amount: 7, target: 'ally' }] },
+    meds: { name: '药品', effects: [{ op: 'heal', amount: 10, target: 'ally' }] },
+    stim: { name: '止痛针', effects: [{ op: 'heal', amount: 9, target: 'ally' }] },
+};
+const SUPPLY_TYPES = { craft_frag_grenade: 'grenade', craft_stim_shot: 'stim', surv_it_medshot: 'meds', craft_smoke_bomb: 'flashbang' };
 
-    const strBonus = Math.max(0, Math.round((str - 10) * 0.5));
-    const dexBonus = Math.max(0, Math.round((dex - 10) * 0.5));
-    const conBonus = Math.max(0, Math.round((con - 10) * 0.5));
-    const intBonus = Math.max(0, Math.round((int - 10) * 0.5));
-    const wisBonus = Math.max(0, Math.round((wis - 10) * 0.5));
+// 探险携行数量不计入营地 used。相同 ID 合并成一格，携行量优先消耗，差额才扣账本。
+function loadSupplies(unified, supplies) {
+    const items = [];
+    for (const [itemId, def] of Object.entries(SUPPLY_ITEMS)) {
+        const count = clamp(Math.floor(Number(supplies?.[itemId]) || 0), 0, 99);
+        if (!count) continue;
+        const shared = unified.find((it) => it.itemId === itemId);
+        if (shared) shared.count = Math.min(99, shared.count + count);
+        else items.push({ itemId, count, ...def });
+    }
+    return items;
+}
 
-    const commonCards = {
-        surv_strike: {
-            id: 'surv_strike',
-            name: '精准点射',
-            type: 'attack',
-            cost: 1,
-            rarity: 'basic',
-            effects: [{ op: 'damage', amount: 7 + strBonus, target: 'enemy' }],
-        },
-        surv_guard: {
-            id: 'surv_guard',
-            name: '掩体躲避',
-            type: 'skill',
-            cost: 1,
-            rarity: 'basic',
-            effects: [{ op: 'block', amount: 6 + conBonus, target: 'self' }],
-        },
-        surv_brace: {
-            id: 'surv_brace',
-            name: '战术换弹',
-            type: 'skill',
-            cost: 1,
-            rarity: 'common',
-            effects: [
-                { op: 'block', amount: 5 + dexBonus, target: 'self' },
-                { op: 'draw', amount: 1 },
-            ],
-        },
-    };
-
-    if (/工兵|军人|兵|护卫|警|武/.test(occText)) {
-        const catalog = {
-            ...commonCards,
-            surv_burst: {
-                id: 'surv_burst',
-                name: '压制连射',
-                type: 'attack',
-                cost: 1,
-                rarity: 'common',
-                effects: [{ op: 'damage', amount: 4 + Math.floor(strBonus / 2), hits: 2, target: 'enemy' }],
-            },
-            surv_frag: {
-                id: 'surv_frag',
-                name: '破片手雷',
-                type: 'attack',
-                cost: 2,
-                rarity: 'uncommon',
-                effects: [
-                    { op: 'damage', amount: 10 + strBonus, target: 'all-enemies' },
-                    { op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' },
-                ],
-            },
-            surv_fortify: {
-                id: 'surv_fortify',
-                name: '沙袋工事',
-                type: 'skill',
-                cost: 1,
-                rarity: 'uncommon',
-                effects: [
-                    { op: 'block', amount: 9 + conBonus, target: 'self' },
-                    { op: 'status', status: 'thorns', stacks: 2, target: 'self' },
-                ],
-            },
-            surv_adrenaline: {
-                id: 'surv_adrenaline',
-                name: '肾上腺素',
-                type: 'power',
-                cost: 1,
-                rarity: 'rare',
-                effects: [
-                    { op: 'status', status: 'strength', stacks: 2, target: 'self' },
-                    { op: 'draw', amount: 1 },
-                ],
-            },
-        };
+// 四个生存出身直接复用零层开局记录；显式指定其他 IGS 职业时用原版模板规划器。
+function buildProtagonistKit(protagonist, spec) {
+    const occupation = protagonist?.archetype || protagonist?.occupation || protagonist?.roleTitle || '';
+    const explicit = Object.keys(COMBAT_RULES.archetypes).find((key) =>
+        occupation === key || String(occupation).includes(COMBAT_RULES.archetypes[key].label));
+    const archetype = explicit || spec.archetype;
+    const records = buildSurvivalStarterCombatRecords({ op: 'start', protagonist });
+    const scores = { ...(records.attributes[0]?.payload?.scores || spec.abilities) };
+    for (const key of Object.keys(scores)) {
+        scores[key] = clamp(Math.round(Number(protagonist?.abilities?.[key]) || scores[key]), 1, 30);
+    }
+    const attributePolicy = createAttributePolicy({ role: archetype, scores, proficiency: 2 });
+    if (records.ok && archetype === records.archetype) {
+        const [job, hero] = records.profiles.map((record) => record.definition);
         return {
-            primaryAbility: 'str',
-            className: protagonist?.occupation || '退役工兵',
-            catalog,
-            deck: [
-                'surv_strike', 'surv_strike', 'surv_strike',
-                'surv_guard', 'surv_guard', 'surv_guard',
-                'surv_burst', 'surv_burst', 'surv_brace',
-                'surv_frag', 'surv_fortify', 'surv_adrenaline',
-            ],
-            heroSkill: {
-                id: 'hero_fire_calib',
-                name: '火力校准',
-                effects: [
-                    { op: 'damage', amount: 5 + strBonus, target: 'enemy' },
-                    { op: 'status', status: 'vulnerable', stacks: 1, target: 'enemy' },
-                ],
-            },
-            passives: [
-                {
-                    id: 'occ_sapper_grit',
-                    name: '老兵戒备',
-                    trigger: 'battle-start',
-                    effects: [{ op: 'status', status: 'strength', stacks: 1, target: 'self' }],
-                },
-            ],
-            awaken: { type: 'rage', line: '火力全开——一个也别想冲过防线！' },
+            deck: hero.starterDeck, catalog: Object.fromEntries(hero.personalPool.map((card) => [card.id, card])),
+            heroSkill: hero.heroSkill, className: job.className, attributePolicy,
+            passives: [{ ...job.classPassive, source: 'class' }, { ...hero.personalPassive, source: 'personal' }],
         };
     }
-
-    if (/医|护|药|诊/.test(occText)) {
-        const catalog = {
-            ...commonCards,
-            surv_sedative: {
-                id: 'surv_sedative',
-                name: '麻醉飞针',
-                type: 'attack',
-                cost: 1,
-                rarity: 'common',
-                effects: [
-                    { op: 'damage', amount: 6 + intBonus, target: 'enemy' },
-                    { op: 'status', status: 'weak', stacks: 2, target: 'enemy' },
-                ],
-            },
-            surv_toxin: {
-                id: 'surv_toxin',
-                name: '腐蚀药剂',
-                type: 'attack',
-                cost: 1,
-                rarity: 'uncommon',
-                effects: [
-                    { op: 'damage', amount: 5, target: 'all-enemies' },
-                    { op: 'status', status: 'poison', stacks: 4 + intBonus, target: 'all-enemies' },
-                ],
-            },
-            surv_triage: {
-                id: 'surv_triage',
-                name: '战地止血',
-                type: 'skill',
-                cost: 1,
-                rarity: 'uncommon',
-                effects: [
-                    { op: 'heal', amount: 8 + wisBonus, target: 'ally' },
-                    { op: 'block', amount: 6 + wisBonus, target: 'ally' },
-                ],
-            },
-            surv_stim: {
-                id: 'surv_stim',
-                name: '强心注射',
-                type: 'skill',
-                cost: 0,
-                rarity: 'rare',
-                effects: [
-                    { op: 'energy', amount: 1 },
-                    { op: 'draw', amount: 2 },
-                    { op: 'exhaust-self' },
-                ],
-            },
-        };
-        return {
-            primaryAbility: 'wis',
-            className: protagonist?.occupation || '战地医护',
-            catalog,
-            deck: [
-                'surv_strike', 'surv_strike', 'surv_strike',
-                'surv_guard', 'surv_guard', 'surv_guard',
-                'surv_sedative', 'surv_sedative', 'surv_brace',
-                'surv_toxin', 'surv_triage', 'surv_stim',
-            ],
-            heroSkill: {
-                id: 'hero_field_mend',
-                name: '应急急救',
-                effects: [
-                    { op: 'heal', amount: 6 + wisBonus, target: 'ally' },
-                    { op: 'block', amount: 4, target: 'ally' },
-                ],
-            },
-            passives: [
-                {
-                    id: 'occ_medic_calm',
-                    name: '冷静分诊',
-                    trigger: 'turn-end',
-                    effects: [{ op: 'heal', amount: 2, target: 'self' }],
-                },
-            ],
-            awaken: { type: 'guard', line: '只要我还站着，谁也别想倒在这里！' },
-        };
-    }
-
-    if (/斥候|猎|侦|狙|盗|刺/.test(occText)) {
-        const catalog = {
-            ...commonCards,
-            surv_quick: {
-                id: 'surv_quick',
-                name: '快手补刀',
-                type: 'attack',
-                cost: 0,
-                rarity: 'common',
-                effects: [{ op: 'damage', amount: 5 + dexBonus, target: 'enemy' }],
-            },
-            surv_snipe: {
-                id: 'surv_snipe',
-                name: '弱点狙击',
-                type: 'attack',
-                cost: 2,
-                rarity: 'uncommon',
-                effects: [
-                    { op: 'damage', amount: 15 + dexBonus, target: 'enemy' },
-                    { op: 'status', status: 'vulnerable', stacks: 2, target: 'enemy' },
-                ],
-            },
-            surv_dart: {
-                id: 'surv_dart',
-                name: '淬毒短弩',
-                type: 'attack',
-                cost: 1,
-                rarity: 'common',
-                effects: [
-                    { op: 'damage', amount: 5, target: 'enemy' },
-                    { op: 'status', status: 'poison', stacks: 4 + dexBonus, target: 'enemy' },
-                ],
-            },
-            surv_smoke: {
-                id: 'surv_smoke',
-                name: '烟雾撤步',
-                type: 'skill',
-                cost: 1,
-                rarity: 'rare',
-                effects: [
-                    { op: 'block', amount: 8 + dexBonus, target: 'self' },
-                    { op: 'draw', amount: 2 },
-                ],
-            },
-        };
-        return {
-            primaryAbility: 'dex',
-            className: protagonist?.occupation || '荒原斥候',
-            catalog,
-            deck: [
-                'surv_strike', 'surv_strike', 'surv_strike',
-                'surv_guard', 'surv_guard', 'surv_guard',
-                'surv_quick', 'surv_quick', 'surv_dart',
-                'surv_brace', 'surv_snipe', 'surv_smoke',
-            ],
-            heroSkill: {
-                id: 'hero_eagle_mark',
-                name: '破绽标记',
-                effects: [
-                    { op: 'status', status: 'vulnerable', stacks: 2, target: 'enemy' },
-                    { op: 'draw', amount: 1 },
-                ],
-            },
-            passives: [
-                {
-                    id: 'occ_scout_reflex',
-                    name: '荒原警觉',
-                    trigger: 'battle-start',
-                    effects: [{ op: 'status', status: 'dexterity', stacks: 1, target: 'self' }],
-                },
-            ],
-            awaken: { type: 'limit', line: '破绽已经暴露——一击终结！' },
-        };
-    }
-
-    // 默认（拾荒木工 / 通用求生者）：均衡攻守 + 燃烧瓶 + 撬棍重击
-    const catalog = {
-        ...commonCards,
-        surv_crowbar: {
-            id: 'surv_crowbar',
-            name: '撬棍破甲',
-            type: 'attack',
-            cost: 2,
-            rarity: 'common',
-            effects: [
-                { op: 'damage', amount: 13 + strBonus, target: 'enemy' },
-                { op: 'status', status: 'vulnerable', stacks: 2, target: 'enemy' },
-            ],
-        },
-        surv_nailgun: {
-            id: 'surv_nailgun',
-            name: '钉枪连发',
-            type: 'attack',
-            cost: 1,
-            rarity: 'common',
-            effects: [{ op: 'damage', amount: 4 + Math.floor(dexBonus / 2), hits: 2, target: 'enemy' }],
-        },
-        surv_molotov: {
-            id: 'surv_molotov',
-            name: '简易燃烧瓶',
-            type: 'attack',
-            cost: 1,
-            rarity: 'uncommon',
-            effects: [
-                { op: 'damage', amount: 6 + intBonus, target: 'all-enemies' },
-                { op: 'status', status: 'poison', stacks: 3, target: 'all-enemies' },
-            ],
-        },
-        surv_barricade: {
-            id: 'surv_barricade',
-            name: '铁板加固',
-            type: 'skill',
-            cost: 1,
-            rarity: 'uncommon',
-            effects: [
-                { op: 'block', amount: 9 + conBonus, target: 'self' },
-                { op: 'status', status: 'dexterity', stacks: 1, target: 'self' },
-            ],
-        },
-    };
+    const { starterDeck, cards } = planStarterTemplateDeck(archetype, archetype);
     return {
-        primaryAbility: 'con',
-        className: protagonist?.occupation || '废土求生者',
-        catalog,
-        deck: [
-            'surv_strike', 'surv_strike', 'surv_strike',
-            'surv_guard', 'surv_guard', 'surv_guard',
-            'surv_nailgun', 'surv_brace', 'surv_crowbar',
-            'surv_molotov', 'surv_barricade', 'surv_nailgun',
-        ],
-        heroSkill: {
-            id: 'hero_jury_rig',
-            name: '临机应变',
-            effects: [
-                { op: 'block', amount: 5 + conBonus, target: 'self' },
-                { op: 'draw', amount: 1 },
-            ],
-        },
-        passives: [
-            {
-                id: 'occ_survivor_grit',
-                name: '废土韧性',
-                trigger: 'battle-start',
-                effects: [{ op: 'block', amount: 6 + conBonus, target: 'self' }],
-            },
-        ],
-        awaken: { type: 'resolve', line: '绝境求生——绝不倒在这里！' },
+        deck: starterDeck, catalog: Object.fromEntries(cards.map((card) => [card.id, card])),
+        heroSkill: defaultHeroSkill(archetype, 'hero'), className: COMBAT_RULES.archetypes[archetype].label, attributePolicy,
+        passives: [{ ...fixedClassPassive(archetype, 1, 'hero-class'), source: 'class' }],
     };
 }
 
@@ -542,7 +251,7 @@ function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expeditio
     const woundPenalty = Math.min(Math.round(maxHp * 0.35), (survivor?.wounds?.length || 0) * 8);
     const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
     const passives = Array.isArray(profile?.passives) ? profile.passives.map((p) => ({ ...p })) : [];
-    const specialty = buildAllySpecialtyCombatPassive(survivor);
+    const specialty = buildAllySpecialtyCombatPassive(survivor, built.tacticalPassives);
     if (specialty) passives.push(specialty);
     if (kind === 'raid' && defenseBonus > 0) {
         passives.push({
@@ -563,13 +272,9 @@ function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expeditio
             maxHp,
             hp,
             speed: clamp(Number(profile?.base?.speed) || 95, 55, 160),
-            actions: 2,
-            skills: profile?.skills?.length
-                ? profile.skills
-                : [
-                    { id: `${id}_atk`, name: '废土突击', intent: 'attack', effects: [{ op: 'damage', amount: 10, target: 'enemy' }] },
-                    { id: `${id}_blk`, name: '掩护协防', intent: 'defend', effects: [{ op: 'block', amount: 9, target: 'ally' }] },
-                ],
+            actions: 1,
+            skills: built.tacticalSkills,
+            tacticalPassives: built.tacticalPassives,
             passives,
         },
     };
@@ -787,6 +492,8 @@ export function buildSurvivalCombatSetup({
     battleBuff = null,
     tacticalBag = null,
     tacticalPackage = null,
+    supplies = null,
+    tacticalSupplies = null,
     combatBridge = null,
     highDanger = false,
     cornerstones = [],
@@ -801,7 +508,7 @@ export function buildSurvivalCombatSetup({
     const con = Number(abilities.con) || 10;
     const dex = Number(abilities.dex) || 10;
 
-    const kit = buildProtagonistKit(protagonist, abilities);
+    const spec = resolveSurvivalStarterSpec(protagonist);
     const useLedgerHero = Boolean(
         heroLedgerView
         && heroLedgerView.kind === 'deck-character'
@@ -828,27 +535,24 @@ export function buildSurvivalCombatSetup({
         ? clamp(Math.round(Number(ledgerStats?.speed) || 100), 50, 200)
         : clamp(Math.round(88 + dex * 2.2), 80, 150);
 
-    let heroDeck = kit.deck;
-    let heroCatalog = kit.catalog;
-    let heroSkill = kit.heroSkill;
-    let heroPassives = [...kit.passives];
-    let heroAttributePolicy = null;
+    const kit = useLedgerHero ? null : buildProtagonistKit(protagonist, spec);
+    const archetype = heroLedgerView?.classProfile?.archetype || kit?.attributePolicy.role || heroLedgerView?.attributes?.role || spec.archetype;
+    const { deck: heroDeck, catalog: heroCatalog } = useLedgerHero ? deckCardLoadout(heroLedgerView) : kit;
+    const heroAttributePolicy = useLedgerHero ? createAttributePolicy(heroLedgerView) : kit.attributePolicy;
+    let heroSkill = kit?.heroSkill;
+    let heroPassives = kit?.passives;
     let heroEnergy = 3;
     let heroDraw = 5;
-    let heroClassName = kit.className;
+    let heroClassName = kit?.className;
     let heroLevel = 1;
 
     if (useLedgerHero) {
-        const loadout = deckCardLoadout(heroLedgerView);
-        heroDeck = loadout.deck;
-        heroCatalog = loadout.catalog;
         const kept = keptInnateKinds(heroLedgerView);
-        heroSkill = kept.includes('active') ? (heroLedgerView.profile?.heroSkill || kit.heroSkill) : null;
+        heroSkill = kept.includes('active') ? (heroLedgerView.profile?.heroSkill || defaultHeroSkill(archetype, heroLedgerView.id || 'hero')) : null;
         heroEnergy = Number(heroLedgerView.profile?.base?.energy) || COMBAT_RULES.energyPerTurn;
         heroDraw = Number(heroLedgerView.profile?.base?.draw) || COMBAT_RULES.drawPerTurn;
-        heroClassName = heroLedgerView.className || heroLedgerView.attributes?.className || kit.className;
+        heroClassName = heroLedgerView.className || heroLedgerView.attributes?.className || spec.id;
         heroLevel = Number(heroLedgerView.level) || 1;
-        heroAttributePolicy = createAttributePolicy(heroLedgerView);
         const tagSource = (source) => (p) => (p ? { ...p, source } : null);
         const gearPassives = equippedGear(heroLedgerView.gear?.slots || {})
             .map((g) => g?.passive)
@@ -988,6 +692,7 @@ export function buildSurvivalCombatSetup({
         speed,
         deck: [...heroDeck],
         catalog: { ...heroCatalog },
+        pools: fixedPoolsFor(archetype),
         ...(heroAttributePolicy ? { attributePolicy: heroAttributePolicy } : {}),
         ...(heroSkill ? { heroSkill } : {}),
         passives: [...heroPassives],
@@ -1107,7 +812,11 @@ export function buildSurvivalCombatSetup({
 
     const usableMeds = Math.min(3, Math.max(0, Math.floor(Number(medsAvailable) || 0)));
     // 3A 统一随身战备袋：合并 camp.tacticalBag 与 heroLedgerView.items（含老存档 surv_it_* 别名归一）
-    const unifiedTactical = mergeUnifiedTacticalBag(tacticalBag, heroLedgerView?.items || []);
+    const ledgerItems = Array.isArray(heroLedgerView?.items) ? heroLedgerView.items.map((item) => {
+        const id = item?.itemId || item?.id;
+        return Object.hasOwn(SUPPLY_ITEMS, id) && !item.effects?.length ? { ...SUPPLY_ITEMS[id], ...item } : item;
+    }) : [];
+    const unifiedTactical = mergeUnifiedTacticalBag(tacticalBag, ledgerItems);
     const initialTacticalCounts = Object.fromEntries(unifiedTactical.map((it) => [it.itemId, it.count]));
     const initialTacticalSplit = Object.fromEntries(unifiedTactical.map((it) => [it.itemId, {
         total: it.count,
@@ -1115,17 +824,22 @@ export function buildSurvivalCombatSetup({
         campCount: it.campCount,
         ledgerRawItems: it.ledgerRawItems.map((raw) => ({ ...raw })),
     }]));
+    const carried = loadSupplies(unifiedTactical, tacticalSupplies ?? supplies ?? tacticalPackage?.supplies ?? tacticalBag);
     const tacticalItems = unifiedTactical.map((it) => ({
         itemId: it.itemId,
+        ...(SUPPLY_TYPES[it.itemId] ? { supplyType: SUPPLY_TYPES[it.itemId] } : {}),
         name: it.name,
         count: it.count,
         effects: JSON.parse(JSON.stringify(it.effects)),
         description: it.description,
     }));
     const items = [
+        ...carried,
+        ...tacticalItems,
         ...(usableMeds > 0
             ? [{
                 itemId: 'camp_medkit',
+                supplyType: 'meds',
                 name: '营地急救包',
                 count: usableMeds,
                 effects: [
@@ -1134,7 +848,6 @@ export function buildSurvivalCombatSetup({
                 ],
             }]
             : []),
-        ...tacticalItems,
     ];
 
     const title = encounterTitle
@@ -1147,13 +860,15 @@ export function buildSurvivalCombatSetup({
 
     const setup = {
         rulesVersion: COMBAT_RULES.version,
+        ...(heroAttributePolicy ? { attributeRules: heroAttributePolicy.version } : {}),
         controlledId: 'hero',
         canEscape: canEscape !== false,
         overkill: true,
         wipe: false,
         openingCharged: true,
         units: [heroUnit, ...allyBindings.map((a) => a.unit), ...foeUnits],
-        awaken: kit.awaken,
+        tacticalSupplies: true,
+        awaken: spec.awaken,
         ...(items.length ? { items } : {}),
     };
 
@@ -1217,7 +932,7 @@ export function buildSurvivalCombatSetup({
         tier: topTier,
         enemyTiers: foeUnits.map((u) => u.tier || 'normal'),
         heroName,
-        primaryAbility: kit.primaryAbility,
+        primaryAbility: archetype === 'ranger' ? 'dex' : OFFENSE_ABILITY[archetype],
         highDanger: highDanger === true,
         initialMedkits: usableMeds,
         initialTacticalCounts,
@@ -1426,6 +1141,7 @@ export function createSurvivalCombatSession(config = {}) {
             reportId: built.reportId,
             outcome,
             used,
+            ...(Object.keys(battleState.consumedSupplies || {}).length ? { consumedSupplies: { ...battleState.consumedSupplies } } : {}),
             wounds,
             growth,
             ...(spoils && Object.keys(spoils).length ? { spoils } : {}),

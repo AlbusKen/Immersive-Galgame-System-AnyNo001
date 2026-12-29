@@ -36,6 +36,7 @@ const SEL = Object.freeze({
 // 卡牌战斗面板。挂在 #igs-overlay 直属层（不进 #igs-stage-motion），避免阅读器自己的演出层查到面板内的演出节点。
 // 会话由 options.getSession() 注入；面板只转发动作、渲染快照，不自行结算。
 export const COMBAT_PANEL_ID = 'igs-combat-panel';
+const ALLY_ORDER_LABELS = { balanced: '均衡', offense: '进攻', defend: '防守', heal: '治疗', throw: '投掷', conserve: '省弹' };
 const PAUSE_REASON = 'panel:combat';
 // 逐单位演出的最短间隔：没有命中演出的出手（如格挡、强化）也停留这么久，让行动顺序看得清。
 const ACT_GAP_MS = 900;
@@ -411,6 +412,15 @@ export function createCombatPanelController(doc, options = {}) {
         if (mechanic) view.intimate = mechanic;
         if (cur.status === 'lobby') view.lobby = challenge ? challengeLobbyView(cur) : lobbyView(cur);
         if ((cur.status === 'battle' || cur.status === 'ended') && cur.battle) view.battle = battleView(cur.battle, cur.legal, { challenge: mechanic || challenge });
+        if (cur.survivalMode && cur.status === 'battle' && cur.battle?.allyOrder) {
+            view.allyOrder = cur.battle.allyOrder;
+            view.allyPlans = cur.battle.order.flatMap((id) => {
+                const unit = cur.battle.units[id];
+                if (!unit.alive || unit.side !== 'ally' || unit.kind !== 'skill' || !unit.tacticalPassives) return [];
+                const skill = unit.skills.find((entry) => entry.id === cur.battle.intents[id]?.skillId);
+                return [{ id, name: skill?.name || '' }];
+            });
+        }
         // 待选阶段：只保留仍在候选里的已选牌；不在待选阶段时清空，视图不写 chosen。
         const choice = view.battle?.choice;
         if (!choice) chosen = [];
@@ -597,12 +607,48 @@ export function createCombatPanelController(doc, options = {}) {
         (same || root)?.focus?.();
     }
 
+    function syncAllyOrders(body, view) {
+        if (!view.allyPlans?.length) return;
+        const foot = body.querySelector('.igs-combat-foot');
+        if (!foot) return;
+        let bar = body.querySelector('.igs-ally-orders');
+        if (!bar) {
+            bar = doc.createElement('div');
+            bar.className = 'igs-ally-orders';
+            bar.setAttribute('role', 'group');
+            bar.setAttribute('aria-label', '本轮队友指令');
+            for (const [order, label] of Object.entries(ALLY_ORDER_LABELS)) {
+                if (bar.childNodes.length) bar.append(' · ');
+                const button = doc.createElement('button');
+                button.type = 'button';
+                button.dataset.combatAct = 'ally-order';
+                button.dataset.combatId = order;
+                button.textContent = label;
+                bar.appendChild(button);
+            }
+            foot.before(bar);
+        }
+        for (const button of bar.querySelectorAll('button')) {
+            button.disabled = Boolean(view.battle.choice);
+            button.setAttribute('aria-pressed', String(button.dataset.combatId === view.allyOrder));
+        }
+        for (const plan of view.allyPlans) {
+            const el = unitEl(plan.id);
+            if (!el) continue;
+            const label = el.querySelector('.igs-ally-plan') || doc.createElement('span');
+            label.className = 'igs-ally-plan';
+            label.textContent = plan.name;
+            if (!label.parentNode) el.prepend(label);
+        }
+    }
+
     // T09 / T10 / T11 / T12：面板渲染后DOM增强（不改动 combat-panel-render.js，保持跨成员文件边界）：
     // - 撤退按钮补充简短文字、危险态与二次确认取消钮，禁用按钮补齐原生 disabled 与焦点隔离；
     // - 撤退结算屏将「发送战报」替换为「确认撤退返回」并给出未解除威胁提示；
     // - 选中手牌顶部叠加冷银「已选中 / 点选目标」角标，与悬停态拉开视觉区分。
     function enhanceCombatDom(body, view) {
         if (!body) return;
+        syncAllyOrders(body, view);
         const CLICKABLE_DISABLED_ACTS = new Set(['card', 'hero-skill', 'awaken', 'items', 'item']);
         for (const el of body.querySelectorAll?.('[aria-disabled="true"]') || []) {
             const actName = el.getAttribute?.('data-combat-act') || '';
@@ -2184,6 +2230,14 @@ export function createCombatPanelController(doc, options = {}) {
                 return r;
             }
             case 'card': disarmEscape(); return pickCard(id);
+            case 'ally-order': {
+                if (!s.state().survivalMode) return { ok: false, reason: 'invalid-action' };
+                if (pending) return { ok: false, reason: 'combat-busy' };
+                // 只更新指令与头像意图，不重建手牌、清空点选或打断演出时间轴。
+                const result = s.act({ type: 'ally-order', order: id });
+                if (result.ok) syncAllyOrders(root.querySelector('.igs-combat-body'), snapshot());
+                return result;
+            }
             case 'hero-skill': disarmEscape(); return pickHeroSkill(id || undefined);
             case 'awaken': disarmEscape(); return act({ type: 'awaken' });
             case 'items': disarmEscape(); return toggleItems();
