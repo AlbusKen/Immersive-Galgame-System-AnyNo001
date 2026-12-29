@@ -218,27 +218,24 @@ function tacticalIntent(state, unit, roll, fallback) {
     const choices = unit.skills.filter((skill) => skillHasUses(unit, skill)
         && (!skill.consumesItem || (!fallback && order !== 'conserve' && tacticalItem(state, skill.consumesItem)))
         && (skill.role !== 'heal-item' || hurt));
-    const byRole = (role) => choices.find((skill) => skill.role === role);
-    const attack = byRole('basic-attack');
-    const defend = byRole('basic-defend');
-    let skill;
-    switch (order) {
-        case 'offense': skill = byRole('firearm') || attack; break;
-        case 'defend': skill = defend; break;
-        case 'heal': skill = byRole('heal-item') || defend; break;
-        case 'throw': skill = byRole('throw') || attack; break;
-        default: {
-            // 均衡：重伤优先救护，单敌不浪费群攻；库存紧张时降低射击权重。
-            const critical = hurt && patient.hp <= patient.maxHp * 0.5;
-            const weights = {
-                'basic-attack': 4, 'basic-defend': critical ? 7 : 3,
-                firearm: tacticalItem(state, 'ammo')?.count > 1 ? 5 : 2,
-                throw: crowd ? 3 : 0, 'heal-item': hurt && patient.hp <= patient.maxHp * 0.75 ? 5 : 0,
-            };
-            skill = (critical && byRole('heal-item')) || pickWeighted(choices.filter((s) => weights[s.role]), roll, (s) => weights[s.role]);
-        }
+    const critical = hurt && patient.hp <= patient.maxHp * 0.35;
+    const passives = unit.tacticalPassives || {};
+    const weights = {
+        'basic-attack': 4,
+        'basic-defend': (critical ? 6 : 3) * (passives.defendMult > 1.1 ? 1.5 : 1),
+        firearm: (tacticalItem(state, 'ammo')?.count > 1 ? 5 : 2) * (passives.firearmMult > 1.1 ? 1.5 : 1),
+        throw: (crowd ? 5 : 1.5) * (passives.throwMult > 1.1 ? 1.5 : 1),
+        'heal-item': (critical ? 24 : hurt && patient.hp <= patient.maxHp * 0.75 ? 5 : 2) * (passives.healMult > 1.25 ? 1.5 : 1),
+    };
+    // 省弹已在候选阶段排除全部消耗品；其余指令只改变本轮同一判定值对应的区间。
+    if (order === 'offense') {
+        weights.firearm *= 3.5;
+        weights['basic-attack'] *= 3.5;
     }
-    skill ||= attack || defend;
+    if (order === 'defend') weights['basic-defend'] *= 3.5;
+    if (order === 'heal') weights['heal-item'] *= 4;
+    if (order === 'throw') weights.throw *= 3.5;
+    const skill = pickWeighted(choices, roll, (s) => weights[s.role] ?? 1);
     if (!skill) return null;
     let targetId = effectsNeedTarget(skill.effects) ? weakestId(state, opposite(unit.side)) : null;
     if (skill.role === 'heal-item') targetId = patient.id;

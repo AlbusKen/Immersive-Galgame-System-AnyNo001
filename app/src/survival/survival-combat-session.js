@@ -201,11 +201,12 @@ const SUPPLY_ITEMS = {
 };
 const SUPPLY_TYPES = { craft_frag_grenade: 'grenade', craft_stim_shot: 'stim', surv_it_medshot: 'meds', craft_smoke_bomb: 'flashbang' };
 
-// 探险携行数量不计入营地 used。相同 ID 合并成一格，携行量优先消耗，差额才扣账本。
-function loadSupplies(unified, supplies) {
+// 相同 ID 合并成一格，携行量优先消耗，差额才扣账本。已装成急救包的携行药品不重复装填。
+function loadSupplies(unified, supplies, packedMeds) {
     const items = [];
     for (const [itemId, def] of Object.entries(SUPPLY_ITEMS)) {
-        const count = clamp(Math.floor(Number(supplies?.[itemId]) || 0), 0, 99);
+        const reserved = itemId === 'meds' ? packedMeds : 0;
+        const count = clamp(Math.floor(Number(supplies?.[itemId]) || 0) - reserved, 0, 99);
         if (!count) continue;
         const shared = unified.find((it) => it.itemId === itemId);
         if (shared) shared.count = Math.min(99, shared.count + count);
@@ -824,7 +825,8 @@ export function buildSurvivalCombatSetup({
         campCount: it.campCount,
         ledgerRawItems: it.ledgerRawItems.map((raw) => ({ ...raw })),
     }]));
-    const carried = loadSupplies(unifiedTactical, tacticalSupplies ?? supplies ?? tacticalPackage?.supplies ?? tacticalBag);
+    const carried = loadSupplies(unifiedTactical, tacticalSupplies ?? supplies ?? tacticalPackage?.supplies ?? tacticalBag,
+        supplies && !tacticalSupplies && !supplies.medicine ? usableMeds : 0);
     const tacticalItems = unifiedTactical.map((it) => ({
         itemId: it.itemId,
         ...(SUPPLY_TYPES[it.itemId] ? { supplyType: SUPPLY_TYPES[it.itemId] } : {}),
@@ -1081,10 +1083,14 @@ export function createSurvivalCombatSession(config = {}) {
         const itemList = battleState?.items?.list || [];
         const campUsed = [];
         const ledgerUsed = [];
+        const supplyUsed = { ...battleState?.consumedSupplies };
         for (const [itemId, split] of Object.entries(built.initialTacticalSplit || {})) {
             const rem = itemList.find((it) => it.itemId === itemId)?.count ?? 0;
             const consumed = Math.max(0, Number(split.total) - Number(rem));
             if (consumed <= 0) continue;
+            // 引擎按补给类型合并玩家与队友实耗；剔除已由账本或营地战备袋结算的同类道具。
+            const type = SUPPLY_TYPES[itemId] || itemId;
+            if (supplyUsed[type]) supplyUsed[type] -= consumed;
             let remain = consumed;
             for (const raw of split.ledgerRawItems || []) {
                 if (remain <= 0) break;
@@ -1098,7 +1104,7 @@ export function createSurvivalCombatSession(config = {}) {
                 campUsed.push({ resource: itemId, amount: Math.min(split.campCount, remain) });
             }
         }
-        return { campUsed, ledgerUsed };
+        return { campUsed, ledgerUsed, supplyUsed };
     }
 
     function buildCombatReportOp(battleState) {
@@ -1109,8 +1115,12 @@ export function createSurvivalCombatSession(config = {}) {
         const remainingMeds = itemList.find((it) => it.itemId === 'camp_medkit')?.count ?? built.initialMedkits;
         const medkitsUsed = Math.max(0, built.initialMedkits - remainingMeds);
         const used = medkitsUsed > 0 ? [{ resource: 'medicine', amount: medkitsUsed }] : [];
-        const { campUsed } = splitTacticalConsumption(battleState);
+        const { campUsed, supplyUsed } = splitTacticalConsumption(battleState);
         for (const item of campUsed) used.push(item);
+        if (supplyUsed.meds) supplyUsed.meds -= medkitsUsed;
+        for (const [itemId, amount] of Object.entries(supplyUsed)) {
+            if (amount > 0 && Object.hasOwn(SUPPLY_ITEMS, itemId)) used.push({ itemId, amount });
+        }
 
         const wounds = [];
         for (const [unitId, survId] of Object.entries(built.survivorIdByUnitId)) {

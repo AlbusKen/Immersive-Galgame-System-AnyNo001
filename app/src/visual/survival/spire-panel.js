@@ -241,7 +241,7 @@ export function createSpirePanel({
         if (exp.pendingAmbush) overlay = modal(exp.pendingAmbush.enemyName || '拦路者', button('fight-ambush', '正面突围') + button('decoy-drop', '丢弃部分行囊脱身'));
         else if (discard) overlay = modal(discard.name, button('confirm', '丢弃') + (discard.count > 1 ? button('all', `全部丢弃 · ${discard.count}`) : '') + button('cancel', '取消'));
         else if (packOpen) overlay = modal('本趟行囊', pack + button('cancel', '返回'));
-        const alert = raid ? `<span class="alert">${esc(raid.enemyName)} · ${esc(raid.etaSlots)} 时段后抵近</span>（留守防线 ${esc(raid.defense)}）` : '';
+        const alert = raid ? `<span class="alert">${esc(raid.enemyName)} · ${esc(raid.etaSlots * 2)} 层后</span>（留守防线 ${esc(raid.defense)}）` : '';
         root.innerHTML = `${scene}<div class="top">
           <div><span class="location">${esc(exp.destName)}</span><span class="gold">${pad(chosen?.floor || 1)}</span> / 10</div>
           <div class="radio">营地 · DAY ${pad(clock.day || 1)} ${esc(clock.slotName || TIME_SLOTS[clock.slotIndex ?? clock.slot] || '')}${alert}</div>
