@@ -181,7 +181,8 @@ test('T20 / T06 / T22 / T05: threat drawer forecast (intel 0 vs intel >= 1), rea
         assert.equal(advBtn.getAttribute('data-threat-arrived-warn'), '1');
         advBtn.click();
         await new Promise((r) => setTimeout(r, 15));
-        assert.ok(root.textContent.includes('确认休整 +6h'), 'first click during arrived threat arms confirmation instead of advancing immediately');
+        const armed = root.querySelector('.igs-camp-header-actions [data-camp-action="clock-advance"][data-steps="1"]');
+        assert.equal(armed?.textContent.trim(), '确认推进', 'first click during arrived threat arms confirmation instead of advancing immediately');
 
         // 切至情报 >= 1 级：展示同源量化预测
         threatIntel = 2;

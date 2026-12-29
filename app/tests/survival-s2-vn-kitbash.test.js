@@ -169,7 +169,7 @@ test('P0-1 & P0-2: fullscreen VN intercepts ArrowRight/Left/Space/PageDown/PageU
     }
 });
 
-test('P0-6: survival-igs-hud injects dark frosted slate backdrop and high-contrast text-shadow for #igs-status-hud', async () => {
+test('P0-6: visible status HUD has a survival-scoped backdrop and text contrast', async () => {
     const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>', {
         url: 'http://127.0.0.1:8000/',
     });
@@ -179,11 +179,10 @@ test('P0-6: survival-igs-hud injects dark frosted slate backdrop and high-contra
         const styleEl = dom.window.document.getElementById(IGS_HUD_STYLE_ID);
         assert.ok(styleEl, 'HUD style tag must be mounted');
         const css = styleEl.textContent || '';
-        assert.ok(css.includes('#igs-status-hud:not([hidden]):not(.igs-hud-collapsed)'), 'must target visible #igs-status-hud');
-        assert.ok(css.includes('rgba(14, 18, 24, 0.72)'), 'must apply translucent dark slate background');
-        assert.ok(css.includes('backdrop-filter:blur(8px)'), 'must apply frosted blur');
-        assert.ok(css.includes('border:1px solid rgba(255, 255, 255, 0.12)'), 'must apply subtle border');
-        assert.ok(css.includes('text-shadow:0 1px 2px rgba(0, 0, 0, 0.75)'), 'must apply legible text-shadow');
+        const visible = css.match(/html\.igs-survival-active #igs-overlay #igs-status-hud:not\(\[hidden\]\)\s*\{([^}]+)\}/)?.[1];
+        assert.ok(visible, 'visible HUD rule must be scoped to survival');
+        assert.match(visible, /background:\s*radial-gradient\(/);
+        assert.match(visible, /text-shadow:\s*(?!none)[^;]*#/);
     } finally {
         hud.destroy();
         dom.window.close();

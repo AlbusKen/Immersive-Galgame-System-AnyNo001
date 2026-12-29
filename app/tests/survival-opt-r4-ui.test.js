@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
-import { CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
+import { CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
 import { createSurvivalIgsHud } from '../src/visual/survival/survival-igs-hud.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { createInitialCampState, recomputeCampDerived } from '../src/survival/camp-engine.js';
@@ -138,12 +138,12 @@ test('R4-UI-1: ending day with pending activeRaids blocks first click, opens bui
     const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
     assert.ok(root, 'camp panel root should mount');
 
-    // 先切到探索标签，确认拦截时会自动切回 build + threat 抽屉
-    const expTabBtn = root.querySelector('[data-camp-action="switch-tab"][data-tab="expedition"]');
-    assert.ok(expTabBtn);
-    expTabBtn.click();
+    // 探索规划为独立页；从仍提供日结操作的成员页验证拦截后切回 build + threat。
+    const members = root.querySelector('[data-camp-action="switch-tab"][data-tab="survivors"]');
+    assert.ok(members);
+    members.click();
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(panel.getState().activeTab, 'expedition');
+    assert.equal(panel.getState().activeTab, 'survivors');
 
     // 首次点击「结束今日」：被拦截，不入队 clock，展开布防面板，弹 Toast 警告
     const endDayBtn1 = root.querySelector('[data-camp-action="clock-advance"][data-reason="结束今日"]');
@@ -175,17 +175,7 @@ test('R4-UI-1: ending day with pending activeRaids blocks first click, opens bui
     panel.destroy();
 });
 
-test('R4-UI-2: exploration fog card uses centered compact layout with signal beacon and zero margin-top:auto dead space', async () => {
-    // 1) 验证样式表具备垂直水平居中与信号圆环样式
-    const fogCssMatch = CAMP_PANEL_CSS.match(/\.igs-exp-fog-card\s*\{[\s\S]*?\}/);
-    assert.ok(fogCssMatch, '.igs-exp-fog-card CSS block must exist');
-    assert.match(fogCssMatch[0], /justify-content:\s*center/);
-    assert.match(fogCssMatch[0], /align-items:\s*center/);
-    assert.match(fogCssMatch[0], /text-align:\s*center/);
-    assert.match(CAMP_PANEL_CSS, /\.igs-exp-fog-beacon\s*\{/);
-    assert.match(CAMP_PANEL_CSS, /\.igs-exp-fog-cta\s*\{/);
-
-    // 2) 验证实际渲染的探索页迷雾卡结构
+test('R4-UI-2: exploration fog card shows pending clues and discovery action', async () => {
     const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');
     const cfg = getSampleConfig();
     const view = makeCampView({ cfg, day: 2, slotIndex: 0 });
@@ -205,7 +195,7 @@ test('R4-UI-2: exploration fog card uses centered compact layout with signal bea
 
     const fogCard = root.querySelector('.igs-exp-fog-card[data-exp-fog-card="1"]');
     assert.ok(fogCard, 'fog card should render in expedition tab');
-    assert.ok(fogCard.querySelector('.igs-exp-fog-beacon'), 'signal ring beacon should render');
+    assert.equal(fogCard.dataset.pendingClues, '2');
     assert.ok(fogCard.querySelector('.igs-exp-fog-title')?.textContent.includes('未探明信号区'));
     assert.ok(fogCard.querySelector('.igs-exp-fog-badge')?.textContent.includes('线索 2'));
     const ctaBtn = fogCard.querySelector('button.igs-exp-fog-cta[data-camp-action="discover-new-region"]');

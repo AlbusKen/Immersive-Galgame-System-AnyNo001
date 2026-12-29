@@ -357,7 +357,7 @@ test('R2-2b & R2-4b: camp-panel renders quick-repair alerts, top-pinned drawer r
         'urgent alert area should render data-camp-quick-repair-all="1"',
     );
     assert.ok(
-        root.innerHTML.includes('🔧 设施受损 (2座) · 一键抢修'),
+        root.innerHTML.includes('设施受损 (2座) · 一键抢修'),
         'urgent alert area should show damaged count (2座) and quick-repair label',
     );
 

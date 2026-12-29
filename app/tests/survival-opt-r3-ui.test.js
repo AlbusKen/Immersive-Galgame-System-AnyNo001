@@ -659,7 +659,7 @@ test('R3-UI-3: 探索页默认显示 2 近郊起点、三环胶囊、特质/探�
     assert.match(root.innerHTML, /data-ring="1"[^>]*data-locked="0"/);
     assert.match(root.innerHTML, /data-ring="2"[^>]*data-locked="1"[^>]*disabled/);
     assert.match(root.innerHTML, /data-ring="3"[^>]*data-locked="1"[^>]*disabled/);
-    assert.match(root.innerHTML, /✨ 首探富矿 ×1\.4/);
+    assert.match(root.innerHTML, /data-first-explore-bonus="1">首探富矿 ×1\.4/);
     assert.match(root.innerHTML, /class="igs-exp-progress-bar"/);
     assert.match(root.innerHTML, /class="igs-exp-fog-card"/);
     assert.match(root.innerHTML, /线索 1/);
@@ -770,7 +770,7 @@ test('R3-UI-4: 7 套双态地形底图精确映射，成员页展示主角擅长
     assert.equal(panel.getState().mapViewMode, 'oil', 'camp panel must default to oil real-scene view');
     assert.match(root.innerHTML, /data-view-mode="oil"/);
     assert.match(root.innerHTML, /data-camp-tab-mode="oil"[^>]*data-active="1"[\s\S]*?<span>据点<\/span>/);
-    assert.match(root.innerHTML, /data-camp-tab-mode="desk"[^>]*data-active="0"[\s\S]*?<span>建设<\/span>/);
+    assert.match(root.innerHTML, /data-camp-tab-mode="desk"[^>]*data-active="0"[^>]*><span>布防图纸<\/span>/);
     assert.ok(!root.innerHTML.includes('igs-camp-mode-switch'), 'rendered camp view must not include legacy mode switch');
     assert.ok(!root.innerHTML.includes('igs-zone-biome-strip'), 'rendered camp view must not include duplicate biome strip');
 
@@ -794,7 +794,7 @@ test('R3-UI-4: 7 套双态地形底图精确映射，成员页展示主角擅长
     await root.dispatchClick(makeActionBtn(globalObj.document, 'switch-tab', { 'data-tab': 'survivors' }));
 
     // 顶栏展示初始地形徽章（特质详情收进 title 悬浮提示）
-    assert.match(root.innerHTML, /data-camp-terrain-pill="riverbank"[^>]*title="[^"]*集水井产出 \+25%[^"]*"[^>]*>🏞️ 河岸净水滩<\/span>/);
+    assert.match(root.innerHTML, /data-camp-terrain-pill="riverbank"[^>]*title="[^"]*集水井产出 \+25%[^"]*"[^>]*>河岸净水滩<\/span>/);
     // 主角擅长项与档案摘要
     assert.match(root.innerHTML, /data-surv-specialties="lead"/);
     assert.match(root.innerHTML, /荒原侦察 · 探索遇人\/线索发现 \+20%/);
