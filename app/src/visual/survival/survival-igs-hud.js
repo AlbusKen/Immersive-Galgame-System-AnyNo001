@@ -5,6 +5,7 @@
 
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../../survival/camp-engine.js';
 import { compileInitialCampTerrain } from '../../survival/region-compiler.js';
+import { extractCombatStart } from '../../scene/combat-directives.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 import { scheduleFontGuard } from '../igs-ui/font-guard.js';
@@ -871,24 +872,26 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
     return '';
 }
 
-function extractPendingStoryCombat(view, activeLedExp = null) {
+export function extractPendingStoryCombat(view, activeLedExp = null) {
     const body = String(view?.snapshot?.currentBody || '');
     const reports = view?.preview?.combatLedger?.reports || view?.authoritative?.combatLedger?.reports || [];
     const settledIds = new Set(reports.map((r) => String(r?.combatId || '')));
     const turnId = String(view?.snapshot?.headTurnId || view?.snapshot?.turns?.slice(-1)?.[0]?.turnId || 'latest');
 
-    // 1. 优先识别本轮 IGS 剧情正文明确输出的 [igs-combat-start|...] 遭遇标签
+    // 新协议保留空友军字段；旧三段式的第三段为阶级。
     if (body) {
-        const mStart = /\[igs-combat-start\|([^\]]+)\]/.exec(body);
-        if (mStart) {
-            const parts = mStart[1].split('|').map((s) => s.trim()).filter(Boolean);
-            const title = parts[0] || '荒原遇敌';
+        const { start } = extractCombatStart(body);
+        const legacy = /\[igs-combat-start\|([^\]]+)\]/i.exec(body);
+        if (start || legacy) {
+            const parts = legacy?.[1].split('|').map((s) => s.trim()) || [];
+            const title = start?.encounter || parts[0] || '荒原遇敌';
             const enemyRaw = parts[1] || '废土暴徒';
-            const tierRaw = parts[2] || 'normal';
+            const tierRaw = start?.tier || parts[3] || parts[2] || 'normal';
             const combatId = `story_${turnId}_${title.slice(0, 16)}`;
             if (!settledIds.has(combatId)) {
                 const threat = /boss|首领/i.test(tierRaw) ? 38 : (/elite|精英/i.test(tierRaw) ? 26 : 18);
-                const enemyList = enemyRaw.split(/[、,，+]/).map((seg) => seg.trim()).filter(Boolean).flatMap((seg) => {
+                const enemyList = start ? start.enemies.flatMap(({ name, count }) => Array.from({ length: count }, () => ({ name, threat })))
+                    : enemyRaw.split(/[、,，+]/).map((seg) => seg.trim()).filter(Boolean).flatMap((seg) => {
                     const mc = /^(.+?)[×xX*]\s*(\d+)$/.exec(seg);
                     const name = (mc ? mc[1] : seg).trim();
                     const count = mc ? Math.min(3, Math.max(1, Number(mc[2]) || 1)) : 1;
@@ -898,6 +901,8 @@ function extractPendingStoryCombat(view, activeLedExp = null) {
                     kind: 'expedition',
                     combatId,
                     encounterTitle: title,
+                    enemyTier: threat === 38 ? 'boss' : threat === 26 ? 'elite' : 'normal',
+                    allies: start?.allies || [],
                     enemyName: enemyList[0]?.name || enemyRaw,
                     enemies: enemyList.length ? enemyList : null,
                     threat,
@@ -911,7 +916,7 @@ function extractPendingStoryCombat(view, activeLedExp = null) {
 
     // 2. 规划遭遇战节点仅在已展开至少 1 轮 IGS 探险剧情后才允许在 IGS 剧情页弹窗触发（绝不在据点抢跑！）
     if (
-        activeLedExp?.pendingEncounter
+        !activeLedExp?.spire && activeLedExp?.pendingEncounter
         && (Number(activeLedExp.storyTurns) || 0) >= 1
         && !settledIds.has(String(activeLedExp.pendingEncounter.combatId || ''))
     ) {
@@ -1239,7 +1244,7 @@ export function createSurvivalIgsHud({
 
         const buttons = [];
         if (pendingStoryCombat && typeof onStartCombat === 'function') {
-            buttons.push(`<button type="button" class="igs-st-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 战斗</button>`);
+            buttons.push(`<button type="button" class="igs-st-btn" data-warn="1" data-sh-action="start-story-combat">战斗</button>`);
         }
         if (isRecovery && !(turnPending && turnPending.status !== 'error')) {
             buttons.push(`<button type="button" class="igs-st-btn" data-warn="1" data-sh-action="recover">恢复</button>`);
