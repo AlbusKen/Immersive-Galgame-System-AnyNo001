@@ -183,7 +183,7 @@ const { createCombatServices } = require("src/core/combat-services.js");
 const { createSurvivalChatStore } = require("src/survival/survival-chat-store.js");
 const { createCombatGenerationMaterials } = require("src/host/combat-generation-materials.js");
 const { createCombatStoryContext } = require("src/host/combat-story-context.js");
-const { createStatsSheetContext } = require("src/host/stats-sheet-context.js");
+const { createStatsSheetContext, survivalStatsProfile } = require("src/host/stats-sheet-context.js");
 const { applyCombatRuleModifiers, combatExpansionEnabled, combatCooldownFloorsOf, combatGrammarEnabled, findPendingCombatReport, resolveChallengePromptSegment, resolveCombatNarrationSegment, resolveCombatPartySegment, resolveCombatPromptRule } = require("src/scene/combat-prompt.js");
 const { mergeCheckInputs, resolveCheckRollsSegment } = require("src/scene/check-rolls.js");const { featureDisabledAsync } = require("src/stubs/feature-disabled.js");
 const { createAssetGenerationService, createAutoIllustrationService, createImageBackend, createImageJobLog, createReaderImageService, GENERATED_ASSET_UPDATED_EVENT, ILLUSTRATION_PROGRESS_EVENT, ILLUSTRATION_UPDATED_EVENT, IMAGE_ACTIVITY_EVENT, normalizeAutoIllustrationSettings } = require("src/stubs/generated-images.js");
@@ -727,13 +727,19 @@ function bootstrapIGS(options = {}) {
         // 生存模式 statsRuntime 关闭时返回 null，让各引擎真实回退读取 surv.abilities 六维属性！
         return null;
     };
+    // 只在回放时提供排除条件，不写入卡片配置、回合或返回的配置。
+    function tavernExclusion() {
+        const host = resolveTavernContext();
+        return { tavernUserName: host?.name1, tavernUserBio: host?.powerUserSettings?.persona_description };
+    }
+    const replayConfig = config => ({ ...config, ...tavernExclusion() });
     const buildAutoSurvivalBrief = (snap, allOps) => {
         const loaded = resolveActiveSurvivalConfig();
         if (!loaded || loaded.ok !== true || !loaded.config) return '';
         const replayed = replayWithPendingDrafts(
             Array.isArray(snap?.turns) ? snap.turns : [],
             Array.isArray(allOps) ? allOps : [],
-            loaded.config,
+            replayConfig(loaded.config),
             {
                 sessionId: snap?.sessionId || 'session',
                 getAbilityScore: readSurvivalAbilityScore,
@@ -1040,7 +1046,7 @@ function bootstrapIGS(options = {}) {
             const replayed = replayWithPendingDrafts(
                 Array.isArray(effectiveSnap?.turns) ? effectiveSnap.turns : [],
                 Array.isArray(allOps) ? allOps : [],
-                effectiveConfig,
+                replayConfig(effectiveConfig),
                 {
                     sessionId: effectiveSnap?.sessionId || 'session',
                     getAbilityScore: readSurvivalAbilityScore,
@@ -1201,7 +1207,12 @@ function bootstrapIGS(options = {}) {
     function readSurvivors(snapshot = logicalSource.getCached()) {
         const byId = readCachedSurvivalPreview(snapshot)?.survivors?.byId || {};
         const pending = pendingProtagonist?.protagonist;
-        return !byId.lead && pending ? { ...byId, lead: pending } : byId;
+        const lead = byId.lead || pending;
+        const identity = { ...tavernExclusion(), leadName: lead?.name };
+        const people = Object.fromEntries(Object.entries(byId).filter(([id, person]) =>
+            id === 'lead' || !isPromptExampleGhostSurvivor(person, identity)));
+        if (lead) people.lead = lead;
+        return people;
     }
     function leadAliases(sceneAssets) {
         return ['lead', '主角', '营长', '玩家', resolveTavernContext()?.name1?.trim(), sceneAssets.userCharacter].filter(Boolean);
@@ -1341,7 +1352,7 @@ function bootstrapIGS(options = {}) {
             let campEstablished = false;
             if (cached && cached.ok === true && loaded.ok && loaded.config) {
                 try {
-                    const rep = replayJournal(cached.turns, loaded.config, { sessionId: cached.sessionId || 'session' });
+                    const rep = replayJournal(cached.turns, replayConfig(loaded.config), { sessionId: cached.sessionId || 'session' });
                     campEstablished = rep?.camp?.established !== false;
                 } catch { /* ignore */ }
             }
@@ -1388,7 +1399,7 @@ function bootstrapIGS(options = {}) {
             if (!cached || cached.ok !== true) return '';
             const loaded = resolveActiveSurvivalConfig();
             if (!loaded.ok || !loaded.config) return '';
-            return replayJournal(cached.turns, loaded.config, {
+            return replayJournal(cached.turns, replayConfig(loaded.config), {
                 sessionId: cached.sessionId || 'session',
                 getAbilityScore: readSurvivalAbilityScore,
             }).brief || '';
@@ -3550,7 +3561,7 @@ function bootstrapIGS(options = {}) {
         const loaded = resolveActiveSurvivalConfig();
         if (cached && cached.ok === true && loaded?.ok && loaded.config) {
             try {
-                return replayJournal(cached.turns, loaded.config, {
+                return replayJournal(cached.turns, replayConfig(loaded.config), {
                     sessionId: cached.sessionId || 'session',
                     getAbilityScore: readSurvivalAbilityScore,
                 });
@@ -3567,7 +3578,7 @@ function bootstrapIGS(options = {}) {
         const unlock = getCampUnlockStatus(preview);
         const quest = deriveActiveSystemQuest(preview);
         const lead = preview.survivors?.byId?.lead || null;
-        const byId = preview.survivors?.byId || {};
+        const byId = readSurvivors(cached);
         const day = preview.clock?.day || 1;
         const slotName = preview.clock?.slotName || '清晨';
         const pendingBackfill = Math.max(0, Number(cached?.pendingTableBackfillCount) || 0);
@@ -3821,22 +3832,11 @@ function bootstrapIGS(options = {}) {
         }
         return resolveTavernContext()?.chat || [];
     };
-    const resolveSurvivalHeroName = () => {
-        const leadName = String(readSurvivors()?.lead?.name || '').trim();
-        if (leadName) return leadName;
-        const hostName = String(illustrationMessageHost.getUserName?.() || '').trim();
-        if (hostName) return hostName;
-        return '主角';
-    };
-    const isGhostTavernUserName = (name) => {
-        const clean = String(name || '').trim();
-        if (!clean) return false;
-        const byId = readSurvivors();
-        const leadName = String(byId?.lead?.name || '').trim();
-        const stName = String(resolveTavernContext()?.name1 || '').trim();
-        if (!leadName || !stName || stName === leadName || clean !== stName) return false;
-        return !Object.values(byId).some((s) => s && s.id !== 'lead' && !isPromptExampleGhostSurvivor(s) && String(s.name || '').trim() === stName);
-    };
+    const getSurvivalProtagonist = () => readCachedSurvivalPreview()?.survivors?.byId?.lead || pendingProtagonist?.protagonist || null;
+    const resolveSurvivalHeroName = () => String(getSurvivalProtagonist()?.name || '').trim() || '主角';
+    const isSurvivalGhostPerson = person => isPromptExampleGhostSurvivor(person, {
+        leadName: getSurvivalProtagonist()?.name, ...tavernExclusion(),
+    });
     const resolveSurvivalCombatUserName = resolveSurvivalHeroName;
 
     const chatStore = createSurvivalChatStore({
@@ -3953,7 +3953,7 @@ function bootstrapIGS(options = {}) {
         statsFavorOverview: () => {
             const overview = app.statsRuntime && typeof app.statsRuntime.favorOverview === 'function' ? app.statsRuntime.favorOverview() : null;
             if (!overview || !Array.isArray(overview.people)) return overview;
-            const filtered = overview.people.filter((p) => !isGhostTavernUserName(p?.name) && !isPromptExampleGhostSurvivor(p));
+            const filtered = overview.people.filter(p => !isSurvivalGhostPerson(p));
             return filtered.length === overview.people.length ? overview : { ...overview, people: filtered };
         },
         statsProtagonistLookup: () => (app.statsRuntime && typeof app.statsRuntime.protagonistLookup === 'function' ? app.statsRuntime.protagonistLookup() : null),
@@ -4218,14 +4218,14 @@ function bootstrapIGS(options = {}) {
                 status: 'wild',
             }, { seed });
         },
-        isSurvivalGhostPerson: (person) => isPromptExampleGhostSurvivor(person),
+        isSurvivalGhostPerson,
         getSurvivalPeople: () => {
             const preview = readCachedSurvivalPreview();
             const byId = readSurvivors();
             if (!byId || typeof byId !== 'object') return [];
             const seed = preview?.startConfig?.seed || 'default';
             const list = Object.values(byId)
-                .filter((s) => s && (s.name || s.id) && (s.id === 'lead' || !isPromptExampleGhostSurvivor(s)))
+                .filter(s => s && s.name && !isPromptExampleGhostSurvivor(s))
                 .map((s) => buildSurvivorRelationshipProfile(s, { seed }))
                 .filter(Boolean);
             list.sort((a, b) => Number(b.isLead) - Number(a.isLead));
@@ -4349,7 +4349,7 @@ function bootstrapIGS(options = {}) {
             const view = await publicApi.replayCampWithDrafts();
             targetState = view.ok ? view.preview.survivors : { byId: {} };
         }
-        return joinSurvivorNarrativeTable(targetState, readTableFn);
+        return joinSurvivorNarrativeTable(targetState, readTableFn, tavernExclusion());
     };
     publicApi.reportRuntimeFault = (reason) => slotGuard.markFault(reason);
     publicApi.clearRuntimeFault = () => slotGuard.clearFault();
@@ -4362,7 +4362,7 @@ function bootstrapIGS(options = {}) {
             : (resolveActiveSurvivalConfig().config || {});
         return {
             ok: true,
-            state: replayJournal(snap.turns, effectiveConfig, {
+            state: replayJournal(snap.turns, replayConfig(effectiveConfig), {
                 sessionId: snap.sessionId || 'session',
                 getAbilityScore: readSurvivalAbilityScore,
                 ...(handlers && typeof handlers === 'object' ? handlers : {}),
@@ -4394,7 +4394,7 @@ function bootstrapIGS(options = {}) {
         const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
         const pendingItems = pending.ok ? pending.items : [];
         const pendingOps = pendingItems.map((item) => item.op);
-        const replayed = replayWithPendingDrafts(snap.turns, pendingOps, resolvedConfig, {
+        const replayed = replayWithPendingDrafts(snap.turns, pendingOps, replayConfig(resolvedConfig), {
             sessionId: snap.sessionId || 'session',
             getAbilityScore: readSurvivalAbilityScore,
             ...(handlers && typeof handlers === 'object' ? handlers : {}),
@@ -4590,7 +4590,7 @@ function bootstrapIGS(options = {}) {
         const loaded = resolveActiveSurvivalConfig();
         const cfg = loaded?.ok && loaded.config ? loaded.config : {};
         const liveState = readCachedSurvivalPreview()
-            || (loaded?.ok && loaded.config ? replayJournal(snap.turns, loaded.config, { sessionId: snap.sessionId || 'session' }) : null);
+            || (loaded?.ok && loaded.config ? replayJournal(snap.turns, replayConfig(loaded.config), { sessionId: snap.sessionId || 'session' }) : null);
         const ops = parseRegionClueBodyTags(latestTurn.body, { state: liveState, config: cfg });
         if (!ops.length || !draftsStore || typeof draftsStore.enqueueOp !== 'function') return 0;
 
@@ -4807,7 +4807,7 @@ function bootstrapIGS(options = {}) {
         const aliases = (peekBridge().sceneAssets || {}).characterAliases || {};
         const group = new Set([name, ...(Array.isArray(aliases[name]) ? aliases[name] : [])]);
         for (const [key, list] of Object.entries(aliases)) if (Array.isArray(list) && list.includes(name)) [key, ...list].forEach((n) => group.add(n));
-        return [...group].map((n) => String(n || '').trim()).filter(Boolean);
+        return [...group].map((n) => String(n || '').trim()).filter(n => n && !isSurvivalGhostPerson(n));
     };
     const recentParagraphs = (c, words) => {
         const list = (c && Array.isArray(c.chat) ? c.chat : []).filter((m) => m && !m.is_system && typeof m.mes === 'string').slice(-PERSONA_FLOORS);
@@ -4827,28 +4827,11 @@ function bootstrapIGS(options = {}) {
         const { lead: activeLead } = readSurvivors();
         for (const name of names) {
             if (name === '主角' || (activeLead?.name && name === activeLead.name)) {
-                const lead = activeLead;
-                if (lead) {
-                    const specialties = Array.isArray(lead.specialties)
-                        ? lead.specialties.map(sp => `${sp.name}${sp.bonusLabel ? `（${sp.bonusLabel}）` : ''}`).join('、')
-                        : '';
-                    const own = [`姓名：${lead.name}`, `身份：${lead.roleTitle || lead.occupation || ''}`, `外貌：${lead.appearance || ''}`,
-                        lead.bio && `背景：${lead.bio}`, specialties && `职业擅长：${specialties}`].filter(Boolean).join('\n');
-                    out.push({ name, summary: own, own, world: '' });
-                    continue;
-                }
-                const own = String((c && c.powerUserSettings && c.powerUserSettings.persona_description) || '').trim();
-                let world = '';
-                const userName = String((c && c.name1) || '').trim();
-                if (userName) {
-                    try {
-                        const wi = await statsWorldInfo({ description: userName });
-                        if (wi && wi.ok && wi.text) world = stripNotes(wi.text);
-                    } catch { /* ignore */ }
-                }
-                out.push({ name, summary: [own, world].filter(Boolean).join('\n'), own, world });
+                const own = survivalStatsProfile(activeLead);
+                out.push({ name, summary: own, own, world: '' });
                 continue;
             }
+            if (isSurvivalGhostPerson(name)) continue;
             const words = aliasGroupOf(name);
             const card = cards.find((ch) => ch && words.includes(ch.name));
             let own = card ? stripNotes([card.description, card.personality].filter(Boolean).join('\n')) : '';
@@ -4911,22 +4894,19 @@ function bootstrapIGS(options = {}) {
         readConfig: () => ({ llm: readStatsLlm() }),
     });
 
+    const survivalStatsIdentity = { runtimeMode: 'survival', getSurvivalProtagonist, isSurvivalGhostPerson };
     const statsRuntime = createStatsRuntime({
+        ...survivalStatsIdentity,
         getContext: resolveTavernContext,
         getUserName: resolveSurvivalHeroName,
         originStats: () => null,
-        userCharacter: () => {
-            const leadName = String(readSurvivors()?.lead?.name || '').trim();
-            return leadName || String((peekBridge().sceneAssets || {}).userCharacter || '');
-        },
+        userCharacter: resolveSurvivalHeroName,
         characterAliases: () => {
             const raw = (peekBridge().sceneAssets || {}).characterAliases || {};
-            const leadName = String(readSurvivors()?.lead?.name || '').trim();
-            if (!leadName) return raw;
             const out = {};
             for (const [k, list] of Object.entries(raw)) {
-                if (isGhostTavernUserName(k)) continue;
-                const cleanList = Array.isArray(list) ? list.filter((n) => !isGhostTavernUserName(n)) : [];
+                if (isSurvivalGhostPerson(k)) continue;
+                const cleanList = Array.isArray(list) ? list.filter((n) => !isSurvivalGhostPerson(n)) : [];
                 out[k] = cleanList;
             }
             return out;
@@ -4950,15 +4930,16 @@ function bootstrapIGS(options = {}) {
             ...(typeof task.onRetry === 'function' && { onRetry: task.onRetry }),
         }),
         describePeople: describeStatsPeople,
-        readSheetContext: createStatsSheetContext(globalObject, { resolveWorldInfo: statsWorldInfo, aliasesOf: aliasGroupOf }),
+        readSheetContext: createStatsSheetContext(globalObject, { ...survivalStatsIdentity, resolveWorldInfo: statsWorldInfo, aliasesOf: aliasGroupOf }),
         plotSetting: () => '',
         tablePeople: () => {
             if (!globalObject.AutoCardUpdaterAPI) return [];
             const read = createShujukuClient(globalObject.AutoCardUpdaterAPI).readTables();
             if (!read || read.ok === false) return [];
             const hudTables = resolveStatusHudPicks(((getUnifiedSettingsSnapshot() || {}).readerSettings || {}).statusHud, read);
-            return [...new Set([...buildRelationshipModel(read).people, ...buildFavorOverviewModel(read, hudTables).people].map((p) => p.name))]
-                .filter((name) => !isGhostTavernUserName(name));
+            const roster = buildRelationshipModel(read, { runtimeMode: 'survival', skipPerson: isSurvivalGhostPerson });
+            return [...new Set([...roster.people, ...buildFavorOverviewModel(read, hudTables).people]
+                .filter(p => !roster.excluded?.has(p.name) && !isSurvivalGhostPerson(p)).map(p => p.name))];
         },
         attributeAccess: () => chatStore.get().attributeAccess,
         combatSource: () => (typeof combatServices.lifeSource === 'function' ? combatServices.lifeSource() : null),
@@ -21488,13 +21469,37 @@ const OUTFIT_CLUE_FIELDS = Object.freeze({
     itemStatus: FIELDS.inventory.status,
 });
 
+// 生存标签、旧存档和表格投影共用同一身份判定。不要按职业或某个写死的姓名猜测。
+function isSurvivalPlaceholderName(value) {
+    const name = String(value ?? '').replace(/[\s\p{Cf}]/gu, '');
+    return /^[\p{P}\p{S}\p{M}]+$/u.test(name)
+        || /^(?:姓名|角色名|角色全名|同伴姓名|同伴名|无|暂无|未知|待定|待补充|null|undefined|n\/a|\{\{user\}\})$/i.test(name);
+}
+function isSurvivalGhostRecord(person, { leadName, tavernUserName, tavernUserBio } = {}) {
+    const name = String(typeof person === 'string' ? person : person?.name ?? '').trim();
+    if (isSurvivalPlaceholderName(name)) return true;
+    const lead = String(leadName || '').trim();
+    if (!lead || name === lead) return false;
+    if (name && name === String(tavernUserName || '').trim()) return true;
+    const persona = String(tavernUserBio || '').trim();
+    if (!persona || !person || typeof person === 'string') return false;
+    const containsPersona = value => String(value || '').includes(persona);
+    return [person.appearance, person.narrativeAppearance, person.rawAppearance, person.spriteAppearance,
+        person.spriteDesc, person.bio, person.description, person.profileSummary, person.summary].some(containsPersona)
+        || (Array.isArray(person.profile) && person.profile.some(field => containsPersona(field.value)))
+        || (Array.isArray(person.cells) && person.cells.some(cell => containsPersona(cell.value)));
+}
+
 // 关系页纯展示模型：人物行（主体/身份/描述/显式相关人员）与成对关系行（A+B+关系）。
 // 不跨来源合并同名人物；无法定位的相关人员保留为纯名称条目，不捏造身份与生平。
-function buildRelationshipModel(readResult) {
+function buildRelationshipModel(readResult, options = {}) {
     const selection = selectRecordTables(readResult, 'relationships');
     if (selection.status !== 'ready') return { ...selection, people: [], edges: [] };
-    const people = [];
+    let people = [];
     const edges = [];
+    const survival = options.runtimeMode === 'survival';
+    const excluded = new Set();
+    const reject = person => isSurvivalGhostRecord(person, options) || options.skipPerson?.(person);
     for (const table of selection.tables) {
         const idx = names => fieldIndex(table.columns, names);
         const nameIdx = idx(RELATIONSHIP_FIELDS.name);
@@ -21551,9 +21556,19 @@ function buildRelationshipModel(readResult) {
             }
         });
     }
+    // 先收齐被拒绝的名字，避免另一张表或纯名称关系端点复活含 persona 的行。
+    if (survival) {
+        for (const person of people) if (reject(person)) excluded.add(person.name);
+        for (const { from, to } of edges) {
+            if (reject({ name: from })) excluded.add(from);
+            if (reject({ name: to })) excluded.add(to);
+        }
+        people = people.filter(person => !excluded.has(person.name));
+    }
     // 去重：同源、同一无序两人、同一标签只保留一条边。
     const seen = new Set();
     const dedupedEdges = edges.filter(edge => {
+        if (excluded.has(edge.from) || excluded.has(edge.to)) return false;
         const pair = [edge.from, edge.to].sort();
         const key = `${edge.uid}|${pair[0]}|${pair[1]}|${edge.label}`;
         if (seen.has(key)) return false;
@@ -21565,7 +21580,8 @@ function buildRelationshipModel(readResult) {
         if (!people.some(person => person.uid === edge.uid && person.name === name))
             people.push({ id: `${edge.uid}:edge-name:${name}`, uid: edge.uid, source: '', rowIndex: -1, name, role: '', description: '', relatedText: '', hasProfile: false, profile: [], cells: [], detailCells: [], synthetic: true });
     }
-    return { ...selection, people, edges: dedupedEdges, status: people.length || dedupedEdges.length ? 'ready' : 'empty' };
+    return { ...selection, people, edges: dedupedEdges, ...(survival ? { excluded } : {}),
+        status: people.length || dedupedEdges.length ? 'ready' : 'empty' };
 }
 function buildRecordModel(readResult, category) {
     const selection = selectRecordTables(readResult, category);
@@ -21619,6 +21635,8 @@ function buildRecordModel(readResult, category) {
 }
 
 __igsDefine(exports, "parseLooseDate", () => parseLooseDate);
+__igsDefine(exports, "isSurvivalPlaceholderName", () => isSurvivalPlaceholderName);
+__igsDefine(exports, "isSurvivalGhostRecord", () => isSurvivalGhostRecord);
 __igsDefine(exports, "buildRelationshipModel", () => buildRelationshipModel);
 __igsDefine(exports, "buildRecordModel", () => buildRecordModel);
 __igsDefine(exports, "INVENTORY_LOST_MARK", () => INVENTORY_LOST_MARK);
@@ -107338,6 +107356,7 @@ __igsDefine(exports, "SUPPORTED_EDICT_IDS", () => SUPPORTED_EDICT_IDS);
 __igsRegister("src/survival/survivor-engine.js", function(module, exports, require) {
 // 生存版幸存者系统纯函数引擎（设计第 10 节 / 计划第 13 节）。
 // 严禁导入 visual、host、core；状态完全由回合日志重放得出，分支回退天然一致。
+const { isSurvivalGhostRecord } = require("src/data/shujuku/record-model.js");
 const { readMorale } = require("src/survival/morale.js");
 const { FAVOR_DROP_DAILY_MAX, favorTierLimits, stageOf } = require("src/scene/stats/stat-favor.js");
 const { getOccupationProfileTemplate } = require("src/survival/protagonist-profile.js");
@@ -107400,12 +107419,22 @@ function getSurvivorSpriteAppearance(surv) {
 }
 const SURVIVOR_STATUSES = Object.freeze(['unmet', 'wild', 'member', 'hostile', 'dead']);
 const ABILITY_KEYS = Object.freeze(['str', 'dex', 'con', 'int', 'wis', 'cha']);
+function isPromptExampleGhostSurvivor(survivorOrFields, identity) {
+    return isSurvivalGhostRecord(survivorOrFields, identity);
+}
 
-const PROMPT_EXAMPLE_PLACEHOLDER_NAMES = Object.freeze(new Set(['姓名', '角色名', '角色全名', '同伴姓名', '同伴名']));
+function companionIdentity(state, config, ctx) {
+    return {
+        leadName: state.survivors?.byId?.lead?.name || state.protagonist?.name,
+        tavernUserName: ctx.tavernUserName ?? config?.tavernUserName,
+        tavernUserBio: ctx.tavernUserBio ?? config?.tavernUserBio,
+    };
+}
 
-// 仅过滤标签模板的占位名，具体姓名、职业和外貌不能作为误生成的证据。
-function isPromptExampleGhostSurvivor(survivorOrFields) {
-    return PROMPT_EXAMPLE_PLACEHOLDER_NAMES.has(String(survivorOrFields?.name || '').trim());
+function isGhostCompanionOp(state, config, op, ctx) {
+    const identity = companionIdentity(state, config, ctx);
+    const existing = state.survivors?.byId?.[op.survivorId];
+    return isSurvivalGhostRecord(op, identity) || isSurvivalGhostRecord(existing, identity);
 }
 
 const FAVOR_WORD_DELTAS = Object.freeze({
@@ -107761,7 +107790,7 @@ function ensureSurvivorRecord(state, survivorId, defaults = {}) {
 function applySurvivorMeet(state, config, op, ctx = {}) {
     const id = String(op?.survivorId || '').trim();
     if (!id) return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
-    if (id !== 'lead' && isPromptExampleGhostSurvivor(op)) {
+    if (id !== 'lead' && isGhostCompanionOp(state, config, op, ctx)) {
         return { ok: false, reason: 'prompt-example-ghost', message: `忽略世界书示例脏同伴：${String(op?.name || id)}` };
     }
     const existing = state.survivors?.byId?.[id];
@@ -107799,7 +107828,7 @@ function applySurvivorRecruit(state, config, op, ctx = {}) {
     if (!id) {
         return { ok: false, reason: 'invalid-survivor-id', message: '缺少 survivorId' };
     }
-    if (id !== 'lead' && isPromptExampleGhostSurvivor(op)) {
+    if (id !== 'lead' && isGhostCompanionOp(state, config, op, ctx)) {
         return { ok: false, reason: 'prompt-example-ghost', message: `忽略世界书示例脏同伴：${String(op?.name || id)}` };
     }
     let surv = state.survivors?.byId?.[id] || null;
@@ -108967,7 +108996,8 @@ function buildSurvivorRelationshipProfile(survivor, { seed = 'default' } = {}) {
 }
 
 // 10. 只读关联数据库叙事表（按 survivorId + 姓名匹配），严格区分 read-error 与 no-data
-async function joinSurvivorNarrativeTable(survivorsState, readTableFn) {
+async function joinSurvivorNarrativeTable(survivorsState, readTableFn, options = {}) {
+    const identity = { ...options, leadName: survivorsState?.byId?.lead?.name };
     if (typeof readTableFn !== 'function') {
         return {
             ok: false,
@@ -109042,9 +109072,11 @@ async function joinSurvivorNarrativeTable(survivorsState, readTableFn) {
     const records = {};
     const unmatchedIds = [];
     for (const surv of Object.values(survivorsState?.byId || {})) {
+        if (isSurvivalGhostRecord(surv, identity)) continue;
         const found = dataRows.find((r) => {
             const idVal = r.survivorId || r['编号'] || r.ID || r.id || '';
             const nameVal = r['姓名'] || r['名字'] || r['角色'] || r.name || '';
+            if (isSurvivalGhostRecord({ name: nameVal, description: Object.values(r).join('\n') }, identity)) return false;
             return (idVal && idVal === surv.id) || (nameVal && nameVal === surv.name);
         });
         if (found) {
@@ -109100,7 +109132,8 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     if (!state) return { ok: true, joined, met, persuasionChecks, diagnostics };
     if (!state.survivors) state.survivors = createInitialSurvivorsState();
     const byId = state.survivors.byId || {};
-    const leadName = String(byId.lead?.name || '').trim();
+    const identity = companionIdentity(state, config, ctx);
+    const leadName = String(identity.leadName || '').trim();
     const sessionSeed = String(state.startConfig?.seed || 'default');
     const configuredKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
     const currentDay = Number(state.clock?.day) || 1;
@@ -109123,11 +109156,10 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         const roleTitle = String(parts[1] || '荒原同伴').trim().slice(0, 40) || '荒原同伴';
         const appearance = String(parts[2] || '').trim().slice(0, 200);
         const bio = String(parts[3] || '').trim().slice(0, 240);
-        if (isPromptExampleGhostSurvivor({ name })) {
+        if (isPromptExampleGhostSurvivor({ name, appearance: parts[2], bio: parts[3] }, identity)) {
             diagnostics.push({
                 code: 'companion-tag-prompt-example-ghost',
-                tag: tag?.raw || '',
-                message: `拦截世界书示例脏同伴标签：${name}`,
+                message: '已忽略占位或宿主人设同伴标签',
             });
             continue;
         }
@@ -109135,6 +109167,7 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
         let surv = byId[name]
             || Object.values(byId).find((s) => s && s.id !== 'lead' && (s.name === name || s.id === name))
             || null;
+        if (isSurvivalGhostRecord(surv, identity)) continue;
         if (surv && surv.status === 'dead') {
             diagnostics.push({ code: 'companion-dead', tag: tag?.raw || '', message: `角色「${name}」已死亡，忽略入队标签` });
             continue;
@@ -142091,6 +142124,12 @@ const EXPEDITION_PLAN_CSS = `
   min-height: 580px; overflow: hidden; background: #090c10; color: var(--paper);
   font: 13px/1.45 ${IGS_UI_FONT_SANS}; font-variant-numeric: tabular-nums;
 }
+.igs-exp-plan ::-webkit-scrollbar { width: 4px; height: 4px; }
+.igs-exp-plan ::-webkit-scrollbar-track { background: transparent; }
+.igs-exp-plan ::-webkit-scrollbar-thumb { background: rgba(180,200,220,.18); }
+@supports not selector(::-webkit-scrollbar) {
+  .igs-exp-plan * { scrollbar-width: thin; scrollbar-color: rgba(180,200,220,.2) transparent; }
+}
 .igs-exp-plan button, .igs-exp-plan summary {
   margin: 0; border: 0; background: none; box-shadow: none; color: inherit;
   font: inherit; padding: 0; cursor: pointer; text-shadow: 0 2px 12px #000; letter-spacing: .1em;
@@ -142106,7 +142145,7 @@ const EXPEDITION_PLAN_CSS = `
   content: ''; background: linear-gradient(180deg,#070a0e9e,#090c1024 30%,#090c1085 72%,#090c10),
     linear-gradient(90deg,#080b0fd6,#080b0f6b 38%,#080b0f29 64%,#080b0fdb);
 }
-.igs-exp-story, .igs-exp-sites { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; scrollbar-width: thin; }
+.igs-exp-story, .igs-exp-sites { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; }
 .igs-exp-story { left: var(--gutter); width: min(54%,720px); color: #9ea8b2; }
 .igs-exp-kicker { color: #8c9eb0; font-size: 11.5px; letter-spacing: .32em; }
 .igs-exp-story .igs-exp-headline { color: var(--paper); font: 500 clamp(30px,min(4vw,6.7vh),54px)/1.1 var(--song); letter-spacing: .09em; margin: 14px 0 16px; text-shadow: 0 4px 26px #000; }
@@ -142115,9 +142154,9 @@ const EXPEDITION_PLAN_CSS = `
 .igs-exp-story strong { color: #e2dcd0; font-weight: 500; letter-spacing: .08em; }
 .igs-exp-story .igs-exp-features { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; font-size: 12px; }
 .igs-exp-sites { right: var(--gutter); width: 32%; text-align: right; }
-.igs-exp-sites .igs-exp-site { display: block; margin: clamp(10px,2.2vh,20px) 0 0 auto; position: relative; padding-right: 16px; text-align: right; font-size: 16.5px; color: #e8e2d678; }
-.igs-exp-site small { display: block; font-size: 11.5px; font-weight: 400; letter-spacing: 1px; color: #b2bac476; }
-.igs-exp-sites .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-size: 21px; font-weight: 600; }
+.igs-exp-sites .igs-exp-site { display: block; margin: clamp(7px,1.4vh,14px) 0 0 auto; position: relative; padding-right: 16px; text-align: right; font-size: 16px; line-height: 1.28; color: #e8e2d690; }
+.igs-exp-site small { display: block; font-size: 11.5px; font-weight: 400; letter-spacing: 1px; color: #b2bac498; }
+.igs-exp-sites .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-size: 20px; font-weight: 600; }
 .igs-exp-site[aria-pressed="true"] small { color: #9eacba; }
 .igs-exp-plan :is(.igs-exp-story,[aria-pressed="true"]) .igs-exp-risk, .igs-exp-plan [data-danger="1"], .igs-exp-injury { color: var(--rust); }
 .igs-exp-site[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; top: 4px; bottom: 4px; width: 2px; background: linear-gradient(#e0a860d9,#ece6daad); box-shadow: 0 0 10px #e0a86047; }
@@ -142125,20 +142164,25 @@ const EXPEDITION_PLAN_CSS = `
 .igs-exp-formation { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .igs-exp-formation .igs-exp-kicker { margin-top: -18px; }
 .igs-exp-formation .igs-exp-kicker span { margin-left: 16px; color: #e2dcd0; font-size: 13px; letter-spacing: .1em; }
-.igs-exp-people { flex: 1; display: flex; align-items: stretch; overflow: auto; gap: min(2.5vw,36px); scrollbar-width: thin; }
-.igs-exp-people .igs-exp-member { flex: 0 0 clamp(145px,14.2vw,204px); display: flex; flex-direction: column; text-align: left; justify-content: flex-end; padding: 0 8px 3px; position: relative; }
+.igs-exp-people { flex: 1; display: flex; align-items: stretch; overflow: auto; gap: min(2.5vw,36px); }
+.igs-exp-people .igs-exp-member {
+  flex: 0 0 clamp(150px, 14vw, 200px); width: clamp(150px, 14vw, 200px); max-width: 204px; min-width: 0; overflow: hidden;
+  display: flex; flex-direction: column; text-align: left; justify-content: flex-end; padding: 0 8px 3px; position: relative;
+}
+.igs-exp-member span { min-width: 0; max-width: 100%; }
 .igs-exp-member[data-selected="0"] { opacity: .44; filter: saturate(.32); }
 .igs-exp-member:not(:disabled):hover { opacity: 1; }
 .igs-exp-member .igs-exp-figure { position: relative; flex: 1; width: 100%; min-height: 75px; max-height: 235px; background: radial-gradient(ellipse 68% 64% at 50% 62%,#84adc51c,transparent 82%); }
 .igs-exp-member .igs-exp-figure img { position: absolute; width: 100%; height: 100%; object-fit: contain; object-position: center bottom; filter: saturate(.46) contrast(1.08) brightness(.95); mask-image: linear-gradient(#000 70%,transparent); }
 .igs-exp-figure small { position: relative; font-size: 10.5px; letter-spacing: 2px; }
 .igs-exp-person { display: flex; align-items: baseline; justify-content: space-between; width: 100%; margin-top: -12px; position: relative; font: 500 20px/1.35 var(--song); }
-.igs-exp-injury { font: 600 11.5px ${IGS_UI_FONT_SANS}; }
-.igs-exp-role, .igs-exp-skill { font-size: 12px; color: #8693a0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.igs-exp-injury { flex: none; font: 600 11.5px ${IGS_UI_FONT_SANS}; }
+.igs-exp-name, .igs-exp-role, .igs-exp-skill { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.igs-exp-role, .igs-exp-skill { font-size: 12px; color: #8693a0; }
 .igs-exp-skill { color: #84adc5; margin-top: 6px; letter-spacing: .05em; }
 .igs-exp-stamina { display: flex; width: 100%; gap: 8px; align-items: center; font: 10.5px Bahnschrift,sans-serif; color: #7f8d9c; margin-top: 10px; }
 .igs-exp-stamina i { flex: 1; height: 2px; background: linear-gradient(90deg,var(--fill) var(--pct),#ece6da1c var(--pct)); }
-.igs-exp-command { min-height: 0; align-self: end; max-height: 100%; overflow: auto; padding-bottom: 16px; color: #96a2ae; scrollbar-width: thin; }
+.igs-exp-command { min-height: 0; align-self: end; max-height: 100%; overflow: auto; padding-bottom: 16px; color: #96a2ae; }
 .igs-exp-summary { display: grid; gap: 10px; padding-bottom: 18px; border-bottom: 1px solid #ece6da17; font-size: 12.5px; letter-spacing: .09em; }
 .igs-exp-summary > div, .igs-exp-launch { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .igs-exp-summary strong { color: #e2dcd0; font-weight: 500; font-size: 14px; }
@@ -142237,8 +142281,8 @@ function renderMember(member, selected, away, portrait, action) {
       <span class="igs-exp-figure">${portrait ? `<img src="${escapeHtml(portrait)}" alt="" draggable="false">` : ''}
         <small>${away ? '探险中' : (selected ? '出征' : '留守')}</small>
       </span>
-      <span class="igs-exp-person">${escapeHtml(member.name)}<span class="igs-exp-injury">${injury.label}</span></span>
-      <span class="igs-exp-role">${member.id === 'lead' ? '队长 · ' : ''}${escapeHtml(role)}</span>
+      <span class="igs-exp-person"><span class="igs-exp-name" title="${escapeHtml(member.name)}">${escapeHtml(member.name)}</span><span class="igs-exp-injury">${injury.label}</span></span>
+      <span class="igs-exp-role" title="${escapeHtml(role)}">${member.id === 'lead' ? '队长 · ' : ''}${escapeHtml(role)}</span>
       <span class="igs-exp-skill" title="${escapeHtml(skills)}">${escapeHtml(skills || vitals.label)}</span>
       <span class="igs-exp-stamina" title="体力 ${vitals.stamina} · 精力 ${vitals.energy}"><i style="--pct:${vitals.stamina}%;--fill:${injury.pct || vitals.stamina < 40 ? '#c8504d' : '#e2dcd0'}"></i>${vitals.stamina}</span>
     </button>`;
@@ -144145,6 +144189,16 @@ const CREATOR_CSS = `
 }
 #${PROTAGONIST_CREATOR_ROOT_ID}[data-open="1"] { display: block; }
 #${PROTAGONIST_CREATOR_ROOT_ID} * { box-sizing: border-box; }
+:is(#${PROTAGONIST_CREATOR_ROOT_ID}, #${PROTAGONIST_CREATOR_ROOT_ID} *)::-webkit-scrollbar { width: 4px; height: 4px; }
+:is(#${PROTAGONIST_CREATOR_ROOT_ID}, #${PROTAGONIST_CREATOR_ROOT_ID} *)::-webkit-scrollbar-track { background: transparent; }
+:is(#${PROTAGONIST_CREATOR_ROOT_ID}, #${PROTAGONIST_CREATOR_ROOT_ID} *)::-webkit-scrollbar-thumb { background: rgba(180,200,220,.18); }
+:is(#${PROTAGONIST_CREATOR_ROOT_ID}, #${PROTAGONIST_CREATOR_ROOT_ID} *)::-webkit-scrollbar-thumb:hover { background: rgba(180,200,220,.36); }
+/* 标准属性的非 auto 值会覆盖 Chromium 的 4px 自定义滚动条。 */
+@supports not selector(::-webkit-scrollbar) {
+  #${PROTAGONIST_CREATOR_ROOT_ID}, #${PROTAGONIST_CREATOR_ROOT_ID} * {
+    scrollbar-width: thin; scrollbar-color: rgba(180,200,220,.2) transparent;
+  }
+}
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-shell {
   height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 2.5vh;
 }
@@ -144206,7 +144260,7 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch { width: 18px; height: 18px; border-radius: 50%; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch[data-active="1"] { outline: 1px solid #9ad2ec; outline-offset: 2px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col { display: flex; flex-direction: column; min-height: 0; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col > .igs-pc-section { overflow: auto; scrollbar-width: thin; flex: 1; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col > .igs-pc-section { overflow: auto; flex: 1; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input {
   display: block; width: 100%; height: auto; margin: 0; border: 0; border-radius: 0; padding: 5px 0;
   font: 13px/1.75 ${IGS_UI_FONT_SANS}; letter-spacing: .04em; color: #a5b5c8;
@@ -144216,13 +144270,14 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} [data-pc-input="name"] {
   font: 500 clamp(32px, 3.6vw, 52px)/1.15 ${IGS_UI_FONT_SERIF}; letter-spacing: .26em; color: #f6f9fc;
 }
+#${PROTAGONIST_CREATOR_ROOT_ID} [data-pc-input="bio"] { padding: 3px 0; line-height: 1.55; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sec-title {
-  margin: 14px 0 10px; color: #8192a6; font-size: 11.5px; letter-spacing: .22em;
+  margin: 10px 0 7px; color: #8192a6; font-size: 11.5px; letter-spacing: .22em;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 10px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px 10px; margin-bottom: 7px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card {
-  display: grid; gap: 4px; text-align: left; padding: 12px 16px; background: rgba(210,232,255,.035);
-  font-size: 15px; color: #cfdae6; transition: background .2s;
+  display: grid; gap: 2px; text-align: left; padding: 9px 14px; background: rgba(210,232,255,.035);
+  font-size: 15px; line-height: 1.4; color: #cfdae6; transition: background .2s;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card:hover { background: rgba(172,204,236,.08); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] {
@@ -144231,16 +144286,16 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11.5px; letter-spacing: .04em; color: #899bae; }
 #${PROTAGONIST_CREATOR_ROOT_ID} [data-active="1"] .igs-pc-occ-perk { color: #bad6e8; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-auto-profile { display: grid; grid-template-columns: 44% 1fr; gap: 0 4%; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-head { grid-column: 1/-1; color: #a5b5c8; margin-top: 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-head { grid-column: 1/-1; color: #a5b5c8; margin-top: 8px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-traits, .igs-pc-ap-skills, .igs-pc-deck-cards) { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-radar { display: block; width: 100%; max-height: 224px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge { display: block; margin: 0 0 10px; font-size: 14px; letter-spacing: .08em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-radar { display: block; width: 100%; max-height: clamp(174px, 22vh, 198px); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge { display: block; margin: 0 0 7px; font-size: 14px; line-height: 1.45; letter-spacing: .08em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge small { display: block; margin-top: 3px; color: #9caec2; letter-spacing: .03em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-skills, .igs-pc-deck-preview) { color: #8b9bb0; font-size: 12px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { padding: 8px 0; margin: 8px 0; color: #b4c8d9; background: var(--rule); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { padding: 5px 0; margin: 5px 0; color: #b4c8d9; background: var(--rule); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card { color: #c2d4e6; }
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-deck-qty, .igs-pc-deck-cost) { color: #8da7bd; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-foot { padding-top: 16px; flex-wrap: wrap; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-foot { padding-top: 10px; flex-wrap: wrap; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-status { color: #8599af; font-size: 12px; letter-spacing: .08em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} [data-primary="1"] {
   margin-left: auto; font: 500 clamp(18px, 1.65vw, 26px)/1.35 ${IGS_UI_FONT_SERIF}; color: #f0ebe1;
@@ -149081,12 +149136,16 @@ const { compileInitialCampTerrain } = require("src/survival/region-compiler.js")
 const { matchSurvivalBackground } = require("src/survival/survival-bg-catalog.js");
 const { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } = require("src/styles/ui-material.js");
 const { scheduleFontGuard } = require("src/visual/igs-ui/font-guard.js");
-const { getOutcomeIllustrationSpec, getWelcomeHeroUrl, shelterCrestImg } = require("src/visual/survival/camp-panel-icons.js");
+const { getOutcomeIllustrationSpec, getPbrPedestalUrl, getUiOilBrushLightUrl, getUiOilCanvasDarkUrl, getUiOilSurfaceCardUrl, getWelcomeHeroUrl, shelterCrestImg } = require("src/visual/survival/camp-panel-icons.js");
 const IGS_HUD_STYLE_ID = 'igs-survival-igs-hud-style';
 const IGS_HUD_ROOT_ID = 'igs-survival-igs-hud';
 const IGS_TOOLBAR_SLOT_ID = 'igs-survival-toolbar-slot';
 const IGS_EVENT_DOCK_SLOT_ID = 'igs-survival-event-dock-slot';
 
+const HUD_OIL_DARK = getUiOilCanvasDarkUrl();
+const HUD_OIL_CARD = getUiOilSurfaceCardUrl();
+const HUD_OIL_LIGHT = getUiOilBrushLightUrl();
+const HUD_PEDESTAL_BG = getPbrPedestalUrl();
 const HUD_HERO_BG = getWelcomeHeroUrl();
 
 const HUD_CSS = `
@@ -149105,205 +149164,634 @@ const HUD_CSS = `
 }
 #${IGS_HUD_ROOT_ID}[data-visible="1"] { display: block; }
 #${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}, #${IGS_HUD_ROOT_ID} *, #${IGS_EVENT_DOCK_SLOT_ID} * { box-sizing: border-box; }
-/* 原生读屏：只替换生存版默认锈铁皮肤，用户另选的皮肤仍由 IGS 管理。 */
-html.igs-survival-active #igs-overlay #igs-dialog[data-igs-dialog-skin="wasteland-rust"] {
-  --gutter: clamp(20px, 7.5%, 144px);
-  left: 0; right: 0; bottom: 0; width: auto; transform: none;
-  min-height: min(210px, 65%); max-height: min(300px, 85%); height: min(244px, 70%);
-  padding: 30px var(--gutter) 24px; border: 0; border-radius: 0; box-shadow: none;
-  background: linear-gradient(to top, rgba(6,9,13,0.94), rgba(6,9,13,0.72) 62%, transparent);
-  backdrop-filter: none; -webkit-backdrop-filter: none;
-}
-html.igs-survival-active #igs-overlay #igs-dialog[data-igs-dialog-skin="wasteland-rust"][data-igs-auto-h] { height: auto; }
-html.igs-survival-active #igs-overlay #igs-dialog[data-igs-dialog-skin="wasteland-rust"]::before,
-html.igs-survival-active #igs-overlay #igs-dialog[data-igs-dialog-skin="wasteland-rust"]::after,
-html.igs-survival-active #igs-overlay[data-igs-dialog-skin="wasteland-rust"] .igs-option-bubble::before,
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-avatar-frame::after { content: none; }
-html.igs-survival-active #igs-overlay #igs-dialog[data-igs-dialog-skin="wasteland-rust"] #igs-speaker {
-  position: static; width: max-content; max-width: 100%; height: auto; line-height: 1.1;
-  font-family: ${IGS_UI_FONT_SERIF} !important; font-size: clamp(24px, 2.5vw, 38px); font-weight: 500;
-  letter-spacing: .26em; color: #f0ebe1 !important; text-shadow: 0 3px 22px rgba(0,0,0,.9);
-  padding: 0 0 13px; margin: 0 0 14px; min-width: min(148px, 100%);
-  background: linear-gradient(90deg, rgba(224,168,96,.72), rgba(236,230,218,.22) 64%, transparent) left bottom / 148px 1px no-repeat;
-}
-html.igs-survival-active #igs-overlay #igs-dialog[data-igs-dialog-skin="wasteland-rust"] #igs-text {
-  line-height: 1.75 !important; color: #e2e5e7 !important; letter-spacing: .04em;
-  text-shadow: 0 2px 14px rgba(4,7,11,.94), 0 1px 3px rgba(0,0,0,.88) !important;
-}
-html.igs-survival-active #igs-overlay #igs-input {
-  background: linear-gradient(90deg, rgba(184,210,232,.3), transparent) left bottom / 100% 1px no-repeat;
-  color: #e2e5e7; border-radius: 0;
-}
-html.igs-survival-active #igs-overlay #igs-send-btn { background: none; color: #e2dcd0; letter-spacing: .16em; }
-html.igs-survival-active #igs-overlay #igs-send-btn:hover { color: #fff; }
-
-/* 工具栏保留 IGS 的显隐、分组、固定及快捷键，使用按钮自身的动态提示作标签。 */
-html.igs-survival-active #igs-overlay.igs-toolbar-top #igs-toolbar-layer { top: 3.8%; right: 3.75%; max-width: 92%; }
-html.igs-survival-active #igs-overlay #igs-ctrl-bar,
-html.igs-survival-active #igs-overlay #igs-dialog-bar { background: none; border: 0; box-shadow: none; }
-html.igs-survival-active #igs-overlay #igs-ctrl-bar::before,
-html.igs-survival-active #igs-overlay #igs-ctrl-bar .igs-icon-btn[aria-pressed="true"]::before { content: none; }
-html.igs-survival-active #igs-overlay #igs-ctrl-bar :is(#igs-bar-btns, #igs-bar-pinned),
-html.igs-survival-active #igs-overlay #igs-dialog-bar {
-  min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; justify-content: safe flex-end;
-}
-html.igs-survival-active #igs-overlay #igs-ctrl-bar #igs-bar-pinned { flex-shrink: 1; }
-html.igs-survival-active #igs-overlay :is(#igs-ctrl-bar, #igs-dialog-bar) .igs-icon-btn,
-#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn {
-  appearance: none; cursor: pointer; border: 0; box-shadow: none; background: none;
-  color: rgba(232,226,214,.68); font: 400 13px/1.4 ${IGS_UI_FONT_SANS}; letter-spacing: .14em;
-  width: auto; min-width: 0; height: 30px; padding: 0 clamp(5px, .75vw, 14px);
-  text-shadow: 0 2px 12px rgba(0,0,0,.9); white-space: nowrap; transition: color .18s;
-}
-html.igs-survival-active #igs-overlay :is(#igs-ctrl-bar, #igs-dialog-bar) .igs-icon-btn:enabled { opacity: 1; }
-html.igs-survival-active #igs-overlay :is(#igs-ctrl-bar, #igs-dialog-bar) .igs-icon-btn svg,
-html.igs-survival-active #igs-overlay #igs-status-hud button svg,
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-location-icon { display: none; }
-html.igs-survival-active #igs-overlay :is(#igs-ctrl-bar, #igs-dialog-bar) .igs-icon-btn::after {
-  content: attr(title); position: static; height: auto; transform: none;
-  max-width: 6em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-html.igs-survival-active #igs-overlay #igs-ctrl-bar [data-act="toggle-bar"]::after { content: '菜单'; }
-html.igs-survival-active #igs-overlay :is(#igs-ctrl-bar, #igs-dialog-bar) [data-act="first-turn"]::after { content: '目录'; }
-html.igs-survival-active #igs-overlay #igs-dialog-bar [data-act="skip-end"]::after { content: '跳至末句'; }
-html.igs-survival-active #igs-overlay :is(#igs-ctrl-bar, #igs-dialog-bar) .igs-icon-btn:is(:hover,:focus-visible,[aria-pressed="true"]),
-#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn:is(:hover,:focus-visible) { background: none; color: #fff; }
-#${IGS_TOOLBAR_SLOT_ID} { display: inline-flex; flex: none; align-items: center; pointer-events: auto; }
-#${IGS_TOOLBAR_SLOT_ID}[hidden] { display: none; }
-
-/* 原生状态栏，保留位置、折叠、资料菜单和指标数据。 */
-html.igs-survival-active #igs-overlay #igs-status-hud:not([hidden]) {
-  width: min(370px, 92%); min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none;
-  background: radial-gradient(ellipse at 35% 40%, rgba(6,9,13,.62), transparent 75%);
-  color: #e2dcd0; text-shadow: 0 2px 12px #04070a; gap: 6px 14px;
-}
-html.igs-survival-active #igs-overlay #igs-status-hud.igs-hud-collapsed:not([hidden]) { width: 42px; }
-html.igs-survival-active #igs-overlay #igs-status-hud.igs-hud-collapsed .igs-hud-toggle::after { content: '状态'; white-space: nowrap; }
-html.igs-survival-active #igs-overlay #igs-status-hud:not(.igs-hud-collapsed) .igs-hud-identity { display: contents; }
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-avatar-frame { grid-column: 1; grid-row: 1/3; position: relative; }
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-avatar { border-radius: 50% !important; filter: saturate(.76); }
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-entry-anchor {
-  position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; grid-column: 2/-1; min-width: 0;
-}
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-location-label {
-  font: 500 calc(17px * var(--igs-hud-scale,1))/1.4 ${IGS_UI_FONT_SERIF}; letter-spacing: .16em;
-  color: #f0ebe1; text-shadow: 0 2px 12px #04070a;
-}
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-emotion {
-  padding: 0; border: 0; background: none; color: #9ec2d8; text-shadow: inherit;
-}
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-entry-menu:not([hidden]) {
-  display: flex; flex-wrap: wrap; gap: 8px; position: absolute; top: 100%; right: 0; padding: 6px;
-  background: rgba(9,13,18,.94); pointer-events: auto;
-}
-html.igs-survival-active #igs-overlay #igs-status-hud :is(.igs-hud-entry-item, .igs-hud-entry-arrow) {
-  color: #acbcc9; font-size: 12px; cursor: pointer; pointer-events: auto; padding: 4px; white-space: nowrap;
-  box-shadow: none; background: none; border: 0;
-}
-html.igs-survival-active #igs-overlay #igs-status-hud.igs-hud-suppressed :is(.igs-hud-entry-anchor, .igs-hud-toggle) { visibility: hidden; }
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-entry-arrow::after { content: '资料'; }
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-entry-item::after { content: attr(aria-label); }
-html.igs-survival-active #igs-overlay #igs-status-hud:not(.igs-hud-collapsed) .igs-hud-metrics:not(:empty) {
-  display: flex; flex-direction: row; flex-wrap: wrap; grid-column: 2/-1; gap: 10px; align-items: end;
-}
-html.igs-survival-active #igs-overlay #igs-status-hud.igs-hud-no-avatar :is(.igs-hud-entry-anchor, .igs-hud-metrics) { grid-column: 1/-1; }
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-metric {
-  display: grid; grid-template-columns: auto auto; flex: 1 1 72px; gap: 3px; align-items: baseline;
-}
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-metric-label { color: #a2adb8; }
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-metric-value {
-  min-width: 0; color: #e2dcd0; font-size: calc(12px * var(--igs-hud-scale,1)); font-weight: 500; text-align: right;
-}
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-track {
-  grid-column: 1/-1; grid-row: 2; height: 2px; border: 0; background: rgba(236,230,218,.12);
-}
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-fill { background: #84adc5 !important; }
-html.igs-survival-active #igs-overlay #igs-status-hud .igs-hud-metric:first-child .igs-hud-fill { background: #e2dcd0 !important; }
-
-/* 末页选项不截获横带以外的翻页手势，始终为原生输入区保留空间。 */
+#${IGS_HUD_ROOT_ID} :is(button, input, select, textarea), #${IGS_EVENT_DOCK_SLOT_ID} :is(button, input, select, textarea), #${IGS_TOOLBAR_SLOT_ID} button { border: 0; outline: none; }
+#${IGS_HUD_ROOT_ID} :is(button, input, select, textarea):focus-visible, #${IGS_EVENT_DOCK_SLOT_ID} :is(button, input, select, textarea):focus-visible, #${IGS_TOOLBAR_SLOT_ID} button:focus-visible { outline: none; box-shadow: 0 0 12px rgba(206, 224, 248, 0.72); }
 #${IGS_EVENT_DOCK_SLOT_ID} {
-  position: absolute; z-index: 60; left: 50%; transform: translateX(-50%);
-  --dock-bottom: calc(var(--igs-dialog-h, 188px) + 44px);
-  bottom: var(--dock-bottom); max-height: max(86px, calc(100% - var(--dock-bottom) - 98px));
-  width: min(696px, calc(100% - 24px)); overflow-y: auto; scrollbar-width: thin;
-  font-family: ${IGS_UI_FONT_SANS}; color: #e2dcd0; text-shadow: 0 2px 12px #04070a; user-select: none;
+  position: absolute;
+  left: 50%;
+  bottom: calc(24px + var(--igs-dialog-h, 188px) + 18px);
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 32px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100% - 24px - var(--igs-dialog-h, 188px) - 72px);
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  z-index: 60;
+  pointer-events: auto;
+  display: block;
+  font-family: ${IGS_UI_FONT_SANS};
+  color: #efe7d8;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  user-select: none;
+  -webkit-user-select: none;
 }
-#${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"] { pointer-events: none; }
-#${IGS_EVENT_DOCK_SLOT_ID} :is(button,input) { pointer-events: auto; }
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-choices { display: grid; gap: 14px; }
-@media (min-width: 1120px) and (min-height: 660px) {
-  #${IGS_EVENT_DOCK_SLOT_ID}:has([data-sh-galgame="1"]) { left: 36.4%; bottom: calc(var(--dock-bottom) + 8vh); max-height: calc(92% - var(--dock-bottom) - 110px); }
-  #${IGS_EVENT_DOCK_SLOT_ID} [data-sh-galgame="1"] .igs-sh-choice-btn { text-align: left; }
-  html.igs-survival-active #igs-overlay.igs-toolbar-top #igs-toolbar-layer { max-width: 29%; }
-  html.igs-survival-active #igs-overlay #igs-status-hud:not([data-igs-hud-pos]) { top: 4%; left: 3.3%; }
+#${IGS_EVENT_DOCK_SLOT_ID}::-webkit-scrollbar { display: none; }
+#igs-overlay.igs-floating #${IGS_EVENT_DOCK_SLOT_ID}:not(:has(.igs-sh-cinema)) {
+  bottom: calc(14px + var(--igs-dialog-h, 168px) + 14px);
+  max-height: calc(100% - 14px - var(--igs-dialog-h, 168px) - 56px);
 }
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-hint { color: #b0c1cf; font-size: 12px; }
-#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-event-skip-cue] { display: flex; justify-content: center; align-items: center; gap: 16px; }
-:is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) .igs-sh-btn {
-  color: #bfccd6; font: 400 13px/1.5 ${IGS_UI_FONT_SANS}; letter-spacing: .12em; padding: 6px 12px;
-  cursor: pointer; border: 0; box-shadow: none; background: none; white-space: nowrap;
+#${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"] {
+  left: 50%;
+  right: auto;
+  top: auto;
+  bottom: calc(24px + var(--igs-dialog-h, 188px) + 20px);
+  transform: translateX(-50%);
+  width: min(548px, calc(100% - 36px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100% - 24px - var(--igs-dialog-h, 188px) - 72px);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  pointer-events: none;
+  padding: 0;
+  overflow-y: auto;
 }
-:is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) .igs-sh-btn:hover { color: #fff; }
-
-/* VN 与重大决断共用同一套两端羽化的雾面、上下发丝及聚焦态。 */
-html.igs-survival-active #igs-overlay[data-igs-dialog-skin="wasteland-rust"] .igs-option-bubble,
-#${IGS_EVENT_DOCK_SLOT_ID} :is(.igs-sh-galgame-bar, .igs-sh-choice-btn),
-:is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) .igs-sh-decisions .igs-sh-btn {
-  --mist: linear-gradient(90deg, transparent, rgba(12,16,22,.56) 16%, rgba(12,16,22,.62) 82%, transparent);
-  --hair: linear-gradient(90deg, transparent, rgba(236,230,218,.18) 26% 74%, transparent);
-  border: 0; border-radius: 0; box-shadow: none; cursor: pointer; min-height: 54px;
-  background: var(--hair) center top / 96% 1px no-repeat, var(--hair) center bottom / 96% 1px no-repeat, var(--mist);
-  mask-image: linear-gradient(90deg, transparent, black 12% 88%, transparent);
-  backdrop-filter: none; -webkit-backdrop-filter: none; padding: 12px 11%;
-  color: rgba(232,226,214,.7); text-align: center; white-space: normal; letter-spacing: .08em;
-  font: 400 15px/1.5 ${IGS_UI_FONT_SANS}; text-shadow: 0 2px 12px rgba(0,0,0,.9);
+#igs-overlay.igs-floating #${IGS_EVENT_DOCK_SLOT_ID}:not(:has(.igs-sh-cinema))[data-layout="galgame"] {
+  bottom: calc(14px + var(--igs-dialog-h, 168px) + 14px);
+  max-height: calc(100% - 14px - var(--igs-dialog-h, 168px) - 56px);
 }
-html.igs-survival-active #igs-overlay[data-igs-dialog-skin="wasteland-rust"] .igs-option-bubble:is(:hover,:focus-visible),
-#${IGS_EVENT_DOCK_SLOT_ID} :is(.igs-sh-galgame-bar, .igs-sh-choice-btn):enabled:is([data-primary="1"],[data-adv="1"],:hover,:focus-visible),
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-choices:not(:has([data-adv="1"]:enabled)) .igs-sh-choice-btn:first-child:enabled,
-:is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) .igs-sh-decisions .igs-sh-btn:is([data-primary="1"],:hover,:focus-visible) {
-  --mist: linear-gradient(90deg, transparent, rgba(32,41,52,.78) 15%, rgba(26,34,44,.76) 84%, transparent);
-  --hair: linear-gradient(90deg, transparent, rgba(236,230,218,.26) 18%, rgba(224,168,96,.72) 50%, rgba(236,230,218,.22) 82%, transparent);
-  color: #f0ebe1; font-family: ${IGS_UI_FONT_SERIF}; font-weight: 500;
+#${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"] input,
+#${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"] textarea {
+  user-select: text;
+  -webkit-user-select: text;
 }
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-btn:disabled { opacity: .48; cursor: not-allowed; }
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-label { font-size: 17px; letter-spacing: .1em; }
-#${IGS_EVENT_DOCK_SLOT_ID} :is(.igs-sh-choice-desc, .igs-sh-choice-adv-tag, .igs-sh-choice-cost-tag) {
-  color: #9aabba; font: 12.5px/1.55 ${IGS_UI_FONT_SANS}; letter-spacing: .04em;
+#${IGS_HUD_ROOT_ID} :where(.igs-sh-banner, .igs-sh-prologue-wait) .igs-sh-btn {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid rgba(236, 240, 246, 0.14);
+  border-radius: 6px;
+  background: rgba(12, 17, 24, 0.88);
+  color: #e1e8f1;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  white-space: nowrap;
 }
-#${IGS_EVENT_DOCK_SLOT_ID} :is(.igs-sh-choice-adv-tag, .igs-sh-choice-cost-tag) { margin-left: 12px; color: #b1cee0; }
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-choice-cost-tag[data-lack="1"] { color: #dc9385; }
-
-/* 序章与任务是一条字幕，正文不另起面板。 */
-#${IGS_HUD_ROOT_ID} .igs-sh-caption, #${IGS_HUD_ROOT_ID} .igs-sh-banner {
-  display: flex; align-items: center; justify-content: center; gap: 14px;
-  position: absolute; left: 50%; transform: translateX(-50%); top: 4.7%; width: max-content; max-width: 42%;
-  font-size: 12.5px; letter-spacing: .1em; text-shadow: 0 2px 14px #000, 0 1px 4px #000;
-  color: rgba(232,226,214,.82); background: radial-gradient(ellipse, rgba(6,9,13,.52), transparent 72%);
+#${IGS_HUD_ROOT_ID} :where(.igs-sh-banner, .igs-sh-prologue-wait) .igs-sh-btn:hover { background: rgba(225, 232, 241, 0.14); }
+#${IGS_HUD_ROOT_ID} :where(.igs-sh-banner, .igs-sh-prologue-wait) .igs-sh-btn[data-primary="1"] {
+  background: #e1e8f1;
+  color: #0d131a;
+  font-weight: 700;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-caption[hidden] { display: none; }
-#${IGS_HUD_ROOT_ID} .igs-sh-caption::before, #${IGS_HUD_ROOT_ID} .igs-sh-caption::after {
-  content: ''; width: 54px; height: 1px; background: linear-gradient(90deg, transparent, rgba(236,230,218,.28));
+#${IGS_HUD_ROOT_ID} :where(.igs-sh-banner, .igs-sh-prologue-wait) .igs-sh-btn[data-warn="1"] {
+  background: rgba(96, 28, 22, 0.88);
+  color: #d5dce5;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-caption::after { transform: rotate(180deg); }
-#${IGS_HUD_ROOT_ID} .igs-sh-caption span { white-space: nowrap; }
-#${IGS_HUD_ROOT_ID} .igs-sh-quest { min-width: 0; text-overflow: ellipsis; overflow: hidden; }
-#${IGS_HUD_ROOT_ID} .igs-sh-quest b { color: #9ec2d8; margin-right: 10px; font-weight: 400; }
-#${IGS_HUD_ROOT_ID} :is(.igs-sh-prologue-hunger, .igs-sh-banner-actions) { display: flex; gap: 10px; align-items: center; }
-#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger { pointer-events: auto; font-size: 12px; }
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid rgba(226, 206, 176, 0.22);
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(32, 29, 25, 0.56) 0%, rgba(20, 18, 16, 0.64) 100%);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: #efe7d8;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.78);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, rgba(48, 42, 35, 0.68) 0%, rgba(30, 26, 22, 0.74) 100%);
+  border-color: rgba(232, 188, 126, 0.46);
+  color: #fff6e4;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn[data-primary="1"] {
+  border: 1px solid rgba(232, 180, 112, 0.54);
+  background: linear-gradient(180deg, rgba(214, 146, 70, 0.32) 0%, rgba(154, 92, 38, 0.44) 100%);
+  color: #fff3dd;
+  font-weight: 700;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn[data-primary="1"]:hover:not(:disabled) {
+  border-color: rgba(244, 198, 130, 0.78);
+  background: linear-gradient(180deg, rgba(226, 158, 80, 0.44) 0%, rgba(172, 106, 46, 0.56) 100%);
+  color: #ffffff;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn[data-warn="1"] {
+  border: 1px solid rgba(224, 102, 88, 0.46);
+  background: linear-gradient(180deg, rgba(164, 50, 40, 0.44) 0%, rgba(108, 28, 24, 0.56) 100%);
+  color: #ffe6e2;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn[data-warn="1"]:hover:not(:disabled) {
+  border-color: rgba(238, 124, 110, 0.72);
+  background: linear-gradient(180deg, rgba(188, 58, 46, 0.56) 0%, rgba(128, 34, 28, 0.66) 100%);
+  color: #ffffff;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-crest { width: 22px; height: 22px; object-fit: contain; flex-shrink: 0; }
+#${IGS_HUD_ROOT_ID} .igs-sh-banner {
+  pointer-events: auto;
+  position: absolute;
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 280px;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 14px 10px 15px;
+  border-radius: 6px;
+  background: rgba(9, 14, 20, 0.94);
+  backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.82);
+  overflow: hidden;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="generating"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, #75a3d9, #e1e8f1, transparent);
+  animation: igsShScan 1.6s ease-in-out infinite;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="error"] {
+  background: rgba(34, 14, 12, 0.96);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-activity-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-family: ${IGS_UI_FONT_SERIF};
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  color: #eef3fa;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-activity-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  background: #75a3d9;
+  box-shadow: 0 0 10px rgba(117, 163, 217, 0.85);
+  animation: igsShPulse 1.2s ease-in-out infinite;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="error"] .igs-sh-activity-dot {
+  background: #d86657;
+  box-shadow: 0 0 8px rgba(216, 102, 87, 0.8);
+  animation: none;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+@keyframes igsShPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
+@keyframes igsShScan { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
+#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-event-skip-cue] {
+  pointer-events: auto;
+  position: relative;
+  width: 100%;
+  padding: 13px 16px;
+  border-radius: 7px;
+  border: 1px solid rgba(226, 206, 176, 0.18);
+  background: linear-gradient(180deg, rgba(26, 23, 20, 0.56) 0%, rgba(16, 15, 14, 0.64) 100%);
+  -webkit-backdrop-filter: blur(12px) saturate(112%);
+  backdrop-filter: blur(12px) saturate(112%);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+/* 废土半透明磨砂居中 Galgame 选项浮层（对齐原生 IGS 半透明美学，避免全屏遮挡立绘） */
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-dock[data-sh-galgame="1"] {
+  pointer-events: none;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-choices {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  pointer-events: none;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar {
+  pointer-events: auto;
+  position: relative;
+  width: 100%;
+  min-height: 50px;
+  padding: 11px 20px;
+  border: 1px solid rgba(236, 240, 246, 0.14);
+  border-radius: 3px;
+  outline: none;
+  background: rgba(14, 19, 27, 0.58);
+  -webkit-backdrop-filter: blur(11px) saturate(112%);
+  backdrop-filter: blur(11px) saturate(112%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30);
+  color: #efe7d8;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease, color 0.16s ease;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar:hover:not(:disabled) {
+  background: rgba(44, 52, 64, 0.66);
+  border-color: rgba(236, 240, 246, 0.32);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  color: #fff6e4;
+  transform: translateY(-1px);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar:active:not(:disabled) {
+  transform: translateY(0) scale(0.99);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar[data-primary="1"],
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar[data-adv="1"] {
+  background: rgba(68, 50, 31, 0.66);
+  border-color: rgba(228, 184, 122, 0.55);
+  color: #fff4df;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar[data-primary="1"]:hover:not(:disabled),
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar[data-adv="1"]:hover:not(:disabled) {
+  background: rgba(92, 68, 40, 0.72);
+  border-color: rgba(242, 194, 126, 0.74);
+  color: #ffffff;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar[data-primary="1"] .igs-sh-choice-label {
+  color: #ffe9be;
+  font-weight: 600;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar[data-primary="1"] .igs-sh-choice-desc {
+  color: rgba(242, 232, 214, 0.86);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+  transform: none;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar .igs-sh-choice-label {
+  font-family: ${IGS_UI_FONT_SERIF};
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: 0.10em;
+  color: #f2eadb;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.86);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar .igs-sh-choice-desc {
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.48;
+  color: rgba(226, 218, 202, 0.80);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.82);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-choice-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f2eadb;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-choice-adv-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(222, 166, 86, 0.22);
+  border: 1px solid rgba(234, 186, 112, 0.36);
+  color: #f6d89e;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-choice-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(222, 214, 198, 0.78);
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-choice-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  transform: none;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-choice-cost-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(226, 212, 190, 0.12);
+  border: 1px solid rgba(226, 206, 176, 0.20);
+  color: #e4d9c6;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-choice-cost-tag[data-lack="1"] {
+  background: rgba(168, 46, 38, 0.38);
+  border-color: rgba(228, 102, 92, 0.44);
+  color: #ffd0ca;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[hidden] { display: none; }
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger {
+  pointer-events: none;
+  position: absolute;
+  top: 176px;
+  left: 14px;
+  width: min(304px, calc(100vw - 28px));
+  min-width: 220px;
+  padding: 7px 11px;
+  border-radius: 3px;
+  border: 1px solid rgba(236, 240, 246, 0.14);
+  background: rgba(20, 17, 15, 0.84);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="warn"] {
+  border-color: rgba(214, 138, 66, 0.46);
+  background: rgba(28, 21, 14, 0.88);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] {
+  border-color: rgba(216, 90, 79, 0.58);
+  background: rgba(40, 15, 14, 0.92);
+  box-shadow: 0 12px 32px rgba(145, 32, 24, 0.42);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #ede6da;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-badge {
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(200, 99, 54, 0.22);
+  color: #e6c2aa;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="warn"] .igs-sh-ph-badge {
+  background: rgba(226, 164, 75, 0.24);
+  color: #f7d294;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] .igs-sh-ph-badge {
+  background: rgba(224, 90, 79, 0.28);
+  color: #ffcac4;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-meter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #b5c0d2;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-pct {
+  font-family: "IGS Oswald", ${IGS_UI_FONT_SANS};
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-track {
+  flex: 1 1 auto;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(225, 232, 241, 0.14);
+  overflow: hidden;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-ph-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #6fa3d6, #a8ccef);
+  transition: width 0.25s ease;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="warn"] .igs-sh-ph-fill {
+  background: linear-gradient(90deg, #c97f2d, #f0be67);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] .igs-sh-ph-fill {
+  background: linear-gradient(90deg, #c63b30, #ff7a6b);
+}
 #${IGS_HUD_ROOT_ID} .igs-sh-ph-warn {
-  position: absolute; top: 100%; left: 0; width: 100%; text-align: center; padding: 8px;
-  background: radial-gradient(ellipse, rgba(6,9,13,.88), transparent); visibility: hidden;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #c2ccd9;
 }
-#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger:is(:hover,:focus) .igs-sh-ph-warn { visibility: visible; }
-#${IGS_HUD_ROOT_ID} [data-tone="warn"] { color: #e2b47e; }
-#${IGS_HUD_ROOT_ID} [data-tone="critical"], #${IGS_HUD_ROOT_ID} [data-tone="bad"],
-#${IGS_HUD_ROOT_ID} .igs-sh-banner[data-turn-pending="error"] { color: #df988b; }
-#${IGS_HUD_ROOT_ID} .igs-sh-banner { top: 12%; pointer-events: auto; }
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-hunger[data-tone="critical"] .igs-sh-ph-warn {
+  color: #ffd3ce;
+  font-weight: 600;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-prologue-wait {
+  pointer-events: auto;
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #070b10;
+  overflow: hidden;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.42;
+  filter: contrast(1.06) saturate(0.85);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-card {
+  position: relative;
+  z-index: 2;
+  width: min(760px, 100%);
+  display: grid;
+  grid-template-columns: minmax(210px, 250px) minmax(0, 1fr);
+  gap: 24px;
+  align-items: center;
+  padding: 22px 26px;
+  border-radius: 6px;
+  background: rgba(9, 14, 20, 0.92);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.9);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait {
+  aspect-ratio: 3 / 4;
+  border-radius: 6px;
+  background:
+    radial-gradient(ellipse 65% 32% at 50% 88%, rgba(117, 163, 217, 0.24), transparent 72%),
+    url("${HUD_PEDESTAL_BG}") center bottom / cover no-repeat;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait img { width: 96%; height: 92%; margin-bottom: 8px; object-fit: contain; object-position: center bottom; filter: drop-shadow(0 12px 20px rgba(0,0,0,0.82)); }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-info { display: flex; flex-direction: column; gap: 13px; min-width: 0; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: #89b5e6; letter-spacing: 0.14em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-title { margin: 0; font-family: ${IGS_UI_FONT_SERIF}; font-size: 25px; font-weight: 400; color: #eef3fa; letter-spacing: 0.1em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-meta { font-size: 13px; color: #8c95a3; line-height: 1.65; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-track { position: relative; height: 3px; background: rgba(225, 232, 241, 0.14); overflow: hidden; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-bar { position: absolute; inset: 0 auto 0 0; width: 42%; background: linear-gradient(90deg, transparent, #e1e8f1, #75a3d9, transparent); animation: igsShPrologueSlide 1.5s ease-in-out infinite; }
+@keyframes igsShPrologueSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-status { font-size: 12.5px; color: #b5c0d2; letter-spacing: 0.06em; }
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-error { padding: 10px 12px;  background: rgba(76, 22, 18, 0.55); color: #d5dce5; font-size: 12.5px; line-height: 1.5; }
+#${IGS_TOOLBAR_SLOT_ID} { display: inline-flex; align-items: center; gap: 2px; margin-right: 2px; pointer-events: auto; }
+#${IGS_TOOLBAR_SLOT_ID}[hidden] { display: none !important; }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  margin: 0;
+  border: 1px solid rgba(236, 240, 246, 0.14);
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  opacity: 0.5;
+  font-family: ${IGS_UI_FONT_SANS};
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn svg { width: 13px; height: 13px; flex: none; }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn:hover,
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn:focus-visible { opacity: 0.95; background: rgba(255, 255, 255, 0.1); }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-primary="1"] { opacity: 0.85; font-weight: 600; background: rgba(255, 255, 255, 0.08); }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-primary="1"]:hover,
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-primary="1"]:focus-visible { opacity: 1; background: rgba(255, 255, 255, 0.16); }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-warn="1"] { opacity: 0.9; font-weight: 600; color: #f6c8c3; background: rgba(180, 56, 44, 0.28); }
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-warn="1"]:hover,
+#${IGS_TOOLBAR_SLOT_ID} .igs-st-btn[data-warn="1"]:focus-visible { opacity: 1; background: rgba(180, 56, 44, 0.44); }
+@media (max-width: 720px) {
+  #${IGS_HUD_ROOT_ID} .igs-sh-pw-card { grid-template-columns: 1fr; padding: 16px; }
+  #${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait { max-width: 220px; margin: 0 auto; }
+}
+@media (max-width: 640px) {
+  #${IGS_EVENT_DOCK_SLOT_ID},
+  #${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"] {
+    width: calc(100% - 24px);
+    bottom: calc(18px + var(--igs-dialog-h, 168px) + 12px);
+    max-height: calc(100% - 18px - var(--igs-dialog-h, 168px) - 56px);
+  }
+  #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-dock[data-sh-galgame="1"],
+  #${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-choices {
+    gap: 7px;
+  }
+  #${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar {
+    min-height: 46px;
+    padding: 9px 14px;
+  }
+  #${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar .igs-sh-choice-label {
+    font-size: 14.5px;
+    letter-spacing: 0.08em;
+  }
+  #${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar .igs-sh-choice-desc {
+    font-size: 11.5px;
+  }
+}
+
+/* V4 冷灰厚涂油画质感层（仅用于全屏模态弹窗/横幅，不覆盖 #${IGS_EVENT_DOCK_SLOT_ID} 的半透明磨砂选项浮层） */
+#${IGS_HUD_ROOT_ID} .igs-sh-banner,
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-card {
+  border-radius: 4px;
+  background:
+    linear-gradient(170deg, rgba(13, 18, 26, 0.54) 0%, rgba(7, 10, 16, 0.70) 100%),
+    url("${HUD_OIL_DARK}") center / cover no-repeat;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.84);
+  text-shadow: 0 1px 2px rgba(4, 7, 12, 0.82);
+}
+#${IGS_HUD_ROOT_ID} :where(.igs-sh-banner, .igs-sh-prologue-wait) .igs-sh-btn {
+  border-radius: 3px;
+  background:
+    linear-gradient(164deg, rgba(24, 33, 46, 0.52) 0%, rgba(11, 16, 25, 0.68) 100%),
+    url("${HUD_OIL_CARD}") center / cover no-repeat;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+}
+#${IGS_HUD_ROOT_ID} :where(.igs-sh-banner, .igs-sh-prologue-wait) .igs-sh-btn[data-primary="1"] {
+  background:
+    linear-gradient(168deg, rgba(240, 245, 252, 0.36) 0%, rgba(190, 204, 224, 0.48) 100%),
+    url("${HUD_OIL_LIGHT}") center / cover no-repeat;
+  color: #0d131d;
+  text-shadow: none;
+}
+#${IGS_HUD_ROOT_ID} :where(.igs-sh-banner, .igs-sh-prologue-wait) .igs-sh-btn[data-warn="1"] {
+  background:
+    linear-gradient(165deg, rgba(132, 34, 46, 0.62) 0%, rgba(68, 16, 24, 0.74) 100%),
+    url("${HUD_OIL_CARD}") center / cover no-repeat;
+  color: #f6e4e7;
+}
+#${IGS_HUD_ROOT_ID} {
+  --igs-portrait-grade: saturate(0.70) contrast(1.06) brightness(0.91) hue-rotate(-5deg);
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait img {
+  filter: var(--igs-portrait-grade) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.82));
+}
+
+/* 生存版补齐 IGS 原生 #igs-status-hud 网格排版、P0-6 冷暗石板毛玻璃底衬与透明资料箭头样式 */
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed){padding:calc(7px * var(--igs-hud-scale,1)) calc(11px * var(--igs-hud-scale,1));border-radius:8px;background:rgba(14, 18, 24, 0.72);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255, 255, 255, 0.12);box-shadow:0 8px 24px rgba(0, 0, 0, 0.38);color:#eef3f9;text-shadow:0 1px 2px rgba(0, 0, 0, 0.75);}
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed) .igs-hud-emotion,
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed) .igs-hud-location-label,
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed) .igs-hud-metric-label,
+#igs-status-hud:not([hidden]):not(.igs-hud-collapsed) .igs-hud-metric-value{color:#eef3f9;text-shadow:0 1px 2px rgba(0, 0, 0, 0.75);}
+#igs-status-hud.igs-hud-collapsed:not([hidden]) .igs-hud-toggle{background:rgba(14, 18, 24, 0.72);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255, 255, 255, 0.12);color:#eef3f9;text-shadow:0 1px 2px rgba(0, 0, 0, 0.75);}
+#igs-status-hud .igs-hud-toggle{z-index:0;}
+#igs-status-hud .igs-hud-identity{display:contents;}
+#igs-status-hud .igs-hud-avatar-frame{position:relative;grid-column:1;grid-row:1;align-self:center;width:calc(46px * var(--igs-hud-scale,1));height:calc(46px * var(--igs-hud-scale,1));}
+#igs-status-hud .igs-hud-entry-anchor{position:relative;top:1.2px;z-index:1;grid-column:2;grid-row:1;align-self:center;justify-self:start;display:flex;align-items:center;gap:calc(4px * var(--igs-hud-scale,1));max-width:100%;min-width:0;pointer-events:none;}
+#igs-status-hud.igs-hud-no-avatar .igs-hud-entry-anchor{grid-column:1 / 3;}
+#igs-status-hud .igs-hud-emotion{flex:none;font-family:${IGS_UI_FONT_SANS};font-size:calc(11.5px * var(--igs-hud-scale,1));font-weight:500;letter-spacing:0.06em;color:#f6f9fc;text-shadow:0 1px 2px rgba(0,0,0,0.85);}
+#igs-status-hud .igs-hud-metric-label{font-size:calc(12px * var(--igs-hud-scale,1));font-weight:500;}
+#igs-status-hud .igs-hud-metrics{grid-column:1 / 3;grid-row:2;display:grid;grid-template-columns:max-content minmax(0,1fr) auto;align-items:center;justify-content:normal;align-self:auto;gap:calc(4px * var(--igs-hud-scale,1)) calc(6px * var(--igs-hud-scale,1));margin-top:calc(7px * var(--igs-hud-scale,1));}
+#igs-status-hud .igs-hud-hero + .igs-hud-metrics{grid-row:3;}
+#igs-status-hud .igs-hud-metric{display:contents;}
+#igs-status-hud.igs-hud-no-metrics .igs-hud-metrics{display:none;}
+#igs-status-hud .igs-hud-avatar-empty{box-sizing:border-box;padding:calc(9px * var(--igs-hud-scale,1));background:rgba(255,255,255,.16);color:rgba(255,255,255,.62);}
+#igs-status-hud .igs-hud-overflow{grid-column:3;grid-row:2;}
+#igs-status-hud .igs-hud-entry-arrow{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;min-width:28px;margin:0;padding:0;border:0 !important;border-radius:7px;appearance:none;-webkit-appearance:none;background:transparent !important;box-shadow:none !important;color:inherit;opacity:.5;text-shadow:none;cursor:pointer;pointer-events:auto;outline:none;transition:opacity .15s ease,background-color .15s ease;}
+#igs-status-hud .igs-hud-entry-arrow:hover,#igs-status-hud .igs-hud-entry-arrow:focus-visible{opacity:.95;background:transparent !important;}
+#igs-status-hud .igs-hud-entry-arrow::after{content:"";position:absolute;inset:-4px;}
+#igs-status-hud .igs-hud-entry-arrow svg{width:13px;height:13px;flex:none;transition:transform .15s ease;}
+#igs-status-hud .igs-hud-entry-arrow[aria-expanded="true"] svg{transform:rotate(-90deg);}
+#igs-status-hud .igs-hud-location-icon{display:flex;flex:0 0 auto;width:calc(14px * var(--igs-hud-scale,1));height:calc(14px * var(--igs-hud-scale,1));color:rgba(235, 241, 248, .88);pointer-events:none;}
+#igs-status-hud .igs-hud-location-icon svg{display:block;width:100%;height:100%;}
+#igs-status-hud .igs-hud-entry-menu{position:relative;z-index:3;display:flex;flex-direction:row;align-items:center;gap:0;margin-left:0;padding-left:0;pointer-events:none;}
+#igs-status-hud .igs-hud-entry-menu[hidden]{display:none;}
+#igs-status-hud .igs-hud-entry-item{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;min-width:28px;margin:0;padding:0;border:0 !important;border-radius:7px;appearance:none;-webkit-appearance:none;background:transparent !important;box-shadow:none !important;color:inherit;opacity:.5;text-shadow:none;font-size:13px;white-space:nowrap;cursor:pointer;pointer-events:auto;outline:none;transition:opacity .15s ease,background-color .15s ease;}
+#igs-status-hud .igs-hud-entry-item:hover,#igs-status-hud .igs-hud-entry-item:focus-visible{opacity:.95;background:transparent !important;}
+#igs-status-hud .igs-hud-entry-item svg{width:13px;height:13px;flex:none;}
+#igs-status-hud.igs-hud-suppressed .igs-hud-toggle,#igs-status-hud.igs-hud-suppressed .igs-hud-entry-anchor{pointer-events:none;visibility:hidden;}
 
 /* 建营、遭遇、结案与战报共用全屏暗幕。背景图固定，长文本和决策随内容滚动。 */
 #${IGS_EVENT_DOCK_SLOT_ID}:has(.igs-sh-cinema), #${IGS_HUD_ROOT_ID} .igs-sh-modal-backdrop {
   position: absolute; inset: 0; width: 100%; max-height: none; transform: none; pointer-events: auto;
+  max-width: none; display: block;
   overflow: auto; isolation: isolate; backdrop-filter: blur(14px) saturate(.24) brightness(.4);
   background: radial-gradient(ellipse 68% 60% at 50% 52%, rgba(14,20,28,.08), rgba(8,11,15,.78) 64%, rgba(7,10,14,.97)),
     linear-gradient(180deg, rgba(8,11,15,.94), rgba(9,13,18,.34) 28%, rgba(9,13,18,.18) 62%, rgba(8,11,15,.97));
@@ -149333,7 +149821,6 @@ html.igs-survival-active #igs-overlay[data-igs-dialog-skin="wasteland-rust"] .ig
 :is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) :is(.igs-sh-outcome-badge, .igs-sh-kicker) { font-size: 12.5px; letter-spacing: .38em; }
 :is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) :is(.igs-sh-event-diag, .igs-sh-outcome-text, .igs-sh-outcome-notes) { max-width: 670px; }
 #${IGS_HUD_ROOT_ID} .igs-sh-outcome-notes { font-size: 13px; color: #aabcc9; }
-#${IGS_HUD_ROOT_ID} .igs-sh-outcome-close { position: absolute; top: 12px; right: 2%; }
 :is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) :is(.igs-sh-settle-list, .igs-sh-est-terrain-line) {
   display: flex; gap: 8px 20px; flex-wrap: wrap; justify-content: center; color: #9ec2d8; font-size: 13px;
 }
@@ -149343,84 +149830,44 @@ html.igs-survival-active #igs-overlay[data-igs-dialog-skin="wasteland-rust"] .ig
   background: linear-gradient(90deg, transparent, rgba(236,230,218,.45), transparent) center bottom / 100% 1px no-repeat;
 }
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-est-name-input::placeholder { color: #b8c3cd; font: 13px ${IGS_UI_FONT_SANS}; }
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-close {
+  position: absolute; top: 12px; right: 2%;
+  color: #bfccd6; font: 400 13px/1.5 ${IGS_UI_FONT_SANS}; letter-spacing: .12em; padding: 6px 12px;
+  cursor: pointer; border: 0; box-shadow: none; background: none; white-space: nowrap;
+}
+#${IGS_HUD_ROOT_ID} .igs-sh-outcome-close:hover { color: #fff; }
 :is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) .igs-sh-cinema .igs-sh-decisions {
   display: flex; gap: 3vw; justify-content: center; width: min(1188px, 100%); margin-top: auto; padding-top: 18px;
 }
 :is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) .igs-sh-cinema .igs-sh-decisions button {
-  flex: 1; max-width: 572px; min-height: 90px; padding: 16px 5%; font-size: 19px; font-family: ${IGS_UI_FONT_SERIF};
+  --mist: linear-gradient(90deg, transparent, rgba(12,16,22,.56) 16%, rgba(12,16,22,.62) 82%, transparent);
+  --hair: linear-gradient(90deg, transparent, rgba(236,230,218,.18) 26% 74%, transparent);
+  border: 0; border-radius: 0; box-shadow: none; cursor: pointer;
+  background: var(--hair) center top / 96% 1px no-repeat, var(--hair) center bottom / 96% 1px no-repeat, var(--mist);
+  mask-image: linear-gradient(90deg, transparent, black 12% 88%, transparent);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  color: rgba(232,226,214,.7); text-align: center; white-space: normal; letter-spacing: .08em;
+  font: 400 19px/1.5 ${IGS_UI_FONT_SERIF}; text-shadow: 0 2px 12px rgba(0,0,0,.9);
+  flex: 1; max-width: 572px; min-height: 90px; padding: 16px 5%;
 }
+:is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) .igs-sh-cinema .igs-sh-decisions button:enabled:is([data-primary="1"],[data-adv="1"],:hover,:focus-visible) {
+  --mist: linear-gradient(90deg, transparent, rgba(32,41,52,.78) 15%, rgba(26,34,44,.76) 84%, transparent);
+  --hair: linear-gradient(90deg, transparent, rgba(236,230,218,.26) 18%, rgba(224,168,96,.72) 50%, rgba(236,230,218,.22) 82%, transparent);
+  color: #f0ebe1; font-weight: 500;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-cinema .igs-sh-choice-btn:disabled { opacity: .48; cursor: not-allowed; }
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-cinema .igs-sh-choice-label { font-size: inherit; letter-spacing: .1em; }
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-cinema :is(.igs-sh-choice-desc, .igs-sh-choice-adv-tag, .igs-sh-choice-cost-tag) {
+  color: #9aabba; font: 12.5px/1.55 ${IGS_UI_FONT_SANS}; letter-spacing: .04em;
+}
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-cinema :is(.igs-sh-choice-adv-tag, .igs-sh-choice-cost-tag) { margin-left: 12px; color: #b1cee0; }
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-cinema .igs-sh-choice-cost-tag[data-lack="1"] { color: #dc9385; }
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-cinema .igs-sh-choices + .igs-sh-decisions { margin-top: 0; }
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-cinema .igs-sh-choice-label { font-size: inherit; }
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-cinema .igs-sh-choice-desc { margin-top: 8px; }
 #${IGS_HUD_ROOT_ID} .igs-sh-outcome-modal { pointer-events: none; }
 #${IGS_HUD_ROOT_ID} .igs-sh-outcome-modal > :not(img) { pointer-events: auto; }
 
-#${IGS_HUD_ROOT_ID} .igs-sh-prologue-wait {
-  pointer-events: auto;
-  position: absolute;
-  inset: 0;
-  z-index: 50;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: #070b10;
-  overflow: hidden;
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-bg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0.42;
-  filter: contrast(1.06) saturate(0.85);
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-card {
-  position: relative;
-  z-index: 2;
-  width: min(760px, 100%);
-  display: grid;
-  grid-template-columns: minmax(210px, 250px) minmax(0, 1fr);
-  gap: 24px;
-  padding: 22px 26px;
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait {
-  aspect-ratio: 3 / 4;
-  mask-image: linear-gradient(black 60%, transparent);
-  overflow: hidden;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait img { width: 96%; height: 92%; margin-bottom: 8px; object-fit: contain; object-position: center bottom; filter: drop-shadow(0 12px 20px rgba(0,0,0,0.82)); }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-info { display: flex; flex-direction: column; gap: 13px; min-width: 0; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: #89b5e6; letter-spacing: 0.14em; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-title { margin: 0; font-family: ${IGS_UI_FONT_SERIF}; font-size: 25px; font-weight: 400; color: #eef3fa; letter-spacing: 0.1em; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-meta { font-size: 13px; color: #8c95a3; line-height: 1.65; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-track { position: relative; height: 3px; background: rgba(225, 232, 241, 0.14); overflow: hidden; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-bar { position: absolute; inset: 0 auto 0 0; width: 42%; background: linear-gradient(90deg, transparent, #e1e8f1, #75a3d9, transparent); animation: igsShPrologueSlide 1.5s ease-in-out infinite; }
-@keyframes igsShPrologueSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-status { font-size: 12.5px; color: #b5c0d2; letter-spacing: 0.06em; }
-#${IGS_HUD_ROOT_ID} .igs-sh-pw-error { padding: 10px 12px;  background: rgba(76, 22, 18, 0.55); color: #d5dce5; font-size: 12.5px; line-height: 1.5; }
-@media (max-width: 1100px) {
-  #${IGS_HUD_ROOT_ID} .igs-sh-caption { top: 116px; max-width: 90%; }
-  #${IGS_HUD_ROOT_ID} .igs-sh-banner { top: 144px; max-width: 92%; }
-}
 @media (max-width: 720px), (max-height: 520px) {
-  html.igs-survival-active #igs-overlay #igs-dialog[data-igs-dialog-skin="wasteland-rust"] {
-    height: min(198px, 56%); min-height: min(132px, 50%); padding: 14px 18px;
-  }
-  html.igs-survival-active #igs-overlay #igs-dialog[data-igs-dialog-skin="wasteland-rust"] #igs-speaker { padding-bottom: 6px; margin-bottom: 7px; }
-  html.igs-survival-active #igs-overlay #igs-status-hud:not(.igs-hud-collapsed) { top: 52px; width: calc(100% - 32px); }
-  html.igs-survival-active #igs-overlay.igs-toolbar-top #igs-toolbar-layer { top: 8px; }
-  #${IGS_HUD_ROOT_ID} .igs-sh-caption { top: 148px; gap: 6px; font-size: 11px; }
-  #${IGS_HUD_ROOT_ID} .igs-sh-caption::before, #${IGS_HUD_ROOT_ID} .igs-sh-caption::after { display: none; }
-  #${IGS_HUD_ROOT_ID} .igs-sh-banner { top: 174px; }
-  #${IGS_HUD_ROOT_ID} .igs-sh-pw-card { display: flex; flex-direction: column; padding: 0; max-height: 100%; overflow: auto; }
-  #${IGS_HUD_ROOT_ID} .igs-sh-pw-portrait { height: 30vh; }
-  #${IGS_EVENT_DOCK_SLOT_ID} { max-height: max(92px, calc(100% - var(--dock-bottom) - 176px)); }
-  #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-choices { gap: 8px; }
   :is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) .igs-sh-cinema .igs-sh-decisions { flex-direction: column; align-items: center; gap: 10px; }
   :is(#${IGS_HUD_ROOT_ID}, #${IGS_EVENT_DOCK_SLOT_ID}) .igs-sh-cinema .igs-sh-decisions button { width: 100%; min-height: 56px; padding: 12px 10%; font-size: 16px; }
 }
@@ -149907,7 +150354,7 @@ function createSurvivalIgsHud({
 
         const buttons = [];
         if (pendingStoryCombat && typeof onStartCombat === 'function') {
-            buttons.push(`<button type="button" class="igs-st-btn" data-warn="1" data-sh-action="start-story-combat">战斗</button>`);
+            buttons.push(`<button type="button" class="igs-st-btn" data-warn="1" data-sh-action="start-story-combat">⚔ 战斗</button>`);
         }
         if (isRecovery && !(turnPending && turnPending.status !== 'error')) {
             buttons.push(`<button type="button" class="igs-st-btn" data-warn="1" data-sh-action="recover">恢复</button>`);
@@ -150094,9 +150541,9 @@ function createSurvivalIgsHud({
                 `;
             } else if (showEventSkipCue && eventStageOverlay) {
                 dockHtml = `
-            <div class="igs-sh-event-dock" data-sh-event-skip-cue="1">
-              <span class="igs-sh-event-hint">「${escapeHtml(eventStageOverlay.title || '现场决断')}」含本段决断选项，阅读至末页即可展开</span>
-              <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="jump-event-choices">跳至末页做决断</button>
+            <div class="igs-sh-event-dock" data-sh-event-skip-cue="1" style="padding:8px 14px;flex-direction:row;align-items:center;justify-content:space-between;gap:10px;">
+              <span class="igs-sh-event-hint" style="color:#d6dde8;font-size:12px;">「${escapeHtml(eventStageOverlay.title || '现场决断')}」含本段决断选项，阅读至末页即可展开</span>
+              <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="jump-event-choices" style="height:28px;padding:0 12px;font-size:11.5px;">跳至末页做决断 →</button>
             </div>
                 `;
             } else if (showCombatPrompt && pendingStoryCombat) {
@@ -150121,12 +150568,19 @@ function createSurvivalIgsHud({
             }
             syncNativeEventDockSlot(ov, dockHtml, { layout: dockLayout });
 
-            const showCaption = ov && !isEmbeddedOverlay(ov) && !subModalOpen && (auth?.started || auth?.camp?.established === false)
-                && !prologuePending && !outcomeModal && !showCombatPrompt && (!showEventDock || dockLayout === 'galgame');
-            const quest = showCaption ? deriveActiveSystemQuest(auth) : null;
-            const hungerStatus = showCaption && !unlock.unlocked ? getPrologueHungerStatus(auth) : null;
-            const showPrologueHunger = hungerStatus?.active;
-            const hasTransientOverlay = Boolean(quest || prologuePending || turnPending || establishBanner || outcomeModal);
+            const hungerStatus = auth ? getPrologueHungerStatus(auth) : null;
+            const showPrologueHunger = Boolean(
+                ov
+                && !isEmbeddedOverlay(ov)
+                && !subModalOpen
+                && auth
+                && !unlock.unlocked
+                && (auth.started || auth.camp?.established === false)
+                && hungerStatus?.active
+                && !prologuePending,
+            );
+            const cinemaOpen = showEstablishStage || showCombatPrompt || outcomeModal || (showEventDock && dockLayout !== 'galgame');
+            const hasTransientOverlay = Boolean(showPrologueHunger || prologuePending || turnPending || establishBanner || outcomeModal);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -150198,20 +150652,25 @@ function createSurvivalIgsHud({
                                 : `正在处理「${turnPending.title || '营地事务'}」`)))
                     : '';
                 nextHtml = `
-            ${quest ? `
-            <div class="igs-sh-caption" ${showEstablishStage ? 'hidden' : ''}>
-              <span class="igs-sh-quest"><b>${escapeHtml(quest.tag)}</b>${escapeHtml(quest.title)}</span>
-              ${showPrologueHunger ? `
-              <div class="igs-sh-prologue-hunger" tabindex="0" data-prologue-hunger-bar="1" data-tone="${escapeHtml(hungerBadge.tone)}" data-rations="${hungerStatus.rations}" data-hunger="${hungerStatus.hunger}">
-                <span class="igs-sh-ph-rations">口粮 ${hungerStatus.rations}/${hungerStatus.maxRations}</span>
+          ${showPrologueHunger ? `
+            <div class="igs-sh-prologue-hunger" ${cinemaOpen ? 'hidden' : ''} data-prologue-hunger-bar="1" data-tone="${escapeHtml(hungerBadge.tone)}" data-rations="${hungerStatus.rations}" data-hunger="${hungerStatus.hunger}">
+              <div class="igs-sh-ph-top">
+                <span class="igs-sh-ph-rations">随身口粮 ${hungerStatus.rations}/${hungerStatus.maxRations}</span>
                 <span class="igs-sh-ph-badge" data-hunger-badge="${escapeHtml(hungerBadge.tone)}">${escapeHtml(hungerBadge.label)}</span>
-                <div class="igs-sh-ph-warn">饥饿度 ${hungerStatus.hunger}% · ${escapeHtml(hungerWarnText)}</div>
-              </div>` : ''}
-            </div>` : ''}
+              </div>
+              <div class="igs-sh-ph-meter">
+                <span>饥饿度</span>
+                <div class="igs-sh-ph-track"><div class="igs-sh-ph-fill" style="width:${Math.max(0, Math.min(100, hungerStatus.hunger))}%"></div></div>
+                <span class="igs-sh-ph-pct">${hungerStatus.hunger}%</span>
+              </div>
+              <div class="igs-sh-ph-warn">${escapeHtml(hungerWarnText)}</div>
+            </div>
+          ` : ''}
 
           ${turnPending ? `
             <div class="igs-sh-banner" data-turn-pending="${escapeHtml(turnPending.status || 'generating')}">
               <span class="igs-sh-activity-lead">
+                <span class="igs-sh-activity-dot" aria-hidden="true"></span>
                 <span>${escapeHtml(pendingLeadText)}</span>
               </span>
               <span class="igs-sh-banner-actions">
@@ -150220,7 +150679,7 @@ function createSurvivalIgsHud({
                     : ''}
                 ${turnPending.status === 'error'
                     ? '<button type="button" class="igs-sh-btn" data-sh-action="dismiss-turn-pending">关闭</button>'
-                  : '<button type="button" class="igs-sh-btn" data-sh-action="dismiss-turn-pending" title="收起提示">收起</button>'}
+                    : '<button type="button" class="igs-sh-btn" style="height:26px;padding:0 9px;font-size:11px;opacity:0.72;" data-sh-action="dismiss-turn-pending" title="收起提示">×</button>'}
               </span>
             </div>
           ` : ''}
@@ -151021,8 +151480,10 @@ ${PANEL} .igs-combat-result-title::before, ${PANEL} .igs-combat-feat::before,
 ${PANEL} .igs-combat-loot-card::after,
 ${PANEL} :is(.igs-combat-result-rays,.igs-combat-result-sparks,.igs-combat-loot-burst,.igs-combat-loot-sparks,.igs-combat-loot-ring,.igs-combat-loot-pillar) { display:none; }
 ${PANEL} .igs-combat-result[data-outcome="victory"] .igs-combat-portrait { display:none; }
-${PANEL} .igs-combat-result-team, ${PANEL} .igs-combat-feats { justify-content:flex-start; flex-wrap:wrap; }
-${PANEL} .igs-combat-result[data-outcome="victory"] .igs-combat-result-figure { width:auto; }
+${PANEL} .igs-combat-result > .igs-combat-result-team, ${PANEL} .igs-combat-feats {
+  align-self:stretch; justify-content:flex-start; flex-wrap:wrap; margin:0;
+}
+${PANEL} .igs-combat-result[data-outcome="victory"] .igs-combat-result-figure { width:auto; align-items:flex-start; }
 ${PANEL} .igs-combat-result-figure figcaption { flex-direction:row; gap:6px; text-shadow:none; }
 ${PANEL} .igs-combat-feat { padding:0; }
 ${PANEL} .igs-combat-loot { align-self:stretch; align-items:stretch; gap:14px; }
@@ -151038,15 +151499,21 @@ ${PANEL} .igs-combat-loot-row {
 }
 ${PANEL} .igs-combat-loot-card {
   width:100%; min-width:0; aspect-ratio:auto; border-radius:0; border:0;
-  background:radial-gradient(ellipse 96% 86% at 50% 0%,rgba(255,255,255,0.03),transparent);
+  background:linear-gradient(180deg,rgba(158,194,216,.055),rgba(14,20,28,.22) 55%,rgba(9,13,18,.06));
 }
 ${PANEL} .igs-combat-loot-card::before {
-  content:''; position:absolute; top:0; left:0; right:0; height:1px; opacity:.55;
+  content:''; position:absolute; top:0; left:0; right:0; height:1px; opacity:.72;
   color:var(--rar); background-image:linear-gradient(90deg,transparent,currentColor,transparent);
 }
 ${PANEL} .igs-combat-loot-card.is-chosen { transform:none; }
 ${PANEL} .igs-combat-loot-card.is-dim { opacity:.75; }
-${PANEL} .igs-combat-loot-card:hover { background-color:rgba(158,194,216,.035); }
+${PANEL} .igs-combat-loot-card:is(:hover,:focus-visible,.is-chosen) {
+  background-image:linear-gradient(180deg,rgba(158,194,216,.11),rgba(14,20,28,.22) 55%,rgba(9,13,18,.06));
+  opacity:1; box-shadow:inset 0 -18px 26px -24px rgba(158,194,216,.38);
+}
+${PANEL} .igs-combat-loot-card:is(:hover,:focus-visible,.is-chosen)::before {
+  opacity:1; filter:brightness(1.25) drop-shadow(0 1px 4px currentColor);
+}
 ${PANEL} .igs-combat-loot-card :is(.igs-combat-loot-back,.igs-combat-loot-face) {
   position:relative; display:flex; flex-direction:column; justify-content:center; gap:12px;
   box-sizing:border-box; height:100%; min-height:clamp(156px,33cqh,332px); padding:clamp(12px,2cqw,26px);
@@ -151068,7 +151535,9 @@ ${PANEL} > .igs-combat-loot-detail[role="region"] {
   padding:8px var(--gutter) 16px; border-radius:0; background:none; box-shadow:none; text-shadow:none; backdrop-filter:none;
 }
 ${PANEL} > .igs-combat-loot-detail .igs-combat-loot-detail-text[hidden] { display:none; }
-${PANEL} .igs-combat-result > .igs-combat-actions { justify-content:flex-end; margin-top:auto; }
+${PANEL} :is(.igs-combat-loot-tools,.igs-combat-loot-detail-tools), ${PANEL} .igs-combat-result > .igs-combat-actions {
+  align-self:stretch; justify-content:flex-end; align-items:center; gap:8px 18px; margin-top:0;
+}
 ${SETTLEMENT} .igs-combat-btn {
   background:none; border:0; border-radius:0; box-shadow:none; color:#9ba7b2;
   font:400 14px/1.4 ${IGS_UI_FONT_SERIF}; letter-spacing:.1em; text-shadow:none;
@@ -182872,12 +183341,12 @@ function createCampPanel({
           <div class="igs-exp-fog-card" data-exp-fog-card="1" data-target-ring="${fogTargetRing}" data-pending-clues="${pendingClues}">
             <div class="igs-exp-fog-title-wrap">
               <strong class="igs-exp-fog-title">未探明信号区</strong>
-              <span class="igs-camp-tag igs-exp-fog-badge" data-tone="${pendingClues > 0 ? 'good' : 'accent'}" title="${escapeHtml(`${fogTargetLabel} (Ring ${fogTargetRing})`)}">${pendingClues > 0 ? `线索 ${pendingClues}` : `待勘探 · ${escapeHtml(fogTargetLabel)}`}</span>
+              <span class="igs-exp-fog-badge" data-tone="${pendingClues > 0 ? 'good' : 'accent'}" title="${escapeHtml(`${fogTargetLabel} (Ring ${fogTargetRing})`)}">${pendingClues > 0 ? `线索 ${pendingClues}` : `待勘探 · ${escapeHtml(fogTargetLabel)}`}</span>
             </div>
             <div class="igs-exp-fog-actions">
               <button
                 type="button"
-                class="igs-camp-btn igs-exp-fog-cta"
+                class="igs-exp-fog-cta"
                 data-variant="primary"
                 data-size="sm"
                 data-camp-action="discover-new-region"
@@ -186174,9 +186643,9 @@ function createCampPanel({
             const val = Number(camp.resources?.[r.id]) || 0;
             const rawDelta = Number(dailyNet[r.id]) || 0;
             const delta = Math.abs(rawDelta) < 1e-6 ? 0 : rawDelta;
-            const sign = delta > 0 ? 'pos' : (delta < 0 ? 'neg' : 'zero');
             const stockText = formatStockInteger(val);
             const deltaShort = delta === 0 ? '0' : formatDailyDelta(delta);
+            const deltaHtml = delta === 0 ? '' : `<span class="igs-chip-delta" data-sign="${delta > 0 ? 'pos' : 'neg'}">${deltaShort}</span>`;
             const isVitalSupply = r.id === 'food' || r.id === 'water';
             const daysLeft = isVitalSupply ? estimateSupplyDaysLeft(val, delta, camp.memberCount) : Infinity;
             const isCritical = isVitalSupply && daysLeft < 2;
@@ -186193,7 +186662,7 @@ function createCampPanel({
               <div class="igs-ledger-item${isIndustrial ? ' igs-camp-t2-chip' : ''}" data-camp-res="${escapeHtml(r.id)}" data-critical="${isCritical ? '1' : '0'}" title="${escapeHtml(tip)}">
                 <span class="igs-chip-label">${escapeHtml(r.name)}</span>
                 <span class="igs-chip-val">${stockText}</span>
-                  <span class="igs-chip-delta" data-sign="${sign}">${deltaShort}</span>
+                ${deltaHtml}
               </div>
             `;
         };
@@ -190969,7 +191438,7 @@ function renderRingMapHtml({
               <span class="igs-threat-intel-pill">${threatHud.intelLevel}/${threatHud.maxIntel}</span>
             </div>
             <div class="igs-threat-strip-sub">
-              <span class="igs-threat-omen">${escapeHtml(threatHud.displaySubtitle)}</span>
+              <span class="igs-threat-omen" title="${escapeHtml(threatHud.displaySubtitle)}">${escapeHtml(threatHud.displaySubtitle)}</span>
               <button type="button" class="igs-threat-action-btn" data-camp-action="open-desk-threat">${escapeHtml(threatStripBtnLabel)}</button>
             </div>
           </div>
@@ -192274,10 +192743,12 @@ const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} :is(button, input, select, textarea), #${CAMP_LAUNCHER_ID} { border: 0; outline: none; }
 #${CAMP_PANEL_ROOT_ID} :is(button, input, select, textarea, [tabindex]):focus-visible, #${CAMP_LAUNCHER_ID}:focus-visible { outline: none; box-shadow: 0 0 12px rgba(206, 224, 248, 0.72); }
-#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar { width: 5px; height: 5px; }
-#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-track { background: rgba(7, 11, 16, 0.5); }
-#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-thumb { background: rgba(225, 232, 241, 0.22); }
-#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-thumb:hover { background: ${COPPER}; }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar { width: 4px; height: 4px; }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-track { background: transparent; }
+#${CAMP_PANEL_ROOT_ID} ::-webkit-scrollbar-thumb { background: rgba(180,200,220,.18); }
+@supports not selector(::-webkit-scrollbar) {
+  #${CAMP_PANEL_ROOT_ID} * { scrollbar-width: thin; scrollbar-color: rgba(180,200,220,.2) transparent; }
+}
 
 #${CAMP_PANEL_ROOT_ID} .igs-camp-art-img {
   display: block;
@@ -193442,11 +193913,8 @@ const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="gap"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-kind[data-kind="none"] { background: rgba(150, 52, 62, 0.42); color: #ffd3d6; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-remedy-text { min-width: 0; }
-/* R29：宽屏桌面端（>=1100px）抽屉滑出时地图视口让出抽屉宽度；中等视口（821–1099px，如 927px）与窄屏保持右侧浮层，避免把沙盘地图挤出视口 */
-@media (min-width: 1100px) {
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-map-pane { transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-pane { right: calc(min(360px, 100% - 20px) + 10px); }
-}
+/* 抽屉覆盖在舞台上，开合不改变 16:9 地图与地块坐标。 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-drawer-open="1"] .igs-camp-map-pane { right: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
   max-width: 100%; white-space: normal; text-align: left; line-height: 1.35; overflow-wrap: anywhere;
@@ -196473,7 +196941,7 @@ const CAMP_PANEL_CSS = `
   width: 100%;
   max-width: 100%;
 }
-/* 基于 .igs-camp-map-pane 实际宽度的容器查询（中宽屏展开右侧抽屉收窄至 ~557px 时自动紧致不挤压，极窄屏纵向顺排零重叠） */
+/* 基于 .igs-camp-map-pane 实际宽度的容器查询，窄屏纵向顺排。 */
 @container (max-width: 680px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-row {
     top: 10px;
@@ -198208,45 +198676,17 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   transition: opacity 220ms ease-in;
 }
 
-/* ====== 探索三环分栏、特质徽章、探索度条与「勘探新区域」磨砂迷雾卡 ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 4px;
-  border-radius: 999px;
-  background: rgba(12, 16, 22, 0.68);
-  border: 1px solid rgba(232, 214, 184, 0.10);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+/* ====== 探索三环分栏、特质徽章、探索度条与「勘探新区域」信号区 ====== */
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tabs {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; margin-top: 14px;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs button,
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tab {
-  border: 1px solid rgba(236, 240, 246, 0.14);
-  outline: none;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: transparent;
-  color: ${BONE_SUB};
-  font-family: ${FONT_SANS};
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tab {
+  background: none; border: none; box-shadow: none; padding: 3px 0; white-space: nowrap;
+  font: 11.5px/1.35 ${FONT_SANS}; color: var(--mist); letter-spacing: .04em;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs button:hover,
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tab:hover {
-  background: rgba(232, 214, 184, 0.08);
-  color: ${BONE};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tabs button[data-active="1"],
-#${CAMP_PANEL_ROOT_ID} .igs-exp-ring-tab[data-active="1"] {
-  border-color: rgba(192, 214, 242, 0.48);
-  background: linear-gradient(165deg, rgba(122, 174, 224, 0.30) 0%, rgba(64, 100, 144, 0.36) 100%);
-  color: #f4f8ff;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.32);
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tab[data-active="1"] {
+  color: var(--paper); font-weight: 600; text-decoration: underline;
+  text-decoration-color: #ece6da80; text-decoration-thickness: 1px; text-underline-offset: 4px;
 }
 
 #${CAMP_PANEL_ROOT_ID} .igs-exp-trait-chip {
@@ -198305,93 +198745,14 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   transition: width 0.28s ease;
 }
 
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  text-align: center;
-  gap: 12px;
-  padding: 22px 18px;
-  min-height: 176px;
-  border-radius: 8px;
-  background:
-    radial-gradient(ellipse 72% 64% at 50% 42%, rgba(122, 174, 224, 0.16), transparent 72%),
-    linear-gradient(155deg, rgba(24, 31, 42, 0.72) 0%, rgba(11, 15, 22, 0.84) 100%);
-  backdrop-filter: blur(14px) saturate(112%);
-  -webkit-backdrop-filter: blur(14px) saturate(112%);
-  border: 1px dashed rgba(208, 224, 244, 0.24);
-  box-shadow:
-    0 14px 34px rgba(0, 0, 0, 0.44);
-  color: ${BONE};
-  overflow: hidden;
-  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card,
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-title-wrap {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 4px 12px;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: repeating-linear-gradient(
-    -35deg,
-    rgba(220, 232, 248, 0.025) 0 10px,
-    transparent 10px 22px
-  );
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-card:hover {
-  border-color: rgba(168, 206, 242, 0.48);
-  transform: translateY(-1px);
-  box-shadow:
-    0 18px 38px rgba(0, 0, 0, 0.52),
-    0 0 22px rgba(122, 174, 224, 0.16);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-beacon {
-  position: relative;
-  z-index: 1;
-  width: 44px;
-  height: 44px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  background: radial-gradient(circle, rgba(138, 186, 240, 0.24) 0%, rgba(28, 42, 60, 0.56) 72%);
-  border: 1px solid rgba(168, 206, 242, 0.42);
-  box-shadow: 0 0 0 6px rgba(122, 174, 224, 0.08), 0 0 18px rgba(122, 174, 224, 0.24);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-title-wrap {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-title {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: ${BONE};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-badge {
-  margin: 0;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-actions {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  margin-top: 2px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-fog-cta {
-  min-width: 128px;
-  padding: 0 16px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  box-shadow: 0 6px 18px rgba(94, 148, 204, 0.32);
-}
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card { margin-top: 12px; color: var(--mist); }
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-title { font-size: 12px; font-weight: 500; letter-spacing: .06em; }
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-badge { font-size: 11px; }
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-cta { font: 500 13px/1.5 var(--song); color: var(--paper); }
 
 /* ====== 二次元手游式聚光灯新手引导 ====== */
 @keyframes igsGuideSpotlightPulse {
@@ -198683,14 +199044,9 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-exp-plan { flex: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-landscape img[hidden] { display: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-landscape img:not([hidden]) { display: block; position: static; width: 100%; height: 100%; object-fit: cover; filter: saturate(.20) contrast(1.16) brightness(.76); }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tabs { margin-top: 16px; justify-content: end; }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card { justify-content: end; min-height: 0; gap: 10px; margin-top: 12px; }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card::before { content: none; }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan :is(.igs-exp-fog-card,.igs-exp-ring-tabs,.igs-exp-ring-tab,.igs-camp-report-card,.igs-exp-quick-result,.igs-exp-quick-completed) {
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan :is(.igs-camp-report-card,.igs-exp-quick-result,.igs-exp-quick-completed) {
   background: none; box-shadow: none; border: none; backdrop-filter: none; padding: 4px 0;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tabs .igs-exp-ring-tab { font: 11px ${FONT_SANS}; color: var(--mist); }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tabs .igs-exp-ring-tab[data-active="1"] { color: var(--paper); }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-progress-bar { width: 100px; height: 2px; }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-trait-chip { font: inherit; color: var(--ice); background: none; border: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-body .igs-camp-map-pane::after {
@@ -198725,7 +199081,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-label { color: #c0cad28f; font: 11px ${FONT_SANS}; letter-spacing: .14em; }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-val { font: 500 18px Bahnschrift,sans-serif; color: var(--paper); font-variant-numeric: tabular-nums; }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-delta { color: var(--ice); font: 11px Bahnschrift,sans-serif; }
-#${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-delta[data-sign="zero"] { color: var(--mist); }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item[data-critical="1"] .igs-chip-val,
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-delta[data-sign="neg"] { color: var(--rust); }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-sep { width: 1px; height: 18px; background: linear-gradient(transparent,#e0a86085,transparent); }
@@ -198753,7 +199108,12 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-command-desk {
   position: absolute; z-index: 6; right: clamp(16px,2.64vw,38px); bottom: 26px; display: flex; flex-direction: column; align-items: end; gap: 0; text-shadow: 0 2px 16px #000;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-command-time { font: 500 24px/1 Bahnschrift,sans-serif; letter-spacing: .08em; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell:has(.igs-camp-body[data-drawer-open="1"]) .igs-command-desk { display: none; }
+/* 当居中指令栏与 360px 抽屉无法并排时，避免指令浮在抽屉内容上。 */
+@media (max-width: 1260px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell:has(.igs-camp-body[data-drawer-open="1"]) .igs-camp-orders { display: none; }
+}
+#${CAMP_PANEL_ROOT_ID} .igs-command-time { white-space: nowrap; text-align: right; font: 500 24px/1 Bahnschrift,sans-serif; letter-spacing: .08em; }
 #${CAMP_PANEL_ROOT_ID} .igs-command-time span { font: 500 23px/1 var(--song); letter-spacing: .16em; margin-right: -.16em; }
 #${CAMP_PANEL_ROOT_ID} .igs-phase-track { width: 172px; margin-top: 9px; display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; font: 9.5px ${FONT_SANS}; text-align: center; color: #d2d8de66; }
 #${CAMP_PANEL_ROOT_ID} .igs-phase-track span::before { content: ''; display: block; height: 1.5px; margin-bottom: 4px; background: #ece6da24; }
@@ -198772,7 +199132,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   color: #cad2daaa; text-shadow: 0 1px 10px #000; font-size: 11px; letter-spacing: .12em;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-roster > div { display: flex; justify-content: space-between; padding-bottom: 9px; border-bottom: 1px solid #ece6da24; margin-bottom: 14px; }
-#${CAMP_PANEL_ROOT_ID} .igs-zone-roster section { display: flex; flex-direction: column; gap: 15px; overflow: auto; scrollbar-width: thin; }
+#${CAMP_PANEL_ROOT_ID} .igs-zone-roster section { display: flex; flex-direction: column; gap: 15px; overflow: auto; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-zone-roster .igs-zone-person { display: flex; gap: 13px; align-items: center; text-align: left; }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-avatar { width: 44px; height: 44px; flex: none; border-radius: 50%; overflow: hidden; display: grid; place-items: center; background: radial-gradient(#242e3adb,#0a0e14f5); }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-avatar img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; }
@@ -198784,7 +199144,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-map-hud-top { position: absolute; left: 50%; transform: translateX(-50%); max-width: 55%; align-items: center; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-iso-exp-hud { max-width: min(30%,330px); max-height: 30%; overflow: auto; pointer-events: auto; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-objectives {
-  position: absolute; left: 0; bottom: 0; width: min(300px,26%); max-height: min(30vh,240px); overflow: auto; scrollbar-width: thin;
+  position: absolute; left: 0; bottom: 0; width: min(300px,26%); max-height: min(30vh,240px); overflow: auto;
   display: grid; gap: 14px; pointer-events: auto; text-shadow: 0 1px 10px #000;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-objectives :is(.igs-phase-goal,.igs-threat-strip,.igs-quest-case-strip,.igs-camp-quest-strip) {
@@ -198795,7 +199155,8 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-phase-goal small { display: block; margin-top: 4px; font: 11.5px/1.45 ${FONT_SANS}; color: #cad2daad; letter-spacing: .05em; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-objectives :is(.igs-threat-strip,.igs-quest-case-strip,.igs-camp-quest-strip)::before { content: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-objectives .igs-threat-strip :is(.igs-threat-badge,.igs-threat-intel-pill) { padding: 0; background: none; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-objectives .igs-threat-action-btn { color: var(--ice); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-objectives .igs-threat-strip-sub { gap: 18px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-objectives .igs-threat-action-btn { color: var(--ice); font: 12px/1.5 var(--song); white-space: nowrap; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top .igs-zone-switcher { gap: 12px; color: #bec9d4; font: 12px var(--song); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-zone-switcher .igs-zone-tab-pill[data-active="1"] { color: var(--paper); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-plot {
@@ -198814,12 +199175,15 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   opacity: 1; bottom: 90%; min-width: max-content; max-width: none; padding: 3px 18px 4px; gap: 6px; flex-flow: row wrap;
   background: linear-gradient(90deg,transparent,#070a0fc7 20%,#070a0fc7 80%,transparent); transform: translateX(-50%); box-shadow: none; backdrop-filter: none; border: none;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-camp-lot-node[data-ring="0"] .igs-painterly-plate { bottom: -6%; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-ring-stage[data-view-mode="oil"] .igs-zone-portal-sign {
+  font-family: var(--song); font-size: 11.5px; line-height: 1.5; color: #ced7dfaa; padding: 3px 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-camp-lot-node[data-ring="0"] .igs-painterly-plate { bottom: calc(-6% - 36px); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate .igs-lot-name { font: 500 12px var(--song); letter-spacing: .14em; color: #f2ede4ef; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate .igs-lot-meta { font: 10.5px Bahnschrift,sans-serif; color: var(--ice); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate::after { content: ''; position: absolute; bottom: 0; left: 14%; width: 72%; height: 1px; background: linear-gradient(90deg,transparent,#ece6da47,transparent); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-body .igs-camp-side-pane {
-  top: calc(var(--ledger-height) + 8px); right: 0; bottom: 168px; border: none; border-radius: 0; box-shadow: none;
+  top: var(--ledger-height); right: 0; bottom: 0; border: none; border-radius: 0; box-shadow: none;
   background: linear-gradient(90deg,#080d1488,#0a0f16dc 16%,#090e15ed); backdrop-filter: blur(20px) saturate(.5);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-side-pane[data-open="0"] { visibility: hidden; }
@@ -198849,8 +199213,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-objectives { width: 26%; }
   #${CAMP_PANEL_ROOT_ID} .igs-zone-roster { width: 23%; font-size: 10px; letter-spacing: 0; }
   #${CAMP_PANEL_ROOT_ID} .igs-zone-avatar { width: 34px; height: 34px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-body .igs-camp-side-pane { bottom: 80px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell:has(.igs-camp-body[data-drawer-open="1"]) .igs-command-desk { display: none; }
 }
 @media (max-width: 860px) {
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] { --ledger-height: 72px; }
@@ -198870,7 +199232,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-map-hud-top { max-width: 100%; }
   #${CAMP_PANEL_ROOT_ID} .igs-core-stock { max-width: 100%; overflow-x: auto; }
   #${CAMP_PANEL_ROOT_ID} .igs-next-crisis { max-width: 43vw; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body[data-drawer-open="1"] .igs-camp-map-pane { right: 0; }
 }
 `.trim();
 
@@ -200845,7 +201206,7 @@ ${SURVIVAL_PAGES} {
   --igs-rp-fill:rgba(205,224,243,.035);
   --igs-rp-fill-hover:rgba(187,211,233,.08);
   --igs-rp-fill-active:rgba(158,194,216,.12);
-  --igs-rp-pane:linear-gradient(125deg,rgba(149,181,212,.065),rgba(149,181,212,.015));
+  --igs-rp-pane:radial-gradient(ellipse at 50% 0%,rgba(149,181,212,.045),transparent 75%);
   --igs-rp-pane-edge:none;
   --igs-rp-solid:#10161e;
   --igs-rp-accent:#9ec2d8;
@@ -200858,6 +201219,22 @@ ${SURVIVAL_PAGES} {
 ${SURVIVAL_BAG} { background:radial-gradient(ellipse at 24% 0%,rgba(118,151,187,.07),transparent 65%),#0b0f14; }
 ${SURVIVAL_RELATIONS} { background:radial-gradient(ellipse at 80% 32%,rgba(109,149,187,.09),transparent 55%),#0a0e13; }
 ${SURVIVAL_PAGES} .igs-rp-page::before, ${SURVIVAL_PAGES} .igs-rp-page::after { display:none; }
+${SURVIVAL_PAGES} .igs-rp-head {
+  position:relative; inset:auto; flex:none; box-sizing:border-box; min-height:64px;
+  padding:calc(12px + env(safe-area-inset-top,0px)) clamp(14px,4vw,56px) 8px;
+  grid-template-columns:auto minmax(0,1fr); column-gap:clamp(14px,2vw,30px); align-items:center;
+}
+${SURVIVAL_PAGES} .igs-rp-title { justify-self:start; line-height:1.5; margin:0; padding:0; }
+${SURVIVAL_PAGES} .igs-rp-back { width:auto; font-size:15px; line-height:1.5; white-space:nowrap; }
+${SURVIVAL_PAGES} :is(.igs-record-scroll,.igs-record-relationship-detail,.igs-record-people-list) {
+  scrollbar-width:thin; scrollbar-color:#33404c transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  ${SURVIVAL_PAGES} :is(.igs-record-scroll,.igs-record-relationship-detail,.igs-record-people-list) { scrollbar-width:auto; scrollbar-color:auto; }
+  ${SURVIVAL_PAGES} ::-webkit-scrollbar { display:block; width:3px; height:3px; }
+  ${SURVIVAL_PAGES} ::-webkit-scrollbar-thumb { border-radius:3px; background:#33404c; }
+}
+${SURVIVAL_PAGES} :is(.igs-rp-head-end,.igs-rp-font-select,.igs-rp-font-switch),
 ${SURVIVAL_PAGES} .igs-rp-theme-switch,
 ${SURVIVAL_PAGES} :is(.igs-rp-back,.igs-rp-chip,.igs-rp-search) svg { display:none; }
 ${SURVIVAL_PAGES} :is(.igs-rp-title,.igs-record-person-head h2,.igs-record-item-title h3,.igs-record-node-name) {
@@ -200874,6 +201251,16 @@ ${SURVIVAL_PAGES} :is(.igs-rp-btn,.igs-rp-back,.igs-rp-chip[aria-pressed="true"]
 }
 ${SURVIVAL_PAGES} .igs-rp-btn { font-size:18px; padding:8px 16px 12px; }
 ${SURVIVAL_PAGES} :is(.igs-rp-back,.igs-rp-chip,.igs-rp-btn):hover { color:var(--igs-rp-accent); }
+${SURVIVAL_BAG} :is(.igs-rp-search,[data-record-act="sort"]) {
+  padding:0 6px; height:34px; box-sizing:border-box; border:0; border-bottom:1px solid rgba(182,213,238,.22);
+  background:transparent; border-radius:0; box-shadow:none;
+}
+${SURVIVAL_BAG} .igs-rp-search input { border:0; background:transparent; box-shadow:none; }
+${SURVIVAL_BAG} :is(.igs-rp-search:focus-within,[data-record-act="sort"]:hover) { border-color:var(--igs-rp-accent); }
+${SURVIVAL_BAG} :is(.igs-record-item-detail,.igs-record-item-empty,.igs-record-gear-map) {
+  border:0; box-shadow:none; background:linear-gradient(90deg,transparent,rgba(182,213,238,.2),transparent) top / 100% 1px no-repeat,
+    var(--igs-rp-pane);
+}
 ${SURVIVAL_BAG} .igs-record-points { font-size:16px; color:var(--igs-rp-accent); letter-spacing:.08em; }
 ${SURVIVAL_BAG} .igs-record-slots {
   grid-template-columns:repeat(auto-fit,minmax(min(100%,214px),1fr)); gap:14px;
@@ -200897,7 +201284,30 @@ ${SURVIVAL_BAG} .igs-record-slot-quantity {
   position:static; margin-left:auto; color:var(--igs-rp-accent); opacity:1; font-size:15px;
 }
 ${SURVIVAL_BAG} .igs-record-slot-worn { position:static; flex:none; }
-${SURVIVAL_BAG} .igs-record-item-actions { flex-flow:row wrap; justify-content:flex-end; }
+${SURVIVAL_BAG} .igs-record-slot-unsellable { display:block; margin:2px 0 0; font-size:11px; color:#84919e; opacity:.78; }
+${SURVIVAL_BAG} .igs-record-item-actions { flex-flow:row wrap; align-items:center; justify-content:flex-start; gap:10px 16px; }
+${SURVIVAL_BAG} .igs-record-item-actions small { flex:1 1 12em; font-size:12px; line-height:1.7; }
+${SURVIVAL_RELATIONS}:not(.igs-rp-narrow) .igs-record-relationships {
+  grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr); gap:18px clamp(28px,4vw,72px);
+}
+${SURVIVAL_RELATIONS} .igs-record-relationship-detail {
+  padding:12px 10px 24px; background:none; box-shadow:none; border:0;
+}
+${SURVIVAL_RELATIONS} .igs-record-people-list button { background:none; box-shadow:none; }
+${SURVIVAL_RELATIONS} .igs-record-people-list button:is(:hover,[aria-current="true"]) .igs-record-person-avatar {
+  background:transparent; box-shadow:0 0 0 1.5px #d8e8f5,0 0 20px rgba(143,192,228,.24);
+}
+${SURVIVAL_RELATIONS} .igs-record-people-list strong { color:var(--igs-rp-text); font-weight:500; letter-spacing:.08em; }
+${SURVIVAL_RELATIONS} .igs-record-person-intro { align-items:center; gap:clamp(12px,1.4vw,24px); }
+${SURVIVAL_RELATIONS} .igs-record-person-portrait {
+  width:clamp(132px,13vw,206px); max-width:44%; aspect-ratio:4/5; padding:0; border-radius:0;
+  mask-image:linear-gradient(black 66%,transparent);
+}
+${SURVIVAL_RELATIONS} .igs-record-person-portrait img { object-fit:cover; object-position:center top; }
+${SURVIVAL_RELATIONS}.igs-rp-narrow .igs-record-person-portrait { width:clamp(96px,31vw,158px); }
+${SURVIVAL_RELATIONS}:not(.igs-rp-mid,.igs-rp-narrow) .igs-record-person-top.has-radar {
+  grid-template-columns:minmax(0,1fr) clamp(170px,15vw,220px); align-items:center;
+}
 ${SURVIVAL_RELATIONS} .igs-record-relationship-stage {
   background:radial-gradient(circle closest-side,rgba(100,151,191,.09),transparent),
     repeating-radial-gradient(circle closest-side,transparent 0 calc(32% - 1px),rgba(160,198,230,.045) 32%);
@@ -206944,6 +207354,7 @@ ${row.key}`;
             getTheme: () => resolveRenderConfig(state.activeReader ? state.activeReader.mode : 'default').bridge.settingsTheme || options.defaultRecordTheme || '',
             setTheme: (settingsTheme) => saveBridgePatch({ settingsTheme, survivalThemeExplicit: true }),
             defaultTheme: options.defaultRecordTheme || '',
+            runtimeMode,
             getSurvivalPeople: typeof options.getSurvivalPeople === 'function' ? () => options.getSurvivalPeople() : null,
             isSurvivalGhostPerson: typeof options.isSurvivalGhostPerson === 'function' ? (person) => options.isSurvivalGhostPerson(person) : null,
             resolveSurvivalFallbackProfile: typeof options.resolveSurvivalFallbackProfile === 'function' ? (person) => options.resolveSurvivalFallbackProfile(person) : null,
@@ -263684,7 +264095,7 @@ __igsDefine(exports, "renderDbPanelInner", () => renderDbPanelInner);
 });
 __igsRegister("src/visual/igs-ui/record-panel.js", function(module, exports, require) {
 const { createShujukuClient } = require("src/data/shujuku/client.js");
-const { buildRecordModel, buildRelationshipModel, parseLooseDate } = require("src/data/shujuku/record-model.js");
+const { buildRecordModel, buildRelationshipModel, isSurvivalGhostRecord, parseLooseDate } = require("src/data/shujuku/record-model.js");
 const { buildFavorOverviewModel } = require("src/data/shujuku/favor-overview-model.js");
 const { createCharacterMetricsLookup } = require("src/data/shujuku/character-metrics.js");
 const { resolveStatusHudPicks } = require("src/data/shujuku/status-hud-model.js");
@@ -263987,24 +264398,14 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
             return Array.isArray(list) ? list.filter(p => p && String(p.name || '').trim()) : [];
         } catch (_) { return []; }
     };
-    const isGhostTavernUser = (name, survivalPeople = readSurvivalPeople()) => {
-        const clean = String(name || '').trim();
-        if (!clean) return false;
-        const survivalLead = survivalPeople.find(p => p.isLead);
-        if (!survivalLead) return false;
-        const leadName = String(survivalLead.name || '').trim();
-        const stUserName = String(getSillyTavernContext(global || globalThis)?.name1 || '').trim();
-        if (!leadName || !stUserName || stUserName === leadName || clean !== stUserName) return false;
-        return !survivalPeople.some(p => !p.isLead && String(p.name || '').trim() === stUserName);
-    };
+    const survival = options.runtimeMode === 'survival' || typeof options.getSurvivalPeople === 'function';
     const isSurvivalGhost = (person, survivalPeople = readSurvivalPeople()) => {
-        if (!person) return false;
-        const survivalLead = survivalPeople.find(p => p.isLead);
-        if (!survivalLead) return false;
-        const leadName = String(survivalLead.name || '').trim();
+        if (!survival || !person) return false;
         const name = typeof person === 'string' ? person.trim() : String(person.name || '').trim();
-        if (!name || name === leadName) return false;
-        if (isGhostTavernUser(name, survivalPeople)) return true;
+        const leadName = survivalPeople.find(p => p.isLead || p.id === 'lead')?.name;
+        const host = getSillyTavernContext(global || globalThis);
+        if (isSurvivalGhostRecord(person, { leadName, tavernUserName: host?.name1,
+            tavernUserBio: host?.powerUserSettings?.persona_description })) return true;
         if (typeof options.isSurvivalGhostPerson === 'function') {
             try {
                 if (options.isSurvivalGhostPerson(typeof person === 'string' ? { name } : person) === true) return true;
@@ -264020,6 +264421,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
             const leadName = String(survivalLead.name || '').trim();
             return clean === leadName || clean === 'lead' || isUserName(clean, '');
         }
+        if (survival) return clean === 'lead' || isUserName(clean, '');
         const userName = getSillyTavernContext(global || globalThis)?.name1;
         const userCharacter = String(((settings?._sceneAssets || settings?.sceneAssets) || {}).userCharacter || '').trim();
         return (Boolean(userCharacter) && clean === userCharacter) || isUserName(clean, userName);
@@ -264035,6 +264437,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         if (survivalLead) {
             return String(survivalLead.bio || survivalLead.appearance || '').trim();
         }
+        if (survival) return '';
         const stCtx = getSillyTavernContext(global || globalThis);
         const persona = String(stCtx?.powerUserSettings?.persona_description || '').trim();
         if (persona) return persona;
@@ -264316,9 +264719,11 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
         const read = () => {
             const readResult = client.readTables();
             const survivalSnapshot = readSurvivalPeople();
-            const next = category === 'relationships' ? buildRelationshipModel(readResult)
+            const next = category === 'relationships' ? buildRelationshipModel(readResult, survival ? {
+                runtimeMode: 'survival', skipPerson: person => isSurvivalGhost(person, survivalSnapshot),
+            } : undefined)
                 : category === 'favor' ? buildFavorOverviewModel(readResult, resolveStatusHudPicks(settings?.statusHud, readResult), {
-                    skipName: (name) => isHeroPerson(name, survivalSnapshot) || isGhostTavernUser(name, survivalSnapshot),
+                    skipName: (name) => isHeroPerson(name, survivalSnapshot) || isSurvivalGhost(name, survivalSnapshot),
                 })
                     : buildRecordModel(readResult, category);
             if (next.status === 'read-error') throw new Error(next.reason);
@@ -264363,11 +264768,20 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                 return heroLookup(name) || (String(name || '').trim() !== '主角' ? heroLookup('主角') : null);
             };
             // 重要角色表为空、缺表或未收录主角/数值系统已登记角色/生存营地成员时，将其并入人际关系页。
-            const survivalPeople = readSurvivalPeople();
+            const snapshot = readSurvivalPeople();
+            const excluded = next.excluded || new Set();
+            if (survival) {
+                for (const person of [...snapshot, ...(live?.people || [])]) {
+                    if (isSurvivalGhost(person, snapshot)) excluded.add(String(person.name || '').trim());
+                }
+                for (const name of excluded) relationLive.delete(name);
+            }
+            const rejectPerson = person => survival && excluded.has(String(person.name || '').trim());
+            const survivalPeople = snapshot.filter(person => !rejectPerson(person));
             const survivalByName = new Map(survivalPeople.map(sp => [String(sp.name || '').trim(), sp]));
             const survivalLead = survivalPeople.find(p => p.isLead) || null;
             const stUserName = String(getSillyTavernContext(global || globalThis)?.name1 || '').trim();
-            const heroDisplayName = (survivalLead && String(survivalLead.name || '').trim()) || userCharacter || stUserName || '主角';
+            const heroDisplayName = (survivalLead && String(survivalLead.name || '').trim()) || (!survival && (userCharacter || stUserName)) || '主角';
             const heroData = resolveHeroMetrics(heroDisplayName);
             const hasHeroData = Boolean(heroData && ((heroData.metrics && heroData.metrics.length) || (heroData.attributes && heroData.attributes.length) || (heroData.sheet && !heroData.sheet.missing) || heroData.bio));
             const livePeople = Array.isArray(live?.people) ? live.people : [];
@@ -264377,22 +264791,11 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                 let edges = Array.isArray(next.edges) ? next.edges.slice() : [];
                 // 生存模式已有自建主角时：彻底移除不存在的酒馆默认 user 与世界书旧示例幽灵条目及相关连线；
                 // 同时把表格里残留的「主角」/「lead」占位条目归并到正牌主角名下，避免重复主角。
+                if (survival) {
+                    people = people.filter(person => !rejectPerson(person));
+                    edges = edges.filter(edge => !excluded.has(edge.from) && !excluded.has(edge.to));
+                }
                 if (survivalLead) {
-                    const removedGhostNames = new Set();
-                    people = people.filter(person => {
-                        if (isSurvivalGhost(person, survivalPeople)) {
-                            const ghostName = String(person?.name || '').trim();
-                            if (ghostName) removedGhostNames.add(ghostName);
-                            return false;
-                        }
-                        return true;
-                    });
-                    edges = edges.filter(edge => {
-                        const from = String(edge?.from || '').trim();
-                        const to = String(edge?.to || '').trim();
-                        return !removedGhostNames.has(from) && !removedGhostNames.has(to)
-                            && !isGhostTavernUser(from, survivalPeople) && !isGhostTavernUser(to, survivalPeople);
-                    });
                     const isPlaceholderHero = (name) => {
                         const clean = String(name || '').trim();
                         return Boolean(clean) && clean !== heroDisplayName && (clean === 'lead' || isUserName(clean, ''));
@@ -264429,7 +264832,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                     const uid = sourceTable.uid;
                     for (const sp of survivalPeople) {
                         const spName = String(sp.name || '').trim();
-                        if (!spName) continue;
+                        if (!spName || rejectPerson(sp)) continue;
                         const existing = people.find(person => person.uid === uid && String(person.name || '').trim() === spName);
                         const spProfile = [];
                         if (sp.appearance) spProfile.push({ key: 'appearance', label: '外貌', value: sp.appearance });
@@ -264488,7 +264891,7 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                     }
                     for (const npc of livePeople) {
                         const npcName = String(npc?.name || '').trim();
-                        if (!npcName || isHeroPerson(npcName, survivalPeople) || isGhostTavernUser(npcName, survivalPeople)) continue;
+                        if (!npcName || isHeroPerson(npcName, survivalPeople) || rejectPerson(npc)) continue;
                         if (people.some(person => person.uid === uid && String(person.name || '').trim() === npcName)) continue;
                         people.push({
                             id: `${uid}:stats-npc:${npcName}`,
@@ -264543,14 +264946,14 @@ function createRecordPanelController(doc, global, fillDraft, options = {}) {
                         const mergedMetrics = (Array.isArray(base.metrics) && base.metrics.length)
                             ? base.metrics
                             : (Array.isArray(survivalLead.metrics) ? survivalLead.metrics : []);
-                        const mergedBio = String(base.bio || survivalLead.bio || '').trim();
+                        const mergedBio = String(survivalLead.bio || survivalLead.appearance || '').trim();
                         return {
                             ...base,
                             metrics: mergedMetrics,
                             stages: Array.isArray(base.stages) ? base.stages : [],
                             ...(mergedSheet ? { sheet: mergedSheet } : {}),
                             ...(mergedAttributes ? { attributes: mergedAttributes } : {}),
-                            ...(mergedBio ? { bio: mergedBio } : {}),
+                            bio: mergedBio,
                         };
                     }
                     if (hasOwn) return own;
@@ -268921,6 +269324,8 @@ __igsRegister("src/core/stats-runtime.js", function(module, exports, require) {
 // 只协调宿主事件、账本、注入与后台请求；结算规则在 scene/stats，正文解析不在这里做。
 // 总开关关闭时不挂任何监听（sync 解绑）；本聊天未启用时不注入、不结算，数值冻结。
 const { createGenerationTasks } = require("src/host/generation-tasks.js");
+const { survivalStatsProfile } = require("src/host/stats-sheet-context.js");
+const { isSurvivalGhostRecord } = require("src/data/shujuku/record-model.js");
 const { STATS_LOG_MAX, activeEntryBefore, createStatsLedger, currentStatsState, deleteFloorsFrom, ledgerKey, selectSwipe, stateBefore } = require("src/scene/stats/stat-ledger.js");
 const { resettleFloor, settleFloor } = require("src/scene/stats/stat-ledger-settle.js");
 const { MANUAL_DIMS, applyManualRelations, settleFloorText } = require("src/scene/stats/stat-settle.js");
@@ -269108,7 +269513,10 @@ function createStatsRuntime({
     sourceFilter = () => undefined,
     // 可选单点权威主角名覆写（如生存版自建主角名）；未传时沿用宿主 ctx().name1。
     getUserName = null,
+    runtimeMode = '', getSurvivalProtagonist = null, isSurvivalGhostPerson = null,
 } = {}) {
+    const survival = runtimeMode === 'survival' || typeof getSurvivalProtagonist === 'function';
+    const survivalLead = () => getSurvivalProtagonist?.() || null;
     const store = createChatStatsStore(getContext);
     let ledger = null;
     let ledgerPersisted = false;
@@ -269270,13 +269678,19 @@ function createStatsRuntime({
     };
     const heroPrefs = () => (ledger && currentStatsState(ledger).protagonist.prefs) || null;
     const userName = () => {
+        if (survival && getSurvivalProtagonist) return String(survivalLead()?.name || '').trim() || PROTAGONIST;
         if (typeof getUserName === 'function') {
             try {
                 const custom = String(getUserName() || '').trim();
                 if (custom) return custom;
             } catch (error) { /* ignore */ }
         }
-        return String((ctx() && ctx().name1) || '');
+        return survival ? PROTAGONIST : String((ctx() && ctx().name1) || '');
+    };
+    const allowSheetName = name => {
+        if (!survival || isProtagonist(name)) return true;
+        if (isSurvivalGhostPerson) return !isSurvivalGhostPerson({ name });
+        return !isSurvivalGhostRecord({ name }, { leadName: userName(), tavernUserName: ctx()?.name1 });
     };
     // 共享净流水不含 bars.money，与旧钱包份额相加一次；不受战斗界面开关影响。
     const combatPoints = () => {
@@ -269979,7 +270393,7 @@ function createStatsRuntime({
                 protagonist: heroName,
                 worldview: view?.label || '',
                 worldInfo: extraCtx.worldInfo || '',
-                userPersona: extraCtx.userPersona || '',
+                userPersona: survival ? '' : extraCtx.userPersona || '',
                 story: currencyStoryText(),
                 people,
                 needAttributes,
@@ -270236,7 +270650,7 @@ function createStatsRuntime({
         const c = ctx();
         const skip = new Set([userName(), c && c.name1, PROTAGONIST].filter(Boolean));
         const names = [...new Set(rows.map((row) => canonName(String((row && typeof row === 'object' ? row.name : row) || '').trim())))]
-            .filter((name) => name && !skip.has(name) && !isHero(name));
+            .filter((name) => name && !skip.has(name) && !isHero(name) && allowSheetName(name));
         tableCache = { at: Date.now(), names };
         return names;
     };
@@ -271233,6 +271647,7 @@ function createStatsRuntime({
     const isHero = (name) => {
         const n = String(name || '').trim();
         if (isProtagonist(name)) return true;
+        if (survival) return n === userName();
         let picked = '';
         let aliases = {};
         try { picked = String(userCharacter() || '').trim(); } catch (error) { picked = ''; }
@@ -271250,6 +271665,7 @@ function createStatsRuntime({
     // 主角人设写在角色卡里时（如卡名「李哪吒」是主角本人），补全与分配才能按人设给档。
     const describeWithHero = async (names) => {
         const list = typeof describePeople === 'function' ? await describePeople(names) : names.map((name) => ({ name, summary: '' }));
+        if (survival) return list;
         if (!names.includes(PROTAGONIST) || typeof describePeople !== 'function') return list;
         const c = ctx();
         let picked = '';
@@ -272666,7 +273082,7 @@ function createStatsRuntime({
         });
     }
     function generateNpcCoc(names = null) {
-        const targets = [...new Set((Array.isArray(names) && names.length ? names : npcCocNames().filter((n) => !catalog.npcCoc[n])).map((n) => String(n || '').trim()).filter(Boolean))];
+        const targets = [...new Set((Array.isArray(names) && names.length ? names : npcCocNames().filter((n) => !catalog.npcCoc[n])).map((n) => String(n || '').trim()).filter(Boolean).filter(allowSheetName))];
         if (!targets.length) return Promise.resolve({ ok: true, created: [], skipped: [] });
         const batches = [];
         for (let i = 0; i < targets.length; i += NPC_COC_BATCH_MAX) {
@@ -272902,8 +273318,9 @@ function createStatsRuntime({
 
     function generateSheets(names = null, { supersede = false } = {}) {
         const requestedNames = Array.isArray(names)
-            ? [...new Set(names.map((n) => canonName(n)).filter(Boolean))]
+            ? [...new Set(names.filter(allowSheetName).map((n) => canonName(n)).filter(Boolean))]
             : null;
+        if (survival && names?.length && !requestedNames?.length) return Promise.resolve({ ok: true, skipped: true });
         const pending = generationTasks.get('sheets');
         if (pending) {
             // 自动建档进行中又有新 NPC 到来：记入待续批队列，等本批结束后自动继续，避免新角色被吞掉。
@@ -272939,9 +273356,9 @@ function createStatsRuntime({
         // 不点名时：待生成队列，加上有人际档却没有角色卡的角色（角色卡被删或生成失败丢失）。
         const orphans = () => !ledger ? [] : Object.keys(currentStatsState(ledger).characters || {})
             .filter((n) => n !== PROTAGONIST && !isHero(n) && !catalog.sheets[n]);
-        const pool = requestedNames && requestedNames.length
+        const pool = (requestedNames && requestedNames.length
             ? requestedNames
-            : [...new Set([...catalog.queue.people, ...pendingAutoSheetNames, ...orphans()])];
+            : [...new Set([...catalog.queue.people, ...pendingAutoSheetNames, ...orphans()])]).filter(allowSheetName);
         const targets = pool.slice(0, SHEET_BATCH_MAX);
         if (!targets.length) return Promise.resolve({ ok: true, skipped: true });
         for (const name of targets) pendingAutoSheetNames.delete(name);
@@ -272995,7 +273412,7 @@ function createStatsRuntime({
                 people: targets.map((name) => ({ name, summary: '' })), protagonists,
                 history: sheetHistoryContext(messages(ctx()).filter((m) => m && !m.is_system)
                     .map((m) => ({ user: Boolean(m.is_user), text: m.mes }))),
-                userPersona: protagonists.length ? String(ctx()?.powerUserSettings?.persona_description || '') : '',
+                userPersona: !survival && protagonists.length ? String(ctx()?.powerUserSettings?.persona_description || '') : '',
             };
             if (typeof readSheetContext === 'function') {
                 const c = ctx();
@@ -273014,6 +273431,14 @@ function createStatsRuntime({
                     return { ok: false, reason };
                 }
                 context = { ...context, ...resolved };
+            }
+            if (survival) {
+                const own = survivalStatsProfile(survivalLead());
+                context.userPersona = '';
+                context.protagonists = protagonists;
+                context.people = targets.map(name => protagonists.includes(name)
+                    ? { name, own, summary: own }
+                    : context.people.find(person => person.name === name) || { name, summary: '' });
             }
             const engine = engineOf();
             const currentWorldSkills = new Set(worldSkillNames(worldviewOf()));
@@ -274953,6 +275378,596 @@ function createGenerationTasks({ capture, onSlow = () => {}, slowMs = 60000 }) {
 }
 
 __igsDefine(exports, "createGenerationTasks", () => createGenerationTasks);
+});
+__igsRegister("src/host/stats-sheet-context.js", function(module, exports, require) {
+const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
+const { collectPromptContext } = require("src/host/prompt-context.js");
+const { sheetHistoryContext } = require("src/scene/stats/stat-sheets.js");
+const { isSurvivalGhostRecord } = require("src/data/shujuku/record-model.js");
+const text = value => String(value ?? '').trim();
+const cardText = card => [...new Set(['description', 'personality', 'scenario']
+    .map(key => text(card?.[key] || card?.data?.[key])).filter(Boolean))].join('\n');
+function survivalStatsProfile(lead) {
+    if (!lead) return '';
+    const specialties = Array.isArray(lead.specialties) ? lead.specialties.map(sp =>
+        typeof sp === 'string' ? sp : `${sp.name}${sp.bonusLabel ? `（${sp.bonusLabel}）` : ''}`).join('、') : '';
+    return [lead.name && `姓名：${lead.name}`, (lead.roleTitle || lead.occupation) && `身份：${lead.roleTitle || lead.occupation}`,
+        lead.appearance && `外貌：${lead.appearance}`, lead.bio && `背景：${lead.bio}`, lead.profileSummary,
+        specialties && `职业擅长：${specialties}`].filter(Boolean).join('\n');
+}
+function createStatsSheetContext(host = globalThis, {
+    resolveWorldInfo, aliasesOf = name => [name], runtimeMode, getSurvivalProtagonist, isSurvivalGhostPerson,
+} = {}) {
+    const survival = runtimeMode === 'survival' || typeof getSurvivalProtagonist === 'function';
+    return async function readSheetContext({ names = [], protagonists = [], protagonistCards = [] } = {}) {
+        const context = getSillyTavernContext(host);
+        if (!context) return { ok: false, reason: 'stats-sheet-context-unavailable' };
+        const history = sheetHistoryContext(collectPromptContext(context).history);
+        const lead = survival ? getSurvivalProtagonist?.() : null;
+        const profile = survivalStatsProfile(lead);
+        let cards = Array.isArray(context?.characters) ? context.characters : [];
+        const active = context?.characterId != null ? cards[context.characterId] : null;
+        if (survival) {
+            // 宿主信息只用于排除污染条目，绝不作为主角的名字、别名或描述来源。
+            const skip = isSurvivalGhostPerson || (person => isSurvivalGhostRecord(person, {
+                leadName: lead?.name || protagonists[0], tavernUserName: context.name1,
+                tavernUserBio: context.powerUserSettings?.persona_description,
+            }));
+            names = names.filter(name => !skip({ name }));
+            protagonists = protagonists.filter(name => !skip({ name }));
+            cards = cards.filter(card => card && !skip({ name: card.name, description: cardText(card) })
+                && card.name !== lead?.name && !protagonists.includes(card.name));
+        }
+        const people = names.map(name => {
+            if (survival && (protagonists.includes(name) || name === lead?.name || name === '主角')) {
+                return { name, own: profile, summary: profile };
+            }
+            const sources = protagonists.includes(name) ? [name, context.name1, ...protagonistCards] : [name];
+            const aliases = [...new Set(sources.filter(Boolean).flatMap(aliasesOf))];
+            const own = cards.filter(card => card && aliases.includes(card.name)).map(cardText).filter(Boolean).join('\n');
+            return { name, own, summary: own };
+        });
+        const group = context?.groupId != null && Array.isArray(context.groups)
+            ? context.groups.find(item => item?.id === context.groupId) : null;
+        const settings = cards.filter(card => card && (card === active || group?.members?.includes(card.avatar)))
+            .map(card => `【${card.name}】\n${cardText(card)}`).filter(Boolean).join('\n\n');
+        const userPersona = !survival && protagonists.length ? [
+            text(context?.name1) ? `User：${text(context.name1)}` : '',
+            text(context?.powerUserSettings?.persona_description),
+        ].filter(Boolean).join('\n') : '';
+        if (typeof resolveWorldInfo !== 'function') return { ok: false, reason: 'WORLDINFO_UNAVAILABLE' };
+        try {
+            const resolved = await resolveWorldInfo({ numberedText: history });
+            if (resolved?.ok !== true) return { ok: false, reason: resolved?.reason || 'WORLDINFO_RESOLVE_FAILED' };
+            if (typeof resolved.text !== 'string') return { ok: false, reason: 'WORLDINFO_INVALID' };
+            return { ok: true, people, history, settings, worldInfo: text(resolved.text), userPersona, protagonists };
+        } catch {
+            return { ok: false, reason: 'WORLDINFO_RESOLVE_THREW' };
+        }
+    };
+}
+
+__igsDefine(exports, "survivalStatsProfile", () => survivalStatsProfile);
+__igsDefine(exports, "createStatsSheetContext", () => createStatsSheetContext);
+});
+__igsRegister("src/scene/stats/stat-sheets.js", function(module, exports, require) {
+// NPC 角色卡与批量补全（数值 v2 §6.2–§6.4）：LLM 只给档位词，脚本按「聊天种子 + 角色名 + 项目名」在档位区间里取底数。
+// 解析只收白名单档位；出现数字整格丢弃；整份解析失败时返回 ok:false，不写半份数据（易错点 N3/N4）。
+const { BASE_ATTRIBUTES } = require("src/scene/stats/stat-state.js");
+const { canonicalSkillName, LEGACY_ATTRIBUTE_MAP, normalizeAttribute, validSkillName } = require("src/scene/stats/stat-registry.js");
+const { PROTAGONIST, RANKS, SAN_ATTRIBUTE, profileOf } = require("src/scene/stats/stat-engine.js");
+const { seededRandom } = require("src/scene/stats/stat-ledger.js");
+const { DEFAULT_STAT_PROMPTS } = require("src/scene/stats/stat-prompt.js");
+const { parseStartRelation } = require("src/scene/stats/stat-vocab.js");
+// 档位词 → 区间。六维存战斗分数（3–30，ABILITY_SCORE_TIERS）；理智值（SAN）仍是百分制（ATTRIBUTE_TIERS）。
+const ATTRIBUTE_TIERS = Object.freeze({ 很弱: [20, 30], 偏弱: [35, 45], 普通: [45, 55], 出众: [60, 70], 顶尖: [75, 90], 超凡: [91, 99] });
+const ABILITY_SCORE_TIERS = Object.freeze({ 很弱: [3, 6], 偏弱: [7, 9], 普通: [10, 11], 出众: [12, 14], 顶尖: [15, 17], 超凡: [18, 22] });
+const SHEET_SCORE_MIN = 1;
+const SHEET_SCORE_MAX = 30;
+const SHEET_SAN_MIN = 1;
+const SHEET_SAN_MAX = 99;
+const SKILL_TIERS = Object.freeze({ 未学: null, 入门: [25, 45], 熟练: [50, 70], 精通: [75, 85], 大师: [90, 95] });
+const SKILL_TIER_ORDER = Object.freeze(['未学', '入门', '熟练', '精通', '大师']);
+// NPC 技能档：相对主角同项的偏移（百分制），初次生成角色卡时换算成绝对值后冻结。
+const NPC_SKILL_OFFSETS = Object.freeze({ 生疏: -30, 略逊: -15, 相当: 0, 擅长: 15, 精通: 30, 大师: 45 });
+const NPC_SKILL_BASELINE = 50;
+const NPC_SKILL_MIN = 5;
+const NPC_SKILL_MAX = 95;
+const NPC_SKILL_JITTER = 5;
+// 主角补全不设上限（11-07 用户放开），补出来不合适时在「我的角色」里手改。
+const PROTAGONIST_BACKFILL_MAX = '大师';
+const SHEET_BATCH_MAX = 8;
+// 角色卡 3+5：与主角选技能同值（擅长 60、比较擅长 30）。
+const NPC_STRONG_COUNT = 3;
+const NPC_GOOD_COUNT = 5;
+const NPC_STRONG_VALUE = 60;
+const NPC_GOOD_VALUE = 30;
+const BACKFILL_SKILL_MAX = 6;
+const NUMERIC = /[0-9０-９]/;
+const ATTR_SYNONYM = Object.freeze({ 弱: '偏弱', 差: '偏弱', 一般: '普通', 中等: '普通', 强: '出众', 优秀: '出众', 很强: '顶尖', 极强: '顶尖', 非人: '超凡' });
+const SKILL_SYNONYM = Object.freeze({ 不会: '未学', 无: '未学', 新手: '入门', 初学: '入门', 会: '熟练', 擅长: '熟练', 专精: '精通', 专家: '精通', 宗师: '大师' });
+const NPC_SKILL_SYNONYM = Object.freeze({ 不会: '未学', 无: '未学', 新手: '入门', 初学: '入门', 会: '熟练', 差: '生疏', 不擅长: '略逊', 一般: '相当', 普通: '相当', 擅长: '擅长', 专精: '精通', 专家: '精通', 宗师: '大师' });
+const RANK_SYNONYM = Object.freeze({ 平民: '普通人', 普通: '普通人', 新手: '普通人', 熟手: '老手', 高手: '精英', 宗师: '大师', 传说: '传奇' });
+
+function tierWord(raw, table, synonyms) {
+    const text = String(raw ?? '').trim();
+    if (!text || NUMERIC.test(text)) return null;
+    if (Object.hasOwn(table, text)) return text;
+    return synonyms[text] && Object.hasOwn(table, synonyms[text]) ? synonyms[text] : null;
+}
+const attributeTier = (raw) => tierWord(raw, ATTRIBUTE_TIERS, ATTR_SYNONYM);
+const skillTier = (raw) => tierWord(raw, SKILL_TIERS, SKILL_SYNONYM);
+const NPC_TIER_TABLE = Object.freeze({ ...SKILL_TIERS, ...NPC_SKILL_OFFSETS });
+// NPC 档名：相对档优先；入门、熟练、未学是旧的绝对档，仍可识别。精通、大师新旧同名，按相对档处理。
+const npcSkillTier = (raw) => tierWord(raw, NPC_TIER_TABLE, NPC_SKILL_SYNONYM);
+
+// NPC 技能档 → 绝对值。相对档：主角同项值（没有时取 50）加偏移与确定性抖动，夹在 5–95；旧绝对档沿用区间取值；未学为 null。
+function npcSkillValue(tier, heroValue, seedText) {
+    if (Object.hasOwn(NPC_SKILL_OFFSETS, tier)) {
+        const hero = Number(heroValue) > 0 ? Number(heroValue) : NPC_SKILL_BASELINE;
+        const jitter = bandValue([-NPC_SKILL_JITTER, NPC_SKILL_JITTER], seedText);
+        return Math.min(NPC_SKILL_MAX, Math.max(NPC_SKILL_MIN, Math.round(hero + NPC_SKILL_OFFSETS[tier] + jitter)));
+    }
+    return Object.hasOwn(SKILL_TIERS, tier) ? bandValue(SKILL_TIERS[tier], seedText) : null;
+}
+function rankWord(raw) {
+    const text = String(raw ?? '').trim();
+    if (RANKS.includes(text)) return text;
+    return RANK_SYNONYM[text] || null;
+}
+
+function hash(text) {
+    let h = 2166136261;
+    for (const ch of String(text)) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0;
+    return h >>> 0;
+}
+
+// 区间内取值：同一聊天、同一角色、同一项目永远得到同一个数。
+function bandValue(band, seedText) {
+    if (!band) return null;
+    const [lo, hi] = band;
+    return lo + Math.floor(seededRandom(hash(seedText))() * (hi - lo + 1));
+}
+function capSkillTier(tier, max = PROTAGONIST_BACKFILL_MAX) {
+    const i = SKILL_TIER_ORDER.indexOf(tier);
+    const m = SKILL_TIER_ORDER.indexOf(max);
+    return i > m ? max : tier;
+}
+function skillTierOfValue(value) {
+    const v = Number(value) || 0;
+    if (v >= 90) return '大师';
+    if (v >= 75) return '精通';
+    if (v >= 50) return '熟练';
+    if (v >= 25) return '入门';
+    return '未学';
+}
+
+// 从 { 起按括号配对找到对应的 }（跳过字符串里的括号）；配不上返回 -1。
+function balancedEnd(text, start) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < text.length; i += 1) {
+        const ch = text[i];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inString = false;
+            continue;
+        }
+        if (ch === '"') inString = true;
+        else if (ch === '{') depth += 1;
+        else if (ch === '}') { depth -= 1; if (depth === 0) return i; }
+    }
+    return -1;
+}
+
+// 回复里取第一个能解析的 JSON 对象：去掉思考块与代码块标记，按括号配对截取，前后的说明文字不影响；多余的尾逗号容忍。
+function extractJson(reply) {
+    const text = String((reply && typeof reply === 'object' ? reply.text : reply) ?? '')
+        .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
+        .replace(/```[a-z]*\n?|```/gi, '');
+    for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
+        const end = balancedEnd(text, start);
+        if (end < 0) continue;
+        const body = text.slice(start, end + 1);
+        for (const candidate of [body, body.replace(/,\s*([}\]])/g, '$1')]) {
+            try {
+                const obj = JSON.parse(candidate);
+                if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+            } catch (error) { /* 试下一种写法 */ }
+        }
+    }
+    return null;
+}
+
+const ownOf = (p) => String((p && (p.own ?? p.summary)) || '').trim();
+function worldRef(people) {
+    const text = [...new Set((people || []).map((p) => String(p?.world || '').trim()).filter(Boolean))].join('\n\n');
+    return text ? `世界观及角色设定：\n${text}\n` : '';
+}
+function sheetHistoryContext(floors) {
+    const picked = [];
+    const seen = new Set();
+    for (const floor of [...(Array.isArray(floors) ? floors : [])].reverse()) {
+        const user = Boolean(floor?.user);
+        if (seen.has(user)) continue;
+        const body = String(floor?.text || '').replace(/<!--[\s\S]*?-->/g, '')
+            .replace(/\[igs-[^\]]*\]/g, '').replace(/<[^>]+>/g, '').trim();
+        if (!body) continue;
+        seen.add(user);
+        picked.unshift(`${user ? '用户输入' : 'AI 回复'}：\n${body}`);
+        if (seen.size === 2) break;
+    }
+    return picked.join('\n\n');
+}
+
+// 按候选特质定义解析模型返回的特质名或 ID（去重，最多 max 项）。
+function resolveTraitIds(rawList, traitDefs = [], max = 3) {
+    if (!Array.isArray(rawList) || !Array.isArray(traitDefs) || !traitDefs.length) return [];
+    const byKey = new Map();
+    for (const def of traitDefs) {
+        if (!def || !def.id) continue;
+        byKey.set(String(def.id).trim(), def.id);
+        if (def.name) byKey.set(String(def.name).trim(), def.id);
+    }
+    const ids = [];
+    for (const item of rawList) {
+        const key = String((item && typeof item === 'object' ? (item.id ?? item.name ?? item.名) : item) ?? '').trim();
+        const id = key ? byKey.get(key) : null;
+        if (id && !ids.includes(id)) {
+            ids.push(id);
+            if (ids.length >= max) break;
+        }
+    }
+    return ids;
+}
+
+// 输出格式由程序固定附在请求末尾，不随用户改写的提示词丢失；占位符带尖括号，照抄时会被名字校验拒收。
+function sheetReplyFormat(names, { hasTraits = false } = {}) {
+    const shape = hasTraits
+        ? '{"<角色名>":{"资历":"<资历档>","属性":{"<属性名>":"<属性档>"},"擅长":["<技能>"],"比较擅长":["<技能>"],"招牌技能":[{"名":"<技能>","属性":"<六维之一>"}],"特质":["<特质名>"]}}'
+        : '{"<角色名>":{"资历":"<资历档>","属性":{"<属性名>":"<属性档>"},"擅长":["<技能>"],"比较擅长":["<技能>"],"招牌技能":[{"名":"<技能>","属性":"<六维之一>"}]}}';
+    const lines = [
+        '【输出要求】',
+        `只输出一个 JSON 对象，不要代码块、解释或其他文字。顶层键是角色名，必须与下列名字一字不差，每人都要有：${names.join('、')}`,
+        shape,
+        '- 资历：普通人、老手、精英、大师、传奇 之一',
+        '- 属性名：力量、敏捷、体质、智力、感知、魅力、理智；属性档：很弱、偏弱、普通、出众、顶尖、超凡 之一；只写与「普通」不同的项，没有就写 {}',
+        '- 擅长写 3 项、比较擅长写 5 项，只从可用技能里选，两组不重复',
+        '- 招牌技能 0–3 个，可以是清单外的新技能（名字不超过 8 个字），属性填 力量、敏捷、体质、智力、感知、魅力 之一',
+    ];
+    if (hasTraits) lines.push('- 特质：0–3 个，只从可选特质里挑与人设明显相符的特质名，没有写 []');
+    lines.push('- 全部用档位词，任何位置都不写数字');
+    return lines.join('\n');
+}
+function buildSheetRequest(people, { worldview = '', skills = [], traitDefs = [], history = '', settings = '', worldInfo = '', userPersona = '', protagonists = [], prompt } = {}) {
+    const batch = people.slice(0, SHEET_BATCH_MAX);
+    const list = batch.map((p) => `【${p.name}】${ownOf(p) || '（没有资料，按普通人处理）'}`);
+    const skillText = skills.map(([name, attribute]) => `${name}（${attribute}）`).join('、');
+    const cleanTraits = Array.isArray(traitDefs) ? traitDefs.filter((d) => d && d.id && d.name) : [];
+    const traitText = cleanTraits.map((d) => d.name).join('、');
+    const settingText = [...new Set([String(settings).trim(), String(worldInfo).trim(),
+        ...batch.map((p) => String(p?.world || '').trim())].filter(Boolean))].join('\n\n');
+    const heroNames = batch.filter((p) => p.name === PROTAGONIST || protagonists.includes(p.name)).map((p) => p.name);
+    return {
+        system: prompt || DEFAULT_STAT_PROMPTS.sheetGen,
+        user: [
+            `世界观：${worldview || '现代'}\n可用技能：${skillText || '（无）'}${traitText ? `\n可选特质：${traitText}` : ''}`,
+            settingText ? `世界观及角色设定：\n${settingText}` : '',
+            `角色资料：\n${list.join('\n\n')}`,
+            heroNames.length && String(userPersona).trim()
+                ? `以下是主角的补充信息（${heroNames.join('、')}）：\n${String(userPersona).trim()}` : '',
+            String(history).trim() ? `历史上下文（最新一层 AI 回复与用户输入，仅供判断，不要续写）：\n${String(history).trim()}` : '',
+            sheetReplyFormat(batch.map((p) => p.name), { hasTraits: cleanTraits.length > 0 }),
+        ].filter(Boolean).join('\n\n'),
+    };
+}
+
+// 返回 { ok, sheets: { 名: { rank, attributes: {名: 档}, skills: {名: 档}, signature: [{ name, attribute }], traits?: string[], hasTraits?: boolean } }, diagnostics }
+function parseSheetReply(reply, { names = [], registry, traitDefs = [] } = {}) {
+    const obj = extractJson(reply);
+    const diagnostics = [];
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, reason: 'stats-sheet-invalid', sheets: {}, diagnostics };
+    const sheets = {};
+    for (const name of names) {
+        const raw = obj[name];
+        if (!raw || typeof raw !== 'object') continue;
+        const attributes = {};
+        for (const [k, v] of Object.entries(raw.属性 || raw.attributes || {})) {
+            // 理智是CoC的第七项属性，角色卡里始终记档（只有CoC体系读它）；其余名字照常归一，旧名也认。
+            const attr = String(k).trim() === SAN_ATTRIBUTE ? SAN_ATTRIBUTE : normalizeAttribute(k);
+            const tier = attributeTier(v);
+            if (attr && tier) attributes[attr] = tier;
+            else diagnostics.push({ code: 'stats-sheet-cell-dropped', name, key: k });
+        }
+        const skills = {};
+        for (const [k, v] of Object.entries(raw.技能 || raw.skills || {})) {
+            const skill = registry ? registry.resolve(k) : validSkillName(k);
+            const tier = npcSkillTier(v);
+            if (skill && tier && !BASE_ATTRIBUTES.includes(skill)) skills[skill] = tier;
+            else if (tier && validSkillName(k)) skills[validSkillName(k)] = tier;
+            else diagnostics.push({ code: 'stats-sheet-cell-dropped', name, key: k });
+        }
+        // 3+5：擅长 3 项、比较擅长 5 项（与主角选技能同一套起步值）；旧格式的「技能」档位表仍可识别。
+        const pickList = (list, max) => (Array.isArray(list) ? list : []).map((k) => (registry ? registry.resolve(k) : null) || validSkillName(k))
+            .filter((k) => k && !BASE_ATTRIBUTES.includes(k)).filter((k, i, all) => all.indexOf(k) === i).slice(0, max);
+        const strong = pickList(raw.擅长 || raw.strong, NPC_STRONG_COUNT);
+        const good = pickList(raw.比较擅长 || raw.good, NPC_GOOD_COUNT).filter((k) => !strong.includes(k));
+        const signature = [];
+        for (const item of Array.isArray(raw.招牌技能 || raw.signature) ? (raw.招牌技能 || raw.signature) : []) {
+            const skillName = validSkillName(item && (item.名 || item.name));
+            if (skillName && signature.length < 3) signature.push({ name: skillName, attribute: normalizeAttribute(item.属性 || item.attribute) });
+        }
+        const hasTraits = Object.hasOwn(raw, '特质') || Object.hasOwn(raw, 'traits');
+        const traits = hasTraits ? resolveTraitIds(raw.特质 ?? raw.traits, traitDefs, 3) : [];
+        sheets[name] = {
+            rank: rankWord(raw.资历 || raw.rank) || RANKS[0],
+            attributes,
+            skills,
+            strong,
+            good,
+            signature,
+            ...(hasTraits && { hasTraits: true, traits }),
+        };
+    }
+    if (!Object.keys(sheets).length) return { ok: false, reason: 'stats-sheet-empty', sheets, diagnostics };
+    return { ok: true, sheets, diagnostics };
+}
+
+// 档位 → 底数。chatSeed 为聊天 id，保证切换体系、重开都不变（N4）。
+// 六维写战斗分数（scale:'score'）；理智按百分制档位另存 san。
+// heroSkill(技能名) 返回主角同项的当前值（没有则 null），技能档按它换算后冻结，之后不随主角变化。
+function sheetFromTiers(name, tiers, { chatSeed = '', heroSkill = null } = {}) {
+    const heroOf = (skill) => (typeof heroSkill === 'function' ? heroSkill(skill) : null);
+    const attributes = {};
+    const tierOf = (attr) => (tiers.attributes && tiers.attributes[attr]) || '普通';
+    for (const attr of BASE_ATTRIBUTES) attributes[attr] = bandValue(ABILITY_SCORE_TIERS[tierOf(attr)], `${chatSeed}|${name}|${attr}`);
+    const san = bandValue(ATTRIBUTE_TIERS[tierOf(SAN_ATTRIBUTE)], `${chatSeed}|${name}|${SAN_ATTRIBUTE}`);
+    const skills = {};
+    for (const [skill, tier] of Object.entries(tiers.skills || {})) {
+        const v = npcSkillValue(tier, heroOf(skill), `${chatSeed}|${name}|${skill}`);
+        if (v) skills[skill] = v;
+    }
+    for (const skill of tiers.strong || []) if (!skills[skill]) skills[skill] = NPC_STRONG_VALUE;
+    for (const skill of tiers.good || []) if (!skills[skill]) skills[skill] = NPC_GOOD_VALUE;
+    for (const sig of tiers.signature || []) {
+        if (!skills[sig.name]) skills[sig.name] = npcSkillValue('精通', heroOf(sig.name), `${chatSeed}|${name}|${sig.name}`);
+    }
+    return { rank: tiers.rank || RANKS[0], attributes, san, skills, signature: (tiers.signature || []).map((s) => s.name), source: 'llm', provisional: {}, scale: 'score' };
+}
+
+const clampInt = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
+
+// 旧角色卡（没有 scale 标记，attributes 是百分制旧名）迁成新格式：旧名改名、值 ÷5 夹到 1–30；
+// 旧「理智」原值同时写进 san。已是新格式或没有属性的卡原样返回（不改入参）。
+function migrateSheetAttributes(sheet) {
+    if (!sheet || typeof sheet !== 'object' || sheet.scale === 'score') return sheet;
+    const old = sheet.attributes && typeof sheet.attributes === 'object' && !Array.isArray(sheet.attributes) ? sheet.attributes : null;
+    if (!old || !Object.keys(old).length) {
+        const { attributes, san, ...rest } = sheet;
+        return rest;
+    }
+    const attributes = {};
+    let san = Number(sheet.san) > 0 ? clampInt(Number(sheet.san), SHEET_SAN_MIN, SHEET_SAN_MAX) : null;
+    for (const [key, raw] of Object.entries(old)) {
+        const value = Number(raw);
+        if (!Number.isFinite(value)) continue;
+        if (key === SAN_ATTRIBUTE && san === null) san = clampInt(value, SHEET_SAN_MIN, SHEET_SAN_MAX);
+        const name = BASE_ATTRIBUTES.includes(key) ? key : LEGACY_ATTRIBUTE_MAP[key];
+        if (name) attributes[name] = clampInt(value / 5, SHEET_SCORE_MIN, SHEET_SCORE_MAX);
+    }
+    for (const name of BASE_ATTRIBUTES) if (!Object.hasOwn(attributes, name)) attributes[name] = 10;
+    const next = { ...sheet, attributes, scale: 'score' };
+    if (san !== null) next.san = san;
+    return next;
+}
+
+// 手改属性：六维收档位词或 1–30 整数（返回分数），理智收档位词或 1–99 整数（返回百分制）。认不出返回 null。
+function sheetAttributeInput(attribute, raw, seedText = '') {
+    const isSan = attribute === SAN_ATTRIBUTE;
+    if (!isSan && !BASE_ATTRIBUTES.includes(attribute)) return null;
+    const text = String(raw ?? '').trim();
+    if (/^\d+$/.test(text)) {
+        const n = Number(text);
+        const [min, max] = isSan ? [SHEET_SAN_MIN, SHEET_SAN_MAX] : [SHEET_SCORE_MIN, SHEET_SCORE_MAX];
+        return n >= min && n <= max ? n : null;
+    }
+    const tier = attributeTier(text);
+    return tier ? bandValue((isSan ? ATTRIBUTE_TIERS : ABILITY_SCORE_TIERS)[tier], seedText) : null;
+}
+
+// 角色六维（及CoC下的理智）一行，写进提示词 sheets 段：D&D 为检定加值，CoC 为百分制目标值。
+function abilityLine(engine, state, actor) {
+    if (!engine || !engine.ruleset) return '';
+    const coc = engine.ruleset.ID === 'coc7';
+    const names = coc ? [...BASE_ATTRIBUTES, SAN_ATTRIBUTE] : BASE_ATTRIBUTES;
+    return names.map((name) => {
+        const profile = profileOf(engine, state, actor, name);
+        if (coc) return `${name}${Math.round(profile.value)}`;
+        const bonus = engine.ruleset.bonusOf(profile);
+        return `${name}${bonus >= 0 ? '+' : ''}${bonus}`;
+    }).join(' ');
+}
+
+// people：[{ name, summary }]（含主角，名字为「主角」）；skills：待补的技能名。
+function buildBackfillRequest(people, skills, { prompt, history = '' } = {}) {
+    const list = people.slice(0, SHEET_BATCH_MAX).map((p) => `【${p.name}】${ownOf(p) || '（没有资料）'}`);
+    const historyText = String(history || '').trim();
+    return {
+        system: prompt || DEFAULT_STAT_PROMPTS.backfill,
+        user: `需要补的技能：${skills.slice(0, BACKFILL_SKILL_MAX).join('、')}\n${historyText ? `最近剧情与用户输入：\n${historyText}\n` : ''}角色资料：\n${list.join('\n')}`,
+    };
+}
+
+// 返回 { ok, fills: { 名: { 技能: 档 } } }；只收清单里的人与技能。
+function parseBackfillReply(reply, { names = [], skills = [] } = {}) {
+    const obj = extractJson(reply);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, reason: 'stats-backfill-invalid', fills: {} };
+    const fills = {};
+    for (const name of names) {
+        const row = obj[name];
+        if (!row || typeof row !== 'object') continue;
+        const out = {};
+        for (const skill of skills) {
+            const tier = name === PROTAGONIST ? skillTier(row[skill]) : npcSkillTier(row[skill]);
+            if (tier) out[skill] = tier;
+        }
+        if (Object.keys(out).length) fills[name] = out;
+    }
+    return Object.keys(fills).length ? { ok: true, fills } : { ok: false, reason: 'stats-backfill-empty', fills };
+}
+
+// 主角技能一次性分配（CoC）：每个档位的名额上限，超额按回复顺序降一档；未学不限。
+const HERO_TIER_LIMITS = Object.freeze({ 大师: 1, 精通: 2, 熟练: 6, 入门: 8 });
+
+// skills：可分配的技能名。回复格式 { "技能名": "档位" }。
+function buildHeroSkillRequest(people, skills, { prompt, history = '' } = {}) {
+    const hero = (people || []).find((p) => p && p.name === PROTAGONIST) || (people || [])[0] || {};
+    const historyText = String(history || '').trim();
+    return {
+        system: prompt || DEFAULT_STAT_PROMPTS.heroSkills,
+        user: `可分配技能：${skills.join('、')}
+${historyText ? `最近剧情与用户输入：\n${historyText}\n` : ''}${worldRef([hero])}角色资料：
+【${PROTAGONIST}】${ownOf(hero) || '（没有资料，按普通人处理）'}`,
+    };
+}
+
+// discarded 按原因保留丢弃的原键，不记录回复原文。demoted 是降档次数（含降档后仍保留的项）。
+// 档位名额按回复顺序占用，超额降一档直到有空位（降到未学则不写）。全部为未学或没有有效项视为失败。
+function parseHeroSkillReply(reply, { skills = [], registry = null } = {}) {
+    const obj = extractJson(reply);
+    const discarded = { outside: [], numeric: [], invalid: [], unlearned: [], duplicate: [], demoted: [] };
+    if (!obj) return { ok: false, reason: 'stats-hero-skills-invalid', tiers: {}, discarded };
+    const allowed = new Set(skills);
+    const used = {};
+    const tiers = {};
+    let demoted = 0;
+    for (const [key, raw] of Object.entries(obj)) {
+        const trimmed = String(key ?? '').trim();
+        const resolved = registry && typeof registry.resolve === 'function' ? registry.resolve(trimmed) : '';
+        const canon = canonicalSkillName(trimmed);
+        const skill = allowed.has(trimmed) ? trimmed
+            : (resolved && allowed.has(resolved) ? resolved : (allowed.has(canon) ? canon : null));
+        if (!skill) { discarded.outside.push(key); continue; }
+        if (Object.hasOwn(tiers, skill)) { discarded.duplicate.push(key); continue; }
+        let tier = skillTier(raw);
+        if (!tier) { (NUMERIC.test(raw) ? discarded.numeric : discarded.invalid).push(key); continue; }
+        if (tier === '未学') { discarded.unlearned.push(key); continue; }
+        let i = SKILL_TIER_ORDER.indexOf(tier);
+        while (i > 0 && (used[SKILL_TIER_ORDER[i]] || 0) >= HERO_TIER_LIMITS[SKILL_TIER_ORDER[i]]) { i -= 1; demoted += 1; }
+        tier = SKILL_TIER_ORDER[i];
+        if (tier === '未学') { discarded.demoted.push(key); continue; }
+        used[tier] = (used[tier] || 0) + 1;
+        tiers[skill] = tier;
+    }
+    return Object.keys(tiers).length ? { ok: true, tiers, demoted, discarded }
+        : { ok: false, reason: 'stats-hero-skills-empty', tiers, discarded };
+}
+
+// 起始关系一次性补填：people 为 [{ name, summary }]，回复格式 { "角色名": "关系档" }。
+// hero 为主角资料（用户人设）：玩家常把「谁喜欢主角」写在这里，角色资料里反而没有。
+// plot 为剧情注入器的设定条目，人物关系常写在这里。
+function buildStartRelationRequest(people, { prompt, hero = '', plot = '', history = '' } = {}) {
+    const list = people.slice(0, SHEET_BATCH_MAX).map((p) => `【${p.name}】${ownOf(p) || '（没有资料）'}`);
+    const heroText = String(hero || '').trim();
+    const plotText = String(plot || '').trim();
+    const historyText = String(history || '').trim();
+    // 主角资料与世界书常写满其他角色，只列资料时模型会回成别人；判断名单单独放在最后。
+    const names = people.slice(0, SHEET_BATCH_MAX).map((p) => p.name).join('、');
+    return {
+        system: prompt || DEFAULT_STAT_PROMPTS.startRelations,
+        user: `主角：${PROTAGONIST}\n${heroText ? `主角资料：${heroText}\n` : ''}${plotText ? `剧情设定：${plotText}\n` : ''}${historyText ? `最近剧情与用户输入：\n${historyText}\n` : ''}${worldRef(people.slice(0, SHEET_BATCH_MAX))}角色资料：\n${list.join('\n')}\n本次只判断这些角色与主角的关系：${names}。资料里写到的其他人物不要输出，JSON 的键只能是这些名字。`,
+    };
+}
+
+// 返回 { ok, relations: { 角色: 关系档 }, mods: { 角色: [修饰] } }：只收名单内角色与白名单档位（含近义词），含数字的项丢弃。
+// 关系档可带修饰（「恋人+猜忌」），修饰词不认识的单个丢弃，不影响关系档。
+function parseStartRelationReply(reply, { names = [] } = {}) {
+    const obj = extractJson(reply);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, reason: 'stats-start-invalid', relations: {}, mods: {} };
+    const allowed = new Set(names);
+    const relations = {};
+    const mods = {};
+    for (const [name, raw] of Object.entries(obj)) {
+        const parsed = allowed.has(name) && typeof raw === 'string' ? parseStartRelation(raw) : null;
+        if (!parsed) continue;
+        relations[name] = parsed.tier;
+        if (parsed.mods.length) mods[name] = parsed.mods;
+    }
+    return Object.keys(relations).length ? { ok: true, relations, mods } : { ok: false, reason: 'stats-start-empty', relations, mods, keys: Object.keys(obj) };
+}
+
+// 补全写回 NPC 卡：已有的非临时值不改，只填空（§6.2 第三层）。返回新卡。
+function applyBackfillToSheet(sheet, fill, { name, chatSeed = '', heroSkill = null } = {}) {
+    const base = sheet || { rank: RANKS[0], attributes: {}, skills: {}, signature: [], source: 'default', provisional: {} };
+    const skills = { ...(base.skills || {}) };
+    const provisional = { ...(base.provisional || {}) };
+    let changed = false;
+    for (const [skill, tier] of Object.entries(fill || {})) {
+        if (skills[skill] && !provisional[skill]) continue;
+        const v = npcSkillValue(tier, typeof heroSkill === 'function' ? heroSkill(skill) : null, `${chatSeed}|${name}|${skill}`);
+        if (v) skills[skill] = v;
+        else delete skills[skill];
+        delete provisional[skill];
+        changed = true;
+    }
+    return changed ? { ...base, skills, provisional } : base;
+}
+
+// 角色卡里的「擅长」一行（提示词 sheets 段）：精通以上，最多 4 项。
+function strongSkills(sheet, growth = null) {
+    if (!sheet || !sheet.skills) return '';
+    const bonus = (skill) => Number(growth && growth[skill] && growth[skill].bonus) || 0;
+    return Object.entries(sheet.skills).map(([k, v]) => [k, Number(v) + bonus(k)]).filter(([, v]) => Number(v) >= 75).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${k}（${skillTierOfValue(v)}）`).join('、');
+}
+
+__igsDefine(exports, "npcSkillValue", () => npcSkillValue);
+__igsDefine(exports, "rankWord", () => rankWord);
+__igsDefine(exports, "bandValue", () => bandValue);
+__igsDefine(exports, "capSkillTier", () => capSkillTier);
+__igsDefine(exports, "skillTierOfValue", () => skillTierOfValue);
+__igsDefine(exports, "extractJson", () => extractJson);
+__igsDefine(exports, "sheetHistoryContext", () => sheetHistoryContext);
+__igsDefine(exports, "resolveTraitIds", () => resolveTraitIds);
+__igsDefine(exports, "buildSheetRequest", () => buildSheetRequest);
+__igsDefine(exports, "parseSheetReply", () => parseSheetReply);
+__igsDefine(exports, "sheetFromTiers", () => sheetFromTiers);
+__igsDefine(exports, "migrateSheetAttributes", () => migrateSheetAttributes);
+__igsDefine(exports, "sheetAttributeInput", () => sheetAttributeInput);
+__igsDefine(exports, "abilityLine", () => abilityLine);
+__igsDefine(exports, "buildBackfillRequest", () => buildBackfillRequest);
+__igsDefine(exports, "parseBackfillReply", () => parseBackfillReply);
+__igsDefine(exports, "buildHeroSkillRequest", () => buildHeroSkillRequest);
+__igsDefine(exports, "parseHeroSkillReply", () => parseHeroSkillReply);
+__igsDefine(exports, "buildStartRelationRequest", () => buildStartRelationRequest);
+__igsDefine(exports, "parseStartRelationReply", () => parseStartRelationReply);
+__igsDefine(exports, "applyBackfillToSheet", () => applyBackfillToSheet);
+__igsDefine(exports, "strongSkills", () => strongSkills);
+__igsDefine(exports, "ATTRIBUTE_TIERS", () => ATTRIBUTE_TIERS);
+__igsDefine(exports, "ABILITY_SCORE_TIERS", () => ABILITY_SCORE_TIERS);
+__igsDefine(exports, "SHEET_SCORE_MIN", () => SHEET_SCORE_MIN);
+__igsDefine(exports, "SHEET_SCORE_MAX", () => SHEET_SCORE_MAX);
+__igsDefine(exports, "SHEET_SAN_MIN", () => SHEET_SAN_MIN);
+__igsDefine(exports, "SHEET_SAN_MAX", () => SHEET_SAN_MAX);
+__igsDefine(exports, "SKILL_TIERS", () => SKILL_TIERS);
+__igsDefine(exports, "SKILL_TIER_ORDER", () => SKILL_TIER_ORDER);
+__igsDefine(exports, "NPC_SKILL_OFFSETS", () => NPC_SKILL_OFFSETS);
+__igsDefine(exports, "NPC_SKILL_BASELINE", () => NPC_SKILL_BASELINE);
+__igsDefine(exports, "NPC_SKILL_MIN", () => NPC_SKILL_MIN);
+__igsDefine(exports, "NPC_SKILL_MAX", () => NPC_SKILL_MAX);
+__igsDefine(exports, "NPC_SKILL_JITTER", () => NPC_SKILL_JITTER);
+__igsDefine(exports, "PROTAGONIST_BACKFILL_MAX", () => PROTAGONIST_BACKFILL_MAX);
+__igsDefine(exports, "SHEET_BATCH_MAX", () => SHEET_BATCH_MAX);
+__igsDefine(exports, "NPC_STRONG_COUNT", () => NPC_STRONG_COUNT);
+__igsDefine(exports, "NPC_GOOD_COUNT", () => NPC_GOOD_COUNT);
+__igsDefine(exports, "NPC_STRONG_VALUE", () => NPC_STRONG_VALUE);
+__igsDefine(exports, "NPC_GOOD_VALUE", () => NPC_GOOD_VALUE);
+__igsDefine(exports, "BACKFILL_SKILL_MAX", () => BACKFILL_SKILL_MAX);
+__igsDefine(exports, "attributeTier", () => attributeTier);
+__igsDefine(exports, "skillTier", () => skillTier);
+__igsDefine(exports, "npcSkillTier", () => npcSkillTier);
+__igsDefine(exports, "HERO_TIER_LIMITS", () => HERO_TIER_LIMITS);
 });
 __igsRegister("src/scene/stats/stat-ledger.js", function(module, exports, require) {
 // 按楼快照账本（§3）。键与 media/illustration-store.js 的 floorKeyOf 同格式：chatId|messageId|swipeId。
@@ -279174,525 +280189,6 @@ __igsDefine(exports, "buildNpcCocModuleRequest", () => buildNpcCocModuleRequest)
 __igsDefine(exports, "parseNpcCocReply", () => parseNpcCocReply);
 __igsDefine(exports, "NPC_COC_BATCH_MAX", () => NPC_COC_BATCH_MAX);
 __igsDefine(exports, "matchCocOccupation", () => matchCocOccupation);
-});
-__igsRegister("src/scene/stats/stat-sheets.js", function(module, exports, require) {
-// NPC 角色卡与批量补全（数值 v2 §6.2–§6.4）：LLM 只给档位词，脚本按「聊天种子 + 角色名 + 项目名」在档位区间里取底数。
-// 解析只收白名单档位；出现数字整格丢弃；整份解析失败时返回 ok:false，不写半份数据（易错点 N3/N4）。
-const { BASE_ATTRIBUTES } = require("src/scene/stats/stat-state.js");
-const { canonicalSkillName, LEGACY_ATTRIBUTE_MAP, normalizeAttribute, validSkillName } = require("src/scene/stats/stat-registry.js");
-const { PROTAGONIST, RANKS, SAN_ATTRIBUTE, profileOf } = require("src/scene/stats/stat-engine.js");
-const { seededRandom } = require("src/scene/stats/stat-ledger.js");
-const { DEFAULT_STAT_PROMPTS } = require("src/scene/stats/stat-prompt.js");
-const { parseStartRelation } = require("src/scene/stats/stat-vocab.js");
-// 档位词 → 区间。六维存战斗分数（3–30，ABILITY_SCORE_TIERS）；理智值（SAN）仍是百分制（ATTRIBUTE_TIERS）。
-const ATTRIBUTE_TIERS = Object.freeze({ 很弱: [20, 30], 偏弱: [35, 45], 普通: [45, 55], 出众: [60, 70], 顶尖: [75, 90], 超凡: [91, 99] });
-const ABILITY_SCORE_TIERS = Object.freeze({ 很弱: [3, 6], 偏弱: [7, 9], 普通: [10, 11], 出众: [12, 14], 顶尖: [15, 17], 超凡: [18, 22] });
-const SHEET_SCORE_MIN = 1;
-const SHEET_SCORE_MAX = 30;
-const SHEET_SAN_MIN = 1;
-const SHEET_SAN_MAX = 99;
-const SKILL_TIERS = Object.freeze({ 未学: null, 入门: [25, 45], 熟练: [50, 70], 精通: [75, 85], 大师: [90, 95] });
-const SKILL_TIER_ORDER = Object.freeze(['未学', '入门', '熟练', '精通', '大师']);
-// NPC 技能档：相对主角同项的偏移（百分制），初次生成角色卡时换算成绝对值后冻结。
-const NPC_SKILL_OFFSETS = Object.freeze({ 生疏: -30, 略逊: -15, 相当: 0, 擅长: 15, 精通: 30, 大师: 45 });
-const NPC_SKILL_BASELINE = 50;
-const NPC_SKILL_MIN = 5;
-const NPC_SKILL_MAX = 95;
-const NPC_SKILL_JITTER = 5;
-// 主角补全不设上限（11-07 用户放开），补出来不合适时在「我的角色」里手改。
-const PROTAGONIST_BACKFILL_MAX = '大师';
-const SHEET_BATCH_MAX = 8;
-// 角色卡 3+5：与主角选技能同值（擅长 60、比较擅长 30）。
-const NPC_STRONG_COUNT = 3;
-const NPC_GOOD_COUNT = 5;
-const NPC_STRONG_VALUE = 60;
-const NPC_GOOD_VALUE = 30;
-const BACKFILL_SKILL_MAX = 6;
-const NUMERIC = /[0-9０-９]/;
-const ATTR_SYNONYM = Object.freeze({ 弱: '偏弱', 差: '偏弱', 一般: '普通', 中等: '普通', 强: '出众', 优秀: '出众', 很强: '顶尖', 极强: '顶尖', 非人: '超凡' });
-const SKILL_SYNONYM = Object.freeze({ 不会: '未学', 无: '未学', 新手: '入门', 初学: '入门', 会: '熟练', 擅长: '熟练', 专精: '精通', 专家: '精通', 宗师: '大师' });
-const NPC_SKILL_SYNONYM = Object.freeze({ 不会: '未学', 无: '未学', 新手: '入门', 初学: '入门', 会: '熟练', 差: '生疏', 不擅长: '略逊', 一般: '相当', 普通: '相当', 擅长: '擅长', 专精: '精通', 专家: '精通', 宗师: '大师' });
-const RANK_SYNONYM = Object.freeze({ 平民: '普通人', 普通: '普通人', 新手: '普通人', 熟手: '老手', 高手: '精英', 宗师: '大师', 传说: '传奇' });
-
-function tierWord(raw, table, synonyms) {
-    const text = String(raw ?? '').trim();
-    if (!text || NUMERIC.test(text)) return null;
-    if (Object.hasOwn(table, text)) return text;
-    return synonyms[text] && Object.hasOwn(table, synonyms[text]) ? synonyms[text] : null;
-}
-const attributeTier = (raw) => tierWord(raw, ATTRIBUTE_TIERS, ATTR_SYNONYM);
-const skillTier = (raw) => tierWord(raw, SKILL_TIERS, SKILL_SYNONYM);
-const NPC_TIER_TABLE = Object.freeze({ ...SKILL_TIERS, ...NPC_SKILL_OFFSETS });
-// NPC 档名：相对档优先；入门、熟练、未学是旧的绝对档，仍可识别。精通、大师新旧同名，按相对档处理。
-const npcSkillTier = (raw) => tierWord(raw, NPC_TIER_TABLE, NPC_SKILL_SYNONYM);
-
-// NPC 技能档 → 绝对值。相对档：主角同项值（没有时取 50）加偏移与确定性抖动，夹在 5–95；旧绝对档沿用区间取值；未学为 null。
-function npcSkillValue(tier, heroValue, seedText) {
-    if (Object.hasOwn(NPC_SKILL_OFFSETS, tier)) {
-        const hero = Number(heroValue) > 0 ? Number(heroValue) : NPC_SKILL_BASELINE;
-        const jitter = bandValue([-NPC_SKILL_JITTER, NPC_SKILL_JITTER], seedText);
-        return Math.min(NPC_SKILL_MAX, Math.max(NPC_SKILL_MIN, Math.round(hero + NPC_SKILL_OFFSETS[tier] + jitter)));
-    }
-    return Object.hasOwn(SKILL_TIERS, tier) ? bandValue(SKILL_TIERS[tier], seedText) : null;
-}
-function rankWord(raw) {
-    const text = String(raw ?? '').trim();
-    if (RANKS.includes(text)) return text;
-    return RANK_SYNONYM[text] || null;
-}
-
-function hash(text) {
-    let h = 2166136261;
-    for (const ch of String(text)) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0;
-    return h >>> 0;
-}
-
-// 区间内取值：同一聊天、同一角色、同一项目永远得到同一个数。
-function bandValue(band, seedText) {
-    if (!band) return null;
-    const [lo, hi] = band;
-    return lo + Math.floor(seededRandom(hash(seedText))() * (hi - lo + 1));
-}
-function capSkillTier(tier, max = PROTAGONIST_BACKFILL_MAX) {
-    const i = SKILL_TIER_ORDER.indexOf(tier);
-    const m = SKILL_TIER_ORDER.indexOf(max);
-    return i > m ? max : tier;
-}
-function skillTierOfValue(value) {
-    const v = Number(value) || 0;
-    if (v >= 90) return '大师';
-    if (v >= 75) return '精通';
-    if (v >= 50) return '熟练';
-    if (v >= 25) return '入门';
-    return '未学';
-}
-
-// 从 { 起按括号配对找到对应的 }（跳过字符串里的括号）；配不上返回 -1。
-function balancedEnd(text, start) {
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    for (let i = start; i < text.length; i += 1) {
-        const ch = text[i];
-        if (inString) {
-            if (escaped) escaped = false;
-            else if (ch === '\\') escaped = true;
-            else if (ch === '"') inString = false;
-            continue;
-        }
-        if (ch === '"') inString = true;
-        else if (ch === '{') depth += 1;
-        else if (ch === '}') { depth -= 1; if (depth === 0) return i; }
-    }
-    return -1;
-}
-
-// 回复里取第一个能解析的 JSON 对象：去掉思考块与代码块标记，按括号配对截取，前后的说明文字不影响；多余的尾逗号容忍。
-function extractJson(reply) {
-    const text = String((reply && typeof reply === 'object' ? reply.text : reply) ?? '')
-        .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
-        .replace(/```[a-z]*\n?|```/gi, '');
-    for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
-        const end = balancedEnd(text, start);
-        if (end < 0) continue;
-        const body = text.slice(start, end + 1);
-        for (const candidate of [body, body.replace(/,\s*([}\]])/g, '$1')]) {
-            try {
-                const obj = JSON.parse(candidate);
-                if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
-            } catch (error) { /* 试下一种写法 */ }
-        }
-    }
-    return null;
-}
-
-const ownOf = (p) => String((p && (p.own ?? p.summary)) || '').trim();
-function worldRef(people) {
-    const text = [...new Set((people || []).map((p) => String(p?.world || '').trim()).filter(Boolean))].join('\n\n');
-    return text ? `世界观及角色设定：\n${text}\n` : '';
-}
-function sheetHistoryContext(floors) {
-    const picked = [];
-    const seen = new Set();
-    for (const floor of [...(Array.isArray(floors) ? floors : [])].reverse()) {
-        const user = Boolean(floor?.user);
-        if (seen.has(user)) continue;
-        const body = String(floor?.text || '').replace(/<!--[\s\S]*?-->/g, '')
-            .replace(/\[igs-[^\]]*\]/g, '').replace(/<[^>]+>/g, '').trim();
-        if (!body) continue;
-        seen.add(user);
-        picked.unshift(`${user ? '用户输入' : 'AI 回复'}：\n${body}`);
-        if (seen.size === 2) break;
-    }
-    return picked.join('\n\n');
-}
-
-// 按候选特质定义解析模型返回的特质名或 ID（去重，最多 max 项）。
-function resolveTraitIds(rawList, traitDefs = [], max = 3) {
-    if (!Array.isArray(rawList) || !Array.isArray(traitDefs) || !traitDefs.length) return [];
-    const byKey = new Map();
-    for (const def of traitDefs) {
-        if (!def || !def.id) continue;
-        byKey.set(String(def.id).trim(), def.id);
-        if (def.name) byKey.set(String(def.name).trim(), def.id);
-    }
-    const ids = [];
-    for (const item of rawList) {
-        const key = String((item && typeof item === 'object' ? (item.id ?? item.name ?? item.名) : item) ?? '').trim();
-        const id = key ? byKey.get(key) : null;
-        if (id && !ids.includes(id)) {
-            ids.push(id);
-            if (ids.length >= max) break;
-        }
-    }
-    return ids;
-}
-
-// 输出格式由程序固定附在请求末尾，不随用户改写的提示词丢失；占位符带尖括号，照抄时会被名字校验拒收。
-function sheetReplyFormat(names, { hasTraits = false } = {}) {
-    const shape = hasTraits
-        ? '{"<角色名>":{"资历":"<资历档>","属性":{"<属性名>":"<属性档>"},"擅长":["<技能>"],"比较擅长":["<技能>"],"招牌技能":[{"名":"<技能>","属性":"<六维之一>"}],"特质":["<特质名>"]}}'
-        : '{"<角色名>":{"资历":"<资历档>","属性":{"<属性名>":"<属性档>"},"擅长":["<技能>"],"比较擅长":["<技能>"],"招牌技能":[{"名":"<技能>","属性":"<六维之一>"}]}}';
-    const lines = [
-        '【输出要求】',
-        `只输出一个 JSON 对象，不要代码块、解释或其他文字。顶层键是角色名，必须与下列名字一字不差，每人都要有：${names.join('、')}`,
-        shape,
-        '- 资历：普通人、老手、精英、大师、传奇 之一',
-        '- 属性名：力量、敏捷、体质、智力、感知、魅力、理智；属性档：很弱、偏弱、普通、出众、顶尖、超凡 之一；只写与「普通」不同的项，没有就写 {}',
-        '- 擅长写 3 项、比较擅长写 5 项，只从可用技能里选，两组不重复',
-        '- 招牌技能 0–3 个，可以是清单外的新技能（名字不超过 8 个字），属性填 力量、敏捷、体质、智力、感知、魅力 之一',
-    ];
-    if (hasTraits) lines.push('- 特质：0–3 个，只从可选特质里挑与人设明显相符的特质名，没有写 []');
-    lines.push('- 全部用档位词，任何位置都不写数字');
-    return lines.join('\n');
-}
-function buildSheetRequest(people, { worldview = '', skills = [], traitDefs = [], history = '', settings = '', worldInfo = '', userPersona = '', protagonists = [], prompt } = {}) {
-    const batch = people.slice(0, SHEET_BATCH_MAX);
-    const list = batch.map((p) => `【${p.name}】${ownOf(p) || '（没有资料，按普通人处理）'}`);
-    const skillText = skills.map(([name, attribute]) => `${name}（${attribute}）`).join('、');
-    const cleanTraits = Array.isArray(traitDefs) ? traitDefs.filter((d) => d && d.id && d.name) : [];
-    const traitText = cleanTraits.map((d) => d.name).join('、');
-    const settingText = [...new Set([String(settings).trim(), String(worldInfo).trim(),
-        ...batch.map((p) => String(p?.world || '').trim())].filter(Boolean))].join('\n\n');
-    const heroNames = batch.filter((p) => p.name === PROTAGONIST || protagonists.includes(p.name)).map((p) => p.name);
-    return {
-        system: prompt || DEFAULT_STAT_PROMPTS.sheetGen,
-        user: [
-            `世界观：${worldview || '现代'}\n可用技能：${skillText || '（无）'}${traitText ? `\n可选特质：${traitText}` : ''}`,
-            settingText ? `世界观及角色设定：\n${settingText}` : '',
-            `角色资料：\n${list.join('\n\n')}`,
-            heroNames.length && String(userPersona).trim()
-                ? `以下是主角的补充信息（${heroNames.join('、')}）：\n${String(userPersona).trim()}` : '',
-            String(history).trim() ? `历史上下文（最新一层 AI 回复与用户输入，仅供判断，不要续写）：\n${String(history).trim()}` : '',
-            sheetReplyFormat(batch.map((p) => p.name), { hasTraits: cleanTraits.length > 0 }),
-        ].filter(Boolean).join('\n\n'),
-    };
-}
-
-// 返回 { ok, sheets: { 名: { rank, attributes: {名: 档}, skills: {名: 档}, signature: [{ name, attribute }], traits?: string[], hasTraits?: boolean } }, diagnostics }
-function parseSheetReply(reply, { names = [], registry, traitDefs = [] } = {}) {
-    const obj = extractJson(reply);
-    const diagnostics = [];
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, reason: 'stats-sheet-invalid', sheets: {}, diagnostics };
-    const sheets = {};
-    for (const name of names) {
-        const raw = obj[name];
-        if (!raw || typeof raw !== 'object') continue;
-        const attributes = {};
-        for (const [k, v] of Object.entries(raw.属性 || raw.attributes || {})) {
-            // 理智是CoC的第七项属性，角色卡里始终记档（只有CoC体系读它）；其余名字照常归一，旧名也认。
-            const attr = String(k).trim() === SAN_ATTRIBUTE ? SAN_ATTRIBUTE : normalizeAttribute(k);
-            const tier = attributeTier(v);
-            if (attr && tier) attributes[attr] = tier;
-            else diagnostics.push({ code: 'stats-sheet-cell-dropped', name, key: k });
-        }
-        const skills = {};
-        for (const [k, v] of Object.entries(raw.技能 || raw.skills || {})) {
-            const skill = registry ? registry.resolve(k) : validSkillName(k);
-            const tier = npcSkillTier(v);
-            if (skill && tier && !BASE_ATTRIBUTES.includes(skill)) skills[skill] = tier;
-            else if (tier && validSkillName(k)) skills[validSkillName(k)] = tier;
-            else diagnostics.push({ code: 'stats-sheet-cell-dropped', name, key: k });
-        }
-        // 3+5：擅长 3 项、比较擅长 5 项（与主角选技能同一套起步值）；旧格式的「技能」档位表仍可识别。
-        const pickList = (list, max) => (Array.isArray(list) ? list : []).map((k) => (registry ? registry.resolve(k) : null) || validSkillName(k))
-            .filter((k) => k && !BASE_ATTRIBUTES.includes(k)).filter((k, i, all) => all.indexOf(k) === i).slice(0, max);
-        const strong = pickList(raw.擅长 || raw.strong, NPC_STRONG_COUNT);
-        const good = pickList(raw.比较擅长 || raw.good, NPC_GOOD_COUNT).filter((k) => !strong.includes(k));
-        const signature = [];
-        for (const item of Array.isArray(raw.招牌技能 || raw.signature) ? (raw.招牌技能 || raw.signature) : []) {
-            const skillName = validSkillName(item && (item.名 || item.name));
-            if (skillName && signature.length < 3) signature.push({ name: skillName, attribute: normalizeAttribute(item.属性 || item.attribute) });
-        }
-        const hasTraits = Object.hasOwn(raw, '特质') || Object.hasOwn(raw, 'traits');
-        const traits = hasTraits ? resolveTraitIds(raw.特质 ?? raw.traits, traitDefs, 3) : [];
-        sheets[name] = {
-            rank: rankWord(raw.资历 || raw.rank) || RANKS[0],
-            attributes,
-            skills,
-            strong,
-            good,
-            signature,
-            ...(hasTraits && { hasTraits: true, traits }),
-        };
-    }
-    if (!Object.keys(sheets).length) return { ok: false, reason: 'stats-sheet-empty', sheets, diagnostics };
-    return { ok: true, sheets, diagnostics };
-}
-
-// 档位 → 底数。chatSeed 为聊天 id，保证切换体系、重开都不变（N4）。
-// 六维写战斗分数（scale:'score'）；理智按百分制档位另存 san。
-// heroSkill(技能名) 返回主角同项的当前值（没有则 null），技能档按它换算后冻结，之后不随主角变化。
-function sheetFromTiers(name, tiers, { chatSeed = '', heroSkill = null } = {}) {
-    const heroOf = (skill) => (typeof heroSkill === 'function' ? heroSkill(skill) : null);
-    const attributes = {};
-    const tierOf = (attr) => (tiers.attributes && tiers.attributes[attr]) || '普通';
-    for (const attr of BASE_ATTRIBUTES) attributes[attr] = bandValue(ABILITY_SCORE_TIERS[tierOf(attr)], `${chatSeed}|${name}|${attr}`);
-    const san = bandValue(ATTRIBUTE_TIERS[tierOf(SAN_ATTRIBUTE)], `${chatSeed}|${name}|${SAN_ATTRIBUTE}`);
-    const skills = {};
-    for (const [skill, tier] of Object.entries(tiers.skills || {})) {
-        const v = npcSkillValue(tier, heroOf(skill), `${chatSeed}|${name}|${skill}`);
-        if (v) skills[skill] = v;
-    }
-    for (const skill of tiers.strong || []) if (!skills[skill]) skills[skill] = NPC_STRONG_VALUE;
-    for (const skill of tiers.good || []) if (!skills[skill]) skills[skill] = NPC_GOOD_VALUE;
-    for (const sig of tiers.signature || []) {
-        if (!skills[sig.name]) skills[sig.name] = npcSkillValue('精通', heroOf(sig.name), `${chatSeed}|${name}|${sig.name}`);
-    }
-    return { rank: tiers.rank || RANKS[0], attributes, san, skills, signature: (tiers.signature || []).map((s) => s.name), source: 'llm', provisional: {}, scale: 'score' };
-}
-
-const clampInt = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
-
-// 旧角色卡（没有 scale 标记，attributes 是百分制旧名）迁成新格式：旧名改名、值 ÷5 夹到 1–30；
-// 旧「理智」原值同时写进 san。已是新格式或没有属性的卡原样返回（不改入参）。
-function migrateSheetAttributes(sheet) {
-    if (!sheet || typeof sheet !== 'object' || sheet.scale === 'score') return sheet;
-    const old = sheet.attributes && typeof sheet.attributes === 'object' && !Array.isArray(sheet.attributes) ? sheet.attributes : null;
-    if (!old || !Object.keys(old).length) {
-        const { attributes, san, ...rest } = sheet;
-        return rest;
-    }
-    const attributes = {};
-    let san = Number(sheet.san) > 0 ? clampInt(Number(sheet.san), SHEET_SAN_MIN, SHEET_SAN_MAX) : null;
-    for (const [key, raw] of Object.entries(old)) {
-        const value = Number(raw);
-        if (!Number.isFinite(value)) continue;
-        if (key === SAN_ATTRIBUTE && san === null) san = clampInt(value, SHEET_SAN_MIN, SHEET_SAN_MAX);
-        const name = BASE_ATTRIBUTES.includes(key) ? key : LEGACY_ATTRIBUTE_MAP[key];
-        if (name) attributes[name] = clampInt(value / 5, SHEET_SCORE_MIN, SHEET_SCORE_MAX);
-    }
-    for (const name of BASE_ATTRIBUTES) if (!Object.hasOwn(attributes, name)) attributes[name] = 10;
-    const next = { ...sheet, attributes, scale: 'score' };
-    if (san !== null) next.san = san;
-    return next;
-}
-
-// 手改属性：六维收档位词或 1–30 整数（返回分数），理智收档位词或 1–99 整数（返回百分制）。认不出返回 null。
-function sheetAttributeInput(attribute, raw, seedText = '') {
-    const isSan = attribute === SAN_ATTRIBUTE;
-    if (!isSan && !BASE_ATTRIBUTES.includes(attribute)) return null;
-    const text = String(raw ?? '').trim();
-    if (/^\d+$/.test(text)) {
-        const n = Number(text);
-        const [min, max] = isSan ? [SHEET_SAN_MIN, SHEET_SAN_MAX] : [SHEET_SCORE_MIN, SHEET_SCORE_MAX];
-        return n >= min && n <= max ? n : null;
-    }
-    const tier = attributeTier(text);
-    return tier ? bandValue((isSan ? ATTRIBUTE_TIERS : ABILITY_SCORE_TIERS)[tier], seedText) : null;
-}
-
-// 角色六维（及CoC下的理智）一行，写进提示词 sheets 段：D&D 为检定加值，CoC 为百分制目标值。
-function abilityLine(engine, state, actor) {
-    if (!engine || !engine.ruleset) return '';
-    const coc = engine.ruleset.ID === 'coc7';
-    const names = coc ? [...BASE_ATTRIBUTES, SAN_ATTRIBUTE] : BASE_ATTRIBUTES;
-    return names.map((name) => {
-        const profile = profileOf(engine, state, actor, name);
-        if (coc) return `${name}${Math.round(profile.value)}`;
-        const bonus = engine.ruleset.bonusOf(profile);
-        return `${name}${bonus >= 0 ? '+' : ''}${bonus}`;
-    }).join(' ');
-}
-
-// people：[{ name, summary }]（含主角，名字为「主角」）；skills：待补的技能名。
-function buildBackfillRequest(people, skills, { prompt, history = '' } = {}) {
-    const list = people.slice(0, SHEET_BATCH_MAX).map((p) => `【${p.name}】${ownOf(p) || '（没有资料）'}`);
-    const historyText = String(history || '').trim();
-    return {
-        system: prompt || DEFAULT_STAT_PROMPTS.backfill,
-        user: `需要补的技能：${skills.slice(0, BACKFILL_SKILL_MAX).join('、')}\n${historyText ? `最近剧情与用户输入：\n${historyText}\n` : ''}角色资料：\n${list.join('\n')}`,
-    };
-}
-
-// 返回 { ok, fills: { 名: { 技能: 档 } } }；只收清单里的人与技能。
-function parseBackfillReply(reply, { names = [], skills = [] } = {}) {
-    const obj = extractJson(reply);
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, reason: 'stats-backfill-invalid', fills: {} };
-    const fills = {};
-    for (const name of names) {
-        const row = obj[name];
-        if (!row || typeof row !== 'object') continue;
-        const out = {};
-        for (const skill of skills) {
-            const tier = name === PROTAGONIST ? skillTier(row[skill]) : npcSkillTier(row[skill]);
-            if (tier) out[skill] = tier;
-        }
-        if (Object.keys(out).length) fills[name] = out;
-    }
-    return Object.keys(fills).length ? { ok: true, fills } : { ok: false, reason: 'stats-backfill-empty', fills };
-}
-
-// 主角技能一次性分配（CoC）：每个档位的名额上限，超额按回复顺序降一档；未学不限。
-const HERO_TIER_LIMITS = Object.freeze({ 大师: 1, 精通: 2, 熟练: 6, 入门: 8 });
-
-// skills：可分配的技能名。回复格式 { "技能名": "档位" }。
-function buildHeroSkillRequest(people, skills, { prompt, history = '' } = {}) {
-    const hero = (people || []).find((p) => p && p.name === PROTAGONIST) || (people || [])[0] || {};
-    const historyText = String(history || '').trim();
-    return {
-        system: prompt || DEFAULT_STAT_PROMPTS.heroSkills,
-        user: `可分配技能：${skills.join('、')}
-${historyText ? `最近剧情与用户输入：\n${historyText}\n` : ''}${worldRef([hero])}角色资料：
-【${PROTAGONIST}】${ownOf(hero) || '（没有资料，按普通人处理）'}`,
-    };
-}
-
-// discarded 按原因保留丢弃的原键，不记录回复原文。demoted 是降档次数（含降档后仍保留的项）。
-// 档位名额按回复顺序占用，超额降一档直到有空位（降到未学则不写）。全部为未学或没有有效项视为失败。
-function parseHeroSkillReply(reply, { skills = [], registry = null } = {}) {
-    const obj = extractJson(reply);
-    const discarded = { outside: [], numeric: [], invalid: [], unlearned: [], duplicate: [], demoted: [] };
-    if (!obj) return { ok: false, reason: 'stats-hero-skills-invalid', tiers: {}, discarded };
-    const allowed = new Set(skills);
-    const used = {};
-    const tiers = {};
-    let demoted = 0;
-    for (const [key, raw] of Object.entries(obj)) {
-        const trimmed = String(key ?? '').trim();
-        const resolved = registry && typeof registry.resolve === 'function' ? registry.resolve(trimmed) : '';
-        const canon = canonicalSkillName(trimmed);
-        const skill = allowed.has(trimmed) ? trimmed
-            : (resolved && allowed.has(resolved) ? resolved : (allowed.has(canon) ? canon : null));
-        if (!skill) { discarded.outside.push(key); continue; }
-        if (Object.hasOwn(tiers, skill)) { discarded.duplicate.push(key); continue; }
-        let tier = skillTier(raw);
-        if (!tier) { (NUMERIC.test(raw) ? discarded.numeric : discarded.invalid).push(key); continue; }
-        if (tier === '未学') { discarded.unlearned.push(key); continue; }
-        let i = SKILL_TIER_ORDER.indexOf(tier);
-        while (i > 0 && (used[SKILL_TIER_ORDER[i]] || 0) >= HERO_TIER_LIMITS[SKILL_TIER_ORDER[i]]) { i -= 1; demoted += 1; }
-        tier = SKILL_TIER_ORDER[i];
-        if (tier === '未学') { discarded.demoted.push(key); continue; }
-        used[tier] = (used[tier] || 0) + 1;
-        tiers[skill] = tier;
-    }
-    return Object.keys(tiers).length ? { ok: true, tiers, demoted, discarded }
-        : { ok: false, reason: 'stats-hero-skills-empty', tiers, discarded };
-}
-
-// 起始关系一次性补填：people 为 [{ name, summary }]，回复格式 { "角色名": "关系档" }。
-// hero 为主角资料（用户人设）：玩家常把「谁喜欢主角」写在这里，角色资料里反而没有。
-// plot 为剧情注入器的设定条目，人物关系常写在这里。
-function buildStartRelationRequest(people, { prompt, hero = '', plot = '', history = '' } = {}) {
-    const list = people.slice(0, SHEET_BATCH_MAX).map((p) => `【${p.name}】${ownOf(p) || '（没有资料）'}`);
-    const heroText = String(hero || '').trim();
-    const plotText = String(plot || '').trim();
-    const historyText = String(history || '').trim();
-    // 主角资料与世界书常写满其他角色，只列资料时模型会回成别人；判断名单单独放在最后。
-    const names = people.slice(0, SHEET_BATCH_MAX).map((p) => p.name).join('、');
-    return {
-        system: prompt || DEFAULT_STAT_PROMPTS.startRelations,
-        user: `主角：${PROTAGONIST}\n${heroText ? `主角资料：${heroText}\n` : ''}${plotText ? `剧情设定：${plotText}\n` : ''}${historyText ? `最近剧情与用户输入：\n${historyText}\n` : ''}${worldRef(people.slice(0, SHEET_BATCH_MAX))}角色资料：\n${list.join('\n')}\n本次只判断这些角色与主角的关系：${names}。资料里写到的其他人物不要输出，JSON 的键只能是这些名字。`,
-    };
-}
-
-// 返回 { ok, relations: { 角色: 关系档 }, mods: { 角色: [修饰] } }：只收名单内角色与白名单档位（含近义词），含数字的项丢弃。
-// 关系档可带修饰（「恋人+猜忌」），修饰词不认识的单个丢弃，不影响关系档。
-function parseStartRelationReply(reply, { names = [] } = {}) {
-    const obj = extractJson(reply);
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, reason: 'stats-start-invalid', relations: {}, mods: {} };
-    const allowed = new Set(names);
-    const relations = {};
-    const mods = {};
-    for (const [name, raw] of Object.entries(obj)) {
-        const parsed = allowed.has(name) && typeof raw === 'string' ? parseStartRelation(raw) : null;
-        if (!parsed) continue;
-        relations[name] = parsed.tier;
-        if (parsed.mods.length) mods[name] = parsed.mods;
-    }
-    return Object.keys(relations).length ? { ok: true, relations, mods } : { ok: false, reason: 'stats-start-empty', relations, mods, keys: Object.keys(obj) };
-}
-
-// 补全写回 NPC 卡：已有的非临时值不改，只填空（§6.2 第三层）。返回新卡。
-function applyBackfillToSheet(sheet, fill, { name, chatSeed = '', heroSkill = null } = {}) {
-    const base = sheet || { rank: RANKS[0], attributes: {}, skills: {}, signature: [], source: 'default', provisional: {} };
-    const skills = { ...(base.skills || {}) };
-    const provisional = { ...(base.provisional || {}) };
-    let changed = false;
-    for (const [skill, tier] of Object.entries(fill || {})) {
-        if (skills[skill] && !provisional[skill]) continue;
-        const v = npcSkillValue(tier, typeof heroSkill === 'function' ? heroSkill(skill) : null, `${chatSeed}|${name}|${skill}`);
-        if (v) skills[skill] = v;
-        else delete skills[skill];
-        delete provisional[skill];
-        changed = true;
-    }
-    return changed ? { ...base, skills, provisional } : base;
-}
-
-// 角色卡里的「擅长」一行（提示词 sheets 段）：精通以上，最多 4 项。
-function strongSkills(sheet, growth = null) {
-    if (!sheet || !sheet.skills) return '';
-    const bonus = (skill) => Number(growth && growth[skill] && growth[skill].bonus) || 0;
-    return Object.entries(sheet.skills).map(([k, v]) => [k, Number(v) + bonus(k)]).filter(([, v]) => Number(v) >= 75).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${k}（${skillTierOfValue(v)}）`).join('、');
-}
-
-__igsDefine(exports, "npcSkillValue", () => npcSkillValue);
-__igsDefine(exports, "rankWord", () => rankWord);
-__igsDefine(exports, "bandValue", () => bandValue);
-__igsDefine(exports, "capSkillTier", () => capSkillTier);
-__igsDefine(exports, "skillTierOfValue", () => skillTierOfValue);
-__igsDefine(exports, "extractJson", () => extractJson);
-__igsDefine(exports, "sheetHistoryContext", () => sheetHistoryContext);
-__igsDefine(exports, "resolveTraitIds", () => resolveTraitIds);
-__igsDefine(exports, "buildSheetRequest", () => buildSheetRequest);
-__igsDefine(exports, "parseSheetReply", () => parseSheetReply);
-__igsDefine(exports, "sheetFromTiers", () => sheetFromTiers);
-__igsDefine(exports, "migrateSheetAttributes", () => migrateSheetAttributes);
-__igsDefine(exports, "sheetAttributeInput", () => sheetAttributeInput);
-__igsDefine(exports, "abilityLine", () => abilityLine);
-__igsDefine(exports, "buildBackfillRequest", () => buildBackfillRequest);
-__igsDefine(exports, "parseBackfillReply", () => parseBackfillReply);
-__igsDefine(exports, "buildHeroSkillRequest", () => buildHeroSkillRequest);
-__igsDefine(exports, "parseHeroSkillReply", () => parseHeroSkillReply);
-__igsDefine(exports, "buildStartRelationRequest", () => buildStartRelationRequest);
-__igsDefine(exports, "parseStartRelationReply", () => parseStartRelationReply);
-__igsDefine(exports, "applyBackfillToSheet", () => applyBackfillToSheet);
-__igsDefine(exports, "strongSkills", () => strongSkills);
-__igsDefine(exports, "ATTRIBUTE_TIERS", () => ATTRIBUTE_TIERS);
-__igsDefine(exports, "ABILITY_SCORE_TIERS", () => ABILITY_SCORE_TIERS);
-__igsDefine(exports, "SHEET_SCORE_MIN", () => SHEET_SCORE_MIN);
-__igsDefine(exports, "SHEET_SCORE_MAX", () => SHEET_SCORE_MAX);
-__igsDefine(exports, "SHEET_SAN_MIN", () => SHEET_SAN_MIN);
-__igsDefine(exports, "SHEET_SAN_MAX", () => SHEET_SAN_MAX);
-__igsDefine(exports, "SKILL_TIERS", () => SKILL_TIERS);
-__igsDefine(exports, "SKILL_TIER_ORDER", () => SKILL_TIER_ORDER);
-__igsDefine(exports, "NPC_SKILL_OFFSETS", () => NPC_SKILL_OFFSETS);
-__igsDefine(exports, "NPC_SKILL_BASELINE", () => NPC_SKILL_BASELINE);
-__igsDefine(exports, "NPC_SKILL_MIN", () => NPC_SKILL_MIN);
-__igsDefine(exports, "NPC_SKILL_MAX", () => NPC_SKILL_MAX);
-__igsDefine(exports, "NPC_SKILL_JITTER", () => NPC_SKILL_JITTER);
-__igsDefine(exports, "PROTAGONIST_BACKFILL_MAX", () => PROTAGONIST_BACKFILL_MAX);
-__igsDefine(exports, "SHEET_BATCH_MAX", () => SHEET_BATCH_MAX);
-__igsDefine(exports, "NPC_STRONG_COUNT", () => NPC_STRONG_COUNT);
-__igsDefine(exports, "NPC_GOOD_COUNT", () => NPC_GOOD_COUNT);
-__igsDefine(exports, "NPC_STRONG_VALUE", () => NPC_STRONG_VALUE);
-__igsDefine(exports, "NPC_GOOD_VALUE", () => NPC_GOOD_VALUE);
-__igsDefine(exports, "BACKFILL_SKILL_MAX", () => BACKFILL_SKILL_MAX);
-__igsDefine(exports, "attributeTier", () => attributeTier);
-__igsDefine(exports, "skillTier", () => skillTier);
-__igsDefine(exports, "npcSkillTier", () => npcSkillTier);
-__igsDefine(exports, "HERO_TIER_LIMITS", () => HERO_TIER_LIMITS);
 });
 __igsRegister("src/scene/stats/stat-hero-init.js", function(module, exports, require) {
 // 主角统一初始化请求与解析协议（v1）：一次请求按需补齐主角六维与剧情货币定义，不要求战斗职业、卡组或物品。
@@ -286873,48 +287369,6 @@ function createCombatStoryContext(host = globalThis, { resolveWorldInfo } = {}) 
 
 __igsDefine(exports, "createCombatStoryContext", () => createCombatStoryContext);
 __igsDefine(exports, "COMBAT_STORY_FLOORS", () => COMBAT_STORY_FLOORS);
-});
-__igsRegister("src/host/stats-sheet-context.js", function(module, exports, require) {
-const { getSillyTavernContext } = require("src/survival/tavern-helper-adapter-survival.js");
-const { collectPromptContext } = require("src/host/prompt-context.js");
-const { sheetHistoryContext } = require("src/scene/stats/stat-sheets.js");
-const text = value => String(value ?? '').trim();
-const cardText = card => [...new Set(['description', 'personality', 'scenario']
-    .map(key => text(card?.[key] || card?.data?.[key])).filter(Boolean))].join('\n');
-function createStatsSheetContext(host = globalThis, { resolveWorldInfo, aliasesOf = name => [name] } = {}) {
-    return async function readSheetContext({ names = [], protagonists = [], protagonistCards = [] } = {}) {
-        const context = getSillyTavernContext(host);
-        if (!context) return { ok: false, reason: 'stats-sheet-context-unavailable' };
-        const history = sheetHistoryContext(collectPromptContext(context).history);
-        const cards = Array.isArray(context?.characters) ? context.characters : [];
-        const people = names.map(name => {
-            const sources = protagonists.includes(name) ? [name, context.name1, ...protagonistCards] : [name];
-            const aliases = [...new Set(sources.filter(Boolean).flatMap(aliasesOf))];
-            const own = cards.filter(card => card && aliases.includes(card.name)).map(cardText).filter(Boolean).join('\n');
-            return { name, own, summary: own };
-        });
-        const active = context?.characterId != null ? cards[context.characterId] : null;
-        const group = context?.groupId != null && Array.isArray(context.groups)
-            ? context.groups.find(item => item?.id === context.groupId) : null;
-        const settings = cards.filter(card => card && (card === active || group?.members?.includes(card.avatar)))
-            .map(card => `【${card.name}】\n${cardText(card)}`).filter(Boolean).join('\n\n');
-        const userPersona = protagonists.length ? [
-            text(context?.name1) ? `User：${text(context.name1)}` : '',
-            text(context?.powerUserSettings?.persona_description),
-        ].filter(Boolean).join('\n') : '';
-        if (typeof resolveWorldInfo !== 'function') return { ok: false, reason: 'WORLDINFO_UNAVAILABLE' };
-        try {
-            const resolved = await resolveWorldInfo({ numberedText: history });
-            if (resolved?.ok !== true) return { ok: false, reason: resolved?.reason || 'WORLDINFO_RESOLVE_FAILED' };
-            if (typeof resolved.text !== 'string') return { ok: false, reason: 'WORLDINFO_INVALID' };
-            return { ok: true, people, history, settings, worldInfo: text(resolved.text), userPersona, protagonists };
-        } catch {
-            return { ok: false, reason: 'WORLDINFO_RESOLVE_THREW' };
-        }
-    };
-}
-
-__igsDefine(exports, "createStatsSheetContext", () => createStatsSheetContext);
 });
 __igsRegister("src/prompts/adapters/prompt-adapter.js", function(module, exports, require) {
 function createPromptAdapter(builders = {}) {
